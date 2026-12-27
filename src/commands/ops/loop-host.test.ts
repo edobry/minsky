@@ -18,119 +18,60 @@ import {
   LOCAL_DEFAULT_ENABLED_PREFIXES,
   OPS_TICK_TIMEOUT_MS,
   parsePersistedState,
-  resolveLoopMode,
   resolveLoopSettings,
   withoutInterruptedStart,
   classifyRecordedStart,
-  type HostedLoopDefinition,
-  type OpsLoopHostOptions,
   type PersistedState,
 } from "./loop-host";
 import {
   ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
   createIntervalSweeper,
-  type IntervalSweeperOptions,
 } from "../../cockpit/sweepers";
+import { createVirtualTime } from "../../utils/test-utils/virtual-time";
+import {
+  ADOPTION,
+  container,
+  FIFTEEN_MINUTES_MS,
+  harness,
+  LIFECYCLE,
+  LIFECYCLE_PREFIX,
+  ONE_DAY_MS,
+  OWN_PID,
+  REMAINDER,
+  START_MS,
+} from "./loop-host.fixture";
 
-const FIFTEEN_MINUTES_MS = 900_000;
-const ONE_DAY_MS = 86_400_000;
-const START_MS = Date.parse("2026-12-19T12:00:00.000Z");
-const LIFECYCLE = "package-lifecycle";
-const ADOPTION = "adoption-sweeper";
-const REMAINDER = "remainder-expiry";
-const LIFECYCLE_PREFIX = "PACKAGE_LIFECYCLE";
-const OWN_PID = 4242;
+const BY_DEFAULT = "built-in default";
 const DEAD_PID = 1717;
 const RELEASE_AFTER_MS = OPS_TICK_TIMEOUT_MS * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER;
 
-/** A stand-in container: the host hands it to the tick and never reads it. */
-const container = {} as AppContainerInterface;
-
-interface Harness {
-  options: OpsLoopHostOptions & Required<Pick<OpsLoopHostOptions, "stateStore">>;
-  scheduled: IntervalSweeperOptions[];
-  stopped: string[];
-  ticks: string[];
-  clock: { nowMs: number };
-  /** What the host last saved; pass it to a second harness to model a restart. */
-  saved: { state: PersistedState };
-}
-
-function harness(
-  overrides: {
-    env?: Record<string, string | undefined>;
-    failing?: string[];
-    saved?: { state: PersistedState };
-    /** How far the clock moves while a tick runs. */
-    tickDurationMs?: number;
-    /** Loops whose tick never settles. */
-    hanging?: string[];
-    pid?: number;
-    alivePids?: number[];
-  } = {}
-): Harness {
-  const ticks: string[] = [];
-  const scheduled: IntervalSweeperOptions[] = [];
-  const stopped: string[] = [];
-  const clock = { nowMs: START_MS };
-  const failing = overrides.failing ?? [];
-  const define = (
-    name: string,
-    envPrefix: string,
-    defaultIntervalMs: number
-  ): HostedLoopDefinition => ({
-    name,
-    envPrefix,
-    defaultIntervalMs,
-    executeFlag: `${envPrefix}_EXECUTE`,
-    tick: async () => {
-      ticks.push(name);
-      clock.nowMs += overrides.tickDurationMs ?? 0;
-      if (overrides.hanging?.includes(name)) await new Promise<void>(() => {});
-      if (failing.includes(name)) throw new Error(`${name} failed`);
-    },
-  });
-  const saved = overrides.saved ?? { state: {} };
-  return {
-    ticks,
-    scheduled,
-    stopped,
-    clock,
-    saved,
-    options: {
-      definitions: [
-        define(ADOPTION, "ADOPTION_SWEEPER", ONE_DAY_MS),
-        define(REMAINDER, "REMAINDER_EXPIRY", ONE_DAY_MS),
-        define(LIFECYCLE, LIFECYCLE_PREFIX, FIFTEEN_MINUTES_MS),
-      ],
-      buildContainer: async () => container,
-      schedule: (sweep) => {
-        scheduled.push(sweep);
-        return () => stopped.push(sweep.name);
-      },
-      env: overrides.env ?? {},
-      stateStore: {
-        load: () => structuredClone(saved.state),
-        save: (state) => {
-          saved.state = structuredClone(state);
-        },
-      },
-      now: () => clock.nowMs,
-      pid: overrides.pid ?? OWN_PID,
-      isProcessAlive: (pid) => (overrides.alivePids ?? [OWN_PID]).includes(pid),
-    },
-  };
-}
-
 describe("resolveLoopSettings", () => {
-  const lifecycle = { envPrefix: LIFECYCLE_PREFIX, defaultIntervalMs: FIFTEEN_MINUTES_MS };
-  const remainder = { envPrefix: "REMAINDER_EXPIRY", defaultIntervalMs: ONE_DAY_MS };
+  const lifecycle = {
+    name: LIFECYCLE,
+    envPrefix: LIFECYCLE_PREFIX,
+    executeFlag: "PACKAGE_LIFECYCLE_EXECUTE",
+    defaultIntervalMs: FIFTEEN_MINUTES_MS,
+  };
+  const remainder = {
+    name: REMAINDER,
+    envPrefix: "REMAINDER_EXPIRY",
+    executeFlag: "REMAINDER_EXPIRY_EXECUTE",
+    defaultIntervalMs: ONE_DAY_MS,
+  };
 
-  test("with no variable set, only the locally declared loops are on", () => {
-    expect(LOCAL_DEFAULT_ENABLED_PREFIXES).toEqual(["ADOPTION_SWEEPER", LIFECYCLE_PREFIX]);
+  test("with no variable set, only the locally declared loops are on, in dry-run", () => {
+    expect(LOCAL_DEFAULT_ENABLED_PREFIXES).toEqual([
+      "ADOPTION_SWEEPER",
+      LIFECYCLE_PREFIX,
+      "TABLE_WRITES",
+      "TRANSCRIPT_CHECK",
+    ]);
     expect(resolveLoopSettings(lifecycle, {})).toEqual({
       enabled: true,
       intervalMs: FIFTEEN_MINUTES_MS,
+      mode: "dry-run",
+      source: "default",
+      sourceDetail: BY_DEFAULT,
     });
     expect(resolveLoopSettings(remainder, {}).enabled).toBe(false);
   });
@@ -142,6 +83,22 @@ describe("resolveLoopSettings", () => {
     expect(resolveLoopSettings(remainder, { REMAINDER_EXPIRY_ENABLED: "true" }).enabled).toBe(true);
   });
 
+  test("a loop is live only when its own execute flag is exactly true or 1", () => {
+    const mode = (env: Record<string, string>) => resolveLoopSettings(lifecycle, env).mode;
+    expect(mode({ PACKAGE_LIFECYCLE_EXECUTE: "true" })).toBe("live");
+    expect(mode({ PACKAGE_LIFECYCLE_EXECUTE: "1" })).toBe("live");
+    for (const ignored of ["TRUE", "yes", "0", "false", ""]) {
+      expect(mode({ PACKAGE_LIFECYCLE_EXECUTE: ignored })).toBe("dry-run");
+    }
+    expect(mode({ REMAINDER_EXPIRY_EXECUTE: "true" })).toBe("dry-run");
+  });
+
+  test("a loop with no execute flag writes whenever it runs", () => {
+    const writer = { name: "writer", envPrefix: "WRITER", defaultIntervalMs: ONE_DAY_MS };
+    expect(resolveLoopSettings(writer, { WRITER_ENABLED: "true" }).mode).toBe("live");
+    expect(resolveLoopSettings(writer, {}).mode).toBe("off");
+  });
+
   test("the interval variable overrides the default, and a malformed one throws", () => {
     expect(
       resolveLoopSettings(lifecycle, { PACKAGE_LIFECYCLE_INTERVAL_MS: "60000" }).intervalMs
@@ -149,29 +106,6 @@ describe("resolveLoopSettings", () => {
     expect(() => resolveLoopSettings(lifecycle, { PACKAGE_LIFECYCLE_INTERVAL_MS: "soon" })).toThrow(
       "PACKAGE_LIFECYCLE_INTERVAL_MS must be a positive integer"
     );
-  });
-});
-
-describe("resolveLoopMode", () => {
-  const lifecycle = { executeFlag: "PACKAGE_LIFECYCLE_EXECUTE" };
-
-  test("a loop with an execute flag is dry-run until the flag is exactly true or 1", () => {
-    expect(resolveLoopMode(lifecycle, {})).toBe("dry-run");
-    expect(resolveLoopMode(lifecycle, { PACKAGE_LIFECYCLE_EXECUTE: "true" })).toBe("execute");
-    expect(resolveLoopMode(lifecycle, { PACKAGE_LIFECYCLE_EXECUTE: "1" })).toBe("execute");
-    // The ticks read the flag strictly; a value they would ignore is still dry-run.
-    for (const ignored of ["TRUE", "yes", "0", "false", ""]) {
-      expect(resolveLoopMode(lifecycle, { PACKAGE_LIFECYCLE_EXECUTE: ignored })).toBe("dry-run");
-    }
-  });
-
-  test("another loop's flag does not change this loop's mode", () => {
-    expect(resolveLoopMode(lifecycle, { REMAINDER_EXPIRY_EXECUTE: "true" })).toBe("dry-run");
-  });
-
-  test("a loop with no dry-run mode is always execute", () => {
-    expect(resolveLoopMode({ executeFlag: null }, {})).toBe("execute");
-    expect(resolveLoopMode({}, {})).toBe("execute");
   });
 });
 
@@ -321,8 +255,8 @@ describe("createOpsLoopHost", () => {
 
     expect(host.health().map((loop) => [loop.name, loop.mode])).toEqual([
       [ADOPTION, "dry-run"],
-      [REMAINDER, "dry-run"],
-      [LIFECYCLE, "execute"],
+      [REMAINDER, "off"],
+      [LIFECYCLE, "live"],
     ]);
   });
 
@@ -340,6 +274,8 @@ describe("createOpsLoopHost", () => {
         name: ADOPTION,
         enabled: true,
         mode: "dry-run",
+        source: "default",
+        sourceDetail: BY_DEFAULT,
         scheduled: true,
         isRunning: false,
         intervalMs: ONE_DAY_MS,
@@ -352,7 +288,9 @@ describe("createOpsLoopHost", () => {
       {
         name: REMAINDER,
         enabled: false,
-        mode: "dry-run",
+        mode: "off",
+        source: "default",
+        sourceDetail: BY_DEFAULT,
         scheduled: false,
         isRunning: false,
         intervalMs: ONE_DAY_MS,
@@ -366,6 +304,8 @@ describe("createOpsLoopHost", () => {
         name: LIFECYCLE,
         enabled: true,
         mode: "dry-run",
+        source: "default",
+        sourceDetail: BY_DEFAULT,
         scheduled: true,
         isRunning: false,
         intervalMs: FIFTEEN_MINUTES_MS,
@@ -458,6 +398,47 @@ describe("createOpsLoopHost", () => {
     expect(Math.min(...gaps)).toBeGreaterThanOrEqual(FIFTEEN_MINUTES_MS - DUE_CHECK_INTERVAL_MS);
   });
 
+  test("a pending spec read holds only the adoption loop across its next due time", async () => {
+    const h = harness();
+    const reading = Promise.withResolvers<void>();
+    const spec = Promise.withResolvers<string>();
+    const definitions = h.options.definitions.map((definition) =>
+      definition.name === ADOPTION
+        ? {
+            ...definition,
+            tick: async () => {
+              h.ticks.push(ADOPTION);
+              reading.resolve();
+              await spec.promise;
+            },
+          }
+        : definition
+    );
+    const host = createOpsLoopHost({ ...h.options, definitions });
+    const pending = host.attempt(ADOPTION);
+    await reading.promise;
+    h.clock.nowMs += ONE_DAY_MS + 1;
+
+    try {
+      await host.attempt(ADOPTION);
+      expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
+      expect(h.ticks).toEqual([ADOPTION, LIFECYCLE]);
+      expect(
+        host
+          .health()
+          .filter((entry) => entry.isRunning)
+          .map((entry) => entry.name)
+      ).toEqual([ADOPTION]);
+    } finally {
+      spec.resolve("read complete");
+    }
+
+    expect(await pending).toEqual({ ok: true });
+    h.clock.nowMs += ONE_DAY_MS + 1;
+    await host.attempt(ADOPTION);
+    expect(h.ticks).toEqual([ADOPTION, LIFECYCLE, ADOPTION]);
+  });
+
   test("an aborted tick is counted at once and holds the loop until its work settles", async () => {
     let release: () => void = () => {};
     const h = harness();
@@ -546,6 +527,11 @@ describe("createOpsLoopHost", () => {
 
   test("real interval sweeper: a never-settling tick holds the loop to the ceiling, then it ticks again", async () => {
     const tickTimeoutMs = 30;
+    const ceilingMs = tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER;
+    // The sweeper and the host are real and read the same clock, which the test moves.
+    const time = createVirtualTime();
+    const now = () => START_MS + time.nowMs();
+    const sweeperTime = { timers: time.timers, guardNowMs: now, watchdogNowMs: now };
     const callTimesMs: number[] = [];
     const saved: { state: PersistedState } = { state: {} };
     const host = createOpsLoopHost({
@@ -565,7 +551,8 @@ describe("createOpsLoopHost", () => {
         },
       ],
       buildContainer: async () => container,
-      schedule: createIntervalSweeper,
+      schedule: (options) => createIntervalSweeper({ ...options, ...sweeperTime }),
+      now,
       env: {},
       stateStore: {
         load: () => structuredClone(saved.state),
@@ -577,19 +564,13 @@ describe("createOpsLoopHost", () => {
       tickTimeoutMs,
     });
     try {
-      // Up to five seconds of 10ms waits.
-      for (let waits = 0; callTimesMs.length < 2 && waits < 500; waits++) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      // Let the second tick's bookkeeping finish.
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(callTimesMs.length).toBeGreaterThanOrEqual(2);
-      // The loop was due again 40ms after the first start; it was held for the
-      // whole ceiling instead, because the first tick's work never settled.
-      const [firstMs = 0, secondMs = 0] = callTimesMs;
-      expect(secondMs - firstMs).toBeGreaterThanOrEqual(
-        tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER
-      );
+      // The loop is due again 40ms after the first start; it is held for the
+      // whole ceiling instead, because the first tick's work never settles.
+      await time.advanceBy(ceilingMs);
+      expect(callTimesMs).toEqual([START_MS]);
+      // The next 10ms check is the first one past the ceiling.
+      await time.advanceBy(10);
+      expect(callTimesMs).toEqual([START_MS, START_MS + ceilingMs + 10]);
       const health = host.health()[0];
       expect(health?.errorCount).toBe(1);
       expect(health?.lastRunAt).not.toBeNull();
@@ -1315,6 +1296,19 @@ describe("exclusive file store", () => {
 });
 
 describe("required package lifecycle state", () => {
+  // The transfer runs one job only. The cluster since runs more, and says for each job what it
+  // does, so that a new default job does not start there unnoticed.
+  test("a transfer switches every other default job off, and the chart sets each", async () => {
+    const chartFile = `${import.meta.dir}/../../../deploy/minikube/chart.ts`;
+    const chart = await Bun.file(chartFile).text();
+    const instructions = await Bun.file(`${import.meta.dir}/README.md`).text();
+    for (const prefix of LOCAL_DEFAULT_ENABLED_PREFIXES) {
+      if (prefix === LIFECYCLE_PREFIX) continue;
+      expect(chart).toMatch(new RegExp(`${prefix}_ENABLED: "(true|false)"`));
+      expect(instructions).toContain(`${prefix}_ENABLED=false`);
+    }
+  });
+
   const path = "/state/ops/loops.json";
   const start = new Date(START_MS).toISOString();
   const record = { lastStartedAt: start, startedByPid: 1, lastRunAt: start, lastErrorAt: null };

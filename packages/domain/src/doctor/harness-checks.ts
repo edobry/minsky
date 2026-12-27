@@ -5,7 +5,15 @@
  */
 
 import * as path from "path";
+import { readDeclaredCompileTargets } from "../compile/declared-targets";
+import { ruleTsPath } from "../compile/rule-sources";
+import {
+  MONOLITHIC_TARGET_OUTPUTS,
+  readMonolithicOwnership,
+} from "../compile/monolithic-ownership";
+import { RULE_SOURCE_DIR } from "../rules/types";
 import { getErrorMessage } from "../errors/index";
+import { parseJsonText } from "../configuration/parse-config-text";
 import type { AgentHarness } from "../runtime/harness-detection";
 import {
   BASELINE_INSTALL_FILES,
@@ -13,6 +21,7 @@ import {
   buildBaselineRegistration,
   findMissingBaselineRegistration,
 } from "../setup/hook-provisioning";
+import { GENERATE_COMMAND } from "../rules/rule-bundles";
 import {
   PROJECT_CHECKS,
   type CompileCheckSummary,
@@ -25,6 +34,19 @@ import {
 const HARNESS_OUTPUT_DIRS: Record<string, string[]> = {
   "claude-code": [".claude/rules", ".claude/skills"],
   cursor: [".cursor/rules"],
+};
+
+/**
+ * The folder a compile target writes, and the source folder it writes it from. With a rule file
+ * (`suffix`) or a skill in the source folder the compile creates the output folder: `claude-rules` makes its folder on
+ * every run, also when no rule is tied to a path; the other two make theirs with the first file.
+ * So the folder being absent then is never the state a compile leaves, whichever harness is
+ * recorded, and a folder whose target the compile does not run here is not expected at all.
+ */
+const TARGET_OUTPUT_DIRS: Record<string, { dir: string; source: string; suffix?: string }> = {
+  "claude-rules": { dir: ".claude/rules", source: ".minsky/rules", suffix: ".mdc" },
+  "claude-skills": { dir: ".claude/skills", source: ".minsky/skills" },
+  "cursor-rules-ts": { dir: ".cursor/rules", source: ".minsky/rules", suffix: ".mdc" },
 };
 
 export function harnessCheck(
@@ -99,6 +121,103 @@ export function harnessCheck(
   };
 }
 
+/**
+ * The output folders the compile would have written here and that are not there: the folder of
+ * each target the compile runs in this project whose source folder holds a file. A source folder
+ * that cannot be listed says nothing about its outputs.
+ */
+function absentOutputFolders(
+  workspacePath: string,
+  summary: CompileCheckSummary,
+  deps: Deps
+): Array<{ target: string; dir: string; source: string }> {
+  const at = (dir: string): string => path.join(workspacePath, dir);
+  const holdsSource = (dir: string, suffix = ""): boolean => {
+    try {
+      return deps.pathExists(at(dir)) && deps.listDir(at(dir)).some((n) => n.endsWith(suffix));
+    } catch {
+      // intentional-swallow: an unlistable source folder is not evidence of a missing output
+      return false;
+    }
+  };
+  return summary.targets.flatMap(({ target }) => {
+    const output = TARGET_OUTPUT_DIRS[target];
+    if (!output || deps.pathExists(at(output.dir))) return [];
+    if (!holdsSource(output.source, output.suffix)) return [];
+    return [{ target, dir: output.dir, source: output.source }];
+  });
+}
+
+const CODEX_TARGET = "agents.md";
+const CODEX_OUTPUT = MONOLITHIC_TARGET_OUTPUTS[CODEX_TARGET];
+
+type CodexIssue = Pick<ProjectDoctorDiagnostic, "status" | "message" | "suggestion">;
+
+/**
+ * A clean compile only vouches for the selected targets. Codex reads the project's AGENTS.md,
+ * so a clean skills or Cursor target cannot establish that the installed rules reached Codex.
+ * Use the same ownership and committed-target readers as compile in the named workspace.
+ */
+async function codexRulesIssue(
+  workspacePath: string,
+  summary: CompileCheckSummary,
+  deps: Deps
+): Promise<CodexIssue | undefined> {
+  const source = path.join(workspacePath, RULE_SOURCE_DIR);
+  const fs = { readFile: async (p: string) => deps.readTextFile(p) };
+  const target = summary.targets.find((t) => t.target === CODEX_TARGET);
+  try {
+    if (!deps.pathExists(source)) return;
+    // Match the compiler's two source layouts without importing any project code.
+    const hasRules = deps
+      .listDir(source)
+      .some((name) => name.endsWith(".mdc") || deps.pathExists(ruleTsPath(workspacePath, name)));
+    if (!hasRules) return;
+    const owner = await readMonolithicOwnership(path.join(workspacePath, CODEX_OUTPUT), fs);
+    if (owner === "unreadable") {
+      return {
+        status: "error",
+        message: `${CODEX_OUTPUT} could not be read. Codex rule delivery could not be verified.`,
+        suggestion: `Check read access to ${CODEX_OUTPUT} and rerun config doctor.`,
+      };
+    }
+    if (owner === "generated" && target && !target.stale) return;
+
+    // A target omitted from both lists may have been left out by the project itself.
+    const gated = summary.gatedOut.some((g) => g.target === CODEX_TARGET);
+    const declared =
+      target || gated ? undefined : await readDeclaredCompileTargets(workspacePath, fs);
+    const exclusion =
+      declared && !declared.includes(CODEX_TARGET)
+        ? `The project's compile.targets list excludes ${CODEX_TARGET}. `
+        : "";
+    if (owner === "foreign") {
+      return {
+        status: "warning",
+        message: `${exclusion}${CODEX_OUTPUT} is project-owned. Its Codex rules are unverified.`,
+        suggestion: `Keep ${CODEX_OUTPUT} and review it against the rules in ${RULE_SOURCE_DIR}.`,
+      };
+    }
+
+    const state = owner === "absent" ? "missing" : target ? "stale" : "not checked";
+    const command = target ? GENERATE_COMMAND : `${GENERATE_COMMAND} --target ${CODEX_TARGET}`;
+    return {
+      status: exclusion || state === "not checked" ? "warning" : "error",
+      message: `${exclusion}${CODEX_OUTPUT} is ${state}. Codex reads the project's rules here.`,
+      suggestion: exclusion
+        ? `Review compile.targets if you want Minsky to manage ${CODEX_OUTPUT}.`
+        : `Run \`${command}\` in the project.`,
+    };
+  } catch {
+    // intentional-swallow: a parser error can quote private project configuration.
+    return {
+      status: "error",
+      message: `Could not verify the project's Codex rule sources and targets for ${CODEX_OUTPUT}.`,
+      suggestion: `Check access to ${RULE_SOURCE_DIR} and the project's compile.targets setting.`,
+    };
+  }
+}
+
 export async function compiledCheck(
   input: ProjectDoctorInput,
   deps: Deps,
@@ -128,6 +247,21 @@ export async function compiledCheck(
       ? ` The caller's harness "${callerHarness}" has no compiled outputs here (${dirs.join(", ")} absent) — nothing it loads is reachable.`
       : "";
   };
+  if (recorded === "codex") {
+    const issue = await codexRulesIssue(input.workspacePath, summary, deps);
+    if (issue) {
+      const others = stale.filter((target) => target !== CODEX_TARGET);
+      const staleNote = others.length ? ` Also stale or missing: ${others.join(", ")}.` : "";
+      const callerNote = callerOutputsNote();
+      return {
+        ...issue,
+        check,
+        scope: "project",
+        status: stale.length > 0 || callerNote ? "error" : issue.status,
+        message: `${issue.message}${staleNote}${callerNote}`,
+      };
+    }
+  }
   if (stale.length > 0) {
     return {
       check,
@@ -138,6 +272,26 @@ export async function compiledCheck(
     };
   }
   const gated = summary.gatedOut.filter((g) => g.kind === "harness").map((g) => g.target);
+  // With no harness mismatch and with no harness recorded too: the compile check can report
+  // "in sync" for a checkout that lacks a folder the compile would write, and that is not a
+  // state to pass in silence. Decided from the targets the compile runs here, not the harness.
+  const absent = absentOutputFolders(input.workspacePath, summary, deps);
+  if (!callerOutputsNote() && absent.length > 0) {
+    return {
+      check,
+      status: "warning",
+      scope: "project",
+      message:
+        `The compile check reports no stale target (${summary.targets
+          .map((t) => t.target)
+          .join(", ")}), yet ${absent.length === 1 ? "a folder" : "folders"} the compile writes ` +
+        `${absent.length === 1 ? "is" : "are"} absent: ${absent
+          .map((a) => `${a.dir} (target ${a.target}, from ${a.source})`)
+          .join("; ")}. What ${absent.length === 1 ? "it carries" : "they carry"} is not ` +
+        `reachable until \`${GENERATE_COMMAND}\` has written ${absent.length === 1 ? "it" : "them"}.`,
+      suggestion: `Run \`${GENERATE_COMMAND}\` in the project.`,
+    };
+  }
   return {
     check,
     status: harnessMismatch && callerOutputsNote() ? "error" : "pass",
@@ -174,7 +328,7 @@ export function hooksCheck(
   let hooks: unknown = undefined;
   if (settingsPath) {
     try {
-      hooks = (JSON.parse(deps.readTextFile(settingsPath)) as { hooks?: unknown }).hooks;
+      hooks = (parseJsonText(deps.readTextFile(settingsPath)) as { hooks?: unknown }).hooks;
     } catch (error) {
       return {
         check,

@@ -7,9 +7,18 @@
  * `initializeProject`: whether a remote was readable (`readOriginRemote`'s
  * contract) and whether it is GitHub (`isGitHubRemoteUrl`), which together are
  * exactly the condition `init.ts` evaluates.
+ *
+ * The reader's own edge (mt#5745) is checked against real `git` in a throwaway
+ * repository, because it shells out and takes no injected runner.
  */
+/* eslint-disable custom/no-real-fs-in-tests -- File-scoped: `readOriginRemote` runs real git, so its cases need a real repository on disk. */
 
 import { describe, test, expect } from "bun:test";
+import { execFileSync } from "child_process";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { readOriginRemote } from "./git-remote";
 import { isGitHubRemoteUrl } from "../session/repository-backend-detection";
 
 /**
@@ -45,5 +54,38 @@ describe("mt#5015 SC2 — when init warns about a non-GitHub remote", () => {
     // being unavailable alike. None of those is a misconfiguration to warn about
     // — `session start` states the requirement when it becomes relevant.
     expect(initWouldWarn(null)).toBe(false);
+  });
+});
+
+/**
+ * `readOriginRemote` against a fresh repository whose `origin` URL is `url`.
+ *
+ * `GIT_DIR` and its relatives override `-C`, and a git hook can leave them set.
+ * They are removed for the duration, so that neither the setup nor the read can
+ * reach the repository they name.
+ */
+function originReadFor(url: string): string | null {
+  const inherited = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG"].flatMap((name) => {
+    const value = process.env[name];
+    delete process.env[name];
+    return value === undefined ? [] : [[name, value] as const];
+  });
+  const dir = mkdtempSync(join(tmpdir(), "minsky-origin-"));
+  const git = (args: string[]) =>
+    execFileSync("git", args, { env: { ...process.env }, stdio: "ignore", timeout: 5000 });
+  try {
+    git(["init", "--quiet", dir]);
+    git(["-C", dir, "config", "remote.origin.url", url]);
+    return readOriginRemote(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    for (const [name, value] of inherited) process.env[name] = value;
+  }
+}
+
+describe("readOriginRemote (mt#5745)", () => {
+  test("answers null for a blank URL, and keeps a one-character one", () => {
+    expect(originReadFor(" ")).toBeNull();
+    expect(originReadFor("x")).toBe("x");
   });
 });

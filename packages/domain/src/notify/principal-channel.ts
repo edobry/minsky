@@ -45,6 +45,7 @@ import {
   type FetchFn,
   type ThreadFallbackSendResult,
 } from "./telegram-transport";
+import type { PulumiConfigRun } from "../credentials/providers/telegram";
 import { getLoggableErrorSummary } from "../errors/index";
 
 /** Pulumi stack-config key holding the principal's chat id (plain, not secret). */
@@ -412,69 +413,44 @@ async function readPulumiChatId(deps: PrincipalChannelResolveDeps): Promise<Cred
  * final, a failure is retryable.
  */
 async function readPulumiPlainFromStack(key: string): Promise<string | null> {
-  {
-    const { resolveInfraDir } = await import("../credentials/providers/telegram");
-    const infraDir = resolveInfraDir();
-    // A missing infra dir is a real ABSENCE, not a failure: there is no Pulumi
-    // project here to read from, and retrying cannot change that.
-    if (!infraDir) return null;
-    // `config get` on a PLAIN key decrypts nothing and returns no secret; the
-    // chat id is an operator identifier, not a credential.
-    const proc = Bun.spawnSync(
-      ["pulumi", "-C", infraDir, "config", "get", TELEGRAM_CHAT_ID_PULUMI_KEY],
-      {
-        stdout: "pipe",
-        stderr: "pipe",
-        env: {
-          ...process.env,
-          PULUMI_CONFIG_PASSPHRASE: process.env["PULUMI_CONFIG_PASSPHRASE"] ?? "",
-        },
-        timeout: 5000,
-      }
-    );
-    if (proc.exitCode !== 0) {
-      // Pulumi exits non-zero BOTH for "this key is not set" and for "I could
-      // not reach the backend." Only the first is an absence; the second is a
-      // failure that a retry can clear, so they must not collapse (mt#3608).
-      // WHICH one it is comes from a structural key-presence read, not from
-      // Pulumi's error prose (mt#3698) — one extra spawn, and only on a path
-      // that has already failed.
-      const stderr = proc.stderr.toString().trim();
-      const probe = Bun.spawnSync(["pulumi", "-C", infraDir, "config", "--json"], {
-        stdout: "pipe",
-        stderr: "pipe",
-        env: {
-          ...process.env,
-          PULUMI_CONFIG_PASSPHRASE: process.env["PULUMI_CONFIG_PASSPHRASE"] ?? "",
-        },
-        timeout: 5000,
-      });
-      // `config --json` without `--show-secrets` lists keys and leaves secret
-      // values encrypted, so this never decrypts anything and never needs the
-      // passphrase to succeed (verified against the live stack, mt#3698).
-      const keyPresent =
-        probe.exitCode === 0 ? isPulumiConfigKeySet(probe.stdout.toString(), key) : null;
-      const classified = classifyPulumiConfigGetFailure(proc.exitCode, stderr, keyPresent);
-      // The absence-vs-failure CLASSIFICATION is unchanged and still lives in
-      // the exported, separately-tested helper. Only the carrier changes: an
-      // absence becomes `null`, a failure becomes a throw.
-      //
-      // NO DIAGNOSTIC DETAIL IS LOST, and that is checkable rather than
-      // asserted (PR #3168 R1): the helper's error is exactly
-      // `"chat-id read failed: " + (stderr || "exit " + exitCode)`, and the
-      // caller `readPulumiChatId` re-adds that same prefix to whatever this
-      // throws. Throwing `classified.error` would therefore emit the prefix
-      // TWICE; throwing the bare reason reproduces the helper's string
-      // character-for-character. Both operands are read from the same `proc`,
-      // so the two cannot drift apart.
-      if (classified.ok) return classified.value;
-      throw new Error(stderr || `exit ${proc.exitCode ?? "unknown"}`);
-    }
-    return proc.stdout.toString().trim() || null;
-  }
-  // A spawn failure (binary missing, timeout, DNS) is never an absence — it
-  // propagates as a throw, which `readPulumiChatId` renders as a retryable
-  // read failure.
+  const { resolveInfraDir, runPulumiConfig } = await import("../credentials/providers/telegram");
+  return readPlainPulumiValue(key, resolveInfraDir(), runPulumiConfig);
+}
+
+/**
+ * The read itself, with the `pulumi` run passed in. A run that could not start or was cut off is
+ * never an absence: it rejects, which `readPulumiChatId` renders as a retryable read failure.
+ */
+export async function readPlainPulumiValue(
+  key: string,
+  infraDir: string | null,
+  run: PulumiConfigRun
+): Promise<string | null> {
+  // A missing infra dir is a real ABSENCE, not a failure: there is no Pulumi
+  // project here to read from, and retrying cannot change that.
+  if (!infraDir) return null;
+  // `config get` on a PLAIN key decrypts nothing and returns no secret; the
+  // chat id is an operator identifier, not a credential.
+  const { exitCode, stdout, stderr } = await run(infraDir, ["get", key]);
+  if (exitCode === 0) return stdout.trim() || null;
+  // Pulumi exits non-zero BOTH for "this key is not set" and for "I could
+  // not reach the backend." Only the first is an absence; the second is a
+  // failure that a retry can clear, so they must not collapse (mt#3608).
+  // WHICH one it is comes from a structural key-presence read, not from
+  // Pulumi's error prose (mt#3698) — one extra run, and only on a path
+  // that has already failed.
+  //
+  // `config --json` without `--show-secrets` lists keys and leaves secret
+  // values encrypted, so this never decrypts anything and never needs the
+  // passphrase to succeed (verified against the live stack, mt#3698).
+  const probe = await run(infraDir, ["--json"]);
+  const keyPresent = probe.exitCode === 0 ? isPulumiConfigKeySet(probe.stdout, key) : null;
+  const reason = stderr.trim();
+  const classified = classifyPulumiConfigGetFailure(exitCode, reason, keyPresent);
+  if (classified.ok) return classified.value;
+  // The bare reason: the caller `readPulumiChatId` adds the same prefix that
+  // `classified.error` already carries.
+  throw new Error(reason || `exit ${exitCode ?? "unknown"}`);
 }
 
 function nonEmpty(value: string | null | undefined): string | undefined {
@@ -504,6 +480,11 @@ export interface NotifyPrincipalOptions {
    * (topic creation is Phase 3, mt#3508).
    */
   taskId?: string;
+  /**
+   * Deliver without a sound (mt#6091): the message arrives and waits. Absent or
+   * false sends the same request as before this field existed.
+   */
+  silent?: boolean;
   /**
    * REQUIRED (ADR-026 tier 2, mt#3609). Production callers pass
    * {@link createRealPrincipalChannelDeps}; tests pass fakes. There is no
@@ -563,6 +544,7 @@ export async function notifyPrincipal(
     text,
     ...(opts.replyToMessageId === undefined ? {} : { replyToMessageId: opts.replyToMessageId }),
     ...(topic === null ? {} : { messageThreadId: topic.messageThreadId }),
+    ...(opts.silent === true ? { disableNotification: true } : {}),
     fetchFn: deps.fetchFn,
     ...(markTopicDead
       ? { onThreadNotFound: (threadId: number) => markTopicDead(chatId, threadId) }

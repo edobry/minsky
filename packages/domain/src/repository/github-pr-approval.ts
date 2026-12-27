@@ -314,7 +314,7 @@ export async function getPullRequestApprovalStatus(
 
     // Get PR details and ALL reviews (paginated to avoid the ~30 default cap).
     // listReviews without pagination silently drops reviews beyond the first page;
-    // a minsky-reviewer[bot] review on page 2+ would be missed by the waiver gate.
+    // a minsky-reviewer[bot] review on page 2+ would be missed by the merge gate.
     const [prResponse, reviews] = await Promise.all([
       octokit.rest.pulls.get({
         owner: gh.owner,

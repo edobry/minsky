@@ -2,6 +2,7 @@ import {
   POSTGRES_REQUIRE_SYNC_COMMIT_ENV,
   isSyncCommitRequired,
 } from "../persistence/postgres-sync-commit";
+import { directPostgresOptions } from "../persistence/postgres-socket";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import {
@@ -14,13 +15,18 @@ import { createPostgresHistoryStore } from "./postgres-history-store";
 
 // Supply a numeric host and explicit port to postgres.js. Never let a second
 // URL parser, multi-host syntax or PGHOST change the validated destination.
-export function localHistoryOptions(connectionString: string, deps?: PostgresTlsDeps) {
+export function localHistoryOptions(
+  connectionString: string,
+  deps?: PostgresTlsDeps,
+  purpose: "runtime" | "migration" = "runtime"
+) {
+  const options = purpose === "migration" ? {} : directPostgresOptions(5);
   const tls = resolvePostgresTlsConnection(connectionString, deps);
   if (tls) {
     if (tls.host !== "localhost" && tls.host !== "127.0.0.1") {
       throw new Error("invalid-local-target");
     }
-    return { ...tls, host: "127.0.0.1" };
+    return { ...options, ...tls, host: "127.0.0.1" };
   }
   try {
     const url = new URL(connectionString);
@@ -34,6 +40,7 @@ export function localHistoryOptions(connectionString: string, deps?: PostgresTls
       url.port !== "0"
     ) {
       return {
+        ...options,
         host,
         port: Number(url.port || 5432),
         database: decodeURIComponent(url.pathname.slice(1)),

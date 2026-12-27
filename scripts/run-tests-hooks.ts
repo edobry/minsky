@@ -11,18 +11,28 @@
  *   bun run test:hooks                    the whole suite
  *   bun run test:hooks post-merge-pull    only files whose path contains this text
  *   bun run test:hooks --shards=2         the whole suite in two processes
+ *   bun run test:hooks --part=1/2         the first of two parts, which CI gives to two machines
  *
  * Other flags go to `bun test`. Except for `-t <name>`, write a value as `--flag=value`.
  * The grouping depends only on the files and on scripts/ci/test-shard-weights.json, so
  * `--shards=N` with the N of a CI step gives the same groups as that step.
  */
+import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
 import { cpus } from "node:os";
 import { relative } from "node:path";
 import ciWeights from "./ci/test-shard-weights.json";
-import { binPackFiles, runShardedSuite, type DurationCache } from "./run-tests-main-sharded";
+import {
+  binPackFiles,
+  filesOfPart,
+  runShardedSuite,
+  takePart,
+  type DurationCache,
+} from "./run-tests-main-sharded";
 
 /** A folder whose tests run in processes of their own. */
 export interface FolderSuite {
+  /** What CI calls it when it runs in parts. */
+  name: string;
   /** The script that runs it, for messages. */
   script: string;
   dir: string;
@@ -30,23 +40,21 @@ export interface FolderSuite {
   preloads: string[];
   /** Patterns of files to leave out. A list, also an empty one, replaces the one in bunfig.toml. */
   ignore?: string[];
-  /** Files that must share a process, in the order in which they must load. */
+  /**
+   * Files that must share a process, so that they never run at the same time. Inside the process
+   * bun runs them in a random order, like all its files: they may not rely on which comes first.
+   */
   runTogether: string[][];
 }
 
 export const HOOKS_DIR = ".minsky/hooks";
 
 export const HOOK_SUITE: FolderSuite = {
+  name: "hooks",
   script: "run-tests-hooks.ts",
   dir: HOOKS_DIR,
   preloads: ["./tests/setup.ts"],
-  runTogether: [
-    // Both run every guard's canary, and some canaries keep state under one fixed name in
-    // ~/.local/state/minsky/turn-end-scan and /tmp.
-    ["canary-runner", "guard-feedback-shape"],
-    // The second imports the first, and in a process of its own would run the first one's tests too.
-    ["self-containment", "hook-module-inventory"],
-  ].map((names) => names.map((name) => `${HOOKS_DIR}/${name}.test.ts`)),
+  runTogether: [],
 };
 
 /** The names that `bun test <directory>` takes for test files. */
@@ -64,12 +72,13 @@ export function discoverTests({ dir, ignore = [] }: FolderSuite): string[] {
 }
 
 export function parseSuiteArgs(args: readonly string[]) {
+  const { part, rest } = takePart(args);
   const selectors: string[] = [];
   const testArgs: string[] = [];
   let shards = DEFAULT_SHARDS;
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i] ?? "";
-    if (arg === "-t") testArgs.push(arg, args[++i] ?? "");
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i] ?? "";
+    if (arg === "-t") testArgs.push(arg, rest[++i] ?? "");
     else if (arg.startsWith("--shards=")) shards = Number(arg.slice("--shards=".length));
     else if (arg.startsWith("-")) testArgs.push(arg);
     else selectors.push(arg);
@@ -77,7 +86,7 @@ export function parseSuiteArgs(args: readonly string[]) {
   if (!Number.isInteger(shards) || shards < 1) {
     throw new Error("--shards must be a positive integer");
   }
-  return { selectors, shards, testArgs };
+  return { selectors, shards, part, testArgs };
 }
 
 /** The files that at least one selector names, or all of them without a selector. */
@@ -121,20 +130,37 @@ export function planProcesses(
 
 /** Runs the suite, or the files of it that `args` select. Returns the exit code. */
 export async function runFolderSuite(suite: FolderSuite, args: readonly string[]): Promise<number> {
-  const { selectors, shards, testArgs } = parseSuiteArgs(args);
+  const { selectors, shards, part, testArgs } = parseSuiteArgs(args);
   const files = selectFiles(suite.dir, discoverTests(suite), selectors);
+  const plan = part && planProcesses(files, suite.runTogether, part.count);
+  const own = part && plan ? filesOfPart(plan, part) : files;
   return runShardedSuite({
     script: suite.script,
     shardCountOption: "--shards=N",
     files,
-    shards: planProcesses(files, suite.runTogether, shards),
+    shards: planProcesses(own, suite.runTogether, shards),
+    part: part && plan && { suite: suite.name, index: part.index, plan },
+    outputPath: process.env.GITHUB_OUTPUT,
     testArgs: [
       ...suite.preloads.flatMap((path) => ["--preload", path]),
       `--timeout=${CASE_TIMEOUT_MS}`,
       ...(suite.ignore ?? []).map((pattern) => `--path-ignore-patterns=${pattern}`),
       ...testArgs,
     ],
+    // The weights are checked in, so the split follows from the files and the two numbers alone.
+    repeat: {
+      command: [
+        "bun",
+        `scripts/${suite.script}`,
+        ...args.filter((arg) => !arg.startsWith("--shards=")),
+        `--shards=${shards}`,
+      ],
+      exactSplit: true,
+    },
   });
 }
 
-if (import.meta.main) process.exit(await runFolderSuite(HOOK_SUITE, process.argv.slice(2)));
+if (import.meta.main) {
+  enableSynchronousStdout();
+  process.exit(await runFolderSuite(HOOK_SUITE, process.argv.slice(2)));
+}

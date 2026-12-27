@@ -1682,10 +1682,13 @@ describe("composeAdditionalContext (mt#3394)", () => {
       .slice(0, 5);
     expect(topFiveConditional).toHaveLength(5);
 
+    const placeOf = (name: string) =>
+      annotated.find((r) => r.name === name)?.contextPriority ?? DEFAULT_CONTEXT_PRIORITY;
+
     const fragments = [
-      ...alwaysOnNames.map((name) => frag(name, 10, "x".repeat(size(name)))),
+      ...alwaysOnNames.map((name) => frag(name, placeOf(name), "x".repeat(size(name)))),
       ...topFiveConditional.map((r) =>
-        frag(r.name, 0, "x".repeat(r.attentionCost?.denialMessageSizeChars ?? 0))
+        frag(r.name, placeOf(r.name), "x".repeat(r.attentionCost?.denialMessageSizeChars ?? 0))
       ),
     ];
     const out = composeAdditionalContext(fragments, MERGED_CONTEXT_BUDGET_CHARS);

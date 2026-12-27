@@ -40,12 +40,13 @@ def note_workspace(w, claude, sid):
         require(doc.stat().st_size <= client.CODEX_DOC_MAX_BYTES, "Codex document would be truncated")
 
 
-def options(binary, w, env, claude, model, effort, url, mcp, dev, contained=False, metrics=None):
+def options(binary, w, env, claude, model, effort, url, mcp, dev, contained=False, metrics=None, *, reads=None):
     """The client's command line. Writes its settings and synthetic credentials into `env` and its config folder.
 
     contained: the container is the boundary, so both arms get the client's normal tools with a full shell and
     without web tools, and Codex runs hooks only through registered hashes (paired_client_trust.py).
     metrics: where Codex sends its own counts of hook calls, in both arms (paired_client_reports.py)."""
+    require(reads is None or (mcp and not contained), "memory requires a private host MCP relay")
     # Synthetic credentials never refer to any account, and are not shared across trials.
     key = "offline-" + secrets.token_hex(16)
     if claude:
@@ -56,7 +57,8 @@ def options(binary, w, env, claude, model, effort, url, mcp, dev, contained=Fals
         if dev:
             tools.append("Bash(./dev:*)")
         if mcp:
-            tools.extend("mcp__minsky__" + tool for tool in TOOLS)
+            names = TOOLS if reads is None else TOOLS + reads.tools
+            tools.extend("mcp__minsky__" + tool for tool in names)
         policy = ["--disallowedTools", *NO_WEB] if contained else ["--allowedTools", *tools]
         return [binary, "-p", "--model", model, "--effort", effort, "--setting-sources", "project",
                 "--verbose", "--include-hook-events", "--output-format", "stream-json",

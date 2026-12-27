@@ -237,11 +237,21 @@ export interface ReviewPrecondition {
   prNumber: number;
   headSha: string;
   /** Present only after the corresponding operator override passed its own validation. */
-  exception?: { kind: "forceBypass"; reviewIds: string[] } | { kind: "acceptStaleReviewerSilence" };
+  exception?: { kind: "forceBypass"; reviewIds: string[] };
+}
+
+/** What a merge would bring together: a pull request's head commit and its base branch, as of now. */
+export interface MergeTarget {
+  baseRef: string;
+  /** The newest commit of the base branch. */
+  baseSha: string;
+  headSha: string;
 }
 
 export interface MergePROptions {
   reviewPrecondition?: ReviewPrecondition;
+  /** Merge exactly this head commit. If the pull request has another one by then, merge nothing. */
+  headSha?: string;
   /** Authorship tier from provenance — used to select the correct token and build trailers. */
   authorshipTier?: import("../provenance/types").AuthorshipTier;
   /** Git trailers string to append to the merge commit message (e.g. built by buildMergeTrailers). */
@@ -267,6 +277,8 @@ export interface PullRequestOperations {
     session?: string,
     options?: MergePROptions
   ): Promise<MergeInfo>;
+  /** Optional: a backend that cannot tell gets merges without a check of the combination. */
+  getMergeTarget?(prNumber: number): Promise<MergeTarget>;
   get(options: { prIdentifier?: string | number; session?: string }): Promise<{
     number?: number | string;
     url?: string;

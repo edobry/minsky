@@ -7,6 +7,7 @@
 import { CommandCategory, type CommandDefinition } from "../../command-registry";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
+import { isManagedPath } from "@minsky/domain/utils/managed-workspace-path";
 import { sessionCleanupCommandParams } from "./session-parameters";
 
 export function createSessionCleanupCommand(
@@ -16,7 +17,8 @@ export function createSessionCleanupCommand(
    * Carries the presence-claim read for the mt#3105 live-actor gate and the
    * mt#3021 guard.overridden audit sink on each per-candidate delete.
    */
-  getPersistenceProvider?: () => PersistenceProvider | undefined
+  getPersistenceProvider?: () => PersistenceProvider | undefined,
+  isManaged: (path: string, id: string) => boolean = isManagedPath
 ): CommandDefinition {
   return {
     id: "session.cleanup",
@@ -30,13 +32,17 @@ export function createSessionCleanupCommand(
         identifyCleanupCandidates,
         identifyFilesystemOrphanDirs,
         parseDuration,
-        sessionHasUncommittedChanges,
+        checkWorkspaceForUnsavedChanges,
       } = await import("@minsky/domain/session/session-cleanup");
       const { deleteSessionImpl } = await import(
         "@minsky/domain/session/session-lifecycle-operations"
       );
       const { log } = await import("@minsky/shared/logger");
-      const { existsSync, rmSync } = await import("node:fs");
+      const { existsSync } = await import("node:fs");
+      const { removeDirectory, DELETING_SUFFIX } = await import(
+        "@minsky/domain/utils/directory-jobs"
+      );
+      const { getSessionsDir } = await import("@minsky/shared/paths");
 
       const deps = await getDeps();
       const sessionProvider = deps.sessionProvider;
@@ -68,9 +74,15 @@ export function createSessionCleanupCommand(
 
       // Identify filesystem orphan dirs (dirs on disk with no DB record) when --orphaned.
       // This is the mt#1941 failure mode: workspace dir persists after DB record is deleted.
-      const fsOrphans = includeOrphaned ? await identifyFilesystemOrphanDirs(sessionProvider) : [];
+      const protectedIds: string[] = [];
+      const fsOrphans = includeOrphaned
+        ? await identifyFilesystemOrphanDirs(sessionProvider, {
+            isManaged,
+            onProtected: (id) => protectedIds.push(id),
+          })
+        : [];
 
-      if (candidates.length === 0 && fsOrphans.length === 0) {
+      if (candidates.length === 0 && fsOrphans.length === 0 && protectedIds.length === 0) {
         return {
           success: true,
           found: 0,
@@ -81,20 +93,44 @@ export function createSessionCleanupCommand(
         };
       }
 
-      // For each DB-tracked candidate, check uncommitted changes (skip + warn if found)
+      // Check every workspace for unsaved changes before it may be deleted. A
+      // check that cannot answer skips the workspace, with the reason.
       const safeToDelete: typeof candidates = [];
       const skippedDueToChanges: Array<{ sessionId: string; reason: string }> = [];
+      const skip = (sessionId: string, reason: string) => {
+        log.warn(`Skipping session '${sessionId}': ${reason}`);
+        skippedDueToChanges.push({ sessionId, reason });
+      };
 
+      for (const id of protectedIds) skip(id, "managed workspace requires explicit release");
       for (const candidate of candidates) {
         const sessionId = candidate.session.sessionId;
-        const hasChanges = await sessionHasUncommittedChanges(sessionId, deps.gitService);
-        if (hasChanges) {
-          const msg = `Session '${sessionId}' has uncommitted changes — skipping`;
-          log.warn(msg);
-          skippedDueToChanges.push({ sessionId, reason: "uncommitted-changes" });
-        } else {
-          safeToDelete.push(candidate);
+        const path = `${getSessionsDir()}/${sessionId}`;
+        if (
+          isManaged(path, sessionId) ||
+          (candidate.session.repoPath && isManaged(candidate.session.repoPath, sessionId))
+        ) {
+          skip(sessionId, "managed workspace requires explicit release");
+          continue;
         }
+        const check = await checkWorkspaceForUnsavedChanges(path, deps.gitService);
+        if (check.deletable) safeToDelete.push(candidate);
+        else skip(sessionId, check.reason);
+      }
+
+      // A folder without a record can hold unsaved work too. What an interrupted
+      // delete left behind is half removed already and was checked before that.
+      const orphansToDelete: typeof fsOrphans = [];
+      for (const orphan of fsOrphans) {
+        if (isManaged(orphan.dirPath, orphan.sessionId)) {
+          skip(orphan.sessionId, "managed workspace has no record");
+          continue;
+        }
+        const check = orphan.dirPath.endsWith(DELETING_SUFFIX)
+          ? ({ deletable: true } as const)
+          : await checkWorkspaceForUnsavedChanges(orphan.dirPath, deps.gitService);
+        if (check.deletable) orphansToDelete.push(orphan);
+        else skip(orphan.sessionId, check.reason);
       }
 
       const candidateSummary = safeToDelete.map((c) => ({
@@ -107,7 +143,7 @@ export function createSessionCleanupCommand(
       }));
 
       // Filesystem orphans summary (no DB record — no taskId/status/liveness metadata)
-      const fsOrphanSummary = fsOrphans.map((o) => ({
+      const fsOrphanSummary = orphansToDelete.map((o) => ({
         sessionId: o.sessionId,
         taskId: undefined as string | undefined,
         reason: "filesystem-orphan" as const,
@@ -117,8 +153,8 @@ export function createSessionCleanupCommand(
         dirPath: o.dirPath,
       }));
 
-      const totalFound = candidates.length + fsOrphans.length;
-      const totalWouldDelete = safeToDelete.length + fsOrphans.length;
+      const totalFound = candidates.length + fsOrphans.length + protectedIds.length;
+      const totalWouldDelete = safeToDelete.length + orphansToDelete.length;
 
       // Dry-run: print candidates + fs orphans, don't delete
       if (dryRun) {
@@ -142,6 +178,7 @@ export function createSessionCleanupCommand(
           skipped: skippedDueToChanges.length,
           wouldDelete: totalWouldDelete,
           candidates: [...candidateSummary, ...fsOrphanSummary],
+          skippedDetails: skippedDueToChanges,
           message:
             `Found ${totalWouldDelete} session(s) to delete. ` +
             `Pass --yes to confirm deletion, or use --dry-run (default) to preview.`,
@@ -178,10 +215,13 @@ export function createSessionCleanupCommand(
       }
 
       // Remove filesystem orphan dirs (no DB record to delete — just remove the dir)
-      for (const orphan of fsOrphans) {
+      for (const orphan of orphansToDelete) {
         try {
+          if (isManaged(orphan.dirPath, orphan.sessionId)) {
+            throw new Error("Refusing to remove a managed workspace");
+          }
           if (existsSync(orphan.dirPath)) {
-            rmSync(orphan.dirPath, { recursive: true, force: true });
+            await removeDirectory(orphan.dirPath);
             deleted++;
             log.debug(`Removed filesystem orphan workspace dir '${orphan.dirPath}' (no DB record)`);
           } else {

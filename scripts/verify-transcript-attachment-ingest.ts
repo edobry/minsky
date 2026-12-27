@@ -41,6 +41,7 @@ import { agentTranscriptAttachmentsTable } from "@minsky/domain/storage/schemas/
 import { AgentTranscriptIngestService } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
 import { ClaudeCodeTranscriptSource } from "@minsky/domain/transcripts/claude-code-transcript-source";
 import type { ConversationId } from "@minsky/domain/ids";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const url = process.env.VERIFY_POSTGRES_URL;
 if (!url) {
@@ -160,20 +161,29 @@ try {
     attachmentRowsAfterRerun.length === 1,
     `rows=${attachmentRowsAfterRerun.length}`
   );
+} catch (error) {
+  check("run completes", false, getLoggableErrorSummary(error).slice(0, 200));
 } finally {
-  // Children first: five tables carry an FK to agent_transcripts, and a full
-  // ingest writes turns / spawns / tool-call projections as well as the
-  // attachment row this script is about. Deleting the parent first fails with
-  // 23503 — the same class of constraint error the fix under test is about.
-  // Raw SQL keeps this list in one place without importing five schemas.
-  await client`DELETE FROM agent_transcript_attachments WHERE agent_session_id = ${conversationId}`;
-  await client`DELETE FROM agent_transcript_turns WHERE agent_session_id = ${conversationId}`;
-  await client`DELETE FROM agent_tool_call_projection WHERE agent_session_id = ${conversationId}`;
-  // agent_spawns references the parent on TWO columns, neither named
-  // `agent_session_id`.
-  await client`DELETE FROM agent_spawns WHERE parent_agent_session_id = ${conversationId} OR child_agent_session_id = ${conversationId}`;
-  await client`DELETE FROM minsky_session_links WHERE agent_session_id = ${conversationId}`;
-  await client`DELETE FROM agent_transcripts WHERE agent_session_id = ${conversationId}`;
+  try {
+    // Children first: six tables carry an FK to agent_transcripts, and a full
+    // ingest writes turns / lines / spawns / tool-call projections as well as
+    // the attachment row this script is about. Deleting the parent first fails
+    // with 23503 — the same class of constraint error the fix under test is about.
+    // Raw SQL keeps this list in one place without importing six schemas.
+    await client`DELETE FROM agent_transcript_attachments WHERE agent_session_id = ${conversationId}`;
+    await client`DELETE FROM agent_transcript_turns WHERE agent_session_id = ${conversationId}`;
+    await client`DELETE FROM transcript_lines WHERE agent_session_id = ${conversationId}`;
+    await client`DELETE FROM agent_tool_call_projection WHERE agent_session_id = ${conversationId}`;
+    // agent_spawns references the parent on TWO columns, neither named
+    // `agent_session_id`.
+    await client`DELETE FROM agent_spawns WHERE parent_agent_session_id = ${conversationId} OR child_agent_session_id = ${conversationId}`;
+    await client`DELETE FROM minsky_session_links WHERE agent_session_id = ${conversationId}`;
+    await client`DELETE FROM agent_transcripts WHERE agent_session_id = ${conversationId}`;
+  } catch (error) {
+    // An error that escapes here leaves the process running with its exit code
+    // unset, so a CI step would hang rather than fail.
+    check("cleanup", false, getLoggableErrorSummary(error).slice(0, 200));
+  }
   await client.end({ timeout: 5 });
   if (projectsDir) await rm(projectsDir, { recursive: true, force: true });
 }

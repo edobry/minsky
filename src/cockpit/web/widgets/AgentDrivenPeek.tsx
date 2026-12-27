@@ -56,6 +56,8 @@ export function AgentDrivenPeek({ sessionId }: AgentDrivenPeekProps) {
         status={driven.status}
         resultSummary={driven.resultSummary}
         errorMessage={driven.errorMessage}
+        askedModel={driven.askedModel}
+        reportedModel={driven.reportedModel}
         className="text-xs"
       />
       {preview ? (

@@ -23,7 +23,7 @@
  * The result carries only the verified account UUID and allowlisted fields.
  * Nothing is logged; error messages are never surfaced, since they can name paths.
  */
-import { inspectClaudeCache, SUPPORTED_CLAUDE_VERSIONS } from "./claude-source";
+import { inspectClaudeCache, isSupportedClaudeVersion } from "./claude-source";
 import { codexEventToFrame } from "./codex-source";
 import {
   EMPTY_ACCOUNT_STATE,
@@ -252,7 +252,7 @@ async function verifyClaude(
   deps: CollectorDeps,
   signal: AbortSignal
 ): Promise<Verified> {
-  if (!SUPPORTED_CLAUDE_VERSIONS.includes(version)) throw new Stop("unsupported-version");
+  if (!isSupportedClaudeVersion(version)) throw new Stop("unsupported-version");
   const config = await bounded(deps.claude.read(signal, deps.onClaudeRefusal), signal);
   const requireIdentity = (value: unknown) => {
     if (isIdentity(value)) return value;

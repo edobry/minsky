@@ -43,13 +43,13 @@ const PROBE_SRC = [
 ].join("\n");
 
 // mt#3183: the two standalone root-level tsconfig PROJECTS (as opposed to sub-workspaces).
-// The root tsconfig excludes "scripts" outright and never includes ".claude/hooks", so a probe
+// The root tsconfig excludes "scripts" outright and never includes ".minsky/hooks", so a probe
 // in either tree is invisible to the root check — which is exactly what makes these clean
 // negative controls: if a default run flags them, it can only be because the standalone-project
 // pass ran.
 const SCRIPTS_PROBE_REL = "scripts/__mt3183_probe.ts";
 const SCRIPTS_PROBE_ABS = join(ROOT, SCRIPTS_PROBE_REL);
-const HOOKS_PROBE_REL = ".claude/hooks/__mt3183_probe.ts";
+const HOOKS_PROBE_REL = ".minsky/hooks/__mt3183_probe.ts";
 const HOOKS_PROBE_ABS = join(ROOT, HOOKS_PROBE_REL);
 
 // Plain TS2322 — errors under any strict config, so the probe proves the PROJECT was checked
@@ -81,13 +81,8 @@ async function main(): Promise<void> {
     console.log("SKIP: services/reviewer/tsconfig.json not found (not the minsky repo root?)");
     process.exit(0);
   }
-  // Gate on exactly what the runner resolves. This used to gate on the PACKAGE directory,
-  // deliberately, because the runner invoked `bunx @typescript/native-preview` and a layout
-  // where bunx resolved the package without a preinstalled `.bin/tsgo` would have falsely
-  // SKIPped. mt#3657 inverted that: the runner now spawns `node_modules/.bin/tsgo` and never
-  // consults bunx, so gating on the package directory is the shape that would falsely
-  // proceed — the smoke would fail on a missing binary instead of skipping on a missing
-  // install. Sharing the runner's own resolver keeps the two from drifting apart again.
+  // Share the runner's workspace lookup so the root TypeScript API package
+  // cannot satisfy the native compiler precondition.
   const checker = resolveTsgoBinary(ROOT);
   if (checker.kind === "missing") {
     console.log(`SKIP: ${checker.message}`);
@@ -217,7 +212,7 @@ async function main(): Promise<void> {
   }
   if (!hooksHit) {
     fail(
-      `mt#3183: default run did not flag the injected .claude/hooks/ error under tsconfig.hooks.json. Errors seen: ${JSON.stringify(withStandaloneErrs.errors)}`
+      `mt#3183: default run did not flag the injected .minsky/hooks/ error under tsconfig.hooks.json. Errors seen: ${JSON.stringify(withStandaloneErrs.errors)}`
     );
   }
 

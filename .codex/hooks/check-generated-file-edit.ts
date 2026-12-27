@@ -214,7 +214,10 @@ export function extractTargetPaths(
 // ---------------------------------------------------------------------------
 
 /** What `minsky compile` writes, and the sources of each file. One of them is enough. */
-const COMPILED_FILES: readonly { output: RegExp; sources: (name: string) => string[] }[] = [
+const COMPILED_FILES: readonly {
+  output: RegExp;
+  sources: (name: string, file: string) => string[];
+}[] = [
   {
     output: /^\.(?:claude|codex)\/hooks\/([^/]+\.ts)$/,
     sources: (name) => [`.minsky/hooks/${name}`],
@@ -228,17 +231,25 @@ const COMPILED_FILES: readonly { output: RegExp; sources: (name: string) => stri
     sources: (name) => [`.minsky/skills/${name}/skill.ts`, `.minsky/skills/${name}/SKILL.md`],
   },
   {
+    output: /^\.claude\/skills\/([^/]+)\/references\/([^/]+\.md)$/,
+    sources: (name, file) => [`.minsky/skills/${name}/references/${file}`],
+  },
+  {
     output: /^\.(?:claude|cursor)\/rules\/([^/]+)\.mdc?$/,
     sources: (name) => [`.minsky/rules/${name}.mdc`],
   },
   { output: /^(CLAUDE|AGENTS)\.md$/, sources: () => [".minsky/rules"] },
+  {
+    output: /^\.codex\/(hooks\.json|hooks\.withheld\.md)$/,
+    sources: () => [".claude/settings.json"],
+  },
 ];
 
 /** The possible sources of a file that `minsky compile` writes, or null for any other file. */
 export function compileSourcesOf(workspacePath: string): string[] | null {
   for (const { output, sources } of COMPILED_FILES) {
-    const name = output.exec(workspacePath)?.[1];
-    if (name !== undefined) return sources(name);
+    const [, name, file = ""] = output.exec(workspacePath) ?? [];
+    if (name !== undefined) return sources(name, file);
   }
   return null;
 }

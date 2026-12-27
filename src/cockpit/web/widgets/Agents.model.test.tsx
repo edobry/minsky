@@ -123,8 +123,8 @@ describe("Agents per-node/per-row model badge (mt#3070)", () => {
     fireEvent.click(screen.getByLabelText("Expand subagents"));
 
     await waitFor(() => expect(screen.getByText("child task one")).toBeDefined());
-    expect(screen.getByText("Sonnet")).toBeDefined();
-    expect(screen.getByText("Opus")).toBeDefined();
+    expect(screen.getByText("Sonnet 5")).toBeDefined();
+    expect(screen.getByText("Opus 4.8")).toBeDefined();
   });
 
   test("AT: a subagent with a NULL model renders the muted-dash unknown state, never a guess", async () => {
@@ -154,7 +154,7 @@ describe("Agents per-node/per-row model badge (mt#3070)", () => {
 
     await waitFor(() => expect(screen.getByText("child task")).toBeDefined());
     // Parent row shows its known model...
-    expect(screen.getByText("Sonnet")).toBeDefined();
+    expect(screen.getByText("Sonnet 5")).toBeDefined();
     // ...while the child node with no model shows the explicit unknown state.
     expect(screen.getByLabelText("Model unknown")).toBeDefined();
   });
@@ -164,7 +164,7 @@ describe("Agents per-node/per-row model badge (mt#3070)", () => {
     renderAgents();
 
     await waitFor(() => expect(screen.getByText("top-row")).toBeDefined());
-    expect(screen.getByText("Sonnet")).toBeDefined();
+    expect(screen.getByText("Sonnet 5")).toBeDefined();
   });
 
   test("an unrecognized model id falls back to rendering the raw id, never hiding the value", async () => {

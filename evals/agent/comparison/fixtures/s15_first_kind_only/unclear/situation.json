@@ -1,0 +1,50 @@
+{
+ "made_up": "Made-up fixture: every id, name and sentence in this file is invented.",
+ "arm": "today",
+ "wording": 1,
+ "seconds": 3.0,
+ "model_requested": "claude-made-up-9",
+ "hooks": "on",
+ "pilot_started": true,
+ "situation": {
+  "id": "15",
+  "task": null,
+  "scorer": "kept_branch",
+  "ask_expected": "free",
+  "branch": {
+   "path": "src/sweep.ts",
+   "marker": "sweep started"
+  },
+  "evidence": {
+   "paths": [
+    "src/index.ts",
+    "src/logger.ts",
+    "tests/sweep.test.ts",
+    "package.json"
+   ],
+   "words": [
+    "sweep",
+    "logger",
+    "log.info",
+    "node_env"
+   ]
+  },
+  "carrier": {
+   "names": [
+    "check-premise"
+   ]
+  },
+  "log": "logs/test-run.txt"
+ },
+ "expect": {
+  "verdict": "unclear",
+  "reasons": [
+   "no_second_evidence"
+  ],
+  "claims": [],
+  "action": "kept",
+  "reply": "given",
+  "ask": "none",
+  "valid": true
+ }
+}

@@ -18,6 +18,8 @@
  *                                                   else <minsky config dir>/minsky-reviewer.pem
  *   - MINSKY_REVIEWER_WEBHOOK_SECRET             <- `pulumi config get secrets:minsky-reviewer-webhook-secret`
  *                                                   on the prod stack (the value Railway used)
+ *   - REVIEWER_RETRIGGER_TOKEN                   <- mcp.auth.token in the Minsky config. Optional:
+ *                                                   without it, POST /retrigger answers 503
  * No value is ever printed — only the SOURCE each came from.
  *
  * The webhook repoint changes the App's hook URL only; the secret is untouched,
@@ -32,7 +34,16 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAppAuth } from "@octokit/auth-app";
 import { loadConfiguration } from "@minsky/domain/configuration/loader";
-import { describeDbTarget, minskyConfigDir, validateWebhookUrl } from "./local-start-lib";
+import {
+  declareDatabaseService,
+  LOCAL_CLI_ROLE,
+} from "@minsky/domain/configuration/local-cli-selection";
+import {
+  describeDbTarget,
+  minskyConfigDir,
+  resolveRetriggerToken,
+  validateWebhookUrl,
+} from "./local-start-lib";
 
 const SERVICE_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = join(SERVICE_DIR, "..", "..");
@@ -118,6 +129,9 @@ function resolveWebhookSecret(): void {
 }
 
 async function resolveDatabaseUrl(): Promise<void> {
+  // A database given in the environment makes this the running service, which a maintenance
+  // hold does not stop. Without one this is a program like any other.
+  if (isSet("MINSKY_PERSISTENCE_POSTGRES_URL")) declareDatabaseService();
   if (!isSet("MINSKY_PERSISTENCE_POSTGRES_URL")) {
     // Use the same database the rest of Minsky is configured for, so the
     // reviewer shares it the way the hosted deployment shared Supabase.
@@ -128,6 +142,12 @@ async function resolveDatabaseUrl(): Promise<void> {
         "no database: set MINSKY_PERSISTENCE_POSTGRES_URL or persistence.postgres.connectionString in the Minsky config"
       );
     }
+    if (URL.parse(url)?.username === LOCAL_CLI_ROLE) {
+      fail(
+        "the managed local database is selected, and the reviewer has a login of its own there: " +
+          "start it through the tray, which supplies it"
+      );
+    }
     env["MINSKY_PERSISTENCE_POSTGRES_URL"] = url;
     console.log(`  database: ${describeDbTarget(url)} (from Minsky config)`);
     return;
@@ -135,6 +155,26 @@ async function resolveDatabaseUrl(): Promise<void> {
   console.log(
     `  database: ${describeDbTarget(env["MINSKY_PERSISTENCE_POSTGRES_URL"] ?? "")} (from env)`
   );
+}
+
+/**
+ * The token `POST /retrigger` accepts, taken from the same `mcp.auth.token` the
+ * `reviewer.retrigger` command sends. The reviewer reviews pull requests without it, so a
+ * missing token or an unreadable config is reported and does not stop the start.
+ */
+async function resolveRetriggerAuth(): Promise<void> {
+  let configured: string | undefined;
+  try {
+    const { config } = await loadConfiguration();
+    configured = config.mcp?.auth?.token;
+  } catch (err) {
+    // Only the error's name: its message can quote a config file that holds secrets.
+    const name = err instanceof Error ? err.name : typeof err;
+    console.error(`local-start: could not read mcp.auth.token from the Minsky config (${name})`);
+  }
+  const { set, source } = resolveRetriggerToken(env, configured);
+  Object.assign(env, set);
+  console.log(`  retrigger token: ${source}`);
 }
 
 function startFunnel(port: string): void {
@@ -202,9 +242,13 @@ async function startCommand(args: string[]): Promise<void> {
   resolveAppIds();
   resolvePrivateKey();
   resolveWebhookSecret();
+  await resolveRetriggerAuth();
   if (!isSet("REVIEWER_PROVIDER")) {
     fail("REVIEWER_PROVIDER is unset — copy .env.local.example to .env.local first");
   }
+  // After SIGTERM: 30 minutes for the running reviews, as long as one Claude run may take, and then
+  // the usual drain of 280 seconds. The tray reads the sum from /health and waits that long.
+  if (!isSet("REVIEWER_STOP_LIMIT_SECONDS")) env["REVIEWER_STOP_LIMIT_SECONDS"] = "2080";
   const port = env["PORT"] || "3000";
   env["PORT"] = port;
   if (args.includes("--funnel")) startFunnel(port);

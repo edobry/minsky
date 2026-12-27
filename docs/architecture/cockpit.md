@@ -149,7 +149,8 @@ not.
 | `/asks`                    | Asks                | Interactive ask management                                                                                                                                                                                                                                                                                                  |
 | `/proposals`               | Proposals           | EngProd toil-miner curation gate: filed `engprod-proposal` tasks grouped by mining run, with evidence + Accept (tag swap to `engprod-accepted`) / Reject (CLOSED) — task row + ledger verdict, atomically — see `src/cockpit/routes/engprod-proposals.ts`)                                                                  |
 | `/activity`                | Activity            | Event stream                                                                                                                                                                                                                                                                                                                |
-| `/services`                | Services            | Status cards for the MCP server, reviewer, ops daemon, cockpit daemon and embeddings pipeline, always rendered while healthy; instance-wide whatever project filter is active. Target of the home calm line's links                                                                                                         |
+| `/services`                | Services            | Shows all five service cards even when healthy, regardless of the project filter. The Home status line links to these cards except for Reviewer. The reviewer card links to `/reviewer`.                                                                                                                                    |
+| `/reviewer`                | Reviewer            | Home and Services link here. The service summary covers all projects. The selected project’s queue includes open and draft PRs with or without workspaces. Expand a row to compare current and reviewed commits and inspect findings, checks and threads. Jump to Trends or History below.                                  |
 | `/conductor`               | Conductor           | The page reads Claude and Codex usage from the host every 30 seconds while visible and on return. Balances show their observation age. Planning uses only current readings. Explicit imports override one provider in the current tab. See [Conductor](../conductor-capacity.md) for source and freshness details.          |
 | `/embeddings`              | Embeddings          | Provider health + index coverage                                                                                                                                                                                                                                                                                            |
 | `/memories`                | Memories            | Memory subsystem — browse, search, detail, health, plus curation worklists and a growth panel. Two page VIEWS swap the table out entirely: `?mem_view=families` and `?mem_view=duplicates`. Filter state lives in `mem_f_*` URL params so a view is shareable                                                               |
@@ -160,30 +161,151 @@ not.
 | `/shares`                  | Shared links        | Inventory of conversations published as public read-only links — live and revoked, with last-access time and a revoke control                                                                                                                                                                                               |
 | `/s/:token`                | Shared conversation | **The only PUBLIC page.** One conversation, read-only, no account required, no cockpit chrome. Mounted as a sibling of `AuthGate`/`App` in `main.tsx`, not as a route in this table's tree — see §Published conversation share links                                                                                        |
 
-### HTTP error semantics: 503 is a database outage, 500 is a bug
+### HTTP errors and unavailable services
 
-Every cockpit API handler distinguishes the two, and callers should too:
+| Status  | Meaning                                            | Caller action                                                                               |
+| ------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| **503** | A required dependency or read slot is unavailable. | Use the route's explanation, show the unavailable state and keep the usual refresh cadence. |
+| **500** | The handler encountered an unexpected error.       | Investigate the defect.                                                                     |
 
-| Status  | Means                                                                                                                                              | Caller should                                                                               |
-| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| **503** | The persistence layer is unreachable — pool exhaustion, a dropped connection, no provider configured. Body: `Service unavailable — <description>`. | Treat as transient. Keep polling; render a "store unavailable" state rather than a failure. |
-| **500** | An error in the handler itself.                                                                                                                    | Treat as a defect.                                                                          |
+Database-backed handlers call `respondIfDatabaseUnavailable` in
+`src/cockpit/db-unavailable-response.ts`. It uses `isDatabaseUnavailableError` to follow
+the cause chain through Drizzle to the driver. A dropped connection or an exhausted pool
+such as Supavisor `EMAXCONNSESSION` on `GET /api/changesets` returns 503. A missing provider
+also returns 503 and can require configuration. The response normally describes the cause.
+A guard in `src/cockpit/db-unavailable-response.test.ts` checks the classification and lists
+the exceptions where the handler has no error object to inspect.
 
-The classification runs through `respondIfDatabaseUnavailable`
-(`src/cockpit/db-unavailable-response.ts`), which wraps `isDatabaseUnavailableError`.
-That predicate walks the error's `cause` chain, which is load-bearing: drizzle wraps the Postgres driver
-error and carries the QUERY TEXT as the wrapper's own message, so a non-walking check sees a query
-string and concludes "application bug" for what is really an outage.
+The Reviewer queue also returns 503 for an unresolved project, repository mismatch,
+unavailable GitHub data, a busy reader or a read deadline. Check the response before
+diagnosing a database outage. It reports safe categories and omits raw provider diagnostics.
+Where some data remains available, the list returns 200 with the missing sources identified.
 
-Every handler goes through this classification, so a pool exhaustion (for example Supavisor
-`EMAXCONNSESSION` on `GET /api/changesets`) is reported to the operator as an outage rather than
-as an application bug. A runbook or note describing a cockpit route as returning 500 on a database
-outage is wrong for the outage case; 500 means a handler defect.
+## Reviewer queue API
 
-Callers with a generic `if (!res.ok)` path are unaffected — both statuses are non-ok and render the
-same error state. A guard test in `src/cockpit/db-unavailable-response.test.ts` asserts the whole
-HTTP layer keeps classifying, and carries the enumerated exceptions (500s with no error object to
-classify) with their reasons.
+`GET /api/reviewer/queue` reads open and draft PRs from GitHub. It accepts a registered
+`project` slug, omitted or `all` for all projects. Invalid parameters return 400.
+A repository must match the selected project before any checks or threads are requested.
+
+The dated response carries `rows` and an `unavailable` list. Each refresh reads a single page
+of up to 50 recently updated PRs in each of up to eight repositories, including the last
+20 reviews per PR. A partial list cannot establish that the queue is empty. Select a project
+to see its repository directly. Incomplete review history leaves the verdict unknown.
+A standing decision needs the bot's identity, its original head marker and the commit
+associated with the review. A new push can make an approval stale. A failure on a later
+attempt can coexist with an earlier decision on the same commit.
+
+Activity joins leases, deliveries, submission failures and recorded finding locations by
+repository, PR and full commit. The delivery lookup uses the received-time index and the
+same 24-hour window as the service summary. Older PRs carry `deliverySince` and report
+earlier deliveries as unavailable. Delivery totals include concurrent duplicates, which
+also have their own count. Only a real attempt can supersede the prior attempt.
+An active lease gives elapsed time. Findings and optional pass evidence require a unique
+matching round. A complete incremental pass covers only the incremental diff. The service
+summary shows the configured provider and model independently.
+
+The queue checks the exact repository spelling returned by GitHub, the registered spelling
+and the lowercase name against the Reviewer indexes. If multiple records match the same
+lease or failure, activity is unavailable. Multiple posts leave the round unknown.
+A manual retrigger using another spelling can leave evidence outside those lookups.
+
+The page follows the tracked Changesets refresh. It withdraws current claims on a failed
+refresh or when a snapshot reaches 15 seconds, including time spent fetching it. Expiry
+uses the query's stale notification and does not request another read.
+The queue spends at most the first half of that window waiting for optional pass details.
+If the base read finishes later, it skips the lookup. If the lookup stalls, the response
+keeps the base rows and marks pass evidence unavailable. The list slot stays occupied
+until the outstanding read settles.
+The oldest-work control scrolls to the PR and places keyboard focus on its link.
+
+To load details, supply `repository=owner/repo`, `pr` and the full `sha` together. The route
+checks the open head and returns 409 if the PR closed or the commit changed. If that
+project's snapshot still includes the same repository, PR and commit, the page withdraws
+current claims and refreshes the active list. A late conflict cannot invalidate a new head.
+
+CI counts and open, non-outdated bot threads are separate observations. An unread legacy
+commit status makes CI partial.
+An incomplete thread page leaves the count unknown. Expanding a row or refreshing its
+details triggers these reads. List refreshes leave the details alone.
+
+## Reviewer history API
+
+On `/reviewer`, choose 24h, 7d or 30d in **Trends** to change the period for both sections.
+The current queue stays open. **Search** sends History filters to the server across the selected
+project and period. Trends keeps the full period totals. Open a record for its source, full commit
+and link to the PR in that repository. Only a timing record uniquely matched to a post outside
+the period shows that post’s verdict in the inspector. It does not count toward posted totals.
+Unmatched or ambiguous timings show an unknown outcome. Skips are labeled separately.
+**Refresh history** reloads the period and returns to page one with the applied search fields.
+If the evidence changes between pages, use **Restart history** to start again from page one.
+
+Select a posting bar to see just those verdicts in History. Arrow keys move between bars.
+Enter selects the focused interval. **Clear interval** keeps the other applied filters.
+Changing period or refreshing clears the interval because the bucket boundaries can move.
+Search can match part of a recorded branch name, ignoring case. Historical titles are
+unavailable. Current titles in the queue cover only open PRs.
+
+Timing labels can reflect configuration. History shows recorded calls separately. Expand a
+record to see each pass, including its role, provider, model, lens, scope, calls and retries.
+Delivery counts the diff or chunks supplied to a pass. One truncated diff out of one is still
+partial. Omitted counts require a known total. No field measures what the model inspected.
+The same rules apply in the queue.
+
+`GET /api/reviewer/history` accepts `project=owner/repo` (omitted or `all` for all projects).
+An unresolved explicit project returns 503. Optional `repository`, `pr`, `sha` (full lowercase SHA),
+`provider`, `model` and `outcome` filters narrow the selection. Outcomes are `approve`,
+`request_changes`, `comment`, `unknown`, `skipped` and `failure`. Select `period=24h`, `7d`
+(default) or `30d`. The interval includes `from` and excludes `until` (ISO UTC, at most now).
+Buckets start at `from` and span one hour for 24h or one day otherwise.
+
+Send `passes=1` to request pass evidence. `branch` searches the recorded head ref.
+`observedProvider`, `observedModel` and `lens` (`initial` or `verification`) must all
+match the same pass with a recorded call. `provider` and `model` still match timing labels.
+Passes match by owner, repository, PR, full head SHA and positive iteration. History requires
+the same stored repository spelling. The queue uses GitHub’s case-insensitive identity.
+A missing or ambiguous match leaves the field unknown. Extra passes and retries never add verdicts.
+
+`postedFrom` must equal a bucket start. Send the same `until` to hold the window fixed.
+This narrows `rows` and `total` to posted verdicts in that half-open interval. It leaves
+the aggregates for the whole filtered period. On a direct selection from the unfiltered
+chart, send its snapshot as `overview` to reject changes since the chart loaded. A search
+with additional filters has its own population and token.
+
+Request `limit` (1–100, default 50) rows, newest first with ID breaking ties. For subsequent
+pages send the same filters, the returned `until` and `snapshot`, and an `offset` equal to the
+number of rows already read. The server compares the selected evidence on each read. On 409
+(`history_changed`), discard prior pages and restart. For a selected bar, reload the overview
+at its original `until`, keep the filters and fetch the same interval with fresh tokens.
+Invalid inputs return 400. A busy reader or an unfinished base query at the status widget’s
+15-second deadline returns 503. If only the optional pass lookup is still running, the reader
+returns the base history with passes unavailable and holds the slot until the query settles.
+
+`total` counts evidence rows before paging. `totals` and `buckets` describe the full selection.
+A unique match on repository, PR, SHA and iteration combines timing and post evidence.
+Ambiguous records stay separate, so row counts can exceed distinct runs. Verdicts and findings
+use post time. Execution milliseconds, recorded model, token samples and `estimatedUsd` use
+timing time. The estimate uses prices recorded at execution. Missing prices are unknown,
+zero is measured, and `billedUsd` and request-to-post latency are unavailable. Iteration zero
+marks skipped work. Only the latest retained failure per head has a usable timestamp.
+Successful submission clears it, so historical failure totals remain unknown.
+
+Check `status` and `unavailable` before charting. A failed query or more than 10,000 records
+in a source marks that source unavailable. Missing attempts suppress totals. Missing findings
+or failures produce partial data. A missing finding count can also mean no evidence was
+recorded. Use sample counts to distinguish missing evidence from measured zero.
+
+When requested, `enrichment.passes` reports `available`, `missing`, `error`, `invalid` or
+`overflow`. A missing table, unreadable batch, invalid data or overflow leaves ordinary
+history usable. A search requiring unavailable pass evidence returns unknown totals.
+When the lookup succeeds but some records lack the selected labels, the response is partial
+even if all the selected postings have labels. After the other filters, `enrichment.periodUnclassified`
+counts these records across the full period used for `totals` and `buckets`.
+`enrichment.unclassified` counts those in the current list selection before pagination.
+The server omits each count when it is zero. `total` and period aggregates count confirmed
+matches only. A pass that contradicts a selected label cannot qualify, even if it lacks another label.
+The reader checks table availability before a bounded batch lookup. Both queries follow
+the three ordinary history reads. Older servers omit `enrichment`, so the page keeps the
+original search controls and rejects results for unsupported filters.
 
 ## Widgets
 
@@ -272,7 +394,8 @@ and must not be hardcoded into widget vocabularies.
 | Widget ID                                                                                                                                   | Page                            | Surface                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `attention`, `agents` (data), `mcp-server-status`, `reviewer-bot-status`, `ops-daemon-status`, `cockpit-daemon-status`, `embeddings-health` | `/`                             | Home triage radiator — a FIXED curated composition, not a registry-driven grid: the needs-you band reads `/api/asks`, the fleet strip reads the `agents` widget, and the substrate band reads the five health widgets (anomalous ones expand to full cards). New registry widgets do not auto-append to home.                                                         |
-| `mcp-server-status`, `reviewer-bot-status`, `ops-daemon-status`, `cockpit-daemon-status`, `embeddings-health`                               | `/services`                     | Drill-down for the home substrate line: the same five cards, always rendered (home expands only anomalous ones). Same `["widget", "<id>"]` query keys as home, one cache. Each card sits in a section whose id is the widget id, so `/services#<widget-id>` lands on it. Instance-wide: states so via `InstanceScopeCue` while a project filter is active.            |
+| `mcp-server-status`, `reviewer-bot-status`, `ops-daemon-status`, `cockpit-daemon-status`, `embeddings-health`                               | `/services`                     | All five cards stay visible here. Home expands only anomalous cards. Same `["widget", "<id>"]` query keys as home, one cache. Each card sits in a section whose id is the widget id, so `/services#<widget-id>` lands on it. Instance-wide: states so via `InstanceScopeCue` while a project filter is active.                                                        |
+| `reviewer-bot-status`                                                                                                                       | `/reviewer`                     | Reuses service-wide status and anomaly banners. The project-scoped queue refreshes with the existing Changesets query, which also supplies a dated workspace fallback in the all-projects view. Links use the server’s repository-aware `/changeset/:id` identifier.                                                                                                  |
 | `basic-health`, `credentials`                                                                                                               | `/settings`                     | Receipts (uptime/version/widgets-loaded via `BasicHealthBody`) + credentials manager — kept off home (anomaly-over-inventory)                                                                                                                                                                                                                                         |
 | `task-graph`, `task-list`, `workstreams`                                                                                                    | Dedicated pages                 | Page route only; `workstreams` self-fetches with an `altitude` param                                                                                                                                                                                                                                                                                                  |
 | `memories-health`                                                                                                                           | `/memories`                     | Page-level health indicator (sourced from `EmbeddingsHealthTracker.getInstance().getSummary()` — same data as the home-page `embeddings-health` card)                                                                                                                                                                                                                 |
@@ -311,18 +434,26 @@ The MCP, reviewer, ops daemon and cockpit daemon cards render one row set for ev
 
 Which changed files count is per daemon, and follows what restarts it (`src/cockpit/widgets/restart-rules.ts`):
 
-| Card           | Counts                                                                                                                       |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| MCP server     | Anything under `src/` or a `packages/*/src/`                                                                                 |
-| Cockpit daemon | `.ts`, `.mts`, `.cts` and `.json` files under those roots, without tests, fixtures or `web/`                                 |
-| Reviewer       | Its deploy surface (including `services/reviewer/`, `package.json`, `bun.lock`, `tsconfig.json`), plus any `packages/*/src/` |
-| Ops daemon     | `src/` (without `src/cockpit/web/`) and `packages/*/src/`, without tests, plus `package.json` and `bun.lock`                 |
+| Card                             | Counts                                                                                                                                                                              |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP server, Reviewer, Ops daemon | The files the daemon loads ([Which files restart a local service](../deployment-platforms.md#which-files-restart-a-local-service))                                                  |
+| Cockpit daemon                   | What the tray restarts it for: `.ts`, `.mts`, `.cts` and `.json` files under `src/` or a `packages/*/src/`, without tests, fixtures or `web/`, whether or not the daemon loads them |
 
 A service whose declared platform is not `local` takes on new code by being deployed, so its card counts its deploy surface.
 
 Anomalies from these rows, under each card's own code:
 
-- **Restart overdue** (M5 / A7 / O3 / C3): the checkout has been behind for longer than the config's `local.selfRestart.expectWithinSeconds` plus one poll interval. Never raised for a target that declares no restart bound. The "behind since" clock is held in the cockpit process, so a cockpit restart starts it again.
+- **Restart overdue** (M5 / A7 / O3 / C3): the checkout has been behind, with nothing left for the service to wait for, for longer than the config's `local.selfRestart.expectWithinSeconds` plus one poll interval. Never raised for a target that declares no restart bound. The clocks are held in the cockpit process, so a cockpit restart starts them again.
+
+What a service waits for is what it reports as `restartWait` on its health body, with its own limits; the card holds no copy of them. While it is waiting, the Checkout row says so.
+
+| Service       | Reports                                                                       | Not overdue while                                                            | The bound then starts                              |
+| ------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------- |
+| MCP server    | that it looks for new code only on a tool call, and when one last had it look | no call one check interval (60s) or more after this instance was seen behind | at that call                                       |
+| Reviewer, Ops | how long running work has held the restart, and the longest it can            | work is running and the held time is under that limit (wait cap plus drain)  | at the last poll that found the restart being held |
+
+A service that reports nothing is held to the bound from when it was first seen behind. Not covered: an MCP server whose every tool call hangs never reaches the point where it looks for new code, so the card goes on saying it is waiting.
+
 - **Schema not current** (M6 / A8 / O4 / C4): the service reports its schema behind, or reports it unknown for at least one poll interval.
 - **Public URL unreachable** (M7, and A1's second wording): the process answers and the public URL does not. The banner says a restart will not help.
 
@@ -470,10 +601,50 @@ becomes FTS-searchable shortly after its turns hit disk — no session exit, no
 manual `transcripts ingest`, no MCP reboot. Existing transcripts are seeded at
 start with their tailer offset at EOF (history is owned by the boot sweep); only post-attach appends are tailed. The shared incremental-read
 primitive is `JsonlTailer` (`packages/domain/src/transcripts/jsonl-tailer.ts`),
-reused by the Rung-1 live renderer. Ingest dedup is owned by the
-service's timestamp high-water-mark, so a missed/dropped FS event is recovered
+reused by the Rung-1 live renderer. The service knows by a line's place in the
+file whether it is new, so a missed/dropped FS event is recovered
 by the periodic sweep backstop; the watcher fails open (an
 unsupported recursive watch logs and no-ops).
+
+**What a new line writes.** Postgres stores a whole transcript again whenever one line
+is added to `agent_transcripts.transcript`. The watcher therefore keeps the end of each
+chat in memory (`turn-tail.ts`) and writes only the line itself (`transcript_lines`),
+the last turns, their tool calls and spawns, and the time of the last activity. The
+transcript gets the new lines in one go after a minute without another one, or after
+five minutes (`src/cockpit/transcript-append-schedule.ts`). Until then
+`agent_transcripts.ingested_at` is earlier than `last_ingested_jsonl_timestamp`. The
+sweep first appends whatever a stopped process left.
+
+**Reading the stored transcript.** Code that needs the newest lines calls
+`appendWaitingLines` first, as the conversation page and
+`AgentTranscriptService.getTranscript` do. Code that writes turns has to hold the chat
+(`lockChat`) and append before it reads, or it deletes the newest turns:
+`writeStoredTurns` does both.
+
+The first new line of a chat after a start, and any line after which the stored turns
+are not the expected ones, takes the way through the whole chat.
+
+**Reading a chat's file.** With the end of a chat, the watcher keeps the place up to
+which it has read the file, and reads on from there. The bytes in front of the place
+have to be the same as before; a file that was cut, rewritten or replaced is read whole.
+The sweep shares what the watcher keeps (`chat-tails.ts`). It compares the last 64 KB of
+each file with the last captured lines, and reads a file only when they differ.
+
+**When something fails.** Lines are stored before the spawns and tool calls that belong
+to them, and those of a whole chat before its turns. Until all of it is stored,
+`agent_transcripts.ingest_last_error` says so, and the next ingest or sweep writes the
+rest even when no line is new.
+
+**Memory.** The watcher goes through two whole chats at a time, whatever the number of
+busy ones. New lines of a chat whose end it keeps never wait for them; four chats at a
+time store such lines. An ingest of new lines that turns out to need the whole chat
+writes nothing and queues again. Other files wait in order, as a path only. A file that changes
+during its ingest goes back to the end of the queue, and one whose ingest lost the
+database is tried again after a minute. An ingest that is given up after five minutes
+keeps its place until it has ended, for 15 minutes at most. The sources read a file in pieces
+(`packages/domain/src/transcripts/jsonl-lines.ts`), so an ingest that waits for
+the database holds no copy of it. `scripts/verify-cockpit-memory.ts` measures the
+server's memory with made-up transcripts and a throwaway database.
 
 **Observability — `GET /api/health` `transcriptWatcher`.** Because the watcher
 runs in the cockpit process (unlike `debug_systemInfo`, which is the MCP-server
@@ -1117,10 +1288,11 @@ sweep.
 
 This is a SEPARATE endpoint from `/api/health`'s per-domain sweep trackers
 (`prodStateSweep`, `transcriptSweep`, `dispatchWatchdogSweep`). Those cover 3
-of the **17** registered sweeps. The other 14 — ask advancement, stale-ask close,
-short-id map refresh, ask-state refresh, topology, deploy.smoke, scheduled
-follow-ups, conversation presence, conversation title, conversation summary,
-guard-events sweep backstop, interceptor-aggregates, stdio-log rotation, and
+of the **19** registered sweeps. The other 16 — ask advancement, stale-ask close,
+wake-pending retention, short-id map refresh, ask-state refresh, topology,
+transcript embedding backfill, deploy.smoke, scheduled follow-ups, task
+supervision, conversation presence, conversation title, conversation summary,
+guard-events sweep backstop, stdio-log rotation, and
 the self-scheduled principal-channel poll — have no domain-specific tracker of
 their own, which is why the domain fields above exist on the shared registry
 rather than being deferred to a per-sweep tracker that may not exist. Settle the
@@ -1318,19 +1490,21 @@ machine can reach loopback, DNS-rebinding can drive a victim browser at `localho
   mutation fetches work with zero URL/localStorage plumbing. A `?token=<t>` query-param bootstrap
   is also accepted on any GET (validates, sets the cookie, redirects to strip the param) for a
   future non-loopback opt-in consumer.
-- **One opt-in exception to the token rule: Tailscale identity for three exact POST routes.** When
-  `cockpit.tailscaleIdentityApproval` is configured (off by default), only the ask-resolve route
-  (`POST /api/asks/<id>/resolve`) and the two read-only Conductor routes
-  (`POST /api/conductor/claude-reading` and `POST /api/conductor/codex-reading`) are also accepted without the
-  token, and only when ALL of these hold. The request arrives on a dedicated loopback listener (`127.0.0.1:<backendPort>`) that only
+- **Tailscale identity can authorize six exact POST routes.** When
+  `cockpit.tailscaleIdentityApproval` is configured (off by default), only ask resolution
+  (`POST /api/asks/<id>/resolve`), the project priority read and save
+  (`POST /api/conductor/area-priorities`) and the four read-only Conductor POST routes
+  (`/api/conductor/claude-reading`, `/api/conductor/codex-reading`,
+  `/api/conductor/antigravity-reading` and `/api/conductor/pace`) also accept this identity
+  when all of these conditions hold. The request arrives on a dedicated loopback listener (`127.0.0.1:<backendPort>`) that only
   the approved HTTPS `tailscale serve` listener targets. The `Tailscale-User-Login` header that
   Serve sets equals the configured owner. The configured HTTPS origin is its exact `Origin` and
   `Host`. Headers alone cannot say which Serve listener delivered a request, so the dedicated port
   is the provenance signal. It is refused on a routable `--host` bind. Identity never authenticates
   the WebSocket (the dedicated listener carries the same token-authenticated WS handler as the
-  main port) or any other route. A valid token alone never authorizes either Conductor reading on the
+  main port) or any other route. A valid token alone never authorizes any Conductor read or edit on the
   dedicated listener: its handler re-checks the verified owner, so a non-owner holding the token
-  is refused there. On the ordinary listener each Conductor reading needs the token or cookie plus
+  is refused there. On the ordinary listener each Conductor request needs the token or cookie plus
   a loopback request with no proxy or Tailscale headers, and a public deployment does not serve it.
   Cookie bootstrap never runs on the dedicated listener, whatever
   its `Host`, and the token is never revealed. Setup, assumptions and revocation: `docs/configuration-guide.md`;

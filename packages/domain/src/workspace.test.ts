@@ -1,5 +1,11 @@
 import { describe, expect, it, beforeEach, afterEach } from "bun:test";
-import { resolveWorkspacePath } from "./workspace";
+import {
+  getCurrentSessionContext,
+  getSessionFromWorkspace,
+  resolveMainWorkspaceFromRepoUrl,
+  resolveWorkspacePath,
+} from "./workspace";
+import { FakeSessionProvider } from "./session/fake-session-provider";
 import type { WorkspaceResolutionOptions, TestDependencies } from "./workspace";
 import { createMockFilesystem } from "../../../src/utils/test-utils/filesystem/mock-filesystem";
 import { mockCurrentWorkingDirectory } from "@minsky/shared/process";
@@ -68,5 +74,60 @@ describe("resolveWorkspacePath", () => {
     await expect(resolveWorkspacePath(_options, mockDeps)).rejects.toThrow(
       "Invalid workspace path: /invalid/workspace"
     );
+  });
+});
+
+describe("getSessionFromWorkspace", () => {
+  it("returns null when git fails", async () => {
+    const failingGit = async () => {
+      throw new Error("fatal: not a git repository");
+    };
+
+    const result = await getSessionFromWorkspace(
+      "/not/a/repo",
+      failingGit as never,
+      new FakeSessionProvider()
+    );
+
+    expect(result).toBeNull();
+  });
+});
+
+describe("getCurrentSessionContext", () => {
+  const record = {
+    sessionId: "session-1",
+    repoName: "repo",
+    repoUrl: "https://github.com/org/repo.git",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    taskId: "mt#123",
+  };
+
+  it("returns the session id with its task id", async () => {
+    const result = await getCurrentSessionContext("/any/dir", {
+      sessionDbOverride: new FakeSessionProvider({ initialSessions: [record] }),
+      getCurrentSessionFn: async () => "session-1",
+    });
+
+    expect(result).toEqual({ sessionId: "session-1", taskId: "mt#123" });
+  });
+
+  it("returns null when the session database fails", async () => {
+    const sessionDb = new FakeSessionProvider();
+    sessionDb.getSession = async () => {
+      throw new Error("database is down");
+    };
+
+    const result = await getCurrentSessionContext("/any/dir", {
+      sessionDbOverride: sessionDb,
+      getCurrentSessionFn: async () => "session-1",
+    });
+
+    expect(result).toBeNull();
+  });
+});
+
+describe("resolveMainWorkspaceFromRepoUrl", () => {
+  it("removes the file:// prefix from a local repository URL", () => {
+    expect(resolveMainWorkspaceFromRepoUrl("file:///srv/repos/minsky")).toBe("/srv/repos/minsky");
   });
 });

@@ -244,32 +244,31 @@ async function sendWebhook(
 
 describe("pull_request.closed webhook — merged=true, task/mt-N branch", () => {
   test("responds 200 immediately before the sync completes", async () => {
-    let resolveSyncStarted: (() => void) | undefined;
-    const syncStarted = new Promise<void>((res) => {
-      resolveSyncStarted = res;
-    });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let completed = false;
     const { deps } = recordingDeps([sessionFor("mt#1614", "test-session-1614")], async (p) => {
-      resolveSyncStarted?.();
-      // Simulate a slow sync — 2 seconds.
-      await new Promise<void>((r) => setTimeout(r, 2_000));
+      started.resolve();
+      await release.promise;
+      completed = true;
       return okResult(p.sessionId);
     });
 
-    const { server } = startApp(deps);
+    const { server, gracefulShutdown } = startApp(deps);
     const baseUrl = `http://localhost:${server.port}`;
 
     try {
       const body = buildClosedPayload({ merged: true, headRef: "task/mt-1614" });
-      const startMs = performance.now();
+      // The sync ends only when the test lets it, so a handler that waited for it
+      // would never answer.
       const res = await sendWebhook(baseUrl, body);
-      const elapsedMs = performance.now() - startMs;
-
       expect(res.status).toBe(200);
-      // Respond before the slow sync completes (2s, expect < 1s).
-      expect(elapsedMs).toBeLessThan(1_000);
+      await started.promise;
+      expect(completed).toBe(false);
 
-      // Confirm the sync was reached.
-      await syncStarted;
+      release.resolve();
+      await gracefulShutdown();
+      expect(completed).toBe(true);
     } finally {
       server.stop(true);
     }
@@ -279,7 +278,7 @@ describe("pull_request.closed webhook — merged=true, task/mt-N branch", () => 
     const SESSION_ID = "session-for-mt-1614";
     const rec = recordingDeps([sessionFor("mt#1614", SESSION_ID)]);
 
-    const { server } = startApp(rec.deps);
+    const { server, gracefulShutdown } = startApp(rec.deps);
     const baseUrl = `http://localhost:${server.port}`;
 
     try {
@@ -293,8 +292,8 @@ describe("pull_request.closed webhook — merged=true, task/mt-N branch", () => 
       const res = await sendWebhook(baseUrl, body);
       expect(res.status).toBe(200);
 
-      // Wait for the detached sync to complete.
-      await new Promise<void>((r) => setTimeout(r, 200));
+      // The shutdown waits for the detached sync.
+      await gracefulShutdown();
 
       expect(rec.lookups).toEqual(["mt#1614"]);
       expect(rec.syncCalls).toHaveLength(1);
@@ -318,7 +317,7 @@ describe("pull_request.closed webhook — merged=true, task/mt-N branch", () => 
 describe("pull_request.closed webhook — merged=false (rejected/closed)", () => {
   test("does NOT look up or sync when PR closed without merge", async () => {
     const rec = recordingDeps([sessionFor("mt#1614", "s-1614")]);
-    const { server } = startApp(rec.deps);
+    const { server, gracefulShutdown } = startApp(rec.deps);
     const baseUrl = `http://localhost:${server.port}`;
 
     try {
@@ -332,7 +331,7 @@ describe("pull_request.closed webhook — merged=false (rejected/closed)", () =>
       const res = await sendWebhook(baseUrl, body);
       expect(res.status).toBe(200);
 
-      await new Promise<void>((r) => setTimeout(r, 100));
+      await gracefulShutdown();
 
       expect(rec.lookups).toHaveLength(0);
       expect(rec.syncCalls).toHaveLength(0);
@@ -351,14 +350,14 @@ describe("pull_request.closed webhook — non-task branch", () => {
   for (const headRef of ["main", "feature/add-something"]) {
     test(`does NOT look up or sync for branch "${headRef}"`, async () => {
       const rec = recordingDeps([]);
-      const { server } = startApp(rec.deps);
+      const { server, gracefulShutdown } = startApp(rec.deps);
       const baseUrl = `http://localhost:${server.port}`;
 
       try {
         const res = await sendWebhook(baseUrl, buildClosedPayload({ merged: true, headRef }));
         expect(res.status).toBe(200);
 
-        await new Promise<void>((r) => setTimeout(r, 100));
+        await gracefulShutdown();
 
         expect(rec.lookups).toHaveLength(0);
         expect(rec.syncCalls).toHaveLength(0);
@@ -378,7 +377,7 @@ describe("pull_request.closed webhook — domain services unavailable", () => {
   test("returns 200 and does not fall back to MCP when no domain services are wired", async () => {
     // No atMergeSyncDeps and no domainServices: the state a failed domain
     // container boot leaves behind.
-    const { server } = startApp(undefined);
+    const { server, gracefulShutdown } = startApp(undefined);
     const baseUrl = `http://localhost:${server.port}`;
 
     try {
@@ -386,7 +385,7 @@ describe("pull_request.closed webhook — domain services unavailable", () => {
       const res = await sendWebhook(baseUrl, body);
       expect(res.status).toBe(200);
 
-      await new Promise<void>((r) => setTimeout(r, 100));
+      await gracefulShutdown();
 
       expect(mcpRequests).toHaveLength(0);
     } finally {
@@ -402,7 +401,7 @@ describe("pull_request.closed webhook — domain services unavailable", () => {
 describe("pull_request.closed webhook — session not found", () => {
   test("returns 200 and skips the sync when the task has no session", async () => {
     const rec = recordingDeps([]);
-    const { server } = startApp(rec.deps);
+    const { server, gracefulShutdown } = startApp(rec.deps);
     const baseUrl = `http://localhost:${server.port}`;
 
     try {
@@ -410,7 +409,8 @@ describe("pull_request.closed webhook — session not found", () => {
       const res = await sendWebhook(baseUrl, body);
       expect(res.status).toBe(200);
 
-      await new Promise<void>((r) => setTimeout(r, 100));
+      // The shutdown waits for the detached lookup, and for a sync if there were one.
+      await gracefulShutdown();
 
       expect(rec.lookups).toEqual(["mt#9999"]);
       expect(rec.syncCalls).toHaveLength(0);

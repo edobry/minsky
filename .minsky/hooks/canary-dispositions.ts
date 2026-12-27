@@ -220,6 +220,10 @@ export const CANARY_DISPOSITIONS: ReadonlyMap<string, CanaryDispositionRecord> =
   ["bridge-memory-retirement", pending()],
   ["deploy-verification-after-merge", pending()],
   ["drive-pr-to-convergence", pending()],
+  [
+    "duplicate-check-result",
+    pending("Exercise the result observer with a synthetic one-use skip record."),
+  ],
   ["guard-events-ingest-on-session-end", pending()],
   ["inject-success-criteria", pending()],
   ["post-merge-pull", pending()],
@@ -229,23 +233,37 @@ export const CANARY_DISPOSITIONS: ReadonlyMap<string, CanaryDispositionRecord> =
     "record-conversation-run-state",
     pending("Fires on PostCompact, which a canary must simulate rather than observe."),
   ],
+  ["record-agent-launch", pending()],
+  ["compose-step", pending()],
+  ["record-connector-call", pending()],
   ["record-subagent-invocation", pending()],
   [
     "record-turn-anchor",
     pending(
-      "One of the two entities in `scripts/run-guard-canaries.ts`'s own MISSING set — it holds a " +
+      "The one entity left in `scripts/run-guard-canaries.ts`'s own MISSING set — it holds a " +
         "`GuardRegistration` with no `canary`, so the registry canary path applies directly and " +
         "no extraction is needed."
     ),
   ],
   [
-    "retrospective-completeness-detector",
-    pending(
-      "The other entity in the runner's MISSING set — registered with no `canary`, so the " +
-        "registry canary path applies directly."
+    "retrospective-trigger-confirm",
+    infeasible(
+      "Confirmation health is an outcome of the scanner’s provider call. It has no independent hook to invoke with a canary payload."
+    ),
+  ],
+  [
+    "retrospective-trigger-nomination",
+    infeasible(
+      "Nomination health is an outcome of the scanner’s provider call. It has no independent hook to invoke with a canary payload."
     ),
   ],
   ["session-start", pending()],
+  [
+    "ensure-compiled",
+    pending(
+      "Fires on SessionStart, and acts only in a checkout whose generated files are missing."
+    ),
+  ],
   ["stamp-ask-conversation", pending()],
   ["stamp-pr-author-link", pending()],
   ["stamp-session-creator-link", pending()],

@@ -80,9 +80,10 @@ export type { OverrideClassification };
  * one that evaluated it and passed: before this field, both wrote `decision: "allow"` and
  * differed only in `durationMs`, and 11.5% of recorded merges took the silent path.
  *
- * `unresolved` means the gate could not identify the PR at all — always paired with
- * `decision: "warn"`, never `allow`. See `merge-gate-task-resolution.ts`, which is the
- * only producer of these values.
+ * `unresolved` means the gate could not identify the PR at all — paired with `decision:
+ * "warn"`, or with `"deny"` when the call names two things not known to match: a `task` and the
+ * workspace in `sessionId`, or a `repo` and the repository that is judged. Never with `allow`. See
+ * `merge-gate-task-resolution.ts`, the only producer of these values.
  */
 export type TaskResolutionSource =
   | "tool_input"

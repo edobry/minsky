@@ -18,6 +18,11 @@
  * defeat the breaker exactly as the system stabilizes. Durable state survives
  * restarts and is operator-queryable.
  *
+ * The same row counts reviews of a head that failed before anything was posted, such as a model
+ * call that ran out of time. `error_class` tells the two apart (`src/failed-review.ts` lists the
+ * classes of a failed review), and each kind has its own limit
+ * (`src/submission-failure-tracker.ts`).
+ *
  * A successful submission on the same (PR, head_sha) clears the row, so a
  * recovered HEAD re-opens the path.
  */
@@ -40,7 +45,7 @@ import { sql } from "drizzle-orm";
 
 /**
  * One row per (owner, repo, pr_number, head_sha) that has hit at least one
- * non-retryable submission failure. The UNIQUE constraint enables an upsert
+ * non-retryable submission failure or failed review. The UNIQUE constraint enables an upsert
  * (INSERT ... ON CONFLICT DO UPDATE) that increments consecutive_count.
  */
 export const submissionFailuresTable = pgTable(
@@ -75,10 +80,10 @@ export const submissionFailuresTable = pgTable(
     /** Human-readable message of the most recent failure (truncated). */
     lastMessage: text("last_message"),
 
-    /** Count of consecutive non-retryable failures at this (PR, head_sha). */
+    /** Count of consecutive failures of either kind at this (PR, head_sha). */
     consecutiveCount: integer("consecutive_count").notNull().default(1),
 
-    /** True once consecutive_count reaches the circuit-breaker threshold. */
+    /** True once consecutive_count reaches the limit for the kind of failure. */
     circuitOpen: boolean("circuit_open").notNull().default(false),
 
     /**

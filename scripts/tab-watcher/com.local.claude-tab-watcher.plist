@@ -9,6 +9,9 @@
     <string>/bin/bash</string>
     <string>__HOME__/.claude/scripts/tab-watcher.sh</string>
   </array>
+  <!-- The snapshot has to be fresh when an overloaded Mac crashes, so it must not be slowed down. -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
   <key>StartInterval</key>
   <integer>30</integer>
   <key>RunAtLoad</key>

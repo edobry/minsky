@@ -14,32 +14,12 @@
  */
 
 import { describe, test, expect, afterAll } from "bun:test";
-import { GenericContainer, type WaitStrategy } from "testcontainers";
+import { startPostgresContainer } from "./postgres-container";
 import postgres from "postgres";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { succeedWorkPackage } from "../../packages/domain/src/tasks/work-package-succession";
 import { TRANSFERS_HEADING } from "../../packages/domain/src/tasks/work-package-briefing";
 import { createTasksPackageSucceedCommand } from "../../src/adapters/shared/commands/tasks/work-package-succession-command";
-
-function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
-  let storedTimeoutMs: number | undefined;
-  const strategy: WaitStrategy = {
-    async waitUntilReady() {
-      // Intentionally empty — readiness is the SQL probe below.
-    },
-    withStartupTimeout(timeoutMs: number) {
-      storedTimeoutMs = timeoutMs;
-      return strategy;
-    },
-    isStartupTimeoutSet() {
-      return storedTimeoutMs !== undefined;
-    },
-    getStartupTimeout() {
-      return storedTimeoutMs ?? defaultTimeoutMs;
-    },
-  };
-  return strategy;
-}
 
 const POSTGRES_IMAGE = "postgres:16-alpine";
 const PROJECT_ID = "3ac3d147-2b6f-4cf9-a52a-2b6e32d3c5fe";
@@ -112,6 +92,10 @@ Hop one: nothing shipped yet.
 
 None yet.
 
+## Tried and rejected
+
+Nothing was tried and rejected.
+
 ## Provenance
 
 Written by the curator.
@@ -139,6 +123,10 @@ mt#1 shipped this hop; mt#2 and mt#3 remain; mt#4 surfaced in review.
 
 Kept mt#3 ahead of mt#4 — it unblocks the deploy.
 
+## Tried and rejected
+
+Nothing was tried and rejected.
+
 ## Provenance
 
 Written by conversation A at 12:00Z.
@@ -153,16 +141,14 @@ Written by conversation A at 12:00Z.
 if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   process.stdout.write(`[mt5133/testcontainer] starting ${POSTGRES_IMAGE}\n`);
 
-  const container = await new GenericContainer(POSTGRES_IMAGE)
-    .withEnvironment({
+  const container = await startPostgresContainer({
+    image: POSTGRES_IMAGE,
+    environment: {
       POSTGRES_PASSWORD: "postgres",
       POSTGRES_USER: "postgres",
       POSTGRES_DB: "postgres",
-    })
-    .withExposedPorts(5432)
-    .withWaitStrategy(makeNoOpWaitStrategy(120_000))
-    .withStartupTimeout(120_000)
-    .start();
+    },
+  });
 
   const host = container.getHost();
   const port = container.getMappedPort(5432);
@@ -186,7 +172,10 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
       await new Promise((r) => setTimeout(r, 500));
     }
   }
-  if (!ready) throw new Error("postgres testcontainer never became ready");
+  if (!ready) {
+    await container.stop();
+    throw new Error("postgres testcontainer never became ready");
+  }
   process.stdout.write(`[mt5133/testcontainer] ready at ${host}:${port}\n`);
 
   const sql = postgres(connectionString, { max: 5, prepare: false });
@@ -204,11 +193,12 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     id: string,
     status: string,
     members: Array<[string, string | null]>,
-    claimedBy: string | null
+    claimedBy: string | null,
+    briefing: string = ORIGINAL_BRIEFING
   ) => {
     await sql`insert into tasks (id, status, title, kind, project_id, claimed_by, claimed_at)
       values (${id}, ${status}, ${id}, ${WORK_PACKAGE}, ${PROJECT_ID}, ${claimedBy}, ${claimedBy ? NOW.toISOString() : null})`;
-    await sql`insert into task_specs (task_id, content) values (${id}, ${ORIGINAL_BRIEFING})`;
+    await sql`insert into task_specs (task_id, content) values (${id}, ${briefing})`;
     for (const [i, [m, rationale]] of members.entries()) {
       await sql`insert into work_package_members (package_task_id, member_task_id, rank, rationale) values (${id}, ${m}, ${i + 1}, ${rationale})`;
     }
@@ -237,6 +227,14 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   await pkg("mt#104", "IN-PROGRESS", MEMBERS_ABC, CONV_ACTOR_A); // releaseClaim: false
   await pkg("mt#105", "IN-PROGRESS", MEMBERS_ABC, null); // R1: IN-PROGRESS with no holder
   await pkg("mt#106", "IN-PROGRESS", MEMBERS_ABC, CONV_ACTOR_A); // R1: duplicate ref in the list
+  // mt#6166: kept briefings that do not say what was tried and rejected
+  const BRIEFING_WITHOUT_LIST = ORIGINAL_BRIEFING.replace(
+    "## Tried and rejected\n\nNothing was tried and rejected.\n\n",
+    ""
+  );
+  const BRIEFING_EMPTY_LIST = ORIGINAL_BRIEFING.replace("Nothing was tried and rejected.\n\n", "");
+  await pkg("mt#107", "IN-PROGRESS", MEMBERS_ABC, CONV_ACTOR_A, BRIEFING_WITHOUT_LIST);
+  await pkg("mt#108", "IN-PROGRESS", MEMBERS_ABC, CONV_ACTOR_A, BRIEFING_EMPTY_LIST);
 
   const rowOf = async (id: string) => {
     const [r] = await sql`select status, claimed_by from tasks where id = ${id}`;
@@ -477,6 +475,40 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
         ["mt#3", 1],
         ["mt#2", 2],
       ]);
+    });
+
+    test("mt#6166 members form: a kept briefing without Tried and rejected is refused, nothing written", async () => {
+      const out = await succeedWorkPackage(db, {
+        taskId: "mt#107",
+        spec: null,
+        members: [{ taskId: "mt#2", rationale: null, statusAtWrite: "READY" }],
+        byConversation: CONV_ACTOR_A,
+        notes: "handing on",
+        releaseClaim: true,
+      });
+      if (out.ok || out.reason !== "no-tried-and-rejected") throw new Error("expected refusal");
+      expect(out.problem).toBe("missing-section");
+      expect(out.message).toContain("## Tried and rejected");
+      expect(await membersOf("mt#107")).toHaveLength(3);
+      expect(await transfersOf("mt#107")).toHaveLength(1);
+      expect(await specOf("mt#107")).toBe(BRIEFING_WITHOUT_LIST);
+      expect(await rowOf("mt#107")).toEqual({ status: "IN-PROGRESS", claimedBy: CONV_ACTOR_A });
+    });
+
+    test("mt#6166 no-argument form: a kept briefing with an empty section is refused, nothing written", async () => {
+      const out = await succeedWorkPackage(db, {
+        taskId: "mt#108",
+        spec: null,
+        members: null,
+        byConversation: CONV_ACTOR_A,
+        notes: "handing on",
+        releaseClaim: true,
+      });
+      if (out.ok || out.reason !== "no-tried-and-rejected") throw new Error("expected refusal");
+      expect(out.problem).toBe("empty-section");
+      expect(await transfersOf("mt#108")).toHaveLength(1);
+      expect(await specOf("mt#108")).toBe(BRIEFING_EMPTY_LIST);
+      expect(await rowOf("mt#108")).toEqual({ status: "IN-PROGRESS", claimedBy: CONV_ACTOR_A });
     });
 
     test("releaseClaim false: succession recorded, ## Transfers lists it, package still held", async () => {

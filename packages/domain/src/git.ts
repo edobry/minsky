@@ -12,6 +12,7 @@ import {
   ConflictPrediction,
   BranchDivergenceAnalysis,
   EnhancedMergeResult,
+  SmartUpdateOptions,
   SmartUpdateResult,
 } from "./git/conflict-detection";
 import { mergePrImpl } from "./git/merge-pr-operations";
@@ -22,6 +23,7 @@ import {
   type PushWithConfirmationResult,
   type PushWithConfirmationConfig,
 } from "./git/push-operations";
+import { createPushClaimer } from "./git/push-claims";
 import { cloneImpl, type CloneDependencies } from "./git/clone-operations";
 
 // Import extracted operation modules
@@ -83,7 +85,6 @@ export {
   pushFromParams,
   mergeFromParams,
   checkoutFromParams,
-  rebaseFromParams,
   pullFromParams,
   statusFromParams,
   stashFromParams,
@@ -101,7 +102,14 @@ export type {
   GitLockRepairFromParamsResult,
   GitRefRepairFromParamsResult,
 } from "./git/git-params-facade";
-export type { PushWithConfirmationResult, PushWithConfirmationConfig } from "./git/push-operations";
+export type {
+  PushState,
+  PushWithConfirmationResult,
+  PushWithConfirmationConfig,
+} from "./git/push-operations";
+
+/** What every push of this process uses: the real shell, and one push per branch at a time. */
+const pushDeps = { execAsync, claimPush: createPushClaimer(execAsync) };
 
 /**
  * `pushFromParams` (above) awaits the underlying push subprocess with NO
@@ -134,7 +142,7 @@ export async function pushFromParamsWithConfirmation(
       debug: params.debug,
       authToken: params.authToken,
     },
-    { execAsync },
+    pushDeps,
     config
   );
 }
@@ -326,11 +334,15 @@ export class GitService implements GitServiceInterface {
     config?: PushWithConfirmationConfig
   ): Promise<PushWithConfirmationResult> {
     await this.ensureBaseDir();
-    return pushWithConfirmation(options, { execAsync }, config);
+    return pushWithConfirmation(options, pushDeps, config);
   }
 
-  public async execInRepository(workdir: string, command: string): Promise<string> {
-    return execInRepositoryImpl(execAsync, workdir, command);
+  public async execInRepository(
+    workdir: string,
+    command: string,
+    options?: { timeoutMs?: number }
+  ): Promise<string> {
+    return execInRepositoryImpl(execAsync, workdir, command, options);
   }
 
   async mergePr(options: MergePrOptions): Promise<MergePrResult> {
@@ -456,10 +468,7 @@ export class GitService implements GitServiceInterface {
     repoPath: string,
     sessionBranch: string,
     baseBranch: string,
-    options?: {
-      skipIfAlreadyMerged?: boolean;
-      autoResolveConflicts?: boolean;
-    }
+    options?: SmartUpdateOptions
   ): Promise<SmartUpdateResult> {
     return ConflictDetectionService.smartSessionUpdate(
       repoPath,

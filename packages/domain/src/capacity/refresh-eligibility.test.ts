@@ -247,3 +247,28 @@ describe("automaticChecksOf — owner-bound automatic check state", () => {
     });
   });
 });
+
+describe("nextCheckOf — near the weekly limit", () => {
+  const near = (observedAt: number) =>
+    nextCheckOf({
+      state: policy(),
+      accountRef: ACCOUNT,
+      observedAt,
+      now: NOW,
+      liveEvidence: true,
+      nearLimit: true,
+    });
+
+  test("the heartbeat is named ten minutes after the reading, as the checker will run it", () => {
+    const observedAt = NOW - 4 * MINUTE;
+    const usual = check(policy(), observedAt);
+    const close = near(observedAt);
+    expect(usual).toMatchObject({ kind: "waiting", heartbeatAt: observedAt + 60 * MINUTE });
+    expect(close).toMatchObject({ kind: "waiting", heartbeatAt: observedAt + 10 * MINUTE });
+  });
+
+  test("twelve minutes after a reading a check is due without any activity", () => {
+    expect(check(policy(), NOW - 12 * MINUTE)).toMatchObject({ kind: "waiting" });
+    expect(near(NOW - 12 * MINUTE)).toEqual({ kind: "eligible", basis: "heartbeat" });
+  });
+});

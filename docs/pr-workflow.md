@@ -79,6 +79,36 @@ minsky session pr [session-name] [options]
 - `--base-branch <branch>`: Base branch for PR (defaults to main)
 - `--debug`: Enable debug output
 - `--no-status-update`: Skip updating task status
+- `--skip-conflict-check` skips the trial merge during the update before PR creation.
+
+**Remote checks during updates**
+
+`minsky session update` and the update inside `minsky session pr create` take
+the base branch from `origin`. Git must map that branch to its matching
+remote-tracking ref using the standard all-branches mapping or an exact
+branch mapping, without exclusions. This check also applies to `--dry-run`
+and `--no-push`. A forced update uses the local base branch instead.
+
+When the update can push, the destination remote must have one effective
+fetch URL and one identical push URL. Split URLs, multiple URLs and a custom
+`remote.<name>.push` mapping stop the update. Preview and `--no-push` skip
+these publication checks. A successful preview therefore does not guarantee
+that publication will succeed. If the remote tip changes before the push,
+inspect the new history and repeat the update with the current branch.
+
+**Conflict checks during updates**
+
+By default, `minsky session update` and the update inside `minsky session pr create`
+stop before the real merge if the conflict prediction cannot run. Pass
+`--skip-conflict-check` to either command (or `skipConflictCheck: true` to
+`session_update` or `session_pr_create`) to let Git attempt the merge directly.
+
+Git can still report conflicts. The command then stops with a merge in progress
+in the workspace. Check `git status`, resolve and commit the affected files or
+abort the merge, and check for stashed work before retrying.
+
+`minsky session update --dry-run` still predicts conflicts even when you pass
+`--skip-conflict-check`. It never attempts the real merge.
 
 **Example:**
 
@@ -181,6 +211,17 @@ This command:
 
 Note: Persistence and any commits are handled by the task backend (e.g., Markdown or GitHub Issues). The session workflow does not perform git commits for task updates.
 
+### When a merge finishes the last step of a goal
+
+On a successful `session_pr_merge`, check the result for two optional fields.
+`goalsWithoutSteps` lists the ID and message for each marked goal that this merge
+left open without another open task below it. The CLI prints each message.
+If the check fails or times out, `goalCheckError` says the result is unknown.
+An unavailable check cannot tell you whether the goal has more steps.
+
+Neither field changes merge success or the outcome of task and workspace updates.
+See [Standing goals](standing-goals.md) for what counts as an open step.
+
 ## Error Codes
 
 The PR workflow commands use specific exit codes to indicate common failure conditions:
@@ -240,9 +281,14 @@ If you prefer more control:
    ```
 
 4. Update task status:
+
    ```bash
    minsky tasks status set "#123" "DONE"
    ```
+
+   If the task has open boxes, the command is refused and lists them. Repeat it with
+   `--accounting "rest=delivered: <where>"`; see "Closing by hand: open boxes" in
+   `docs/task-kinds.md`.
 
 ## Benefits
 
@@ -260,6 +306,11 @@ Minsky preserves merge commits for the linear-history-with-meaningful-merge-comm
 ### Normal path
 
 `mcp__minsky__session_pr_merge` uses `merge_method=merge` by default. The CLI enforces the policy transparently; you don't have to remember it.
+
+### One merge at a time
+
+Merges into a branch take turns, and each is checked together with the newest commit of that branch
+before it lands. [The check before a merge](./merge-check.md) says what a refusal means.
 
 ### Reviewer approval on edobry/minsky main
 
@@ -316,10 +367,99 @@ existing App bindings and all unrelated protection. Re-read protection, verify
 from the live checks, preserving concurrent additions. Verify the remaining settings
 before rolling back the publisher through a reviewed PR. Recheck service health.
 
+### The default-branch standard
+
+The rules above are this repository's. Every other GitHub repository of a Minsky project gets
+its default branch protected too, from one written standard
+(`packages/domain/src/doctor/default-branch-standard.ts`). The standard has three parts, by what
+the repository is:
+
+| The repository           | Gets                                                                                                       |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| any                      | no force pushes, no deletion of the default branch                                                         |
+| uses pull requests       | a required pull request, stale approvals dismissed, and its own checks required with the branch up to date |
+| is followed by a cluster | signed commits required, and the rules applied to administrators too                                       |
+
+A repository's own check names are never copied from another repository: a required check that
+no job produces blocks every pull request. Administrators stay exempt everywhere else, as here,
+unless the repository declares otherwise. More than the standard is never reported.
+
+**Declaring what a repository is.** In the project's `.minsky/config.yaml`:
+
+```yaml
+repository:
+  defaultBranchProtection:
+    pullRequests: true
+    requiredChecks: ["build"]
+    clusterFollows: false
+    # adminsExempt: false
+    # notProtectedReason: "why the branch is not at the standard, when that is a decision"
+```
+
+A key that is not one of these five (a misspelling such as `clusterFollow`), or
+`requiredChecks` without `pullRequests: true`, is reported and the branch is not judged: a
+declaration that cannot be understood must not turn into a lower standard.
+
+**Checking.** `minsky config doctor` runs the check "Default Branch Protection" for the project
+it is pointed at, with the configured `github.token`. A branch with no rule, or less than the
+standard, is an error; with a recorded `notProtectedReason` it is a warning that shows the
+reason. A read that failed is a warning, never a pass. So is "no rule" answered to a token that
+is not an administrator of the repository: whether GitHub shows such a token every rule was not
+verified, so its "no rule" is not believed.
+
+**Previewing and applying.** From a Minsky checkout:
+
+```bash
+bun scripts/protect-default-branch.ts OWNER/NAME --pull-requests --require-check build
+bun scripts/protect-default-branch.ts OWNER/NAME --pull-requests --require-check build --execute
+```
+
+The first line changes nothing. `--execute` writes, reads the rule again and reports what is
+live. Other flags: `--cluster`, `--admins-exempt`, `--enforce-admins`, `--json`,
+`--token-source <env|gh|config>`. Without a repository it takes the project that holds the
+current directory, when its origin is on github.com, and that project's declaration, read from
+the top of the checkout (so a subdirectory works). It writes with a token of an administrator of
+the repository (by default the one `gh` is signed in with) and never prints it.
+
+| Exit code | Meaning                                                                                                                                                     |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0         | the default branch meets the standard                                                                                                                       |
+| 1         | it differs: the output lists what would be set                                                                                                              |
+| 2         | could not be determined (no token, the repository was not readable, it has no commit yet, it has rule sets, or the project's declaration could not be used) |
+| 3         | GitHub refuses this on the current plan                                                                                                                     |
+| 4         | applying failed                                                                                                                                             |
+| 64        | wrong arguments, or no repository named outside a GitHub checkout                                                                                           |
+
+Exit 3 is GitHub's own answer for a private repository on a plan without branch rules. It is
+not "unprotected" and the command cannot fix it: the choice between a paid plan, a public
+repository and leaving it is the owner's. Record the outcome under `notProtectedReason`.
+
+When a rule already exists, `--execute` sends only the parts that differ and leaves the rest of
+the rule alone. Two things it does not write, and says so in the preview as well:
+
+- a rule whose pattern is not exactly the default branch's name (`*`, `ma*`). Such a rule
+  covers other branches, and changing it would change them. Change it in the repository's branch
+  settings, or add a rule for the default branch alone there.
+- a required check, when the rule's existing checks are bound to an App the read cannot name.
+  Add that check in the repository's branch settings.
+
+With `--json` these are in `left`, and the outcome of the write is in `apply`.
+
+**At creation.** After a GitHub MCP `create_repository` call or a `gh repo create` command
+(every one in the command, also when its output is sent elsewhere), the
+[`new-repository-branch-protection`](architecture/hooks/new-repository-branch-protection.md) hook
+tells the agent this command with the new repository's name.
+
+`scripts/set-branch-protection.ts` is not part of this. It stays the read-only audit of this
+repository's own rule, for the reasons given under Rollout above.
+
+Not handled yet: no schedule runs the check across all projects; repository rule sets are seen
+but not compared or written; a repository created on the website or by a fork triggers nothing.
+
 ### Bypass path (reviewer-bot deadlocks)
 
-The client's explicit reviewer-silence waiver covers verified silence only. Its audited
-force-bypass path covers the specific blocking reviews handled by that decision. A
+A silent reviewer is not waived: the pull request stays open and the chat reports it. The
+audited force-bypass path covers the specific blocking reviews handled by that decision. A
 local hook grant affects only the hook. None of these exceptions can issue a successful
 App check or waive GitHub protection. A non-exempt caller still needs every required
 check for direct merges. A direct push has no separate approval path and remains subject

@@ -954,6 +954,35 @@ describe("performSetup — preserved sections are reported on the result (mt#501
   });
 });
 
+// ─── what setup says about the file it refreshed (mt#5778) ───────────────────
+
+describe("performSetup — the report on config.local.yaml (mt#5778)", () => {
+  const LOCAL_CONFIG_PATH = `${REPO_PATH}/.minsky/config.local.yaml`;
+
+  async function setupRecordingReports(mockFs: MockFsHandle) {
+    const reports: Array<{ keptExisting: boolean }> = [];
+    await performSetup(
+      { repoPath: REPO_PATH, client: "cursor", overwrite: true },
+      mockFs,
+      NO_DB_DEPS,
+      NO_PROVISION_DEPS,
+      { reportLocalConfigRefresh: (_message, fields) => reports.push(fields) }
+    );
+    return reports;
+  }
+
+  test("does not say that sections were kept when none were", async () => {
+    expect(await setupRecordingReports(makeMockFs())).toEqual([{ keptExisting: false }]);
+  });
+
+  test("says that sections were kept when some were", async () => {
+    const mockFs = makeMockFs();
+    await mockFs.writeFile(LOCAL_CONFIG_PATH, `logger:\n  level: debug\n`);
+
+    expect(await setupRecordingReports(mockFs)).toEqual([{ keptExisting: true }]);
+  });
+});
+
 // ─── an unparseable local config fails closed (PR #3685 R1) ──────────────────
 
 describe("performSetup — refuses to overwrite an unparseable config.local.yaml (mt#5017)", () => {

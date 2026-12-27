@@ -34,10 +34,10 @@
 //      `fetchCheckRunsRaw` below) satisfies all three without changing what
 //      gets parsed.
 //   2. ACROSS gates that resolve PR metadata by task: execution-evidence and
-//      deploy-verification each used to do `resolvePrNumber` (1-2 calls) +
+//      deploy-verification each used to resolve the PR number (1-2 calls) +
 //      a SEPARATE `fetchPrMeta` (1 call) = up to 3 calls. `fetchPrContext`
 //      collapses PR-number resolution and metadata fetch into ONE `gh`
-//      call per attempt (see `resolvePrMetaForTask`).
+//      call (see `resolvePrMetaForTask`).
 //
 // ## Design notes
 //
@@ -52,10 +52,10 @@
 // - ONE timeout policy: `DEFAULT_GH_TIMEOUT_MS` (10s) is the default for
 //   every call in this module, matching the majority of the pre-existing
 //   per-call timeouts across the four gates (which ranged 10-15s
-//   inconsistently). No retries — none of the four gates retried before
-//   this module either; adding retries now would change gate DECISIONS
-//   under flaky-network conditions, which the "zero behavior change"
-//   requirement forbids.
+//   inconsistently). No fetch function here asks again by itself: what a
+//   missing answer means is each gate's decision. The growth, evidence and
+//   deploy gates ask once more, for the pull request itself
+//   (`retryUnansweredLookup`) and for its file list (`retryUnreadFiles`).
 // - `withCallCounter` wraps any `ExecFn` so callers (and tests) can count
 //   how many `gh` subprocesses a code path spawns — the round-trip
 //   instrumentation used for the mt#2617 before/after evidence.
@@ -69,17 +69,20 @@
 //
 // ## Back-compat
 //
-// `parseGitHubRemoteUrl`, `deriveRepoFromGit`, `resolvePrNumber`,
-// `makeProdPrDeps`, `PrFile`, `ExecFn`, `PrDeps`, `FetchPrFilesResult` are
-// moved here VERBATIM from require-execution-evidence-before-merge.ts (same
+// `parseGitHubRemoteUrl`, `deriveRepoFromGit`, `makeProdPrDeps`, `PrFile`,
+// `ExecFn`, `PrDeps`, `FetchPrFilesResult` are moved here VERBATIM from require-execution-evidence-before-merge.ts (same
 // logic, same call shapes, same parsing) and re-exported from that file so
 // every existing consumer (deploy-surface-detector.ts,
 // deploy-verification-after-merge.ts, require-deploy-verification-before-merge.ts,
-// and each gate's own test suite) keeps working unchanged. `resolvePrNumber`
-// in particular is directly unit-tested against a specific raw-stdout
-// parsing contract (`gh pr view --json number --jq .number` returning a bare
-// numeric string) — it is kept byte-identical rather than rewritten in terms
-// of the new JSON-object-returning meta functions below.
+// and each gate's own test suite) keeps working unchanged.
+//
+// ## No lookup by folder
+//
+// `resolvePrNumber` and `fetchPrMetaByCurrentBranch` asked for the pull request
+// of the branch checked out in `cwd`, and are gone (mt#5999). That folder can be
+// another task's workspace. They also never worked: `gh pr view` refuses
+// `--repo` without a number (measured with gh 2.108.0). Look up by head branch
+// or by number.
 //
 // @see mt#2617 — this module's tracking task
 // @see mt#2607 finding F3 — originating audit finding (duplicated PR-data fetch)
@@ -128,13 +131,15 @@ export interface PrMeta {
   body: string;
   headSha: string;
   baseBranch: string;
+  /** The login that opened the PR, as gh prints it (`app/<name>` for a GitHub App). */
+  author?: string;
 }
 
 export type { ExecResult };
 export type ExecFn = (cmd: string[], opts?: { cwd?: string; timeout?: number }) => ExecResult;
 
 export interface FetchOpts {
-  /** Exact workspace head for task lookups where cwd and task/<id> both differ. */
+  /** Head branch of the pull request, where it is not the task's own `task/<id>`. */
   headBranch?: string;
   cwd?: string;
   exec?: ExecFn;
@@ -215,80 +220,6 @@ export function deriveRepoFromGit(repoDir: string, exec: ExecFn = execWithPath):
 }
 
 // ---------------------------------------------------------------------------
-// Legacy PR-number resolution (moved verbatim — resolvePrNumber's stdout
-// parsing contract, bare numeric string, is directly unit-tested and MUST
-// NOT change).
-// ---------------------------------------------------------------------------
-
-/**
- * Resolve the PR number for the current context.
- *
- * Primary path: `gh pr view --json number --jq .number` (no args = current
- * branch). Handles fork PRs and non-standard branch names naturally.
- *
- * Fallback: `gh pr list --repo <repo> --head task/<id>`.
- *
- * Returns null if neither path resolves, in which case the caller should
- * emit a warning and fail-open rather than silently exit(0).
- *
- * Kept byte-identical to the pre-mt#2617 implementation (moved from
- * require-execution-evidence-before-merge.ts) — its raw-stdout parsing
- * contract is unit-tested directly. New callers that need full PR metadata
- * (not just the number) should prefer `resolvePrMetaForTask`, which
- * collapses this + a metadata fetch into the SAME one or two calls instead
- * of adding a third.
- */
-export function resolvePrNumber(
-  repo: string,
-  task: string,
-  cwd: string,
-  exec: ExecFn = execWithPath
-): { prNumber: number | null; warning?: string } {
-  const viewResult = exec(
-    ["gh", "pr", "view", "--repo", repo, "--json", "number", "--jq", ".number"],
-    { cwd, timeout: 10000 }
-  );
-  if (viewResult.exitCode === 0) {
-    const parsed = parseInt(viewResult.stdout.trim(), 10);
-    if (!isNaN(parsed) && parsed > 0) {
-      return { prNumber: parsed };
-    }
-  }
-
-  const branch = `task/${task.replace("#", "-")}`;
-  const listResult = exec(
-    [
-      "gh",
-      "pr",
-      "list",
-      "--repo",
-      repo,
-      "--head",
-      branch,
-      "--json",
-      "number",
-      "--jq",
-      ".[0].number",
-    ],
-    { cwd, timeout: 10000 }
-  );
-  if (listResult.exitCode === 0) {
-    const parsed = parseInt(listResult.stdout.trim(), 10);
-    if (!isNaN(parsed) && parsed > 0) {
-      return { prNumber: parsed };
-    }
-  }
-
-  return {
-    prNumber: null,
-    warning:
-      `[execution-evidence] Could not resolve PR number via \`gh pr view\` or ` +
-      `\`gh pr list --head ${branch}\` — test-file check skipped. ` +
-      `Ensure the branch has an open PR and gh is authenticated.`,
-  };
-}
-
-// ---------------------------------------------------------------------------
 // PR files fetch (moved verbatim from makeProdPrDeps.fetchPrFiles)
 // ---------------------------------------------------------------------------
 
@@ -296,19 +227,34 @@ export function resolvePrNumber(
 export interface FetchPrFilesResult {
   files: PrFile[];
   warning?: string;
+  /**
+   * Why `files` is not the whole list, when it is not. A gate that must not read "could not
+   * look" as "changes nothing" checks this; an empty `files` alone cannot tell the two apart.
+   */
+  failure?: string;
 }
+
+/** The first line of stderr is where `gh` puts the error; the rest is usage help. */
+function describeFailedCall(result: ExecResult): string {
+  const how = result.timedOut ? "timed out" : `exited ${result.exitCode}`;
+  const [firstLine] = result.stderr.trim().split("\n");
+  return `gh api ${how}: ${firstLine || "(no stderr)"}`;
+}
+
+/** How long one ask for a pull request's file list may take. */
+export const PR_FILES_TIMEOUT_MS = 15000;
 
 /**
  * Fetch PR files from GitHub's paginated files REST endpoint.
- * Returns `{ files: [], warning }` on error (fail-open: if we can't check,
- * allow merge) so that callers can surface the warning in the audit trail.
+ * When the list is not whole the result carries `warning` and `failure`, and `files` holds what
+ * could be read. What that means for the merge is the caller's decision.
  */
 export function fetchPrFiles(
   repo: string,
   prNumber: number,
   opts: FetchOpts = {}
 ): FetchPrFilesResult {
-  const { cwd, exec = execWithPath, timeout = 15000 } = opts;
+  const { cwd, exec = execWithPath, timeout = PR_FILES_TIMEOUT_MS } = opts;
   const result = exec(
     [
       "gh",
@@ -324,8 +270,10 @@ export function fetchPrFiles(
     return {
       files: [],
       warning: `fetchPrFiles: gh api failed (exit ${result.exitCode}) for PR #${prNumber} — test-file detection skipped.`,
+      failure: describeFailedCall(result),
     };
   }
+  const unreadable = "gh api answered with output that is not a whole file list";
   try {
     const raw = result.stdout.trim();
     if (raw.startsWith("[")) {
@@ -339,21 +287,31 @@ export function fetchPrFiles(
         // Fall through to line-by-line parse
       }
     }
-    const pages = raw
-      .split("\n")
-      .filter((l) => l.trim().startsWith("["))
-      .map((l) => {
-        try {
-          return JSON.parse(l) as PrFile[];
-        } catch {
-          return [] as PrFile[];
-        }
-      });
-    return { files: pages.flat() };
+    // Every line of the output is a page. A line that is not one leaves the list not whole.
+    let unreadLines = 0;
+    const pages: PrFile[][] = [];
+    for (const line of raw.split("\n").filter((l) => l.trim() !== "")) {
+      try {
+        const page: unknown = JSON.parse(line);
+        if (Array.isArray(page)) pages.push(page as PrFile[]);
+        else unreadLines++;
+      } catch {
+        // intentional-swallow: counted here and reported as `failure` below
+        unreadLines++;
+      }
+    }
+    // An empty list is printed as `[]`, so no page at all is no answer.
+    if (pages.length > 0 && unreadLines === 0) return { files: pages.flat() };
+    return {
+      files: pages.flat(),
+      warning: `fetchPrFiles: ${unreadable} for PR #${prNumber}.`,
+      failure: unreadable,
+    };
   } catch {
     return {
       files: [],
       warning: `fetchPrFiles: JSON parse failed for PR #${prNumber} — test-file detection skipped.`,
+      failure: unreadable,
     };
   }
 }
@@ -469,9 +427,9 @@ export function makeProdPrDeps(cwd?: string): PrDeps {
 // Consolidated PR meta resolution (new — mt#2617)
 // ---------------------------------------------------------------------------
 
-const PR_META_JSON_FIELDS = "number,title,body,headRefOid,baseRefName";
+const PR_META_JSON_FIELDS = "number,title,body,headRefOid,baseRefName,author";
 const PR_META_JQ_OBJECT =
-  '{number: .number, title: .title, body: (.body // ""), headSha: .headRefOid, baseBranch: .baseRefName}';
+  '{number: .number, title: .title, body: (.body // ""), headSha: .headRefOid, baseBranch: .baseRefName, author: .author.login}';
 
 function parsePrMeta(raw: string): PrMeta | null {
   const trimmed = raw.trim();
@@ -493,37 +451,36 @@ function parsePrMeta(raw: string): PrMeta | null {
   }
 }
 
-/**
- * Resolve PR metadata for the CURRENT checked-out branch — ONE `gh` call
- * (`gh pr view`) returning number/title/body/headSha/baseBranch together.
- * Returns null on any failure (no PR for this branch, transport error,
- * parse error) — callers that need a fallback should try
- * `fetchPrMetaByBranch` next (mirrors the pre-mt#2617 `resolvePrNumber`
- * primary/fallback strategy).
- */
-export function fetchPrMetaByCurrentBranch(repo: string, opts: FetchOpts = {}): PrMeta | null {
-  const { cwd, exec = execWithPath, timeout = DEFAULT_GH_TIMEOUT_MS } = opts;
-  const result = exec(
-    ["gh", "pr", "view", "--repo", repo, "--json", PR_META_JSON_FIELDS, "--jq", PR_META_JQ_OBJECT],
-    { cwd, timeout }
-  );
-  if (result.exitCode !== 0) return null;
-  return parsePrMeta(result.stdout);
+/** What looking for the open pull request of a branch came to. */
+export type PrLookup =
+  | { status: "found"; meta: PrMeta }
+  /** GitHub answered, and the branch has no open pull request. */
+  | { status: "none" }
+  /** No usable answer: gh failed, timed out, or printed something else. */
+  | { status: "failed"; error: string };
+
+/** The first line of what a failed command printed, short enough for a message. */
+function firstLine(text: string): string {
+  return text.trim().split("\n")[0]?.slice(0, 200) || "(no error text)";
+}
+
+/** True for gh's answer to an empty list: `null`, or the jq object with every field null. */
+function isEmptyPrAnswer(raw: string): boolean {
+  try {
+    const parsed = JSON.parse(raw) as { number?: unknown } | null;
+    return parsed === null || parsed.number === null;
+  } catch {
+    // intentional-swallow: not JSON is not an empty answer; the caller reports it as failed.
+    return false;
+  }
 }
 
 /**
- * Resolve PR metadata by head branch name — ONE `gh` call
+ * Look up the open pull request of a head branch — ONE `gh` call
  * (`gh pr list --head`) returning number/title/body/headSha/baseBranch
- * together. Returns null when no PR matches the branch (legitimate) OR the
- * call/parse fails (transport error) — matches the pre-mt#2617 behavior of
- * both execution-evidence's fallback (which never distinguished the two) and
- * review-gate's single lookup (which silently exits either way).
+ * together, and telling "there is none" apart from "could not ask".
  */
-export function fetchPrMetaByBranch(
-  repo: string,
-  branch: string,
-  opts: FetchOpts = {}
-): PrMeta | null {
+export function lookupPrByBranch(repo: string, branch: string, opts: FetchOpts = {}): PrLookup {
   const { cwd, exec = execWithPath, timeout = DEFAULT_GH_TIMEOUT_MS } = opts;
   const result = exec(
     [
@@ -541,8 +498,25 @@ export function fetchPrMetaByBranch(
     ],
     { cwd, timeout }
   );
-  if (result.exitCode !== 0) return null;
-  return parsePrMeta(result.stdout);
+  if (result.timedOut) return { status: "failed", error: "gh pr list timed out" };
+  if (result.exitCode !== 0) return { status: "failed", error: firstLine(result.stderr) };
+  const meta = parsePrMeta(result.stdout);
+  if (meta) return { status: "found", meta };
+  if (isEmptyPrAnswer(result.stdout)) return { status: "none" };
+  return { status: "failed", error: "gh pr list gave an answer that could not be read" };
+}
+
+/**
+ * {@link lookupPrByBranch} for callers that treat "none" and "could not ask"
+ * alike: null for both.
+ */
+export function fetchPrMetaByBranch(
+  repo: string,
+  branch: string,
+  opts: FetchOpts = {}
+): PrMeta | null {
+  const lookup = lookupPrByBranch(repo, branch, opts);
+  return lookup.status === "found" ? lookup.meta : null;
 }
 
 /**
@@ -574,51 +548,51 @@ export function fetchPrMetaByNumber(
 }
 
 /**
- * Resolve PR number + full metadata for a task, trying the current
- * checked-out branch first (works for forks / non-standard branch names)
- * and falling back to `task/<id>` head-branch lookup. Mirrors the
- * pre-mt#2617 `resolvePrNumber` primary/fallback STRATEGY exactly, but
- * returns full metadata from the SAME calls instead of requiring a second,
- * separate `fetchPrMeta` round-trip — collapses `resolvePrNumber` (1-2
- * calls) + `fetchPrMeta` (1 call) into 1-2 calls total.
+ * Resolve PR number + full metadata for a task in ONE call, by head branch:
+ * `opts.headBranch` when the caller knows it, else the task's own `task/<id>`.
+ *
+ * It never asks which pull request belongs to the folder in `cwd` (mt#5999).
+ * That folder can be another task's workspace, and a caller that names a task
+ * wants that task's pull request or none.
+ *
+ * `unanswered` is why GitHub gave no usable answer. It is absent when GitHub
+ * answered that the branch has no open pull request.
  */
 export function resolvePrMetaForTask(
   repo: string,
   task: string,
   opts: FetchOpts = {}
-): { meta: PrMeta | null; warning?: string } {
-  const viaCurrent = opts.headBranch ? null : fetchPrMetaByCurrentBranch(repo, opts);
-  if (viaCurrent) return { meta: viaCurrent };
-
+): { meta: PrMeta | null; warning?: string; unanswered?: string } {
   const branch = opts.headBranch ?? `task/${task.replace("#", "-")}`;
-  const viaBranch = fetchPrMetaByBranch(repo, branch, opts);
-  if (viaBranch) return { meta: viaBranch };
-  const primary = opts.headBranch ? "" : "`gh pr view` or ";
+  const lookup = lookupPrByBranch(repo, branch, opts);
+  if (lookup.status === "found") return { meta: lookup.meta };
 
   return {
     meta: null,
+    ...(lookup.status === "failed" ? { unanswered: lookup.error } : {}),
     warning:
-      `Could not resolve PR via ${primary}\`gh pr list --head ${branch}\` — ` +
+      `Could not resolve PR via \`gh pr list --head ${branch}\` — ` +
       `check skipped. Ensure the branch has an open PR and gh is authenticated.`,
   };
 }
 
 /**
- * Resolve `{pr, headSha, baseBranch}` (as STRINGS — matching the
- * pre-mt#2617 `require-review-before-merge.ts` contract, whose
- * parse/evaluate functions take `prNumber: string`) by head branch name.
- * ONE `gh` call. Returns null on ANY failure (no PR for branch, transport
- * error) without distinguishing the two — matches review-gate's pre-mt#2617
- * behavior of silently exiting either way (`if (!pr) process.exit(0)`).
+ * Resolve `{pr, headSha, baseBranch}` (as STRINGS — `require-review-before-merge.ts`
+ * has parse/evaluate functions that take `prNumber: string`) by head branch
+ * name. ONE `gh` call. That gate refuses both when there is no pull request
+ * and when GitHub could not be asked, and records the two differently.
  */
 export function resolvePrRefByBranch(
   repo: string,
   branch: string,
   opts: FetchOpts = {}
-): { pr: string; headSha: string; baseBranch: string } | null {
-  const meta = fetchPrMetaByBranch(repo, branch, opts);
-  if (!meta) return null;
-  return { pr: String(meta.number), headSha: meta.headSha, baseBranch: meta.baseBranch };
+):
+  | { status: "found"; pr: string; headSha: string; baseBranch: string; author?: string }
+  | Exclude<PrLookup, { status: "found" }> {
+  const lookup = lookupPrByBranch(repo, branch, opts);
+  if (lookup.status !== "found") return lookup;
+  const { number, headSha, baseBranch, author } = lookup.meta;
+  return { status: "found", pr: String(number), headSha, baseBranch, author };
 }
 
 // ---------------------------------------------------------------------------
@@ -851,13 +825,15 @@ export function fetchPullRequestMergeStateRaw(
  * Resolve the merge-base commit SHA between a PR's base branch and its head
  * SHA, via GitHub's compare API (`GET /compare/{base}...{head}`). ONE `gh`
  * call. Used by the mt#2874 growth-justification gate to isolate what THIS
- * PR's diff contributed to a committed target file (e.g. `CLAUDE.md`) —
- * comparing head against the PR's OWN base branch head (rather than the
- * merge-base) would also count unrelated growth from sibling PRs that landed
- * on `main` after this PR branched.
+ * PR's diff contributed to the compiled `CLAUDE.md`: the gate compiles the rule
+ * sources of the head and of this commit (./always-loaded-size). Comparing head
+ * against the PR's OWN base branch head (rather than the merge-base) would also
+ * count unrelated growth from sibling PRs that landed on `main` after this PR
+ * branched.
  *
  * Returns `null` on any failure (network, missing branch/ref, empty/
- * malformed output) — callers should fail-open with a warning.
+ * malformed output). The growth gate refuses the merge on `null`, saying that
+ * it could not measure.
  */
 export function fetchMergeBaseSha(
   repo: string,
@@ -886,27 +862,19 @@ export function fetchMergeBaseSha(
  * absent file (e.g. a PR that newly adds `CLAUDE.md`, or a merge-base that
  * predates the file) contributes zero growth from that side of the diff,
  * not a fetch failure. Returns `null` on any OTHER failure (network, auth,
- * rate-limit, parse) — callers should fail-open with a warning on `null`
- * specifically, not on `0`.
+ * rate-limit, parse).
  *
- * 404 detection (R1 fix — tightened from a loose `/not found/i` substring
- * match): `gh api` reports every non-2xx response as `gh: <message> (HTTP
- * <code>)` on stderr. Matching on the literal `(HTTP 404)` suffix — verified
- * empirically against three real cases (missing file: `gh: Not Found (HTTP
- * 404)`; missing repo: same message, GitHub's contents endpoint doesn't
- * distinguish; invalid ref: `gh: No commit found for the ref ... (HTTP
- * 404)`) — is precise about the STATUS CODE, unlike the prior pattern, which
- * could also match unrelated errors that happen to contain the substring
- * "not found" anywhere in their text (a different tool's stderr noise, a
- * DNS message, etc.). Residual ambiguity: this endpoint's 404 does not let
- * us distinguish "file absent" from "repo/ref invalid" — both messages
- * shown above satisfy the same regex. This is safe for THIS hook's actual
- * call sites: `require-growth-justification-before-merge.ts` only ever
- * passes a `headSha` from a resolved `PrMeta` or a `mergeBaseSha` already
- * validated by `fetchMergeBaseSha`'s own compare-API call — both are
- * real, existing commits in the SAME repo, so "ref invalid" / "repo
- * invalid" are not realistic failure modes here; the only realistic 404 is
- * genuine file-absence-at-a-valid-commit.
+ * No hook calls this at present: the growth gate measures by compiling rule
+ * sources, because the size of a committed file says nothing once generated
+ * files are not committed.
+ *
+ * 404 detection: `gh api` reports every non-2xx response as `gh: <message>
+ * (HTTP <code>)` on stderr, and the literal `(HTTP 404)` suffix is matched,
+ * not a loose "not found" substring. This endpoint's 404 does not distinguish
+ * "file absent" from "repo or ref invalid" (missing file: `gh: Not Found (HTTP
+ * 404)`; missing repo: the same; invalid ref: `gh: No commit found for the ref
+ * ... (HTTP 404)`), so a caller must pass a repo and a ref it already knows to
+ * exist, or `0` may mean either.
  */
 export function fetchFileSizeAtRef(
   repo: string,
@@ -1001,16 +969,25 @@ export function resolvePrBodyFromTask(
 // fetchPrContext — the consolidated top-level entry point (mt#2617)
 // ---------------------------------------------------------------------------
 
-export interface FetchPrContextOptions extends FetchOpts {
-  /** Resolve by task ID (tries current branch, falls back to task/<id>). */
-  task?: string;
-  /** Resolve by known PR number (e.g. extracted from a merge URL). */
-  prNumber?: number;
+export type FetchPrContextOptions = FetchOpts & {
+  /** The limit of the lookup of the pull request, where it differs from `timeout`. */
+  lookupTimeout?: number;
   /** Which optional pieces to also fetch, beyond the always-fetched meta. */
   include?: {
     files?: boolean;
   };
-}
+} & (
+    | {
+        /** Resolve by task ID, by head branch `headBranch` or else `task/<id>`. */
+        task: string;
+        prNumber?: undefined;
+      }
+    | {
+        /** Resolve by known PR number (e.g. extracted from a merge URL). */
+        prNumber: number;
+        task?: undefined;
+      }
+  );
 
 export interface PrContextSuccess {
   ok: true;
@@ -1020,6 +997,8 @@ export interface PrContextSuccess {
   title: string;
   body: string;
   files: PrFile[];
+  /** Set when `include.files` was asked for and `files` is not the whole list. */
+  filesFailure?: string;
   warnings: string[];
   /** Number of `gh` subprocess invocations made to build this result. */
   ghCallCount: number;
@@ -1027,6 +1006,12 @@ export interface PrContextSuccess {
 export interface PrContextFailure {
   ok: false;
   warning: string;
+  /**
+   * Why there was no usable answer. Absent when GitHub answered that the branch has no open
+   * pull request; a gate that must not read "could not look" as "nothing there" checks this.
+   * A lookup by number cannot tell the two apart and always sets it.
+   */
+  lookupFailure?: string;
   /**
    * Any non-fatal warnings accumulated BEFORE resolution failed (mt#2617 R1
    * BLOCKING #2). Pre-mt#2617, execution-evidence and deploy-verification
@@ -1045,19 +1030,70 @@ export interface PrContextFailure {
 export type PrContextResult = PrContextSuccess | PrContextFailure;
 
 /**
+ * How long the second ask for the pull request may take. Half the first: the growth gate's steps
+ * leave no room for a second ask of full length inside its hook's limit.
+ */
+export const SECOND_LOOKUP_LIMIT_MS = 5000;
+
+/**
+ * `context` asked for once more, when GitHub gave no answer about the pull request. An answered
+ * lookup, "there is none" included, is returned unchanged. `lookupFailure` stays set when the
+ * second ask did not answer either; the caller then decides what that means for it.
+ */
+export function retryUnansweredLookup(
+  repo: string,
+  options: FetchPrContextOptions,
+  context: PrContextResult
+): PrContextResult {
+  if (context.ok || context.lookupFailure === undefined) return context;
+  const retry = fetchPrContext(repo, { ...options, lookupTimeout: SECOND_LOOKUP_LIMIT_MS });
+  return { ...retry, ghCallCount: context.ghCallCount + retry.ghCallCount };
+}
+
+/**
+ * `context` with the file list asked for once more, when the first ask did not give it.
+ * `filesFailure` stays set when the second ask did not either; the caller then decides what an
+ * unread list means for it. The warnings of the list asks are dropped: the caller says its own.
+ */
+export function retryUnreadFiles(
+  repo: string,
+  context: PrContextSuccess,
+  opts: FetchOpts = {}
+): PrContextSuccess {
+  if (!context.filesFailure) return context;
+  const retry = fetchPrFiles(repo, context.prNumber, opts);
+  return {
+    ...context,
+    files: retry.files,
+    filesFailure: retry.failure,
+    warnings: context.warnings.filter((w) => !w.startsWith("fetchPrFiles:")),
+    ghCallCount: context.ghCallCount + 1,
+  };
+}
+
+/**
+ * The limit for a second ask, in a hook that started at `startMs` and is stopped after
+ * `hookLimitMs`. A stopped hook lets the call through, so the ask gets no more than what leaves
+ * time to answer.
+ */
+export function secondAskLimitMs(startMs: number, hookLimitMs: number): number {
+  const left = hookLimitMs - (Date.now() - startMs) - 5000;
+  return Math.max(1000, Math.min(PR_FILES_TIMEOUT_MS, left));
+}
+
+/**
  * Fetch everything a merge gate typically needs about a PR — title, body,
  * files, head SHA, and base branch — in as few `gh` calls as possible.
  *
- * Resolution: pass `prNumber` when already known (one call); otherwise pass
- * `task` (tries current branch first, falls back to `task/<id>` — one or two
- * calls, mirroring the pre-mt#2617 `resolvePrNumber` strategy).
+ * Resolution: pass `prNumber` when already known, otherwise `task` and, where
+ * it is known, `headBranch` — one call either way.
  *
  * `include.files` additionally fetches the PR's changed-file list (one more
  * call — the file-status data isn't available from `gh pr view`, only from
  * the paginated files REST endpoint).
  */
-export function fetchPrContext(repo: string, options: FetchPrContextOptions = {}): PrContextResult {
-  const { cwd, timeout, task, prNumber, include = {} } = options;
+export function fetchPrContext(repo: string, options: FetchPrContextOptions): PrContextResult {
+  const { cwd, timeout, include = {} } = options;
   const counting = withCallCounter(options.exec ?? execWithPath);
   const fetchOpts: FetchOpts = {
     headBranch: options.headBranch,
@@ -1068,26 +1104,26 @@ export function fetchPrContext(repo: string, options: FetchPrContextOptions = {}
 
   let meta: PrMeta | null;
   let resolutionWarning: string | undefined;
-  if (typeof prNumber === "number") {
-    meta = fetchPrMetaByNumber(repo, prNumber, fetchOpts);
-    resolutionWarning = meta
-      ? undefined
-      : `Could not fetch PR #${prNumber} metadata via \`gh pr view\`.`;
-  } else if (task) {
-    const resolved = resolvePrMetaForTask(repo, task, fetchOpts);
+  let lookupFailure: string | undefined;
+  const lookupOpts = { ...fetchOpts, timeout: options.lookupTimeout ?? timeout };
+  if (options.prNumber !== undefined) {
+    meta = fetchPrMetaByNumber(repo, options.prNumber, lookupOpts);
+    if (!meta) {
+      resolutionWarning = `Could not fetch PR #${options.prNumber} metadata via \`gh pr view\`.`;
+      lookupFailure = "gh pr view gave no pull request";
+    }
+  } else {
+    const resolved = resolvePrMetaForTask(repo, options.task, lookupOpts);
     meta = resolved.meta;
     resolutionWarning = resolved.warning;
-  } else {
-    meta = fetchPrMetaByCurrentBranch(repo, fetchOpts);
-    resolutionWarning = meta
-      ? undefined
-      : "Could not resolve PR via `gh pr view` (current branch).";
+    lookupFailure = resolved.unanswered;
   }
 
   if (!meta) {
     return {
       ok: false,
       warning: resolutionWarning ?? "Could not resolve PR metadata.",
+      ...(lookupFailure !== undefined ? { lookupFailure } : {}),
       warnings: [],
       ghCallCount: counting.count(),
     };
@@ -1095,9 +1131,11 @@ export function fetchPrContext(repo: string, options: FetchPrContextOptions = {}
 
   const warnings: string[] = [];
   let files: PrFile[] = [];
+  let filesFailure: string | undefined;
   if (include.files) {
     const filesResult = fetchPrFiles(repo, meta.number, fetchOpts);
     files = filesResult.files;
+    filesFailure = filesResult.failure;
     if (filesResult.warning) warnings.push(filesResult.warning);
   }
 
@@ -1109,6 +1147,7 @@ export function fetchPrContext(repo: string, options: FetchPrContextOptions = {}
     title: meta.title,
     body: meta.body,
     files,
+    ...(filesFailure ? { filesFailure } : {}),
     warnings,
     ghCallCount: counting.count(),
   };

@@ -1,0 +1,7 @@
+{
+  "name": "tracker",
+  "version": "2.4.1",
+  "private": true,
+  "bin": { "tracker": "src/cli.ts" },
+  "scripts": { "test": "bun test" }
+}

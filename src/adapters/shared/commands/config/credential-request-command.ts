@@ -8,10 +8,8 @@
  * substitutes for the other.
  *
  * **This command's input schema has no field that can carry a value, and that is
- * load-bearing rather than incidental.** `config.credentials.add` takes a
- * `token` parameter for its scripted path, so an agent calling THAT over MCP
- * writes the secret into its own tool-call input — which is the transcript. This
- * command is deliberately not a wrapper over it: the value travels
+ * load-bearing rather than incidental.** A value an agent passes to a tool is in
+ * its tool-call input, which is the transcript. The value here travels
  * browser → cockpit server → `~/.config/minsky/config.yaml` and never passes
  * through the MCP boundary at all.
  *
@@ -41,6 +39,7 @@ import type { ParentTaskGateDeps } from "@minsky/domain/credentials/parent-task-
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { createAskWithFormLint, requireAskRepository } from "../asks";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { checkForUnmaskedCredentials } from "@minsky/domain/security/credential-shape-check";
 
 /**
  * The narrowest slice of the task service the parent-task gate needs (mt#4486).
@@ -81,14 +80,18 @@ const REGISTRY_PATH = "packages/domain/src/credentials/providers/index.ts";
  * singleton so the ask repository resolves the same way every other ask-writing
  * command resolves it.
  */
-export function createCredentialRequestRegistration(container?: AppContainerInterface) {
+export function createCredentialRequestRegistration(
+  container?: AppContainerInterface,
+  askRepository: typeof requireAskRepository = requireAskRepository
+) {
   return defineCommand({
     id: "credentials.request",
     category: CommandCategory.CONFIG,
-    name: "credentials.request",
+    name: "request",
     description:
       "Ask the principal for a credential you cannot read. Routes to a masked cockpit form; " +
-      "resolves when the credential is present. Never accepts or returns the value.",
+      "resolves when the credential is present. Never accepts or returns the value. " +
+      "Then poll credentials.request-status for the answer.",
     requiresSetup: false,
     parameters: composeParams(
       { json: CommonParameters.json },
@@ -129,7 +132,15 @@ export function createCredentialRequestRegistration(container?: AppContainerInte
         );
       }
 
-      const repo = await requireAskRepository(container, "credentials.request");
+      // Before anything stores it. The message quotes nothing from the reason.
+      if (checkForUnmaskedCredentials(params.reason).hasUnmaskedCredential) {
+        throw new Error(
+          "credentials.request: the reason looks like it holds a credential, so no request was " +
+            "filed. Describe in words why the credential is needed, with no key or part of one."
+        );
+      }
+
+      const repo = await askRepository(container, "credentials.request");
 
       // Peek at the parent BEFORE building the draft, because the entry status
       // has to be embedded in the payload the ask is created with — by release
@@ -165,24 +176,22 @@ export function createCredentialRequestRegistration(container?: AppContainerInte
 
       const { ask } = await createAskWithFormLint(repo, draft);
 
-      // Read the ask back and fail loudly if phase-1 policy consultation
-      // resolved it instead of routing it to a human.
+      // Read the ask back and fail loudly if the router closed it instead of
+      // routing it to a human.
       //
-      // `authorization.approve` is the SOLE member of POLICY_ELIGIBLE_KINDS, so
-      // the kind chosen for its operator-inbox binding is the one kind that path
-      // can short-circuit — repeatedly, on well-formed questions, in ~150ms with
-      // an unrelated citation and nobody ever seeing it (mt#3233). Resolution
-      // here is presence-based, so such a close produces no false "satisfied";
-      // it produces a request that never resolves while the row reads as settled
-      // at zero operator cost. Waiting on that is a permanent silent stall, so
-      // the caller is told now. Clean fix: mt#3715.
+      // It closes nothing since mt#6154, so this is a guard against a policy
+      // close path being added again. Resolution here is presence-based: a
+      // closed request would produce no false "satisfied", only a request that
+      // never resolves while its row reads as settled. Waiting on that is a
+      // silent stall, so the caller is told at once. (The close path that did
+      // this: mt#3233.)
       const persisted = (await repo.getById(ask.id)) ?? ask;
       if (isPolicyResolved(persisted)) {
         throw new Error(
           `credentials.request: the ask was resolved in-policy (routingTarget=` +
             `${persisted.routingTarget}) and never reached the principal, so no credential is ` +
-            `coming. Do NOT wait on it. Ask id ${ask.id}. This is the mt#3233 exposure; ` +
-            `mt#3715 owns the fix. Meanwhile the principal can enter the credential directly ` +
+            `coming. Do NOT wait on it. Ask id ${ask.id}. A policy close path has been added ` +
+            `to the ask router again. Meanwhile the principal can enter the credential directly ` +
             `in the cockpit credentials form (${provider.displayName}).`
         );
       }
@@ -326,10 +335,11 @@ export function createCredentialRequestStatusRegistration(container?: AppContain
   return defineCommand({
     id: "credentials.request-status",
     category: CommandCategory.CONFIG,
-    name: "credentials.request-status",
+    name: "request-status",
     description:
       "Check a credential request filed with credentials.request. Returns pending / satisfied / " +
-      "declined / unanswered plus a status line. Never returns the credential.",
+      "declined / unanswered plus a status line. Never returns the credential. " +
+      "On `declined`, do not ask again.",
     requiresSetup: false,
     parameters: composeParams(
       { json: CommonParameters.json },

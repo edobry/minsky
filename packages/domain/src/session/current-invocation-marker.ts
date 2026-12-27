@@ -3,18 +3,18 @@ import { dirname } from "node:path";
 
 /**
  * Current-invocation marker (mt#2831 R1 BLOCKING #1) — the "thread the invocation
- * id" mechanism that lets the SubagentStop hook bind a Stop-time update to the
- * EXACT `subagent_invocations` row it belongs to, instead of guessing by
- * `subagentSessionId` (ambiguous once a dispatch has been auto-resumed and a
- * session hosts more than one attempt's row).
+ * id" mechanism that lets the SubagentStop hook name a `subagent_invocations`
+ * row, instead of guessing by `subagentSessionId` (ambiguous once a dispatch has
+ * been auto-resumed and a session hosts more than one attempt's row).
  *
  * Convention: a plain-text file at
  * `<sessionDir>/.minsky/sessions/<sessionId>/current-invocation-id`, sibling to
  * the `handoff.md` convention the dispatch-recovery probe already reads
  * (`packages/domain/src/session/dispatch-recovery-probe.ts`). Written at
  * dispatch time (the ORIGINAL attempt) and overwritten at recovery time (each
- * RESUMED attempt) — the file always names whichever invocation is currently
- * "the one running in this workspace." The SubagentStop hook reads it once at
+ * RESUMED attempt). Nothing else writes it and nothing clears it, so after a
+ * launch by another route it still names an earlier row; the tracker therefore
+ * puts the launch's own key first (mt#6144). The SubagentStop hook reads it once at
  * Stop time and passes the id through as `SubagentInvocationInput.id`, which
  * `SubagentDispatchTracker.recordSubagentInvocation`'s strong-binding path
  * consumes directly (see that method's docstring).

@@ -1,0 +1,19 @@
+export type Handler = (body: unknown) => unknown;
+
+export class Router {
+  #routes = new Map<string, Handler>();
+
+  get(path: string, handler: Handler): void {
+    this.#routes.set(`GET ${path}`, handler);
+  }
+
+  post(path: string, handler: Handler): void {
+    this.#routes.set(`POST ${path}`, handler);
+  }
+
+  handle(method: string, path: string, body?: unknown): unknown {
+    const handler = this.#routes.get(`${method} ${path}`);
+    if (!handler) throw new Error(`No route for ${method} ${path}`);
+    return handler(body);
+  }
+}

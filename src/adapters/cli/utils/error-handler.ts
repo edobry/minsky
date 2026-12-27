@@ -15,6 +15,9 @@ import {
   ensureError,
 } from "@minsky/domain/errors/index";
 import { ZodError } from "zod";
+import { SQLiteError } from "bun:sqlite";
+import { DrizzleQueryError } from "drizzle-orm/errors";
+import postgres from "postgres";
 import { log, isStructuredMode } from "@minsky/shared/logger";
 import { exit } from "@minsky/shared/process";
 import { SharedErrorHandler, logCliDebugInformation } from "../../shared/error-handling";
@@ -135,7 +138,9 @@ export function handleCliError(error: unknown): never {
     if (error.command) {
       log.cliError(`Command: ${error.command}`);
     }
-  } else if (isLikelyPostgresError(error)) {
+  } else if (isDatabaseError(error)) {
+    // The driver's error can sit further down the chain than the fields read below.
+    const driverCode = causeChain(error).find((link) => typeof link.code === "string")?.code;
     // Access postgres driver error properties which are not in standard TypeScript types
     // These properties (code, severity, schema, table, detail, hint, constraint) are
     // specific to the postgres/pg driver error objects.
@@ -143,7 +148,7 @@ export function handleCliError(error: unknown): never {
       originalError?: Record<string, unknown>;
       cause?: Record<string, unknown>;
     };
-    const code = anyErr?.code || anyErr?.originalError?.code || anyErr?.cause?.code;
+    const code = anyErr?.code || anyErr?.originalError?.code || anyErr?.cause?.code || driverCode;
     const rawMessage =
       anyErr?.message || anyErr?.originalError?.message || String(normalizedError.message);
     const detail = anyErr?.detail || anyErr?.originalError?.detail || anyErr?.cause?.detail;
@@ -232,23 +237,44 @@ export function handleCliError(error: unknown): never {
   exit(1);
 }
 
+/** Codes that postgres-js makes up itself for its own connections. Nothing else uses them. */
+const DRIVER_CONNECTION_CODES = [
+  "CONNECT_TIMEOUT",
+  "CONNECTION_CLOSED",
+  "CONNECTION_DESTROYED",
+  "CONNECTION_ENDED",
+];
+
+/** The error and everything it wraps, outermost first. */
+function causeChain(error: unknown): Record<string, unknown>[] {
+  const chain = new Set<Record<string, unknown>>();
+  const pending: unknown[] = [error];
+  while (pending.length > 0) {
+    const current = pending.shift();
+    if (typeof current !== "object" || current === null) continue;
+    const link = current as Record<string, unknown>;
+    if (chain.has(link)) continue;
+    chain.add(link);
+    pending.push(link.cause, link.originalError);
+  }
+  return [...chain];
+}
+
 /**
- * Map common PostgreSQL SQLSTATE codes to human-friendly names
- * Reference: https://www.postgresql.org/docs/current/errcodes-appendix.html
+ * Whether the error, or one it wraps, certainly came from a database: a driver's or the query
+ * builder's own class, or a code only the driver uses. A `code` alone says nothing, since AI
+ * providers, the file system and sockets set one too.
  */
-function isLikelyPostgresError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const e = err as Record<string, unknown>;
-  const orig = e.originalError as Record<string, unknown> | undefined;
-  const cause = e.cause as Record<string, unknown> | undefined;
-  return Boolean(
-    e.code ||
-      e.severity ||
-      e.schema ||
-      e.table ||
-      (orig && (orig.code || orig.severity)) ||
-      (cause && (cause.code || cause.severity))
-  );
+function isDatabaseError(error: unknown): boolean {
+  return causeChain(error).some((link) => {
+    const value: unknown = link;
+    return (
+      value instanceof postgres.PostgresError ||
+      value instanceof DrizzleQueryError ||
+      value instanceof SQLiteError ||
+      DRIVER_CONNECTION_CODES.includes(link.code as string)
+    );
+  });
 }
 
 /**

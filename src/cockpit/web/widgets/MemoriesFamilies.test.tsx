@@ -132,3 +132,19 @@ describe("MemoriesFamilies — project scoping (PR #3500 R1 BLOCKING)", () => {
     expect(familiesCall).not.toContain("project=");
   });
 });
+
+describe("MemoriesFamilies — narrow layout (mt#5833)", () => {
+  const WIDE = "[@container_(min-width:56rem)]:";
+
+  test("the family name takes its own line and truncates only when the list is wide", async () => {
+    const { container } = renderFamilies();
+    await waitFor(() => expect(container.textContent).toContain("scope-creep"));
+
+    const link = container.querySelector('a[title="family:scope-creep"]');
+    const classes = (link?.getAttribute("class") ?? "").split(/\s+/);
+    expect(classes).toContain("basis-full");
+    expect(classes).toContain(`${WIDE}truncate`);
+    expect(classes).not.toContain("truncate");
+    expect(container.querySelector('[class*="container-type:inline-size"]')).not.toBeNull();
+  });
+});

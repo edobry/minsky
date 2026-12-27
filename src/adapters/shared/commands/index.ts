@@ -50,11 +50,16 @@ import { registerObservabilityCommands } from "./observability";
 import { registerCapacityCommands } from "./capacity";
 import { registerCapacityRecommendCommand } from "./capacity-recommend";
 import { registerCapacityPromotionCommands } from "./capacity-promotions";
+import { registerCapacityPlansCommand } from "./capacity-plans";
+import { registerCapacityResetOffersCommand } from "./capacity-reset-offers";
+import { registerCapacityWaitCommand } from "./capacity-wait";
+import { registerCapacityPaceCommands } from "./capacity-pace";
 import { registerPrincipalCorpusCommands } from "./principal-corpus";
 import { registerForgeCommands } from "./forge";
 import { registerEventsCommands } from "./events";
 import { registerRefsCommands } from "./refs";
 import { registerPrincipalCommands } from "./principal";
+import { createRealComposeDeps } from "@minsky/domain/principal/compose-message";
 import { createRealPrincipalChannelDeps } from "@minsky/domain/notify/principal-channel";
 import { registerCalibrationCommands } from "./calibration";
 import { registerSecurityCommands } from "./security";
@@ -196,6 +201,14 @@ export async function registerAllSharedCommands(container?: AppContainerInterfac
   registerCapacityRecommendCommand();
   // capacity.promotion / capacity.promotions — temporary boosts and reset grants (mt#5692)
   registerCapacityPromotionCommands();
+  // capacity.plans — which AI plan each program on this Mac uses (mt#5961)
+  registerCapacityPlansCommand();
+  // capacity.reset-offers — the account's unused limit resets, read from its usage page
+  registerCapacityResetOffersCommand();
+  // capacity.wait — ends when Claude capacity is back; command line only
+  registerCapacityWaitCommand();
+  // capacity.pace-plan / capacity.pace — the pace plan in force and the run-out forecast (mt#6285)
+  registerCapacityPaceCommands();
 
   // Register principal-corpus commands (principal-scoped semantic search — mt#1930).
   // No container arg — commands read persistence from ctx at execute time.
@@ -217,7 +230,9 @@ export async function registerAllSharedCommands(container?: AppContainerInterfac
   // composition root, rather than fallen back to inside the domain module
   // (ADR-026, mt#3609) — this call site is what a grep for the production
   // wiring now finds.
-  registerPrincipalCommands(createRealPrincipalChannelDeps());
+  // The same holds for the writer behind `principal.compose`: the run that starts the `claude`
+  // CLI is named here and nowhere else.
+  registerPrincipalCommands(createRealPrincipalChannelDeps(), createRealComposeDeps());
 
   // Register security commands (callable credential-shape check, mt#4022)
   registerSecurityCommands();

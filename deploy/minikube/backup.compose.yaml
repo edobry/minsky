@@ -1,0 +1,74 @@
+# The backup of the local Minsky database. See BACKUP.md before starting it.
+# BACKUP_HOME is a private folder on the Mac with archive, state and client in it.
+# BACKUP_KEY is a private file with the 64 hex characters of the backup key.
+name: minsky-backup
+
+x-common: &common
+  image: minsky-backup:local
+  pull_policy: never
+  restart: unless-stopped
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  environment:
+    &environment # The database's own name, so its certificate matches, on the port published by Minikube.
+    PGHOST: postgres.local-minsky.svc.cluster.local
+    PGPORT: "51282"
+    PGDATABASE: postgres
+    PGUSER: minsky_backup
+    PGSSLMODE: verify-full
+    PGSSLROOTCERT: /client/ca.crt
+    PGSSLCERT: /client/tls.crt
+    PGSSLKEY: /client/tls.key
+    PGPASSFILE: /client/pass
+    PGCONNECT_TIMEOUT: "10"
+    BACKUP_EVERY_HOURS: "24"
+    BACKUP_LIMIT_GIB: "100"
+    BACKUP_FLOOR_GIB: "42"
+    BACKUP_RETRY_MINUTES: "10"
+  extra_hosts: ["postgres.local-minsky.svc.cluster.local:host-gateway"]
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+
+services:
+  backup:
+    <<: *common
+    build: { context: ., dockerfile: backup.Dockerfile }
+    command: [run]
+    cpus: 2
+    mem_limit: 2g
+    shm_size: 256m
+    environment:
+      <<: *environment
+      WALG_LIBSODIUM_KEY_PATH: /run/secrets/key
+    secrets: [key]
+    volumes:
+      - ${BACKUP_HOME:?}/archive:/archive
+      - ${BACKUP_HOME:?}/state:/state
+      - ${BACKUP_HOME:?}/client:/client:ro
+      - scratch:/scratch
+
+  # Apart from the backup, so that it can report a stopped one.
+  watch:
+    <<: *common
+    command: [watch]
+    cpus: 0.5
+    mem_limit: 256m
+    volumes:
+      - ${BACKUP_HOME:?}/archive:/archive:ro
+      - ${BACKUP_HOME:?}/state:/state
+      - ${BACKUP_HOME:?}/client:/client:ro
+    healthcheck:
+      test: [CMD, bun, /backup.ts, health]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 1
+
+secrets:
+  key:
+    file: ${BACKUP_KEY:?}
+
+volumes:
+  scratch:

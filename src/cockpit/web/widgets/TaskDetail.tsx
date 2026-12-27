@@ -21,7 +21,11 @@ import { useEntityIndex } from "../lib/use-entity-index";
 import { useStartDrivenSession } from "../hooks/useStartDrivenSession";
 import { TaskStatusBadge } from "../components/TaskStatusBadge";
 import { cn } from "../lib/utils";
-import { DISPATCH_MODELS, DEFAULT_DISPATCH_MODEL_ID } from "@minsky/domain/ai/dispatch-models";
+import {
+  DISPATCH_MODELS,
+  DEFAULT_DISPATCH_MODEL_ID,
+  modelVersionLabel,
+} from "@minsky/domain/ai/dispatch-models";
 import {
   Select,
   SelectContent,
@@ -369,7 +373,7 @@ function LaunchActionButton({
         <SelectContent>
           {DISPATCH_MODELS.map((m) => (
             <SelectItem key={m.id} value={m.id}>
-              {m.label}
+              {modelVersionLabel(m.modelId) ?? m.label}
             </SelectItem>
           ))}
         </SelectContent>

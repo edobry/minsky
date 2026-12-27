@@ -891,6 +891,17 @@ async function getChangesetReadDeps(
   return deps;
 }
 
+/** Reuse the changeset reader's per-repository credential selection and request limits. */
+export async function getReviewerQueueGraph(repo: ChangesetRepoRef) {
+  const deps = await getChangesetReadDeps(repo);
+  if (!deps) return null;
+  // Keep the GitHub client lazy, as with the checks reader below.
+  const { createOctokit } = await import("@minsky/domain/repository/github-pr-operations");
+  const client = createOctokit(await deps.tokenProvider.getServiceToken());
+  return (document: string, variables: Record<string, unknown>) =>
+    client.graphql<unknown>(document, variables);
+}
+
 /**
  * Build a changeset service for the project's configured repository, or null
  * when GitHub isn't configured / the credential can't be resolved.
@@ -948,6 +959,8 @@ export async function getServerChecksReader(
     // SHA queried against a different repository returns an empty check-run set
     // rather than an error, so a mismatch here renders an unearned "no checks"
     // (mt#4724). It is carried on the deps rather than re-derived from the url.
+    // The reader also reads the commit's workflow runs, so a run that is waiting
+    // or that failed is not shown as passed (mt#5852).
     return (headSha: string) =>
       getCheckRunsForRef({ owner: deps.repo.owner, repo: deps.repo.repo }, headSha, octokit);
   } catch (err) {

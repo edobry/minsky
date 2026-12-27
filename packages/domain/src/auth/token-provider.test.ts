@@ -414,13 +414,16 @@ describe("GitHubAppTokenProvider", () => {
         installationId: 1,
         userToken: "u",
       });
+      let thrown: unknown;
       try {
         provider.generateJwt();
       } catch (err) {
-        const msg = (err as Error).message;
-        expect(msg).not.toContain("-----BEGIN");
-        expect(msg).not.toContain("-----END");
+        thrown = err;
       }
+      expect(thrown).toBeInstanceOf(Error);
+      const msg = (thrown as Error).message;
+      expect(msg).not.toContain("-----BEGIN");
+      expect(msg).not.toContain("-----END");
     });
   });
 

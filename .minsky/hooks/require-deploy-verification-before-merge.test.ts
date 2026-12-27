@@ -8,6 +8,7 @@ import {
   hasDeployVerification,
   hasNoDeployImpactTag,
   checkDeployVerification,
+  couldBlockUnreadList,
   isOverrideSet,
   OVERRIDE_ENV_VAR,
   hasUsabilityClaim,
@@ -391,6 +392,127 @@ describe("checkDeployVerification (mt#2353)", () => {
       expect(r.deploySurfaceFiles).toEqual([REVIEWER_RAILWAY_JSON]);
     });
   });
+
+  test("allows (with warning) under the [no-deploy-impact] title bypass", () => {
+    const r = checkDeployVerification(DEPLOY_FILES, "fix: [no-deploy-impact] comment", "body");
+    expect(r.blocked).toBe(false);
+    expect(r.bypassDetected).toBe(true);
+    expect(r.deploySurfaceFiles.length).toBeGreaterThan(0);
+    expect(r.warnings).toHaveLength(1);
+    expect(r.warnings[0]).toContain("[no-deploy-impact] bypass");
+    expect(r.warnings[0]).toContain(`${r.deploySurfaceFiles.length} deploy-surface file(s)`);
+  });
+});
+
+describe("PR body claims of no deploy impact (mt#4913)", () => {
+  const tag = "[no-deploy-impact]";
+  const schema = "packages/domain/src/storage/schemas/ask-schema.ts";
+  const files = [
+    f(schema),
+    f("scripts/backfill-ask-project-ids.test.ts"),
+    f("scripts/backfill-ask-project-ids.ts"),
+  ];
+  // PR #3575 quoted the tag. Removing only its backticks turns discussion into a claim.
+  const quoted = [
+    `${DV_MARKER} not applicable — \`${tag}\`. \`isDeploySurfaceFile\` returns false for`,
+    "all three changed paths (`scripts/**`, and a schema file that only gains an `export` keyword on an",
+    "existing const).",
+  ].join("\n");
+  const asserted = quoted.replace(`\`${tag}\``, tag);
+  const commitment = `${DV_MARKER} After merge, check /health for the deployed revision.`;
+
+  test("rejects the unquoted claim and names the schema that contradicts it", () => {
+    const result = checkDeployVerification(files, DEPLOY_CHANGE_TITLE, asserted);
+
+    expect(result.blocked).toBe(true);
+    expect(result.reason).toContain(tag);
+    expect(result.reason).toContain(schema);
+    expect(result.deploySurfaceFiles).toEqual([schema]);
+  });
+
+  test("allows the quoted tag from PR #3575", () => {
+    expect(checkDeployVerification(files, DEPLOY_CHANGE_TITLE, quoted).blocked).toBe(false);
+  });
+
+  test("allows an ordinary commitment for the same schema", () => {
+    expect(checkDeployVerification(files, DEPLOY_CHANGE_TITLE, commitment).blocked).toBe(false);
+  });
+
+  test("allows a claim when no file touches deployment", () => {
+    expect(checkDeployVerification(NON_DEPLOY_FILES, DEPLOY_CHANGE_TITLE, tag).blocked).toBe(false);
+  });
+
+  test("keeps the explicit title bypass and its warning even with a body claim", () => {
+    const result = checkDeployVerification(files, `${tag} comment only`, asserted);
+
+    expect(result.blocked).toBe(false);
+    expect(result.bypassDetected).toBe(true);
+    expect(result.warnings).toHaveLength(1);
+  });
+
+  test("checks claims outside a valid verification section and names every affected file", () => {
+    const body = `${commitment}\n\n## Notes\n${tag}`;
+    const result = checkDeployVerification(DEPLOY_FILES, DEPLOY_CHANGE_TITLE, body);
+
+    expect(result.blocked).toBe(true);
+    expect(result.reason).toContain(INFRA_INDEX);
+    expect(result.reason).toContain(REVIEWER_RAILWAY_JSON);
+  });
+
+  test("ignores examples in fences and hidden template comments", () => {
+    const body = [`<!-- ${tag} -->`, "```md", tag, "```", commitment].join("\n");
+
+    expect(checkDeployVerification(files, DEPLOY_CHANGE_TITLE, body).blocked).toBe(false);
+  });
+
+  // A span closes on the same run length. A fence can close with a longer run of the
+  // same character. Neither kind of example may change how a later claim is read.
+  test.each([
+    ["double backticks", `\`\`${tag}\`\``],
+    ["an embedded backtick", `\`\`a \` ${tag}\`\``],
+    ["a shorter fence inside a longer one", `\`\`\`\`md\n\`\`\`\n${tag}\n\`\`\`\``],
+    ["a mismatched fence", `~~~\n\`\`\`\n${tag}\n~~~`],
+    ["an unterminated fence", `~~~md\n${tag}`],
+    ["an inline comment", `Example <!-- ${tag} --> only`],
+    ["a multiline comment", `<!--\n${tag}\n-->`],
+  ])("ignores a tag inside %s", (_example, markdown) => {
+    const body = `${commitment}\n\n${markdown}`;
+
+    expect(checkDeployVerification(files, DEPLOY_CHANGE_TITLE, body).blocked).toBe(false);
+    expect(couldBlockUnreadList(DEPLOY_CHANGE_TITLE, body)).toBe(false);
+  });
+
+  test.each([
+    ["a longer backtick closer", `\`\`\`md\nexample\n\`\`\`\`\n${tag}`],
+    ["a longer tilde closer", `~~~md\nexample\n~~~~\n${tag}`],
+    ["unmatched inline delimiters", `Text \` ${tag} \`\``],
+    ["a quoted comment opener", `\`\`\`\n<!--\n\`\`\`\n${tag}\n<!-- note -->`],
+    ["separately quoted comment markers", `\`<!--\` ${tag} \`-->\``],
+    ["a link label", `${tag}(https://example.org)`],
+  ])("rejects a visible claim with %s", (_example, markdown) => {
+    const body = `${commitment}\n\n${markdown}`;
+    const result = checkDeployVerification(files, DEPLOY_CHANGE_TITLE, body);
+
+    expect(result.blocked).toBe(true);
+    expect(result.reason).toContain(schema);
+    expect(couldBlockUnreadList(DEPLOY_CHANGE_TITLE, body)).toBe(true);
+  });
+
+  test("requires the file list for a body claim unless the title bypasses the check", () => {
+    expect(couldBlockUnreadList(DEPLOY_CHANGE_TITLE, asserted)).toBe(true);
+    expect(couldBlockUnreadList(DEPLOY_CHANGE_TITLE, quoted)).toBe(false);
+    expect(couldBlockUnreadList(tag, asserted)).toBe(false);
+  });
+
+  test("identifies a deploy file renamed out of the deploy surface", () => {
+    const filename = "docs/archived-schema.md";
+    const renamed: PrFile = { filename, status: "renamed", previous_filename: schema };
+    const result = checkDeployVerification([renamed], DEPLOY_CHANGE_TITLE, asserted);
+
+    expect(result.blocked).toBe(true);
+    expect(result.reason).toContain(schema);
+    expect(result.reason).toContain(filename);
+  });
 });
 
 describe("isOverrideSet (mt#2353)", () => {
@@ -632,5 +754,156 @@ describe("isUsabilityClaimOverrideSet (mt#2545 Gap A)", () => {
   test("false for other truthy-looking values", () => {
     process.env[USABILITY_CLAIM_OVERRIDE_ENV_VAR] = "0";
     expect(isUsabilityClaimOverrideSet()).toBe(false);
+  });
+});
+
+describe("hasDeployVerification — tracked deferral marker (mt#5869)", () => {
+  // The section of PR #4257 as first written, which the gate refused.
+  const PR_4257_SECTION = `## Deploy verification
+
+Deploy verification: \`src/mcp/server.ts\` runs in the local MCP server, which restarts itself through this exit, so check it after the merge.
+
+1. The first restart after the merge still uses the old code. Check that \`http://127.0.0.1:48765/health\` shows a new start time and the merge commit.
+2. The next change on \`main\` to a server source file is the first restart through the new code. Check the start time and commit again. If the server stays on the old commit for more than two minutes after a tool call, \`minsky mcp restart --execute\` recovers it and this PR should be reverted.
+
+[at3-deferred: mt#5856] Acceptance test 3 (the running server restarts itself after a merge) can only run after the merge.`;
+
+  test("accepts PR #4257's original section", () => {
+    expect(hasDeployVerification(PR_4257_SECTION)).toBe(true);
+  });
+
+  // Commitments as merged PRs wrote them, each with the marker added.
+  test.each([
+    "After merge, wait for the deployment of the merge commit and confirm its build identity.",
+    "After the merge, whoever merges waits for the service deployment created after the merge time, checks that it names the merge commit, and checks health.",
+    "After the merge, check that each deployed service builds from the merge commit and that its health endpoint answers with its own service name.",
+    "After merge: `deployment_wait-for-latest` for each service with `notBefore` set to the merge time.",
+    "Deploy verification: after merge, the hosted MCP service is checked with `deployment_wait-for-latest` for the merge commit and its `/health` identity.",
+  ])("accepts a concrete commitment beside a marker: %s", (commitment) => {
+    const body = `${SECTION_HEADING}\n${commitment}\n\n[sc1-deferred: mt#1] runs after the merge.`;
+    expect(hasDeployVerification(body)).toBe(true);
+  });
+
+  test("accepts the word 'deferred' when another sentence names the check", () => {
+    const body = `${SECTION_HEADING}\nAcceptance test 3 is deferred to mt#1. After merge, run\ndeployment_wait-for-latest and confirm SUCCESS.`;
+    expect(hasDeployVerification(body)).toBe(true);
+  });
+
+  test.each([
+    "deferred, see [at3-deferred: mt#1]",
+    "[at3-deferred: mt#1]",
+    "[at3-deferred: mt#1] Acceptance test 3 can only run after the merge.",
+    "Deferred to mt#1: run deployment_wait-for-latest then.",
+    "Verification is deferred. We will not run deployment_wait-for-latest.",
+    "Deferred. Someone should check /health.",
+    "Deferred. Will check /health later.",
+    "Deferred. See https://example.com/plan.",
+    "Deferred.\n\n```\nrun deployment_wait-for-latest after merge\n```",
+  ])("refuses a section that only puts the check off: %s", (section) => {
+    expect(hasDeployVerification(`${SECTION_HEADING}\n${section}`)).toBe(false);
+  });
+
+  // A line that puts the check off covers the list or paragraph it introduces (mt#6067).
+  test.each([
+    "Deferred to mt#1:\n- Run `deployment_wait-for-latest` after merge\n- Check `/health`",
+    "Deferred to mt#1:\n\n- Run `deployment_wait-for-latest` after merge\n- Check `/health`",
+    "To be verified:\n\n1. Check /health returns 200",
+    "**Deferred to mt#1:**\n\n* Run deployment_wait-for-latest after merge",
+    "Deferred to mt#1:\n\nRun deployment_wait-for-latest after merge.",
+    "Deferred to mt#1:\n\n| Check | Result |\n| --- | --- |\n| Run deployment_wait-for-latest after merge | open |",
+    "Deferred to mt#1:\n- AT 3\n\n  More about it.\n- Run deployment_wait-for-latest after merge",
+    "- Deferred to mt#1:\n  - Run deployment_wait-for-latest after merge",
+    "- Deferred to mt#1:\n- Run deployment_wait-for-latest after merge",
+    "Verification is deferred.\n\nWe will not do this:\n- run deployment_wait-for-latest after merge",
+    "Deferred to mt#1:\n\nThe checks:\n- Run deployment_wait-for-latest after merge",
+    "Deferred to mt#1\n- Run deployment_wait-for-latest after merge",
+    "Deferred to mt#1, i.e. `deployment_wait-for-latest` after merge.",
+    // A put-off label with no subject of its own can only mean the list below it.
+    "Deferred to mt#1.\n- Run deployment_wait-for-latest after merge",
+    "**Deferred to mt#1**\n\n- Run deployment_wait-for-latest after merge",
+    "Deferred (mt#1).\n\n- Run deployment_wait-for-latest after merge",
+    "The deploy verification is deferred to mt#1.\n\n- Run deployment_wait-for-latest after merge",
+    "To be verified.\n- Run deployment_wait-for-latest after merge",
+    "- Deferred to mt#1.\n  - Run deployment_wait-for-latest after merge",
+    "Acceptance test 3 is deferred to mt#1\n— run deployment_wait-for-latest after merge",
+    "Deferred.\n\nIn a separate task:\n- Run deployment_wait-for-latest after merge",
+  ])("refuses a check listed under a line that puts it off: %s", (section) => {
+    expect(hasDeployVerification(`${SECTION_HEADING}\n${section}`)).toBe(false);
+  });
+
+  const LIST_MARKERS = [
+    ...["-", "*", "+", "•", "–", "1.", "1)", "(1)", "a)", "a.", "(a)", "ii)", "[ ]", "[x]"],
+    ...["- [ ]", "1. [ ]", "**1.**"],
+  ];
+
+  test.each(LIST_MARKERS)("refuses a postponed list and accepts a planned one: %s", (marker) => {
+    const items = [
+      `${marker} Acceptance test 3`,
+      `${marker} Run deployment_wait-for-latest after merge`,
+    ];
+    for (const separator of ["\n", "\n\n"]) {
+      const list = items.join(separator);
+      const verdict = (above: string) =>
+        hasDeployVerification(`${SECTION_HEADING}\n${above}${separator}${list}`);
+      expect(verdict("Deferred to mt#1:")).toBe(false);
+      expect(verdict("Deferred to mt#1.")).toBe(false);
+      expect(verdict("Acceptance test 4 is deferred to mt#1. After merge:")).toBe(true);
+    }
+  });
+
+  test.each([
+    "After merge (not before):",
+    "What cannot run before the merge:",
+    "No migration needed",
+    "This may take a few minutes:",
+    "What should answer after the merge:",
+    "Post-merge follow-up:",
+  ])("a negation or a modal verb above the list does not refuse it: %s", (above) => {
+    const body = `${SECTION_HEADING}\n[at3-deferred: mt#1]\n\n${above}\n- Run deployment_wait-for-latest after merge`;
+    expect(hasDeployVerification(body)).toBe(true);
+  });
+
+  test.each([
+    "Acceptance test 3 is deferred to mt#1.\n\nAfter merge:\n- Run `deployment_wait-for-latest`\n- Check `/health`",
+    "Acceptance test 3 is deferred to mt#1. After merge:\n\n1. Run deployment_wait-for-latest",
+    "Deferred to mt#1:\n- Acceptance test 3\n\nAfter merge, run deployment_wait-for-latest.",
+    "Deferred to mt#1:\n- Acceptance test 3\n\nAfter merge:\n- Run deployment_wait-for-latest",
+    "- Deferred to mt#1: acceptance test 3\n- Run deployment_wait-for-latest after merge",
+    "- Deferred to mt#1\n- Run deployment_wait-for-latest after merge",
+    "- Deferred to mt#1:\n  - Acceptance test 3\n- Run deployment_wait-for-latest after merge",
+    "- After merge:\n  - Run deployment_wait-for-latest\n- Acceptance test 3 is deferred to mt#1",
+    "Not a license to defer:\n- Run deployment_wait-for-latest after merge",
+    "[at3-deferred: mt#1]\n\n- Run deployment_wait-for-latest after merge",
+    "Acceptance test 3 is deferred to mt#1.\n- Run deployment_wait-for-latest after merge",
+    "Acceptance test 3 is deferred to mt#1\n\n- Run deployment_wait-for-latest after merge",
+    "Deferred: acceptance test 3.\n- Run deployment_wait-for-latest after merge",
+  ])("accepts a check that the put-off line does not introduce: %s", (section) => {
+    expect(hasDeployVerification(`${SECTION_HEADING}\n${section}`)).toBe(true);
+  });
+
+  test("the refusal says a section was found and quotes the words", () => {
+    const body = "Deploy verification: deferred, see [at3-deferred: mt#1]";
+    const r = checkDeployVerification(DEPLOY_FILES, DEPLOY_CHANGE_TITLE, body);
+    expect(r.blocked).toBe(true);
+    expect(r.reason).toContain('found and refused: it puts the check off ("deferred")');
+    expect(r.reason).not.toContain("has no deploy-verification section");
+  });
+
+  test("the refusal of a listed check points at the line that introduces it", () => {
+    const body = `${SECTION_HEADING}\nDeferred to mt#1:\n- Run deployment_wait-for-latest after merge`;
+    const r = checkDeployVerification(DEPLOY_FILES, DEPLOY_CHANGE_TITLE, body);
+    expect(r.blocked).toBe(true);
+    expect(r.reason).toContain("not under a line that puts it off");
+  });
+
+  test("the refusal quotes the marker when it is the only put-off text", () => {
+    const body = "Deploy verification: [at3-deferred: mt#1]";
+    const r = checkDeployVerification(DEPLOY_FILES, DEPLOY_CHANGE_TITLE, body);
+    expect(r.reason).toContain('("[at3-deferred: mt#1]")');
+  });
+
+  test("the refusal for an absent section still says there is none", () => {
+    const r = checkDeployVerification(DEPLOY_FILES, DEPLOY_CHANGE_TITLE, NO_SECTION_BODY);
+    expect(r.reason).toContain("has no deploy-verification section");
   });
 });

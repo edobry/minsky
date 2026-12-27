@@ -1,172 +1,38 @@
 import { describe, test, expect } from "bun:test";
+import { join } from "node:path";
+import { readTextFileSync } from "@minsky/shared/fs";
+import { createIsolatedServices } from "../../src/utils/test-utils/isolated-services";
+import { createMockFilesystem } from "../../src/utils/test-utils/filesystem/mock-filesystem";
+import type { FsLike } from "../../scripts/find-related-tests";
 import {
-  evaluateBunTestSummary,
   evaluateReportedRun,
+  runWithBunReport,
   parseBunRunReport,
   type BunRunReport,
   resolveChangedBase,
   changedFilesSince,
+  folderTestsFor,
+  selectGateTests,
   planRun,
+  runGate,
+  startGateBudget,
+  gateChildEnv,
+  type RunPlan,
   selectedNothing,
+  type StepRun,
 } from "../../scripts/run-tests-gated";
-
-// mt#2716: these fixtures assert the FAIL-CLOSED behavior of the pre-push test
-// gate. The summary-block shapes below match real `bun test` 1.2.21 output
-// (pinned by mt#2665 against live macOS + GitHub Actions logs): a leading space
-// before each count, and "Ran N tests across M file(s)" with singular "file"
-// for a single-file run.
-
-// Shared completion-summary "Ran …" line, reused across fixtures so the count
-// stays consistent (and to satisfy custom/no-magic-string-duplication).
-const ranLine = "Ran 512 tests across 87 files. [12.30s]";
+import {
+  mergeChildEnv,
+  resolveWatchdogBudgetMs,
+  WATCHDOG_BUDGETS_MS,
+} from "../../scripts/spawn-with-watchdog";
+import { discoverTestFiles } from "../../scripts/run-tests-main";
 
 // Shared fail-closed reason substring, reused across the "no summary at all"
 // fixtures below (and to satisfy custom/no-magic-string-duplication).
 const NO_SUMMARY_REASON = "no completion summary";
+const ONE_FAILING_REASON = "1 failing test(s)";
 const TWO_FAILING_REASON = "2 failing test(s)";
-
-const cleanSummary = [" 512 pass", " 0 fail", " 1200 expect() calls", ranLine].join("\n");
-
-const failingSummary = [" 510 pass", " 2 fail", " 1198 expect() calls", ranLine].join("\n");
-
-const singleFileSummary = ["1 pass", "0 fail", "Ran 1 tests across 1 file. [0.10s]"].join("\n");
-
-// mt#3014 finding: real bun 1.2.21 output singularizes "test" independently of
-// "file" -- a run with exactly ONE test prints "Ran 1 test across 1 file."
-// (verified empirically), NOT "Ran 1 tests across 1 file." as the fixture
-// above (pre-existing, kept for regression coverage of the broader pattern)
-// assumed. That mismatch meant the "singular file" test above was accidentally
-// passing without ever exercising bun's real singular-test text -- a format-
-// alignment gap (see .claude/rules/bun-test-patterns.md's "Format Alignment
-// Pattern"). This fixture reproduces the REAL singular form.
-const singleTestSingleFileSummary = ["1 pass", "0 fail", "Ran 1 test across 1 file. [0.10s]"].join(
-  "\n"
-);
-
-// The exact failure this gate exists to catch: a run that exits 0 but never
-// prints the completion summary (silent truncation).
-const truncatedOutput = [
-  "bun test v1.2.21",
-  "src/foo.test.ts:",
-  "(pass) foo > does a thing [0.5ms]",
-].join("\n");
-
-describe("evaluateBunTestSummary (mt#2716 fail-closed pre-push gate)", () => {
-  test("passes a clean run: summary present, 0 fail, exit 0", () => {
-    expect(evaluateBunTestSummary(cleanSummary, 0)).toEqual({ ok: true, reason: "" });
-  });
-
-  test('passes a single-file run (singular "1 file", no trailing s)', () => {
-    expect(evaluateBunTestSummary(singleFileSummary, 0).ok).toBe(true);
-  });
-
-  test('passes a REAL single-test single-file run (singular "1 test", no trailing s, mt#3014)', () => {
-    expect(evaluateBunTestSummary(singleTestSingleFileSummary, 0).ok).toBe(true);
-  });
-
-  test("FAILS a truncated run (no completion summary) even on exit 0 — the core mt#2716 fix", () => {
-    const r = evaluateBunTestSummary(truncatedOutput, 0);
-    expect(r.ok).toBe(false);
-    expect(r.reason).toContain(NO_SUMMARY_REASON);
-  });
-
-  test("FAILS when the summary reports failing tests", () => {
-    const r = evaluateBunTestSummary(failingSummary, 1);
-    expect(r.ok).toBe(false);
-    // Exact emitted phrasing (`bun test reported N failing test(s)`), not a loose substring.
-    expect(r.reason).toContain(TWO_FAILING_REASON);
-  });
-
-  test("FAILS closed when the summary is clean but the exit code is non-zero", () => {
-    const r = evaluateBunTestSummary(cleanSummary, 1);
-    expect(r.ok).toBe(false);
-    expect(r.reason).toContain("exited 1 despite a clean summary");
-  });
-
-  test('FAILS closed when the Ran-line is present but the "<N> fail" line is absent', () => {
-    const onlyRanLine = "Ran 512 tests across 87 files. [12.30s]";
-    const r = evaluateBunTestSummary(onlyRanLine, 0);
-    expect(r.ok).toBe(false);
-    expect(r.reason).toContain('"<N> fail" line could not be found');
-  });
-
-  test("does not mistake a test NAME containing 'fail' for the summary line", () => {
-    // A test title line must not satisfy the anchored /^ *\\d+ fail$/ pattern.
-    const withDecoyName = [
-      "(pass) handles the 0 fail edge case [1ms]",
-      " 3 pass",
-      " 0 fail",
-      "Ran 3 tests across 1 file. [0.05s]",
-    ].join("\n");
-    expect(evaluateBunTestSummary(withDecoyName, 0).ok).toBe(true);
-  });
-
-  // mt#3075 / mt#3078: bun colorizes its summary lines whenever the child
-  // process inherits a FORCE_COLOR-set env (e.g. a Claude Code agent
-  // session's ambient shell) -- reproduced verbatim from a live `bun test`
-  // 1.2.21 run under FORCE_COLOR=3. Before the stripAnsi() fix (found and
-  // fixed independently on two branches), this exact output fail-closed
-  // EVERY commit/push in such an environment: the escape codes around
-  // " 0 fail" defeated the anchored /^ *\d+ fail$/ regex.
-  const ansiCleanSummary = [
-    "\x1b[0m\x1b[1mbun test \x1b[0m\x1b[2mv1.2.21 (7c45ed97)\x1b[0m",
-    "",
-    "\x1b[0m\x1b[32m 10 pass\x1b[0m",
-    "\x1b[0m\x1b[2m 0 fail\x1b[0m",
-    " 25 expect() calls",
-    "Ran 10 tests across 1 file. \x1b[0m\x1b[2m[\x1b[1m140.00ms\x1b[0m\x1b[2m]\x1b[0m",
-  ].join("\n");
-
-  const ansiFailingSummary = [
-    "\x1b[0m\x1b[1mbun test \x1b[0m\x1b[2mv1.2.21 (7c45ed97)\x1b[0m",
-    "",
-    "\x1b[0m\x1b[32m 8 pass\x1b[0m",
-    "\x1b[0m\x1b[31m 2 fail\x1b[0m",
-    " 25 expect() calls",
-    "Ran 10 tests across 1 file. \x1b[0m\x1b[2m[\x1b[1m140.00ms\x1b[0m\x1b[2m]\x1b[0m",
-  ].join("\n");
-
-  test("passes a colorized (FORCE_COLOR) clean run — ANSI codes around '0 fail' are stripped", () => {
-    expect(evaluateBunTestSummary(ansiCleanSummary, 0)).toEqual({ ok: true, reason: "" });
-  });
-
-  test("FAILS a colorized run reporting real failures (ANSI-wrapped '2 fail' line)", () => {
-    const r = evaluateBunTestSummary(ansiFailingSummary, 1);
-    expect(r.ok).toBe(false);
-    expect(r.reason).toContain(TWO_FAILING_REASON);
-  });
-
-  // mt#3079: the colorized-clean/failing fixtures above both carry a
-  // completion summary. This fixture covers the case the pair above doesn't:
-  // colorized output with NO completion summary at all (the silent-
-  // truncation case, mt#2716's core fix) must still fail closed once
-  // ANSI-stripped, not accidentally pass because stripping happened to make
-  // it look emptier.
-  test("FAILS closed on colorized output with no completion summary at all (mt#3079)", () => {
-    const colorized = "\x1b[0m\x1b[2msome unrelated output\x1b[0m";
-    const r = evaluateBunTestSummary(colorized, 0);
-    expect(r.ok).toBe(false);
-    expect(r.reason).toContain(NO_SUMMARY_REASON);
-  });
-
-  // PR #2207 R1 (non-blocking #2): the reviewer asked for explicit coverage that
-  // stripAnsi's now-unconditional application to the full buffer doesn't mask a
-  // genuine failure when the input is PLAIN (non-ANSI) structured content with no
-  // completion summary -- a multi-line stack trace being the canonical shape. This
-  // is a coverage addition only; per coordination with mt#3075's already-landed
-  // implementation on main, the stripAnsi mechanism itself is unchanged here (see
-  // this PR's reply on the review thread for the rationale against forking it).
-  test("FAILS closed on a plain (non-ANSI) stack trace with no completion summary", () => {
-    const stackTrace = [
-      "error: Cannot access 'server' before initialization.",
-      "      at <anonymous> (packages/domain/src/setup/github-app/manifest-flow-provisioner.ts:130:9)",
-      "      at <anonymous> (packages/domain/src/setup/github-app/manifest-flow-provisioner.test.ts:187:62)",
-    ].join("\n");
-    const r = evaluateBunTestSummary(stackTrace, 1);
-    expect(r.ok).toBe(false);
-    expect(r.reason).toContain(NO_SUMMARY_REASON);
-  });
-});
 
 // ---------------------------------------------------------------------------
 // mt#3562 — change-scoped selection
@@ -214,20 +80,29 @@ describe("changedFilesSince (mt#3562)", () => {
     // bun's --changed=<ref> does the same union (verified 2026-08-08), so
     // planRun learns whether git can read the set bun selects from.
     const git = fakeGit({
-      "diff --name-only": "src/a.ts\nsrc/b.ts\n",
-      "ls-files --others": "scratch/new.ts\n",
+      "diff --name-only": "src/a.ts\0src/b.ts\0",
+      "ls-files --others": "scratch/new.ts\0",
     });
     expect(changedFilesSince("base", git)).toEqual(["src/a.ts", "src/b.ts", "scratch/new.ts"]);
+  });
+
+  test("keeps both names of a rename and whitespace in paths", () => {
+    const git = fakeGit({
+      "diff --name-only --no-renames -z base": "old path.sh\0new path.sh\0",
+      "ls-files --others --exclude-standard -z": "line\nbreak.sh\0",
+    });
+    const paths = changedFilesSince("base", git);
+    expect(paths).toEqual(["old path.sh", "new path.sh", "line\nbreak.sh"]);
   });
 
   test("returns null when git fails — caller runs everything", () => {
     expect(changedFilesSince("base", fakeGit({}))).toBeNull();
   });
 
-  test("drops blank lines rather than emitting empty paths", () => {
+  test("drops empty records rather than emitting empty paths", () => {
     const git = fakeGit({
-      "diff --name-only": "src/a.ts\n\n\n",
-      "ls-files --others": "\n",
+      "diff --name-only": "src/a.ts\0\0\0",
+      "ls-files --others": "\0",
     });
     expect(changedFilesSince("base", git)).toEqual(["src/a.ts"]);
   });
@@ -256,21 +131,582 @@ describe("planRun — every uncertainty resolves to the full suite (PR #2729 R1)
   });
 });
 
+describe("additional tests across workspace imports", () => {
+  const root = "/repo";
+  const changed = "packages/domain/src/value.ts";
+  const manifest = "packages/domain/package.json";
+  const direct = "src/direct.test.ts";
+  const indirect = "src/indirect.test.ts";
+  const other = "src/other.test.ts";
+  const sources: Record<string, string> = {
+    "package.json": '{"workspaces":["packages/*"]}',
+    [manifest]: '{"name":"@minsky/domain","exports":{"./*":"./src/*.ts"}}',
+    [changed]: "export const value = 1;",
+    "packages/domain/src/facade.ts": 'export { value } from "./value";',
+    "src/reader.ts":
+      'import { value } from "@minsky/domain/facade"; export const read = () => value;',
+    [direct]: 'import { value } from "@minsky/domain/value"; value;',
+    [indirect]: 'import { read } from "./reader"; read();',
+    [other]: "export const unaffected = true;",
+  };
+  function filesystem(inputs = sources, deleted?: string) {
+    const files = Object.entries(inputs).filter(([name]) => name !== deleted);
+    return createMockFilesystem(
+      Object.fromEntries(files.map(([name, text]) => [join(root, name), text]))
+    ) as unknown as FsLike;
+  }
+  function select(path: string, removed = false) {
+    const fs = filesystem(sources, removed ? path : undefined);
+    return folderTestsFor([path], [direct, indirect, other], (file) => sources[file] ?? "", {
+      root,
+      fs,
+    });
+  }
+
+  test.each(["js", "mjs"])("follows a .%s package facade to TypeScript", (extension) => {
+    const fs = filesystem(
+      {
+        ...sources,
+        [manifest]: JSON.stringify({
+          name: "@minsky/domain",
+          exports: { "./facade": `./src/facade.${extension}` },
+        }),
+        [`packages/domain/src/facade.${extension}`]: 'export { value } from "./value.ts";',
+      },
+      "packages/domain/src/facade.ts"
+    );
+    expect(
+      folderTestsFor([changed], [indirect], () => sources[indirect] ?? "", { root, fs })
+    ).toEqual([indirect]);
+  });
+
+  test.each(["/reader.ts", "/other.test.ts", "/domain/package.json", "/repo/package.json"])(
+    "runs the full main list if the graph cannot read %s",
+    (missing) => {
+      const memory = filesystem();
+      const broken: FsLike = {
+        ...memory,
+        readFileSync(path) {
+          if (path.endsWith(missing)) throw new Error("source disappeared");
+          return memory.readFileSync(path);
+        },
+      };
+      const result = selectGateTests(
+        { base: "HEAD", reason: "scoped" },
+        [changed],
+        [direct, indirect, other],
+        { root, fs: broken }
+      );
+      expect(result.plan.base).toBeNull();
+      expect(result.folderTests).toEqual([]);
+    }
+  );
+
+  const scoped: RunPlan = { base: "HEAD", reason: "scoped" };
+  const mentionsValue = 'readFileSync("value.ts");';
+
+  // mt#6708: the caller can supply different text for path checks than the checkout imports.
+  test("keeps workspace imports alongside matches seen only by the path reader", () => {
+    const paths = (file: string) => (file === other ? mentionsValue : "");
+    const tests = [indirect, other, direct];
+
+    const selected = folderTestsFor([changed], tests, paths, { root, fs: filesystem() });
+
+    expect(selected).toEqual([indirect, other, direct]);
+  });
+
+  test("ignores imports found only by the path reader", () => {
+    const paths = () => sources[direct] ?? "";
+
+    const selected = folderTestsFor([changed], [other], paths, { root, fs: filesystem() });
+
+    expect(selected).toEqual([]);
+  });
+
+  test("uses one read per test for import, path and directory checks in one plan", () => {
+    const named = "src/mentions.test.ts";
+    const scan = "src/scan.test.ts";
+    const memory = filesystem({
+      ...sources,
+      [named]: mentionsValue,
+      [scan]: "readdirSync(import.meta.dir);",
+    });
+    const tests = [direct, named, scan, other];
+    const reads = new Map<string, number>();
+    const fs: FsLike = {
+      ...memory,
+      readFileSync(path) {
+        reads.set(path, (reads.get(path) ?? 0) + 1);
+        return memory.readFileSync(path);
+      },
+    };
+
+    const selection = selectGateTests(scoped, [changed], tests, { root, fs });
+
+    expect(selection).toEqual({ plan: scoped, folderTests: [direct, named, scan] });
+    expect(tests.map((file) => reads.get(join(root, file)))).toEqual([1, 1, 1, 1]);
+  });
+
+  test("sees a new reference on a later validation of the same workspace", () => {
+    const memory = filesystem();
+    let text = sources[other];
+    const fs: FsLike = {
+      ...memory,
+      readFileSync(path) {
+        if (path === join(root, other) && text !== undefined) return text;
+        return memory.readFileSync(path);
+      },
+    };
+    const selectAgain = () => selectGateTests(scoped, [changed], [other], { root, fs });
+
+    expect(selectAgain()).toEqual({ plan: scoped, folderTests: [] });
+    text = mentionsValue;
+    expect(selectAgain()).toEqual({ plan: scoped, folderTests: [other] });
+  });
+
+  test("checks names in a supplied test outside the dependency graph", () => {
+    const outside = "extra/consumer.test.ts";
+    const fs = filesystem({ ...sources, [outside]: mentionsValue });
+
+    const result = selectGateTests(scoped, [changed], [outside, indirect], { root, fs });
+
+    expect(result).toEqual({ plan: scoped, folderTests: [outside, indirect] });
+  });
+
+  test("empty and full plans do not read test sources", () => {
+    let reads = 0;
+    const memory = filesystem();
+    const fs: FsLike = {
+      ...memory,
+      readFileSync(path) {
+        reads += 1;
+        return memory.readFileSync(path);
+      },
+    };
+    const full: RunPlan = { base: null, reason: "forced" };
+
+    const empty = selectGateTests(scoped, [], [direct], { root, fs });
+    const forced = selectGateTests(full, [changed], [direct], { root, fs });
+
+    expect(empty).toEqual({ plan: scoped, folderTests: [] });
+    expect(forced).toEqual({ plan: full, folderTests: [] });
+    expect(reads).toBe(0);
+  });
+
+  test("includes direct and transitive consumers and leaves unrelated tests out", () => {
+    expect(select(changed)).toEqual([direct, indirect]);
+  });
+
+  test("a missing package manifest forces the full suite even if the existence probe is false", () => {
+    const fs = filesystem(sources, manifest);
+    const { plan } = selectGateTests(
+      { base: "HEAD", reason: "scoped" },
+      [changed],
+      [direct, indirect, other],
+      { root, fs }
+    );
+    expect(plan.base).toBeNull();
+  });
+
+  test.each(["services/minsky-ops", "services/minsky-mcp"])(
+    "local files in %s do not force a full run",
+    (dir) => {
+      const fs = filesystem({
+        ...sources,
+        "package.json": '{"workspaces":["packages/*","services/*"]}',
+        [`${dir}/deploy.config.ts`]: "export default {};",
+        [`${dir}/.DS_Store`]: "",
+      });
+      const { plan, folderTests } = selectGateTests(
+        { base: "HEAD", reason: "scoped" },
+        [changed],
+        [direct, indirect, other],
+        { root, fs }
+      );
+      expect(plan.base).toBe("HEAD");
+      expect(folderTests).toEqual([direct, indirect]);
+    }
+  );
+
+  test("a real manifest in a deployment directory must still be readable", () => {
+    const fs = filesystem({
+      ...sources,
+      "package.json": '{"workspaces":["packages/*","services/*"]}',
+      "services/minsky-ops/deploy.config.ts": "export default {};",
+      "services/minsky-ops/package.json": "{",
+    });
+    const { plan } = selectGateTests({ base: "HEAD", reason: "scoped" }, [changed], [direct], {
+      root,
+      fs,
+    });
+    expect(plan.base).toBeNull();
+  });
+
+  test("retains consumers of a removed source behind a relative re-export", () => {
+    expect(select(changed, true)).toEqual([direct, indirect]);
+  });
+
+  test("does not add consumers for a different workspace source", () => {
+    expect(select("packages/domain/src/elsewhere.ts")).toEqual([]);
+  });
+});
+
+describe("folderTestsFor (mt#6345)", () => {
+  const LISTS = "tests/unit/names.test.ts";
+  const NAMES_ONE_FILE = "tests/unit/one.test.ts";
+  const TEXTS: Record<string, string> = {
+    [LISTS]: 'readdirSync(join(import.meta.dir, "..", "..", "made-up", "folder"));',
+    [NAMES_ONE_FILE]: 'readFileSync(join(import.meta.dir, "../../made-up/folder/a.yml"));',
+  };
+  const select = (changed: string[]) =>
+    folderTestsFor(changed, Object.keys(TEXTS), (file) => TEXTS[file] ?? "");
+
+  test("selects a test that lists a folder for a file it never heard of, and no other test", () => {
+    expect(select(["made-up/folder/new.yml"])).toEqual([LISTS]);
+  });
+
+  test("includes a removed file named relative to the test without reading the file", () => {
+    expect(select(["made-up/folder/a.yml"])).toEqual([LISTS, NAMES_ONE_FILE]);
+  });
+
+  test("selects quoted repo paths and constructed paths with a literal final name", () => {
+    const texts: Record<string, string> = {
+      "direct.test.ts": 'Bun.file("bin/check.sh")',
+      "joined.test.ts": 'join(root, "bin", "check.sh")',
+      "other.test.ts": 'join(root, "bin", "another.sh")',
+    };
+    const read = (file: string) => texts[file] ?? "";
+    const matches = folderTestsFor(["bin/check.sh"], Object.keys(texts), read);
+    expect(matches).toEqual(["direct.test.ts", "joined.test.ts"]);
+  });
+
+  test("keeps filenames after another quoted argument and accepts spaces", () => {
+    const consumer = "bin/probe.test.ts";
+    const read = () => 'spawn(["sh",join(import.meta.dir,"verify today")])';
+    expect(folderTestsFor(["bin/verify today"], [consumer], read)).toEqual([consumer]);
+  });
+
+  test("accepts a different kind of quote inside a literal filename", () => {
+    const file = "bin/quotes.test.ts";
+    for (const [name, delimiter] of [
+      ["author's.sh", '"'],
+      ['say"hi.sh', "'"],
+      ["tick`.sh", '"'],
+    ] as const) {
+      const read = () => `readFile(${delimiter}bin/${name}${delimiter})`;
+      expect(folderTestsFor([`bin/${name}`], [file], read)).toEqual([file]);
+    }
+  });
+
+  test("selects snapshot grouping for the watcher without starting it", () => {
+    const directory = "scripts/tab-watcher";
+    const testFile = `${directory}/snapshot-grouping.test.ts`;
+    const selected = folderTestsFor([`${directory}/tab-watcher.sh`], discoverTestFiles(), (file) =>
+      readTextFileSync(join(import.meta.dir, "../..", file))
+    );
+    expect(selected).toContain(testFile);
+  });
+
+  test("selects nothing when nothing changed", () => {
+    expect(select([])).toEqual([]);
+  });
+
+  test("selects this repository's watched-workflows test for a new workflow file", () => {
+    const root = join(import.meta.dir, "..", "..");
+    const selected = folderTestsFor(
+      [".github/workflows/made-up.yml"],
+      discoverTestFiles(),
+      (file) => readTextFileSync(join(root, file))
+    );
+    expect(selected).toContain("scripts/ci/main-watch-workflows.test.ts");
+    expect(selected).not.toContain("tests/scripts/find-related-tests.test.ts");
+  });
+});
+
+describe("runGate (mt#6345)", () => {
+  const SCOPED = { base: "abc123def", reason: "" };
+  const FULL = { base: null, reason: "" };
+  const A = "a.test.ts";
+  const FOLDER = "folder.test.ts";
+
+  const ran = (files: string[], failures = 0): StepRun => ({
+    output: ` ${files.length} pass\n ${failures} fail\nRan ${files.length} tests across ${files.length} files. [1.00ms]\n`,
+    exitCode: failures === 0 ? 0 : 1,
+    report: { tests: files.length, skipped: 0, failures, files },
+  });
+  const NOTHING_SELECTED: StepRun = {
+    output:
+      "bun test v1.5.0 (9749a871a)\n\n--changed: 1 changed file, but no test files are affected\n\n" +
+      " 0 pass\n 0 fail\nRan 0 tests across 0 files. [1.00ms]\n",
+    exitCode: 0,
+    report: undefined,
+  };
+
+  const normal = { plan: SCOPED, allTests: [A, FOLDER], folderTests: [FOLDER], say: () => {} };
+  const totalMs = 875_000;
+
+  test("selection and a long main run share the push budget even with a raised override", async () => {
+    let now = 0;
+    const budget = startGateBudget({ MINSKY_TEST_WATCHDOG_MS: "1800000" }, () => now);
+    now += 1500;
+    const budgets: (number | undefined)[] = [];
+    const failure = await runGate({
+      ...normal,
+      budget,
+      runMain: async (limit, inner) => {
+        budgets.push(limit, inner);
+        now += 800_000;
+        return ran([A]);
+      },
+      runFiles: async (files, limit) => {
+        budgets.push(limit);
+        return ran(files);
+      },
+    });
+    expect(failure).toBeUndefined();
+    expect(budgets).toEqual([873_500, 863_500, 73_500]);
+  });
+
+  test("an exhausted selection budget blocks main even on fallback to full", async () => {
+    let now = 0;
+    const budget = startGateBudget({}, () => now);
+    now = totalMs - 0.1;
+    const failure = await runGate({
+      ...normal,
+      plan: FULL,
+      budget,
+      runMain: async () => {
+        throw new Error("main started");
+      },
+      runFiles: async () => {
+        throw new Error("unexpected second run");
+      },
+    });
+    expect(failure).toContain("main suite");
+    expect(failure).toContain("budget");
+  });
+
+  test("a late main result cannot grant another step a fresh budget", async () => {
+    let now = 0;
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({}, () => now),
+      runMain: async () => {
+        now = totalMs;
+        return ran([A]);
+      },
+      runFiles: async () => {
+        throw new Error("second run started");
+      },
+    });
+    expect(failure).toContain("additional tests");
+    expect(failure).toContain("budget");
+  });
+
+  test("a late final success still fails closed and names the additional tests", async () => {
+    let now = 0;
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({}, () => now),
+      runMain: async () => ran([A]),
+      runFiles: async (files) => {
+        now = totalMs + 1;
+        return ran(files);
+      },
+    });
+    expect(failure).toContain("additional tests");
+    expect(failure).toContain("budget");
+  });
+
+  test("a lower watchdog stays binding with a fixed clock", async () => {
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({ MINSKY_TEST_WATCHDOG_MS: "50000" }, () => 0),
+      runMain: async (limit) => {
+        expect(limit).toBe(50_000);
+        return { ...ran([A]), timedOut: true };
+      },
+      runFiles: async () => {
+        throw new Error("second run started");
+      },
+    });
+    expect(failure).toContain("main suite");
+    expect(failure).toContain("budget");
+  });
+
+  test("the main cap cannot change unrelated test budgets in child processes", () => {
+    const caller = { MINSKY_TEST_WATCHDOG_MS: "1800000", DEBUG_TESTS: "1" };
+    const main = mergeChildEnv(caller, gateChildEnv({}, 863_500));
+    const additional = mergeChildEnv(caller, gateChildEnv({}));
+    expect(resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.MAIN, main)).toBe(863_500);
+    for (const env of [main, additional]) {
+      expect(resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.RELATED_TESTS_PARTITION, env)).toBe(
+        60_000
+      );
+      expect(env.DEBUG_TESTS).toBe("1");
+    }
+  });
+
+  test("a small override never turns the nested watchdog off", async () => {
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({ MINSKY_TEST_WATCHDOG_MS: "5000" }, () => 0),
+      runMain: async (limit, inner) => {
+        expect(limit).toBe(5000);
+        expect(inner).toBe(5000);
+        return ran([A, FOLDER]);
+      },
+      runFiles: async () => {
+        throw new Error("already ran");
+      },
+    });
+    expect(failure).toBeUndefined();
+  });
+
+  test("CI and explicitly full runs keep standalone watchdogs", () => {
+    expect(startGateBudget({ CI: "true" })).toBeUndefined();
+    expect(startGateBudget({ MINSKY_PREPUSH_FULL_SUITE: "1" })).toBeUndefined();
+  });
+
+  /** Runs the gate over canned results and says which files the second step was given. */
+  async function gate(plan: RunPlan, main: StepRun, folder: (files: string[]) => StepRun = ran) {
+    const given: string[][] = [];
+    const said: string[] = [];
+    const failure = await runGate({
+      plan,
+      allTests: [A, FOLDER],
+      folderTests: [FOLDER],
+      runMain: async () => main,
+      runFiles: async (files) => {
+        given.push(files);
+        return folder(files);
+      },
+      say: (line) => said.push(line),
+    });
+    return { failure, given, said };
+  }
+
+  test("a broken or deleted script blocks a push until restored", async () => {
+    // A child Bun process needs its own real input files and JUnit output.
+    const fixture = createIsolatedServices();
+    const place = fixture.place();
+    const consumer = "consumer.test.ts";
+    const script = "report.sh";
+    const source = [
+      'import { expect, test } from "bun:test";',
+      'import { join } from "node:path";',
+      'test("shell exit",()=>expect(Bun.spawnSync(["sh",join(import.meta.dir,"report.sh")])',
+      ".exitCode).toBe(0));",
+    ].join("\n");
+    const prepare = (command: string) => {
+      const result = Bun.spawnSync(["sh", "-ec", command, "prepare", source], {
+        ...place,
+        timeout: 15_000,
+      });
+      expect(result.exitCode).toBe(0);
+    };
+    const check = () =>
+      runGate({
+        plan: SCOPED,
+        allTests: [consumer],
+        folderTests: folderTestsFor([script], [consumer], () => source),
+        runMain: async () => NOTHING_SELECTED,
+        runFiles: async (files) => {
+          const { result, report } = await runWithBunReport(async (args) =>
+            Bun.spawnSync(["bun", "test", ...args, ...files.map((file) => `./${file}`)], {
+              ...place,
+              stderr: "pipe",
+              timeout: 15_000,
+            })
+          );
+          const output = `${result.stdout.toString()}\n${result.stderr.toString()}`;
+          return { exitCode: result.exitCode, output, report };
+        },
+        say: () => {},
+      });
+    try {
+      prepare(`printf '%s' "$1" > ${consumer}\nprintf 'exit 1' > ${script}`);
+      expect(await check()).toContain(ONE_FAILING_REASON);
+      prepare(`mv ${script} renamed.sh`);
+      expect(await check()).toContain(ONE_FAILING_REASON);
+      prepare(`printf 'exit 0' > ${script}`);
+      expect(await check()).toBeUndefined();
+    } finally {
+      await fixture.stop();
+    }
+  });
+
+  test("runs the folder tests when bun selected nothing, and fails when one of them fails", async () => {
+    expect(await gate(SCOPED, NOTHING_SELECTED)).toMatchObject({
+      failure: undefined,
+      given: [[FOLDER]],
+    });
+    const { failure } = await gate(SCOPED, NOTHING_SELECTED, (files) => ran(files, 1));
+    expect(failure).toContain(ONE_FAILING_REASON);
+  });
+
+  test("runs only the folder tests that bun did not already run", async () => {
+    expect((await gate(SCOPED, ran([A]))).given).toEqual([[FOLDER]]);
+    expect((await gate(SCOPED, ran([A, FOLDER]))).given).toEqual([]);
+  });
+
+  test("fails when the folder step leaves no report or leaves out a file", async () => {
+    const noReport = await gate(SCOPED, ran([A]), (files) => ({
+      ...ran(files),
+      report: undefined,
+    }));
+    expect(noReport.failure).toContain(NO_SUMMARY_REASON);
+    const other = await gate(SCOPED, ran([A]), () => ran([A]));
+    expect(other.failure).toContain(`it was given: ${FOLDER}`);
+  });
+
+  test("a failing or cut-short main run fails the gate", async () => {
+    expect((await gate(SCOPED, ran([A, "b.test.ts"], 2))).failure).toContain(TWO_FAILING_REASON);
+    const cutShort = { output: "", exitCode: 0, report: undefined };
+    expect((await gate(SCOPED, cutShort)).failure).toContain(NO_SUMMARY_REASON);
+  });
+
+  test("says that the folder tests were not run when the main step fails", async () => {
+    const notRun = "were not run, because the main step failed";
+    const failed = await gate(SCOPED, ran([A], 1));
+    expect(failed.given).toEqual([]);
+    expect(failed.said.join("\n")).toContain(notRun);
+    // Nothing was left out: the main step ran the folder test itself, or the run is a full one.
+    expect((await gate(SCOPED, ran([A, FOLDER], 1))).said).toEqual([]);
+    expect((await gate(FULL, ran([A, FOLDER], 1))).said).toEqual([]);
+  });
+
+  test("a full run has no second step and must have run every file", async () => {
+    expect(await gate(FULL, ran([A, FOLDER]))).toMatchObject({ failure: undefined, given: [] });
+    expect((await gate(FULL, ran([A]))).failure).toContain(`it was given: ${FOLDER}`);
+    expect((await gate(FULL, NOTHING_SELECTED)).failure).toContain(NO_SUMMARY_REASON);
+  });
+});
+
 describe("selectedNothing (mt#3562)", () => {
   // Captured from `bun test --changed` on bun 1.5.0, which loads no test file and writes no report.
-  const emptySelection = (line: string) =>
-    `bun test v1.5.0 (9749a871a)\n\n${line}\n\n 0 pass\n 0 fail\nRan 0 tests across 0 files. [106.00ms]\n`;
-  const NOT_AFFECTED = "--changed: 107 changed files, but no test files are affected";
+  // The version line is stdout, the rest stderr; the runner joins the two. With `randomize = true`
+  // (bunfig.toml) bun puts the seed line between the `--changed` line and the counts.
+  const VERSION = "bun test v1.5.0 (9749a871a)\n";
+  const SEED = " --seed=1650514524\n";
+  const COUNTS = " 0 pass\n 0 fail\nRan 0 tests across 0 files. [434.00ms]\n";
+  const emptySelection = (line: string, seed = SEED) => `${VERSION}\n${line}\n\n${seed}${COUNTS}`;
+  const NOT_AFFECTED = "--changed: 1 changed file, but no test files are affected";
+  const NO_CHANGES = "--changed: no changed files, nothing to run";
+  const BANNER = "🔇 Global test setup: Logger and console mocked to prevent output during tests";
 
-  test("recognizes bun's legitimate zero-selection output", () => {
+  test("recognizes bun's legitimate zero-selection output, seed line included (mt#6232)", () => {
     expect(selectedNothing(emptySelection(NOT_AFFECTED))).toBe(true);
-    expect(selectedNothing(emptySelection("--changed: no changed files, nothing to run"))).toBe(
-      true
-    );
+    expect(selectedNothing(emptySelection(NO_CHANGES))).toBe(true);
+  });
+
+  test("recognizes it from a run that printed no seed line", () => {
+    expect(selectedNothing(emptySelection(NOT_AFFECTED, ""))).toBe(true);
   });
 
   test("recognizes it through ANSI colouring", () => {
-    expect(selectedNothing(emptySelection(`\x1b[2m${NOT_AFFECTED}\x1b[0m`))).toBe(true);
+    const coloured = emptySelection(`\x1b[2m${NOT_AFFECTED}\x1b[0m`, "\x1b[0m --seed=5\x1b[0m\n");
+    expect(selectedNothing(coloured)).toBe(true);
   });
 
   test("does NOT fire on a run that selected files", () => {
@@ -278,14 +714,26 @@ describe("selectedNothing (mt#3562)", () => {
     expect(selectedNothing(emptySelection(selected))).toBe(false);
   });
 
-  test("does NOT fire on a truncated run, which emits no --changed summary at all", () => {
-    expect(selectedNothing("bun test v1.3.14 (0d9b296a)\n")).toBe(false);
+  test("does NOT fire on a run that ends early with no report", () => {
+    expect(selectedNothing(VERSION)).toBe(false);
+    expect(selectedNothing(`${VERSION}\n${NOT_AFFECTED}\n\n${SEED}`)).toBe(false);
   });
 
   test("does NOT fire when a loaded test file printed the same lines (mt#5639)", () => {
     // Loading any test file runs the preload, whose banner a test cannot take back.
-    const banner = "🔇 Global test setup: Logger and console mocked to prevent output during tests";
-    expect(selectedNothing(`${banner}\n${emptySelection(NOT_AFFECTED)}`)).toBe(false);
+    expect(selectedNothing(`${BANNER}\n${emptySelection(NOT_AFFECTED)}`)).toBe(false);
+    expect(selectedNothing(`${emptySelection(NOT_AFFECTED)}${BANNER}\n`)).toBe(false);
+  });
+
+  test("allows the seed line only where bun prints it (mt#6232)", () => {
+    const misplaced = [
+      `${VERSION}\n${SEED}${NOT_AFFECTED}\n\n${COUNTS}`,
+      `${emptySelection(NOT_AFFECTED, "")}${SEED}`,
+      emptySelection(NOT_AFFECTED, `${SEED}${SEED}`),
+      emptySelection(NOT_AFFECTED, " --seed=abc\n"),
+      `${VERSION}\n${NOT_AFFECTED}\n\n 0 pass\n${SEED} 0 fail\nRan 0 tests across 0 files. [1.00ms]\n`,
+    ];
+    expect(misplaced.map((output) => selectedNothing(output))).toEqual(misplaced.map(() => false));
   });
 });
 
@@ -389,6 +837,34 @@ describe("evaluateReportedRun (mt#5639)", () => {
     expect(run(4, true).ok).toBe(true);
     expect(run(3, true).ok).toBe(false);
     expect(run(4, false).ok).toBe(false);
+  });
+});
+
+describe("evaluateReportedRun on a run with no nested summaries (mt#2716)", () => {
+  const one: BunRunReport = { tests: 1, skipped: 0, failures: 0, files: ["a.test.ts"] };
+  // Bun prints the singular "1 test" and "1 file" (mt#3014).
+  const SINGLE = " 1 pass\n 0 fail\nRan 1 test across 1 file. [0.10s]\n";
+  // As printed under FORCE_COLOR, which agent shells set (mt#3075).
+  const COLORED =
+    "\x1b[0m\x1b[32m 1 pass\x1b[0m\n\x1b[0m\x1b[2m 0 fail\x1b[0m\n" +
+    "Ran 1 test across 1 file. \x1b[0m\x1b[2m[\x1b[1m140.00ms\x1b[0m\x1b[2m]\x1b[0m\n";
+
+  test("passes a single-test single-file run, colored or not", () => {
+    for (const output of [SINGLE, COLORED]) {
+      expect(evaluateReportedRun({ output, exitCode: 0, report: one }).ok).toBe(true);
+    }
+  });
+
+  test("fails a non-zero exit although the report and the summary are clean", () => {
+    const verdict = evaluateReportedRun({ output: SINGLE, exitCode: 1, report: one });
+    expect(verdict.ok).toBe(false);
+    expect(verdict.reason).toContain("exited 1 although it reported 0 failures");
+  });
+
+  test("fails output that has no completion summary at all, although a report exists", () => {
+    const verdict = evaluateReportedRun({ output: "stack trace\n", exitCode: 0, report: one });
+    expect(verdict.ok).toBe(false);
+    expect(verdict.reason).toContain("no completion summary in the output");
   });
 });
 

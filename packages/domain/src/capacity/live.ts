@@ -21,16 +21,22 @@ import { resolveClaudeJsonPath } from "../mcp/claude-code-paths";
 import {
   collectCapacityBounded,
   CapacitySourceError,
+  isIdentity,
   type CapacityCollectRequest,
   type CapacitySnapshot,
   type StoreSession,
 } from "./collector";
 import {
   createClaudeConfigReader,
+  createClaudeNoticeReader,
+  createClaudePlanReader,
   createCodexSessionReader,
+  type ClaudePlanSource,
   type DirEntry,
   type LocalFs,
 } from "./local-sources";
+import type { PromotionNoticeSource } from "./promotion-notice";
+import { accountBindingFor } from "./promotions";
 import { ACCOUNT_REF_KEY_BYTES } from "./snapshot-cache";
 import { SqliteSnapshotStore } from "./sqlite-snapshot-store";
 
@@ -175,6 +181,71 @@ async function openPrivateStore(stateDir: string, signal: AbortSignal): Promise<
     db.close(false);
     throw error;
   }
+}
+
+/** Options for the two small reads below; `fs` is injected by tests. */
+export type ClaudeStateOptions = Pick<LiveCollectOptions, "env" | "home" | "deadlineMs"> & {
+  readonly fs?: LocalFs;
+};
+
+const claudeStateSource = ({ env, home, fs }: ClaudeStateOptions) => ({
+  configPath: resolveClaudeJsonPath(env ?? process.env, home ?? homedir()),
+  fs: fs ?? nodeLocalFs,
+});
+
+/** Runs one read and gives up at the deadline, even when the read itself never returns. */
+export function withinDeadline<T>(
+  deadlineMs: number | undefined,
+  read: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const signal = AbortSignal.timeout(clampDeadline(deadlineMs));
+  const expired = new Promise<never>((_resolve, reject) => {
+    const giveUp = () => reject(new CapacitySourceError("unavailable"));
+    signal.addEventListener("abort", giveUp, { once: true });
+  });
+  return Promise.race([read(signal), expired]);
+}
+
+/**
+ * The promotion notice Claude Code cached on this machine (mt#5799). Read apart from the
+ * collection, so a failure here never reaches a capacity reading. Makes no request.
+ */
+export function readClaudeNoticeLive(
+  options: ClaudeStateOptions = {}
+): Promise<PromotionNoticeSource | null> {
+  const reader = createClaudeNoticeReader(claudeStateSource(options));
+  return withinDeadline(options.deadlineMs, (signal) => reader.read(signal));
+}
+
+/** The plan name in Claude Code's state file and when it was written (mt#5961). No request. */
+export function readClaudePlanLive(options: ClaudeStateOptions = {}): Promise<ClaudePlanSource> {
+  const reader = createClaudePlanReader(claudeStateSource(options));
+  return withinDeadline(options.deadlineMs, (signal) => reader.read(signal));
+}
+
+/**
+ * The derived binding of the account signed in to Claude Code, the same token `capacity assess`
+ * reports; null when no account is named. Never returns the account identifier.
+ */
+export async function signedInClaudeBinding(
+  options: ClaudeStateOptions = {}
+): Promise<string | null> {
+  return (await signedInClaudeAccount(options))?.binding ?? null;
+}
+
+/**
+ * The account signed in to Claude Code, for a read on this machine (mt#6285): its native id, by
+ * which its stored readings are looked up, and its derived binding. Null when no account is named.
+ * The native id is for that lookup only and must never be returned, logged or stored.
+ */
+export async function signedInClaudeAccount(
+  options: ClaudeStateOptions = {}
+): Promise<{ readonly nativeId: string; readonly binding: string } | null> {
+  const reader = createClaudeConfigReader(claudeStateSource(options));
+  const { accountUuid } = await withinDeadline(options.deadlineMs, (signal) => reader.read(signal));
+  if (!isIdentity(accountUuid)) return null;
+  const nativeId = accountUuid.toLowerCase();
+  return { nativeId, binding: accountBindingFor("anthropic", nativeId) };
 }
 
 export function collectCapacityLive(

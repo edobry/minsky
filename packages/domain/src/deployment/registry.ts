@@ -34,9 +34,21 @@ export function getRegisteredPlatforms(): PlatformName[] {
   return Array.from(adapters.keys());
 }
 
-/** Test-only — clears the registry. */
-export function _resetRegistryForTests(): void {
+/**
+ * Test-only — clears the registry, and returns a function that puts back what it held.
+ *
+ * The adapters register themselves when their module is first loaded, once per process. A test
+ * file that clears the registry and leaves it empty therefore takes them away from every file
+ * that runs after it in the same process: `resolveAdapter` then throws for a platform whose
+ * module is loaded. Call the returned function when the file is done.
+ */
+export function _resetRegistryForTests(): () => void {
+  const held = new Map(adapters);
   adapters.clear();
+  return () => {
+    adapters.clear();
+    for (const [name, factory] of held) adapters.set(name, factory);
+  };
 }
 
 export class UnknownDeploymentPlatformError extends Error {

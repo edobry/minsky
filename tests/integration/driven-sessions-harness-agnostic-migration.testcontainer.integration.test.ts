@@ -39,7 +39,7 @@
 import { describe, test, expect, afterAll } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { GenericContainer, type StartedTestContainer, type WaitStrategy } from "testcontainers";
+import { startPostgresContainer, type StartedPostgres } from "./postgres-container";
 import postgres from "postgres";
 
 const GATED =
@@ -52,35 +52,14 @@ const MIGRATION_PATH = join(
 
 const DEFAULT_TRANSPORT_ID = "claude-stream-json";
 
-/**
- * No-op wait strategy — every built-in testcontainers strategy hangs under Bun
- * (docker-socket/child_process polling incompatibility). Readiness is the SQL
- * probe below. Copied from the sibling harnesses deliberately rather than
- * shared: coupling the suites through a shared export makes either one's
- * bring-up changes break the other.
- */
-function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
-  let storedTimeoutMs: number | undefined;
-  const strategy: WaitStrategy = {
-    async waitUntilReady(): Promise<void> {},
-    getStartupTimeout: () => storedTimeoutMs ?? defaultTimeoutMs,
-    withStartupTimeout(ms: number) {
-      storedTimeoutMs = ms;
-      return strategy;
-    },
-  } as unknown as WaitStrategy;
-  return strategy;
-}
-
-let container: StartedTestContainer | undefined;
+let container: StartedPostgres | undefined;
 let containerBaseUrl: Promise<string> | undefined;
 const openClients: ReturnType<typeof postgres>[] = [];
 
 afterAll(async () => {
   await Promise.all(openClients.splice(0).map((c) => c.end({ timeout: 5 })));
   await container?.stop().catch(() => {
-    // intentional-swallow: a container that failed to stop cannot fail the
-    // run — the harness already has its verdict, and Docker reaps it anyway.
+    // intentional-swallow: leave the exit cleanup armed for this fixture.
   });
 });
 
@@ -91,15 +70,14 @@ async function ensureContainer(): Promise<string> {
 }
 
 async function bringUpContainer(): Promise<string> {
-  container = await new GenericContainer("postgres:16-alpine")
-    .withEnvironment({
+  container = await startPostgresContainer({
+    image: "postgres:16-alpine",
+    environment: {
       POSTGRES_PASSWORD: "test",
       POSTGRES_USER: "test",
       POSTGRES_DB: "test",
-    })
-    .withExposedPorts(5432)
-    .withWaitStrategy(makeNoOpWaitStrategy(120_000))
-    .start();
+    },
+  });
 
   const url = `postgres://test:test@${container.getHost()}:${container.getMappedPort(5432)}/test`;
   const probe = postgres(url, { max: 1, onnotice: () => {} });
@@ -172,12 +150,7 @@ async function bringUpIsolatedPreMigrationTable(
 }
 
 function readMigrationSql(): string {
-  // `String(...)` rather than relying on the encoding argument to narrow:
-  // this project ships a narrowed ambient `node:fs` (`src/types/node.d.ts:25`)
-  // declaring one overload that returns `string | Buffer` regardless of
-  // options, so no argument makes it a `string` (same idiom as
-  // driven-session-mcp-config.ts's `readOperatorMcpServers`).
-  return String(readFileSync(MIGRATION_PATH, "utf-8"));
+  return readFileSync(MIGRATION_PATH, "utf-8");
 }
 
 async function seedRow(

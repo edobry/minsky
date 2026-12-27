@@ -28,7 +28,8 @@ interface OpsLoopRow {
   name: string;
   enabled: boolean;
   /** Null from a daemon build that does not report it. */
-  mode: "dry-run" | "execute" | null;
+  /** `execute` comes from a cockpit server from before `live`. */
+  mode: "off" | "dry-run" | "live" | "execute" | null;
   isRunning: boolean;
   intervalMs: number;
   lastStartedAt: string | null;
@@ -63,9 +64,10 @@ export interface DaemonStatusPayload {
   };
 }
 
-type OverallStatus = "healthy" | "attention" | "stale" | "unreachable" | "down";
+export type OverallStatus = "healthy" | "attention" | "stale" | "unreachable" | "down";
 
-function overallStatus(payload: DaemonStatusPayload): OverallStatus {
+/** The card's one-word state; the plant board's ops dot reads it too (mt#5823). */
+export function overallStatus(payload: DaemonStatusPayload): OverallStatus {
   const { anomalies } = payload;
   if (anomalies.daemonDown || anomalies.restartLoop) return "down";
   if (!payload.health.ok || anomalies.publicUnreachable) return "unreachable";
@@ -76,7 +78,7 @@ function overallStatus(payload: DaemonStatusPayload): OverallStatus {
   return "healthy";
 }
 
-const STATUS_LABEL: Record<OverallStatus, string> = {
+export const STATUS_LABEL: Record<OverallStatus, string> = {
   healthy: "Healthy",
   attention: "Loop needs attention",
   stale: "Out of date",
@@ -126,18 +128,19 @@ function loopTitle(loop: OpsLoopRow): string {
 }
 
 function LoopModeBadge({ loop }: { loop: OpsLoopRow }) {
-  if (loop.mode === null) return null;
+  // An off loop already says "disabled" beside this.
+  if (loop.mode === null || loop.mode === "off") return null;
+  const mode = loop.mode === "execute" ? "live" : loop.mode;
   return (
     <span
+      data-testid={`ops-loop-mode-${loop.name}`}
       className={cn(
         "text-xs px-1.5 py-0.5 rounded",
-        // Execute is the mode that writes, so it is the one that stands out.
-        loop.mode === "execute"
-          ? "bg-amber-500/10 text-amber-500"
-          : "bg-muted text-muted-foreground"
+        // Live is the mode that writes, so it is the one that stands out.
+        mode === "live" ? "bg-amber-500/10 text-amber-500" : "bg-muted text-muted-foreground"
       )}
     >
-      {loop.mode}
+      {mode}
     </span>
   );
 }

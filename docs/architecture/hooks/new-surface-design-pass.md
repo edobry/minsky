@@ -1,7 +1,7 @@
 # `new-surface-design-pass` — did anyone JUDGE the surface, not just photograph it
 
 **Seam:** `PreToolUse` on `mcp__minsky__session_pr_create` ·
-**Posture:** calibration-first, recorder-only · **Override:** `MINSKY_SKIP_NEW_SURFACE_DESIGN_PASS=1`
+**Posture:** calibration-first (injects a warning, never denies) · **Override:** `MINSKY_SKIP_NEW_SURFACE_DESIGN_PASS=1`
 
 ## The gap this closes
 

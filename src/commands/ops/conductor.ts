@@ -2,6 +2,7 @@
 import { enrollment, readMarker, refreshOptedIn } from "./conductor-marker";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { macServiceCommit } from "../../mac-service-build";
 import { z } from "zod";
 import type { EventEmitter } from "node:events";
 
@@ -13,6 +14,8 @@ import {
   type RefreshTickPlan,
 } from "../../../packages/domain/src/capacity/claude-refresh";
 import { opsDatabaseEnvironment } from "../../../packages/domain/src/capacity/local-history-store";
+import { NOTICES_INCOMPLETE_EXIT } from "../../../packages/domain/src/capacity/notice-outbox";
+import { sendWaitingNotices } from "./conductor-notices";
 import { OPS_LOCAL_DAEMON_PORT, type OpsDaemonSettings } from "./local-daemon";
 import type { HostedLoopDefinition, LoopTickContext } from "./loop-host";
 
@@ -123,6 +126,38 @@ export function createCalibrationTick(
   }, 120_000);
 }
 
+const NOTICE_CHILD_MS = 30_000;
+
+/**
+ * The notices tick: a child files what is true now, then this process sends what is waiting. A
+ * child that could not read every source says so with its own exit code: what it filed is sent (a
+ * stopped sampler is seen without the database), and the tick still counts as failed. After any
+ * other failure nothing is sent.
+ */
+export function createNoticesTick(spawn: () => Child, deliver: () => Promise<void>) {
+  let exitCode: number | undefined;
+  const decide = createConductorTick(() => {
+    const child = spawn();
+    const note = (code: number) => {
+      exitCode = code;
+    };
+    void child.exited.then(note, () => {});
+    return child;
+  }, NOTICE_CHILD_MS);
+  return async () => {
+    exitCode = undefined;
+    let incomplete: unknown;
+    try {
+      await decide();
+    } catch (error) {
+      if (exitCode !== NOTICES_INCOMPLETE_EXIT) throw error;
+      incomplete = error;
+    }
+    await deliver();
+    if (incomplete !== undefined) throw incomplete;
+  };
+}
+
 type SpawnJob = (
   argv: string[],
   options: {
@@ -135,13 +170,26 @@ type SpawnJob = (
   }
 ) => Child;
 
+/** A promoted bundle has its own helpers. Never fall through to the operator's working tree. */
+export function capacityHelper(moduleDir: string, script: string, packaged: boolean): string {
+  return packaged
+    ? join(moduleDir, "ops", script.replace(/\.ts$/, ".js"))
+    : resolve(moduleDir, "../../../scripts", script);
+}
+
 export function conductorLoops(
   settings: OpsDaemonSettings,
   read: () => string | null = readMarker,
   refresh: () => boolean = read === readMarker ? refreshOptedIn : () => false,
   readDatabase: () => Record<string, string> | null = opsDatabaseEnvironment,
   spawnJob: SpawnJob = (argv, options) => Bun.spawn(argv, options),
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  // Real messages only beside the real enrollment. A caller that injects its own marker, as every
+  // test does, must inject the sending too.
+  deliver: () => Promise<void> = read === readMarker
+    ? sendWaitingNotices
+    : () => Promise.reject(new Error("no notice delivery injected")),
+  release: string | null = macServiceCommit
 ): HostedLoopDefinition[] {
   if (settings.port !== OPS_LOCAL_DAEMON_PORT || settings.statePath !== null) return [];
   const raw = read();
@@ -170,16 +218,20 @@ export function conductorLoops(
     if (database === null) throw new Error("invalid capacity database configuration");
     return { ...options.env, ...database };
   };
+  const packaged = release !== null;
   const command = (name: string) => [
     bun,
     "--no-env-file",
-    resolve(import.meta.dir, "../../../scripts", name),
+    ...(packaged ? ["--no-install"] : []),
+    capacityHelper(import.meta.dir, name, packaged),
   ];
   const loops: HostedLoopDefinition[] = [
     {
       name: "capacity-sampler",
       envPrefix: "CAPACITY_SAMPLER",
       fixedSchedule: true,
+      // Its child opens the database itself and already runs every minute.
+      needsDatabase: false,
       defaultIntervalMs: MINUTE,
       tick: createConductorTick(
         (ipc) =>
@@ -208,6 +260,59 @@ export function conductorLoops(
         })
       ),
     },
+    {
+      name: "capacity-notices",
+      envPrefix: "CAPACITY_NOTICES",
+      fixedSchedule: true,
+      // It reports a stopped sampler without the database.
+      needsDatabase: false,
+      // Every minute, so a chat that waits for capacity is woken within a minute of the reading.
+      // The child connects to the database only after a new reading, or every five minutes.
+      defaultIntervalMs: MINUTE,
+      tick: createNoticesTick(
+        () =>
+          spawnJob(command("notice-capacity.ts"), {
+            ...options,
+            env: capacityEnvironment(),
+            ipc: () => {},
+          }),
+        deliver
+      ),
+    },
+    {
+      name: "capacity-codex-resets",
+      envPrefix: "CAPACITY_CODEX_RESETS",
+      fixedSchedule: true,
+      needsDatabase: false,
+      // The upstream shared cache lasts one minute. The child skips reads before
+      // the saved due time and owns backoff independently of the private sampler.
+      defaultIntervalMs: MINUTE,
+      tick: createConductorTick(
+        () => spawnJob(command("check-codex-reset.ts"), { ...options, ipc: () => {} }),
+        // Bound the public GET (at most ten seconds) plus child startup and file I/O.
+        15_000
+      ),
+    },
+    {
+      name: "capacity-codex-pace",
+      envPrefix: "CAPACITY_CODEX_PACE",
+      fixedSchedule: true,
+      needsDatabase: false,
+      // Same cadence as the sampler. The child checks its local notice before
+      // consulting either quota source. It never calls the public trackers.
+      defaultIntervalMs: MINUTE,
+      tick: createConductorTick(
+        () =>
+          spawnJob(command("assess-codex-reset.ts"), {
+            ...options,
+            env: capacityEnvironment(),
+            ipc: () => {},
+          }),
+        // Parallel local probes and up to 5s each for connect, query and close.
+        // Leave 5s for process launch and bounded private file reads.
+        20_000
+      ),
+    },
   ];
   if ("pin" in config && refresh()) {
     // The child independently checks enrollment, binary and durable budget every tick.
@@ -218,6 +323,7 @@ export function conductorLoops(
       name: "capacity-claude-refresh",
       envPrefix: "CAPACITY_CLAUDE_REFRESH",
       fixedSchedule: true,
+      needsDatabase: false,
       defaultIntervalMs: MINUTE,
       tick: createRefreshTick(
         (ipc, usageMs) =>

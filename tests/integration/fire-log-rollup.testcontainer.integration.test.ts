@@ -35,8 +35,8 @@
  *       tests/integration/fire-log-rollup.testcontainer.integration.test.ts
  */
 
-import { describe, test, expect, afterAll } from "bun:test";
-import { GenericContainer, type WaitStrategy } from "testcontainers";
+import { describe, test, expect, afterAll, beforeEach } from "bun:test";
+import { startPostgresContainer } from "./postgres-container";
 import postgres from "postgres";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { buildInsertBatch } from "../../packages/domain/src/guard-events/ingest-runtime";
@@ -46,34 +46,6 @@ import {
 } from "../../packages/domain/src/guard-events/aggregates";
 import { rebuildFireLogLifetimeRollup } from "../../packages/domain/src/guard-events/fire-log-rollup";
 import type { GuardEventInsertRow } from "../../packages/domain/src/guard-events/ingest-service";
-
-/**
- * No-op wait strategy — every built-in testcontainers strategy hangs under Bun
- * (docker-socket/child_process polling incompatibility). Readiness is the SQL
- * probe below. Copied from the sibling harnesses deliberately rather than
- * shared, for the reason stated in `sweeper-abandoned-tick`: coupling the
- * suites through a shared export makes either one's bring-up changes break the
- * other.
- */
-function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
-  let storedTimeoutMs: number | undefined;
-  const strategy: WaitStrategy = {
-    async waitUntilReady() {
-      // Intentionally empty — readiness is the SQL probe below.
-    },
-    withStartupTimeout(timeoutMs: number) {
-      storedTimeoutMs = timeoutMs;
-      return strategy;
-    },
-    isStartupTimeoutSet() {
-      return storedTimeoutMs !== undefined;
-    },
-    getStartupTimeout() {
-      return storedTimeoutMs ?? defaultTimeoutMs;
-    },
-  };
-  return strategy;
-}
 
 const POSTGRES_IMAGE = "postgres:16-alpine";
 
@@ -148,16 +120,14 @@ function row(dedupeKey: string, over: Partial<GuardEventInsertRow> = {}): GuardE
 if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   process.stdout.write(`[mt4294/testcontainer] starting ${POSTGRES_IMAGE}\n`);
 
-  const container = await new GenericContainer(POSTGRES_IMAGE)
-    .withEnvironment({
+  const container = await startPostgresContainer({
+    image: POSTGRES_IMAGE,
+    environment: {
       POSTGRES_PASSWORD: "postgres",
       POSTGRES_USER: "postgres",
       POSTGRES_DB: "postgres",
-    })
-    .withExposedPorts(5432)
-    .withWaitStrategy(makeNoOpWaitStrategy(120_000))
-    .withStartupTimeout(120_000)
-    .start();
+    },
+  });
 
   const host = container.getHost();
   const port = container.getMappedPort(5432);
@@ -207,7 +177,35 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     return new Map(rows.map((r) => [r.guardName, r]));
   }
 
+  /** Three alpha-guard fires and one beta-guard fire, plus two rows that must not count. */
+  const BASE_BATCH = [
+    row("a-1"),
+    row("a-2", { occurredAt: new Date("2026-08-19T09:00:00Z") }),
+    row("a-3", { occurredAt: new Date("2026-08-19T18:00:00Z") }),
+    row("b-1", { guardName: "beta-guard" }),
+    // Another stream riding the same batch — must contribute nothing.
+    row("h-1", { stream: "guard-health", family: "guard-health" }),
+    // No guard name — must contribute nothing.
+    row("n-1", { guardName: null }),
+  ];
+
+  const EMPTY_NAME_BATCH = [
+    row("empty-1", { guardName: "" }),
+    row("empty-2", { guardName: "" }),
+    row("empty-3", { guardName: "" }),
+  ];
+
+  /** Fold a batch through the real ingest path, as the state a test starts from. */
+  async function seed(rows: GuardEventInsertRow[]): Promise<void> {
+    await buildInsertBatch(db)(rows);
+  }
+
   describe("mt#4294 — the fire-log lifetime rollup against a real Postgres", () => {
+    // Tests run in random order, so each one starts from empty tables.
+    beforeEach(async () => {
+      await sql`truncate guard_events, guard_event_fire_log_rollup`;
+    });
+
     afterAll(async () => {
       await sql.end().catch(() => {});
       await container.stop().catch(() => {});
@@ -216,16 +214,7 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     test("the maintained rollup equals a direct recompute, and re-ingest folds nothing", async () => {
       const insertBatch = buildInsertBatch(db);
 
-      const batch = [
-        row("a-1"),
-        row("a-2", { occurredAt: new Date("2026-08-19T09:00:00Z") }),
-        row("a-3", { occurredAt: new Date("2026-08-19T18:00:00Z") }),
-        row("b-1", { guardName: "beta-guard" }),
-        // Another stream riding the same batch — must contribute nothing.
-        row("h-1", { stream: "guard-health", family: "guard-health" }),
-        // No guard name — must contribute nothing.
-        row("n-1", { guardName: null }),
-      ];
+      const batch = BASE_BATCH;
 
       const inserted = await insertBatch(batch);
       expect(inserted).toBe(6);
@@ -259,6 +248,7 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     });
 
     test("first/last fire combine ACROSS batches, and a later untimestamped batch does not clobber them", async () => {
+      await seed(BASE_BATCH);
       const insertBatch = buildInsertBatch(db);
 
       // Earlier than anything stored for alpha-guard, in its own batch — so the
@@ -287,6 +277,8 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     });
 
     test("a rebuild is idempotent and repairs a drifted rollup", async () => {
+      await seed(BASE_BATCH);
+
       // Drift the rollup deliberately — the failure mode with no error to
       // notice, and the reason `rebuildFireLogLifetimeRollup` exists at all.
       await sql`update guard_event_fire_log_rollup set total_fires = 9999 where guard_name = 'alpha-guard'`;
@@ -322,12 +314,8 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
       // the backfill and rebuild counted it, so the rollup was self-consistent
       // until something rebuilt it and the numbers moved. Only comparing the
       // two PATHS against each other can see it.
-      const insertBatch = buildInsertBatch(db);
-      await insertBatch([
-        row("empty-1", { guardName: "" }),
-        row("empty-2", { guardName: "" }),
-        row("empty-3", { guardName: "" }),
-      ]);
+      await seed(BASE_BATCH);
+      await seed(EMPTY_NAME_BATCH);
 
       const afterFold = await lifetimeByGuard();
       expect(afterFold.get("")?.totalFires).toBe(3);
@@ -349,6 +337,7 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     });
 
     test("the single-guard read returns only that guard", async () => {
+      await seed(BASE_BATCH);
       const rows = await fetchFireLogLifetime(db, "beta-guard");
       expect(rows).toHaveLength(1);
       expect(rows[0]?.guardName).toBe("beta-guard");
@@ -364,6 +353,8 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
       // This fails OPEN — more rows, all of them real — so nothing downstream
       // errors and the result reads as plausible. That is why it needs a test
       // rather than a careful reading.
+      await seed(BASE_BATCH);
+      await seed(EMPTY_NAME_BATCH);
       const all = await fetchFireLogLifetime(db);
       expect(all.length).toBeGreaterThan(1);
 

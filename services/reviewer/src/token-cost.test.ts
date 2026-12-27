@@ -10,7 +10,7 @@ import { computeCostUsd, timingTokenFields } from "./token-cost";
 const SONNET = "claude-sonnet-4-6";
 
 describe("computeCostUsd", () => {
-  it("prices the reviewer default model (claude-sonnet-4-6 @ $3/$15 per MTok)", () => {
+  it("prices claude-sonnet-4-6 @ $3/$15 per MTok", () => {
     // 1000 input + 500 output = (1000*3 + 500*15) / 1e6 = 10500/1e6 = 0.0105
     expect(computeCostUsd(SONNET, 1000, 500, 0)).toBe(0.0105);
   });

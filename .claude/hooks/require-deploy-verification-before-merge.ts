@@ -52,13 +52,20 @@
 
 import { readInput, writeOutput } from "./types";
 import type { ToolHookInput } from "./types";
-import { deriveRepoFromGit, fetchPrContext, formatContextFailureWarnings } from "./pr-context";
+import {
+  deriveRepoFromGit,
+  fetchPrContext,
+  formatContextFailureWarnings,
+  retryUnansweredLookup,
+  retryUnreadFiles,
+  secondAskLimitMs,
+} from "./pr-context";
 import type { PrFile } from "./pr-context";
 import { findDeploySurfaceFiles, findLocalAppDeploySurfaceFiles } from "./deploy-surface-detector";
 import { classifyAndRecordMergeDeploySurface } from "../../packages/domain/src/deployment/merge-deploy-surface-record";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 import type { MergeGateFireLogContext } from "./merge-gate-fire-log";
-import { resolveMergeGateTaskId, unresolvedTaskWarning } from "./merge-gate-task-resolution";
+import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-task-resolution";
 import { classifyOverride } from "./fire-log";
 import { computeFenceInternalLines } from "./markdown-sections";
 
@@ -114,19 +121,41 @@ export function isUsabilityClaimOverrideSet(): boolean {
 const DEPLOY_VERIFICATION_MARKER =
   /^(?: {0,3}(#{1,6})\s+deploy verification\s*:?|deploy verification\s*:)\s*(.*)$/im;
 
-/** Title bypass tag for false-positive deploy-surface matches. */
+/** The same literal tag is a title bypass or a claim in the PR body. */
 const NO_DEPLOY_IMPACT_TAG = /\[no-deploy-impact\]/i;
+const HTML_COMMENT = /<!--[\s\S]*?-->/g;
+
+// The pinned bun-types 1.2.12 predates Bun 1.5's built-in Markdown renderer.
+type MarkdownRenderer = {
+  render(
+    source: string,
+    callbacks: Record<"code" | "codespan" | "link", (text: string) => string>
+  ): string;
+};
+
+/** Read the claim anywhere outside code, even when another section commits to a check. */
+function bodyClaimsNoDeployImpact(body: string): boolean {
+  if (!NO_DEPLOY_IMPACT_TAG.test(body)) return false;
+
+  // Let Markdown pair delimiters before removing comments. An example containing
+  // `<!--` must not hide the prose after its closing fence or inline span.
+  const { markdown } = Bun as typeof Bun & { markdown: MarkdownRenderer };
+  const prose = markdown.render(body, {
+    code: () => " ",
+    codespan: () => " ",
+    // Keep the brackets when Markdown reads the tag as a link label.
+    link: (label) => `[${label}]`,
+  });
+  return NO_DEPLOY_IMPACT_TAG.test(prose.replace(HTML_COMMENT, ""));
+}
 
 /**
- * Deferral-language patterns (mt#2353 Recurrence 3): a `Deploy verification:`
- * section whose content is a DEFERRAL — "deferred to §10", "will verify later",
- * "not yet deployed", "to be verified" — is NOT evidence. The post-merge
- * verification must be committed to / run, not punted; "deferred to §10 because
- * not-yet-deployed" is exactly the loophole the spec disallows. A section whose
- * content matches this pattern does NOT satisfy the gate. Note: this runs ONLY
- * against the matched section's own text, never the rest of the PR body, so a
- * concrete commitment ("Will run `deployment_wait-for-latest` after merge and
- * confirm SUCCESS") passes — it names the action, not a punt.
+ * Put-off language (mt#2353 Recurrence 3): "deferred to §10", "will verify
+ * later", "not yet deployed", "to be verified". A `Deploy verification:` section
+ * that only says this is NOT a commitment. Since mt#5869 these words do not
+ * refuse a section by themselves: a section that uses them must also name a
+ * concrete check in a sentence without them (see {@link isConcreteCheck}). Runs
+ * only against the matched section's own text, never the rest of the PR body.
  */
 const DEFERRAL_PATTERN =
   /\b(?:defer(?:red|ring|s)?|will\s+verify(?:\s+it)?\s+later|verify(?:\s+it)?\s+later|not[\s-]?yet[\s-]?deployed|to\s+be\s+verified|pending\s+deploy(?:ment)?|verify\s+post-?merge)\b/i;
@@ -182,15 +211,179 @@ export function elideNegatedDeferrals(content: string): string {
 }
 
 /**
- * True when the PR body contains a `Deploy verification:` block with non-empty
+ * The marker the execution-evidence gate asks for when an acceptance test or
+ * criterion can only run after the merge, e.g. `[at3-deferred: mt#12]`. It
+ * contains the word "deferred" but is a reference, so it is removed before the
+ * section is read (mt#5869). It is never itself a commitment.
+ */
+const TRACKED_DEFERRAL_MARKER = /\[[a-z0-9-]+-deferred:\s*mt#\d+\]/gi;
+
+// The three parts of a concrete check, and what disqualifies a sentence. These
+// apply ONLY to a section that uses put-off words or the marker above, and are
+// narrow on purpose: a wrong refusal costs a body edit, a wrong pass merges.
+const CHECK_TARGET =
+  /deployment[_ ](?:wait-for-latest|status|logs)|verify-deploy|\/health\b|\/\.well-known\/|https?:\/\/|\bhealth\s+(?:endpoint|body|check)|\bchecks?\s+health\b|\bbuild\s+identity\b|\bdeploy(?:s|ments?)?\b[^.]{0,80}\bmerge\s+(?:commit|time)\b/i;
+const CHECK_ACTION =
+  /\b(?:run|runs|ran|check|checks|confirm|confirms|confirmed|verify|verifies|wait|waits|read|reads|call|calls|assert|asserts|asserting|require|requires|after\s+(?:the\s+)?merge)\b/i;
+const NOT_A_COMMITMENT =
+  /\b(?:not|no|never|none|nothing|nobody|without|unable|cannot|won'?t|can'?t|isn'?t|aren'?t|wasn'?t|don'?t|doesn'?t|didn'?t|may|might|could|should|maybe|possibly|optional(?:ly)?|if\s+possible|time\s+permitting|later|eventually|some\s?(?:time|point)|follow[\s-]?up|tbd|todo|(?:another|separate)\s+(?:pr|task))\b/i;
+
+/**
+ * What opens a list item or a table row: a bullet, a number or letters with `.` or `)`, a
+ * checkbox, `|`. Bold numbers count too. A form this misses is read as a paragraph, and of
+ * those only the first one below a line belongs to it.
+ */
+const ITEM_START = /^\s*(?:\*\*)?(?:[-*+•]|\(?(?:\d+|[a-z]|[ivx]+)[.)]|\[[ x]\]|\|)(?:\*\*)?\s/i;
+
+/** A dash opens an item only after a blank line; otherwise it is a sentence that wrapped. */
+const DASH_START = /^\s*[–—]\s/;
+
+/**
+ * What puts off the list below a line. Narrower than the words that disqualify a sentence:
+ * "After merge (not before):" and "What cannot run before the merge:" introduce a real plan.
+ */
+const PUTS_OFF_WHAT_FOLLOWS =
+  /\bdefer(?:red|ring|s)?\b|\bverif(?:y|ied)(?:\s+it)?\s+later\b|\bto\s+be\s+verified\b|\b(?:another|separate|follow[\s-]?up)\s+(?:pr|task)\b|\b(?:will\s+not|won'?t)\s+(?:be\s+)?(?:do|done|run|check|checked|verify|verified|confirm|confirmed)\b/i;
+
+/**
+ * A put-off sentence with no subject of its own: "Deferred to mt#1.", "The verification is
+ * deferred." It can only mean what stands below it, so it needs no colon. "Acceptance test 3 is
+ * deferred to mt#1." speaks of something else and does not match.
+ */
+const PUT_OFF_LABEL =
+  /^\W*(?:(?:the|this|these|all|both|following|deploy(?:ment)?|post-?merge|live|verification|checks?|steps?|it|everything|is|are|was|were|will|be|still)\s+)*(?:deferred|verif(?:y|ied)(?:\s+it)?\s+later|to\s+be\s+verified)(?=\W*$|\s*[(.!]|[\s,;–—]+(?:to|until|till|for|because|since|as|in|on|at|with|when|once|per|see|by|after)\b)/i;
+
+/** Only `.`, `!` and `?` end a sentence, so "Deferred: run X" stays one. */
+const SENTENCE_BREAK = /(?<![\s(](?:e\.g|i\.e|cf|vs)\.)(?<=[.!?])\s+(?=[A-Z0-9[`(*])/;
+
+/** A paragraph, a list item or a table row, with its wrapped lines joined. */
+interface Block {
+  text: string;
+  isItem: boolean;
+  indent: number;
+}
+
+/** The first line is what follows the section's marker, so a dash there opens no list. */
+function blocksOf(lines: string[]): Block[] {
+  const blocks: Block[] = [];
+  let current: Block | undefined;
+  for (const [index, line] of lines.entries()) {
+    const text = line.trim().replace(/\s+/g, " ");
+    const isItem = index > 0 && (ITEM_START.test(line) || (!current && DASH_START.test(line)));
+    if (text === "") {
+      current = undefined;
+    } else if (current && !isItem) {
+      current.text += ` ${text}`;
+    } else {
+      current = { text, isItem, indent: line.search(/\S/) };
+      blocks.push(current);
+    }
+  }
+  return blocks;
+}
+
+/** One sentence, and the text of the lines that introduce the block it stands in. */
+interface Statement {
+  sentence: string;
+  leadIn: string;
+}
+
+/**
+ * Split a section into sentences and note what introduces each one (mt#6067).
+ *
+ * "Deferred to mt#1:" above a list puts every item off, the same as on one line.
+ * The last sentence of a block introduces what follows:
+ *   - with a colon: the list below it, or the one paragraph below it;
+ *   - as a {@link PUT_OFF_LABEL}: the list below it;
+ *   - in a list item: always the list nested under it, and without a colon only that,
+ *     because the next item is no part of it.
+ * A list ends at the first block that is indented less, or at a paragraph that
+ * is not indented under it.
+ */
+function statementsOf(lines: string[]): Statement[] {
+  const statements: Statement[] = [];
+  let lists: { leadIn: string; indent: number }[] = [];
+  let open: (Block & { colon: boolean }) | undefined;
+  for (const block of blocksOf(lines)) {
+    lists = lists.filter((list) => block.indent >= list.indent + (block.isItem ? 0 : 1));
+    let above = "";
+    if (open && block.isItem) {
+      const nested = open.isItem && block.indent > open.indent;
+      const below = block.indent >= open.indent;
+      const labels = !open.isItem && PUT_OFF_LABEL.test(open.text);
+      if (nested || (below && (open.colon || labels))) {
+        lists.push({ leadIn: open.text, indent: block.indent });
+      }
+    } else if (open?.colon) {
+      above = open.text;
+    }
+    const leadIn = [...lists.map((list) => list.leadIn), above].join(" ");
+    const sentences = block.text.split(SENTENCE_BREAK);
+    for (const sentence of sentences) statements.push({ sentence, leadIn });
+
+    const last = sentences[sentences.length - 1] ?? "";
+    const colon = /:(?:[*_]|<[^>]*>)*$/.test(last);
+    open = { ...block, text: `${above} ${last}`.trim(), colon };
+  }
+  return statements;
+}
+
+/**
+ * True when one sentence names what will be checked and does not put it off, and
+ * the line that introduces it does not either. The introducing line can only
+ * disqualify: the target and the action must stand in the sentence itself.
+ */
+function isConcreteCheck({ sentence, leadIn }: Statement): boolean {
+  const read = (text: string) => elideNegatedDeferrals(text.replace(TRACKED_DEFERRAL_MARKER, " "));
+  const text = read(sentence);
+  return (
+    CHECK_TARGET.test(text) &&
+    CHECK_ACTION.test(text) &&
+    !DEFERRAL_PATTERN.test(text) &&
+    !NOT_A_COMMITMENT.test(text) &&
+    !PUTS_OFF_WHAT_FOLLOWS.test(read(leadIn))
+  );
+}
+
+/**
+ * The put-off words in one section, or `[]` when the section satisfies the gate.
+ * `outsideFences` is the section without fenced lines: a fenced command may be a
+ * quoted example, so it never counts as the concrete check.
+ */
+function putOffWords(content: string, outsideFences: string[]): string[] {
+  const markers = content.match(TRACKED_DEFERRAL_MARKER) ?? [];
+  const rest = elideNegatedDeferrals(content.replace(TRACKED_DEFERRAL_MARKER, " "));
+  const words = rest.match(new RegExp(DEFERRAL_PATTERN.source, "gi")) ?? [];
+  if (words.length === 0 && markers.length === 0) return [];
+  if (statementsOf(outsideFences).some(isConcreteCheck)) return [];
+  return words.length > 0 ? words : markers;
+}
+
+export interface DeployVerificationSection {
+  /** `missing`: no section with content. `put-off`: found, refused for wording. */
+  status: "committed" | "missing" | "put-off" | "claims-no-impact";
+  /** The words that caused a `put-off` status, verbatim and without repeats. */
+  putOffWords: string[];
+}
+
+/** True when {@link assessDeployVerification} finds a committing section. */
+export function hasDeployVerification(prBody: string): boolean {
+  return assessDeployVerification(prBody).status === "committed";
+}
+
+/**
+ * Judge the PR body's `Deploy verification:` block(s): non-empty
  * content following the marker. Mirrors the mt#1459 `hasExecutionEvidence`
  * discipline: HTML comments stripped first; a `No Deploy verification:` negation
  * does NOT qualify; content must follow the heading (inline or on subsequent
  * lines before the next heading).
  */
-export function hasDeployVerification(prBody: string): boolean {
-  const stripped = prBody.replace(/<!--[\s\S]*?-->/g, "");
-  const lines = stripped.split("\n");
+export function assessDeployVerification(prBody: string): DeployVerificationSection {
+  if (bodyClaimsNoDeployImpact(prBody)) {
+    return { status: "claims-no-impact", putOffWords: [] };
+  }
+  const refused = new Set<string>();
+  const lines = prBody.replace(HTML_COMMENT, "").split("\n");
   // Fence-aware (mt#3530). Same defect as `hasExecutionEvidence` had, found by
   // sweeping the family rather than reported: a `Deploy verification:` marker whose
   // only occurrence is inside a code fence is a QUOTED EXAMPLE, and it satisfied this
@@ -217,6 +410,7 @@ export function hasDeployVerification(prBody: string): boolean {
     const parts: string[] = [];
     const inlineContent = (match[2] ?? "").trim();
     if (inlineContent.length > 0) parts.push(inlineContent);
+    const outsideFences: string[] = [inlineContent];
     for (let j = i + 1; j < lines.length; j++) {
       const nextLine = lines[j];
       if (nextLine === undefined) break;
@@ -226,21 +420,22 @@ export function hasDeployVerification(prBody: string): boolean {
       // heading-like line truncates the scan and produces a false negative.
       if (!fenceInternal[j] && /^ {0,3}#{1,6}\s/.test(nextLine)) break;
       if (nextLine.trim().length > 0) parts.push(nextLine.trim());
+      outsideFences.push(fenceInternal[j] ? "" : nextLine);
     }
     const content = parts.join(" ").trim();
     if (content.length === 0) continue; // empty section — keep looking
 
-    // Deferral-text-is-not-evidence (mt#2353 Recurrence 3): a deferral-only
-    // section does NOT satisfy the gate. Keep scanning in case a later, genuine
-    // section exists.
-    //
-    // Disclaimers are elided FIRST (mt#4041), so "not a license to defer" — a
-    // commitment — is no longer read as the punt it explicitly refuses.
-    if (DEFERRAL_PATTERN.test(elideNegatedDeferrals(content))) continue;
-
-    return true;
+    // Deferral-text-is-not-evidence (mt#2353 Recurrence 3): a section that only
+    // puts the check off does NOT satisfy the gate. Keep scanning in case a
+    // later, genuine section exists. Disclaimers such as "not a license to
+    // defer" are elided first (mt#4041).
+    const words = putOffWords(content, outsideFences);
+    if (words.length === 0) return { status: "committed", putOffWords: [] };
+    for (const word of words) refused.add(word);
   }
-  return false;
+  return refused.size > 0
+    ? { status: "put-off", putOffWords: [...refused] }
+    : { status: "missing", putOffWords: [] };
 }
 
 /** True when the PR title carries the `[no-deploy-impact]` bypass tag. */
@@ -288,24 +483,60 @@ export function checkDeployVerification(
   }
 
   // Commitment present → allow.
-  if (hasDeployVerification(prBody)) {
+  const section = assessDeployVerification(prBody);
+  if (section.status === "committed") {
     return { blocked: false, deploySurfaceFiles, bypassDetected: false, warnings };
   }
 
-  // No commitment, no bypass → block.
+  if (section.status === "claims-no-impact") {
+    // The detector returns current filenames. A rename may match only its old path.
+    const matches = new Set(deploySurfaceFiles);
+    const paths = prFiles
+      .filter((file) => matches.has(file.filename))
+      .map(({ filename, previous_filename: from }) =>
+        from ? `  - ${from} → ${filename}` : `  - ${filename}`
+      )
+      .join("\n");
+    const reason =
+      `Merge blocked. The PR body claims [no-deploy-impact], but these files affect deployment.\n` +
+      `${paths}\n\nRemove the claim and include a \`Deploy verification:\` commitment. ` +
+      `Use backticks or a code fence when discussing the tag.`;
+    return { blocked: true, reason, deploySurfaceFiles, bypassDetected: false, warnings };
+  }
+
+  // No commitment, no bypass → block. Say which of the two cases it is: an
+  // author told "no section" about a section they can see cannot fix it.
   const fileList = deploySurfaceFiles.map((f) => `  - ${f}`).join("\n");
+  const putOff = section.status === "put-off";
+  const quoted = section.putOffWords
+    .slice(0, 5)
+    .map((w) => `"${w}"`)
+    .join(", ");
+  const finding = putOff
+    ? `the PR body's deploy-verification section was found and refused: it puts the check ` +
+      `off (${quoted}) and no sentence in it names a concrete check.\n\n` +
+      `A concrete check is one sentence that says what is done (run, check, confirm, wait, or ` +
+      `"after merge") to what (\`deployment_wait-for-latest\`, \`/health\`, a URL, the build ` +
+      `identity, or the deployment of the merge commit), with no put-off word, negation, or ` +
+      `"may"/"should"/"later" in it, and not under a line that puts it off ("Deferred to mt#1:" ` +
+      `above a list covers every item). A tracked \`[<id>-deferred: mt#<number>]\` marker is ` +
+      `allowed beside that sentence but does not replace it.`
+    : `the PR body has no deploy-verification section.\n\n` +
+      `Accepted marker forms (case-insensitive): \`Deploy verification:\` (plain label, colon ` +
+      `required) OR a Markdown heading of any level with an optional trailing colon ` +
+      `(e.g. \`## Deploy verification\`, \`### Deploy verification:\`).`;
+  const remedy = putOff
+    ? `Add to the section a sentence committing to run`
+    : `Add a \`Deploy verification\` section (any accepted form above) to the PR body committing to run`;
   const reason =
-    `Merge blocked: PR touches ${deploySurfaceFiles.length} deploy-surface file(s) but the ` +
-    `PR body has no deploy-verification section.\n\n` +
-    `Accepted marker forms (case-insensitive): \`Deploy verification:\` (plain label, colon ` +
-    `required) OR a Markdown heading of any level with an optional trailing colon ` +
-    `(e.g. \`## Deploy verification\`, \`### Deploy verification:\`).\n\n` +
+    `Merge blocked: PR touches ${deploySurfaceFiles.length} deploy-surface file(s) but ` +
+    `${finding}\n\n` +
     `Deploy-surface files:\n${fileList}\n\n` +
     `Deploy/infra changes can break the post-merge deploy (Dockerfile breakage, ` +
     `config-as-code resolution error, crash on start) in ways no pre-merge check catches ` +
     `(mt#2345). DONE is set AT merge, so you MUST verify the post-merge deploy yourself.\n\n` +
     `To unblock, choose one of:\n` +
-    `  1. Add a \`Deploy verification\` section (any accepted form above) to the PR body committing to run ` +
+    `  1. ${remedy} ` +
     `\`mcp__minsky__deployment_wait-for-latest\` → SUCCESS (and confirm the runtime started) ` +
     `AFTER merge. ${FLAKE_IS_A_BLOCKER_GUIDANCE} ` +
     `(use \`mcp__minsky__session_pr_edit\` to update the body.)\n` +
@@ -518,6 +749,45 @@ export function checkUsabilityClaim(
 }
 
 // ---------------------------------------------------------------------------
+// A file list GitHub did not give
+// ---------------------------------------------------------------------------
+
+/** The hook's registered timeout in `.claude/settings.json`. */
+const HOOK_LIMIT_MS = 60_000;
+
+/** Whether some file list would make either check refuse a PR with this title and body. */
+export function couldBlockUnreadList(prTitle: string, prBody: string): boolean {
+  const deploy =
+    !hasNoDeployImpactTag(prTitle) && assessDeployVerification(prBody).status !== "committed";
+  const usability =
+    !isUsabilityClaimOverrideSet() && hasUsabilityClaim(prBody) && !hasRebuildReinstallAck(prBody);
+  return deploy || usability;
+}
+
+function buildCouldNotLookDenyMessage(prNumber: number, reason: string): string {
+  return (
+    `Merge blocked: the deploy-verification gate could not look at which files PR #${prNumber} ` +
+    `changes, so it does not know whether the PR touches deploy or build surface.\n\n` +
+    `Reason (asked twice): ${reason}\n\n` +
+    `Merge again once GitHub answers. Without the list, a \`Deploy verification:\` commitment ` +
+    `can pass unless the body asserts [no-deploy-impact] or claims usability without a ` +
+    `rebuild and reinstall note. ` +
+    `Operator override: set \`${OVERRIDE_ENV_VAR}=1\` (audit-logged).`
+  );
+}
+
+function buildCouldNotLookUpDenyMessage(task: string, reason: string): string {
+  return (
+    `Merge blocked: the deploy-verification gate could not look up the pull request of ${task}, ` +
+    `so it does not know whether the PR touches deploy or build surface.\n\n` +
+    `Reason (asked twice): ${reason}\n\n` +
+    `Merge again once GitHub answers (\`gh auth status\` shows whether gh can ask). Operator ` +
+    `override: set \`${OVERRIDE_ENV_VAR}=1\` in the environment the chat is started from ` +
+    `(audit-logged).`
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Top-level hook entry point
 // ---------------------------------------------------------------------------
 
@@ -535,15 +805,15 @@ if (import.meta.main) {
     fireLogContext
   );
 
-  // Operator override: skip with an audit line on stdout (non-JSON — Claude Code's
-  // hook-output parser logs it as "Ignoring non-JSON line", matching the sibling
-  // override-audit convention). Mutually exclusive with the deny path below.
-  // Reviewer R1 BLOCKING #2: does NOT echo the raw env value — hook stdout is
+  // Operator override: skip with an audit line on stderr. Never stdout: Claude Code drops a
+  // hook's whole output, a refusal included, when stdout holds anything besides one JSON
+  // object (mt#3625, mt#6007). Mutually exclusive with the deny path below.
+  // Reviewer R1 BLOCKING #2: does NOT echo the raw env value — hook output is
   // persisted to transcripts and ingested (CLAUDE.md "Secret handling in shell
   // commands"); presence/name only, matching `require-growth-justification-
   // before-merge.ts` / `block-subagent-merge-without-grant.ts`.
   if (isOverrideSet()) {
-    process.stdout.write(
+    process.stderr.write(
       `[deploy-verification] override active: ${OVERRIDE_ENV_VAR} set at ` +
         `${new Date().toISOString()} — deploy-verification gate skipped (value not echoed)\n`
     );
@@ -559,22 +829,18 @@ if (import.meta.main) {
   // which source produced the id, and WARN rather than allow when neither does.
   const resolution = resolveMergeGateTaskId(input);
   fireLogContext.taskResolutionSource = resolution.source;
-  const task = resolution.taskId;
-  if (!task) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME, resolution.reason)}`,
-      },
-    });
-    // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
+  if (resolution.taskId === null) {
+    const { decision, output } = unresolvedMergeOutcome(GUARD_NAME, resolution);
+    writeOutput(output);
+    // mt#3920: UNSET, deliberately — no pull request resolved, so the gate never ran its
     // check. Neither a clean decision nor a crash: nothing broke, there was simply
     // nothing to check against.
-    recordAndExit("warn");
+    recordAndExit(decision);
   }
+  const { taskId: task, headBranch, repoDir } = resolution;
 
   // Derive owner/repo from the git remote (forks + non-edobry/minsky remotes).
-  const repo = deriveRepoFromGit(input.cwd);
+  const repo = deriveRepoFromGit(repoDir);
   if (!repo) {
     writeOutput({
       hookSpecificOutput: {
@@ -591,14 +857,22 @@ if (import.meta.main) {
   // mt#2617: ONE consolidated fetch (PR-number resolution + title/body/files)
   // instead of the previous resolvePrNumber (1-2 calls) + fetchPrMeta (1
   // call) + fetchPrFiles (1 call) = up to 4 calls.
-  const context = fetchPrContext(repo, {
-    task,
-    headBranch: resolution.headBranch,
-    cwd: input.cwd,
-    include: { files: true },
-  });
+  const options = { task, headBranch, cwd: repoDir, include: { files: true } };
+  const context = retryUnansweredLookup(repo, options, fetchPrContext(repo, options));
 
-  // Fail-open: can't fetch PR data → allow with a warning. mt#2617 R1
+  // No answer is not "no pull request": the gate has seen neither its body nor its files.
+  if (!context.ok && context.lookupFailure !== undefined) {
+    writeOutput({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: buildCouldNotLookUpDenyMessage(task, context.lookupFailure),
+      },
+    });
+    recordAndExit("deny", undefined, "crashed");
+  }
+
+  // GitHub answered that there is no pull request → allow with a warning. mt#2617 R1
   // BLOCKING #2: surface BOTH the primary resolution warning AND any
   // accumulated per-call warnings (e.g. a fetchPrFiles warning that fired
   // before meta resolution failed) — dropping the latter silently lost
@@ -614,13 +888,29 @@ if (import.meta.main) {
           .join("\n"),
       },
     });
-    // mt#3920: `crashed` — the PR-context fetch failed, so the check never ran. The
-    // comment above says it: fail-open. Counting it clean would let a guard whose forge
-    // transport is broken report itself recovered on every merge.
+    // mt#3920: `crashed` — there was nothing to check, so this is not clean-run evidence.
     recordAndExit("warn", undefined, "crashed");
   }
 
-  const { title: prTitle, body: prBody, files: prFiles, warnings: topLevelWarnings } = context;
+  // An unread list holds no deploy file either, so it is asked for again before the checks.
+  const listed = retryUnreadFiles(repo, context, {
+    cwd: repoDir,
+    timeout: secondAskLimitMs(startMs, HOOK_LIMIT_MS),
+  });
+  const { title: prTitle, body: prBody, files: prFiles, warnings: topLevelWarnings } = listed;
+  const unread = listed.filesFailure;
+  if (unread && couldBlockUnreadList(prTitle, prBody)) {
+    writeOutput({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: buildCouldNotLookDenyMessage(context.prNumber, unread),
+      },
+    });
+    recordAndExit("deny", undefined, "crashed");
+  }
+  // `crashed`: the checks did not see the files they judge, so this is not a clean run.
+  const outcome = unread ? "crashed" : "decided";
 
   const deployResult = checkDeployVerification(prFiles, prTitle, prBody);
 
@@ -644,7 +934,7 @@ if (import.meta.main) {
   if (isUsabilityClaimOverrideSet()) {
     // Reviewer R1 BLOCKING #2: value not echoed — see the rationale on the
     // MINSKY_SKIP_DEPLOY_VERIFY override audit line above.
-    process.stdout.write(
+    process.stderr.write(
       `[usability-claim] override active: ${USABILITY_CLAIM_OVERRIDE_ENV_VAR} set ` +
         `at ${new Date().toISOString()} — usability-claim gate skipped (value not echoed)\n`
     );
@@ -667,8 +957,9 @@ if (import.meta.main) {
   // fetch we just did. Computed from `prFiles` directly rather than from
   // `usabilityResult`, so the Gap A override — which zeroes `buildSurfaceFiles`
   // to skip its own check — cannot make us under-record the local-app surface.
-  // Never throws and never affects this gate's decision.
-  {
+  // Never throws and never affects this gate's decision. An unread list records nothing: a
+  // record from it would say this merge touched no deploy surface.
+  if (!unread) {
     // PR #2734 R1: record under BOTH the RESOLVED task id and the RAW ids the
     // caller actually passed. `session_pr_merge` takes either `task` or
     // `sessionId` (mt#3355), and the consumer can only see what is in the
@@ -688,6 +979,13 @@ if (import.meta.main) {
   }
 
   const allWarnings = [...topLevelWarnings, ...deployResult.warnings, ...usabilityResult.warnings];
+  if (unread) {
+    allWarnings.push(
+      `[deploy-verification] The files of PR #${context.prNumber} could not be read (${unread}). ` +
+        `Allowed: the title and body already meet what this gate asks of any file list. ` +
+        `This merge's deploy surface was not recorded.`
+    );
+  }
   const blockingReasons = [deployResult, usabilityResult]
     .filter((r) => r.blocked)
     .map((r) => r.reason)
@@ -708,7 +1006,7 @@ if (import.meta.main) {
     // `usabilityOverrideFields` does NOT change that: the Gap A override neutralizes ONE
     // sub-check and the gate keeps running, unlike a top-level override (which exits above
     // and is deliberately left UNSET).
-    recordAndExit("deny", usabilityOverrideFields, "decided");
+    recordAndExit("deny", usabilityOverrideFields, outcome);
   } else if (allWarnings.length > 0) {
     writeOutput({
       hookSpecificOutput: {
@@ -716,7 +1014,7 @@ if (import.meta.main) {
         additionalContext: allWarnings.map((w) => `⚠️ ${w}`).join("\n"),
       },
     });
-    recordAndExit("warn", usabilityOverrideFields, "decided");
+    recordAndExit("warn", usabilityOverrideFields, outcome);
   }
-  recordAndExit("allow", usabilityOverrideFields, "decided");
+  recordAndExit("allow", usabilityOverrideFields, outcome);
 }

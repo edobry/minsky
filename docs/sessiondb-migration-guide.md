@@ -88,9 +88,10 @@ if you need the resolution order.
 
 ### Unmerged-migration guard
 
-Applying a migration (`--execute`) against a shared/remote database refuses to proceed if the
-pending migration's `.sql` file isn't present on `origin/main` yet — this prevents a
-feature-branch-only migration from being applied to production and then abandoned. Full detail,
+Applying a migration (`--execute`) against a live database refuses to proceed if the pending
+migration's `.sql` file isn't present on `origin/main` yet — this prevents a feature-branch-only
+migration from being applied to production and then abandoned. Every database counts as live,
+local ones included, unless its server is marked as a throwaway. Full detail,
 including the override flag: [Migration Safety: Unmerged-Migration Guard](./persistence-configuration.md#migration-safety-unmerged-migration-guard-mt2277).
 
 ## Restoring session data from a JSON backup

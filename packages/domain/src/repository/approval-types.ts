@@ -68,7 +68,7 @@ export interface ApprovalInfo {
 
 /**
  * A single raw review entry as returned by the platform API.
- * Used by waiver eligibility checks that need to inspect review state
+ * Used by merge-gate checks that need to inspect review state
  * beyond what the summarized ApprovalInfo captures.
  */
 export interface RawReviewEntry {
@@ -112,9 +112,8 @@ export interface ApprovalStatus {
    * Whether there are merge blockers OTHER than missing approval.
    *
    * This is computed independently of isApproved so that the
-   * acceptStaleReviewerSilence waiver can check it without the
-   * canMerge short-circuit (canMerge is always false when isApproved=false,
-   * making canMerge useless inside the waiver path).
+   * forceBypass path can check it without the canMerge short-circuit
+   * (canMerge is always false when isApproved=false).
    *
    * True when: PR is a draft, PR has merge conflicts (mergeable=false),
    * or PR state is not "open". Deliberately EXCLUDES mergeable===null
@@ -128,7 +127,7 @@ export interface ApprovalStatus {
    * Human-readable description of the active non-approval merge blocker,
    * if any -- OR, for the mt#2890 unknown-mergeability case, an
    * informational (non-blocking) description. Used to surface a meaningful
-   * message in the waiver rejection.
+   * message in the forceBypass rejection.
    * Examples: "draft PR", "merge conflicts", "PR not open",
    * "mergeability not yet computed" (non-blocking).
    */
@@ -141,7 +140,7 @@ export interface ApprovalStatus {
 
   /**
    * Raw review entries from the platform API.
-   * Used by waiver eligibility checks to inspect review state beyond
+   * Used by merge-gate checks to inspect review state beyond
    * the summarized approvals list (e.g. COMMENTED, DISMISSED states).
    */
   rawReviews?: RawReviewEntry[];

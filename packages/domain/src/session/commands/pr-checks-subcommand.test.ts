@@ -418,6 +418,9 @@ describe("sessionPrChecks — SC5 fixture: real summarizer, combined-status {sta
             data: { state: "pending", total_count: 0, statuses: [] },
           }),
         },
+        actions: {
+          listWorkflowRunsForRepo: async () => ({ data: { workflow_runs: [], total_count: 0 } }),
+        },
       },
     } as unknown as Octokit;
   }
@@ -630,8 +633,7 @@ describe("sessionPrChecks — wait mode with unfinished workflow runs (mt#5791)"
       createBackend: async () =>
         ({
           ci: {
-            getChecksForPR: async () =>
-              getCheckRunsForRef(GH, "deadbeef", octokit, { includeWorkflowRuns: true }),
+            getChecksForPR: async () => getCheckRunsForRef(GH, "deadbeef", octokit),
           },
           pr: { get: async () => ({ mergeable: true }) },
         }) as unknown as RepositoryBackend,

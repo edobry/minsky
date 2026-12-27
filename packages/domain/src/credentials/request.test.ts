@@ -64,6 +64,14 @@ describe("buildCredentialRequestAsk", () => {
     });
   });
 
+  it("says what is needed in the first person, and gives no order (mt#6145)", () => {
+    const draft = buildCredentialRequestAsk({ provider: PROVIDER, reason: "needed for X" });
+    expect(draft.title).toBe(`I need the ${PROVIDER.displayName} credential`);
+    expect(draft.question.split("\n")[0]).toStartWith(
+      `**I need the ${PROVIDER.displayName} credential.`
+    );
+  });
+
   it("embeds the acquire URL so the principal is not sent hunting for the portal", () => {
     const draft = buildCredentialRequestAsk({ provider: PROVIDER, reason: "needed for X" });
     expect(draft.question).toContain(PROVIDER.acquireUrl);

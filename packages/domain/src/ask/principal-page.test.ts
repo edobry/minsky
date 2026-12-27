@@ -159,6 +159,13 @@ describe("decidePrincipalPage", () => {
 });
 
 describe("buildPageMessage", () => {
+  it("says what is needed in the first person, and gives no order (mt#6145)", () => {
+    const m = buildPageMessage(makeAsk({ severity: "incident" }));
+    expect(m.title).toBe("I need you to act on an incident");
+    expect(m.message).toContain("Please reply here: [ask#6575]");
+    expect(m.message).not.toContain("Respond:");
+  });
+
   it("carries the short-id label with the uuid as the link target", () => {
     // cockpit-deeplinks.mdc: short ids are a LABEL form; the uuid is the sole
     // deeplink target, so a link built on the short id would not resolve.
@@ -171,6 +178,21 @@ describe("buildPageMessage", () => {
   it("falls back to an id prefix when the ask has no short id", () => {
     const m = buildPageMessage(makeAsk({ severity: "incident", shortId: undefined }));
     expect(m.message).toContain("[11111111]");
+  });
+
+  it("carries the stored downside, and no such line when the ask stores none (mt#6154)", () => {
+    const withDownside = buildPageMessage(
+      makeAsk({
+        severity: "incident",
+        metadata: { downsideIfWrong: "The reviewer stays down until the plan is renewed." },
+      })
+    );
+    expect(withDownside.message).toContain(
+      "If yes turns out to be a mistake: The reviewer stays down until the plan is renewed."
+    );
+    expect(buildPageMessage(makeAsk({ severity: "incident" })).message).not.toContain(
+      "turns out to be a mistake"
+    );
   });
 
   it("routes to the parent task's topic when the ask names one", () => {

@@ -20,9 +20,10 @@ literal command after approving it.
    referenced Ask server-side via `minsky tools asks list` (`.minsky/hooks/ask-verification.ts`):
    the ask must exist among recent responded/closed asks, have kind `authorization.approve`,
    `response.responder === "operator"` (agent/policy/timeout responders refused — the
-   self-respond vector), and an approving response value (`{ approved: true }`-shaped;
+   self-respond vector; see [What `operator` proves](#what-operator-on-an-answer-proves)), and an approving response value (`{ approved: true }`-shaped;
    conservative default is NOT approving — the inbox `{ message }` payload does not qualify,
-   so approval flows through the cockpit's approve control).
+   so approval flows through the cockpit's approve control, or through a yes he typed in a chat
+   that Minsky found there itself; see below).
 3. **Allow** — the grant is consumed (one-shot, BEFORE the decision is emitted), a
    best-effort `hook.fired { decision: "overridden" }` audit event links askId → tool call,
    and the hook emits `permissionDecision: "allow"` with an audit reason naming the askId.
@@ -63,16 +64,52 @@ the other matchers for Minsky tools: a server name does not prove that the serve
 Source in `.minsky/hooks/`; compiled to
 `.claude/hooks/` via `minsky compile --target claude-hooks`.
 
-## Residual risk (tracked)
+## What `operator` on an answer proves
 
-Responder attribution on ask responses is caller-supplied on every surface today (cockpit
-resolve body, MCP `asks_respond` param) — the bridge's verification defeats accidental and
-naive fabrication (random uuid, unresponded ask, non-approval value, agent-attributed
-response) but not a deliberately forged `responder: "operator"` response. Authenticated,
-server-ascribed responder attribution is not implemented yet; once it exists, the bridge's check
-becomes trustworthy with no bridge-side change. Until then every grant issuance, allow, and
-the underlying ask row remain fully audited (store file + `hook.fired` event + permission
-reason), so a forged approval is detectable after the fact even though not preventable.
+Minsky decides the name on an answer; the caller cannot. An answer over MCP is stored under the
+agent's own id, also when it asks for `operator`, with one exception: the call names a chat and
+words the operator typed there, and Minsky finds the message itself (`chat`, last row). So an agent
+cannot approve its own request by mistake, and what it says the operator said in chat counts only
+when Minsky has verified the original reply. Each answer also stores which way it came in
+(`response.answeredVia`):
+
+| `answeredVia`       | How it came in                                                  | Name on it                                               |
+| ------------------- | --------------------------------------------------------------- | -------------------------------------------------------- |
+| `cockpit-local`     | The Cockpit, let in by the daemon's token                       | `operator`                                               |
+| `cockpit-remote`    | The Cockpit, let in by the owner's Tailscale sign-in or passkey | `operator`                                               |
+| `client-dialog`     | A question that the agent's client showed to its user           | `operator`                                               |
+| `cli`               | `minsky asks respond`                                           | The agent in a Claude Code or Codex shell, or `operator` |
+| `principal-channel` | The phone chat channel                                          | `principal-channel`                                      |
+| `mcp`               | A Minsky tool call                                              | The agent                                                |
+| `chat`              | A Minsky tool call that names a chat and his words there        | `operator`, once Minsky found the words itself           |
+
+For `chat`, the reply must come after the Ask and its last edit. For Claude, Minsky reads the
+named conversation file and looks up a message the app marks as sent by a person.
+
+For Codex Desktop, Minsky reads the ingested conversation in Postgres. One direct composer
+reply must follow the exact question and its Ask number or link. The server must confirm that
+the stored evidence is current and keep the source stable until the decision commits. A queued
+or relayed message, a withdrawal, or a capture service that cannot provide this guarantee leaves
+the Ask open. Automatic Codex capture is off. The answer command cannot start an import.
+
+In both cases Minsky reads the complete message. An approval is stored only when the message
+asks nothing and every part of it is known to be harmless there (agreement, the option's or the
+title's own words, a few fillers, plain punctuation). An emoji, a symbol, quoted text or a code
+block in it means that nothing is stored. An option whose value approves is read this way whatever
+its label says.
+The rules are in the
+[command reference](../../asks-mutation-command-reference.md#asks_respond--whose-answer-is-recorded).
+In every other case nothing is recorded under any name and the ask stays open.
+
+**What it does not prove.** Every program on the operator's machine runs with the operator's rights.
+One that sets out to cheat can still answer as `operator`: through the local Cockpit, by imitating
+the headers of the remote one on its local port, from a shell without the agent's variables, or by
+altering the local records or imitating the Desktop client.
+`answeredVia` is therefore a record of the path and no proof of the person. A proof would need
+something only the operator can do for each answer, such as a passkey; that is not built.
+
+Every grant, every allow and the ask itself are recorded (store file, `hook.fired` event, permission
+reason), so a forged approval can be found afterwards.
 
 ## Cross-references
 

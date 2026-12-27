@@ -30,7 +30,7 @@ import { Prose } from "../components/Prose";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { relativeTime } from "../lib/format";
 import { changesetDisplayTitle } from "../lib/changeset-title";
-import { deriveNeedsYou, type NeedsYouState } from "../lib/changeset-status";
+import { deriveNeedsYou, reviewHeadline, type NeedsYouState } from "../lib/changeset-status";
 import type {
   SessionPrRef,
   SessionDetailMeta,
@@ -285,12 +285,34 @@ function ChecksSection({
             )}
           </div>
 
+          {checks.notConfirmed && (
+            <p className="mt-2 text-xs text-warn-amber">CI not confirmed — {checks.notConfirmed}</p>
+          )}
+
+          {checks.unfinishedRuns && checks.unfinishedRuns.length > 0 && (
+            <ul className="mt-2 space-y-1" aria-label="Unfinished workflow runs">
+              {checks.unfinishedRuns.map((run) => (
+                <li key={run.url} className="flex items-center gap-2 text-xs">
+                  <span className="text-muted-foreground">{run.status}</span>
+                  <a
+                    href={run.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-primary hover:underline"
+                  >
+                    {run.name} (workflow run)
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+
           {/* Only the failing checks are enumerated — a wall of 18 green rows
               is inventory, not signal. */}
           {failing.length > 0 && (
             <ul className="mt-2 space-y-1">
               {failing.map((c) => (
-                <li key={c.name} className="flex items-center gap-2 text-xs">
+                <li key={`${c.name} ${c.url}`} className="flex items-center gap-2 text-xs">
                   <span className="text-destructive">
                     {checkConclusionLabel(c.status, c.conclusion)}
                   </span>
@@ -483,7 +505,7 @@ export function ChangesetDetail({ changeset }: { changeset: ChangesetDetailPaylo
               <div className="flex items-center gap-2">
                 <GitMerge aria-hidden className="h-4 w-4 text-muted-foreground" />
                 <span className="text-sm text-foreground">
-                  {pr.approved ? "Approved — ready to merge" : "Awaiting reviewer approval"}
+                  {reviewHeadline({ state: pr.state, approved: pr.approved, checks })}
                 </span>
                 {detail?.reviewCount != null && detail.reviewCount > 0 && (
                   <span className="text-xs text-muted-foreground">

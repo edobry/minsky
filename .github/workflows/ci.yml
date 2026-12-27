@@ -18,18 +18,28 @@ on:
 # stretched CI from its uncontended 7-10 min to 15-33 min of mostly queueing.
 #
 # Only the HEAD of a PR can be merged or reviewed, so a superseded run's result
-# is consumed by nothing. Runs on `main` are NEVER cancelled: the group falls
-# back to the commit SHA for non-PR events, so each main push is alone in its
-# group, and `cancel-in-progress` is false for every event but `pull_request`
-# (main-watch.yml reads those conclusions). `github.event_name` is in the group
-# so a manual `workflow_dispatch` on a SHA cannot queue behind that SHA's push run.
+# is consumed by nothing.
+#
+# mt#5936: pushes to `main` share one group. The run that has started is never
+# cancelled (`cancel-in-progress` is true only for `pull_request`), and of the
+# runs that wait for it GitHub keeps the newest and cancels the others. The
+# newest commit contains all the earlier ones, so what they changed is still
+# tested in full. The price: a red run on `main` can come from any commit since
+# the last run that finished, not only from its own. A run cancelled while it
+# waited has started no job. It leaves no check on its commit, and main-watch.yml
+# does not report it. (site-build-smoke.yml keeps a group per commit: it is one
+# job of about 20 seconds.)
+#
+# Everything else falls back to the commit SHA, and `github.event_name` is in the
+# group: a manual `workflow_dispatch` never waits for, or replaces, a push run,
+# and repeating an old run of `main` cannot replace the newest one.
 #
 # Cancellation only frees the runner if no step insists on running anyway, which
 # is why the step conditions below are `!cancelled()` and not `always()`:
 # `always()` is true on a cancelled run too, so every such step would still
 # execute after the cancel. The two are identical on a run that is not cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_attempt == 1 && github.ref) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # mt#5346: SHA-256 of the ripgrep .deb the CI legs may install from the Actions
@@ -49,7 +59,7 @@ concurrency:
 # and downloaded file agreed. `amd64v3` is Ubuntu's build for x86-64-v3 CPUs,
 # which apt picks when the runner's CPU supports it; a runner without that
 # support may restore this build and be unable to run it, which is why the
-# install step runs `rg --version` before accepting the cached copy.
+# install step runs `rg --version` before publishing the private binary on PATH.
 env:
   RG_DEB_SHA256: "32cb0cb4d8912469433c6d00a90ee362ea3ec9eeb16ad975152f2393abebf569"
 
@@ -62,25 +72,30 @@ jobs:
   # run creation to `build` concluding, with the same 32,998 tests across 1,799
   # files as the parent commit's serial run 49941997623):
   #
-  #   static-checks  typechecks, the two coverage invariants
-  #   lint           format check and ESLint (split from static-checks, mt#5330)
-  #   test-unit      the main unit suite
-  #   test-suites    reviewer, src/mcp, hooks, cockpit components, eslint-rules,
-  #                  the interceptor audit, the bundle build
+  #   static-checks   typechecks, the two coverage invariants
+  #   lint            format check and ESLint (split from static-checks, mt#5330)
+  #   test-unit-part  the main unit suite, whole or in parts on separate runners
+  #                   (mt#5882; its matrix says which)
+  #   test-suites     reviewer, src/mcp, hooks, cockpit components, eslint-rules,
+  #                   the interceptor audit, the bundle build, private Ops tests
   #
   # `build` survives as the LAST job and is the branch-protection required check
-  # (see the note on `workflow_dispatch` above). It requires all four legs
+  # (see the note on `workflow_dispatch` above). It requires all of these legs
   # to pass, including both processes in any paired test step.
   #
-  # Independence was checked, not assumed: `test-forced-tz` below has always run
-  # `bun run test` and `bun run test:hooks` on a runner that never ran format,
-  # lint, any typecheck or the reviewer install, which is the same starting
-  # state `test-unit` now has.
+  # The checks `test-unit` and `test-forced-tz` are small jobs like `build`: each
+  # waits for the parts of its suites and is red unless all of them passed and
+  # together ran every test file once.
+  #
+  # Independence was checked, not assumed: the forced time zone leg has always
+  # run `bun run test` and `bun run test:hooks` on a runner that never ran
+  # format, lint, any typecheck or the reviewer install, which is the same
+  # starting state `test-unit-part` now has.
   static-checks:
     runs-on: ubuntu-latest
     # mt#4300 sizing rule (observed healthy duration + the LARGEST single
     # step-level cap in the job; see the note that used to head the serial job,
-    # kept on `test-unit` below). Measured healthy run 2026-12-17, COLD Prettier
+    # kept on `test-unit-part` below). Measured healthy run 2026-12-17, COLD Prettier
     # cache (the slow case): 4m04s (run 49945580717). Largest step cap is 15 (bun
     # install), so 4 + 15 = 19 -> 20. That measurement included format and lint,
     # which moved to `lint` (mt#5330), so the cap is now generous; kept rather
@@ -150,6 +165,18 @@ jobs:
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
 
+      # The install above has written the files compiled from `.minsky/` (CLAUDE.md,
+      # AGENTS.md, `.claude/`, `.cursor/rules/`): its `prepare` script runs the
+      # compile, in every job that installs at the root, and with `CI` set a failed
+      # compile fails the install. That compile writes, and a compile that writes
+      # never fails on size: it warns. `--check` is the one that fails, so it runs
+      # here once, on the files just written: when CLAUDE.md or AGENTS.md is over
+      # its size budget, when one always-loaded rule is over the per-rule ceiling,
+      # and when a source cannot be read (the writing compile leaves it out and
+      # still exits 0). It cannot find the files out of date: they are seconds old.
+      - name: Generated files within their size budget
+        run: bun run src/cli.ts compile --check
+
       # bun run typecheck covers the root tsconfig AND src/cockpit/web/tsconfig.json
       # (mt#2424) — the cockpit frontend has its own dedicated typecheck project since
       # the root tsconfig excludes it (browser-only lib/DOM settings) and `vite build`
@@ -162,30 +189,34 @@ jobs:
       - name: Skill listing description budget
         run: bun run skills:budget:check
 
-      # The compiler checks the full project graph and invalidates dependents.
-      # Give each project its own state. Only successful main pushes save it.
-      - name: Compute typecheck cache prefix
-        run: echo "TYPES_CACHE_PREFIX=types-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock', 'tsconfig*.json', 'src/cockpit/web/tsconfig*.json', 'services/reviewer/tsconfig*.json') }}" >> "$GITHUB_ENV"
-
-      - name: Restore incremental typecheck state
-        id: ts-state
-        uses: actions/cache/restore@v4
-        with:
-          path: node_modules/.cache/ci-types
-          key: ${{ env.TYPES_CACHE_PREFIX }}-${{ github.run_id }}
-          restore-keys: |
-            ${{ env.TYPES_CACHE_PREFIX }}-
-
+      # mt#5913: every type check here runs in FULL, with no saved `--incremental`
+      # state. `tsgo` (7.0.0-dev.20260419.1) does not recheck the users of a global
+      # when only its declaration changes, so a check that started from an earlier
+      # run's state passed code that a full check rejects. Do not add the state
+      # back without showing that such a change fails. One project after another:
+      # side by side was no faster on the hosted runner (24s against 23.5s).
       - name: Type check
         run: |
-          bun run typecheck:root --incremental --tsBuildInfoFile node_modules/.cache/ci-types/root.tsbuildinfo
-          bun run typecheck:cockpit-web --incremental --tsBuildInfoFile node_modules/.cache/ci-types/cockpit.tsbuildinfo
+          echo "Type checks in this job run in full. No saved state is used."
+          bun run typecheck
 
       - name: Type check (hooks)
-        run: bun run typecheck:hooks --incremental --tsBuildInfoFile node_modules/.cache/ci-types/hooks.tsbuildinfo
+        run: bun run typecheck:hooks
+
+      # mt#6326: the type errors of `bun run build:aot`, without building. The
+      # native compile checks everything the executable takes in, hook sources
+      # among them, with Bun's checker, which rejects code the `tsgo` steps here
+      # accept. No other pull-request job runs that checker over a full checkout:
+      # the image build (docker-build-smoke.yml) compiles with `--aot` from a
+      # narrowed copy, and release.yml compiles without `--aot`, which checks no
+      # types.
+      - name: Type check (native compile)
+        if: ${{ !cancelled() }}
+        run: bun run check:native-types
 
       - name: Type check (scripts)
-        run: bun run typecheck:scripts --incremental --tsBuildInfoFile node_modules/.cache/ci-types/scripts.tsbuildinfo
+        if: ${{ !cancelled() }}
+        run: bun run typecheck:scripts
 
       # mt#3102: `packages/**` test files were in NO tsconfig program — the root
       # `include` omits `packages`, and package SOURCE only entered a program via
@@ -237,7 +268,7 @@ jobs:
         working-directory: services/reviewer
         run: |
           bun install --frozen-lockfile --no-progress
-          bun run typecheck --incremental --tsBuildInfoFile ../../node_modules/.cache/ci-types/reviewer.tsbuildinfo
+          bun run typecheck
 
       # mt#3817: services/site shipped a tsconfig but no `typecheck` script and
       # no CI step, so five .ts files (astro.config, the Bun static server and
@@ -262,13 +293,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun services/reviewer/scripts/smoke-image-module-resolution.ts
 
-      - name: Save incremental typecheck state
-        if: github.event_name == 'push'
-        uses: actions/cache/save@v4
-        with:
-          path: node_modules/.cache/ci-types
-          key: ${{ steps.ts-state.outputs.cache-primary-key }}
-
   # Format check + ESLint, split out of `static-checks` (mt#5330). Both legs
   # ran serially on one runner, and with lint at 30-51s and the typecheck steps
   # at about 50s, `static-checks` had become the longest leg after mt#5296 and
@@ -277,7 +301,7 @@ jobs:
   # read by nothing after it. Setup steps are identical to `static-checks`; the
   # node_modules notes live there.
   #
-  # Sizing rule (see `test-unit`): format check cold is about 70s (mt#5308's
+  # Sizing rule (see `test-unit-part`): format check cold is about 70s (mt#5308's
   # measurements), lint at most 51s observed, setup about 20s: 2.5 + 15 (bun
   # install cap) -> 20.
   lint:
@@ -469,16 +493,37 @@ jobs:
   # the step caps — the job-level error says only "job timed out" while the step
   # cap names the step that hung. Measured healthy run 2026-12-17: 3m57s (run
   # 49945580717). Largest step cap is 15 (bun install), so 4 + 15 = 19 -> 25, the
-  # same figure `test-forced-tz` carries for the same shape of job.
+  # same figure `test-forced-tz-part` carries for the same shape of job.
   #
   # mt#5296 re-measurement with the sharded `Test` step, 2026-12-17: 1m29s and
   # 1m24s (runs 50037688314 and 50038956534), down from 2m36s serial (run
   # 49977396625). The rule now gives 2 + 15 = 17; the cap stays at 25, which
   # still satisfies it. The sharded runner also bounds each shard at 5 minutes
   # on its own (DEFAULT_SHARD_TIMEOUT_MS), well inside this cap.
-  test-unit:
+  test-unit-part:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      # One failing part must not hide the failures of the other.
+      fail-fast: false
+      # The one place that says in how many parts the main suite runs, here and
+      # in `test-forced-tz-part` (with the hook suite there): ["1/1"] for the whole
+      # suite on one runner, ["1/2", "2/2"] for two.
+      #
+      # One, since mt#5936. Two parts end this workflow about 14s earlier while
+      # runners are free (medians 93s and 107s, mt#5882), but they need two more
+      # runners and 1.2 more runner minutes per push, and about 20 jobs run at
+      # once for this account. In a simulation of the 23 pushes of 2026-12-22,
+      # 18:21 to 18:40 UTC, one part makes the median PR green on every check 28s
+      # earlier and the slowest tenth 59s earlier. From about 26 runners on, the
+      # two are level, because a PR then waits for the Docker builds.
+      matrix: &suite-parts
+        part: ["1/1"]
+    # What each part planned and ran. `test-unit` and `build` compare them. A
+    # part whose line is missing here counts as not run.
+    outputs:
+      main-1: ${{ steps.test.outputs.main-1 }}
+      main-2: ${{ steps.test.outputs.main-2 }}
     steps:
       # Setup steps are kept identical to `static-checks` above on purpose; see
       # the mt#4300 notes there for why `bun install` carries a step-level bound
@@ -570,10 +615,8 @@ jobs:
       # could never have run. Observed on this PR's own CI: a degraded mirror took
       # the step to 2m53s, so the margin is not hypothetical.) It is a true backstop
       # — it only fires if a process escapes its inner `timeout`.
-      # mt#5346: the ripgrep .deb is restored from the Actions cache and installed
-      # only if its SHA-256 matches RG_DEB_SHA256 (workflow `env:` above). Any
-      # other case (no cache entry, a mismatch, a failed dpkg) takes the bounded
-      # apt path below, unchanged. See the note on RG_DEB_SHA256 for why.
+      # Use the private binary from the pinned package only if its digest,
+      # dependencies and executable pass. Otherwise use the bounded apt path.
       # The ISO week is part of the key so the cached .deb is rechecked against
       # Ubuntu's current package at least weekly: the first run of each week
       # misses, takes the apt path, and saves only if apt still serves the
@@ -594,65 +637,7 @@ jobs:
         timeout-minutes: 12
         env:
           RG_DEB_CACHE_HIT: ${{ steps.rg-deb.outputs.cache-hit }}
-        run: |
-          set -euo pipefail
-          deb="$HOME/rg-deb/ripgrep.deb"
-          source=""
-          if [ "$RG_DEB_CACHE_HIT" = "true" ] && [ -f "$deb" ]; then
-            actual=$(sha256sum "$deb" | cut -d' ' -f1)
-            if [ "$actual" != "$RG_DEB_SHA256" ]; then
-              echo "::warning::cached ripgrep .deb is $actual, pin is $RG_DEB_SHA256; not installing it (mt#5346)"
-            elif sudo timeout 90 dpkg -i "$deb"; then
-              # The pinned build targets x86-64-v3 CPUs (see RG_DEB_SHA256), so
-              # confirm it runs here before accepting it.
-              if rg --version > /dev/null 2>&1; then
-                source="cache"
-              else
-                echo "::warning::cached ripgrep installed but does not run on this CPU; removing it and using apt (mt#5346)"
-                sudo timeout 90 dpkg -r ripgrep || true
-              fi
-            else
-              echo "::warning::dpkg -i of the verified cached .deb failed; falling back to apt (mt#5346)"
-            fi
-          fi
-          if [ -z "$source" ]; then
-            for i in 1 2 3; do
-              if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
-              if [ "$i" = 3 ]; then exit 1; fi
-              echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
-            done
-            source="apt"
-            # Offer the file apt just verified to the cache, but only if it is the
-            # pinned one: a cache entry can then only ever hold the pinned file.
-            # Best-effort: ripgrep is already installed, so a failure here skips
-            # the save and must not fail the step. Called from an `if`, where
-            # `set -e` does not apply, so each command checks its own result.
-            stage_for_cache() {
-              local index_sha downloaded file_sha
-              index_sha=$(apt-cache show --no-all-versions ripgrep | awk '/^SHA256:/ { print $2; exit }') || return 1
-              downloaded=$(find /var/cache/apt/archives -maxdepth 1 -name 'ripgrep_*.deb' | head -n 1) || return 1
-              if [ -z "$downloaded" ]; then
-                echo "ripgrep .deb: apt index SHA256=$index_sha; apt kept no .deb in /var/cache/apt/archives, nothing to cache"
-                return 0
-              fi
-              file_sha=$(sha256sum "$downloaded" | cut -d' ' -f1) || return 1
-              echo "ripgrep .deb: $(basename "$downloaded") apt index SHA256=$index_sha file SHA256=$file_sha pin=$RG_DEB_SHA256"
-              if [ "$index_sha" != "$RG_DEB_SHA256" ]; then
-                echo "::warning::apt served ripgrep SHA256 $index_sha, not the pinned $RG_DEB_SHA256, so it is not cached. Either Ubuntu has a newer build (update RG_DEB_SHA256) or this runner's CPU gets a different build variant (mt#5346)"
-                return 0
-              fi
-              if [ "$file_sha" = "$RG_DEB_SHA256" ]; then
-                mkdir -p "$HOME/rg-deb" || return 1
-                cp "$downloaded" "$deb" || return 1
-                echo "save=true" >> "$GITHUB_OUTPUT" || return 1
-              fi
-            }
-            if ! stage_for_cache; then
-              echo "::warning::could not stage the ripgrep .deb for the cache; not saving it (mt#5346)"
-            fi
-          fi
-          echo "ripgrep installed from: $source"
-          rg --version
+        run: bash scripts/ci/provision-ripgrep.sh
 
       - name: Save ripgrep package
         if: steps.rg-install.outputs.save == 'true'
@@ -660,12 +645,6 @@ jobs:
         with:
           path: ~/rg-deb
           key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
-
-      - name: Test ops readiness and shutdown with private PostgreSQL
-        run: |
-          pg_bin="$(pg_config --bindir)"
-          export PATH="$pg_bin:$PATH"
-          bun run test:ops
 
       # mt#2665: a test run can end early with exit 0 and NO completion summary.
       # It did: a test in src/mcp reached our MCP server's own `process.exit`
@@ -687,17 +666,23 @@ jobs:
       # `Ran N tests across M files.` line last, in bun's own shape, so
       # `tail -1` below reads the aggregate.
       #
-      # Both jobs use the same checked-in weights for consistently slow
+      # Both time zones use the same checked-in weights for consistently slow
       # files. New and unweighted files round-robin across the workers.
       # Local timing history never affects CI grouping.
       # Some files wait on timers or subprocesses. Eight workers let other
       # files make progress while those wait, with no additional runner.
+      #
+      # mt#5882: `--part` splits the suite over the runners first and then over
+      # the workers of each. The runner writes what it planned and ran to
+      # $GITHUB_OUTPUT when it has passed.
       - name: Test
+        id: test
         env:
+          PART: ${{ matrix.part }}
           TEST_SHARD_COUNT: "8"
         run: |
           set -o pipefail
-          bun run test:sharded --ci-shards 2>&1 | tee test-output.log
+          bun run test:sharded --ci-shards --part="$PART" 2>&1 | tee test-output.log
           TEST_EXIT=${PIPESTATUS[0]}
 
           # Note: bun prints singular "1 file" (no trailing "s") when exactly
@@ -746,13 +731,99 @@ jobs:
 
           exit "$TEST_EXIT"
 
+  # The three jobs with these steps, `test-unit`, `build` and `test-forced-tz`,
+  # say "everything the legs in `needs` ran has passed". This one covers every
+  # part of the main suite and the independent Ops checks in test-suites.
+  #
+  # `if: always()` is load-bearing and is NOT the step-level `always()` the
+  # concurrency note above warns about. Without it, a failed or cancelled leg
+  # makes GitHub SKIP the job, and a skipped required check does not block a
+  # merge. With it the job always runs and fails closed: any leg whose result is
+  # not exactly `success` — failure, cancelled, skipped — fails it, and so
+  # does an empty `needs` (a leg list someone emptied would otherwise pass
+  # vacuously). It reads `toJSON(needs)` so a leg added to `needs` is enforced
+  # without touching the script.
+  #
+  # A suite that runs in parts needs more than green legs (mt#5882): a part that
+  # was taken out of the matrix or got a wrong number leaves no red leg behind.
+  # SPLIT_SUITES names the legs with such suites. Each part reports digests of
+  # the file list of every part as it planned them, and of the files it ran
+  # (`describePart` in scripts/run-tests-main-sharded.ts). The step fails unless
+  # every part reported, all planned the same split, and each ran its own files.
+  # Each part has already checked that its plan has every test file once.
+  #
+  # No checkout and no network: the only way this job hangs is a stuck runner,
+  # so the cap is a plain backstop rather than the sizing rule's sum.
+  # A two-second Bash/jq check can wait longer for a full VM than any
+  # test step takes to run. The slim image ships both tools.
+  test-unit:
+    runs-on: ubuntu-slim
+    needs: [test-unit-part, test-suites]
+    if: ${{ always() }}
+    timeout-minutes: 5
+    env:
+      REQUIRE_OPS: "true"
+      SPLIT_SUITES: '{"test-unit-part": ["main"]}'
+    steps: &require-legs
+      - name: Require every CI leg to have succeeded
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$NEEDS_JSON" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          LEGS=$(echo "$NEEDS_JSON" | jq 'length')
+          NOT_OK=$(echo "$NEEDS_JSON" | jq -r '[to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"] | join(", ")')
+          if [ "$LEGS" -lt 1 ]; then
+            echo "::error::no legs to check — refusing to pass vacuously (mt#5285)."
+            exit 1
+          fi
+
+          # One line per split suite: "ok" and its totals, or what is wrong.
+          SPLIT=$(echo "$NEEDS_JSON" | jq -r --argjson suites "$SPLIT_SUITES" '
+            . as $needs | $suites | to_entries[] | .key as $leg | .value[] as $suite
+            | [ $needs[$leg].outputs // {} | to_entries[]
+                | select((.key | startswith($suite + "-")) and .value != "")
+                | .value | fromjson ] as $parts
+            | ($parts | map(.part) | sort) as $reported
+            | ($parts[0].plan // [] | length) as $planned
+            | if $planned == 0 then "no part reported what it ran"
+              elif ($parts | map(.plan) | unique | length) != 1 then "the parts did not plan the same split"
+              elif $reported != [range(1; $planned + 1)] then "of \($planned) parts, only these reported: \($reported)"
+              elif any($parts[]; .ran != .plan[.part - 1]) then "a part ran other files than its own"
+              else "ok, \($parts | map(.tests) | add) tests in \($parts | map(.files) | add) files, \($planned) part(s)"
+              end
+            | "\($leg), \($suite) suite: \(.)"')
+          echo "$SPLIT"
+
+          if [ -n "$NOT_OK" ]; then
+            echo "::error::CI leg(s) did not succeed: $NOT_OK"
+            exit 1
+          fi
+          if WRONG=$(echo "$SPLIT" | grep -v ' suite: ok, '); then
+            echo "::error::A suite that runs in parts is not complete: $WRONG"
+            exit 1
+          fi
+          # A skipped step can leave the job green. Require the Ops result on
+          # both checks that cover the default test run.
+          if [ "${REQUIRE_OPS:-}" = "true" ]; then
+            OPS=$(echo "$NEEDS_JSON" | jq -r '.["test-suites"].outputs.ops')
+            if [ "$OPS" != "success" ]; then
+              echo "::error::The private Ops checks did not report success."
+              exit 1
+            fi
+          fi
+          echo "All $LEGS legs succeeded."
+
   # Every other per-PR test suite, plus the interceptor audit and the bundle
   # build. The reviewer suite installs services/reviewer before the other tests.
-  # mt#4300 sizing rule, see `test-unit`. Measured healthy run 2026-12-17:
-  # 1m34s (run 49945580717); largest step cap 15, so 2 + 15 = 17 -> 20.
+  # mt#4300 sizing rule, see `test-unit-part`. Measured healthy run 2026-12-17:
+  # 1m34s (run 49945580717). Including Ops, the largest estimate across
+  # 68 PRs on 2026-12-26 was 1m57s. Largest step cap 15, so 2 + 15 fits in 20.
   test-suites:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      ops: ${{ steps.ops.outcome }}
     steps:
       # Setup steps are kept identical to `static-checks` above on purpose; see
       # the mt#4300 notes there for why `bun install` carries a step-level bound
@@ -816,14 +887,12 @@ jobs:
         run: bun install --frozen-lockfile --no-progress
 
       # ripgrep is a runtime dependency of session.grep_search (mt#3163); see the
-      # identical step in `test-unit` for the rationale, including the mt#4300
+      # identical step in `test-unit-part` for the rationale, including the mt#4300
       # bound-and-retry note and the 12-minute backstop arithmetic. Kept identical
       # to that step on purpose. Installed here as well because the suites below
       # ran on a runner that had it before mt#5285 split the job.
-      # mt#5346: the ripgrep .deb is restored from the Actions cache and installed
-      # only if its SHA-256 matches RG_DEB_SHA256 (workflow `env:` above). Any
-      # other case (no cache entry, a mismatch, a failed dpkg) takes the bounded
-      # apt path below, unchanged. See the note on RG_DEB_SHA256 for why.
+      # Use the private binary from the pinned package only if its digest,
+      # dependencies and executable pass. Otherwise use the bounded apt path.
       # The ISO week is part of the key so the cached .deb is rechecked against
       # Ubuntu's current package at least weekly: the first run of each week
       # misses, takes the apt path, and saves only if apt still serves the
@@ -844,65 +913,7 @@ jobs:
         timeout-minutes: 12
         env:
           RG_DEB_CACHE_HIT: ${{ steps.rg-deb.outputs.cache-hit }}
-        run: |
-          set -euo pipefail
-          deb="$HOME/rg-deb/ripgrep.deb"
-          source=""
-          if [ "$RG_DEB_CACHE_HIT" = "true" ] && [ -f "$deb" ]; then
-            actual=$(sha256sum "$deb" | cut -d' ' -f1)
-            if [ "$actual" != "$RG_DEB_SHA256" ]; then
-              echo "::warning::cached ripgrep .deb is $actual, pin is $RG_DEB_SHA256; not installing it (mt#5346)"
-            elif sudo timeout 90 dpkg -i "$deb"; then
-              # The pinned build targets x86-64-v3 CPUs (see RG_DEB_SHA256), so
-              # confirm it runs here before accepting it.
-              if rg --version > /dev/null 2>&1; then
-                source="cache"
-              else
-                echo "::warning::cached ripgrep installed but does not run on this CPU; removing it and using apt (mt#5346)"
-                sudo timeout 90 dpkg -r ripgrep || true
-              fi
-            else
-              echo "::warning::dpkg -i of the verified cached .deb failed; falling back to apt (mt#5346)"
-            fi
-          fi
-          if [ -z "$source" ]; then
-            for i in 1 2 3; do
-              if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
-              if [ "$i" = 3 ]; then exit 1; fi
-              echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
-            done
-            source="apt"
-            # Offer the file apt just verified to the cache, but only if it is the
-            # pinned one: a cache entry can then only ever hold the pinned file.
-            # Best-effort: ripgrep is already installed, so a failure here skips
-            # the save and must not fail the step. Called from an `if`, where
-            # `set -e` does not apply, so each command checks its own result.
-            stage_for_cache() {
-              local index_sha downloaded file_sha
-              index_sha=$(apt-cache show --no-all-versions ripgrep | awk '/^SHA256:/ { print $2; exit }') || return 1
-              downloaded=$(find /var/cache/apt/archives -maxdepth 1 -name 'ripgrep_*.deb' | head -n 1) || return 1
-              if [ -z "$downloaded" ]; then
-                echo "ripgrep .deb: apt index SHA256=$index_sha; apt kept no .deb in /var/cache/apt/archives, nothing to cache"
-                return 0
-              fi
-              file_sha=$(sha256sum "$downloaded" | cut -d' ' -f1) || return 1
-              echo "ripgrep .deb: $(basename "$downloaded") apt index SHA256=$index_sha file SHA256=$file_sha pin=$RG_DEB_SHA256"
-              if [ "$index_sha" != "$RG_DEB_SHA256" ]; then
-                echo "::warning::apt served ripgrep SHA256 $index_sha, not the pinned $RG_DEB_SHA256, so it is not cached. Either Ubuntu has a newer build (update RG_DEB_SHA256) or this runner's CPU gets a different build variant (mt#5346)"
-                return 0
-              fi
-              if [ "$file_sha" = "$RG_DEB_SHA256" ]; then
-                mkdir -p "$HOME/rg-deb" || return 1
-                cp "$downloaded" "$deb" || return 1
-                echo "save=true" >> "$GITHUB_OUTPUT" || return 1
-              fi
-            }
-            if ! stage_for_cache; then
-              echo "::warning::could not stage the ripgrep .deb for the cache; not saving it (mt#5346)"
-            fi
-          fi
-          echo "ripgrep installed from: $source"
-          rg --version
+        run: bash scripts/ci/provision-ripgrep.sh
 
       - name: Save ripgrep package
         if: steps.rg-install.outputs.save == 'true'
@@ -941,11 +952,25 @@ jobs:
           second=$!
 
           # Wait for both children even on failure. Keep each suite's output together.
-          status=0
-          wait "$first" || status=$?
+          first_status=0
+          wait "$first" || first_status=$?
           cat "$RUNNER_TEMP/hooks.log"
-          wait "$second" || status=$?
+          second_status=0
+          wait "$second" || second_status=$?
           cat "$RUNNER_TEMP/components.log"
+
+          # The last lines name each suite, since the log printed last can end
+          # in "0 fail" after the other suite failed.
+          status=0
+          for result in "test:hooks $first_status" "test:components $second_status"; do
+            read -r suite code <<< "$result"
+            if [[ "$code" == 0 ]]; then
+              echo "$suite: passed"
+            else
+              echo "$suite: FAILED (exit $code)"
+              status=$code
+            fi
+          done
           exit "$status"
 
       - name: Test (ESLint rules)
@@ -980,6 +1005,20 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun run test:evals-vercel-harbor
 
+      # mt#6159: the unit tests of the scoped-rule trial's scorer, which reads
+      # source text only. The trial itself calls a model and runs by hand.
+      - name: Test (evals/instructions/scoped_rule_trial)
+        if: ${{ !cancelled() }}
+        run: bun run test:evals-scoped-rule
+
+      # mt#6250: the unit tests of the comparison run's cost conversion. They
+      # use Minsky's price table and made-up report sources, nothing live. The
+      # run itself starts a model and runs by hand; its Python tests are not
+      # run here (see evals/agent/comparison/README.md).
+      - name: Test (evals/agent/comparison)
+        if: ${{ !cancelled() }}
+        run: bun run test:evals-comparison
+
       # mt#4129: a completeness check nothing invokes reproduces the outcome it
       # exists to prevent — mt#4071 is the demonstration, where the coordinate
       # audit reported `UNAUTHORED: interceptor-catalog-regen` from the moment
@@ -1004,46 +1043,32 @@ jobs:
       - name: Build
         run: bun build src/cli.ts --outdir dist --target bun
 
+      # Run once on this runner so the main matrix can start independently.
+      # Even if an earlier suite failed, still check the source CLI with its
+      # own private database. Both test-unit and build require the result.
+      - name: Test ops readiness and shutdown with private PostgreSQL
+        id: ops
+        if: ${{ !cancelled() }}
+        run: |
+          pg_bin="$(pg_config --bindir)"
+          export PATH="$pg_bin:$PATH"
+          bun run test:ops
+
   # The required check (mt#5285). Branch protection requires a check named
   # `build`; this job keeps that name and that meaning — "everything the serial
   # job ran has passed" — now that the work is spread over the legs in `needs`.
-  #
-  # `if: always()` is load-bearing and is NOT the step-level `always()` the
-  # concurrency note above warns about. Without it, a failed or cancelled leg
-  # makes GitHub SKIP this job, and a skipped required check does not block a
-  # merge. With it the job always runs and fails closed: any leg whose result is
-  # not exactly `success` — failure, cancelled, skipped — fails `build`, and so
-  # does an empty `needs` (a leg list someone emptied would otherwise pass
-  # vacuously). It reads `toJSON(needs)` so a leg added to `needs` is enforced
-  # without touching the script.
-  #
-  # No checkout and no network: the only way this job hangs is a stuck runner,
-  # so the cap is a plain backstop rather than the sizing rule's sum.
-  # A two-second Bash/jq check can wait longer for a full VM than any
-  # test step takes to run. The slim image ships both tools.
+  # How it decides, and why `if: always()` matters: see `test-unit` above. It
+  # needs the parts of the main suite rather than `test-unit`, which would only
+  # add the start of one more job to every run.
   build:
     runs-on: ubuntu-slim
-    needs: [static-checks, lint, test-unit, test-suites]
+    needs: [static-checks, lint, test-unit-part, test-suites]
     if: ${{ always() }}
     timeout-minutes: 5
-    steps:
-      - name: Require every CI leg to have succeeded
-        env:
-          NEEDS_JSON: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          echo "$NEEDS_JSON" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          LEGS=$(echo "$NEEDS_JSON" | jq 'length')
-          NOT_OK=$(echo "$NEEDS_JSON" | jq -r '[to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"] | join(", ")')
-          if [ "$LEGS" -lt 1 ]; then
-            echo "::error::build has no legs to check — refusing to pass vacuously (mt#5285)."
-            exit 1
-          fi
-          if [ -n "$NOT_OK" ]; then
-            echo "::error::CI leg(s) did not succeed: $NOT_OK"
-            exit 1
-          fi
-          echo "All $LEGS legs succeeded."
+    env:
+      REQUIRE_OPS: "true"
+      SPLIT_SUITES: '{"test-unit-part": ["main"]}'
+    steps: *require-legs
 
   # Infra typecheck leg (mt#3817). `infra/index.ts` is the Pulumi program and was
   # checked by nothing: infra ships a tsconfig but declares no `typecheck` script
@@ -1064,7 +1089,7 @@ jobs:
   # could not see.
   typecheck-infra:
     runs-on: ubuntu-latest
-    # mt#4300: see the `test-unit` job's note, including the sizing rule. Measured
+    # mt#4300: see the `test-unit-part` job's note, including the sizing rule. Measured
     # healthy run 2026-08-19: 49s (run 32284790015). This job carries THREE bounded
     # network steps (bun install, Pulumi CLI, provider SDK), the largest capped at
     # 15, so 1 + 15 = 16 → 25. Raised from 15 in PR #3164 R1: at 15 the job cap
@@ -1358,9 +1383,12 @@ jobs:
   # so a TZ-only failure is visually distinct from a real regression, and so
   # this leg's cost is additive/parallel rather than serializing onto the
   # critical path.
-  test-forced-tz:
+  #
+  # Both suites run in as many parts as the main suite in `test-unit-part`.
+  # The check `test-forced-tz` is the job below this one.
+  test-forced-tz-part:
     runs-on: ubuntu-latest
-    # mt#4300: see the `test-unit` job's note, including the sizing rule. This job
+    # mt#4300: see the `test-unit-part` job's note, including the sizing rule. This job
     # carries the SECOND copy of the ripgrep install, so it can hang exactly the
     # same way. Measured healthy run 2026-08-19: 3m58s (run 32284790015). Largest
     # step cap here is 15 (bun install), so 4 + 15 = 19 → 25. Raised from 20 in
@@ -1369,6 +1397,14 @@ jobs:
     # runs 50037688314 and 50038956534 (3m01s serial, run 49977396625). 25 still
     # satisfies the rule (2 + 15 = 17).
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: *suite-parts
+    outputs:
+      main-1: ${{ steps.test.outputs.main-1 }}
+      main-2: ${{ steps.test.outputs.main-2 }}
+      hooks-1: ${{ steps.test.outputs.hooks-1 }}
+      hooks-2: ${{ steps.test.outputs.hooks-2 }}
     env:
       TZ: Pacific/Kiritimati
     steps:
@@ -1436,13 +1472,11 @@ jobs:
         run: bun install --frozen-lockfile --no-progress
 
       # ripgrep is a runtime dependency of session.grep_search (mt#3163); see
-      # the identical step in the `test-unit` job above for rationale, including the
+      # the identical step in the `test-unit-part` job above for rationale, including the
       # mt#4300 bound-and-retry note and the 12-minute backstop arithmetic. Kept
       # identical to that step on purpose.
-      # mt#5346: the ripgrep .deb is restored from the Actions cache and installed
-      # only if its SHA-256 matches RG_DEB_SHA256 (workflow `env:` above). Any
-      # other case (no cache entry, a mismatch, a failed dpkg) takes the bounded
-      # apt path below, unchanged. See the note on RG_DEB_SHA256 for why.
+      # Use the private binary from the pinned package only if its digest,
+      # dependencies and executable pass. Otherwise use the bounded apt path.
       # The ISO week is part of the key so the cached .deb is rechecked against
       # Ubuntu's current package at least weekly: the first run of each week
       # misses, takes the apt path, and saves only if apt still serves the
@@ -1463,65 +1497,7 @@ jobs:
         timeout-minutes: 12
         env:
           RG_DEB_CACHE_HIT: ${{ steps.rg-deb.outputs.cache-hit }}
-        run: |
-          set -euo pipefail
-          deb="$HOME/rg-deb/ripgrep.deb"
-          source=""
-          if [ "$RG_DEB_CACHE_HIT" = "true" ] && [ -f "$deb" ]; then
-            actual=$(sha256sum "$deb" | cut -d' ' -f1)
-            if [ "$actual" != "$RG_DEB_SHA256" ]; then
-              echo "::warning::cached ripgrep .deb is $actual, pin is $RG_DEB_SHA256; not installing it (mt#5346)"
-            elif sudo timeout 90 dpkg -i "$deb"; then
-              # The pinned build targets x86-64-v3 CPUs (see RG_DEB_SHA256), so
-              # confirm it runs here before accepting it.
-              if rg --version > /dev/null 2>&1; then
-                source="cache"
-              else
-                echo "::warning::cached ripgrep installed but does not run on this CPU; removing it and using apt (mt#5346)"
-                sudo timeout 90 dpkg -r ripgrep || true
-              fi
-            else
-              echo "::warning::dpkg -i of the verified cached .deb failed; falling back to apt (mt#5346)"
-            fi
-          fi
-          if [ -z "$source" ]; then
-            for i in 1 2 3; do
-              if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
-              if [ "$i" = 3 ]; then exit 1; fi
-              echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
-            done
-            source="apt"
-            # Offer the file apt just verified to the cache, but only if it is the
-            # pinned one: a cache entry can then only ever hold the pinned file.
-            # Best-effort: ripgrep is already installed, so a failure here skips
-            # the save and must not fail the step. Called from an `if`, where
-            # `set -e` does not apply, so each command checks its own result.
-            stage_for_cache() {
-              local index_sha downloaded file_sha
-              index_sha=$(apt-cache show --no-all-versions ripgrep | awk '/^SHA256:/ { print $2; exit }') || return 1
-              downloaded=$(find /var/cache/apt/archives -maxdepth 1 -name 'ripgrep_*.deb' | head -n 1) || return 1
-              if [ -z "$downloaded" ]; then
-                echo "ripgrep .deb: apt index SHA256=$index_sha; apt kept no .deb in /var/cache/apt/archives, nothing to cache"
-                return 0
-              fi
-              file_sha=$(sha256sum "$downloaded" | cut -d' ' -f1) || return 1
-              echo "ripgrep .deb: $(basename "$downloaded") apt index SHA256=$index_sha file SHA256=$file_sha pin=$RG_DEB_SHA256"
-              if [ "$index_sha" != "$RG_DEB_SHA256" ]; then
-                echo "::warning::apt served ripgrep SHA256 $index_sha, not the pinned $RG_DEB_SHA256, so it is not cached. Either Ubuntu has a newer build (update RG_DEB_SHA256) or this runner's CPU gets a different build variant (mt#5346)"
-                return 0
-              fi
-              if [ "$file_sha" = "$RG_DEB_SHA256" ]; then
-                mkdir -p "$HOME/rg-deb" || return 1
-                cp "$downloaded" "$deb" || return 1
-                echo "save=true" >> "$GITHUB_OUTPUT" || return 1
-              fi
-            }
-            if ! stage_for_cache; then
-              echo "::warning::could not stage the ripgrep .deb for the cache; not saving it (mt#5346)"
-            fi
-          fi
-          echo "ripgrep installed from: $source"
-          rg --version
+        run: bash scripts/ci/provision-ripgrep.sh
 
       - name: Save ripgrep package
         if: steps.rg-install.outputs.save == 'true'
@@ -1530,23 +1506,49 @@ jobs:
           path: ~/rg-deb
           key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
 
-      # mt#5296: same sharded runner as `test-unit`'s `Test` step (see the note
-      # there). TZ is inherited by every shard process from the job env.
+      # mt#5296: same sharded runner as `test-unit-part`'s `Test` step (see the
+      # note there). TZ is inherited by every shard process from the job env.
       # The hook suite gets two processes here, because the main suite's eight
       # already share the four cores (mt#5860).
       - name: Test main and hooks (forced TZ=Pacific/Kiritimati)
+        id: test
         env:
+          PART: ${{ matrix.part }}
           TEST_SHARD_COUNT: "8"
         run: |
-          bun run test:sharded --ci-shards > "$RUNNER_TEMP/sharded.log" 2>&1 &
+          bun run test:sharded --ci-shards --part="$PART" > "$RUNNER_TEMP/sharded.log" 2>&1 &
           first=$!
-          bun run test:hooks --shards=2 > "$RUNNER_TEMP/hooks.log" 2>&1 &
+          bun run test:hooks --part="$PART" --shards=2 > "$RUNNER_TEMP/hooks.log" 2>&1 &
           second=$!
 
           # Wait for both children even on failure. Keep each suite's output together.
-          status=0
-          wait "$first" || status=$?
+          first_status=0
+          wait "$first" || first_status=$?
           cat "$RUNNER_TEMP/sharded.log"
-          wait "$second" || status=$?
+          second_status=0
+          wait "$second" || second_status=$?
           cat "$RUNNER_TEMP/hooks.log"
+
+          # The last lines name each suite, since the log printed last can end
+          # in "0 fail" after the other suite failed.
+          status=0
+          for result in "test:sharded $first_status" "test:hooks $second_status"; do
+            read -r suite code <<< "$result"
+            if [[ "$code" == 0 ]]; then
+              echo "$suite: passed"
+            else
+              echo "$suite: FAILED (exit $code)"
+              status=$code
+            fi
+          done
           exit "$status"
+
+  # The check `test-forced-tz`: see `test-unit`.
+  test-forced-tz:
+    runs-on: ubuntu-slim
+    needs: [test-forced-tz-part]
+    if: ${{ always() }}
+    timeout-minutes: 5
+    env:
+      SPLIT_SUITES: '{"test-forced-tz-part": ["main", "hooks"]}'
+    steps: *require-legs

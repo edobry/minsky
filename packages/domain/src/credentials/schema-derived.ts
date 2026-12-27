@@ -39,6 +39,7 @@ const DISPLAY_NAME_OVERRIDES: Readonly<Record<string, string>> = Object.freeze({
   cohere: "Cohere",
   mistral: "Mistral",
   morph: "Morph",
+  nvidia: "NVIDIA",
 });
 
 export function displayNameFor(providerId: string): string {
@@ -96,7 +97,7 @@ export function listSchemaDerivedCredentials(
 /**
  * Combine the two halves of the listing, provider entries winning on id collision.
  *
- * `anthropic` and `google` are in BOTH sets. The provider entry wins because it is
+ * `anthropic`, `google` and `morph` are in BOTH sets. The provider entry wins because it is
  * strictly richer — it carries `lastValidatedAt` / `lastValidationDetail` and backs
  * add/remove/recheck — so a collision must never downgrade a manageable credential
  * to presence-only.

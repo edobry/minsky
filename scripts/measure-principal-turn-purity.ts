@@ -191,10 +191,11 @@ function recentTranscripts(dir: string, limit: number): string[] {
 function userTextOf(line: unknown): string | null {
   if (typeof line !== "object" || line === null) return null;
   const rec = line as Record<string, unknown>;
+  // By type, not by role: the copies of API requests in a transcript have the role too.
+  if (rec["type"] !== "user") return null;
   const message = rec["message"] as Record<string, unknown> | undefined;
-  if (message?.["role"] !== "user") return null;
 
-  const content = message["content"];
+  const content = message?.["content"];
   if (typeof content === "string") return content.trim() || null;
   if (!Array.isArray(content)) return null;
 

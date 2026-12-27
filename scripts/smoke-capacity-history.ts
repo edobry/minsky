@@ -1,5 +1,8 @@
 #!/usr/bin/env bun
-/** Run against a fresh disposable cluster's Unix socket, never the configured DB. */
+/**
+ * Run against a Postgres server this script creates in a throwaway Docker container and removes
+ * again, never the configured DB. Takes no argument: there is no address to get wrong.
+ */
 import { importHistory } from "../packages/domain/src/capacity/history-import";
 import { createCodexHistoryPreview } from "../packages/domain/src/capacity/history-preview";
 import { Database } from "bun:sqlite";
@@ -7,8 +10,6 @@ import { SqliteSnapshotStore } from "../packages/domain/src/capacity/sqlite-snap
 import { adviseCapacity } from "../packages/domain/src/capacity/advice";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { createPostgresHistoryStore } from "../packages/domain/src/capacity/postgres-history-store";
@@ -26,39 +27,66 @@ import { readingsFromFrame } from "../packages/domain/src/capacity/snapshot-cach
 import { buildCalibrationReport } from "../packages/domain/src/capacity/calibration-job";
 import { buildConditionalReplayReport } from "../packages/domain/src/capacity/conditional-replay";
 import { PLAN_TYPES } from "../packages/domain/src/capacity/plan-evidence";
+import {
+  docker,
+  newHandle,
+  preflight,
+  removeThrowawayPostgres,
+  startThrowawayPostgres,
+} from "./lib/throwaway-postgres";
 
-/**
- * Fail closed before any connection: the argument must be an absolute, normalized directory
- * under the system temp root that holds a live Unix socket. Anything else (a configured
- * database, a TCP host, a path that climbs out of temp) is refused without being opened.
- */
-function disposableSocketDir(arg: string | undefined): string {
-  if (!arg?.startsWith("/")) throw new Error("Pass disposable Postgres socket directory");
-  if (arg.split("/").includes("..")) throw new Error("Refusing a path with '..' segments");
-  const dir = realpathSync(arg);
-  const roots = [...new Set([tmpdir(), "/tmp"].map((r) => realpathSync(r)))];
-  if (!roots.some((root) => dir.startsWith(`${root}/`))) {
-    throw new Error(`Refusing ${dir}: not under the temp root, so not a disposable cluster`);
+const PURPOSE = "smoke-capacity-history";
+const USER = "smoke";
+const SIGNALS = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 } as const;
+const IDENTITY_QUERY = "select system_identifier::text as id from pg_control_system()";
+
+/** The connected server must be the one inside the container this run created. */
+async function assertServerIsDisposable(sql: postgres.Sql, containerId: string): Promise<void> {
+  const inside = docker([
+    "exec",
+    containerId,
+    "psql",
+    "--username",
+    USER,
+    "--dbname",
+    "postgres",
+    "--no-psqlrc",
+    "--tuples-only",
+    "--no-align",
+    "--command",
+    IDENTITY_QUERY,
+  ]);
+  const [row] = await sql.unsafe(IDENTITY_QUERY);
+  if (!inside.ok || !inside.stdout || row?.id !== inside.stdout) {
+    throw new Error("Refusing: the connected server is not the one in this run's container");
   }
-  if (!statSync(dir).isDirectory() || !statSync(`${dir}/.s.PGSQL.5432`).isSocket()) {
-    throw new Error(`Refusing ${dir}: no Postgres socket`);
-  }
-  return dir;
 }
 
-/** The connected server must be the one that lives inside the socket directory. */
-async function assertServerIsDisposable(sql: postgres.Sql, dir: string): Promise<void> {
-  const [row] = await sql`select current_setting('data_directory') as dir`;
-  const data = typeof row?.dir === "string" ? realpathSync(row.dir) : "";
-  if (!data.startsWith(`${dir}/`)) {
-    throw new Error("Refusing: the server's data directory is not inside the socket directory");
-  }
+if (process.argv.length > 2) {
+  throw new Error("This script takes no argument: it starts its own throwaway Postgres");
 }
-
-const socket = disposableSocketDir(process.argv[2]);
-const client = postgres({ host: socket, database: "postgres", max: 1, port: 5432 });
+preflight(); // before anything exists that would need removing
+const handle = newHandle(PURPOSE);
+// A signal skips the `finally` below, so each one removes the container itself.
+for (const [signal, code] of Object.entries(SIGNALS)) {
+  process.on(signal, () => {
+    try {
+      removeThrowawayPostgres(handle);
+    } finally {
+      process.exit(code);
+    }
+  });
+}
+const server = await startThrowawayPostgres(handle, PURPOSE, USER);
+const client = postgres({
+  host: "127.0.0.1",
+  port: server.port,
+  database: "postgres",
+  username: USER,
+  max: 1,
+});
 try {
-  await assertServerIsDisposable(client, socket);
+  await assertServerIsDisposable(client, server.id);
   await client`CREATE TEMP TABLE capacity_smoke_guard (id int)`;
   await client`SET search_path TO pg_temp`;
   for (const migration of [
@@ -225,7 +253,11 @@ try {
     "Migration, conflicting attribution, overlap, independent series, live advice isolation, partial consumption, rollback and retry passed"
   );
 } finally {
-  await client.end();
+  try {
+    await client.end();
+  } finally {
+    removeThrowawayPostgres(handle);
+  }
 }
 
 /**

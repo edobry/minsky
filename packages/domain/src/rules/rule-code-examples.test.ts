@@ -37,7 +37,6 @@ const TEACHING_FILES = [
   "./.minsky/rules/testing-boundaries.mdc",
   "./.minsky/rules/tests.mdc",
   "./.minsky/skills/testing-guide/SKILL.md",
-  "./.minsky/skills/debug-tests/SKILL.md",
 ];
 
 const REPO_ROOT = resolve(import.meta.dir, "../../../..");

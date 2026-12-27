@@ -11,6 +11,8 @@
  * consumer — not a new integration (mt#4936 Planning Audit, gate (n)).
  */
 import { getConfiguration } from "../configuration/index";
+import { resolveProviderKey } from "../ai/provider-connection";
+import type { ProviderKeySettings } from "../ai/provider-connection";
 
 /**
  * The configured OpenAI API key, or `null` when unset OR when the global
@@ -18,10 +20,11 @@ import { getConfiguration } from "../configuration/index";
  * `readConfiguredAnthropicApiKey`'s documented behavior under `bun test`,
  * mt#3254). Never throws.
  */
-export function readConfiguredOpenAiApiKey(): string | null {
+export function readConfiguredOpenAiApiKey(
+  readConfig: () => { ai?: { providers?: { openai?: ProviderKeySettings } } } = getConfiguration
+): string | null {
   try {
-    const cfg = getConfiguration();
-    return cfg.ai?.providers?.openai?.apiKey ?? null;
+    return resolveProviderKey(readConfig().ai?.providers?.openai) ?? null;
   } catch {
     return null;
   }

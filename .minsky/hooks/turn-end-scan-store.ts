@@ -31,11 +31,15 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import type { TranscriptLine } from "./transcript";
 
-const DEFAULT_STORE_DIR = join(homedir(), ".local", "state", "minsky", "turn-end-scan");
+/**
+ * Looked up at each call, not at import: a canary run redirects the state folder after this module
+ * may have been loaded, and used to write into the real one (mt#5859).
+ */
+const defaultStoreDir = (): string => join(getMinskyStateDirWithOverride(), "turn-end-scan");
 
 /** Stable identity for a logical turn: its opening real-prompt line. */
 export function turnKeyFor(openingPrompt: TranscriptLine | undefined): string {
@@ -110,7 +114,7 @@ export function storePath(sessionId: string, dir: string): string {
 }
 
 /** Read the flagged-key set for a session. Fails open to an empty set. */
-export function readFlagged(sessionId: string, dir: string = DEFAULT_STORE_DIR): Set<string> {
+export function readFlagged(sessionId: string, dir: string = defaultStoreDir()): Set<string> {
   try {
     const raw = readFileSync(storePath(sessionId, dir), "utf8");
     const parsed = JSON.parse(raw) as { flagged?: unknown };
@@ -127,7 +131,7 @@ export function readFlagged(sessionId: string, dir: string = DEFAULT_STORE_DIR):
 export function writeFlagged(
   sessionId: string,
   flagged: Set<string>,
-  dir: string = DEFAULT_STORE_DIR
+  dir: string = defaultStoreDir()
 ): void {
   try {
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
@@ -140,7 +144,7 @@ export function writeFlagged(
 }
 
 /** Remove a session's store file (canary/test hygiene). Never throws. */
-export function clearFlagged(sessionId: string, dir: string = DEFAULT_STORE_DIR): void {
+export function clearFlagged(sessionId: string, dir: string = defaultStoreDir()): void {
   try {
     rmSync(storePath(sessionId, dir), { force: true });
   } catch {

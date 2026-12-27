@@ -68,3 +68,94 @@ describe("probe-service-image.ts port guard", () => {
     expect(stderr).toContain("minsky-other");
   });
 });
+
+const PUBLISHED = join(import.meta.dir, "smoke-published-image.sh");
+const COMMIT = "abc123";
+const OPS = { service: "minsky-ops", commit: COMMIT };
+const OFF = {
+  name: "transcript-check",
+  enabled: false,
+  mode: "off",
+  scheduled: false,
+  isRunning: false,
+  lastStartedAt: null,
+  lastRunAt: null,
+  lastErrorAt: null,
+  errorCount: 0,
+};
+
+// Source the real script with only builtins and jq available. Even a changed
+// invocation that bypasses the docker function cannot find Docker on PATH.
+function smoke(health: unknown, service = "ops") {
+  const jq = Bun.which("jq");
+  if (!jq) throw new Error("The published image smoke requires jq");
+  const shell = `
+    PATH=/nonexistent
+    seq() { echo 1; }
+    jq() { "$JQ" "$@"; }
+    docker() {
+      case "$1:$3" in
+        run:*) echo "$@" >&2 ;;
+        exec:bun) echo "$HEALTH" ;;
+      esac
+    }
+    source "$0"
+  `;
+  const result = Bun.spawnSync(["bash", "-c", shell, PUBLISHED, service, "image", COMMIT], {
+    env: { JQ: jq, HEALTH: JSON.stringify(health) },
+    stderr: "pipe",
+    timeout: 10_000,
+  });
+  if (!result.stderr || result.signalCode) throw new Error("Smoke harness did not finish");
+  return { status: result.exitCode, runs: result.stderr.toString() };
+}
+
+describe("published image smoke", () => {
+  it("disables transcript checks and isolates Ops state when starting the image", () => {
+    const { status, runs } = smoke({ ...OPS, loops: [OFF] });
+
+    expect(status).toBe(0);
+    expect(runs).toContain("--env TRANSCRIPT_CHECK_ENABLED=false");
+    expect(runs).toContain("--state-file /tmp/ops/loops.json");
+  });
+
+  const at = "2026-01-01T00:00:00Z";
+  it.each([
+    { enabled: true },
+    { mode: "dry-run" },
+    { scheduled: true },
+    { isRunning: true },
+    { lastStartedAt: at },
+    { lastRunAt: at },
+    { lastErrorAt: at },
+    { errorCount: 1 },
+  ])("rejects an additional job reporting %j", (change) => {
+    const extra = { ...OFF, name: "new-job", ...change };
+
+    expect(smoke({ ...OPS, loops: [OFF, extra] }).status).not.toBe(0);
+  });
+
+  it.each(Object.keys(OFF))("rejects a job missing %s", (field) => {
+    const incomplete = { ...OFF, [field]: undefined };
+
+    expect(smoke({ ...OPS, loops: [incomplete] }).status).not.toBe(0);
+  });
+
+  it.each([undefined, null, [], { job: OFF }, [{}]].map((loops) => ({ loops })))(
+    "rejects missing or malformed Ops data %j",
+    ({ loops }) => {
+      expect(smoke({ ...OPS, loops }).status).not.toBe(0);
+    }
+  );
+
+  it("accepts Reviewer without jobs", () => {
+    expect(smoke({ service: "minsky-reviewer", commit: COMMIT }, "reviewer").status).toBe(0);
+  });
+
+  it.each(["ops", "reviewer"])("checks the service and commit for %s", (service) => {
+    const health = { service: `minsky-${service}`, commit: COMMIT, loops: [OFF] };
+
+    expect(smoke({ ...health, service: "other" }, service).status).not.toBe(0);
+    expect(smoke({ ...health, commit: "wrong" }, service).status).not.toBe(0);
+  });
+});

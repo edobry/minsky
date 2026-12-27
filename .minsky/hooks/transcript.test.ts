@@ -5,6 +5,7 @@ import {
   extractAssistantText,
   extractToolUseNames,
   extractLastUserMessage,
+  findCreatedResourceIds,
   findRealPromptIndices,
   extractFinalTurn,
   resolveCompletedTurn,
@@ -135,6 +136,17 @@ describe("isRealUserPrompt", () => {
   test("assistant line is NOT a user prompt", () => {
     expect(isRealUserPrompt(assistantText("hi"))).toBe(false);
   });
+
+  // The type decides, not the role: some scripts hand over lines they parsed
+  // themselves, so the reader's own filter has not run on those.
+  test.each(["api-request-blob", "made-up-new-type"])(
+    "a line of type %s is NOT a prompt, although its role is user",
+    (type) => {
+      const line: TranscriptLine = { type, message: { role: "user", content: "do X" } };
+
+      expect(isRealUserPrompt(line)).toBe(false);
+    }
+  );
 
   // mt#2824: discovered while replaying the two originating silent-stretch
   // incident transcripts — this exact harness marker landed ~20ms before the
@@ -937,6 +949,95 @@ describe("parseTranscript", () => {
       "mcp__github__push_files",
     ]);
     expect(extractAssistantText(parsed)).toBe("mcp__minsky-server__tasks_get");
+  });
+
+  // Claude Code also writes copies of the messages it sends to the API, as lines of
+  // type `api-request-blob`. They hold a role and the full content, and no uuid or
+  // timestamp. Everything below is made up, in the shape of the real lines.
+  describe("copied request lines", () => {
+    const CREATE_TOOL = "mcp__minsky__tasks_create";
+    const callContent = [
+      { type: "text", text: "Filing it." },
+      { type: "tool_use", id: "call-1", name: CREATE_TOOL, input: { title: "made up" } },
+    ];
+    const resultContent = [
+      { type: "tool_result", tool_use_id: "call-1", content: '{"success":true,"taskId":"mt#1"}' },
+    ];
+
+    const typedPrompt: TranscriptLine = {
+      ...userPrompt("file a task for this"),
+      uuid: "typed-prompt",
+      timestamp: "2026-01-01T00:00:00.000Z",
+    };
+    const turn: TranscriptLine[] = [
+      { type: "assistant", message: { role: "assistant", content: callContent } },
+      { type: "user", message: { role: "user", content: resultContent } },
+      assistantText("Filed."),
+    ];
+
+    const requestCopy = (role: "user" | "assistant" | "system", content: unknown) => ({
+      type: "api-request-blob",
+      hash: "made-up-hash",
+      sessionId: "made-up-session",
+      message: { role, content },
+    });
+
+    const parseLines = (lines: unknown[]): TranscriptLine[] => {
+      const path = join(tmpDir, "transcript.jsonl");
+      writeFileSync(path, lines.map((line) => JSON.stringify(line)).join("\n"));
+      return parseTranscript(path);
+    };
+
+    const parseWithCopies = (): TranscriptLine[] =>
+      parseLines([
+        typedPrompt,
+        requestCopy("user", "file a task for this"),
+        requestCopy("system", [{ type: "text", text: "made-up system text" }]),
+        ...turn,
+        requestCopy("assistant", callContent),
+        requestCopy("user", [...resultContent, { type: "text", text: "made-up reminder" }]),
+        requestCopy("system", "made-up system text"),
+      ]);
+
+    test("only the typed prompt counts as a prompt", () => {
+      expect(findRealPromptIndices(parseWithCopies())).toEqual([0]);
+    });
+
+    test("the final turn starts right after the typed prompt and holds no copy", () => {
+      const { openingPrompt, turnLines } = extractFinalTurn(parseWithCopies());
+
+      expect(openingPrompt?.uuid).toBe("typed-prompt");
+      expect(turnLines).toEqual(turn);
+    });
+
+    test("tool calls and assistant text are counted once", () => {
+      const lines = parseWithCopies();
+
+      expect(extractToolUseNames(lines)).toEqual([CREATE_TOOL]);
+      expect(extractAssistantText(lines)).toBe("Filing it.\nFiled.");
+    });
+
+    test("a call's result is not joined to its own copy, so its JSON still parses", () => {
+      const created = findCreatedResourceIds(parseWithCopies(), CREATE_TOOL, "taskId");
+
+      // Strict: `toEqual` would let a second, id-less call pass.
+      expect(created.map((call) => call.createdId)).toStrictEqual(["mt#1"]);
+    });
+
+    test("a message on a line type nobody has seen before is ignored", () => {
+      const unknown = { type: "made-up-new-type", message: { role: "user", content: "not typed" } };
+
+      expect(parseLines([typedPrompt, unknown])).toEqual([typedPrompt]);
+    });
+
+    test("a line without a message is kept, whatever its type", () => {
+      const others = [
+        { type: "attachment", attachment: { type: "made_up" } },
+        { type: "response_item", payload: { type: "function_call", name: "made_up" } },
+      ];
+
+      expect(parseLines(others) as unknown[]).toEqual(others);
+    });
   });
 });
 /* eslint-enable custom/no-real-fs-in-tests */

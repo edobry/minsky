@@ -61,6 +61,10 @@ export const FRONTEND_SCOPE_ALLOWLIST: AllowlistEntry[] = [
     reason: "not project-attributable: fetches GET /api/health, daemon-level status.",
   },
   {
+    path: "components/SlowedJobsNotice.tsx",
+    reason: "not project-attributable: fetches GET /api/health, daemon-level status.",
+  },
+  {
     path: "lib/tasks-client.ts",
     reason:
       "scope decided by the caller: takes the `?project=` param from the count hooks, which read it via useProject().",
@@ -137,6 +141,11 @@ export const FRONTEND_SCOPE_ALLOWLIST: AllowlistEntry[] = [
   {
     path: "pages/ChangesetDetailPage.tsx",
     reason: "not project-attributable: single changeset detail by id, not a project-wide list.",
+  },
+  {
+    path: "pages/ConductorAllowance.tsx",
+    reason:
+      "Antigravity quota belongs to the signed-in host account across all projects. The owner-only POST accepts no project selector.",
   },
   {
     path: "pages/EmbeddingsPage.tsx",

@@ -24,6 +24,9 @@ import {
 import { FakeGitService } from "../git/fake-git-service";
 import { FakeSessionProvider } from "./fake-session-provider";
 import type { SessionRecord } from "./types";
+import { log } from "@minsky/shared/logger";
+import { Writable } from "stream";
+import { transports } from "winston";
 
 const SESSION_ID = "test-session-mt-2325";
 const WORKDIR = "/mock/session/workdir";
@@ -200,6 +203,55 @@ describe("updateSessionImpl — stash restore lifecycle (mt#2325)", () => {
     expect(result.stashRestore?.stashed).toBe(true);
     expect(result.stashRestore?.restored).toBe(true);
     expect(gitService.popStashCalls.length).toBe(1);
+  });
+});
+
+/** Run `action` and return the CLI text the logger emitted during it. */
+async function captureCliOutput(action: () => Promise<unknown>): Promise<string> {
+  let output = "";
+  const sink = new transports.Stream({
+    stream: new Writable({
+      write(chunk, _encoding, done) {
+        output += String(chunk);
+        done();
+      },
+    }),
+  });
+  log._internal.programLogger.add(sink);
+  try {
+    await action();
+  } finally {
+    log._internal.programLogger.remove(sink);
+  }
+  return output;
+}
+
+describe("updateSessionImpl — which restore warning is printed (mt#5745)", () => {
+  /** Update a dirty session whose pop fails, leaving `unmerged` as the unmerged paths. */
+  function warningAfterFailedPop(unmerged: string): Promise<string> {
+    const gitService = makeDirtyTreeGitService();
+    gitService.setPopStashErrors([new Error("pop failed")]);
+    gitService.setCommandResponse("--diff-filter=U", unmerged);
+    return captureCliOutput(() =>
+      updateSessionImpl(makeBaseParams(), {
+        gitService,
+        sessionDB: makeSessionDB(),
+        getCurrentSession: async () => undefined,
+      })
+    );
+  }
+
+  it("reports parked work, not a conflict, when no path is unmerged", async () => {
+    const output = await warningAfterFailedPop("");
+
+    expect(output).toContain("could NOT be restored and remain parked");
+    expect(output).not.toContain("CONFLICTED");
+  });
+
+  it("reports a conflict when a path is unmerged", async () => {
+    const output = await warningAfterFailedPop("src/a.ts");
+
+    expect(output).toContain("CONFLICTED on 1 file(s)");
   });
 });
 

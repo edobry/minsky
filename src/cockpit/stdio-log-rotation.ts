@@ -129,8 +129,6 @@ function copyTail(src: string, dest: string, srcSize: number, tailBytes: number)
   try {
     const destFd = fs.openSync(dest, "w");
     try {
-      // Uint8Array rather than Buffer.alloc: the project's TS Buffer stub
-      // (src/types/node.d.ts) only exposes Buffer.from.
       const chunk = new Uint8Array(1024 * 1024);
       let offset = srcSize - tailBytes;
       while (offset < srcSize) {

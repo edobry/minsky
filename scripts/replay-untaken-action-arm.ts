@@ -31,14 +31,14 @@
  * itself destined for a PR body (`claim-confidence.mdc`: enumerate the egress channels before
  * writing an "emits only aggregates" claim; stdout is the only one here — no network, no files).
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { parseTranscript, type TranscriptLine } from "../.minsky/hooks/transcript";
 import {
   detectStrandedTaskState,
   detectUntakenAction,
 } from "../.minsky/hooks/turn-end-untaken-action-scan";
-import type { TranscriptLine } from "../.claude/hooks/transcript";
 
 /**
  * Claude Code stores a project's transcripts under `~/.claude/projects/<cwd with / replaced by ->`.
@@ -63,20 +63,20 @@ if (!existsSync(PROJECT_DIR)) {
 }
 console.log(`transcript dir      : ${PROJECT_DIR}`);
 
-/** A real prompt, as opposed to the user-role line Claude Code records for a tool_result. */
+/** A real prompt, as opposed to the `user` line Claude Code records for a tool_result. */
 function isRealPrompt(line: TranscriptLine): boolean {
-  const msg = (line as { message?: { role?: string; content?: unknown } }).message;
-  if (!msg || msg.role !== "user") return false;
-  if (typeof msg.content === "string") return true;
-  if (!Array.isArray(msg.content)) return false;
-  return msg.content.every((b) => (b as { type?: string })?.type === "text");
+  if (line.type !== "user") return false;
+  const content = line.message?.content;
+  if (typeof content === "string") return true;
+  if (!Array.isArray(content)) return false;
+  return content.every((b) => (b as { type?: string })?.type === "text");
 }
 
 function assistantTextOf(lines: TranscriptLine[]): string {
   for (let i = lines.length - 1; i >= 0; i--) {
-    const msg = (lines[i] as { message?: { role?: string; content?: unknown } }).message;
-    if (!msg || msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
-    const text = msg.content
+    const content = lines[i]?.message?.content;
+    if (lines[i]?.type !== "assistant" || !Array.isArray(content)) continue;
+    const text = content
       .filter((b) => (b as { type?: string })?.type === "text")
       .map((b) => (b as { text?: string }).text ?? "")
       .join(" ");
@@ -95,15 +95,8 @@ const samples: string[] = [];
 for (const name of readdirSync(PROJECT_DIR)) {
   if (!name.endsWith(".jsonl")) continue;
   files++;
-  let lines: TranscriptLine[];
-  try {
-    lines = readFileSync(join(PROJECT_DIR, name), "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .map((l) => JSON.parse(l) as TranscriptLine);
-  } catch {
-    continue; // a partially-written transcript is not a measurement failure
-  }
+  // The guard's own reader: it skips a half-written line and the copies of API requests.
+  const lines = parseTranscript(join(PROJECT_DIR, name));
 
   // Split into turns at each real prompt; a turn is [prompt, ...everything up to the next prompt].
   let current: TranscriptLine[] = [];

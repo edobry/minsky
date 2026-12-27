@@ -65,6 +65,7 @@ function payload(over: Record<string, unknown> = {}) {
         state: "current",
         head: COMMIT,
         behindForMs: null,
+        waiting: null,
         restartExpectedWithinSeconds: 120,
         restartCommand: "the tray menu's Ops daemon → Restart",
       },
@@ -159,7 +160,7 @@ describe("OpsDaemonStatus", () => {
     await waitFor(() => expect(screen.getByTestId(`ops-loop-${ADOPTION}`)).toBeDefined());
     const row = screen.getByTestId(`ops-loop-${ADOPTION}`).textContent ?? "";
     expect(row).toContain("disabled");
-    expect(row).toContain("execute");
+    expect(row).toContain("live");
     expect(row).toContain("ran 3h ago");
     expect(row).toContain("failed 2h ago");
     expect(row).toContain("2 errors");
@@ -173,12 +174,24 @@ describe("OpsDaemonStatus", () => {
     expect(screen.getByTestId(`ops-loop-${ADOPTION}`).textContent).toContain("not run yet");
   });
 
-  test("a loop in execute mode is labelled execute", async () => {
-    renderCard(OpsDaemonStatus, ok(payload({ loops: [loop({ mode: "execute" })] })));
-    await waitFor(() => expect(screen.getByTestId(`ops-loop-${LIFECYCLE}`)).toBeDefined());
-    const row = screen.getByTestId(`ops-loop-${LIFECYCLE}`).textContent ?? "";
-    expect(row).toContain("execute");
-    expect(row).not.toContain("dry-run");
+  // "execute" is what a cockpit server from before the rename still sends.
+  for (const mode of ["live", "execute"]) {
+    test(`a loop whose mode is ${mode} is labelled live and stands out`, async () => {
+      renderCard(OpsDaemonStatus, ok(payload({ loops: [loop({ mode })] })));
+      await waitFor(() => expect(screen.getByTestId(`ops-loop-${LIFECYCLE}`)).toBeDefined());
+      const badge = screen.getByTestId(`ops-loop-mode-${LIFECYCLE}`);
+      expect(badge.textContent).toBe("live");
+      expect(badge.className).toContain("text-amber-500");
+    });
+  }
+
+  test("a dry-run loop's badge does not stand out, and an off loop has none", async () => {
+    const off = loop({ name: ADOPTION, enabled: false, mode: "off" });
+    renderCard(OpsDaemonStatus, ok(payload({ loops: [loop(), off] })));
+    await waitFor(() => expect(screen.getByTestId(`ops-loop-${ADOPTION}`)).toBeDefined());
+    expect(screen.getByTestId(`ops-loop-mode-${LIFECYCLE}`).className).not.toContain("amber");
+    expect(screen.queryByTestId(`ops-loop-mode-${ADOPTION}`)).toBeNull();
+    expect(screen.getByTestId(`ops-loop-${ADOPTION}`).textContent).toContain("disabled");
   });
 
   test("an erroring loop raises a banner naming it, and the card is not Healthy", async () => {

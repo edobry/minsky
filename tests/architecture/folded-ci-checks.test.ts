@@ -75,11 +75,14 @@ function runScript(script: string | undefined, env: Record<string, string>) {
 
 const BUNDLE = "bundle-boot-smoke.yml";
 const MIGRATE_CHECK = "cold-start-migrate";
+const START_POSTGRES = "Start Postgres with two empty databases";
 const BUNDLE_CHECKS = [
+  START_POSTGRES,
   BUNDLE_BOOT_SMOKE_CHECK_NAME,
   "cold-start-hooks",
   "cold-start-cockpit-web",
   MIGRATE_CHECK,
+  "disposer-registry",
   "npm-pack-install-smoke",
 ];
 
@@ -103,14 +106,90 @@ describe("check names that a merge depends on", () => {
     expect(job.if).toContain("always()");
   });
 
-  test("the cold-start-migrate job passes only when the migration check succeeded", () => {
+  test("cold-start-migrate requires both the migration and the disposer queries", () => {
     const report = jobNamed(BUNDLE, MIGRATE_CHECK).steps?.at(-1);
-    const exitCodeFor = (RESULT: string) => runScript(report?.run, { RESULT }).exitCode;
+    const exitCodeFor = (RESULT: string, DISPOSERS: string) =>
+      runScript(report?.run, { RESULT, DISPOSERS }).exitCode;
 
-    expect(exitCodeFor("success")).toBe(0);
+    expect(exitCodeFor("success", "success")).toBe(0);
     for (const result of ["failure", "skipped", "cancelled", ""]) {
-      expect({ result, exitCode: exitCodeFor(result) }).toEqual({ result, exitCode: 1 });
+      expect({ result, exitCode: exitCodeFor(result, "success") }).toEqual({ result, exitCode: 1 });
+      expect({ result, exitCode: exitCodeFor("success", result) }).toEqual({ result, exitCode: 1 });
     }
+  });
+});
+
+describe("bundle Postgres startup", () => {
+  const job = jobNamed(BUNDLE, BUNDLE_BOOT_SMOKE_CHECK_NAME);
+  const startup = stepsNamed(job, START_POSTGRES)[0];
+
+  // Descriptor 3 records only the fixture's operation counts. Make both
+  // Docker streams noisy so leaking either one fails the test.
+  const stubs = `
+    exec 3>&1 2>&1
+    PATH=/usr/bin:/bin
+    probes=0 sleeps=0 creates=0
+    trap 'printf "counts=%s,%s,%s\\n" "$probes" "$sleeps" "$creates" >&3' EXIT
+    sleep() {
+      [[ "$1" == 1 ]] || return 91
+      sleeps=$((sleeps + 1))
+    }
+    docker() {
+      printf '%s\\n' "$NOISE"
+      printf '%s\\n' "$NOISE" >&2
+      case "$1" in
+        run)
+          [[ " $* " == *" POSTGRES_DB=minsky_cold_start "* ]] || return 92
+          printf 'started\\n' >&3
+          if [[ "$FAULT" == transfer ]]; then
+            printf 'failed to copy: https://example.invalid/layer?signature=%s: EOF\\n' "$NOISE" >&2
+            return 125
+          fi
+          if [[ "$FAULT" == launch ]]; then
+            printf 'unexpected EOF: %s\\n' "$NOISE" >&2
+            return 125
+          fi
+          ;;
+        exec)
+          [[ "$2" == smoke-postgres ]] || return 93
+          case "$3" in
+            pg_isready)
+              [[ " $* " == *" -h 127.0.0.1 "* ]] || return 94
+              probes=$((probes + 1))
+              if [[ "$FAULT" == readiness || "$probes" == 1 ]]; then return 2; fi
+              ;;
+            createdb)
+              [[ "$6" == minsky_pack_smoke && "$probes" == 2 ]] || return 95
+              creates=$((creates + 1))
+              if [[ "$FAULT" == creation ]]; then return 17; fi
+              ;;
+            *) return 96 ;;
+          esac
+          ;;
+        *) return 97 ;;
+      esac
+      return 0
+    }
+  `;
+
+  test.each([
+    ["transfer", 125, "0,0,0", "Postgres image transfer interrupted (Docker exit 125)"],
+    ["launch", 125, "0,0,0", "Docker could not pull the image or start Postgres (exit 125)"],
+    ["readiness", 1, "60,60,0", "Postgres did not become ready within 60s"],
+    ["creation", 17, "2,1,1", "Could not create the second smoke database"],
+    ["success", 0, "2,1,1", ""],
+  ] as const)("reports %s without exposing Docker output", (fault, status, counts, reason) => {
+    if (!startup?.run) throw new Error("missing Postgres startup script");
+    const run = runScript(stubs + startup.run, {
+      FAULT: fault,
+      NOISE: "fixture-output",
+      SMOKE_PG_USER: "fixture-user",
+      SMOKE_PG_PASSWORD: "fixture-only",
+    });
+
+    expect(run.exitCode).toBe(status);
+    const expected = reason ? [`::error::${reason}`] : [];
+    expect(run.output.trim().split("\n")).toEqual(["started", ...expected, `counts=${counts}`]);
   });
 });
 
@@ -118,7 +197,7 @@ describe("the bundle checks", () => {
   const job = jobNamed(BUNDLE, BUNDLE_BOOT_SMOKE_CHECK_NAME);
   const checks = BUNDLE_CHECKS.flatMap((name) => stepsNamed(job, name));
 
-  test("each of the five checks has a step under its own name", () => {
+  test("startup and each bundle check have a step under their own names", () => {
     for (const name of BUNDLE_CHECKS) expect(stepsNamed(job, name).length).toBeGreaterThan(0);
   });
 
@@ -173,7 +252,62 @@ describe("the integration suites", () => {
       "Integration (credential-free)",
       "Integration (GitHub API, offline)",
       "Integration (Postgres)",
+      "Integration (unmerged-migration guard)",
     ]);
     for (const step of suites) expect(step.if).toContain(NOT_CANCELLED);
+  });
+});
+
+describe("the CI steps that run two suites side by side", () => {
+  // Stands in for `bun run <suite>`: prints a log that ends as a passing run
+  // does, and fails when the suite is named in FAILING.
+  const STUB = `
+    RUNNER_TEMP=$(mktemp -d)
+    trap 'rm -rf "$RUNNER_TEMP"' EXIT
+    bun() {
+      echo "log of $2"
+      echo " 0 fail"
+      if [[ " $FAILING " == *" $2 "* ]]; then return 3; fi
+    }
+  `;
+
+  const STEPS = [
+    ["test-suites", "Test hooks and Cockpit components", "test:hooks", "test:components"],
+    [
+      "test-forced-tz-part",
+      "Test main and hooks (forced TZ=Pacific/Kiritimati)",
+      "test:sharded",
+      "test:hooks",
+    ],
+  ] as const;
+
+  test.each(STEPS)("%s ends by naming each suite and its result", (job, name, first, second) => {
+    const script = stepsNamed(jobsOf("ci.yml")[job] ?? {}, name)[0]?.run;
+
+    for (const failing of [[], [first], [second], [first, second]] as string[][]) {
+      const run = runScript(`${STUB}\n${script}`, { FAILING: failing.join(" "), PART: "1/1" });
+      const lines = run.output.trim().split("\n");
+      const resultOf = (suite: string) =>
+        `${suite}: ${failing.includes(suite) ? "FAILED (exit 3)" : "passed"}`;
+
+      expect({ failing, exitCode: run.exitCode }).toEqual({
+        failing,
+        exitCode: failing.length > 0 ? 3 : 0,
+      });
+      expect(lines.slice(-2)).toEqual([resultOf(first), resultOf(second)]);
+      // Both logs are kept, whichever suite failed.
+      expect(lines).toContain(`log of ${first}`);
+      expect(lines).toContain(`log of ${second}`);
+    }
+  });
+});
+
+describe("the Docker suites", () => {
+  test("a failure fails the workflow, so the alert for a broken main sees it", () => {
+    const job = jobsOf("integration-tests.yml")["docker-suite"];
+
+    expect(job).toBeDefined();
+    expect(job).not.toHaveProperty("continue-on-error");
+    for (const step of job?.steps ?? []) expect(step).not.toHaveProperty("continue-on-error");
   });
 });

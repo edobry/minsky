@@ -63,7 +63,7 @@ import type { ToolHookInput } from "./types";
 import { describeProviderResolutionFailure, ensureHookDomainBootstrap } from "./domain-bootstrap";
 import type { SqlCapablePersistenceProvider } from "../../packages/domain/src/persistence/types";
 import { recordFireLogEntry } from "./fire-log";
-import { resolveMergeGateTaskId } from "./merge-gate-task-resolution";
+import { resolveMergeGateTaskId, taskIdForAdvice } from "./merge-gate-task-resolution";
 import { normalizeTaskId } from "./gate-walk-provenance";
 import { readdirSync, readFileSync } from "fs";
 import { join } from "path";
@@ -551,14 +551,14 @@ if (import.meta.main) {
   const startMs = Date.now();
   const input = await readInput<ToolHookInput>();
 
-  // Resolved for the merge surface only — three channels (tool_input.task, the
-  // cwd branch, a sessionId workspace), reusing the merge-gate resolver rather
+  // Resolved for the merge surface only — three channels (tool_input.task, a
+  // sessionId workspace, the cwd branch), reusing the merge-gate resolver rather
   // than re-deriving them.
   const mergeTaskId =
     input.tool_name === MERGE_TOOL
       ? (() => {
-          const r = resolveMergeGateTaskId(input);
-          return r.taskId ? normalizeTaskId(r.taskId) : null;
+          const named = taskIdForAdvice(resolveMergeGateTaskId(input));
+          return named ? normalizeTaskId(named) : null;
         })()
       : null;
 

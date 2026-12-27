@@ -22,18 +22,18 @@
  * Two data sources feed the same table:
  *  - No search query: `memories-list` (mt#4761) — full server-side sort,
  *    filter (type/scope/excludeSuperseded) and pagination.
- *  - A search query is active: `memories-search` (semantic when embeddings
- *    are healthy, lexical fallback otherwise — same degraded banner as
- *    before). Its results are NOT paginated server-side (a bounded batch),
+ *  - A search query is active: `memories-search` reports the backend and
+ *    any retrieval issue. Its results are a bounded batch without pagination,
  *    so sort is applied client-side over that batch — the mechanism differs
  *    from list mode, but the sortKey/sortDir/URL contract does not; a header
  *    click behaves identically in both modes from the operator's chair.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useQuery, keepPreviousData, type UseQueryResult } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
+import { isRowActivationClick, isRowActivationKey } from "../lib/row-events";
 import { TypeBadge } from "../components/MemoryTypeBadge";
 import type {
   MemoryRecord,
@@ -45,7 +45,7 @@ import type {
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { LinkifiedText } from "../components/LinkifiedText";
-import type { MemoriesSearchPayload } from "./MemorySearch";
+import { memorySearchNotice, type MemoriesSearchPayload } from "./MemorySearch";
 import { useProject } from "../lib/project-context";
 import { useListControls, readListControlsState, type SortDir } from "../lib/useListControls";
 import { SortIndicator } from "../components/SortIndicator";
@@ -165,7 +165,7 @@ const VISIBLE_TAG_SLOTS = 3;
  * second line of defense, so nothing here can bleed into the Created cell
  * immediately to its left again regardless of how long a tag's name is.
  */
-const TAGS_COLUMN_WIDTH_CLASS = "w-32 flex-shrink-0";
+const TAGS_COLUMN_WIDTH_CLASS = "[@container_(min-width:56rem)]:w-32 flex-shrink-0";
 
 function tagNamespace(tag: string): string | null {
   const idx = tag.indexOf(":");
@@ -331,15 +331,28 @@ interface SortColumn {
 }
 
 const SORT_COLUMNS: SortColumn[] = [
-  { key: "shortId", label: "ID", className: "w-16 flex-shrink-0" },
-  { key: "name", label: "Name", className: "flex-1 min-w-0" },
+  {
+    key: "shortId",
+    label: "ID",
+    className: "[@container_(min-width:56rem)]:w-16 [@container_(min-width:56rem)]:flex-shrink-0",
+  },
+  {
+    key: "name",
+    label: "Name",
+    className: "[@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:min-w-0",
+  },
   {
     key: "accessCount",
     label: "Accesses",
-    className: "w-20 flex-shrink-0 hidden md:block",
+    className: "[@container_(min-width:56rem)]:w-20 [@container_(min-width:56rem)]:flex-shrink-0",
     align: "right",
   },
-  { key: "created", label: "Created", className: "w-24 flex-shrink-0", align: "right" },
+  {
+    key: "created",
+    label: "Created",
+    className: "[@container_(min-width:56rem)]:w-24 [@container_(min-width:56rem)]:flex-shrink-0",
+    align: "right",
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -447,6 +460,15 @@ function buildSearchParams(
   const params: Record<string, string> = { q: state.filters.q.trim() };
   if (projectParam) params.project = projectParam.project;
   return params;
+}
+
+/**
+ * Keep the previous rows while a new sort, page or filter loads, but never
+ * another project's (mt#5937). Both list and search keys end with the project.
+ */
+function keepRowsOfProject(selectedSlug: string | null) {
+  return (rows: WidgetData | undefined, previous?: { queryKey: readonly unknown[] }) =>
+    previous?.queryKey.at(-1) === selectedSlug ? rows : undefined;
 }
 
 /** "51–100 of 1,326" (mt#4762 success criterion — true total, not a rendered-page count). */
@@ -856,7 +878,9 @@ function MemoriesTableHeader({
   onToggleAll: (checked: boolean) => void;
 }) {
   return (
-    <div className="flex items-center gap-3 py-1.5 mb-0.5 border-b border-border">
+    // A narrow list stacks each row, so there are no columns to label: the
+    // header is then a wrapping line of select-all and the sort controls.
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 mb-0.5 border-b border-border [@container_(min-width:56rem)]:flex-nowrap">
       <Checkbox
         checked={allOnPageSelected}
         onCheckedChange={(v) => onToggleAll(v === true)}
@@ -868,9 +892,9 @@ function MemoriesTableHeader({
           key={col.key}
           onClick={() => onSort(col.key)}
           className={cn(
-            "text-eyebrow font-mono uppercase text-muted-foreground hover:text-foreground transition-colors",
+            "py-1 text-eyebrow font-mono uppercase text-muted-foreground hover:text-foreground transition-colors [@container_(min-width:56rem)]:py-0",
             col.className,
-            col.align === "right" ? "text-right" : "text-left"
+            col.align === "right" ? "[@container_(min-width:56rem)]:text-right" : "text-left"
           )}
         >
           {col.label}
@@ -886,7 +910,7 @@ function MemoriesTableHeader({
       <span
         className={cn(
           TAGS_COLUMN_WIDTH_CLASS,
-          "hidden lg:block text-eyebrow font-mono uppercase text-muted-foreground text-right"
+          "hidden [@container_(min-width:56rem)]:block text-eyebrow font-mono uppercase text-muted-foreground text-right"
         )}
       >
         Tags
@@ -919,78 +943,99 @@ function MemoriesRowItem({
   const visibleTags = semanticTags.slice(0, VISIBLE_TAG_SLOTS);
   const overflow = row.tags.length - visibleTags.length;
   const displayName = formatMemoryDisplayName(row.name, row.tags);
+  const hasAccesses = row.accessCount !== undefined && row.accessCount > 0;
 
   return (
     <div
-      onClick={() => onRowClick(row.id)}
+      onClick={(e) => {
+        if (isRowActivationClick(e)) onRowClick(row.id);
+      }}
       onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onRowClick(row.id);
-        }
+        if (!isRowActivationKey(e)) return;
+        e.preventDefault();
+        onRowClick(row.id);
       }}
       role="button"
       tabIndex={0}
       aria-label={`View details for ${row.name}`}
       data-testid="memories-row"
-      className="flex items-center gap-3 py-1.5 border-b border-border/50 last:border-0 cursor-pointer hover:bg-muted/30 transition-colors rounded-sm"
+      // Below 56rem of list width the full name sits first with the details
+      // under it; wider, the wrappers dissolve into one line of columns.
+      className="flex items-start gap-3 py-1.5 border-b border-border/50 last:border-0 cursor-pointer hover:bg-muted/30 transition-colors rounded-sm [@container_(min-width:56rem)]:items-center"
     >
       <Checkbox
         checked={selected}
         onCheckedChange={(v) => onToggleSelected(row.id, v === true)}
         onClick={(e) => e.stopPropagation()}
         aria-label={`Select ${row.name}`}
-        className="flex-shrink-0"
+        className="mt-0.5 flex-shrink-0 [@container_(min-width:56rem)]:mt-0"
       />
-      <span className="w-16 flex-shrink-0 font-mono text-small text-foreground">
-        {row.shortId ?? "—"}
-      </span>
-      <div className="flex-1 min-w-0 flex items-center gap-2">
-        <RowTypeBadge type={row.type} />
-        <div className="min-w-0 flex-1">
-          <div className="text-body truncate" title={row.name}>
-            {displayName}
-          </div>
-          {row.description && (
-            <div className="text-small text-muted-foreground truncate" title={row.description}>
-              <LinkifiedText text={row.description} index={entityIndex} />
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 [@container_(min-width:56rem)]:contents">
+        <span className="flex-shrink-0 font-mono text-small text-foreground [@container_(min-width:56rem)]:w-16">
+          {row.shortId ?? "—"}
+        </span>
+        <div className="contents [@container_(min-width:56rem)]:flex [@container_(min-width:56rem)]:min-w-0 [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:items-center [@container_(min-width:56rem)]:gap-2">
+          <RowTypeBadge type={row.type} />
+          <div className="order-first min-w-0 basis-full [@container_(min-width:56rem)]:order-none [@container_(min-width:56rem)]:basis-auto [@container_(min-width:56rem)]:flex-1">
+            <div
+              className="text-body [overflow-wrap:anywhere] [@container_(min-width:56rem)]:truncate"
+              title={row.name}
+            >
+              {displayName}
             </div>
-          )}
+            {row.description && (
+              <div
+                className="text-small text-muted-foreground [overflow-wrap:anywhere] [@container_(max-width:55.99rem)]:line-clamp-2 [@container_(min-width:56rem)]:truncate"
+                title={row.description}
+              >
+                <LinkifiedText text={row.description} index={entityIndex} />
+              </div>
+            )}
+          </div>
         </div>
-      </div>
-      <span className="w-20 flex-shrink-0 text-right tabular-nums text-small text-muted-foreground hidden md:block">
-        {row.accessCount !== undefined && row.accessCount > 0 ? row.accessCount : "—"}
-      </span>
-      <span
-        data-col="created"
-        className="w-24 flex-shrink-0 text-right tabular-nums text-small text-muted-foreground"
-        title={absoluteIso(row.createdAt)}
-      >
-        {relativeTime(row.createdAt)}
-      </span>
-      <div
-        data-col="tags"
-        className={cn(
-          TAGS_COLUMN_WIDTH_CLASS,
-          "hidden lg:flex flex-wrap content-center justify-end gap-0.5 overflow-hidden"
-        )}
-      >
-        {visibleTags.map((tag) => (
-          <button
-            key={tag}
-            type="button"
-            title={tag}
-            aria-label={`Filter by ${tag}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onTagClick(tag);
-            }}
-            className="max-w-[64px] truncate px-1 py-0.5 rounded bg-muted text-muted-foreground text-[10px] whitespace-nowrap hover:bg-primary/20 hover:text-primary transition-colors"
-          >
-            {tag}
-          </button>
-        ))}
-        {overflow > 0 && <span className="text-muted-foreground text-[10px]">+{overflow}</span>}
+        {/* Stacked, the number needs its unit and a zero is left out; in
+            columns the header names it and an empty cell holds the width. */}
+        <span
+          className={cn(
+            "flex-shrink-0 tabular-nums text-small text-muted-foreground [@container_(min-width:56rem)]:w-20 [@container_(min-width:56rem)]:text-right",
+            !hasAccesses && "hidden [@container_(min-width:56rem)]:block"
+          )}
+        >
+          {hasAccesses ? row.accessCount : "—"}
+          {hasAccesses && <span className="[@container_(min-width:56rem)]:hidden"> accesses</span>}
+        </span>
+        <span
+          data-col="created"
+          className="flex-shrink-0 tabular-nums text-small text-muted-foreground [@container_(min-width:56rem)]:w-24 [@container_(min-width:56rem)]:text-right"
+          title={absoluteIso(row.createdAt)}
+        >
+          {relativeTime(row.createdAt)}
+        </span>
+        <div
+          data-col="tags"
+          className={cn(
+            TAGS_COLUMN_WIDTH_CLASS,
+            // Columns follow the list's width, as the header does; stacked, `lg` still decides.
+            "hidden lg:flex [@container_(min-width:56rem)]:flex flex-wrap content-center gap-0.5 overflow-hidden [@container_(min-width:56rem)]:justify-end"
+          )}
+        >
+          {visibleTags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              title={tag}
+              aria-label={`Filter by ${tag}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onTagClick(tag);
+              }}
+              className="max-w-[64px] truncate px-1 py-0.5 rounded bg-muted text-muted-foreground text-[10px] whitespace-nowrap hover:bg-primary/20 hover:text-primary transition-colors"
+            >
+              {tag}
+            </button>
+          ))}
+          {overflow > 0 && <span className="text-muted-foreground text-[10px]">+{overflow}</span>}
+        </div>
       </div>
     </div>
   );
@@ -1056,6 +1101,13 @@ function MemoriesListInner({
   // view the operator would want to bookmark or share (unlike every other
   // piece of state on this page, which round-trips through the URL).
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // It belongs to one project's rows (mt#5985). Cleared while rendering, not in
+  // an effect, so the bulk bar and its dialogs never see it beside another's.
+  const [selectionProject, setSelectionProject] = useState(selectedSlug);
+  if (selectionProject !== selectedSlug) {
+    setSelectionProject(selectedSlug);
+    setSelectedIds(new Set());
+  }
   const toggleSelected = (id: string, checked: boolean) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -1108,6 +1160,7 @@ function MemoriesListInner({
       urlState.filters.cold,
       urlState.filters.coldDays,
       urlState.filters.onlySuperseded,
+      // Last: keepRowsOfProject reads it from here.
       selectedSlug,
     ],
     queryFn: () => fetchWidgetData("memories-list", buildListParams(urlState, projectParam)),
@@ -1118,7 +1171,7 @@ function MemoriesListInner({
     // click would blank the table to "Loading…" while the new page fetches
     // (mt#4762 — caught by AT2's second click, which clicked a header
     // button that had just been unmounted by the loading flash).
-    placeholderData: keepPreviousData,
+    placeholderData: keepRowsOfProject(selectedSlug),
   });
 
   const searchQuery = useQuery<WidgetData, Error>({
@@ -1126,7 +1179,7 @@ function MemoriesListInner({
     queryFn: () => fetchWidgetData("memories-search", buildSearchParams(urlState, projectParam)),
     enabled: isSearching,
     staleTime: 20_000,
-    placeholderData: keepPreviousData,
+    placeholderData: keepRowsOfProject(selectedSlug),
   });
 
   const activeQuery: UseQueryResult<WidgetData, Error> = isSearching ? searchQuery : listQuery;
@@ -1193,30 +1246,32 @@ function MemoriesListInner({
   const searchPayload = isSearching
     ? (activeQuery.data.payload as MemoriesSearchPayload)
     : undefined;
-  const showDegradedBanner =
-    isSearching && searchPayload && (searchPayload.degraded || searchPayload.backend === "lexical");
+  const notice = memorySearchNotice(searchPayload);
 
   return (
     <>
       {toolbar}
-      {showDegradedBanner && (
-        <div className="rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-500 mb-2">
-          {searchPayload?.degraded
-            ? "Embeddings provider is degraded or unavailable. Showing lexical fallback results — semantic similarity unavailable."
-            : "Showing lexical search results. Semantic similarity unavailable."}
+      {(notice || searchPayload?.backend === "lexical") && (
+        <div
+          role="status"
+          className="rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-500 mb-2"
+        >
+          {notice ?? "Showing lexical search results. Semantic similarity unavailable."}
         </div>
       )}
       {selectedIds.size > 0 && (
         <BulkActionsBar selectedIds={[...selectedIds]} onClear={() => setSelectedIds(new Set())} />
       )}
       {controls.pageItems.length === 0 ? (
-        <p className="text-xs text-muted-foreground text-center py-8 px-4">
-          {isSearching
-            ? `No memories match "${urlState.filters.q}".`
-            : "No memories match the current filters."}
-        </p>
+        !notice && (
+          <p className="text-xs text-muted-foreground text-center py-8 px-4">
+            {isSearching
+              ? `No memories match "${urlState.filters.q}".`
+              : "No memories match the current filters."}
+          </p>
+        )
       ) : (
-        <div className="overflow-x-auto -mx-6 px-6">
+        <div className="overflow-x-auto -mx-6 px-6 [container-type:inline-size]">
           <MemoriesTableHeader
             sortKey={controls.sortKey}
             sortDir={controls.sortDir}

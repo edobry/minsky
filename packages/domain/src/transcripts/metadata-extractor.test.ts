@@ -252,6 +252,36 @@ describe("extractMetadata", () => {
 // ── extractMetadataFromJsonb ──────────────────────────────────────────────────
 
 describe("extractMetadataFromJsonb", () => {
+  test("ignores references sent by a peer as a user line, including connector delivery", () => {
+    const message = { content: "mt#10 and PR #15" };
+    expect(
+      extractMetadataFromJsonb([
+        { type: "user", origin: { kind: "peer" }, message },
+        { type: "user", origin: { kind: "peer" }, isCompactSummary: true, message },
+        {
+          type: "user",
+          origin: { kind: "human" },
+          fromConnector: true,
+          textNotTyped: true,
+          message,
+        },
+      ])
+    ).toEqual({ task_ids: [], pr_numbers: [] });
+  });
+
+  test("includes references queued by the operator and ignores peer prompts", () => {
+    const queued = (kind: string, prompt: unknown) => ({
+      type: "attachment",
+      attachment: { type: "queued_command", origin: { kind }, prompt },
+    });
+    const result = extractMetadataFromJsonb([
+      queued("human", [{ type: "text", text: "check mt#42 and PR #13" }]),
+      queued("peer", "mt#10 and PR #15"),
+    ]);
+
+    expect(result).toEqual({ task_ids: ["mt#42"], pr_numbers: [13] });
+  });
+
   test("returns empty metadata for null input", () => {
     const result = extractMetadataFromJsonb(null);
     expect(result).toEqual({ task_ids: [], pr_numbers: [] });

@@ -80,7 +80,7 @@ import { Command } from "commander";
 import { log } from "@minsky/shared/logger";
 import { exit } from "@minsky/shared/process";
 import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
-import { setupCommonCommandCustomizations, cliFactory } from "./adapters/cli/cli-command-factory";
+import { redactParserErrors } from "./adapters/shared/bridges/cli/parser-error-redaction";
 import { validateError } from "@minsky/domain/schemas/error";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import {
@@ -90,8 +90,16 @@ import {
 import {
   isMcpStartStdio,
   isCompletionInvocation,
+  isCapacityPaceInvocation,
+  isCapacityPlansInvocation,
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
+  isCapacityWaitInvocation,
+  isBehaviorsInvocation,
+  isCompileInvocation,
+  needsSharedCommands,
+  NON_INTERACTIVE_FLAG,
+  registrationCommand,
   isCockpitInvocation,
   isLongLivedServerInvocation,
 } from "./cli-discriminators";
@@ -106,7 +114,7 @@ export const cli = new Command("minsky")
   // hardcoded "1.0.0" until mt#3616; mt#233's bump automation writes package.json,
   // so this read makes `minsky --version` track releases with no further wiring.
   .version(packageJson.version)
-  .option("--non-interactive", "Disable interactive prompts, error on missing required parameters")
+  .option(NON_INTERACTIVE_FLAG, "Disable interactive prompts, error on missing required parameters")
   .hook("preAction", (thisCommand) => {
     const opts = thisCommand.opts();
     if (opts.nonInteractive) {
@@ -118,9 +126,15 @@ export const cli = new Command("minsky")
  * Create the CLI command structure
  */
 export async function createCli(container: AppContainerInterface): Promise<Command> {
-  // Make the container available to CLI command execution contexts (mt#761).
-  // Execute handlers access it via context.container.get("serviceName").
-  cliFactory.setContainer(container);
+  // Compile registers its own command below. Its shared counterpart is hidden from the
+  // CLI, so skip the factory and its category customizations along with the registry.
+  const requestedCommand = registrationCommand(process.argv.slice(2));
+  const sharedCli = needsSharedCommands(requestedCommand)
+    ? await import("./adapters/cli/cli-command-factory")
+    : undefined;
+
+  // Shared command handlers access services via context.container (mt#761).
+  sharedCli?.cliFactory.setContainer(container);
 
   // mt#4218: an embeddings degradation inside a CLI process was recorded
   // nowhere. `minsky tasks index-embeddings` and its siblings run real
@@ -133,8 +147,7 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
   // keeps a degradation during init itself recordable.
   registerEmbeddingsHealthEventEmitter(() => resolveContainerPersistence(container));
 
-  // Setup common command customizations with the CLI instance
-  setupCommonCommandCustomizations(cli);
+  sharedCli?.setupCommonCommandCustomizations(cli);
 
   // mt#3067: make stdout/stderr synchronous for one-shot commands.
   //
@@ -197,6 +210,32 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
       profileCheckpoint("preaction_skipped_for_capacity_promotion");
       return;
     }
+    if (isCapacityPlansInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_plans");
+      return;
+    }
+    if (isCapacityPaceInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_pace");
+      return;
+    }
+    // Many chats run this at once, for hours, and it must not open a database connection.
+    if (isCapacityWaitInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_wait");
+      return;
+    }
+
+    // Compiling reads and writes files only. The commit hook runs it, and a commit must not wait
+    // for the database or be refused because it is unreachable.
+    if (isCompileInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_compile");
+      return;
+    }
+
+    // The behaviors commands read files of the project only, as compile does.
+    if (isBehaviorsInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_behaviors");
+      return;
+    }
 
     // mt#2699: the cockpit is a standalone Express server with no tsyringe
     // container (createCockpitCommand discards the parameter; cockpit data
@@ -216,21 +255,19 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     log.debug("Container initialized (lazy, on first command)");
   });
 
-  // Register shared commands (session, tasks, git, rules, config, etc.)
-  profileCheckpoint("before_shared_commands_load");
-  const { registerAllSharedCommands } = await import("./adapters/shared/commands/index");
-  profileCheckpoint("shared_commands_module_loaded");
-  await registerAllSharedCommands(container);
-  profileCheckpoint("shared_commands_registered");
-
-  // Register all commands via CLI command factory (which applies customizations)
-  cliFactory.registerAllCommands(cli);
-  profileCheckpoint("cli_factory_registered");
+  if (sharedCli) {
+    profileCheckpoint("before_shared_commands_load");
+    const { registerAllSharedCommands } = await import("./adapters/shared/commands/index");
+    profileCheckpoint("shared_commands_module_loaded");
+    await registerAllSharedCommands(container);
+    profileCheckpoint("shared_commands_registered");
+    sharedCli.cliFactory.registerAllCommands(cli);
+    profileCheckpoint("cli_factory_registered");
+  }
 
   // Non-shared commands (context, mcp, github, lint, init, setup) pull in expensive
   // dependencies (~700ms total: AI tokenizer, MCP SDK, etc.). Only load when actually
   // invoked or when full help is requested.
-  const requestedCommand = process.argv[2];
   // `needsAll` means "the full command list must be registered before Commander parses".
   // That is true for help (it RENDERS the command list) and for a bare invocation (which
   // prints help). It is NOT true for --version (mt#3090): printing the version string needs
@@ -299,11 +336,13 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     const { createOpsCommand } = await import("./commands/ops/index");
     cli.addCommand(createOpsCommand(container));
   }
+  if (needsAll || requestedCommand === "behaviors") {
+    const { createBehaviorsCommand } = await import("./commands/behaviors/index");
+    cli.addCommand(createBehaviorsCommand());
+  }
 
-  // Set error handler
-  cli.configureOutput({
-    outputError: (str, write) => write(str),
-  });
+  // Set error handler: after every command is attached, so it reaches them all.
+  redactParserErrors(cli);
 
   // This allows this file to be imported without immediately running the CLI
   return cli;
@@ -326,8 +365,10 @@ async function main(): Promise<void> {
   await container.close();
 
   // Still need explicit exit until all resource leaks are fixed
-  // The improvements to workspace manager help, but there are other sources
-  exit(0);
+  // The improvements to workspace manager help, but there are other sources.
+  // A command that ended normally may still have set an exit code of its own: `capacity wait`
+  // tells its ends apart by it.
+  exit(typeof process.exitCode === "number" ? process.exitCode : 0);
 }
 
 // Run the CLI.

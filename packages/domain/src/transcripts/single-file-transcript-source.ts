@@ -10,11 +10,7 @@
  * O(all transcripts) — making `AgentTranscriptIngestService.ingestSession`
  * cheap enough to run on every append.
  *
- * The retention filter + JSONL parse are duplicated from
- * `claude-code-transcript-source.ts` intentionally: per that file's note,
- * `RETAINED_TYPES` is deliberately NOT a shared export (custom/no-domain-singleton),
- * and the legacy transcript-service keeps its own filter too. Consolidation of
- * the copies is tracked separately as mt#2042.
+ * Shares Claude Code retention and JSONL parsing with the discovery source.
  *
  * @see mt#2320 — cockpit-daemon transcript watcher (the consumer)
  * @see claude-code-transcript-source.ts — the discovery-based sibling
@@ -24,6 +20,7 @@
 import { promises as fs } from "fs";
 import { basename } from "path";
 
+import { isRetainedClaudeLine } from "./transcript-source";
 import type {
   AgentSessionId,
   DiscoveredSession,
@@ -31,38 +28,18 @@ import type {
   TimestampISO,
   TranscriptSource,
 } from "./transcript-source";
-import { safeReadFile } from "./safe-read-file";
+import { readJsonlLines, readJsonlObjects, type FilePosition } from "./jsonl-lines";
 import { parseJsonlLine } from "./transcript-line-fields";
 
 const HARNESS = "claude_code";
 const JSONL_EXT = ".jsonl";
+/** The first turn records the `cwd`, within the first few kilobytes of the file. */
+const CWD_CHUNK_BYTES = 64 * 1024;
 // Path-separator-agnostic so subagent transcripts classify correctly on Windows.
 const SUBAGENTS_SEGMENT_RE = /[\\/]subagents[\\/]/;
-/**
- * Mirrors `claude-code-transcript-source.ts`'s set — including
- * `queue-operation` (mt#3260); see that file for the verified shape and why
- * retaining it cannot pollute turn extraction. The two sets are deliberately
- * NOT hoisted into a shared export (`custom/no-domain-singleton`), so they must
- * be kept in sync by hand.
- */
-// mt#3836: kept in step with ClaudeCodeTranscriptSource's copy — `last-prompt`
-// is a SIDECAR type (`isSidecarLineType`), yielded for the divergence detector
-// and never stored. A source that withholds it silently starves that detector,
-// which is the defect this task fixes.
-const RETAINED_TYPES = new Set([
-  "user",
-  "assistant",
-  "attachment",
-  "system",
-  "queue-operation",
-  "last-prompt",
-]);
 
 export class SingleFileTranscriptSource implements TranscriptSource {
   readonly harness = HARNESS;
-
-  /** Memoized file contents — read once per instance (the source is constructed per event). */
-  private rawCache: string | null | undefined = undefined;
 
   constructor(private readonly jsonlPath: string) {}
 
@@ -100,23 +77,19 @@ export class SingleFileTranscriptSource implements TranscriptSource {
    * `agentSessionId` argument is ignored. See `TranscriptSource.readSessionRaw`
    * for why the unfiltered stream is the one `transcript_lines` captures from.
    */
-  async *readSessionRaw(
+  readSessionRaw(
     _agentSessionId: AgentSessionId,
-    _jsonlPath?: string
-  ): AsyncIterable<RawTurnLine> {
-    const raw = await this.readRaw();
-    if (raw === null) return;
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const parsed = parseJsonlLine(trimmed) as JsonlLine | null;
-      if (!parsed) continue;
-      yield parsed as RawTurnLine;
-    }
+    _jsonlPath?: string,
+    from?: FilePosition
+  ): AsyncIterable<RawTurnLine, FilePosition | undefined> {
+    return readJsonlObjects(this.jsonlPath, from) as AsyncGenerator<
+      RawTurnLine,
+      FilePosition | undefined
+    >;
   }
 
   isRetainedLine(line: RawTurnLine): boolean {
-    return typeof line.type === "string" && RETAINED_TYPES.has(line.type);
+    return isRetainedClaudeLine(line);
   }
 
   /** Reads the single configured file; the `agentSessionId` argument is ignored. */
@@ -137,16 +110,8 @@ export class SingleFileTranscriptSource implements TranscriptSource {
     return ts;
   }
 
-  private async readRaw(): Promise<string | null> {
-    if (this.rawCache !== undefined) return this.rawCache;
-    this.rawCache = await safeReadFile(this.jsonlPath);
-    return this.rawCache;
-  }
-
   private async recoverCwd(): Promise<string | undefined> {
-    const raw = await this.readRaw();
-    if (raw === null) return undefined;
-    for (const line of raw.split("\n")) {
+    for await (const line of readJsonlLines(this.jsonlPath, { chunkBytes: CWD_CHUNK_BYTES })) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       const parsed = parseJsonlLine(trimmed) as JsonlLine | null;

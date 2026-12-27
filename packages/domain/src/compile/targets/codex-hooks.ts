@@ -1,6 +1,8 @@
 /**
  * Codex Hooks Compile Target (mt#3854)
  *
+ * Two outputs: a copy of the hook scripts, and the list that says when Codex runs them.
+ *
  * Reads hook sources from `.minsky/hooks/*.ts` and emits `.codex/hooks/<name>.ts`,
  * identically to the `claude-hooks` target — same shebang, same generation
  * banner, same `.minsky/` provenance line, same 0o755. The shared machinery is
@@ -14,35 +16,156 @@
  * at all since 2026-07-29. Making it a compile output is what stops a harness
  * config fossilizing, and it is the whole reason this target exists.
  *
- * ## What this target does NOT emit, and why that matters
+ * ## The hook list
  *
- * It emits hook SOURCES only. It does not emit `.codex/hooks.json` — the
- * manifest that says which hook runs on which event with which matcher. That is
- * **mt#4431**, split out because it carries a design question this copy does
- * not: which Codex events reach which tools, verified against Codex's own
- * current documentation before any guard is claimed to run there. (An earlier
- * version of this comment stated that contract from memory; mt#4497 found it
- * stale, so it is not restated here.)
+ * The target also writes `.codex/hooks.json`, which says which script runs on
+ * which event, and `.codex/hooks.withheld.md`, which names every entry of
+ * Claude's list that is not in it. Both come from `./codex-hook-manifest`; the
+ * entries that are on are listed in `./codex-hook-policy`.
  *
- * So a fresh `.codex/hooks/**` is necessary and not sufficient: the scripts are
- * current, and what invokes them is mt#4431's question. Do not read this
- * target's success as "the guards now run under Codex."
+ * A written list is not a running one: Codex runs an entry only after the
+ * person has reviewed it there. `scripts/codex-hook-trust-status.ts` shows
+ * which entries are trusted.
  *
- * @see mt#3854 — this target
- * @see mt#4431 — the manifest, the event mapping, and the reachability question
+ * @see mt#3854 — the script copy
+ * @see mt#4431 — the hook list
+ * @see docs/architecture/hooks/codex-hook-list.md
  * @see ADR-016 — compile pipeline convergence (one pipeline, all targets)
  */
 
+import { join } from "path";
+import realFs from "fs/promises";
 import { makeHookCopyTarget } from "./hook-copy-target";
-import type { MinskyCompileTarget } from "../types";
+import { buildCodexHookManifest, type ClaudeHooksBlock } from "./codex-hook-manifest";
+import { readMonolithicOwnership } from "../monolithic-ownership";
+import type { MinskyCompileFsDeps, MinskyCompileTarget } from "../types";
+
+interface HookListOutput {
+  /** Absolute path and content of each file, or none when there is nothing to write. */
+  files: { path: string; content: string }[];
+  /** Lines for the compile output. */
+  report: string[];
+}
+
+const listPaths = (workspacePath: string) => ({
+  list: join(workspacePath, ".codex", "hooks.json"),
+  withheld: join(workspacePath, ".codex", "hooks.withheld.md"),
+});
+
+/**
+ * No list can be made. That is fine in a project that never had one; it is an error where an
+ * earlier compile left one, because Codex would go on running a list that nothing keeps right.
+ *
+ * It fails rather than deletes: removing the list switches every Codex check off.
+ */
+async function noList(
+  workspacePath: string,
+  fs: MinskyCompileFsDeps,
+  reason: string
+): Promise<HookListOutput> {
+  for (const path of Object.values(listPaths(workspacePath))) {
+    if ((await readMonolithicOwnership(path, fs)) === "generated") {
+      throw new Error(
+        `${path} was generated earlier and can no longer be made: ${reason}. Restore ` +
+          `.claude/settings.json, or delete the file if Codex should run no Minsky hooks here.`
+      );
+    }
+  }
+  return { files: [], report: [`Codex hook list: not written, ${reason}`] };
+}
+
+/** @throws when the list would silently lose a check, or lost its source */
+async function hookListOutput(
+  workspacePath: string,
+  fs: MinskyCompileFsDeps
+): Promise<HookListOutput> {
+  const settingsPath = join(workspacePath, ".claude", "settings.json");
+  let text: string;
+  try {
+    text = await fs.readFile(settingsPath, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw error;
+    return noList(workspacePath, fs, "there is no .claude/settings.json to make it from");
+  }
+
+  let settings: { hooks?: ClaudeHooksBlock };
+  try {
+    settings = JSON.parse(text);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Cannot parse ${settingsPath}: ${message}`, { cause: error });
+  }
+
+  const result = buildCodexHookManifest(settings.hooks ?? {});
+  if (result.kind === "none") return noList(workspacePath, fs, result.reason);
+  const paths = listPaths(workspacePath);
+  return {
+    files: [
+      { path: paths.list, content: result.json },
+      { path: paths.withheld, content: result.withheld },
+    ],
+    report: [
+      result.summary,
+      // The rejected events are in the summary's counts and in the second file; they are not news.
+      ...result.diagnostics
+        .filter((d) => d.kind !== "rejected-event")
+        .map((d) => `Codex hook list: ${d.text}`),
+    ],
+  };
+}
 
 /** Build the codex-hooks target. Factory pattern for test injection. */
 function makeCodexHooksTarget(): MinskyCompileTarget {
-  return makeHookCopyTarget({
+  const scripts = makeHookCopyTarget({
     id: "codex-hooks",
     displayName: "Codex Hooks",
     outputDirSegments: [".codex", "hooks"],
   });
+
+  return {
+    ...scripts,
+
+    async listOutputFiles(options, workspacePath, fsDeps) {
+      const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
+      const { files } = await hookListOutput(workspacePath, fs);
+      return [
+        ...(await scripts.listOutputFiles(options, workspacePath, fs)),
+        ...files.map((f) => f.path),
+      ];
+    },
+
+    async compile(options, workspacePath, fsDeps) {
+      const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
+      // Before the scripts are written, so a list that cannot be made leaves nothing half done.
+      const { files, report } = await hookListOutput(workspacePath, fs);
+      const result = await scripts.compile(options, workspacePath, fs);
+      const contentsByPath = new Map(result.contentsByPath);
+
+      for (const { path, content } of files) {
+        if (options.dryRun) {
+          contentsByPath.set(path, content);
+        } else {
+          await fs.mkdir(join(workspacePath, ".codex"), { recursive: true });
+          await fs.writeFile(path, content, "utf-8");
+        }
+      }
+
+      return {
+        ...result,
+        filesWritten: [...result.filesWritten, ...files.map((f) => f.path)],
+        skipReasons: [...(result.skipReasons ?? []), ...report],
+        ...(options.dryRun
+          ? {
+              contentsByPath,
+              content: [
+                result.content ?? "",
+                ...files.map(({ path, content }) => `// ${path}\n${content}`),
+              ].join("\n\n"),
+            }
+          : {}),
+      };
+    },
+  };
 }
 
 export const codexHooksTarget = makeCodexHooksTarget();

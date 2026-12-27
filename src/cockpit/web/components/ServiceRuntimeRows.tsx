@@ -19,7 +19,6 @@ type ReportedSchema =
 
 export interface ServiceRuntimePayload {
   reachability: {
-    bridge?: true;
     process: ReachabilityProbe;
     public: ReachabilityProbe | null;
   };
@@ -29,6 +28,7 @@ export interface ServiceRuntimePayload {
     state: "current" | "behind";
     head: string;
     behindForMs: number | null;
+    waiting: "request" | "running-work" | null;
     restartExpectedWithinSeconds: number | null;
     restartCommand: string | null;
   } | null;
@@ -42,6 +42,12 @@ export interface ServiceRuntimePayload {
 
 const SHORT_SHA_LENGTH = 7;
 
+/** What a behind service that is not yet expected to have restarted is waiting for. */
+const WAITING_TEXT = {
+  request: "waiting for a request to restart",
+  "running-work": "waiting for running work to finish",
+} as const;
+
 export function formatElapsed(ms: number): string {
   const sec = Math.floor(ms / 1000);
   if (sec < 60) return `${sec}s`;
@@ -50,13 +56,7 @@ export function formatElapsed(ms: number): string {
   return `${Math.floor(min / 60)}h`;
 }
 
-export function probeStatus(
-  probe: Pick<ReachabilityProbe, "ok" | "statusCode">,
-  bridge = false
-): string {
-  if (bridge && !probe.ok && probe.statusCode === 200) {
-    return "200 with an unexpected readiness response";
-  }
+export function probeStatus(probe: Pick<ReachabilityProbe, "ok" | "statusCode">): string {
   return probe.ok ? "200 OK" : String(probe.statusCode ?? "no response");
 }
 
@@ -69,14 +69,6 @@ export function probeStatus(
 export function describeUnreachable(runtime: ServiceRuntimePayload | null | undefined): string {
   if (!runtime) return "Service unreachable.";
   const { process: processProbe, public: publicProbe } = runtime.reachability;
-  if (runtime.reachability.bridge) {
-    if (!processProbe.ok) {
-      return `Bridge route unavailable. ${processProbe.url} returned ${probeStatus(processProbe, true)}. Check which listener answered.`;
-    }
-    if (publicProbe && !publicProbe.ok) {
-      return `Local bridge ready, public route unavailable. ${publicProbe.url} returned ${probeStatus(publicProbe, true)}. Check the tunnel and its destination.`;
-    }
-  }
   if (!processProbe.ok) {
     return `Process down: ${processProbe.url} returned ${probeStatus(processProbe)}.`;
   }
@@ -165,7 +157,7 @@ export function ServiceRuntimeRows({
             className={reachability.public.ok ? "text-emerald-500" : "text-destructive"}
             title={reachability.public.url}
           >
-            {probeStatus(reachability.public, reachability.bridge)}
+            {probeStatus(reachability.public)}
           </span>
         </Row>
       )}
@@ -189,6 +181,7 @@ export function ServiceRuntimeRows({
             <span className="text-amber-500" title={`checkout at ${checkout.head}`}>
               behind
               {checkout.behindForMs !== null ? ` for ${formatElapsed(checkout.behindForMs)}` : ""}
+              {checkout.waiting ? `, ${WAITING_TEXT[checkout.waiting]}` : ""}
             </span>
           )}
         </Row>

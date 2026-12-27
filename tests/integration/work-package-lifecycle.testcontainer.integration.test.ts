@@ -11,32 +11,12 @@
  * Gated like its siblings: RUN_INTEGRATION_TESTS=1 RUN_TESTCONTAINER_TESTS=1.
  */
 
-import { describe, test, expect, afterAll } from "bun:test";
-import { GenericContainer, type WaitStrategy } from "testcontainers";
+import { describe, test, expect, afterAll, beforeEach } from "bun:test";
+import { startPostgresContainer } from "./postgres-container";
 import postgres from "postgres";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { runWorkPackageLifecycleSweep } from "../../packages/domain/src/tasks/work-package-lifecycle-sweep";
 import { createTasksReleaseConversationCommand } from "../../src/adapters/shared/commands/tasks/work-package-lifecycle-commands";
-
-function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
-  let storedTimeoutMs: number | undefined;
-  const strategy: WaitStrategy = {
-    async waitUntilReady() {
-      // Intentionally empty — readiness is the SQL probe below.
-    },
-    withStartupTimeout(timeoutMs: number) {
-      storedTimeoutMs = timeoutMs;
-      return strategy;
-    },
-    isStartupTimeoutSet() {
-      return storedTimeoutMs !== undefined;
-    },
-    getStartupTimeout() {
-      return storedTimeoutMs ?? defaultTimeoutMs;
-    },
-  };
-  return strategy;
-}
 
 const POSTGRES_IMAGE = "postgres:16-alpine";
 const PROJECT_ID = "3ac3d147-2b6f-4cf9-a52a-2b6e32d3c5fe";
@@ -113,16 +93,14 @@ const DDL = `
 if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   process.stdout.write(`[mt5132/testcontainer] starting ${POSTGRES_IMAGE}\n`);
 
-  const container = await new GenericContainer(POSTGRES_IMAGE)
-    .withEnvironment({
+  const container = await startPostgresContainer({
+    image: POSTGRES_IMAGE,
+    environment: {
       POSTGRES_PASSWORD: "postgres",
       POSTGRES_USER: "postgres",
       POSTGRES_DB: "postgres",
-    })
-    .withExposedPorts(5432)
-    .withWaitStrategy(makeNoOpWaitStrategy(120_000))
-    .withStartupTimeout(120_000)
-    .start();
+    },
+  });
 
   const host = container.getHost();
   const port = container.getMappedPort(5432);
@@ -146,7 +124,10 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
       await new Promise((r) => setTimeout(r, 500));
     }
   }
-  if (!ready) throw new Error("postgres testcontainer never became ready");
+  if (!ready) {
+    await container.stop();
+    throw new Error("postgres testcontainer never became ready");
+  }
   process.stdout.write(`[mt5132/testcontainer] ready at ${host}:${port}\n`);
 
   const sql = postgres(connectionString, { max: 5, prepare: false });
@@ -157,7 +138,6 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   // A fixed clock; every age is anchored to it, never to the real clock.
   const NOW_MS = Date.UTC(2026, 8, 13, 12, 0, 0);
   const hoursAgo = (n: number) => new Date(NOW_MS - n * 3_600_000).toISOString();
-  await sql`insert into projects (id) values (${PROJECT_ID})`;
 
   const task = async (id: string, status: string, kind = "implementation") => {
     await sql`insert into tasks (id, status, title, kind, project_id) values (${id}, ${status}, ${id}, ${kind}, ${PROJECT_ID})`;
@@ -180,43 +160,53 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
       values ('task', ${subject}, ${actor}, ${conv}, ${at}, ${at})`;
   };
 
-  // Members
-  for (const [id, status] of [
-    ["mt#1", "DONE"],
-    ["mt#2", "CLOSED"],
-    ["mt#3", "DONE"],
-    ["mt#4", "DONE"],
-    ["mt#5", "DONE"],
-    ["mt#6", "READY"],
-    ["mt#7", "TODO"],
-    ["mt#8", "IN-PROGRESS"],
-    ["mt#9", "DONE"],
-  ] as const) {
-    await task(id, status);
-  }
+  /** Empty every table, then write the rows each test starts from. */
+  const resetAndSeed = async () => {
+    await sql`truncate projects, tasks, work_package_members, work_package_transfers,
+      presence_claims, system_events cascade`;
+    await sql`insert into projects (id) values (${PROJECT_ID})`;
 
-  // AT1: three-terminal → close; two-terminal-one-open → keep; zero members (AT5) → report.
-  await pkg("mt#100", "READY", ["mt#1", "mt#2", "mt#3"]);
-  await pkg("mt#101", "READY", ["mt#4", "mt#5", "mt#6"]);
-  await pkg("mt#102", "READY", []);
-  // Claimed and finished: close wins over release.
-  await pkg("mt#103", "IN-PROGRESS", ["mt#9"], { by: DEAD_PROC_ACTOR, at: hoursAgo(72) });
+    // Members
+    for (const [id, status] of [
+      ["mt#1", "DONE"],
+      ["mt#2", "CLOSED"],
+      ["mt#3", "DONE"],
+      ["mt#4", "DONE"],
+      ["mt#5", "DONE"],
+      ["mt#6", "READY"],
+      ["mt#7", "TODO"],
+      ["mt#8", "IN-PROGRESS"],
+      ["mt#9", "DONE"],
+    ] as const) {
+      await task(id, status);
+    }
 
-  // AT3 (staleness): stale claim + stale presence → release; fresh presence → keep;
-  // fresh claim + no presence → keep; conv-scoped matched through cc_conversation_id.
-  await pkg("mt#110", "IN-PROGRESS", ["mt#7"], { by: DEAD_PROC_ACTOR, at: hoursAgo(25) });
-  await presence(DEAD_PROC_ACTOR, null, "mt#7", hoursAgo(25));
-  await pkg("mt#111", "IN-PROGRESS", ["mt#7"], { by: PROC_ACTOR, at: hoursAgo(25) });
-  await presence(PROC_ACTOR, null, "mt#8", hoursAgo(1));
-  // Free-text claim (the shape `tasks.claim` accepts): no presence can match it, so age alone decides.
-  await pkg("mt#112", "IN-PROGRESS", ["mt#7"], { by: "conversation 01YT3free", at: hoursAgo(30) });
-  await pkg("mt#113", "IN-PROGRESS", ["mt#8"], { by: CONV_ACTOR_B, at: hoursAgo(30) });
-  // Presence for CONV_B was written under a DIFFERENT actor id (the proxy's), but stamps the conversation.
-  await presence("com.anthropic.claude-code:proc:otherproxy", CONV_B, "mt#8", hoursAgo(1));
+    // AT1: three-terminal → close; two-terminal-one-open → keep; zero members (AT5) → report.
+    await pkg("mt#100", "READY", ["mt#1", "mt#2", "mt#3"]);
+    await pkg("mt#101", "READY", ["mt#4", "mt#5", "mt#6"]);
+    await pkg("mt#102", "READY", []);
+    // Claimed and finished: close wins over release.
+    await pkg("mt#103", "IN-PROGRESS", ["mt#9"], { by: DEAD_PROC_ACTOR, at: hoursAgo(72) });
 
-  // AT2 (release-conversation): CONV_A holds one package; a proc claim sits beside it.
-  await pkg("mt#120", "IN-PROGRESS", ["mt#7"], { by: CONV_ACTOR_A, at: hoursAgo(1) });
-  await pkg("mt#121", "IN-PROGRESS", ["mt#8"], { by: PROC_ACTOR, at: hoursAgo(1) });
+    // AT3 (staleness): stale claim + stale presence → release; fresh presence → keep;
+    // fresh claim + no presence → keep; conv-scoped matched through cc_conversation_id.
+    await pkg("mt#110", "IN-PROGRESS", ["mt#7"], { by: DEAD_PROC_ACTOR, at: hoursAgo(25) });
+    await presence(DEAD_PROC_ACTOR, null, "mt#7", hoursAgo(25));
+    await pkg("mt#111", "IN-PROGRESS", ["mt#7"], { by: PROC_ACTOR, at: hoursAgo(25) });
+    await presence(PROC_ACTOR, null, "mt#8", hoursAgo(1));
+    // Free-text claim (the shape `tasks.claim` accepts): no presence can match it, so age alone decides.
+    await pkg("mt#112", "IN-PROGRESS", ["mt#7"], {
+      by: "conversation 01YT3free",
+      at: hoursAgo(30),
+    });
+    await pkg("mt#113", "IN-PROGRESS", ["mt#8"], { by: CONV_ACTOR_B, at: hoursAgo(30) });
+    // Presence for CONV_B was written under a DIFFERENT actor id (the proxy's), but stamps the conversation.
+    await presence("com.anthropic.claude-code:proc:otherproxy", CONV_B, "mt#8", hoursAgo(1));
+
+    // AT2 (release-conversation): CONV_A holds one package; a proc claim sits beside it.
+    await pkg("mt#120", "IN-PROGRESS", ["mt#7"], { by: CONV_ACTOR_A, at: hoursAgo(1) });
+    await pkg("mt#121", "IN-PROGRESS", ["mt#8"], { by: PROC_ACTOR, at: hoursAgo(1) });
+  };
 
   const statusOf = async (id: string): Promise<string> => {
     const [r] = await sql`select status from tasks where id = ${id}`;
@@ -253,6 +243,9 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   };
 
   describe("mt#5132 — work-package lifecycle sweep against a real Postgres", () => {
+    // Tests run in random order, so each one starts from the same rows.
+    beforeEach(resetAndSeed);
+
     afterAll(async () => {
       await sql.end().catch(() => {});
       await container.stop().catch(() => {});

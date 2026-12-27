@@ -169,32 +169,52 @@ const common = {
   MINSKY_PERSISTENCE_BACKEND: "postgres",
   ADOPTION_SWEEPER_ENABLED: "false",
 };
-test("Reviewer pins subscription auth, disables watchers and separates readiness from identity", () => {
+test("Reviewer pins subscription auth, runs the live jobs and separates readiness from identity", () => {
   const p = pod("reviewer");
   const [c] = p.containers;
   expect(c.command).toEqual(["bun", "run", "services/reviewer/src/server.ts"]);
   expect(c.ports).toEqual([{ containerPort: 3000 }]);
-  expect(p.terminationGracePeriodSeconds).toBe(300);
+  expect(p.terminationGracePeriodSeconds).toBe(2100);
   expect(c.readinessProbe.httpGet).toEqual({ path: "/ready", port: 3000 });
-  const keys = ["APP_ID", "INSTALLATION_ID", "PRIVATE_KEY", "WEBHOOK_SECRET"].map(
-    (s) => `MINSKY_REVIEWER_${s}`
-  );
+  const keys = [
+    ...["APP_ID", "INSTALLATION_ID", "PRIVATE_KEY", "WEBHOOK_SECRET"].map(
+      (s) => `MINSKY_REVIEWER_${s}`
+    ),
+    "REVIEWER_RETRIGGER_TOKEN",
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_CHAT_ID",
+  ];
   expect(env("reviewer")).toEqual({
     ...common,
     PORT: "3000",
     XDG_CONFIG_HOME: "/state",
     REVIEWER_PROVIDER: "openai",
     REVIEWER_OPENAI_AUTH: "subscription",
+    REVIEWER_MODEL: "gpt-6.2-sol",
+    // The lab has no claude program, so it reviews with ChatGPT alone.
     REVIEWER_ROUTE_BY_AUTHOR: "false",
-    SWEEPER_ENABLED: "false",
-    MERGE_STATE_SWEEPER_ENABLED: "false",
-    PR_WATCH_ENABLED: "false",
+    MINSKY_REVIEWER_TIER2_ENABLED: "true",
+    REVIEWER_CHUNK_CONCURRENCY: "5",
+    REVIEWER_SECOND_REVIEW: "false",
+    REVIEWER_COMPOSITION_CONVERGENCE_ENABLED: "true",
+    REVIEWER_STRUCTURAL_CLAIM_VERIFICATION_ENABLED: "true",
+    REVIEWER_EXPERIMENT_MODEL: "gpt-6.1-terra",
+    REVIEWER_INCREMENTAL_DIFF_ENABLED: "true",
+    REVIEWER_BOOT_RECOVERY_ENABLED: "true",
+    REVIEWER_WORKSPACE_CLEANUP: "false",
+    SWEEPER_ENABLED: "true",
+    MERGE_STATE_SWEEPER_ENABLED: "true",
+    PR_WATCH_ENABLED: "true",
+    ASKS_RECONCILE_ENABLED: "false",
+    FINDINGS_AGGREGATION_ENABLED: "false",
+    TIMEOUT_REGIME_WATCH_ENABLED: "false",
     REVIEWER_DRAIN_TIMEOUT_MS: "280000",
+    REVIEWER_STOP_LIMIT_SECONDS: "2080",
     [dbUrl]: ref("reviewer", dbUrl),
     ...Object.fromEntries(keys.map((key) => [key, ref("reviewer", key)])),
   });
 });
-test("Ops preserves due state on the private non-default path and enables only the shadow loop", () => {
+test("Ops preserves due state on the private non-default path and enables its two jobs", () => {
   const p = pod("ops");
   const [c] = p.containers;
   expect(c.command).toEqual([
@@ -223,8 +243,44 @@ test("Ops preserves due state on the private non-default path and enables only t
     TOIL_MINER_ENABLED: "false",
     REMAINDER_EXPIRY_ENABLED: "false",
     REMAINDER_EXPIRY_EXECUTE: "false",
+    TABLE_WRITES_ENABLED: "true",
+    TABLE_WRITES_EXECUTE: "true",
+    MINSKY_PROJECT: "edobry/minsky",
+    TRANSCRIPT_CHECK_ENABLED: "false",
   });
-  expect(c.readinessProbe.exec.command[2]).toContain("dry-run");
+});
+
+test("Ops is ready only with package-lifecycle in dry-run and table-writes live", () => {
+  const probe: string = pod("ops").containers[0].readinessProbe.exec.command[2];
+  const job = (name: string, mode: string, intervalMs: number) => ({
+    ...{ name, mode, intervalMs },
+    enabled: true,
+    scheduled: true,
+  });
+  const lifecycle = job("package-lifecycle", "dry-run", 900_000);
+  const writes = job("table-writes", "live", 86_400_000);
+  const off = { ...job("toil-miner", "off", 1), enabled: false, scheduled: false };
+  /** The probe as the pod runs it, against a health body of our own. */
+  const ready = (loops: unknown[]) => {
+    const body = { service: "minsky-ops", host: "minsky-ops-daemon", loops };
+    const fake = `globalThis.fetch=async()=>Response.json(${JSON.stringify(body)});\n`;
+    return (
+      Bun.spawnSync([process.execPath, "-e", fake + probe], { timeout: 10_000 }).exitCode === 0
+    );
+  };
+
+  expect(ready([lifecycle, writes, off])).toBe(true);
+  for (const loops of [
+    [lifecycle],
+    [writes],
+    [lifecycle, lifecycle],
+    [lifecycle, { ...writes, mode: "dry-run" }],
+    [{ ...lifecycle, mode: "live" }, writes],
+    [{ ...lifecycle, intervalMs: 60_000 }, writes],
+    [lifecycle, { ...writes, scheduled: false }],
+    [lifecycle, writes, job("toil-miner", "live", 1)],
+  ])
+    expect(ready(loops)).toBe(false);
 });
 for (const [name, port] of [
   ["reviewer", 3000],

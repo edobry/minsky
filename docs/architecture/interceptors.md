@@ -532,7 +532,7 @@ detection-vs-blocking mode for the same reason.
 - **ADR-031 / ADR-032** — detector lifecycle and threshold tuning; deliberately separate concerns.
 - **ADR-037** — principal-facing vocabulary control; coined vocabulary enters the corpus defined,
   at the authoring step, which is why every term above is defined in place.
-- **`docs/architecture/agent-guidance-mechanisms.md`** — the rules → skills → subagents → hooks
-  strength ordering. Interceptors are the fourth rung of that ordering, modelled properly.
+- **`docs/architecture/agent-guidance-mechanisms.md`** — how rules, skills, agent roles and
+  interceptors differ, and which one to use. Among the instructions there, only a guard can refuse.
 - **`hook-files.mdc` / `hook-observers.mdc`** — the operational index of what is currently
   registered, by name. This page is the model; those are the roster.

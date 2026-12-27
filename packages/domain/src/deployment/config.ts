@@ -11,10 +11,12 @@
 
 export {
   defineDeployment,
+  describeRollout,
   isPlatformName,
   selfRestartOverdueMinutes,
   type DeploymentConfig,
   type LocalDeploymentConfig,
+  type LocalRollout,
   type LocalSelfRestart,
   type LocalTargetConfig,
   type NotDeployedTargetConfig,

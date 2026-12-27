@@ -22,6 +22,7 @@
  */
 
 import "reflect-metadata";
+import { resolveProviderKey } from "@minsky/domain/ai/provider-connection";
 
 const args = process.argv.slice(2);
 const EXECUTE = args.includes("--execute");
@@ -74,7 +75,7 @@ async function main(): Promise<void> {
   const config = getConfiguration();
 
   // Env gate: skip cleanly rather than failing when there is no AI credential.
-  if (!config?.ai?.providers?.anthropic?.apiKey) {
+  if (!resolveProviderKey(config?.ai?.providers?.anthropic)) {
     emit("skip", {
       reason: "SKIP: no anthropic API key configured; cannot exercise the model call",
     });

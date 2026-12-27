@@ -73,18 +73,29 @@ export class TasksStatusCommand extends BaseTaskCommand<typeof tasksStatusParent
       .argument("<taskId>", "Task ID to set status for")
       .argument("[status]", "Status to set (will prompt if not provided)")
       .option("--json", "Output as JSON")
-      .action(async (taskId: string, status: string | undefined, options: { json?: boolean }) => {
-        const params = {
-          taskId,
-          status,
-          json: options.json,
-          repo: undefined,
-          workspace: undefined,
-          session: undefined,
-          backend: undefined,
-        };
-        await this.statusSetCommand.execute(params, {} as CommandExecutionContext);
-      });
+      .option(
+        "--accounting <entry...>",
+        'After a refusal: what became of the open boxes, e.g. "rest=delivered: <where>" or "a1b2=dropped: <why>"'
+      )
+      .action(
+        async (
+          taskId: string,
+          status: string | undefined,
+          options: { json?: boolean; accounting?: string[] }
+        ) => {
+          const params = {
+            taskId,
+            status,
+            json: options.json,
+            accounting: options.accounting,
+            repo: undefined,
+            workspace: undefined,
+            session: undefined,
+            backend: undefined,
+          };
+          await this.statusSetCommand.execute(params, {} as CommandExecutionContext);
+        }
+      );
 
     // Add subcommands to status command
     statusCmd.addCommand(getCmd);

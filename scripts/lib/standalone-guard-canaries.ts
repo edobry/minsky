@@ -70,6 +70,57 @@ export const STANDALONE_GUARD_CANARIES: StandaloneGuardCanary[] = [
     },
   },
   {
+    guardName: "pr-wait-by-timer",
+    effects: [advisoryEffect(), recorderEffect()],
+    expects: "calibration",
+    calibrationLog: "pr-wait-by-timer",
+    check: async () => {
+      const { run } = await import("../../.minsky/hooks/pr-wait-by-timer");
+      // A drive with a 5 second review timeout that ran out. No fs: every reader is injected.
+      const rows: unknown[] = [];
+      const told = run(
+        {
+          tool_name: "mcp__minsky__session_pr_drive",
+          tool_input: { reviewTimeoutSeconds: 5 },
+          tool_result: { success: true, state: "REVIEW_TIMEOUT" },
+          transcript_path: "/canary.jsonl",
+          session_id: "canary",
+        } as never,
+        {
+          env: {},
+          parseTranscriptFn: () => [],
+          candidatesFn: () => ["/canary.jsonl"],
+          readLogFn: () => undefined,
+          writeRecordFn: (row) => rows.push(row),
+        }
+      );
+      return told !== null && rows.length === 1;
+    },
+  },
+  {
+    // Injection observer: `warn` is the additionalContext-shaped expectation.
+    guardName: "new-repository-branch-protection",
+    effects: [advisoryEffect()],
+    expects: "warn",
+    check: async () => {
+      const { run, PROTECT_COMMAND } = await import(
+        "../../.minsky/hooks/new-repository-branch-protection"
+      );
+      // A GitHub MCP create call whose result names the new repository. Empty env so an
+      // override in the ambient environment cannot silence the canary. No fs, no network.
+      const told = run(
+        {
+          tool_name: "mcp__github__create_repository",
+          tool_input: { name: "canary" },
+          tool_response: { html_url: "https://github.com/canary-owner/canary" },
+          session_id: "canary",
+        } as never,
+        { env: {} }
+      );
+      return told !== null && told.includes(`${PROTECT_COMMAND} canary-owner/canary`);
+    },
+  },
+  {
     guardName: "block-git-gh-cli",
     effects: [enforcementEffect()],
     expects: "deny",
@@ -451,6 +502,98 @@ export const STANDALONE_GUARD_CANARIES: StandaloneGuardCanary[] = [
   // catch — the canary's job is to be RUN on a schedule against the shipped
   // tree (mt#4648), where the test suite is not.
   // -------------------------------------------------------------------------
+  {
+    guardName: "standing-goal",
+    effects: [
+      {
+        ...enforcementEffect(),
+        failurePolicy: { failurePolicy: "open", degradedPolicy: "open" },
+        rationale: "Uncertain delivery or an unreadable goal must always allow the start.",
+      },
+      advisoryEffect(),
+    ],
+    expects: "deny",
+    check: async () => {
+      // Use the native start, real adapter and decision, but no real conversation or database.
+      const { runStandingGoal } = await import("../../.minsky/hooks/standing-goal");
+      const { handleGoalCall } = await import(
+        "../../packages/domain/src/watch/standing-goals-call"
+      );
+      const { standstillKey } = await import(
+        "../../packages/domain/src/watch/standing-goals-notice"
+      );
+      const id = "mt#100";
+      const chat = "canary";
+      const conversationId = "11111111-1111-4111-8111-111111111111";
+      const since = Date.parse("2026-12-23T21:18:00Z");
+      const toldMs = Date.parse("2026-12-24T05:19:00Z");
+      const nowMs = toldMs + 1;
+      const key = standstillKey(id, since, conversationId);
+      const result = await runStandingGoal(
+        {
+          session_id: conversationId,
+          tool_name: "mcp__minsky__session_start",
+          hook_event_name: "PreToolUse",
+          tool_input: { task: "mt#101" },
+        },
+        {
+          index: async () =>
+            JSON.stringify({
+              lastLookMs: toldMs,
+              validUntilMs: nowMs,
+              marks: { [chat]: id },
+              signals: [{ app: "claude", conversationId, chat, goalId: id, key }],
+            }),
+          seen: async () => null,
+          remember: async () => {},
+          record: () => {},
+          problem: (reason) => {
+            throw new Error(reason);
+          },
+          check: (signal, call, at) =>
+            handleGoalCall(
+              signal,
+              call,
+              {
+                read: async () => ({
+                  goal: {
+                    id,
+                    title: chat,
+                    status: "TODO",
+                    chat,
+                    conversationId,
+                    chatRunning: true,
+                    createdMs: since,
+                    lastWorkMs: null,
+                    lastStepClosedMs: since,
+                    workerRunning: false,
+                    busyStretches: 3,
+                    steps: [],
+                    explained: new Map(),
+                  },
+                  record: {
+                    key,
+                    notice: { chat, stepIds: [] },
+                    toldMs,
+                    pickedUpMs: toldMs,
+                    receivedMs: toldMs,
+                    agent: `com.anthropic.claude-code:conv:${conversationId}`,
+                    rowId: "canary",
+                    body: "Standing still",
+                  },
+                }),
+                current: async () => true,
+                receipt: async () => false,
+                advance: async (_row, action) => action === "pause",
+              },
+              at
+            ),
+        },
+        nowMs
+      );
+      return result?.hookSpecificOutput?.permissionDecision === "deny";
+    },
+  },
   {
     guardName: "check-prompt-watermark",
     effects: [enforcementEffect()],

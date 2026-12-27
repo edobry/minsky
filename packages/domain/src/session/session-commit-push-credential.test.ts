@@ -186,7 +186,6 @@ describe("sessionCommit push credential surfacing", () => {
     const result = await sessionCommit(
       { session: "fallback-session", message: "test: fallback push", all: true },
       sessionProvider,
-      undefined,
       failingProvider
     );
 
@@ -228,7 +227,6 @@ describe("sessionCommit push credential surfacing", () => {
     const result = await sessionCommit(
       { session: "app-token-session", message: "test: app-token push", all: true },
       sessionProvider,
-      undefined,
       workingProvider
     );
 

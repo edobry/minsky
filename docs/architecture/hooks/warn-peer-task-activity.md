@@ -126,7 +126,7 @@ hook input's own `session_id` (the harness conversation uuid) and renders one of
 - `no writer id on this row` — a row written before the writer id was recorded, or from a CLI with
   no identity.
 
-The failure this guards against: a conversation dispatches a subagent, this advisory fires on a
+The failure this guards against (it happened once, and the claim had to be retracted): a conversation dispatches a subagent, this advisory fires on a
 `session.started` a few minutes later, and the reader attributes the session to the subagent when a
 different, principal-launched conversation started it. With the writer id on the row that reads as
 `ANOTHER conversation`, and the inference from timing is not needed. The cwd-based self-suppression

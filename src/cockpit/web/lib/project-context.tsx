@@ -18,6 +18,9 @@
  * strip's precedent, at the cost of not being independently shareable via a
  * URL (acceptable: the spec's persistence requirement is "survives
  * navigation," not "shareable via link").
+ *
+ * Storage is shared by every tab of the origin, so it only says what a tab
+ * starts with. While mounted, each tab asks for its own selection (mt#5937).
  */
 import {
   createContext,
@@ -25,6 +28,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -53,23 +57,43 @@ async function fetchProjects(): Promise<ProjectSummary[]> {
 // false-positives on the `*KEY = "<string>"` shape (mirrors lib/tabs.tsx).
 const STORAGE_KEY = "cockpit.project.v1"; // gitleaks:allow
 
-/**
- * Read the persisted project selection directly, bypassing React context.
- *
- * Exported (mt#4730) so `lib/api-client.ts`'s `apiFetch` can default-append
- * `?project=` to every request without needing a hook call — `apiFetch` is a
- * plain async function usable from non-component code (event handlers,
- * other lib modules), so it cannot call `useProject()` itself. This is the
- * SAME source of truth `ProjectProvider` reads on mount; the two never
- * diverge because there is only one persisted value.
- */
-export function loadPersistedSlug(): string | null {
+/** Read the persisted project selection, which a tab starts with. */
+function loadPersistedSlug(): string | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     return typeof raw === "string" && raw.trim() !== "" ? raw : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Store the selection. Failures are non-fatal (selection becomes
+ * session-ephemeral, matching lib/tabs.tsx's degradation posture).
+ */
+function persistSlug(slug: string | null): void {
+  try {
+    if (slug) {
+      localStorage.setItem(STORAGE_KEY, slug);
+    } else {
+      localStorage.removeItem(STORAGE_KEY);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/** The mounted provider's selection; `undefined` while none is mounted. */
+let tabSlug: string | null | undefined;
+
+/**
+ * The project this tab has selected, for code that cannot call a hook.
+ *
+ * `lib/api-client.ts`'s `apiFetch` default-appends it as `?project=` (mt#4730).
+ * With no `ProjectProvider` mounted there is only the persisted value.
+ */
+export function currentProjectSlug(): string | null {
+  return tabSlug === undefined ? loadPersistedSlug() : tabSlug;
 }
 
 /**
@@ -170,7 +194,19 @@ interface ProjectContextValue {
 const ProjectContext = createContext<ProjectContextValue | null>(null);
 
 export function ProjectProvider({ children }: { children: ReactNode }) {
-  const [selectedSlug, setSelectedSlugState] = useState<string | null>(loadPersistedSlug);
+  // Set while rendering, not in an effect: lists start their queries in their
+  // own effects, which React runs before this provider's (mt#5921).
+  const [selectedSlug, setSelectedSlugState] = useState<string | null>(
+    () => (tabSlug = loadPersistedSlug())
+  );
+  const selectedSlugRef = useRef(selectedSlug);
+
+  useEffect(() => {
+    tabSlug = selectedSlugRef.current;
+    return () => {
+      tabSlug = undefined;
+    };
+  }, []);
 
   const { data: projects, isLoading } = useQuery<ProjectSummary[], Error>({
     queryKey: ["projects"],
@@ -178,21 +214,16 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     staleTime: 5 * 60_000,
   });
 
-  // Persist on every change; storage failures are non-fatal (selection
-  // becomes session-ephemeral, matching lib/tabs.tsx's degradation posture).
-  useEffect(() => {
-    try {
-      if (selectedSlug) {
-        localStorage.setItem(STORAGE_KEY, selectedSlug);
-      } else {
-        localStorage.removeItem(STORAGE_KEY);
-      }
-    } catch {
-      /* ignore */
-    }
-  }, [selectedSlug]);
-
   const projectList = useMemo(() => projects ?? [], [projects]);
+
+  // Every change of selection goes through here, so that `apiFetch` has it
+  // before any list asks again (mt#5921).
+  const setSelectedSlug = useCallback((slug: string | null) => {
+    tabSlug = slug;
+    selectedSlugRef.current = slug;
+    persistSlug(slug);
+    setSelectedSlugState(slug);
+  }, []);
 
   // If the persisted slug no longer names a known project (e.g. it was
   // deleted, or this is a fresh workspace whose localStorage carries a
@@ -203,13 +234,9 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     if (isLoading || !selectedSlug) return;
     if (projectList.length === 0) return;
     if (!isKnownSlug(projectList, selectedSlug)) {
-      setSelectedSlugState(null);
+      setSelectedSlug(null);
     }
-  }, [isLoading, projectList, selectedSlug]);
-
-  const setSelectedSlug = useCallback((slug: string | null) => {
-    setSelectedSlugState(slug);
-  }, []);
+  }, [isLoading, projectList, selectedSlug, setSelectedSlug]);
 
   const queryParam = useMemo(() => deriveQueryParam(selectedSlug), [selectedSlug]);
 

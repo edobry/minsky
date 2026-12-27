@@ -177,4 +177,20 @@ describe("formatDriveMessage", () => {
     expect(msg).toContain("21 poll(s)");
     expect(msg).toContain("2026-07-07T00:00:00.000Z");
   });
+
+  test("a setup-phase timeout names the stalled lookup and does not report reviewer silence (mt#4021)", () => {
+    const msg = formatDriveMessage({
+      state: "REVIEW_TIMEOUT",
+      elapsedMs: 600_000,
+      pollCount: 0,
+      sinceUsed: "unresolved",
+      lastSeenReviews: [],
+      finalCheckPerformed: false,
+      reviewerCheckRunState: null,
+      setupStalledAt: "session-record",
+    });
+    expect(msg).toContain('the "session-record" lookup did not answer');
+    expect(msg).not.toContain("No matching review");
+    expect(msg).not.toContain("Final authoritative check");
+  });
 });

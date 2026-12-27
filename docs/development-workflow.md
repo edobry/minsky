@@ -100,24 +100,43 @@ is placed by cost, following common practice for large suites:
 
 - **Pre-commit** — fast static checks (format, type check, ESLint, secret scan,
   repo-integrity guards) plus the niche ESLint-rule tooling tests. No full suite.
+  The type check always covers the root and Cockpit web projects. It also covers
+  scripts, hooks (`.minsky/{hooks,skills,agents}`) or a package when the commit
+  stages a file of theirs. A change in `src/` that breaks a script or a hook is
+  not caught at commit time; CI catches it, as it does `services/`, `infra` and
+  `deploy`.
+  Each checker process first takes one of the places for type checks that the
+  whole machine shares, see "Type checks share the machine" below.
 - **Pre-push** (`.husky/pre-push` → `scripts/run-tests-gated.ts`) — the local test
   gate, run less often (before code is shared). Runs tests from the list CI runs
   (`scripts/run-tests-main.ts`) and judges the run **fail-closed** by its own report, so
   a run that ends early can never pass. Escape hatch: `MINSKY_SKIP_PREPUSH_TESTS=1` (CI stays the
   authoritative gate and cannot be skipped this way).
 
-  **Change-scoped.** The main suite is selected with bun's
-  `--changed=<merge-base with origin/main>` rather than run whole, so a push costs time
-  proportional to its diff. Selection is graph-derived — bun walks the import graph and
+  **Change-scoped, in two steps.** First, the main suite is selected with bun's
+  `--changed=<merge-base with origin/main>` rather than run whole. The time of this step grows
+  with the diff. Selection is graph-derived — bun walks the import graph and
   picks every test file transitively depending on a changed file, not just
-  filename-matched siblings. A one-file change typically runs in a couple of seconds
-  instead of minutes.
+  filename-matched siblings.
+
+  **Then the tests that look at whole folders.** No import leads from a new file to a test that
+  lists its folder: a new workflow file selected nothing, and the test that requires
+  `main-watch.yml` to name every workflow failed only in CI. So a second step runs every such
+  test that bun did not pick, for any change, by the rule of the quick check for pushes
+  (`runsAlways` in `scripts/merge-combination/selection.ts`). This step costs about the same for
+  every push, however small the diff. When the first step fails, the second is not run, and the
+  gate says so.
+
+  Its measured cost: the rule picked 75 of 1689 test files, which took 48 seconds together on a
+  busy Mac, so a typical push takes about that much longer. Over 50 commits of main the median
+  push went from 14.5 test files to 86.5. Running only the tests of the changed folder would have
+  made it 54, but 29 of the 75 do not say in their text which folder they read.
 
   Two properties worth knowing:
 
   - **It still fails closed.** A truncated run emits no completion summary and is
     rejected exactly as before; a selection that legitimately matches nothing prints
-    "No affected tests" and passes _explicitly_. Those are different code paths on
+    "No affected tests" and goes on to the folder tests _explicitly_. Those are different code paths on
     purpose — a gate that cannot fail is not a gate.
   - **Everything fails toward the full suite.** Three branches run unscoped: the merge base
     cannot be resolved (no upstream ref, shallow clone), the changed-file list cannot be
@@ -127,8 +146,9 @@ is placed by cost, following common practice for large suites:
   **Hooks tests are CI-only, and always have been.** `.minsky/hooks/**` is not in
   `run-tests-main.ts`'s `ROOTS`, so the pre-push gate has never run them — CI's
   `test:hooks` step is their gate. Change-scoping does not alter this, but it is worth
-  stating explicitly because bun's own discovery _also_ skips dot-directories, so a
-  hooks-only diff selects zero test files for a second, independent reason.
+  stating explicitly because bun's own discovery _also_ skips dot-directories, so bun's
+  selection picks no hooks test for a second, independent reason. A hooks-only push still runs
+  the second step: the main list's tests that look at whole folders.
 
 - **CI** (`.github/workflows/ci.yml`) — the authoritative full suite (main + hooks), with
   the same fail-closed gate.
@@ -247,6 +267,38 @@ bun run secrets:scan      # Check for secrets
 bun run test:watch        # Watch unit tests
 ```
 
+### Checking a native TypeScript upgrade
+
+Run this diagnostic when evaluating a new native TypeScript compiler. Use the first command
+for the installed binary or the second for a trusted candidate.
+
+```bash
+bun scripts/verify-incremental-typecheck.ts
+bun scripts/verify-incremental-typecheck.ts --compiler /path/to/native/tsc
+```
+
+The probe uses disposable projects and reserves a slot when local limits apply. Each starts clean,
+introduces a type error and repairs it. At every step the probe compares the exit code and
+complete compiler output from a fresh check, a separate empty cache and a reused cache.
+
+On 27 December 2026 UTC, both upstream reports were open. TypeScript labeled the
+[change in module resolution](https://github.com/microsoft/TypeScript/issues/65954) a bug
+and the [augmentation through a re-export](https://github.com/microsoft/TypeScript/issues/64386)
+“Needs Investigation”. Native TypeScript 7.1.2 missed the assignment error in both cases
+and when a package exchanged two export targets. It caught the errors in the direct
+import, direct augmentation and global declaration controls.
+
+| Exit | Meaning                                                                                        |
+| ---- | ---------------------------------------------------------------------------------------------- |
+| 0    | All cases agreed, including the expected errors and repairs.                                   |
+| 1    | A cached check disagreed with the fresh check. Keep incremental checking off.                  |
+| 2    | The probe could not establish a valid comparison. Check the compiler, fixture and diagnostics. |
+
+A zero exit is a reason to repeat the broader project and diagnostic comparisons on the
+candidate, including dependency and configuration changes, then measure the cost on real
+edits. It does not enable reuse. The probe is separate from normal edit, commit and CI
+checks. A prior clean run can still hide an error when an import changes meaning.
+
 ### Commit Workflow
 
 ```bash
@@ -341,7 +393,7 @@ bun run prettier --check "**/*.{ts,tsx,js,json,md}"
 
 #### Test Failures
 
-**Symptom**: Pre-push (or CI) fails at the test step (pre-push runs the tests the branch's diff selects)
+**Symptom**: Pre-push (or CI) fails at the test step (pre-push runs the tests the branch's diff selects, and the tests that look at whole folders)
 
 **Common Causes**:
 
@@ -411,7 +463,7 @@ gitleaks protect --staged --source .
 The pre-commit hooks are optimized for fast execution:
 
 - **Full unit suite deferred**: pre-commit runs no full unit suite; pre-push runs what the
-  branch's diff selects, and CI runs the main list whole
+  branch's diff selects and the tests that look at whole folders, and CI runs the main list whole
 - **Incremental linting**: Only staged files are linted
 - **Fast static checks**: type-check + lint + repo-integrity guards, not the ~4.3-min suite
 - **Smart caching**: Leverages Bun's caching capabilities
@@ -419,13 +471,145 @@ The pre-commit hooks are optimized for fast execution:
 **Typical execution times**:
 
 - Code formatting: < 1 second
-- TypeScript type check: a few seconds
+- TypeScript type check: a few seconds, plus up to two minutes of waiting for a
+  place when other workspaces check at the same time
 - ESLint validation: a few seconds
 - ESLint rule tests: < 1 second
 - Secret scanning: < 1 second
 - Full unit suite: NOT run here — pre-push runs a change-scoped selection, CI runs it whole
 
-**Total pre-commit time**: seconds, not minutes (the full suite no longer runs at commit time)
+**Total pre-commit time**: seconds, not minutes, on a machine that is otherwise
+idle (the full suite no longer runs at commit time). On a machine where many
+workspaces commit at once the type check can wait up to two minutes for a place.
+
+### Choosing the TypeScript compiler
+
+Run `bun install --frozen-lockfile` at the repository root. The root `typescript`
+dependency supplies the JavaScript API and `.bin/tsc` for tools on TypeScript 5.
+The private `packages/tsgo` workspace pins the stable native CLI separately.
+Check its version with `./node_modules/.bin/tsgo --version`.
+
+The package scripts, coverage check and merge checks use that local `tsgo` entry.
+Validation and pre-commit resolve the workspace's official launcher. They reuse
+a pass only with a recognized launcher and resolver and the same native binary.
+The edit and stop hooks run the installed platform binary directly. Local checks
+use two checker workers per process. The raw package scripts and CI keep the
+compiler defaults.
+
+### Type checks share the machine
+
+A type check takes 1 to 2 GB of memory. Edit and stop hooks, pre-commit and
+`validate typecheck` share two compiler places across local workspaces by
+default. A deadline or an unavailable folder can cause a check to run without
+a place. Direct `typecheck:*` scripts and CI (`CI=true` or `CI=1`) run outside
+this pool. Merge checks have their own limit because every merge waits for them.
+
+- **Local reuse.** Validation records successful root and Cockpit web checks in
+  `~/.local/state/minsky/typecheck-results`. It uses the native checker's list
+  of files and resolution trace. Validation and pre-commit can reuse those results
+  in the same checkout when the compiler, flags, project settings, installed
+  packages, module search paths and source inputs (including ignored files) match.
+  The checker must resolve the same interpreter throughout validation and reuse.
+  Validation launches the verified wrapper with the selected interpreter's
+  absolute path and keeps the environment intact. Reuse requires the pinned
+  wrapper and resolver with a native system, Homebrew, nvm or fnm installation.
+  For fnm the resolved binary must be under the account home's
+  `.local/share/fnm/node-versions/vX.Y.Z/installation/bin` directory.
+  After waiting for a machine place, validation rechecks the launcher and flags
+  immediately before starting the compiler. A change to the launcher, its execute
+  permission, the search path or the flags means a normal check with no saved result.
+  Shims and unrecognized layouts use the ordinary command. A missing `PATH`,
+  an empty or relative entry, or custom runtime or library loading turns off
+  reuse. A match needs no checker process or machine place. Changed
+  inputs, incomplete evidence, unsupported projects and unavailable storage
+  mean a full check.
+  Pre-commit never collects an inventory. On a miss it runs the ordinary command.
+  Other projects and CI run in full whenever selected.
+- **Waiting.** A check can first wait for another check of the same project to
+  finish and then, if it still needs to run, for a place on this machine. Both
+  waits share a single deadline across projects, 120 seconds from the start of
+  the commit step or 300 seconds from the start of validation. A check that still
+  has no place at the deadline runs anyway and says so. The hook reports waits
+  of a second or more, including waits that end in a reused pass. Validation sums
+  both waits in `waitedForPlaceMs` and lists projects that ran after a wait
+  timeout or an unavailable machine folder in `ranWithoutPlace`. The commit
+  hook's 60-second check limit starts after waiting.
+- **Edit and stop.** A proof hit uses no place. Stop shares one deadline between
+  both waits. Edit tries once for a free place. If the pool is full, edit runs
+  immediately without a place and can exceed the configured limit. This keeps
+  the 30-second harness window available for diagnostics across all edited roots.
+  The [hook log](architecture/hooks/typecheck-on-stop.md) records this fallback
+  and distinguishes machine waits from waits for a proof.
+- **The number of places.** The default is two. To change it for a machine, write
+  the number into the file `~/.local/state/minsky/machine-slots/typecheck/limit`
+  (`0` turns the limit off):
+
+  ```bash
+  mkdir -p ~/.local/state/minsky/machine-slots/typecheck
+  echo 3 > ~/.local/state/minsky/machine-slots/typecheck/limit
+  ```
+
+  The folder is under the home folder that the system's user database names, not
+  under `$HOME`, so a process with an isolated `HOME` shares the same places.
+
+- **A process that died** holds no place: the places are locks of the operating
+  system on the `place-<n>.db` files in that folder. The files can be deleted
+  while no check runs.
+- **`session commit`** allows its commit phase 12 minutes by default
+  (`commitTimeoutMs`), which includes the wait.
+
+### Full-workspace lint runs
+
+`minsky tools validate lint` (MCP `validate_lint`), `bun run lint`, `lint:strict` and
+`lint:fix` share one ESLint place across local workspaces. Type checks keep their
+own places. To set the number of lint jobs, use the same limit-file convention
+at `~/.local/state/minsky/machine-slots/lint/limit` (zero disables the limit).
+CI, staged-file hooks, merge checks and direct ESLint invocations are outside this pool.
+
+After 300 seconds waiting, or if the place files cannot be used, lint runs anyway.
+The scripts report this on stderr. Validation returns `waitedForPlaceMs` and, when
+applicable, `ranWithoutPlace`. A client with a shorter deadline may stop waiting
+before lint finishes.
+
+#### Reusing clean results locally
+
+`bun run lint`, `bun run lint:strict` and full-workspace validation use the
+checkout's own ESLint config and store results in `.cache/minsky-eslint/`.
+ESLint still discovers the files on each run. A hit requires the same path, text,
+rule and config sources, environment registry, installed tool dependencies,
+runtime and applicable Prettier and EditorConfig settings. Timestamps do not
+decide a hit.
+
+ESLint always rechecks active import rules, so removing a target or changing a
+package declaration can still produce an error in an unchanged file. A visible
+warning or error, an inline rule setting or an unrecognized directive also
+requires a fresh check.
+
+For a file that mentions `eslint`, the cache uses the comments ESLint parsed.
+If there are no directives or only supported disable and enable comments, a
+local check with verified formatting can reuse the full result. The snapshot
+keeps suppressed messages, locations, justifications, fixes and suggestions
+together. These can contain source text. The file is private to the local
+user, ignored by Git and excluded from the root Docker build context.
+
+During those checks, ESLint can reuse a clean `prettier/prettier` result on its
+own. All other rules still run. A formatter finding, even a suppressed one, must
+be recomputed with its location and fix. Explicit formatter rule options,
+executable Prettier configs and external formatter plugins require a fresh check.
+This cache is separate from the one used by `format:check`.
+
+A successful run replaces the snapshot atomically after checking the shared
+inputs and directory settings again. A concurrent write may cost a cache hit.
+An unreadable or damaged cache costs a fresh check.
+
+Run `bun run lint --no-cache` to bypass reuse. Delete `.cache/minsky-eslint/`
+to start cold. Local commands reject the native `--cache` flag because it can
+miss changes outside the file. CI keeps its own cache and invalidates files
+covered by import checks on every run. `lint:fix`, custom configs, subdirectories
+without this checkout's config and older checkouts use ordinary ESLint. When
+adding a rule that reads another file, include that input in
+`eslint-rules/lint-inputs.js` or
+exclude its scope from reuse in `eslint-rules/lint-cache.js`.
 
 ## Configuration Files
 

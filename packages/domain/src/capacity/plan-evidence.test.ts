@@ -202,3 +202,22 @@ describe("accountTimelines", () => {
     expect(placeInPlanTimeline(tls.get("b") as PlanTimeline, at(6)).plan).toBe("team");
   });
 });
+
+describe("an account on a tier we do not map", () => {
+  test("repeated `other` readings are one run, apart from the named plans around it", () => {
+    const at4 = (i: number) => at(i * 10);
+    const tl = planTimeline(
+      (["pro", "other", "other", "other", "max"] as const).map((planType, i) => ({
+        at: at4(i),
+        planType,
+      }))
+    );
+    expect(tl.runs).toEqual([0, 1, 1, 1, 2]);
+    const key = (i: number) => placeInPlanTimeline(tl, at4(i)).key;
+    expect(key(1)).toBe(key(3));
+    expect(placeInPlanTimeline(tl, at(25)).key).toBe(key(1));
+    expect(placeInPlanTimeline(tl, at4(2)).plan).toBeNull();
+    expect(key(0)).not.toBe(key(1));
+    expect(key(4)).not.toBe(key(3));
+  });
+});

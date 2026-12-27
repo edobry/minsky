@@ -47,12 +47,27 @@ describe("buildFailureDetail", () => {
 });
 
 describe("buildPersistableOutcomes", () => {
+  // The history answers "did the guard still fire"; a cleanup problem fails the run instead.
+  test("a canary whose cleanup failed is recorded as the pass or fail of its guard", () => {
+    const [outcome] = buildPersistableOutcomes({
+      total: 1,
+      passed: 1,
+      failed: 0,
+      missing: 0,
+      cleanupFailed: 1,
+      allPassed: false,
+      results: [makeResult({ cleanupError: "cannot remove the marker" })],
+    });
+    expect(outcome).toMatchObject({ passed: true, failureDetail: null });
+  });
+
   test("drops guards with no declared canary (passed === undefined) — AT2", () => {
     const report: CanaryReport = {
       total: 2,
       passed: 1,
       failed: 0,
       missing: 1,
+      cleanupFailed: 0,
       allPassed: true,
       results: [
         makeResult({ guardName: "has-canary", passed: true }),
@@ -69,6 +84,7 @@ describe("buildPersistableOutcomes", () => {
       passed: 1,
       failed: 1,
       missing: 0,
+      cleanupFailed: 0,
       allPassed: false,
       results: [
         makeResult({ guardName: "guard-pass", source: "registry", expects: "deny", passed: true }),
@@ -106,6 +122,7 @@ describe("buildPersistableOutcomes", () => {
       passed: 0,
       failed: 0,
       missing: 0,
+      cleanupFailed: 0,
       allPassed: true,
       results: [],
     };

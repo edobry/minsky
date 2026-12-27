@@ -13,6 +13,7 @@ import {
   type CommandSuggestion,
   type ContextInfo,
 } from "./message-templates";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 /**
  * Enhanced error message for session PR branch restriction
@@ -28,7 +29,9 @@ export function createSessionPrBranchErrorMessage(
   const suggestions: CommandSuggestion[] = [
     {
       description: "Switch to your session branch",
-      command: switchTarget ? `git switch ${switchTarget}` : "git switch <session-branch>",
+      command: switchTarget
+        ? `git switch ${safeShellQuote(switchTarget)}`
+        : "git switch <session-branch>",
       emoji: ErrorEmojis.NEXT_STEP,
     },
     {
@@ -262,7 +265,8 @@ export function createMergeConflictErrorMessage(
   conflictingFiles: string[],
   conflictTypes: { [file: string]: "modify/modify" | "add/add" | "delete/modify" | "other" },
   workdir?: string,
-  context?: ContextInfo[]
+  context?: ContextInfo[],
+  recoveryCommands?: string[]
 ): string {
   const fileList = conflictingFiles
     .map((file) => {
@@ -291,7 +295,9 @@ export function createMergeConflictErrorMessage(
     {
       description: "Edit conflicts in first file",
       command:
-        conflictingFiles.length > 0 ? `code ${conflictingFiles[0]}` : "code <conflicted-file>",
+        conflictingFiles.length > 0
+          ? `code ${safeShellQuote(conflictingFiles[0] ?? "")}`
+          : "code <conflicted-file>",
       emoji: ErrorEmojis.FILE,
     },
     {
@@ -340,7 +346,7 @@ export function createMergeConflictErrorMessage(
       {
         title: "Resolution steps:",
         emoji: ErrorEmojis.SUGGESTION,
-        content: formatCommandSuggestions(suggestions),
+        content: recoveryCommands?.join("\n") ?? formatCommandSuggestions(suggestions),
       },
     ],
   };

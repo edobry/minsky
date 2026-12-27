@@ -31,7 +31,7 @@ create, mutate, or run anything inside a local session workspace.
 **Local-only** (require `git` and/or a session workspace — these fail on hosted):
 
 - All `git.*` commands (`git_log`, `git_commit`, `git_push`, `git_clone`,
-  `git_diff`, `git_status`, `git_stash*`, `git_merge`, `git_rebase`,
+  `git_diff`, `git_status`, `git_stash*`, `git_merge`,
   `git_checkout`, `git_pull`, `git_blame`, `git_search`, `git_restore`,
   `git_reset`, `git_conflicts`). Hosted has no `git` binary and no local repo.
 - Session creation / mutation / execution: `session_start`, `session_commit`,
@@ -44,13 +44,29 @@ create, mutate, or run anything inside a local session workspace.
   `ENOENT` (the workspace doesn't exist) rather than the documented capability
   error — extending the documented error to that path is not handled yet.
 
+**Local-only for another reason** (needs a program the hosted image does not have):
+
+- `principal_compose` starts the `claude` CLI, which the hosted image does not install. The
+  hosted server still lists the tool, because the capability guard described below covers only
+  `git.*` and session commands. A call there is not rejected with the capability error; it
+  answers `composed: false` with the reason `could-not-start`. See
+  `docs/architecture/principal-compose.md`.
+
 **Hosted-OK** (DB- or GitHub-API-served reads; no workspace access):
 
 - `session_get`, `session_list`, `session_dir`, `session_search`,
   `session_inspect`
 - `session_pr_list`, `session_pr_get`, `session_pr_checks`
 - All non-session, non-git metadata/config/task tools (`tasks_*`, `config_*`,
-  `rules_*`, `memory_*`, etc.)
+  `rules_*`, `memory_*`, etc.), except `principal_compose` (above)
+
+### Git attribution in `session_commit` responses
+
+MCP clients may store tool results in conversation history. To keep Git author details out
+of the response metadata, `session_commit` now omits `authorName` and `authorEmail`.
+If your client used those fields, use the returned `commitHash` to look up the author in
+the same Git repository. Git history and the author shown by `minsky session commit`
+are unchanged. Commit messages and other free text can still contain names or addresses.
 
 ## How the boundary is enforced
 
@@ -92,22 +108,22 @@ unrelated mechanisms and fail in different places, so they are documented separa
 With `.mcp.json` pointing at `minsky mcp shim` (ADR-038), a local
 connection is not client-to-server — it is client → shim → daemon. **The shim is
 one-directional**: it reads a line from stdin, POSTs it, and writes the responses back.
-It opens no GET/SSE stream and holds no correlation table, and it reads the response
-body with a fully-buffering `await response.text()`. So a **server-initiated request**
-has no path back to the client, and one sent inside the response stream cannot surface
-until that stream closes — which cannot happen until the request is answered.
+It opens no GET/SSE stream and holds no correlation table. So a **server-initiated
+request** outside a running call has no path to the client.
 
-The consequence, if the declaration is forwarded verbatim: the daemon believes the
-client can service a request that structurally cannot arrive, and the call hangs. That
-is not hypothetical — every `direction.decide` ask was routed to the MCP elicitation
-transport and blocked the calling agent for minutes.
+When the declaration was forwarded verbatim, the shim also read the whole response before
+forwarding any of it, so a request sent inside the response stream could not surface until
+that stream closed, which could not happen until the request was answered. Every
+`direction.decide` ask was routed to the MCP elicitation transport and blocked the calling
+agent for minutes. The shim now forwards each message as it arrives, so such a request
+reaches the client. Whether its answer finds the way back is not tested.
 
 So `src/mcp/shim/capabilities.ts` **removes `elicitation` from the declared set as the
 `initialize` frame crosses the shim.** The principle is that a capability declaration
 describes a CONNECTION, not a client program: the MCP spec's normative sentence is
 "Clients that support elicitation MUST declare the `elicitation` capability during
 initialization", and its model has a client and a server on one wire with no
-intermediary. Through this connection, elicitation genuinely is not supported.
+intermediary. Through this connection, elicitation is not supported.
 
 Two things worth knowing when reading that file:
 
@@ -116,9 +132,9 @@ Two things worth knowing when reading that file:
   nothing in this repo calls them, so removing them would change what a connection
   reports without fixing anything. The admission test is "server-initiated **and**
   actually called here."
-- **It is not a verdict against elicitation.** If the shim ever carries server-initiated
-  requests (a GET/SSE stream plus request correlation), deleting the transform restores
-  the capability with no other change.
+- **It is not a verdict against elicitation.** Once the shim is shown to carry
+  server-initiated requests and their answers, deleting the transform restores the
+  capability with no other change.
 
 Routing consequence for asks: with elicitation undeclared, the ADR-008 router falls
 through to the static kind→transport binding, so `direction.decide` goes to the

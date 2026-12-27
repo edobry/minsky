@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { installResult } from "./pack-install";
+import { installResult, missingPackMembers } from "./pack-install";
 
 const TIMEOUT_MS = 300_000;
 const PRIVATE_OUTPUT = "private fixture value";
@@ -61,5 +61,31 @@ describe("tarball install result", () => {
     const result = installResult({ ...output, status: 0, signal: null }, TIMEOUT_MS);
 
     expect(result).toEqual({ ok: true, detail: "installed" });
+  });
+});
+
+describe("required files of a packed tarball", () => {
+  const listing =
+    "package/package.json\npackage/dist/minsky.js\npackage/dist/skills/corpus/plan-task/SKILL.md\n";
+
+  test("a listing that holds every required path has none missing", () => {
+    expect(
+      missingPackMembers(listing, ["dist/minsky.js", "dist/skills/corpus/plan-task/SKILL.md"])
+    ).toEqual([]);
+  });
+
+  test("a required path the tarball does not hold is named", () => {
+    expect(
+      missingPackMembers(listing, [
+        "dist/minsky.js",
+        "dist/skills/corpus/implement-task/references/after-pr.md",
+      ])
+    ).toEqual(["dist/skills/corpus/implement-task/references/after-pr.md"]);
+  });
+
+  test("a path that is only the beginning of a member does not count as present", () => {
+    expect(missingPackMembers(listing, ["dist/skills/corpus/plan-task"])).toEqual([
+      "dist/skills/corpus/plan-task",
+    ]);
   });
 });

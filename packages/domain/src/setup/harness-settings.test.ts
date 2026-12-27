@@ -220,8 +220,45 @@ describe("applyClaudeCodeSettings", () => {
     expect(mockFs.files.has(SETTINGS_PATH)).toBe(true);
   });
 
-  test("handles corrupted settings.json gracefully by treating it as empty", async () => {
-    mockFs.files.set(SETTINGS_PATH, "{ this is not json }");
+  for (const [name, content] of [
+    ["cannot be parsed", '{ "permissions": { "deny": ["Read"] },, }'],
+    ["holds no object", '["permissions"]'],
+  ] as const) {
+    test(`leaves a settings.json that ${name} as it is, and says why`, async () => {
+      mockFs.files.set(SETTINGS_PATH, content);
+      mockFs.directories.add(CLAUDE_DIR);
+
+      const result = await applyClaudeCodeSettings(
+        { homeDir: TEST_HOME, checkExists: claudeInstalled },
+        mockFs
+      );
+
+      expect(mockFs.files.get(SETTINGS_PATH)).toBe(content);
+      expect(result.status).toBe("unreadable");
+      expect(result.problem).toBeDefined();
+      expect(result.problem).not.toContain("permissions");
+    });
+  }
+
+  test("reports a settings.json that cannot be read, and writes nothing", async () => {
+    mockFs.files.set(SETTINGS_PATH, "{}");
+    mockFs.directories.add(CLAUDE_DIR);
+    mockFs.readFile = async () => {
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    };
+
+    const result = await applyClaudeCodeSettings(
+      { homeDir: TEST_HOME, checkExists: claudeInstalled },
+      mockFs
+    );
+
+    expect(result.status).toBe("unreadable");
+    expect(result.problem).toContain("EACCES");
+    expect(mockFs.files.get(SETTINGS_PATH)).toBe("{}");
+  });
+
+  test("fills an empty settings.json", async () => {
+    mockFs.files.set(SETTINGS_PATH, "\n");
     mockFs.directories.add(CLAUDE_DIR);
 
     const result = await applyClaudeCodeSettings(
@@ -230,7 +267,6 @@ describe("applyClaudeCodeSettings", () => {
     );
 
     expect(result.status).toBe("applied");
-    expect(result.changes).toHaveLength(2);
   });
 });
 

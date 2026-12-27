@@ -12,6 +12,7 @@ import {
 import { log } from "@minsky/shared/logger";
 import { readTextFile } from "@minsky/shared/fs";
 import { isAbsolute, relative, resolve as resolvePath } from "path";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 export interface SessionPrDependencies {
   sessionDB: SessionProviderInterface;
@@ -75,6 +76,8 @@ export async function sessionPr(
   options?: {
     interface?: "cli" | "mcp";
     workingDirectory?: string;
+    /** Fires when the caller gives up; the update's push is then stopped (mt#3881). */
+    callSignal?: AbortSignal;
   }
 ): Promise<SessionPrResult> {
   const { session, task, repo, title, body, bodyPath, debug } = params;
@@ -135,7 +138,7 @@ export async function sessionPr(
           ? sessionRecord.branch || resolvedContext.sessionId
           : `pr/${sessionRecord.branch || resolvedContext.sessionId}`;
 
-      await gitService.execInRepository(workdir, `git branch -D ${branchToDelete}`);
+      await gitService.execInRepository(workdir, `git branch -D ${safeShellQuote(branchToDelete)}`);
       log.debug(`Deleted existing PR branch ${branchToDelete} to force recreation`);
     } catch (error) {
       log.debug(`Could not delete existing PR branch: ${error}`);
@@ -216,6 +219,7 @@ export async function sessionPr(
       draftReason: params.draftReason,
       debug,
       noStatusUpdate: params.noStatusUpdate,
+      pushTimeoutMs: params.pushTimeoutMs,
     },
     {
       sessionDB,

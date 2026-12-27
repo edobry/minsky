@@ -128,8 +128,35 @@ The seam split is implemented as follows:
   turns (reusing `extractTurns`) and upserts text/metadata columns and never COMPUTES an embedding: `embedding` is omitted from the insert
   values, a new row starts with NULL, and on conflict the existing vector is preserved when
   `user_text`/`assistant_text` are unchanged and nulled when either changes (see Consequences).
-  `extractTurnsForAllTranscripts(db)` is the historical reconciliation. The ingest service calls
-  `writeTurnsForTranscript` on the capture path (over the full merged transcript).
+  `extractTurnsForAllTranscripts(db)` is the historical reconciliation. The capture path goes over
+  the full merged transcript only at times; see the next note.
+- **Capture extracts from the end of a chat (added 2026-12-22).** Going over the whole chat for every
+  new line made the cost of a line grow with the length of the chat. The cockpit watcher keeps the
+  last lines of each chat in memory (`turn-tail.ts`), extracts the turns that a new line can still
+  change, and writes only those (`writeTailTurns`). It first compares the stored turns with the ones
+  the kept lines give. When they differ, when nothing is kept yet, or when the launch of a worker
+  becomes known, it goes over the whole chat (`writeStoredTurnsForIngest`). Every process without
+  a watcher always does.
+  - **Implementation note (2026-12-25).** File ingest commits turns first, then runs one tool-call
+    projection pass for the whole chat or the changed tail. That pass holds the conversation lock
+    while reading, comparing and writing calls. Savepoints isolate failed batches, so the turns
+    and successful batches remain and the next ingest retries unfinished work.
+    Standalone `writeStoredTurns` instead refreshes calls in the turn
+    transaction, including on a paged rebuild. Projection failure rolls back that rebuild. Partial
+    turn writes still report their errors and skip standalone projection.
+  - **Implementation note (2026-12-25).** After a restart the watcher and its sweep still scan
+    the file for forks. They can now rebuild the ending from the last 20 captured lines when
+    those match the file and contain a clear turn boundary. An uncertain ending still requires
+    the full pass. The sweep captures changes before draining transcript appends for chats
+    without cached endings. The next sweep first drains any appends left by an interrupted one.
+- **The stored transcript follows later (added 2026-12-22).** Postgres writes the whole JSONB value
+  again for each append. A new line is therefore stored in `transcript_lines` and in its turn at once,
+  and appended to `agent_transcripts.transcript` after a minute without another line, or after five
+  minutes (`stored-transcript.ts`). While lines wait, `ingested_at` is earlier than
+  `last_ingested_jsonl_timestamp`; every writer of the two columns keeps to that. Code that needs the
+  newest lines from the transcript calls `appendWaitingLines` first. Code that writes turns from it
+  uses the same locked append, read and write sequence in both stored-turn entry points.
+  Using an older transcript would delete the newest turns.
 - **Embedding half — `PerTurnEmbeddingPipeline` is now vector-only.** Its `PipelineRunResult` fields
   changed from transcript-centric (`transcriptsScanned/Processed/Skipped/Errored`, `turnsWritten`) to
   turn-centric: `turnsScanned`, `turnsEmbedded`, `turnsErrored`, `embeddingCallsMade` (now counted **per
@@ -235,6 +262,28 @@ to prevent. `ExtractAllTurnsResult` aggregates `orphansDeleted` across the sweep
 — the sweep, `transcripts index-embeddings --session`, and the ingest service — derive their
 verdict from the shared `classifyWriteOutcome` rather than restating its conditions, which is how
 a restated copy can fall out of step with a newly-added error condition.
+
+## Implementation note (2026-12-25) — explicitly supplied Codex parts
+
+The delayed append described above still applies to Claude Code. When a caller explicitly
+supplies ordered Codex parts, `ingestCodexConversation` commits the projected lines, readable
+transcript, turns and tool-call projection together through `writeStoredTurns`. A projection
+failure rolls back the entire save. Each append supplies the whole history
+again so the writer can check the stored prefix. This entry starts no background collection.
+
+## Implementation note (2026-12-25) — explicitly supplied Antigravity steps
+
+For app and CLI histories, `ingestAntigravityConversation` takes the complete ordered step
+sequence on every call. It checks the stored transcript and capture prefix, then commits
+new captures, the transcript, turns and tool index in one transaction. A concurrent claim
+on a new ordinal or a failed projection rolls back the append. An identical replay writes
+nothing. That check describes the rows observed under the advisory lock. Writers outside
+the lock can still change them after the check.
+
+Only string user and planner prose enters turn text search. Planner tool names are indexed
+separately. Human attribution requires both a human origin annotation and separate caller
+attestation of the full step key. `USER_EXPLICIT` alone leaves the origin unknown. These
+are conventions for supplied data. This entry starts no collection.
 
 ## Cross-references
 

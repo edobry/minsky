@@ -292,6 +292,22 @@ describe("describeOpsLoops", () => {
     });
   });
 
+  test("modes pass through, the older build's execute reads as live, others as null", () => {
+    const modes = ["off", "dry-run", "live", "execute", "shadow"];
+    const rows = describeOpsLoops(
+      opsBody(modes.map((mode) => loop({ name: mode, mode }))),
+      started,
+      NOW
+    );
+    expect(rows?.map((row) => [row.name, row.mode])).toEqual([
+      ["off", "off"],
+      ["dry-run", "dry-run"],
+      ["live", "live"],
+      ["execute", "live"],
+      ["shadow", null],
+    ]);
+  });
+
   test("a daemon build that reports no mode yields a null mode", () => {
     const { mode: _mode, ...withoutMode } = loop();
     const rows = describeOpsLoops(opsBody([withoutMode]), started, NOW);

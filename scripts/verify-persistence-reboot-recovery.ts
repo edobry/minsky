@@ -37,9 +37,7 @@
  *   bun scripts/verify-persistence-reboot-recovery.ts --daemon   # a real `mcp start --http` daemon
  */
 import "reflect-metadata";
-import { mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
+import { createIsolatedServices, MINSKY_CLI } from "../src/utils/test-utils/isolated-services";
 import type { Socket, TCPSocketListener } from "bun";
 import { sleep } from "@minsky/shared/sleep";
 import { safeTruncate } from "../src/utils/safe-truncate";
@@ -56,6 +54,8 @@ const OUTAGE_MS = Number(process.env.OUTAGE_SECONDS ?? "75") * 1_000;
 const CALL_INTERVAL_MS = 1_000;
 const AUTO_MIGRATE_VAR = "MINSKY_AUTO_MIGRATE";
 const CONFIGURED_WORDING = "Postgres IS configured";
+/** Reads the database and nothing else. The memory commands also need a key for a paid provider. */
+const DATABASE_TOOL = "asks_list";
 
 /** A failed check. Thrown, not exited on, so every `finally` below still runs. */
 class CheckFailed extends Error {}
@@ -298,9 +298,9 @@ interface StatusReading {
  * directory whose discovery record names the daemon this script started, and
  * read its `state:` and `db:` lines.
  */
-async function readMcpStatus(stateDir: string): Promise<StatusReading> {
-  const proc = Bun.spawn(["bun", "run", "src/cli.ts", "mcp", "status"], {
-    env: { ...process.env, MINSKY_STATE_DIR: stateDir },
+async function readMcpStatus(place: { cwd: string; env: Record<string, string> }) {
+  const proc = Bun.spawn(["bun", MINSKY_CLI, "mcp", "status"], {
+    ...place,
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -312,7 +312,7 @@ async function readMcpStatus(stateDir: string): Promise<StatusReading> {
   const raw = `${out}${err}`;
   const field = (name: string): string | null =>
     raw.match(new RegExp(`^${name}:\\s*(\\S+)`, "m"))?.[1] ?? null;
-  return { state: field("state"), db: field("db"), raw };
+  return { state: field("state"), db: field("db"), raw } satisfies StatusReading;
 }
 
 async function callToolText(
@@ -354,30 +354,26 @@ async function runDaemonMode(target: Target): Promise<void> {
   // Both the daemon and the status reader use this directory, so nothing the
   // test daemon writes at startup (discovery, daemon state) lands in the
   // operator's real state directory.
-  const stateDir = mkdtempSync(join(tmpdir(), "mt5324-state-"));
-  const childEnv: Record<string, string | undefined> = {
-    ...process.env,
-    MINSKY_STATE_DIR: stateDir,
+  const services = createIsolatedServices();
+  const stateDir = services.stateDir();
+  const place = services.place({
+    MINSKY_PERSISTENCE_BACKEND: "postgres",
     MINSKY_PERSISTENCE_POSTGRES_URL: target.proxiedDsn,
     MINSKY_MCP_AUTH_TOKEN: token,
-  };
-  delete childEnv[AUTO_MIGRATE_VAR];
+  });
+  // `forge_ci_run_list` looks for a GitHub remote before it asks the database.
+  services.makeProject();
+  Bun.spawnSync(
+    ["git", "remote", "add", "origin", "https://github.com/made-up/project.git"],
+    place
+  );
 
   let daemon: ReturnType<typeof Bun.spawn> | null = null;
   let forwarder: TCPSocketListener<ProxyData> | null = null;
   try {
     daemon = Bun.spawn(
-      [
-        "bun",
-        "run",
-        "src/cli.ts",
-        "mcp",
-        "start",
-        "--http",
-        "--host=127.0.0.1",
-        `--port=${httpPort}`,
-      ],
-      { env: childEnv, stdout: "ignore", stderr: "ignore" }
+      ["bun", MINSKY_CLI, "mcp", "start", "--http", "--host=127.0.0.1", `--port=${httpPort}`],
+      { ...place, stdout: "ignore", stderr: "ignore" }
     );
     writeDiscoveryRecord(
       { host: "127.0.0.1", port: httpPort, pid: daemon.pid, startedAt: new Date().toISOString() },
@@ -392,7 +388,7 @@ async function runDaemonMode(target: Target): Promise<void> {
     }
     if (boot === null) fail("daemon did not answer /health within 60s of starting");
 
-    const degradedStatus = await readMcpStatus(stateDir);
+    const degradedStatus = await readMcpStatus(place);
     // `db` is published only once the readiness probe runs, which it does only
     // in connected mode, so while degraded the status output has no `db:` line.
     if (degradedStatus.state !== "not-ready" || degradedStatus.db !== null) {
@@ -403,7 +399,7 @@ async function runDaemonMode(target: Target): Promise<void> {
     console.log(`mcp status  : state=${degradedStatus.state}, no db line (degraded)`);
 
     for (const [name, args] of [
-      ["memory_search", { query: "probe" }],
+      [DATABASE_TOOL, {}],
       ["forge_ci_run_list", {}],
     ] as const) {
       const r = await callToolText(base, token, name, args);
@@ -422,8 +418,8 @@ async function runDaemonMode(target: Target): Promise<void> {
     // the retry needs.
     const outageEnd = Date.now() + OUTAGE_MS;
     while (Date.now() < outageEnd) {
-      const r = await callToolText(base, token, "memory_search", { query: "probe" });
-      if (!r.isError) fail("memory_search succeeded while the port was still closed");
+      const r = await callToolText(base, token, DATABASE_TOOL, {});
+      if (!r.isError) fail(`${DATABASE_TOOL} succeeded while the port was still closed`);
       await sleep(CALL_INTERVAL_MS);
     }
     forwarder = startForwarder(target.port, target.upstreamHost, target.upstreamPort);
@@ -434,7 +430,7 @@ async function runDaemonMode(target: Target): Promise<void> {
     let servedAfterMs: number | null = null;
     let lastError = "";
     while (Date.now() - upAt <= RECOVERY_BOUND_MS + 30_000) {
-      const r = await callToolText(base, token, "memory_search", { query: "probe" });
+      const r = await callToolText(base, token, DATABASE_TOOL, {});
       if (!r.isError) {
         servedAfterMs = Date.now() - upAt;
         break;
@@ -444,15 +440,15 @@ async function runDaemonMode(target: Target): Promise<void> {
     }
     if (servedAfterMs === null) {
       fail(
-        `memory_search never succeeded after the port opened; last error ${brief(lastError, 300)}`
+        `${DATABASE_TOOL} never succeeded after the port opened; last error ${brief(lastError, 300)}`
       );
     }
     if (daemon.exitCode !== null) fail(`the daemon exited (code ${daemon.exitCode})`);
     console.log(
-      `recovered   : memory_search succeeded ${(servedAfterMs / 1_000).toFixed(1)}s after the port opened (same pid ${daemon.pid})`
+      `recovered   : ${DATABASE_TOOL} succeeded ${(servedAfterMs / 1_000).toFixed(1)}s after the port opened (same pid ${daemon.pid})`
     );
 
-    const healedStatus = await readMcpStatus(stateDir);
+    const healedStatus = await readMcpStatus(place);
     if (healedStatus.state !== "running" || healedStatus.db !== "ok") {
       fail(
         `mcp status after recovery: expected state=running db=ok, got ${brief(healedStatus.raw, 400)}`
@@ -470,7 +466,7 @@ async function runDaemonMode(target: Target): Promise<void> {
       await daemon.exited;
     }
     forwarder?.stop(true);
-    rmSync(stateDir, { recursive: true, force: true });
+    services.removeFolder();
   }
 }
 

@@ -1,4 +1,5 @@
-import { describe, test, expect } from "bun:test";
+import { afterEach, describe, test, expect } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -39,7 +40,13 @@ function makeFakeFetch(queue: Array<(() => Response) | Error>) {
   return { fetchImpl, calls };
 }
 
+/** Every message `send()` yields, once the response has ended. */
+function sendAll(client: DaemonClient, msg: JsonRpcMessage): Promise<JsonRpcMessage[]> {
+  return Array.fromAsync(client.send(msg));
+}
+
 const CONTENT_TYPE_JSON = "application/json";
+const CONTENT_TYPE_SSE = "text/event-stream";
 const PROGRESS_METHOD = "notifications/progress";
 const ECONNREFUSED_MESSAGE = "connect ECONNREFUSED";
 
@@ -58,7 +65,7 @@ function sessionNotFoundResponse(): Response {
 }
 
 function sseResponse(events: string[], opts: { sessionId?: string } = {}): Response {
-  const headers = new Headers({ "content-type": "text/event-stream" });
+  const headers = new Headers({ "content-type": CONTENT_TYPE_SSE });
   if (opts.sessionId) headers.set("mcp-session-id", opts.sessionId);
   const body = events.map((e) => `data: ${e}\n\n`).join("");
   return new Response(body, { status: 200, headers });
@@ -89,7 +96,7 @@ describe("DaemonClient.send — happy path", () => {
     ]);
     const client = new DaemonClient({ url: "http://d/mcp", authToken: "tok", fetchImpl });
 
-    const result = await client.send(INIT_REQUEST);
+    const result = await sendAll(client, INIT_REQUEST);
 
     expect(result).toEqual([{ jsonrpc: "2.0", id: 1, result: {} }]);
     expect(client.sessionId).toBe("sess-1");
@@ -106,8 +113,8 @@ describe("DaemonClient.send — happy path", () => {
     ]);
     const client = new DaemonClient({ url: "http://d/mcp", authToken: null, fetchImpl });
 
-    await client.send(INIT_REQUEST);
-    await client.send(TOOL_CALL);
+    await sendAll(client, INIT_REQUEST);
+    await sendAll(client, TOOL_CALL);
 
     const secondHeaders = calls[1]?.init.headers as Record<string, string>;
     expect(secondHeaders["mcp-session-id"]).toBe("sess-1");
@@ -126,7 +133,7 @@ describe("DaemonClient.send — happy path", () => {
     ]);
     const client = new DaemonClient({ url: "http://d/mcp", authToken: null, fetchImpl });
 
-    const result = await client.send(TOOL_CALL);
+    const result = await sendAll(client, TOOL_CALL);
 
     expect(result).toHaveLength(2);
     expect(result[0]?.method).toBe(PROGRESS_METHOD);
@@ -150,7 +157,7 @@ describe("DaemonClient.send — cold-start retry (mt#3811 acceptance test)", () 
       retryWindowMs: 1000,
     });
 
-    const result = await client.send(TOOL_CALL);
+    const result = await sendAll(client, TOOL_CALL);
 
     expect(result).toEqual([{ jsonrpc: "2.0", id: 2, result: { ok: true } }]);
   });
@@ -176,7 +183,7 @@ describe("DaemonClient.send — cold-start retry (mt#3811 acceptance test)", () 
       retryWindowMs: 1,
     });
 
-    await expect(client.send(TOOL_CALL)).rejects.toThrow(DaemonRequestError);
+    await expect(sendAll(client, TOOL_CALL)).rejects.toThrow(DaemonRequestError);
   });
 
   test("isConnectionRefused override: a classifier returning false skips the retry and fails immediately", async () => {
@@ -189,7 +196,7 @@ describe("DaemonClient.send — cold-start retry (mt#3811 acceptance test)", () 
       isConnectionRefused: () => false,
     });
 
-    await expect(client.send(TOOL_CALL)).rejects.toThrow(DaemonRequestError);
+    await expect(sendAll(client, TOOL_CALL)).rejects.toThrow(DaemonRequestError);
     // No retry happened — exactly one call was made.
     expect(calls).toHaveLength(1);
   });
@@ -221,10 +228,10 @@ describe("DaemonClient.send — transparent session re-initialization (Scope: re
     // initialize/initialized frames BEFORE send() forwards them — the client
     // never observes its own traffic.
     client.observeInbound(INIT_REQUEST);
-    await client.send(INIT_REQUEST);
+    await sendAll(client, INIT_REQUEST);
     client.observeInbound({ jsonrpc: "2.0", method: "notifications/initialized" });
 
-    const result = await client.send(TOOL_CALL);
+    const result = await sendAll(client, TOOL_CALL);
 
     expect(result).toEqual([{ jsonrpc: "2.0", id: 2, result: { ok: true } }]);
     expect(client.sessionId).toBe("sess-new");
@@ -246,7 +253,7 @@ describe("DaemonClient.send — transparent session re-initialization (Scope: re
     });
 
     // No prior observeInbound(initialize) call — nothing cached to replay.
-    await expect(client.send(TOOL_CALL)).rejects.toThrow(DaemonRequestError);
+    await expect(sendAll(client, TOOL_CALL)).rejects.toThrow(DaemonRequestError);
   });
 });
 
@@ -260,7 +267,7 @@ describe("DaemonClient.send — no silent drops on HTTP failure", () => {
       sleep: noSleep(),
     });
 
-    await expect(client.send(TOOL_CALL)).rejects.toThrow(DaemonRequestError);
+    await expect(sendAll(client, TOOL_CALL)).rejects.toThrow(DaemonRequestError);
   });
 });
 
@@ -272,7 +279,7 @@ describe("DaemonClient.closeSession", () => {
     ]);
     const client = new DaemonClient({ url: "http://d/mcp", authToken: "tok", fetchImpl });
 
-    await client.send(INIT_REQUEST);
+    await sendAll(client, INIT_REQUEST);
     await client.closeSession();
 
     expect(calls).toHaveLength(2);
@@ -297,7 +304,7 @@ describe("DaemonClient.closeSession", () => {
     ]);
     const client = new DaemonClient({ url: "http://d/mcp", authToken: null, fetchImpl });
 
-    await client.send(INIT_REQUEST);
+    await sendAll(client, INIT_REQUEST);
     await expect(client.closeSession()).resolves.toBeUndefined();
   });
 });
@@ -324,7 +331,7 @@ describe("DaemonClient — request timeout (mt#4450)", () => {
     ]);
     const client = new DaemonClient({ url: "http://d/mcp", authToken: null, fetchImpl });
 
-    await client.send(INIT_REQUEST);
+    await sendAll(client, INIT_REQUEST);
 
     expect(calls).toHaveLength(1);
     expect(calls[0]?.init.signal).toBeDefined();
@@ -344,7 +351,7 @@ describe("DaemonClient — request timeout (mt#4450)", () => {
       requestTimeoutMs: 1234,
     });
 
-    const err = await client.send(INIT_REQUEST).then(
+    const err = await sendAll(client, INIT_REQUEST).then(
       () => null,
       (e: unknown) => e
     );
@@ -370,7 +377,7 @@ describe("DaemonClient — request timeout (mt#4450)", () => {
       retryIntervalMs: 1,
     });
 
-    await expect(client.send(INIT_REQUEST)).resolves.toBeDefined();
+    await expect(sendAll(client, INIT_REQUEST)).resolves.toBeDefined();
     expect(calls).toHaveLength(2);
   });
 });
@@ -433,9 +440,8 @@ describe("REQUEST_TIMEOUT_MS vs the tool schemas' declared ceiling (mt#4455)", (
 
   test("the UNBOUNDED wait params are pinned as known residue, not silently covered", () => {
     // `checksTimeoutSeconds` is a bare `z.number()` — no ceiling — so a caller
-    // can request a budget this bound cannot clear. That gap is documented on
-    // REQUEST_TIMEOUT_MS and accepted for now (the durable fix is a per-request
-    // bound; see mt#4455's Direction).
+    // can request a budget above this bound. Progress carries such a call past it
+    // (mt#5880); a call that reports none is cut. REQUEST_TIMEOUT_MS documents that.
     //
     // Asserted rather than left in prose so the residue is VISIBLE: if someone
     // later gives it a `.max()`, this fails and the new ceiling gets folded into
@@ -539,6 +545,37 @@ describe("describeDaemonFailure — the summary names the condition (mt#4466)", 
   });
 });
 
+async function listen(
+  handler: (req: IncomingMessage, res: ServerResponse) => void
+): Promise<{ port: number; close: () => void; connections: () => number }> {
+  let connections = 0;
+  const server = createServer(handler);
+  server.on("connection", () => {
+    connections += 1;
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  return { port, close: () => server.close(), connections: () => connections };
+}
+
+function clientFor(port: number, overrides: Record<string, unknown> = {}) {
+  return new DaemonClient({
+    url: `http://127.0.0.1:${port}/mcp`,
+    authToken: null,
+    retryWindowMs: 400,
+    retryIntervalMs: 50,
+    onLog: () => {},
+    ...overrides,
+  });
+}
+
+const CALL: JsonRpcMessage = {
+  jsonrpc: "2.0",
+  id: 1,
+  method: "tools/call",
+  params: { name: "session_commit" },
+} as JsonRpcMessage;
+
 /**
  * mt#4828 — the two points at which an in-flight request can be severed.
  *
@@ -551,53 +588,27 @@ describe("describeDaemonFailure — the summary names the condition (mt#4466)", 
  * that distinction at all. A fake would have passed against the broken code.
  */
 describe("severed in-flight request (mt#4828)", () => {
-  async function listen(
-    handler: (req: IncomingMessage, res: ServerResponse) => void
-  ): Promise<{ port: number; close: () => void; connections: () => number }> {
-    let connections = 0;
-    const server = createServer(handler);
-    server.on("connection", () => {
-      connections += 1;
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-    const { port } = server.address() as AddressInfo;
-    return { port, close: () => server.close(), connections: () => connections };
-  }
-
-  function clientFor(port: number, overrides: Record<string, unknown> = {}) {
-    return new DaemonClient({
-      url: `http://127.0.0.1:${port}/mcp`,
-      authToken: null,
-      retryWindowMs: 400,
-      retryIntervalMs: 50,
-      onLog: () => {},
-      ...overrides,
-    });
-  }
-
-  const CALL: JsonRpcMessage = {
-    jsonrpc: "2.0",
-    id: 1,
-    method: "tools/call",
-    params: { name: "session_commit" },
-  } as JsonRpcMessage;
-
   test("death DURING the body read is connection-lost, and is NOT retried", async () => {
     // Headers land, a partial body lands, then the process dies — exactly what
     // a staleness exit does to a call that is open when it fires.
+    let die = () => {};
     const server = await listen((_req, res) => {
       res.writeHead(200, { "content-type": CONTENT_TYPE_JSON });
       res.write('{"jsonrpc":"2.0","id":1,"resu');
-      setTimeout(() => res.socket?.destroy(), 10);
+      die = () => res.socket?.destroy();
     });
+    // `fetch` resolves when the headers are here. Only then does the process die.
+    const fetchImpl = (async (...request: Parameters<typeof fetch>) => {
+      const response = await fetch(...request);
+      die();
+      return response;
+    }) as typeof fetch;
 
     try {
-      const err = await clientFor(server.port)
-        .send(CALL)
-        .then(
-          () => null,
-          (e: unknown) => e
-        );
+      const err = await sendAll(clientFor(server.port, { fetchImpl }), CALL).then(
+        () => null,
+        (e: unknown) => e
+      );
 
       expect(err).toBeInstanceOf(DaemonRequestError);
       expect((err as DaemonRequestError).kind).toBe("connection-lost");
@@ -618,19 +629,29 @@ describe("severed in-flight request (mt#4828)", () => {
     const server = await listen((_req, res) => {
       res.socket?.destroy();
     });
+    // The retry window is measured on a clock that only the client's own pauses move, so a slow
+    // connection cannot use it up before the second attempt.
+    clock.useFakeTimers();
+    let attempts = 0;
+    const fetchImpl = (async (...request: Parameters<typeof fetch>) => {
+      attempts += 1;
+      return fetch(...request);
+    }) as typeof fetch;
+    const sleep = async (ms: number) => clock.advanceTimersByTime(ms);
 
     try {
-      const err = await clientFor(server.port)
-        .send(CALL)
-        .then(
-          () => null,
-          (e: unknown) => e
-        );
+      const err = await sendAll(clientFor(server.port, { fetchImpl, sleep }), CALL).then(
+        () => null,
+        (e: unknown) => e
+      );
 
       expect(err).toBeInstanceOf(DaemonRequestError);
       expect((err as DaemonRequestError).kind).toBe("unreachable");
+      // At once, then every 50 ms until 400 ms are over.
+      expect(attempts).toBe(9);
       expect(server.connections()).toBeGreaterThan(1);
     } finally {
+      clock.useRealTimers();
       server.close();
     }
   });
@@ -644,7 +665,7 @@ describe("severed in-flight request (mt#4828)", () => {
     });
 
     try {
-      const msgs = await clientFor(server.port).send(CALL);
+      const msgs = await sendAll(clientFor(server.port), CALL);
       expect(msgs).toEqual([{ jsonrpc: "2.0", id: 1, result: { ok: true } }]);
     } finally {
       server.close();
@@ -691,7 +712,7 @@ describe("DaemonClient.send — a stream that ends with no reply (mt#5879)", () 
     const { fetchImpl, calls } = makeFakeFetch([() => sseResponse(events)]);
     const client = new DaemonClient({ url: "http://d/mcp", authToken: null, fetchImpl });
 
-    const err = await client.send(TOOL_CALL).then(
+    const err = await sendAll(client, TOOL_CALL).then(
       () => null,
       (e: unknown) => e
     );
@@ -705,6 +726,334 @@ describe("DaemonClient.send — a stream that ends with no reply (mt#5879)", () 
     const { fetchImpl } = makeFakeFetch([() => new Response(null, { status: 202 })]);
     const client = new DaemonClient({ url: "http://d/mcp", authToken: null, fetchImpl });
 
-    expect(await client.send({ jsonrpc: "2.0", method: "notifications/initialized" })).toEqual([]);
+    expect(await sendAll(client, { jsonrpc: "2.0", method: "notifications/initialized" })).toEqual(
+      []
+    );
+  });
+});
+
+describe("DaemonClient.send — messages as they arrive (mt#5880)", () => {
+  afterEach(() => clock.useRealTimers());
+
+  const PROGRESS = { jsonrpc: "2.0", method: PROGRESS_METHOD, params: { message: "\u23f3 half" } };
+  const REPLY = { jsonrpc: "2.0", id: 1, result: { ok: true } };
+  const event = (message: unknown) => `event: message\ndata: ${JSON.stringify(message)}\n\n`;
+
+  /** A server that streams its response with `respond`, and a client with a limit of `limitMs`. */
+  async function connect(
+    respond: (res: ServerResponse) => Promise<void> | void,
+    limitMs?: number,
+    fetchImpl?: typeof fetch
+  ) {
+    const server = await listen((_req, res) => {
+      res.writeHead(200, { "content-type": CONTENT_TYPE_SSE });
+      void respond(res);
+    });
+    const client = clientFor(server.port, { requestTimeoutMs: limitMs, fetchImpl });
+    return { ...server, client };
+  }
+
+  /** What a caller sees: every message, then the error if there was one. */
+  async function observe(client: DaemonClient, onMessage: (count: number) => void = () => {}) {
+    const messages: JsonRpcMessage[] = [];
+    try {
+      for await (const message of client.send(CALL)) {
+        messages.push(message);
+        onMessage(messages.length);
+      }
+      return { messages, error: null };
+    } catch (error) {
+      return { messages, error: error as DaemonRequestError };
+    }
+  }
+
+  test("yields a message before the daemon has sent the next one", async () => {
+    let sendReply = () => {};
+    const received = new Promise<void>((resolve) => (sendReply = resolve));
+    const { client, close } = await connect(async (res) => {
+      res.write(event(PROGRESS));
+      await received;
+      res.end(event(REPLY));
+    });
+
+    try {
+      const messages = client.send(CALL);
+      // The reply is not sent until this message is here, so waiting for the end would hang.
+      expect((await messages.next()).value).toEqual(PROGRESS);
+      sendReply();
+      expect((await messages.next()).value).toEqual(REPLY);
+      expect((await messages.next()).done).toBe(true);
+    } finally {
+      close();
+    }
+  });
+
+  test("puts events back together when chunks split them, also inside a character", async () => {
+    // No socket here: it would join small writes, and this needs every byte in its own chunk.
+    const bytes = new TextEncoder().encode(event(PROGRESS) + event(PROGRESS) + event(REPLY));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(new Uint8Array([byte]));
+        controller.close();
+      },
+    });
+    const { fetchImpl } = makeFakeFetch([
+      () => new Response(body, { headers: { "content-type": CONTENT_TYPE_SSE } }),
+    ]);
+    const client = new DaemonClient({ url: "http://d/mcp", authToken: null, fetchImpl });
+
+    expect(await observe(client)).toEqual({ messages: [PROGRESS, PROGRESS, REPLY], error: null });
+  });
+
+  test("yields every message of one chunk", async () => {
+    const { client, close } = await connect(async (res) => {
+      res.end(event(PROGRESS) + event(PROGRESS) + event(REPLY));
+    });
+
+    try {
+      expect(await observe(client)).toEqual({ messages: [PROGRESS, PROGRESS, REPLY], error: null });
+    } finally {
+      close();
+    }
+  });
+
+  test("a connection cut inside an event is lost, and the call is not repeated", async () => {
+    let cut = () => {};
+    const { client, close, connections } = await connect((res) => {
+      res.write(event(PROGRESS) + event(REPLY).slice(0, -20));
+      cut = () => res.socket?.destroy();
+    });
+
+    try {
+      const { messages, error } = await observe(client, () => cut());
+      expect(messages).toEqual([PROGRESS]);
+      expect(error?.kind).toBe("connection-lost");
+      expect(error?.message).toContain("may have taken effect");
+      expect(connections()).toBe(1);
+    } finally {
+      close();
+    }
+  });
+
+  test("a stream that ends cleanly inside an event has no reply", async () => {
+    const { client, close, connections } = await connect(async (res) => {
+      res.end(event(PROGRESS) + event(REPLY).slice(0, -20));
+    });
+
+    try {
+      const { messages, error } = await observe(client);
+      expect(messages).toEqual([PROGRESS]);
+      expect(error?.kind).toBe("connection-lost");
+      expect(error?.message).toContain("without replying");
+      expect(connections()).toBe(1);
+    } finally {
+      close();
+    }
+  });
+
+  test("a connection cut after the reply does not turn the answer into an error", async () => {
+    let cut = () => {};
+    const { client, close } = await connect((res) => {
+      res.write(event(REPLY));
+      cut = () => res.socket?.destroy();
+    });
+
+    try {
+      // The connection is cut when the caller has the reply, not before.
+      expect(await observe(client, () => cut())).toEqual({ messages: [REPLY], error: null });
+    } finally {
+      close();
+    }
+  });
+
+  test("a call that reports progress may run longer than the limit", async () => {
+    clock.useFakeTimers();
+    const limitMs = 600;
+    let write = (_message: unknown) => {};
+    let end = () => {};
+    const { client, close } = await connect((res) => {
+      write = (message) => void res.write(event(message));
+      end = () => void res.end(event(REPLY));
+      write(PROGRESS);
+    }, limitMs);
+
+    try {
+      // Each message is sent just inside the limit that the one before it began.
+      const { messages, error } = await observe(client, (count) => {
+        if (count > 12) return;
+        clock.advanceTimersByTime(limitMs - 1);
+        if (count < 12) write(PROGRESS);
+        else end();
+      });
+      expect(error).toBeNull();
+      expect(messages).toHaveLength(13);
+    } finally {
+      close();
+    }
+  });
+
+  test.each([
+    [4, 600],
+    [3, 1800],
+    [1, 2_147_484],
+  ])(
+    "keeps %i sequential %i-second waits alive and consumes private progress",
+    async (count, seconds) => {
+      clock.useFakeTimers();
+      let token: unknown;
+      let sent = 0;
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (sent > 0) clock.advanceTimersByTime(seconds * 1000);
+            if (sent === count) {
+              controller.enqueue(encoder.encode(event(REPLY)));
+              controller.close();
+              return;
+            }
+            sent++;
+            const params = { progressToken: token, progress: sent };
+            controller.enqueue(encoder.encode(event({ method: PROGRESS_METHOD, params })));
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      const { calls, fetchImpl } = makeFakeFetch([
+        () => {
+          const wire = JSON.parse(String(calls[0]?.init.body));
+          token = wire.params._meta?.progressToken;
+          return new Response(stream, { headers: { "content-type": CONTENT_TYPE_SSE } });
+        },
+      ]);
+      const args =
+        seconds === 600
+          ? {}
+          : { deployTimeoutSeconds: seconds, services: ["a", "b", "c"].slice(0, count) };
+      const request = {
+        ...CALL,
+        params: { name: "session_pr_drive", arguments: { postMerge: true, ...args } },
+      };
+      const client = clientFor(1, { fetchImpl });
+
+      const replies = await sendAll(client, request);
+      expect(token).toEqual(expect.any(String));
+      expect(replies).toEqual([REPLY]);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.init.signal?.aborted).toBe(false);
+      expect(request.params).not.toHaveProperty("_meta");
+    }
+  );
+
+  const drive = { name: "session.pr.drive", arguments: { postMerge: true } };
+
+  test("empty, invalid and non-deployment calls retain their original frames and limits", async () => {
+    clock.useFakeTimers();
+    const requests = [
+      { ...drive, arguments: { postMerge: true, services: [] } },
+      { ...drive, arguments: { postMerge: true, deployTimeoutSeconds: -1 } },
+      { ...drive, arguments: { postMerge: false, deployTimeoutSeconds: 3000 } },
+      { ...drive, name: "session.commit" },
+    ];
+    const { calls, fetchImpl } = makeFakeFetch(requests.map(() => () => jsonResponse(REPLY)));
+    const client = clientFor(1, { fetchImpl });
+    for (const params of requests) await sendAll(client, { ...CALL, params });
+    expect(calls.map(({ init }) => JSON.parse(String(init.body)).params)).toEqual(requests);
+  });
+
+  test("a reconnect gets a fresh private token, and the timers are cleared", async () => {
+    clock.useFakeTimers();
+    const initialized = () => jsonResponse(REPLY, { sessionId: "id" });
+    const { calls, fetchImpl } = makeFakeFetch([
+      initialized,
+      sessionNotFoundResponse,
+      initialized,
+      () => jsonResponse(REPLY),
+    ]);
+    const client = clientFor(1, { fetchImpl });
+    client.observeInbound(INIT_REQUEST);
+    await sendAll(client, INIT_REQUEST);
+
+    expect(await sendAll(client, { ...CALL, params: drive })).toEqual([REPLY]);
+    clock.advanceTimersByTime(REQUEST_TIMEOUT_MS);
+    const tokens = calls.map(
+      ({ init }) => JSON.parse(String(init.body)).params._meta?.progressToken
+    );
+    expect(tokens).toEqual([undefined, expect.any(String), undefined, expect.any(String)]);
+    expect(tokens[1]).not.toBe(tokens[3]);
+    expect(calls.every(({ init }) => init.signal?.aborted === false)).toBe(true);
+  });
+
+  test("a caller token survives cancellation and mismatched progress cannot delay a stall", async () => {
+    clock.useFakeTimers();
+    const limit = 123;
+    const matching = { method: PROGRESS_METHOD, params: { progressToken: 0, progress: 1 } };
+    const other = { method: PROGRESS_METHOD, params: { progressToken: 1, progress: 2 } };
+    const respond = () => sseResponse([matching, other, REPLY].map((item) => JSON.stringify(item)));
+    const { calls, fetchImpl } = makeFakeFetch([respond, respond]);
+    const client = clientFor(1, { fetchImpl, requestTimeoutMs: limit });
+    const params = { ...drive, _meta: { progressToken: 0 } };
+    const canceled = client.send({ ...CALL, params });
+    expect((await canceled.next()).value).toEqual(matching);
+    await canceled.return(undefined);
+    const stalled = client.send({ ...CALL, params });
+    expect((await stalled.next()).value).toEqual(matching);
+    clock.advanceTimersByTime(limit - 1);
+    expect((await stalled.next()).value).toEqual(other);
+    clock.advanceTimersByTime(1);
+
+    expect(calls.map(({ init }) => init.signal?.aborted)).toEqual([false, true]);
+    expect(calls.map(({ init }) => JSON.parse(String(init.body)).params)).toEqual([params, params]);
+    await stalled.return(undefined);
+  });
+
+  test("keepalive comments do not extend the limit, and the call is not repeated", async () => {
+    clock.useFakeTimers();
+    const limitMs = 200;
+    const keepaliveMs = 20;
+    let write = (_text: string) => {};
+    let chunkArrived = () => {};
+    // The real `fetch`, telling the test about every chunk that reaches the client.
+    const fetchImpl = (async (...request: Parameters<typeof fetch>) => {
+      const response = await fetch(...request);
+      const body = response.body?.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            controller.enqueue(chunk);
+            chunkArrived();
+          },
+        })
+      );
+      return new Response(body, { status: response.status, headers: response.headers });
+    }) as typeof fetch;
+    const { client, close, connections } = await connect(
+      (res) => {
+        write = (text) => void res.write(text);
+        write(event(PROGRESS));
+      },
+      limitMs,
+      fetchImpl
+    );
+
+    try {
+      const begun = Promise.withResolvers<void>();
+      const outcome = observe(client, () => begun.resolve());
+      await begun.promise;
+      for (let passedMs = 0; passedMs < limitMs; passedMs += keepaliveMs) {
+        const arrived = Promise.withResolvers<void>();
+        chunkArrived = arrived.resolve;
+        write(": keepalive\n\n");
+        await arrived.promise;
+        await pass(keepaliveMs);
+      }
+
+      const { messages, error } = await outcome;
+      expect(messages).toEqual([PROGRESS]);
+      expect(error?.kind).toBe("timeout");
+      expect(error?.message).toContain("may have taken effect");
+      expect(connections()).toBe(1);
+    } finally {
+      close();
+    }
   });
 });

@@ -27,7 +27,14 @@ import type { PgRetryCounters } from "@minsky/domain/persistence/postgres-retry"
 import type { PersistenceHealthStatus } from "@minsky/domain/persistence/health";
 import type { ReadinessResult } from "@minsky/domain/persistence/readiness-probe";
 import type { SchemaStatus } from "@minsky/domain/persistence/schema-status";
+import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
+import {
+  reportPriority,
+  type PriorityReading,
+  type ReportedPriority,
+} from "@minsky/shared/process-priority";
 import type { BootWiringIssue } from "./boot-persistence-wiring";
+import { processRestartWait } from "./staleness-detector";
 
 /** The `service` identity every Minsky service emits (mt#3148). */
 export const MCP_HEALTH_SERVICE = "minsky-mcp";
@@ -176,6 +183,20 @@ export interface McpHealthPayload {
    * refuses to call a merge live while this says `behind` or `unknown`.
    */
   schema?: SchemaStatus;
+  /**
+   * What the daemon is waiting for before it restarts onto new code (mt#5830):
+   * it looks only when a tool call arrives, and says when one last had it look.
+   * The cockpit's MCP Server card reads it, so an idle daemon is not reported
+   * overdue. Omitted by a process that runs no MCP server.
+   */
+  restartWait?: RestartWait;
+  /**
+   * Whether macOS runs the daemon and the commands it starts slower than normal
+   * programs (mt#5965). Omitted when it is not known, which includes every
+   * other system. It reports only: the tray restarts a daemon that is not
+   * ready, and a restart by the same tray gets the same priority.
+   */
+  priority?: ReportedPriority;
 }
 
 /** What the running process started from, captured once at boot (mt#5336). */
@@ -260,7 +281,11 @@ export function buildMcpHealthResponse(
   // mt#5355: injected for the same reason; the route reads the module-level state.
   bootWiring?: readonly BootWiringIssue[],
   // mt#5388: injected for the same reason; the route owns the monitor.
-  schema?: SchemaStatus
+  schema?: SchemaStatus,
+  // mt#5830: defaulted, not passed by the route, to the running server's detector.
+  restartWait: RestartWait | undefined = processRestartWait(),
+  // mt#5965: injected; the route owns the watch.
+  priority?: PriorityReading
 ): McpHealthResponse {
   // mt#4471: `ready` needs an OBSERVATION, not a type declaration. `health.mode`
   // is derived from `provider.getCapabilities().sql` — true for any SQL-capable
@@ -340,6 +365,8 @@ export function buildMcpHealthResponse(
       ...(identity?.pid !== undefined ? { pid: identity.pid } : {}),
       ...(bootWiring && bootWiring.length > 0 ? { bootWiring: [...bootWiring] } : {}),
       ...(schema ? { schema } : {}),
+      ...(restartWait ? { restartWait } : {}),
+      ...(priority ? { priority: reportPriority(priority) } : {}),
     },
   };
 }

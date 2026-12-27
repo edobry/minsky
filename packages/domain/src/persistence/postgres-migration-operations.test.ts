@@ -16,18 +16,19 @@ import { join } from "path";
 // eslint-disable-next-line custom/no-real-fs-in-tests
 import { readFileSync } from "fs";
 import {
-  isProdPostgresConnection,
-  checkUnmergedMigrations,
-  formatUnmergedMigrationBlockMessage,
   computeMigrationHash,
   resolvePendingMigrations,
   formatPendingMigrationsListing,
   resolvePgMigrationsFolder,
-  UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV,
-  type ExecFileAsync,
   type JournalEntry,
   type Journal,
 } from "./postgres-migration-operations";
+import {
+  checkUnmergedMigrations,
+  formatUnmergedMigrationBlockMessage,
+  UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV,
+  type ExecFileAsync,
+} from "./unmerged-migration-guard";
 
 // ---------------------------------------------------------------------------
 // Shared fixtures for the mt#2936 / PR #2088 hash-based pending-migration
@@ -65,106 +66,6 @@ function fixture(contents: Record<string, string>, tag: string): string {
   if (sql === undefined) throw new Error(`fixture: no content for tag ${tag}`);
   return sql;
 }
-
-// ---------------------------------------------------------------------------
-// isProdPostgresConnection
-// ---------------------------------------------------------------------------
-
-describe("isProdPostgresConnection", () => {
-  describe("local / dev connections → NOT prod", () => {
-    test("localhost is not prod", () => {
-      expect(isProdPostgresConnection("postgresql://user:pass@localhost:5432/db")).toBe(false);
-    });
-
-    test("localhost with UPPER CASE host is not prod", () => {
-      expect(isProdPostgresConnection("postgresql://user:pass@LOCALHOST:5432/db")).toBe(false);
-    });
-
-    test("127.0.0.1 is not prod", () => {
-      expect(isProdPostgresConnection("postgresql://user:pass@127.0.0.1:5432/db")).toBe(false);
-    });
-
-    test("::1 (IPv6 loopback) is not prod — both bracketed and unbracketed hostname forms", () => {
-      // Bun's URL.hostname keeps brackets ("[::1]"); Node's strips them ("::1").
-      // The classifier matches both forms so it's correct under either runtime (mt#2277 review).
-      // (Under Bun all IPv6 hosts serialize bracketed and normalized, so the unbracketed
-      // "::1" pattern is defensive coverage for Node; both expanded and compact forms below
-      // normalize to "[::1]" under Bun and are correctly classified non-prod.)
-      expect(isProdPostgresConnection("postgresql://user:pass@[::1]:5432/db")).toBe(false);
-      expect(isProdPostgresConnection("postgresql://user:pass@[0:0:0:0:0:0:0:1]:5432/db")).toBe(
-        false
-      );
-    });
-
-    test("host.docker.internal is not prod", () => {
-      expect(isProdPostgresConnection("postgresql://user:pass@host.docker.internal:5432/db")).toBe(
-        false
-      );
-    });
-
-    test("'postgres' service alias is not prod", () => {
-      expect(isProdPostgresConnection("postgresql://user:pass@postgres:5432/db")).toBe(false);
-    });
-
-    test("'db' service alias is not prod", () => {
-      expect(isProdPostgresConnection("postgresql://user:pass@db:5432/db")).toBe(false);
-    });
-
-    test("'database' service alias is not prod", () => {
-      expect(isProdPostgresConnection("postgresql://user:pass@database:5432/db")).toBe(false);
-    });
-  });
-
-  describe("remote connections → IS prod", () => {
-    test("Supabase Supavisor pooler host is prod", () => {
-      expect(
-        isProdPostgresConnection(
-          "postgresql://postgres.abc:pass@aws-0-us-west-2.pooler.supabase.com:6543/postgres"
-        )
-      ).toBe(true);
-    });
-
-    test("Supabase direct host is prod", () => {
-      expect(
-        isProdPostgresConnection(
-          "postgresql://postgres:pass@db.yvkkrpyjhoiilmizlnac.supabase.co:5432/postgres"
-        )
-      ).toBe(true);
-    });
-
-    test("Neon.tech host is prod", () => {
-      expect(
-        isProdPostgresConnection(
-          "postgresql://user:pass@ep-quiet-forest-abc.us-east-2.aws.neon.tech:5432/db"
-        )
-      ).toBe(true);
-    });
-
-    test("AWS RDS host is prod", () => {
-      expect(
-        isProdPostgresConnection(
-          "postgresql://admin:pass@mydb.cluster-xyz.us-east-1.rds.amazonaws.com:5432/mydb"
-        )
-      ).toBe(true);
-    });
-
-    test("any unknown remote hostname is prod (conservative)", () => {
-      expect(
-        isProdPostgresConnection("postgresql://user:pass@some-remote-postgres.example.com:5432/db")
-      ).toBe(true);
-    });
-  });
-
-  describe("edge cases", () => {
-    test("unparseable connection string is treated as prod (fail-closed)", () => {
-      expect(isProdPostgresConnection("not-a-url")).toBe(true);
-    });
-
-    test("empty string is treated as prod (fail-closed)", () => {
-      expect(isProdPostgresConnection("")).toBe(true);
-    });
-  });
-});
 
 // ---------------------------------------------------------------------------
 // checkUnmergedMigrations
@@ -233,6 +134,10 @@ describe("checkUnmergedMigrations", () => {
     expect(result).toEqual({ blocked: false, unmergedTags: [] });
   });
 
+  const SOURCE_DIR = "packages/domain/src/storage/migrations/pg";
+  /** What the check asks git for to tell a Minsky checkout from another repository. */
+  const MINSKY_SOURCE = `HEAD:${SOURCE_DIR}`;
+
   // Args-aware fake: `git rev-parse ... origin/main` succeeds (ref resolves);
   // `git cat-file -e origin/main:<path>` succeeds unless the path is in `absent`.
   function gitMock(absentTags: string[]): ExecFileAsync {
@@ -257,14 +162,16 @@ describe("checkUnmergedMigrations", () => {
       if (args[0] === "rev-parse") {
         return { stdout: args[1] === "--show-toplevel" ? "/repo\n" : "", stderr: "" };
       }
+      if (args[2] === MINSKY_SOURCE) return { stdout: "", stderr: "" };
       const target = (args[2] ?? "").replace("origin/main:", "");
       if (presentPaths.includes(target)) return { stdout: "", stderr: "" };
       throw new Error("not found");
     };
   }
 
-  const SOURCE_DIR = "packages/domain/src/storage/migrations/pg";
   const DIST_DIR = "dist/storage/migrations/pg";
+  const TARGET = "127.0.0.1:55432/minsky";
+  const WHY_LIVE = "its server is not marked as a throwaway";
 
   test("does not block a merged migration applied from the dist build folder", async () => {
     // The regression. The MCP server resolves migrationsFolder to dist/, which
@@ -335,7 +242,8 @@ describe("checkUnmergedMigrations", () => {
           "0077_unmerged": [`${DIST_DIR}/0077_unmerged.sql`, `${SOURCE_DIR}/0077_unmerged.sql`],
         },
       },
-      "postgresql://***:***@example.com:5432/db"
+      TARGET,
+      WHY_LIVE
     );
 
     expect(message).toContain("0077_unmerged.sql");
@@ -344,8 +252,24 @@ describe("checkUnmergedMigrations", () => {
     // The override is still offered, but only after the operator can see where
     // the guard looked — otherwise reaching for it is the path of least effort.
     expect(message).toContain(UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV);
-    // Credentials must stay masked in the failure text.
-    expect(message).not.toContain("password");
+    // A checkout that has not fetched since the merge gets the same refusal.
+    expect(message).toContain("git fetch origin main");
+  });
+
+  test.each([
+    [["0077_unmerged"], "migration 0077_unmerged is not on origin/main"],
+    [["0077_a", "0078_b", "0079_c"], "migrations 0077_a and 2 more are not on origin/main"],
+  ])("the block message's first line says what was refused and why: %p", (unmergedTags, what) => {
+    // The CLI error handler shows this line only, cut at 300 characters.
+    const [firstLine = ""] = formatUnmergedMigrationBlockMessage(
+      { blocked: true, unmergedTags },
+      TARGET,
+      WHY_LIVE
+    ).split("\n");
+    expect(firstLine).toContain(TARGET);
+    expect(firstLine).toContain(what);
+    expect(firstLine).toContain(WHY_LIVE);
+    expect(firstLine.length).toBeLessThanOrEqual(300);
   });
 
   test("the block message degrades gracefully when no paths were recorded", () => {
@@ -354,7 +278,8 @@ describe("checkUnmergedMigrations", () => {
     // "undefined" at the operator.
     const message = formatUnmergedMigrationBlockMessage(
       { blocked: true, unmergedTags: ["0077_unmerged"] },
-      "masked"
+      TARGET,
+      WHY_LIVE
     );
     expect(message).toContain("  - 0077_unmerged.sql");
     expect(message).not.toContain("undefined");
@@ -391,14 +316,12 @@ describe("checkUnmergedMigrations", () => {
   });
 
   test("FAILS OPEN (not blocked, skippedReason set) when origin/main does not resolve", async () => {
-    // rev-parse fails → guard cannot run → must NOT block (mt#2277 review fix:
-    // a missing/unfetched/differently-named remote is an infra issue, not a true
-    // unmerged migration).
+    // A missing/unfetched/differently-named remote is an infra issue, not a true
+    // unmerged migration (mt#2277 review fix).
     const execFileAsync: ExecFileAsync = async (_file, args) => {
-      if (args[0] === "rev-parse") {
-        throw new Error("fatal: bad revision 'origin/main'");
-      }
-      // cat-file would also fail, but we must never reach it
+      if (args[1] === "--show-toplevel") return { stdout: "/repo\n", stderr: "" };
+      if (args[2] === MINSKY_SOURCE) return { stdout: "", stderr: "" };
+      if (args[1] === "--verify") throw new Error("fatal: bad revision 'origin/main'");
       throw new Error("should not be called");
     };
     const entries = [makeEntry(0, "0000_initial"), makeEntry(1, "0001_second")];
@@ -407,8 +330,49 @@ describe("checkUnmergedMigrations", () => {
     });
     expect(result.blocked).toBe(false);
     expect(result.unmergedTags).toEqual([]);
-    expect(result.skippedReason).toBeDefined();
-    expect(result.skippedReason).toContain("origin/main");
+    expect(result.skippedReason).toContain("git fetch origin main");
+  });
+
+  describe("which checkout it compares with", () => {
+    const entries = [makeEntry(0, "0077_unmerged")];
+
+    /** Only `minskyDirs` lie in a Minsky checkout. Every directory lies in some repository. */
+    function gitWithMinskyAt(...minskyDirs: string[]): ExecFileAsync {
+      return async (_file, args, { cwd }) => {
+        if (args[0] === "rev-parse") return { stdout: "/repo\n", stderr: "" };
+        if (args[2] === MINSKY_SOURCE && minskyDirs.includes(cwd)) {
+          return { stdout: "", stderr: "" };
+        }
+        throw new Error("not found");
+      };
+    }
+
+    test("the one its files are in, when the command starts somewhere else", async () => {
+      const folder = `/repo/${SOURCE_DIR}`;
+      const result = await checkUnmergedMigrations(folder, entries, 0, "/elsewhere", {
+        execFileAsync: gitWithMinskyAt(folder),
+      });
+      expect(result.unmergedTags).toEqual(["0077_unmerged"]);
+    });
+
+    test("the current one, when an executable carries the files inside itself", async () => {
+      const result = await checkUnmergedMigrations("/$bunfs/root/pg", entries, 0, "/repo", {
+        execFileAsync: gitWithMinskyAt("/repo"),
+      });
+      expect(result.unmergedTags).toEqual(["0077_unmerged"]);
+    });
+
+    test("none, when an installed Minsky runs inside another project", async () => {
+      const result = await checkUnmergedMigrations(
+        "/project/node_modules/minsky/dist/storage/migrations/pg",
+        entries,
+        0,
+        "/project",
+        { execFileAsync: gitWithMinskyAt() }
+      );
+      expect(result.blocked).toBe(false);
+      expect(result.skippedReason).toContain("installed copy");
+    });
   });
 
   test("computes a REPO-ROOT-relative cat-file path (no '../') even when cwd is a subdirectory (mt#2278)", async () => {
@@ -421,7 +385,7 @@ describe("checkUnmergedMigrations", () => {
       if (args[0] === "rev-parse") {
         return { stdout: args[1] === "--show-toplevel" ? "/repo\n" : "", stderr: "" };
       }
-      catFileTargets.push(args[2] ?? ""); // "origin/main:<path>"
+      if (args[2] !== MINSKY_SOURCE) catFileTargets.push(args[2] ?? ""); // "origin/main:<path>"
       return { stdout: "", stderr: "" }; // present on main
     };
     const entries = [makeEntry(0, "0000_initial")];
@@ -437,25 +401,6 @@ describe("checkUnmergedMigrations", () => {
     const target = catFileTargets[0] ?? "";
     expect(target).toBe("origin/main:packages/domain/src/storage/migrations/pg/0000_initial.sql");
     expect(target).not.toContain(".."); // the bug this fixes
-  });
-
-  test("FAILS OPEN when the repo root cannot be determined (show-toplevel fails)", async () => {
-    const execFileAsync: ExecFileAsync = async (_file, args) => {
-      if (args[0] === "rev-parse" && args[1] === "--verify") {
-        return { stdout: "", stderr: "" }; // origin/main resolves
-      }
-      if (args[0] === "rev-parse" && args[1] === "--show-toplevel") {
-        throw new Error("not a git repository");
-      }
-      throw new Error("should not be called");
-    };
-    const entries = [makeEntry(0, "0000_initial")];
-    const result = await checkUnmergedMigrations("migrations/pg", entries, 0, "/repo", {
-      execFileAsync,
-    });
-    expect(result.blocked).toBe(false);
-    expect(result.unmergedTags).toEqual([]);
-    expect(result.skippedReason).toContain("repository root");
   });
 });
 

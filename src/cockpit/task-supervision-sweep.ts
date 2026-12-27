@@ -15,7 +15,8 @@
  * sweeper has no harness, so calling it and assuming an agent appears is exactly
  * the premise mt#4571's planning pass falsified. What this module reuses from
  * that path is the PROMPT (`generateSubagentPrompt`), which is the part that
- * carries the operating envelope, the skills and the scope bounds.
+ * carries the operating envelope and the scope bounds. No skills are preloaded
+ * for the child; its instructions name the ones to load.
  *
  * Kept out of `sweepers.ts` (which is already 2,800+ lines) in the same split
  * every recent sweep uses — `dispatch-watchdog.ts`, `deploy-smoke-sweep.ts`,
@@ -27,6 +28,7 @@
  * @see ./driven-session-host.ts — `startDrivenSession` / `sendDrivenSessionInput`
  */
 import { log } from "@minsky/shared/logger";
+import { directionLinesFor } from "@minsky/domain/tasks/direction-lines";
 import type { GeneratePromptParams } from "@minsky/domain/session/prompt-generation";
 import { runSupervisionTick } from "@minsky/domain/supervision/supervision-tick";
 import { DrizzleSupervisionStore } from "@minsky/domain/supervision/supervision-store";
@@ -118,18 +120,26 @@ export function buildSupervisedChildInstructions(input: {
     "  independently of this conversation.",
     "- Drive the task through its normal lifecycle to merge. Run `/implement-task` and follow it,",
     "  including driving the PR to convergence.",
+    "- No skill text is preloaded for you. Load `/prepare-pr` before you open the PR, and",
+    "  `/testing-guide` and `/error-handling` before you write tests or error handling.",
     "",
     "The supervisor dispatches only. It will not merge for you, answer asks for you, or change",
     "this task's scope.",
   ].join("\n");
 }
 
+type DirectionDeps = Parameters<typeof directionLinesFor>[1];
+
 /** The prompt parameters for a supervised child. */
-export function supervisedChildPromptParams(
+export async function supervisedChildPromptParams(
   input: DispatchChildInput,
-  workspace: { sessionDir: string; minskySessionId: string }
-): GeneratePromptParams {
+  workspace: { sessionDir: string; minskySessionId: string },
+  deps?: DirectionDeps,
+  now = new Date()
+): Promise<GeneratePromptParams> {
+  const directions = deps ? await directionLinesFor(input.taskId, deps, { now }) : undefined;
   return {
+    directions,
     sessionDir: workspace.sessionDir,
     sessionId: workspace.minskySessionId,
     // `generateSubagentPrompt` expects the plain id, matching tasks_dispatch.
@@ -151,16 +161,20 @@ export function supervisedChildPromptParams(
  * Spawn a `claude` child on a task and hand it its prompt.
  *
  * The prompt is generated the same way `tasks_dispatch` generates it, so a
- * supervised child gets the same operating envelope, skills and bounds as one an
- * agent dispatches by hand.
+ * supervised child gets the same operating envelope and bounds as one an agent
+ * dispatches by hand. Not the same skills: the child is started without
+ * `--agent`, so none are preloaded and the instructions name them (mt#6055).
  */
 export async function dispatchSupervisedChild(
-  input: DispatchChildInput
+  input: DispatchChildInput,
+  deps: DirectionDeps
 ): Promise<DispatchChildResult> {
   const workspace = await resolveTaskWorkspace(input.taskId);
 
   const { generateSubagentPrompt } = await import("@minsky/domain/session/prompt-generation");
-  const promptResult = generateSubagentPrompt(supervisedChildPromptParams(input, workspace));
+  const promptResult = generateSubagentPrompt(
+    await supervisedChildPromptParams(input, workspace, deps)
+  );
 
   const { record } = startDrivenSession({
     mcpServerNames: drivenSessionMcpServerNames(),
@@ -242,7 +256,11 @@ export async function buildSupervisionTickDeps(): Promise<SupervisionTickDeps | 
       const live = await listNonTerminalDrivenSessions(db);
       return live.some((row) => row.taskId === taskId);
     },
-    dispatchChild: dispatchSupervisedChild,
+    dispatchChild: (input) =>
+      dispatchSupervisedChild(input, {
+        taskService: taskDeps.taskService,
+        graph: taskDeps.taskGraphService,
+      }),
     now: () => new Date(),
     logWarn: (message) => log.warn(message),
   };

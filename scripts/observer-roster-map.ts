@@ -23,10 +23,17 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Coverage-claim-path": ["coverage-claim-path-detector"],
   "Substrate-bypass": ["substrate-bypass-detector"],
   // Many-to-one: the entry's own text names its Stop sibling, so it documents both.
-  "Retrospective-trigger": ["retrospective-trigger-scanner", "turn-end-retro-scan"],
+  "Retrospective-trigger": [
+    "retrospective-trigger-scanner",
+    "turn-end-retro-scan",
+    "retrospective-trigger-confirm",
+    "retrospective-trigger-nomination",
+  ],
   "Retrospective-completeness": ["retrospective-completeness-detector"],
   "Turn-end-untaken-action": ["turn-end-untaken-action-scan"],
   "Turn-end-unwalked-task": ["turn-end-unwalked-task-scan"],
+  "Turn-end-own-work": ["turn-end-own-work-check"],
+  "Turn-end-unwaited-ask": ["turn-end-unwaited-ask-check"],
   "Code-mechanism-assertion": ["code-mechanism-assertion-detector"],
   "Negative-existence-claim": ["negative-existence-claim-detector"],
   "Secret-request-in-chat": ["secret-request-in-chat-detector"],
@@ -48,6 +55,8 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Silent-stretch": ["silent-stretch-detector"],
   "Context-fill gauge": ["context-fill-gauge"],
   "Handoff-at-work-boundary": ["handoff-at-work-boundary"],
+  "Timer wait on a pull request": ["pr-wait-by-timer"],
+  "New repository without branch protection": ["new-repository-branch-protection"],
   "Chained-verification-commands": ["chained-verification-commands"],
   "Nonexistent-search-path": ["nonexistent-search-path"],
   "Truncated-outcome-read": ["truncated-outcome-read"],
@@ -77,14 +86,20 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
     "inject-prod-state",
     "inject-dispatch-watchdog",
   ],
+  "Turn-starter notes": ["inject-turn-starter"],
+  "Composing step": ["compose-step"],
+  // The start hook is lifecycle plumbing in the main; this entry documents the one text it
+  // injects, after a compaction.
+  "After-compaction text": ["session-start"],
   "Memory-capture notice": ["inject-memory-capture"],
   "Answered-ask notice": ["inject-ask-responses"],
   "Ask-conversation stamp": ["stamp-ask-conversation"],
   // These two were swapped. `record-agent-dispatch` is the PreToolUse half that writes the
-  // pending row and stamps `(session_id, tool_use_id)`; `record-subagent-invocation` is the
+  // pending row under `(session_id, tool_use_id)`; `record-subagent-invocation` is the
   // SubagentStop half that writes the Stop-time columns. The roster entries describe exactly
   // that split, so the map was mis-attributing one and leaving the other empty.
   "Agent-dispatch record": ["record-agent-dispatch"],
+  "Agent-launch join": ["record-agent-launch"],
   "SubagentStop recording": ["record-subagent-invocation"],
   "PR-author link": ["stamp-pr-author-link"],
   "Session-creator link": ["stamp-session-creator-link"],
@@ -103,7 +118,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Pre-narration": ["pre-narration-detector"],
   "Two-strikes record": ["two-strikes-record"],
   "Warn main-workspace mutation": ["warn-main-workspace-mutation"],
-  "Standalone duplicate matcher": ["standalone-duplicate-matcher"],
+  "Standalone duplicate matcher": ["standalone-duplicate-matcher", "duplicate-check-result"],
   "Post-merge unasked-direction scan": ["post-merge-unasked-direction-scan"],
   "Bridge-memory retirement": ["bridge-memory-retirement"],
   "Deploy-verification after merge": ["deploy-verification-after-merge"],
@@ -129,6 +144,8 @@ export const ROSTER_NO_CATALOG_PEER: Record<string, string> = {
 
 /** Non-blocking catalog entries deliberately absent from the roster, with the reason. */
 export const ROSTER_EXEMPT: Record<string, string> = {
+  "record-connector-call":
+    "writes the one-use record the connector dispatch check reads; surfaces nothing (mt#5989)",
   "claude-hooks-compile-regen":
     "pre-commit regeneration step \u2014 build machinery, documented in hook-files.mdc",
   "code-formatting": "pre-commit formatting step \u2014 documented in hook-files.mdc",
@@ -151,5 +168,7 @@ export const ROSTER_EXEMPT: Record<string, string> = {
   "post-session-start": "lifecycle plumbing, not an observer",
   "rationalization-review": "test fixture",
   "second-guard": "test fixture \u2014 dispatcher ordering test",
-  "session-start": "lifecycle plumbing, not an observer",
+  "stop-at-decision-scan": "retired in fbf4c3e95, retained for historical fire-log records",
+  "ensure-compiled":
+    "chat-start repair of missing generated files, not an observer; silent unless files were missing",
 };

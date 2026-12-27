@@ -1199,6 +1199,10 @@ describe("DisconnectTracker empirical replay (mt#1705)", () => {
     __dirname,
     "../../tests/fixtures/mcp-disconnect-logs/helper-session-burst.jsonl"
   );
+  const rebasedFiles: string[] = [];
+  afterEach(() => {
+    for (const file of rebasedFiles.splice(0)) fs.rmSync(file, { force: true });
+  });
 
   /**
    * Rewrite the on-disk fixture's hardcoded calendar timestamps into ones
@@ -1231,6 +1235,7 @@ describe("DisconnectTracker empirical replay (mt#1705)", () => {
       os.tmpdir(),
       `mcp-disconnect-fixture-${process.pid}-${Date.now()}.jsonl`
     );
+    rebasedFiles.push(tmpPath);
     fs.writeFileSync(tmpPath, `${rebased.map((e) => JSON.stringify(e)).join("\n")}\n`, "utf-8");
     return tmpPath;
   }

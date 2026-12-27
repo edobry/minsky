@@ -12,6 +12,10 @@
 //   `ask#N` / `mem#N` / `ws#N` -> [<label>](minsky://<type>/<uuid>), and ONLY
 //     when the caller supplies a map containing that id (mt#3914)
 //
+// The addresses above are the default. The caller may supply another `linkFor`:
+// a Claude app chat drops `minsky://`, so there the shell passes web addresses
+// (mt#5964), and a ref it can give no address stays bare.
+//
 // The first two targets are DERIVABLE from the visible label by pure string
 // transform, which is why they were the v1 scope. The short ids are not: ADR-029
 // makes the full UUID the sole deeplink target for those types, so linkifying
@@ -38,7 +42,15 @@
 // @see src/cockpit/web/lib/entity-codec.ts — the shared codec (no second one)
 // @see mt#2565 — this task; mt#3459 — the decision this implements
 
-import { entityToMinskyUri } from "../../src/cockpit/web/lib/entity-codec";
+import { entityToMinskyUri, type RoutableEntityType } from "../../src/cockpit/web/lib/entity-codec";
+
+/** The address for one entity, or `undefined` to leave the ref bare. */
+export type LinkFor = (type: RoutableEntityType, id: string) => string | undefined;
+
+/** Whether this chat is in the Claude app, which drops `minsky://` links (mt#5901). */
+export function isClaudeAppChat(env: Record<string, string | undefined>): boolean {
+  return env["CLAUDE_CODE_ENTRYPOINT"] === "claude-desktop";
+}
 
 /** Cross-delta state: the only thing a delta cannot determine on its own. */
 export interface FenceState {
@@ -190,16 +202,25 @@ export function resolveShortId(
  * harness's hottest event, so the accumulator is threaded down instead of
  * allocating and merging a record at each level.
  */
-function replaceRefs(text: string, shortIdMap?: ShortIdMap, counts?: LinkifyCounts): string {
+function replaceRefs(
+  text: string,
+  shortIdMap?: ShortIdMap,
+  counts?: LinkifyCounts,
+  linkFor: LinkFor = entityToMinskyUri
+): string {
   const withDerivable = text
     .replace(TASK_REF, (_match, num: string) => {
       const id = `mt#${num}`;
+      const url = linkFor("task", id);
+      if (url === undefined) return id;
       if (counts) counts.task += 1;
-      return `[${id}](${entityToMinskyUri("task", id)})`;
+      return `[${id}](${url})`;
     })
-    .replace(PR_REF, (_match, num: string) => {
+    .replace(PR_REF, (match, num: string) => {
+      const url = linkFor("changeset", num);
+      if (url === undefined) return match;
       if (counts) counts.changeset += 1;
-      return `[PR #${num}](${entityToMinskyUri("changeset", num)})`;
+      return `[PR #${num}](${url})`;
     });
 
   if (!shortIdMap) {
@@ -225,8 +246,10 @@ function replaceRefs(text: string, shortIdMap?: ShortIdMap, counts?: LinkifyCoun
       if (counts) counts.shortIdUnresolved += 1;
       return match;
     }
+    const url = linkFor(kind, uuid);
+    if (url === undefined) return match;
     if (counts) counts[kind] += 1;
-    return `[${match}](${entityToMinskyUri(kind, uuid)})`;
+    return `[${match}](${url})`;
   });
 }
 
@@ -236,17 +259,22 @@ function replaceRefs(text: string, shortIdMap?: ShortIdMap, counts?: LinkifyCoun
  * authoring economy, and at the display surface a repeat costs the reader
  * nothing.
  */
-export function linkifyLine(line: string, shortIdMap?: ShortIdMap, counts?: LinkifyCounts): string {
+export function linkifyLine(
+  line: string,
+  shortIdMap?: ShortIdMap,
+  counts?: LinkifyCounts,
+  linkFor?: LinkFor
+): string {
   let out = "";
   let cursor = 0;
   PROTECTED_SPAN.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = PROTECTED_SPAN.exec(line)) !== null) {
-    out += replaceRefs(line.slice(cursor, match.index), shortIdMap, counts);
+    out += replaceRefs(line.slice(cursor, match.index), shortIdMap, counts, linkFor);
     out += match[0];
     cursor = match.index + match[0].length;
   }
-  return out + replaceRefs(line.slice(cursor), shortIdMap, counts);
+  return out + replaceRefs(line.slice(cursor), shortIdMap, counts, linkFor);
 }
 
 /**
@@ -262,7 +290,7 @@ export function linkifyLine(line: string, shortIdMap?: ShortIdMap, counts?: Link
 export function linkifyDelta(
   delta: string,
   state: FenceState,
-  options: { final?: boolean; shortIdMap?: ShortIdMap } = {}
+  options: { final?: boolean; shortIdMap?: ShortIdMap; linkFor?: LinkFor } = {}
 ): LinkifyResult {
   const segments = delta.split("\n");
   // `split` always yields one more segment than there are newlines, so the last
@@ -284,7 +312,7 @@ export function linkifyDelta(
       rewritten.push(line);
       continue;
     }
-    rewritten.push(linkifyLine(line, options.shortIdMap, counts));
+    rewritten.push(linkifyLine(line, options.shortIdMap, counts, options.linkFor));
   }
 
   let trailingOut = trailing;
@@ -292,7 +320,7 @@ export function linkifyDelta(
     if (FENCE_LINE.test(trailing)) {
       inFence = !inFence;
     } else if (!inFence && !BLOCKQUOTE_LINE.test(trailing)) {
-      trailingOut = linkifyLine(trailing, options.shortIdMap, counts);
+      trailingOut = linkifyLine(trailing, options.shortIdMap, counts, options.linkFor);
     }
   }
 

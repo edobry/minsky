@@ -76,6 +76,8 @@ import { sleep } from "@minsky/shared/sleep";
 
 /** Default grace period between SIGTERM and the SIGKILL escalation. */
 const DEFAULT_GRACE_MS = 5_000;
+/** A child may use its full grace before the separate descendant wait starts. */
+export const WATCHDOG_CLEANUP_MS = 2 * DEFAULT_GRACE_MS;
 
 /**
  * Wall-clock budgets, ordered outer > inner so a hung leaf is reaped by its own
@@ -180,6 +182,11 @@ export function resolveWatchdogBudgetMs(
   fallbackMs: number,
   env: Record<string, string | undefined> = process.env
 ): number {
+  // Only the main runner receives this cap. A cap never raises the default.
+  const cap = Number(env.GATED_MAIN_WATCHDOG_CAP_MS);
+  if (fallbackMs === WATCHDOG_BUDGETS_MS.MAIN && Number.isSafeInteger(cap) && cap > 0) {
+    return Math.min(cap, fallbackMs);
+  }
   const raw = env.MINSKY_TEST_WATCHDOG_MS;
   if (raw === undefined) return fallbackMs;
   const parsed = Number.parseInt(raw, 10);
@@ -413,26 +420,10 @@ export function collectDescendantPids(
   return descendants;
 }
 
-/**
- * `process.kill` is on the real `NodeJS.Process` type and present at runtime in
- * both Node and Bun, but this repo's legacy ambient `process` shim
- * (`src/types/node.d.ts`) omits it — the same gap `src/mcp/orphan-exit.ts`
- * documents for `process.ppid`, and the same cast it establishes.
- */
-function rawKill(pid: number, signal: NodeJS.Signals | 0): void {
-  // Intersection cast, not `as unknown as` — the narrower form the repo already
-  // uses at `orphan-exit.ts:93` for the same shim gap, and the one
-  // `custom/no-excessive-as-unknown` accepts.
-  (process as typeof process & { kill(pid: number, signal: NodeJS.Signals | 0): void }).kill(
-    pid,
-    signal
-  );
-}
-
 /** Whether `pid` still exists. Signal 0 checks liveness without delivering. */
 function isProcessAlive(pid: number): boolean {
   try {
-    rawKill(pid, 0);
+    process.kill(pid, 0);
     return true;
   } catch {
     return false;
@@ -442,7 +433,7 @@ function isProcessAlive(pid: number): boolean {
 /** Signal `pid`, swallowing the race where it already exited. */
 function signalPid(pid: number, signal: NodeJS.Signals): boolean {
   try {
-    rawKill(pid, signal);
+    process.kill(pid, signal);
     return true;
   } catch {
     // ESRCH: already gone — the outcome we wanted. EPERM: not ours to kill,
@@ -532,7 +523,8 @@ export async function spawnWithWatchdog(
   const startedAt = performance.now();
 
   const proc = Bun.spawn(cmd, {
-    env: options.env ? mergeChildEnv(process.env, options.env) : process.env,
+    // The gated main runner consumes its cap here. Do not forward it to bun test.
+    env: mergeChildEnv(process.env, { GATED_MAIN_WATCHDOG_CAP_MS: undefined, ...options.env }),
     stdout: options.inheritStdio ? "inherit" : "pipe",
     stderr: options.inheritStdio ? "inherit" : "pipe",
     stdin: "ignore",

@@ -129,18 +129,29 @@ interface FakeLinkRow {
   confidence: number | null;
 }
 
+/** In these fixtures the chat of every child is stored. */
+const selectStoredChats = () => ({
+  from: () => ({
+    where: () =>
+      Promise.resolve([CHILD, "child-1", "child-2"].map((agentSessionId) => ({ agentSessionId }))),
+  }),
+});
+
 function makeLinkDb(store: Map<string, FakeLinkRow>, opts?: { throwOnInsert?: boolean }) {
   return {
+    select: selectStoredChats,
     insert(_table: unknown) {
       return {
-        values(v: FakeLinkRow) {
+        values(rows: FakeLinkRow[]) {
           return {
             onConflictDoNothing(): Promise<void> {
               if (opts?.throwOnInsert) {
                 return Promise.reject(new Error("simulated DB error"));
               }
-              const key = `${v.agentSessionId}:${v.minskySessionId}`;
-              if (!store.has(key)) store.set(key, { ...v });
+              for (const row of rows) {
+                const key = `${row.agentSessionId}:${row.minskySessionId}`;
+                if (!store.has(key)) store.set(key, { ...row });
+              }
               return Promise.resolve();
             },
           };
@@ -310,19 +321,22 @@ function makeBackfillDb(
             }
             return Promise.resolve(joinRows);
           },
+          where: selectStoredChats().from().where,
         }),
       };
     },
     insert(_table: unknown) {
       return {
-        values(v: FakeLinkRow) {
+        values(rows: FakeLinkRow[]) {
           return {
             onConflictDoNothing(): Promise<void> {
-              if (opts?.failLinkForChild === v.agentSessionId) {
+              if (rows.some((row) => row.agentSessionId === opts?.failLinkForChild)) {
                 return Promise.reject(new Error("simulated link-insert failure"));
               }
-              const key = `${v.agentSessionId}:${v.minskySessionId}`;
-              if (!linkStore.has(key)) linkStore.set(key, { ...v });
+              for (const row of rows) {
+                const key = `${row.agentSessionId}:${row.minskySessionId}`;
+                if (!linkStore.has(key)) linkStore.set(key, { ...row });
+              }
               return Promise.resolve();
             },
           };

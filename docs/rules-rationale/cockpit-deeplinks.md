@@ -28,6 +28,31 @@ whose target is not derivable from its label. See
 §The one-link-per-entity ration is provisional below for the evidence, the decision, and what the
 implementation shows.
 
+## Claude app chats use web links
+
+Observed 2026-12-22 on the Claude Android app: tapping `[label](minsky://task/<id>)` shows the app's own
+message, "Unsupported link: minsky://task/<id>", and opens nothing. The link is never handed to Android,
+so an installed handler for the scheme (the Cockpit Android app) does not help. Anthropic documents no list
+of accepted schemes for the mobile app, and no public report of this message was found. For the desktop
+app, anthropics/claude-code#51523 reports custom-scheme links as inert (closed as not planned) and #115569
+asks for them to be made clickable (closed as a duplicate).
+
+An agent cannot tell which device a chat will be read on, so the rule covers every Claude app chat. The
+link is the `link` field on Minsky tool results, built from `mcp.entityLinks.cockpitUrl`. Prefer the
+Cockpit's HTTPS address there. On a tailnet-only Cockpit the reading device must be on the tailnet.
+
+In the desktop app on the Mac that runs the Cockpit, clicking such a web link opens the item in the Cockpit
+app. The app's browser pane names itself `Claude/<version>`, and for that name, from the Mac's own
+Tailscale address, the Cockpit hands the item to macOS and answers with a short page. Any other browser gets
+the normal web page.
+
+The display hook writes web links in Claude app chats, for the refs it linkifies. That is not a substitute for writing the link: it changes only the displayed text and leaves the
+stored message alone. Whether a phone reading the same chat sees its output has not been checked, so the
+link has to be in the message itself.
+
+To re-check after a Claude app update: tap a `minsky://` link in a chat on the phone. If it opens the
+Cockpit, this exception can go.
+
 ## Additional examples
 
 - `Routed the decision to ask [38b1c0de](minsky://ask/38b1c0de-0000-0000-0000-000000000000).`
@@ -108,8 +133,9 @@ narrow the event is; the installed binary's own embedded schema (2.1.226) shows 
 completed lines while the message streams** — input `{turn_id, message_id, index, final, delta}`,
 dispatched with `forceSyncExecution` — not once per finished message. Three consequences:
 
-- The hook sits in the display hot path, so it loads no domain code and touches no DB or network.
-  Measured cost is ~22ms per invocation (20 runs of the compiled hook against a representative
+- The hook sits in the display hot path, so in a terminal it loads no domain code and touches no
+  DB or network. In a Claude app chat it also needs the web link address: it loads configuration
+  (domain code) for that and caches the address for 10 minutes. Measured cost in a terminal is ~22ms per invocation (20 runs of the compiled hook against a representative
   delta), which is process startup plus one small state-file read.
 - Fenced-code elision needs state the delta cannot carry: a ```fence opens in one delta and
 closes in a later one. Hence a single`message_id`-keyed state file, reset when a new message
@@ -285,8 +311,9 @@ types and id encoding are identical to the scheme form. The path shape is host-s
 another host is a host swap only. The rule used to name one hosted instance as its example; that
 address answers 404, and links composed on it lead nowhere. A tool's `link` is built from
 configuration (the cockpit page when a cockpit origin is set, the bridge form otherwise), which is
-why the rule forbids composing a host by hand. Cockpit prose does not yet recognize the bridge form
-as an entity ref.
+why the rule forbids composing a host by hand. Cockpit prose opens a local peek for a canonical
+entity link on the original HTTPS MCP bridge origin. Other HTTPS destinations, including bridge
+paths on other hosts and links with a query or fragment, stay external.
 
 **The two accepted types that are not emitted.** `parseMinskyUri` resolves
 `minsky://conversation/<agentSessionId>` (how `/cockpit` hands the tray the conversation the

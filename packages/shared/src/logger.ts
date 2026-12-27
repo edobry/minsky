@@ -1,6 +1,9 @@
 import * as winston from "winston";
 const { format, transports } = winston;
 import type {} from "logform";
+import { LogMode, TEST_LOGGER_SILENCED_FLAG } from "./constants";
+
+export { LogMode, TEST_LOGGER_SILENCED_FLAG };
 
 // Removed config dependency to avoid circular imports - logger should be independently configurable
 
@@ -13,14 +16,6 @@ export interface LoggerConfig {
 
 // Log context interface
 export type LogContext = Record<string, unknown>;
-
-// Environment variable for log mode
-// STRUCTURED: Full JSON logs for machine consumption (for CI/CD, integrations)
-// HUMAN: Clean, human-readable logs only (default for CLI usage)
-export enum LogMode {
-  STRUCTURED = "STRUCTURED",
-  HUMAN = "HUMAN",
-}
 
 /**
  * Get logger configuration from environment variables and CLI options only
@@ -37,13 +32,6 @@ function getLoggerConfig(): LoggerConfig {
     enableAgentLogs: envAgentLogs,
   };
 }
-
-/**
- * globalThis flag set ONLY by the in-process test preload (`tests/setup.ts`) to
- * request Console silencing (mt#2975). Exported so the preload and this module
- * share one source of truth for the key.
- */
-export const TEST_LOGGER_SILENCED_FLAG = "__MINSKY_TEST_LOGGER_SILENCED__";
 
 /**
  * Whether winston Console transports should be silenced (mt#2975).

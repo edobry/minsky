@@ -32,10 +32,20 @@ import type { AskRepository } from "@minsky/domain/ask/repository";
 import type { AskKind } from "@minsky/domain/ask/types";
 import { log } from "@minsky/shared/logger";
 import { autoIndexTaskEmbedding } from "./auto-index-embedding";
+import {
+  estimateTasks,
+  sizingReference,
+  type SizingReader,
+} from "@minsky/domain/tasks/task-sizing";
+import { sizingFrom, sizingSuffix } from "./task-sizing";
+import { feedbackFrom, feedbackLine, safeFeedback, type FeedbackReader } from "./sizing-feedback";
 import { applyListCap } from "@minsky/domain/utils/list-pagination";
 import { summarizeReadScope, type ReadScopeSummary } from "@minsky/domain/project/read-scope";
 import { isTerminal } from "@minsky/domain/tasks/workflows";
 import { loadEntityLinkBases, withEntityLink } from "../../entity-links";
+import { resolveCallerActorId } from "@minsky/domain/agent-identity/index";
+import { peerActivityFor, peerSourcesFrom, type ResolvePeerSources } from "./peer-activity";
+import { directionsField, renderDirectionsField, type DirectionFieldDeps } from "./direction-field";
 
 /** Shape of the blockingAsk field returned in tasks_list (JSON) and tasks_get. */
 export interface BlockingAskInfo {
@@ -61,7 +71,9 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
     private readonly getPersistenceProvider?: () => PersistenceProvider,
     private readonly getTaskGraphService?: () => TaskGraphService,
     private readonly getTaskService?: () => TaskServiceInterface,
-    private readonly getAskRepository?: () => Promise<AskRepository | null>
+    private readonly getAskRepository?: () => Promise<AskRepository | null>,
+    private readonly readSizing: SizingReader = sizingFrom(getPersistenceProvider),
+    private readonly readFeedback: FeedbackReader = feedbackFrom(getPersistenceProvider)
   ) {
     super();
   }
@@ -300,6 +312,21 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
       }
     }
 
+    const sizing = params.showSizing
+      ? await estimateTasks(
+          tasks.map((task) => task.id),
+          this.readSizing
+        )
+      : undefined;
+    const feedback = sizing
+      ? await safeFeedback(this.readFeedback, {
+          scope: projectScope,
+          caller: ctx.interface,
+          workspace: params.workspace,
+          repo: params.repo,
+          allProjects: params.allProjects,
+        })
+      : undefined;
     const wantJson = params.json || ctx.format === "json";
     if (wantJson) {
       // mt#5462: each task carries a web `link` when `mcp.entityLinks` is configured.
@@ -315,6 +342,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
           const rollup = attentionRollupMap.get(t.id);
           if (rollup) enriched = { ...enriched, attentionCost: rollup };
         }
+        if (sizing) enriched.sizing = sizing.get(t.id);
         return enriched;
       });
       // mt#2817: BREAKING — JSON output used to be a bare array. It is now an
@@ -323,6 +351,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
       // "Breaking Changes" section.
       return {
         tasks: enrichedTasks,
+        ...(sizing && { sizingReference, sizingFeedback: feedback?.summary }),
         ...truncation,
         ...(projectScope && { projectScope }),
       };
@@ -352,13 +381,13 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
           }
         }
         lines.push(
-          `${indent}${task.id}: ${task.title} [${displayStatus}]${depSuffix}${attentionSuffix}`
+          `${indent}${task.id}: ${task.title} [${displayStatus}]${depSuffix}${attentionSuffix}${sizingSuffix(sizing?.get(task.id))}`
         );
       }
       return {
         success: true,
         count: tasks.length,
-        output: lines.join("\n"),
+        output: [...lines, ...(feedback ? [feedbackLine(feedback.summary)] : [])].join("\n"),
         ...truncation,
         ...(projectScope && { projectScope }),
       };
@@ -375,10 +404,11 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
         const rollup = attentionRollupMap.get(t.id);
         if (rollup) display = { ...display, attentionCost: rollup };
       }
+      if (sizing) display.title = `${t.title}${sizingSuffix(sizing.get(t.id))}`;
       return display;
     });
 
-    return this.formatResult(
+    const display = this.formatResult(
       {
         success: true,
         count: tasks.length,
@@ -393,6 +423,8 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
       },
       false
     );
+    // The list formatter returns just the task lines, even on an empty page.
+    return feedback ? `${display}\n${feedbackLine(feedback.summary)}` : display;
   }
 }
 
@@ -410,10 +442,19 @@ export class TasksGetCommand extends BaseTaskCommand<typeof tasksGetParams> {
     private readonly getTaskGraphService?: () => TaskGraphService,
     private readonly getTaskService?: () => TaskServiceInterface,
     private readonly getSessionProvider?: () => SessionProviderInterface | undefined,
-    private readonly getAskRepository?: () => Promise<AskRepository | null>
+    private readonly getAskRepository?: () => Promise<AskRepository | null>,
+    private readonly peerSources: ResolvePeerSources = peerSourcesFrom(getPersistenceProvider)
   ) {
     super();
   }
+
+  /** Resolved per call: a service that is not there is a reason the lines could not be read. */
+  private readonly directionDeps = (): DirectionFieldDeps => {
+    if (!this.getTaskService || !this.getTaskGraphService) {
+      throw new Error("the task services are not available");
+    }
+    return { taskService: this.getTaskService(), graph: this.getTaskGraphService() };
+  };
 
   async execute(params: InferParams<typeof tasksGetParams>, ctx: CommandExecutionContext) {
     const startTime = Date.now();
@@ -576,7 +617,29 @@ export class TasksGetCommand extends BaseTaskCommand<typeof tasksGetParams> {
         }
       }
 
+      // mt#6189: claims and sessions of other actors on this task.
+      const peerActivity = await peerActivityFor({
+        taskId: task?.id ?? validatedTaskId,
+        callerActorId: resolveCallerActorId(params.callerActorId),
+        resolveSources: this.peerSources,
+        sessionRecords: async (taskId) => {
+          const provider = this.getSessionProvider?.();
+          if (!provider) throw new Error("the session records are not available");
+          return provider.listSessions({ taskId });
+        },
+        taskStatus: task?.status,
+      });
+      if (peerActivity) extras.peerActivity = peerActivity;
+
+      // mt#6168: the lines of the direction list this task serves, once per conversation.
+      const directions = await directionsField(validatedTaskId, this.directionDeps, {
+        conversation: params.callerActorId,
+        when: "once",
+      });
+      if (directions) extras.directions = directions;
+
       let message = `Task ${validatedTaskId} retrieved`;
+      if (directions) message += `\n\n${renderDirectionsField(directions)}`;
       if (subtaskSummary) {
         message += `\n\nSubtasks: ${subtaskSummary.done} of ${subtaskSummary.total} done`;
         if (subtaskSummary.remaining.length > 0) {
@@ -642,6 +705,14 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
   ) {
     super();
   }
+
+  /** Resolved per call: a service that is not there is a reason the lines could not be read. */
+  private readonly directionDeps = (): DirectionFieldDeps => {
+    if (!this.getTaskService || !this.getTaskGraphService) {
+      throw new Error("the task services are not available");
+    }
+    return { taskService: this.getTaskService(), graph: this.getTaskGraphService() };
+  };
 
   async execute(params: InferParams<typeof tasksCreateParams>, ctx: CommandExecutionContext) {
     this.debug("Starting tasks.create execution");
@@ -922,9 +993,24 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
         message += `\n${fanInAnnotations.map((a) => `⚠ ${a}`).join("\n")}`;
       }
 
+      // mt#6168: a new task under an umbrella with a direction list is shown its lines.
+      const directions = await directionsField(result.id, this.directionDeps, {
+        conversation: params.callerActorId,
+        when: "always",
+      });
+      if (directions) message += `\n${renderDirectionsField(directions)}`;
+
+      const skipped =
+        ctx.interface === "mcp" && !params.parent && params.duplicateProbeSkip === "skipped";
+      if (skipped) {
+        message +=
+          "\nDuplicate check skipped. Search for an existing task before relying on this one.";
+      }
       return this.formatResult(
         this.createSuccessResult(result.id, message, {
           task: result,
+          ...(skipped && { duplicateCheck: "skipped" }),
+          ...(directions && { directions }),
           ...(depsAdded.length > 0 && { depsAdded }),
           ...(depsWarnings.length > 0 && { depsWarnings }),
           ...(fanInAnnotations.length > 0 && { fanIn: fanInAnnotations }),

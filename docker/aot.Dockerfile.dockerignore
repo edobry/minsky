@@ -3,7 +3,6 @@
 !package.json
 !bun.lock
 !tsconfig.json
-!types/**
 !vite.config.ts
 !postcss.config.js
 !tailwind.config.ts
@@ -18,8 +17,18 @@
 !services/reviewer/migrations/**
 !src/**
 !.minsky/config.yaml
-!.claude/hooks/**
+# The sources of the hooks and skills the asset staging embeds. The build generates
+# .claude/hooks and .claude/skills from them itself; those folders are not admitted.
+# Of the hooks only the embedded ones (BASELINE_INSTALL_FILES), by name: the server's source
+# reaches the rest (src/domain/calibration/swept-entries.ts, through scripts/lib/), and the
+# native compile type-checks every hook source it finds there.
+!.minsky/hooks/record-conversation-run-state.ts
+!.minsky/hooks/transcript-ingest-on-session-end.ts
+!.minsky/hooks/types.ts
+!.minsky/skills/**
 !scripts/build-aot.ts
+!scripts/build-copy-hooks.ts
+!scripts/build-copy-skills.ts
 !scripts/lib/**
 **/node_modules
 **/dist

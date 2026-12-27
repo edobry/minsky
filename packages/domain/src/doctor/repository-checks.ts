@@ -15,6 +15,7 @@ import {
   formatAppCoverage,
   type AppRoleCoverage,
 } from "../setup/app-coverage";
+import { isHostedElsewhere } from "./origin-host";
 import {
   PROJECT_CHECKS,
   type Deps,
@@ -89,12 +90,25 @@ export function identityCheck(
   }
 }
 
+const HOSTED_ELSEWHERE =
+  "The origin of this project is not on github.com, so it is hosted elsewhere";
+
 export async function coverageCheck(
   input: ProjectDoctorInput,
   deps: Deps,
   ownerRepo: string | null
 ): Promise<ProjectDoctorDiagnostic[]> {
   const check = PROJECT_CHECKS.coverage;
+  if (isHostedElsewhere(deps.readOriginUrl, input.workspacePath)) {
+    return [
+      {
+        check,
+        status: "warning",
+        scope: "project",
+        message: `${HOSTED_ELSEWHERE}; GitHub App coverage was not checked.`,
+      },
+    ];
+  }
   if (!ownerRepo) {
     return [
       {
@@ -146,6 +160,14 @@ export async function tokenCheck(
   ownerRepo: string | null
 ): Promise<ProjectDoctorDiagnostic> {
   const check = PROJECT_CHECKS.token;
+  if (isHostedElsewhere(deps.readOriginUrl, input.workspacePath)) {
+    return {
+      check,
+      status: "warning",
+      scope: "project",
+      message: `${HOSTED_ELSEWHERE}; the GitHub token's access was not checked.`,
+    };
+  }
   const token = input.config.github?.token?.trim();
   if (!token) {
     return {

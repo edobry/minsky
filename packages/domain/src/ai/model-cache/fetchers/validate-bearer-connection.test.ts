@@ -4,7 +4,7 @@ import {
   getModelFetchDiagnostics,
   validateBearerModelsEndpoint,
 } from "./validate-bearer-connection";
-import { ModelFetchError, type ModelFetchConfig } from "../types";
+import { ModelCacheError, ModelFetchError, type ModelFetchConfig } from "../types";
 
 const DEFAULT_BASE_URL = "https://api.example.test/v1";
 const MODELS_ENDPOINT = "/models";
@@ -196,6 +196,17 @@ describe("getModelFetchDiagnostics", () => {
     expect(getModelFetchDiagnostics(TEXT)).toEqual({ errorType: "unknown" });
     expect(getModelFetchDiagnostics(undefined)).toEqual({ errorType: "unknown" });
     expect(getModelFetchDiagnostics({ statusCode: 200.5 })).toEqual({ errorType: "unknown" });
+  });
+
+  test("keeps the codes of a failure to write the cache (mt#6055)", () => {
+    for (const code of ["DIRECTORY_CREATE_ERROR", "METADATA_READ_ERROR"]) {
+      const error = new ModelCacheError(TEXT, "openai", "refresh_provider", code);
+      expect(formatModelFetchDiagnostics(error)).toBe(`ModelCacheError ${code}`);
+    }
+    for (const code of ["EACCES", "EPERM", "ENOSPC", "EROFS", "ENOENT"]) {
+      const error = Object.assign(new Error(TEXT), { code });
+      expect(getModelFetchDiagnostics(error)).toEqual({ errorType: "Error", code });
+    }
   });
 
   test("survives an error that rejects inspection", () => {

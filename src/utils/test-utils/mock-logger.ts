@@ -5,7 +5,8 @@
  * eliminating noise in test output while preserving the ability to test logging behavior.
  */
 
-import { type LoggerConfig, LogMode, type LogContext } from "@minsky/shared/logger";
+import type { LoggerConfig, LogContext } from "@minsky/shared/logger";
+import { LogMode } from "@minsky/shared/constants";
 
 export interface LogEntry {
   level: string;

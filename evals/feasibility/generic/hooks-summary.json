@@ -6,7 +6,7 @@
  },
  "manifests": {
   "claude": ".claude/settings.json",
-  "codex": "evals/agent/codex-hooks.json"
+  "codex": "hand-made list, since removed; the probe now reads .codex/hooks.json"
  },
  "arms": [
   {

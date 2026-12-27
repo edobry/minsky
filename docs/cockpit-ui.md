@@ -157,9 +157,12 @@ Same component, different render context — and the pane supplies the context:
 - **The pane owns the gutters.** `SheetBody` and `SheetHeader` carry matching
   horizontal padding, so no body has to remember to pad itself and none of them
   can disagree about where the column's left edge is.
-- **One scrollport per pane.** The pane scrolls; bodies do not scroll inside it.
-  A body that caps its own height and adds its own scrollbar produces a scrollbar
-  inside a scrollbar, with the outer one left almost nothing to move.
+- **The title and body scroll independently.** The title wraps up to six lines
+  or a quarter of the window height, whichever is smaller. Only a title that
+  overflows joins the Tab order. Swipe on it or press `Tab` to focus it and use
+  the arrow keys to scroll. Hold, Open as page and Close stay visible.
+  `SheetBody` provides the body’s single scrolling area. Content inside it
+  should never add a nested scrollbar.
 - **The pane is the frame.** A body drops its card border and background tint
   here — a second frame drawn a gutter's width inside the first reads as a
   mistake, and the pane already says where the content begins and ends.
@@ -198,10 +201,15 @@ structure, watch it breathe, and build an intuitive model of its rhythms over ti
 ### Reviewer bot status dot
 
 The reviewer bot's dot comes from the reviewer widget's health probe, polled every 15 s by the
-board. **Healthy** and **unhealthy** reflect `health.ok`; an unhealthy reviewer turns the board
-header to degraded, like the MCP server, embeddings and Postgres. **Unknown** means the widget
+board. **Healthy** and **unhealthy** reflect `health.ok`. **Unknown** means the widget
 could not be read (request failure, degraded widget, malformed response), which is different from
 the reviewer being unreachable.
+
+An unhealthy reading from any of these turns the board header to degraded: the MCP server,
+embeddings, Postgres, the reviewer bot and the ops daemon. The ops daemon counts as unhealthy
+whenever the Services page's Ops card shows anything other than healthy. An unknown reading does
+not degrade the header, and neither do credentials. The header itself reads unknown when the
+Cockpit's own API cannot be reached.
 
 ### The organs
 
@@ -315,75 +323,124 @@ palette (Cmd-K, "Services"), or from the home page: each service name in the cal
 line links to that service's card (`/services#<widget-id>`), and `details →`
 opens the page itself.
 
+Above the cards, Services shows the Mac’s most recent completed sleep since
+boot. The start time appears in your local time zone. The duration comes from
+the macOS kernel’s sleep and wake times. It describes the host and does not
+establish how long any one service was unavailable.
+
+- **No Mac sleep recorded since boot** means the kernel returned an empty
+  sleep and wake record.
+- **Host sleep data unavailable** means the host does not support the reading
+  or Cockpit could not get a valid pair of times. The Mac may still have slept.
+
 These services are single instances shared by every project, so the page shows
 instance-wide status whatever project filter is active, and says so while a
 specific project is selected. Credentials and the cockpit's own system info stay
 on `/settings`.
 
+## Answering asks (`/asks`)
+
+Choose an option in the inbox or open the ask to write your reply. Select **Add note**
+to give the requester context. Enter starts a new line in the note. **Remove note**
+keeps your answer. Choose **Send** when both are ready. A suggested response has the
+same note field before you confirm it. Credential and app access panels let you
+add a note to a decline. Keep passwords and keys out of notes.
+
+Each note follows the question and the chosen option in this tab. Switching between
+options keeps their drafts separate. Erasing a written reply discards the associated
+note. A failed send leaves the draft available to retry. To read the result, open
+the ask or expand its row in **Resolved**. The saved note appears with the recorded
+answer. It can explain the limits of permission and cannot grant permission itself.
+
 ## Messages (`/messages`)
 
-Cross-session peer messages, both halves against each other: what this project's
-conversations **sent** (a `SendMessage` tool call) and what they **received** (a
-delivered message carrying the harness's structured `origin` envelope). Reached
-via the **Messages** entry in the rail, between Agents and Asks. It is a read
-surface over transcripts already ingested — nothing here binds a socket or
-intercepts a message in flight; driving a conversation through that socket is a separate concern from this page.
+Open **Messages** from the navigation rail to see sends and receipts in the
+selected project's transcripts. This read-only feed uses records already
+imported on this machine. It never opens a socket or intercepts a message.
 
-A top-level route rather than a tab under `/conversation/:id`, because the
-question it answers — "did that message land, and what else has been passing
-between my sessions" — is about the traffic BETWEEN conversations and has no
-single conversation to hang off.
+The feed starts with the latest 50 rows. Use **Show 50 older rows** (or the
+remaining count) for the next batch, or **Show all** to display everything
+returned for this project. **Show latest 50** returns to the short list.
+The counts and matching use the full result even when older rows are hidden.
+
+### Reading the network
+
+Open **Messages → Network** to see conversations linked by matched receipts.
+**Feed** is the default. Return to it to see both rows or investigate traffic
+outside the map. Switching views preserves the selected project.
+
+Each circle represents a conversation. Activity determines its size. An arrow
+runs from the sending conversation to the receiving one and grows thicker with
+the count in that direction. One paired send and receipt count as **one**
+message. Repeated deliveries count separately. A two-way pair has traffic in
+both directions, which by itself says nothing about replies or work completed.
+
+The date picker uses the **UTC date of the receipt**. A send just before
+midnight can appear on the following day. Choose **All receipt dates** to
+include undated receipts. The counts outside the map cover the entire feed even
+when a day is selected. Unmatched, ambiguous, incomplete and same-conversation
+records stay out of the graph. Native Codex and Antigravity routes are outside
+this feed.
+
+Select a circle or search the directory by name or ID. The contact list breaks
+down sent and received counts by sender kind. **Unknown kind** means the feed
+could not identify a sender type. **Agent (uncertain)** means the feed called
+a sender an agent but recorded an address that could belong to a Desktop chat.
+The map keeps the reported conversation IDs in both cases. A name is a label
+observed on a receipt and does not authenticate the sender.
+
+Choose a contact to narrow the evidence to that pair. **See matching receipts**
+jumps to timestamps, sender kinds, message text and links to both conversations.
+**All conversations** returns to the directory with your search intact.
 
 ### Reading a row
 
-Each row carries its direction (**SENT** / **RECEIVED**), when it happened, and
-how its counterpart resolved. A paired row links **both** conversations: its own
-and the one at the other end.
+A **Sent** row records a `SendMessage` call. A **Received** row records a
+delivery, either on a regular turn or in a command queued while the receiver
+was busy. A matched exchange links both conversations. Its two rows count as
+one matched receipt.
 
-Received rows additionally show whether the peer was a **session peer** (another
-Claude Code session on this machine, over a Unix socket) or an **in-session
-agent** (a teammate or subagent inside one session). The harness marks both as
-`peer`, so merging them would present a subagent's message as though it came
-from another of your terminals. Receiver-side facts — the socket path, the
-sender's pid, `msg_id` — are shown as facts; none of them is the join key,
-because the sender's record carries none of them.
+The sender label describes the address the receiving chat recorded.
 
-### What "no delivery record found" means, and does not
+- **Chat peer** means a Claude Desktop chat address (`local_` followed by a
+  UUID) or a Unix socket address.
+- **Agent** means a worker name within a conversation.
+- **Sender type unknown** means the address format was unrecognized.
 
-Correlation is on exact message text within a five-minute window (the harness's
-own `dialogExpiry`), because the two sides share no identifier. So:
+These labels are unverified. A sender address, process ID or message ID alone
+cannot establish who sent a message or match it to a send.
 
-- A **paired** row means a send and a delivery were matched one-to-one.
-- **"ambiguous"** means the text matched more than one candidate. The page says
-  so and declines to pick; identical messages sent in the same instant are a real
-  property of the data, not a corner case.
-- **"no delivery record found"** on a send means exactly that — no delivery was
-  FOUND. It is not a claim that the message failed. A send to a subagent lands in
-  that subagent's transcript, and the vendor documentation additionally describes
-  held, refused, expired, over-size, burst-refused and loop-throttled outcomes.
-  The page therefore never totals sends-minus-deliveries into an "undelivered"
-  count, and you should not read it as one.
+### How messages are counted
+
+A queued receipt can appear again as a regular turn. Copies within the same
+receiving chat from the same sender count once when they share a record or
+message ID and their text agrees. The feed prefers a readable regular record.
+It keeps separate messages with conflicting text or without a shared ID.
+
+Matching requires the exact text and a recorded delivery time between the
+start of the sending turn and five minutes after it ended. Each recorded
+copy's time can supply evidence. If more than one send or receipt fits, the
+feed says **ambiguous** and leaves the counterpart open.
+
+**No delivery record found** means that the feed found no matching receipt.
+The receiver may be outside the imported transcripts. A held, refused or
+expired message may also leave only a send. The difference between sent and
+received counts cannot tell you how many messages failed.
 
 ### Coverage limits, stated on the page
 
-The page renders what it cannot see, in every state including the empty one —
-an empty feed is exactly when you need to know whether that means no traffic or
-no coverage:
-
-- **Local transcripts only.** A message appears only if at least one endpoint is
-  a conversation ingested on this machine; two remote or cloud sessions messaging
-  each other are invisible.
-- **Not real-time.** Latency is the transcript watcher's debounce plus ingest.
-- **Held and refused messages never arrive at all** — they exist only on the
-  sender's side.
-
-Two further gaps appear as counts when non-zero: deliveries whose raw envelope is
-not indexed in `transcript_lines` (not backfilled yet), and turns the
-tool-call index named that carry no send when read — the index drifting from the
-transcripts it derives from. The second is reported as a floor, not a
-measurement: sends the index failed to name are not detectable from this view.
-
-**An empty page is the expected state for most projects.**
+- Only local, imported transcripts are visible. Recent messages may still be
+  waiting for import. Incoming records require a conversation indexed by a
+  regular peer turn or a queued peer record.
+- Coverage counts missing transcript lines and unreadable senders separately
+  for regular turns and queued records, per receiving conversation. A copy
+  in one chat cannot fill a gap in another. These counts can appear even in
+  an empty feed.
+- The sender lookup reads the newest 500 indexed send records before filtering
+  by project. A notice appears when the scan reaches that limit. **Show all**
+  reveals the full returned feed within that limit.
+- The page counts indexed turns where the transcript has no send. It cannot
+  count sends absent from the index entirely.
 
 ## Driven sessions (`/driven/:id`)
 
@@ -410,8 +467,9 @@ operator's own credentials + the operator's own machine.
 - **Model** — each task-detail launch control carries a model picker
   beside the button. It defaults to **Sonnet** and offers the dispatch tiers
   (Sonnet / Opus / Haiku / Fable) from the registry in
-  `src/cockpit/web/lib/dispatch-models.ts`; the selection is passed to the
-  spawned binary as `--model <alias>`. It is a defaulted-with-visible-override
+  `packages/domain/src/ai/dispatch-models.ts`; the selection is passed to the
+  spawned binary as `--model` with the tier's full model name (for example
+  `claude-sonnet-5-6`), never a short alias. It is a defaulted-with-visible-override
   control, not a required per-launch choice — leaving it untouched reproduces
   the default behavior exactly. Reach for a stronger tier when the task
   warrants it (e.g. "this one needs Fable").
@@ -449,6 +507,14 @@ operator's own credentials + the operator's own machine.
   `bun scripts/verify-driven-session-mcp-config.ts <workspace> <daemon-checkout>`,
   which probes a tool from every provisioned server rather than assuming a
   declared server is a reachable one.
+
+### Reopening a drive
+
+If a drive never connects and retries run out, its tab shows an error and stays
+open for this visit. Cockpit leaves it out of the tabs it restores on reload.
+Opening the drive URL directly still tries to connect, including when you reload
+that URL. Once the drive starts successfully, Cockpit clears the marker and
+saves the tab again.
 
 ### Reading the run list
 
@@ -541,6 +607,14 @@ and the row marked.
 **Expand all / Collapse all** act on folds as well as on individual calls. Fold
 state is per-view only — nothing is remembered between visits, so a historical
 conversation reads the same on any day.
+
+### Opening a subagent from the Film tab
+
+Select a spawn node to open its inspector. When the film has a link to the
+child conversation, the stage and event ribbon show the subagent kind with a
+distinguishing suffix. **Open child conversation** goes straight to that
+conversation. When the child link is unavailable, the node shows the subagent
+kind and the inspector says there is no Cockpit page for that target.
 
 ### A subagent conversation opens with its dispatch brief
 
@@ -702,10 +776,11 @@ optional and `taskId`/`cwd` mutually exclusive (400 when both are present):
 
 Optional on any shape: `"permissionMode": "bypassPermissions" \| "default"`, and
 `"model"` — a dispatch-model id from
-`src/cockpit/web/lib/dispatch-models.ts`: `"sonnet"` \| `"opus"` \| `"haiku"` \|
-`"fable"`. When present it is resolved to the spawned binary's `--model <alias>`
-argument; an unrecognized id is rejected with `400` rather than silently falling
-back to the default. Omit it to inherit the CLI's own default model.
+`packages/domain/src/ai/dispatch-models.ts`: `"sonnet"` \| `"opus"` \| `"haiku"` \|
+`"fable"`. When present it is resolved to a full model name (for example `"opus"` to
+`claude-opus-5-6`) and passed as the spawned binary's `--model` argument; an unrecognized id
+is rejected with `400` rather than silently falling back to the default. Omit it to inherit
+the CLI's own default model.
 Returns `201` with `{ sessionId, harnessSessionId, cwd, taskId,
 minskySessionId, permissionMode, status, pid, startedAt, exitCode, argv }` —
 `sessionId` is the spawn-time local id that addresses `/driven/:id` and the
@@ -841,9 +916,23 @@ does not exist. On success: `{ old: MemoryRecord, replacement: MemoryRecord }`
 `sourceAgentId`/`sourceSessionId` are not accepted in the request body at
 all — a request that includes either is rejected `400` as an unknown field —
 and every replacement record's `sourceAgentId` is unconditionally set
-server-side to the fixed `COCKPIT_OPERATOR_SOURCE_AGENT_ID` constant. This
-matches the ask-resolve route's rule (a `responder` read from the
-request body is forgeable by any caller once a permission bridge trusts it).
+server-side to the fixed `COCKPIT_OPERATOR_SOURCE_AGENT_ID` constant.
+
+### `POST /api/asks/:id/resolve`
+
+Cockpit reads the answer from `payload` and accepts an optional plain-text `note`
+beside it. A note needs a separate choice or written reply. Blank notes are omitted.
+The server records the responder as `operator` and sets `answeredVia` to
+`cockpit-local` or `cockpit-remote` from the request channel. Only the structured
+answer participates in the approval check. Read `response.note` for context and
+observe any limits before acting.
+
+After saving the answer, Cockpit acknowledges it without waiting for notifications.
+The winning request attempts an `ask.answered` activity event with the saved Ask ID,
+responder and channel. When the Ask identifies a filing conversation, Cockpit also
+attempts a [requester wake](background-polling.md). Either delivery can fail independently.
+The saved answer remains available. A notification failure is no reason to submit it again.
+The requester still needs its original receipt to claim a blocking answer.
 
 #### `DELETE /api/memories/:id`
 
@@ -890,6 +979,38 @@ The `db` field tracks the persistence-layer state:
 When `db` is `"degraded"` the daemon **does not restart** — it continues serving the
 UI and re-attempts the DB connection every 30 s in the background. The tray app's
 health indicator reflects the `db` field in addition to overall HTTP reachability.
+
+#### Slowed-down launch jobs
+
+macOS holds a launch job, and everything it starts, at a low priority unless its launch entry
+sets `ProcessType` to `Interactive`. The `launchJobs` field says which running Minsky jobs are
+held back:
+
+```json
+{
+  "launchJobs": {
+    "state": "slowed",
+    "slowed": ["com.example.minsky-job"],
+    "checkedAt": "2026-01-01T12:00:00.000Z"
+  }
+}
+```
+
+| `state`            | Meaning                                                                |
+| ------------------ | ---------------------------------------------------------------------- |
+| `"ok"`             | Every running Minsky job was read and none is slowed down.             |
+| `"slowed"`         | The jobs named in `slowed` run at a low priority.                      |
+| `"not-checked"`    | There is no verdict yet, or a job could not be read. Not a clean bill. |
+| `"not-applicable"` | The system is not macOS.                                               |
+
+The check runs when the endpoint is read and the last one is more than a minute old, so a
+response carries the previous reading. It does not change `status`: a restart by the same
+launch entry would get the same priority.
+
+While `state` is `"slowed"`, every page of the Cockpit shows a warning that names the jobs. To
+fix one, set `ProcessType` to `Interactive` in its launch entry and load the entry again
+(`launchctl bootout`, then `launchctl bootstrap`). Restarting the job is not enough, because
+launchd keeps the settings the entry was loaded with.
 
 ## Cross-references
 

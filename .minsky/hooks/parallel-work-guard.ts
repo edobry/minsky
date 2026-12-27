@@ -271,8 +271,8 @@ export interface ExtractInScopeFilesResult {
    *
    * Consumed by the hook entrypoint (`resolveInScopeFiles` /
    * `import.meta.main`) to route ONLY genuine failures to stderr
-   * ("GUARD DEGRADED"); routine no-scope-anywhere cases stay on stdout,
-   * matching pre-mt#2811 behavior.
+   * ("GUARD DEGRADED"); routine no-scope-anywhere cases go to stderr
+   * without that label.
    */
   genuineExtractionFailure?: boolean;
   /**
@@ -1643,10 +1643,10 @@ export interface ResolvedInScopeFiles {
 /**
  * mt#2811 R1 (PR #1953 review, BLOCKING #3): the single decision point for
  * whether a zero-files resolution should be reported LOUD (stderr, "GUARD
- * DEGRADED") or QUIET (stdout, routine). Exported and pure so it is
+ * DEGRADED") or QUIET (routine, no label). Exported and pure so it is
  * unit-testable directly — the entrypoint (`import.meta.main`) calls this
  * rather than re-deriving the logic inline, so a test asserting `false` here
- * is a direct, literal proxy for "this call would not write to stderr."
+ * is a direct, literal proxy for "this call would not report GUARD DEGRADED."
  *
  * LOUD (true) for exactly two genuine-failure classes:
  *   1. `source === "spec-fetch-failed"` — the `minsky tasks spec get` CLI
@@ -1754,8 +1754,8 @@ export function deriveRepoFromGit(repoDir: string): string | null {
 //
 // Enumerates ALL existing children, but treats them by status (mt#2683):
 // ACTIVE children (a concurrent decomposition's children are typically still
-// TODO/IN-PROGRESS at file-time) can BLOCK; TERMINAL children (DONE/CLOSED/
-// COMPLETED — cannot be a concurrent decomposition in flight) only WARN,
+// TODO/IN-PROGRESS at file-time) can BLOCK; TERMINAL children (DONE/CLOSED)
+// cannot be a concurrent decomposition in flight and only WARN,
 // pointing at the re-filing-shipped-work hazard that /plan-task gate (g)(3)
 // owns at planning time. Tokens that appear in the PARENT's own title are
 // discounted from the overlap count — an epic's children legitimately share
@@ -1780,10 +1780,15 @@ export interface DuplicateMatch {
    * for transparency in the block message, but not counted.
    */
   discounted?: string[];
+  /** The minimum overlap accounts for at most a third of each non-parent title. */
+  sparse?: true;
 }
 
 /** Minimum shared substantive tokens to flag a duplicate. */
 export const DUPLICATE_TOKEN_THRESHOLD = 2;
+
+// Both mt#6553 false positives shared two words with at least six left on each side.
+const SPARSE_OVERLAP_DENOMINATOR = 3;
 
 // Statuses that cannot represent a concurrent decomposition in flight
 // (mt#2683). A terminal sibling match warns instead of blocking. Re-exported
@@ -1896,13 +1901,8 @@ export function tokenizeTitle(title: string): Set<string> {
 
 /** Substantive tokens shared by two titles (set intersection). */
 export function titleOverlapTokens(a: string, b: string): string[] {
-  const ta = tokenizeTitle(a);
-  const tb = tokenizeTitle(b);
-  const shared: string[] = [];
-  for (const t of ta) {
-    if (tb.has(t)) shared.push(t);
-  }
-  return shared;
+  const other = tokenizeTitle(b);
+  return [...tokenizeTitle(a)].filter((word) => other.has(word));
 }
 
 /**
@@ -1918,15 +1918,31 @@ export function detectDuplicateChild(
   opts: { parentTitle?: string } = {}
 ): DuplicateMatch | null {
   const parentTokens = tokenizeTitle(opts.parentTitle ?? "");
+  const ownLength = (words: Set<string>) =>
+    [...words].filter((word) => !parentTokens.has(word)).length;
+  const proposed = tokenizeTitle(newTitle);
+  const proposedLength = ownLength(proposed);
   let best: DuplicateMatch | null = null;
   for (const child of children) {
-    const shared = titleOverlapTokens(newTitle, child.title);
-    const tokens = shared.filter((t) => !parentTokens.has(t));
-    if (tokens.length >= DUPLICATE_TOKEN_THRESHOLD) {
-      if (best === null || tokens.length > best.tokens.length) {
-        const discounted = shared.filter((t) => parentTokens.has(t));
-        best = discounted.length > 0 ? { child, tokens, discounted } : { child, tokens };
-      }
+    const existing = tokenizeTitle(child.title);
+    const shared = [...proposed].filter((word) => existing.has(word));
+    const tokens = shared.filter((word) => !parentTokens.has(word));
+    if (tokens.length < DUPLICATE_TOKEN_THRESHOLD) continue;
+
+    // A missing parent title cannot establish the non-parent lengths. Stay conservative.
+    const sparse =
+      !!opts.parentTitle?.trim() &&
+      tokens.length === DUPLICATE_TOKEN_THRESHOLD &&
+      tokens.length * SPARSE_OVERLAP_DENOMINATOR <= Math.min(proposedLength, ownLength(existing));
+    if (
+      !best ||
+      tokens.length > best.tokens.length ||
+      (tokens.length === best.tokens.length && best.sparse && !sparse)
+    ) {
+      const discounted = shared.filter((word) => parentTokens.has(word));
+      best = { child, tokens };
+      if (discounted.length) best.discounted = discounted;
+      if (sparse) best.sparse = true;
     }
   }
   return best;
@@ -2044,7 +2060,7 @@ export function buildTasksChildrenArgv(parent: string): string[] {
  *   1. `minsky tasks children --task <parent>` → child IDs (one call).
  *   2. `minsky tasks list --json` → one bulk call resolving every ACTIVE child
  *      (TODO/PLANNING/READY/IN-PROGRESS/IN-REVIEW/BLOCKED) by title+status.
- *   3. Only TERMINAL-state children (DONE/CLOSED/COMPLETED — excluded from the
+ *   3. Only TERMINAL-state children (DONE/CLOSED — excluded from the
  *      default list) fall back to a per-child `minsky tasks get <id> --json`,
  *      which is budget-bounded.
  *
@@ -2102,7 +2118,7 @@ export function fetchTaskChildren(
     }
     // Terminal-state (or list-missed) child → per-child fallback, budget-bounded.
     if (now() - startedAt >= DUP_GUARD_OVERALL_BUDGET_MS) {
-      process.stdout.write(
+      process.stderr.write(
         `[parallel-work-guard] dup-guard budget (${DUP_GUARD_OVERALL_BUDGET_MS}ms) exhausted after ${children.length}/${ids.length} children of ${parent} — checking the partial set (fail-open-on-budget)\n`
       );
       break;
@@ -2190,7 +2206,7 @@ export function formatDuplicateBlockMessage(
 
 /**
  * Non-blocking advisory for a token-overlap hit against a TERMINAL sibling
- * (mt#2683). A DONE/CLOSED/COMPLETED sibling cannot be a concurrent agent
+ * (mt#2683). A DONE/CLOSED sibling cannot be a concurrent agent
  * mid-decomposition — the failure mode this guard blocks on — but the overlap
  * may still mean the new task re-files already-shipped work, which /plan-task
  * gate (g)(3) owns at planning time.
@@ -2278,20 +2294,12 @@ export function decideTasksCreateGuard(
   }
 
   // Lazy, memoized parent-title lookup: only paid on the rare would-match path.
-  let parentTitleFetched = false;
   let parentTitle: string | undefined;
-  const getParentTitle = (): string | undefined => {
-    if (!parentTitleFetched) {
-      parentTitleFetched = true;
-      parentTitle = deps.fetchParentTitle
-        ? (deps.fetchParentTitle(parent) ?? undefined)
-        : undefined;
-    }
-    return parentTitle;
-  };
   const detect = (pool: ChildTask[]): DuplicateMatch | null => {
     if (detectDuplicateChild(title, pool) === null) return null;
-    return detectDuplicateChild(title, pool, { parentTitle: getParentTitle() });
+    // Cache a failed lookup too. An empty title gives no discount or sparse advisory.
+    parentTitle ??= deps.fetchParentTitle?.(parent) ?? "";
+    return detectDuplicateChild(title, pool, { parentTitle });
   };
 
   if (deps.overrideActive) {
@@ -2316,16 +2324,21 @@ export function decideTasksCreateGuard(
   }
 
   const activeMatch = detect(children.filter((c) => !TERMINAL_TASK_STATUSES.has(c.status)));
-  if (activeMatch) {
+  if (activeMatch && !activeMatch.sparse) {
     return { action: "block", message: formatDuplicateBlockMessage(parent, title, activeMatch) };
   }
 
+  const warnings: string[] = [];
   const terminalMatch = detect(children.filter((c) => TERMINAL_TASK_STATUSES.has(c.status)));
-  if (terminalMatch) {
-    return { action: "warn", message: formatTerminalSiblingWarning(parent, title, terminalMatch) };
+  if (terminalMatch) warnings.push(formatTerminalSiblingWarning(parent, title, terminalMatch));
+  if (activeMatch) {
+    warnings.push(
+      `[parallel-work-guard] Check sibling ${activeMatch.child.id} (${activeMatch.child.title}). ` +
+        `Only [${activeMatch.tokens.join(", ")}] overlap outside the parent title. ` +
+        "Confirm that the two tasks deliver different results."
+    );
   }
-
-  return { action: "permit" };
+  return warnings.length ? { action: "warn", message: warnings.join("\n") } : { action: "permit" };
 }
 // ---------------------------------------------------------------------------
 // Override resolution (guard names, env-var + grant-file channels) — split
@@ -2397,21 +2410,21 @@ async function runTasksCreateGuardInner(input: ToolHookInput): Promise<FireLogDe
     case "skip":
       if (decision.degraded) {
         // mt#2811 loud degradation: a real check failure (child-enumeration
-        // CLI call errored), not a routine no-op — stderr, not stdout.
+        // CLI call errored), not a routine no-op.
         process.stderr.write(
           `[parallel-work-guard] GUARD DEGRADED (tasks_create dedup skipped): ${decision.reason}\n`
         );
       } else {
-        process.stdout.write(
+        process.stderr.write(
           `[parallel-work-guard] tasks_create dedup skipped — ${decision.reason}\n`
         );
       }
       return "allow";
     case "warn":
-      // stdout for log-grep compatibility; additionalContext so host UIs
-      // that only surface hookSpecificOutput content still see the advisory
+      // stderr for the log line, never stdout, which carries the JSON alone;
+      // additionalContext so host UIs that only surface hookSpecificOutput content still see the advisory
       // (mirrors the open-PR sweep's permit-with-warnings path, PR #1859 R1).
-      process.stdout.write(`${decision.message}\n`);
+      process.stderr.write(`${decision.message}\n`);
       writeOutput({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
@@ -2430,7 +2443,7 @@ async function runTasksCreateGuardInner(input: ToolHookInput): Promise<FireLogDe
         overrideResolution.reason
           ? ` reason="${overrideResolution.reason}"`
           : "";
-      process.stdout.write(
+      process.stderr.write(
         `[parallel-work-guard] override fired: parent=${parent}, title="${title}", duplicate_match=${decision.auditMatch} source=${source}${reasonPart} ts=${ts}\n`
       );
       return "allow";
@@ -2539,7 +2552,7 @@ if (import.meta.main) {
   if (!taskId) {
     // No task identifier (session_start) or new-task-mode tasks_dispatch
     // (nothing pre-existing to check) — can't/needn't run the check; allow.
-    process.stdout.write(
+    process.stderr.write(
       `[parallel-work-guard] No resolvable existing-task id for ${input.tool_name} — check skipped\n`
     );
     recordAndExit("allow");
@@ -2554,7 +2567,7 @@ if (import.meta.main) {
     if (process.env["MINSKY_FORCE_PARALLEL"] === "1") {
       // Legacy env path: audit line format preserved verbatim (spec SC —
       // log-grep consumers key on this exact shape).
-      process.stdout.write(
+      process.stderr.write(
         `[parallel-work-guard] OVERRIDE active (MINSKY_FORCE_PARALLEL=1) — task=${taskId} ts=${ts}\n`
       );
     } else {
@@ -2562,7 +2575,7 @@ if (import.meta.main) {
         sweepOverride.source === "grant" && sweepOverride.reason
           ? ` reason="${sweepOverride.reason}"`
           : "";
-      process.stdout.write(
+      process.stderr.write(
         `[parallel-work-guard] OVERRIDE active — task=${taskId} source=${sweepOverride.source}${reasonPart} ts=${ts}\n`
       );
     }
@@ -2578,18 +2591,16 @@ if (import.meta.main) {
     // mt#2811 R1 (PR #1953 review, BLOCKING #3): only report LOUD (stderr,
     // "GUARD DEGRADED") for a GENUINE failure — see shouldReportAsGuardDegraded.
     // A routine "this spec has no scope structure at all" resolution stays
-    // quiet on stdout, matching pre-mt#2811 behavior — that was never the
-    // regression this task fixes, and making every such dispatch noisy on
-    // stderr would be its own new failure mode.
+    // quiet, without the label — that was never the regression this task fixes,
+    // and calling every such dispatch degraded would be its own new failure mode.
     const degraded = shouldReportAsGuardDegraded(resolved);
     const prefix = degraded ? "GUARD DEGRADED: " : "";
-    const stream = degraded ? process.stderr : process.stdout;
     if (resolved.warnings.length > 0) {
       for (const w of resolved.warnings) {
-        stream.write(`[parallel-work-guard] ${prefix}${w}\n`);
+        process.stderr.write(`[parallel-work-guard] ${prefix}${w}\n`);
       }
     } else {
-      stream.write(
+      process.stderr.write(
         `[parallel-work-guard] ${prefix}no in-scope files resolved for ${taskId} ` +
           `(source=${resolved.source}) — parallel-work file-overlap check SKIPPED\n`
       );
@@ -2598,15 +2609,15 @@ if (import.meta.main) {
   }
 
   // Extraction succeeded (possibly via a fallback strategy) — surface how on
-  // stdout (informational: the check DOES run).
+  // stderr (informational: the check DOES run).
   if (resolved.source === "dispatch-scope-param") {
-    process.stdout.write(
+    process.stderr.write(
       `[parallel-work-guard] Using tasks_dispatch 'scope' parameter directly ` +
         `(${resolved.files.length} file(s)) — spec parse skipped\n`
     );
   }
   for (const w of resolved.warnings) {
-    process.stdout.write(`[parallel-work-guard] ${w}\n`);
+    process.stderr.write(`[parallel-work-guard] ${w}\n`);
   }
 
   const inScopeFiles = resolved.files;
@@ -2618,7 +2629,7 @@ if (import.meta.main) {
   // same fail-open posture as the rest of the hook.
   const repo = deriveRepoFromGit(repoDir);
   if (!repo) {
-    process.stdout.write(
+    process.stderr.write(
       `[parallel-work-guard] Could not derive owner/repo from git remote — check skipped\n`
     );
     recordAndExit("allow");
@@ -2643,7 +2654,7 @@ if (import.meta.main) {
   const result = runParallelWorkChecks(checkInput, repoDir, currentBranch);
 
   for (const w of result.warnings) {
-    process.stdout.write(`[parallel-work-guard] ${w}\n`);
+    process.stderr.write(`[parallel-work-guard] ${w}\n`);
   }
 
   if (result.blocked) {
@@ -2661,8 +2672,8 @@ if (import.meta.main) {
 
   // When permitting (not blocking), include any aggregated warnings in
   // hookSpecificOutput.additionalContext so host UIs that only surface
-  // hookSpecificOutput content (not stdout) still see them. stdout is kept
-  // for log-grep compatibility.
+  // hookSpecificOutput content still see them. The log lines above go to
+  // stderr; stdout carries this JSON object alone (mt#6007).
   if (result.warnings.length > 0) {
     writeOutput({
       hookSpecificOutput: {

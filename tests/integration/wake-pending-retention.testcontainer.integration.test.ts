@@ -32,7 +32,7 @@
  */
 
 import { describe, test, expect, afterAll } from "bun:test";
-import { GenericContainer, type StartedTestContainer, type WaitStrategy } from "testcontainers";
+import { startPostgresContainer, type StartedPostgres } from "./postgres-container";
 import postgres from "postgres";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
@@ -53,26 +53,7 @@ const NOW = new Date("2026-08-25T00:00:00.000Z");
 const OUTSIDE_WINDOW = new Date(NOW.getTime() - WAKE_PENDING_DELIVERED_RETENTION_MS - 60_000);
 const INSIDE_WINDOW = new Date(NOW.getTime() - WAKE_PENDING_DELIVERED_RETENTION_MS + 60_000);
 
-/**
- * No-op wait strategy — every built-in testcontainers strategy hangs under Bun
- * (docker-socket/child_process polling incompatibility). Readiness is the SQL probe
- * below. Copied from the sibling harnesses deliberately rather than shared: coupling
- * the suites through a shared export makes either one's bring-up changes break the other.
- */
-function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
-  let storedTimeoutMs: number | undefined;
-  const strategy: WaitStrategy = {
-    async waitUntilReady(): Promise<void> {},
-    getStartupTimeout: () => storedTimeoutMs ?? defaultTimeoutMs,
-    withStartupTimeout(ms: number) {
-      storedTimeoutMs = ms;
-      return strategy;
-    },
-  } as unknown as WaitStrategy;
-  return strategy;
-}
-
-let container: StartedTestContainer | undefined;
+let container: StartedPostgres | undefined;
 let sql: ReturnType<typeof postgres> | undefined;
 
 function conn(): ReturnType<typeof postgres> {
@@ -83,8 +64,7 @@ function conn(): ReturnType<typeof postgres> {
 afterAll(async () => {
   await sql?.end({ timeout: 5 });
   await container?.stop().catch(() => {
-    // intentional-swallow: a container that failed to stop cannot fail the run —
-    // the harness already has its verdict, and Docker reaps the container anyway.
+    // intentional-swallow: leave the exit cleanup armed for this fixture.
   });
 });
 
@@ -94,20 +74,19 @@ let dbPromise: Promise<PostgresJsDatabase> | undefined;
 async function getDb(): Promise<PostgresJsDatabase> {
   dbPromise ??= bringUp();
   const db = await dbPromise;
-  await conn()`TRUNCATE wake_pending, asks, sessions`;
+  await conn()`TRUNCATE wake_pending, asks, sessions, tasks`;
   return db;
 }
 
 async function bringUp(): Promise<PostgresJsDatabase> {
-  container = await new GenericContainer("postgres:16-alpine")
-    .withEnvironment({
+  container = await startPostgresContainer({
+    image: "postgres:16-alpine",
+    environment: {
       POSTGRES_PASSWORD: "test",
       POSTGRES_USER: "test",
       POSTGRES_DB: "test",
-    })
-    .withExposedPorts(5432)
-    .withWaitStrategy(makeNoOpWaitStrategy(120_000))
-    .start();
+    },
+  });
 
   const url = `postgres://test:test@${container.getHost()}:${container.getMappedPort(5432)}/test`;
   sql = postgres(url, { max: 4, onnotice: () => {} });
@@ -169,6 +148,12 @@ async function bringUp(): Promise<PostgresJsDatabase> {
       repo_url varchar(1000) NOT NULL DEFAULT 'https://example.invalid/r.git',
       created_at timestamptz NOT NULL DEFAULT now()
     )`;
+
+  // The sweep's third statement reads `tasks` (mt#6195): a record that a chat was told its
+  // main goal stands still goes when that goal is closed or unmarked. Only the columns it
+  // reads; what it does with them is in the sibling
+  // `standing-goals-told.testcontainer.integration.test.ts`.
+  await sql`CREATE TABLE tasks (id text PRIMARY KEY, status text, tags text DEFAULT '[]')`;
 
   return drizzle(sql);
 }
@@ -241,7 +226,11 @@ describe.skipIf(!GATED)("wake_pending retention against a real Postgres (mt#4537
 
     const result = await runWakePendingRetentionSweep(db, { now: NOW });
 
-    expect(result).toEqual({ deletedDelivered: 1, deletedUndeliverable: 1 });
+    expect(result).toEqual({
+      deletedDelivered: 1,
+      deletedUndeliverable: 1,
+      deletedEndedStandstills: 0,
+    });
     // The undelivered row with a LIVE addressee survives. That is the assertion this
     // whole file exists for: age is not evidence of undeliverability.
     expect(await remainingAskIds()).toEqual([ASK_RECENT_DELIVERED, ASK_LIVE_PENDING].sort());

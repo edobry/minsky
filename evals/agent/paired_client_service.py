@@ -82,7 +82,7 @@ def database(root, secret, evidence):
 
 
 class Service:
-    def __init__(self, p, workspace, sid, secret, evidence, private, protected=()):
+    def __init__(self, p, workspace, sid, secret, evidence, private, protected=(), *, reads=None):
         """`private`: the folder the service takes for the workspace. It opens paths by name and follows links, so
         whoever can change the workspace could point it anywhere. It therefore only ever opens a copy in `private`,
         and this class moves the bytes. `protected`: top-level names in the workspace that no edit may reach."""
@@ -90,6 +90,8 @@ class Service:
         self.secret, self.evidence = secret, evidence
         self.protected, self.private = protected, private
         self.seq = 0
+        self.reads = reads
+        self.returned = False
 
     @contextmanager
     def lend(self, path):
@@ -139,6 +141,20 @@ class Service:
             return dict(jsonrpc="2.0", id=req["id"], result={key: []})
         require(method in {"initialize", "notifications/initialized", "tools/list", "tools/call",
                            "ping", "notifications/cancelled"}, "unexpected method")
+        if method == "tools/call":
+            name, args = params["name"], params.get("arguments", {})
+            if self.reads is not None and name in self.reads.tools:
+                # Memory is served only from the bound page. Even the disposable
+                # MCP service must never be asked to resolve a query or an ID.
+                data = self.reads.call(name, args, self.returned)
+                text = json.dumps(data, allow_nan=False)
+                require(self.secret not in text, "unsafe memory response")
+                reply = dict(jsonrpc="2.0", id=req["id"],
+                             result=dict(content=[dict(type="text", text=text)]))
+                if name == self.reads.search_name:
+                    self.returned = True
+                self.evidence["calls"].append(name)
+                return reply
         reply = self.tool_call(params) if method == "tools/call" else self.rpc(method, params)
         if reply is None:
             return None
@@ -148,6 +164,8 @@ class Service:
         if method == "tools/list":
             tools = [t for t in reply["result"]["tools"] if t["name"] in TOOLS]
             require({t["name"] for t in tools} == set(TOOLS), "missing MCP tools")
+            if self.reads is not None:
+                tools.extend(self.reads.schemas())
             reply["result"] = dict(tools=tools)
         return reply
 
@@ -186,7 +204,7 @@ class Service:
 
 
 @contextmanager
-def service(root, w, evidence, *, db=None, confine=sandbox, config=None, sid=None, protected=()):
+def service(root, w, evidence, *, db=None, confine=sandbox, config=None, sid=None, protected=(), reads=None):
     """Register one canonical UUID for the edited tree. No tasks or history.
 
     The defaults are the single-user path. In the trusted container, `db` is a local Postgres, `confine` adds
@@ -242,7 +260,7 @@ def service(root, w, evidence, *, db=None, confine=sandbox, config=None, sid=Non
             require(sql("select session from sessions") == sid, "registration failed")
             with process(confine([ROOT], [home, w], [port]) + [*start, CLI, "mcp", "start"],
                          w, env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL, bufsize=0) as p:
-                yield Service(p, w, sid, secret, evidence, canonical, protected)
+                yield Service(p, w, sid, secret, evidence, canonical, protected, reads=reads)
     finally:
         for p in [home, *home.rglob("*")]:
             if p.is_dir() and not p.is_symlink():

@@ -20,7 +20,8 @@
  * Per-kind delivery coverage after this module:
  *   - operator-bound transports (inbox, elicitation fallback) → `suspended`,
  *     visible on the cockpit /asks surface, respondable via respondAndClose.
- *   - policy-covered asks → `closed` with the policy citation as response.
+ *   - a `closed` route result is still persisted as a policy close, but the
+ *     router produces none since mt#6154 removed its policy phase.
  *   - subagent / mesh / retriever transports → `routed` with the target
  *     persisted; NO delivery loop exists for these yet (owned by mt#1570 /
  *     mt#1408 / mt#1410 / mt#1411). They are visible in count-by-state.

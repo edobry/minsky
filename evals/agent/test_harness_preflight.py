@@ -1,8 +1,10 @@
 """Offline tests for agent/harness_preflight.py. No model calls, no Docker, no Minsky checkout writes."""
 import datetime, json, os, shutil, sys, tempfile, unittest
+from contextlib import ExitStack
 from pathlib import Path
 from agent import harness_preflight as hp
 from agent import client
+from agent.test_fingerprint import Trial, harness_root
 
 TSGO = hp.ROOT/'node_modules/.bin/tsgo'
 
@@ -28,6 +30,94 @@ class Instructions(unittest.TestCase):
         self.assertEqual(hp.instructions_check(b'# A\n', 0)['status'], 'failed')
 
 
+class HarnessStaging(unittest.TestCase):
+    def test_staging_never_treats_an_instruction_file_as_a_directory(self):
+        with ExitStack() as stack:
+            root = harness_root(stack)
+            instructions = root/'AGENTS.md'
+            instructions.rename(root/'original')
+            instructions.mkdir()
+            (instructions/'extra').symlink_to(root/'original')
+            trial = Trial(stack)
+            with self.assertRaises(client.HarnessInvalid):
+                client.stage(trial.d, 'luna')
+            self.assertEqual(list(trial.d.iterdir()), [])
+
+    def test_staging_refuses_a_linked_destination_before_writing(self):
+        for rel in ('.claude', 'CLAUDE.md'):
+            with self.subTest(rel=rel), ExitStack() as stack:
+                harness_root(stack)
+                trial = Trial(stack)
+                outside = trial.tmp/'outside'
+                if rel == '.claude':
+                    outside.mkdir()
+                else:
+                    outside.write_text('preserve')
+                (trial.d/rel).symlink_to(outside, target_is_directory=outside.is_dir())
+                with self.assertRaises(client.HarnessInvalid):
+                    client.stage(trial.d, 'haiku')
+                self.assertEqual(list(trial.d.iterdir()), [trial.d/rel])
+                if outside.is_dir():
+                    self.assertEqual(list(outside.iterdir()), [])
+                else:
+                    self.assertEqual(outside.read_text(), 'preserve')
+
+    def test_rejects_linked_trees_and_nested_links_before_copying_any_input(self):
+        for name in ('.claude/agents', '.claude/rules', '.claude/skills', '.claude/hooks',
+                     '.minsky/rules', '.minsky/skills'):
+            with self.subTest(name=name), ExitStack() as stack:
+                root = harness_root(stack)
+                folder = root/name
+                outside = root.parent/'outside'
+                folder.rename(outside)
+                folder.symlink_to(outside, target_is_directory=True)
+                trial = Trial(stack)
+                with self.assertRaises(client.HarnessInvalid):
+                    client.stage(trial.d, 'haiku')
+                self.assertEqual(list(trial.d.iterdir()), [])
+
+        for directory in (True, False):
+            with self.subTest(directory=directory), ExitStack() as stack:
+                root = harness_root(stack)
+                outside = root.parent/'outside'
+                outside.mkdir()
+                payload = outside/'instruction'
+                payload.write_text('not part of this checkout')
+                nested = root/'.claude/skills/nested'
+                nested.mkdir()
+                (nested/'linked').symlink_to(outside if directory else payload, target_is_directory=directory)
+                trial = Trial(stack)
+                with self.assertRaises(client.HarnessInvalid):
+                    client.stage(trial.d, 'haiku')
+                self.assertEqual(list(trial.d.iterdir()), [])
+
+    def test_pre_bootstrap_harness_stages_without_compiler_sources(self):
+        # The trusted paired checkout predates ensure-compiled.ts. Keep its original handlers.
+        with ExitStack() as stack:
+            root = harness_root(stack)
+            cfg = root/'.claude/settings.json'
+            settings = json.loads(cfg.read_text())
+            for group in settings['hooks']['SessionStart']:
+                group['hooks'] = [h for h in group['hooks']
+                                  if h['command'] != '$CLAUDE_PROJECT_DIR/'+client.CLAUDE_COMPILE_HOOK]
+            cfg.write_text(json.dumps(settings))
+            for rel in client.CLAUDE_COMPILE_INPUTS:
+                (root/rel).rename(root/Path(rel).name)
+            trial = Trial(stack)
+            client.stage(trial.d, 'haiku')
+            staged = json.loads((trial.d/'.claude/settings.json').read_text())
+            self.assertEqual(staged, settings)
+            self.assertIsNotNone(hp.configured(staged, 'SessionStart', 'session-start.ts')[1])
+
+    def test_configured_bootstrap_requires_each_source_before_staging(self):
+        for rel in client.CLAUDE_COMPILE_INPUTS:
+            with self.subTest(rel=rel), ExitStack() as stack:
+                root = harness_root(stack)
+                (root/rel).rename(root/Path(rel).name)
+                with self.assertRaises(client.HarnessInvalid):
+                    client.stage(Trial(stack).d, 'haiku')
+
+
 class Freshness(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -48,6 +138,16 @@ class Freshness(unittest.TestCase):
         r = hp.freshness_check(self.tmp/'out', self.tmp/'src', [])
         self.assertEqual(r['status'], 'failed')
         self.assertEqual(r['evidence']['stale'], ['a.ts'])
+
+    def test_only_the_tracked_bootstrap_is_not_generated(self):
+        self.compiled('const a = 1;\n')
+        bootstrap = hp.ROOT/'scripts/ensure-compiled.ts'
+        for path, status in ((bootstrap, 'verified'), (self.tmp/bootstrap.name, 'failed')):
+            with self.subTest(path=path):
+                report = hp.freshness_check(self.tmp/'out', self.tmp/'src', [path])
+                self.assertEqual(report['status'], status)
+                if status == 'verified':
+                    self.assertEqual(report['evidence']['checked'], 1)
 
     def test_referenced_hook_missing_fails(self):
         self.compiled('const a = 1;\n')
@@ -169,16 +269,31 @@ class Digest(unittest.TestCase):
         for p in ('.minsky/skills', '.minsky/rules', '.claude/skills', 'AGENTS.md', 'CLAUDE.md'):
             self.assertIn(p, hp.INPUTS)
 
+    def test_covers_the_compilation_hook_and_every_claude_arm_input(self):
+        inputs = set(client.MINSKY_FILES['haiku'])
+        self.assertLessEqual({'scripts/ensure-compiled.ts', 'packages/domain/src/compile/run-checkout-compile.ts',
+                              'AGENTS.md'}, inputs)
+        self.assertLessEqual(inputs, set(hp.INPUTS))
+
     def test_covers_every_codex_arm_input_and_no_untracked_one(self):
         """mt#5459: the Codex arm's skills and hook manifest are tracked inputs, and the report digest covers
-        everything the arm stages. The gitignored .agents/skills and the per-checkout .codex/hooks.json are not
-        inputs: a pinned checkout has neither."""
+        everything the arm stages. The gitignored .agents/skills is not an input: a pinned checkout has none."""
         self.assertLessEqual(set(client.MINSKY_FILES['luna']), set(hp.INPUTS))
         self.assertIn(client.CODEX_SKILLS, hp.INPUTS)
+        self.assertEqual(client.CODEX_HOOKS, '.codex/hooks.json')
         self.assertIn(client.CODEX_HOOKS, hp.INPUTS)
-        for p in ('.agents/skills', '.codex/hooks.json'):
-            self.assertNotIn(p, hp.INPUTS)
-            self.assertNotIn(p, client.MINSKY_FILES['luna'])
+        self.assertIn(client.CODEX_HOOKS, client.MINSKY_FILES['luna'])
+        self.assertNotIn('.agents/skills', hp.INPUTS)
+        self.assertNotIn('.agents/skills', client.MINSKY_FILES['luna'])
+
+    def test_the_generated_list_names_the_codex_edit_tool_on_both_checked_hooks(self):
+        """Without the literal name, registration() reports the edit checks as unsupported."""
+        hooks = json.loads((hp.ROOT/client.CODEX_HOOKS).read_text())
+        for event, script in (('PostToolUse', 'typecheck-on-edit.ts'),
+                              ('PreToolUse', 'require-session-for-main-workspace-edits.ts')):
+            matcher, command = hp.configured(hooks, event, script)
+            self.assertIsNotNone(command, script)
+            self.assertTrue(hp.names(matcher, hp.EDIT_TOOL['codex']), matcher)
 
 
 class Gate(unittest.TestCase):

@@ -165,18 +165,20 @@ describe("buildCriticConstitution — verification-mode preamble (mt#1656)", () 
     expect(prompt).not.toContain("Your role is structurally adversarial");
   });
 
-  test("verification preamble explicitly names the two legitimate-new-BLOCKING criteria", () => {
+  test("verification preamble explicitly names the three legitimate-new-BLOCKING criteria", () => {
     const prompt = buildCriticConstitution(true, "normal", false, true);
     // (a) introduced by the fix itself
     expect(prompt).toContain("introduced or modified by the fix commit itself");
     // (b) critical issues R1 missed and would block production
     expect(prompt).toContain("critical correctness, security, or data-loss issue that R1 missed");
     expect(prompt).toContain("would block production");
+    // (c) mt#5943: approved three times in later rounds, because (a) and (b) ruled it out
+    expect(prompt).toContain("R1 missed needless database work on a path that repeats");
   });
 
   test("verification preamble explicitly names the default-APPROVE branch", () => {
     const prompt = buildCriticConstitution(true, "normal", false, true);
-    expect(prompt).toContain("If neither (a) nor (b) applies, your event verdict is APPROVE");
+    expect(prompt).toContain("If none of these applies, your event verdict is APPROVE");
   });
 
   test("verification preamble names bikeshedding-class concerns to suppress", () => {

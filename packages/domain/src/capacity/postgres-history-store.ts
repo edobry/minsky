@@ -104,6 +104,7 @@ export function createPostgresHistoryStore(db: PostgresJsDatabase): CapacityHist
         const ownerKey = ({ provider, accountRef }: AccountRef) => provider + accountRef;
         for (const batch of batches<QuotaObservation>(read())) {
           const sessions: (typeof capacitySessions.$inferInsert)[] = [];
+          // eslint-disable-next-line custom/no-db-call-in-loop -- asked once per account, then cached
           for (const row of prepareQuota(batch)) {
             const key = ownerKey(row);
             const subscriptionId = subscriptions.get(key) ?? (await defaultSubscription(tx, row));

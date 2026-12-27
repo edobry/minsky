@@ -28,6 +28,7 @@ import { PendingButton } from "../components/PendingButton";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { CredentialValidationResult } from "../components/CredentialValidationResult";
+import { CredentialFileNote } from "../components/CredentialFileNote";
 import {
   type CredentialCheckResult,
   type AddCredentialResult,
@@ -46,14 +47,16 @@ export interface CredentialRequestFormProps {
    * True while THIS form's own Decline is in flight — labels the button and
    * blocks input (mt#4503).
    *
-   * Narrowed from "some caller action is in flight": the ask's Defer and
-   * Escalate controls also disable this form, and reporting those as "Declining…"
-   * would name the wrong action. `blocked` carries that case.
+   * Narrowed from "some caller action is in flight": another answer to this
+   * ask, such as the discussion's confirm card, also disables this form, and
+   * reporting that as "Declining…" would name the wrong action. `blocked`
+   * carries that case.
    */
   declining?: boolean;
   /**
-   * True while a DIFFERENT caller action (Defer / Escalate) is in flight
-   * (mt#4503). Blocks input without claiming the decline is what is happening.
+   * True while another answer to this ask is in flight, e.g. the discussion's
+   * confirm card (mt#4503). Blocks input without claiming the decline is what
+   * is happening.
    */
   blocked?: boolean;
 }
@@ -114,12 +117,14 @@ export function CredentialRequestForm({
   });
 
   // Drop the stored-token banner after a few seconds so a satisfied request does
-  // not look permanently mid-action while the sweep closes it.
+  // not look permanently mid-action while the sweep closes it. A note about what
+  // is left on disk stays: it asks the reader to do something.
+  const fileNote = addMutation.data?.note;
   useEffect(() => {
-    if (!addMutation.isSuccess) return;
+    if (!addMutation.isSuccess || fileNote) return;
     const timer = setTimeout(() => addMutation.reset(), 5000);
     return () => clearTimeout(timer);
-  }, [addMutation.isSuccess, addMutation.reset]);
+  }, [addMutation.isSuccess, addMutation.reset, fileNote]);
 
   if (providersQuery.isLoading) {
     return <LoadingState message="Loading provider..." />;
@@ -229,6 +234,8 @@ export function CredentialRequestForm({
           Stored. This request closes on its own once the credential is seen — nothing else to do.
         </div>
       )}
+
+      {fileNote && <CredentialFileNote note={fileNote} />}
 
       <div className="flex flex-wrap gap-2 pt-1">
         <Button size="sm" disabled={!canSubmit} onClick={handleSave}>

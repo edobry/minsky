@@ -7,11 +7,17 @@
  *  - endLine omitted: valid (defaults to startLine)
  *  - non-GitHub backend: ValidationError
  *  - missing PR: ResourceNotFoundError
+ *  - summary text: a severity with no findings is left out (mt#5745)
  */
 
 import { describe, test, expect, mock } from "bun:test";
 import { sessionPrCheckRunSubmit } from "./pr-check-run-submit-subcommand";
 import { ValidationError, ResourceNotFoundError } from "../../errors/index";
+import {
+  initializeConfiguration,
+  CustomConfigFactory,
+  _resetConfigurationForTests,
+} from "../../configuration/index";
 import type { SessionProviderInterface } from "../types";
 
 // ---------------------------------------------------------------------------
@@ -218,5 +224,57 @@ describe("sessionPrCheckRunSubmit — pre-validation", () => {
     await expect(
       sessionPrCheckRunSubmit({ sessionId: "nonexistent", findings: [] }, { sessionDB })
     ).rejects.toBeInstanceOf(ResourceNotFoundError);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Summary text
+// ---------------------------------------------------------------------------
+
+/**
+ * Run a submission against an in-memory GitHub and return the summary text the
+ * check run was created with. Any other request is refused, so nothing can
+ * reach the network.
+ */
+async function submittedSummary(severity: string): Promise<string | undefined> {
+  const api = "https://api.github.com/repos/owner/repo";
+  let summary: string | undefined;
+  const respond = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  const fakeFetch = (async (input: string | Request | URL, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url === `${api}/pulls/42`) return respond({ head: { sha: "abc123" } });
+    if (url === `${api}/check-runs`) {
+      summary = JSON.parse(String(init?.body)).output.summary;
+      return respond({ id: 1, html_url: "https://example.invalid/check/1" }, 201);
+    }
+    throw new Error(`unexpected request in test: ${url}`);
+  }) as typeof fetch;
+
+  const originalFetch = globalThis.fetch;
+  await initializeConfiguration(new CustomConfigFactory(), {
+    workingDirectory: "/mock/workspace",
+    overrides: { github: { token: "fixture-token" } },
+  });
+  globalThis.fetch = fakeFetch;
+  try {
+    await sessionPrCheckRunSubmit(
+      { sessionId: "test-session", findings: [{ ...makeFinding(1, 1), severity }] },
+      { sessionDB: makeSessionDB(GITHUB_SESSION) }
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    _resetConfigurationForTests();
+  }
+  return summary;
+}
+
+describe("sessionPrCheckRunSubmit — summary text", () => {
+  test("names informational findings only when there are some", async () => {
+    expect(await submittedSummary("BLOCKING")).toBe("1 finding: 1 blocking.");
+    expect(await submittedSummary("INFO")).toBe("1 finding: 1 informational.");
   });
 });

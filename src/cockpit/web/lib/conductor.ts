@@ -22,54 +22,7 @@ export interface Snapshot {
   assessedAt?: number;
 }
 
-// December 19 in the Conductor RFC. Only the balances come from the snapshot.
-// The run and review estimates are editable examples. No reset inventory is known.
-export const example: Snapshot = {
-  source: "Claude · Fable",
-  rows: [
-    {
-      label: "All models · 5h",
-      scope: "all",
-      durationMinutes: 300,
-      left: 68,
-      review: 12,
-      run: 14,
-      afterReset: 100,
-    },
-    {
-      label: "All models weekly",
-      scope: "all",
-      durationMinutes: 10080,
-      left: 57,
-      review: 6,
-      run: 6,
-      afterReset: 87,
-    },
-    {
-      label: "Fable weekly",
-      scope: "model:fable",
-      durationMinutes: 10080,
-      share: 0.5,
-      left: 40,
-      review: 12,
-      run: 12,
-      afterReset: 100,
-    },
-  ],
-};
-
 const hourMs = 3_600_000;
-export const scenarioStart = Date.parse("2026-12-19T18:00:00Z");
-
-// The example's clock and renewals are illustrative, separate from the reported balances.
-export const exampleWindows: Snapshot = {
-  ...example,
-  rows: example.rows.map((row) => ({
-    ...row,
-    observedAt: scenarioStart,
-    resetAt: scenarioStart + (row.durationMinutes === 300 ? 1 : 48) * hourMs,
-  })),
-};
 
 // Age is not a problem with a reading: plans use the last known balances and the
 // page says how old they are (`basis`). Only a problem that would make a
@@ -177,6 +130,9 @@ const precision = 1e8;
 const round = (n: number) => Math.round(n * precision) / precision || 0;
 // Two decimals, never up: a stated amount must not be more than there is.
 const roundDown = (n: number) => Math.floor(round(n * 100)) / 100;
+// A budget per run below a hundredth keeps eight decimals, so it is not shown as none.
+const roundBudget = (n: number) =>
+  n < 0.01 ? Math.floor(round(n * precision)) / precision : roundDown(n);
 // Far below any estimate that can be typed usefully, far above binary rounding.
 const floatNoise = 1e-12;
 // What is left after a workload. Binary noise counts as an exact fit; any real
@@ -215,7 +171,7 @@ export function project(rows: PlanRow[], count: number, reset = false, nowMs = D
       return low;
     };
     const limit = base === null || run === null ? null : base < 0 ? -1 : lastFit();
-    const ceiling = base === null || base < 0 || !count ? null : roundDown(base / count);
+    const ceiling = base === null || base < 0 || !count ? null : roundBudget(base / count);
     return {
       ...row,
       issue,
@@ -272,7 +228,7 @@ function labelOf({ scope, durationMinutes }: ObservationSummary["allowance"]) {
   return name + (durationMinutes === 300 ? " · 5h" : ` · ${durationMinutes}m`);
 }
 
-const provisionalHorizon = 90_000;
+export const provisionalHorizon = 90_000;
 
 // Only keep known, displayable fields from the locally selected capacity.assess
 // result. Never render the supplied explanation, filename, IDs or unknown keys.

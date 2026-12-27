@@ -47,6 +47,11 @@ describe("cockpit scope census (mt#4730)", () => {
     }
   });
 
+  test("the standing-goals snapshot is classified as instance-level", () => {
+    const entry = ROUTE_ALLOWLIST.find(({ id }) => id === "standing-goals");
+    expect(entry?.reason).toMatch(/^not project-attributable:/);
+  });
+
   test("every route module is scope-consuming or on the allowlist", () => {
     const allowlistIds = new Set(ROUTE_ALLOWLIST.map((e) => e.id));
     const undecided = listRouteModules().filter(

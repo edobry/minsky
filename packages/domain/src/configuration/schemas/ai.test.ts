@@ -1,16 +1,15 @@
-import { describe, expect, test, beforeEach, afterEach } from "bun:test";
-import { aiProvidersConfigSchema, aiConfigSchema } from "./ai";
-import { mockLogger, resetMockLogger } from "../../../../../src/utils/test-utils/mock-logger";
+import { describe, expect, test } from "bun:test";
+import { aiProvidersConfigSchema, aiConfigSchema, createAiProvidersConfigSchema } from "./ai";
+
+/** Parse a providers section, recording what reaches the warn sink. */
+function parseRecordingWarnings(providers: unknown) {
+  const warnings: Array<{ context: string; unknownKeys: string[] }> = [];
+  const schema = createAiProvidersConfigSchema((_message, fields) => warnings.push(fields));
+  const result = schema.safeParse(providers);
+  return { result, warnings };
+}
 
 describe("AI Configuration Schema - Unknown Field Handling", () => {
-  beforeEach(() => {
-    resetMockLogger();
-  });
-
-  afterEach(() => {
-    resetMockLogger();
-  });
-
   test("should handle unknown AI providers gracefully", () => {
     const configWithUnknownProvider = {
       openai: {
@@ -47,8 +46,9 @@ describe("AI Configuration Schema - Unknown Field Handling", () => {
       },
     });
 
-    // Verify schema correctly strips unknown fields - warning functionality is separate concern
-    // The main test is that unknownProvider is removed but morph is kept
+    expect(parseRecordingWarnings(configWithUnknownProvider).warnings).toEqual([
+      { context: "ai.providers", unknownKeys: ["unknownProvider"] },
+    ]);
   });
 
   test("should not warn when all fields are known", () => {
@@ -62,11 +62,10 @@ describe("AI Configuration Schema - Unknown Field Handling", () => {
       },
     };
 
-    const result = aiProvidersConfigSchema.safeParse(validConfig);
+    const { result, warnings } = parseRecordingWarnings(validConfig);
 
     expect(result.success).toBe(true);
-
-    // Schema validation passes - no unknown fields to warn about
+    expect(warnings).toEqual([]);
   });
 
   test("should handle unknown fields in individual providers", () => {
@@ -125,7 +124,6 @@ describe("AI Configuration Schema - Unknown Field Handling", () => {
       baseUrl: "https://api.morphllm.com/v1",
     });
     // No warnings should be logged since morph is now a valid provider
-    const warnCalls = mockLogger._mock.getLogsByLevel("warn");
-    expect(warnCalls.length).toBe(0);
+    expect(parseRecordingWarnings(aiConfigWithUnknown.providers).warnings).toEqual([]);
   });
 });

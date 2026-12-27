@@ -384,7 +384,7 @@ export function hasProxyMarkers(headers: Record<string, unknown>): boolean {
  * connection always has one. This is necessary but NOT sufficient: Tailscale
  * Serve also connects from loopback, which is why `hasProxyMarkers` exists.
  */
-function isLoopbackPeer(remoteAddress: string | undefined): boolean {
+export function isLoopbackPeer(remoteAddress: string | undefined): boolean {
   if (remoteAddress === undefined) return true;
   const addr = remoteAddress.startsWith("::ffff:") ? remoteAddress.slice(7) : remoteAddress;
   return addr === "::1" || addr === "127.0.0.1" || addr.startsWith("127.");

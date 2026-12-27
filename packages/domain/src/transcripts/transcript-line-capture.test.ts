@@ -3,10 +3,10 @@
  *
  * A separate file from `agent-transcript-ingest-service.test.ts` because that
  * one sits at the 1500-line ceiling — the same reason `agent-transcript-ingest-abort`
- * and `agent-transcript-ingest-sqlstate-quarantine` are their own files. The
- * fixtures (fake source, fake DB, line builders) are imported from it rather
- * than duplicated, so both files exercise the SAME fake: a second, divergent
- * fake is how a test stops describing production.
+ * and `agent-transcript-ingest-sqlstate-quarantine` are their own files. Both
+ * files take the fake source, fake DB and line builders from `__fixtures__/`,
+ * so they exercise the SAME fake: a second, divergent fake is how a test stops
+ * describing production.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -21,7 +21,7 @@ import {
   makeDiscovered,
   makeLines,
   makeSvc,
-} from "./agent-transcript-ingest-service.test";
+} from "./__fixtures__/ingest-service-fakes";
 import type { RawTurnLine } from "./transcript-source";
 
 /** A line type the retention filter drops today. */

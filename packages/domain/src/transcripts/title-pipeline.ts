@@ -427,6 +427,7 @@ export class TitlePipeline {
 
     result.candidates = rows.length;
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- each chat waits for a model's title
     for (const row of rows) {
       const isRefresh = row.title !== null;
       try {

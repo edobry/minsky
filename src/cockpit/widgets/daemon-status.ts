@@ -62,7 +62,7 @@ export const COCKPIT_DAEMON_WIDGET_ID = "cockpit-daemon-status";
 // Payload (consumed by web/widgets/DaemonStatus.tsx)
 // ---------------------------------------------------------------------------
 
-export type OpsLoopMode = "dry-run" | "execute";
+export type OpsLoopMode = "off" | "dry-run" | "live";
 
 export interface OpsLoopRow {
   name: string;
@@ -122,6 +122,15 @@ export interface DaemonStatusPayload {
 
 function isoOrNull(value: unknown): string | null {
   return typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : null;
+}
+
+/**
+ * The mode a health entry reports. An Ops build from before `off` and `live`
+ * says `execute` for live, and may still be running when this cockpit is newer.
+ */
+function readLoopMode(value: unknown): OpsLoopMode | null {
+  if (value === "execute") return "live";
+  return value === "off" || value === "dry-run" || value === "live" ? value : null;
 }
 
 /**
@@ -218,7 +227,7 @@ export function describeOpsLoops(
     rows.push({
       name,
       enabled,
-      mode: mode === "dry-run" || mode === "execute" ? mode : null,
+      mode: readLoopMode(mode),
       isRunning,
       intervalMs,
       lastStartedAt,

@@ -14,6 +14,7 @@ import { getUserConfiguration, userSourceMetadata } from "./sources/user";
 import { getEnvironmentConfiguration, environmentSourceMetadata } from "./sources/environment";
 import { log } from "@minsky/shared/logger";
 import { deepMergeConfigs } from "./deep-merge";
+import { applyLocalCliSelectionForProgram } from "./local-cli-selection";
 import {
   attributeUnknownTopLevelKey,
   formatUnknownTopLevelKeyWarning,
@@ -126,6 +127,9 @@ export class ConfigurationLoader {
     if (this.options.enableCache && this.cachedResult) {
       return this.cachedResult;
     }
+
+    // Before anything reads an address. A maintenance hold ends here with its own message.
+    if (this.options.sourcesToLoad.includes("environment")) applyLocalCliSelectionForProgram();
 
     try {
       // Load from all sources

@@ -5,6 +5,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 const deadline = new AsyncLocalStorage<AbortSignal>();
 export const providerDeadline = (): AbortSignal | undefined => deadline.getStore();
 
+// Names the review a provider call belongs to, for logs written far below it.
+export const providerReview = new AsyncLocalStorage<string>();
+
 type Outcome = "timed_out" | "drained";
 
 /**
@@ -18,9 +21,28 @@ export class ReviewDrain {
   private active = 0;
   private onIdle?: () => void;
   private closing?: Promise<Outcome>;
+  private holding = false;
 
   get closed(): boolean {
     return this.closing !== undefined;
+  }
+
+  /**
+   * Start no more reviews, because another process is about to take over (mt#5914). Running
+   * reviews go on, and so does everything else: requests are still accepted, to be recorded
+   * for that process. There is no way back.
+   */
+  hold(): void {
+    this.holding = true;
+  }
+
+  get held(): boolean {
+    return this.holding;
+  }
+
+  /** False once a restart is due or a shutdown has begun. */
+  get startsReviews(): boolean {
+    return !this.holding && !this.closed;
   }
 
   get inflightCount(): number {

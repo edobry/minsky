@@ -39,7 +39,7 @@
 // See `registry-task-create-guards.ts`'s header for the `max-lines` history
 // this split resolves (mt#4115).
 
-import { advisoryEffect, recorderEffect } from "./registry-effects";
+import { ACTION_REQUEST_PRIORITY, advisoryEffect, recorderEffect } from "./registry-effects";
 import {
   userPromptLine,
   toolUseLine,
@@ -68,6 +68,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./substrate-bypass-detector").then((m) => ({ run: m.run })),
     timeoutMs: 15000,
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#3485: 1600 -> 650 (measured 563 + headroom). The accretion the mt#3479
     // note named is now located and removed: the builder used to emit ALL five
@@ -95,24 +96,65 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     },
   },
   {
-    // mt#3601 — LOG-ONLY. Checks that a retrospective produced the sections its
-    // declared triage level requires, and that every cited structural-fix task
-    // had its status read in-turn. No `additionalContext`, so no canary: this
-    // guard never warns by design until the FP rate is measured.
+    // mt#3601, speaking since mt#6093. Checks that a retrospective produced the
+    // parts its triage level requires — in the chat or in a file, task or memory
+    // the closing message links — and sends ONE note naming what is missing. The
+    // unread-task-id finding stays record-only.
     //
     // `UserPromptSubmit`, not `Stop`, per ADR-031: this detector is
     // tool-inspecting (it reads the turn's `tool_use` blocks for the Skill
     // invocation and for `tasks_status_get` calls), and tool calls are read at
     // the moment of MAXIMUM transcript flush.
     name: "retrospective-completeness-detector",
-    effects: [recorderEffect()],
+    effects: [advisoryEffect(), recorderEffect()],
     tuningOwnership: "preference",
     event: "UserPromptSubmit",
     module: () => import("./retrospective-completeness-detector").then((m) => ({ run: m.run })),
     timeoutMs: 10000,
     calibrationLog: "retrospective-completeness",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
+    // A ceiling, not a sample: the part names are a closed set of nine, and the
+    // one free piece — a file path — is cut to 160 chars and one path. A turn
+    // with several retrospectives gets ONE note that spells out two of them
+    // (510 chars at most for one, 526 for several; both pinned by a test).
+    attentionCost: { denialMessageSizeChars: 560, optionCount: 1 },
+    canary: {
+      input: { transcript_path: "mt6093-canary-transcript" },
+      transcriptLines: [
+        { type: "user", uuid: "mt6093-canary-prompt", message: { role: "user", content: "go" } },
+        {
+          type: "assistant",
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                id: "mt6093-canary-skill",
+                name: "Skill",
+                input: { skill: "retrospective" },
+              },
+              {
+                type: "text",
+                text: "### Triage\nProcess failure — a made-up skipped check.\n\n### Incident\nA made-up count was wrong.",
+              },
+            ],
+          },
+        },
+        { type: "user", message: { role: "user", content: "next" } },
+      ],
+      expects: "warn",
+      // The note is sent once per retrospective and remembered per session, so
+      // each run needs a session of its own, and forgets it afterwards.
+      setup: (_mod, _ctx, tempDir) => ({
+        session_id: `mt6093-canary-${tempDir.replace(/[^A-Za-z0-9]/g, "")}`,
+      }),
+      cleanup: async (input) => {
+        const { clearNoteStore } = await import("./retrospective-completeness-detector");
+        if (input.session_id) clearNoteStore(input.session_id);
+      },
+    },
   },
   {
     name: "retrospective-trigger-scanner",
@@ -123,6 +165,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "retrospective-trigger",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     attentionCost: { denialMessageSizeChars: 500, optionCount: 1 },
     canary: {
@@ -155,6 +198,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "pre-narration",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#3485: 1100 -> 650 (measured 581 + headroom). The mt#3479 note here
     // named the inline claim taxonomy as the trim target; measurement falsified
@@ -211,6 +255,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "causal-premise",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#2889: INJECTION_ENABLED=false — this detector is calibration-first
     // (dormant by flag). The canary asserts the calibration outcome, not
@@ -261,6 +306,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "negative-existence-claim",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // MEASURED via `renderProbe`: 1650 saturated (was 1559 / declared 1600
     // before mt#4362 added the scope leg — the worst case now poses a SUBTREE
@@ -303,6 +349,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "secret-request-in-chat",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // MEASURED via `renderProbe`. The match axis is UNCAPPED — one line per
     // matched pattern per surface — so this is a saturated sample, not a proved
@@ -341,6 +388,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "code-mechanism-assertion",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#3002: INJECTION_ENABLED=true — LIVE since 2026-07-21, no longer
     // dormant (the mt#2889 calibration-first gate flipped after the
@@ -373,6 +421,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "ask-routing-deferral",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#4234: was 600, measured against the one-match canary below while the
     // guard can render TWO classes at once. The saturated render is 1121, posed
@@ -482,6 +531,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "constructed-identifier-batch",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // MEASURED via `renderProbe` (mt#4002): 2139 for the larger of its two
     // renderers at 5 matches. Was 600 — a 3.6x understatement, the largest in
@@ -540,6 +590,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "operator-deferral",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // MEASURED, not estimated (mt#3533; re-measured mt#3999). `buildReminder` at
     // its saturated worst case — all FOUR prose/denial/ask-justification surfaces
@@ -593,6 +644,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./guard-health-escalation-detector").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     // 600 was measured (mt#3479) against the one-guard/short-message canary
     // below — the FLOOR of this banner, not its ceiling. Both of its axes were
     // unbounded: the critical-guard list, and the interpolated `lastEvent.message`
@@ -697,6 +749,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "silent-stretch",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#3399: INJECTION_ENABLED=true — graduated from calibration-first to
     // live injection per the ask#6536 disposition. Unlike causal-premise-detector
@@ -767,6 +820,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "wall-of-text",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#3112: INJECTION_ENABLED=true — LIVE since 2026-07-23 (the mt#2483
     // calibration-review sweep, ask 109807e1/ask#5425, disposed 60 lifetime
@@ -830,6 +884,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "build-claim-injection",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#2923: INJECTION_ENABLED=false — calibration-first, same rationale as
     // causal-premise-detector above; canary asserts calibration, not warn.
@@ -884,9 +939,10 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
   // `contextPriority: 10` joins the always-on ground-truth bucket
   // (registry-prompt-injection-guards.ts) for one specific reason: the merged
   // context block drops its LOWEST-priority fragments when over budget, so a
-  // saturation reading at a lower tier would be dropped exactly when it becomes
-  // worth reading. Its steady-state cost is zero — below threshold it emits no
-  // additionalContext at all.
+  // saturation reading below the state notes would be dropped exactly when it
+  // becomes worth reading. It informs and asks for nothing, so it stays below
+  // the notes that ask (mt#6046). Its steady-state cost is zero — below
+  // threshold it emits no additionalContext at all.
   //
   // Ships LIVE rather than calibration-first (PR #3144 R4). The default exists
   // to hold back an unproven PHRASE MATCHER; this is a numeric comparison with
@@ -981,6 +1037,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "cross-turn-hedge",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // MEASURED via `renderProbe`: 629 chars saturated — both excerpts posed at
     // their 240-char cap. Declared at 700 for headroom on the marker and subject

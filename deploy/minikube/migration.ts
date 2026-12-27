@@ -4,7 +4,6 @@ import { subscriptionTemplate } from "./enrollment";
 import { workload } from "./chart";
 import { addHandoffPolicies } from "./egress";
 import { localName, validImage } from "./inputs";
-import { gateDir, gateHba, protectedGate } from "./protected";
 
 const namespace = "local-minsky";
 const db = "postgres";
@@ -67,41 +66,48 @@ function parse(args: readonly string[]) {
       invalid();
     return { gateway };
   }
-  if (get("mode") !== "prepare" || (values.size !== 6 && values.size !== 7)) invalid();
-  const guarded = values.size === 7;
-  const supervised = guarded && get("admission") === "supervised";
-  if (guarded && !supervised && get("admission") !== "protected") invalid();
+  if (get("mode") !== "prepare" || values.size !== 6) invalid();
   const images = { db: get("db-image"), reviewer: get("reviewer-image"), ops: get("ops-image") };
   const names = Object.values(images);
   if (!names.every(validImage) || new Set(names.map(localName)).size !== names.length) invalid();
-  return { images, guarded, supervised };
+  return { images };
 }
+
+/** What the Mac reaches from outside, each through a port that Docker publishes on 127.0.0.1. */
+const MAC_ROUTES = [
+  { name: "mac-route", app: db, title: "sql", port, nodePort: 31497 },
+  { name: "reviewer-route", app: "reviewer", title: "http", port: 3000, nodePort: 31498 },
+];
 
 function route(chart: Chart, gateway: string) {
-  new ApiObject(chart, "gateway", {
-    apiVersion: "networking.k8s.io/v1",
-    kind: "NetworkPolicy",
-    metadata: { name: "mac-route" },
-    spec: {
-      podSelector: dbSelector,
-      policyTypes: ["Ingress"],
-      ingress: [{ from: [{ ipBlock: { cidr: `${gateway}/32` } }], ports: [tcp] }],
-    },
-  });
-  new ApiObject(chart, "listener", {
-    apiVersion: "v1",
-    kind: "Service",
-    metadata: { name: "mac-route" },
-    spec: {
-      selector: labels,
-      type: "NodePort",
-      externalTrafficPolicy: "Local",
-      ports: [{ name: "sql", port, targetPort: port, nodePort: 31497 }],
-    },
-  });
+  for (const { name, app, title, port, nodePort } of MAC_ROUTES) {
+    new ApiObject(chart, `${name}-gateway`, {
+      apiVersion: "networking.k8s.io/v1",
+      kind: "NetworkPolicy",
+      metadata: { name },
+      spec: {
+        podSelector: { matchLabels: { app } },
+        policyTypes: ["Ingress"],
+        ingress: [
+          { from: [{ ipBlock: { cidr: `${gateway}/32` } }], ports: [{ port, protocol: "TCP" }] },
+        ],
+      },
+    });
+    new ApiObject(chart, `${name}-listener`, {
+      apiVersion: "v1",
+      kind: "Service",
+      metadata: { name },
+      spec: {
+        selector: { app },
+        type: "NodePort",
+        externalTrafficPolicy: "Local",
+        ports: [{ name: title, port, targetPort: port, nodePort }],
+      },
+    });
+  }
 }
 
-function server(chart: Chart, image: string, guarded: boolean, supervised: boolean) {
+function server(chart: Chart, image: string) {
   const options = [
     "listen_addresses=*",
     "port=5432",
@@ -110,14 +116,15 @@ function server(chart: Chart, image: string, guarded: boolean, supervised: boole
     "ssl_cert_file=/tls/tls.crt",
     "ssl_key_file=/tls/tls.key",
     "ssl_ca_file=/tls/ca.crt",
-    `hba_file=${guarded ? gateHba : `/config/${hba}`}`,
-    ...(guarded ? ["event_triggers=on", "synchronous_commit=on"] : []),
+    `hba_file=/config/${hba}`,
+    // The backup reads changes through a slot (BACKUP.md). PostgreSQL drops the slot
+    // before the changes kept for it can fill the disk, and closes a change file
+    // every five minutes so the backup can take it.
+    "max_slot_wal_keep_size=8GB",
+    "archive_timeout=300",
     "wal_level=replica",
     "password_encryption=scram-sha-256",
   ];
-  const gate = guarded
-    ? protectedGate({ auth, data: `${mount}/pgdata`, run, uid, options, supervised })
-    : undefined;
   for (const name of [db, headless])
     new ApiObject(chart, `${name}-svc`, {
       apiVersion: "v1",
@@ -155,15 +162,14 @@ function server(chart: Chart, image: string, guarded: boolean, supervised: boole
     apiVersion: "v1",
     kind: "ConfigMap",
     metadata: { name: config },
-    data: gate
-      ? gate.data
-      : {
-          [hba]: `local all postgres peer
+    data: {
+      [hba]: `local all postgres peer
 hostssl replication minsky_backup ${auth}
+hostssl postgres minsky_backup ${auth}
 hostssl minsky +minsky_clients ${auth}
 host all all all reject
 `,
-        },
+    },
   });
   new ApiObject(chart, claim, {
     apiVersion: "v1",
@@ -235,7 +241,6 @@ host all all all reject
             },
             { name: "tls", emptyDir: { medium: "Memory" } },
             { name: "config", configMap: { name: config } },
-            ...(gate ? [{ name: "gate", emptyDir: { medium: "Memory" } }] : []),
             { name: "run", emptyDir: {} },
             { name: "tmp", emptyDir: {} },
           ],
@@ -244,12 +249,8 @@ host all all all reject
               name: db,
               image,
               imagePullPolicy: "Never",
-              command: gate ? gate.command : [db],
-              ...(gate
-                ? {}
-                : {
-                    args: ["-D", `${mount}/pgdata`, ...options.flatMap((option) => ["-c", option])],
-                  }),
+              command: [db],
+              args: ["-D", `${mount}/pgdata`, ...options.flatMap((option) => ["-c", option])],
               securityContext: {
                 allowPrivilegeEscalation: false,
                 readOnlyRootFilesystem: true,
@@ -259,19 +260,16 @@ host all all all reject
                 { name: "data", mountPath: mount },
                 { name: "tls", mountPath: "/tls", readOnly: true },
                 { name: "config", mountPath: "/config", readOnly: true },
-                ...(gate ? [{ name: "gate", mountPath: gateDir }] : []),
                 { name: "run", mountPath: run },
                 { name: "tmp", mountPath: "/tmp" },
               ],
               readinessProbe: {
                 exec: {
-                  command: gate
-                    ? gate.ready
-                    : [
-                        "/bin/sh",
-                        "-ec",
-                        `psql -XwAt -U postgres -d minsky -c "${probe}" | grep -qx t`,
-                      ],
+                  command: [
+                    "/bin/sh",
+                    "-ec",
+                    `psql -XwAt -U postgres -d minsky -c "${probe}" | grep -qx t`,
+                  ],
                 },
                 timeoutSeconds: 5,
                 periodSeconds: 10,
@@ -303,9 +301,9 @@ export function migration(args: readonly string[]) {
       metadata: { name: account },
       automountServiceAccountToken: false,
     });
-    server(chart, input.images.db, input.guarded, input.supervised);
+    server(chart, input.images.db);
     for (const role of ["reviewer", "ops"] as const)
-      workload(chart, role, input.images[role], { host, port }, true, input.guarded);
+      workload(chart, role, input.images[role], { host, port }, true);
   } else route(chart, input.gateway);
   return { apiVersion: "v1", kind: "List", items: [...scope.toJson(), ...chart.toJson()] };
 }

@@ -17,6 +17,12 @@
  * And once: the Agents list marks exactly the runs with an open question, and
  * when a question closes, the mark and the notice both go on the next refresh.
  *
+ * The conversation page's Film tab (mt#5888), with zero, one and three waiting
+ * questions at 390x844 and 1440x900: where the space below the header holds the
+ * film's 28rem minimum, the film and its minimap are on screen and the page does
+ * not scroll; where it does not, the film keeps that height and the page scrolls.
+ * When a question closes while the tab is open, the film grows with no reload.
+ *
  * Usage:
  *   bunx vite build
  *   bun scripts/verify-cockpit-waiting-question.ts [--dist <dir>] [--shots <dir>]
@@ -92,6 +98,8 @@ const CLOSING = {
   ),
 };
 const QUIET_SESSION = "10000000-0000-4000-8000-000000000004";
+const CLOSING_CONVERSATION = "20000000-0000-4000-8000-000000000003";
+const QUIET_CONVERSATION = "20000000-0000-4000-8000-000000000004";
 let closed = false;
 
 const allAsks = [...RUNS.flatMap((run) => run.asks), ...CLOSING.asks];
@@ -144,6 +152,25 @@ function workspaceFields(sessionId: string) {
   };
 }
 
+/** Runs as the conversation page sees them; the film is conversation-only. */
+const CONVERSATIONS = [
+  ...RUNS,
+  { sessionId: CLOSING.sessionId, conversationId: CLOSING_CONVERSATION },
+  { sessionId: QUIET_SESSION, conversationId: QUIET_CONVERSATION },
+];
+
+/** Enough film events that the ribbon is far taller than any window. */
+const FILM_EVENTS = Array.from({ length: 80 }, (_, i) => ({
+  schemaVersion: "v0",
+  tStart: new Date(Date.UTC(2026, 0, 5, 9, 0, i)).toISOString(),
+  actor: { kind: "agent", agentSessionId: "invented-agent" },
+  verb: i % 3 === 0 ? "write" : "read",
+  target: { realm: "minsky-substrate", id: `minsky:task:mt#70${10 + (i % 9)}` },
+  outcome: "ok",
+  weight: 1,
+  adapterVersion: "fixture",
+}));
+
 // ---------------------------------------------------------------------------
 // Fixture server
 // ---------------------------------------------------------------------------
@@ -163,14 +190,33 @@ function apiResponse(pathname: string): unknown {
   }
   const ask = allAsks.find((a) => pathname === `/api/asks/${a.id}`);
   if (ask) return { ask };
+  const presence = CONVERSATIONS.find(
+    (run) => pathname === `/api/conversation/${run.conversationId}/presence`
+  );
+  if (presence) {
+    return {
+      presence: "ENDED",
+      needsInputReason: null,
+      needsInputTool: null,
+      toolName: null,
+      toolElapsedMs: null,
+      quietForMs: null,
+      isQuiet: false,
+      basis: "invented",
+      conversationId: presence.conversationId,
+      ask: null,
+    };
+  }
+  if (pathname === "/api/cockpit/session-film/events") {
+    return { events: FILM_EVENTS, ingestedAt: ago(1) };
+  }
   for (const run of [...RUNS, CLOSING]) {
     if (pathname === `/api/agents/${run.sessionId}`) {
       return { ...workspaceFields(run.sessionId), conversation: null, conversations: [] };
     }
-    if (
-      "conversationId" in run &&
-      pathname === `/api/conversation/${run.conversationId}/overview`
-    ) {
+  }
+  for (const run of CONVERSATIONS) {
+    if (pathname === `/api/conversation/${run.conversationId}/overview`) {
       return {
         agentSessionId: run.conversationId,
         label: "Keep harvest totals correct when two pickers submit the same crate",
@@ -280,8 +326,13 @@ type Tab = Awaited<ReturnType<typeof openTab>>;
 const NOTICE = 'section[aria-label="Waiting questions"]';
 const linkSelector = (askId: string) => `${NOTICE} a[href="/ask/${askId}"]`;
 
-async function waitFor(tab: Tab, expression: string, what: string): Promise<void> {
-  const ok = await pollUntil(tab.ws, expression, (v) => v === "true", 10_000);
+async function waitFor(
+  tab: Tab,
+  expression: string,
+  what: string,
+  timeoutMs = 10_000
+): Promise<void> {
+  const ok = await pollUntil(tab.ws, expression, (v) => v === "true", timeoutMs);
   if (!ok) throw new Error(what);
 }
 
@@ -507,6 +558,145 @@ const MARKED = `JSON.stringify([0, 1, 2, 3].filter((i) => {
   return row?.textContent.includes("needs you") ?? false;
 }))`;
 
+// ---------------------------------------------------------------------------
+// Film tab (mt#5888)
+// ---------------------------------------------------------------------------
+
+/** 28rem, the film's minimum height. */
+const FILM_MIN_PX = 448;
+const PAGE_PADDING_PX = 16;
+const FILM = '[data-testid="session-film"]';
+
+type Film = {
+  notice: number;
+  top: number;
+  height: number;
+  bottom: number;
+  minimapBottom: number;
+  pageOverflow: number;
+  viewport: number;
+};
+
+const filmPath = (conversationId: string) => `/conversation/${conversationId}/film`;
+
+async function openFilm(tab: Tab, width: number, height: number, questions: number) {
+  await setViewport(tab.ws, { width, height });
+  await waitFor(
+    tab,
+    `String(document.querySelector('[data-testid="session-film-minimap"]') !== null &&
+      document.querySelectorAll(${JSON.stringify(`${NOTICE} a`)}).length === ${questions})`,
+    `the film never showed beside ${questions} question(s)`
+  );
+  await sleep(300);
+}
+
+async function measureFilm(tab: Tab): Promise<Film> {
+  return JSON.parse(
+    await evaluate(
+      tab.ws,
+      `(() => {
+        const main = document.querySelector("main");
+        main.scrollTop = 0;
+        const film = document.querySelector('${FILM}').getBoundingClientRect();
+        const minimap = document.querySelector('[data-testid="session-film-minimap"]');
+        const notice = document.querySelector(${JSON.stringify(NOTICE)});
+        return JSON.stringify({
+          notice: notice ? Math.round(notice.getBoundingClientRect().height) : 0,
+          top: Math.round(film.top),
+          height: Math.round(film.height),
+          bottom: Math.round(film.bottom),
+          minimapBottom: Math.round(minimap.getBoundingClientRect().bottom),
+          pageOverflow: Math.max(
+            main.scrollHeight - main.clientHeight,
+            document.documentElement.scrollHeight - window.innerHeight
+          ),
+          viewport: window.innerHeight,
+        });
+      })()`
+    )
+  ) as Film;
+}
+
+const describeFilm = (at: string, f: Film) =>
+  `${at}: notice ${f.notice}px, film ${f.top}-${f.bottom} (${f.height}px), ` +
+  `minimap ends ${f.minimapBottom}, page scrolls ${f.pageOverflow}px`;
+
+async function checkFilm(
+  cdpUrl: string,
+  base: string,
+  name: string,
+  run: { conversationId: string },
+  questions: number,
+  size: { width: number; height: number; short?: boolean },
+  shots: string | undefined
+): Promise<string> {
+  const at = `film, ${name}, ${size.width}x${size.height}`;
+  return withTab(cdpUrl, `${base}${filmPath(run.conversationId)}`, size.width, async (tab) => {
+    await openFilm(tab, size.width, size.height, questions);
+    const film = await measureFilm(tab);
+    const bad: string[] = [];
+    let note = "";
+    if (film.height < FILM_MIN_PX - 1) bad.push("film is under its minimum height");
+    if (size.short) {
+      if (film.height > FILM_MIN_PX + 1) bad.push("film is over its minimum in a short window");
+      if (film.pageOverflow < 1) bad.push("a short window does not scroll");
+    } else {
+      // Scrolling is allowed only when the space left below the film's top,
+      // less the page's 16px bottom padding, is under the minimum.
+      const room = film.viewport - film.top - PAGE_PADDING_PX;
+      if (room >= FILM_MIN_PX) {
+        if (film.pageOverflow > 1) bad.push("page scrolls with room to spare");
+        if (film.bottom > film.viewport || film.minimapBottom > film.viewport)
+          bad.push("film controls are off screen");
+      } else {
+        if (film.height > FILM_MIN_PX + 1) bad.push("film is over its minimum without room");
+        note = ` (only ${room}px of room, under the ${FILM_MIN_PX}px minimum)`;
+      }
+    }
+    if (shots && !size.short) {
+      const shot = await cdp(tab.ws, "Page.captureScreenshot", { format: "png" });
+      await Bun.write(
+        join(shots, `film-${name}-${size.width}.png`),
+        Buffer.from(shot.data ?? "", "base64")
+      );
+    }
+    if (bad.length > 0) throw new Error(`${bad.join(", ")} [${describeFilm(at, film)}]`);
+    return `${describeFilm(at, film)}${note}`;
+  });
+}
+
+const FILM_SIZES = [
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
+];
+
+/** A question closing while the film is open: the film takes the space back. */
+async function checkFilmGrows(
+  cdpUrl: string,
+  base: string,
+  size: { width: number; height: number }
+): Promise<string> {
+  closed = false;
+  const at = `film, question closes, ${size.width}x${size.height}`;
+  return withTab(cdpUrl, `${base}${filmPath(CLOSING_CONVERSATION)}`, size.width, async (tab) => {
+    await openFilm(tab, size.width, size.height, 1);
+    const before = await measureFilm(tab);
+    closed = true;
+    // The notice goes on the next 10s refresh.
+    await waitFor(
+      tab,
+      `String(document.querySelector('${NOTICE}') === null)`,
+      "notice stayed",
+      15_000
+    );
+    await openFilm(tab, size.width, size.height, 0);
+    const after = await measureFilm(tab);
+    const line = `${describeFilm(`${at}, before`, before)}; ${describeFilm("after", after)}`;
+    if (after.height <= before.height) throw new Error(`film did not grow back [${line}]`);
+    return line;
+  });
+}
+
 /** The mark and the notice before and after the question closes, with no reload. */
 async function checkAgreement(cdpUrl: string, base: string): Promise<string> {
   return withTab(cdpUrl, `${base}/agents`, 1440, (list) =>
@@ -516,8 +706,10 @@ async function checkAgreement(cdpUrl: string, base: string): Promise<string> {
       await waitFor(list, marked([0, 1, 2]), "the list did not mark the three waiting runs");
       await waitFor(page, `String(${links} === 1)`, "the run page never showed its question");
       closed = true;
-      await waitFor(page, `String(document.querySelector('${NOTICE}') === null)`, "notice stayed");
-      await waitFor(list, marked([0, 1]), "the mark stayed on the list");
+      // Longer than the 10s refresh that has to deliver each of these.
+      const gone = `String(document.querySelector('${NOTICE}') === null)`;
+      await waitFor(page, gone, "notice stayed", 15_000);
+      await waitFor(list, marked([0, 1]), "the mark stayed on the list", 15_000);
       return "list marked 3 of 4 runs; after one question closed, its mark and notice both went";
     })
   );
@@ -559,8 +751,33 @@ try {
     }
   };
   await report(checks);
-  // Last and alone: it changes what the server answers.
+  const filmRuns = [
+    { name: "none", run: { conversationId: QUIET_CONVERSATION }, questions: 0 },
+    { name: "one", run: RUNS[0], questions: 1 },
+    { name: "three", run: RUNS[1], questions: 3 },
+  ];
+  const films: Promise<string>[] = [];
+  for (const { name, run, questions } of filmRuns) {
+    if (!run) continue;
+    for (const size of FILM_SIZES) {
+      const work = checkFilm(browser.cdpUrl, base, name, run, questions, size, shots);
+      films.push(within(`film, ${name}, ${size.width}px`, work));
+    }
+  }
+  const shortSize = { width: 1440, height: 520, short: true };
+  const quiet = { conversationId: QUIET_CONVERSATION };
+  films.push(
+    within("film, short", checkFilm(browser.cdpUrl, base, "none", quiet, 0, shortSize, undefined))
+  );
+  await report(films);
+
+  // Last and alone: these change what the server answers.
   await report([within("close on refresh", checkAgreement(browser.cdpUrl, base))]);
+  for (const size of FILM_SIZES) {
+    await report([
+      within(`film grows, ${size.width}px`, checkFilmGrows(browser.cdpUrl, base, size)),
+    ]);
+  }
 } finally {
   await browser.stop();
   await server.stop(true);

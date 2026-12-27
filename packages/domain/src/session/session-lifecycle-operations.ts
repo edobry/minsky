@@ -12,13 +12,15 @@ import {
 } from "./session-context-resolver";
 import { getCurrentSessionContext } from "../workspace";
 import type { SessionProviderInterface, Session } from "./";
-import { deriveSessionLiveness, SessionStatus } from "./types";
+import { deriveSessionLiveness, SessionStatus, type SessionRecord } from "./types";
+import { isManagedPath } from "../utils/managed-workspace-path";
+import { releaseCloveWorkspace, type confirmCloveRelease } from "./clove/storage";
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "../errors";
-import { rmSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { directoryRemains, removeDirectory } from "../utils/directory-jobs";
 import { getSessionsDir } from "@minsky/shared/paths";
 import type { GitServiceInterface } from "../git/types";
-import { taskIdToBranchName } from "../tasks/task-id";
 import type { PersistenceProvider } from "../persistence/types";
 import { checkWorkspaceGitStateForDelete } from "./session-workspace-git-state-guard";
 import {
@@ -109,6 +111,67 @@ export async function listSessionsImpl(
   return sessions.map((s) => ({ ...s, liveness: deriveSessionLiveness(s) })) as Session[];
 }
 
+export interface WorkspaceCleanupGuards {
+  managed?: {
+    isManaged(path: string, id?: string): boolean;
+    release: typeof releaseCloveWorkspace;
+    confirmRelease?: typeof confirmCloveRelease;
+  };
+  persistenceProvider?: PersistenceProvider;
+  resolveActor?: (id: string) => Promise<SessionActorResult>;
+}
+
+const localBacking = { isManaged: isManagedPath, release: releaseCloveWorkspace };
+
+/**
+ * A managed checkout has its own stricter Git guard inside the ownership lock.
+ * Never run the ordinary Git probe against an unverified link, or fall through
+ * to recursive removal on any failure, including loss of the owner marker.
+ */
+async function releaseManaged(
+  id: string,
+  record: SessionRecord | null,
+  deps: WorkspaceCleanupGuards,
+  directories: string[] = [],
+  preview = false
+): Promise<boolean> {
+  const { isManaged, release } = deps.managed ?? localBacking;
+  const logical = `${getSessionsDir()}/${id}`;
+  const path = record?.repoPath || logical;
+  const other = directories.filter((dir) => dir !== logical);
+  if (other.some((dir) => isManaged(dir))) {
+    throw new Error("Refusing to remove a managed workspace through a legacy path");
+  }
+  if (!isManaged(path, id) && (logical === path || !isManaged(logical, id))) return false;
+  if (!record || record.sessionId !== id || other.length) {
+    throw new Error("Ambiguous managed workspace record or cleanup paths");
+  }
+  if (preview) return true;
+
+  const checkPresence = async () => {
+    const actor = deps.resolveActor
+      ? await deps.resolveActor(id)
+      : await resolveSessionActor(id, {
+          getRepository: () => presenceRepositoryFromProvider(deps.persistenceProvider),
+        });
+    if (
+      actor.verdict !== "not-live" &&
+      !(actor.verdict === "inconclusive" && actor.cause === "no-claim")
+    ) {
+      throw new Error(`Refusing managed workspace release: ${actor.reason}`);
+    }
+  };
+  await checkPresence();
+  const disposition = await release(
+    id,
+    path,
+    { repository: record.repoUrl, prNumber: record.pullRequest?.number },
+    checkPresence
+  );
+  if (disposition !== "released") throw new Error("Managed workspace ownership changed");
+  return true;
+}
+
 /**
  * Structured result returned by deleteSessionImpl.
  */
@@ -122,26 +185,20 @@ export interface DeleteSessionResult {
  * Using proper dependency injection for better testability
  *
  * Returns a structured result so callers can surface error messages.
- * Also removes the session's workspace directory from the filesystem and
- * deletes the remote git branch if one exists.
+ * Also removes the session's workspace directory from the filesystem. The
+ * session's branch on the remote is left alone: it can be the only copy of
+ * somebody's work (mt#6040).
  */
 export async function deleteSessionImpl(
   params: SessionDeleteParams,
-  deps: {
+  deps: WorkspaceCleanupGuards & {
     sessionDB: SessionProviderInterface;
     gitService?: GitServiceInterface;
-    fs?: { existsSync: typeof existsSync; rmSync: typeof rmSync };
-    /** mt#3021 SC2: best-effort audit-event sink for a used override. */
-    persistenceProvider?: PersistenceProvider;
-    /**
-     * mt#3105: test seam for the live-actor gate. Defaults to the real
-     * mt#3103 primitive reading presence claims via `persistenceProvider`.
-     */
-    resolveActor?: (sessionId: string) => Promise<SessionActorResult>;
+    fs?: { existsSync: typeof existsSync; removeDirectory: typeof removeDirectory };
   }
 ): Promise<DeleteSessionResult> {
   const { sessionId, task, repo } = params;
-  const fsOps = deps.fs ?? { existsSync, rmSync };
+  const fsOps = deps.fs ?? { existsSync, removeDirectory };
 
   // Delete is destructive — require explicit identification, never auto-detect
   if (!sessionId && !task && !repo) {
@@ -179,40 +236,34 @@ export async function deleteSessionImpl(
 
   // Retrieve the session record so we can determine the branch name
   const sessionRecord = await deps.sessionDB.getSession(resolvedSessionId);
+  resolvedSessionId = sessionRecord?.sessionId ?? resolvedSessionId;
+  let managed: boolean;
+  try {
+    managed = await releaseManaged(resolvedSessionId, sessionRecord, deps);
+  } catch (error) {
+    return { deleted: false, error: getErrorMessage(error) };
+  }
 
-  // Compute the workspace dir once — used for both remote branch deletion and directory removal
+  // Compute the workspace dir once — used by the guard below and by directory removal
   const sessionWorkspaceDir = `${getSessionsDir()}/${resolvedSessionId}`;
 
   // mt#3021 SC2: MERGE_HEAD/uncommitted-changes guard — runs INSIDE this
   // function (not only at the `session cleanup` command layer, which is the
   // ONLY existing safety check and which this incident's actual deletion
   // path bypassed entirely by calling deleteSessionImpl directly). Gates
-  // BOTH the remote-branch deletion below AND the local rmSync — unconditional
+  // the local removal below — unconditionally
   // with respect to any caller-supplied `force`: an agent that has already
   // reasoned itself into "safe to force" is exactly the failure mode this
   // guard exists to stop (see the mt#3021 spec's design decision). Only the
   // shared destructive-override contract lifts it.
   //
-  // Terminal-state bypass (mt#3021 R1, pulled forward from mt#3104's
-  // Layer-2 scope — see that task's spec for the note): a session whose OWN
-  // status is already MERGED or CLOSED does not need this check at all —
-  // its owning agent's work is definitionally finished, so there is no
-  // in-flight work left to protect. Without this, `applyPostMergeStateSync`
-  // (session-merge-status-sync.ts, called on every merge with `force: true`
-  // and no override reason) would hit the guard on routine post-merge
-  // cleanup whenever the workspace has ANY modified tracked file or
-  // untracked non-ignored file (hasUncommittedChanges runs a bare `git
-  // status --porcelain`, no `-uno`) — an under-deletion failure mode where
-  // the workspace silently accumulates on disk forever, which is exactly
-  // the "must not deadlock legitimate recovery" hazard the spec warns
-  // about, just triggered by routine operation instead of a genuine
-  // abandoned-session recovery. Mirrors the identical MERGED/CLOSED skip in
-  // `identifyCleanupCandidates` (session-cleanup.ts) rather than inventing
-  // a second convention.
+  // Terminal status skips these ordinary workspace checks (mt#3021).
+  // releaseManaged has already checked liveness, Git state and publication
+  // for a managed allocation, including after merge or closure.
   const isTerminalSession =
     sessionRecord?.status === SessionStatus.MERGED ||
     sessionRecord?.status === SessionStatus.CLOSED;
-  if (!isTerminalSession) {
+  if (!managed && !isTerminalSession) {
     const guardGitService = deps.gitService ?? (await (await import("../git")).createGitService());
     const gitState = await checkWorkspaceGitStateForDelete(
       guardGitService,
@@ -305,42 +356,11 @@ export async function deleteSessionImpl(
     }
   }
 
-  // Delete the remote git branch if a git service is available
-  if (deps.gitService && sessionRecord) {
-    // Prefer the stored branch name (persisted since mt#782), fall back to
-    // computing from taskId for sessions created before that change.
-    const branchName =
-      sessionRecord.branch ||
-      (sessionRecord.taskId ? taskIdToBranchName(sessionRecord.taskId) : resolvedSessionId);
-
-    if (fsOps.existsSync(sessionWorkspaceDir)) {
-      try {
-        log.debug(`Deleting remote branch '${branchName}' for session '${resolvedSessionId}'`);
-        await deps.gitService.execInRepository(
-          sessionWorkspaceDir,
-          `push origin --delete ${branchName}`
-        );
-        log.debug(`Successfully deleted remote branch '${branchName}'`);
-      } catch (error) {
-        const msg = getErrorMessage(error);
-        // Remote branch not existing is not an error — git exits with non-zero in that case.
-        // Log at debug level; the deletion continues regardless.
-        log.debug(
-          `Remote branch '${branchName}' does not exist or could not be deleted (non-fatal): ${msg}`
-        );
-      }
-    } else {
-      log.debug(
-        `Session workspace directory does not exist, skipping remote branch deletion: ${sessionWorkspaceDir}`
-      );
-    }
-  }
-
   // Remove workspace directory from filesystem (if it exists)
   try {
-    if (fsOps.existsSync(sessionWorkspaceDir)) {
+    if (!managed && directoryRemains(sessionWorkspaceDir, fsOps.existsSync)) {
       log.debug(`Removing session workspace directory: ${sessionWorkspaceDir}`);
-      fsOps.rmSync(sessionWorkspaceDir, { recursive: true, force: true });
+      await fsOps.removeDirectory(sessionWorkspaceDir);
       log.debug(`Successfully removed session workspace directory: ${sessionWorkspaceDir}`);
     } else {
       log.debug(`Session workspace directory does not exist, skipping: ${sessionWorkspaceDir}`);
@@ -469,23 +489,17 @@ export async function cleanupSessionImpl(
      */
     overrideReason?: string;
   },
-  deps: {
+  deps: WorkspaceCleanupGuards & {
     sessionDB: SessionProviderInterface;
     gitService?: GitServiceInterface;
-    /** mt#3021 SC2: best-effort audit-event sink for a used override. */
-    persistenceProvider?: PersistenceProvider;
-    /**
-     * mt#3104: test seam for the live-actor gate. Defaults to the real
-     * mt#3103 primitive reading presence claims via `persistenceProvider`.
-     */
-    resolveActor?: (sessionId: string) => Promise<SessionActorResult>;
   }
 ): Promise<{
   sessionDeleted: boolean;
   directoriesRemoved: string[];
   errors: string[];
 }> {
-  const { sessionId, taskId, dryRun = false } = params;
+  const { taskId, dryRun = false } = params;
+  let { sessionId } = params;
   const directoriesRemoved: string[] = [];
   const errors: string[] = [];
 
@@ -494,12 +508,19 @@ export async function cleanupSessionImpl(
   try {
     // 1. Get session record before deletion
     const sessionRecord = await deps.sessionDB.getSession(sessionId);
+    sessionId = sessionRecord?.sessionId ?? sessionId;
     if (!sessionRecord) {
       log.debug(`Session ${sessionId} not found in database, skipping database cleanup`);
     }
 
     // 2. Determine session directories to clean up
     const sessionDirectories = await getSessionDirectoriesToCleanup(sessionId, taskId);
+    let managed: boolean;
+    try {
+      managed = await releaseManaged(sessionId, sessionRecord, deps, sessionDirectories, dryRun);
+    } catch (error) {
+      return { sessionDeleted: false, directoriesRemoved, errors: [getErrorMessage(error)] };
+    }
 
     if (dryRun) {
       log.debug("Dry run mode: would remove directories", { directories: sessionDirectories });
@@ -515,22 +536,13 @@ export async function cleanupSessionImpl(
     // directory this call would remove; if any is blocked, refuse the whole
     // cleanup (fail closed) rather than partially clean up.
     //
-    // Terminal-state bypass (mt#3021 R1, pulled forward from mt#3104's
-    // Layer-2 scope): a session whose OWN status is already MERGED or
-    // CLOSED skips this check entirely — its owning agent's work is
-    // definitionally finished. Without this, `applyPostMergeStateSync`
-    // (which calls this function with `force: true` and no override reason
-    // on EVERY merge) would refuse routine post-merge cleanup whenever the
-    // workspace has any modified tracked file or untracked non-ignored
-    // file — a silent under-deletion regression (workspace dirs
-    // accumulating on disk forever) that is the opposite failure mode from
-    // the incident this guard exists to prevent. Mirrors the identical
-    // MERGED/CLOSED skip in `identifyCleanupCandidates`
-    // (session-cleanup.ts) rather than inventing a second convention.
+    // As in deleteSessionImpl, terminal status skips only the ordinary
+    // workspace checks. A managed allocation has to pass releaseManaged
+    // before any record can be removed, even after a successful merge.
     const isTerminalSession =
       sessionRecord?.status === SessionStatus.MERGED ||
       sessionRecord?.status === SessionStatus.CLOSED;
-    if (!isTerminalSession) {
+    if (!managed && !isTerminalSession) {
       const guardGitService =
         deps.gitService ?? (await (await import("../git")).createGitService());
       for (const directory of sessionDirectories) {
@@ -615,12 +627,13 @@ export async function cleanupSessionImpl(
       }
     }
 
-    // 3. Remove session directories
-    for (const directory of sessionDirectories) {
+    // 3. Only ordinary directories may go through recursive removal.
+    if (managed) directoriesRemoved.push(...sessionDirectories);
+    for (const directory of managed ? [] : sessionDirectories) {
       try {
-        if (existsSync(directory)) {
+        if (directoryRemains(directory)) {
           log.debug(`Removing session directory: ${directory}`);
-          rmSync(directory, { recursive: true, force: true });
+          await removeDirectory(directory);
           directoriesRemoved.push(directory);
           log.debug(`Successfully removed directory: ${directory}`);
         } else {
@@ -699,7 +712,7 @@ async function getSessionDirectoriesToCleanup(
   const uniqueDirs = [...new Set(possibleDirs)];
 
   for (const dir of uniqueDirs) {
-    if (existsSync(dir)) {
+    if (directoryRemains(dir)) {
       directories.push(dir);
     }
   }

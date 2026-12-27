@@ -14,10 +14,15 @@
  */
 
 import { describe, it, expect } from "bun:test";
+import { FakeEventProvider } from "@minsky/domain/events/fake-event-provider";
+import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
+import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
+import type { SessionCommandDependencies } from "./types";
 import {
   createApplyPostMergeStateSyncCommand,
   resolveSessionIdFromParams,
   buildPostMergeStateSyncParams,
+  buildPostMergeStateSyncReply,
 } from "./apply-post-merge-state-sync-command";
 
 // ---------------------------------------------------------------------------
@@ -30,14 +35,73 @@ function makeSessionProvider(sessions: Array<{ sessionId: string; taskId?: strin
   };
 }
 
-function makeDepsGetter() {
+function makeDepsGetter(overrides: Partial<SessionCommandDependencies> = {}) {
   return async () =>
     ({
       sessionProvider: makeSessionProvider([{ sessionId: "s1", taskId: "mt#42" }]),
       taskService: {},
       gitService: {},
-    }) as any;
+      ...overrides,
+    }) as SessionCommandDependencies;
 }
+
+function syncFixture() {
+  const taskId = "mt#45";
+  const sessionId = "command-triggered-sync";
+  const sessionProvider = new FakeSessionProvider({
+    initialSessions: [
+      {
+        taskId,
+        sessionId,
+        repoName: "owner/repo",
+        repoUrl: "https://github.com/owner/repo",
+        createdAt: "2026-05-06T10:00:00.000Z",
+      },
+    ],
+  });
+  const taskService = new FakeTaskService({
+    initialTasks: [{ id: taskId, title: "Merged", status: "IN-REVIEW" }],
+  });
+  return {
+    taskId,
+    sessionId,
+    taskService,
+    getDeps: makeDepsGetter({ sessionProvider, taskService }),
+  };
+}
+
+it("finishes the sync if the event provider cannot be resolved", async () => {
+  const { taskId, sessionId, taskService, getDeps } = syncFixture();
+  const command = createApplyPostMergeStateSyncCommand(getDeps, () => {
+    throw new Error("event provider unavailable");
+  });
+
+  const reply = await command.execute({ sessionId, cleanupSession: false }, {});
+
+  expect(reply).toMatchObject({
+    success: true,
+    taskStatusUpdated: true,
+    sessionStatusUpdated: true,
+  });
+  expect(await taskService.getTaskStatus(taskId)).toBe("DONE");
+});
+
+it("records a completion for a command-triggered sync", async () => {
+  const { taskId, sessionId, getDeps } = syncFixture();
+  const provider = new FakeEventProvider();
+  const command = createApplyPostMergeStateSyncCommand(getDeps, () => provider);
+
+  const reply = await command.execute({ sessionId, cleanupSession: false }, {});
+
+  expect(reply).toMatchObject({ success: true, taskStatusUpdated: true });
+  expect(provider.rows).toEqual([
+    expect.objectContaining({
+      eventType: "task.status_changed",
+      relatedTaskId: taskId,
+      payload: { taskId, previousStatus: "IN-REVIEW", newStatus: "DONE" },
+    }),
+  ]);
+});
 
 // ---------------------------------------------------------------------------
 // Command metadata tests
@@ -139,5 +203,32 @@ describe("buildPostMergeStateSyncParams", () => {
     expect(result.mergeSha).toBeUndefined();
     expect(result.mergedAt).toBeUndefined();
     expect(result.cleanupSession).toBeUndefined();
+  });
+});
+
+describe("buildPostMergeStateSyncReply", () => {
+  const base = {
+    sessionId: "s1",
+    taskId: "mt#42",
+    taskStatusUpdated: false,
+    sessionStatusUpdated: false,
+    pullRequestRecordUpdated: false,
+    partialFailure: false,
+  };
+
+  it("passes the open boxes and the reason a note was not written on to the caller", () => {
+    const openBoxes = [{ id: "a1b2", text: "The oven log shows every batch of the day." }];
+    const reply = buildPostMergeStateSyncReply({
+      ...base,
+      openBoxes,
+      openBoxesNoteError: "database is away",
+    });
+    expect(reply.success).toBe(true);
+    expect(reply.openBoxes).toEqual(openBoxes);
+    expect(reply.openBoxesNoteError).toBe("database is away");
+  });
+
+  it("carries the task id of the caller into the sync, for a record that is already gone", () => {
+    expect(buildPostMergeStateSyncParams("s1", { task: "mt#42" }).taskId).toBe("mt#42");
   });
 });

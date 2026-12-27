@@ -1,4 +1,5 @@
 import { exec, type ExecOptions } from "child_process";
+import { runStoppableCommand, type StartedCommand } from "./process-tree";
 
 /**
  * POSIX-safe shell quoting for a single argument. Wraps the string in single
@@ -304,8 +305,8 @@ export function classifyExecFailure(
  * `exec` runs through `/bin/sh`, so SIGKILL reaches the shell. A grandchild the
  * shell spawned survives it. Reaping the whole tree means killing the process
  * GROUP, which requires detaching the child at spawn time and so changes signal
- * delivery for every one of this helper's call sites — out of scope here, and
- * the same boundary `scripts/spawn-with-watchdog.ts` drew for the same reason.
+ * delivery for every one of this helper's call sites. A caller that needs it
+ * asks for it with `stopSignal` (mt#3881).
  *
  * @see scripts/spawn-with-watchdog.ts — the sibling two-stage kill (mt#3156)
  */
@@ -467,6 +468,14 @@ export interface ExecuteCommandOptions extends Omit<ExecOptions, "env"> {
    * compiler confirms in one run.
    */
   env?: Record<string, unknown>;
+  /**
+   * Stops the command together with every process it started, where `timeout` and `signal` reach
+   * the shell alone. Uses only `cwd` and `env` of the other options and refuses `timeout`: the
+   * caller that owns the signal owns the limit. See `./process-tree`.
+   */
+  stopSignal?: AbortSignal;
+  /** With `stopSignal` only: called at once after the start. */
+  onStart?: (command: StartedCommand) => void;
 }
 
 /**
@@ -480,6 +489,18 @@ export async function executeCommand(
   command: string,
   options: ExecuteCommandOptions = {}
 ): Promise<{ stdout: string; stderr: string }> {
+  if (options.stopSignal) {
+    if (options.timeout !== undefined) {
+      throw new Error("executeCommand takes either `timeout` or `stopSignal`, not both");
+    }
+    return runStoppableCommand(command, {
+      stopSignal: options.stopSignal,
+      onStart: options.onStart,
+      cwd: options.cwd === undefined ? undefined : String(options.cwd),
+      env: options.env as NodeJS.ProcessEnv | undefined,
+    });
+  }
+
   // Add explicit cleanup options to prevent hanging.
   // Defaults come BEFORE the options spread so callers can override them
   // (PR #1694 R1: maxBuffer was previously set after the spread, silently

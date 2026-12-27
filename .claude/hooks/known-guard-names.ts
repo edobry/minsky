@@ -153,6 +153,10 @@ export const STANDALONE_GUARD_NAMES: readonly string[] = [
   "require-growth-justification-before-merge",
   "require-review-before-merge",
   "require-session-for-main-workspace-edits",
+  // The scanner records these health outcomes under their own names. Like
+  // standalone-duplicate-matcher, neither has a separate registration.
+  "retrospective-trigger-confirm",
+  "retrospective-trigger-nomination",
   // mt#4008: present in the fire log since 2026-07 (87 records) but missing
   // from the 2026-08-05 snapshot, so `scripts/audit-fire-log.ts` was reporting
   // a legitimate enforcement point (`parallel-work-guard-standalone.ts`, the
@@ -178,6 +182,13 @@ export const STANDALONE_GUARD_NAMES: readonly string[] = [
  */
 export const RETIRED_GUARD_NAMES: ReadonlyMap<string, { lastSeen: string; note: string }> = new Map(
   [
+    [
+      "stop-at-decision-scan",
+      {
+        lastSeen: "2026-09-04",
+        note: "Retired in fbf4c3e95 after repeated false positives from the closing-message phrase check.",
+      },
+    ],
     [
       "unit-tests",
       {

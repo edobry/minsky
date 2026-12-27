@@ -211,6 +211,9 @@ const CALIBRATION_STREAMS: GuardEventStreamSource[] = [
   { stream: "handoff-at-work-boundary", guardName: "handoff-at-work-boundary" },
   { stream: "new-surface-design-pass", guardName: "new-surface-design-pass" },
   { stream: "nonexistent-search-path", guardName: "nonexistent-search-path" },
+  { stream: "own-work", guardName: "turn-end-own-work-check" },
+  { stream: "unwaited-ask", guardName: "turn-end-unwaited-ask-check" },
+  { stream: "pr-wait-by-timer", guardName: "pr-wait-by-timer" },
   { stream: "secret-request-in-chat", guardName: "secret-request-in-chat-detector" },
   { stream: "spec-criterion-claim", guardName: "spec-criterion-claim-detector" },
   { stream: "spec-scope-execution", guardName: "spec-scope-execution-check" },
@@ -281,6 +284,8 @@ const EVALUATION_STREAMS: GuardEventStreamSource[] = [
   // distribution the 650K hypothesis has to be re-derived from, so a fire-only
   // stream would leave the calibration with nothing to price.
   { stream: "handoff-at-work-boundary-evaluations", guardName: "handoff-at-work-boundary" },
+  { stream: "own-work-evaluations", guardName: "turn-end-own-work-check" },
+  { stream: "unwaited-ask-evaluations", guardName: "turn-end-unwaited-ask-check" },
   {
     stream: "secret-request-in-chat-evaluations",
     guardName: "secret-request-in-chat-detector",

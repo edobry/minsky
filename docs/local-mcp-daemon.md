@@ -161,11 +161,12 @@ field fails a test rather than surfacing later as a downstream misread. The fiel
 | `startedAt`   | ISO, when this process started                                                                                                                      |
 | `commit`      | commit the running build was made from: the bundle's build stamp, or the checkout HEAD for a source run; omitted when unknown. Not the current HEAD |
 | `pid`         | process id of the daemon; emitted only when it listens on loopback, which the shared daemon does                                                    |
+| `priority`    | whether macOS runs the daemon's commands slower than normal programs. See §Low priority                                                             |
 
 `startedAt` and `commit` are what deploy verification reads: `services/minsky-mcp/deploy.config.ts`
 targets this endpoint, and `deployment_wait-for-latest` counts a merge live when the daemon started
 after it from a commit that contains it. `commit` lags the checkout's HEAD after a merge that touched
-no server source, because the daemon restarts only when a source root changed. That lag is
+no file the server loads, because the daemon restarts only for those. That lag is
 correct: the code it serves did not change.
 
 `pid` is read by the same check for one purpose. When `deployment_wait-for-latest` runs inside the
@@ -257,6 +258,75 @@ change `status` or `ready`. Two limits:
 - A stdio client keeps the instructions it received at its handshake. Only sessions opened after
   recovery get the bundle.
 
+### Low priority
+
+macOS slows down a program that a launch entry starts, and everything that program starts, unless the
+entry sets `ProcessType` to `Interactive`. On a quiet Mac that costs almost nothing. On a busy one a type
+check through the daemon took 87 s that took 3 s in a normal shell, and it looked like a busy Mac.
+
+The daemon starts a small command once a minute and reads its priority:
+
+```bash
+curl -s 127.0.0.1:48765/health | jq '.priority'
+# fine:      { "state": "normal", "commandPriority": 31, "normalPriority": 31, ... }
+# slowed:    { "state": "low", "commandPriority": 20, "normalPriority": 31, "hint": "...", ... }
+```
+
+`state` follows the small command, not the daemon's own value (`ownPriority`): macOS lowers the value of
+any process while it uses much CPU. The field is absent on other systems and while there is no answer.
+`debug_systemInfo` carries the same reading, and a commit check that runs into its time limit names it.
+
+A low priority changes neither `status` nor `ready`, because a restart by the same app does not fix it.
+Correct the launch entry of the app that started the daemon, then start the app again.
+
+### What a restart for new code does to running calls
+
+The daemon notices new code on a tool call, at most once a minute, after the checkout's HEAD has
+moved and a file the daemon loads has changed
+([Which files restart a local service](deployment-platforms.md#which-files-restart-a-local-service)).
+Working out what it loads takes a fraction of a second after that call. From then on:
+
+- **Calls that are already running** finish, and their callers get the real reply.
+- **Calls that start in the meantime** are answered from the old code, and the daemon waits for them
+  too. Commits and pull request work (`session_commit`, `session_update`, `session_pr_*`) are
+  accepted. Other commands that cannot be undone, such as deletes and migrations, are refused with
+  an error that says nothing was done.
+- **Calls that only wait for a status** return early, with the last known state and a `notFinished`
+  text that asks to make the same call again: `session_pr_checks` with `wait`,
+  `session_pr_wait-for-review`, `session_pr_drive` in review mode (state `NOT_FINISHED`) and
+  `asks_wait-for-response`. New ones take one look and return. Without this, waits of many clients
+  overlap and the daemon is never free. A blocking `asks_create`, or a wait with a `waiterId`, returns
+  `pending`: `notFinished` says why, `next` says what to do, and the receipt stays valid.
+- **The daemon exits** at the first moment no call is running, and the tray starts it again on the
+  new code. On a busy server, the calls already running when it notices the change set the
+  restart deadline. Ordinary calls get 31 minutes from their start, or up to 61 minutes for
+  longer combined waits such as review and checks. Later calls cannot move the deadline.
+- **Post-merge deployment watches** already running can take longer. Each service starts a new
+  window when its turn arrives, including services detected from the merged files. The daemon
+  allows the larger of 1,800 seconds and the requested per-service timeout (default 600 seconds),
+  plus 60 seconds. Three consecutive 1,800-second waits can therefore take 90 minutes.
+  The shim allows the same window plus 120 seconds instead of 60. It receives the service
+  starts even when the caller does not request progress. A stalled service cannot renew its
+  own window. The timeout accepts positive safe integer seconds. Both layers cap the converted
+  duration at half the largest safe integer in milliseconds. Railway splits poll sleeps above
+  2,147,483,647 milliseconds and caps them at the remaining deployment budget.
+  A host such as Codex may still end a request earlier under its own transport timeout.
+- **A call still running at that limit** gets an error that says it may have taken effect. Check the
+  state before repeating it.
+
+While it waits, `/health` reports how long it has waited and the current deadline, which can advance at a service boundary.
+
+```bash
+curl -s 127.0.0.1:48765/health | jq '.restartWait'
+# { "waitsFor": "running-work", "waitedSeconds": 312, "maxWaitSeconds": 1859.9 }
+```
+
+Not handled: on a busy machine, new code can take the entire restart window to go live. A module the old
+process loads for the first time during the wait comes from the new checkout, so such a call can fail
+with an error about a missing function.
+
+`minsky mcp restart --execute` does not wait like this. It gives running calls five seconds.
+
 ### Migrations are not applied automatically
 
 Nothing applies database migrations for the daemon. No Minsky process migrates on boot (every
@@ -291,6 +361,10 @@ How to read each state:
   ```
 
   No restart is needed. The daemon re-reads the ledger within about 30 seconds.
+
+  On a live database the command applies a migration only with the operator's yes. What it
+  checks, and how to get the yes, is in
+  [How a database change reaches the live database](local-migration-workflow.md).
 
 - **`unknown`** means the comparison was not made. It is not evidence the schema is current, and
   it is not evidence of pending migrations either, so do not apply migrations on it alone. Read
@@ -464,6 +538,18 @@ Restart the conversation.
 
 **Revert reports a stale discovery record.** The recorded pid's live command line is no longer a
 local daemon — it already exited, or the number has been reused. Nothing was killed, deliberately.
+
+**Calls hang for seconds, then everything is quick again.** One thread answers every conversation, so
+synchronous work on it stops them all. Each stall of a second or more leaves one line in
+`~/.local/state/minsky/logs/mcp-daemon-stderr.log`:
+
+```
+[event-loop-stall] <time> no call was answered for 26.1 s (CPU used: 0.1 s). Running: session.start (41.3 s), ...
+```
+
+CPU time close to the length of the stall means that the server was computing. Close to zero means
+that it waited, for a synchronous child process or for a free CPU. The names are what ran meanwhile,
+most recently started first: the cause is usually near the front, and long waits stand at the end.
 
 ## Related
 

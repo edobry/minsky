@@ -1,10 +1,12 @@
 import { describe, test, expect } from "bun:test";
 import {
   MEMBERS_HEADING,
+  REQUIRED_SECTIONS_BY_ORIGIN,
   TRANSFERS_HEADING,
   parseWorkPackageBriefing,
   renderMembersSection,
   renderTransferLog,
+  triedAndRejectedFailure,
   upsertBriefingSection,
   validateWorkPackageBriefing,
 } from "./work-package-briefing";
@@ -36,10 +38,17 @@ Increments 1-4 are merged; the create seam is half-wired (see mt#2911).
 
 Chose the task-kind route over a sibling entity (ADR-046) — registry reuse.
 
+## Tried and rejected
+
+Nothing was tried and rejected.
+
 ## Provenance
 
 Decided by the principal 2026-08-30; RFC §DECIDED. Motivated by mem#676.
 `;
+
+/** The section as the fixtures write it, for the tests that take it out or empty it. */
+const NOTHING_TRIED_SECTION = "## Tried and rejected\n\nNothing was tried and rejected.\n\n";
 
 describe("parseWorkPackageBriefing", () => {
   test("groomed: origin, ordered members with rationale, sections, cited refs", () => {
@@ -108,9 +117,75 @@ describe("validateWorkPackageBriefing", () => {
     const failures = validateWorkPackageBriefing(
       parseWorkPackageBriefing("Origin: succession\n\n## Provenance\n\nDecided by ask.\n")
     );
-    expect(failures.map((f) => f.code)).toEqual(["missing-section", "missing-section"]);
+    expect(failures.map((f) => f.code)).toEqual([
+      "missing-section",
+      "missing-section",
+      "missing-section",
+    ]);
     expect(failures.map((f) => f.detail).join(" ")).toContain("Situation");
     expect(failures.map((f) => f.detail).join(" ")).toContain("Decisions");
+    expect(failures.map((f) => f.detail).join(" ")).toContain("Tried and rejected");
+  });
+
+  test("a handover that does not say what was tried and rejected is refused, and told why", () => {
+    const withoutDeadEnds = SUCCESSION_BRIEFING.replace(NOTHING_TRIED_SECTION, "");
+    expect(withoutDeadEnds).not.toBe(SUCCESSION_BRIEFING);
+    const failures = validateWorkPackageBriefing(parseWorkPackageBriefing(withoutDeadEnds));
+    expect(failures.map((f) => f.code)).toEqual(["missing-section"]);
+    expect(failures[0]?.detail).toContain('"## Tried and rejected"');
+    expect(failures[0]?.detail).toContain("so the next conversation does not repeat it");
+  });
+
+  test("the heading is matched whatever its case, and an explicit 'nothing' is accepted", () => {
+    const shouting = SUCCESSION_BRIEFING.replace("## Tried and rejected", "### TRIED AND REJECTED");
+    expect(validateWorkPackageBriefing(parseWorkPackageBriefing(shouting))).toEqual([]);
+  });
+
+  test("an empty Tried and rejected section is refused: a bare heading says nothing", () => {
+    const bare = SUCCESSION_BRIEFING.replace(NOTHING_TRIED_SECTION, "## Tried and rejected\n\n");
+    expect(bare).not.toBe(SUCCESSION_BRIEFING);
+    const failures = validateWorkPackageBriefing(parseWorkPackageBriefing(bare));
+    expect(failures.map((f) => f.code)).toEqual(["empty-section"]);
+    expect(failures[0]?.detail).toContain('"## Tried and rejected"');
+    expect(failures[0]?.detail).toContain("is empty");
+    expect(failures[0]?.detail).toContain("Nothing was tried and rejected");
+  });
+
+  test("a Tried and rejected heading at the very end, with nothing under it, is empty too", () => {
+    const atEnd = `${SUCCESSION_BRIEFING.replace(
+      NOTHING_TRIED_SECTION,
+      ""
+    )}\n## Tried and rejected\n   \n`;
+    const failures = validateWorkPackageBriefing(parseWorkPackageBriefing(atEnd));
+    expect(failures.map((f) => f.code)).toEqual(["empty-section"]);
+  });
+
+  test("approaches listed under sub-headings are a body, and so is 'nothing' with its reason", () => {
+    const nested = SUCCESSION_BRIEFING.replace(
+      "Nothing was tried and rejected.",
+      "### Sixteen workers\n\nHit the connection limit; set back to four."
+    );
+    expect(validateWorkPackageBriefing(parseWorkPackageBriefing(nested))).toEqual([]);
+    const nothing = SUCCESSION_BRIEFING.replace(
+      "Nothing was tried and rejected.",
+      "Nothing was tried and rejected: the first approach worked."
+    );
+    expect(validateWorkPackageBriefing(parseWorkPackageBriefing(nothing))).toEqual([]);
+  });
+
+  test("triedAndRejectedFailure reads any briefing text, whatever its origin", () => {
+    expect(triedAndRejectedFailure(SUCCESSION_BRIEFING)).toBeNull();
+    expect(triedAndRejectedFailure(GROOMED_BRIEFING)?.code).toBe("missing-section");
+    expect(triedAndRejectedFailure("")?.code).toBe("missing-section");
+    expect(triedAndRejectedFailure("## Tried and rejected\n\n## Provenance\n\nx\n")?.code).toBe(
+      "empty-section"
+    );
+  });
+
+  test("a groomed bundle is not asked what was tried: no conversation stands behind it", () => {
+    const failures = validateWorkPackageBriefing(parseWorkPackageBriefing(GROOMED_BRIEFING));
+    expect(failures).toEqual([]);
+    expect(REQUIRED_SECTIONS_BY_ORIGIN.groomed).not.toContain("tried and rejected");
   });
 
   test("succession does NOT demand groomed's sections", () => {

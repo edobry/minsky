@@ -8,7 +8,9 @@
 import { describe, test, expect, afterEach } from "bun:test";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
+import { createTestQueryClient } from "../test-utils/query-client";
 import { ReviewerBotStatus } from "./ReviewerBotStatus";
 
 const PROCESS_URL = "http://127.0.0.1:3000/health";
@@ -66,7 +68,10 @@ function payload(over: Record<string, unknown> = {}) {
 
 /** Renders the card over a query cache already holding `p`, so no request is made. */
 function renderCard(p: unknown) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Keep the observer's final Happy DOM timer on the fixture clock.
+  startFakeClock();
+  // Each card owns its client. No cache cleanup timer needs to outlive the render.
+  const client = createTestQueryClient({ gcTime: Infinity });
   client.setQueryData(["widget", "reviewer-bot-status"], { state: "ok", payload: p });
   return render(
     <QueryClientProvider client={client}>
@@ -79,6 +84,7 @@ function renderCard(p: unknown) {
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
 });
 
 /** DB stats with nothing notable except the two timestamps A9 compares. */
@@ -107,66 +113,6 @@ function dbStats(over: Record<string, unknown> = {}) {
     ...over,
   };
 }
-
-test("an unready bridge shows route guidance without claiming the process stopped", async () => {
-  const route = runtime(false, false);
-  const remedy = "Check the Reviewer bridge and its selected pod.";
-  renderCard(
-    payload({
-      runtime: {
-        ...route,
-        reachability: {
-          ...route.reachability,
-          bridge: true,
-          process: { url: PROCESS_URL.replace("/health", "/ready"), ok: false, statusCode: 503 },
-        },
-      },
-      health: { ...payload().health, ok: false, statusCode: 503, inflightCount: null },
-      anomalies: { ...QUIET_ANOMALIES, a1ServiceUnreachable: true },
-      remedy,
-    })
-  );
-  const banner = (await screen.findByText(/A1 /)).textContent;
-  expect(banner).toContain("Bridge route unavailable");
-  expect(banner).toContain(remedy);
-  expect(screen.getByLabelText("Status: Unreachable")).toBeTruthy();
-  expect(screen.getByText("Bridge readiness")).toBeTruthy();
-  expect(screen.queryByText(/Process down|Restart the local daemon/)).toBeNull();
-});
-
-test.each(["local", "public"])(
-  "explains a wrong 200 response from the %s bridge route",
-  async (side) => {
-    const localOk = side === "public";
-    const route = runtime(localOk, false);
-    renderCard(
-      payload({
-        runtime: {
-          ...route,
-          reachability: {
-            bridge: true,
-            process: {
-              url: PROCESS_URL.replace("/health", "/ready"),
-              ok: localOk,
-              statusCode: 200,
-            },
-            public: {
-              url: PUBLIC_URL.replace("/health", "/ready"),
-              ok: false,
-              statusCode: localOk ? 200 : 503,
-            },
-          },
-        },
-        health: { ...payload().health, ok: false, statusCode: 200, inflightCount: null },
-        anomalies: { ...QUIET_ANOMALIES, a1ServiceUnreachable: true },
-      })
-    );
-    const banner = (await screen.findByText(/A1 /)).textContent;
-    expect(banner).toContain("200 with an unexpected readiness response");
-    expect(banner).toContain(localOk ? "tunnel" : "listener");
-    expect(screen.getByText("200 with an unexpected readiness response")).toBeTruthy();
-  }
-);
 
 describe("ReviewerBotStatus webhooks (mt#5483)", () => {
   const A9 = { ...QUIET_ANOMALIES, a9WebhooksNotArriving: true };

@@ -10,16 +10,46 @@ Origin: the isolation recipe is the one mt#5489 measured (placement/clis.py); th
 study imports no other study.
 """
 from __future__ import annotations
-import asyncio, json, os, shutil, subprocess as sp, sys, time
+import asyncio, functools, json, os, shutil, subprocess as sp, sys, time
 from pathlib import Path
 
 EVALS = Path(__file__).resolve().parents[2]
 PY = sys.executable
 SYNTH_KEY = 'sk-synthetic-mt5494-provider-not-a-credential'
-CLAUDE = shutil.which('claude') or '/opt/homebrew/bin/claude'
 CODEX = shutil.which('codex') or '/opt/homebrew/bin/codex'
+NO_CLIENT = 'claude-not-on-PATH-install-Claude-Code'
 HOME = Path(os.path.expanduser('~')).resolve()
 CLAUDE_NATIVE = 'Bash,Edit,Write,MultiEdit,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch'
+
+
+def claude_path() -> str:
+    """The Claude Code client found by name on PATH, as an absolute path: the child runs from another directory.
+
+    With none, a name that cannot run: building an argv needs no installed client. `run_cli` refuses before a run."""
+    found = shutil.which('claude')
+    return os.path.abspath(found) if found else NO_CLIENT
+
+
+def claude_binary() -> str:
+    """The client about to be started."""
+    found = claude_path()
+    if found == NO_CLIENT:
+        raise RuntimeError('Claude Code client not found. Install Claude Code so that `claude` is on PATH.')
+    return found
+
+
+def __getattr__(name: str):
+    """`clis.CLAUDE`, as other studies spell it: looked up when read, and never an error."""
+    if name == 'CLAUDE':
+        return claude_path()
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
+
+@functools.lru_cache(maxsize=None)
+def client_version(binary: str) -> str:
+    """`version`, asked once per process for each client file. This one call runs OUTSIDE the sandbox, with the
+    caller's environment; it only asks `--version`. A directory or link name is no proof of the version."""
+    return version(binary)
 
 
 def version(binary: str) -> str:
@@ -58,7 +88,7 @@ def claude_argv(root: Path, model_port: int, server_env: dict, prompt: str, sett
     home = root/'home'
     mcp = {'mcpServers': {'task': {'type': 'stdio', 'command': PY, 'args': ['-m', 'feasibility.generic.mcp_server'],
                                    'env': server_env}}}
-    argv = [CLAUDE, '-p', prompt, '--output-format', 'stream-json', '--verbose', '--model', 'claude-sonnet-4-5',
+    argv = [claude_path(), '-p', prompt, '--output-format', 'stream-json', '--verbose', '--model', 'claude-sonnet-4-5',
             '--strict-mcp-config', '--mcp-config', json.dumps(mcp), '--disallowedTools', CLAUDE_NATIVE,
             '--allowedTools', 'mcp__task__task_exec,mcp__task__task_read_file,mcp__task__task_write_file']
     if settings is not None:
@@ -93,8 +123,12 @@ async def run_cli(provider: str, root: Path, model_port: int, bridge_port: int, 
     root = root.resolve()
     work = root/'work'  # empty: the CLI never sees a source copy
     work.mkdir(parents=True, exist_ok=True)
+    if provider == 'claude':
+        claude_binary()
     build = claude_argv if provider == 'claude' else codex_argv
     argv, env = build(root, model_port, server_env, prompt, config)
+    if provider == 'claude':
+        print(f'claude client: {argv[0]} ({client_version(os.path.realpath(argv[0]))})', file=sys.stderr, flush=True)
     env = dict(PATH='/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', TERM='dumb', **env)
     profile = sandbox_profile(root, [model_port, bridge_port, *extra_ports])
     t0 = time.monotonic()

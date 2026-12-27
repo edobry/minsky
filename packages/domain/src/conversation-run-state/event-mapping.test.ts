@@ -25,6 +25,27 @@ function mapped(eventName: string, payload: HookPayload = {}): RunStatePatch {
 }
 
 describe("mapHookEventToRunState", () => {
+  const worker = { agent_id: "worker-1", type: "permission_prompt" };
+
+  test.each([
+    "PreCompact",
+    "PostCompact",
+    EVENT_USER_PROMPT_SUBMIT,
+    "Stop",
+    "StopFailure",
+    "SessionEnd",
+  ])("a worker's %s leaves the parent unchanged", (event) => {
+    expect(mapHookEventToRunState(event, worker, AT)).toBeNull();
+    expect(mapped(event, { agent_type: "lead" })).toEqual(mapped(event));
+  });
+
+  test.each([EVENT_PRE_TOOL_USE, EVENT_POST_TOOL_USE, "Notification", "PermissionRequest"])(
+    "a worker's %s counts as shared activity or pending input",
+    (event) => {
+      expect(mapped(event, worker)).toEqual(mapped(event, { type: worker.type }));
+    }
+  );
+
   test("an empty prompt id clears the previous id", () => {
     expect(mapped(EVENT_USER_PROMPT_SUBMIT, { prompt_id: "" }).promptId).toBeNull();
   });

@@ -18,7 +18,11 @@ import {
   type SessionPrDriveResult,
 } from "@minsky/domain/session/commands/pr-drive-subcommand";
 import { sessionPrDrivePostMerge } from "@minsky/domain/session/commands/pr-drive-post-merge-subcommand";
-import { formatTrimmedFindings, isTrimmedReview } from "./pr-wait-for-review-command";
+import {
+  formatSetupStallMessage,
+  formatTrimmedFindings,
+  isTrimmedReview,
+} from "./pr-wait-for-review-command";
 
 /**
  * Render the text-mode message for the convergence-tail mode's terminal
@@ -79,13 +83,22 @@ export function formatDriveMessage(result: SessionPrDriveResult): string {
         ...(result.checks.workflowRunsUnreadable
           ? [`  ${result.checks.workflowRunsUnreadable}`]
           : []),
+        ...(result.checks.checkRunsIncomplete ? [`  ${result.checks.checkRunsIncomplete}`] : []),
       ].join("\n");
     }
+    case "NOT_FINISHED":
+      return `⏳ ${result.notFinished}`;
     case "REVIEW_TIMEOUT": {
+      if (result.setupStalledAt) {
+        return formatSetupStallMessage(result.elapsedMs, result.setupStalledAt);
+      }
       const lines = [
         `⏳ No matching review after ${Math.round(result.elapsedMs / 1000)}s ` +
           `(${result.pollCount} poll(s)). Threshold (since): ${result.sinceUsed}`,
       ];
+      if (result.githubRateLimit) {
+        lines.push(`  ${result.githubRateLimit}. This says nothing about the review.`);
+      }
       // mt#2777 SC#1 (PR #1958 R1 adoption-sweep fix): surface the same
       // final-authoritative-check outcome the wait-for-review text renderer
       // shows (pr-wait-for-review-command.ts's formatTimeoutMessage) — a
@@ -119,7 +132,8 @@ export function createSessionPrDriveCommand(getDeps: LazySessionDeps): CommandDe
     description:
       "Drive an in-review session PR through the convergence tail (review-wait -> " +
       "checks-wait), returning a terminal state (READY_TO_MERGE / CHANGES_REQUESTED / " +
-      "COMMENT / CHECKS_FAILED / CHECKS_TIMEOUT / REVIEW_TIMEOUT). Never merges — call " +
+      "COMMENT / CHECKS_FAILED / CHECKS_TIMEOUT / REVIEW_TIMEOUT), or NOT_FINISHED when the " +
+      "server restarts first: make the same call again. Never merges — call " +
       "session.pr.merge yourself on READY_TO_MERGE so every merge-gate hook still fires. " +
       "Pass postMerge: true to instead run the post-merge deploy-watch mode (call this " +
       "AFTER your own merge succeeds).",
@@ -139,7 +153,7 @@ export function createSessionPrDriveCommand(getDeps: LazySessionDeps): CommandDe
               deployIntervalSeconds: params.deployIntervalSeconds as number | undefined,
               mergedAt: params.mergedAt as string | undefined,
             },
-            { sessionDB: deps.sessionProvider }
+            { sessionDB: deps.sessionProvider, onProgress: ctx?.onProgress }
           );
 
           if (params.json) {

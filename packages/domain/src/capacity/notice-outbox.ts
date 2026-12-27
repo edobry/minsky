@@ -1,0 +1,346 @@
+/**
+ * The notices of `plan-notices.ts` between being decided and being sent (mt#6091).
+ *
+ * A private SQLite file in the owner-only Conductor state directory. The scheduled child files what
+ * is true now; the Ops process sends what is waiting. The key of an event is the primary key, so it
+ * is sent once, whatever restarts, sleeps or repeats lie in between:
+ *
+ * - **Claimed before it is sent.** A row is marked `sending` first. A process that dies in between
+ *   leaves a message that may have arrived, and that one is never sent again: a missing message is
+ *   better than a repeated one.
+ * - **Only while it is true.** A waiting notice takes the text of the latest check, and is removed
+ *   when a check finds that it no longer holds. Its key is then free again. A check that could not
+ *   judge its kind changes nothing, but a notice past its own end is removed even then.
+ * - **Nothing old.** The first time a kind is judged on a machine, what holds then is stored as
+ *   `baseline` and not sent. A notice whose reading or tick is over a day old is `too-old`.
+ * - **Few.** At most six messages in 24 hours, the ones that ring first, and one about stopped
+ *   readings. What does not fit is `over-cap` and is not sent later. "Capacity is back" is never
+ *   held back and does not count: it comes once per used reset, and it is the one message that says
+ *   an earlier warning no longer holds.
+ *
+ * Rows hold keys made of times, the message texts and outcomes; no account, chat or token.
+ *
+ * Two more values are kept for readers that have no database: the levels of the newest reading and
+ * when the database was last read. `readNoticesForWait` opens the file read-only for a chat that
+ * waits for capacity (`capacity-wait.ts`); it creates and writes nothing.
+ */
+import { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { ensurePrivateDir, ensurePrivateFile } from "./live";
+import type { NoticeDecision, NoticeKind } from "./plan-notices";
+import type { WeekLevels } from "./reset-use";
+
+export const NOTICE_OUTBOX_FILE_NAME = "plan-notices.sqlite";
+/** The child filed what it could, but could not read every source: send, then count a failure. */
+export const NOTICES_INCOMPLETE_EXIT = 3;
+/**
+ * Three was too few on the one evening a reset was used: a stoppage, a renewal and a 95% warning
+ * had filled the day, and the message that capacity was back would not have gone. Six leaves room
+ * for those three twice over. Neither number was chosen by the account owner.
+ */
+export const MAX_MESSAGES_PER_DAY = 6;
+/** Sent whatever was sent before, and not counted against the others. */
+const NEVER_HELD_BACK: NoticeKind = "capacity-back";
+
+const DAY_MS = 86_400_000;
+const BUSY_TIMEOUT_MS = 2_000;
+
+export type NoticeOutcome =
+  | "baseline"
+  | "sending"
+  | "sent"
+  /** Handed over, but whether it arrived is unknown. Never sent again. */
+  | "unconfirmed"
+  /** Another message already said it. */
+  | "covered"
+  | "too-old"
+  | "over-cap";
+
+export interface StoredNotice {
+  readonly key: string;
+  readonly kind: NoticeKind;
+  readonly text: string;
+  readonly ring: boolean;
+  /** When the reading or tick that made it true was taken. */
+  readonly triggeredAt: number;
+  readonly decidedAt: number;
+  readonly sentAt: number | null;
+  /** Null = waiting to be sent. */
+  readonly outcome: NoticeOutcome | null;
+}
+
+export interface NoticeOutbox {
+  /** Files one check. Repeating it changes nothing. */
+  record(decision: NoticeDecision, now: number): void;
+  /** Takes the next message to send, or null when none may be sent now. */
+  claim(now: number): StoredNotice | null;
+  /** What became of a claimed message. `retry` = it certainly did not arrive. */
+  settle(key: string, result: "sent" | "unconfirmed" | "retry"): void;
+  /** Every notice decided since then, oldest first. */
+  since(at: number): readonly StoredNotice[];
+  /** Keeps the levels of the newest reading for readers without a database. */
+  noteLevels(levels: WeekLevels): void;
+  /** Notes that the database was read at this time. */
+  noteDatabaseRead(at: number): void;
+  /** When the database was last read; null = never, or the value makes no sense. */
+  databaseReadAt(): number | null;
+  close(): void;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS notice (
+  key TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  ring INTEGER NOT NULL,
+  covers TEXT,
+  true_until INTEGER,
+  triggered_at INTEGER NOT NULL,
+  decided_at INTEGER NOT NULL,
+  sent_at INTEGER,
+  outcome TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS judged_kind (
+  kind TEXT PRIMARY KEY,
+  since INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS kept (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) STRICT`;
+
+const LEVELS = "levels";
+const DATABASE_READ = "database-read";
+
+/** The kept levels, or null when the value is not four finite numbers. */
+function levelsFrom(raw: string | undefined): WeekLevels | null {
+  if (raw === undefined) return null;
+  try {
+    const { at, renewsAt, shared, fable } = JSON.parse(raw) as Record<string, unknown>;
+    const all = [at, renewsAt, shared, fable];
+    if (!all.every((n): n is number => typeof n === "number" && Number.isFinite(n))) return null;
+    return {
+      at: all[0] as number,
+      renewsAt: all[1] as number,
+      shared: all[2] as number,
+      fable: all[3] as number,
+    };
+  } catch {
+    // intentional-swallow: a value that does not parse is an unknown level, which the caller handles.
+    return null;
+  }
+}
+
+interface Row {
+  key: string;
+  kind: NoticeKind;
+  text: string;
+  ring: number;
+  triggered_at: number;
+  decided_at: number;
+  sent_at: number | null;
+  outcome: NoticeOutcome | null;
+}
+const COLUMNS = "key, kind, text, ring, triggered_at, decided_at, sent_at, outcome";
+
+const toNotice = (row: Row): StoredNotice => ({
+  key: row.key,
+  kind: row.kind,
+  text: row.text,
+  ring: row.ring === 1,
+  triggeredAt: row.triggered_at,
+  decidedAt: row.decided_at,
+  sentAt: row.sent_at,
+  outcome: row.outcome,
+});
+
+/** The outbox over an open database. Every write is one immediate (write-locked) transaction. */
+export function noticeOutbox(db: Database): NoticeOutbox {
+  db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+  db.exec(SCHEMA);
+
+  const keep = (name: string, value: string) => {
+    db.query(
+      `INSERT INTO kept (name, value) VALUES (?, ?)
+       ON CONFLICT (name) DO UPDATE SET value = excluded.value`
+    ).run(name, value);
+  };
+
+  return {
+    record({ notices, judged }, now) {
+      db.transaction(() => {
+        const known = new Set(
+          db
+            .query<{ kind: string }, []>("SELECT kind FROM judged_kind")
+            .all()
+            .map((r) => r.kind)
+        );
+        const file = db.query(
+          `INSERT INTO notice
+             (key, kind, text, ring, covers, true_until, triggered_at, decided_at, outcome)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (key) DO UPDATE
+             SET text = excluded.text, ring = excluded.ring, covers = excluded.covers,
+               true_until = excluded.true_until
+             WHERE notice.outcome IS NULL
+               AND (notice.text, notice.ring, notice.covers, notice.true_until)
+                 IS NOT (excluded.text, excluded.ring, excluded.covers, excluded.true_until)`
+        );
+        for (const n of notices) {
+          const outcome: NoticeOutcome | null = known.has(n.kind) ? null : "baseline";
+          file.run(
+            n.key,
+            n.kind,
+            n.text,
+            Number(n.ring),
+            n.covers,
+            n.trueUntil,
+            n.triggeredAt,
+            now,
+            outcome
+          );
+        }
+        db.query(
+          `DELETE FROM notice WHERE outcome IS NULL
+             AND kind IN (SELECT value FROM json_each(?1))
+             AND key NOT IN (SELECT value FROM json_each(?2))`
+        ).run(JSON.stringify(judged), JSON.stringify(notices.map((n) => n.key)));
+        db.query(
+          `INSERT INTO judged_kind (kind, since) SELECT value, ?2 FROM json_each(?1)
+           WHERE true ON CONFLICT DO NOTHING`
+        ).run(JSON.stringify(judged), now);
+      }).immediate();
+    },
+
+    claim(now) {
+      let claimed: StoredNotice | null = null;
+      db.transaction(() => {
+        const dayAgo = now - DAY_MS;
+        // Left behind by a process that ended while sending.
+        db.run("UPDATE notice SET outcome = 'unconfirmed' WHERE outcome = 'sending'");
+        db.run("DELETE FROM notice WHERE outcome IS NULL AND true_until <= ?", [now]);
+        db.run("UPDATE notice SET outcome = 'too-old' WHERE outcome IS NULL AND triggered_at < ?", [
+          dayAgo,
+        ]);
+        const delivered = db
+          .query<
+            { kind: NoticeKind },
+            [number, string]
+          >("SELECT kind FROM notice WHERE sent_at > ? AND kind <> ?")
+          .all(dayAgo, NEVER_HELD_BACK);
+        const full = delivered.length >= MAX_MESSAGES_PER_DAY;
+        const saidStopped = delivered.some((d) => d.kind === "stopped");
+        db.run(
+          `UPDATE notice SET outcome = 'over-cap'
+           WHERE outcome IS NULL AND kind <> ?3 AND (?1 OR (?2 AND kind = 'stopped'))`,
+          [Number(full), Number(saidStopped), NEVER_HELD_BACK]
+        );
+        const next = db
+          .query<
+            Row,
+            []
+          >(`SELECT ${COLUMNS} FROM notice WHERE outcome IS NULL ORDER BY ring DESC, decided_at, rowid LIMIT 1`)
+          .get();
+        if (next === null) return;
+        db.run("UPDATE notice SET outcome = 'sending', sent_at = ? WHERE key = ?", [now, next.key]);
+        claimed = toNotice({ ...next, outcome: "sending", sent_at: now });
+      }).immediate();
+      return claimed;
+    },
+
+    settle(key, result) {
+      db.transaction(() => {
+        if (result === "retry") {
+          db.run("UPDATE notice SET outcome = NULL, sent_at = NULL WHERE key = ?", [key]);
+          return;
+        }
+        db.run("UPDATE notice SET outcome = ? WHERE key = ?", [result, key]);
+        db.run(
+          `UPDATE notice SET outcome = 'covered'
+           WHERE outcome IS NULL AND key = (SELECT covers FROM notice WHERE key = ?)`,
+          [key]
+        );
+      }).immediate();
+    },
+
+    since(at) {
+      return db
+        .query<
+          Row,
+          [number]
+        >(`SELECT ${COLUMNS} FROM notice WHERE decided_at >= ? ORDER BY decided_at, rowid`)
+        .all(at)
+        .map(toNotice);
+    },
+
+    noteLevels({ at, renewsAt, shared, fable }) {
+      keep(LEVELS, JSON.stringify({ at, renewsAt, shared, fable }));
+    },
+
+    noteDatabaseRead(at) {
+      keep(DATABASE_READ, String(at));
+    },
+
+    databaseReadAt() {
+      const at = Number(kept(db, DATABASE_READ) ?? Number.NaN);
+      return Number.isSafeInteger(at) ? at : null;
+    },
+
+    close() {
+      db.close(false);
+    },
+  };
+}
+
+const kept = (db: Database, name: string): string | undefined =>
+  db.query<{ value: string }, [string]>("SELECT value FROM kept WHERE name = ?").get(name)?.value;
+
+/** What a waiting chat reads: the newest levels and the notices that capacity came back. */
+export interface NoticesForWait {
+  readonly levels: WeekLevels | null;
+  readonly notices: readonly StoredNotice[];
+}
+
+/**
+ * Reads the outbox file without creating or changing anything; null when there is no such file. A
+ * file written before the levels were kept has none. Throws when the file cannot be read.
+ */
+export function readNoticesForWait(stateDir: string): NoticesForWait | null {
+  const path = join(stateDir, NOTICE_OUTBOX_FILE_NAME);
+  if (!existsSync(path)) return null;
+  const db = new Database(path, { readonly: true });
+  try {
+    db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    const has = (table: string) =>
+      db
+        .query<unknown, [string]>("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(table) !== null;
+    const notices = has("notice")
+      ? db
+          .query<Row, []>(
+            `SELECT ${COLUMNS} FROM notice WHERE kind IN ('capacity-back', 'renewed')
+             ORDER BY triggered_at, rowid`
+          )
+          .all()
+          .map(toNotice)
+      : [];
+    return { levels: has("kept") ? levelsFrom(kept(db, LEVELS)) : null, notices };
+  } finally {
+    db.close(false);
+  }
+}
+
+/** Opens the outbox in an owner-only state directory, creating it if needed. */
+export async function openNoticeOutbox(stateDir: string): Promise<NoticeOutbox> {
+  await ensurePrivateDir(stateDir);
+  const path = join(stateDir, NOTICE_OUTBOX_FILE_NAME);
+  await ensurePrivateFile(path);
+  const db = new Database(path, { readwrite: true, create: false });
+  try {
+    return noticeOutbox(db);
+  } catch (error) {
+    db.close(false);
+    throw error;
+  }
+}

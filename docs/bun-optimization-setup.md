@@ -1,201 +1,91 @@
-# Bun Optimization Setup for Minsky
+# Disk space of `node_modules` in session workspaces
 
-## Overview
+Every session workspace has its own `node_modules`, installed by `bun install` with Bun's defaults.
+**Keep the defaults.** On macOS and on Linux, Bun already shares the package files between all
+workspaces on the same disk. No setting is needed.
 
-Minsky session workspaces can consume significant disk space due to duplicated `node_modules` directories across sessions. By configuring Bun's package manager to use hardlinks, you can achieve **60-90% disk space savings** while maintaining full compatibility.
+## What Bun does
 
-## The Problem
+Bun keeps one unpacked copy of each package version in `~/.bun/install/cache` and builds each
+`node_modules` from it.
 
-- **Default behavior**: Each session creates its own copy of `node_modules`
-- **Typical usage**: 189+ sessions consuming **34GB** total
-- **Duplication**: Same packages duplicated across every session workspace
-- **Impact**: Slow installations, excessive disk usage, storage costs
+| System       | Default method | Effect                                                                                                                                                     |
+| ------------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| macOS (APFS) | `clonefile`    | Each file is a clone: a new directory entry that points to the same disk blocks. A changed file gets blocks of its own, so an edit stays in one workspace. |
+| Linux        | `hardlink`     | Each file is a second name for the file in the cache. An edit in place changes the cache and every other workspace.                                        |
 
-## The Solution: Bun Hardlink Backend
+If the cache is on another disk or the file system supports neither, Bun copies the files.
 
-Bun's hardlink backend creates hard links from a global cache to `node_modules`, meaning:
+## `du` does not show this on macOS
 
-- **One physical copy** of each package version exists on disk
-- **Multiple sessions** can reference the same files
-- **Automatic sharing** of dependencies across projects
-- **No code changes** required
+`du` counts the blocks of a clone once per copy, so one workspace shows about 1.5 GB of
+`node_modules`. Its real cost is about 28 MB:
 
-## Setup Instructions
+- About 1 MB of file contents that no other folder shares.
+- About 27 MB of file-system bookkeeping for its roughly 79,000 files and folders.
 
-### 1. Global Configuration (Recommended)
+Measured with Bun 1.5.0 and this repository's packages. The space is the change in used space on an
+otherwise empty APFS disk image, five installs each, without install scripts. The time is
+`bun install` on the normal disk with a filled cache; the rest of `session start` does not depend on
+the layout.
 
-Create a global `bunfig.toml` configuration:
+| Install                                   | `du`   | Real space per workspace   | Files, folders and links | Time      |
+| ----------------------------------------- | ------ | -------------------------- | ------------------------ | --------- |
+| Default (hoisted, clones)                 | 1.5 GB | 27 MB                      | 79,000                   | 2.0-3.4 s |
+| `--linker isolated`                       | 1.4 GB | 30 MB                      | 79,000                   | 1.5-2.4 s |
+| `--linker isolated` with the global store | 0.3 GB | 8 MB, plus one shared copy | 21,000                   | 0.4-1.0 s |
 
-```bash
-cat > ~/bunfig.toml << 'EOF'
-[install]
-# Force hardlink backend for maximum disk space savings
-backend = "hardlink"
+Deleting the installs gave back the same amounts.
 
-# Optional: Configure cache directory
-[install.cache]
-dir = "~/.bun/install/cache"
-disable = false
-disableManifest = false
-EOF
-```
-
-### 2. Environment Variable (Alternative)
-
-Add to your shell profile (`.zshrc`, `.bashrc`, etc.):
+To measure folders yourself, use the script below. It only reads, and it shows for each folder what
+`du` adds up, what deleting it would free now, and how much distinct data is behind it:
 
 ```bash
-export BUN_INSTALL_BACKEND=hardlink
+bun scripts/measure-private-size.ts ~/.local/state/minsky/sessions/*
 ```
 
-### 3. Verify Configuration
+## The pnpm-like option, and why it is off
 
-Test that the configuration is working:
+Bun has pnpm's layout: `linker = "isolated"` together with `globalStore = true` in the `[install]`
+section of `bunfig.toml`. `node_modules` then holds links into one shared folder,
+`~/.bun/install/cache/links`. Minsky does not use it:
+
+- It saves about 19 MB per workspace, because the package contents are shared already.
+- An edit inside `node_modules` changes the package for every workspace. With clones it does not.
+- `bun pm cache rm` breaks every workspace until `bun install` runs there again.
+- The repository relies on the flat layout. Root code imports `@minsky/domain` and `@minsky/shared`,
+  and some files import `js-yaml`, `unified`, `hast`, `tmp` or `@octokit/webhooks-methods`, without a
+  declaration in the matching `package.json`. With the isolated linker, the type checks, the tests
+  and `bun run build` fail until these are declared, and a few type errors remain after that.
+
+## What not to do
+
+- Do not set `backend = "hardlink"` in `bunfig.toml` or `BUN_INSTALL_BACKEND`. Bun ignores both. Only
+  the flag `bun install --backend hardlink` works. On macOS it saves about 7 MB per workspace,
+  installs took more than twice as long, and it gives up the protection against edits.
+- Do not run `bun pm cache rm` to save space. The blocks stay in use while a workspace still has
+  clones of them, and later installs download the packages again and share nothing with the older
+  workspaces.
+
+## What fills the workspaces
+
+Not the packages. This is what deleting would free, measured over 539 workspaces, 328 of them unused
+for more than 90 days:
+
+| Real size | What                                                                                  |
+| --------- | ------------------------------------------------------------------------------------- |
+| 18.5 GB   | A 61 MB program file `cli` in 302 old workspaces, from when git tracked it by mistake |
+| 13.7 GB   | Checked-out sources and everything not listed here                                    |
+| 8.0 GB    | Git data, almost all in old workspaces that hold a full copy of the history           |
+| 5.4 GB    | `build/`, a tracked 13.8 MB file in most workspaces                                   |
+| 2.3 GB    | `dist/`, build output                                                                 |
+| 1.8 GB    | `talks/`                                                                              |
+| 1.5 GB    | `node_modules`, plus about 3 GB of bookkeeping                                        |
+| 1.4 GB    | `cockpit-tray/src-tauri/target`, build output of one workspace                        |
+| 0.9 GB    | `.specstory/` in old workspaces                                                       |
+
+So deleting old workspaces is what frees space. This lists them and deletes nothing unless told to:
 
 ```bash
-# Create a test project
-mkdir test-hardlink && cd test-hardlink
-echo '{"dependencies": {"typescript": "^5.0.0"}}' > package.json
-
-# Install with hardlink backend
-bun install
-
-# Verify hardlinks (link count should be > 1)
-ls -li node_modules/typescript/lib/typescript.js
+minsky session cleanup --older-than 90d
 ```
-
-## Reclaiming Existing Space
-
-### Option 1: Automated Bulk Reclamation
-
-Use the provided script to convert all existing sessions:
-
-```bash
-# Run from minsky project root
-./reclaim_space.sh
-```
-
-### Option 2: Manual Session Conversion
-
-Convert individual sessions:
-
-```bash
-cd /path/to/session/workspace
-rm -rf node_modules
-bun install  # Will use hardlink backend automatically
-```
-
-## Results and Benefits
-
-### Space Savings Achieved
-
-**Before Optimization:**
-
-- Total sessions: 189
-- Total disk usage: 34GB
-- Per-session average: ~180MB
-
-**After Optimization:**
-
-- Total disk usage: 11GB
-- Space saved: 23GB (67.6% reduction)
-- Per-session effective: ~58MB
-
-### Performance Benefits
-
-- **Faster installations**: Packages copied from cache via hardlinks
-- **Reduced download time**: Global cache eliminates re-downloading
-- **Better disk utilization**: Physical storage matches logical usage
-- **No compatibility issues**: Standard Node.js module resolution
-
-## Verification
-
-### Check Hardlink Status
-
-```bash
-# Find a common file across sessions
-find ~/.local/state/minsky/sessions -name "typescript.js" -path "*/typescript/lib/*" | head -1 | xargs ls -li
-
-# Look for link count > 1 (indicates hardlinking)
-# Example output: 42410573 -rw-r--r--@ 15 user staff 9066411 Apr 16 11:59 typescript.js
-#                                      ^^ link count
-```
-
-### Monitor Space Usage
-
-```bash
-# Check total sessions disk usage
-du -sh ~/.local/state/minsky/sessions
-
-# Compare individual session sizes
-du -sh ~/.local/state/minsky/sessions/*/node_modules | head -5
-```
-
-## Troubleshooting
-
-### If Hardlinks Aren't Working
-
-1. **Check file system**: Hardlinks require compatible file systems (not FAT)
-2. **Verify configuration**: Ensure `~/bunfig.toml` exists and is correct
-3. **Clear cache**: `bun pm cache rm` and retry installation
-4. **Manual backend**: Use `bun install --backend hardlink` explicitly
-
-### Platform Differences
-
-- **macOS**: Uses `clonefile` by default (copy-on-write), hardlink provides better savings
-- **Linux**: Uses hardlink by default
-- **Windows**: Uses hardlink by default
-
-## Best Practices
-
-### For New Sessions
-
-```bash
-# Session creation automatically benefits from hardlinks
-minsky session start --task <task-id>
-# Dependencies will be hardlinked automatically
-```
-
-### For Development
-
-- **No changes needed**: Code editing, testing, and development work identically
-- **Package modifications**: Avoided automatically through copy-on-write semantics
-- **Git operations**: Unaffected by hardlink configuration
-
-### Maintenance
-
-```bash
-# Periodic cache cleanup (optional)
-bun pm cache rm
-
-# Re-run bulk reclamation after adding many sessions
-./reclaim_space.sh
-```
-
-## Integration with Minsky Workflow
-
-The hardlink configuration integrates seamlessly with:
-
-- ✅ **Session creation**: `minsky session start`
-- ✅ **Task workflows**: All existing commands work unchanged
-- ✅ **Testing**: `bun test` and test infrastructure
-- ✅ **Building**: `bun run build` and compilation
-- ✅ **CI/CD**: GitHub Actions and automated workflows
-
-## Migration Timeline
-
-1. **Setup** (5 minutes): Configure global `bunfig.toml`
-2. **Reclamation** (15-30 minutes): Run bulk space reclamation script
-3. **Verification** (5 minutes): Confirm hardlinks working and space saved
-4. **Ongoing** (automatic): All future operations use optimized storage
-
-## Conclusion
-
-Configuring Bun's hardlink backend is a **one-time setup** that provides:
-
-- **Immediate space savings**: 60-90% reduction in disk usage
-- **Ongoing benefits**: All future sessions automatically optimized
-- **Zero maintenance**: Works transparently with existing workflows
-- **Full compatibility**: No changes to development practices needed
-
-**Recommendation**: This configuration should be standard for all Minsky installations to ensure optimal disk space utilization.

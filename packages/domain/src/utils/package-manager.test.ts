@@ -1,12 +1,28 @@
-import { describe, test, expect, beforeEach } from "bun:test";
+/* eslint-disable custom/no-real-fs-in-tests -- the default command runner starts a real shell, and the file through which the test and that shell meet has to be real too; each test has its own mkdtemp folder. */
+import { afterEach, describe, test, expect, beforeEach } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import {
   detectPackageManager,
   getInstallCommand,
   installDependencies,
   formatInstallError,
+  defaultPackageManagerDependencies,
 } from "./package-manager";
 import type { PackageManagerDependencies } from "./package-manager";
 import { createPartialMock } from "../../../../src/utils/test-utils/mocking";
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    // intentional-swallow: signal 0 to a process that is gone throws, and that is the answer.
+    return false;
+  }
+}
 
 describe("Package Manager Utilities with Dependency Injection", () => {
   let mockDeps: PackageManagerDependencies;
@@ -18,7 +34,7 @@ describe("Package Manager Utilities with Dependency Injection", () => {
         existsSync: () => false, // Default: no files exist
       },
       process: {
-        execSync: () => Buffer.from("Success"),
+        runCommand: async () => "Success",
       },
       logger: {
         debug: () => {},
@@ -131,7 +147,7 @@ describe("Package Manager Utilities with Dependency Injection", () => {
           existsSync: (filepath: string) => filepath.includes("package.json"),
         },
         process: {
-          execSync: () => Buffer.from("Success"),
+          runCommand: async () => "Success",
         },
       });
 
@@ -176,6 +192,28 @@ describe("Package Manager Utilities with Dependency Injection", () => {
       expect(result.error).toBe("Unsupported package manager: unknown");
     });
 
+    test("runs one install at a time in a directory", async () => {
+      const running: string[] = [];
+      let most = 0;
+      const deps = createPartialMock<PackageManagerDependencies>({
+        ...mockDeps,
+        process: {
+          runCommand: async (command: string) => {
+            most = Math.max(most, running.push(command));
+            await Bun.sleep(5);
+            running.pop();
+            return "";
+          },
+        },
+      });
+      const install = () => installDependencies("/fake/repo", { packageManager: "bun" }, deps);
+
+      const results = await Promise.all([install(), install(), install()]);
+
+      expect(results.every(({ success }) => success)).toBe(true);
+      expect(most).toBe(1);
+    });
+
     test("handles installation errors", async () => {
       mockDeps = createPartialMock<PackageManagerDependencies>({
         ...mockDeps,
@@ -183,7 +221,7 @@ describe("Package Manager Utilities with Dependency Injection", () => {
           existsSync: (filepath: string) => filepath.includes("package.json"),
         },
         process: {
-          execSync: () => {
+          runCommand: async () => {
             throw new Error("Installation failed");
           },
         },
@@ -195,7 +233,7 @@ describe("Package Manager Utilities with Dependency Injection", () => {
       expect(result.error).toContain("Installation failed");
     });
 
-    test("respects quiet option for stdio", async () => {
+    test("discards the output when quiet", async () => {
       let executedOptions: any = null;
 
       mockDeps = createPartialMock<PackageManagerDependencies>({
@@ -204,19 +242,19 @@ describe("Package Manager Utilities with Dependency Injection", () => {
           existsSync: (filepath: string) => filepath.includes("package.json"),
         },
         process: {
-          execSync: (command: string, options: any) => {
+          runCommand: async (command: string, options: any) => {
             executedOptions = options;
-            return Buffer.from("Success");
+            return "Success";
           },
         },
       });
 
       await installDependencies("/fake/repo", { quiet: true }, mockDeps);
 
-      expect(executedOptions.stdio).toBe("ignore");
+      expect(executedOptions.captureOutput).toBe(false);
     });
 
-    test("captures stdout/stderr but keeps stdin interactive when not quiet (mt#2209)", async () => {
+    test("captures the output when not quiet (mt#2209)", async () => {
       let executedOptions: any = null;
 
       mockDeps = createPartialMock<PackageManagerDependencies>({
@@ -225,20 +263,16 @@ describe("Package Manager Utilities with Dependency Injection", () => {
           existsSync: (filepath: string) => filepath.includes("package.json"),
         },
         process: {
-          execSync: (command: string, options: any) => {
+          runCommand: async (command: string, options: any) => {
             executedOptions = options;
-            return Buffer.from("Success");
+            return "Success";
           },
         },
       });
 
       await installDependencies("/fake/repo", { quiet: false }, mockDeps);
 
-      // 3-tuple: stdin inherited (prompts still work), stdout/stderr piped
-      // (captured, not streamed). A bounded maxBuffer guards against the
-      // default ~1MB cap throwing on verbose installs.
-      expect(executedOptions.stdio).toEqual(["inherit", "pipe", "pipe"]);
-      expect(executedOptions.maxBuffer).toBeGreaterThan(1024 * 1024);
+      expect(executedOptions).toMatchObject({ cwd: "/fake/repo", captureOutput: true });
     });
 
     test("surfaces captured stderr/stdout when the install fails (mt#2209)", async () => {
@@ -248,9 +282,8 @@ describe("Package Manager Utilities with Dependency Injection", () => {
           existsSync: (filepath: string) => filepath.includes("package.json"),
         },
         process: {
-          execSync: () => {
-            // Mirrors child_process.execSync's failure shape under stdio:"pipe":
-            // the thrown error carries the captured streams as Buffers.
+          runCommand: async () => {
+            // The runner's failure shape: the error carries the captured streams.
             const err: any = new Error("Command failed: bun install");
             err.stderr = Buffer.from("error: lockfile had changes, but lockfile is frozen");
             err.stdout = Buffer.from("bun install v1.2.21");
@@ -265,6 +298,99 @@ describe("Package Manager Utilities with Dependency Injection", () => {
       expect(result.error).toContain("Command failed: bun install");
       expect(result.error).toContain("lockfile is frozen");
       expect(result.error).toContain("bun install v1.2.21");
+    });
+  });
+
+  describe("the default command runner (mt#5905)", () => {
+    const { runCommand } = defaultPackageManagerDependencies.process;
+    const options = { cwd: import.meta.dir, captureOutput: true, timeoutMs: 10_000 };
+    let folder = "";
+
+    beforeEach(() => {
+      folder = mkdtempSync(join(tmpdir(), "package-manager-"));
+    });
+    afterEach(() => {
+      clock.useRealTimers();
+      rmSync(folder, { recursive: true, force: true });
+    });
+
+    test("leaves the event loop free while the command runs", async () => {
+      // One long-lived server runs installs for every caller. A command that holds
+      // the event loop stops every other call until it ends, so no timer fires.
+      // This one ends only when a timer has written the file.
+      const go = join(folder, "go");
+      const running = runCommand(
+        `while [ ! -e '${go}' ]; do sleep 0.02; done; echo released`,
+        options
+      );
+      setTimeout(() => writeFileSync(go, ""), 10);
+
+      expect(await running).toBe("released\n");
+    });
+
+    test("resolves with the captured standard output", async () => {
+      expect(await runCommand("echo installed", options)).toBe("installed\n");
+    });
+
+    test("an install's variables reach the command, beside the caller's own environment", async () => {
+      const deps = createPartialMock<PackageManagerDependencies>({
+        ...mockDeps,
+        process: {
+          runCommand: (_command, given) =>
+            runCommand('echo "$MADE_UP_VARIABLE ${PATH:+with a path}"', given),
+        },
+      });
+
+      const result = await installDependencies(
+        import.meta.dir,
+        { packageManager: "bun", env: { MADE_UP_VARIABLE: "made-up" } },
+        deps
+      );
+
+      expect(result.output).toBe("made-up with a path\n");
+    });
+
+    test("rejects with both captured streams when the command fails", async () => {
+      const failure = await runCommand(
+        "echo partial; echo broken lockfile >&2; exit 3",
+        options
+      ).catch((error: unknown) => error);
+
+      const message = formatInstallError(failure);
+      expect(message).toContain("exit code 3");
+      expect(message).toContain("partial");
+      expect(message).toContain("broken lockfile");
+    });
+
+    test("rejects when the command cannot be started", async () => {
+      const failure = await runCommand("echo never", {
+        ...options,
+        cwd: "/no/such/directory/mt5905",
+      }).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+    });
+
+    test("stops a command that runs too long, and keeps what it printed", async () => {
+      // Prints its own process id, then becomes a process that would outlive the test. The limit
+      // runs on the test's clock and is reached only when the output is there.
+      clock.useFakeTimers();
+      let output = "";
+      const stopped = runCommand("echo $$; exec sleep 60", {
+        ...options,
+        timeoutMs: 300,
+        onStdout: (chunk) => {
+          output += chunk;
+        },
+      }).catch((error: unknown) => error);
+      await untilTrue(() => output.includes("\n"));
+      clock.advanceTimersByTime(300);
+      const failure = await stopped;
+
+      expect(formatInstallError(failure)).toContain("stopped after 0.3 s");
+      const pid = Number((failure as { stdout?: string }).stdout);
+      expect(pid).toBeGreaterThan(0);
+      await untilTrue(() => !isRunning(pid));
     });
   });
 

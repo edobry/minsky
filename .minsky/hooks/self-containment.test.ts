@@ -27,13 +27,13 @@ import { mkdtempSync, mkdirSync, copyFileSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 
+import {
+  BASELINE_ROOTS,
+  RUN_STATE_HOOK,
+  TRANSCRIPT_INGEST_HOOK,
+} from "./test-support/baseline-roots";
+
 const HOOKS_DIR = dirname(new URL(import.meta.url).pathname);
-
-const RUN_STATE_HOOK = "record-conversation-run-state.ts";
-const TRANSCRIPT_INGEST_HOOK = "transcript-ingest-on-session-end.ts";
-
-/** The vendorable observability baseline (mt#3499) plus its contract module. */
-export const BASELINE_ROOTS = [RUN_STATE_HOOK, TRANSCRIPT_INGEST_HOOK, "types.ts"] as const;
 
 /** Extract import specifiers: static `from "..."`, bare `import "..."`, dynamic `import("...")`. */
 function importSpecifiers(source: string): string[] {

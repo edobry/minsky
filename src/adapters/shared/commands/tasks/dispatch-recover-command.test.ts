@@ -19,15 +19,21 @@
  * anything; it only returns a prompt for the CALLER to redispatch.
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { resolve } from "node:path";
+import { matchesSessionPrompt } from "@minsky/shared/prompt-watermark";
+import { createFileShownStore } from "@minsky/domain/session/scoped-rule-delivery";
 import {
   createTasksDispatchRecoverCommand,
   promptTypeForRecovery,
   buildTrackerUnavailableResponse,
   isLivePrState,
 } from "./dispatch-recover-command";
+import { closeDispatch } from "./dispatch-close";
+import { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
 import type {
   DispatchRecoveryGitOps,
   DispatchRecoveryActivityOps,
+  FindDeclaredHandoff,
 } from "./dispatch-recover-command";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import { SessionStatus } from "@minsky/domain/session/types";
@@ -36,7 +42,6 @@ import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import type {
   SubagentInvocationRecord,
-  SubagentInvocationInsert,
   SubagentInvocationOutcome,
 } from "@minsky/domain/storage/schemas/subagent-invocations-schema";
 import { DISPATCH_RECOVERY_STALE_MS } from "@minsky/domain/session/dispatch-recovery-classifier";
@@ -45,13 +50,12 @@ import { classifyFreshPeerClaim } from "@minsky/domain/session/task-claim-livene
 import type { AnnotatedPresenceClaim } from "@minsky/domain/presence/types";
 import {
   PROMPT_TYPE_TO_AGENT_TYPE,
-  PROMPT_WATERMARK,
   EMBEDDED_SKILLS_HEADER,
   RECOMMENDED_SKILLS_HEADER,
   type PromptType,
 } from "@minsky/domain/session/prompt-generation";
 
-const NOW = new Date("2026-07-17T12:00:00.000Z");
+import { FakeTracker, NOW } from "./fake-dispatch-recovery-tracker";
 const CRASHED_NO_OUTPUT: SubagentInvocationOutcome = "crashed-no-output";
 /** mt#1770: the dispatch-time placeholder a newly-inserted (resumed) row carries. */
 const PENDING: SubagentInvocationOutcome = "pending";
@@ -64,113 +68,6 @@ const DO_NOT_REDISPATCH_WARNING = "Do NOT redispatch";
 const IN_REVIEW_OPEN_PR_ACTIVITY_SOURCE = "in-review-open-pr";
 /** mt#3952: the progress-starvation note's leading token, asserted from multiple tests. */
 const PROGRESS_STARVED_MARKER = "Progress-starved";
-
-// ---------------------------------------------------------------------------
-// Fake tracker — duck-typed, implements only what the command calls.
-// ---------------------------------------------------------------------------
-
-class FakeTracker {
-  private rows = new Map<string, SubagentInvocationRecord>();
-  private nextId = 1;
-  public recordedAttempts: Array<SubagentInvocationInsert & { attemptNumber: number }> = [];
-  /** Every `recordSubagentInvocation` call this fake received (mt#2831 R1 — the original-row closeout). */
-  public recordedInvocationCalls: SubagentInvocationInsert[] = [];
-
-  seed(row: Partial<SubagentInvocationRecord> & { taskId: string }): SubagentInvocationRecord {
-    const full: SubagentInvocationRecord = {
-      id: row.id ?? `row-${this.nextId++}`,
-      taskId: row.taskId,
-      sessionId: row.sessionId ?? null,
-      agentSessionId: row.agentSessionId ?? null,
-      parentSessionId: row.parentSessionId ?? null,
-      parentTaskId: row.parentTaskId ?? null,
-      subagentSessionId: row.subagentSessionId ?? null,
-      parentAgentSessionId: row.parentAgentSessionId ?? null,
-      parentToolUseId: row.parentToolUseId ?? null,
-      agentType: row.agentType ?? "implementer",
-      suggestedModel: row.suggestedModel ?? null,
-      actualModel: row.actualModel ?? null,
-      startedAt: row.startedAt ?? NOW,
-      endedAt: row.endedAt ?? null,
-      durationMs: row.durationMs ?? null,
-      toolUseCount: row.toolUseCount ?? null,
-      totalTokens: row.totalTokens ?? null,
-      outcome: row.outcome ?? ("crashed-no-output" as SubagentInvocationOutcome),
-      errorSummary: row.errorSummary ?? null,
-      summary: row.summary ?? null,
-      prUrl: row.prUrl ?? null,
-      lastCommitHash: row.lastCommitHash ?? null,
-      handoffWritten: row.handoffWritten ?? null,
-      resumedFromInvocationId: row.resumedFromInvocationId ?? null,
-      attemptNumber: row.attemptNumber ?? 1,
-    };
-    this.rows.set(full.id, full);
-    return full;
-  }
-
-  async getLatestInvocationForTask(taskId: string): Promise<SubagentInvocationRecord | null> {
-    const matches = Array.from(this.rows.values())
-      .filter((r) => r.taskId === taskId)
-      .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime());
-    return matches[0] ?? null;
-  }
-
-  async getInvocationChainForTask(taskId: string): Promise<SubagentInvocationRecord[]> {
-    return Array.from(this.rows.values())
-      .filter((r) => r.taskId === taskId)
-      .sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime());
-  }
-
-  async recordDispatchRecoveryAttempt(
-    input: SubagentInvocationInsert & { resumedFromInvocationId: string; attemptNumber: number }
-  ): Promise<string | null> {
-    this.recordedAttempts.push(input);
-    const row = this.seed({
-      ...input,
-      taskId: input.taskId,
-      startedAt:
-        input.startedAt instanceof Date ? input.startedAt : new Date(input.startedAt as never),
-    });
-    return row.id;
-  }
-
-  /**
-   * mt#2831 R1: the command now closes out the ORIGINAL row (by `id`) before
-   * inserting the resumed attempt. This fake mirrors the real tracker's
-   * strong-binding UPDATE-by-id path closely enough for the command's tests:
-   * when `input.id` matches an existing row, update it in place; otherwise
-   * insert (matching the real tracker's fallback-to-insert behavior).
-   */
-  async recordSubagentInvocation(input: SubagentInvocationInsert): Promise<string | null> {
-    this.recordedInvocationCalls.push(input);
-    if (input.id && this.rows.has(input.id)) {
-      const existing = this.rows.get(input.id) as SubagentInvocationRecord;
-      const updated: SubagentInvocationRecord = {
-        ...existing,
-        ...input,
-        id: existing.id,
-        startedAt: existing.startedAt,
-        endedAt:
-          input.endedAt === undefined
-            ? existing.endedAt
-            : input.endedAt instanceof Date
-              ? input.endedAt
-              : input.endedAt
-                ? new Date(input.endedAt as never)
-                : null,
-      } as SubagentInvocationRecord;
-      this.rows.set(existing.id, updated);
-      return existing.id;
-    }
-    const row = this.seed({
-      ...input,
-      taskId: input.taskId,
-      startedAt:
-        input.startedAt instanceof Date ? input.startedAt : new Date(input.startedAt as never),
-    });
-    return row.id;
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Fake git ops
@@ -240,7 +137,12 @@ function makeCommand(opts: {
   staleMs?: number;
   /** mt#3952: override the progress-starvation bound (default DISPATCH_PROGRESS_STALE_MS). */
   progressStaleMs?: number;
+  getDirectionDeps?: () => import("./direction-field").DirectionFieldDeps;
   taskService?: TaskServiceInterface;
+  /** mt#5610: the handoff note found outside the workspace. Default: none. */
+  findDeclaredHandoff?: FindDeclaredHandoff;
+  /** mt#5610: whether a command-line caller sits at a terminal. Default: no. */
+  isInteractiveTerminal?: () => boolean;
 }) {
   return createTasksDispatchRecoverCommand(
     async () => opts.sessionProvider,
@@ -248,8 +150,11 @@ function makeCommand(opts: {
     async () => opts.tracker as never,
     () => undefined,
     {
+      getDirectionDeps: opts.getDirectionDeps,
       gitOps: opts.gitOps ?? makeGitOps(),
       activityOps: opts.activityOps ?? makeActivityOps(),
+      findDeclaredHandoff: opts.findDeclaredHandoff ?? (async () => null),
+      isInteractiveTerminal: opts.isInteractiveTerminal ?? (() => false),
       now: () => NOW,
       staleMs: opts.staleMs,
       progressStaleMs: opts.progressStaleMs,
@@ -689,6 +594,59 @@ describe("tasks.dispatch-recover", () => {
     expect(result.status).not.toBe("healthy");
   });
 
+  describe("direction lines in a continuation", () => {
+    const words = "keep the blue ledger inside the harbour office";
+    const spec = `## Direction (Eugene's words)\n\n2026-03-02, harbour chat: "${words}"`;
+    const graphFor = (parents: string[]) => ({
+      getAncestors: async () => parents,
+      listChildren: async () => [],
+    });
+    async function recover(parents?: string[], fail = false) {
+      const taskId = "mt#2831";
+      const tracker = new FakeTracker();
+      tracker.seed({
+        taskId,
+        subagentSessionId: "sess-1",
+        startedAt: new Date(NOW.getTime() - DISPATCH_RECOVERY_STALE_MS - 1000),
+      });
+      const sessionProvider = new FakeSessionProvider({ initialSessions: [makeSessionRecord()] });
+      const taskService = new FakeTaskService({
+        initialTasks: [
+          { id: taskId, status: "IN-PROGRESS", title: "ledger" },
+          { id: "mt#100", title: "office", status: "IN-PROGRESS", spec },
+        ],
+      });
+      const getDirectionDeps = parents
+        ? () => {
+            if (fail) throw new Error("graph unavailable");
+            return { taskService, graph: graphFor(parents) };
+          }
+        : undefined;
+      const result = (await makeCommand({
+        tracker,
+        sessionProvider,
+        taskService,
+        getDirectionDeps,
+      }).execute({ taskId } as never)) as Record<string, unknown>;
+      expect(result.status).toBe("recover");
+      return result.continuationPrompt as string;
+    }
+    test("includes the ancestor's wording before signing the continuation", async () => {
+      const prompt = await recover(["mt#100"]);
+      expect(prompt).toContain("## Direction this serves");
+      expect(prompt).toContain(words);
+      expect(matchesSessionPrompt(prompt)).toBe(true);
+    });
+    test("preserves a continuation byte for byte without a direction home", async () => {
+      expect(await recover([])).toBe(await recover());
+    });
+    test("delivers a signed continuation even when the graph cannot be opened", async () => {
+      const prompt = await recover([], true);
+      expect(prompt).toContain("could not be read");
+      expect(matchesSessionPrompt(prompt)).toBe(true);
+    });
+  });
+
   test("stale, clean tree, no commits -> crashed-no-output, continuation prompt returned, attempt recorded", async () => {
     const tracker = new FakeTracker();
     const original = tracker.seed({
@@ -732,7 +690,7 @@ describe("tasks.dispatch-recover", () => {
     // Regression test for mt#2947: the PreToolUse dispatch guard
     // (.minsky/hooks/check-prompt-watermark.ts) denies any Agent-tool prompt
     // that references a session workspace directory (which every recovery
-    // continuationPrompt does) unless it carries the `<!-- minsky:prompt:v1 -->`
+    // continuationPrompt does) unless it carries the checksum-bearing
     // watermark emitted by `generateSubagentPrompt`. Before mt#2947, this
     // command hand-assembled the prompt string directly and never carried the
     // watermark — the documented "redispatch verbatim via the Agent tool"
@@ -750,17 +708,35 @@ describe("tasks.dispatch-recover", () => {
 
     expect(result.status).toBe("recover");
     const prompt = result.continuationPrompt as string;
-    // Assert against the ACTUAL constant `generateSubagentPrompt` emits (rather than a
-    // hand-duplicated literal) so this test can't silently drift from the real marker if
-    // it's ever renamed — and against the exact predicate the dispatch guard's
-    // `hasWatermark()` (`.minsky/hooks/check-prompt-watermark.ts`) uses: `includes()`.
-    expect(prompt.includes(PROMPT_WATERMARK)).toBe(true);
+    // A correctly shaped marker can still carry a stale checksum after recovery edits.
+    expect(prompt).toMatch(/<!-- minsky:prompt:v1 sha256=[a-f0-9]{16} -->$/);
+    expect(matchesSessionPrompt(prompt)).toBe(true);
     // The recovery-specific narrative is still present, embedded as the
     // generated prompt's instructions body — this proves the wrap is
     // additive (header + envelope + watermark), not a replacement of the
     // classification-specific guidance.
     expect(prompt).toContain("fresh start");
     expect(prompt).toContain("mt#2831");
+  });
+
+  test("a recovered worker starts in the workspace: the rule delivery is told (mt#6159)", async () => {
+    const record = makeSessionRecord({ sessionId: "sess-worker-start" });
+    const tracker = new FakeTracker();
+    tracker.seed({
+      taskId: "mt#2831",
+      subagentSessionId: record.sessionId,
+      startedAt: new Date(NOW.getTime() - DISPATCH_RECOVERY_STALE_MS - 1000),
+    });
+    const sessionProvider = new FakeSessionProvider({ initialSessions: [record] });
+    const key = `worker-start|${resolve(await sessionProvider.getRepoPath(record))}`;
+    const before = Date.now();
+
+    const result = (await makeCommand({ tracker, sessionProvider }).execute({
+      taskId: "mt#2831",
+    } as never)) as Record<string, unknown>;
+
+    expect(result.status).toBe("recover");
+    expect(createFileShownStore().get(key)["start"]?.at ?? 0).toBeGreaterThanOrEqual(before);
   });
 
   test("closes out the ORIGINAL row with the classification + endedAt before inserting the resumed attempt (mt#2831 R1)", async () => {
@@ -849,7 +825,7 @@ describe("tasks.dispatch-recover", () => {
     expect(result.continuationPrompt as string).toContain("create the PR");
   });
 
-  test("stale, clean tree, commits ahead, PR already open -> committed-no-pr with convergence guidance", async () => {
+  test("stale, clean tree, commits ahead, PR already open -> committed-no-pr with fix-and-report guidance", async () => {
     const tracker = new FakeTracker();
     tracker.seed({
       taskId: "mt#2831",
@@ -878,7 +854,7 @@ describe("tasks.dispatch-recover", () => {
 
     expect(result.classification).toBe("committed-no-pr");
     expect(result.continuationPrompt as string).toContain("#4242");
-    expect(result.continuationPrompt as string).toContain("drive it to convergence");
+    expect(result.continuationPrompt as string).toContain("fix the findings, push, report");
   });
 
   test("2-attempt bound: a 3rd recover call for the same chain refuses and escalates instead of resuming again", async () => {
@@ -1683,5 +1659,248 @@ describe("tasks.dispatch-recover prompt shape follows the MCP caller (mt#5413)",
     const prompt = result.continuationPrompt as string;
     expect(prompt).not.toContain(EMBEDDED_SKILLS_HEADER);
     expect(prompt).not.toContain(RECOMMENDED_SKILLS_HEADER);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#5610: work that does not show in the workspace, and closing by hand
+// ---------------------------------------------------------------------------
+
+const OWNER_CONVERSATION = "2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61";
+const OTHER_CONVERSATION = "7a7a7a7a-1111-4111-8111-7a7a7a7a7a7a";
+const agentIdOf = (conversationId: string) => `com.anthropic.claude-code:conv:${conversationId}`;
+
+/** A silent dispatch whose session workspace shows nothing. */
+function silentDispatch(row: Partial<SubagentInvocationRecord> = {}) {
+  const tracker = new FakeTracker();
+  const seeded = tracker.seed({
+    taskId: "mt#2831",
+    subagentSessionId: "sess-1",
+    startedAt: new Date(NOW.getTime() - 6 * 60 * 60 * 1000),
+    parentAgentSessionId: OWNER_CONVERSATION,
+    ...row,
+  });
+  const sessionProvider = new FakeSessionProvider({ initialSessions: [makeSessionRecord()] });
+  return { tracker, sessionProvider, row: seeded };
+}
+
+type RecoverResult = Record<string, unknown> & { message?: string; error?: string };
+
+describe("tasks.dispatch-recover: work outside the workspace (mt#5610)", () => {
+  test("a handoff note written since the dispatch started -> finished, no attempt, no prompt", async () => {
+    const { tracker, sessionProvider, row } = silentDispatch();
+    const writtenAtMs = NOW.getTime() - 4 * 60 * 60 * 1000;
+    const lookups: Array<[string, number]> = [];
+    const cmd = makeCommand({
+      tracker,
+      sessionProvider,
+      findDeclaredHandoff: async (taskId, startedAtMs) => {
+        lookups.push([taskId, startedAtMs]);
+        return { path: "/srv/runs/mt2831/handoff.md", writtenAtMs };
+      },
+    });
+
+    const result = (await cmd.execute({ taskId: "mt#2831" } as never)) as RecoverResult;
+
+    expect(result.status).toBe("finished");
+    expect(result.handoff).toEqual({
+      path: "/srv/runs/mt2831/handoff.md",
+      writtenAt: new Date(writtenAtMs).toISOString(),
+    });
+    expect(result.continuationPrompt).toBeUndefined();
+    expect(result.message).toContain("closeReason");
+    expect(lookups).toEqual([["mt#2831", row.startedAt.getTime()]]);
+    expect(tracker.recordedAttempts).toEqual([]);
+    expect(tracker.recordedInvocationCalls).toEqual([]);
+  });
+
+  test("a second attempt looks for a note from the start of the first one", async () => {
+    const { tracker, sessionProvider, row } = silentDispatch({ endedAt: NOW });
+    tracker.seed({
+      taskId: "mt#2831",
+      subagentSessionId: "sess-1",
+      startedAt: new Date(NOW.getTime() - 2 * 60 * 60 * 1000),
+      resumedFromInvocationId: row.id,
+      attemptNumber: 2,
+    });
+    const lookups: number[] = [];
+    const cmd = makeCommand({
+      tracker,
+      sessionProvider,
+      findDeclaredHandoff: async (_taskId, startedAtMs) => {
+        lookups.push(startedAtMs);
+        return null;
+      },
+    });
+
+    await cmd.execute({ taskId: "mt#2831" } as never);
+
+    expect(lookups).toEqual([row.startedAt.getTime()]);
+  });
+
+  test("a silent auditor -> indeterminate in plain words, on either attempt", async () => {
+    for (const attemptNumber of [1, 2]) {
+      const { tracker, sessionProvider } = silentDispatch({ agentType: "auditor", attemptNumber });
+      const cmd = makeCommand({ tracker, sessionProvider });
+
+      const result = (await cmd.execute({ taskId: "mt#2831" } as never)) as RecoverResult;
+
+      expect(result.status).toBe("indeterminate");
+      expect(result.continuationPrompt).toBeUndefined();
+      expect(result.message).toContain("whether it finished or stopped early");
+      const everything = JSON.stringify(result);
+      expect(everything).not.toContain("nothing was produced");
+      expect(everything).not.toContain("fully dead");
+      expect(tracker.recordedAttempts).toEqual([]);
+      expect(tracker.recordedInvocationCalls).toEqual([]);
+    }
+  });
+
+  test("an implementer with an empty workspace and no evidence is still recovered (mt#3149 AT4)", async () => {
+    const { tracker, sessionProvider } = silentDispatch();
+    const cmd = makeCommand({ tracker, sessionProvider });
+
+    const result = (await cmd.execute({ taskId: "mt#2831" } as never)) as RecoverResult;
+
+    expect(result.status).toBe("recover");
+    expect(result.classification).toBe(CRASHED_NO_OUTPUT);
+    // The resumed attempt keeps its owner.
+    expect(tracker.recordedAttempts[0]?.parentAgentSessionId).toBe(OWNER_CONVERSATION);
+  });
+});
+
+describe("tasks.dispatch-recover closeReason (mt#5610)", () => {
+  const CLOSE_REASON = "Confirmed dead: two attempts, no output.";
+
+  test("the owner closes it: who, when and why are recorded, and no attempt is used", async () => {
+    const { tracker, sessionProvider, row } = silentDispatch({
+      agentType: "auditor",
+      outcome: PENDING,
+    });
+    const cmd = makeCommand({ tracker, sessionProvider });
+
+    const result = (await cmd.execute(
+      {
+        taskId: "mt#2831",
+        closeReason: `${CLOSE_REASON}\n`,
+        callerActorId: agentIdOf(OWNER_CONVERSATION),
+      } as never,
+      { interface: "mcp" }
+    )) as RecoverResult;
+
+    expect(result).toMatchObject({
+      success: true,
+      status: "closed",
+      sessionId: "sess-1",
+      invocationIds: [row.id],
+      closedAt: NOW.toISOString(),
+      reason: CLOSE_REASON,
+    });
+    expect(tracker.closeCalls).toEqual([
+      {
+        ids: [row.id],
+        endedAt: NOW,
+        note: `Closed by ${agentIdOf(OWNER_CONVERSATION)} at ${NOW.toISOString()}: ${CLOSE_REASON}`,
+      },
+    ]);
+    const closed = await tracker.getLatestInvocationForTask("mt#2831");
+    // Ended, which is what the watchdog's query and this command both read.
+    expect(closed?.endedAt).toEqual(NOW);
+    expect(closed?.outcome).toBe(PENDING);
+    expect(tracker.recordedAttempts).toEqual([]);
+    const after = (await cmd.execute({ taskId: "mt#2831" } as never)) as RecoverResult;
+    expect(after.status).toBe("not-in-flight");
+  });
+
+  test("another conversation is refused, told who owns it, and closes nothing", async () => {
+    const { tracker, sessionProvider } = silentDispatch();
+    const cmd = makeCommand({ tracker, sessionProvider });
+
+    const result = (await cmd.execute(
+      {
+        taskId: "mt#2831",
+        closeReason: CLOSE_REASON,
+        callerActorId: agentIdOf(OTHER_CONVERSATION),
+      } as never,
+      { interface: "mcp" }
+    )) as RecoverResult;
+
+    expect(result).toMatchObject({ success: false, status: "not-closed", cause: "not-owner" });
+    expect(result.error).toContain(OWNER_CONVERSATION);
+    expect(tracker.closeCalls).toEqual([]);
+  });
+
+  test("a failed write, and a dispatch that ended meanwhile, are reported as not closed", async () => {
+    for (const [written, cause] of [
+      [null, "records-unavailable"],
+      [[], "nothing-open"],
+    ] as const) {
+      const { tracker, sessionProvider } = silentDispatch();
+      tracker.closeInvocations = async () => (written === null ? null : [...written]);
+      const cmd = makeCommand({ tracker, sessionProvider });
+
+      const result = (await cmd.execute(
+        {
+          taskId: "mt#2831",
+          closeReason: CLOSE_REASON,
+          callerActorId: agentIdOf(OWNER_CONVERSATION),
+        } as never,
+        { interface: "mcp" }
+      )) as RecoverResult;
+
+      expect(result).toMatchObject({ success: false, status: "not-closed", cause });
+    }
+  });
+
+  test("a failed read of the records is not reported as nothing to close (mt#6055)", async () => {
+    const unreadable = new SubagentDispatchTracker({
+      select() {
+        throw new Error("connection lost");
+      },
+    } as never);
+
+    const result = await closeDispatch({
+      taskId: "mt#2831",
+      closeReason: CLOSE_REASON,
+      closer: {} as never,
+      now: NOW,
+      tracker: unreadable,
+    });
+
+    expect(result).toMatchObject({ success: false, cause: "records-unavailable" });
+  });
+
+  describe("from the command line, without an agent identity", () => {
+    const IDENTITY_VARS = ["CLAUDE_AGENT_ID", "CLAUDE_CODE_SESSION_ID"];
+    let saved: Record<string, string | undefined>;
+    beforeEach(() => {
+      saved = Object.fromEntries(IDENTITY_VARS.map((name) => [name, process.env[name]]));
+      for (const name of IDENTITY_VARS) delete process.env[name];
+    });
+    afterEach(() => {
+      for (const name of IDENTITY_VARS) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+    });
+
+    test("a person at a terminal may close a dispatch without a known owner; a script may not", async () => {
+      for (const atTerminal of [true, false]) {
+        const { tracker, sessionProvider } = silentDispatch({ parentAgentSessionId: null });
+        const cmd = makeCommand({
+          tracker,
+          sessionProvider,
+          isInteractiveTerminal: () => atTerminal,
+        });
+
+        const result = (await cmd.execute(
+          { taskId: "mt#2831", closeReason: CLOSE_REASON } as never,
+          { interface: "cli" }
+        )) as RecoverResult;
+
+        expect(result.status).toBe(atTerminal ? "closed" : "not-closed");
+        expect(tracker.closeCalls).toHaveLength(atTerminal ? 1 : 0);
+      }
+    });
   });
 });

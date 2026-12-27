@@ -43,6 +43,7 @@ import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { MetaItem } from "../components/MetaItem";
 import { WaitingQuestionNotice } from "../components/WaitingQuestionNotice";
+import { cn } from "../lib/utils";
 import { ConversationView } from "./ConversationView";
 import { ContextBlockView } from "./ContextBlockView";
 import { ConversationOverviewPanel } from "./ConversationOverviewPanel";
@@ -653,7 +654,11 @@ export function RunDetail({
     driven != null && (driven.status === "running" || driven.status === "spawned");
 
   return (
-    <div className="flex flex-col gap-4">
+    // `flex-1` on the film tab only (mt#5888): the film takes whatever the
+    // chrome leaves of the page, so this root has to take the page's height.
+    // `min-h-0` is what `Layout.test.tsx`'s column sweep asks of a `flex-1`
+    // column; the film's own `min-h` is still the floor.
+    <div className={cn("flex flex-col gap-4", tab === "film" && "min-h-0 flex-1")}>
       {/* The pinned run-detail chrome (mt#3344). `sticky top-0` resolves
           against Layout's `<main>` scroller — nothing between here and it
           clips overflow or establishes a containing block. The negative
@@ -834,12 +839,14 @@ export function RunDetail({
         the same trap `src/cockpit/CLAUDE.md` documents for react-flow, and one
         that unit tests cannot catch (happy-dom reports every rect as 0).
 
-        The height subtracts the chrome ABOVE the film from the viewport: the
-        3.5rem sticky AppHeader, the page wrapper's `p-4`, and the pinned
-        run-detail chrome (label + presence + tab strip). The `min-h` floor keeps
-        it usable on a short window instead of collapsing toward nothing.
-        Measured against the running cockpit rather than derived — see this
-        task's live-verification note.
+        The height is whatever is left of the page below the chrome (mt#5888), not
+        the viewport minus a fixed number: the chrome's height changes with the
+        window width and with the waiting-question notice. `ConversationPage`
+        gives this tab's wrapper `min-h-full` and the root above takes it, so
+        every element from `<main>` down to here has to keep passing its height
+        on. The inner box is absolute so that the film's own content (a long ribbon)
+        cannot stretch the page; only the `min-h` floor can, on a window too
+        short to hold it, and then the page scrolls.
 
         Width is handled by `ConversationPage` dropping `max-w-4xl` on this tab:
         a prose column would squeeze the stage back below what mt#3226 SC 1 and
@@ -847,8 +854,10 @@ export function RunDetail({
         film is conversation-only (mt#3468).
       */}
       {tab === "film" && activeConversationId && (
-        <div className="flex h-[calc(100vh-13rem)] min-h-[28rem] flex-col">
-          <SessionFilm key={activeConversationId} conversationId={activeConversationId} />
+        <div className="relative min-h-[28rem] flex-1">
+          <div className="absolute inset-0 flex flex-col">
+            <SessionFilm key={activeConversationId} conversationId={activeConversationId} />
+          </div>
         </div>
       )}
     </div>

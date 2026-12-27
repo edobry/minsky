@@ -330,7 +330,8 @@ export const sessionUpdateCommandParams = {
   repo: commonSessionParams.repo,
   branch: {
     schema: z.string(),
-    description: "Branch to update from",
+    description:
+      "Base branch. Even preview and --no-push need a standard origin fetch mapping without exclusions unless --force selects the local base. Updates that can push require one matching fetch and push URL and no custom push mapping.",
     required: false,
   },
   noStash: commonSessionParams.noStash,
@@ -401,27 +402,14 @@ export const sessionMergeCommandParams = {
     required: false,
     defaultValue: false,
   },
-  acceptStaleReviewerSilence: {
-    schema: z.boolean(),
-    description:
-      "Operator-override waiver: allow merge when the reviewer bot (reviewer.botLogin, default minsky-reviewer[bot]) is absent (webhook-miss class). " +
-      "All five constraints must hold: (1) PR author must be the configured bot identity (github.botIdentityLogin, default minsky-ai[bot]) -- waiver never applies to human-authored PRs; " +
-      "(2) at least one COMMENTED review from the same identity as the PR author must exist; " +
-      "(3) no non-DISMISSED CHANGES_REQUESTED review may exist (DISMISSED reviews are excluded from this check); " +
-      "(4) no review from the configured reviewer bot may exist -- waiver is inapplicable when the reviewer bot has already acted; " +
-      "(5) no other merge blockers (draft PR, merge conflicts, PR not open) may be active -- the waiver only bypasses the approval gate, not other mergeability requirements. " +
-      "Emits an audit log entry at INFO level when the waiver is applied. Default: false.",
-    required: false,
-    defaultValue: false,
-  },
   forceBypass: {
     schema: z.boolean(),
     description:
       "Audited reviewer-convergence-failure bypass (mt#2215): merge a self-authored bot PR " +
       "blocked by a CHANGES_REQUESTED review that is a VERIFIED false-positive (per mt#2211), " +
-      "or by reviewer CoT-leakage / self-reversal / >5min webhook silence (per " +
-      "feedback_self_authored_pr_merge_constraints). Distinct from acceptStaleReviewerSilence, " +
-      "which only covers reviewer ABSENCE and refuses when CHANGES_REQUESTED exists. forceBypass " +
+      "or by reviewer CoT-leakage / self-reversal (per " +
+      "feedback_self_authored_pr_merge_constraints). NEEDS AN APPROVED GRANT FROM EUGENE. " +
+      "A silent reviewer is not waived. forceBypass " +
       "requires a non-empty bypassReason, requires at least one prior review round to have " +
       "occurred, refuses when a required status check is failing (CI-not-green, where " +
       "status-check data is available) and when any " +
@@ -540,6 +528,15 @@ export const sessionInspectCommandParams = {
  * Replaces the current session PR command
  */
 export const sessionPrCreateCommandParams = {
+  // mt#6293: decides whether the result carries `waitCommand`. Server-injected
+  // (`CALLER_ACTOR_ID_TOOL_NAMES` in src/mcp/server.ts), never hand-passable.
+  callerActorId: {
+    schema: z.string(),
+    description: "The caller's resolved agentId, server-injected; not supplied by hand.",
+    required: false,
+    cliHidden: true,
+    mcpHidden: true,
+  },
   title: {
     schema: z.string().refine((t) => !/^(?:[a-z]+)(?:\([^)]*\))?:\s*/i.test(t), {
       message:
@@ -610,8 +607,9 @@ export const sessionPrCreateCommandParams = {
     schema: z.number().int().positive(),
     description:
       "Override the push-phase wall-clock bound in milliseconds for the session update this " +
-      "command performs before opening the PR. Defaults to 10 minutes (mt#3480: sized to clear the pre-push test gate). Raise it when pushes from " +
-      "this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480).",
+      "command performs before opening the PR. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. Raise it when pushes from " +
+      "this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480). " +
+      "The update requires a standard origin fetch mapping without exclusions, one matching fetch and push URL and no custom push mapping.",
     required: false,
   },
 };
@@ -892,9 +890,9 @@ export const sessionPrWaitForReviewCommandParams = {
   },
   intervalSeconds: {
     schema: z.number().int().min(5).max(60),
-    description: "Polling interval in seconds (default: 15, min: 5, max: 60)",
+    description: "Polling interval in seconds (default: 30, min: 5, max: 60)",
     required: false,
-    defaultValue: 15,
+    defaultValue: 30,
   },
   reviewer: {
     schema: z.string(),
@@ -1052,9 +1050,9 @@ export const sessionPrDriveCommandParams = {
   },
   reviewIntervalSeconds: {
     schema: z.number().int().min(5).max(60),
-    description: "Review polling interval in seconds (default 15, min 5, max 60).",
+    description: "Review polling interval in seconds (default 30, min 5, max 60).",
     required: false,
-    defaultValue: 15,
+    defaultValue: 30,
   },
   checksTimeoutSeconds: {
     schema: z.number(),

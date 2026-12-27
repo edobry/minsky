@@ -33,7 +33,7 @@ describe("Task 223 Enhanced Error Messages", () => {
 
       expect(result).toContain("Cannot Run Session PR from PR Branch");
       expect(result).toContain(SESSION_TEST_PATTERNS.PR_TASK_123_FEATURE);
-      expect(result).toContain("git switch task-123");
+      expect(result).toContain("git switch 'task-123'");
       expect(result).toContain("git branch -a");
       expect(result).toContain("pwd | grep sessions");
     });

@@ -25,11 +25,9 @@ that is the valley this skill exists to climb out of.
 
 ## When to invoke
 
-- Designing a new cockpit page/widget or any new principal-facing surface
-- Auditing an existing surface ("why does this page feel generic?")
-- A redesign or product-pass request touching `src/cockpit/web/**`
-- Answering "what should this page/widget be?" or "should X be shown here?"
-- Reviewing a PR that adds or restructures a principal-facing surface
+- Designing, redesigning or auditing a principal-facing surface (any PR or request that adds or
+  restructures one)
+- Answering "what should this page or widget be?" or "should X be shown here?"
 
 ## Step 0 — the frame (fixed, not re-derived)
 
@@ -53,7 +51,7 @@ Every derivation below happens inside this frame. Do not re-infer it from local 
   coherence; executable not decorative. The shipped cockpit drifted from these once already —
   treat them as tests, not aspirations.
 
-## The method (six moves, in order)
+## The method (eight moves, in order)
 
 ### 1. Name the job (Job Story, not persona, not entity)
 
@@ -83,12 +81,8 @@ One question per surface/widget, phrased as the operator would ask it ("what nee
 now?", "is this stream moving?"). Then apply the **receipt test** (same distinction as
 `communication-contract.mdc`): mechanical successes — tests green, credentials configured, uptime,
 counts of healthy things — are receipts. Receipts go to the record (detail pages, drill-down,
-logs), never the lead surface. A widget whose honest answer is "everything is as expected" earns
-one calm line, not a card.
-
-Convergent external evidence: "dashboards are where data goes to die" (Brownlow); the
-47-dashboards→"one dashboard, three questions" observability case study. More widgets is the
-wrong response to "we missed something" — fewer, owned questions is the fix.
+logs), never the lead surface. More widgets is the wrong
+response to "we missed something" — fewer, owned questions is the fix.
 
 ### 3. Decompose the job (lightweight HTA)
 
@@ -99,9 +93,7 @@ conditions) → operations. Two hard rules:
   high (that's where design effort goes).
 - **Leaf = affordance**: every leaf operation maps to a concrete, locatable affordance on the
   surface. A leaf with no affordance is a missing feature; an affordance serving no leaf is
-  decoration. ("Decide" whose leaves are read-options → weigh → answer, but whose surface only
-  offers a link to another page, fails the mapping — the answer affordance belongs where the
-  deciding happens.)
+  decoration.
 
 ### 4. Pick the altitude
 
@@ -116,15 +108,12 @@ Three altitudes; every surface declares one (a page may compose two, labeled):
   activity log.
 
 The ambient-cockpit RFC's mechanisms map onto these: ambient presence = radiator; threshold push
-= a radiator item promoted to interrupt; pull = console/detail. History-shaped surfaces
-(activity feeds, logs) are detail-altitude by definition — never the default view (founding
-principle 1).
+= a radiator item promoted to interrupt; pull = console/detail.
 
 ### 5. Apply the decision-forcing principles
 
-Ordered — earlier wins on conflict. Each is a ranking a rational person could argue against
-(Zhuo's test); each has a real satisfies/violates example from the 2026-07-16 cockpit audit
-(mt#2880) so it discriminates (Smashing reality-check).
+Ordered — earlier wins on conflict. Each is a ranking a rational person could argue against.
+Examples are from the 2026-07-16 cockpit audit (mt#2880).
 
 1. **Needs-me over newest.** Default order is always "what requires the human," recency only
    within a group. _Violates:_ /agents sorted by activity put a blocked old session below fresh
@@ -159,9 +148,7 @@ Ordered — earlier wins on conflict. Each is a ranking a rational person could 
    convention (mt#2758).
 10. **Derived identity over raw internals.** Every label is a derived human-legible name plus
     the canonical anchor (`mt#X`, `PR #N`, short id). Raw prompt text, `unknown:hash:` actor
-    ids, and bare UUID hashes are internals — never primary identity. (This sharpens, not
-    contradicts, `/cockpit-design`'s "don't abstract entity IDs": anchors stay; the missing
-    layer is the human name beside them.) _Violates:_ tab strip of hash prefixes; agent rows
+    ids, and bare UUID hashes are internals — never primary identity. _Violates:_ tab strip of hash prefixes; agent rows
     labeled with leaked `<skill-format>` markup. _Satisfies:_ "plan-task agent · mt#2505".
 
 ### 6. Audit before presenting (Do-Confirm)
@@ -189,16 +176,49 @@ For visual verification mechanics (live cockpit, objective-defect checklist), de
 `/cockpit-design` Step 0 and memory `67676430` — this skill owns the product judgment, not the
 render pipeline.
 
+### 7. Let strangers use it
+
+Your own audit cannot find what you took for granted. Before the principal sees the design, have it
+used by agents who did not make it. **Skip this move and move 8** when the change adds no new
+question, decision or action to the surface (a label, a color, a fix), and say so in one line. A new
+layout, or an audit of a whole surface, gets both.
+
+1. **Write 4 to 6 situations:** a person, a moment and a question ("Phone, between meetings: what is
+   left, and until when?"). Take them from what the principal really asked or did, and mark the ones
+   you invented. Include one with old, missing or wrong data, and one where someone wants to do
+   something the design does not offer.
+2. **Choose 2 strangers:** agents that do not know this conversation, your reasons, the spec or each
+   other's findings. Give each half of the situations and a neutral task ("use this as the person
+   described and report what happens"). If you cannot start other agents, say that the design is
+   untested.
+3. **They commit first.** Each writes down what they expect to find. Only then do they open the design
+   (screens or text). For a sketch, say which states it has (offline, empty, busy) and how to reach
+   them. They report for each situation: answered, partly, not answered or misleading, and where they
+   got stuck.
+4. **Confirm it afterwards.** Ask each what they knew beforehand. If one was not a stranger after all,
+   its findings do not count: run that one again.
+5. **Check every finding on the design, then answer it:** wrong, changed, or left as it is with a
+   reason. A confirmed "misleading" is always changed. One round is enough, unless the findings
+   change the design as a whole.
+
+Show the principal at most five lines: what was found and what you did about it. Call it a simulated
+walk-through. It is not evidence that people can use the design.
+
+### 8. Say what comes next
+
+The request says what the principal noticed. Look one step past it.
+
+- After this surface has answered its question, what does the principal do next, and does the design carry them there?
+- Is the question set too low? If the principal has to work something out from what you show, consider showing that result instead.
+- What will be asked for a week after this ships?
+
+Offer at most three, each with the evidence it rests on (a message, an ask, a repeated action). Keep them apart from what was asked, and build none of them without a yes. If you have no evidence, offer none.
+
 ## Anti-patterns (refuse on sight)
 
-- **Entity-CRUD IA as the spine** — a nav of entity list pages as the primary structure.
-- **Recency-sorted default views** on any supervision surface.
-- **Receipts on the lead surface** — uptime, versions, configured-counts, all-green summaries.
 - **Unbounded standing alarms** — stale items accumulating without a budget or staleness signal.
 - **Approval-fatigue queues** — N micro-approvals where one unit-of-work bundle would do;
   approve-as-path-of-least-resistance (one keystroke to approve, essay to reject).
-- **Raw internals as identity** — prompt text, hash ids, ascribed-actor strings as labels.
-- **Fake vitality** — decorative motion, zeros-instead-of-errors, skeleton theater.
 - **New principle as virtue-noun** — additions to §5 must be "X over Y" rankings that pass the
   rational-disagreement test and carry a real satisfies/violates pair; derive them from incident
   evidence (Spool: principles come from documented failures), not values brainstorms.
@@ -211,10 +231,3 @@ render pipeline.
   this skill's altitudes implement; the algedonic filter is its Phase 1 artifact.
 - "The cockpit problem" theory essay (Notion `33a937f0-3cb4-819a-8865-e11164cbb1c8`) — the
   founding five principles §Step 0 encodes.
-- `communication-contract.mdc` — receipts-vs-judgment-calls, the chat-side sibling of move 2.
-- ADR-008 / mt#1034 — attention allocation (the constraint in Step 0); mt#2880 — the cockpit
-  product pass that first applied this skill (audit record + worked examples).
-- Research digest (2026-07-16, five areas, ~50 sources): claude.ai artifact
-  `89d802b5-7294-4ee4-9d25-ca6d0722c94d` — JTBD/job stories, HTA, Endsley/Wickens/ISA-18.2,
-  Bloomberg/Linear/Superhuman, Agent View/agent-inbox/approval fatigue, Spool/Zhuo principle
-  tests. Cite it rather than re-searching.

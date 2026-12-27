@@ -57,7 +57,7 @@ import {
   sessionSearchQueries,
 } from "../.minsky/hooks/evidence-provenance-table";
 import { extractDuplicateCheckRecord } from "../.minsky/hooks/duplicate-check-search-provenance";
-import type { TranscriptLine } from "../.minsky/hooks/transcript";
+import { parseTranscript, type TranscriptLine } from "../.minsky/hooks/transcript";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const GUARD = "duplicate-check-search-provenance";
@@ -108,20 +108,6 @@ function parseArgs(): { logPath: string; transcriptDir: string | null } {
     // A state-dir log path cannot name its checkout, so it cannot be derived.
     transcriptDir: flag("--transcript-dir"),
   };
-}
-
-function readTranscript(path: string): TranscriptLine[] {
-  return readFileSync(path, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => {
-      try {
-        return JSON.parse(line) as TranscriptLine;
-      } catch {
-        return null;
-      }
-    })
-    .filter((l): l is TranscriptLine => l !== null);
 }
 
 /** Every `tasks_create` tool_use input in the transcript, in order. */
@@ -196,7 +182,7 @@ function main(): void {
       unresolved.push(`${rec.timestamp} (transcript missing)`);
       continue;
     }
-    const lines = readTranscript(transcriptPath);
+    const lines = parseTranscript(transcriptPath);
     const withRecord = createInputs(lines).filter(
       (input) =>
         input["title"] === rec.title &&

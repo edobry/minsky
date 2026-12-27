@@ -2,13 +2,11 @@ import { index, integer, jsonb, pgTable, primaryKey, text, timestamp } from "dri
 import { agentTranscriptsTable } from "./agent-transcripts-schema";
 
 /**
- * Agent transcript attachments table — per-line rows for non-turn JSONL entries
- * (Claude Code `attachment` and `system` line types) that the existing
- * `agent_transcripts.transcript` jsonb column intentionally excludes.
+ * Per-line rows for Claude Code attachment and system entries. See
+ * `belongsInTranscript` in queued-message.ts for what is also stored in
+ * `agent_transcripts.transcript`, including queued operator messages.
  *
- * The canonical `RETAINED_TYPES` filter in `claude-code-transcript-source.ts`
- * was originally scoped to `user`/`assistant` to keep `transcript` jsonb
- * focused on turn content. The context-inspector use case (mt#2021) needs the
+ * The context-inspector use case (mt#2021) needs the
  * harness-emitted side material — hook injections, MCP-server instructions,
  * skill listings, deferred-tools deltas, task reminders, stop-hook summaries,
  * turn-duration metadata — and the right shape for it is a sibling table, not

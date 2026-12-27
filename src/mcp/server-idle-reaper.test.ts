@@ -10,6 +10,10 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { clock, pass, untilTrue } from "@minsky/shared/test-support/fake-clock";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import express from "express";
 import type { MinskyMCPServer, ToolDefinition } from "./server";
 import { createTestServer } from "./test-support/create-test-server";
@@ -23,14 +27,35 @@ const IDLE_LIMIT_MS = 400;
 const SWEEP_MS = 50;
 /** Long enough that the reaper has swept well past the idle limit. */
 const LONG_CALL_MS = 1500;
+const IO_LIMIT_MS = 5000;
+const PIPE_LIMIT_MS = 12_000;
 
 const ENV_IDLE = "MINSKY_MCP_SESSION_IDLE_TIMEOUT_MS";
 const ENV_SWEEP = "MINSKY_MCP_SESSION_REAPER_INTERVAL_MS";
 
 const cleanups: Array<() => Promise<void>> = [];
+const pendingTools = new Set<() => void>();
 
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  const errors: unknown[] = [];
+  try {
+    // A failed assertion can leave a tool waiting on a timer that is about to disappear.
+    for (const finish of pendingTools) finish();
+    if (pendingTools.size) await until(() => pendingTools.size === 0);
+  } catch (error) {
+    errors.push(error);
+  } finally {
+    clock.useRealTimers();
+  }
+
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Idle reaper test cleanup failed");
 });
 
 /** Both limits are read when the server is constructed, so restore the env straight after. */
@@ -64,38 +89,112 @@ async function listen(tools: ToolDefinition[]) {
 
   const app = express();
   app.use(express.json());
-  app.all("/mcp", (req, res) => void server.handleHttpRequest(req, res));
+  const closed = new Set<number>();
+  app.all("/mcp", (req, res) => {
+    const id: unknown = req.body?.id;
+    if (typeof id === "number") res.once("close", () => closed.add(id));
+    void server.handleHttpRequest(req, res);
+  });
   const httpServer = app.listen(0, "127.0.0.1");
   await new Promise<void>((resolve) => httpServer.on("listening", () => resolve()));
   const { port } = httpServer.address() as AddressInfo;
 
   const cutConnections = () => httpServer.closeAllConnections();
   cleanups.push(async () => {
-    await server.close();
-    httpServer.closeAllConnections();
-    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    try {
+      await server.close();
+    } finally {
+      httpServer.closeAllConnections();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
   });
 
   const sessions = (server as unknown as { httpSessions: Map<string, unknown> }).httpSessions;
-  return { server, sessions, cutConnections, url: `http://127.0.0.1:${port}/mcp` };
+  // What the server recorded. Not `sessions.size`: a session closed under a running request is
+  // put back into that map when the request's handler returns.
+  const idleCloses = () => server.getDisconnectTracker().getSummary().byCause.idle_timeout ?? 0;
+  // The server starts the idle window on response close, which can follow a client abort.
+  const waitForClose = (id: number) => until(() => closed.has(id));
+  const expectIdleClose = async (id: number) => {
+    await waitForClose(id);
+    await pass(IDLE_LIMIT_MS, { stepMs: SWEEP_MS });
+    expect(sessions.size).toBe(1);
+    await pass(SWEEP_MS);
+    expect(sessions.size).toBe(0);
+  };
+  const url = `http://127.0.0.1:${port}/mcp`;
+  return { server, sessions, idleCloses, cutConnections, waitForClose, expectIdleClose, url };
 }
 
-/** A tool that runs for `durationMs`, reporting progress all the way. */
-function slowTool(name: string, durationMs: number): ToolDefinition {
-  return {
+/** Arm both timers on the test clock before letting the test advance it. */
+function timedTool(name: string, durationMs: number) {
+  let started = false;
+  const tool: ToolDefinition = {
     name,
     description: "Runs for a while",
     requiresInit: false,
     handler: async (_args, progress) => {
+      const end = Promise.withResolvers<void>();
+      const timer = setTimeout(end.resolve, durationMs);
       const ticker = setInterval(() => progress?.("still working"), 100);
+      pendingTools.add(end.resolve);
       try {
-        await Bun.sleep(durationMs);
+        started = true;
+        await end.promise;
       } finally {
+        clearTimeout(timer);
         clearInterval(ticker);
+        pendingTools.delete(end.resolve);
       }
       return `${name} finished`;
     },
   };
+  return { tool, waitForStart: () => until(() => started) };
+}
+
+async function runOnClock(name: string, durationMs: number) {
+  clock.useFakeTimers();
+  const { tool, waitForStart } = timedTool(name, durationMs);
+  const listener = await listen([tool]);
+  const shim = await connectShim(listener.url);
+
+  const call = shim.call(1, name);
+  await waitForStart();
+  await pass(durationMs, { stepMs: SWEEP_MS });
+  await call;
+  return { ...listener, shim };
+}
+
+/** A tool that reports progress when the test says so, and ends when the test says so. */
+async function listenDriven(name: string) {
+  const end = Promise.withResolvers<void>();
+  const driven = {
+    runs: 0,
+    /** Set while a call is running. */
+    report: undefined as (() => void) | undefined,
+  };
+  const tool: ToolDefinition = {
+    name,
+    description: "Runs until it is told to end",
+    requiresInit: false,
+    handler: async (_args, progress) => {
+      driven.runs++;
+      driven.report = () => progress?.("still working");
+      try {
+        await end.promise;
+        return `${name} finished`;
+      } finally {
+        driven.report = undefined;
+      }
+    },
+  };
+  const listener = await listen([tool]);
+  const finish = async () => {
+    end.resolve();
+    await until(() => driven.report === undefined && listener.server.getInFlightCount() === 0);
+  };
+  cleanups.push(finish);
+  return { ...listener, driven, finish };
 }
 
 /** A connected shim: what a harness on the local daemon actually talks to. */
@@ -140,53 +239,96 @@ async function connectShim(url: string) {
     written.find((m) => (m as { id?: unknown }).id === id) as
       | { result?: { content: Array<{ text: string }> }; error?: { message: string } }
       | undefined;
+  const progressFor = (id: number) =>
+    written.filter(
+      (m) => m.method === "notifications/progress" && m.params?.["progressToken"] === id
+    ).length;
 
-  return { client, call, replyTo };
+  return { client, call, replyTo, progressFor };
 }
 
-/** Poll until `condition` holds, failing after `timeoutMs`. */
-async function until(condition: () => boolean, timeoutMs = 5000): Promise<void> {
-  const deadline = performance.now() + timeoutMs;
-  while (!condition()) {
-    if (performance.now() > deadline) throw new Error("condition not met in time");
-    await Bun.sleep(20);
-  }
+function until(condition: () => boolean): Promise<void> {
+  return untilTrue(condition, { limitMs: IO_LIMIT_MS });
 }
 
 describe("idle reaper and running calls (mt#5879)", () => {
   test("a call longer than the idle limit still delivers its reply", async () => {
-    const { url } = await listen([slowTool("slow", LONG_CALL_MS)]);
-    const shim = await connectShim(url);
-
-    await shim.call(1, "slow");
-
+    const { shim } = await runOnClock("slow", LONG_CALL_MS);
+    expect(shim.progressFor(1)).toBeGreaterThan(0);
     expect(shim.replyTo(1)?.result?.content[0]?.text).toContain("slow finished");
   });
 
-  test("a connection is closed as idle once its last call has ended", async () => {
-    const { url, sessions } = await listen([slowTool("slow", LONG_CALL_MS)]);
+  test("progress reaches the client while the call is still running (mt#5880)", async () => {
+    // Before the server exists, so that its reaper sweeps and measures on the test's clock.
+    clock.useFakeTimers();
+    const { url, idleCloses, driven, finish } = await listenDriven("slow");
     const shim = await connectShim(url);
+    const closedBefore = idleCloses();
 
-    await shim.call(1, "slow");
+    const call = shim.call(1, "slow");
+    await untilTrue(() => driven.report !== undefined, { limitMs: PIPE_LIMIT_MS });
+    for (let reports = 1; reports <= 3; reports++) {
+      driven.report?.();
+      await untilTrue(() => shim.progressFor(1) === reports, { limitMs: PIPE_LIMIT_MS });
+      await pass(IDLE_LIMIT_MS + SWEEP_MS, { stepMs: SWEEP_MS });
+      expect(idleCloses()).toBe(closedBefore);
+    }
+    expect(shim.replyTo(1)).toBeUndefined();
+
+    await finish();
+    await call;
+    expect(shim.replyTo(1)?.result?.content[0]?.text).toContain("slow finished");
+  });
+
+  test("a client that gives up on silence gets the reply of a longer call (mt#5880)", async () => {
+    // Before the server exists, so that its reaper sweeps and measures on the test's clock.
+    clock.useFakeTimers();
+    const { url, idleCloses, driven, finish } = await listenDriven("slow");
+    const closedBefore = idleCloses();
+    const client = new Client({ name: "silence-limit-test", version: "1" });
+    cleanups.push(() => client.close());
+    // The real shim process over real pipes. Its state directory is one it cannot write to.
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [join(import.meta.dir, "shim", "entry.ts"), "--url", url],
+        env: { XDG_STATE_HOME: "/nonexistent", MINSKY_LOCAL_MCP_TOKEN_PATH: "/nonexistent/token" },
+        stderr: "ignore",
+      })
+    );
+
+    // The client measures the silence on a clock that the test moves, and only when a report has
+    // arrived, so a slow pipe is no silence.
+    const silenceLimitMs = 1_000;
+    let received = 0;
+    const call = client.callTool(
+      { name: "slow", arguments: {} },
+      { timeout: silenceLimitMs, resetTimeoutOnProgress: true, onprogress: () => received++ }
+    );
+    await untilTrue(() => driven.report !== undefined, { limitMs: PIPE_LIMIT_MS });
+    for (let reports = 1; reports <= 3; reports++) {
+      driven.report?.();
+      await untilTrue(() => received === reports, { limitMs: PIPE_LIMIT_MS });
+      // Also well past the reaper's idle limit, with the call still running.
+      await pass(silenceLimitMs - 1, { stepMs: SWEEP_MS });
+      expect(idleCloses()).toBe(closedBefore);
+    }
+    await finish();
+
+    expect(JSON.stringify((await call).content)).toContain("slow finished");
+  });
+
+  test("a connection is closed as idle once its last call has ended", async () => {
+    const { sessions, expectIdleClose } = await runOnClock("slow", LONG_CALL_MS);
     // The idle clock restarts when the call ends.
     expect(sessions.size).toBe(1);
 
-    await until(() => sessions.size === 0);
+    await expectIdleClose(1);
   });
 
   test("an abandoned client is still closed as idle", async () => {
-    let started = false;
-    const { url, sessions } = await listen([
-      {
-        name: "never_returns",
-        description: "Never returns",
-        requiresInit: false,
-        handler: async () => {
-          started = true;
-          return new Promise(() => {});
-        },
-      },
-    ]);
+    clock.useFakeTimers();
+    const { url, sessions, expectIdleClose, driven } = await listenDriven("never_returns");
     await connectShim(url);
     const sessionId = [...sessions.keys()][0] as string;
 
@@ -208,22 +350,36 @@ describe("idle reaper and running calls (mt#5879)", () => {
     })
       .then((res) => res.text())
       .catch((error: Error) => error.name);
-    await until(() => started);
-    await Bun.sleep(IDLE_LIMIT_MS * 2);
+    await until(() => driven.report !== undefined);
+    await pass(IDLE_LIMIT_MS * 2, { stepMs: SWEEP_MS });
     expect(sessions.size).toBe(1);
 
     abandon.abort();
     expect(await abandoned).toBe("AbortError");
 
-    await until(() => sessions.size === 0);
+    await expectIdleClose(7);
+    expect(driven.report).toBeDefined();
   });
 
   test("a short call ending does not expose an overlapping long one", async () => {
-    const { url } = await listen([slowTool("slow", LONG_CALL_MS), slowTool("quick", 50)]);
+    clock.useFakeTimers();
+    const quickMs = 50;
+    const slow = timedTool("slow", LONG_CALL_MS);
+    const quick = timedTool("quick", quickMs);
+    const { url, server, waitForClose } = await listen([slow.tool, quick.tool]);
     const shim = await connectShim(url);
 
     const long = shim.call(1, "slow");
-    await shim.call(2, "quick");
+    await slow.waitForStart();
+    const short = shim.call(2, "quick");
+    await quick.waitForStart();
+    expect(server.getInFlightCount()).toBe(2);
+    await pass(quickMs);
+    await short;
+    await waitForClose(2);
+    expect(server.getInFlightCount()).toBe(1);
+    expect(shim.replyTo(1)).toBeUndefined();
+    await pass(LONG_CALL_MS - quickMs, { stepMs: SWEEP_MS });
     await long;
 
     expect(shim.replyTo(2)?.result?.content[0]?.text).toContain("quick finished");
@@ -231,7 +387,8 @@ describe("idle reaper and running calls (mt#5879)", () => {
   });
 
   test("a call that throws does not pin its connection", async () => {
-    const { url, sessions } = await listen([
+    clock.useFakeTimers();
+    const { url, expectIdleClose } = await listen([
       {
         name: "boom",
         description: "Throws",
@@ -246,26 +403,15 @@ describe("idle reaper and running calls (mt#5879)", () => {
     await shim.call(1, "boom");
 
     expect(shim.replyTo(1)?.error?.message).toContain("boom went the tool");
-    await until(() => sessions.size === 0);
+    await expectIdleClose(1);
   });
 
   test("closing the server during a call tells the caller it may have taken effect", async () => {
-    let started = false;
-    const { url, server } = await listen([
-      {
-        name: "never_returns",
-        description: "Never returns",
-        requiresInit: false,
-        handler: async () => {
-          started = true;
-          return new Promise(() => {});
-        },
-      },
-    ]);
+    const { url, server, driven } = await listenDriven("never_returns");
     const shim = await connectShim(url);
 
     const call = shim.call(1, "never_returns");
-    await until(() => started);
+    await until(() => driven.report !== undefined);
     await server.close();
     await call;
 
@@ -274,38 +420,42 @@ describe("idle reaper and running calls (mt#5879)", () => {
   });
 
   test("a connection cut during a call that reports progress fails it at once, once", async () => {
-    let runs = 0;
-    const tool = slowTool("slow", LONG_CALL_MS);
-    const { url, cutConnections } = await listen([
-      {
-        ...tool,
-        handler: (args, progress) => {
-          runs += 1;
-          return tool.handler?.(args, progress) as Promise<unknown>;
-        },
-      },
-    ]);
+    const { url, server, cutConnections, driven, finish } = await listenDriven("slow");
     const shim = await connectShim(url);
 
+    // Keep real time here. A reply must reach the caller while the handler is still blocked.
     const call = shim.call(1, "slow");
-    await until(() => runs === 1);
-    const cutAt = performance.now();
-    cutConnections();
-    await call;
+    try {
+      await until(() => driven.report !== undefined);
+      driven.report?.();
+      await until(() => shim.progressFor(1) === 1);
+      expect(shim.replyTo(1)).toBeUndefined();
+      expect(server.getInFlightCount()).toBe(1);
 
-    expect(performance.now() - cutAt).toBeLessThan(LONG_CALL_MS);
-    expect(shim.replyTo(1)?.error?.message).toContain("may have taken effect");
-    expect(runs).toBe(1);
+      const cutAt = performance.now();
+      cutConnections();
+      await untilTrue(() => shim.replyTo(1) !== undefined, { limitMs: LONG_CALL_MS });
+      await call;
+
+      expect(performance.now() - cutAt).toBeLessThan(LONG_CALL_MS);
+      expect(shim.replyTo(1)?.error?.message).toContain("daemon connection lost mid-response");
+      expect(shim.replyTo(1)?.error?.message).toContain("may have taken effect");
+      expect(driven.runs).toBe(1);
+      expect(driven.report).toBeDefined();
+    } finally {
+      // Cutting the socket does not stop the accepted handler (mt#6605).
+      await finish();
+      await call;
+    }
+    expect(server.getInFlightCount()).toBe(0);
   });
 
   test("an idle close is logged as idle_timeout and does not stop later logging", async () => {
-    const { url, server, sessions } = await listen([slowTool("quick", 10)]);
-    const shim = await connectShim(url);
-    await shim.call(1, "quick");
+    const { server, expectIdleClose } = await runOnClock("quick", 10);
 
     const tracker = server.getDisconnectTracker();
     const causesBefore = tracker.getSummary().byCause;
-    await until(() => sessions.size === 0);
+    await expectIdleClose(1);
     const causesAfter = tracker.getSummary().byCause;
 
     expect((causesAfter.idle_timeout ?? 0) - (causesBefore.idle_timeout ?? 0)).toBe(1);

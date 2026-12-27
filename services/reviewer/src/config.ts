@@ -72,18 +72,33 @@ export interface ReviewerConfig {
   anthropicAuth?: AnthropicAuthMode;
   /** Reasoning effort for `claude` CLI review runs. Absent means the provider's default. */
   claudeEffort?: ClaudeEffort;
+  /**
+   * How many parts of one split review run at the same time. Absent means
+   * `DEFAULT_CHUNK_CONCURRENCY`; 1 reviews them one after another.
+   */
+  chunkConcurrency?: number;
+  /**
+   * Whether a change that can delete files or data, or migrates a database, gets a second,
+   * fresh review before its approval counts (`second-review.ts`). Absent means off.
+   */
+  secondReviewEnabled?: boolean;
   /** Set by per-PR routing (`reviewer-routing.ts`). Absent when routing is off. */
   route?: ReviewRoute;
 
   tier2Enabled: boolean;
 
-  // Optional Minsky MCP endpoint, used for both provenance-based tier
-  // resolution (mt#1085) and task-spec fetch (mt#1187). When either field
-  // is absent, both features fall back to their degraded paths — tier falls
-  // back to the PR-body marker, task spec stays null. A startup warning is
-  // logged in that case.
+  // Optional Minsky MCP endpoint, for sending `pr.review_posted` events and for
+  // the adoption sweeper. Tier and task spec come from the database, not from
+  // here. A startup warning is logged when either field is absent.
   mcpUrl: string | undefined;
   mcpToken: string | undefined;
+
+  /**
+   * Bearer token for `POST /retrigger` and nothing else. When it is absent the route
+   * accepts `mcpToken`. It is separate because `mcpToken` also switches on MCP calls and
+   * the adoption sweeper, which a locally supervised reviewer must not gain by the way.
+   */
+  retriggerToken?: string;
 
   port: number;
   logLevel: "debug" | "info" | "warn" | "error";
@@ -163,13 +178,28 @@ export const REVIEWER_CALLTIME_ENV_VAR_NAMES = {
   MODEL_OPENAI: "REVIEWER_MODEL_OPENAI",
   /** Model for the Anthropic provider when routing selects it and it is not `REVIEWER_PROVIDER`. */
   MODEL_ANTHROPIC: "REVIEWER_MODEL_ANTHROPIC",
+  /**
+   * `"false"` keeps the workspace of a merged pull request. Set it where the workspace
+   * folders are out of reach, as in a container: the cleanup would find no folder and
+   * delete the record, and the real folder would stay behind with nothing pointing to it.
+   * Unset, the domain's own rule decides. Read in `at-merge-sync.ts`.
+   */
+  WORKSPACE_CLEANUP: "REVIEWER_WORKSPACE_CLEANUP",
 } as const;
+
+/**
+ * Sets `ReviewerConfig.retriggerToken`. `scripts/local-start.ts` fills it from `mcp.auth.token`.
+ *
+ * No `MINSKY_` prefix: the Minsky config loader, which also runs in this process, would read
+ * `MINSKY_REVIEWER_RETRIGGER_TOKEN` as an unknown key of its strict `reviewer` section and fail.
+ */
+export const RETRIGGER_TOKEN_ENV_VAR = "REVIEWER_RETRIGGER_TOKEN";
 
 /** The model each provider uses when none is configured. */
 export const DEFAULT_PROVIDER_MODELS = {
   openai: "gpt-5",
   google: "gemini-2.5-pro",
-  anthropic: "claude-sonnet-4-6",
+  anthropic: "claude-opus-5-6",
 } as const;
 
 /**
@@ -184,6 +214,65 @@ export const DEFAULT_PROVIDER_MODELS = {
  */
 export function parsePositiveIntEnv(name: string, fallback: number): number {
   return parsePositiveIntEnvWithPrefix("minsky-reviewer", name, fallback);
+}
+
+const CHUNK_CONCURRENCY_ENV_VAR = "REVIEWER_CHUNK_CONCURRENCY";
+
+/**
+ * With a subscription each part is a `claude` process, and several reviews may run at
+ * once, so this multiplies the processes on the host. Most split reviews have 2 or 3 parts.
+ */
+export const DEFAULT_CHUNK_CONCURRENCY = 3;
+
+/**
+ * Unlike the timeouts above, an invalid value does not stop the service: the reviews are
+ * the same with any limit. `loadConfig` runs once, so the warning is logged once.
+ */
+export function parseChunkConcurrency(
+  raw: string | undefined,
+  logger: Pick<typeof log, "warn"> = log
+): number {
+  if (raw === undefined || raw === "") return DEFAULT_CHUNK_CONCURRENCY;
+  const value = /^\d+$/.test(raw) ? Number(raw) : 0;
+  if (Number.isSafeInteger(value) && value > 0) return value;
+  logger.warn("reviewer.chunk_concurrency_invalid", {
+    event: "reviewer.chunk_concurrency_invalid",
+    name: CHUNK_CONCURRENCY_ENV_VAR,
+    value: raw,
+    used: DEFAULT_CHUNK_CONCURRENCY,
+  });
+  return DEFAULT_CHUNK_CONCURRENCY;
+}
+
+const SECOND_REVIEW_ENV_VAR = "REVIEWER_SECOND_REVIEW";
+
+/**
+ * Off: a reviewer that nobody configured reviews every change once, as before. The second
+ * review costs one more full review for each change the rule names, and whether that is
+ * worth it is decided by switching it on, not by deploying this code.
+ */
+export const DEFAULT_SECOND_REVIEW = false;
+
+/**
+ * `"true"` switches the second review on, `"false"` off. Unset or empty is the default, off.
+ * Anything else is not read as on: a misspelt value must not quietly switch on something that
+ * costs a review per change, so the default applies and a warning says so. `loadConfig` runs
+ * once, so the warning is logged once.
+ */
+export function parseSecondReview(
+  raw: string | undefined,
+  logger: Pick<typeof log, "warn"> = log
+): boolean {
+  if (raw === undefined || raw === "") return DEFAULT_SECOND_REVIEW;
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  logger.warn("reviewer.second_review_setting_invalid", {
+    event: "reviewer.second_review_setting_invalid",
+    name: SECOND_REVIEW_ENV_VAR,
+    value: raw,
+    used: DEFAULT_SECOND_REVIEW,
+  });
+  return DEFAULT_SECOND_REVIEW;
 }
 
 function requireEnv(name: string): string {
@@ -248,9 +337,8 @@ export function loadConfig(): ReviewerConfig {
 
   if (!mcpUrl || !mcpToken) {
     log.warn(
-      "minsky-reviewer: MINSKY_MCP_URL or MINSKY_MCP_AUTH_TOKEN is not set. " +
-        "Provenance-based tier resolution (mt#1085) falls back to the PR-body marker, " +
-        "and task-spec fetch (mt#1187) is disabled for every review."
+      "minsky-reviewer: MINSKY_MCP_URL or MINSKY_MCP_AUTH_TOKEN is not set, so no " +
+        "pr.review_posted event is sent to a Minsky server."
     );
   }
 
@@ -266,11 +354,14 @@ export function loadConfig(): ReviewerConfig {
     openaiAuth,
     anthropicAuth,
     claudeEffort,
+    chunkConcurrency: parseChunkConcurrency(process.env[CHUNK_CONCURRENCY_ENV_VAR]),
+    secondReviewEnabled: parseSecondReview(process.env[SECOND_REVIEW_ENV_VAR]),
 
     tier2Enabled: optionalEnv("MINSKY_REVIEWER_TIER2_ENABLED", "false") === "true",
 
     mcpUrl,
     mcpToken,
+    retriggerToken: process.env[RETRIGGER_TOKEN_ENV_VAR] || undefined,
 
     port: parseInt(optionalEnv("PORT", "3000"), 10),
     logLevel: optionalEnv("LOG_LEVEL", "info") as ReviewerConfig["logLevel"],

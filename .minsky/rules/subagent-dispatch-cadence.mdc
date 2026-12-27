@@ -58,7 +58,9 @@ derive a class from:
    written when the row is created and overwritten by the SubagentStop classifier.
    It means *no outcome has been observed yet*, which is different from every class
    above. A row still `pending` long after its `started_at` means the row was never
-   CLOSED — a writer problem (mt#2292), not a subagent that crashed.
+   CLOSED — a writer problem (mt#2292), not a subagent that crashed. A `pending` row
+   WITH an `ended_at` was closed by hand by its owner (mt#5610): settled, with no outcome
+   observed. Its `summary` starts with who closed it and why.
 
    **Do not read `pending` as a failure**, and do not count it toward any escalation
    threshold. Before mt#1770 the seed value was `crashed-no-output`, which read as a

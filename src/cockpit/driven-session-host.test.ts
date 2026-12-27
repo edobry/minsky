@@ -241,10 +241,25 @@ describe("startDrivenSession — spawns with the documented flags", () => {
   });
 
   test("buildDrivenSessionArgs appends --model <alias> when a model is provided (mt#3040)", () => {
-    const args = buildDrivenSessionArgs("default", "fable");
+    const args = buildDrivenSessionArgs("default", "claude-fable-5-2");
     const i = args.indexOf("--model");
     expect(i).toBeGreaterThanOrEqual(0);
-    expect(args[i + 1]).toBe("fable");
+    expect(args[i + 1]).toBe("claude-fable-5-2");
+  });
+
+  test("a fresh spawn names the version for a registry id passed straight in (mt#5990)", () => {
+    const args = buildDrivenSessionArgs("default", "sonnet");
+    expect(args[args.indexOf("--model") + 1]).toBe("claude-sonnet-5-6");
+  });
+
+  test("a fresh spawn passes a pinned model name through unchanged (mt#5990)", () => {
+    const args = buildDrivenSessionArgs("default", "claude-sonnet-5");
+    expect(args[args.indexOf("--model") + 1]).toBe("claude-sonnet-5");
+  });
+
+  test("a resume keeps a stored short name as it is (mt#5990)", () => {
+    const args = buildResumeSessionArgs("default", "harness-xyz", "opus");
+    expect(args[args.indexOf("--model") + 1]).toBe("opus");
   });
 
   test("buildDrivenSessionArgs omits --model when no model is provided (mt#3040)", () => {
@@ -1243,7 +1258,8 @@ describe("startDrivenSession — missing cwd (mt#3397)", () => {
     expect(record.status).toBe("unrecoverable");
     expect(record.unrecoverableReason).toContain(MISSING_CWD);
     // The operator must not be sent looking at their PATH for a cwd problem.
-    expect(record.unrecoverableReason).not.toContain(CLAUDE_BINARY);
+    // The path itself may contain the word: a temp folder can lie in one named after the program.
+    expect(record.unrecoverableReason?.replace(MISSING_CWD, "")).not.toContain(CLAUDE_BINARY);
     expect(record.pid).toBeUndefined();
     // Registered under its own id, so the route can hand back a real session.
     expect(registry.get(record.localId)).toBe(record);

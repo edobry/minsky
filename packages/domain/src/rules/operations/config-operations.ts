@@ -7,16 +7,46 @@
 
 import fs from "fs/promises";
 import { join } from "path";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { stringify as stringifyYaml } from "yaml";
 import { log } from "@minsky/shared/logger";
+import { parseYamlText } from "../../configuration/parse-config-text";
 import { RuleService } from "../../rules";
 import { deriveRulePresets, resolveActiveRules, type RuleTierInfo } from "../rule-selection";
-import { readRuleSelectionConfig } from "../selection-resolution";
+import { readRuleSelectionConfig, type SelectionConfigFsDeps } from "../selection-resolution";
 import { loadRuleCorpus } from "../corpus";
 import { ValidationError, getLoggableErrorSummary } from "../../errors/index";
 import type { RulesSelectionConfig, RulesConfigResult, RulesPresetsResult } from "./types";
 
 // ─── Rules Selection Config ──────────────────────────────────────────────────
+
+function isMapping(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** An absent or empty (`null`) entry holds nothing that a write could lose. */
+function isListOfTexts(value: unknown): boolean {
+  return value == null || (Array.isArray(value) && value.every((v) => typeof v === "string"));
+}
+
+function notChanged(problem: string): ValidationError {
+  return new ValidationError(
+    `The rules selection was not changed: ${problem}. Fix the file and try again.`
+  );
+}
+
+/**
+ * The read that a change starts from. A file that exists and cannot be read or
+ * parsed stops the change: its empty selection would replace the stored lists
+ * if the writer's own read then worked (mt#6005).
+ */
+async function readSelectionToChange(
+  workspacePath: string,
+  fsDeps: SelectionConfigFsDeps
+): Promise<RulesSelectionConfig> {
+  const config = await readRuleSelectionConfig(workspacePath, fsDeps);
+  if (config.parseError !== undefined) throw notChanged(config.parseError);
+  return config;
+}
 
 /**
  * Read the rules selection config (presets/enabled/disabled) from the project
@@ -41,21 +71,45 @@ export async function writeRulesSelectionConfig(
   const minskyDir = join(workspacePath, ".minsky");
   const configPath = join(minskyDir, "config.yaml");
 
-  let raw: Record<string, unknown> = {};
+  // Only a missing file is created fresh. Writing over one that cannot be read
+  // or parsed would drop every other setting in it (mt#6055).
+  let content = "";
   try {
-    const content = String(await fs.readFile(configPath, "utf8"));
-    raw = parseYaml(content) || {};
-  } catch {
-    // File doesn't exist — create fresh
+    content = String(await fs.readFile(configPath, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw notChanged(`could not read ${configPath}: ${getLoggableErrorSummary(error)}`);
+    }
+  }
+  let parsed: unknown;
+  try {
+    parsed = parseYamlText(content) ?? {};
+  } catch (error) {
+    // `parseYamlText` errors carry a code and a position, never the file's text.
+    throw notChanged(`could not parse ${configPath}: ${getLoggableErrorSummary(error)}`);
+  }
+  // Settings put on a list are lost in writing, and a plain value takes none. A
+  // selection entry that is no list of texts reads as empty, so writing drops it.
+  if (!isMapping(parsed)) {
+    throw notChanged(`${configPath} does not hold a mapping of settings`);
+  }
+  const raw = parsed;
+  const rules = raw.rules ?? {};
+  if (!isMapping(rules)) {
+    throw notChanged(`\`rules\` in ${configPath} does not hold a mapping of settings`);
+  }
+  const malformed = ["presets", "enabled", "disabled"].find((key) => !isListOfTexts(rules[key]));
+  if (malformed) {
+    throw notChanged(`\`rules.${malformed}\` in ${configPath} is not a list of texts`);
   }
 
-  if (!raw.rules) raw.rules = {};
-  (raw.rules as Record<string, unknown>).presets = config.presets;
-  (raw.rules as Record<string, unknown>).enabled = config.enabled;
-  (raw.rules as Record<string, unknown>).disabled = config.disabled;
+  raw.rules = rules;
+  rules.presets = config.presets;
+  rules.enabled = config.enabled;
+  rules.disabled = config.disabled;
   // `rung` is written back only when set, so a project that never declared one
   // does not acquire a `rung: null` line from an unrelated `rules disable`.
-  if (config.rung !== undefined) (raw.rules as Record<string, unknown>).rung = config.rung;
+  if (config.rung !== undefined) rules.rung = config.rung;
 
   // Ensure directory exists
   try {
@@ -152,11 +206,12 @@ async function assertKnownRuleId(workspacePath: string, ruleId: string): Promise
  */
 export async function enableRule(
   workspacePath: string,
-  ruleId: string
+  ruleId: string,
+  fsDeps: SelectionConfigFsDeps = fs
 ): Promise<{ enabled: string[]; disabled: string[] }> {
   await assertKnownRuleId(workspacePath, ruleId);
 
-  const config = await readRulesSelectionConfig(workspacePath);
+  const config = await readSelectionToChange(workspacePath, fsDeps);
 
   if (!config.enabled.includes(ruleId)) {
     config.enabled.push(ruleId);
@@ -173,11 +228,12 @@ export async function enableRule(
  */
 export async function disableRule(
   workspacePath: string,
-  ruleId: string
+  ruleId: string,
+  fsDeps: SelectionConfigFsDeps = fs
 ): Promise<{ enabled: string[]; disabled: string[] }> {
   await assertKnownRuleId(workspacePath, ruleId);
 
-  const config = await readRulesSelectionConfig(workspacePath);
+  const config = await readSelectionToChange(workspacePath, fsDeps);
 
   if (!config.disabled.includes(ruleId)) {
     config.disabled.push(ruleId);

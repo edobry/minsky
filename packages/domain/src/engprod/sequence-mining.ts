@@ -335,9 +335,10 @@ export function selectTopClusters(clusters: readonly MinedCluster[], cap: number
  * True when either sequence occurs as a contiguous run inside the other. Two
  * empty sequences do not count as nested.
  *
- * Runs once per pair in the collapse scan, about 80 million times in the
- * worst-case fixture, so it must not allocate: building a `[shorter, longer]`
- * pair per call was about half of that scan's time (mt#5747).
+ * Runs once per pair in the collapse scan, a count that grows with the square
+ * of the cluster population, so it must not allocate: building a
+ * `[shorter, longer]` pair per call was about half of that scan's time
+ * (mt#5747).
  */
 function isNestedEitherDirection(a: readonly string[], b: readonly string[]): boolean {
   if (a.length === 0 && b.length === 0) return false;

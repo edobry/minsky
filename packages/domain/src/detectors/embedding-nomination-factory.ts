@@ -19,6 +19,8 @@ import "reflect-metadata";
 
 import { createEmbeddingServiceFromConfig } from "../ai/embedding-service-factory";
 import type { EmbeddingService } from "../ai/embeddings/types";
+import { resolveProviderKey } from "../ai/provider-connection";
+import type { ProviderKeySettings } from "../ai/provider-connection";
 import { getConfiguration } from "../configuration";
 import { getLoggableErrorSummary } from "../errors/index";
 import { scrubText } from "../transcripts/credential-scrubber";
@@ -34,8 +36,8 @@ export interface EmbeddingProviderConfigView {
   ai?: {
     defaultProvider?: string;
     providers?: {
-      openai?: { apiKey?: string };
-      google?: { apiKey?: string };
+      openai?: ProviderKeySettings;
+      google?: ProviderKeySettings;
     };
   };
   embeddings?: {
@@ -88,9 +90,9 @@ export function isEmbeddingProviderConfigured(
 ): boolean {
   switch (provider) {
     case "openai":
-      return Boolean(config.ai?.providers?.openai?.apiKey);
+      return Boolean(resolveProviderKey(config.ai?.providers?.openai));
     case "gemini":
-      return Boolean(config.ai?.providers?.google?.apiKey);
+      return Boolean(resolveProviderKey(config.ai?.providers?.google));
     default:
       return true;
   }

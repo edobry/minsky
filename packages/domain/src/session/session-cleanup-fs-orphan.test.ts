@@ -109,6 +109,21 @@ describe("identifyFilesystemOrphanDirs (mt#1941 — orphan detection)", () => {
     }
   });
 
+  it("excludes reserved UUIDs and interrupted removals even without database rows", async () => {
+    const provider = new FakeSessionProvider();
+    const entries = [ORPHAN_UUID, `${KNOWN_UUID}.deleting`];
+    const retained: string[] = [];
+    const found = await identifyFilesystemOrphanDirs(provider, {
+      entries: () => entries,
+      onProtected: (id) => retained.push(id),
+      isDirectory: () => true,
+      isManaged: (_path, id) => id === ORPHAN_UUID || id === KNOWN_UUID,
+    });
+
+    expect(found).toEqual([]);
+    expect(retained).toEqual([ORPHAN_UUID, KNOWN_UUID]);
+  });
+
   it("returns empty array when sessions dir is empty", async () => {
     const sessionProvider = new FakeSessionProvider({ initialSessions: [] });
     const orphans = await identifyFilesystemOrphanDirs(sessionProvider);
@@ -157,6 +172,20 @@ describe("identifyFilesystemOrphanDirs (mt#1941 — orphan detection)", () => {
     // Only the orphan is returned
     expect(orphans).toHaveLength(1);
     expect(orphans[0]?.sessionId).toBe(ORPHAN_UUID);
+  });
+
+  it("finds what an interrupted delete left, also while the DB record exists (mt#5905)", async () => {
+    mkdirSync(join(sessionsDir, KNOWN_UUID), { recursive: true });
+    const remains = join(sessionsDir, `${KNOWN_UUID}.deleting`);
+    mkdirSync(remains, { recursive: true });
+
+    const sessionProvider = new FakeSessionProvider({
+      initialSessions: [makeSessionRecord({ sessionId: KNOWN_UUID })],
+    });
+
+    expect(await identifyFilesystemOrphanDirs(sessionProvider)).toEqual([
+      { sessionId: KNOWN_UUID, dirPath: remains },
+    ]);
   });
 
   it("skips non-directory entries (files) in sessions dir", async () => {

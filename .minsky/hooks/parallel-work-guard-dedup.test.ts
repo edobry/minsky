@@ -206,6 +206,112 @@ describe("detectDuplicateChild parent-vocabulary discount (mt#2683)", () => {
   });
 });
 
+// mt#6553: both distinct filings were blocked by two shared words after the parent discount.
+describe("sibling titles with sparse overlap", () => {
+  const parent = "mt#6118";
+  const parentTitle =
+    "Know where any change came from: which conversations, tasks and decisions led to a commit, PR or documentation change";
+  const deps = (children: ChildTask[]) => ({
+    fetchChildren: () => children,
+    fetchParentTitle: () => parentTitle,
+    overrideActive: false,
+  });
+
+  for (const { sibling, title } of [
+    {
+      sibling: child(
+        "mt#6151",
+        "Measure how many recent changes Minsky can trace back to their conversations, tasks and decisions",
+        "READY"
+      ),
+      title: "Trace commits, file changes and PR revisions to successful Git actions",
+    },
+    {
+      sibling: child(
+        "mt#6549",
+        "Identify Notion page creation, copy and edit from authorized stored results"
+      ),
+      title: "Explain a commit, PR, file revision or Notion page through CLI and MCP",
+    },
+  ]) {
+    it(`warns without blocking create and dispatch for ${sibling.id}`, () => {
+      const create = decideTasksCreateGuard({ parent, title }, deps([sibling]));
+      const dispatch = decideTasksCreateGuard({ parentTaskId: parent, title }, deps([sibling]));
+      expect(create.action).toBe("warn");
+      expect(dispatch).toEqual(create);
+      if (create.action === "warn") expect(create.message).toContain(sibling.id);
+    });
+
+    it(`blocks a stronger active duplicate alongside ${sibling.id} in either order`, () => {
+      const duplicate = child("mt#704", title, "READY");
+      for (const pool of [
+        [sibling, duplicate],
+        [duplicate, sibling],
+      ]) {
+        const decision = decideTasksCreateGuard({ parent, title }, deps(pool));
+        expect(decision.action).toBe("block");
+        if (decision.action === "block") expect(decision.message).toContain(duplicate.id);
+      }
+    });
+
+    it(`warns for completed work alongside sparse sibling ${sibling.id}`, () => {
+      const shipped = child("mt#705", title, "DONE");
+      const decision = decideTasksCreateGuard({ parent, title }, deps([sibling, shipped]));
+      expect(decision.action).toBe("warn");
+      if (decision.action === "warn") {
+        expect(decision.message).toContain(shipped.id);
+        expect(decision.message).toContain(sibling.id);
+      }
+    });
+
+    it(`still blocks exact active copies of ${sibling.id} and warns for completed ones`, () => {
+      const input = { parent, title: sibling.title };
+      expect(decideTasksCreateGuard(input, deps([sibling])).action).toBe("block");
+      expect(decideTasksCreateGuard(input, deps([{ ...sibling, status: "DONE" }])).action).toBe(
+        "warn"
+      );
+    });
+  }
+
+  const title = "Export billing receipts grouped monthly across accounts";
+  const weak = child(
+    "mt#701",
+    "Render billing receipts alongside archived payments inside dashboard"
+  );
+
+  it("prefers a short duplicate over an equally scoring weak match in either order", () => {
+    const duplicate = child("mt#702", "Receipts billing");
+    expect(decideTasksCreateGuard({ parent, title }, deps([weak])).action).toBe("warn");
+    for (const pool of [
+      [weak, duplicate],
+      [duplicate, weak],
+    ]) {
+      const result = decideTasksCreateGuard({ parent, title }, deps(pool));
+      expect(result.action).toBe("block");
+      if (result.action === "block") expect(result.message).toContain(duplicate.id);
+    }
+  });
+
+  it("keeps blocking dense matches and does not guess when the parent is unavailable", () => {
+    const input = { parent, title };
+    const short = child("mt#705", "Render billing receipts alongside payments");
+    const stronger = child(
+      "mt#706",
+      "Export billing receipts alongside archived payments inside dashboard"
+    );
+    expect(decideTasksCreateGuard(input, deps([short])).action).toBe("block");
+    expect(decideTasksCreateGuard(input, deps([stronger])).action).toBe("block");
+    const unavailable = { ...deps([weak]), fetchParentTitle: () => null };
+    expect(decideTasksCreateGuard(input, unavailable).action).toBe("block");
+  });
+
+  it("does not dilute a short duplicate with shared parent vocabulary", () => {
+    const title = "Conversations tasks decisions documentation billing receipts";
+    const sibling = child("mt#703", "Receipts billing documentation decisions tasks conversations");
+    expect(decideTasksCreateGuard({ parent, title }, deps([sibling])).action).toBe("block");
+  });
+});
+
 describe("resolveDuplicateGuardParent + isNewTaskModeDispatch (mt#2683)", () => {
   it("reads parent (tasks_create) and falls back to parentTaskId (dispatch new-task mode)", () => {
     expect(resolveDuplicateGuardParent({ parent: "mt#1" })).toBe("mt#1");

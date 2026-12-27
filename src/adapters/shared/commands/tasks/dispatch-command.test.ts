@@ -15,13 +15,20 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { createTasksDispatchCommand, getTrackerForDispatch } from "./dispatch-command";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { ValidationError } from "@minsky/domain/errors";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
+import type { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
+import { createPartialMock } from "../../../../utils/test-utils/mocking";
+import { captureWorkspaceEvents } from "../../../../utils/test-utils/workspace-events.ts";
+import { peerActivityFor, peerSourcesFrom } from "./peer-activity";
 import { FakePersistenceProvider } from "@minsky/domain/persistence/fake-persistence-provider";
 import { SessionStatus } from "@minsky/domain/session/types";
 import type { SessionRecord } from "@minsky/domain/session/types";
 import { TASK_STATUS } from "@minsky/domain/tasks/taskConstants";
+import { sessionStartBlockedReason } from "@minsky/domain/session/session-startability";
+import type { DispatchSessionStarter } from "./dispatch-session-start";
 import {
   EMBEDDED_SKILLS_HEADER,
   RECOMMENDED_SKILLS_HEADER,
@@ -39,6 +46,8 @@ function makeCommand() {
     throwingDep as never
   );
 }
+
+const CLAUDE_CALLER = "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61";
 
 const validPremise = {
   premiseClaim: "cold-start-migrate is red because of this PR's new init slug-stamping",
@@ -345,10 +354,11 @@ describe("tasks_dispatch existing-task mode: type default + crash-safety resume 
 
   function makeCommandWithFixtures(
     taskService: FakeTaskService,
-    sessionProvider: FakeSessionProvider
+    sessionProvider: FakeSessionProvider,
+    provider = new FakePersistenceProvider()
   ) {
     return createTasksDispatchCommand(
-      () => new FakePersistenceProvider(),
+      () => provider,
       async () => sessionProvider,
       throwingDep as never, // getTaskGraphService — never touched (no parentTaskId in these tests)
       () => taskService
@@ -379,10 +389,11 @@ describe("tasks_dispatch existing-task mode: type default + crash-safety resume 
       TASK_STATUS.IN_PROGRESS,
       {}
     );
-    const cmd = makeCommandWithFixtures(taskService, sessionProvider);
+    const { provider, events } = captureWorkspaceEvents();
+    const cmd = makeCommandWithFixtures(taskService, sessionProvider, provider);
 
     const result = (await cmd.execute({
-      taskId: "mt#9102",
+      taskId: "9102",
       instructions: "do the thing",
       type: "implementation",
       ...validPremise,
@@ -390,6 +401,7 @@ describe("tasks_dispatch existing-task mode: type default + crash-safety resume 
 
     expect(result.success).toBe(true);
     expect(result.resumed).toBe(true);
+    expect(events).toEqual([]);
     expect(result.sessionId).toBe(sessionRecord?.sessionId);
     expect(result.statusWalk).toEqual([]);
     // No new session was created — the store still holds exactly the one stranded session.
@@ -463,13 +475,21 @@ describe("getTrackerForDispatch", () => {
     const neverResolves = new Promise<never>(() => {
       // Intentionally never settles — simulates a hung DB-connection attempt.
     });
-    const start = performance.now();
-    const result = await getTrackerForDispatch(() => neverResolves as never, 20);
-    const elapsedMs = performance.now() - start;
+    clock.useFakeTimers();
+    try {
+      let result: unknown = "still waiting";
+      void getTrackerForDispatch(() => neverResolves as never, 20).then((value) => {
+        result = value;
+      });
 
-    expect(result).toBeNull();
-    // The call must return close to the injected bound, not hang indefinitely.
-    expect(elapsedMs).toBeLessThan(500);
+      // The call returns at the injected bound, not before it and not later.
+      await pass(19);
+      expect(result).toBe("still waiting");
+      await pass(1);
+      expect(result).toBeNull();
+    } finally {
+      clock.useRealTimers();
+    }
   });
 
   test("getTracker throws synchronously -> degrades to null instead of propagating", async () => {
@@ -484,6 +504,73 @@ describe("getTrackerForDispatch", () => {
       throw new Error("tracker factory rejected");
     }, 50);
     expect(result).toBeNull();
+  });
+
+  describe("lookup deadlines", () => {
+    const DEFAULT_TIMEOUT_MS = 1500;
+
+    beforeEach(() => clock.useFakeTimers());
+    afterEach(() => clock.useRealTimers());
+
+    test("an absent lookup arms no deadline", async () => {
+      const result = getTrackerForDispatch(undefined);
+      expect(clock.getTimerCount()).toBe(0);
+      expect(await result).toBeNull();
+      expect(clock.getTimerCount()).toBe(0);
+    });
+
+    test.each(["tracker", "null", "rejection", "synchronous throw"])(
+      "an early %s releases only the lookup deadline",
+      async (outcome) => {
+        const tracker = createPartialMock<SubagentDispatchTracker>();
+        let unrelatedFired = false;
+        setTimeout(() => {
+          unrelatedFired = true;
+        }, 1);
+        let timersAtLookup = 0;
+
+        const result = await getTrackerForDispatch(() => {
+          timersAtLookup = clock.getTimerCount();
+          if (outcome === "synchronous throw") throw new Error("lookup threw");
+          if (outcome === "rejection") return Promise.reject(new Error("lookup rejected"));
+          return Promise.resolve(outcome === "tracker" ? tracker : null);
+        });
+
+        expect(result).toBe(outcome === "tracker" ? tracker : null);
+        expect(timersAtLookup).toBe(2);
+        expect(clock.getTimerCount()).toBe(1);
+        await pass(1);
+        expect(unrelatedFired).toBe(true);
+        expect(clock.getTimerCount()).toBe(0);
+      }
+    );
+
+    test.each(["resolution", "rejection"])(
+      "the default deadline wins once and tolerates a late %s",
+      async (outcome) => {
+        const lookup = Promise.withResolvers<SubagentDispatchTracker>();
+        const results: Array<SubagentDispatchTracker | null> = [];
+        let calls = 0;
+        void getTrackerForDispatch(() => {
+          calls++;
+          return lookup.promise;
+        }).then((value) => results.push(value));
+
+        await pass(DEFAULT_TIMEOUT_MS - 1, { stepMs: DEFAULT_TIMEOUT_MS });
+        expect(results).toEqual([]);
+        await pass(1);
+        expect(results).toEqual([null]);
+        expect(clock.getTimerCount()).toBe(0);
+
+        // The race must still observe a late rejection without help from a test-side catch.
+        if (outcome === "rejection") lookup.reject(new Error("late rejection"));
+        else lookup.resolve(createPartialMock<SubagentDispatchTracker>());
+        await pass(0);
+        expect(results).toEqual([null]);
+        expect(calls).toBe(1);
+        expect(clock.getTimerCount()).toBe(0);
+      }
+    );
   });
 });
 
@@ -535,7 +622,7 @@ describe("tasks_dispatch harness check reads the MCP caller, not the daemon env 
         taskId: "mt#4510",
         instructions: "i",
         type: "implementation",
-        callerActorId: "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61",
+        callerActorId: CLAUDE_CALLER,
         ...validPremise,
       } as never);
     } catch (error) {
@@ -652,25 +739,213 @@ describe("tasks_dispatch prompt shape follows the MCP caller (mt#5413)", () => {
         },
       ],
     });
+    const rows: Array<{ parentAgentSessionId?: string | null }> = [];
+    const tracker = {
+      recordSubagentInvocation: async (row: { parentAgentSessionId?: string | null }) => {
+        rows.push(row);
+        return null;
+      },
+    };
     const cmd = createTasksDispatchCommand(
       () => new FakePersistenceProvider(),
       async () => sessionProvider,
       throwingDep as never,
-      () => taskService
+      () => taskService,
+      async () => tracker as never
     );
 
     const result = (await cmd.execute({
       taskId,
       instructions: "do the thing",
       type: "implementation",
-      callerActorId: "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61",
+      callerActorId: CLAUDE_CALLER,
       ...validPremise,
     } as never)) as Record<string, unknown>;
 
     expect(result.success).toBe(true);
     expect(result.harness).toBe("claude-code");
+    // mt#5610: the caller's conversation owns the dispatch from the start.
+    expect(rows.map((row) => row.parentAgentSessionId)).toEqual([
+      "2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61",
+    ]);
     expect(result.skillsEmbedded).toEqual([]);
     expect(result.prompt as string).not.toContain(EMBEDDED_SKILLS_HEADER);
     expect(result.prompt as string).not.toContain(RECOMMENDED_SKILLS_HEADER);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Title mode (mt#6105): the task it mints must reach a worker, or not stay behind
+// ---------------------------------------------------------------------------
+
+describe("tasks_dispatch title mode (mt#6105)", () => {
+  let savedClaudeCode: string | undefined;
+
+  beforeEach(() => {
+    savedClaudeCode = process.env.CLAUDECODE;
+    process.env.CLAUDECODE = "1";
+  });
+
+  afterEach(() => {
+    if (savedClaudeCode === undefined) {
+      delete process.env.CLAUDECODE;
+    } else {
+      process.env.CLAUDECODE = savedClaudeCode;
+    }
+  });
+
+  function makeFixtures(failStart?: string) {
+    const taskService = new FakeTaskService({ idPrefix: "mt#" });
+    const sessionProvider = new FakeSessionProvider({ initialSessions: [] });
+    // Stands in for the git work only: the status rule is the one SessionService applies.
+    const startSession: DispatchSessionStarter = async ({ taskId }) => {
+      const task = await taskService.getTask(taskId);
+      const blocked = sessionStartBlockedReason(task?.status, task?.kind);
+      if (blocked) throw new Error(blocked);
+      if (failStart) throw new Error(failStart);
+      const sessionId = `session-for-${taskId}`;
+      await sessionProvider.addSession({
+        sessionId,
+        repoName: "minsky",
+        repoUrl: "https://github.com/edobry/minsky.git",
+        createdAt: new Date().toISOString(),
+        taskId,
+        status: SessionStatus.CREATED,
+      });
+      return { sessionId };
+    };
+    const { events, provider } = captureWorkspaceEvents();
+    const cmd = createTasksDispatchCommand(
+      () => provider,
+      async () => sessionProvider,
+      throwingDep as never, // no parentTaskId in these tests
+      () => taskService,
+      undefined,
+      startSession
+    );
+    const dispatch = (extra: Record<string, unknown> = {}) =>
+      cmd.execute({
+        title: "A task the dispatch creates",
+        instructions: "do the thing",
+        type: "implementation",
+        ...validPremise,
+        ...extra,
+      } as never) as Promise<Record<string, unknown>>;
+    // The spec writes the command makes, which the fake task service does not store.
+    const specWrites: string[] = [];
+    Object.assign(taskService, {
+      updateTask: async (taskId: string, updates: { spec?: string }) => {
+        if (updates.spec) specWrites.push(updates.spec);
+        return taskService.getTask(taskId);
+      },
+    });
+    return { taskService, sessionProvider, dispatch, specWrites, events, provider };
+  }
+
+  test("records one workspace that another conversation sees without a claim", async () => {
+    const { dispatch, events, sessionProvider, provider } = makeFixtures();
+    const actor = CLAUDE_CALLER;
+    const { success, taskId, sessionId } = await dispatch({ callerActorId: actor });
+    expect(success).toBe(true);
+    expect(events).toHaveLength(1);
+    const [startedEvent] = events;
+    if (!startedEvent || typeof sessionId !== "string" || typeof taskId !== "string") {
+      throw new Error("Expected the dispatch to return a workspace and record its start");
+    }
+
+    expect(events).toMatchObject([
+      {
+        eventType: "session.started",
+        actor,
+        relatedTaskId: taskId,
+        relatedSessionId: sessionId,
+        payload: { taskId, sessionId },
+      },
+    ]);
+    const peers = await peerActivityFor({
+      taskId,
+      callerActorId: "com.openai.codex:conv:b5984143-9714-4286-9f26-209ee58c2607",
+      resolveSources: peerSourcesFrom(() => provider),
+      sessionRecords: () => sessionProvider.listSessions(),
+    });
+    expect(peers?.unread).toBeUndefined();
+    expect(peers?.claims).toEqual([]);
+    expect(peers?.sessions).toEqual([
+      { actorId: actor, sessionId, startedAt: startedEvent.createdAt },
+    ]);
+  });
+
+  test("walks the new task to READY and returns a session and a prompt", async () => {
+    const { taskService, dispatch } = makeFixtures();
+
+    const result = await dispatch();
+
+    expect(result.success).toBe(true);
+    expect(result.mode).toBe("created");
+    expect(result.statusWalk).toEqual(["PLANNING", "READY"]);
+    expect(result.sessionId).toBe(`session-for-${result.taskId}`);
+    expect(result.prompt as string).toContain("do the thing");
+    expect((await taskService.listTasks()).length).toBe(1);
+  });
+
+  test("closes the new task and names it when the session cannot start", async () => {
+    const { taskService, dispatch, specWrites, events } = makeFixtures("clone failed");
+
+    const failure = await dispatch().then(
+      () => null,
+      (error: Error) => error
+    );
+
+    const [task] = await taskService.listTasks();
+    expect(task?.status).toBe(TASK_STATUS.CLOSED);
+    expect(events).toEqual([]);
+    expect(failure?.message).toContain("clone failed");
+    expect(failure?.message).toContain(`${task?.id} was created by this call and has been closed`);
+    expect(specWrites).toEqual(["do the thing\n\n## No worker was started\n\nclone failed\n"]);
+  });
+
+  test("names the session too when the failure comes after it started", async () => {
+    const { taskService, sessionProvider, dispatch, events } = makeFixtures();
+    const lookupFailed = async () => {
+      throw new ValidationError("no session directory");
+    };
+    Object.assign(sessionProvider, {
+      getSession: lookupFailed,
+      getSessionWorkdir: lookupFailed,
+    });
+
+    const failure = await dispatch().then(
+      () => null,
+      (error: Error) => error
+    );
+
+    const [task] = await taskService.listTasks();
+    expect(task?.status).toBe(TASK_STATUS.CLOSED);
+    expect(events).toHaveLength(1);
+    expect(failure).toBeInstanceOf(ValidationError);
+    expect(failure?.message).toContain(`Session session-for-${task?.id} had already been started`);
+  });
+
+  test("says so when the created task cannot be closed", async () => {
+    const { taskService, dispatch } = makeFixtures("clone failed");
+    const setStatus = taskService.setTaskStatus.bind(taskService);
+    Object.assign(taskService, {
+      setTaskStatus: async (taskId: string, status: string) => {
+        if (status === TASK_STATUS.CLOSED) throw new Error("database is down");
+        return setStatus(taskId, status);
+      },
+    });
+
+    await expect(dispatch()).rejects.toThrow(/could not be closed \(database is down\)/);
+
+    expect((await taskService.listTasks())[0]?.status).toBe(TASK_STATUS.READY);
+  });
+
+  test("refuses a prose scope before any task exists", async () => {
+    const { taskService, dispatch } = makeFixtures();
+
+    await expect(dispatch({ scope: "the files about dispatch" })).rejects.toThrow(ValidationError);
+
+    expect(await taskService.listTasks()).toEqual([]);
   });
 });

@@ -36,6 +36,9 @@
  *   ANY  /api/*                — 404 JSON for any unmatched /api route (mt#3111;
  *                               registered after every route module above, so it
  *                               only fires when nothing else matched — never the SPA)
+ *   GET /opened-in-app/:type/:id — the short page shown after an item page loaded
+ *                               in the Claude app on this Mac was opened in the
+ *                               Cockpit app instead (local-only, mt#5963)
  *   GET /assets/*             — static files from web/dist/assets
  *   GET /                     — serves web/dist/index.html
  *
@@ -66,14 +69,26 @@ import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
 import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
+import { createAntigravityReader } from "./conductor-antigravity-reading";
+import { readAntigravityUsage } from "../adapters/shared/commands/capacity-plans";
 import { liveCodexReading } from "./conductor-codex-reading";
 import {
   evaluateConductorAccess,
+  ANTIGRAVITY_READING_PATH,
   CONDUCTOR_CODEX_READING_PATH,
   CONDUCTOR_CLAUDE_READING_PATH,
+  CONDUCTOR_PACE_PATH,
+  CONDUCTOR_PRIORITIES_PATH,
   mountConductorClaudeReadingRoute,
 } from "./conductor-claude-reading";
+import { mountConductorPriorities, type AreaPrioritySources } from "./conductor-priorities";
+import { mountConductorPaceRoute, type ConductorPaceDeps } from "./conductor-pace";
 import type { AskRepository } from "@minsky/domain/ask/repository";
+import { getCachedPersistenceProvider } from "./db-providers";
+import {
+  createAnsweredAskSinks,
+  type AnsweredAskSinks,
+} from "../adapters/shared/commands/asks-answered-wake";
 import type { CredentialModuleOverride } from "./routes/credentials";
 import { mountHealthRoutes } from "./routes/health";
 import { mountTaskRoutes } from "./routes/tasks";
@@ -86,6 +101,8 @@ import type { ConversationRoutesOptions } from "./routes/conversations";
 import { mountConversationSearchRoutes } from "./routes/conversation-search";
 import type { ConversationSearchRouteOptions } from "./routes/conversation-search";
 import { mountChangesetRoutes } from "./routes/changesets";
+import { mountReviewerHistoryRoutes } from "./routes/reviewer-history";
+import { mountReviewerQueueRoutes } from "./routes/reviewer-queue";
 import { mountWorkPackageRoutes } from "./routes/work-packages";
 import { mountProjectRoutes, type ProjectRoutesOptions } from "./routes/projects";
 import { mountEventsRoutes } from "./routes/events";
@@ -99,6 +116,7 @@ import { mountSessionFilmRoutes } from "./routes/session-film";
 import { mountEmbeddingsRoutes } from "./routes/embeddings";
 import { mountSweepRoutes } from "./routes/sweeps";
 import { mountFollowUpRoutes } from "./routes/follow-ups";
+import { mountStandingGoalsRoutes } from "./routes/standing-goals";
 import { mountDrivenSessionRoutes } from "./routes/driven-sessions";
 import { mountEntityThreadRoutes } from "./routes/entity-threads";
 import { mountConversationRunStateRoutes } from "./routes/conversation-run-state";
@@ -130,6 +148,7 @@ import { createLazyDrizzleShareStore } from "./conversation-shares-store";
 import { assertScrubGate } from "@minsky/domain/transcripts/gource-exporter";
 import { cspMiddleware } from "./csp";
 import { mountAssetLinksRoute, type AndroidAppConfig } from "./routes/asset-links";
+import { mountOpenInApp, type OpenInAppOptions } from "./open-in-app";
 import { getConfiguration } from "@minsky/domain/configuration/index";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -154,12 +173,13 @@ function mountWebFiles(
   embedded: boolean
 ): void {
   const dir = path.join(webDistDir, folder);
-  if (!fs.existsSync(dir)) return;
   const prefix = `/${folder}`;
   if (!embedded) {
+    // Also when the folder is not there yet: a build can bring it in later.
     app.use(prefix, express.static(dir));
     return;
   }
+  if (!fs.existsSync(dir)) return;
   const files = new Map<string, string>();
   for (const name of fs.readdirSync(dir, { recursive: true, encoding: "utf8" })) {
     const file = path.join(dir, name);
@@ -337,6 +357,8 @@ export interface CockpitServerOptions {
    * the default PersistenceService (same pattern as attention.ts).
    */
   overrideAskRepository?: AskRepository;
+  /** A substitute repository has no live notification sinks unless explicitly provided. */
+  overrideAskAnswerSinks?: AnsweredAskSinks;
   /**
    * Override the SseBroker used by the /api/events endpoint (used in tests).
    * When absent, the route lazily initialises a real broker backed by a
@@ -498,7 +520,22 @@ export interface CockpitServerOptions {
    * state. Never set in production.
    */
   overrideConductorAssess?: () => Promise<ProviderAssessment>;
+  /** Test-only, together with a synthetic assessment. */
+  overrideConductorRefresh?: () => Promise<void>;
   overrideConductorCodex?: typeof liveCodexReading;
+  overrideConductorUsage?: typeof readAntigravityUsage;
+  /**
+   * Test-only: replaces the read behind `POST /api/conductor/pace` (mt#6285), so tests exercise
+   * the real route and its access rule without reading any local state. Never set in production.
+   */
+  overrideConductorPace?: ConductorPaceDeps["read"];
+  overrideAreaPriorities?: AreaPrioritySources;
+  /**
+   * Test-only: replaces the macOS `open` program and this machine's Tailscale
+   * addresses in `./open-in-app.ts` (mt#5963), so no test brings a window to the
+   * front. Never set in production.
+   */
+  overrideOpenInApp?: OpenInAppOptions;
 }
 
 /**
@@ -510,6 +547,9 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   if (opts.overrideWebDistDir?.trim() === "") {
     throw new Error("overrideWebDistDir must not be empty");
   }
+  const webDistDir = opts.overrideWebDistDir ?? WEB_DIST_DIR;
+  const indexHtml =
+    opts.overrideWebDistDir === undefined ? INDEX_HTML : path.join(webDistDir, "index.html");
   // Resolve the effective registry (builtins + any test-injected widgets).
   // The registry is the single source of truth for which widgets exist; a
   // registered widget's data endpoint is always served. There is no per-widget
@@ -521,6 +561,19 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   };
 
   const askRepoOverride = opts.overrideAskRepository ?? null;
+  // Share Cockpit's existing provider. Tests that replace the Ask repository must
+  // never open a real database to deliver a synthetic answer.
+  const answerSinks =
+    opts.overrideAskAnswerSinks ??
+    (askRepoOverride
+      ? undefined
+      : createAnsweredAskSinks(async () => {
+          const persistence = await getCachedPersistenceProvider();
+          if (!isSqlCapable(persistence)) throw new Error("Ask notification database unavailable");
+          return { has: (key) => key === "persistence", get: () => persistence };
+        }));
+  /** Requests that only the owner's Tailscale sign-in let through, not the daemon token. */
+  const admittedByOwnerSignIn = new WeakSet<object>();
   const sseBrokerOverride = opts.overrideSseBroker ?? null;
   const credModuleOverride = opts.overrideCredentialModule ?? null;
 
@@ -618,11 +671,10 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // tier. The Rung 2A WS channel (mt#2750) will REQUIRE the token. See
     // ./auth.ts.
     //
-    // Optional Tailscale Serve identity (mt#5618, default OFF): admits ONLY
-    // three exact POSTs from the configured owner login on the configured HTTPS
-    // Serve origin: `/api/asks/<id>/resolve`, and (mt#5628, read-only)
-    // `/api/conductor/claude-reading` and `/api/conductor/codex-reading` for host quota
-    // percentages. See ./tailscale-identity-approval.ts.
+    // Optional Tailscale Serve identity (mt#5618, default OFF) admits the configured
+    // owner on the configured HTTPS origin for ask resolution and the exact
+    // Conductor reads and area preference route listed below.
+    // See ./tailscale-identity-approval.ts.
     const identityPolicy = resolveTailscaleIdentityApproval(
       trustedHttpsOrigins,
       isLoopbackBind,
@@ -631,25 +683,45 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     app.locals[TAILSCALE_IDENTITY_LOCALS_KEY] = identityPolicy;
     const identityAuth = identityPolicy
       ? (req: express.Request): boolean => {
-          // The two Conductor readings are the only other exact routes the
-          // verified owner may POST. Each handler re-verifies the owner itself.
           const decision = evaluateTailscaleIdentityApproval(req, identityPolicy);
           if (decision.allowed) {
+            admittedByOwnerSignIn.add(req);
             log.info("[cockpit] ask resolution admitted via Tailscale Serve identity", {
               path: req.path,
             });
             return true;
           }
-          return [CONDUCTOR_CLAUDE_READING_PATH, CONDUCTOR_CODEX_READING_PATH].some(
-            (path) => evaluateTailscaleOwnerForPath(req, identityPolicy, path).allowed
-          );
+          // Every Conductor handler verifies the owner again before reading or saving.
+          return [
+            CONDUCTOR_CLAUDE_READING_PATH,
+            ANTIGRAVITY_READING_PATH,
+            CONDUCTOR_CODEX_READING_PATH,
+            CONDUCTOR_PACE_PATH,
+            CONDUCTOR_PRIORITIES_PATH,
+          ].some((path) => evaluateTailscaleOwnerForPath(req, identityPolicy, path).allowed);
         }
       : undefined;
     app.use(mutationAuthMiddleware(cockpitToken, trustedHttpsOrigins, identityAuth));
 
-    // Read-only Claude and Codex limits for the Conductor page (mt#5628). Mounted only
+    // Read-only provider limits for the Conductor page (mt#5628). Mounted only
     // behind the mutation auth above, never on a public deployment.
     if (!opts.isPublicDeployment) {
+      const readAntigravity = createAntigravityReader(
+        opts.overrideConductorUsage ?? readAntigravityUsage
+      );
+      app.post(ANTIGRAVITY_READING_PATH, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        if (!evaluateConductorAccess(req, { identityPolicy }, ANTIGRAVITY_READING_PATH).allowed) {
+          res.status(403).json({ status: "denied" });
+          return;
+        }
+        const reading = await readAntigravity();
+        if (!reading) {
+          res.status(503).json({ status: "unavailable" });
+          return;
+        }
+        res.json(reading);
+      });
       const readCodex = opts.overrideConductorCodex ?? liveCodexReading;
       app.post(CONDUCTOR_CODEX_READING_PATH, async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
@@ -664,7 +736,15 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
       });
       mountConductorClaudeReadingRoute(app, {
         identityPolicy,
-        ...(opts.overrideConductorAssess ? { assess: opts.overrideConductorAssess } : {}),
+        ...(opts.overrideConductorAssess
+          ? { assess: opts.overrideConductorAssess, requestRefresh: opts.overrideConductorRefresh }
+          : {}),
+      });
+      mountConductorPriorities(app, { identityPolicy }, opts.overrideAreaPriorities);
+      // The pace plan in force and the forecast, as one read for the same page (mt#6285).
+      mountConductorPaceRoute(app, {
+        identityPolicy,
+        ...(opts.overrideConductorPace ? { read: opts.overrideConductorPace } : {}),
       });
     }
   }
@@ -846,7 +926,11 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   // request — e.g. a static path vs. a `:param` at the same position). Each
   // domain's OWN internal ordering constraints (e.g. `/api/tasks/ids` before
   // `/api/tasks/:id`) are preserved inside that domain's mount function.
-  mountHealthRoutes(app, { serverDirname: __dirname, availableWidgets });
+  mountHealthRoutes(app, {
+    serverDirname: __dirname,
+    availableWidgets,
+    indexHtml: opts.dev ? null : indexHtml,
+  });
   mountTaskRoutes(app);
   mountAgentRoutes(app);
   mountAgentFocusRoutes(app, opts.overrideAgentFocus ?? {});
@@ -857,11 +941,21 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   mountConversationRoutes(app, opts.overrideConversationLiveTail ?? {});
   mountConversationSearchRoutes(app, opts.overrideConversationSearch ?? {});
   mountChangesetRoutes(app);
+  mountReviewerHistoryRoutes(app);
+  mountReviewerQueueRoutes(app);
   mountWorkPackageRoutes(app);
   mountProjectRoutes(app, opts.overrideProjectRoutes ?? {}); // mt#2418 — GET /api/projects (shell project selector)
   mountEventsRoutes(app, { sseBrokerOverride });
   mountActivityRoutes(app);
-  mountAskRoutes(app, { askRepoOverride });
+  mountAskRoutes(app, {
+    askRepoOverride,
+    answerSinks,
+    // The public deployment is reached only from elsewhere, behind its passkey.
+    answeredVia: (req) =>
+      opts.isPublicDeployment || admittedByOwnerSignIn.has(req)
+        ? "cockpit-remote"
+        : "cockpit-local",
+  });
   mountEngprodProposalRoutes(app); // mt#3331 — EngProd toil-miner proposal digest
   mountCredentialRoutes(app, { credModuleOverride });
   mountContextInspectorRoutes(app);
@@ -871,6 +965,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   mountEmbeddingsRoutes(app);
   mountSweepRoutes(app); // mt#2894 — GET /api/sweeps (per-sweep liveness registry)
   mountFollowUpRoutes(app); // mt#2322 — GET/POST /api/follow-ups (scheduled-follow-up primitive)
+  mountStandingGoalsRoutes(app); // mt#6195 — GET /api/standing-goals (main goals that stand still)
   mountMemoryRoutes(app); // mt#4766 — PATCH/POST/DELETE /api/memories/* (curation write path)
 
   // Rung 2A driven-session routes (mt#2750) — LOCAL DAEMON ONLY. Spawning a
@@ -883,6 +978,9 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // binary as the driven sessions above, so they carry the same
     // local-daemon-only constraint and share this guard.
     mountEntityThreadRoutes(app);
+    // mt#5963: stands in front of the item pages the SPA fallback serves below. It
+    // opens a window on this machine, so it has no place on a public host.
+    mountOpenInApp(app, opts.overrideOpenInApp);
   }
 
   /**
@@ -905,9 +1003,18 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
 
   if (!opts.dev) {
     const embedded = opts.overrideWebDistDir === undefined && getNativeAssetRoot() !== undefined;
-    const webDistDir = opts.overrideWebDistDir ?? WEB_DIST_DIR;
-    const indexHtml =
-      opts.overrideWebDistDir === undefined ? INDEX_HTML : path.join(webDistDir, "index.html");
+
+    // Vite copies the icon beside the index. Keep a missing icon out of the SPA fallback.
+    const icon = path.join(webDistDir, "favicon.svg");
+    app.get("/favicon.svg", (_req, res) => {
+      if (!fs.existsSync(icon)) {
+        res.status(404).json({ error: "Icon not found" });
+      } else if (embedded) {
+        res.type("image/svg+xml").send(fs.readFileSync(icon));
+      } else {
+        res.sendFile(icon);
+      }
+    });
 
     /** GET /assets/* — served from web/dist/assets */
     mountWebFiles(app, webDistDir, "assets", embedded);

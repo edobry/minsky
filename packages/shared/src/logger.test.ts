@@ -25,6 +25,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import * as winston from "winston";
+import { DEFAULT_TIMEOUT_MS } from "./constants";
 import {
   createLogger,
   getCliOutputLineCount,
@@ -55,6 +56,37 @@ describe("logger console silence under the test harness (mt#2975)", () => {
   const previousFlag = flagHolder[TEST_LOGGER_SILENCED_FLAG];
   afterEach(() => {
     flagHolder[TEST_LOGGER_SILENCED_FLAG] = previousFlag;
+  });
+
+  test("the preload silences the real logger without loading Winston for every test", () => {
+    // This file already uses real transports. Only a fresh process can observe setup alone.
+    const probe = `
+      const loaded = () => Object.hasOwn(require.cache, require.resolve("winston"));
+      const before = loaded();
+      const { createLogger, TEST_LOGGER_SILENCED_FLAG } = require("./logger.ts");
+      const logger = createLogger(${JSON.stringify(FULL_CONSOLE_CONFIG)});
+      // Setup writes its banner to stdout.
+      process.stderr.write(JSON.stringify({
+        before, after: loaded(), quiet: globalThis[TEST_LOGGER_SILENCED_FLAG],
+        structured: logger.isStructuredMode(),
+      }));
+    `;
+    const child = Bun.spawnSync(
+      [process.execPath, "--no-env-file", "--preload", "../../../tests/setup.ts", "-e", probe],
+      {
+        cwd: import.meta.dir,
+        env: { ...process.env, DEBUG: "", DEBUG_TESTS: "" },
+        timeout: DEFAULT_TIMEOUT_MS,
+        stderr: "pipe",
+      }
+    );
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    expect(JSON.parse(child.stderr.toString())).toEqual({
+      before: false,
+      after: true,
+      quiet: true,
+      structured: true,
+    });
   });
 
   test("marks every Console transport silent when the harness flag is set", () => {

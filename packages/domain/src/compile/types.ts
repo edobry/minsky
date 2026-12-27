@@ -7,8 +7,12 @@
 
 import type { MemoryLoadingMode } from "../configuration/schemas/memory";
 import type { SizeBudget } from "./size-budget";
+import type { SkippedSource } from "./run-checkout-compile";
 
 export interface MinskyTargetOptions {
+  /** Per-check map from successfully rendered source paths to the output paths used.
+   * The service supplies a fresh map to the dry run and its staleness comparison. */
+  renderedBySource?: Map<string, string>;
   /** Override output directory (default: target-specific) */
   outputPath?: string;
   /**
@@ -36,6 +40,8 @@ export interface MinskyTargetOptions {
   sizeBudget?: Partial<SizeBudget>;
 }
 
+export type { SkippedSource };
+
 export interface MinskyCompileResult {
   /** Target identifier */
   target: string;
@@ -60,6 +66,18 @@ export interface MinskyCompileResult {
    * that forgets to print them still gets `definitionsSkipped`.
    */
   skipReasons?: string[];
+  /**
+   * The sources that could not be read and were left out, each with why. Only a source that is
+   * broken: one that cannot be read, imported or validated, or that is ambiguous. Not a rule
+   * that a target did not select (`definitionsSkipped`), and not an agent a harness cannot
+   * express. Its output is not written. What becomes of an older output differs by kind: see
+   * `LEFT_OUT_CONSEQUENCE`. One unreadable rule keeps every file generated from rules as it was.
+   *
+   * `skipReasons` holds the same events as printed lines. This list is for a caller that has to
+   * act on them: the compile ends without an error, so the exit code does not say it.
+   * A run over several targets lists each source once.
+   */
+  skippedSources?: SkippedSource[];
   /**
    * Monolithic outputs this run REFUSED to write because they are the user's
    * own file, not Minsky's (mt#4986).
@@ -126,6 +144,10 @@ export interface MinskyCompileFsDeps {
    * grow an unused method just to keep satisfying this interface.
    */
   unlink?(path: string): Promise<void>;
+  /** Report a refused recovery or retirement alongside regular output refusals. */
+  reportDestinationSkip?(path: string, reason: string): void;
+  /** Codex only retires files under real directories, never through symbolic links. */
+  lstat?(path: string): Promise<{ isFile(): boolean; isDirectory(): boolean }>;
 }
 
 /**
@@ -145,6 +167,18 @@ export interface MinskyCompileTarget {
    * Default: false (the target exclusively owns its output directory).
    */
   sharedOutputDirectory?: boolean;
+
+  /**
+   * Files on disk that a compile would remove, which `--check` therefore reports as stale. For a
+   * target with a shared output directory, where no orphan detection runs. `expected` is what
+   * {@link listOutputFiles} returned.
+   */
+  listLeftoverFiles?(
+    expected: readonly string[],
+    options: MinskyTargetOptions,
+    workspacePath: string,
+    fsDeps: MinskyCompileFsDeps
+  ): Promise<string[]>;
 
   /** Returns the default output directory for this target. */
   defaultOutputPath(workspacePath: string): string;

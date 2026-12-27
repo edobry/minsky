@@ -29,7 +29,7 @@ function ordered(body: string, ...steps: string[]) {
 const commit = "session_commit";
 const plan = skill("plan-task");
 const implement = skill("implement-task");
-const repair = skill("fix-skipped-tests");
+const repair = skill("testing-guide");
 if (
   taskId &&
   plan &&

@@ -5,6 +5,7 @@
  * output, with and without per-value source annotations.
  */
 
+import { namesProviderKey } from "@minsky/domain/ai/provider-connection";
 import { TaskBackend } from "@minsky/domain/configuration/backend-detection";
 import {
   getBackendDisplayName,
@@ -58,7 +59,7 @@ export function formatResolvedConfigurationWithSources(
   const hasAuth =
     (r.credentials && Object.keys(r.credentials).length > 0) ||
     r.github?.token ||
-    (aiProviders && Object.keys(aiProviders).some((p: string) => aiProviders[p]?.apiKey));
+    (aiProviders && Object.keys(aiProviders).some((p: string) => namesProviderKey(aiProviders[p])));
 
   if (hasAuth) {
     output += "🔐 Authentication:\n";
@@ -76,7 +77,7 @@ export function formatResolvedConfigurationWithSources(
       for (const [provider, config] of Object.entries(aiProviders)) {
         if (config && typeof config === "object") {
           const providerConfig = config as Record<string, unknown>;
-          if (providerConfig.apiKey) {
+          if (namesProviderKey(providerConfig)) {
             configuredAI.push(provider);
             const source = getSourceAnnotation(`ai.providers.${provider}.apiKey`);
             if (source) {
@@ -136,7 +137,7 @@ export function formatResolvedConfigurationWithSources(
           const enabledSource = getSourceAnnotation(`ai.providers.${provider}.enabled`);
           details.push(`enabled: ${providerConfig.enabled ? "yes" : "no"}${enabledSource || ""}`);
         }
-        if (providerConfig.apiKey) {
+        if (namesProviderKey(providerConfig)) {
           details.push("authenticated");
         }
 
@@ -203,7 +204,8 @@ export function formatResolvedConfiguration(resolved: Record<string, unknown>): 
   const hasAuth =
     (r.credentials && Object.keys(r.credentials).length > 0) ||
     r.github?.token ||
-    (aiProvidersMap && Object.keys(aiProvidersMap).some((p: string) => aiProvidersMap[p]?.apiKey));
+    (aiProvidersMap &&
+      Object.keys(aiProvidersMap).some((p: string) => namesProviderKey(aiProvidersMap[p])));
 
   if (hasAuth) {
     output += "🔐 Authentication:\n";
@@ -219,7 +221,7 @@ export function formatResolvedConfiguration(resolved: Record<string, unknown>): 
       for (const [provider, config] of Object.entries(aiProvidersMap)) {
         if (config && typeof config === "object") {
           const providerConfig = config as Record<string, unknown>;
-          if (providerConfig.apiKey) {
+          if (namesProviderKey(providerConfig)) {
             configuredAI.push(provider);
           }
         }
@@ -271,7 +273,7 @@ export function formatResolvedConfiguration(resolved: Record<string, unknown>): 
         if (providerConfig.enabled !== undefined) {
           details.push(`enabled: ${providerConfig.enabled ? "yes" : "no"}`);
         }
-        if (providerConfig.apiKey) {
+        if (namesProviderKey(providerConfig)) {
           details.push("authenticated");
         }
 

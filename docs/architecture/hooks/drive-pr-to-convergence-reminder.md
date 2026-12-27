@@ -11,7 +11,7 @@ or a Chinese-wall reviewer subagent on webhook-miss) and explicitly
 forbidding deferral language ("ping me when done", "let me know when
 merged", "ready for your review/merge") as turn-closing. This is the
 structural escalation of two adjacent corpus rules — the
-`§User does not review PRs in the loop` rule and its "Slow-ask variant"
+`§User does not review PRs` rule and its "Slow-ask variant"
 sub-section — both of which failed memory-tier and corpus-tier
 enforcement.
 
@@ -21,12 +21,17 @@ the result-envelope shape (absent `tool_result`, a non-object envelope, a truthy
 
 **Decision:** `decidePrConvergenceReminder` in
 `packages/domain/src/detectors/pr-convergence-reminder.ts`, which also holds the reminder text
-itself. It takes `{ toolName, succeeded }` — plain values — so the reminder's content and the rule
+itself. It takes `{ toolName, succeeded, isWorker }` — plain values — so the reminder's content and the rule
 about when it fires can be tested without constructing a hook payload.
 
 **Behavior:**
 
 - Fires on PostToolUse for `mcp__minsky__session_pr_create` only.
+- A worker (the payload has `agent_id`, so `isWorker` is true) gets a different text: stop
+  here, report the pull request URL and head commit, do not wait for the review and do not
+  merge. The rest of this list is about the main agent's text, which also names
+  `/implement-task`'s `references/after-pr.md` and says to leave a silent pull request
+  unmerged and report it.
 - Inspects `tool_result.success`; emits the reminder when strictly `true`. The
   harness delivers the result as `tool_response` (for MCP tools, a content envelope
   with the JSON stringified inside) — `readInput`'s `normalizeToolResult` synthesizes
@@ -57,7 +62,7 @@ the hook exists to prevent.
 
 **Cross-references:**
 
-- `decision-defaults.mdc §User does not review PRs in the loop` — the
+- `decision-defaults.mdc §User does not review PRs` — the
   corpus rule this hook enforces, including the "Slow-ask variant"
   sub-section.
 - `feedback_drive_pr_to_convergence_dont_end_on_ping_me` — bridge memory

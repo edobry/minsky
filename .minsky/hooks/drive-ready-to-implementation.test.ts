@@ -237,6 +237,15 @@ describe("drive-ready-to-implementation hook (mt#3373)", () => {
       expect(reminder).toContain("Want me to go, or stop here?");
     });
 
+    test("makes an open reserved question the principal's without a reserving act", () => {
+      const flattened = reminder.replace(/\s+/g, " ");
+      expect(flattened).toContain(
+        "An open question that itself falls in a category is the principal's even without such an act, unless a wrong answer costs only a quick edit"
+      );
+      expect(flattened).toContain("humility.mdc §Stakes filter");
+      expect(flattened).toContain("counts neither way");
+    });
+
     test("names the confabulated halt rationales as invalid", () => {
       expect(reminder).toContain("implementation is a separate skill");
       expect(reminder).toContain("review the gate report");

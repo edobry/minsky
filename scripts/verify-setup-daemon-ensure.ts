@@ -18,6 +18,9 @@
  * rule: run EACH production branch, using a bounded invocation for the one with
  * side effects, rather than only the safe branch.
  *
+ * The daemon it starts gets a throwaway Postgres in Docker and nothing of this
+ * machine's configuration: setup accepts only a daemon that can serve a database.
+ *
  * ## Usage
  *
  *   bun scripts/verify-setup-daemon-ensure.ts
@@ -33,6 +36,7 @@ import {
   resolveSelfInvocation,
 } from "../src/mcp/setup/local-http-apply";
 import { ensureLocalDaemonForSetup } from "../src/mcp/setup/ensure-local-daemon-for-setup";
+import { startDetachedOnThrowawayDatabase } from "./lib/setup-daemon-fixture";
 
 /** A port nothing in this repo binds by default, kept off the 48765 contract. */
 const SCRATCH_PORT = 48799;
@@ -81,8 +85,14 @@ async function main(): Promise<void> {
   console.log(`spawn argv: ${spawnArgv.join(" ")}\n`);
 
   let spawnedOk = false;
+  const fixture = await startDetachedOnThrowawayDatabase("verify-setup-daemon");
+  const { deps } = fixture;
   try {
-    const cold = await ensureDaemonRunning(spawnArgv, { healthUrl: scratchHealth, attempts: 60 });
+    const cold = await ensureDaemonRunning(spawnArgv, {
+      healthUrl: scratchHealth,
+      attempts: 60,
+      deps,
+    });
     spawnedOk = cold.spawned;
     results.push(
       report(
@@ -100,7 +110,7 @@ async function main(): Promise<void> {
     );
 
     // ── Branch 2: the same call again — SC2's idempotence ──────────────────
-    const warm = await ensureDaemonRunning(spawnArgv, { healthUrl: scratchHealth });
+    const warm = await ensureDaemonRunning(spawnArgv, { healthUrl: scratchHealth, deps });
     results.push(
       report(
         "SC2 — a second call spawns nothing",
@@ -140,13 +150,24 @@ async function main(): Promise<void> {
       for (const pid of pids) spawnSync("kill", [pid]);
       console.log(`\ncleanup: killed ${pids.length} listener(s) on port ${SCRATCH_PORT}`);
     }
+    fixture.remove();
   }
 
   // ── Branch 3: the adapter against the REAL daemon, if one is running ──────
-  // Read-only by construction: a healthy daemon means `ensureDaemonRunning`
-  // returns before it would spawn anything.
+  // Read-only: a healthy daemon means `ensureDaemonRunning` returns before it
+  // would spawn anything, and one that is just restarting must not get a rival.
   if (await isServing(localDaemonHealthUrl())) {
-    const outcome = await ensureLocalDaemonForSetup(repoRoot);
+    const outcome = await ensureLocalDaemonForSetup(repoRoot, {
+      ensure: (argv, options) =>
+        ensureDaemonRunning(argv, {
+          ...options,
+          deps: {
+            spawnDetached: () => {
+              throw new Error("this check never starts a daemon on the live port");
+            },
+          },
+        }),
+    });
     results.push(
       report(
         "adapter against the live daemon: already-running, nothing spawned",

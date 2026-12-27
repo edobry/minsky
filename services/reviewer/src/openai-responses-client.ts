@@ -33,7 +33,11 @@ import {
   type SubscriptionTokenSource,
 } from "./openai-subscription-auth";
 import { SDK_DEFAULT_MAX_RETRIES, retryDelayMs, shouldRetryResponse } from "./openai-retry-policy";
-import { SubscriptionUsageLimitError } from "./subscription-limit-error";
+import {
+  OpenAIStreamError,
+  SubscriptionTokenError,
+  SubscriptionUsageLimitError,
+} from "./subscription-limit-error";
 
 type ChatCompletion = OpenAI.Chat.Completions.ChatCompletion;
 type ChatMessageParam = OpenAI.Chat.Completions.ChatCompletionMessageParam;
@@ -220,7 +224,7 @@ function failure(code: string | undefined, message: string | undefined): Error {
   if (code && USAGE_LIMIT_CODES.has(code)) {
     return new SubscriptionUsageLimitError(PROVIDER_LABEL, code, message);
   }
-  return new Error(`OpenAI Responses stream failed (${code ?? "unknown"}): ${message ?? ""}`);
+  return new OpenAIStreamError(code, message);
 }
 
 /**
@@ -428,9 +432,10 @@ export function createResponsesChatClient(
               outcome.kind === "connection" || shouldRetryResponse(outcome.status, outcome.headers);
             if (!retryable || attempt >= maxRetries || signal?.aborted) {
               if (outcome.kind === "connection") throw outcome.error;
-              throw new Error(
-                `OpenAI Responses request failed (HTTP ${outcome.status}): ${safeTruncate(outcome.text, ERROR_BODY_LIMIT, "head")}`
-              );
+              const message = `OpenAI Responses request failed (HTTP ${outcome.status}): ${safeTruncate(outcome.text, ERROR_BODY_LIMIT, "head")}`;
+              throw outcome.status === HTTP_UNAUTHORIZED
+                ? new SubscriptionTokenError(message)
+                : new Error(message);
             }
 
             const delayMs = retryDelayMs(

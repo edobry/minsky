@@ -1,5 +1,38 @@
 import { describe, expect, test } from "bun:test";
-import { describeDbTarget, minskyConfigDir, validateWebhookUrl } from "./local-start-lib";
+import {
+  describeDbTarget,
+  minskyConfigDir,
+  resolveRetriggerToken,
+  validateWebhookUrl,
+} from "./local-start-lib";
+
+describe("resolveRetriggerToken", () => {
+  const CONFIGURED = "configured-token";
+
+  test("hands mcp.auth.token to the reviewer under the retrigger name only", () => {
+    // MINSKY_MCP_AUTH_TOKEN would also switch on the adoption sweeper and other MCP features.
+    expect(resolveRetriggerToken({}, CONFIGURED).set).toEqual({
+      REVIEWER_RETRIGGER_TOKEN: CONFIGURED,
+    });
+  });
+
+  test("keeps a token that the environment already sets", () => {
+    const env = { REVIEWER_RETRIGGER_TOKEN: "from-env" };
+    expect(resolveRetriggerToken(env, CONFIGURED).set).toEqual({});
+  });
+
+  test("sets nothing when no token is configured", () => {
+    expect(resolveRetriggerToken({ REVIEWER_RETRIGGER_TOKEN: "" }, undefined).set).toEqual({});
+  });
+
+  test("the printed source never contains the token", () => {
+    const sources = [
+      resolveRetriggerToken({}, CONFIGURED),
+      resolveRetriggerToken({ REVIEWER_RETRIGGER_TOKEN: CONFIGURED }, CONFIGURED),
+    ].map((r) => r.source);
+    expect(sources.filter((source) => source.includes(CONFIGURED))).toEqual([]);
+  });
+});
 
 describe("describeDbTarget", () => {
   test("renders host:port/db and never the credentials", () => {

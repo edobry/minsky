@@ -23,7 +23,9 @@ import type { CompileCommandDeps, CompileCommandResult } from "./compile-command
 
 const MAIN = "/work/minsky";
 const SESSION = "/state/minsky/sessions/sess-1";
-const HOOK_SOURCE = "#!/usr/bin/env bun\nexport const run = () => null;\n";
+/** The line of the hook source that a compiled copy must still carry. */
+const HOOK_EXPORT = "export const run";
+const HOOK_SOURCE = `#!/usr/bin/env bun\n${HOOK_EXPORT} = () => null;\n`;
 
 /** A fake `MinskyCompileFsDeps` over a path → content map; writes land in `store`. */
 function makeFakeFs(initial: Record<string, string>): {
@@ -111,6 +113,8 @@ function compileOver(
   const deps: CompileCommandDeps = {
     runMinskyCompile: (options) => runMinskyCompile({ ...options, fsDeps: fs }),
     cwd: () => MAIN,
+    // The fake tree has no links: every path is its own real path.
+    realpath: (path) => path,
   };
   registerCompileCommands(
     {
@@ -134,7 +138,7 @@ describe("compile — session routing (mt#4394)", () => {
     const { store, fs } = twoWorkspaces();
     const result = await compileOver(fs)({ target: "claude-hooks" });
     expect(result.compiledWorkspace).toBe(MAIN);
-    expect(store[`${MAIN}/.claude/hooks/probe.ts`]).toContain("export const run");
+    expect(store[`${MAIN}/.claude/hooks/probe.ts`]).toContain(HOOK_EXPORT);
     expect(store[`${SESSION}/.claude/hooks/probe.ts`]).toBeUndefined();
   });
 
@@ -143,7 +147,7 @@ describe("compile — session routing (mt#4394)", () => {
     const mainBefore = { ...store };
     const result = await compileOver(fs, fakeContainer())({ task: "mt#1", target: "claude-hooks" });
     expect(result.compiledWorkspace).toBe(SESSION);
-    expect(store[`${SESSION}/.claude/hooks/probe.ts`]).toContain("export const run");
+    expect(store[`${SESSION}/.claude/hooks/probe.ts`]).toContain(HOOK_EXPORT);
     // Every main-tree entry is what it was, and main gained nothing.
     for (const [key, value] of Object.entries(mainBefore)) {
       if (key.startsWith(`${MAIN}/`)) expect(store[key]).toBe(value);
@@ -164,18 +168,48 @@ describe("compile — session routing (mt#4394)", () => {
     expect(store[`${SESSION}/.claude/hooks/probe.ts`]).toBeDefined();
   });
 
-  test("an explicit `workspace` wins over `task`", async () => {
+  // Updating test expectation: this test was "an explicit `workspace` wins over `task`" and
+  // expected `compiledWorkspace` to be MAIN. That precedence let a caller who named a session
+  // regenerate another tree, so beside a session the workspace is now a folder inside it.
+  test("a `workspace` outside the session named by `task` is refused, and nothing is compiled", async () => {
+    const { store, fs } = twoWorkspaces();
+    const before = { ...store };
+    await expect(
+      compileOver(fs, fakeContainer())({ workspace: MAIN, task: "mt#1", target: "claude-hooks" })
+    ).rejects.toThrow(/outside the session/);
+    expect(store).toEqual(before);
+  });
+
+  test("a relative `workspace` beside `task` compiles that folder of the SESSION, not of main", async () => {
+    const { store, fs } = makeFakeFs({
+      [`${MAIN}/nested/.minsky/hooks/probe.ts`]: HOOK_SOURCE,
+      [`${SESSION}/nested/.minsky/hooks/probe.ts`]: HOOK_SOURCE,
+    });
+    const result = await compileOver(
+      fs,
+      fakeContainer()
+    )({
+      workspace: "nested",
+      task: "mt#1",
+      target: "claude-hooks",
+    });
+    expect(result.compiledWorkspace).toBe(`${SESSION}/nested`);
+    expect(store[`${SESSION}/nested/.claude/hooks/probe.ts`]).toContain(HOOK_EXPORT);
+    expect(Object.keys(store).filter((k) => k.startsWith(`${MAIN}/nested/.claude/`))).toEqual([]);
+  });
+
+  test("a `workspace` without `task` is still compiled as given", async () => {
     const { store, fs } = twoWorkspaces();
     const result = await compileOver(
       fs,
       fakeContainer()
     )({
-      workspace: MAIN,
-      task: "mt#1",
+      workspace: SESSION,
       target: "claude-hooks",
     });
-    expect(result.compiledWorkspace).toBe(MAIN);
-    expect(store[`${SESSION}/.claude/hooks/probe.ts`]).toBeUndefined();
+    expect(result.compiledWorkspace).toBe(SESSION);
+    expect(store[`${SESSION}/.claude/hooks/probe.ts`]).toContain(HOOK_EXPORT);
+    expect(store[`${MAIN}/.claude/hooks/probe.ts`]).toBeUndefined();
   });
 
   test("AT2: `check` with routing reports drift for the SESSION's source-vs-output pair", async () => {

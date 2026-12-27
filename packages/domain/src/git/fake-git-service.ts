@@ -41,6 +41,7 @@
  * @see packages/domain/src/session/fake-session-provider.ts
  */
 
+import { assertGitCommand } from "./git-core-operations";
 import type {
   GitServiceInterface,
   CloneOptions,
@@ -57,16 +58,23 @@ import type {
   ConflictPrediction,
   BranchDivergenceAnalysis,
   EnhancedMergeResult,
+  SmartUpdateOptions,
   SmartUpdateResult,
 } from "./conflict-detection-types";
 import { ConflictType, ConflictSeverity } from "./conflict-detection-types";
 import type { PushWithConfirmationResult, PushWithConfirmationConfig } from "./push-operations";
 
 export class FakeGitService implements GitServiceInterface {
+  /** Distinct histories keep the merge source and the publication destination observable. */
+  static readonly destinationTip = "1".repeat(40);
+  static readonly originCommit = "2".repeat(40);
+  static readonly localCommit = "3".repeat(40);
   /** All commands passed to execInRepository, in order. */
   readonly recordedCommands: Array<{ workdir: string; command: string }> = [];
   /** All calls to push(), in order. */
   readonly pushedCalls: Array<PushOptions> = [];
+  /** The config of each push() call, in the same order. */
+  readonly pushConfigs: Array<PushWithConfirmationConfig | undefined> = [];
   /** All calls to popStash(), in order (repoPath values). */
   readonly popStashCalls: Array<string> = [];
   /**
@@ -136,6 +144,7 @@ export class FakeGitService implements GitServiceInterface {
   resetCallCount(): void {
     this.recordedCommands.length = 0;
     this.pushedCalls.length = 0;
+    this.pushConfigs.length = 0;
     this.popStashCalls.length = 0;
     this.commitCalls.length = 0;
   }
@@ -167,6 +176,8 @@ export class FakeGitService implements GitServiceInterface {
 
   async execInRepository(workdir: string, command: string): Promise<string> {
     this.recordedCommands.push({ workdir, command });
+    // As the real service does, so a command without `git` fails here too.
+    assertGitCommand(command);
 
     // Check user-configured errors first — they take priority over responses
     for (const { pattern, error } of this.errors) {
@@ -184,6 +195,11 @@ export class FakeGitService implements GitServiceInterface {
 
     // Default command-pattern responses (preserved from createMockGitService)
     if (command.includes("rev-list --left-right --count")) return "0\t0";
+    // Full upstream lookup succeeds with no configured upstream. A refname lookup
+    // lists the exact requested ref unless the test supplied another listing.
+    if (command.includes("for-each-ref --format='%(upstream)'")) return "";
+    const listing = command.match(/^git for-each-ref --format='%\(refname\)' '(refs\/.+)'$/);
+    if (listing) return listing[1] ?? "";
     // Upstream resolution: @{u} throws by default (no upstream configured), causing
     // the caller to fall back to the conventional origin/<branch> ref name.
     if (command.includes("@{u}")) {
@@ -205,6 +221,27 @@ export class FakeGitService implements GitServiceInterface {
       return this.branchExists ? "remote-ref-exists" : "";
     }
     if (command.includes("status --porcelain")) return "";
+    // A workspace update sees a single endpoint, a normal fetch mapping and a branch
+    // whose verified tracking tip agrees with the exact remote advertisement.
+    if (command.startsWith("git remote get-url --")) return "fixture-remote";
+    if (command.startsWith("git config --null --name-only --get-regexp ")) {
+      return "remote.origin.url\0";
+    }
+    if (command === "git config --get-all remote.origin.fetch") {
+      return "+refs/heads/*:refs/remotes/origin/*";
+    }
+    const tip = FakeGitService.destinationTip;
+    if (command.startsWith("git ls-remote --heads ")) {
+      return `${tip}\trefs/heads/${this.defaultBranch}`;
+    }
+    if (command.startsWith("git rev-parse --verify --end-of-options 'refs/heads/")) {
+      return FakeGitService.localCommit;
+    }
+    if (command === "git rev-parse HEAD") return "4".repeat(40);
+    if (command.startsWith("git rev-parse --verify --end-of-options 'refs/remotes/")) return tip;
+    // A branch with one commit of its own, whose content the base branch lacks.
+    if (command.includes("rev-list --count")) return "1";
+    if (command.includes("^{tree}")) return "branch-tree\nbase-tree";
     // No unmerged paths — the normal state of a tree (mt#4307). Without this the
     // catch-all below answers `git diff --diff-filter=U` with "mock git output",
     // which reads as one unmerged file named `mock git output` and makes every
@@ -258,7 +295,7 @@ export class FakeGitService implements GitServiceInterface {
   /**
    * `push()` — widened to `GitServiceInterface`'s post-mt#3205 contract
    * (`Promise<PushWithConfirmationResult>`, an optional `config` param).
-   * Default behavior is unchanged (`{workdir, pushed: true}`); scripted
+   * Default behavior is a push that landed; scripted
    * outcomes let a test model the confirmation-path shapes
    * (`pushUnconfirmed`/`pushConfirmedVia`/`pushTimedOut`) that a plain
    * `{pushed: true}` fake previously could never produce — those tests had
@@ -268,20 +305,21 @@ export class FakeGitService implements GitServiceInterface {
    */
   async push(
     options: PushOptions,
-    _config?: PushWithConfirmationConfig
+    config?: PushWithConfirmationConfig
   ): Promise<PushWithConfirmationResult> {
     this.pushedCalls.push(options);
+    this.pushConfigs.push(config);
     const scripted = this.pushOutcomeQueue.shift();
     if (scripted instanceof Error) {
       throw scripted;
     }
-    return { workdir: this.mockWorkdir, pushed: true, ...scripted };
+    return { workdir: this.mockWorkdir, pushed: true, pushState: "landed", ...scripted };
   }
 
   /**
    * Script push() outcomes consumed in order: an Error throws for that
    * call; a partial `PushWithConfirmationResult` is merged over the default
-   * `{workdir, pushed: true}` (e.g. `{pushed: false, pushUnconfirmed:
+   * landed push (e.g. `{pushed: false, pushState: "unknown", pushUnconfirmed:
    * true}`); `undefined` (or running off the end) returns the default.
    * Mirrors `setCommitErrors`/`setPopStashErrors`, extended to support
    * resolved-but-not-confirmed outcomes that aren't modeled as thrown
@@ -408,11 +446,15 @@ export class FakeGitService implements GitServiceInterface {
     _repoPath: string,
     _sessionBranch: string,
     _baseBranch: string,
-    _options?: { skipIfAlreadyMerged?: boolean; autoResolveConflicts?: boolean }
+    _options?: SmartUpdateOptions
   ): Promise<SmartUpdateResult> {
-    if (this.smartSessionUpdateOverride !== undefined) {
-      return this.smartSessionUpdateOverride;
-    }
-    return { workdir: this.mockWorkdir, updated: true, skipped: false };
+    return {
+      integrationCommit: FakeGitService.originCommit,
+      ...(this.smartSessionUpdateOverride ?? {
+        workdir: this.mockWorkdir,
+        updated: true,
+        skipped: false,
+      }),
+    };
   }
 }

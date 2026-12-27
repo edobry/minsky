@@ -17,7 +17,8 @@ import { describe, test, expect, afterEach, mock } from "bun:test";
 import { render, cleanup, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { InterceptorDetailPage } from "./InterceptorDetailPage";
+import { InterceptorDetail, InterceptorDetailPage } from "./InterceptorDetailPage";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import type { InterceptorEntry, InterceptorsPayload } from "../hooks/useInterceptors";
 import type { InterceptorDetailPayload } from "../hooks/useInterceptorAggregates";
 import type { InterceptorAggregateRow } from "@minsky/domain/guard-events/aggregates";
@@ -27,8 +28,18 @@ const originalFetch = global.fetch;
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   global.fetch = originalFetch;
 });
+
+/**
+ * Lets the requests under way be answered and the page draw the answers. The clock stays where
+ * it is, so no retry comes due here.
+ */
+async function settle(client: QueryClient): Promise<void> {
+  for (let turn = 0; turn < 50 && client.isFetching() > 0; turn++) await passTime(0);
+  await passTime(0);
+}
 
 function entry(overrides: Partial<InterceptorEntry> = {}): InterceptorEntry {
   return {
@@ -421,5 +432,103 @@ describe("InterceptorDetailPage — install provenance (mt#4229)", () => {
       expect(screen.getByTestId("interceptor-install-pending")).toBeTruthy();
     });
     expect(screen.queryByTestId("interceptor-install-unresolved")).toBeNull();
+  });
+});
+
+describe("InterceptorDetailPage — figures missing with the snapshot (mt#6058)", () => {
+  const MISSING = "interceptor-detail-figures-missing";
+
+  test("says that figures are missing", async () => {
+    renderDetail(detailPayload({ snapshotComputedAt: null }));
+
+    await waitFor(() => expect(screen.getByTestId(MISSING)).toBeTruthy());
+    const text = screen.getByTestId(MISSING).textContent ?? "";
+    expect(text).toContain("Override counts, calibration and error streaks");
+  });
+
+  test("says nothing of the kind when the snapshot is there", async () => {
+    renderDetail(detailPayload());
+
+    await waitFor(() => expect(screen.getByTestId("interceptor-detail-sources")).toBeTruthy());
+    expect(screen.queryByTestId(MISSING)).toBeNull();
+  });
+
+  // The note is on the page from the first answer to the third: two retry periods, about 20 ms on
+  // the real clock. `waitFor` sees a state that short only when the DOM reports the change, and
+  // happy-dom stops reporting after a garbage collection (it holds the observer's callback by a
+  // weak reference). What is left is a look every 50 ms, which misses the note (mt#6208). Here
+  // the test moves the clock, so each state lasts until the next step.
+  test("asks again until it has them, then stops", async () => {
+    const RETRY_MS = 10;
+    startFakeClock();
+    let asked = 0;
+    global.fetch = mock(async (input: unknown) => {
+      const url = String(input);
+      const payload = url.includes("interceptor-aggregates")
+        ? detailPayload(++asked < 3 ? { snapshotComputedAt: null } : {})
+        : catalog();
+      return new Response(JSON.stringify({ state: "ok", payload }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <InterceptorDetail name={GUARD} missingRetryMs={RETRY_MS} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    await settle(client);
+    expect(asked).toBe(1);
+    expect(screen.getByTestId(MISSING)).toBeTruthy();
+
+    // The second answer equals the first. The page must ask a third time all the same.
+    await passTime(RETRY_MS);
+    await settle(client);
+    expect(asked).toBe(2);
+    expect(screen.getByTestId(MISSING)).toBeTruthy();
+
+    await passTime(RETRY_MS);
+    await settle(client);
+    expect(asked).toBe(3);
+    expect(screen.queryByTestId(MISSING)).toBeNull();
+    expect(screen.getByTestId("interceptor-detail-sources")).toBeTruthy();
+
+    await passTime(100 * RETRY_MS);
+    await settle(client);
+    expect(asked).toBe(3);
+  });
+
+  test("asks again after the request itself fails, and says figures are missing", async () => {
+    let down = true;
+    global.fetch = mock(async (input: unknown) => {
+      const aggregates = String(input).includes("interceptor-aggregates");
+      const body =
+        aggregates && down
+          ? { state: "degraded", reason: "database unavailable" }
+          : { state: "ok", payload: aggregates ? detailPayload() : catalog() };
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <InterceptorDetail name={GUARD} missingRetryMs={10} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => expect(screen.getByTestId(MISSING)).toBeTruthy());
+    down = false;
+    await waitFor(() => expect(screen.getByTestId("interceptor-detail-sources")).toBeTruthy());
+    expect(screen.queryByTestId(MISSING)).toBeNull();
   });
 });

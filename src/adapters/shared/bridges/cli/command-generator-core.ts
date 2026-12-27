@@ -19,6 +19,7 @@ import {
   type CommandCustomizationManager,
 } from "./command-customization-manager";
 import { type ParameterProcessor } from "./parameter-processor";
+import { redactParserErrors } from "./parser-error-redaction";
 import { type CommandResultFormatter, type ResultRenderOptions } from "./result-formatter";
 import { guardProjectSetup } from "@minsky/domain/configuration/guard";
 
@@ -42,6 +43,22 @@ export interface CommandGeneratorDependencies {
   resultFormatter: CommandResultFormatter;
   /** Callback to retrieve the DI container at action time. Injected by the CLI composition root. */
   getContainer?: () => import("@minsky/domain/composition/types").AppContainerInterface | undefined;
+}
+
+/** The lint command returns findings normally. Preserve any earlier failure from the CLI. */
+export function shouldSetFailureExitCode(
+  commandId: string,
+  result: unknown,
+  current: typeof process.exitCode
+): boolean {
+  if (current !== undefined && current !== 0 && current !== "0") return false;
+  return (
+    commandId === "validate.lint" &&
+    typeof result === "object" &&
+    result !== null &&
+    "status" in result &&
+    result.status === "fail"
+  );
 }
 
 /**
@@ -75,6 +92,7 @@ export class CommandGeneratorCore {
     // Create the basic command
     const command = new Command(commandDef.name).description(commandDef.description);
     log.debug(`command created: ${command.name()}`);
+    redactParserErrors(command);
 
     // Configure command based on options
     this.configureCommand(command, options);
@@ -188,6 +206,9 @@ export class CommandGeneratorCore {
         this.handleCommandOutput(result, commandDef, options, context, {
           commandEmittedOutput,
         });
+        if (shouldSetFailureExitCode(commandDef.id, result, process.exitCode)) {
+          process.exitCode = 1;
+        }
       } catch (error) {
         // Handle any errors using the CLI error handler
         handleCliError(error);

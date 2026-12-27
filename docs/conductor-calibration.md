@@ -58,7 +58,9 @@ a standalone 80% rule might have during warmup or gaps.
 
 ## Plan changes split every series
 
-Codex readings may carry the plan the provider reported. Calibration (`quota-v1`), burst
+Readings may carry the plan of the account: a Codex rate-limit line names it, and a Claude reading
+gets it from the sign-in check, which records `ultra` (the `max_20x` tier) or `other` (any tier
+that is not mapped). Calibration (`quota-v1`), burst
 evidence (`burst-v1`) and the conditional replay all treat a plan change as a boundary that
 a reset time alone does not mark, so a forecast is never fitted, and a prediction never scored,
 across two known plans, even when the scheduled reset is unchanged.
@@ -73,8 +75,11 @@ across two known plans, even when the scheduled reset is unchanged.
 - **No inferred change time.** Readings between the last observation of one plan and the first
   of the next fall in an unresolved gap segment that belongs to neither plan and is replayed on
   its own. A plan that returns after another starts a new segment; the earlier run is not reused.
-- **Reporting.** A group for a known plan carries `planType`. Unlabeled, gap and legacy series
-  keep the existing group shape. Conditional replay counts accounts, not segments.
+- **A tier that is not mapped.** `other` is a change from any named plan, and a change back starts
+  a new segment. Successive `other` readings are one segment, so an account that stays on such a
+  tier is still forecast; a change between two unmapped tiers is not seen.
+- **Reporting.** A group for a known plan carries `planType`. Unlabeled, gap, `other` and legacy
+  series keep the existing group shape. Conditional replay counts accounts, not segments.
 
 The split removes history and never adds any, so a series with no plan evidence is evaluated
 exactly as before.

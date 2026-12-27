@@ -7,6 +7,8 @@
  * by an agent harness or Minsky's own agent loop.
  */
 
+import { markPrompt } from "@minsky/shared/prompt-watermark";
+
 export type TaskPromptType = "decompose" | "estimate" | "analyze";
 
 export interface TaskContext {
@@ -119,13 +121,11 @@ mcp__minsky__tasks_deps_add(task: "<later-task>", dependsOn: "<earlier-task>")
 - Each subtask should be testable — include success criteria in the spec
 - Consider: what can be parallelized? What must be sequential?
 - If the task spec is vague, note what needs clarification before decomposing
-- For reference, find similar completed tasks: \`mcp__minsky__tasks_similar(taskId: "${ctx.taskId}")\`
-
-${TASK_PROMPT_WATERMARK}`;
+- For reference, find similar completed tasks: \`mcp__minsky__tasks_similar(taskId: "${ctx.taskId}")\``;
 
   return {
     context: ctx,
-    prompt,
+    prompt: markPrompt(prompt, "task"),
     suggestedModel: "opus",
     promptType: "decompose",
   };
@@ -159,13 +159,11 @@ Rate on this scale:
 - How similar is this to the reference tasks listed above?
 ${ctx.children.length > 0 ? `- This task has ${ctx.children.length} subtask(s) — estimate the remaining work, not the total.` : ""}
 
-Provide your estimate with a brief rationale.
-
-${TASK_PROMPT_WATERMARK}`;
+Provide your estimate with a brief rationale.`;
 
   return {
     context: ctx,
-    prompt,
+    prompt: markPrompt(prompt, "task"),
     suggestedModel: "sonnet",
     promptType: "estimate",
   };
@@ -205,13 +203,11 @@ Analyze this task for completeness, readiness, and potential issues.
 4. **Scope** — Is the task appropriately sized? Should it be decomposed?
 5. **Risk** — What could go wrong? Are there edge cases the spec doesn't address?
 
-Provide your analysis with specific findings and recommendations.
-
-${TASK_PROMPT_WATERMARK}`;
+Provide your analysis with specific findings and recommendations.`;
 
   return {
     context: ctx,
-    prompt,
+    prompt: markPrompt(prompt, "task"),
     suggestedModel: "sonnet",
     promptType: "analyze",
   };

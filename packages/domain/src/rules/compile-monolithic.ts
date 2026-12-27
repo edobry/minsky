@@ -35,7 +35,7 @@ export interface CompileResult {
  */
 const DEFAULT_AGENTS_MD_SECTIONS: Record<string, string[]> = {
   "Build & Test": ["bun_over_node", "tests"],
-  "Code Style": ["comments", "constants-management", "ensure-ascii-code-symbols"],
+  "Code Style": ["comments", "constants-management"],
   Architecture: ["domain-oriented-modules", "architecture"],
   Testing: ["testing-standards", "test-infrastructure", "testing-boundaries"],
   "Minsky Workflow": ["minsky-workflow", "minsky-workflow-orchestrator"],

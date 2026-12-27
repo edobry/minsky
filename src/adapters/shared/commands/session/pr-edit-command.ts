@@ -17,7 +17,7 @@ import {
 } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import { type SessionCommandDependencies, type LazySessionDeps } from "./types";
-import { resolveMcpWorkingDirectory } from "./pr-shared-helpers";
+import { assertTaskNamesOneSession, resolveMcpWorkingDirectory } from "./pr-shared-helpers";
 import { sessionPrEditCommandParams } from "./session-parameters";
 import { sessionPrEdit } from "@minsky/domain/session/commands/pr-subcommands";
 import { composeConventionalTitle } from "./pr-conventional-title";
@@ -124,6 +124,9 @@ export async function executeSessionPrEdit(
       'At least one field must be provided to update the PR:\n  --title <text>       Update PR title\n  --body <text>        Update PR body text\n  --body-path <path>   Update PR body from file\n\nExample:\n  minsky session pr edit --title "feat: Updated feature"\n  minsky session pr edit --body-path process/tasks/189/pr.md'
     );
   }
+
+  // Outside the `try` below, so the refusal keeps its own message.
+  await assertTaskNamesOneSession(deps, params);
 
   try {
     const workingDirectory = await resolveMcpWorkingDirectory(deps, params, context);

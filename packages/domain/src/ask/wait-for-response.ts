@@ -39,6 +39,7 @@ import {
 } from "../errors/index";
 import { log } from "@minsky/shared/logger";
 import { clamp } from "../utils/clamp";
+import { ENDED_FOR_RESTART, pauseOrRestart } from "../utils/server-restart";
 import type { Ask, AskState } from "./types";
 import { isTerminal } from "./state-machine";
 import type { AskRepository } from "./repository";
@@ -48,6 +49,10 @@ import type { AskRepository } from "./repository";
  * Both carry the `response` field per the `Ask.response` contract in types.ts.
  */
 const RESPONSE_BEARING_STATES: ReadonlySet<AskState> = new Set<AskState>(["responded", "closed"]);
+
+export function isResponseBearing(state: AskState): boolean {
+  return RESPONSE_BEARING_STATES.has(state);
+}
 
 /**
  * Best-effort invocation of {@link AskWaitForResponseDependencies.onProgress}
@@ -125,6 +130,8 @@ export interface AskWaitForResponseTerminal {
 export interface AskWaitForResponseTimeout {
   resolved: false;
   terminal: false;
+  /** Set when the wait ended early because its server restarts (mt#6021). The time is not up. */
+  notFinished?: string;
   /** The pre-response state at the final poll (detected/classified/routed/suspended). */
   lastState: AskState;
   elapsedMs: number;
@@ -188,7 +195,7 @@ export async function askWaitForResponse(
       }
       lastState = ask.state;
 
-      if (RESPONSE_BEARING_STATES.has(ask.state)) {
+      if (isResponseBearing(ask.state)) {
         if (!ask.response) {
           // Defensive: the contract says responded/closed carry a response.
           // A missing response on these states is a data-integrity issue —
@@ -236,7 +243,16 @@ export async function askWaitForResponse(
         deps.onProgress,
         `ask ${params.id}: ${ask.state} (poll ${pollCount}, ${Math.round(remaining / 1000)}s remaining)`
       );
-      await sleep(sleepMs);
+      if (await pauseOrRestart(sleepMs, sleep)) {
+        return {
+          resolved: false,
+          terminal: false,
+          ...ENDED_FOR_RESTART,
+          lastState,
+          elapsedMs: now() - start,
+          pollCount,
+        };
+      }
     }
   } catch (error) {
     if (error instanceof ResourceNotFoundError || error instanceof MinskyError) {

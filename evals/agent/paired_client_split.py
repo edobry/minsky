@@ -6,7 +6,7 @@ the trusted user, so this subclass changes only what stops worker content from b
  1. Bun gets an explicit empty config, also for the children of a hook: a denying hook starts a second Bun process.
  2. A hook's working directory must be the literal task path, not a link that resolves to it.
  3. The typecheck hooks see only paths inside the task tree. For a path elsewhere they would use the nearest
-    tsconfig.json and run that folder's node_modules/.bin/tsgo as us. In the tree, node_modules is a mount we own.
+    tsconfig.json and run that folder's local TypeScript compiler as us. In the tree, node_modules is a mount we own.
  4. Their state files name folders to compile. We create them before every run and refuse any we did not create.
     In the container they are also out of reach: the trusted container has a private /tmp.
  5. A connection is served only when its socket belongs to the worker.

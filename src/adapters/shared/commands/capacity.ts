@@ -15,23 +15,34 @@
 import { z } from "zod";
 import { CommandCategory, sharedCommandRegistry } from "../command-registry";
 import type { SharedCommandRegistry } from "../command-registry";
+import { readCodexLimits } from "@minsky/domain/capacity/codex-client";
+import { liveAccountDeps } from "@minsky/domain/capacity/live-account";
+import type { CodexClient } from "@minsky/domain/capacity/codex-quota";
 import { collectCapacityLive, defaultCapacityStateDir } from "@minsky/domain/capacity/live";
 import { createFileResetLedger, type ResetLedger } from "@minsky/domain/capacity/reset-ledger";
 import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
 import {
   assessProviderCapacity,
+  ClaudeVersionProbeError,
   parseClaudeVersion,
   type CallerTrust,
 } from "@minsky/domain/capacity/provider-assessment";
 import { resetDemandSchema, resetEvidenceSchema } from "@minsky/domain/capacity/reset-offers";
+import {
+  fileResetOfferLookup,
+  withStoredResetOffers,
+} from "@minsky/domain/capacity/reset-offer-assessment";
+import type { ResetOfferLookup } from "@minsky/domain/capacity/reset-offer-reading";
 import { refreshLedgerSchema } from "@minsky/domain/capacity/refresh-ledger";
 import type { RefreshPolicyState } from "@minsky/domain/capacity/refresh-eligibility";
 import { diagnosisOf, parseDiagnosticLog } from "@minsky/domain/capacity/refresh-diagnostic";
+import { statSync } from "node:fs";
+import { readMarkerOutcome, type MarkerRead } from "../../../commands/ops/conductor-marker";
 import {
-  enrollment,
-  readMarkerOutcome,
-  type MarkerRead,
-} from "../../../commands/ops/conductor-marker";
+  pinsMatch,
+  verifiedClaudeVersion,
+  type ClaudeVersionEvidence,
+} from "./claude-version-evidence";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
 
 export const CAPACITY_ASSESS_COMMAND_ID = "capacity.assess";
@@ -41,6 +52,7 @@ const CLAUDE_VERSION_MAX_BYTES = 256;
 type Env = Readonly<Record<string, string | undefined>>;
 
 export interface CapacityCommandDeps {
+  readonly codexClient?: CodexClient;
   readonly env: () => Env;
   readonly transports: () => ReadonlySet<McpServerTransport>;
   readonly claudeVersion: () => Promise<string | null>;
@@ -103,21 +115,6 @@ export function parseRefreshPolicy(
   }
 }
 
-function pinsMatch(ops: MarkerRead, pin: readonly string[]): boolean {
-  if (ops.kind !== "ok") return false;
-  try {
-    const parsed = enrollment.safeParse(JSON.parse(ops.raw));
-    return (
-      parsed.success &&
-      "pin" in parsed.data &&
-      JSON.stringify(parsed.data.pin) === JSON.stringify(pin)
-    );
-  } catch {
-    // intentional-swallow: an unparseable enrollment is unverified, never enrolled.
-    return false;
-  }
-}
-
 /** A missing ledger is not enrolled; one that is present but unsafe to read is unreadable. */
 export function refreshPolicyOf(
   read: MarkerRead,
@@ -140,11 +137,16 @@ export function resolveCallerTrust(
   return { kind: "untrusted" };
 }
 
-export type VersionCommandRunner = () => Promise<{ exitCode: number | null; stdout: string }>;
+export type VersionCommandRunner = () => Promise<{
+  exitCode: number | null;
+  stdout: string;
+  failure?: "timeout" | "interrupted";
+}>;
 
 export interface VersionProcess {
   readonly stdout: ReadableStream<Uint8Array>;
   readonly exited: Promise<number>;
+  readonly signalCode?: string | null;
   kill(): void;
 }
 
@@ -184,7 +186,10 @@ async function readBounded(
     stdout += decoder.decode(value, { stream: true });
   }
   stdout += decoder.decode();
-  return { exitCode: await proc.exited, stdout };
+  const exitCode = await proc.exited;
+  // A native kill can win the race with the JS deadline. A signal alone cannot say why.
+  if (proc.signalCode) return { ...NO_VERSION, failure: "interrupted" };
+  return { exitCode, stdout };
 }
 
 /**
@@ -209,8 +214,8 @@ export function createVersionRunner(
     let handle: unknown;
     const expired = new Promise<VersionOutput>((resolve) => {
       handle = deadline.set(() => {
+        resolve({ ...NO_VERSION, failure: "timeout" });
         stop();
-        resolve(NO_VERSION);
       }, deadline.ms);
     });
     try {
@@ -232,19 +237,52 @@ const runClaudeVersion = createVersionRunner(() =>
   })
 );
 
+const liveVersionEvidence: ClaudeVersionEvidence = {
+  executable: () => Bun.which("claude"),
+  stat: (path) => statSync(path),
+  uid: () => process.getuid?.(),
+  marker: readMarkerOutcome,
+  now: () => Date.now(),
+};
+
+export function readVerifiedClaudeVersion(): string | null {
+  return verifiedClaudeVersion(liveVersionEvidence);
+}
+
 export async function readClaudeVersion(
+  run: VersionCommandRunner = runClaudeVersion,
+  // An injected runner has its own environment and must not consult this Mac's files.
+  evidence: ClaudeVersionEvidence | undefined = run === runClaudeVersion
+    ? liveVersionEvidence
+    : undefined
+): Promise<string | null> {
+  const verified = evidence ? verifiedClaudeVersion(evidence) : null;
+  return verified ?? probeClaudeVersion(run);
+}
+
+/** Only the result from the actual executable can outlive an enrollment change. */
+export async function probeClaudeVersion(
   run: VersionCommandRunner = runClaudeVersion
 ): Promise<string | null> {
+  let output: VersionOutput;
   try {
-    const { exitCode, stdout } = await run();
-    return exitCode === 0 ? parseClaudeVersion(stdout) : null;
+    output = await run();
   } catch {
     // intentional-swallow: an absent or failing CLI means the version is unknown
     return null;
   }
+  if (output.failure === "timeout") throw new ClaudeVersionProbeError("version-timeout");
+  if (output.failure === "interrupted") throw new ClaudeVersionProbeError("version-interrupted");
+  return output.exitCode === 0 ? parseClaudeVersion(output.stdout) : null;
+}
+
+export function liveCodexClient(): CodexClient {
+  const { readCodexMeta, deadlineMs } = liveAccountDeps();
+  return { read: readCodexLimits, readMeta: readCodexMeta, deadlineMs };
 }
 
 const liveDeps = (): CapacityCommandDeps => ({
+  codexClient: liveCodexClient(),
   env: () => process.env,
   transports: () => processMcpTransports.transports(),
   claudeVersion: () => readClaudeVersion(),
@@ -285,8 +323,9 @@ const capacityAssessParams = {
       "Operator-supplied, time-limited Fable reset-offer evidence (JSON): recordedAt, scope " +
       '("model:fable"), weeklyResetAt, scopedResetAt, accountBinding (copy from a prior ' +
       "assessment), usedPercentAtRecording, offers (null = unknown, [] = known zero), terms and " +
-      "optional confirmedUsed. Reported as operator-supplied, never live; " +
-      "no supported automatic inventory source is verified.",
+      "optional confirmedUsed. Reported as operator-supplied, never live. The reading of the " +
+      "usage page that capacity reset-offers stored is reported beside it as resetOffers, " +
+      "with its age.",
     required: false,
   },
   resetDemand: {
@@ -300,7 +339,12 @@ const capacityAssessParams = {
 
 export function registerCapacityCommands(
   registry: SharedCommandRegistry = sharedCommandRegistry,
-  buildDeps: () => CapacityCommandDeps = liveDeps
+  buildDeps: () => CapacityCommandDeps = liveDeps,
+  // This machine's stored reading of unused limit resets is read only beside the live
+  // dependencies: a caller that injects its own gets none unless it passes one.
+  resetOffers: ResetOfferLookup | undefined = buildDeps === liveDeps
+    ? fileResetOfferLookup(defaultCapacityStateDir())
+    : undefined
 ): void {
   registry.registerCommand({
     id: CAPACITY_ASSESS_COMMAND_ID,
@@ -315,7 +359,7 @@ export function registerCapacityCommands(
     async execute(params, context) {
       const deps = buildDeps();
       const caller = resolveCallerTrust(context.interface, deps.transports(), deps.env());
-      return assessProviderCapacity(
+      const assessment = await assessProviderCapacity(
         {
           provider: params.provider,
           ...(params.model === undefined ? {} : { model: params.model }),
@@ -327,11 +371,13 @@ export function registerCapacityCommands(
           caller,
           claudeVersion: deps.claudeVersion,
           collect: deps.collect,
+          ...(deps.codexClient ? { codexClient: deps.codexClient } : {}),
           ...(deps.refreshPolicy === undefined ? {} : { refreshPolicy: deps.refreshPolicy }),
           now: deps.now,
           ...(deps.resetLedger === undefined ? {} : { resetLedger: deps.resetLedger }),
         }
       );
+      return withStoredResetOffers(assessment, resetOffers, deps.now());
     },
   });
 }

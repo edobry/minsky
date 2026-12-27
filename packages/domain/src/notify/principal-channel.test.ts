@@ -18,6 +18,7 @@ import {
   isPulumiConfigKeySet,
   markTelegramChannelTopicDead,
   notifyPrincipal,
+  readPlainPulumiValue,
   resolvePrincipalChannel,
   TELEGRAM_CHAT_ID_PULUMI_KEY,
   type PrincipalChannelDeps,
@@ -258,6 +259,44 @@ describe("resolvePrincipalChannel — read failure vs absence (mt#3608)", () => 
   });
 });
 
+describe("a Pulumi read that is cut off at its deadline", () => {
+  const cutOff = () => Promise.reject(new Error("pulumi did not finish in time"));
+  const readChatId = (run: () => Promise<never>) => () =>
+    readPlainPulumiValue(TELEGRAM_CHAT_ID_PULUMI_KEY, "/repo/infra", run);
+
+  test("of either half is a failure to ask again about, never an absence", async () => {
+    const halves: Partial<PrincipalChannelDeps>[] = [
+      { readPulumiToken: cutOff, readPulumiPlain: async () => "999" },
+      { readPulumiToken: async () => "tok", readPulumiPlain: readChatId(cutOff) },
+    ];
+    for (const half of halves) {
+      const result = await resolvePrincipalChannel(deps(half));
+      expect(result).toMatchObject({ configured: false, transient: true });
+    }
+  });
+
+  test("of the chat id is not followed by a second read", async () => {
+    let runs = 0;
+    const counted = () => {
+      runs++;
+      return cutOff();
+    };
+    await expect(readChatId(counted)()).rejects.toThrow("did not finish in time");
+    expect(runs).toBe(1);
+  });
+});
+
+test("a chat id that is not set is an absence, told by the list of keys", async () => {
+  const read = (keys: object) =>
+    readPlainPulumiValue(TELEGRAM_CHAT_ID_PULUMI_KEY, "/repo/infra", async (_dir, args) =>
+      args[0] === "get"
+        ? { exitCode: 255, stdout: "", stderr: "no\n" }
+        : { exitCode: 0, stdout: JSON.stringify(keys), stderr: "" }
+    );
+  expect(await read({ "other:key": {} })).toBeNull();
+  await expect(read({ [`infra:${TELEGRAM_CHAT_ID_PULUMI_KEY}`]: {} })).rejects.toThrow(/^no$/);
+});
+
 describe("notifyPrincipal", () => {
   const configured = (fetchFn: PrincipalChannelDeps["fetchFn"]): PrincipalChannelDeps =>
     deps({
@@ -296,6 +335,23 @@ describe("notifyPrincipal", () => {
       }),
     });
     expect(sent["text"]).toBe("mt#3228\n\nPR is up");
+  });
+
+  test("only a silent message carries the field that turns the sound off", async () => {
+    const bodies: string[] = [];
+    const channel = configured(async (_url, init) => {
+      bodies.push(String(init?.body));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }));
+    });
+    await notifyPrincipal({ message: "hi", deps: channel });
+    await notifyPrincipal({ message: "hi", silent: false, deps: channel });
+    await notifyPrincipal({ message: "hi", silent: true, deps: channel });
+    const plain = { chat_id: "999", text: "hi", disable_web_page_preview: true };
+    expect(bodies).toEqual([
+      JSON.stringify(plain),
+      JSON.stringify(plain),
+      JSON.stringify({ ...plain, disable_notification: true }),
+    ]);
   });
 
   test("reports not-configured rather than throwing on a bare machine", async () => {

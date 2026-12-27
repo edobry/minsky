@@ -5,6 +5,10 @@
 // advisory-text authoring standard (`.minsky/rules/guard-feedback-authoring.mdc`)
 // against each guard's REAL rendered output.
 //
+// Before this check, 14 of 26 registrations understated their size
+// (`inject-dispatch-watchdog` declared 450 against a measured 1668), and the merged budget
+// inherited it: it bound on ordinary turns and silently dropped lower-priority reminders.
+//
 // Why this has to run the canaries rather than read the source: a guard's
 // feedback is assembled at runtime from a template plus matched evidence, so the
 // only honest measurement is what `run()` actually produces. Reading string
@@ -287,6 +291,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
       [
         "ask-routing-deferral-detector",
         "block-bulk-process-kill",
+        "block-live-cluster-deletion",
         "block-secret-file-read",
         // mt#4002: the five calibration-first guards now produce measurable text
         // through `renderProbe`. Before that they were absent from this receipt
@@ -313,6 +318,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "inject-git-state",
         "inject-memory-capture",
         "inject-prod-state",
+        "inject-turn-starter",
         "knowledge-acquisition-detector",
         "mcp-daemon-staleness-detector",
         "negative-existence-claim-detector",
@@ -325,6 +331,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "operator-deferral-detector",
         "pre-narration-detector",
         "require-duplicate-check-record",
+        "retrospective-completeness-detector",
         "retrospective-trigger-scanner",
         "secret-request-in-chat-detector",
         "silent-stretch-detector",
@@ -332,9 +339,11 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "spec-criterion-claim-detector",
         "substrate-bypass-detector",
         "turn-end-bare-ref-scan",
+        "turn-end-own-work-check",
         "turn-end-retro-scan",
         "turn-end-unescalated-incident-scan",
         "turn-end-untaken-action-scan",
+        "turn-end-unwaited-ask-check",
         "turn-end-unwalked-task-scan",
         "wall-of-text-detector",
         // mt#2264. Present here while `INJECTION_ENABLED` is false, because
@@ -417,6 +426,8 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   // Fixed body plus at most six PIDs (`pids.slice(0, 6)` then `…`) — the cap is
   // in `buildDenialReason`, so the message cannot grow with the kill's size.
   "block-bulk-process-kill": "capped",
+  // Fixed body around one command segment cut at 160 characters.
+  "block-live-cluster-deletion": "capped",
   "block-secret-file-read": "fixed",
   // The five calibration-first guards, newly visible to this receipt (mt#4002).
   // Until `renderProbe` existed they rendered nothing measurable, so none of
@@ -431,6 +442,8 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   // owed before any INJECTION_ENABLED flip, and the registration says so too.
   "cross-turn-hedge-detector": RENDER_PROBE_SAMPLE,
   "knowledge-acquisition-detector": RENDER_PROBE_SAMPLE, // researchTools joined, uncapped
+  "turn-end-own-work-check": "capped", // at most 3 tasks, titles and question clipped
+  "turn-end-unwaited-ask-check": "capped", // at most 5 asks (MAX_NAMED_ASKS), fixed-length commands
   "operator-deferral-detector": "capped", // <=3 matches x 240-char contexts
   "operator-deferral-ask-surface": "capped", // same module, same renderer
   "operator-deferral-artifact-surface-pr": "capped", // same module, same renderer
@@ -482,6 +495,7 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   "inject-git-state": "fixed",
   "inject-memory-capture": "capped", // MAX_DESCRIBED_CAPTURES x MAX_DESCRIBED_TOOL_CALLS (mt#3997)
   "inject-prod-state": "fixed",
+  "inject-turn-starter": "fixed",
   "mcp-daemon-staleness-detector": "capped", // MAX_PATHS_LISTED
   "memory-search": "capped", // bounded by its own token budget
   // mt#3918: the CLAIM axis is bounded (NEGATIVE_EXISTENCE_PATTERNS.length) and
@@ -495,6 +509,8 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   // axes are genuinely bounded, so `renderWorstCase` is a proved ceiling.
   "pre-narration-detector": "capped", // one line per category, phrase at 200
   "require-duplicate-check-record": "fixed",
+  // Nine part names at most, and one file path cut to MAX_REF_CHARS.
+  "retrospective-completeness-detector": "capped",
   "retrospective-trigger-scanner": "capped", // cappedEvidenceLines x3 (mt#3705)
   // One line per matched pattern PER SURFACE, and neither the match count nor
   // the surface count is capped — a turn with many matching sentences exceeds

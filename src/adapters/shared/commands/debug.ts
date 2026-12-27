@@ -9,6 +9,7 @@
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory, defineCommand } from "../command-registry";
 import { log } from "@minsky/shared/logger";
+import { readProcessPriority, reportPriority } from "@minsky/shared/process-priority";
 import { DisconnectTracker } from "../../../mcp/disconnect-tracker";
 import { SubagentDispatchTracker } from "../../../mcp/subagent-dispatch-tracker";
 import { GuardHealthTracker } from "../../../mcp/guard-health-tracker";
@@ -199,6 +200,8 @@ export function registerDebugCommands(): void {
         const { getAskStateCounts } = await import("@minsky/domain/ask/state-counts-provider");
         const askStateCounts = await getAskStateCounts();
 
+        const priority = await readProcessPriority();
+
         // Return formatted system information
         return {
           runtime: {
@@ -209,6 +212,13 @@ export function registerDebugCommands(): void {
             arch,
             uptime,
           },
+          /**
+           * Whether macOS runs the commands this process starts slower than
+           * normal programs (mt#5965). `state: "low"` explains slow commits and
+           * time-outs that look like a busy machine. Null when not known, which
+           * includes every other system.
+           */
+          priority: priority ? reportPriority(priority) : null,
           memory: {
             rss: formatBytes(memory.rss),
             heapTotal: formatBytes(memory.heapTotal),

@@ -21,6 +21,7 @@ import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, afterEach } from "bun:test";
 import { render, screen, cleanup } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 import { ConversationView } from "./ConversationView";
 import { DISPATCH_BRIEF_ORIGIN } from "../lib/turn-origin";
 import type {
@@ -32,7 +33,9 @@ function renderCV(snapshot: SessionContextSnapshot) {
   const client = createTestQueryClient();
   return render(
     <QueryClientProvider client={client}>
-      <ConversationView snapshot={snapshot} />
+      <MemoryRouter>
+        <ConversationView snapshot={snapshot} />
+      </MemoryRouter>
     </QueryClientProvider>
   );
 }
@@ -101,6 +104,16 @@ function windowedTail(opts: { withHeadBlock: boolean }): SessionContextSnapshot 
 
 describe("ConversationView — pinned dispatch brief (mt#4909)", () => {
   afterEach(cleanup);
+
+  test("a brief without a stamp links to the call that launched it (mt#5792)", () => {
+    const snapshot = windowedTail({ withHeadBlock: false });
+    const launch = { parentAgentSessionId: "parent-chat", parentToolUseId: "toolu_launch" };
+    renderCV({ ...snapshot, headBlock: { ...briefBlock(), workerLaunch: launch } });
+
+    const link = screen.getByText(/dispatched from this call/);
+    expect(link.getAttribute("href")).toContain("/conversation/parent-chat?");
+    expect(link.getAttribute("href")).toContain("toolu_launch");
+  });
 
   test("a head block renders the brief at first paint, with no interaction", () => {
     renderCV(windowedTail({ withHeadBlock: true }));

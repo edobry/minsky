@@ -24,10 +24,15 @@ import {
   MAX_RIBBON_WIDTH_PX,
 } from "./SessionFilm";
 import { SessionFilmError } from "../../lib/session-film-client";
+import { startFakeClock, stopFakeClock } from "../../test-utils/fake-clock";
 
 const CONVERSATION_ID = "12345678-1234-1234-1234-123456789012";
 
 let originalFetch: typeof globalThis.fetch;
+
+// Rendering the stage and scrolling a ribbon of 120 rows can take a second of work on a busy machine,
+// and `waitFor` gives up after one second. The fake clock counts that second in steps of its polling.
+beforeEach(startFakeClock);
 
 beforeEach(() => {
   originalFetch = globalThis.fetch;
@@ -38,6 +43,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   globalThis.fetch = originalFetch;
 });
 

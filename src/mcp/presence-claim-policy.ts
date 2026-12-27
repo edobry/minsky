@@ -39,9 +39,9 @@ export function isTaskCreateTool(toolName: string): boolean {
 /**
  * The one rule for a boolean sent as text (mt#5783): exactly `"true"` or
  * `"false"` reads as that boolean, and anything else comes back unchanged. A
- * client holding a stale tool definition sends booleans this way. The MCP
- * bridge converts with this too, so the policy and the call that actually runs
- * agree.
+ * client holding a stale tool definition sends booleans this way.
+ * `CommandMapper.addCommand` converts with this too, for every tool, so the
+ * policy and the call that runs agree.
  */
 export function readBooleanText(value: unknown): unknown {
   if (value === "true") return true;

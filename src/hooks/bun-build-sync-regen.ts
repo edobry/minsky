@@ -1,18 +1,14 @@
 /**
- * bun-build invocation sync: Dockerfile auto-regen + package.json check
- * (mt#3091).
+ * bun-build invocation sync: Dockerfile auto-regen + check (mt#3091).
  *
  * Extracted from `pre-commit.ts` (which is over the max-lines ceiling) as a
  * sibling module — the same split `claude-hooks-compile-regen.ts` (mt#2977)
  * uses. `pre-commit.ts`'s `runDockerfileBunBuildRegen` / `runBunBuildSyncCheck`
  * are thin wrappers that inject their `this`-bound git runner + logger.
  *
- * Two steps, two shapes, for the reason spelled out in
- * `scripts/check-bun-build-sync.ts`'s header: the Dockerfile's `bun build`
- * line is a comment-delimited block that can be safely regenerated in place
- * (same auto-fix-and-restage shape as the Dockerfile workspace-COPY step,
- * mt#2621); package.json's `scripts.build` is a flat JSON string that isn't,
- * so it's a blocking check instead.
+ * Two steps: the Dockerfile's `bun build` line is regenerated in place (same
+ * auto-fix-and-restage shape as the Dockerfile workspace-COPY step, mt#2621),
+ * and a blocking check catches a bug in that.
  */
 import type { HookResult } from "./pre-commit";
 
@@ -114,12 +110,8 @@ export async function regenerateDockerfileBunBuild(deps: BunBuildSyncDeps): Prom
 }
 
 /**
- * Block the commit if package.json's `scripts.build` (or, as a
- * defense-in-depth backstop, the Dockerfile's generated block) diverges
- * from `scripts/cli-entry.ts`'s canonical `bunBuildCommand()`. Does NOT
- * auto-fix — see `scripts/check-bun-build-sync.ts`'s header for why
- * package.json's build script isn't safely auto-rewritable the way the
- * Dockerfile block is.
+ * Block the commit if the Dockerfile's generated block diverges from
+ * `scripts/cli-entry.ts`'s canonical `bunBuildCommand()`.
  */
 export async function checkBunBuildSync(deps: BunBuildSyncDeps): Promise<HookResult> {
   const { projectRoot, logLine, exec } = deps;

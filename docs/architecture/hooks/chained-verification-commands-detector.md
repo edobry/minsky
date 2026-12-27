@@ -4,10 +4,10 @@
 > rationale for this observer. The compiled rule corpus carries only a terse index entry; this
 > file is the durable detail.
 
-Flags a `Bash` / `session_exec` command string that chains **two or more verification commands**,
+Flags a shell command string that chains **two or more verification commands**,
 which makes a non-zero exit unattributable to any one of them.
 
-- **Event:** `PreToolUse` on `Bash` and `mcp__minsky__session_exec`
+- **Event:** `PreToolUse` on every tool that runs a shell command (`SHELL_COMMAND_TOOL_NAMES`)
 - **Enforcement:** calibration-first — records, never denies.
 - **Override:** `MINSKY_SKIP_CHAINED_VERIFICATION_SCAN=1`
 - **Source:** `.minsky/hooks/chained-verification-commands-detector.ts`

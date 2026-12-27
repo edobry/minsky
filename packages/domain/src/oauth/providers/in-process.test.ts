@@ -19,12 +19,14 @@
  *   4. refresh-token rotation issues new pair and marks old token replaced
  *   5. non-PKCE authorize attempt rejected (plain rejected, missing challenge rejected)
  *   6. RFC 8707 audience binding enforced via validateToken
+ *   7. Overlapping sign-ins on two addresses, each over HTTP from consent to refresh
  */
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from "bun:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { createHash } from "crypto";
+import express from "express";
 import {
   oauthClientsTable,
   oauthAuthorizationCodesTable,
@@ -147,6 +149,8 @@ if (RUN) {
 // ---------------------------------------------------------------------------
 
 const FULL_SCOPES = "openid mcp offline_access";
+const AUTHORIZATION_CODE = "authorization_code";
+const DISCOVERY_PATH = "/.well-known/oauth-authorization-server";
 
 // ---------------------------------------------------------------------------
 // Helper factories
@@ -194,6 +198,120 @@ function mockRes() {
   } as unknown as import("express").Response;
 }
 
+/** Serve the provider on the paths that `mcp start --http` mounts it on. */
+async function serveProvider(provider: InProcessOAuthProvider) {
+  const app = express();
+  app.set("trust proxy", 1);
+  app.use(express.json());
+  app.get("/.well-known/oauth-protected-resource", async (req, res) => {
+    res.json(await provider.protectedResourceMetadata(req));
+  });
+  app.get(DISCOVERY_PATH, async (req, res) => {
+    res.json(await provider.discoveryMetadata(req));
+  });
+  app.get("/oauth/authorize", (req, res) => provider.authorize(req, res));
+  app.post("/oauth/token", (req, res) => provider.token(req, res));
+  app.all(/^\/(interaction|auth)\/[^/]+/, (req, res) => provider.forwardInteraction(req, res));
+
+  const server = await new Promise<import("http").Server>((resolve) => {
+    const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No port was assigned");
+  return {
+    port: address.port,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+/** One browser that reaches the server on `origin`, through a proxy in front of it. */
+class Browser {
+  private readonly cookies = new Map<string, { path: string; pair: string }>();
+
+  constructor(
+    private readonly port: number,
+    readonly origin: string
+  ) {}
+
+  /** Request `url` without following a redirect. A form is sent as a POST. */
+  async open(url: string, form?: Record<string, string>): Promise<Response> {
+    const { origin, pathname, search, protocol, host } = new URL(url, this.origin);
+    if (origin !== this.origin) throw new Error(`Sent from ${this.origin} to ${origin}`);
+    const cookies = [...this.cookies.values()].filter(({ path }) => pathname.startsWith(path));
+    const response = await fetch(`http://127.0.0.1:${this.port}${pathname}${search}`, {
+      method: form ? "POST" : "GET",
+      body: form && new URLSearchParams(form),
+      redirect: "manual",
+      headers: {
+        "X-Forwarded-Proto": protocol.replace(":", ""),
+        "X-Forwarded-Host": host,
+        Cookie: cookies.map(({ pair }) => pair).join("; "),
+      },
+    });
+    for (const line of response.headers.getSetCookie()) {
+      const [pair = ""] = line.split(";");
+      const path = /path=([^;]+)/i.exec(line)?.[1] ?? "/";
+      this.cookies.set(`${pair.split("=")[0]} ${path}`, { path, pair });
+    }
+    return response;
+  }
+
+  /** Request `url` and return where it redirects to. */
+  async redirect(url: string, form?: Record<string, string>): Promise<string> {
+    const response = await this.open(url, form);
+    const location = response.headers.get("location");
+    if (!location) throw new Error(`${url} answered ${response.status}: ${await response.text()}`);
+    return location;
+  }
+
+  async json(url: string, form?: Record<string, string>): Promise<Record<string, unknown>> {
+    return (await (await this.open(url, form)).json()) as Record<string, unknown>;
+  }
+}
+
+/** A whole sign-in, from discovery to tokens. It stops after every step, so two can overlap. */
+async function* signIn(browser: Browser, clientId: string, redirectUri: string) {
+  const { resource } = await browser.json("/.well-known/oauth-protected-resource");
+  const { issuer } = await browser.json(DISCOVERY_PATH);
+  yield;
+
+  const verifier = sha256(`verifier for ${browser.origin}`);
+  const request = new URLSearchParams({
+    response_type: "code",
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    scope: FULL_SCOPES,
+    prompt: "consent",
+    resource: String(resource),
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256",
+  });
+  let next = await browser.redirect(`/oauth/authorize?${request}`);
+  yield;
+
+  const answers: Record<string, string>[] = [
+    { prompt: "login", login: "someone" },
+    { prompt: "consent" },
+  ];
+  for (const answer of answers) {
+    const resume = await browser.redirect(next, answer);
+    yield;
+    next = await browser.redirect(resume);
+    yield;
+  }
+
+  const returned = new URL(next).searchParams;
+  const tokens = await browser.json("/oauth/token", {
+    grant_type: AUTHORIZATION_CODE,
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    code: returned.get("code") ?? "",
+    code_verifier: verifier,
+    resource: String(resource),
+  });
+  return { discovered: issuer, resource, iss: returned.get("iss"), tokens };
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -212,7 +330,7 @@ describe("InProcessOAuthProvider integration", () => {
         const provider = makeProvider();
         const result = await provider.registerClient({
           redirect_uris: [callback],
-          grant_types: ["authorization_code", "refresh_token"],
+          grant_types: [AUTHORIZATION_CODE, "refresh_token"],
           client_name: clientName,
           ...(method ? { token_endpoint_auth_method: method } : {}),
         });
@@ -560,7 +678,7 @@ describe("InProcessOAuthProvider integration", () => {
     expect(metadata.token_endpoint).toBeTruthy();
     expect(metadata.response_types_supported).toContain("code");
     expect(metadata.code_challenge_methods_supported).toEqual(["S256"]);
-    expect(metadata.grant_types_supported).toContain("authorization_code");
+    expect(metadata.grant_types_supported).toContain(AUTHORIZATION_CODE);
     expect(metadata.grant_types_supported).toContain("refresh_token");
   });
 
@@ -574,6 +692,60 @@ describe("InProcessOAuthProvider integration", () => {
     expect(metadata.resource).toBeTruthy();
     expect(metadata.authorization_servers).toContain("https://mcp.example.com");
     expect(metadata.bearer_methods_supported).toContain("header");
+  });
+
+  // -------------------------------------------------------------------------
+  // Test 11: overlapping sign-ins on two addresses (mt#5866)
+  // -------------------------------------------------------------------------
+  testIf(RUN)("two overlapping sign-ins each keep the issuer of their own address", async () => {
+    const provider = new InProcessOAuthProvider({ db: getDb() });
+    const { client_id: clientId } = await provider.registerClient({ redirect_uris: [callback] });
+    const { port, close } = await serveProvider(provider);
+    try {
+      const browsers = ["https://one.example.com", "http://127.0.0.1"].map(
+        (origin) => new Browser(port, origin)
+      );
+      const stranger = new Browser(port, "https://stranger.example.com");
+      const running = browsers.map((browser) => signIn(browser, clientId, callback));
+
+      // Step by step in turn, with someone on a third address in between.
+      const results: Awaited<ReturnType<(typeof running)[number]["next"]>>[] = [];
+      do {
+        for (const [index, flow] of running.entries()) {
+          if (!results[index]?.done) results[index] = await flow.next();
+          await stranger.open(DISCOVERY_PATH);
+        }
+      } while (results.some(({ done }) => !done));
+
+      for (const [index, browser] of browsers.entries()) {
+        const { origin } = browser;
+        const result = results[index]?.value;
+        if (!result) throw new Error(`The sign-in on ${origin} did not finish`);
+        expect(result).toMatchObject({
+          discovered: origin,
+          iss: origin,
+          resource: `${origin}/mcp`,
+          tokens: { access_token: expect.any(String), refresh_token: expect.any(String) },
+        });
+
+        const refreshed = await browser.json("/oauth/token", {
+          grant_type: "refresh_token",
+          client_id: clientId,
+          refresh_token: String(result.tokens.refresh_token),
+          resource: `${origin}/mcp`,
+        });
+        for (const token of [result.tokens.access_token, refreshed.access_token]) {
+          expect(await provider.validateToken(String(token))).toMatchObject({ valid: true });
+          const [row] = await getDb()
+            .select()
+            .from(oauthAccessTokensTable)
+            .where(eq(oauthAccessTokensTable.tokenHash, sha256(String(token))));
+          expect(row?.payload).toMatchObject({ aud: `${origin}/mcp` });
+        }
+      }
+    } finally {
+      await close();
+    }
   });
 });
 

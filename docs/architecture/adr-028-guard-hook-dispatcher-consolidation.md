@@ -244,8 +244,8 @@ today's implicit "first hook's denial fires first" ordering (documented ad hoc i
 `block-subagent-bypass-merge.ts`'s comments), now made an **explicit, declared property of the
 registry's guard order** rather than an accident of `settings.json` array position. For
 injection-capable events (`UserPromptSubmit`, `PostToolUse`), the dispatcher **concatenates**
-every matched guard's `additionalContext` fragment (registry order, one guard's output per
-paragraph) into a single consolidated `HookOutput`.
+every matched guard's `additionalContext` fragment (by the registration's `contextPriority`, then
+registry order; one guard's output per paragraph) into a single consolidated `HookOutput`.
 
 **`updatedInput`, a third output shape.** The two rules above cover two output shapes. Claude
 Code's PreToolUse contract carries a third: `hookSpecificOutput.updatedInput`, which REPLACES the tool's arguments
@@ -454,7 +454,7 @@ default-deny**, not a reflexive (a):
 - **Default (no grant): deny.** A `PreToolUse` guard on `mcp__minsky__session_pr_merge`
   (structurally identical in shape to `block-subagent-bypass-merge.ts`) denies when
   `agent_id` is present AND no live capability grant matches. This preserves the _already-
-  documented_ policy (`/implement-task` §9 "Subagent carve-out": subagents stop at PR
+  documented_ policy (`/implement-task` §8 "Subagent carve-out": subagents stop at PR
   creation; the main agent drives convergence) as a **structural** guarantee instead of an
   instruction-only one — closing the exact gap the 2 of 6 observed failures exposed.
 - **Escape valve: an explicit, TTL-bound capability grant.** A lightweight MCP tool call
@@ -643,9 +643,8 @@ itself.
   The harness ships three named scenarios (`--list`): `override-deny-precedence` (a guard's audit
   line must not void a later guard's deny, per D1's stdout rule), `updated-input-first-wins` (two
   guards rewriting the tool's arguments: the first in registry order wins and the later rewrite is
-  discarded with a named audit line), and `agent-dispatch-stamp` (the real `record-agent-dispatch`
-  guard, run through the real dispatcher, emits `updatedInput` whose prompt carries a parseable
-  stamp). It is NOT the same need as a unit test: `dispatcher.test.ts`
+  discarded with a named audit line), and `agent-dispatch-unchanged` (the real `record-agent-dispatch`
+  guard, run through the real dispatcher, records a launch without rewriting or denying it). It is NOT the same need as a unit test: `dispatcher.test.ts`
   injects `recordFireLogFn` and `resolveDispatchContextFn`, so it never exercises the real writer
   or the real context resolution — which is why end-to-end verification otherwise reaches for the
   live dispatcher.

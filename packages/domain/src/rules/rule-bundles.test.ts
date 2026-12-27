@@ -130,10 +130,27 @@ describe("lint checks", () => {
   });
 });
 
-describe("a bundle with no check", () => {
-  test("says none exists, for both clients", () => {
+describe("the database bundle's lint checks", () => {
+  const on = Object.fromEntries(
+    FILE_KINDS.map((kind) => [
+      kind,
+      {
+        rules: {
+          "custom/no-db-call-in-loop": [2],
+          "custom/no-unguarded-bulk-upsert": [2],
+        },
+      },
+    ])
+  ) as unknown as LintConfigs;
+
+  test("cover part of the rule even when switched on, and say what they miss", () => {
     for (const client of ["claude", "codex"] as const) {
-      expect(states(BATCH, { client, claudeSettings: [GUARDED] })).toEqual(["none exists"]);
+      const { checks } = status(BATCH, { client, lintConfigs: on });
+      expect(checks.map((c) => [c.entry, c.state])).toEqual([
+        ["db-call-in-loop", "partial"],
+        ["unguarded-bulk-upsert", "partial"],
+      ]);
+      for (const check of checks) expect(check.misses.join()).toContain("scripts/");
     }
   });
 });

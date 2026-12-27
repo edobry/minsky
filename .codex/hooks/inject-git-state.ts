@@ -306,6 +306,8 @@ export function buildGitStateSnapshot(
   const statusResult = execWithPath(["git", "status", "--porcelain=v1"], {
     cwd,
     timeout: gitTimeoutMs,
+    // Read by column: a trim would turn a first line ` M file` into a staged one.
+    rawStdout: true,
   });
   if (statusResult.exitCode === 0 && !statusResult.timedOut) {
     const parsed = parsePorcelainStatus(statusResult.stdout);

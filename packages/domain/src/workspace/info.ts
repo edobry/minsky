@@ -8,7 +8,7 @@
 
 import { existsSync } from "fs";
 import { join, resolve, sep, relative, isAbsolute } from "path";
-import { parse } from "yaml";
+import { parseYamlText } from "../configuration/parse-config-text";
 import { readFileSync } from "fs";
 import { getSessionsDir } from "@minsky/shared/paths";
 import { log } from "@minsky/shared/logger";
@@ -116,7 +116,7 @@ function readBackendsFromConfig(
 } {
   try {
     const content = read(configPath, "utf8");
-    const parsed = parse(content) as Record<string, unknown> | null;
+    const parsed = parseYamlText(content) as Record<string, unknown> | null;
     if (!parsed || typeof parsed !== "object") {
       return {};
     }

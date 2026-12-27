@@ -12,10 +12,10 @@
  * them (scripts/find-related-tests.ts) and run ONLY those, well under the
  * 60-90s bypass-risk threshold.
  *
- * Fail-closed gating REUSES `evaluateBunTestSummary` from
- * scripts/run-tests-gated.ts (the mt#2716 gate) rather than reimplementing
- * it -- a silently truncated related-test run (exit 0, no completion
- * summary) fails this gate exactly like it fails the full-suite one.
+ * Fail-closed gating REUSES `evaluateReportedRun` from
+ * scripts/run-tests-gated.ts: each partition is judged by the JUnit report it
+ * wrote itself, as the full-suite gate judges its run. A silently truncated
+ * run (exit 0, no report) fails this gate, whatever its output says.
  *
  * Design choices (documented rather than silently applied):
  *   - Zero related tests for the staged change => exit 0 (nothing to run;
@@ -48,12 +48,17 @@
  *     cockpit-web incident, one exclusion pattern over). Running from the
  *     service directory sidesteps the root bunfig entirely (no bunfig.toml
  *     there) and resolves the service's own dependencies.
+ *   - A related test that only works with a preload of its own (the files in
+ *     `OWN_PRELOAD_TESTS`, which `test:evals-vercel` and
+ *     `test:evals-vercel-harbor` start) runs in a separate `bun test`
+ *     invocation with that preload, as its package script starts it. A test
+ *     checks the list against `package.json`.
  *
  * Wired into pre-commit via src/hooks/pre-commit.ts's `runFastRelatedTests`
  * step (spawns this script and gates the commit on its exit code).
  */
 import { join } from "node:path";
-import { evaluateBunTestSummary } from "./run-tests-gated";
+import { evaluateReportedRun, runWithBunReport, type BunRunReport } from "./run-tests-gated";
 import { findRelatedTestFiles, type FsLike } from "./find-related-tests";
 import {
   spawnWithWatchdog,
@@ -65,6 +70,11 @@ import {
 export interface BunTestRunResult {
   exitCode: number;
   combined: string;
+  /**
+   * The partition's own JUnit report. Absent when `bun test` did not get to the end: a failure,
+   * except for a partition the watchdog stopped, which is deferred before the report is read.
+   */
+  report: BunRunReport | undefined;
   /** True when the wall-clock watchdog terminated the partition. */
   timedOut: boolean;
   elapsedMs: number;
@@ -161,15 +171,18 @@ export async function runBunTest(
    * `min(per-partition budget, time left in the total budget)` so the sum over
    * partitions stays bounded — see RELATED_TESTS_TOTAL.
    */
-  budgetMsOverride?: number
+  budgetMsOverride?: number,
+  /**
+   * The test order of this run (`bun test --seed`), for a caller that must get the same order
+   * each time. Without it bun draws a seed of its own, because `bunfig.toml` sets
+   * `randomize = true`, and prints it above the counts.
+   */
+  seed?: number
 ): Promise<BunTestRunResult> {
-  // Note (mt#3079/mt#3075): a colorized child process no longer needs to be
-  // avoided here -- evaluateBunTestSummary (scripts/run-tests-gated.ts) strips
-  // ANSI escape codes before matching, so this gate is agnostic to whether the
-  // inherited environment forces color on the spawned `bun test` process.
   const ignoreArgs = pathIgnorePatterns
     ? [`--path-ignore-patterns=${pathIgnorePatterns}`]
     : ([] as string[]);
+  const seedArgs = seed === undefined ? [] : [`--seed=${seed}`];
   // mt#3765: bounded by spawnWithWatchdog, not Bun.spawnSync's `timeout`
   // option. That option does not enforce — mt#3156 measured a child that
   // ignores SIGTERM running to completion under `timeout: 2000` and being
@@ -177,21 +190,33 @@ export async function runBunTest(
   // was the last test-runner surface mt#3156 never migrated.
   const budgetMs =
     budgetMsOverride ?? resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.RELATED_TESTS_PARTITION);
-  const result = await spawnWithWatchdog(
-    // mt#3704: deliberately NOT FULL_SUITE_PER_TEST_TIMEOUT_MS. This is the
-    // pre-commit related-test gate, whose partition budget is 60s
-    // (RELATED_TESTS_PARTITION) — a 100s per-test timer inside it would invert
-    // the outer > inner ordering the budget table depends on, and this gate
-    // runs a handful of related files rather than competing with 800+.
-    ["bun", "test", "--preload", preload, "--timeout=15000", ...ignoreArgs, ...files],
-    {
-      budgetMs,
-      env: relatedTestEnv(),
-      // mt#3776: service partitions run from the service directory so the
-      // root bunfig's pathIgnorePatterns (which prunes services/** even from
-      // explicitly-named paths) never applies. Undefined = inherit (root).
-      ...(cwd ? { cwd } : {}),
-    }
+  const { result, report } = await runWithBunReport((reportArgs) =>
+    spawnWithWatchdog(
+      // mt#3704: deliberately NOT FULL_SUITE_PER_TEST_TIMEOUT_MS. This is the
+      // pre-commit related-test gate, whose partition budget is 60s
+      // (RELATED_TESTS_PARTITION) — a 100s per-test timer inside it would invert
+      // the outer > inner ordering the budget table depends on, and this gate
+      // runs a handful of related files rather than competing with 800+.
+      [
+        "bun",
+        "test",
+        "--preload",
+        preload,
+        "--timeout=15000",
+        ...reportArgs,
+        ...ignoreArgs,
+        ...seedArgs,
+        ...files,
+      ],
+      {
+        budgetMs,
+        env: relatedTestEnv(),
+        // mt#3776: service partitions run from the service directory so the
+        // root bunfig's pathIgnorePatterns (which prunes services/** even from
+        // explicitly-named paths) never applies. Undefined = inherit (root).
+        ...(cwd ? { cwd } : {}),
+      }
+    )
   );
   // No re-emit here: spawnWithWatchdog already writes captured stdout/stderr
   // through to this process (spawn-with-watchdog.ts:213-214) precisely so
@@ -200,6 +225,7 @@ export async function runBunTest(
   return {
     exitCode: result.exitCode,
     combined: `${result.stdout}\n${result.stderr}`,
+    report,
     timedOut: result.timedOut,
     elapsedMs: result.elapsedMs,
     budgetMs,
@@ -258,6 +284,18 @@ function describeSelection(related: string[]): string {
   return `${related.length} related test file(s) selected: ${args}`;
 }
 
+/**
+ * Test files that only work with a preload of their own, the one their package script names
+ * (`test:evals-vercel`, `test:evals-vercel-harbor`). Under the general setup the first of them
+ * fails by design: it checks that its stub for the credential stores is loaded. The gate starts
+ * each with its own preload, so a commit that changes one of them can pass.
+ */
+export const OWN_PRELOAD_TESTS: Readonly<Record<string, string>> = {
+  "evals/feasibility/vercel/unit.test.ts": "./evals/feasibility/vercel/keychain-stub.ts",
+  "evals/feasibility/vercel_harbor/unit.test.ts":
+    "./evals/feasibility/vercel_harbor/ci-adapter-stub.mjs",
+};
+
 export async function runFastRelatedTestGate(
   changedFiles: string[],
   repoRoot: string,
@@ -299,8 +337,9 @@ export async function runFastRelatedTestGate(
    *
    * Deferring an unfinished local smoke to `.husky/pre-push` + CI is exactly
    * the under-inclusion trade find-related-tests.ts already documents as
-   * accepted. A missing summary WITHOUT a timeout still fails closed — that is
-   * the real truncation signal and it is untouched.
+   * accepted. A missing report WITHOUT a timeout still fails closed — that is
+   * the real truncation signal. A stopped partition has no report either,
+   * which is why the timeout is decided first.
    */
   // Total wall-clock across ALL partitions (PR #2733 R1). A per-partition
   // budget alone leaves the gate's total unbounded in the NUMBER of
@@ -325,12 +364,19 @@ export async function runFastRelatedTestGate(
 
   const terminalFor = (
     result: BunTestRunResult,
+    files: string[],
     failLabel: string
   ): { ok: boolean; reason: string; relatedCount: number; elapsedMs: number } | null => {
     if (result.timedOut) {
       return deferredForTimeout(result.timeoutMessage ?? "the partition was stopped.");
     }
-    const gate = evaluateBunTestSummary(result.combined, result.exitCode);
+    const gate = evaluateReportedRun({
+      output: result.combined,
+      exitCode: result.exitCode,
+      report: result.report,
+      // The report names files relative to the run's directory, without the "./".
+      files: files.map((file) => file.replace(/^\.\//, "")),
+    });
     if (!gate.ok) {
       return {
         ok: false,
@@ -365,7 +411,7 @@ export async function runFastRelatedTestGate(
       left
     );
     const result = await doRun(files, preload, ignore, cwd, partitionBudget);
-    return terminalFor(result, failLabel);
+    return terminalFor(result, files, failLabel);
   };
 
   const cockpitDomFiles = related.filter((f) => f.startsWith("src/cockpit/web/"));
@@ -389,13 +435,24 @@ export async function runFastRelatedTestGate(
   }
   const serviceFileSet = new Set(serviceFiles);
   const regularFiles = related.filter(
-    (f) => !f.startsWith("src/cockpit/web/") && !serviceFileSet.has(f)
+    (f) => !f.startsWith("src/cockpit/web/") && !serviceFileSet.has(f) && !(f in OWN_PRELOAD_TESTS)
   );
 
   if (regularFiles.length > 0) {
     const terminal = await runPartition(
       regularFiles.map(toBunTestPath),
       "related tests FAILED (fail-closed)"
+    );
+    if (terminal) return terminal;
+  }
+
+  for (const f of related) {
+    const ownPreload = OWN_PRELOAD_TESTS[f];
+    if (ownPreload === undefined) continue;
+    const terminal = await runPartition(
+      [toBunTestPath(f)],
+      `related test ${f} FAILED (fail-closed, its own preload)`,
+      ownPreload
     );
     if (terminal) return terminal;
   }

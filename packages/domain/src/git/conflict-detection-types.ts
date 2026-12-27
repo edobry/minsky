@@ -52,24 +52,6 @@ export interface BranchSwitchWarning {
   stashStrategy?: StashStrategy;
 }
 
-export interface RebaseConflictPrediction {
-  baseBranch: string;
-  featureBranch: string;
-  conflictingCommits: ConflictingCommit[];
-  overallComplexity: "simple" | "moderate" | "complex";
-  estimatedResolutionTime: string;
-  canAutoResolve: boolean;
-  recommendations: string[];
-}
-
-export interface ConflictingCommit {
-  sha: string;
-  message: string;
-  author: string;
-  conflictFiles: string[];
-  complexity: "simple" | "moderate" | "complex";
-}
-
 export interface StashStrategy {
   type: "full" | "partial" | "keep_index";
   description: string;
@@ -135,8 +117,19 @@ export interface EnhancedMergeResult {
   conflictedFiles?: string[];
 }
 
+export interface SmartUpdateOptions {
+  skipIfAlreadyMerged?: boolean;
+  /** Leave conflict detection to Git during the actual merge. */
+  skipConflictCheck?: boolean;
+  autoResolveConflicts?: boolean;
+  /** Variables added to the environment of the merge and its Git hooks. */
+  env?: Record<string, string>;
+}
+
 export interface SmartUpdateResult {
   workdir: string;
+  /** Commit used for divergence analysis and the merge, including a skipped merge. */
+  integrationCommit?: string;
   updated: boolean;
   skipped: boolean;
   reason?: string;
@@ -153,12 +146,12 @@ export interface SmartUpdateResult {
 export enum ConflictType {
   NONE = "none",
   CONTENT_CONFLICT = "content_conflict",
+  BOTH_DELETED = "both_deleted",
   DELETE_MODIFY = "delete_modify",
   RENAME_CONFLICT = "rename_conflict",
   MODE_CONFLICT = "mode_conflict",
   ALREADY_MERGED = "already_merged",
   UNCOMMITTED_CHANGES = "uncommitted_changes",
-  REBASE_CONFLICT = "rebase_conflict",
 }
 
 export enum ConflictSeverity {
@@ -174,6 +167,8 @@ export enum FileConflictStatus {
   MODIFIED_BOTH = "modified_both",
   DELETED_BY_US = "deleted_by_us",
   DELETED_BY_THEM = "deleted_by_them",
+  ADDED_BOTH = "added_both",
+  DELETED_BOTH = "deleted_both",
   ADDED_BY_US = "added_by_us",
   ADDED_BY_THEM = "added_by_them",
   RENAMED = "renamed",

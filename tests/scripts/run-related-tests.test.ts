@@ -1,17 +1,23 @@
 import { describe, test, expect } from "bun:test";
 import { createMockFilesystem } from "../../src/utils/test-utils/filesystem/mock-filesystem";
 import {
+  OWN_PRELOAD_TESTS,
   runFastRelatedTestGate,
   toBunTestPath,
   type BunTestRunResult,
 } from "../../scripts/run-related-tests";
+import type { BunRunReport } from "../../scripts/run-tests-gated";
 import type { FsLike } from "../../scripts/find-related-tests";
+import packageJson from "../../package.json" with { type: "json" };
+
+/** The preload of the general setup, which is not a test file's own. */
+const SETUP_PRELOAD = "./tests/setup.ts";
 
 // mt#2932: these tests exercise the ORCHESTRATION logic (related-test lookup
-// -> partitions -> evaluateBunTestSummary gating) with
+// -> partitions -> evaluateReportedRun gating) with
 // an injected `runBunTest` (no real `bun test` subprocess spawned) AND an
 // injected in-memory mock filesystem (no real disk I/O) -- mirrors how
-// tests/scripts/run-tests-gated.test.ts tests evaluateBunTestSummary directly
+// tests/scripts/run-tests-gated.test.ts tests evaluateReportedRun directly
 // rather than shelling out. The fail-closed gate itself (what counts as
 // "passed") is REUSED from scripts/run-tests-gated.ts, not reimplemented here
 // -- these tests confirm this script actually calls that shared gate.
@@ -41,7 +47,23 @@ type SyncFake = (
   preload?: string,
   ignore?: string,
   cwd?: string
-) => { exitCode: number; combined: string };
+) => { exitCode: number; combined: string; report?: BunRunReport };
+
+/**
+ * The report bun writes about `files` when it gets to the end, with the counts of the summary it
+ * printed. Output without a summary is a run that stopped early, which leaves no report.
+ */
+function reportFor(files: string[], combined: string): BunRunReport | undefined {
+  const [, tests] = /Ran (\d+) tests? across/.exec(combined) ?? [];
+  if (tests === undefined) return undefined;
+  const [, failures = "0"] = /^ *(\d+) fail$/m.exec(combined) ?? [];
+  return {
+    tests: Number(tests),
+    skipped: 0,
+    failures: Number(failures),
+    files: files.map((file) => file.slice("./".length)),
+  };
+}
 
 const adapt =
   (fake: SyncFake) =>
@@ -50,17 +72,22 @@ const adapt =
     preload?: string,
     ignore?: string,
     cwd?: string
-  ): Promise<BunTestRunResult> => ({
-    ...fake(files, preload, ignore, cwd),
-    timedOut: false,
-    elapsedMs: 10,
-    budgetMs: 60_000,
-  });
+  ): Promise<BunTestRunResult> => {
+    const out = fake(files, preload, ignore, cwd);
+    return {
+      ...out,
+      report: "report" in out ? out.report : reportFor(files, out.combined),
+      timedOut: false,
+      elapsedMs: 10,
+      budgetMs: 60_000,
+    };
+  };
 
 /** A fake whose partition exceeded the wall-clock watchdog (mt#3765). */
 const timedOutFake = async (): Promise<BunTestRunResult> => ({
   exitCode: 1, // spawnWithWatchdog is fail-closed on exit code even when timing out
   combined: "bun test v1.3.14\n(pass) foo > partial [0.5ms]", // no completion summary
+  report: undefined, // bun writes it at the end, which a stopped run does not reach
   timedOut: true,
   elapsedMs: 60_123,
   budgetMs: 60_000,
@@ -101,7 +128,7 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
     expect(result.reason).toContain("nothing to run locally");
   });
 
-  test("a passing related test set is reported ok:true via evaluateBunTestSummary reuse", async () => {
+  test("a passing related test set is reported ok:true via evaluateReportedRun reuse", async () => {
     const fs = buildFixtureFs() as unknown as FsLike;
     const result = await runFastRelatedTestGate(["src/foo.ts"], repoRoot, {
       fs,
@@ -141,6 +168,33 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
     expect(result.reason).toContain("no completion summary");
   });
 
+  test("a passing summary in the output of a run that left no report FAILS the gate", async () => {
+    const fs = buildFixtureFs() as unknown as FsLike;
+    const result = await runFastRelatedTestGate(["src/foo.ts"], repoRoot, {
+      fs,
+      runBunTest: adapt(() => ({
+        exitCode: 0,
+        combined: [" 1 pass", " 0 fail", ranLine(1, 1)].join("\n"),
+        report: undefined,
+      })),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain("left no complete JUnit report");
+  });
+
+  test("a report that lacks a file the partition was given FAILS the gate", async () => {
+    const fs = buildFixtureFs() as unknown as FsLike;
+    const result = await runFastRelatedTestGate(["src/foo.ts", MCP_SOURCE_FILE], repoRoot, {
+      fs,
+      runBunTest: adapt((files) => {
+        const combined = [" 1 pass", " 0 fail", ranLine(1, 1)].join("\n");
+        return { exitCode: 0, combined, report: reportFor(files.slice(0, 1), combined) };
+      }),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain("no result for 1 file(s) it was given: src/mcp/server.test.ts");
+  });
+
   test("a related test under src/mcp/ runs in one process with the others (mt#5868)", async () => {
     const fs = buildFixtureFs() as unknown as FsLike;
     const calls: string[][] = [];
@@ -170,6 +224,45 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
       }),
     });
     expect(calls).toEqual([["./src/mcp/client.test.ts"]]);
+  });
+
+  test("a test with a preload of its own runs with that preload, apart from the others", async () => {
+    const evalsTest = "evals/feasibility/vercel/unit.test.ts";
+    const fs = createMockFilesystem({
+      [`${repoRoot}/${evalsTest}`]: 'test("sandbox", () => {});\n',
+      [`${repoRoot}/src/foo.ts`]: "export const foo = 1;\n",
+      [`${repoRoot}/src/foo.test.ts`]: 'import { foo } from "./foo";\ntest("foo", () => foo);\n',
+    }) as unknown as FsLike;
+    const calls: Array<{ files: string[]; preload?: string }> = [];
+    const result = await runFastRelatedTestGate([evalsTest, "src/foo.ts"], repoRoot, {
+      fs,
+      runBunTest: adapt((files, preload) => {
+        calls.push({ files, preload });
+        return { exitCode: 0, combined: [" 1 pass", " 0 fail", ranLine(1, 1)].join("\n") };
+      }),
+    });
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual([
+      { files: ["./src/foo.test.ts"], preload: undefined },
+      { files: [`./${evalsTest}`], preload: OWN_PRELOAD_TESTS[evalsTest] },
+    ]);
+  });
+
+  test("the preloads of its own that the gate knows are the ones the package scripts name", () => {
+    // `OWN_PRELOAD_TESTS` repeats what `package.json` says. A preload renamed in one place only
+    // would stop every commit to that test file while CI, which runs the script, stays green.
+    const namedByScripts = Object.values(packageJson.scripts).flatMap((command) => {
+      const words = command.split(/\s+/);
+      const preload = words[words.indexOf("--preload") + 1];
+      const ownPreload =
+        command.startsWith("bun test ") && words.includes("--preload") && preload !== SETUP_PRELOAD;
+      return ownPreload
+        ? words
+            .filter((word) => word.startsWith("./") && word.includes(".test."))
+            .map((file) => [file.slice(2), preload])
+        : [];
+    });
+    expect(Object.fromEntries(namedByScripts)).toEqual({ ...OWN_PRELOAD_TESTS });
   });
 
   test("a related test under src/cockpit/web/ runs with the dom-setup preload (mt#2967)", async () => {
@@ -331,9 +424,9 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
       runBunTest: adapt(() => ({ exitCode: 0, combined: "bun test v1.3.14\n" })),
     });
 
-    expect(timedOut.reason).not.toContain("truncated");
+    expect(timedOut.reason).not.toContain("truncat");
     expect(timedOut.reason).toContain("wall-clock budget");
-    expect(truncated.reason).toContain("truncated");
+    expect(truncated.reason).toContain("silent-truncation");
     expect(truncated.reason).not.toContain("TIMED OUT");
     // And they disagree on the thing that matters to the operator:
     expect(timedOut.ok).toBe(true);
@@ -458,6 +551,7 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
           return {
             exitCode: 1,
             combined: "bun test v1.3.14\n",
+            report: undefined,
             timedOut: true,
             elapsedMs: budgetMs ?? 0,
             budgetMs: budgetMs ?? 0,

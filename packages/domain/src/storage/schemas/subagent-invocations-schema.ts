@@ -183,6 +183,12 @@ export const subagentInvocationsTable = pgTable(
      *
      * Nullable: every row written before mt#2292 has no such id, and there is
      * nothing to derive one from.
+     *
+     * This conversation OWNS the dispatch (mt#5610): the watchdog's note goes to
+     * it, and only it (or a person) may close the row by hand. So the commands
+     * that create a row before any `Agent` call exists (`tasks.dispatch`,
+     * `session.generate_prompt`) write their caller here, with
+     * {@link parentToolUseId} null, and the `Agent` call then replaces it.
      */
     parentAgentSessionId: text("parent_agent_session_id"),
 
@@ -224,7 +230,12 @@ export const subagentInvocationsTable = pgTable(
     /** When the subagent dispatch was initiated. */
     startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
 
-    /** When the subagent returned (or was declared timed out / crashed). */
+    /**
+     * When the subagent returned (or was declared timed out / crashed), or when
+     * its owner closed the row by hand (mt#5610). A row closed by hand keeps the
+     * outcome it had, so `pending` with an `ended_at` means "settled, and nobody
+     * observed an outcome"; `summary` then starts with who closed it and why.
+     */
     endedAt: timestamp("ended_at", { withTimezone: true }),
 
     /** Wall-clock duration in milliseconds (null when endedAt not yet recorded). */

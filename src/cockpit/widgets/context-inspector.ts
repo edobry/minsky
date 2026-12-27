@@ -287,14 +287,7 @@ const defaultDbFactory = createEpochKeyedCache(async (): Promise<PostgresJsDatab
     throw new Error("context-inspector requires a SQL persistence provider");
   }
 
-  // The removed cast was also hiding the `| null` the real signature declares. This
-  // factory's own type promises a non-null db, and its not-capable branch above already
-  // throws — so a null connection is the same unavailability, said later.
-  const db = await provider.getDatabaseConnection();
-  if (!db) {
-    throw new Error("context-inspector requires a SQL persistence provider");
-  }
-  return db;
+  return provider.getDatabaseConnection();
 });
 
 // ---------------------------------------------------------------------------

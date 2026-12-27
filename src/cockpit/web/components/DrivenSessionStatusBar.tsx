@@ -12,12 +12,17 @@
 import { cn } from "../lib/utils";
 import type { DrivenSessionStatus } from "../hooks/useDrivenSession";
 import type { DrivenSessionResultSummary } from "../lib/driven-session-accumulator";
+import { modelMismatch, modelVersionLabel } from "@minsky/domain/ai/dispatch-models";
 import { classifyOutcome, isTerminalSessionDriverStatus } from "../lib/conversation-outcome";
 
 export interface DrivenSessionStatusBarProps {
   status: DrivenSessionStatus;
   resultSummary?: DrivenSessionResultSummary | null;
   errorMessage?: string | null;
+  /** The `--model` value the chat was started with (mt#5990). */
+  askedModel?: string | null;
+  /** The model the run reports; nothing is shown until it says. */
+  reportedModel?: string | null;
   className?: string;
 }
 
@@ -77,11 +82,14 @@ export function DrivenSessionStatusBar({
   status,
   resultSummary,
   errorMessage,
+  askedModel,
+  reportedModel,
   className,
 }: DrivenSessionStatusBarProps) {
   const summaryText = formatResultSummary(resultSummary);
+  const expectedModel = modelMismatch(askedModel, reportedModel);
   return (
-    <div className={cn("flex items-center gap-2 text-sm", className)} role="status">
+    <div className={cn("flex flex-wrap items-center gap-2 text-sm", className)} role="status">
       {status === "live" ? (
         <span
           className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"
@@ -108,6 +116,19 @@ export function DrivenSessionStatusBar({
       >
         {statusLabel(status)}
       </span>
+      {reportedModel && (
+        <span className="text-muted-foreground" title={reportedModel}>
+          ·{" "}
+          <span data-testid="driven-model">
+            {modelVersionLabel(reportedModel) ?? reportedModel}
+          </span>
+        </span>
+      )}
+      {expectedModel && (
+        <span className="text-destructive" data-testid="driven-model-mismatch">
+          asked for {modelVersionLabel(expectedModel)}
+        </span>
+      )}
       {status === "unrecoverable" && (
         <span className="text-muted-foreground">· {NOT_RESUMABLE_NOTE}</span>
       )}

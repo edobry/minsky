@@ -562,3 +562,24 @@ describe("minsky_history replay (mt#3453)", () => {
     expect(allDrivenBlocks(state)).toBe(state.blocks);
   });
 });
+
+describe("foldDrivenSessionEvent — the model the run reports (mt#5990)", () => {
+  const fold = (...events: Array<Record<string, unknown>>) =>
+    events.reduce(foldDrivenSessionEvent, createInitialDrivenAccumulatorState());
+  const init = { type: "system", subtype: "init", session_id: "h1", model: "claude-opus-5-6" };
+  const reply = (model: string, parent: string | null = null) => ({
+    type: "assistant",
+    parent_tool_use_id: parent,
+    message: { role: "assistant", model, content: [{ type: "text", text: "ok" }] },
+  });
+
+  test("takes it from init, then from each reply of the chat itself", () => {
+    expect(fold(init).reportedModel).toBe("claude-opus-5-6");
+    expect(fold(init, reply("claude-opus-5-5")).reportedModel).toBe("claude-opus-5-5");
+  });
+
+  test("ignores a subagent's reply and a synthetic retry turn", () => {
+    expect(fold(init, reply("claude-haiku-5-5", "toolu_1")).reportedModel).toBe("claude-opus-5-6");
+    expect(fold(init, reply("<synthetic>")).reportedModel).toBe("claude-opus-5-6");
+  });
+});

@@ -42,8 +42,10 @@ import {
 import type { CommitContainmentCheck } from "../build-identity";
 import { gitCommitContains, readCheckoutHead } from "../commit-containment";
 import {
+  describeRollout,
   selfRestartOverdueMinutes,
   type DeploymentConfig,
+  type LocalRollout,
   type LocalSelfRestart,
   type LocalTargetConfig,
 } from "../config";
@@ -144,53 +146,44 @@ const defaultFetchHealth: HealthFetcher = async (url, timeoutMs) => {
  * operator for a restart is named as the wrong move: that request is what this
  * wording exists to stop. A service's own trigger can be narrower than the
  * files a merge is verified against (the MCP daemon restarts on source, not on
- * a manifest-only change), so the message also says what a restart that never
- * comes means and names the command that forces one. Any other service is
- * replaced only when someone restarts it.
+ * a manifest-only change). An idle deadline alone cannot distinguish a missed
+ * trigger from work that is still running. Any other service is
+ * replaced only when someone restarts it, unless it declares a `rollout`: then
+ * neither a checkout update nor a restart brings the change, and the message
+ * names the command that does and who runs it.
  */
 export function localRestartRemedy(
   startCommand: string,
   workingDirectory: string,
   selfRestart?: LocalSelfRestart,
-  selfCheck?: { checkoutHoldsChange: boolean }
+  selfCheck?: { checkoutHoldsChange: boolean },
+  rollout?: LocalRollout
 ): string {
+  if (rollout !== undefined) {
+    return `The deploy is pending, and waiting will not help: ${describeRollout(rollout)}`;
+  }
   if (selfRestart === undefined) {
     return (
       "A merge does not reach a local deployment by itself, so waiting will not help: " +
       `update the checkout that holds \`${workingDirectory}\`, then restart it with \`${startCommand}\`.`
     );
   }
-  if (selfCheck?.checkoutHoldsChange === true) {
-    // The checkout is known to hold the change, so "update it if it is behind"
-    // would send the caller to check something already established.
-    return (
-      `Its checkout already holds the change, so it restarts itself: ${selfRestart.how}. This ` +
-      "check was answered by that instance itself, so it cannot wait for its own restart, which " +
-      `can only follow this call. Run this check again in about ${selfRestart.expectWithinSeconds} ` +
-      "seconds. Do not ask the operator to restart it. If it has still not restarted " +
-      `${selfRestartOverdueMinutes(selfRestart)} minutes from now, the change did not touch what ` +
-      `triggers its restart or the restart failed; \`${startCommand}\` forces one.`
-    );
-  }
-  if (selfCheck !== undefined) {
-    return (
-      `This service restarts itself once the checkout that holds \`${workingDirectory}\` contains ` +
-      `the change: ${selfRestart.how}. This check was answered by that instance itself, so it ` +
-      "cannot wait for its own restart, which can only follow this call. If that checkout is " +
-      `behind, update it; then run this check again in about ${selfRestart.expectWithinSeconds} ` +
-      "seconds. Do not ask the operator to restart it. If it has still not restarted " +
-      `${selfRestartOverdueMinutes(selfRestart)} minutes after its checkout was updated, the ` +
-      "change did not touch what triggers its restart or the restart failed; " +
-      `\`${startCommand}\` forces one.`
-    );
-  }
+  const current = selfCheck?.checkoutHoldsChange === true;
+  const trigger = current
+    ? `Its checkout already holds the change, so it restarts itself: ${selfRestart.how}. `
+    : `This service restarts itself once the checkout that holds \`${workingDirectory}\` contains ` +
+      `the change: ${selfRestart.how}. `;
+  const checkingItself = selfCheck
+    ? "This check was answered by that instance itself, so it cannot wait for its own restart, " +
+      "which can only follow this call. "
+    : "";
+  const recheck = current ? "Run" : "If that checkout is behind, update it; then run";
+  const since = current ? "from now" : "after its checkout was updated";
   return (
-    `This service restarts itself once the checkout that holds \`${workingDirectory}\` contains ` +
-    `the change: ${selfRestart.how}. If that checkout is behind, update it; then run this check ` +
-    `again in about ${selfRestart.expectWithinSeconds} seconds. Do not ask the operator to ` +
-    `restart it. If it has still not restarted ${selfRestartOverdueMinutes(selfRestart)} minutes ` +
-    "after its checkout was updated, the change did not touch what triggers its restart or the " +
-    `restart failed; \`${startCommand}\` forces one.`
+    `${trigger}${checkingItself}${recheck} this check again in about ${selfRestart.expectWithinSeconds} ` +
+    "seconds. Do not ask the operator to restart it. If it has still not restarted " +
+    `${selfRestartOverdueMinutes(selfRestart)} minutes ${since}, check for running calls and ` +
+    "let them finish. If idle, check whether the change triggers a restart and inspect the logs."
   );
 }
 
@@ -215,10 +208,12 @@ export class LocalRestartRequiredError extends Error {
      * expected commit was given, or git could not say), never "behind", which
      * is {@link LocalCheckoutBehindError}.
      */
-    public readonly selfCheck?: { checkoutHoldsChange: boolean }
+    public readonly selfCheck?: { checkoutHoldsChange: boolean },
+    /** Present when a new version does not come from the checkout. */
+    rollout?: LocalRollout
   ) {
     super(
-      `${reason} ${localRestartRemedy(startCommand, workingDirectory, selfRestart, selfCheck)}`
+      `${reason} ${localRestartRemedy(startCommand, workingDirectory, selfRestart, selfCheck, rollout)}`
     );
     this.name = "LocalRestartRequiredError";
   }
@@ -439,7 +434,9 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
         return (
           `The local instance started at ${record.createdAt}` +
           `${record.commitHash ? ` on commit ${record.commitHash}` : ""}, before ` +
-          `${options.notBefore}, so it is not running this change.`
+          `${options.notBefore}, so it is not running this change` +
+          // The check after a merge passes both bounds, and this one answers first.
+          `${options.expectCommitSha ? ` (wanted: ${options.expectCommitSha})` : ""}.`
         );
       }
     }
@@ -690,7 +687,9 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
       record,
       this.config.local.startCommand,
       this.config.local.workingDirectory,
-      this.config.local.selfRestart
+      this.config.local.selfRestart,
+      undefined,
+      this.config.local.rollout
     );
   }
 

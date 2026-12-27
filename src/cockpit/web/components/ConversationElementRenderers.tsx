@@ -275,8 +275,8 @@ export type PreparedElement =
    * default, with the generated boilerplate folded inside it rather than the
    * whole thing collapsed.
    *
-   * `stamp` is absent for a dispatch that predates mt#2292's stamp, or whose
-   * prompt the guard did not rewrite. That is ordinary, not broken — the brief
+   * `stamp` is the stored launch, else the mt#2292 stamp in the prompt. It is
+   * absent when neither is known. That is ordinary, not broken — the brief
    * renders without an ascent link rather than not rendering.
    */
   | {
@@ -285,7 +285,7 @@ export type PreparedElement =
       body: string;
       /** Generated sections folded behind their own headings. */
       sections: { heading: string; content: string }[];
-      /** Parent conversation + the `Agent` call that dispatched this, when stamped. */
+      /** Parent conversation + the `Agent` call that dispatched this, when known. */
       stamp?: { parentAgentSessionId: string; parentToolUseId: string };
       /** Assignment facts shown in the header without hover. */
       facts: { sessionId?: string; taskId?: string; readOnly: boolean };
@@ -705,13 +705,13 @@ export function ToolResult({
  * reader opens a subagent conversation to find, so the instructions render
  * expanded and only the generated boilerplate folds.
  *
- * The header's ascent link is built from the mt#2292 stamp the dispatch guard
- * wrote into the prompt, so it addresses the exact `Agent` CALL rather than
+ * The header's ascent link is built from the stored launch, or for older workers
+ * from the stamp in the prompt, so it addresses the exact `Agent` CALL rather than
  * just the parent conversation — `conversation-turn-address.ts` resolves the
  * `toolUse` param and ring-marks the arrival. That is strictly better than the
  * page-level "Spawned by" link, which is a join over `agent_spawns` and lands
- * on the conversation. When the prompt carries no stamp the header renders
- * without the link rather than not rendering.
+ * on the conversation. When neither is known the header renders without the
+ * link rather than not rendering.
  */
 export function DispatchBriefBlock({
   element,

@@ -14,23 +14,15 @@
  * @see mt#2322
  */
 
-import { describe, test, expect } from "bun:test";
+import { afterEach, describe, test, expect } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { startFollowUpSweeper } from "./sweepers";
 import { _resetSweepLivenessRegistryForTest, getSweepLivenessSnapshot } from "./sweepers";
 import type { FollowUpSweepDeps } from "./sweepers";
 
-// Helper: wait for an async condition to become true (polls at 5ms intervals).
-async function waitFor(condition: () => boolean, timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  const deadline = start + timeoutMs;
-  while (!condition()) {
-    const now = Date.now();
-    if (now > deadline) throw new Error("waitFor timed out");
-    await new Promise((r) => setTimeout(r, 5));
-  }
-}
-
 describe("startFollowUpSweeper (mt#2322)", () => {
+  afterEach(() => clock.useRealTimers());
+
   test("boot tick calls fireDue() and logs fired follow-ups", async () => {
     let calls = 0;
     const deps: FollowUpSweepDeps = {
@@ -40,9 +32,10 @@ describe("startFollowUpSweeper (mt#2322)", () => {
       },
     };
 
+    clock.useFakeTimers();
     const stop = startFollowUpSweeper({ intervalMs: 60_000, deps });
     try {
-      await waitFor(() => calls >= 1);
+      await pass(0);
       expect(calls).toBe(1);
     } finally {
       stop();
@@ -64,9 +57,13 @@ describe("startFollowUpSweeper (mt#2322)", () => {
       },
     };
 
+    clock.useFakeTimers();
     const stop = startFollowUpSweeper({ intervalMs: 15, deps });
     try {
-      await waitFor(() => tick >= 2);
+      await pass(14);
+      expect(tick).toBe(1);
+      expect(fireLog).toEqual([]);
+      await pass(1);
       expect(fireLog).toEqual([["follow-up-A"]]);
     } finally {
       stop();
@@ -82,9 +79,10 @@ describe("startFollowUpSweeper (mt#2322)", () => {
       },
     };
 
+    clock.useFakeTimers();
     const stop = startFollowUpSweeper({ intervalMs: 60_000, deps });
     try {
-      await waitFor(() => calls >= 1);
+      await pass(0);
       expect(calls).toBe(1);
     } finally {
       stop();
@@ -101,10 +99,11 @@ describe("startFollowUpSweeper (mt#2322)", () => {
       },
     };
 
+    clock.useFakeTimers();
     const stop = startFollowUpSweeper({ intervalMs: 15, deps });
     try {
-      await waitFor(() => calls >= 2);
-      expect(calls).toBeGreaterThanOrEqual(2);
+      await pass(15);
+      expect(calls).toBe(2);
     } finally {
       stop();
     }
@@ -115,13 +114,10 @@ describe("startFollowUpSweeper (mt#2322)", () => {
     const deps: FollowUpSweepDeps = {
       fireDue: async () => ({ fired: [], errored: [] }),
     };
+    clock.useFakeTimers();
     const stop = startFollowUpSweeper({ intervalMs: 60_000, deps });
     try {
-      await waitFor(() =>
-        getSweepLivenessSnapshot().some(
-          (s) => s.name === "scheduled follow-ups" && s.lastSuccessAt !== null
-        )
-      );
+      await pass(0);
       const entry = getSweepLivenessSnapshot().find((s) => s.name === "scheduled follow-ups");
       expect(entry).toBeDefined();
       expect(entry?.intervalMs).toBe(60_000);

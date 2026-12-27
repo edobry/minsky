@@ -8,7 +8,7 @@
 
 import { z } from "zod";
 import {
-  sharedCommandRegistry,
+  sharedCommandRegistry as defaultRegistry,
   CommandCategory,
   type CommandParameterMap,
 } from "../command-registry";
@@ -18,6 +18,7 @@ import { conflictsCommandParams } from "@minsky/domain/git/commands/subcommands/
 import { log } from "@minsky/shared/logger";
 import { SESSION_DESCRIPTION } from "../../../utils/option-descriptions";
 import { CommonParameters, GitParameters, composeParams } from "../common-parameters";
+import { checkoutResultMessage, mergeResultMessage } from "./git-result-messages";
 import { execAsync, safeShellQuote } from "@minsky/shared/exec";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -83,8 +84,8 @@ const pushCommandParams = composeParams(
     pushTimeoutMs: {
       schema: z.number().int().positive(),
       description:
-        "Override the push wall-clock bound in milliseconds. Defaults to 10 minutes (mt#3480: sized to clear the pre-push test gate). " +
-        "On timeout, the remote branch head is verified directly before reporting an outcome.",
+        "Override the push wall-clock bound in milliseconds. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. " +
+        "On timeout the push is stopped, and the remote branch is read before the outcome is reported in `pushState`.",
       required: false,
     },
     verifyTimeoutMs: {
@@ -186,30 +187,6 @@ const checkoutCommandParams = composeParams(
       description: "Automatically stash uncommitted changes before checkout",
       required: false,
       defaultValue: false,
-    },
-  }
-) satisfies CommandParameterMap;
-
-/**
- * NEW: Parameters for the rebase command
- */
-const rebaseCommandParams = composeParams(
-  {
-    session: CommonParameters.session,
-    repo: CommonParameters.repo,
-    preview: GitParameters.preview,
-    autoResolve: GitParameters.autoResolve,
-  },
-  {
-    baseBranch: {
-      schema: z.string(),
-      description: "Base branch to rebase onto",
-      required: true,
-    },
-    conflictStrategy: {
-      schema: z.enum(["automatic", "guided", "manual"]),
-      description: "Choose conflict resolution strategy",
-      required: false,
     },
   }
 ) satisfies CommandParameterMap;
@@ -1164,10 +1141,23 @@ async function resolveSessionToRepo(
   return repo;
 }
 
-/**
- * Register the git commands in the shared command registry
- */
-export function registerGitCommands(container?: AppContainerInterface): void {
+function requireMergeTarget(target: string | undefined): asserts target is string {
+  if (!target?.trim()) {
+    throw new ValidationError("Name the repository to merge in: pass --repo or --session.");
+  }
+}
+
+type GitWriteCommands = Pick<
+  typeof import("@minsky/domain/git"),
+  "commitChangesFromParams" | "pushFromParamsWithConfirmation" | "mergeFromParams"
+>;
+
+/** Register the git commands without loading domain operations until execution. */
+export function registerGitCommands(
+  container?: AppContainerInterface,
+  sharedCommandRegistry = defaultRegistry,
+  loadCommands: () => Promise<GitWriteCommands> = () => import("@minsky/domain/git")
+): void {
   // Register git commit command
   sharedCommandRegistry.registerCommand({
     id: "git.commit",
@@ -1177,7 +1167,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
     parameters: commitCommandParams,
     execute: async (params, context) => {
       log.debug("Executing git.commit command", { params });
-      const { commitChangesFromParams } = await import("@minsky/domain/git");
+      const { commitChangesFromParams } = await loadCommands();
 
       const repo = await resolveSessionToRepo(params.session, params.repo, container);
 
@@ -1214,7 +1204,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
       // comment in push-operations.ts for the root-cause context (a direct
       // git_push call hanging the full ~1800s MCP-transport idle-timeout
       // while the underlying push had already landed server-side).
-      const { pushFromParamsWithConfirmation } = await import("@minsky/domain/git");
+      const { pushFromParamsWithConfirmation } = await loadCommands();
 
       const repo = await resolveSessionToRepo(params.session, params.repo, container);
 
@@ -1228,6 +1218,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
         {
           pushTimeoutMs: params.pushTimeoutMs as number | undefined,
           verifyTimeoutMs: params.verifyTimeoutMs as number | undefined,
+          callSignal: context.callSignal,
         }
       );
 
@@ -1240,6 +1231,9 @@ export function registerGitCommands(container?: AppContainerInterface): void {
         success: result.pushed,
         workdir: result.workdir,
         pushed: result.pushed,
+        pushState: result.pushState,
+        ...(result.pushDetail !== undefined ? { pushDetail: result.pushDetail } : {}),
+        ...(result.runningPush !== undefined ? { runningPush: result.runningPush } : {}),
         ...(result.pushError !== undefined ? { pushError: result.pushError } : {}),
         ...(result.pushTimedOut ? { pushTimedOut: true } : {}),
         ...(result.pushConfirmedVia ? { pushConfirmedVia: result.pushConfirmedVia } : {}),
@@ -1303,14 +1297,18 @@ export function registerGitCommands(container?: AppContainerInterface): void {
     id: "git.merge",
     category: CommandCategory.GIT,
     name: "merge",
-    description: "Merge a branch with conflict detection",
+    description:
+      "Merge a branch in a named repository or workspace. Automatic deletion resolution requires a clean index and working tree and keeps our side of matching conflicts.",
     parameters: mergeCommandParams,
+    validate: async (params) => {
+      requireMergeTarget(params.repo ?? params.session);
+    },
     execute: async (params, context) => {
       log.debug("Executing git.merge command", { params });
-      const { mergeFromParams } = await import("@minsky/domain/git");
-
-      const repo = await resolveSessionToRepo(params.session, params.repo, container);
-
+      const repo = await resolveSessionToRepo(params.session?.trim(), params.repo, container);
+      // A valid selector can still resolve to an absent workspace.
+      requireMergeTarget(repo);
+      const { mergeFromParams } = await loadCommands();
       const result = await mergeFromParams({
         sourceBranch: params.branch,
         repo,
@@ -1322,9 +1320,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
       return {
         success: result.merged,
         workdir: result.workdir,
-        message: result.conflicts
-          ? result.conflictDetails || "Merge completed with conflicts"
-          : "Merge completed successfully",
+        message: mergeResultMessage(result, params.preview),
       };
     },
   });
@@ -1352,40 +1348,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
       return {
         success: result.switched,
         workdir: result.workdir,
-        message: result.conflicts
-          ? result.conflictDetails || "Checkout completed with warnings"
-          : "Checkout completed successfully",
-      };
-    },
-  });
-
-  // Register git rebase command
-  sharedCommandRegistry.registerCommand({
-    id: "git.rebase",
-    category: CommandCategory.GIT,
-    name: "rebase",
-    description: "Rebase with conflict detection",
-    parameters: rebaseCommandParams,
-    execute: async (params, context) => {
-      log.debug("Executing git.rebase command", { params });
-      const { rebaseFromParams } = await import("@minsky/domain/git");
-
-      const repo = await resolveSessionToRepo(params.session, params.repo, container);
-
-      const result = await rebaseFromParams({
-        baseBranch: params.baseBranch,
-        repo,
-        preview: params.preview,
-        autoResolve: params.autoResolve,
-        conflictStrategy: params.conflictStrategy,
-      });
-
-      return {
-        success: result.rebased,
-        workdir: result.workdir,
-        message: result.conflicts
-          ? result.conflictDetails || "Rebase completed with conflicts"
-          : "Rebase completed successfully",
+        message: checkoutResultMessage(result, params.preview),
       };
     },
   });

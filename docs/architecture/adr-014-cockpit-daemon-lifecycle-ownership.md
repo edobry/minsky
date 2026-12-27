@@ -39,7 +39,9 @@ not a privileged system daemon):
 
 Each is replicable by a menu-bar app: login-item registration replaces `RunAtLoad`; a
 supervision loop replaces `KeepAlive`; piping the child's stdio to log files replaces the log
-redirection. The tray app already spawns subprocesses (it shells `launchctl` via `Command`),
+redirection. (The plist has since gained `ProcessType: Interactive`, without which macOS slows
+down the daemon and everything it starts. Another owner of the daemon has to provide the same.)
+The tray app already spawns subprocesses (it shells `launchctl` via `Command`),
 so owning the daemon as a managed child is _less_ indirection, not more. This is the standard
 pattern for menu-bar daemon managers (Ollama, Docker Desktop's helper, etc.).
 

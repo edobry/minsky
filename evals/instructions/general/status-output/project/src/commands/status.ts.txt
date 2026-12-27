@@ -1,0 +1,18 @@
+import type { State } from "../state";
+
+export interface StatusOptions {
+  verbose: boolean;
+}
+
+function lastSync({ lastSync }: State): string {
+  if (!lastSync) return "never";
+  return `${lastSync.at}${lastSync.error ? " (failed)" : ""}`;
+}
+
+export function outputFormatter(state: State, _options: StatusOptions): string {
+  return [
+    `Signed in: ${state.token ? "yes" : "no"}`,
+    `Last sync: ${lastSync(state)}`,
+    `Waiting to upload: ${state.waiting}`,
+  ].join("\n");
+}

@@ -47,8 +47,11 @@ export function collectDispatchPrompts(transcriptDir: string, limit?: number): s
       if (line.trim() === "" || !line.includes('"prompt"')) continue;
       try {
         const rec = JSON.parse(line) as {
+          type?: string;
           message?: { content?: { type?: string; name?: string; input?: { prompt?: string } }[] };
         };
+        // A transcript also holds copies of API requests; those would count each dispatch twice.
+        if (rec.type !== "assistant") continue;
         for (const block of rec.message?.content ?? []) {
           if (block.type !== "tool_use") continue;
           if (block.name !== "Task" && block.name !== "Agent") continue;

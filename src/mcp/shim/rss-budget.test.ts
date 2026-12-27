@@ -11,7 +11,7 @@
  *
  *   1. **Bundle-size (PRIMARY, deterministic).** Builds
  *      `src/mcp/shim/entry.ts` in-process via `Bun.build()` — no spawn, no
- *      dependency on a prior `bun run build:mcp-shim`, no OS/allocator
+ *      dependency on a prior `bun run build`, no OS/allocator
  *      involvement — and asserts the output stays small. A module graph is
  *      the same graph on every platform; this cannot drift with runner
  *      architecture the way a live RSS reading can, and it is the assertion
@@ -78,7 +78,7 @@ function sleep(ms: number): Promise<void> {
 describe("minsky mcp shim bundle-size budget (PRIMARY merge gate, mt#3812)", () => {
   test("the shim's own build stays under the committed size threshold", async () => {
     // Self-contained: builds src/mcp/shim/entry.ts directly via the Bun.build()
-    // API, independent of whether `bun run build:mcp-shim` has run in this
+    // API, independent of whether `bun run build` has run in this
     // environment. Same source graph in, same byte count out, on every
     // platform — the deterministic half of this gate.
     const result = await Bun.build({

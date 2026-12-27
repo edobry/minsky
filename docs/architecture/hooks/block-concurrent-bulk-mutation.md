@@ -3,7 +3,7 @@
 Denies invoking a repo script in its EXECUTE mode while another process is already running that
 same script.
 
-- **Event / matcher:** `PreToolUse` on `Bash|mcp__minsky__session_exec`, routed through the guard
+- **Event / matcher:** `PreToolUse` on every tool that runs a shell command (`SHELL_COMMAND_TOOL_NAMES`), routed through the guard
   dispatcher's `GUARD_REGISTRY` (ADR-028 D1).
 - **Posture:** denies. Not calibration-first — see [Why it denies](#why-it-denies).
 - **Override:** `MINSKY_ALLOW_CONCURRENT_BULK_MUTATION=1`.

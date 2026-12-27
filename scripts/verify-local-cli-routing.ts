@@ -53,6 +53,7 @@ async function probe(
     cwd: home,
     env: {
       HOME: home,
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       XDG_CONFIG_HOME: home,
       PATH: "/usr/bin:/bin",
       MINSKY_STATE_DIR: join(home, ".local/state/minsky"),
@@ -122,6 +123,8 @@ try {
     tlsDir,
     passwordFile,
   };
+  // What a child of a Minsky service inherits, and a test address given on purpose.
+  const service = route(selected.port);
   for (const dir of [tlsDir, join(home, "minsky"), resolve(file, "..")])
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeFileSync(
@@ -144,17 +147,19 @@ try {
   for (const script of [bundle, entry, hook]) {
     await probe(script, "absent", "", "old");
     writeFileSync(file, JSON.stringify(selected), options);
-    await probe(script, "selected", parent, "cli");
+    await probe(script, "selected", "", "cli");
+    await probe(script, "inherited login", service, "cli");
+    await probe(script, "another address", parent, "parent");
     if (script !== hook) {
-      await probe(script, "display", parent, "cli", configArgs);
-      await probe(script, "provenance", parent, "cli", provenanceArgs);
+      await probe(script, "display", service, "cli", configArgs);
+      await probe(script, "provenance", service, "cli", provenanceArgs);
     }
     writeFileSync(file, JSON.stringify({ version: 1, mode: "hold" }), options);
     await probe(script, "hold", parent, "");
     writeFileSync(file, "{", options);
     await probe(script, "malformed", parent, "");
     writeFileSync(file, JSON.stringify(selected), options);
-    await probe(script, "restart", parent, "cli");
+    await probe(script, "restart", service, "cli");
     rmSync(file);
     await probe(script, "removed", parent, "parent");
   }

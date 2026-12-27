@@ -1,9 +1,10 @@
 import { describe, it, expect } from "bun:test";
 import { dirname, basename } from "path";
+import { shouldDeny } from "../../../.minsky/hooks/check-prompt-watermark";
+import { splitDispatchBrief } from "../../../src/cockpit/web/lib/dispatch-brief";
 import { extractMinskySessionIdFromPrompt } from "@minsky/domain/transcripts/spawn-link-writer";
 import {
   generateSubagentPrompt,
-  PROMPT_WATERMARK,
   ENVELOPE_HEADER,
   PROMPT_TYPE_TO_AGENT_TYPE,
   RECOMMENDED_SKILLS_HEADER,
@@ -16,6 +17,13 @@ import {
   type PromptType,
   type SkillLoader,
 } from "@minsky/domain/session/prompt-generation";
+
+// Check that each branch binds its own final body, including each individual batch.
+function checkWatermark(prompt: string): void {
+  const body = prompt.slice(0, prompt.lastIndexOf("<!--"));
+  const hash = new Bun.CryptoHasher("sha256").update(body).digest("hex").slice(0, 16);
+  expect(prompt).toBe(`${body}<!-- minsky:prompt:v1 sha256=${hash} -->`);
+}
 
 const MCP_SESSION_COMMIT = "mcp__minsky__session_commit";
 const MCP_SESSION_PR_CREATE = "mcp__minsky__session_pr_create";
@@ -31,6 +39,32 @@ const baseParams: GeneratePromptParams = {
   instructions: "Add a new feature to do X.",
   harness: "claude-code",
 };
+
+describe("generated dispatches", () => {
+  const generate = () => generateSubagentPrompt({ ...baseParams, type: "implementation" }).prompt;
+  const denied = (prompt: string) => shouldDeny(prompt, "implementer");
+
+  it("accepts the generated text alone or followed by the historical hook stamp", () => {
+    const prompt = generate();
+    expect(denied(prompt)).toBe(false);
+    expect(denied(`${prompt}\n<!-- minsky:dispatch:v1 parent=x tool_use=y -->`)).toBe(false);
+    expect(splitDispatchBrief(prompt).body).not.toContain("minsky:prompt:v1");
+  });
+
+  it("rejects edits before or after the marker, including duplicate markers", () => {
+    const prompt = generate();
+    const marker = prompt.slice(prompt.lastIndexOf("<!--"));
+    for (const changed of [
+      prompt.replace(baseParams.instructions, "Do something else."),
+      ` ${prompt}`,
+      `${prompt}\nChanged instructions`,
+      `${prompt}\n${marker}`,
+      `${prompt}\n<!-- minsky:dispatch:v1 parent=x tool_use=y -->\nAlso do this.`,
+    ]) {
+      expect(denied(changed)).toBe(true);
+    }
+  });
+});
 
 /** Build an in-memory SkillLoader from a fixture map. */
 function makeMemoryLoader(fixture: {
@@ -78,6 +112,8 @@ describe("generateSubagentPrompt", () => {
       // omitting it invites a subagent to pick it as "the session edit tool".
       expect(result.prompt).toContain("session_edit_file");
       expect(result.prompt).toContain("NOT the default");
+      // mt#6316: a worker is told the tool depends on the model provider.
+      expect(result.prompt).toContain("fails when the model provider refuses or lacks its key");
       expect(result.prompt).not.toContain("MUST be absolute");
     });
 
@@ -120,11 +156,10 @@ describe("generateSubagentPrompt", () => {
       expect(result.prompt).toContain("Do NOT merge the PR");
     });
 
-    it("includes no-bash instruction", () => {
+    it("routes requested tests through the workspace instead of forbidding them", () => {
       const result = generateSubagentPrompt({ ...baseParams, type: "implementation" });
-      expect(result.prompt).toContain(
-        "Do NOT run Bash commands for formatting, linting, type-checking, or tests"
-      );
+      expect(result.prompt).toContain("Run requested tests through mcp__minsky__session_exec");
+      expect(result.prompt).not.toContain("Do NOT run Bash commands for formatting");
     });
 
     it("suggests sonnet as the model for implementation", () => {
@@ -367,7 +402,7 @@ describe("generateSubagentPrompt", () => {
       const result = generateSubagentPrompt({ ...baseParams, scope });
       expect(result.batches).toBeDefined();
       for (const batch of result.batches ?? []) {
-        expect(batch.prompt).toContain(PROMPT_WATERMARK);
+        checkWatermark(batch.prompt);
       }
     });
 
@@ -385,27 +420,27 @@ describe("generateSubagentPrompt", () => {
   describe("watermark", () => {
     it("includes watermark in implementation prompts", () => {
       const result = generateSubagentPrompt(baseParams);
-      expect(result.prompt).toContain(PROMPT_WATERMARK);
+      checkWatermark(result.prompt);
     });
 
     it("includes watermark in refactor prompts", () => {
       const result = generateSubagentPrompt({ ...baseParams, type: "refactor" });
-      expect(result.prompt).toContain(PROMPT_WATERMARK);
+      checkWatermark(result.prompt);
     });
 
     it("includes watermark in review prompts", () => {
       const result = generateSubagentPrompt({ ...baseParams, type: "review" });
-      expect(result.prompt).toContain(PROMPT_WATERMARK);
+      checkWatermark(result.prompt);
     });
 
     it("includes watermark in cleanup prompts", () => {
       const result = generateSubagentPrompt({ ...baseParams, type: "cleanup" });
-      expect(result.prompt).toContain(PROMPT_WATERMARK);
+      checkWatermark(result.prompt);
     });
 
     it("includes watermark in audit prompts", () => {
       const result = generateSubagentPrompt({ ...baseParams, type: "audit" });
-      expect(result.prompt).toContain(PROMPT_WATERMARK);
+      checkWatermark(result.prompt);
     });
   });
 
@@ -622,7 +657,7 @@ describe("generateSubagentPrompt", () => {
         expect(result.prompt).toContain("Scope Constraints");
         expect(result.prompt).toContain(ENVELOPE_HEADER);
         expect(result.prompt).toContain(MCP_SESSION_COMMIT);
-        expect(result.prompt).toContain(PROMPT_WATERMARK);
+        checkWatermark(result.prompt);
       });
     });
 
@@ -657,10 +692,14 @@ describe("generateSubagentPrompt", () => {
         expect(result.skillsEmbedded).toEqual(["skill-alpha", "skill-beta"]);
       });
 
-      it("silently skips skills referenced by the agent but missing on disk", () => {
+      it("leaves out a skill the agent names that is missing on disk, and says so", () => {
+        // Updating test expectation (mt#6337): the prompt did not mention the missing skill at
+        // all. It still embeds nothing for it, and now names the file that was not read.
         const result = generateSubagentPrompt(standaloneParams);
-        expect(result.prompt).not.toContain(SKILL_MISSING);
+        expect(result.prompt).not.toContain(`### Skill: ${SKILL_MISSING}`);
         expect(result.skillsEmbedded).not.toContain(SKILL_MISSING);
+        expect(result.skillsNotEmbedded).toContain(`.claude/skills/${SKILL_MISSING}/SKILL.md`);
+        expect(result.prompt).toContain(result.skillsNotEmbedded ?? "never");
       });
 
       it("does not also emit the legacy /skill-name reference section", () => {
@@ -706,7 +745,7 @@ describe("generateSubagentPrompt", () => {
 
       it("includes skill references for cleanup type", () => {
         const result = generateSubagentPrompt({ ...fallbackParams, type: "cleanup" });
-        expect(result.prompt).toContain("/fix-skipped-tests");
+        expect(result.prompt).toContain("/testing-guide");
       });
     });
 

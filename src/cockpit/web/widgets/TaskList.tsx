@@ -25,11 +25,12 @@
  *    register). Table-cell/badge text migrates text-xs -> text-small,
  *    row-title text-sm -> text-body — same pixel sizes, named tokens.
  */
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Check } from "lucide-react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Button } from "../components/ui/button";
+import { ErrorState } from "../components/ErrorState";
 import { PaginationBar, formatCountLabel } from "../components/PaginationBar";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
@@ -377,8 +378,7 @@ function TaskListControlBar({
               onClick={() => onToggleStatus(s)}
               // Selected pills trade side padding for the check mark, so a
               // toggle does not change the pill's width or reflow the row
-              // (mt#5660). Joined as a plain string: cn() drops `text-small`
-              // when a text color class is in the same call (mt#5787).
+              // (mt#5660).
               // No color transition: READY's text turns near-black on selection,
               // and fading it in step with the fill passes through unreadable
               // in-between colors.
@@ -562,17 +562,32 @@ export function taskSortFn(
   return dir === "asc" ? cmp : -cmp;
 }
 
+/**
+ * Whether `tasks` answers the current filters. While it does not, `tasks` is
+ * the last payload this project returned, kept so the control bar stays mounted
+ * and keyboard focus stays on the filter that was toggled (mt#5811).
+ */
+type ResultsState =
+  | { kind: "ready" }
+  | { kind: "loading"; keepRows: boolean }
+  | { kind: "failed"; message: string };
+
 // ---------------------------------------------------------------------------
 // Inner widget (hooks after payload guard)
 // ---------------------------------------------------------------------------
 
 function TaskListInner({
   tasks,
+  results,
+  selectedSlug,
   showProjectBadge,
   projects,
   onIncludeTerminalChange,
 }: {
   tasks: TaskListItem[];
+  results: ResultsState;
+  /** The project `tasks` belongs to, or `null` for all projects. */
+  selectedSlug: string | null;
   showProjectBadge: boolean;
   projects: ProjectSummary[];
   onIncludeTerminalChange: (needed: boolean) => void;
@@ -623,6 +638,28 @@ function TaskListInner({
     prefix: "tl",
   });
 
+  // The rows last shown for data that answered its filters. A filter that is
+  // still loading keeps these on screen: applying it to the older payload
+  // would empty the list for DONE or CLOSED, which that payload omits. They are
+  // tagged with their project: the list stays mounted through a switch to a
+  // project that is already cached, and they must not show under it (mt#6058).
+  const view = { pageItems, page, pageCount, filteredCount, totalCount };
+  const settledView = useRef<{ slug: string | null; view: typeof view } | null>(null);
+  useEffect(() => {
+    if (results.kind === "ready") settledView.current = { slug: selectedSlug, view };
+  });
+  const shown =
+    results.kind === "ready"
+      ? view
+      : results.kind === "loading" && results.keepRows && settledView.current?.slug === selectedSlug
+        ? settledView.current.view
+        : null;
+
+  // A project whose only tasks are finished has none in the default payload;
+  // once shown, the bar stays so turning a filter off cannot remove it.
+  const [hasShownBar, setHasShownBar] = useState(false);
+  if (totalCount > 0 && !hasShownBar) setHasShownBar(true);
+
   const handleToggleStatus = useCallback(
     (status: string) => {
       const next = toggleStatus(filters.status, status);
@@ -632,8 +669,8 @@ function TaskListInner({
       // active-only payload, which shows "No tasks match these filters" — a
       // flash of the exact misleading message this task removes. Updating the
       // parent here changes the query key in the same batch, so that render
-      // never happens: TanStack has no data for the new key and the body's
-      // own loading branch covers the gap.
+      // never happens: TanStack has no data for the new key, and the results
+      // area shows the previous rows as loading until it does.
       onIncludeTerminalChange(selectionNeedsTerminal(next));
       setFilter("status", next);
     },
@@ -652,7 +689,7 @@ function TaskListInner({
 
   return (
     <>
-      {totalCount > 0 && (
+      {hasShownBar && (
         <TaskListControlBar
           sortKey={sortKey}
           sortDir={sortDir}
@@ -670,19 +707,28 @@ function TaskListInner({
         />
       )}
 
-      {totalCount === 0 ? (
-        <p className="text-body text-muted-foreground">No tasks</p>
-      ) : filteredCount === 0 ? (
-        <div className="py-6 text-center">
-          <p className="text-body text-muted-foreground">No tasks match these filters</p>
-          <Button variant="ghost" size="sm" onClick={clearFilters} className="mt-2 text-xs">
-            Clear filters
-          </Button>
-        </div>
+      {/* Always mounted: a live region announces changes to its content, not
+          its own arrival. */}
+      <p role="status" className="text-body text-muted-foreground">
+        {results.kind === "loading" ? "Loading tasks…" : ""}
+      </p>
+      {results.kind === "failed" && <ErrorState message={results.message} className="text-body" />}
+
+      {shown === null ? null : shown.totalCount === 0 ? (
+        results.kind === "ready" && <p className="text-body text-muted-foreground">No tasks</p>
+      ) : shown.filteredCount === 0 ? (
+        results.kind === "ready" && (
+          <div className="py-6 text-center">
+            <p className="text-body text-muted-foreground">No tasks match these filters</p>
+            <Button variant="ghost" size="sm" onClick={clearFilters} className="mt-2 text-xs">
+              Clear filters
+            </Button>
+          </div>
+        )
       ) : (
-        <div className="[container-type:inline-size]">
+        <div className="[container-type:inline-size]" aria-busy={results.kind === "loading"}>
           <TaskTableHeader sortKey={sortKey} sortDir={sortDir} onSort={setSort} />
-          {pageItems.map((task) => (
+          {shown.pageItems.map((task) => (
             <TaskRowItem
               key={task.id}
               task={task}
@@ -691,13 +737,13 @@ function TaskListInner({
             />
           ))}
           <PaginationBar
-            page={page}
-            pageCount={pageCount}
+            page={shown.page}
+            pageCount={shown.pageCount}
             onPage={setPage}
-            label={formatCountLabel("task", filteredCount, totalCount)}
+            label={formatCountLabel("task", shown.filteredCount, shown.totalCount)}
             spacingClassName="pt-2 mt-1"
             textClassName="text-small"
-            hidden={pageCount <= 1 && filteredCount === totalCount}
+            hidden={shown.pageCount <= 1 && shown.filteredCount === shown.totalCount}
           />
         </div>
       )}
@@ -711,6 +757,8 @@ function TaskListInner({
 
 interface TaskListBodyProps {
   query: UseQueryResult<WidgetData, Error>;
+  /** The project `query` is scoped to, or `null` for all projects. */
+  selectedSlug: string | null;
   showProjectBadge: boolean;
   projects: ProjectSummary[];
   /**
@@ -723,31 +771,55 @@ interface TaskListBodyProps {
 
 function TaskListBody({
   query,
+  selectedSlug,
   showProjectBadge,
   projects,
   onIncludeTerminalChange,
 }: TaskListBodyProps) {
-  if (query.isError) {
-    return (
-      <p className="text-muted-foreground text-body">Failed to load tasks: {query.error.message}</p>
+  const { data } = query;
+  const current =
+    data && data.state !== "degraded" && isTaskListPayload(data.payload)
+      ? data.payload.tasks
+      : undefined;
+
+  // The last payload, tagged with its project so it can never be shown under
+  // another one. Not `placeholderData`: TanStack Query applies that only while
+  // a query is pending, so a failed load would still unmount the filters.
+  const [held, setHeld] = useState<{ slug: string | null; tasks: TaskListItem[] }>();
+  if (current && (held?.tasks !== current || held.slug !== selectedSlug)) {
+    setHeld({ slug: selectedSlug, tasks: current });
+  }
+  const tasks = current ?? (held && held.slug === selectedSlug ? held.tasks : undefined);
+
+  const failure = query.isError
+    ? `Failed to load tasks: ${query.error.message}`
+    : data?.state === "degraded"
+      ? data.reason
+      : data && !current
+        ? "Unexpected payload shape"
+        : undefined;
+
+  if (!tasks) {
+    return failure ? (
+      <ErrorState message={failure} className="text-body" />
+    ) : (
+      <p className="text-muted-foreground text-body">Loading…</p>
     );
   }
-  if (query.isLoading || !query.data) {
-    return <p className="text-muted-foreground text-body">Loading…</p>;
-  }
 
-  const data = query.data;
-
-  if (data.state === "degraded") {
-    return <p className="text-muted-foreground text-body">{data.reason}</p>;
-  }
-  if (!isTaskListPayload(data.payload)) {
-    return <p className="text-muted-foreground text-body">Unexpected payload shape</p>;
-  }
+  // A retry of a load that already failed does not bring the older rows back,
+  // or they would flash in and out on every polling interval.
+  const results: ResultsState = failure
+    ? { kind: "failed", message: failure }
+    : current
+      ? { kind: "ready" }
+      : { kind: "loading", keepRows: query.errorUpdatedAt === 0 };
 
   return (
     <TaskListInner
-      tasks={data.payload.tasks}
+      tasks={tasks}
+      results={results}
+      selectedSlug={selectedSlug}
       showProjectBadge={showProjectBadge}
       projects={projects}
       onIncludeTerminalChange={onIncludeTerminalChange}
@@ -813,6 +885,7 @@ export function TaskList({ variant = "card", title = "Tasks" }: TaskListProps = 
     <WidgetShell variant={variant} title={title}>
       <TaskListBody
         query={query}
+        selectedSlug={selectedSlug}
         showProjectBadge={showProjectBadge}
         projects={projects}
         onIncludeTerminalChange={setIncludeTerminal}

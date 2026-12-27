@@ -26,10 +26,12 @@ import type { Ask, AskKind, AskOption } from "./types";
  * (`pickTransport`) this kind routes to the operator inbox, which is where a
  * human can actually see the tool call and decide.
  *
- * Carries the SAME known exposure `../credentials/request.ts` documents:
- * `authorization.approve` is the sole member of `POLICY_ELIGIBLE_KINDS`
- * (`../ask/policy.ts`), so phase-1 policy consultation can close this ask
- * against an unrelated citation before a human ever sees it (mt#3233). For a
+ * Carried the same exposure `../credentials/request.ts` documents:
+ * until mt#6154 `authorization.approve` was the one kind the router's phase-1
+ * policy consultation could close, so this ask could be closed against an
+ * unrelated citation before a human ever saw it (mt#3233). That phase and its
+ * matcher are removed and the router closes nothing; the guard below stays for
+ * stored rows. For a
  * permission request the failure direction is worse than for a credential
  * request: a silent policy close must NEVER read as "approved" — see
  * {@link isPolicyResolved} and {@link classifyAcpPermissionResponse}'s
@@ -93,18 +95,18 @@ export function buildAcpPermissionRequestAsk(
   const { harnessKind, toolCallId, toolTitle, options, parentTaskId } = input;
 
   const question = [
-    `**${harnessKind}** wants to run a tool call and is waiting for permission:`,
+    `I need permission to run this tool call (**${harnessKind}**):`,
     "",
     `> ${toolTitle}`,
     "",
-    "Choose one of the options below. The agent is blocked until you respond.",
+    "I can't go on until you choose one of the options below.",
   ].join("\n");
 
   const payload: AcpPermissionRequestPayload = { harnessKind, toolCallId, toolTitle };
 
   return {
     kind: ACP_PERMISSION_REQUEST_ASK_KIND,
-    title: `Permission requested: ${toolTitle}`,
+    title: `I need permission: ${toolTitle}`,
     question,
     options: options.map((o) => ({ label: o.name, value: o.optionId, description: o.kind })),
     ...(parentTaskId ? { parentTaskId } : {}),

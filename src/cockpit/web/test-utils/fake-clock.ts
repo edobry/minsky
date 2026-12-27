@@ -1,31 +1,23 @@
 /**
  * A clock for tests that wait: timers fire when the test moves it, and no real time passes.
  */
+import { clock } from "@minsky/shared/test-support/fake-clock";
 import { act } from "@testing-library/react";
-import { jest } from "bun:test";
 
-/** Bun has these, and the installed version of its types does not know them yet. */
-interface FakeTimers {
-  useFakeTimers(): void;
-  useRealTimers(): void;
-  advanceTimersByTime(ms: number): void;
-}
-
-const timers = jest as typeof jest & FakeTimers;
 const testGlobals = globalThis as { jest?: unknown };
 
 /** Install it before rendering. A timer that already runs stays on the real clock. */
 export function startFakeClock(): void {
-  timers.useFakeTimers();
+  clock.useFakeTimers();
   // While `findBy…` and `waitFor` poll, Testing Library moves a fake clock itself. It looks for one
   // through this global, which Bun defines in test files only.
-  testGlobals.jest = jest;
+  testGlobals.jest = clock;
 }
 
 /** Call it in `afterEach`, after `cleanup()`. Harmless if the test used the real clock. */
 export function stopFakeClock(): void {
   delete testGlobals.jest;
-  timers.useRealTimers();
+  clock.useRealTimers();
 }
 
 const STEP_MS = 10;
@@ -38,7 +30,7 @@ export async function passTime(ms: number): Promise<void> {
   let left = ms;
   do {
     await act(async () => {
-      timers.advanceTimersByTime(Math.min(left, STEP_MS));
+      clock.advanceTimersByTime(Math.min(left, STEP_MS));
     });
     left -= STEP_MS;
   } while (left > 0);

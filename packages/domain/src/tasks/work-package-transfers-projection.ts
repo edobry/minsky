@@ -213,6 +213,7 @@ export async function runTransfersRefresh(
 
   const applied: TransfersRefreshResult["applied"] = { refreshed: [], failed: [] };
   if (execute) {
+    // eslint-disable-next-line custom/no-db-call-in-loop -- repair command; only packages whose text is out of date
     for (const entry of refresh) {
       const result = await refreshTransfersSectionAfterWrite(
         db,

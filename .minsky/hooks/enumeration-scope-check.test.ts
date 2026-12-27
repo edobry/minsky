@@ -11,6 +11,8 @@ import {
   stripCommentLines,
   wasEditedThisSession,
   OVERRIDE_ENV_VAR,
+  CONFIG_KEY_ROW_DIRECTORIES,
+  RENDERER_DIRECTORIES,
 } from "./enumeration-scope-check";
 import { sweptDirectories, sessionSweptDirectories } from "./evidence-provenance-table";
 import { suppliesPattern } from "./command-shape";
@@ -682,6 +684,41 @@ describe("run — the message-constant row (mt#4399)", () => {
     expect(out["outcome"]).toBe("matched");
     expect(out["row"]).toBeUndefined();
     expect(out[MISSING_DIRS]).toEqual(["docs"]);
+  });
+});
+
+describe("code folders of gate (h)", () => {
+  test("both lists name packages/ and .minsky/hooks, and the search passes them to git", () => {
+    for (const list of [CONFIG_KEY_ROW_DIRECTORIES, RENDERER_DIRECTORIES]) {
+      expect(list).toContain("packages");
+      expect(list).toContain(".minsky/hooks");
+    }
+    let argv: string[] = [];
+    const spawn = ((cmd: string[]) => {
+      argv = cmd;
+      return { exitCode: 1, stdout: new Uint8Array() };
+    }) as unknown as typeof Bun.spawnSync;
+    staleOccurrences("some retired message", "/repo", [], spawn);
+    expect(argv).toContain(".minsky/hooks");
+    expect(argv).not.toContain(".minsky");
+  });
+});
+
+describe("a stale message in .minsky/hooks (mt#6067)", () => {
+  test.each([
+    ["the folder", ".minsky/hooks/", "clean"],
+    ["the folder without a slash", ".minsky/hooks", "clean"],
+    ["everything in the folder", "'.minsky/hooks/**'", "clean"],
+    ["its parent", ".minsky/", "clean"],
+    ["everything in its parent", ".minsky/*", "clean"],
+    ["the whole tree", ".", "clean"],
+    ["a sibling folder", ".minsky/rules", "matched"],
+    ["another folder", "src/", "matched"],
+  ])("a sweep of %s", (_name, operand, expected) => {
+    const sweep = call("Bash", { command: `grep -rn "database is unreachable" ${operand}` });
+    const out = outcomeWith([MESSAGE_EDIT, sweep], () => [".minsky/hooks/x.ts"]);
+    expect(out["outcome"]).toBe(expected);
+    expect(out[MISSING_DIRS]).toEqual(expected === "matched" ? [".minsky/hooks"] : undefined);
   });
 });
 

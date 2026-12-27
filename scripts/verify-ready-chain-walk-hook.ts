@@ -29,6 +29,10 @@
 
 import { join } from "node:path";
 import { spawnSync as nodeSpawnSync } from "child_process";
+import { ensureGenerated } from "./lib/ensure-generated";
+
+// Three of the four cases expect silence, which a hook that is not there would also give.
+ensureGenerated(join(import.meta.dir, ".."), [".claude/hooks/drive-ready-to-implementation.ts"]);
 
 const HOOK_PATH = join(
   import.meta.dir,

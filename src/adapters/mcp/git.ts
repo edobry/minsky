@@ -18,7 +18,6 @@ import { log } from "@minsky/shared/logger";
  * - git.clone: Use session.start instead
  * - git.checkout: Use session commands for branch switching
  * - git.merge: Use session commands for merging
- * - git.rebase: Use session commands for rebasing
  * - git.branch: Use session commands for branch creation
  */
 export function registerGitTools(
@@ -39,9 +38,6 @@ export function registerGitTools(
         hidden: true,
       },
       "git.merge": {
-        hidden: true,
-      },
-      "git.rebase": {
         hidden: true,
       },
       "git.branch": {

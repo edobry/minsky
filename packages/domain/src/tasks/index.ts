@@ -10,6 +10,7 @@ export {
   createTaskFromParams,
   createTaskFromTitleAndSpec,
   updateTaskFromParams,
+  updateTaskSpecFromParams,
   getTaskSpecContentFromParams,
   deleteTaskFromParams,
 } from "../tasks";

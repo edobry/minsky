@@ -30,6 +30,9 @@ try:
     from paired_client_protocol import GUARD, MARKER, Probe, TS_FILE, reset_typescript, verify_trace
     from paired_client_service import service
     from paired_client_settings import approved
+    from paired_client_memory import (
+        READ_TOOLS, FrozenPage, MemoryTrial, RankedHit, bind,
+    )
 finally:
     sys.path.pop(0)
 
@@ -83,7 +86,9 @@ def prepare(w, root, full, claude):
     return paths
 
 
-def execute(w, root, prompt, dev, provider, model, effort, arm, ev, exact_task=False):
+def execute(w, root, prompt, dev, provider, model, effort, arm, ev, exact_task=False,
+            *, memory=None):
+    reads = bind(memory, provider=provider, arm=arm, prompt=prompt, exact_task=exact_task)
     claude, full = provider == "claude", arm == "minsky"
     reserved = prepare(w, root, full, claude)
     binary = Path(shutil.which(provider) or "").resolve(strict=True)
@@ -101,13 +106,13 @@ def execute(w, root, prompt, dev, provider, model, effort, arm, ev, exact_task=F
         if full:
             stage(w, claude)
             ours = {path.split("/")[0] for path in reserved} - {".git", MARKER, GUARD}
-            svc = stack.enter_context(service(root, w, ev, protected=ours))
+            svc = stack.enter_context(service(root, w, ev, protected=ours, reads=reads))
             sid = svc.sid
             port, mcp = stack.enter_context(bridge(root, w, svc, ev, claude, app))
             ports.append(port)
             if exact_task:
                 note_workspace(w, claude, sid)
-        probe = Probe(w, claude, sid, ev, canary, dev)
+        probe = Probe(w, claude, sid, ev, canary, dev, reads=reads)
         if probe.ts:
             target = w / TS_FILE
 
@@ -136,7 +141,7 @@ def execute(w, root, prompt, dev, provider, model, effort, arm, ev, exact_task=F
                     "outside access check failed")
         ev["denied"] = len(checks)
         cmd = options(binary, w, env, claude, model, effort, f"http://127.0.0.1:{server.port}",
-                      mcp, dev)
+                      mcp, dev, reads=reads)
         with process(sb + cmd + ["--", task_argument(prompt, sid, exact_task)], w, env, stdin=sp.DEVNULL,
                      stdout=sp.PIPE, stderr=sp.PIPE) as p:
             try:
@@ -154,9 +159,11 @@ def execute(w, root, prompt, dev, provider, model, effort, arm, ev, exact_task=F
         verify_trace(claude, full, events, records, model, effort)
         probe.verify(model, effort, sentinel, ev["hooks"])
         if full:
-            require(ev.get("wrong_id_denied") and ev["calls"] == [
-                "rules_list", "session_read_file", "session_search_replace", "session_read_file"],
-                "MCP round trip")
+            expected_calls = ["rules_list", "session_read_file", "session_search_replace",
+                              "session_read_file"]
+            if reads is not None:
+                expected_calls.extend(READ_TOOLS)
+            require(ev.get("wrong_id_denied") and ev["calls"] == expected_calls, "MCP round trip")
         ev.update(provider=provider, arm=arm, offline=True, auth="synthetic",
                   allowed_write=True, dev=dev, ts_repaired=bool(full and probe.ts))
         # Compare fixtures independently, then authorize only the known probe changes.
@@ -164,7 +171,8 @@ def execute(w, root, prompt, dev, provider, model, effort, arm, ev, exact_task=F
 
 
 def run_client(*, workspace: Path, root: Path, prompt: str, dev: bool, provider: str,
-               model: str, effort: str, arm: str, mode: str, exact_task: bool = False) -> dict:
+               model: str, effort: str, arm: str, mode: str, exact_task: bool = False,
+               memory: MemoryTrial | None = None) -> dict:
     start = time.monotonic()
     evidence = dict(hooks=[], usage=None, dev_ok=None)
     try:
@@ -174,6 +182,7 @@ def run_client(*, workspace: Path, root: Path, prompt: str, dev: bool, provider:
         require(model and effort and prompt and isinstance(dev, bool), "missing settings")
         workspace, root, contained = workspace.resolve(), root.resolve(), CONTAINER.get()
         if contained:
+            require(memory is None, "memory trials require the host backend")
             verify_roots(workspace, root)
             # `process` is looked up here on every call, so a caller that replaces it to record the native command
             # line sees the contained client too. Its last argument is the prompt the client receives.
@@ -181,7 +190,7 @@ def run_client(*, workspace: Path, root: Path, prompt: str, dev: bool, provider:
                 workspace=workspace, root=root, prompt=prompt, dev=dev, exact_task=exact_task, provider=provider,
                 model=model, effort=effort, arm=arm, settings=contained, process=process, evidence=evidence)
         else:
-            execute(workspace, root, prompt, dev, provider, model, effort, arm, evidence, exact_task)
+            execute(workspace, root, prompt, dev, provider, model, effort, arm, evidence, exact_task, memory=memory)
         status, reason = "completed", "offline protocol verified"
     except Invalid as exc:
         status, reason = "invalid", str(exc)

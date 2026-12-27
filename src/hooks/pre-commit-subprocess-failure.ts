@@ -51,10 +51,21 @@
  * there. Do not add one here without that — the argument against it is load
  * bearing, and a skip added quietly is exactly how a real lint failure ships.
  *
+ * A time-out also names a low priority of the hook itself (mt#5965). On
+ * 2026-12-22 macOS ran every commit through the Minsky server at priority 20
+ * instead of 31, 78 type checks were killed at their limit, and the advice to
+ * re-run was followed all day. Re-running cannot help there.
+ *
  * @see ./pre-commit.ts — the three call sites (formatter, ESLint, typecheck)
  * @see mt#3404, mt#3412 — the sibling work that fixed the COST; this fixes the DIAGNOSIS
  * @see mt#3410 — the second request for this override, and its withdrawal
  */
+
+import {
+  describeLowPriority,
+  readProcessPrioritySync,
+  type PriorityReading,
+} from "@minsky/shared/process-priority";
 
 /**
  * The three budgets this module reports on.
@@ -85,6 +96,8 @@ export interface SubprocessFailureContext {
   step: string;
   /** The budget the step passed to `execAsync`, in milliseconds. */
   timeoutMs: number;
+  /** Asked only after a time-out. */
+  readPriority?: () => PriorityReading | undefined;
 }
 
 /**
@@ -130,13 +143,21 @@ function diedBySignal(err: SubprocessRejection): boolean {
  */
 export function describeSubprocessFailure(
   error: unknown,
-  { step, timeoutMs }: SubprocessFailureContext
+  { step, timeoutMs, readPriority = readProcessPrioritySync }: SubprocessFailureContext
 ): string {
   const err = (error ?? {}) as SubprocessRejection;
   const underlying = err.message ?? String(error);
 
   if (wasKilledByTimeout(err)) {
     const seconds = Math.round(timeoutMs / 1000);
+    const priority = readPriority();
+    if (priority?.state === "low") {
+      return (
+        `${step} timed out after ${seconds}s — the subprocess was killed, not a failure in ` +
+        `your changes. ${describeLowPriority(priority)} Report this: repeating the commit or ` +
+        `raising the limit does not fix it. (underlying: ${underlying})`
+      );
+    }
     return (
       `${step} timed out after ${seconds}s — the subprocess was killed, not a failure in ` +
       `your changes. Re-run the commit; if it recurs, the budget is set in ` +

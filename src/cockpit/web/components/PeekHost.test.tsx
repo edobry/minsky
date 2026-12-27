@@ -11,9 +11,10 @@
  * change, and it is invisible to every other check in the suite.
  */
 import { describe, test, expect, afterEach, beforeEach, mock } from "bun:test";
-import { render, cleanup, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, cleanup, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import { EntityRef } from "./EntityRef";
 import { PeekHost } from "./PeekHost";
 import { TabsProvider } from "../lib/tabs";
@@ -34,6 +35,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   global.fetch = originalFetch;
   localStorage.clear();
 });
@@ -46,7 +48,7 @@ function LocationProbe() {
 
 function renderShell(initialEntries: string[] = ["/tasks/mt%232370"]) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={initialEntries}>
         <TabsProvider>
@@ -68,6 +70,7 @@ function renderShell(initialEntries: string[] = ["/tasks/mt%232370"]) {
       </MemoryRouter>
     </QueryClientProvider>
   );
+  return client;
 }
 
 function taskRef() {
@@ -102,6 +105,72 @@ describe("AT1 — an ordinary click peeks without navigating or opening a tab", 
 
     // The persisted tab set is untouched. A route change would have added one.
     expect(localStorage.getItem("minsky.cockpit.tabs")).toBeNull();
+  });
+});
+
+describe("peek heading", () => {
+  const taskId = "mt#2865";
+  const location = ["/?peek=task%3Amt%25232865"];
+
+  const title = "Check the harbor legend";
+  const unbroken = "Harbor".repeat(100);
+
+  function serveTitle(label: string) {
+    global.fetch = mock(async (url: string) =>
+      Response.json(
+        url.startsWith("/api/tasks/meta?")
+          ? { tasks: [{ id: taskId, title: label, status: "READY" }] }
+          : { state: "degraded", reason: "not mocked" }
+      )
+    ) as unknown as typeof fetch;
+  }
+
+  // happy-dom has no layout. Pin the wrapping constraints here and measure
+  // the actual title, controls and body together in the browser fixture.
+  test("lets the name and short ID wrap above the controls in a narrow pane", async () => {
+    serveTitle(title);
+    renderShell(location);
+
+    const heading = await screen.findByRole("heading", { name: `${taskId} ${title}` });
+    expect(heading.classList.contains("truncate")).toBe(false);
+    expect(heading.classList.contains("whitespace-normal")).toBe(true);
+    expect(heading.parentElement?.classList.contains("flex-wrap")).toBe(true);
+  });
+
+  test("keeps an unbroken name in a bounded vertical scroller", async () => {
+    serveTitle(unbroken);
+    renderShell(location);
+
+    const heading = await screen.findByRole("heading", { name: `${taskId} ${unbroken}` });
+    expect(heading.classList.contains("[overflow-wrap:anywhere]")).toBe(true);
+    expect(heading.classList.contains("overflow-y-auto")).toBe(true);
+    expect(heading.className).toMatch(/\bmax-h-/);
+  });
+
+  test("adds a keyboard stop only while the resolved name overflows", async () => {
+    const client = renderShell(location);
+    const heading = await screen.findByRole("heading", { name: taskId });
+    // Only this pane's disposable heading gets synthetic layout dimensions.
+    const visibleHeight = 120;
+    Object.defineProperty(heading, "clientHeight", { value: visibleHeight });
+    Object.defineProperty(heading, "scrollHeight", { value: 600, configurable: true });
+
+    serveTitle(unbroken);
+    await act(() => client.refetchQueries());
+    await waitFor(() => expect(heading.tabIndex).toBe(0));
+
+    Object.defineProperty(heading, "scrollHeight", { value: visibleHeight });
+    serveTitle(title);
+    await act(() => client.refetchQueries());
+    await waitFor(() => expect(heading.tabIndex).toBe(-1));
+  });
+
+  test("retains the short ID when no name resolves", async () => {
+    renderShell(location);
+
+    const heading = await screen.findByRole("heading", { name: taskId });
+    expect(heading.textContent).toBe(taskId);
+    expect(heading.tabIndex).toBe(-1);
   });
 });
 
@@ -290,9 +359,11 @@ describe("AT6 — every routable type is accounted for", () => {
 describe("AT7 — an outside click dismisses the assembly, not one pane (mt#4143)", () => {
   // Radix registers its document-level outside listener in a deferred task, so a
   // pointerdown fired in the same tick as the render reaches nothing. Without
-  // this wait every test below passes vacuously — the panes survive because no
+  // this step every test below passes vacuously — the panes survive because no
   // handler ran at all, which is indistinguishable from the exemption working.
-  const settleOutsideListener = () => new Promise((r) => setTimeout(r, 20));
+  // The test moves the clock, so the task has run when the step returns.
+  beforeEach(startFakeClock);
+  const settleOutsideListener = () => passTime(20);
 
   async function openHeldPair() {
     renderShell();
@@ -405,7 +476,12 @@ describe("AT7 — an outside click dismisses the assembly, not one pane (mt#4143
 
     // ask#8509 decided what a CLICK does. Tabbing to the page behind is not a
     // dismissal gesture; treating it as one makes the peek keyboard-hostile.
-    fireEvent.focusIn(screen.getByText("Underlying page"));
+    // The focus really moves: Radix looks at a `focusin` outside only after the
+    // focus has left the pane.
+    const outside = screen.getByText("Underlying page");
+    outside.tabIndex = -1;
+    act(() => outside.focus());
+    expect(document.activeElement).toBe(outside);
 
     await settleOutsideListener();
     expect(screen.getAllByTestId("peek-pane")).toHaveLength(1);
@@ -422,10 +498,11 @@ describe("AT7 — an outside click dismisses the assembly, not one pane (mt#4143
 });
 
 describe("the peek's width is the operator's (mt#4261)", () => {
-  // Same deferred-listener wait as AT7, and load-bearing for the same reason:
+  // Same deferred-listener step as AT7, and load-bearing for the same reason:
   // the whole point of the first test below is that a handler DID run and chose
   // not to dismiss, which is indistinguishable from no handler running at all.
-  const settleOutsideListener = () => new Promise((r) => setTimeout(r, 20));
+  beforeEach(startFakeClock);
+  const settleOutsideListener = () => passTime(20);
 
   async function openOnePane() {
     renderShell();

@@ -185,6 +185,22 @@ tsTester.run("no-unregistered-minsky-env-var", rule, {
     },
   ],
   invalid: [
+    // mt#6236: the refusal says what to do when the name is meant for a new guard.
+    {
+      code: "const v = process.env.MINSKY_SKIP_A_NEW_GUARD;",
+      filename: srcFile("utils", "guard.ts"),
+      errors: [
+        {
+          message: new RegExp(
+            "If MINSKY_SKIP_A_NEW_GUARD is meant as the override of a NEW guard, do not add " +
+              "a per-guard name at all \\(neither register nor rename it\\): the canonical " +
+              "form is MINSKY_HOOK_OVERRIDE=<guard> \\(ADR-028 D3\\), and the per-guard " +
+              "MINSKY_\\* names are legacy\\. Only dispatcher guards and a few standalone " +
+              "ones read the canonical form\\.$"
+          ),
+        },
+      ],
+    },
     // mt#4223: the scan-path widening. This is the case that used to sit in
     // `valid` asserting `scripts/` was out of scope — flipped here, which is the
     // fixture proving the filter admits the tree. Its derived path is also the

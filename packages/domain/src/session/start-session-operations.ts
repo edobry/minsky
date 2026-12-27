@@ -1,5 +1,8 @@
 import { existsSync } from "fs";
+import { rm } from "node:fs/promises";
 import { join } from "path";
+import { getSessionDir } from "@minsky/shared/paths";
+import { assertOrdinaryWorkspace, type ManagedPathCheck } from "../utils/managed-workspace-path";
 import {
   MinskyError,
   ResourceNotFoundError,
@@ -30,6 +33,14 @@ import type { ScopeResolverDb } from "../project/scope-resolver";
 import { sessionStartBlockedReason } from "./session-startability";
 import type { SessionLaunchIntent } from "./session-startability";
 import type { SessionActorResult } from "./session-actor";
+import {
+  compileWithoutThrowing,
+  describeCompileOutcome,
+  snapshotWithoutThrowing,
+  type CheckoutCompileOutcome,
+  type CompileCheckout,
+  type SnapshotWorktree,
+} from "../compile/run-checkout-compile";
 
 /**
  * Domain-level extension of the zod-derived start params (mt#2986): launch
@@ -77,10 +88,18 @@ export type SessionDependencyOutcome =
   | { status: "skipped"; reason: "skipInstall" | "no-manifest" }
   | { status: "failed"; error: string };
 
-/** A started session plus the install outcome the start produced. */
-export type SessionStartResult = Session & { dependencies: SessionDependencyOutcome };
+/**
+ * A started session plus what the start did to its workspace: the install outcome, and the outcome
+ * of generating the files compiled from `.minsky/` (mt#6301). A failed compile is a warning in
+ * `compile`, never a failed start.
+ */
+export type SessionStartResult = Session & {
+  dependencies: SessionDependencyOutcome;
+  compile: CheckoutCompileOutcome;
+};
 
 export interface StartSessionDependencies {
+  isManaged?: ManagedPathCheck;
   sessionDB: SessionProviderInterface;
   gitService: GitServiceInterface;
   taskService: TaskServiceInterface;
@@ -132,6 +151,10 @@ export interface StartSessionDependencies {
    * package manager, which is otherwise the only way to reach that branch.
    */
   installDependencies?: typeof defaultInstallDependencies;
+  /** Replaceable in tests: the compile of the new workspace. Defaults to the real one. */
+  compileCheckout?: CompileCheckout;
+  /** Replaceable in tests: how the new workspace is read before the install. */
+  snapshotWorktree?: SnapshotWorktree;
 }
 
 /**
@@ -590,6 +613,19 @@ Navigate to your main workspace and try again:
   // refuse BEFORE the stale-record delete, not after.
   const existingSessions = taskId ? await deps.sessionDB.listSessions({ taskId }) : [];
   const taskSession = existingSessions[0];
+  const sessionDir = getSessionDir(sessionId);
+  assertOrdinaryWorkspace(sessionDir, sessionId, deps.isManaged);
+  if (params.recover) {
+    // Recovery is destructive for ordinary stale clones. A missing mount or a
+    // failed owner lookup is never grounds to replace an existing allocation.
+    for (const previous of existingSessions) {
+      assertOrdinaryWorkspace(
+        previous.repoPath || getSessionDir(previous.sessionId),
+        previous.sessionId,
+        deps.isManaged
+      );
+    }
+  }
 
   // mt#3166: `--recover` is honored or explicitly REFUSED on every path.
   //
@@ -663,12 +699,8 @@ Navigate to your main workspace and try again:
       // worked without commits reads `stale` here yet holds fresh presence
       // claims, and the gate refuses for it).
       //
-      // `gitService` is DELIBERATELY not passed: deleteSessionImpl's
-      // remote-branch deletion runs only when it is present, and recovery
-      // case (a) (`recoverFromRemoteBranch`) is about to base the new session
-      // ON that remote branch — the delete must not destroy the recovery
-      // source. The git-state guard inside is unaffected (it falls back to
-      // its own createGitService()).
+      // `gitService` is not passed: the git-state guard inside falls back to its
+      // own createGitService().
       const { deleteSessionImpl } = await import("./session-lifecycle-operations");
       const db = deps.db;
       const provider = deps.persistenceProvider;
@@ -752,9 +784,6 @@ Navigate to your main workspace and try again:
     normalizedRepoName = repoName.replace(/[^a-zA-Z0-9-_]/g, "-");
   }
 
-  const sessionBaseDir = process.env.XDG_STATE_HOME || join(process.env.HOME || "", ".local/state");
-  const sessionDir = join(sessionBaseDir, "minsky", "sessions", sessionId);
-
   return {
     sessionId,
     taskId,
@@ -781,20 +810,7 @@ async function executeMutations(
   params: SessionStartParametersWithIntent,
   deps: StartSessionDependencies
 ): Promise<SessionStartResult> {
-  const fsAdapter = deps.fs || {
-    exists: (p: string) => existsSync(p),
-    rm: async (p: string, o: { recursive: boolean; force: boolean }) => {
-      try {
-        const fsp = await import("fs/promises");
-        if (typeof fsp.rm === "function") return fsp.rm(p, o);
-        if (typeof fsp.rmdir === "function")
-          return fsp.rmdir(p, { recursive: o.recursive } as Parameters<typeof fsp.rmdir>[1]);
-      } catch (_e) {
-        void 0;
-      }
-      return;
-    },
-  };
+  const fsAdapter = deps.fs ?? { exists: existsSync, rm };
 
   const {
     sessionId,
@@ -819,8 +835,12 @@ async function executeMutations(
     );
   }
 
-  // Clean up stale session directory if one exists
-  if (await Promise.resolve(fsAdapter.exists(sessionDir))) {
+  const checkTarget = () => assertOrdinaryWorkspace(sessionDir, sessionId, deps.isManaged);
+
+  // Check after the asynchronous probe, even when a dangling link looks absent.
+  const stale = await fsAdapter.exists(sessionDir);
+  checkTarget();
+  if (stale) {
     try {
       await fsAdapter.rm(sessionDir, { recursive: true, force: true });
     } catch (error) {
@@ -931,7 +951,7 @@ async function executeMutations(
     projectId: resolvedProjectId,
   };
 
-  let sessionAdded = false;
+  checkTarget();
 
   try {
     const _gitCloneResult = await deps.gitService.clone({
@@ -941,6 +961,7 @@ async function executeMutations(
       referenceRepo,
     });
 
+    checkTarget();
     if (recoverFromRemoteBranch) {
       // mt#3166: recovery bases the session on the task's EXISTING remote branch.
       // `branchWithoutSession` is a bare `checkout -b`, which would branch off
@@ -983,22 +1004,14 @@ async function executeMutations(
       });
     }
 
+    // The insert is the last operation here. A failed insert cannot prove we
+    // own a row to delete, particularly when two starts raced for the same id.
+    checkTarget();
     await deps.sessionDB.addSession(sessionRecord);
-    sessionAdded = true;
   } catch (gitError) {
-    if (sessionAdded) {
-      try {
-        await deps.sessionDB.deleteSession(sessionId);
-      } catch (cleanupError) {
-        log.error("Failed to cleanup session record after git error", {
-          sessionId,
-          gitError: getLoggableErrorSummary(gitError),
-          cleanupError: getLoggableErrorSummary(cleanupError),
-        });
-      }
-    }
-
-    if (await Promise.resolve(fsAdapter.exists(sessionDir))) {
+    const remains = await fsAdapter.exists(sessionDir);
+    checkTarget();
+    if (remains) {
       try {
         await fsAdapter.rm(sessionDir, { recursive: true, force: true });
       } catch (cleanupError) {
@@ -1017,6 +1030,11 @@ async function executeMutations(
   // carried on the returned payload as `dependencies` — the log lines below
   // are for a human at a terminal, and they were the ONLY record of a failed
   // install until an agent reading the tool result missed one entirely.
+  // mt#6301: the workspace as it was cloned, read before the install. The install's `prepare`
+  // script compiles too, so a snapshot taken later would already hold what it changed, and the
+  // compile below would find nothing left to name.
+  const beforeInstall = await snapshotWithoutThrowing(sessionDir, deps.snapshotWorktree);
+
   let dependencies: SessionDependencyOutcome = { status: "skipped", reason: "skipInstall" };
   if (!skipInstall) {
     // A workspace with no manifest has nothing to install. Running the manager
@@ -1107,6 +1125,16 @@ Error: ${getErrorMessage(nestedError)}`
     }
   }
 
+  // Generate the files compiled from `.minsky/` (mt#6301), after the install because the compile
+  // is the workspace's own code and needs its dependencies. The install's `prepare` script may
+  // have compiled already, but it exits 0 on a failure and its output is captured, so this call is
+  // the one whose outcome the caller gets. With `skipInstall` it still runs: without dependencies
+  // it fails, and the warning that the files may be out of date is then true.
+  const compile = await compileWithoutThrowing(sessionDir, deps.compileCheckout, {
+    baseline: beforeInstall,
+  });
+  if (!quiet) describeCompileOutcome(compile).forEach((line) => log.cli(line));
+
   // Transition task status to IN-PROGRESS. Valid precursors are kind-aware:
   // - implementation kind: READY (planning gate complete) or IN-PROGRESS (idempotent)
   // - umbrella kind: PLANNING (direct transition; no READY state) or IN-PROGRESS (idempotent)
@@ -1168,6 +1196,7 @@ Error: ${getErrorMessage(nestedError)}`
     repoName: normalizedRepoName,
     taskId,
     dependencies,
+    compile,
   };
 }
 

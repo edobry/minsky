@@ -68,7 +68,11 @@ export interface FilesTruncation {
 export type ShapedCommitResult<T extends Record<string, unknown>> = Partial<T> & {
   messageOmitted?: MessageOmissionReason;
   filesTruncated?: FilesTruncation;
+  pushNote?: string;
 };
+
+const PUSH_NOT_CERTAIN =
+  "Push not certain: read `pushed`, `pushUnconfirmed` and `pushConfirmedVia` before you say it landed.";
 
 /**
  * Shape a `session.commit` result for the transport carrying it.
@@ -102,7 +106,7 @@ export function shapeCommitResultForTransport<T extends Record<string, unknown>>
   if (transport !== "mcp") return result;
 
   // The working copy is deliberately untyped (PR #3239 R1). This function
-  // REMOVES a key and adds two, which `Partial<T>` cannot express for a generic
+  // removes and adds keys, which `Partial<T>` cannot express for a generic
   // `T`: TS will not resolve a literal key against an unresolved type
   // parameter, so `shaped.files` is an error even though `T extends
   // Record<string, unknown>` guarantees the access is sound. Mutating an
@@ -110,6 +114,10 @@ export function shapeCommitResultForTransport<T extends Record<string, unknown>>
   // reviewable place rather than scattering a cast per property — and the
   // signature is what callers see, so they still get their own field types back.
   const shaped: Record<string, unknown> = { ...result };
+
+  // MCP results can become stored conversation turns. Keep Git attribution on the CLI.
+  delete shaped.authorName;
+  delete shaped.authorEmail;
 
   // No separate `typeof shaped.message === "string"` guard, and it would be
   // dead code if added (PR #3239 R1): `suppliedMessage` is narrowed to `string`
@@ -120,6 +128,12 @@ export function shapeCommitResultForTransport<T extends Record<string, unknown>>
     delete shaped.message;
     shaped.messageOmitted = "echoed-caller-input" satisfies MessageOmissionReason;
   }
+
+  const unsure =
+    shaped.pushUnconfirmed === true ||
+    shaped.pushState === "in-flight" ||
+    shaped.pushState === "unknown";
+  if (shaped.pushed === false && unsure) shaped.pushNote = PUSH_NOT_CERTAIN;
 
   const files = shaped.files;
   if (Array.isArray(files) && files.length > MAX_WIRE_FILES) {

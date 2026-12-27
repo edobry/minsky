@@ -38,6 +38,15 @@ export interface SyncFileLockDeps {
   sleepMs: (ms: number) => void;
 }
 
+// File timestamps follow the host wall clock even when tests shift Date. Bun 1.5
+// exposes Temporal, but older hook runtimes and our TypeScript libs may lack it.
+function hostNowMs(): number {
+  const { Temporal } = globalThis as typeof globalThis & {
+    Temporal?: { Now: { instant(): { epochMilliseconds: number } } };
+  };
+  return Temporal?.Now.instant().epochMilliseconds ?? Date.now();
+}
+
 export const defaultSyncFileLockDeps: SyncFileLockDeps = {
   tryExclusiveCreate: (p: string, content: string): boolean => {
     try {
@@ -62,7 +71,7 @@ export const defaultSyncFileLockDeps: SyncFileLockDeps = {
   },
   lockAgeMs: (p: string): number | null => {
     try {
-      return Date.now() - fs.statSync(p).mtimeMs;
+      return hostNowMs() - fs.statSync(p).mtimeMs;
     } catch {
       // intentional-swallow: a missing or unreadable lock has no age; the caller retries.
       return null;

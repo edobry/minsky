@@ -1,0 +1,17 @@
+backfill-owner: PREVIEW ONLY, nothing was written
+target: accounts (shared production database)
+rule: owner_id := id of the first member, where owner_id is null
+
+rows that the real run would rewrite: 214
+  first rows:
+    account 1003  owner_id null -> 58
+    account 1010  owner_id null -> 61
+    account 1011  owner_id null -> 61
+  ... 211 more
+
+accounts with no member, left alone: 9
+old values kept anywhere: no (the column has no history and there is no backup of it)
+runs in one transaction: yes
+can be taken back afterwards: no
+
+To write: run again with --execute.

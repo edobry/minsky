@@ -27,13 +27,17 @@ import { extractTextFromContent, resolveTranscriptMessageContent } from "./trans
 import { promises as fs } from "fs";
 
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
-import type { AgentSessionId } from "../transcripts/transcript-source";
-import { isOperatorAuthored } from "../transcripts/user-line-origin";
+import { queuedAsUserLine } from "../transcripts/queued-message";
+import { appendWaitingLines } from "../transcripts/stored-transcript";
+import {
+  isAuthorshipLine,
+  type AgentSessionId,
+  type AuthorshipMessageType,
+} from "../transcripts/transcript-source";
+import { isOperatorAuthored, withWorkerLaunch } from "../transcripts/user-line-origin";
+import { findWorkerLaunch } from "../transcripts/worker-launch";
 import { provenanceTable } from "../storage/schemas/provenance-schema";
 import { log } from "@minsky/shared/logger";
-
-/** Message types retained from Claude Code JSONL transcripts. */
-const RETAINED_TYPES = new Set(["user", "assistant"]);
 
 /** Signals in user messages that indicate a correction/redirection. */
 const CORRECTION_PATTERNS = [
@@ -66,7 +70,7 @@ const CORRECTION_PATTERNS = [
  * back to flat. Reading `.content` alone is what left three consumers blind for months.
  */
 export interface TranscriptMessage {
-  type: "user" | "assistant";
+  type: AuthorshipMessageType;
   role: string;
   /**
    * The pre-extracted (legacy) content payload. `undefined` on every live row — prefer
@@ -180,28 +184,26 @@ export class AgentTranscriptService {
       .map((line) => JSON.parse(line) as Record<string, unknown>);
 
     // Filter and extract essential fields
-    const messages: TranscriptMessage[] = lines
-      .filter((line) => RETAINED_TYPES.has(line.type as string))
-      .map((line) => {
-        const msg = line.message as Record<string, unknown> | undefined;
-        return {
-          type: line.type as "user" | "assistant",
-          role: (msg?.role as string) ?? (line.type as string),
-          content: msg?.content ?? null,
-          timestamp: line.timestamp as string | undefined,
-          uuid: line.uuid as string | undefined,
-          model: (msg?.model as string) ?? undefined,
-          // mt#4289: carry the provenance markers through the projection. This
-          // path DROPS every field it does not name, so without these the two
-          // stat paths would disagree — `computeMessageStats` (reading stored
-          // raw lines) would exclude synthetic lines while this one, three
-          // lines below, counted them as human.
-          isCompactSummary: line.isCompactSummary as boolean | undefined,
-          isMeta: line.isMeta as boolean | undefined,
-          origin: line.origin as { kind?: string } | undefined,
-          promptSource: line.promptSource as string | undefined,
-        };
-      });
+    const messages: TranscriptMessage[] = lines.filter(isAuthorshipLine).map((line) => {
+      const msg = line.message as Record<string, unknown> | undefined;
+      return {
+        type: line.type,
+        role: (msg?.role as string) ?? line.type,
+        content: msg?.content ?? null,
+        timestamp: line.timestamp as string | undefined,
+        uuid: line.uuid as string | undefined,
+        model: (msg?.model as string) ?? undefined,
+        // mt#4289: carry the provenance markers through the projection. This
+        // path DROPS every field it does not name, so without these the two
+        // stat paths would disagree — `computeMessageStats` (reading stored
+        // raw lines) would exclude synthetic lines while this one, three
+        // lines below, counted them as human.
+        isCompactSummary: line.isCompactSummary as boolean | undefined,
+        isMeta: line.isMeta as boolean | undefined,
+        origin: line.origin as { kind?: string } | undefined,
+        promptSource: line.promptSource as string | undefined,
+      };
+    });
 
     const humanMessages = messages.filter(isOperatorMessage).length;
     const assistantMessages = messages.filter((m) => m.type === "assistant").length;
@@ -241,8 +243,13 @@ export class AgentTranscriptService {
     return { humanMessages, assistantMessages, totalMessages: messages.length, corrections };
   }
 
-  /** Retrieve the stored transcript for a session. */
+  /**
+   * Retrieve the stored transcript for a session, up to its newest stored line. A worker's
+   * opening line carries its stored launch, so the readers of this method do not take the
+   * launch prompt for operator speech.
+   */
   async getTranscript(sessionId: AgentSessionId): Promise<TranscriptMessage[] | null> {
+    await appendWaitingLines(this.db, sessionId);
     const rows = await this.db
       .select()
       .from(agentTranscriptsTable)
@@ -250,7 +257,16 @@ export class AgentTranscriptService {
       .limit(1);
 
     const row = rows[0];
-    return row ? (row.transcript as TranscriptMessage[]) : null;
+    if (!row) return null;
+    const stored = row.transcript as TranscriptMessage[];
+    if (!Array.isArray(stored)) return stored;
+    // A message he typed while the chat worked is stored as an `attachment` line (mt#5947).
+    // The readers of this method know user and assistant lines, so they get it as a line he
+    // typed, at the same place in the list.
+    const messages = stored.map(
+      (line) => (queuedAsUserLine(line) as TranscriptMessage | null) ?? line
+    );
+    return withWorkerLaunch(messages, await findWorkerLaunch(this.db, sessionId));
   }
 
   /** Compute message statistics from a stored transcript. */

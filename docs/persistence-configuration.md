@@ -127,7 +127,8 @@ A configured but invalid directory or incompatible URL blocks new connections.
 The driver reads material at client creation. Drain and recreate all clients
 after replacing it, including the notification connection. Verify a new
 authenticated read and a notification before withdrawing the previous trust
-root. The TLS path still lacks a socket inactivity timeout.
+root. The pooled TLS connections carry the socket inactivity bound
+(see [Under TLS](#under-tls)); the notification connection does not.
 Check reconnect behavior after a server restart and reconcile interrupted
 writes before retrying them.
 
@@ -448,8 +449,9 @@ bun scripts/verify-drizzle-pooler-bound.ts
 
 ## Socket Inactivity Bound
 
-Each non-TLS connection in the shared pool carries a bound on how long its socket may sit with **no bytes moving in
-either direction** before it is destroyed. Without it, a single half-open connection removes a pool
+Each connection in the shared pool carries a bound on how long its socket may sit silent before it
+is destroyed. Without TLS that means **no bytes moving in either direction** for one `idleTimeout`.
+With TLS it means **no bytes received** for two `idleTimeout`s; [Under TLS](#under-tls) says why. Without it, a single half-open connection removes a pool
 slot permanently, and after `maxConnections` of them the pool is dead: every DB-backed route hangs
 indefinitely while the process itself stays healthy.
 
@@ -480,8 +482,10 @@ By **sampling the socket's byte counters** on an interval — not with `socket.s
 meaning is runtime-specific. Node refreshes that timer on socket activity; **Bun 1.2.21 does not.**
 Measured: a socket receiving data every 40 ms with `setTimeout(200, …)` armed fired its
 timeout at 202 ms. Building on it would have severed every healthy pooled connection one
-`idle_timeout` after it opened, mid-query. Detection therefore lands in
-`[bound, bound + bound/4]`, with the sampling interval floored at 250 ms.
+`idle_timeout` after it opened, mid-query. The check runs every quarter of the bound (at least every
+250 ms). Counted from the last byte, a silent socket is destroyed after between one bound and about
+one and a half: up to one interval passes before a check notices that byte and starts the clock,
+and when the check a full bound later fires a moment early, the next one does it.
 
 ### Consequence worth knowing
 
@@ -491,17 +495,83 @@ default this is far above anything this codebase issues on the pooled client, bu
 this same client, so a long DDL statement is the case to watch. Raise `idleTimeout` if you need a
 longer ceiling.
 
+### Under TLS
+
+The bound is installed on TLS connections too, both for a plain `sslmode` in the connection string
+and for the client-certificate path. postgres-js still does the TLS part itself: it takes the
+socket the factory returns, sends the SSLRequest on it and wraps it with its own `tls.connect`
+(`connection.js:266-294`). The certificate checks are therefore the driver's, with the options
+configured for it, exactly as without the factory. The factory records the host on the socket the
+way the driver's own connect does, because `sslmode=verify-full` takes the server name to check
+from there.
+
+What differs is what can be measured. Once the socket is wrapped, only one of its two byte counters
+still moves. Measured on Bun 1.5.0, 1 KB every 100 ms for one second per row:
+
+| Traffic               | inner `bytesRead` | inner `bytesWritten` |
+| --------------------- | ----------------- | -------------------- |
+| client to server only | +0                | +0                   |
+| server to client only | +10910            | +0                   |
+| none                  | +0                | +0                   |
+| both directions       | +10460            | +0                   |
+
+Received ciphertext is counted; nothing written is, the handshake included, and nothing else on the
+inner socket records a write. Destroying the inner socket closes the TLS socket at once, so a
+pending query is still rejected that way.
+
+So under TLS the clock runs on **received bytes only**, and the bound is **two `idleTimeout`s**
+(120 s at the default). The doubling is what keeps a legitimate query safe. A query's own bytes
+cannot restart the clock, so with a single `idleTimeout` a query sent after 50 s of idling would be
+cut 10 s later. With two, a query still gets at least one full `idleTimeout` of silence, as it does
+without TLS: a connection that the non-TLS rule would keep has seen a byte within the last
+`idleTimeout`, and the query was written after that.
+
+Consequences:
+
+- A frozen TLS connection is given up between 120 s and about 180 s after the last byte received,
+  at the default. Without TLS it is 60 s to about 90 s. The 120 s are the bound; the rest is the
+  check, which runs every 30 s there: up to 30 s until a check notices the last byte, and 30 s
+  more when the check a full bound later fires a moment early.
+- A silent query is cut after one to two `idleTimeout`s, depending on how long the connection had
+  idled before. Without TLS it is cut after exactly one.
+- Without TLS, each further query written to the same connection restarts the clock (postgres-js
+  sends queries to busy connections when the pool is full). Under TLS only an answer does. A query
+  that is silent for more than one `idleTimeout` and survives without TLS only because other
+  queries were queued behind it can be cut under TLS.
+- A single statement that keeps sending for longer than the bound while the server sends nothing
+  back, such as a large `COPY` or bulk insert, is cut under TLS, because the bytes it sends are
+  not seen. Without TLS those bytes keep the connection alive.
+- An idle connection behaves the same with and without TLS: postgres-js closes it after one
+  `idleTimeout`, before either bound applies, and the next query opens a new one.
+
+### Direct clients
+
+The Reviewer runtime, project provisioning, setup connectivity probes and migration status
+reads in `persistence check` and `persistence migrate` use the same socket implementation as the
+shared pool. So do local capacity history, recent history, subscription binding and the Cockpit's
+Conductor Codex reading. Scripts that use the Reviewer runtime or capacity history options
+inherit this protection.
+
+These direct clients use a **60-second** inactivity bound without TLS and **120 seconds** with
+TLS, independent of the shared pool's `idleTimeout`. The sampling intervals described above
+also apply. Connection attempts have a shorter deadline of 5 seconds for capacity clients and
+10 seconds for the others. A custom setup probe deadline can extend the base inactivity bound
+to the connection deadline plus 250 ms, so the driver can report a connection timeout before
+a socket reset causes a retry.
+
 ### Not covered
 
-**TLS.** When the connection string enables `sslmode`, the bound is **not installed at all**, and a
-`WARN` is logged saying so. postgres-js's `secure()` calls `socket.removeAllListeners()` before
-wrapping the socket in `tls.connect()` (`connection.js:290`), and it is unverified whether the byte
-counters this check samples still move once traffic runs through the wrapping TLS socket — a check
-that read a busy connection as idle would sever it, which is worse than having no bound.
-The client certificate path explicitly enables TLS. Shared pool startup
-and connection validation use an overall deadline across authentication
-retries. That deadline ends when the probe succeeds. It does not cover
-subsequent queries, idle LISTEN sessions or other direct clients.
+- LISTEN/NOTIFY connections can stay silent indefinitely while healthy.
+- Migration statements can legitimately run without traffic. Schema migration execution,
+  including target database preparation, and `migrate-capacity-identity` retain their own limits.
+  The Reviewer uses a separate client for applying migrations, both at startup and in its
+  standalone migration command. Startup verification and reporting use the bounded runtime pool.
+- One-off scripts and diagnostics that construct their own `postgres(...)` client without the
+  shared socket options can still wait indefinitely on a half-open connection.
+
+Shared pool startup and connection validation use an overall deadline across authentication
+retries. That deadline ends when the probe succeeds. It does not cover subsequent queries, idle
+LISTEN sessions or other direct clients.
 
 **Multi-host failover.** Supplying a custom socket factory means postgres-js skips the branch that
 rotates `hostIndex` across `options.host`, so the first host/port pair is used. Minsky points at a
@@ -739,22 +809,104 @@ containers via Ryuk on next start if a previous run was killed mid-flight.
 
 ### Bun + Testcontainers compatibility note
 
-Testcontainers is primarily validated on Node.js. Under Bun, **all built-in wait strategies hang
-indefinitely**: both the default `Wait.forListeningPorts()` and the implicit log-based strategy
-(`/.*Started.*/`) use Docker socket polling or stream reading that never fires a completion
-callback under Bun's runtime.
+The built-in port and log wait strategies have hung under Bun. The wrapper supplies a
+no-op `WaitStrategy` and checks readiness itself after `start()` returns. It runs `SELECT 1`
+with a 500 ms pause between attempts and a 60-second deadline.
 
-**Resolution:** The test uses a no-op `WaitStrategy` that resolves
-immediately, bypassing all testcontainers readiness machinery. After `start()` returns, the test
-performs its own SQL-level readiness probe using postgres-js: it attempts `SELECT 1` in a
-500 ms retry loop with a 60-second deadline. This is the canonical Postgres readiness check and
-gives stronger guarantees than TCP port-listening anyway (SQL-level proof the server accepts
-queries, not just that it's listening).
+If a Bun upgrade breaks the harness or Testcontainers stalls during startup, run the
+same four tests with a known-good local Bun and the URL-based wrapper. This path binds
+Postgres to loopback. The Testcontainers wrapper leaves the host address to
+[Docker's bridge defaults](https://docs.docker.com/engine/network/drivers/bridge/#default-host-binding-address),
+which can publish the database on all interfaces.
 
-The `bun run test:integration:docker` script works correctly with this approach. If Testcontainers
-ever fixes its Bun compatibility, the no-op strategy and SQL probe can be replaced with
-`.withWaitStrategy(Wait.forListeningPorts())` again — but the SQL probe is arguably superior so
-there is no strong reason to revert.
+The suite imports `bun:test`, so it needs a working Bun. This example was verified with
+Bun 1.5.0 at `$HOME/.bun/bin/bun`. Substitute the absolute path of your working copy if
+it lives elsewhere. The inner command uses `process.execPath` to run that same copy even
+when `bun` on `PATH` is broken or missing. Run from the repository root with Docker
+running locally and `pgvector/pgvector:pg16` already cached.
+
+```bash
+"$HOME/.bun/bin/bun" -e '
+import * as pg from "./scripts/lib/throwaway-postgres.ts";
+const handle = pg.newHandle("saturation");
+const run = args => pg.docker(args[0] === "create" ? [...args, "-c", "max_connections=10"] : args);
+const { port } = await pg.startThrowawayPostgres(handle, "saturation", "postgres", run, {
+  image: "pgvector/pgvector:pg16",
+});
+try {
+  const file = "tests/integration/postgres-pool-saturation.supabase.integration.test.ts";
+  await Bun.$`${process.execPath} test --preload ./tests/setup.ts --timeout=180000 ${file}`.env({
+    ...Bun.env,
+    RUN_INTEGRATION_TESTS: "1",
+    SUPABASE_INTEGRATION_BRANCH_POOL_SIZE: "8",
+    SUPABASE_INTEGRATION_BRANCH_URL: `postgres://postgres@127.0.0.1:${port}/postgres`,
+  });
+} finally {
+  pg.removeThrowawayPostgres(handle);
+}
+'
+```
+
+The helper starts a disposable server on loopback and removes it when the test command
+finishes. The output says `supabase-preview` because that is the wrapper's label. The URL
+points to the local container, so expect four tests against raw Postgres (`53300`).
+
+#### If no local Bun works
+
+If `command -v bun` finds nothing, try `"$HOME/.bun/bin/bun" --version` or the
+absolute path of another installed copy. If it runs, use that path in the example
+above. Only a run reporting four passing tests establishes that the suite passed.
+
+Without a working copy, check the local Docker engine and cached image first.
+Use a local Docker context with no remote host override. Stop if either command fails.
+
+```bash
+docker version --format '{{.Server.Version}}'
+docker image inspect --format '{{.Id}}' pgvector/pgvector:pg16
+```
+
+A server version confirms the engine answered. An image ID confirms the image is
+cached. To check Postgres itself, start a fresh cluster inside a disposable container.
+This command disables pulls and networking, publishes no ports and uses only a
+private Unix socket. It needs no database URL or password.
+
+```bash
+(
+  set -eu
+  id=$(docker run -d --rm --pull=never --network=none \
+    -e POSTGRES_HOST_AUTH_METHOD=trust pgvector/pgvector:pg16 \
+    -c listen_addresses= -c max_connections=10)
+  trap 'docker stop "$id"' EXIT
+  docker exec "$id" sh -ec '
+    for i in $(seq 1 60); do
+      if [ "$(cat /proc/1/comm)" = postgres ] && pg_isready -q -U postgres; then
+        exec psql -X -w -U postgres -d postgres -At -v ON_ERROR_STOP=1 \
+          -c "SELECT 1" -c "SHOW max_connections"
+      fi
+      sleep 1
+    done
+    echo "Postgres did not become ready" >&2
+    exit 1
+  '
+)
+```
+
+The loop waits for the final server to replace the image's startup process, then
+checks socket readiness. Expect `1` and `10` on separate lines, followed by the
+container ID when Docker stops it.
+Those numbers confirm a SQL round trip and the configured connection limit.
+A startup failure points to the fixture. If startup succeeds but the query fails,
+check the socket and client errors.
+
+**This runs zero saturation tests.** Both wrappers import the same `bun:test` suite.
+The probe cannot establish concurrent retry success, absence of duplicate writes,
+provider initialization under load or vector search after backoff. Run the four
+tests with a working Bun once one is available.
+
+The previously suggested Node fallback has no supported entry point. Both wrappers
+depend on Bun's test runner, and the repository requires Bun for JavaScript and
+TypeScript commands, including documentation examples. A supported Node route would
+require both a change to that policy and a port of the suite.
 
 ### Choosing a harness
 
@@ -775,33 +927,50 @@ that the retry path behaves correctly.
 
 ## Migration Safety: Unmerged-Migration Guard
 
-`minsky persistence migrate --execute` will **refuse to apply a pending migration to a
-shared production database if that migration's `.sql` file is not present on `origin/main`**.
+`minsky persistence migrate --execute` will **refuse to apply a pending migration to a live
+database if that migration's `.sql` file is not present on `origin/main`**. The same check stops
+the two processes that can migrate while they start: Minsky with `MINSKY_AUTO_MIGRATE` on, and the
+Reviewer, which applies its own migrations (`services/reviewer/migrations/pg`) by default. The
+Reviewer then exits, and a Minsky server does not connect to the database. Both write the reason to
+their log, and the database stays as it was.
 
-This prevents a known failure class: a feature-branch-only migration is applied to the
-shared prod DB, the branch is then closed without merging, and the database and the repo
-diverge (the applied migration has no record on `main`).
+This prevents a known failure class: a feature-branch-only migration is applied to the live
+database, the branch is then closed without merging, and the database and the repo diverge
+(the applied migration has no record on `main`).
 
-**How it classifies "production".** The guard runs only when the target connection is a
-shared remote DB. Hosts treated as local/dev (guard skipped): `localhost`, `127.0.0.1`,
-IPv6 loopback (`[::1]` / `::1`), `host.docker.internal`, and the Docker service aliases
-`postgres` / `db` / `database`. Every other host (Supabase, Neon, RDS, any remote) is
-treated as production. An unparseable connection string is treated as production
-(fail-closed).
+**Which databases are live.** Every database is live unless its own server says it is a
+throwaway, whatever its address: a live database can run on `127.0.0.1` or behind a
+port-forward, exactly like a test container. A server says so with the Postgres setting
+`cluster_name=minsky-throwaway`, which can only be given when the server starts. If the setting
+cannot be read, the database counts as live. The rule and the name are defined in
+`packages/domain/src/persistence/live-database.ts`.
+
+**Test databases.** Servers started through `scripts/lib/throwaway-postgres.ts` carry the mark
+already. For your own disposable container, add it after the image name:
+
+```bash
+docker run -d -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 \
+  pgvector/pgvector:pg17 -c cluster_name=minsky-throwaway
+```
 
 **What it checks.** For each pending migration (journal entries not yet in the ledger), the
 guard verifies the `<tag>.sql` file resolves on `origin/main` (`git cat-file -e
-origin/main:<path>`). If any pending migration is absent, the apply is blocked with the list
-of offending migrations and the instruction to merge to `main` first.
+origin/main:<path>`), in the Minsky checkout the migration files belong to, or else the one the
+command was started in. If any pending migration is absent, nothing is applied and the message
+lists the migrations and where the guard looked. It reads the checkout's own copy of
+`origin/main`, so run `git fetch origin main` after a merge and before applying.
 
-**Fail-open on infra issues.** If `origin/main` does not resolve locally (no remote, a
-differently-named remote, or simply not fetched), the guard **cannot** determine merge status,
-so it does **not** block — it emits a warning and proceeds. Run `git fetch origin main` to
-re-enable the check. This deliberately avoids false-blocking CI or fresh clones.
+**When it cannot check.** The guard does **not** block, but says so and proceeds, in two cases:
+
+- The migrations belong to no Minsky checkout. This is the normal case for an installed copy,
+  including one used inside another project, and for a deployed image.
+- `origin/main` does not resolve in the checkout (no remote, a differently-named remote, or not
+  fetched). Run `git fetch origin main` to enable the check.
 
 **Break-glass override.** Set `MINSKY_SKIP_UNMERGED_MIGRATION_CHECK=1` (or `true` / `yes`) to
 bypass the guard when a migration is intentionally applied ahead of merge. The override is
-audit-logged to stdout (env value + masked connection + timestamp):
+audit-logged (env value + masked connection + timestamp). The command and a starting process both
+write it to the error output (stderr), at a terminal too and at every log level:
 
 ```bash
 MINSKY_SKIP_UNMERGED_MIGRATION_CHECK=1 minsky persistence migrate --execute
@@ -847,7 +1016,8 @@ command throws with the full list of tried paths so the operator can diagnose th
 validates this resolver end-to-end on every PR: it builds the bundle, runs
 `minsky persistence migrate --execute` from a temp directory outside the repo, then asserts
 via `psql` that the `tasks` table was created AND that a follow-up dry-run reports 0 pending
-migrations. A successful run conclusively proves the bundled binary resolves its migrations
+migrations. The same check then runs `scripts/verify-bootstrap-schema.ts`, which compares the
+schema a new installation gets with the schema of a database that ran every migration. A successful run conclusively proves the bundled binary resolves its migrations
 from an arbitrary working directory.
 
 ### Pending-migration detection (per-migration hash, not row count)
@@ -867,8 +1037,8 @@ from the ledger, full stop.
 (the specific migration tags, e.g. `["0060_slow_kang"]`); the dry-run plan additionally
 carries `plan.pendingFiles` (the same set, as filenames with `.sql`). A missing or
 unreadable migration file (partial checkout, in-flight rename, permissions issue) is
-never silently dropped — it is reported pending and logged as a warning, so the operator
-sees the read failure rather than an unexplained gap in the count.
+never silently dropped. A dry run reports it as pending and logs a warning. `--execute`
+stops with an error before it applies anything.
 
 **The pending list is informational, not a guaranteed preview of what `migrate()` will
 apply.** drizzle-orm's own `migrate()` does not decide what to run by hash-set
@@ -1064,7 +1234,14 @@ Route to the `minsky_cli` role over verified loopback TLS:
 }
 ```
 
-Refuse every connection (maintenance hold):
+Give schema migrations their own login, which owns the tables, by adding one entry to
+the same file:
+
+```json
+"migrate": { "tlsDir": "/abs/private/migrate", "passwordFile": "/abs/private/migrate/pass" }
+```
+
+Refuse every connection, also to an address in the environment (maintenance hold):
 
 ```json
 { "version": 1, "mode": "hold" }
@@ -1072,7 +1249,8 @@ Refuse every connection (maintenance hold):
 
 Behavior:
 
-- Resolved at the CLI entry and the hook database bootstrap, before configuration loads. A hold,
+- Resolved at the CLI entry and the hook database bootstrap, before configuration loads. Every
+  other program, such as a script in `scripts/`, resolves it when it loads its configuration. A hold,
   a malformed file, a wrong role or host, missing key material, or loose modes fail
   before any database socket is opened. Hooks report this through their existing `ok: false`
   failure path. The TLS handshake verifies the certificate chain and server identity.
@@ -1082,10 +1260,18 @@ Behavior:
   password file holds one line with at most one trailing newline. Use canonical paths without
   symlinks. Parent directories must belong to you or root and exclude group and other writes,
   except for root-owned sticky directories such as `/private/tmp`.
-- Inherited route variables (`DATABASE_URL`, `MINSKY_POSTGRES_URL`, `MINSKY_POSTGRES_SESSION_URL`,
-  `MINSKY_SESSIONDB_*`, and the `MINSKY_PERSISTENCE_POSTGRES_` URL and connection-string forms)
-  are discarded. The backend is set to postgres, the LISTEN session URL is pinned to the same
-  route, and auto-migration is turned off. Unrelated tuning such as connect timeouts is kept.
+- An address in the environment that names another database wins over the selection, so a
+  command with a test address reaches the test database. The address variables are
+  `MINSKY_PERSISTENCE_POSTGRES_URL`, `MINSKY_PERSISTENCE_POSTGRES_CONNECTION_STRING` and
+  `MINSKY_POSTGRES_URL`. The command stops when two of them name different databases, when one
+  cannot be read, or when only the LISTEN address (`MINSKY_POSTGRES_SESSION_URL`) names another
+  database.
+- An address of the selected database is a login inherited from a Minsky service. It is removed,
+  and `minsky_cli` is used. A script keeps such a login when it is complete, with its certificate
+  directory, because the Reviewer's starter and the capacity jobs hand it on. `DATABASE_URL`, `MINSKY_SESSIONDB_*` and other names that the command
+  line does not read are removed too. The backend is set to postgres, the LISTEN connection
+  follows the same route, and auto-migration is turned off. Unrelated tuning such as connect
+  timeouts is kept.
 - An unreadable path (any error other than "does not exist") is an error, not "no selection".
   A relative or non-POSIX `HOME` means no selection.
 - A hook whose configuration was already initialized by something else fails closed when a
@@ -1094,13 +1280,39 @@ Behavior:
   `ops start`, `cockpit start`, optionally after `--non-interactive`), Reviewer and remote
   installations are never rerouted. Flags such as `--local-daemon` on any other command do not
   make it a service, and a hook never takes a service bypass.
+- `persistence migrate`, from the command line and through the Minsky server, and
+  `bun services/reviewer/scripts/migrate.ts` connect as `minsky_migrate` when their target is the
+  selected host, port and database. Every other login is refused when it changes a table. For
+  another target, and for a dry run, the configured login is used.
+  The Reviewer's script, and `reconcile-schema.ts` beside it, count every variable that names a
+  database, `MINSKY_SESSIONDB_POSTGRES_URL` included. They stop when two of them name different
+  databases or one is not a complete address (`postgres://host:port/database`, without a
+  `?database=` that names another one). When none of them is set, any other variable that holds
+  the address of another database stops the migration too, for example `DATABASE_URL`. Name the
+  database in `MINSKY_PERSISTENCE_POSTGRES_URL` or unset the other variable.
+  `persistence migrate` checks these variables too. Each of the three programs gets the login of
+  `minsky_migrate` only while no database variable and no variable for the LISTEN connection names
+  another database than the selection, even if the target itself is right. The error names the
+  variable to unset.
 - Only the TLS client receives the password. Configuration shows a passwordless URL.
   The CLI does not export the selected
   connection string to children. A child running as the same user can still read the files.
 
-Create the file to activate the selection. Remove it to restore prior routing on the next command.
+`bun scripts/select-local-database.ts` writes this file and the tray's
+`local-service-database.json` from the folder of logins that the install command makes. `hold`,
+`use --clients <folder>` and `restore` show what they would do, and do it with `--execute`.
+`restore` puts back both files as they were before the first change.
 
-Limits: this does not block old binaries, other clients, or direct PostgreSQL tools. Database-side
-admission control and drained sessions remain necessary.
+Limits: this does not block older code, other clients, or direct PostgreSQL tools. During a
+switch the old database has to refuse them itself: by staying stopped, or with
+`ALTER DATABASE minsky ALLOW_CONNECTIONS false`, which also binds the superuser, followed by
+ending the open connections.
+
+The logins and their rights are in [logins.sql](../deploy/minikube/logins.sql). Run
+`bun scripts/verify-database-logins.ts` to check them, and the migration login, against a
+throwaway container. `bun scripts/verify-programs-on-own-logins.ts` starts all programs together,
+each with its own login, and then simulates the switch. A test in CI,
+`scripts/lib/login-rights.test.ts`, fails when a program's code uses a table in a way that its
+login may not.
 
 Run `bun scripts/verify-local-cli-routing.ts` to check the source CLI, bundle and hook with synthetic loopback endpoints.

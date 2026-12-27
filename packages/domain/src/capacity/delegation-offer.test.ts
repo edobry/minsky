@@ -558,6 +558,7 @@ describe("constraints that change a notice (review regressions)", () => {
     expect(withRequest({ ...request, pin: { ...PIN, model: "fable" } })).not.toBe(keyOf(base));
     expect(withRequest({ ...request, demand: { "all/300": 6 } })).not.toBe(keyOf(base));
     expect(withRequest({ ...request, workers: 3 })).not.toBe(keyOf(base));
+    expect(withRequest({ ...request, difficulty: "hard" })).not.toBe(keyOf(base));
     // Negative control: the same constraints in another key order are the same notice.
     expect(
       withRequest({ demand: { "all/300": 5 }, pin: { model: "sonnet", account: "claude" } })
@@ -591,6 +592,14 @@ describe("constraints that change a notice (review regressions)", () => {
     expect(keyOf({ advice: moved, capture: tracked })).not.toBe(
       keyOf({ advice: detailed, capture: tracked })
     );
+  });
+
+  test("a reset that decided the order is stored under its own code", () => {
+    const advice = assign("fable", { reasons: ["fits-tight", "reset-backed"] });
+    expect(buildOffer({ advice, capture: tracked }).facts.reasons).toEqual([
+      "fits-tight",
+      "reset-backed",
+    ]);
   });
 
   test("a reason code that is not in the closed list is stored as other, never raw", () => {

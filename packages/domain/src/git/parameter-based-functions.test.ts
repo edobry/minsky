@@ -6,6 +6,7 @@ import { describe, test, expect, beforeEach } from "bun:test";
 import { createTestDeps } from "../../../../src/utils/test-utils/dependencies";
 import type { DomainDependencies } from "../../../../src/utils/test-utils/dependencies";
 import { commitChangesFromParams, pushFromParams } from "../git";
+import { ModularGitCommandsManager } from "./git-commands-modular";
 import { FakeGitService } from "./fake-git-service";
 
 // Test suite using established dependency injection patterns
@@ -16,7 +17,8 @@ describe("Parameter-Based Git Functions with Dependency Injection", () => {
   beforeEach(() => {
     // Use established DI patterns with FakeGitService
     const fakeGit = new FakeGitService();
-    fakeGit.push = () => Promise.resolve({ pushed: true, workdir: "/mock/workdir" });
+    fakeGit.push = () =>
+      Promise.resolve({ pushed: true, pushState: "landed", workdir: "/mock/workdir" });
     fakeGit.execInRepository = (_workdir: string, command: string) => {
       fakeGit.recordedCommands.push({ workdir: _workdir, command });
       // Mock git command responses for testing
@@ -78,12 +80,16 @@ describe("Parameter-Based Git Functions with Dependency Injection", () => {
       // some functions need architectural changes for proper DI support.
       expect(typeof commitChangesFromParams).toBe("function");
     });
+  });
 
-    test("should note that pushFromParams needs service-level DI", () => {
-      // Note: This function also uses createGitService() internally
-      // which means it bypasses our DI setup.
-      expect(typeof pushFromParams).toBe("function");
-    });
+  test("pushFromParams starts one push with the requested repository and remote", async () => {
+    const git = new FakeGitService();
+    const commands = new ModularGitCommandsManager({ createGitService: () => git });
+    const options = { remote: "mirror", force: true, debug: false };
+
+    await pushFromParams({ repo: "/fixture/work", ...options }, commands);
+
+    expect(git.pushedCalls).toEqual([{ repoPath: "/fixture/work", ...options }]);
   });
 
   test("should show improved test architecture with DI", () => {

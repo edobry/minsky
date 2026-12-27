@@ -46,6 +46,7 @@ import {
   classifyUserLineOrigin,
   DISPATCH_BRIEF_ORIGIN,
   OPERATOR_ORIGIN,
+  OTHER_CHAT_ORIGIN,
 } from "@minsky/domain/transcripts/user-line-origin";
 
 /**
@@ -334,6 +335,7 @@ function main(): number {
     "coordinator",
     "auto_continuation",
     "sdk",
+    OTHER_CHAT_ORIGIN,
   ]);
   const novel = [...kindCounts.keys()].filter((k) => !known.has(k));
   if (novel.length > 0) {

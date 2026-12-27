@@ -36,11 +36,32 @@ const REPO_ROOT = join(import.meta.dir, "..");
 const MIGRATIONS_DIR = join(REPO_ROOT, "packages/domain/src/storage/migrations/pg");
 const BOOTSTRAP_DIR = join(MIGRATIONS_DIR, "bootstrap");
 
-// Reuse the canonical schema list from the committed drizzle config so the
+// Reuse the canonical schema lists from the committed drizzle config so the
 // snapshot cannot drift from what `db:generate:pg` sees.
-const pgConfig = (await import(join(REPO_ROOT, "drizzle.pg.config.ts"))).default as {
-  schema: string[];
-};
+const pgConfigModule = await import(join(REPO_ROOT, "drizzle.pg.config.ts"));
+const pgConfig = pgConfigModule.default as { schema: string[] };
+const snapshotOnlySchema = pgConfigModule.snapshotOnlySchema as string[];
+
+/**
+ * What the migrations built and the schema files do not say (mt#3509). Appended
+ * to the generated DDL, so that a new database matches one that ran every
+ * migration. `scripts/verify-bootstrap-schema.ts` finds what belongs here.
+ */
+const CHAIN_ONLY_SQL: readonly string[] = [
+  // 0035
+  `ALTER TABLE "oauth_authorization_codes" ALTER COLUMN "payload" SET DEFAULT '{}'::jsonb;`,
+  `ALTER TABLE "oauth_access_tokens" ALTER COLUMN "payload" SET DEFAULT '{}'::jsonb;`,
+  `ALTER TABLE "oauth_refresh_tokens" ALTER COLUMN "payload" SET DEFAULT '{}'::jsonb;`,
+  // Names the server gave these, which a later migration would use to reach them.
+  `ALTER TABLE "tasks" RENAME CONSTRAINT "tasks_pkey" TO "task_embeddings_pkey";`,
+  `ALTER TABLE "agent_transcript_turns" RENAME CONSTRAINT "agent_transcript_turns_agent_session_id_turn_index_pk" TO "agent_transcript_turns_pkey";`,
+  `ALTER TABLE "minsky_session_links" RENAME CONSTRAINT "minsky_session_links_agent_session_id_minsky_session_id_pk" TO "minsky_session_links_pkey";`,
+  `ALTER TABLE "agent_transcript_attachments" RENAME CONSTRAINT "agent_transcript_attachments_agent_session_id_agent_transcripts" TO "agent_transcript_attachments_agent_session_id_fk";`,
+  `ALTER TABLE "presence_claims" RENAME CONSTRAINT "presence_claims_project_id_projects_id_fk" TO "presence_claims_project_id_fkey";`,
+  // In the migrations only.
+  `ALTER TABLE "memories" ADD CONSTRAINT "memories_superseded_by_memories_id_fk" FOREIGN KEY ("superseded_by") REFERENCES "public"."memories"("id") ON DELETE set null;`,
+  `CREATE INDEX "asks_window_idx" ON "asks" USING btree ("window_key") WHERE "window_key" IS NOT NULL;`,
+];
 
 // The scratch dir must live INSIDE the repo: drizzle-kit loads the scratch
 // config with CJS resolution from the config's own directory, so a config
@@ -48,7 +69,9 @@ const pgConfig = (await import(join(REPO_ROOT, "drizzle.pg.config.ts"))).default
 const scratchOut = mkdtempSync(join(REPO_ROOT, ".bootstrap-snapshot-scratch-"));
 try {
   const scratchConfigPath = join(scratchOut, "drizzle.scratch.config.ts");
-  const schemaPaths = pgConfig.schema.map((p) => join(REPO_ROOT, p.replace(/^\.\//, "")));
+  const schemaPaths = [...pgConfig.schema, ...snapshotOnlySchema].map((p) =>
+    join(REPO_ROOT, p.replace(/^\.\//, ""))
+  );
   writeFileSync(
     scratchConfigPath,
     `import "reflect-metadata";
@@ -61,7 +84,8 @@ export default {
 `
   );
 
-  execFileSync("bunx", ["--yes", "drizzle-kit", "generate", "--config", scratchConfigPath], {
+  // The installed drizzle-kit, never a downloaded one.
+  execFileSync("bunx", ["--no-install", "drizzle-kit", "generate", "--config", scratchConfigPath], {
     cwd: REPO_ROOT,
     stdio: "inherit",
   });
@@ -84,7 +108,7 @@ export default {
   const snapshotSql = `CREATE EXTENSION IF NOT EXISTS vector;\n--> statement-breakpoint\n${readFileSync(
     join(scratchOut, "out", generatedFile),
     "utf8"
-  )}`;
+  )}${CHAIN_ONLY_SQL.map((statement) => `\n--> statement-breakpoint\n${statement}`).join("")}\n`;
 
   // Journal high-water-mark this snapshot corresponds to.
   const journal = JSON.parse(readFileSync(join(MIGRATIONS_DIR, "meta", "_journal.json"), "utf8"));

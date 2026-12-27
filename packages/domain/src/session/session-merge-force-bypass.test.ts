@@ -2,8 +2,7 @@
  * Acceptance tests for the audited reviewer-convergence-failure bypass (mt#2215).
  *
  * forceBypass is the in-band, audited replacement for the raw `gh api PUT /merge` bypass.
- * It is the CHANGES_REQUESTED-present path that the acceptStaleReviewerSilence waiver
- * explicitly refuses. It:
+ * It covers only the CHANGES_REQUESTED-present case. It:
  *   - requires a non-empty bypassReason,
  *   - requires at least one prior review round,
  *   - refuses when a required status check is failing (CI-not-green),
@@ -14,11 +13,20 @@
  */
 
 import { describe, it, expect, mock } from "bun:test";
-import { mergeSessionPr, type SessionMergeParams } from "./session-merge-operations";
+import {
+  mergeSessionPr,
+  type SessionMergeParams,
+  type SessionMergeDependencies,
+} from "./session-merge-operations";
 import { ValidationError } from "../errors/index";
 import type { SessionRecord } from "./types";
+import { FakeAskRepository } from "../ask/repository";
+import { mergeTurnForTest } from "./merge-turn/testing";
+import { AuthorshipTier } from "../provenance/types";
+import { LABEL_AGENT_AUTHORED } from "../provenance/authorship-labels";
 
 const TEST_SESSION_WORKDIR = "/test/session/workdir";
+const REFUSED = "would break main";
 const SHORT_REASON = "verified false-positive";
 const REVIEWER_BOT = "minsky-reviewer[bot]";
 
@@ -94,6 +102,7 @@ function buildDeps(approvalStatus: unknown): { deps: any; mocks: FakeBackendMock
         review: { getApprovalStatus, dismissReview },
         getType: () => "github",
       } as any),
+    mergeTurn: mergeTurnForTest(),
     taskService: {
       setTaskStatus: async () => ({ recordsAffected: 1 }),
       getTaskStatus: async () => "IN-REVIEW",
@@ -146,30 +155,6 @@ describe("session merge — audited force-bypass (mt#2215)", () => {
         prNumber: botPullRequest.number,
         headSha,
         exception: { kind: "forceBypass", reviewIds: ["55501"] },
-      },
-    });
-  });
-
-  it("only carries the silence waiver after checking eligibility", async () => {
-    const { deps, mocks } = buildDeps(
-      changesRequestedStatus({
-        metadata,
-        rawReviews: [{ reviewerLogin: botPullRequest.github.author, state: "COMMENTED" }],
-      })
-    );
-    await mergeSessionPr(
-      {
-        session: botPrSession.sessionId,
-        json: true,
-        acceptStaleReviewerSilence: true,
-      },
-      deps
-    );
-    expect(mocks.merge.mock.calls[0]?.[2]).toMatchObject({
-      reviewPrecondition: {
-        prNumber: botPullRequest.number,
-        headSha,
-        exception: { kind: "acceptStaleReviewerSilence" },
       },
     });
   });
@@ -275,7 +260,7 @@ describe("session merge — audited force-bypass (mt#2215)", () => {
 
   it("rejects when no present CHANGES_REQUESTED review exists (only COMMENTED)", async () => {
     // >=1 review, green CI, no blockers — but the lone review is COMMENTED, not
-    // CHANGES_REQUESTED. forceBypass must refuse (this is the acceptStaleReviewerSilence case).
+    // CHANGES_REQUESTED. forceBypass must refuse.
     const { deps, mocks } = buildDeps(
       changesRequestedStatus({
         rawReviews: [
@@ -367,5 +352,149 @@ describe("session merge — audited force-bypass (mt#2215)", () => {
     expect(mocks.merge).toHaveBeenCalledTimes(1);
     const mergeOptions = mocks.merge.mock.calls[0]?.[2] as { bypassAuditMessage?: string };
     expect(mergeOptions.bypassAuditMessage).toBeUndefined();
+  });
+});
+
+describe("session merge — taking turns", () => {
+  const approved = { isApproved: true, canMerge: true, approvals: [], requiredApprovals: 1 };
+  const target = { baseRef: "main", baseSha: "base", headSha: "checked-head" };
+  const params = { session: botPrSession.sessionId, json: true };
+
+  function appOnlyMerge() {
+    const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
+    const calls: number[] = [];
+    const service = "fixture-app";
+    const getServiceToken = mock(async (_scope?: string) => {
+      calls.push(mocks.merge.mock.calls.length);
+      return service;
+    });
+    const addLabels = mock(async () => ({}));
+    const createLabelClient = mock((_token: string) => ({
+      rest: { issues: { getLabel: async () => ({}), createLabel: async () => ({}), addLabels } },
+    }));
+    const db = {
+      select: () => db,
+      from: () => db,
+      where: () => db,
+      limit: async () => [{ authorshipTier: AuthorshipTier.AGENT_AUTHORED }],
+    };
+    deps.persistenceProvider.getDatabaseConnection = async () => db;
+    deps.tierTokenProvider = {
+      isServiceAccountConfigured: () => true,
+      getServiceIdentity: async () => ({ login: service, type: "app" }),
+      getUserToken: async () => "",
+      getServiceToken,
+    } satisfies SessionMergeDependencies["tierTokenProvider"];
+    deps.createLabelClient = createLabelClient;
+
+    return { deps, mocks, service, getServiceToken, calls, addLabels, createLabelClient };
+  }
+
+  it("does not request a label credential when the merge fails", async () => {
+    const { deps, mocks, getServiceToken, createLabelClient } = appOnlyMerge();
+    mocks.merge.mockImplementationOnce(() => Promise.reject(new Error("merge rejected")));
+    await expect(mergeSessionPr(params, deps)).rejects.toThrow("merge rejected");
+    expect(getServiceToken).not.toHaveBeenCalled();
+    expect(createLabelClient).not.toHaveBeenCalled();
+  });
+
+  it("uses the tier provider to label an App-only merge after the backend succeeds", async () => {
+    const { deps, service, getServiceToken, calls, addLabels, createLabelClient } = appOnlyMerge();
+    const result = await mergeSessionPr(params, deps);
+
+    expect(result.mergeInfo.commitHash).toBe(successMergeResult.commitHash);
+    expect(calls).toEqual([1]);
+    expect(getServiceToken).toHaveBeenCalledWith(botPrSession.repoName);
+    expect(createLabelClient).toHaveBeenCalledWith(service);
+    expect(addLabels).toHaveBeenCalledWith({
+      owner: "test",
+      repo: "repo",
+      issue_number: botPullRequest.number,
+      labels: [LABEL_AGENT_AUTHORED],
+    });
+  });
+
+  it("merges in its turn, and exactly the head that the turn checked", async () => {
+    const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
+    const seen: unknown[] = [];
+    deps.mergeTurn = {
+      run: async (request: any) => {
+        const { repository, pullRequest, source } = request;
+        seen.push({ repository, pullRequest, source, calls: mocks.merge.mock.calls.length });
+        return { result: await request.merge(target.headSha), report: { notes: [] } };
+      },
+    };
+    await mergeSessionPr(params, deps);
+    expect(seen).toEqual([
+      {
+        repository: "test/repo",
+        pullRequest: botPullRequest.number,
+        source: { url: botPrSession.repoUrl, clone: TEST_SESSION_WORKDIR },
+        calls: 0,
+      },
+    ]);
+    expect(mocks.merge.mock.calls).toHaveLength(1);
+    expect(mocks.merge.mock.calls[0]?.[2]).toMatchObject({ headSha: target.headSha });
+  });
+
+  it("does not merge, and leaves the task alone, when the turn refuses", async () => {
+    const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
+    const statuses: string[] = [];
+    deps.taskService.setTaskStatus = async (_id: string, status: string) => statuses.push(status);
+    deps.mergeTurn = { run: () => Promise.reject(new Error(REFUSED)) };
+    await expect(mergeSessionPr(params, deps)).rejects.toThrow(REFUSED);
+    expect(mocks.merge).not.toHaveBeenCalled();
+    expect(statuses).toEqual([]);
+  });
+
+  it("refuses a bypass without a trace, so that the next attempt can use it", async () => {
+    const { deps, mocks } = buildDeps(changesRequestedStatus());
+    const bypass = { ...params, forceBypass: true, bypassReason: SHORT_REASON };
+    const { mergeTurn } = deps;
+    deps.mergeTurn = { run: () => Promise.reject(new Error("the turn did not come")) };
+    await expect(mergeSessionPr(bypass, deps)).rejects.toThrow("the turn did not come");
+    expect(mocks.dismissReview).not.toHaveBeenCalled();
+
+    deps.mergeTurn = mergeTurn;
+    await mergeSessionPr(bypass, deps);
+    expect(mocks.dismissReview).toHaveBeenCalledTimes(1);
+    expect(mocks.merge.mock.calls[0]?.[2]).toMatchObject({
+      bypassAuditMessage: expect.stringContaining("CHANGES_REQUESTED dismissed: 55501"),
+    });
+  });
+
+  it("asks for one review of a pull request, however often its merge is refused", async () => {
+    const { deps } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
+    deps.askRepository = new FakeAskRepository();
+    deps.mergeTurn = { run: () => Promise.reject(new Error(REFUSED)) };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(mergeSessionPr(params, deps)).rejects.toThrow(REFUSED);
+    }
+    expect(await deps.askRepository.listByParentTask(botPrSession.taskId)).toHaveLength(1);
+  });
+
+  it("tells the turn which head the gates have seen, from before they ran", async () => {
+    const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
+    const { createRepositoryBackend } = deps;
+    let head = "before-the-gates";
+    deps.createRepositoryBackend = async (config: any) => {
+      const backend = await createRepositoryBackend(config);
+      backend.pr.getMergeTarget = async () => ({ ...target, headSha: head });
+      backend.review.getApprovalStatus = (async () => {
+        head = "pushed-later";
+        return { ...approved, prState: "open", rawReviews: [] };
+      }) as any;
+      return backend;
+    };
+    await expect(mergeSessionPr(params, deps)).rejects.toThrow("got a new commit");
+    expect(mocks.merge).not.toHaveBeenCalled();
+  });
+
+  it("takes no turn before the gates have passed", async () => {
+    const { deps } = buildDeps(changesRequestedStatus());
+    let turns = 0;
+    deps.mergeTurn = { run: async () => turns++ };
+    await expect(mergeSessionPr(params, deps)).rejects.toThrow();
+    expect(turns).toBe(0);
   });
 });

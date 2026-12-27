@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::supervisor::source_change;
 use serde::Serialize;
 
 /// The log's filename inside the daemon log directory.
@@ -128,6 +129,16 @@ pub(crate) enum Event {
         daemon: &'static str,
         previous_started_at_ms: u64,
         started_at_ms: u64,
+    },
+    /// The tray restarts a daemon because the source it runs from changed.
+    #[serde(rename = "daemon.source-change", rename_all = "camelCase")]
+    DaemonSourceChange {
+        daemon: &'static str,
+        /// The commit the checkout was on.
+        commit: Option<String>,
+        file_count: usize,
+        /// The first few, relative to the checkout.
+        files: Vec<String>,
     },
     /// The tray launched.
     #[serde(rename = "tray.start", rename_all = "camelCase")]
@@ -391,6 +402,18 @@ pub(crate) fn describe(event: &Event) -> (Level, String) {
             Level::Warn,
             format!(
                 "[watchdog] {daemon} daemon was restarted outside the tray: processStartedAtMs {previous_started_at_ms} → {started_at_ms}"
+            ),
+        ),
+        Event::DaemonSourceChange {
+            daemon,
+            commit,
+            file_count,
+            files,
+        } => (
+            Level::Info,
+            format!(
+                "{daemon} daemon restarts for a source change: {}",
+                source_change::describe(commit.as_deref(), *file_count, files),
             ),
         ),
         Event::TrayStart { pid, version, .. } => (
@@ -867,6 +890,28 @@ mod tests {
         let mut sink = Sink::at(None, MAX_LOG_BYTES);
         sink.write_line("dropped");
         assert!(sink.file.is_none());
+    }
+
+    #[test]
+    fn a_source_change_is_written_with_its_commit_and_files() {
+        let event = Event::DaemonSourceChange {
+            daemon: "cockpit",
+            commit: Some("443e60a49".to_string()),
+            file_count: 7,
+            files: vec!["src/a.ts".to_string(), "src/b.ts".to_string()],
+        };
+        let (level, msg) = describe(&event);
+        let line = render_line(0, level, "supervisor", &msg, Some(&event));
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["event"], "daemon.source-change");
+        assert_eq!(v["daemon"], "cockpit");
+        assert_eq!(v["commit"], "443e60a49");
+        assert_eq!(v["fileCount"], 7);
+        assert_eq!(v["files"], serde_json::json!(["src/a.ts", "src/b.ts"]));
+        assert_eq!(
+            v["msg"],
+            "cockpit daemon restarts for a source change: commit 443e60a49, 7 files: src/a.ts, src/b.ts, ..."
+        );
     }
 
     #[test]

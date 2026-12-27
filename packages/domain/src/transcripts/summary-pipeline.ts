@@ -173,6 +173,7 @@ export class SummaryPipeline {
 
     result.transcriptsScanned = rows.length;
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- each chat waits for a model's summary
     for (const row of rows) {
       const { agentSessionId, transcript } = row;
 
@@ -296,7 +297,10 @@ export class SummaryPipeline {
     // Generate summary embedding.
     let summaryEmbedding: number[] | null = null;
     try {
-      summaryEmbedding = await this.embeddingService.generateEmbedding(summaryText);
+      summaryEmbedding = await this.embeddingService.generateEmbedding(
+        summaryText,
+        "transcript-summary"
+      );
       result.embeddingCallsMade++;
     } catch (err) {
       log.warn(`SummaryPipeline: embedding failed for ${agentSessionId}`, {

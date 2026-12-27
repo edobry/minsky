@@ -3,7 +3,7 @@ from pathlib import Path
 try:from project import project
 except ImportError:from agent.project import project  # imported as a package by tests
 from contextlib import nullcontext, contextmanager
-import json, subprocess as sp, os,sys,time,shutil,signal,shlex,collections,tomllib
+import json, subprocess as sp, os,re,sys,time,shutil,signal,shlex,collections,tomllib
 F=Path(__file__).resolve().parent
 # mt#5457: the checkout holding this runner, so a pinned checkout stages and runs its own harness.
 ROOT=F.parent.parent
@@ -127,30 +127,34 @@ def freeze(d,generated,client_version,limits,events=None):
    invalid(want==fp['sha256'],f'Harness fingerprint changed during frozen run: pinned {want[:12]}, now {fp["sha256"][:12]}')
  return fp
 # Files read from the Minsky checkout by each provider's Minsky arm, copied or executed in place.
-MINSKY_FILES={'haiku':['.minsky/rules','.minsky/skills','.claude/agents','.claude/skills','.claude/rules','.claude/settings.json','.claude/hooks','CLAUDE.md'],
-              'luna':['.minsky/rules','.minsky/skills','AGENTS.md','.codex/agents','evals/agent/codex-hooks.json','.codex/hooks','.claude/skills']}
+CLAUDE_COMPILE_HOOK='scripts/ensure-compiled.ts'
+CLAUDE_COMPILE_INPUTS=(CLAUDE_COMPILE_HOOK,'packages/domain/src/compile/run-checkout-compile.ts')
+MINSKY_FILES={'haiku':['.minsky/rules','.minsky/skills','.claude/agents','.claude/skills','.claude/rules',
+                       '.claude/settings.json','.claude/hooks','CLAUDE.md','AGENTS.md',*CLAUDE_COMPILE_INPUTS],
+              'luna':['.minsky/rules','.minsky/skills','AGENTS.md','.codex/agents','.codex/hooks.json','.codex/hooks','.claude/skills']}
 # mt#5459: every Codex Minsky-arm input is tracked, so a fresh pinned checkout reproduces the arm.
 # Skills: Codex scans a repository's .agents/skills, and the arm gets the same compiled-plus-vendored tree
 # the Claude arm stages (.claude/skills). The gitignored .agents/skills it used to copy was a stale copy of it.
-# Hooks: CODEX_HOOKS is the operator's hand-made .codex/hooks.json with each command made checkout-relative.
-# Temporary until mt#4431's codex-hooks compile target emits .codex/hooks.json; stage that then and delete
-# this copy. If the copy is hand-edited 2+ times in 5 days before then, raise mt#4431's priority.
+# Hooks: CODEX_HOOKS is the list `minsky compile --target codex-hooks` generates. Its commands ask git for the
+# checkout at run time; a trial runs in another repository, so codex_hooks() puts this checkout's path there.
 CODEX_SKILLS='.claude/skills'
-CODEX_HOOKS='evals/agent/codex-hooks.json'
+CODEX_HOOKS='.codex/hooks.json'
+# codexHookCommand() in packages/domain/src/compile/targets/codex-hook-manifest.ts writes this.
+CODEX_HOOK_PREFIX='"$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.codex/hooks/'
 def codex_hooks():
  """The Codex arm's hook manifest with each command resolved to this checkout's .codex/hooks.
- Refuses a command that is not one checkout-relative script there, or whose script is missing. Checked after
- resolving symlinks too, so neither a linked script nor a linked .codex/hooks can run code from elsewhere."""
+ Refuses a command that is not exactly the generated form around one script there, or whose script is missing.
+ Checked after resolving symlinks too, so neither a linked script nor a linked .codex/hooks can run code from
+ elsewhere."""
  cfg=json.loads((ROOT/CODEX_HOOKS).read_text())
  hooks=(ROOT/'.codex/hooks').resolve()
  check(hooks==ROOT.resolve()/'.codex/hooks',f'.codex/hooks is a link, to {hooks}')
  for groups in cfg['hooks'].values():
   for g in groups:
    for h in g['hooks']:
-    rel,=shlex.split(h['command'])
-    path=ROOT/rel
-    check(not Path(rel).is_absolute() and path.parent==ROOT/'.codex/hooks' and path.is_file()
-          and path.resolve().parent==hooks,
+    m=re.fullmatch(re.escape(CODEX_HOOK_PREFIX)+r'([a-z0-9-]+\.ts)"',h['command'])
+    path=ROOT/'.codex/hooks'/(m[1] if m else '')
+    check(m and path.is_file() and path.resolve().parent==hooks,
           f'{CODEX_HOOKS}: {h["command"]!r} is not a script in .codex/hooks/')
     h['command']=str(path)
  return cfg
@@ -359,24 +363,76 @@ def claude(d,full,env,base,prompt):
  base.with_suffix('.limits').write_text(json.dumps([e['rate_limit_info'] for e in ev if e.get('type')=='rate_limit_event']))
  base.with_suffix('.start').write_text(str((d/'.pilot-started').exists()))
  return parse_claude(seconds,ev,full,(d/'.pilot-started').exists())
+def claude_hooks(obj):
+ """Resolve only a plain generated hook or the tracked SessionStart script, never shell text."""
+ # The comparison runner also renders settings-only fixtures. stage() always requires a
+ # generated tree for actual trials. Where that tree exists, every named hook must exist.
+ generated=(ROOT/'.claude/hooks').exists()
+ for event,groups in obj['hooks'].items():
+  for group in groups:
+   for h in group['hooks']:
+    command=h.get('command')
+    invalid(h.get('type')=='command' and isinstance(command,str),'Expected a Claude hook command')
+    if event=='SessionStart' and command=='$CLAUDE_PROJECT_DIR/'+CLAUDE_COMPILE_HOOK:
+     rel=CLAUDE_COMPILE_HOOK
+    else:
+     match=re.fullmatch(r'\$CLAUDE_PROJECT_DIR/(\.claude/hooks/[a-z0-9-]+\.ts)',command)
+     invalid(match,f'Unrecognized Claude hook for {event}')
+     rel=match[1]
+    path=ROOT/rel
+    invalid(path.resolve()==ROOT.resolve()/rel and (not generated or path.is_file()),
+            f'Missing or linked Claude hook: {rel}')
+    yield event,h,rel
+
+def unlinked(root,rel):
+ """Reject a link in any component before reading a source or writing a trial path."""
+ path=root
+ invalid(not path.is_symlink(),f'Linked staging root for {rel}')
+ for part in Path(rel).parts:
+  path=path/part
+  invalid(not path.is_symlink(),f'Linked staging path: {rel}')
+ return path
+
+def checked_tree(rel):
+ """copytree follows nested links. Inspect every entry before staging the first file."""
+ def inspect(directory):
+  for child in directory.iterdir():
+   invalid(not child.is_symlink(),f'Linked staging input: {child.relative_to(ROOT)}')
+   if child.is_dir():inspect(child)
+   else:invalid(child.is_file(),f'Non-file staging input: {child.relative_to(ROOT)}')
+ directory=unlinked(ROOT,rel)
+ invalid(directory.is_dir(),f'Missing staging directory: {rel}')
+ inspect(directory)
+ return directory
+
+def require_compiled(*,bootstrap=True):
+ """The harness must already be compiled. Never ask the startup hook to repair it during a trial."""
+ if bootstrap:
+  for rel in (*CLAUDE_COMPILE_INPUTS,'CLAUDE.md','AGENTS.md','.claude/hooks/session-start.ts'):
+   invalid(unlinked(ROOT,rel).is_file(),f'Missing Claude input: {rel}')
+ for name in ('rules','skills','agents','hooks'):
+  directory=checked_tree('.claude/'+name)
+  if bootstrap:invalid(any(directory.iterdir()),f'Missing generated Claude {name}')
+
 def claude_options(d,full,base):
  """Rewrite the copied project settings and return the CLI arguments. Shared with agent/preflight.py."""
  servers={}
  if full:
   cfg=d/'.claude/settings.json'
   obj=json.loads(cfg.read_text())
-  for event,groups in obj['hooks'].items():
-   for group in groups:
-    for h in group['hooks']:
-     assert h['command'].startswith('$CLAUDE_PROJECT_DIR/.claude/hooks/')
-     if DEV and h['command'].endswith(('/typecheck-on-edit.ts','/typecheck-on-stop.ts')):
-      hook=h['command'].replace('$CLAUDE_PROJECT_DIR',str(ROOT))
-      h['command']=shlex.join([sys.executable,str(F/'instrument.py'),'hook',str(base.with_suffix('.events')),event,hook])
-      continue
-     # Always quoted (mt#5457): these paths are wherever they were created, spaces included, and an
-     # sq() rendering depends only on the path, which is what lets freeze() replace the trial root in it.
-     h['command']='/usr/bin/env HOME='+sq(d.parent.parent/'minsky-home')+' /usr/bin/sandbox-exec -f '+sq(F/'local.sb')+' '+h['command'].replace('$CLAUDE_PROJECT_DIR',sq(ROOT))
-     if event=='SessionStart' and h['command'].endswith('/session-start.ts'):h['command']+=' && touch "$CLAUDE_PROJECT_DIR/.pilot-started"'
+  for event,h,rel in claude_hooks(obj):
+   if DEV and rel in ('.claude/hooks/typecheck-on-edit.ts','.claude/hooks/typecheck-on-stop.ts'):
+    h['command']=shlex.join([sys.executable,str(F/'instrument.py'),'hook',str(base.with_suffix('.events')),event,str(ROOT/rel)])
+    continue
+   # Always quoted (mt#5457): these paths are wherever they were created, spaces included, and an
+   # sq() rendering depends only on the path, which is what lets freeze() replace the trial root in it.
+   h['command']='/usr/bin/env HOME='+sq(d.parent.parent/'minsky-home')+' /usr/bin/sandbox-exec -f '+sq(F/'local.sb')+' '+sq(ROOT/rel)
+   if rel==CLAUDE_COMPILE_HOOK:
+    require_compiled()
+    # No hook-input cwd: check only the pinned harness, never compile the disposable task checkout.
+    h['command']+=' </dev/null'
+   if event=='SessionStart' and rel=='.claude/hooks/session-start.ts':
+    h['command']+=' && touch "$CLAUDE_PROJECT_DIR/.pilot-started"'
   cfg.write_text(json.dumps(obj))
 
   servers={'minsky':{'command':'/usr/bin/env','args':['HOME='+str(d.parent.parent/'minsky-home'),'/usr/bin/sandbox-exec','-f',str(F/'local.sb'),shutil.which('minsky'),'mcp','start']}}
@@ -449,8 +505,19 @@ def usage_from_trace(base):
 def stage(d,level):
  """Copy the Minsky arm's project files into the task checkout. Shared with agent/harness_preflight.py."""
  files=['.minsky/rules','.minsky/skills']
- if level=='haiku':files+=['.claude/agents','.claude/skills','.claude/rules','.claude/settings.json','CLAUDE.md']
+ if level=='haiku':
+  # Paired trials can pin a checkout from before the startup script existed. Validate every
+  # configured command here too: the paired runner stages without calling claude_options().
+  settings=json.loads(unlinked(ROOT,'.claude/settings.json').read_text())
+  hooks={rel for _,_,rel in claude_hooks(settings)}
+  require_compiled(bootstrap=CLAUDE_COMPILE_HOOK in hooks)
+  files+=['.claude/agents','.claude/skills','.claude/rules','.claude/settings.json','CLAUDE.md']
  else:files+=['AGENTS.md']
+ for key in ('.minsky/rules','.minsky/skills'):checked_tree(key)
+ for key in files:
+  if key in ('CLAUDE.md','AGENTS.md','.claude/settings.json'):
+   invalid(unlinked(ROOT,key).is_file(),f'Missing staging file: {key}')
+  unlinked(d,key)
  for key in files:
   target=d/key
   target.parent.mkdir(parents=True,exist_ok=True)

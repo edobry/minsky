@@ -37,7 +37,10 @@ export interface CheckStalenessOptions {
  * Algorithm:
  * 1. Ask the target for its expected output file list.
  * 2. For each expected file: if missing or content differs, return stale.
- * 3. Detect orphan files: files present in the output dir but not expected
+ * 3. Ask the target for leftover files (`listLeftoverFiles`, optional): files a compile would
+ *    remove. Any one is stale. `skipOrphanDetection` does not skip this step, so a target with a
+ *    shared output directory can still report the files it knows to be its own.
+ * 4. Detect orphan files: files present in the output dir but not expected
  *    (skipped when `skipOrphanDetection` is true).
  *
  * @param target   The compile target to check.
@@ -73,6 +76,12 @@ export async function checkStaleness(
     if (expectedContent === undefined || existingContent !== expectedContent) {
       return { stale: true, staleFile: filePath };
     }
+  }
+
+  const [leftover] =
+    (await target.listLeftoverFiles?.(listed, options, workspacePath, fsDeps)) ?? [];
+  if (leftover !== undefined) {
+    return { stale: true, staleFile: leftover };
   }
 
   // Detect orphan files: check output directory for files that shouldn't be there.

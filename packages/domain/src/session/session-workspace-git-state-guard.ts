@@ -11,7 +11,7 @@
  * This check runs INSIDE the delete/cleanup implementations themselves, not
  * only at a command layer above them — the mt#3021 incident's actual
  * deletion path (a direct `deleteSessionImpl` call) bypassed the ONLY
- * existing safety check (`sessionHasUncommittedChanges`, which lives in
+ * existing safety check (`checkWorkspaceForUnsavedChanges`, which lives in
  * `session-cleanup.ts` and is consulted solely by the `session cleanup`
  * command layer, `src/adapters/shared/commands/session/cleanup-command.ts`).
  *

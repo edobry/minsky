@@ -164,6 +164,16 @@ export function reviewerHeadMarker(headSha: string): string {
   return `${REVIEWED_HEAD_PREFIX}${headSha} -->`;
 }
 
+/**
+ * The commit the reviewer read, from the marker in the review's first line, or null without one.
+ * Unlike GitHub's `commit_id`, it does not move when a push leaves the diff unchanged.
+ */
+export function reviewedHeadFromBody(body: string | null | undefined): string | null {
+  const firstLine = body?.split(/\r?\n/, 1)[0] ?? "";
+  const sha = firstLine.slice(REVIEWED_HEAD_PREFIX.length).split(" ", 1)[0] ?? "";
+  return /^[a-f0-9]{40}$/.test(sha) && firstLine === reviewerHeadMarker(sha) ? sha : null;
+}
+
 interface ReviewerEvidence {
   body?: string | null;
   user?: { login: string; id: number } | null;
@@ -209,9 +219,5 @@ export function hasCurrentReviewerApproval(
   // An older review submitted while a push was in flight may even post
   // after that push. Only the bot's own recorded original head can bind it.
   const body = latest.body;
-  return (
-    typeof body === "string" &&
-    body.split(/\r?\n/, 1)[0] === reviewerHeadMarker(headSha) &&
-    body.lastIndexOf(REVIEWED_HEAD_PREFIX) === 0
-  );
+  return reviewedHeadFromBody(body) === headSha && body?.lastIndexOf(REVIEWED_HEAD_PREFIX) === 0;
 }

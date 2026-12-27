@@ -2,8 +2,14 @@
  * The confirm step for an agent-proposed ask resolution (mt#3368, parent mt#3363).
  *
  * Renders a proposal the thread agent made (see `../lib/resolve-proposal.ts`) as
- * the PRE-FILLED form of the resolve action, showing the operator the exact
- * payload that will be committed before anything is.
+ * the PRE-FILLED form of the resolve action. Before anything is committed it
+ * says in words which option will be recorded, and it keeps the exact request
+ * body one tap away (mt#6032).
+ *
+ * The request is not the stored record: `POST /api/asks/:id/resolve` reads only
+ * `payload` from the body and decides `responder` and `attentionCost` itself.
+ * So the disclosure is named for what is SENT, and the words claim only the
+ * option and whose answer it is.
  *
  * ## What the confirm step guards, and what it does not
  *
@@ -23,10 +29,12 @@
  */
 import { Card, CardContent } from "./ui/card";
 import { PendingButton } from "./PendingButton";
+import { AskAnswerNote, useAnswerNote } from "./AskAnswerNote";
 import { ErrorState } from "./ErrorState";
 import { stripOptionLetterPrefix } from "@minsky/shared/ask-option-label";
-import { composeResolvePayload, type AskItem } from "../widgets/AskDetail";
+import { composeResolvePayload, SAVING_ANSWER_WORDS, type AskItem } from "../widgets/AskDetail";
 import type { ResolveProposal } from "../lib/resolve-proposal";
+import { inlineActionsFor } from "../lib/ask-groups";
 
 /** Names this surface in the resolve payload's attention accounting. */
 export const RESOLVE_PROPOSAL_SURFACE = "thread";
@@ -43,35 +51,28 @@ const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
  * with no record of WHICH option was picked). Handing it an unvalidated
  * model-authored letter would reintroduce that at a new callsite.
  *
- * Mirrors `AskDetail`'s own option-count derivation: an explicit `options` array
- * when present, otherwise the implicit two-option (A/B) shape that
- * `authorization.approve` and `quality.review` asks carry.
+ * Which letters a question has is decided by `inlineActionsFor`, the rule the
+ * list and the page share.
  */
 export function resolveProposalOption(
-  ask: Pick<AskItem, "options" | "kind">,
+  ask: Pick<AskItem, "options" | "kind"> & { metadata?: AskItem["metadata"] },
   optionLetter: string
 ): { index: number; label: string } | null {
   const index = optionLetter.charCodeAt(0) - "A".charCodeAt(0);
   if (index < 0 || index >= LETTERS.length) return null;
 
-  if (ask.options && ask.options.length > 0) {
-    const option = ask.options[index];
-    if (!option) return null;
-    return { index, label: stripOptionLetterPrefix(option.label) };
-  }
-
-  const implicitTwoOption = ask.kind === "authorization.approve" || ask.kind === "quality.review";
-  if (!implicitTwoOption || index > 1) return null;
-  return { index, label: index === 0 ? "Approve" : "Deny" };
+  const action = inlineActionsFor(ask).find((a) => a.optionLetter === optionLetter);
+  return action ? { index, label: stripOptionLetterPrefix(action.label) } : null;
 }
 
 export interface ResolveProposalCardProps {
   ask: AskItem;
   proposal: ResolveProposal;
   /** Commit the proposal. Must route into the SAME resolve path the detail
-   * panel's own option buttons use — one resolve path, not two. */
-  onConfirm: (optionLetter: string) => void;
-  /** True while a resolve/defer/escalate is already in flight. */
+   * panel's own option buttons use — one resolve path, not two. That path also
+   * drops a repeat tap while an answer is on the wire; the card does not. */
+  onConfirm: (optionLetter: string, note?: string) => void;
+  /** True while an answer is already in flight. */
   disabled: boolean;
   /**
    * True while THIS card's own confirm is the request in flight (mt#4503).
@@ -94,6 +95,8 @@ export function ResolveProposalCard({
   error,
 }: ResolveProposalCardProps) {
   const option = resolveProposalOption(ask, proposal.optionLetter);
+  const draft = useAnswerNote(ask, option ? `proposal:${proposal.optionLetter}` : null);
+  const note = draft.text.trim() || undefined;
 
   // The agent named an option this ask does not have — a malformed-proposal
   // signal the operator should SEE rather than one the panel should quietly
@@ -107,17 +110,23 @@ export function ResolveProposalCard({
             The agent proposed option {proposal.optionLetter}, which does not exist on this ask.
             Nothing was committed — answer using the controls above.
           </p>
+          {/* The message no longer shows the block, so the reason is said here. */}
+          {proposal.rationale ? (
+            <p className="text-sm text-muted-foreground mt-2 [overflow-wrap:anywhere]">
+              {proposal.rationale}
+            </p>
+          ) : null}
         </CardContent>
       </Card>
     );
   }
 
-  const payload = composeResolvePayload(ask, proposal.optionLetter, RESOLVE_PROPOSAL_SURFACE);
+  const payload = composeResolvePayload(ask, proposal.optionLetter, RESOLVE_PROPOSAL_SURFACE, note);
 
   return (
     <Card className="border-border mt-3">
       <CardContent className="p-3 space-y-2">
-        <p className="text-sm text-foreground">
+        <p className="text-sm text-foreground [overflow-wrap:anywhere]">
           The agent proposes answering{" "}
           <span className="font-medium">
             {proposal.optionLetter}) {option.label}
@@ -126,21 +135,32 @@ export function ResolveProposalCard({
         </p>
 
         {proposal.rationale ? (
-          <p className="text-sm text-muted-foreground">{proposal.rationale}</p>
+          <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
+            {proposal.rationale}
+          </p>
         ) : null}
 
-        <div>
-          <p className="text-xs text-muted-foreground mb-1">This is what will be recorded:</p>
-          {/* The EXACT payload, not a summary of it. The operator is confirming
-              a typed write; showing a friendlier paraphrase would mean they
-              confirmed something other than what is sent. */}
+        <p className="text-sm text-foreground [overflow-wrap:anywhere]">
+          Confirming records {proposal.optionLetter}) {option.label} as your own answer.
+          {proposal.rationale ? " The reason is not saved with it." : null}
+        </p>
+
+        <AskAnswerNote key={draft.signature} draft={draft} disabled={disabled} />
+
+        <details>
+          <summary className="cursor-pointer select-none rounded py-2 text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            Show exactly what is sent
+          </summary>
+          {/* The EXACT request body, not a summary of it: the words above are a
+              reading of it, and this is what the operator can check them
+              against. */}
           <pre
-            className="text-xs bg-card border border-border rounded p-2 overflow-x-auto"
+            className="text-xs bg-card border border-border rounded p-2 whitespace-pre-wrap [overflow-wrap:anywhere]"
             aria-label="Proposed resolve payload"
           >
             {JSON.stringify(payload, null, 2)}
           </pre>
-        </div>
+        </details>
 
         <div className="flex items-center gap-2 pt-1">
           <PendingButton
@@ -148,19 +168,23 @@ export function ResolveProposalCard({
             size="sm"
             pending={confirming}
             disabled={disabled}
-            onClick={() => onConfirm(proposal.optionLetter)}
+            onClick={() => onConfirm(proposal.optionLetter, note)}
           >
             Confirm and answer
           </PendingButton>
           {/* The reassurance is only true while nothing has been sent. Once the
               confirm is in flight the honest line is what is happening. */}
           <span className="text-xs text-muted-foreground" role={confirming ? "status" : undefined}>
-            {confirming ? "Saving your response…" : "Nothing is committed until you confirm."}
+            {confirming ? SAVING_ANSWER_WORDS : "Nothing is committed until you confirm."}
           </span>
         </div>
 
         {!confirming && error != null && (
-          <ErrorState prefix="Your response was not saved" error={error} className="text-xs" />
+          <ErrorState
+            prefix="Your response was not saved"
+            error={error}
+            className="text-xs [overflow-wrap:anywhere]"
+          />
         )}
       </CardContent>
     </Card>

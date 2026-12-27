@@ -8,7 +8,7 @@ description: >-
 model: sonnet
 skills:
   - code-organization
-  - fix-skipped-tests
+  - testing-guide
 ---
 
 # Cleaner Agent

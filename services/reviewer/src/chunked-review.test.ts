@@ -29,6 +29,7 @@ import {
   capSinglePassDiff,
   MAX_SINGLE_PASS_DIFF_CHARS,
   type ChunkInfo,
+  type RunChunkedReviewInput,
 } from "./chunked-review";
 import type { PrFileEntry } from "./github-client";
 import type { ReviewPromptInput } from "./prompt";
@@ -36,6 +37,7 @@ import type { ReviewOutput, ReviewUsage } from "./providers";
 import { timingTokenFields } from "./token-cost";
 import type { CallReviewerFn } from "./review-output-validation";
 import type { ReviewerConfig } from "./config";
+import { providerDeadline, ReviewDrain } from "./review-drain";
 
 function makeFile(filename: string, patchChars: number, status = "modified"): PrFileEntry {
   return {
@@ -795,5 +797,354 @@ describe("runChunkedReview — usage aggregation (mt#3665)", () => {
     const fields = timingTokenFields({ model: "gpt-5", usage });
     expect(fields.cachedTokens).toBe(590_000);
     expect(fields.costUsd).toBe(0.21125);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// runChunkedReview — plan billing across chunks (mt#5904)
+//
+// The aggregator built a fresh ReviewOutput and left `subscriptionBilled` out, so
+// every chunked review that ran on a subscription plan was priced from its tokens
+// and recorded as money spent. These tests drive the aggregate into
+// `timingTokenFields`, the function that decides what `review_timing` records.
+// ---------------------------------------------------------------------------
+describe("runChunkedReview — plan billing (mt#5904)", () => {
+  const PLAN_MODEL = "claude-sonnet-4-6";
+
+  async function recordedCost(billedPerChunk: boolean[]) {
+    let call = 0;
+    const reviewer: CallReviewerFn = async () => {
+      const billed = billedPerChunk[call++] === true;
+      return {
+        text: "",
+        provider: "anthropic",
+        model: PLAN_MODEL,
+        toolCalls: [],
+        usage: { promptTokens: 100_000, completionTokens: 1_000, cachedTokens: 0 },
+        ...(billed ? { subscriptionBilled: true } : {}),
+      };
+    };
+    const files = Array.from({ length: FILES_PER_CHUNK + 1 }, (_, i) => makeFile(`f-${i}.ts`, 100));
+    expect(chunkFiles(files).length).toBe(billedPerChunk.length);
+
+    const { output } = await runChunkedReview({
+      config: {
+        provider: "anthropic",
+        providerApiKey: "",
+        providerModel: PLAN_MODEL,
+      } as unknown as ReviewerConfig,
+      systemPrompt: "sys",
+      userPrompt: "user",
+      basePromptInput: {
+        prNumber: 5904,
+        prTitle: "Plan billing test",
+        prBody: "",
+        taskSpec: null,
+        authorshipTier: 3,
+        branchName: "task/mt-5904",
+        baseBranch: "main",
+      },
+      tools: undefined,
+      outputToolsActive: false,
+      fileEntries: files,
+      diff: "",
+      owner: "edobry",
+      repo: "minsky",
+      prNumber: 5904,
+      totalDiffLines: 42,
+      callReviewerFn: reviewer,
+    });
+    return timingTokenFields(output);
+  }
+
+  test("records no cost when every chunk ran on a plan, and keeps the tokens", async () => {
+    const fields = await recordedCost([true, true]);
+
+    expect(fields.costUsd).toBeNull();
+    expect(fields.inputTokens).toBe(200_000);
+    expect(fields.outputTokens).toBe(2_000);
+  });
+
+  test.each([[[true, false]], [[false, true]]])(
+    "still records a cost when only some chunks ran on a plan: %j",
+    async (billedPerChunk) => {
+      const fields = await recordedCost(billedPerChunk);
+
+      expect(fields.costUsd).toBeGreaterThan(0);
+    }
+  );
+
+  test("still records a cost when the chunks were metered", async () => {
+    const fields = await recordedCost([false, false]);
+
+    expect(fields.costUsd).toBeGreaterThan(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// runChunkedReview — parts at the same time (mt#6309)
+//
+// The provider call is a stand-in that records when each part starts and ends. A part
+// ends only when the test releases it, so no test depends on how long a part takes.
+// ---------------------------------------------------------------------------
+const PARTS_MODEL = "claude-opus-5-6";
+
+function filesForParts(parts: number): PrFileEntry[] {
+  const files = Array.from({ length: FILES_PER_CHUNK * (parts - 1) + 1 }, (_, i) => ({
+    filename: `f-${i}.ts`,
+    status: "modified",
+    additions: 1,
+    deletions: 0,
+    patch: "+x",
+  }));
+  expect(chunkFiles(files)).toHaveLength(parts);
+  return files;
+}
+
+/** An answer whose every combined field tells which part it came from. */
+function answerOf(part: number): ReviewOutput {
+  return {
+    text: `text ${part}`,
+    provider: "anthropic",
+    model: PARTS_MODEL,
+    toolCalls: [
+      {
+        name: "submit_finding",
+        args: {
+          severity: "NON-BLOCKING",
+          file: `part-${part}.ts`,
+          line: part + 1,
+          summary: `finding of part ${part}`,
+          details: "details",
+        },
+      },
+      { name: "conclude_review", args: { event: "COMMENT", summary: `summary ${part}` } },
+    ],
+    usage: {
+      promptTokens: 100 + part,
+      completionTokens: 10 + part,
+      reasoningTokens: part,
+      cachedTokens: 50 + part,
+    },
+    subscriptionBilled: true,
+    timing: {
+      roundLatenciesMs: [1000 + part],
+      timeoutCount: part,
+      retryOutcomes: [`outcome ${part}`],
+    },
+  };
+}
+
+/** Lets everything that can go on without a release go on. */
+const settle = () => Bun.sleep(1);
+
+/** A provider call whose parts are released, or made to fail, by the test. */
+function controlledProvider() {
+  const started: number[] = [];
+  const ended: number[] = [];
+  const gates = new Map<number, ReturnType<typeof Promise.withResolvers<void>>>();
+  let mostRunning = 0;
+
+  const callReviewerFn: RunChunkedReviewInput["callReviewerFn"] = async (
+    _config,
+    _systemPrompt,
+    userPrompt
+  ) => {
+    const part = Number(/\(Chunk (\d+)\//.exec(userPrompt)?.[1]) - 1;
+    const gate = Promise.withResolvers<void>();
+    gates.set(part, gate);
+    started.push(part);
+    mostRunning = Math.max(mostRunning, started.length - ended.length);
+    // The reviewer's stop limit reaches a provider call through this signal.
+    providerDeadline()?.addEventListener("abort", () => gate.reject(new Error("stopped")));
+    try {
+      await gate.promise;
+      return answerOf(part);
+    } finally {
+      ended.push(part);
+    }
+  };
+
+  const gateOf = (part: number) => {
+    const gate = gates.get(part);
+    if (!gate) throw new Error(`part ${part} has not started`);
+    return gate;
+  };
+  return {
+    callReviewerFn,
+    started,
+    ended,
+    mostRunning: () => mostRunning,
+    release: async (part: number) => {
+      gateOf(part).resolve();
+      await settle();
+    },
+    fail: async (part: number, error: Error) => {
+      gateOf(part).reject(error);
+      await settle();
+    },
+  };
+}
+
+function review(
+  parts: number,
+  chunkConcurrency: number | undefined,
+  provider: ReturnType<typeof controlledProvider>
+) {
+  return runChunkedReview({
+    config: {
+      provider: "anthropic",
+      providerApiKey: "",
+      providerModel: PARTS_MODEL,
+      chunkConcurrency,
+    } as unknown as ReviewerConfig,
+    systemPrompt: "sys",
+    userPrompt: "user",
+    basePromptInput: {
+      prNumber: 1,
+      prTitle: "Parts at the same time",
+      prBody: "",
+      taskSpec: null,
+      authorshipTier: 3,
+      branchName: "branch",
+      baseBranch: "main",
+    },
+    outputToolsActive: true,
+    fileEntries: filesForParts(parts),
+    diff: "",
+    owner: "owner",
+    repo: "repo",
+    prNumber: 1,
+    totalDiffLines: 42,
+    callReviewerFn: provider.callReviewerFn,
+  });
+}
+
+describe("runChunkedReview — parts at the same time", () => {
+  test.each([[3], [undefined]])(
+    "3 parts, limit %p: all three have started before the first ends",
+    async (limit) => {
+      const provider = controlledProvider();
+      const result = review(3, limit, provider);
+      await settle();
+
+      expect(provider.started).toEqual([0, 1, 2]);
+      expect(provider.ended).toEqual([]);
+
+      for (const part of [0, 1, 2]) await provider.release(part);
+      await result;
+    }
+  );
+
+  test("7 parts, limit 3: never more than 3 run, and all 7 run in order", async () => {
+    const provider = controlledProvider();
+    const result = review(7, 3, provider);
+    await settle();
+
+    for (const part of [0, 1, 2, 3, 4, 5, 6]) await provider.release(part);
+    await result;
+
+    expect(provider.started).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(provider.mostRunning()).toBe(3);
+  });
+
+  test.each([[0], [-1], [1.5], [Number.NaN]])(
+    "limit %p: the review fails and no part starts, instead of ending with no findings",
+    async (limit) => {
+      const provider = controlledProvider();
+
+      await expect(review(3, limit, provider)).rejects.toThrow(RangeError);
+
+      expect(provider.started).toEqual([]);
+    }
+  );
+
+  test("limit 1: a part starts only after the one before it has ended", async () => {
+    const provider = controlledProvider();
+    const result = review(3, 1, provider);
+    await settle();
+
+    for (const part of [0, 1, 2]) {
+      expect(provider.started).toHaveLength(part + 1);
+      await provider.release(part);
+    }
+    await result;
+
+    expect(provider.mostRunning()).toBe(1);
+  });
+
+  test("parts that end out of order give the same result as one after another", async () => {
+    const together = controlledProvider();
+    const togetherResult = review(3, 3, together);
+    await settle();
+    for (const part of [1, 2, 0]) await together.release(part);
+
+    const sequential = controlledProvider();
+    const sequentialResult = review(3, 1, sequential);
+    await settle();
+    for (const part of [0, 1, 2]) await sequential.release(part);
+
+    const result = await togetherResult;
+    expect(together.ended).toEqual([1, 2, 0]);
+    expect(result).toEqual(await sequentialResult);
+    expect(result.output.text).toBe("text 0\n\ntext 1\n\ntext 2");
+    expect(result.output.toolCalls).toEqual([0, 1, 2].flatMap((p) => answerOf(p).toolCalls));
+    expect(result.output.timing).toEqual({
+      roundLatenciesMs: [1000, 1001, 1002],
+      timeoutCount: 3,
+      retryOutcomes: ["outcome 0", "outcome 1", "outcome 2"],
+    });
+  });
+
+  test("a part that fails ends the review with its error, after the running part has ended", async () => {
+    const provider = controlledProvider();
+    let returned = false;
+    const outcome = review(5, 2, provider).then(
+      () => "resolved",
+      (err: unknown) => {
+        returned = true;
+        return err;
+      }
+    );
+    await settle();
+    // Part one ends, so part three takes its place beside part two.
+    await provider.release(0);
+    expect(provider.started).toEqual([0, 1, 2]);
+
+    const failure = new Error("part two failed");
+    await provider.fail(1, failure);
+    expect(returned).toBe(false);
+
+    await provider.release(2);
+    expect(await outcome).toBe(failure);
+    expect(provider.started).toEqual([0, 1, 2]);
+    expect(provider.ended).toEqual([0, 1, 2]);
+  });
+
+  test("when a second part fails too, the review ends with the first failure", async () => {
+    const provider = controlledProvider();
+    const outcome = review(3, 3, provider).catch((err: unknown) => err);
+    await settle();
+
+    const first = new Error("failed first");
+    await provider.fail(2, first);
+    await provider.fail(0, new Error("failed later"));
+    await provider.release(1);
+
+    expect(await outcome).toBe(first);
+  });
+
+  test("the reviewer's stop limit ends every running part and starts no other", async () => {
+    const provider = controlledProvider();
+    const drain = new ReviewDrain();
+    const outcome = drain.review(() => review(5, 3, provider)).catch((err: unknown) => err);
+    await settle();
+    expect(provider.started).toEqual([0, 1, 2]);
+
+    expect(await drain.close(1)).toBe("timed_out");
+
+    expect(await outcome).toEqual(new Error("stopped"));
+    expect([...provider.ended].sort()).toEqual([0, 1, 2]);
+    expect(provider.started).toEqual([0, 1, 2]);
   });
 });

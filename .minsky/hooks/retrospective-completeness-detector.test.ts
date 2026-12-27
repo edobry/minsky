@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  analyze,
   citedTaskIds,
   hasRetrospectiveShape,
   hasSection,
@@ -102,6 +101,9 @@ The agent halted claiming a principal decision. There was none.
 Low confidence converted into a governance claim.
 `;
 
+/** The record field that lists the absent parts. */
+const MISSING = "missing_sections";
+
 function toolUseLine(name: string, input: Record<string, unknown>): TranscriptLine {
   return {
     type: "assistant",
@@ -192,53 +194,74 @@ describe("citedTaskIds / taskIdsWithStatusRead", () => {
   });
 });
 
-describe("analyze — AT1..AT5", () => {
-  test("AT1: Process failure missing Verification is flagged", () => {
-    const finding = analyze(PROCESS_RETRO_MISSING_VERIFICATION, []);
-    expect(finding.triage).toBe("process");
-    expect(finding.missingSections).toContain("Verification");
+/**
+ * The finding the LIVE path records for a turn whose assistant text is `text`.
+ * No session id, so nothing is sent and no store is touched; `null` means the
+ * check found nothing to record.
+ */
+async function judge(
+  text: string,
+  toolLines: TranscriptLine[] = []
+): Promise<Record<string, unknown> | null> {
+  const lines = [
+    { type: "user", message: { role: "user", content: "go" } } as unknown as TranscriptLine,
+    ...toolLines,
+    {
+      type: "assistant",
+      message: { content: [{ type: "text", text }] },
+    } as unknown as TranscriptLine,
+  ];
+  const anonymous = { transcript_path: "/unused.jsonl" } as unknown as Parameters<typeof run>[0];
+  const outcome = await run(anonymous, {
+    transcriptLines: lines,
+  } as unknown as Parameters<typeof run>[1]);
+  return outcome?.calibration ?? null;
+}
+
+describe("run — AT1..AT5, on the live path", () => {
+  test("AT1: Process failure missing Verification is flagged", async () => {
+    const finding = await judge(PROCESS_RETRO_MISSING_VERIFICATION);
+    expect(finding?.["triage"]).toBe("process");
+    expect(finding?.[MISSING]).toEqual(["Verification"]);
   });
 
-  test("AT2: a correctly-compressed Minor correction is NOT flagged", () => {
-    const finding = analyze(MINOR_COMPRESSED, []);
-    expect(finding.triage).toBe("minor");
-    expect(finding.missingSections).toEqual([]);
-    expect(finding.unverifiedTaskIds).toEqual([]);
+  test("AT2: a correctly-compressed Minor correction is NOT flagged", async () => {
+    expect(await judge(MINOR_COMPRESSED)).toBeNull();
   });
 
-  test("AT3: Repeated failure stating count 5 but omitting Escalation is flagged", () => {
-    const finding = analyze(REPEATED_MISSING_ESCALATION, []);
-    expect(finding.familyCount).toBe(5);
-    expect(finding.missingSections).toEqual(["Escalation"]);
+  test("AT3: Repeated failure stating count 5 but omitting Escalation is flagged", async () => {
+    const finding = await judge(REPEATED_MISSING_ESCALATION);
+    expect(finding?.["family_count"]).toBe(5);
+    expect(finding?.[MISSING]).toEqual(["Escalation"]);
   });
 
-  test("AT4: a cited fix-task with no in-turn status read is flagged", () => {
-    const text = `${COMPLETE_PROCESS_RETRO}\nStructural-fix task: mt#2052.`;
-    const finding = analyze(text, []);
-    expect(finding.unverifiedTaskIds).toContain("mt#2052");
+  test("AT4: a cited fix-task with no in-turn status read is flagged", async () => {
+    const finding = await judge(`${COMPLETE_PROCESS_RETRO}\nStructural-fix task: mt#2052.`);
+    expect(finding?.["unverified_task_ids"]).toEqual(["mt#2052"]);
+    expect(finding?.[MISSING]).toEqual([]);
+    expect(finding?.["note"]).toBe("none");
   });
 
-  test("AT4: the same citation is NOT flagged once the status was read in-turn", () => {
+  test("AT4: the same citation is NOT flagged once the status was read in-turn", async () => {
     const text = `${COMPLETE_PROCESS_RETRO}\nStructural-fix task: mt#2052.`;
     const lines = [toolUseLine("mcp__minsky__tasks_status_get", { taskId: "mt#2052" })];
-    const finding = analyze(text, lines);
-    expect(finding.unverifiedTaskIds).toEqual([]);
+    expect(await judge(text, lines)).toBeNull();
   });
 
-  test("AT5: the 2026-08-03 narrative-memo shape is flagged on the full set", () => {
-    const finding = analyze(NARRATIVE_MEMO, []);
-    expect(finding.triage).toBe("unknown");
+  test("AT5: the 2026-08-03 narrative-memo shape is flagged on the full set", async () => {
+    const finding = await judge(NARRATIVE_MEMO);
+    expect(finding?.["triage"]).toBe("unknown");
     // The memo has a `## Root cause`, so that one is present; everything else
     // the skill requires at the full set is absent.
-    expect(finding.missingSections).toContain("Triage");
-    expect(finding.missingSections).toContain("Verification");
-    expect(finding.missingSections).toContain("Recurrence check");
+    const missing = finding?.[MISSING] as string[];
+    expect(missing).toContain("Triage");
+    expect(missing).toContain("Verification");
+    expect(missing).toContain("Recurrence check");
+    expect(missing).not.toContain("Root cause");
   });
 
-  test("negative control: the COMPLETE retrospective produces no finding", () => {
-    const finding = analyze(COMPLETE_PROCESS_RETRO, []);
-    expect(finding.missingSections).toEqual([]);
-    expect(finding.unverifiedTaskIds).toEqual([]);
+  test("negative control: the COMPLETE retrospective produces no finding", async () => {
+    expect(await judge(COMPLETE_PROCESS_RETRO)).toBeNull();
   });
 });
 
@@ -269,11 +292,15 @@ describe("run — AT6, AT7", () => {
       { type: "user", message: { role: "user", content: "go" } } as unknown as TranscriptLine,
       assistantTextLine(PROCESS_RETRO_MISSING_VERIFICATION),
     ];
-    const outcome = await run(input, ctxWith(lines));
+    // No session id: the finding is recorded, and no note is sent because there
+    // is nowhere to remember it was sent. The note itself, and its store, are
+    // covered in `retrospective-completeness-note.test.ts`.
+    const anonymous = { transcript_path: input.transcript_path } as unknown as typeof input;
+    const outcome = await run(anonymous, ctxWith(lines));
     expect(outcome).not.toBeNull();
-    expect(outcome?.calibration?.["missing_sections"]).toContain("Verification");
+    expect(outcome?.calibration?.[MISSING]).toContain("Verification");
     expect(outcome?.calibration?.["source"]).toBe("live");
-    // Log-only: it must never spend the agent's attention while unmeasured.
+    expect(outcome?.calibration?.["note"]).toBe("no-session");
     expect(outcome?.additionalContext).toBeUndefined();
   });
 
@@ -295,7 +322,7 @@ describe("run — AT6, AT7", () => {
     expect(outcome?.calibration?.["degraded"]).toContain("synthetic transcript failure");
     // A degraded scan must be distinguishable from a clean turn — the whole
     // point of the invariant is that "could not check" never reads as "fine".
-    expect(outcome?.calibration?.["missing_sections"]).toBeUndefined();
+    expect(outcome?.calibration?.[MISSING]).toBeUndefined();
   });
 
   test("AT7: an empty transcript is a no-op, not a degraded record", async () => {

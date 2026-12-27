@@ -77,6 +77,28 @@ export const repositoryBitbucketConfigSchema = z.object({
 });
 
 /**
+ * What the repository is, for the default-branch standard (mt#6327). Read by
+ * `config doctor` and by `scripts/protect-default-branch.ts`; the standard
+ * itself is `packages/domain/src/doctor/default-branch-standard.ts`.
+ *
+ * Loose on purpose: a stripped unknown key would turn `clusterFollow: true`
+ * (a typo) into an empty declaration and so into a lower standard, silently.
+ * Kept, it is reported by `profileProblems` and the branch is not judged.
+ */
+export const defaultBranchProtectionConfigSchema = z.looseObject({
+  /** Changes reach the default branch through pull requests. */
+  pullRequests: z.boolean().optional(),
+  /** This repository's own check names, required on pull requests. */
+  requiredChecks: z.array(z.string().min(1)).optional(),
+  /** A cluster deploys what is on the default branch. */
+  clusterFollows: z.boolean().optional(),
+  /** Whether administrators stay exempt; default: exempt unless a cluster follows. */
+  adminsExempt: z.boolean().optional(),
+  /** Why the branch is not at the standard, when that is a decision and not a gap. */
+  notProtectedReason: z.string().min(1).optional(),
+});
+
+/**
  * Repository backend configuration
  *
  * Stores the project-level repository backend type and associated settings,
@@ -88,7 +110,10 @@ export const repositoryConfigSchema = z.looseObject({
   github: repositoryGitHubConfigSchema.optional(),
   gitlab: repositoryGitLabConfigSchema.optional(),
   bitbucket: repositoryBitbucketConfigSchema.optional(),
+  defaultBranchProtection: defaultBranchProtectionConfigSchema.optional(),
 });
+
+export type DefaultBranchProtectionConfig = z.infer<typeof defaultBranchProtectionConfigSchema>;
 
 // Type exports
 export type Backend = z.infer<typeof backendSchema>;

@@ -11,7 +11,7 @@ import { classifyTasks, type AutonomySignalSource } from "./autonomy-class-store
 import type { TaskGraphService } from "./task-graph-service";
 import type { TaskServiceInterface } from "./taskService";
 import type { Task } from "./types";
-import { isTerminal } from "./workflows";
+import { isTerminal, isHiddenByDefaultStatus } from "./workflows";
 
 export interface AvailableTask {
   taskId: string;
@@ -19,8 +19,6 @@ export interface AvailableTask {
   status: string;
   readinessScore: number; // 0.0-1.0, where 1.0 = fully ready to start
   blockedBy: string[]; // Array of task IDs blocking this task
-  priority?: string;
-  effort?: number;
   category?: string;
   backend?: string;
   /** Computed, never stored (mt#5130). Only `pull-only`/`contained` are ever served. */
@@ -65,8 +63,16 @@ export interface FindAvailableTasksOptions {
   /** Filter by workflow kind (mt#2762), forwarded server-side to taskService.listTasks. */
   kind?: string;
   limit?: number;
-  showEffort?: boolean;
-  showPriority?: boolean;
+}
+
+/**
+ * A list of several statuses is matched after the fetch, and the default fetch
+ * leaves out DONE and CLOSED. So naming one of them in a list has to widen the
+ * fetch, or it can never match (mt#5824). A single status is filtered by the
+ * backend itself.
+ */
+export function needsHiddenStatuses(statusFilter: readonly string[]): boolean {
+  return statusFilter.length > 1 && statusFilter.some(isHiddenByDefaultStatus);
 }
 
 @injectable()
@@ -152,6 +158,7 @@ export class TaskRoutingService {
     const listed = await this.taskService.listTasks({
       status: statusFilter.length === 1 ? statusFilter[0] : undefined,
       kind,
+      all: needsHiddenStatuses(statusFilter),
     });
 
     // ADR-046 (mt#2911): a work package is claimed deliberately, never
@@ -250,7 +257,6 @@ export class TaskRoutingService {
         blockedBy: actualBlockingTasks.map((dep) => dep.id),
         backend: task.id.includes("#") ? task.id.split("#")[0] : undefined,
         autonomyClass: classes.get(task.id)?.class,
-        // TODO: Add priority and effort when available in task metadata
       };
 
       availableTasks.push(availableTask);

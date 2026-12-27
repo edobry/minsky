@@ -22,6 +22,7 @@ import { respondIfDatabaseUnavailable } from "../db-unavailable-response";
 import { getLoggableErrorSummary } from "@minsky/domain/schemas/error";
 import type { Changeset } from "@minsky/domain/changeset/types";
 import type { SessionRecord } from "@minsky/domain/session/types";
+import { toChangesetChecksSummary } from "../session-detail";
 import type {
   SessionCommitRef,
   ChangesetChecksSummary,
@@ -263,15 +264,7 @@ export function mountChangesetRoutes(app: express.Express): void {
           if (!checksReader) {
             checksUnavailableReason = "not-configured";
           } else {
-            const result = await checksReader(headSha);
-            checks = {
-              allPassed: result.allPassed,
-              total: result.summary.total,
-              passed: result.summary.passed,
-              failed: result.summary.failed,
-              pending: result.summary.pending,
-              checks: result.checks,
-            };
+            checks = toChangesetChecksSummary(await checksReader(headSha));
           }
         } catch (checksErr) {
           checksUnavailableReason = "fetch-failed";

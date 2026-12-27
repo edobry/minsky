@@ -213,6 +213,21 @@ describe("resolveSessionActor — threshold is injectable (mt#3103 SC5 / AT4)", 
 });
 
 describe("resolveSessionActor — multi-claim reduction", () => {
+  it("a PID-less HTTP actor prevents deletion alongside a dead stdio actor even after aging", async () => {
+    const dead = claim({ id: "dead", actorId: "stdio", pid: DEAD_PID, lastRefreshedAt: agoMs(90) });
+    const http = claim({ id: "http", actorId: "http-actor", pid: undefined });
+
+    const recent = await resolveSessionActor(SESSION_ID, deps([dead, http]));
+    const stale = await resolveSessionActor(
+      SESSION_ID,
+      deps([{ ...http, lastRefreshedAt: agoMs(45) }, dead])
+    );
+
+    expect(recent.verdict).toBe("live");
+    expect(recent.actorId).toBe(http.actorId);
+    expect(stale.verdict).toBe("inconclusive");
+  });
+
   it("one live actor makes the session live regardless of dead rows beside it", async () => {
     const r = await resolveSessionActor(
       SESSION_ID,

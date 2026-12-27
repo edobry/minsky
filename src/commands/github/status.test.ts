@@ -244,3 +244,68 @@ describe("showGitHubStatus", () => {
     }
   );
 });
+
+describe("showGitHubStatus --verbose and the token (mt#5932)", () => {
+  // Made-up tokens: too short to be real ones.
+  const CASES = [
+    ["ghp_Zq7Xw9Kv3Jm5Rt8N", "classic personal access token"],
+    ["github_pat_Zq7Xw9Kv3Jm5Rt8N", "fine-grained personal access token"],
+    ["gho_Zq7Xw9Kv3Jm5Rt8N", "OAuth token"],
+    ["ghu_Zq7Xw9Kv3Jm5Rt8N", "GitHub App user token"],
+    ["ghs_Zq7Xw9Kv3Jm5Rt8N", "GitHub App installation token"],
+    ["ghr_Zq7Xw9Kv3Jm5Rt8N", "refresh token"],
+    ["Zq7Xw9Kv3Jm5Rt8N", "unknown kind"],
+  ] as const;
+
+  for (const [token, kind] of CASES) {
+    test(`names the kind and prints no part of the token: ${kind}`, async () => {
+      const lines: string[] = [];
+
+      await showGitHubStatus(
+        { verbose: true },
+        {
+          getConfiguration: () =>
+            ({ github: { token } }) as unknown as ReturnType<typeof getConfiguration>,
+          getGitHubBackendConfig: () => FAKE_REPO_CONFIG,
+          ...makeConfigStore({ tasks: { backend: "github-issues" }, github: {} }),
+          print: (line) => lines.push(line),
+        }
+      );
+
+      const output = lines.join("\n");
+      // Count rather than list, so that a failure does not print the characters either.
+      const leaked = Array.from(
+        { length: token.length - 3 },
+        (_, i) => token.slice(i, i + 4)
+        // The output says "github" itself, so those characters do not come from the token.
+      ).filter((part) => !"github".includes(part) && output.includes(part));
+      expect(leaked.length).toBe(0);
+      expect(output).toContain(`Token: present (${kind})`);
+    });
+  }
+});
+
+describe("showGitHubStatus --verbose and the base URL (mt#5932)", () => {
+  test("prints the address without the user and password in it", async () => {
+    const lines: string[] = [];
+
+    await showGitHubStatus(
+      { verbose: true },
+      {
+        getConfiguration: () => FAKE_CONFIG_WITH_TOKEN,
+        getGitHubBackendConfig: () => FAKE_REPO_CONFIG,
+        ...makeConfigStore({
+          tasks: { backend: "github-issues" },
+          github: { baseUrl: "https://made-up-user:made-up-secret@github.example.com/api/v3" },
+        }),
+        print: (line) => lines.push(line),
+      }
+    );
+
+    const output = lines.join("\n");
+    // Booleans, so that a failure does not print the address.
+    expect(output.includes("made-up-secret")).toBe(false);
+    expect(output.includes("made-up-user")).toBe(false);
+    expect(output.includes("Base URL: https://github.example.com/api/v3")).toBe(true);
+  });
+});

@@ -9,12 +9,17 @@
  * shard-splitting / concurrency / aggregation design (mt#2981's Outcome
  * section -- read that before touching this file).
  *
- * Where it runs: CI's `test-unit` and `test-forced-tz` jobs
+ * Where it runs: CI's `test-unit-part` and `test-forced-tz-part` jobs
  * (.github/workflows/ci.yml, mt#5296) invoke this script as
  * `bun run test:sharded`. It is NOT wired into `bun run test`,
  * `.husky/pre-push`, or `src/hooks/pre-commit.ts`; those still use the serial
  * scripts/run-tests-main.ts. CI uses --ci-shards to pin a sparse snapshot
  * of slow-file weights. Grouping then depends only on checked-in inputs.
+ *
+ * Parts (mt#5882): `--part=1/2` runs the first of two parts of the suite, which
+ * CI gives to separate machines. Every part works out the whole split and
+ * reports it with the files it ran, so that a CI job which sees all the reports
+ * can tell that together they are the suite. See `describePart`.
  *
  * Native alternative, not adopted: when this file was written the pinned bun
  * (1.2.21) had no `--shard`/`--parallel` flag. The bun pinned now (1.5.0)
@@ -61,9 +66,7 @@
  *   6. Summary/fail-line contract fidelity -- see
  *      run-tests-main-sharded.test.ts's "matches the CI/pre-push grep
  *      contract" tests, which assert the synthesized `summaryLine`/`failLine`
- *      satisfy the EXACT patterns `.github/workflows/ci.yml` and
- *      `.husky/pre-push` (via scripts/run-tests-gated.ts's
- *      `evaluateBunTestSummary`) grep for.
+ *      satisfy the EXACT patterns `.github/workflows/ci.yml` greps for.
  *
  * Each shard is judged by its OWN result (mt#5639). Tests here start nested
  * `bun test` runs whose summaries land in the shard's stderr, so text alone
@@ -111,17 +114,24 @@
  * Each shard's slowest cases and files are printed from that same report,
  * passing or failing (mt#5788). The printing never changes a shard's result.
  *
- * Apart from --ci-shards, extra CLI args are forwarded to every shard's `bun test` invocation,
+ * Random order (mt#3575): every shard gets the same `--seed`, a new one unless `--seed=<N>` is
+ * given. The run prints it with the command that repeats the order, and for a failed shard the
+ * command that runs that one shard again (`--only-shard=<n>`). A shard whose output lacks bun's
+ * own seed line fails. See scripts/test-order-seed.ts.
+ *
+ * Apart from --ci-shards, --part and --only-shard, extra CLI args are forwarded to every shard's `bun test` invocation,
  * mirroring run-tests-main.ts -- EXCEPT `--reporter`/`--reporter-outfile`.
  * Either one would replace the per-shard JUnit report this script judges each
  * shard by (bun honours only the last), so passing one is refused.
  */
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
-import ts from "typescript";
+import type TS from "typescript";
 import { readTextFileSync } from "@minsky/shared/fs";
-import { parseTestcases, type TestCase } from "./analyze-test-timing";
+import { getLoggableErrorSummary, parseTestcases, type TestCase } from "./analyze-test-timing";
 import ciWeights from "./ci/test-shard-weights.json";
 import {
   bunReportArgs,
@@ -133,7 +143,15 @@ import {
 import { discoverTestFiles } from "./run-tests-main";
 import { FULL_SUITE_PER_TEST_TIMEOUT_MS, killProcessTree } from "./spawn-with-watchdog";
 import { binPackFiles as binPackFilesCore } from "./run-tests-sharded-prototype";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { finishLeftoverCheck, startLeftoverCheck } from "./lib/temp-leftovers";
+import {
+  HOW_TO_READ_A_REPEAT,
+  repeatCommand,
+  reportsSeed,
+  resolveSeed,
+  takeOnlyShard,
+  type RepeatRecipe,
+} from "./test-order-seed";
 
 // ---------------------------------------------------------------------------
 // Configuration (auto-detected, env-var overridable -- never hardcoded)
@@ -273,6 +291,57 @@ export function binPackFiles(files: FileDuration[], shardCount: number): string[
 //    empty-command guard (hardening requirements #1 and #3).
 // ---------------------------------------------------------------------------
 
+interface WorkerUsage {
+  cpuTime?: { user?: unknown; system?: unknown };
+  maxRSS?: unknown;
+}
+
+function readOptional<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    // intentional-swallow: diagnostics cannot affect worker cleanup or the test verdict.
+    return undefined;
+  }
+}
+
+// Bun 1.5 declares numbers but also returns bigint on supported hosts. Never
+// coerce strings or objects, round large counters, or treat a missing value as zero.
+function counter(value: unknown): number | null {
+  const n = typeof value === "bigint" ? Number(value) : value;
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+/** Same monotonic clock for all workers in one run, from spawn to observed exit.
+ * Bun reports CPU in microseconds. Keep maxRSS raw across platforms. These
+ * are per-process observations, not a system CPU or simultaneous memory peak.
+ */
+export function shardResources(
+  start: number | undefined,
+  end: number | undefined,
+  read: () => WorkerUsage | undefined
+) {
+  const startUnixMs = counter(start);
+  const endMs = counter(end);
+  const usage = readOptional(read);
+  const cpu = readOptional(() => usage?.cpuTime);
+  return {
+    startUnixMs,
+    wallMs:
+      startUnixMs !== null && endMs !== null && endMs >= startUnixMs ? endMs - startUnixMs : null,
+    userUs: counter(readOptional(() => cpu?.user)),
+    systemUs: counter(readOptional(() => cpu?.system)),
+    maxRssRaw: counter(readOptional(() => usage?.maxRSS)),
+  };
+}
+
+type ShardResources = ReturnType<typeof shardResources>;
+
+interface ShardDiagnostics {
+  read?: (worker: Pick<Bun.Subprocess, "exitCode" | "resourceUsage">) => WorkerUsage | undefined;
+  report: (slot: number, sample: ShardResources) => void;
+}
+
 export interface ShardCommand {
   label: string;
   command: string[];
@@ -303,6 +372,8 @@ export interface ShardOutcome {
   missingFiles?: string[];
   /** The run was given a test-name filter (see `evaluateReportedRun`). */
   filtered?: boolean;
+  /** The seed this shard was started with. bun must have said that it shuffled with it. */
+  expectedSeed?: number;
 }
 
 /**
@@ -360,6 +431,16 @@ export function attachShardReport(
   };
 }
 
+export async function runShardsConcurrently(
+  shardCommands: ShardCommand[],
+  timeoutMs?: number,
+  env?: Record<string, string>,
+  diagnostics?: ShardDiagnostics
+): Promise<ShardOutcome[]> {
+  const { outcomes } = await runTimedShards(shardCommands, timeoutMs, env, diagnostics);
+  return outcomes;
+}
+
 /**
  * Fans out N shard commands as concurrent `Bun.spawn` child processes and
  * awaits all of them via `Promise.all` -- the plain runtime primitive already
@@ -373,10 +454,14 @@ export function attachShardReport(
  * shard is terminated by a signal, for whatever reason, its siblings are killed
  * the same way -- the overall run has already failed at that point.
  */
-export async function runShardsConcurrently(
+export async function runTimedShards(
   shardCommands: ShardCommand[],
-  timeoutMs: number = DEFAULT_SHARD_TIMEOUT_MS
-): Promise<ShardOutcome[]> {
+  timeoutMs: number = DEFAULT_SHARD_TIMEOUT_MS,
+  env: Record<string, string> = {},
+  diagnostics?: ShardDiagnostics,
+  clockMs: () => number = Date.now
+): Promise<{ outcomes: ShardOutcome[]; wallClockMs: number }> {
+  const startedAt = clockMs();
   const empty = shardCommands.filter((c) => c.command.length === 0);
   if (empty.length > 0) {
     throw new Error(
@@ -395,11 +480,17 @@ export async function runShardsConcurrently(
       killProcessTree(proc);
     }
   };
+  const samples: ShardResources[] = [];
+  // The main and hook suites can share a machine but have different process
+  // origins. Anchor the monotonic timeline to Unix time to compare their overlap.
+  const nowMs = () => Math.floor(performance.timeOrigin + performance.now());
+  let outcomes: ShardOutcome[];
   const timer = setTimeout(stopAll, timeoutMs);
 
   try {
-    return await Promise.all(
-      shardCommands.map(async ({ label, command }) => {
+    outcomes = await Promise.all(
+      shardCommands.map(async ({ label, command }, slot) => {
+        const start = diagnostics ? readOptional(nowMs) : undefined;
         const proc = Bun.spawn(command, {
           stdout: "pipe",
           stderr: "pipe",
@@ -407,12 +498,18 @@ export async function runShardsConcurrently(
           // (keeps bun's reporter in clean non-interactive mode); FORCE_COLOR/
           // NO_COLOR proactively suppress ANSI color at the source, in addition
           // to (not instead of) the defense-in-depth `stripAnsi` parsing below.
-          env: { ...process.env, AGENT: "1", FORCE_COLOR: "0", NO_COLOR: "1" },
+          env: { ...process.env, ...env, AGENT: "1", FORCE_COLOR: "0", NO_COLOR: "1" },
         });
         running.add(proc);
         const exited = proc.exited.then((exitCode) => {
           running.delete(proc);
+          const end = diagnostics ? readOptional(nowMs) : undefined;
           if (proc.signalCode !== null) stopAll();
+          if (diagnostics) {
+            samples[slot] = shardResources(start, end, () =>
+              diagnostics.read ? diagnostics.read(proc) : proc.resourceUsage()
+            );
+          }
           return exitCode;
         });
         const [stdout, stderr, exitCode] = await Promise.all([
@@ -432,6 +529,13 @@ export async function runShardsConcurrently(
   } finally {
     clearTimeout(timer);
   }
+  // The suite ends when the workers and pipes finish. Stop the clock before
+  // writing diagnostics so a slow or broken sink cannot pad the suite time.
+  const wallClockMs = clockMs() - startedAt;
+  if (diagnostics) {
+    samples.forEach((sample, slot) => readOptional(() => diagnostics.report(slot, sample)));
+  }
+  return { outcomes, wallClockMs };
 }
 
 // ---------------------------------------------------------------------------
@@ -501,6 +605,18 @@ export function verifyShard(outcome: ShardOutcome): ShardVerification {
     failCount: verdict.counts?.failures,
   };
   if (!verdict.ok) return { ...result, passed: false, reason: verdict.reason };
+
+  const seed = outcome.expectedSeed;
+  if (seed !== undefined && !reportsSeed(stripAnsi(outcome.stderr), seed)) {
+    return {
+      ...result,
+      passed: false,
+      reason:
+        `bun was started with --seed=${seed} and did not print that seed, so it ran the tests ` +
+        "in the order given, not a random one (does bunfig.toml still set randomize = true?) " +
+        "-- treating as FAILED: a run must not pass for a random order that it did not have.",
+    };
+  }
 
   if (outcome.missingFiles && outcome.missingFiles.length > 0) {
     return {
@@ -586,6 +702,88 @@ export function planShards(
   const weighted = files.map((path) => ({ path, durationMs: profile.durations[path] ?? 0 }));
   const shards = binPackFiles(weighted, shardCount).filter((shard) => shard.length > 0);
   return { ...profile, shards };
+}
+
+// ---------------------------------------------------------------------------
+// Parts: one suite split over several CI machines (mt#5882).
+// ---------------------------------------------------------------------------
+
+/** One part of a suite, counted from 1. */
+export interface Part {
+  index: number;
+  count: number;
+}
+
+const PART = "--part";
+
+/** Takes `--part=<index>/<count>` out of the arguments. */
+export function takePart(args: readonly string[]): { part?: Part; rest: string[] } {
+  const given = args.filter((arg) => arg === PART || arg.startsWith(`${PART}=`));
+  if (given.length === 0) return { rest: [...args] };
+  const [, index, count] = /^--part=([1-9]\d*)\/([1-9]\d*)$/.exec(given.join(" ")) ?? [];
+  const part = { index: Number(index), count: Number(count) };
+  // Also true for a value that did not match, which leaves two NaN.
+  if (!(part.index <= part.count)) {
+    throw new Error(
+      `${PART} takes one <index>/<count>, such as ${PART}=1/2, not "${given.join(" ")}"`
+    );
+  }
+  return { part, rest: args.filter((arg) => !given.includes(arg)) };
+}
+
+/** The files of `part`, from a plan that must have exactly as many parts as were asked for. */
+export function filesOfPart(plan: readonly string[][], part: Part): string[] {
+  const files = plan.length === part.count ? plan[part.index - 1] : undefined;
+  if (!files) {
+    throw new Error(`cannot split the suite into ${part.count} parts, only into ${plan.length}`);
+  }
+  return files;
+}
+
+/** The main suite, or the part of it that `args` name, split over this machine's processes. */
+export function planMainSuite(
+  files: readonly string[],
+  args: readonly string[],
+  readLocal = readDurationCache
+) {
+  const { part, rest } = takePart(args);
+  if (!part) {
+    const shardCount = resolveShardCount(files.length);
+    return { ...planShards(files, shardCount, rest, readLocal), part: undefined };
+  }
+  if (!rest.includes(CI_SHARDS)) {
+    throw new Error(
+      `${PART} needs ${CI_SHARDS}: with the timing history of its own machine, each part would ` +
+        "split the suite differently"
+    );
+  }
+  const plan = planShards(files, part.count, rest).shards;
+  const own = filesOfPart(plan, part);
+  return {
+    ...planShards(own, resolveShardCount(own.length), rest),
+    part: { suite: "main", index: part.index, plan },
+  };
+}
+
+const digestOf = (files: readonly string[]): string =>
+  createHash("sha256")
+    .update([...files].sort().join("\n"))
+    .digest("hex");
+
+/**
+ * What a part tells the CI job that sees all parts (`Require every CI leg to have succeeded` in
+ * ci.yml): the file list of every part as this one planned it, and the list that its own JUnit
+ * reports show, as digests. The parts ran the whole suite once when each index is there once, all
+ * plans are equal, and each part ran its own entry of the plan. Every part has checked the plan
+ * against the test files it found.
+ */
+export function describePart(
+  plan: readonly string[][],
+  index: number,
+  ran: readonly string[],
+  tests: number
+) {
+  return { part: index, plan: plan.map(digestOf), ran: digestOf(ran), files: ran.length, tests };
 }
 
 export function readDurationCache(path: string = DURATION_CACHE_PATH): DurationCache {
@@ -695,22 +893,26 @@ export function resolveCaseTimeoutMs(testArgs: readonly string[]): number {
 }
 
 /** A name written as one string, or as strings joined with `+` to fit the line width. */
-function stringOf(node: ts.Expression): string | undefined {
+function stringOf(ts: typeof TS, node: TS.Expression): string | undefined {
   if (ts.isStringLiteralLike(node)) return node.text;
   if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.PlusToken) {
     return undefined;
   }
-  const left = stringOf(node.left);
-  const right = stringOf(node.right);
+  const left = stringOf(ts, node.left);
+  const right = stringOf(ts, node.right);
   return left === undefined || right === undefined ? undefined : left + right;
 }
 
 /** A number written out, as a sum or product, or named by one of `constants`. */
-function numberOf(node: ts.Expression, constants: Map<string, ts.Expression>): number | undefined {
+function numberOf(
+  ts: typeof TS,
+  node: TS.Expression,
+  constants: Map<string, TS.Expression>
+): number | undefined {
   if (ts.isNumericLiteral(node)) return Number(node.text.replaceAll("_", ""));
   if (ts.isBinaryExpression(node)) {
-    const left = numberOf(node.left, constants);
-    const right = numberOf(node.right, constants);
+    const left = numberOf(ts, node.left, constants);
+    const right = numberOf(ts, node.right, constants);
     if (left === undefined || right === undefined) return undefined;
     if (node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) return left * right;
     return node.operatorToken.kind === ts.SyntaxKind.PlusToken ? left + right : undefined;
@@ -719,7 +921,7 @@ function numberOf(node: ts.Expression, constants: Map<string, ts.Expression>): n
   const value = constants.get(node.text);
   if (!value) return undefined;
   constants.delete(node.text); // a constant defined by way of itself must not recurse forever
-  const result = numberOf(value, constants);
+  const result = numberOf(ts, value, constants);
   constants.set(node.text, value);
   return result;
 }
@@ -729,13 +931,21 @@ function numberOf(node: ts.Expression, constants: Map<string, ts.Expression>): n
  * record. The lookup returns a number when the declaration of a case sets one, null when it
  * sets none, and undefined when that cannot be told: a computed name, disagreeing namesakes,
  * or a limit that is not a number or a `const` whose name is bound only once in the file.
+ *
+ * The extension of `path` decides whether `<` can start JSX, as it does when the file runs.
  */
-export function ownTimeoutsOf(source: string): (caseName: string) => number | null | undefined {
-  const file = ts.createSourceFile("case.test.tsx", source, ts.ScriptTarget.Latest, true);
+export function ownTimeoutsOf(
+  source: string,
+  path = "case.test.ts"
+): (caseName: string) => number | null | undefined {
+  // Keep this lookup synchronous. Short runs without readable case sources should never
+  // pay for initializing the compiler. Bun caches the module for subsequent files.
+  const ts = require("typescript") as typeof TS;
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const bindings = new Map<string, number>();
-  const constants = new Map<string, ts.Expression>();
-  const declarations = new Map<string, ts.CallExpression[]>();
-  const visit = (node: ts.Node): void => {
+  const constants = new Map<string, TS.Expression>();
+  const declarations = new Map<string, TS.CallExpression[]>();
+  const visit = (node: TS.Node): void => {
     if (
       (ts.isVariableDeclaration(node) ||
         ts.isParameter(node) ||
@@ -756,7 +966,7 @@ export function ownTimeoutsOf(source: string): (caseName: string) => number | nu
     }
     if (ts.isCallExpression(node) && /^(?:test|it)\b/.test(node.expression.getText(file))) {
       const [title] = node.arguments;
-      const name = title && stringOf(title);
+      const name = title && stringOf(ts, title);
       if (name !== undefined) declarations.set(name, [...(declarations.get(name) ?? []), node]);
     }
     ts.forEachChild(node, visit);
@@ -765,15 +975,15 @@ export function ownTimeoutsOf(source: string): (caseName: string) => number | nu
   // Which binding a repeated name refers to depends on scope, which this does not work out.
   for (const [name, count] of bindings) if (count > 1) constants.delete(name);
 
-  const limitOf = (call: ts.CallExpression) => {
+  const limitOf = (call: TS.CallExpression) => {
     const option = call.arguments[2];
     if (!option) return null;
-    if (!ts.isObjectLiteralExpression(option)) return numberOf(option, constants);
+    if (!ts.isObjectLiteralExpression(option)) return numberOf(ts, option, constants);
     // A spread or shorthand may carry a timeout that cannot be read here.
     if (!option.properties.every(ts.isPropertyAssignment)) return undefined;
     const timeout = option.properties.find((p) => p.name?.getText(file) === "timeout");
     return timeout && ts.isPropertyAssignment(timeout)
-      ? numberOf(timeout.initializer, constants)
+      ? numberOf(ts, timeout.initializer, constants)
       : null;
   };
   return (caseName) => {
@@ -799,7 +1009,7 @@ export function formatSlowReport(
     if (!lookups.has(tc.file)) {
       let lookup: ReturnType<typeof ownTimeoutsOf> | undefined;
       try {
-        lookup = ownTimeoutsOf(readSource(tc.file));
+        lookup = ownTimeoutsOf(readSource(tc.file), tc.file);
       } catch {
         // intentional-swallow: the row then says this case's declaration was not read
       }
@@ -886,17 +1096,32 @@ export interface ShardedSuite {
   shardCountOption: string;
   /** Every file of the suite. */
   files: readonly string[];
-  /** The same files, split over the `bun test` processes. */
+  /** The same files, or those of `part`, split over the `bun test` processes. */
   shards: string[][];
+  /** Set when this run is one part of the suite. `plan` has the files of every part. */
+  part?: { suite: string; index: number; plan: string[][] };
+  /** A file in the format of `$GITHUB_OUTPUT`. A part that passes adds what it ran to it. */
+  outputPath?: string;
   /** Arguments for every one of those processes, without the files. */
   testArgs: string[];
   /** Gets the path of each shard's JUnit report before it is deleted. */
   onReports?: (reportPaths: string[]) => void;
+  /** How this run is started again with the same split, for the command that repeats its order. */
+  repeat?: RepeatRecipe;
 }
 
 /** Runs the shards side by side and prints one result. Returns the exit code. */
 export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
-  const { script, shardCountOption, files, shards, testArgs, onReports } = suite;
+  const { script, shardCountOption, files, shards, part, outputPath, onReports, repeat } = suite;
+  let order: ReturnType<typeof resolveSeed> & { only?: number };
+  try {
+    const { only, rest } = takeOnlyShard(suite.testArgs);
+    order = { ...resolveSeed(rest), only };
+  } catch (error) {
+    console.error(`${script}: ${getLoggableErrorSummary(error)}`);
+    return 1;
+  }
+  const { seed, only, testArgs } = order;
   if (files.length === 0) {
     console.error(
       `${script}: found zero test files -- this is almost certainly a bug in the list of test ` +
@@ -904,10 +1129,14 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
     );
     return 1;
   }
-  assertBinPackCompleteness(
-    files.map((path) => ({ path, durationMs: 0 })),
-    shards
-  );
+  const checkSplit = (whole: readonly string[], split: string[][]) =>
+    assertBinPackCompleteness(
+      whole.map((path) => ({ path, durationMs: 0 })),
+      split
+    );
+  if (part) checkSplit(files, part.plan);
+  const own = part ? (part.plan[part.index - 1] ?? []) : files;
+  checkSplit(own, shards);
 
   const callerSuppliesReporter = testArgs.some(
     (a) =>
@@ -927,16 +1156,42 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
     return 1;
   }
 
+  // `--path-ignore-patterns` is not refused: the component suite uses it for files that are not in
+  // its list. If it leaves out a file of the list, `verifyShard` fails the shard and names the file.
+  const narrowing = testArgs.find((a) => /^--(?:changed|shard)(?:=|$)/.test(a));
+  if (narrowing) {
+    console.error(
+      `${script}: ${narrowing} cannot be passed through. It makes bun leave out files, and this ` +
+        "script passes only if every file it was given ran. For the main suite, use " +
+        "`bun scripts/run-tests-gated.ts` to run what the branch changed, or pass the flag to " +
+        "`bun scripts/run-tests-main.ts`."
+    );
+    return 1;
+  }
+
   const filtered = testArgs.some((a) => /^(?:-t|--test-name-pattern(?:=|$))/.test(a));
   const shardTimeoutMs = resolveShardTimeoutMs();
 
-  const shardTmpDir = mkdtempSync(join(tmpdir(), "run-tests-sharded-"));
-  const parts = shards.map((assignedFiles, i) => {
-    const label = `shard-${i}`;
-    return { label, assignedFiles, reportPath: join(shardTmpDir, `${label}.xml`) };
-  });
+  if (only !== undefined && !(only < shards.length)) {
+    console.error(
+      `${script}: --only-shard=${only} names no process of this run, which has shard-0 to ` +
+        `shard-${shards.length - 1}. The numbers hold for one split only: start it as the failed ` +
+        "run printed it."
+    );
+    return 1;
+  }
 
-  const shardCommands: ShardCommand[] = parts.map(({ label, assignedFiles, reportPath }) => {
+  const shardTmpDir = mkdtempSync(join(tmpdir(), "run-tests-sharded-"));
+  // With --only-shard the split is the whole run's and one process of it is started, so that its
+  // number and its files are those of the run being repeated.
+  const assigned = shards
+    .map((assignedFiles, i) => {
+      const label = `shard-${i}`;
+      return { index: i, label, assignedFiles, reportPath: join(shardTmpDir, `${label}.xml`) };
+    })
+    .filter((shard) => only === undefined || shard.index === only);
+
+  const shardCommands: ShardCommand[] = assigned.map(({ label, assignedFiles, reportPath }) => {
     const command = [
       "bun",
       "test",
@@ -963,16 +1218,40 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   });
 
   console.log(
-    `${script}: ${files.length} file(s) across ${shardCommands.length} shard(s) ` +
+    `${script}: ${own.length} file(s)${
+      part ? ` of ${files.length}, part ${part.index} of ${part.plan.length},` : ""
+    } across ${shardCommands.length} shard(s) ` +
       `(os.cpus().length=${cpus().length}; override with ${shardCountOption}), per-shard timeout ` +
       `${shardTimeoutMs}ms (override with TEST_SHARD_TIMEOUT_MS)...\n`
   );
-  parts.forEach((p) => console.log(`  ${p.label}: ${p.assignedFiles.length} file(s)`));
+  assigned.forEach((p) => console.log(`  ${p.label}: ${p.assignedFiles.length} file(s)`));
+  const howToRepeat = repeat
+    ? ` Repeat this order with:\n  ${repeatCommand(repeat, seed, only)}`
+    : "";
+  console.log(
+    `\n${script}: random test order, seed ${seed}${order.given ? " (given)" : ""}.${howToRepeat}`
+  );
+  if (repeat && !repeat.exactSplit) {
+    console.log(
+      "  This run split the files by this machine's timing history, which it now updates, so " +
+        "the next run may group them differently. Add --ci-shards for a split that repeats."
+    );
+  }
   console.log("");
 
-  const startedAt = Date.now();
-  const rawOutcomes = await runShardsConcurrently(shardCommands, shardTimeoutMs);
-  const wallClockMs = Date.now() - startedAt;
+  const leftovers = startLeftoverCheck();
+  const reportResources = (slot: number, sample: ShardResources) => {
+    // Use the original index even when --only-shard runs one worker in slot zero.
+    const shard = assigned[slot]?.index;
+    if (shard !== undefined)
+      console.log(`[shard-resources] ${JSON.stringify({ shard, ...sample })}`);
+  };
+  const { outcomes: rawOutcomes, wallClockMs } = await runTimedShards(
+    shardCommands,
+    shardTimeoutMs,
+    leftovers.env,
+    process.env.CI === "true" ? { report: reportResources } : undefined
+  );
 
   // Re-emit each shard's own output so a human/CI log still shows real
   // failures and their context, not just the synthesized aggregate below.
@@ -988,23 +1267,27 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   }
 
   const outcomes = rawOutcomes.map((outcome, i) => {
-    // `parts` and `rawOutcomes` are index-aligned by construction (one command
-    // per part). Fail loudly if that ever breaks, rather than check a shard
-    // against another shard's files.
-    const part = parts[i];
-    if (part?.label !== outcome.label) {
+    // `assigned` and `rawOutcomes` are index-aligned by construction (one
+    // command per shard). Fail loudly if that ever breaks, rather than check a
+    // shard against another shard's files.
+    const shard = assigned[i];
+    if (shard?.label !== outcome.label) {
       throw new Error(
         `${script}: invariant violated -- outcome ${i} is of ${outcome.label}, not of ` +
-          `${part?.label} (${parts.length} shards, ${rawOutcomes.length} outcomes)`
+          `${shard?.label} (${assigned.length} shards, ${rawOutcomes.length} outcomes)`
       );
     }
-    return { ...attachShardReport(outcome, part.assignedFiles, part.reportPath), filtered };
+    return {
+      ...attachShardReport(outcome, shard.assignedFiles, shard.reportPath),
+      filtered,
+      expectedSeed: seed,
+    };
   });
 
   const result = aggregateShardResults(outcomes);
 
-  printSlowReports(parts, resolveCaseTimeoutMs(testArgs));
-  onReports?.(parts.map((p) => p.reportPath));
+  printSlowReports(assigned, resolveCaseTimeoutMs(testArgs));
+  onReports?.(assigned.map((p) => p.reportPath));
   try {
     rmSync(shardTmpDir, { recursive: true, force: true });
   } catch {
@@ -1012,26 +1295,47 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   }
 
   console.log(`\n${script}: wall-clock ${wallClockMs}ms across ${shardCommands.length} shard(s).`);
-  for (const r of result.shardResults) {
-    if (!r.passed) console.error(`::error::${r.label}: ${r.reason}`);
+  const failed = result.shardResults.filter((r) => !r.passed);
+  for (const r of failed) console.error(`::error::${r.label}: ${r.reason}`);
+  if (repeat && failed.length > 0) {
+    console.error(`\n${script}: the test order was random, seed ${seed}. To run a failed process `);
+    console.error("again in the same order, and nothing else:");
+    for (const r of failed) {
+      const index = assigned.find((shard) => shard.label === r.label)?.index;
+      console.error(`  ${repeatCommand(repeat, seed, index)}`);
+    }
+    console.error(HOW_TO_READ_A_REPEAT);
+  }
+  const cleanupFailure = finishLeftoverCheck(leftovers, result.passed);
+  const passed = result.passed && !cleanupFailure;
+  // One process is not the part: the job that compares the parts must not hear of it.
+  if (part && passed && only === undefined) {
+    const ran = outcomes.flatMap((o) => o.report?.files ?? []);
+    const done = JSON.stringify(describePart(part.plan, part.index, ran, result.totalTests));
+    console.log(`${script}: ${part.suite}-${part.index}=${done}`);
+    if (outputPath) appendFileSync(outputPath, `${part.suite}-${part.index}=${done}\n`);
   }
   // Synthesized in bun's own exact textual shape -- see
   // run-tests-main-sharded.test.ts's contract-fidelity tests (hardening
   // requirement #6) for the exact grep patterns this must keep matching.
   console.log(result.summaryLine);
   console.log(result.failLine);
+  if (cleanupFailure) process.stderr.write(`${cleanupFailure}\n`);
 
-  return result.passed ? 0 : 1;
+  return passed ? 0 : 1;
 }
 
 if (import.meta.main) {
+  enableSynchronousStdout();
   const files = discoverTestFiles();
-  const profile = planShards(files, resolveShardCount(files.length), process.argv.slice(2));
+  const profile = planMainSuite(files, process.argv.slice(2));
   const exitCode = await runShardedSuite({
     script: "run-tests-main-sharded.ts",
     shardCountOption: "TEST_SHARD_COUNT",
     files,
     shards: profile.shards,
+    part: profile.part,
+    outputPath: process.env.GITHUB_OUTPUT,
     testArgs: [
       "--preload",
       "./tests/setup.ts",
@@ -1039,6 +1343,11 @@ if (import.meta.main) {
       ...profile.testArgs,
     ],
     onReports: (paths) => saveShardTimings(profile, () => collectShardDurationsSec(paths)),
+    repeat: {
+      env: { TEST_SHARD_COUNT: String(profile.shards.length) },
+      command: ["bun", "scripts/run-tests-main-sharded.ts", ...process.argv.slice(2)],
+      exactSplit: !profile.updateLocal,
+    },
   });
   process.exit(exitCode);
 }

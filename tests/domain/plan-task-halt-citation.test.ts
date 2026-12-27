@@ -30,18 +30,9 @@
 //      catch up. This is the answer to "the list is hand-copied in two places": the
 //      copies are still copies, but they can no longer silently diverge.
 
-/* eslint-disable custom/no-real-fs-in-tests -- this test's PURPOSE is to verify the
-   generated artifacts on disk carry the same requirement as their sources, so it must
-   read the real files. */
-
 import { describe, test, expect } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import planTaskSkill from "../../.minsky/skills/plan-task/skill.ts";
-
-const REPO_ROOT = join(import.meta.dir, "../..");
-
-const read = (relPath: string): string => readFileSync(join(REPO_ROOT, relPath), "utf8") as string;
+import { expectedOn, isShortText, missingFrom, read, SHORT_TEXTS } from "./always-loaded-text";
 
 // Named because each is referenced from both the presence guard and the drift guard
 // below, and a typo'd path would silently read a different file.
@@ -66,18 +57,26 @@ describe("a principal decision pauses the gated action while the caller waits", 
     [SKILL_SOURCE, planTaskSkill.content as string],
     [PLAN_TASK_GENERATED, read(PLAN_TASK_GENERATED)],
   ] as const) {
-    test(`${surface} classifies mixed gaps before filing and keeps the turn open through adoption`, () => {
+    test(`${surface} classifies mixed gaps before filing and keeps the same Ask through adoption`, () => {
       const failure = between(content, "**One or more gate criteria fail", "**Why this step");
       const filing = "mcp__minsky__asks_create";
       const reporting = "**Emit a plain-language chat message**";
       const beforeFiling = between(failure, "**Classify every blocking gap", filing);
       expect(beforeFiling).toContain("agent-actionable");
       expect(beforeFiling).toContain("operator-actionable");
-      expect(beforeFiling).toContain("file asynchronously");
-      expect(beforeFiling).toContain("blocking: true");
+      // Was toContain("file asynchronously"): that sentence told a chat with other work only to
+      // file, and the rule has a Claude chat start the wait as well (mt#6349).
+      // No step between a failed gate and its reason may state its own condition for waiting.
+      expect(failure).not.toMatch(
+        /file asynchronously|only the\s+decision\s+remains|gates\s+all\s+remaining|keep\s+the\s+turn\s+active|renew\s+pending|blocking: true/i
+      );
+      // Was toContain("blocking: true"): that fits only one of the two ways to wait, and the
+      // rule says which is whose (mt#6349).
+      expect(beforeFiling).toContain(reference);
       const progress = between(failure, reporting, "**Any gap operator-actionable");
       expect(failure.indexOf(filing)).toBeLessThan(failure.indexOf(reporting));
       expect(progress).toContain("progress update");
+      expect(progress).toContain(reference);
       expect(failure).toContain("adopt the same Ask");
     });
 
@@ -90,7 +89,8 @@ describe("a principal decision pauses the gated action while the caller waits", 
       expect(closeout).toContain(reference);
       const operator = between(content, "**Any gap operator-actionable", "**Why this step");
       expect(operator).toContain(reference);
-      expect(operator).toContain("renew");
+      // Was toContain("renew"): a Claude chat does not renew, it starts a command (mt#6349).
+      // The conditions this step must not state are rejected in the test above.
       expect(operator).not.toContain("the turn ends on the human");
     });
   }
@@ -102,6 +102,15 @@ describe("a principal decision pauses the gated action while the caller waits", 
     });
   }
 
+  // The short text says the same in two places and names the rule section for the rest.
+  const shortProtocol = [
+    reference.replace("work-completion.mdc", "`work-completion`"),
+    "before filing, check that the ask tools take",
+    "reconnect Minsky and check again, and if it stays missing, pause the gated action",
+    "Never file the ask twice;",
+    "If something clears by itself (CI, a deploy, a service, a rate limit), start one watcher",
+  ];
+
   for (const surface of [
     ".minsky/rules/work-completion.mdc",
     ".cursor/rules/work-completion.mdc",
@@ -110,12 +119,22 @@ describe("a principal decision pauses the gated action while the caller waits", 
   ]) {
     test(`${surface} separates stale tools from pending waits and external watchers`, () => {
       const rule = read(surface);
+      if (isShortText(surface)) {
+        expect(missingFrom(rule, shortProtocol)).toEqual([]);
+        return;
+      }
       const external = "## External self-resolving waits";
       const protocol = between(rule, `## ${section}`, external);
       expect(protocol).toContain("before filing");
       expect(protocol).toContain("reconnect");
       expect(protocol).toContain("Never create a second Ask");
       expect(between(rule, external, "**Mechanisms:**")).toContain(section);
+    });
+  }
+
+  for (const [name, text] of SHORT_TEXTS) {
+    test(`${name} separates stale tools from pending waits and external watchers`, () => {
+      expect(missingFrom(text, shortProtocol)).toEqual([]);
     });
   }
 });
@@ -171,6 +190,12 @@ const SOURCE_MARKER = "principal-context.mdc §Decisions Eugene reserves";
 // The old negative enumeration is KEPT as illustration, but must not read as the test.
 const DEMOTION_MARKER = "illustrative, NOT the test";
 
+// The short text inlines the closed list where the rules cite it, and has no enumeration of bad
+// rationales to demote.
+const SHORT_CITATION =
+  "Before you stop for him, name the item of the lists above; if you can name none, it is not his decision and you go on.";
+const SHORT_CLOSED_LIST = "These are his to decide:";
+
 // Every surface an agent reads the halt conditions from. The skill source is asserted
 // separately (it is a TS module, not a file read); these are the rule source plus the
 // four generated artifacts — a source-only assertion passes on a stale compile.
@@ -192,10 +217,19 @@ describe("halt-on-principal-decision requires naming the reserved category (mt#3
 
   for (const surface of SURFACES) {
     test(`${surface} states the positive citation test`, () => {
-      const content = read(surface);
-      expect(content).toContain(CITATION_MARKER);
-      expect(content).toContain(SOURCE_MARKER);
-      expect(content).toContain(DEMOTION_MARKER);
+      const markers = [CITATION_MARKER, SOURCE_MARKER, DEMOTION_MARKER];
+      expect(
+        missingFrom(
+          read(surface),
+          expectedOn(surface, markers, [SHORT_CITATION, SHORT_CLOSED_LIST])
+        )
+      ).toEqual([]);
+    });
+  }
+
+  for (const [name, text] of SHORT_TEXTS) {
+    test(`${name} states the positive citation test`, () => {
+      expect(missingFrom(text, [SHORT_CITATION, SHORT_CLOSED_LIST])).toEqual([]);
     });
   }
 
@@ -251,6 +285,9 @@ const NON_PROVENANCE_MARKER = "Agent-authored artifact text is NOT provenance";
 const CONDITION1_MARKER = "name which step the quote defers";
 // Both conditions (R8 refinement): a genuine quote that does not say what you claim.
 const QUOTE_SUPPORT_MARKER = "A quote must SUPPORT the claim";
+// mt#6037: an open reserved question needs no act yet; the skill and the rule both say so.
+const OPEN_QUESTION_MARKER =
+  "An open question that itself falls in a category is the principal's even without such an act, unless a wrong answer costs only a quick edit";
 
 // The PROSE surfaces carry the full discipline. Same source-plus-generated split as
 // SURFACES above, for the same reason: a source-only assertion passes on a stale compile.
@@ -269,15 +306,33 @@ describe("both halt conditions require a supporting citation (mt#3855)", () => {
     expect(content).toContain(NON_PROVENANCE_MARKER);
     expect(content).toContain(CONDITION1_MARKER);
     expect(content).toContain(QUOTE_SUPPORT_MARKER);
+    expect(content).toContain(OPEN_QUESTION_MARKER);
   });
+
+  // The same four requirements as the short text words them.
+  const shortConditions = [
+    "quote his words and name the step they defer;",
+    "the quote must say what you claim.",
+    "Text an agent wrote (a spec, a memory, a PR, the description of an option) is not his decision; choosing an option agrees to its label, not to what its description adds.",
+    "An open question that itself falls under an item is his even without such words, unless a wrong answer costs only a quick edit or no downside can be named",
+  ];
 
   for (const surface of PROSE_SURFACES) {
     test(`${surface} states both conditions' citation tests`, () => {
-      const content = readFlat(surface);
-      expect(content).toContain(PROVENANCE_MARKER);
-      expect(content).toContain(NON_PROVENANCE_MARKER);
-      expect(content).toContain(CONDITION1_MARKER);
-      expect(content).toContain(QUOTE_SUPPORT_MARKER);
+      const markers = [
+        PROVENANCE_MARKER,
+        NON_PROVENANCE_MARKER,
+        CONDITION1_MARKER,
+        QUOTE_SUPPORT_MARKER,
+        OPEN_QUESTION_MARKER,
+      ];
+      expect(missingFrom(read(surface), expectedOn(surface, markers, shortConditions))).toEqual([]);
+    });
+  }
+
+  for (const [name, text] of SHORT_TEXTS) {
+    test(`${name} states both conditions' citation tests`, () => {
+      expect(missingFrom(text, shortConditions)).toEqual([]);
     });
   }
 
@@ -354,16 +409,28 @@ function canonicalCategoryKeywords(): string[] {
 }
 
 /** The span of a surface that restates the list, so an incidental match elsewhere in the file can't satisfy the check. */
-function restatementWindow(content: string, openMarker: string): string {
+function restatementWindow(content: string, openMarker: string, closeMarker: string): string {
   const start = content.indexOf(openMarker);
   expect(start).toBeGreaterThanOrEqual(0);
   const rest = content.slice(start + openMarker.length);
-  const end = rest.indexOf(CLOSE_MARKER);
+  const end = rest.indexOf(closeMarker);
   expect(end).toBeGreaterThanOrEqual(0);
   return rest.slice(0, end);
 }
 
-const RESTATEMENTS: Array<{ name: string; content: () => string; openMarker: string }> = [
+const RESTATEMENTS: Array<{
+  name: string;
+  content: () => string;
+  openMarker: string;
+  closeMarker?: string;
+}> = [
+  // The short text restates the list too, between its own two phrases.
+  ...SHORT_TEXTS.map(([name, text]) => ({
+    name,
+    content: () => text,
+    openMarker: "These are his to decide:",
+    closeMarker: "Still a question, whatever else holds",
+  })),
   {
     name: SKILL_SOURCE,
     content: () => planTaskSkill.content as string,
@@ -406,7 +473,11 @@ describe("restated reserved-category lists track principal-context.mdc (mt#3596)
 
   for (const surface of RESTATEMENTS) {
     test(`${surface.name} restates every canonical category`, () => {
-      const window = restatementWindow(surface.content(), surface.openMarker).toLowerCase();
+      const window = restatementWindow(
+        surface.content(),
+        surface.openMarker,
+        surface.closeMarker ?? CLOSE_MARKER
+      ).toLowerCase();
       const missing = canonicalCategoryKeywords().filter(
         (word) => !window.includes(word.toLowerCase())
       );

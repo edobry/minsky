@@ -25,18 +25,26 @@ import {
   resolveOpsDrainTimeoutMs,
   type OpsShutdownClock,
 } from "./shutdown";
+import { NO_LOCAL_SETTINGS, type OpsLocalSettings } from "./job-settings";
+import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
+import { readBuildCommit } from "@minsky/shared/build-commit";
+import { macServiceCommit } from "../../mac-service-build";
 import { log, reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
 import { resolve } from "node:path";
+import { isTableWritesReadingPath } from "./table-writes-tick";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import {
   createOpsLoopHost,
   defaultOpsLoopStatePath,
   OPS_SERVICE_NAME,
+  OPS_TICK_TIMEOUT_MS,
   type HostedLoopDefinition,
   type OpsLoopHealth,
   type OpsLoopHost,
   type OpsLoopHostOptions,
 } from "./loop-host";
 import { createIntervalSweeper } from "../../cockpit/sweepers";
+import { createOpsDatabase, type OpsDatabaseAwayReason } from "./database-wait";
 import {
   OpsStalenessExit,
   readGitHead,
@@ -109,6 +117,9 @@ export function resolveOpsDaemonSettings(input: {
   const port = input.portFromCli ?? OPS_LOCAL_DAEMON_PORT;
   const defaultStatePath = resolve(input.defaultStatePath ?? defaultOpsLoopStatePath());
   const statePath = input.stateFile ? resolve(input.stateFile) : null;
+  if (statePath && isTableWritesReadingPath(statePath)) {
+    throw new Error(`--state-file ${statePath} is reserved for table-write readings`);
+  }
   if (port !== OPS_LOCAL_DAEMON_PORT && (statePath === null || statePath === defaultStatePath)) {
     throw new Error(
       `ops start --local-daemon: port ${port} is not the ops daemon's port ` +
@@ -121,7 +132,10 @@ export function resolveOpsDaemonSettings(input: {
 }
 
 export interface OpsDaemonIdentity {
-  /** Git HEAD the process started on, or `"unknown"` outside a checkout. */
+  /**
+   * Git HEAD the process started on. In a container, the commit its image was built from.
+   * `"unknown"` when neither is known.
+   */
   commit: string;
   pid: number;
   processStartedAtMs: number;
@@ -135,6 +149,15 @@ export interface OpsDaemonHealthBody extends OpsDaemonIdentity {
   timestamp: string;
   /** True once the checkout has moved and the daemon is waiting for an idle moment to restart. */
   restartPending: boolean;
+  /** The config file read for job settings, and what in it was not used. */
+  localSettings: Pick<OpsLocalSettings, "file" | "problems">;
+  /** Present while running loops hold a pending restart (mt#5830). */
+  restartWait?: RestartWait;
+  /**
+   * Present only while the database cannot be used (mt#6042). `reachable: false` also
+   * stands for a database that answers but cannot be used: `reason` tells them apart.
+   */
+  database?: { reachable: false; reason: OpsDatabaseAwayReason; waitingJobs: string[] };
   loops: OpsLoopHealth[];
 }
 
@@ -142,7 +165,10 @@ export function buildOpsDaemonHealthBody(
   loops: OpsLoopHealth[],
   identity: OpsDaemonIdentity,
   restartPending: boolean,
-  nowMs: number
+  nowMs: number,
+  restartWait: RestartWait | null = null,
+  local: OpsLocalSettings = NO_LOCAL_SETTINGS,
+  databaseAway: OpsDatabaseAwayReason | null = null
 ): OpsDaemonHealthBody {
   return {
     service: OPS_SERVICE_NAME,
@@ -151,6 +177,17 @@ export function buildOpsDaemonHealthBody(
     timestamp: new Date(nowMs).toISOString(),
     ...identity,
     restartPending,
+    localSettings: { file: local.file, problems: local.problems },
+    ...(restartWait ? { restartWait } : {}),
+    ...(databaseAway
+      ? {
+          database: {
+            reachable: false as const,
+            reason: databaseAway,
+            waitingJobs: loops.filter((loop) => loop.waitsForDatabase).map((loop) => loop.name),
+          },
+        }
+      : {}),
     loops,
   };
 }
@@ -180,6 +217,9 @@ export interface OpsLocalDaemonOptions {
   isProcessAlive?: OpsLoopHostOptions["isProcessAlive"];
   /** Passed to the host; default is the process environment. */
   env?: OpsLoopHostOptions["env"];
+  /** Passed to the host; see `./job-settings.ts`. */
+  localSettings?: OpsLoopHostOptions["localSettings"];
+  localLiveAllowed?: OpsLoopHostOptions["localLiveAllowed"];
   /** Passed to the host; default is the state file. */
   stateStore?: OpsLoopHostOptions["stateStore"];
   /** Git HEAD of the checkout; default reads it from `repoRoot`. */
@@ -207,15 +247,16 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
   const exit = options.exit ?? ((code: number) => process.exit(code));
   const repoRoot = options.repoRoot ?? process.cwd();
   const readHead = options.readHead ?? ((cwd: string) => readGitHead(cwd));
-  const startCommit = readHead(repoRoot);
+  const startCommit = macServiceCommit === null ? readHead(repoRoot) : null;
   const identity: OpsDaemonIdentity = {
-    commit: startCommit ?? "unknown",
+    commit: macServiceCommit ?? startCommit ?? readBuildCommit(options.env) ?? "unknown",
     pid: process.pid,
     processStartedAtMs: now(),
   };
 
   // The port is taken before any loop is scheduled. A second daemon started on
   // the same port fails here, having run nothing.
+  const database = createOpsDatabase(options.container);
   let host: OpsLoopHost | null = null;
   let staleness: OpsStalenessExit | null = null;
   const loops = (): OpsLoopHealth[] => host?.health() ?? [];
@@ -237,7 +278,15 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
             }
           }
           return Response.json(
-            buildOpsDaemonHealthBody(loops(), identity, staleness?.isPending() ?? false, now())
+            buildOpsDaemonHealthBody(
+              loops(),
+              identity,
+              staleness?.isPending() ?? false,
+              now(),
+              staleness?.restartWait() ?? null,
+              options.localSettings,
+              database.awayBecause()
+            )
           );
         }
         return new Response("Not Found", { status: 404 });
@@ -267,6 +316,7 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     startCommit,
     repoRoot,
     inflightCount: () => countRunningTicks(loops()),
+    drainTimeoutMs: timeoutMs,
     requestExit: (request: StaleExitRequest) => {
       log.warn("ops_staleness_exit.exiting", {
         event: "ops_staleness_exit.exiting",
@@ -304,14 +354,29 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     hostLabel: "ops-daemon",
     now,
     env: options.env,
+    localSettings: options.localSettings,
+    localLiveAllowed: options.localLiveAllowed,
     stateStore: options.stateStore,
     isProcessAlive: options.isProcessAlive,
+    database,
   });
   host = {
     ...loopHost,
     attempt: (name, signal) => work.track(name, () => loopHost.attempt(name, signal)),
   };
   watcher.start();
+  // Without this a waiting loop would start at its next check, up to a minute later.
+  database.onReturned(() => {
+    for (const loop of loops().filter((known) => known.scheduled)) {
+      void host?.attempt(loop.name, AbortSignal.timeout(OPS_TICK_TIMEOUT_MS)).catch((error) => {
+        log.error("ops_daemon.start_after_database_failed", {
+          event: "ops_daemon.start_after_database_failed",
+          loop: loop.name,
+          error: getLoggableErrorSummary(error),
+        });
+      });
+    }
+  });
 
   const port = server.port ?? options.port;
   log.info("ops_daemon.started", {

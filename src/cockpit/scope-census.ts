@@ -45,8 +45,8 @@
  *     These will never move to the scoped column.
  *   - "deferred: ..." — the data COULD be scoped but currently isn't (a
  *     missing schema column, an unresolved repo→project join, etc.) and
- *     doing so is real feature work out of mt#4730's stated Scope ("OUT:
- *     threading the currently-missing surfaces"). Tracked at mt#4746.
+ *     scoping it requires changes beyond this census. Each entry records the
+ *     remaining work or decision for its surface.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -254,6 +254,13 @@ export const ROUTE_ALLOWLIST: AllowlistEntry[] = [
     reason:
       "not project-attributable: GET /api/projects IS the project selector's own " +
       "data source — it must always return every project, by definition.",
+  },
+  {
+    id: "standing-goals",
+    reason:
+      "not project-attributable: the hourly look produces one instance snapshot of " +
+      "goal rows, counts and notes with no project breakdown. The card displays an " +
+      "instance-scope cue when a project is selected.",
   },
   {
     id: "sweeps",

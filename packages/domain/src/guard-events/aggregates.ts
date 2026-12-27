@@ -129,7 +129,10 @@ function toFiniteOrNull(value: unknown): number | null {
   return typeof n === "number" && Number.isFinite(n) ? n : null;
 }
 
-/** Fire counts by decision per guard over the window. */
+/**
+ * Fire counts by decision per guard over the window: for one guard, or as a
+ * check. The catalog's figures come from {@link fetchFireLogWindow}.
+ */
 export async function fetchFireLogDecisionCounts(
   db: PostgresJsDatabase,
   since: Date,
@@ -153,7 +156,10 @@ export async function fetchFireLogDecisionCounts(
   }));
 }
 
-/** Duration/cost aggregates per guard over the window (rows carrying duration_ms only). */
+/**
+ * Duration/cost aggregates per guard over the window (rows carrying duration_ms
+ * only): for one guard, or as a check, like {@link fetchFireLogDecisionCounts}.
+ */
 export async function fetchFireLogDurations(
   db: PostgresJsDatabase,
   since: Date,
@@ -223,37 +229,118 @@ export async function fetchFireLogLifetime(
   }));
 }
 
+/** Window events that agree on every field the window figures need, and how many there are. */
+export interface FireLogWindowBin {
+  guardName: string;
+  decision: string | null;
+  durationMs: number | null;
+  /** Rides in `payload` by design (schema doc-comment, "What deliberately rides in payload"). */
+  overrideEnvVar: string | null;
+  fires: number;
+}
+
+export interface FireLogWindowFigures {
+  decisionCounts: FireLogDecisionCountRow[];
+  durations: FireLogDurationRow[];
+  overrides: FireLogOverrideRow[];
+}
+
 /**
- * Override usage per guard over the window. Override fields ride in
- * `payload` by design (schema doc-comment §What deliberately rides in
- * payload); grouping happens SQL-side so the refresh never fetches the
- * window's raw payloads.
+ * Everything the catalog shows about the window, for all guards, in ONE read of
+ * `guard_events` (mt#5955). It used to be three: decisions, durations, overrides.
+ *
+ * Durations are whole milliseconds, so the window's hundreds of thousands of
+ * events fall into a few thousand bins. That keeps the 95th percentile exact
+ * without sorting the events, which used to spill to disk.
  */
-export async function fetchFireLogOverrides(
+export async function fetchFireLogWindow(
   db: PostgresJsDatabase,
-  since: Date,
-  guardName?: string
-): Promise<FireLogOverrideRow[]> {
-  const envVarExpr = sql<string>`${guardEventsTable.payload}->>'overrideEnvVar'`;
-  const rows = await db
+  since: Date
+): Promise<FireLogWindowFigures> {
+  const overrideEnvVar = sql<string | null>`${guardEventsTable.payload}->>'overrideEnvVar'`;
+  const bins = await db
     .select({
-      guardName: guardEventsTable.guardName,
-      overrideEnvVar: envVarExpr,
+      // Never null: `fireLogWhere` leaves out the rows without a guard.
+      guardName: sql<string>`${guardEventsTable.guardName}`,
+      decision: guardEventsTable.decision,
+      durationMs: guardEventsTable.durationMs,
+      overrideEnvVar,
       fires: sql<number>`count(*)::int`,
     })
     .from(guardEventsTable)
-    .where(
-      and(
-        fireLogWhere(since, guardName),
-        sql`${guardEventsTable.payload}->>'overrideEnvVar' is not null`
-      )
-    )
-    .groupBy(guardEventsTable.guardName, envVarExpr);
-  return rows.map((r) => ({
-    guardName: r.guardName as string,
-    overrideEnvVar: r.overrideEnvVar,
-    fires: r.fires,
-  }));
+    .where(fireLogWhere(since))
+    .groupBy(
+      guardEventsTable.guardName,
+      guardEventsTable.decision,
+      guardEventsTable.durationMs,
+      overrideEnvVar
+    );
+  return summarizeFireLogWindow(bins);
+}
+
+/** Add up the bins of {@link fetchFireLogWindow}. Pure. */
+export function summarizeFireLogWindow(bins: readonly FireLogWindowBin[]): FireLogWindowFigures {
+  const byGuard = new Map<string, FireLogWindowBin[]>();
+  for (const bin of bins) {
+    const own = byGuard.get(bin.guardName);
+    if (own) own.push(bin);
+    else byGuard.set(bin.guardName, [bin]);
+  }
+
+  const figures: FireLogWindowFigures = { decisionCounts: [], durations: [], overrides: [] };
+  for (const [guardName, own] of byGuard) {
+    const decisions = new Map<string | null, number>();
+    const overrides = new Map<string, number>();
+    const measured: MeasuredBin[] = [];
+    for (const { decision, durationMs, overrideEnvVar, fires } of own) {
+      decisions.set(decision, (decisions.get(decision) ?? 0) + fires);
+      if (overrideEnvVar !== null) {
+        overrides.set(overrideEnvVar, (overrides.get(overrideEnvVar) ?? 0) + fires);
+      }
+      if (durationMs !== null) measured.push({ durationMs, fires });
+    }
+    for (const [decision, fires] of decisions) {
+      figures.decisionCounts.push({ guardName, decision, fires });
+    }
+    for (const [overrideEnvVar, fires] of overrides) {
+      figures.overrides.push({ guardName, overrideEnvVar, fires });
+    }
+    if (measured.length > 0) figures.durations.push(durationFigures(guardName, measured));
+  }
+  return figures;
+}
+
+interface MeasuredBin {
+  durationMs: number;
+  fires: number;
+}
+
+function durationFigures(guardName: string, bins: MeasuredBin[]): FireLogDurationRow {
+  const sorted = [...bins].sort((a, b) => a.durationMs - b.durationMs);
+  const measuredFires = sorted.reduce((sum, bin) => sum + bin.fires, 0);
+  const totalMs = sorted.reduce((sum, bin) => sum + bin.durationMs * bin.fires, 0);
+  /** The duration at a 0-based position among all measured events, shortest first. */
+  const durationAt = (position: number): number => {
+    let seen = 0;
+    for (const bin of sorted) {
+      seen += bin.fires;
+      if (position < seen) return bin.durationMs;
+    }
+    return Number.NaN;
+  };
+  // The definition of Postgres's percentile_cont: interpolate between the two
+  // nearest events. In hundredths, so that the position is a whole number.
+  const hundredths = 95 * (measuredFires - 1);
+  const below = durationAt(Math.floor(hundredths / 100));
+  const above = durationAt(Math.ceil(hundredths / 100));
+  return {
+    guardName,
+    avgMs: totalMs / measuredFires,
+    p95Ms: below + ((above - below) * (hundredths % 100)) / 100,
+    maxMs: durationAt(measuredFires - 1),
+    totalMs,
+    measuredFires,
+  };
 }
 
 // ---------------------------------------------------------------------------

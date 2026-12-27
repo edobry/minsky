@@ -5,6 +5,7 @@
  * this process's MCP transports — is injected, so nothing here reads a real
  * client file, spawns a process or touches storage.
  */
+import { setup as setupRecommendation } from "./capacity-recommend-fixtures";
 import { describe, expect, test } from "bun:test";
 import { classifyTool } from "@minsky/shared/tool-effect";
 import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
@@ -160,7 +161,7 @@ describe("createVersionRunner", () => {
     const fake = heldOpenProcess();
     const timer = immediateDeadline();
     const run = createVersionRunner(() => fake.process, 64, timer.deadline);
-    expect(await run()).toEqual({ exitCode: null, stdout: "" });
+    expect(await run()).toEqual({ exitCode: null, stdout: "", failure: "timeout" });
     expect(timer.requested).toEqual([2_000]);
     expect(fake.kills()).toBe(1);
     expect(fake.cancels()).toBe(1);
@@ -189,7 +190,26 @@ describe("createVersionRunner", () => {
     expect(timer).toEqual({ requested: 1, cleared: 1 });
   });
 
-  test("an assessment with a hung probe returns an explicit unknown", async () => {
+  test("a version timeout marks Claude unavailable without claiming a missing client", async () => {
+    const { command, requests } = setupRecommendation({
+      claudeVersion: () =>
+        readClaudeVersion(async () => ({
+          exitCode: null,
+          stdout: "",
+          failure: "timeout" as const,
+        })),
+    });
+    const result = await command.execute({ demand: { "all/300": 1 } }, { interface: "cli" });
+    expect(result).toMatchObject({
+      unassessed: expect.arrayContaining([
+        { account: "claude", provider: "anthropic", reason: "provider-unavailable" },
+      ]),
+    });
+    expect(requests).toEqual([]);
+  });
+
+  // A deadline is evidence about the probe, never about the user’s sign-in.
+  test("an assessment with a hung version probe reports its timeout", async () => {
     const fake = heldOpenProcess();
     const run = createVersionRunner(() => fake.process, 64, immediateDeadline().deadline);
     const registry = createSharedCommandRegistry();
@@ -204,7 +224,11 @@ describe("createVersionRunner", () => {
     }));
     const command = registry.getCommand(CAPACITY_ASSESS_COMMAND_ID);
     const result = await command?.execute({ provider: "anthropic" }, { interface: "cli" });
-    expect(result).toMatchObject({ kind: "unknown", reason: "identity-unavailable" });
+    expect(result).toMatchObject({
+      kind: "unknown",
+      reason: "version-timeout",
+      explanation: expect.stringMatching(/Claude Code version .*timed out/i),
+    });
   });
 });
 
@@ -232,6 +256,35 @@ describe("capacity.assess registration", () => {
     if (command === undefined) throw new Error("capacity.assess not registered");
     return { command, requests, builtCount: () => built };
   }
+
+  test("a missing executable still reports unavailable identity without collection", async () => {
+    const { command, requests } = setup({
+      claudeVersion: () =>
+        readClaudeVersion(async () => {
+          throw new Error("ENOENT");
+        }),
+    });
+    const result = await command.execute({ provider: "anthropic" }, { interface: "cli" });
+    expect(result).toMatchObject({ kind: "unknown", reason: "identity-unavailable" });
+    expect(requests).toEqual([]);
+  });
+
+  test("a killed version probe does not imply a missing client or a known timeout", async () => {
+    const run = createVersionRunner(() => ({
+      stdout: new ReadableStream<Uint8Array>({ start: (controller) => controller.close() }),
+      exited: Promise.resolve(137),
+      signalCode: "SIGKILL",
+      kill: () => {},
+    }));
+    const { command, requests } = setup({ claudeVersion: () => readClaudeVersion(run) });
+    const result = await command.execute({ provider: "anthropic" }, { interface: "cli" });
+    expect(result).toMatchObject({
+      kind: "unknown",
+      reason: "version-interrupted",
+      explanation: expect.stringMatching(/Claude Code version .*interrupted/i),
+    });
+    expect(requests).toEqual([]);
+  });
 
   test("registers under observability as a non-mutating read", () => {
     const { command, builtCount } = setup();

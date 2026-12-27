@@ -71,6 +71,13 @@ describe("classifyGateWalk — the four outcomes (mt#1880 AT1-AT4)", () => {
     expect(result.reason).toContain("no task id resolved");
   });
 
+  test("AT4 sibling: a refused call is skipped for its own reason, not for a missing task id", () => {
+    const result = classifyMerge({ taskId: null, facts: facts(), refused: true });
+    expect(result.outcome).toBe("skipped");
+    expect(result.reason).toContain("not known to match");
+    expect(result.reason).not.toContain("no task id resolved");
+  });
+
   test("AT4 sibling: a resolved task id delegates to the fact-based classifier", () => {
     expect(
       classifyMerge({ taskId: "mt#4320", facts: facts({ readyEventAt: HORIZON }) }).outcome

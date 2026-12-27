@@ -10,9 +10,11 @@ import {
   readFileSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkDenial, parseCommands } from "./block-git-gh-cli";
 import { runHook } from "./post-merge-pull";
 
 // ---------------------------------------------------------------------------
@@ -94,6 +96,22 @@ function expectReportedLock(message: string, cwd: string, lockFile: string, comm
   expect(message).not.toMatch(/stale|\brm\b|remove/i);
 }
 
+/** Tells agents what to do instead of `command`, without a command that our git guard refuses. */
+function expectAgentAdvice(message: string, command: string, advice: string) {
+  expect(parseCommands(command).map((parsed) => checkDenial(parsed, "bash"))).not.toContain(null);
+  const forAgents = message.split(command)[1]?.match(/\(agents: ([^)]*)\)/)?.[1] ?? "";
+  expect(forAgents).toContain(advice);
+  expect(forAgents).toContain("tell the user");
+  expect(forAgents).not.toMatch(/`git |MINSKY_HOOK_OVERRIDE/);
+}
+
+/** Says that the edit is safe but staged, and how to unstage it. */
+function expectReportedStaged(message: string, cwd: string) {
+  expect(message).toContain("Your local edits are safe, but they are left staged");
+  expect(message).toContain(`\`git reset -N\` in ${cwd}`);
+  expectAgentAdvice(message, "git reset -N", "mcp__minsky__git_reset");
+}
+
 /** The command for an overlapping update that stopped halfway. */
 const hookCommand = (cwd: string) =>
   `\`CLAUDE_PROJECT_DIR=${cwd} ${cwd}/.claude/hooks/post-merge-pull.ts\``;
@@ -114,7 +132,7 @@ function expectReportedUnfinished(message: string, reason: string) {
 }
 
 /** Runs the hook on canned git answers; `head` lists successive HEAD values. */
-function runStubbed(answers: { head: string[]; pull: ExecResult; diff?: ExecResult }) {
+function runStubbed(answers: { head: string[]; pull: ExecResult }) {
   const heads = [...answers.head];
   let pulls = 0;
   const exec = (cmd: string[], _opts?: { cwd?: string }): ExecResult => {
@@ -126,7 +144,6 @@ function runStubbed(answers: { head: string[]; pull: ExecResult; diff?: ExecResu
       pulls++;
       return answers.pull;
     }
-    if (cmd[1] === "diff") return answers.diff ?? OK;
     return OK;
   };
   return { ...runOnFakeClock(exec, PROJECT), pulls: () => pulls };
@@ -205,21 +222,44 @@ describe("runHook — pull stopped at the hook's own time limit", () => {
 // Success cases — clean working tree
 // ---------------------------------------------------------------------------
 
-const SOURCE_WARNING = "Minsky source code updated by this merge";
-
 describe("runHook — clean tree", () => {
   it("prints nothing when already up to date", () => {
     expect(runStubbed({ head: [SHA_A], pull: OK }).stdout).toBe("");
   });
 
-  it("warns when src/ changed", () => {
-    const diff = { ...OK, stdout: "src/foo.ts\nsrc/bar.ts" };
-
-    expect(runStubbed({ head: [SHA_A, SHA_B], pull: OK, diff }).stdout).toContain(SOURCE_WARNING);
+  it("reports a background build that did not succeed, as it was before this pull", () => {
+    const problem = "the build of abc123456, started 10:00, was stopped before it was done";
+    const calls: string[] = [];
+    let stdout = "";
+    runHook(
+      (cmd) => {
+        calls.push(cmd[1] ?? "");
+        return { ...OK, stdout: cmd[1] === "rev-parse" ? SHA_A : "" };
+      },
+      PROJECT,
+      {
+        writeStdout: (text) => (stdout += text),
+        buildProblem: (cwd) => {
+          calls.push("build problem");
+          return cwd === PROJECT ? problem : null;
+        },
+      }
+    );
+    expect(calls.indexOf("build problem")).toBeLessThan(calls.indexOf("pull"));
+    expect(visibleMessage(stdout)).toContain(`- ${problem}`);
+    expect(visibleMessage(stdout)).toContain("bun scripts/build-after-merge.ts");
   });
 
-  it("does not warn when only other files changed", () => {
-    expect(runStubbed({ head: [SHA_A, SHA_B], pull: OK }).stdout).toBe("");
+  // The server restarts itself when its source changes, so the hook has nothing to say about it.
+  it("prints nothing after an update, also one that changes src/", () => {
+    let head = SHA_A;
+    const exec = (cmd: string[]): ExecResult => {
+      if (cmd[1] === "pull") head = SHA_B;
+      if (cmd[1] === "diff") return { ...OK, stdout: "src/foo.ts" };
+      return { ...OK, stdout: cmd[1] === "rev-parse" ? head : "" };
+    };
+
+    expect(runOnFakeClock(exec, PROJECT).stdout).toBe("");
   });
 });
 
@@ -265,28 +305,122 @@ const gitEnv = (dateMs: number) => ({
 });
 
 const root = mkdtempSync(join(tmpdir(), "mt5777-"));
+const removeRoot = () => rmSync(root, { recursive: true, force: true });
+
+// Bun skips afterAll and exit on SIGTERM. Remove only this file's own fixture,
+// then restore the signal's normal effect so the runner still sees termination.
+function terminate() {
+  try {
+    removeRoot();
+  } finally {
+    process.kill(process.pid, "SIGTERM");
+  }
+}
+process.once("exit", removeRoot);
+process.once("SIGTERM", terminate);
+
 afterAll(async () => {
-  await lockedRun?.result; // a filtered run may get here while that one is still waiting
-  rmSync(root, { recursive: true, force: true });
+  try {
+    await lockedRun?.result; // a filtered run may get here while that one is still waiting
+  } finally {
+    process.off("SIGTERM", terminate);
+    process.off("exit", removeRoot);
+    removeRoot();
+  }
 });
 
-function tryGit(cwd: string, args: string[], dateMs = NOW): ExecResult {
-  const result = Bun.spawnSync(["git", ...args], {
+interface CommandOutcome {
+  order: number;
+  command: string;
+  exitCode: number | null;
+  signal: string | null;
+  elapsedMs: number;
+  timeoutMs: number | null;
+  timedOut: boolean;
+  emptyStderr: boolean;
+}
+
+function spawnGit(
+  cmd: string[],
+  options: {
+    cwd: string;
+    env: ReturnType<typeof gitEnv>;
+    timeout?: number;
+    stdout: "pipe";
+    stderr: "pipe";
+  }
+) {
+  return Bun.spawnSync(cmd, options);
+}
+
+type CommandEvent =
+  | { phase: "started"; order: number; command: string; timeoutMs: number | null }
+  | { phase: "completed"; outcome: CommandOutcome };
+
+function reportCommand(event: CommandEvent) {
+  // The next synchronous spawn could stall before the event loop drains.
+  writeSync(2, `[recording] ${JSON.stringify(event)}\n`);
+}
+
+interface GitProbe {
+  spawn?: typeof spawnGit;
+  trace?: CommandOutcome[];
+  publish?: (event: CommandEvent) => void;
+}
+
+function tryGit(
+  cwd: string,
+  args: string[],
+  dateMs = NOW,
+  timeout?: number,
+  probe: GitProbe = {}
+): ExecResult {
+  const spawn = probe.spawn ?? spawnGit;
+  // CI may stop the test before spawn returns. Write the in-flight command
+  // before starting it, only for the shared recording and only up to the
+  // normal sequence plus the extra HEAD check on rollback.
+  const name = args.find((arg) => !arg.startsWith("-")) ?? "";
+  const command = KNOWN_COMMANDS.has(name) ? name : "other";
+  const order = (probe.trace?.length ?? 0) + 1;
+  const publish = order <= COMMANDS.length + 1 ? probe.publish : undefined;
+  publish?.({ phase: "started", order, command, timeoutMs: timeout ?? null });
+  const start = performance.now();
+  const result = spawn(["git", ...args], {
     cwd,
     env: gitEnv(dateMs),
+    timeout,
     stdout: "pipe",
     stderr: "pipe",
   });
+  const elapsedMs = Math.round(performance.now() - start);
+  // Only known command names can reach the failure report. Never include
+  // arguments, repository paths or either output stream.
+  const outcome: CommandOutcome = {
+    order,
+    command,
+    exitCode: result.exitCode,
+    signal: result.signalCode ?? null,
+    elapsedMs,
+    timeoutMs: timeout ?? null,
+    timedOut: result.exitedDueToTimeout ?? false,
+    emptyStderr: result.stderr.length === 0,
+  };
+  probe.trace?.push(outcome);
+  publish?.({ phase: "completed", outcome });
   return {
     exitCode: result.exitCode ?? 1,
     stdout: result.stdout.toString().trim(),
     stderr: result.stderr.toString().trim(),
+    // Match the hook's safeSpawnSync mapping. The trace distinguishes
+    // external signals from a timeout enforced by Bun.
+    timedOut: result.exitCode === null,
   };
 }
 
 function git(cwd: string, ...args: string[]): string {
-  const result = tryGit(cwd, args);
-  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+  const trace: CommandOutcome[] = [];
+  const result = tryGit(cwd, args, NOW, undefined, { trace });
+  if (result.exitCode !== 0) throw new Error(`Fixture setup failed: ${JSON.stringify(trace)}`);
   return result.stdout;
 }
 
@@ -416,7 +550,7 @@ interface Issued {
   hidEdit: boolean;
 }
 
-interface RunOptions extends ClockOptions {
+interface RunOptions extends ClockOptions, GitProbe {
   /**
    * The run's first commands, if the checkout already is as they left it. The hook gets the answers
    * they had, so it goes on from there as in the run they are from. All later commands are real.
@@ -431,7 +565,7 @@ function run(checkout: Checkout, options: RunOptions = {}) {
   const earlier = [...(options.earlier ?? [])];
   /** Commands that left the edit out of the tree. */
   const hidBy: string[] = [];
-  const exec = (cmd: string[], opts?: { cwd?: string }): ExecResult => {
+  const exec: Parameters<typeof runHook>[0] = (cmd, opts) => {
     options.before?.(cmd);
     const issued = earlier.shift();
     if (issued) {
@@ -439,7 +573,7 @@ function run(checkout: Checkout, options: RunOptions = {}) {
       if (issued.hidEdit) hidBy.push(cmd.join(" "));
       return issued.result;
     }
-    const result = tryGit(opts?.cwd ?? checkout.work, cmd.slice(1));
+    const result = tryGit(opts?.cwd ?? checkout.work, cmd.slice(1), NOW, opts?.timeout, options);
     if (!checkout.editInTree()) hidBy.push(cmd.join(" "));
     return options.after?.(cmd, result) ?? result;
   };
@@ -465,9 +599,19 @@ const COMMANDS = [
   "reset",
   "update-ref",
   "hook",
-  "rev-parse",
-  "diff",
 ];
+const KNOWN_COMMANDS = new Set([
+  ...COMMANDS,
+  "init",
+  "clone",
+  "add",
+  "commit",
+  "remote",
+  "status",
+  "diff",
+  "fetch",
+  "merge",
+]);
 const PULL = COMMANDS.indexOf("pull");
 const INDEX_LOCK = "index.lock";
 const HEAD_LOCK = "HEAD.lock";
@@ -522,21 +666,161 @@ const updatedWithEdit = (stashesBefore: string[], status = UNSTAGED) => ({
  * commands. A test about command number N starts from that copy, which is also what the hook leaves
  * behind if it is killed there. So no test has to run the earlier commands again.
  */
-function recordUpdate() {
+function recordUpdate(
+  spawn = spawnGit,
+  publish: GitProbe["publish"] = spawn === spawnGit && process.env.CI === "true"
+    ? reportCommand
+    : undefined
+) {
+  const trace: CommandOutcome[] = [];
   const checkout = checkoutWithEdit("overlapping");
   const untouched = snapshot(checkout);
   const states: string[] = [];
   const issued: Issued[] = [];
-  const result = run(checkout, {
-    before: () => states.push(copyOf(checkout.dir)),
-    after: (cmd, answer) =>
-      void issued.push({ cmd, result: answer, hidEdit: !checkout.editInTree() }),
-  });
+  function checkOutcomes() {
+    // The initial pull must refuse to overwrite the local edit. Keep it in
+    // the trace, but distinguish it from a failed pull or later rollback.
+    const first = trace.find(
+      (entry, index) =>
+        entry.exitCode !== 0 &&
+        !(
+          index === PULL &&
+          entry.command === "pull" &&
+          entry.exitCode !== null &&
+          issued[index]?.result.stderr.includes(
+            "Your local changes to the following files would be overwritten"
+          )
+        )
+    );
+    if (first) throw new RecordingFailure(first, trace);
+  }
+  const capture = () =>
+    run(checkout, {
+      spawn,
+      trace,
+      publish,
+      before: () => states.push(copyOf(checkout.dir)),
+      after: (cmd, answer) =>
+        void issued.push({ cmd, result: answer, hidEdit: !checkout.editInTree() }),
+    });
+  let result: ReturnType<typeof run>;
+  try {
+    result = capture();
+  } catch (error) {
+    // A later snapshot or rollback may itself throw. Keep the first failure.
+    checkOutcomes();
+    throw error;
+  }
+  checkOutcomes();
+  // A failed command can leave a rollback in the recording. Fail the case that
+  // encountered it before recordedUpdate caches those steps for unrelated cases.
+  expect(result).toEqual(QUIET_SUCCESS);
+  expect(progress(checkout)).toEqual(updatedWithEdit(untouched.stashes));
+  expect(issued.map(({ cmd }) => cmd[1])).toEqual(COMMANDS);
   return { checkout, untouched, states, issued, result };
 }
 
-let recorded: ReturnType<typeof recordUpdate> | undefined;
-const recordedUpdate = () => (recorded ??= recordUpdate());
+class RecordingFailure extends Error {
+  constructor(
+    readonly first: CommandOutcome,
+    readonly trace: CommandOutcome[]
+  ) {
+    super(`Failed update recording: ${JSON.stringify({ first, trace })}`);
+  }
+}
+
+function cachedUpdate(capture: () => ReturnType<typeof recordUpdate> = recordUpdate) {
+  let recorded: ReturnType<typeof recordUpdate> | undefined;
+  return () => (recorded ??= capture());
+}
+const recordedUpdate = cachedUpdate();
+
+describe("recording an update under local edits", () => {
+  it("publishes the failed update before rollback and retains it if rollback throws", () => {
+    const completed: CommandOutcome[] = [];
+    let failed = false;
+    let beforeRollback: CommandOutcome | undefined;
+    const capture = () =>
+      recordUpdate(
+        (cmd, options) => {
+          if (cmd[1] === "update-ref") {
+            failed = true;
+            return Bun.spawnSync(["sh", "-c", "exit 23"], options);
+          }
+          if (failed && cmd[1] === "read-tree") {
+            beforeRollback = completed.find((entry) => entry.command === "update-ref");
+            throw new Error("interrupted rollback");
+          }
+          return Bun.spawnSync(cmd, options);
+        },
+        (event) => {
+          if (event.phase === "completed") completed.push(event.outcome);
+        }
+      );
+
+    let failure: unknown;
+    try {
+      capture();
+    } catch (error) {
+      failure = error;
+    }
+    expect(beforeRollback).toMatchObject({ order: FILE_MOVE + 2, exitCode: 23, emptyStderr: true });
+    expect(failure).toBeInstanceOf(RecordingFailure);
+    if (!(failure instanceof RecordingFailure)) throw failure;
+    expect(beforeRollback).toEqual(failure.first);
+    expect(failure.trace.at(-1)?.command).toBe("rev-parse");
+  });
+
+  it.each([
+    ["empty stderr", "exit 23", 23, null],
+    ["signal", "kill -TERM $$", null, "SIGTERM"],
+  ] as const)(
+    "keeps the first failure through rollback and caches only a fresh update (%s)",
+    (_label, script, exitCode, signal) => {
+      let attempts = 0;
+      const read = cachedUpdate(() => {
+        attempts++;
+        return recordUpdate((cmd, options) =>
+          attempts === 1 && cmd[1] === "update-ref"
+            ? Bun.spawnSync(["sh", "-c", script], options)
+            : Bun.spawnSync(cmd, options)
+        );
+      });
+
+      let failure: unknown;
+      try {
+        read();
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(RecordingFailure);
+      if (!(failure instanceof RecordingFailure)) throw failure;
+      expect(failure.first).toEqual({
+        order: FILE_MOVE + 2,
+        command: "update-ref",
+        exitCode,
+        signal,
+        elapsedMs: expect.any(Number),
+        timeoutMs: HOOK_LIMIT_MS,
+        timedOut: false,
+        emptyStderr: true,
+      });
+      expect(failure.trace.slice(FILE_MOVE + 2).map((entry) => entry.command)).toEqual([
+        "rev-parse",
+        "read-tree",
+        "reset",
+        "rev-parse",
+      ]);
+
+      const fresh = read();
+      expect(fresh.result).toEqual(QUIET_SUCCESS);
+      expect(progress(fresh.checkout)).toEqual(updatedWithEdit(fresh.untouched.stashes));
+      expect(fresh.issued.map(({ cmd }) => cmd[1])).toEqual(COMMANDS);
+      expect(read()).toBe(fresh);
+      expect(attempts).toBe(2);
+    }
+  );
+});
 
 /** The recorded update when it is about to issue command number `step`. */
 function updateAt(step: number) {
@@ -592,6 +876,15 @@ describe("runHook — local edits, update touches other files", () => {
     expect(checkout.upToDate()).toBe(true);
     expect(checkout.text()).toBe(EDITED_LOCALLY);
     expect(checkout.stashes()).toEqual(stashes);
+  });
+
+  it("says nothing about an update that changes src/", () => {
+    const checkout = checkoutWithEdit("unrelated");
+    mkdirSync(join(checkout.dir, "publisher", "src"));
+    checkout.publish("src/server.ts", "changed\n");
+
+    expect(run(checkout)).toEqual(QUIET_SUCCESS);
+    expect(checkout.upToDate()).toBe(true);
   });
 
   it("reports an unreachable remote", () => {
@@ -734,6 +1027,33 @@ describe("runHook — interrupted or overlapped while moving an edit", () => {
     expect(first.after).toEqual(updatedWithEdit(untouched.stashes));
   });
 
+  it("says that the edit is left staged when the last step meets a lock", () => {
+    const { checkout, earlier, untouched } = updateAt(COMMANDS.indexOf("reset"));
+
+    checkout.lock(INDEX_LOCK);
+    const result = run(checkout, { earlier });
+    checkout.unlock(INDEX_LOCK);
+
+    expectReportedStaged(result.visible, checkout.work);
+    expect(result.visible).toContain("The main checkout is updated");
+    expect(progress(checkout)).toEqual(updatedWithEdit(untouched.stashes, STAGED));
+    git(checkout.work, "reset", "--quiet", "-N");
+    expect(checkout.status()).toBe(UNSTAGED);
+    expect(checkout.text()).toBe(EDITED_AND_UPDATED);
+  });
+
+  it("says so as well when the branch reached the update although the files did not move", () => {
+    const { checkout, earlier } = updateAt(FILE_MOVE);
+    git(checkout.work, "update-ref", "HEAD", "refs/remotes/origin/main");
+    checkout.lock(INDEX_LOCK);
+
+    const result = run(checkout, { earlier });
+    checkout.unlock(INDEX_LOCK);
+
+    expectReportedStaged(result.visible, checkout.work);
+    expect(result.visible).not.toContain("behind");
+  });
+
   it.each(STEPS.filter(([, name]) => ["stash", "read-tree", "reset"].includes(name)))(
     "index lock taken before command %i (%s): the edit stays and a later run finishes",
     (step) => {
@@ -760,7 +1080,7 @@ describe("runHook — interrupted or overlapped while moving an edit", () => {
 const PULL_LOCKS = ["refs/remotes/origin/main.lock", INDEX_LOCK, HEAD_LOCK];
 
 /** The commands that only read, or write nothing but new objects, and so meet no lock. */
-const LOCKLESS = ["rev-parse", "merge-tree", "hook", "diff"];
+const LOCKLESS = ["rev-parse", "merge-tree", "hook"];
 
 /** Takes the locks before command number `step` and gives them back two seconds later. */
 function heldForTwoSeconds(checkout: Checkout, step: number, ...locks: string[]): RunOptions {
@@ -862,6 +1182,7 @@ describe("runHook — lock held past the limit", () => {
     // The commands that the message names work even if a second update changed the same line.
     checkout.publish("other.txt", "SECOND CHANGE");
     const installed = result.visible.match(/`git merge --ff-only (\w+)`/)?.[1] ?? "";
+    expectAgentAdvice(result.visible, `git merge --ff-only ${installed}`, "mcp__minsky__git_pull");
     git(checkout.work, "merge", "--ff-only", installed);
     git(checkout.work, ...UPDATE_COMMAND.split(" ").slice(1));
     expect(checkout.upToDate()).toBe(true);
@@ -869,6 +1190,24 @@ describe("runHook — lock held past the limit", () => {
     expect(checkout.text()).toBe(EDITED_LOCALLY);
     expect(checkout.status()).toBe(UNSTAGED);
     expect(checkout.stashes()).toEqual(stashes);
+  });
+
+  it.each([
+    ["is enough when nothing else changed", false],
+    ["is refused and changes nothing when a second update changed the same file", true],
+  ])("the pull that agents are told to run alone %s", (_name, secondUpdate) => {
+    const checkout = checkoutWithEdit("unrelated");
+    run(checkout, { before: atStep(PULL, () => checkout.lock(HEAD_LOCK)) });
+    checkout.unlock(HEAD_LOCK);
+    if (secondUpdate) checkout.publish("other.txt", "SECOND CHANGE");
+    const before = snapshot(checkout);
+
+    const pull = tryGit(checkout.work, UPDATE_COMMAND.split(" ").slice(1));
+
+    expect(pull.exitCode === 0).toBe(!secondUpdate);
+    expect(checkout.upToDate()).toBe(!secondUpdate);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    if (secondUpdate) expect(snapshot(checkout)).toEqual(before);
   });
 
   it("two locks during an overlapping update: says that the files are ahead", () => {
@@ -882,6 +1221,7 @@ describe("runHook — lock held past the limit", () => {
     const { work } = checkout;
     expectReportedLock(result.visible, work, HEAD_LOCK, hookCommand(work));
     expectReportedAhead(result.visible);
+    expectReportedStaged(result.visible, work);
     expect(checkout.head()).toBe(untouched.head);
     expect(checkout.text()).toBe(EDITED_AND_UPDATED);
 
@@ -998,7 +1338,7 @@ describe("runHook — another process updates the checkout meanwhile", () => {
 
   it("says so when this pull failed but another run made the update", () => {
     const checkout = checkoutWithEdit("unrelated");
-    const reason = "fatal: Cannot fast-forward to multiple branches.";
+    const reason = "fatal: unable to access the remote";
 
     const result = run(checkout, {
       before: atStep(PULL, () => expect(run(checkout)).toEqual(QUIET_SUCCESS)),
@@ -1026,6 +1366,76 @@ describe("runHook — another process updates the checkout meanwhile", () => {
     expectReportedAhead(result.visible);
     expect(checkout.head()).toBe(theirs);
     expect(checkout.text()).toBe(EDITED_LOCALLY);
+  });
+});
+
+// Another fetch in the same checkout writes FETCH_HEAD while the pull is reading it (mt#5851).
+describe("runHook — FETCH_HEAD written by another fetch", () => {
+  /**
+   * Has git itself append `line` to FETCH_HEAD during the first fetch that moves origin/main, as a
+   * second fetch would.
+   */
+  function disturbNextFetch({ work }: Checkout, line: string) {
+    const script = [
+      "#!/bin/sh",
+      '[ "$1" = committed ] && grep -q refs/remotes/origin/main && [ ! -e .git/disturbed ] || exit 0',
+      ": > .git/disturbed",
+      `printf '%s\\n' "${line}" >> .git/FETCH_HEAD`,
+    ].join("\n");
+    writeFileSync(join(work, ".git/hooks/reference-transaction"), script, { mode: 0o755 });
+  }
+
+  const CLOBBERED = [
+    ["Cannot fast-forward to multiple branches", "$(git rev-parse HEAD)\t\tbranch 'other'"],
+    ["not something we can merge in", "half a line"],
+  ] as const;
+
+  it.each(CLOBBERED)("tries again after '%s' and updates", (message, line) => {
+    const checkout = checkoutWithEdit("unrelated");
+    disturbNextFetch(checkout, line);
+    let first = "";
+
+    const result = run(checkout, {
+      after: (cmd, answer) => {
+        if (cmd[1] === "pull") first = answer.stderr;
+      },
+    });
+
+    expect(first).toContain(message);
+    expect(result).toEqual(LATE_SUCCESS);
+    expect(checkout.upToDate()).toBe(true);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(checkout.status()).toBe(UNSTAGED);
+  });
+
+  it("finishes an update that overlaps an edit on the second attempt", () => {
+    const checkout = checkoutWithEdit("overlapping");
+    const stashes = checkout.stashes();
+    disturbNextFetch(checkout, CLOBBERED[0][1]);
+
+    expect(run(checkout)).toEqual(LATE_SUCCESS);
+    expect(progress(checkout)).toEqual(updatedWithEdit(stashes));
+  });
+
+  // Git's two messages, as it prints them.
+  it.each([
+    "fatal: Cannot fast-forward to multiple branches.",
+    "fatal: not something we can merge in .git/FETCH_HEAD: half a line",
+  ])("reports '%s' if every attempt fails, within the limit", (stderr) => {
+    let attempts = 0;
+    const exec = (cmd: string[]): ExecResult => {
+      if (cmd[1] === "rev-parse") return { ...OK, stdout: cmd[2] === "HEAD" ? SHA_A : SHA_B };
+      if (cmd[1] !== "pull" && cmd[1] !== "merge") return OK;
+      attempts++;
+      return failedPull(stderr);
+    };
+
+    const result = runOnFakeClock(exec, PROJECT, { commandMs: 500 });
+
+    expect(attempts).toBeGreaterThan(2);
+    expect(result.elapsedMs).toBeLessThan(HOOK_LIMIT_MS);
+    expectReportedBehind(result.visible, PROJECT);
+    expect(result.visible).toContain(stderr);
   });
 });
 
@@ -1061,6 +1471,7 @@ describe("runHook — entry left by the version of this hook that stashed", () =
 
     expect(result.visible).toContain(recent);
     expect(result.visible).toContain("notes.txt");
+    expectAgentAdvice(result.visible, `git stash apply ${recent}`, "the git guard refuses it");
     for (const sha of old) expect(result.visible).not.toContain(sha);
     expect(checkout.stashes()).toEqual([recent, ...old]);
     expect(checkout.upToDate()).toBe(true);

@@ -1,6 +1,6 @@
 # cli-mcp-substitution detector
 
-**Event:** `PreToolUse` · **Matcher:** `Bash|mcp__minsky__session_exec` · **Posture:** advisory —
+**Event:** `PreToolUse` · **Matcher:** every tool that runs a shell command (`SHELL_COMMAND_TOOL_NAMES`) · **Posture:** advisory —
 **injects** an `additionalContext` warning, never denies · **Override:**
 `MINSKY_ALLOW_CLI_SUBSTITUTION=1` · **Family:** `family:operator-deferral-detector`
 
@@ -10,7 +10,7 @@ unsuppressed scan, and the dispatcher pushes it with no gate on the registration
 
 ## What it catches
 
-A `Bash` (or `session_exec`) command that invokes the Minsky CLI for a command which has a
+A shell command that invokes the Minsky CLI for a command which has a
 registered `mcp__minsky__*` equivalent, when any of:
 
 - **no `mcp__minsky__*` call has succeeded** in the session; or
@@ -51,6 +51,14 @@ about what the session DID:
 There is no paraphrase axis, so **ADR-024's ladder does not govern this detector** — Rung 2
 (embedding recall-widening) is not merely unlicensed but meaningless against a command string. Its
 sibling `truncated-outcome-read-detector` has the same matcher class and the same conclusion.
+
+## The one excepted command
+
+The background review wait, `minsky session pr drive --task|--session-id <id>
+--review-timeout-seconds <n> --checks-timeout-seconds <n>`, run with `run_in_background: true`, is
+neither warned about, recorded nor counted as a substitution. An MCP call holds the turn, so no MCP
+tool stands in for it. The same command in the foreground, or with anything added, is judged like
+any other.
 
 ## The equivalence oracle
 

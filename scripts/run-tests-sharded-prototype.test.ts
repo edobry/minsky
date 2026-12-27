@@ -202,66 +202,39 @@ describe("runShardsConcurrently (real Bun.spawn fan-out)", () => {
     expect(result.shardResults.find((r) => r.label === "shard-healthy")?.passed).toBe(true);
   });
 
-  it("runs shards genuinely concurrently, not sequentially (overlapping execution windows, not a wall-clock threshold)", async () => {
-    // R1 BLOCKING fix (mt#2981 PR #2131): the original version of this test asserted
-    // total elapsed time against an absolute threshold (shardCount * SLEEP_MS * 0.75),
-    // which is exactly the kind of environment-sensitive bound that is likely to flake
-    // under CI CPU contention/throttling. Proving concurrency should not depend on how
-    // fast or slow the machine happens to be.
-    //
-    // Instead, each shard subprocess reports its OWN start/end epoch-ms timestamps in
-    // its stdout (measured inside that subprocess, around its own sleep). The test then
-    // checks that at least one pair of DISTINCT shards has an OVERLAPPING execution
-    // window -- proof the underlying `Bun.spawn` calls ran concurrently, not one after
-    // another. This is robust to absolute timing: it holds regardless of how slow the
-    // host is, as long as spawn/process-start latency is smaller than the sleep
-    // duration (a generous 300ms here). It still correctly FAILS if concurrency
-    // regresses to sequential execution: a sequential run guarantees every shard's
-    // window ends before the next one's window starts, so zero pairs would overlap.
-    const SLEEP_MS = 300;
-    const shardCount = 4;
-    const commands = Array.from({ length: shardCount }, (_, i) => ({
+  it("runs shards concurrently, not sequentially", async () => {
+    // Each real child waits for EOF. Count launches before releasing any of them, so a
+    // serial runner records one rather than four without waiting for a test timeout.
+    const shard = `
+      await Bun.stdin.text();
+      console.log("1 pass\\n0 fail\\n1 expect() calls\\nRan 1 tests across 1 file. [1.00ms]");`;
+    const commands = Array.from({ length: 4 }, (_, i) => ({
       label: `shard-${i}`,
-      command: [
-        "bun",
-        "-e",
-        `const s = Date.now(); await Bun.sleep(${SLEEP_MS}); const e = Date.now(); ` +
-          `console.log("WINDOW start=" + s + " end=" + e); ` +
-          `console.log("1 pass\\n0 fail\\n1 expect() calls\\nRan 1 tests across 1 file. [${SLEEP_MS}.00ms]")`,
-      ],
+      command: ["bun", "-e", shard],
     }));
+    const children: Bun.Subprocess<"pipe", "pipe", "pipe">[] = [];
+    let released = false;
+    try {
+      const pending = runShardsConcurrently(commands, (command) => {
+        const child = Bun.spawn(command, { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+        children.push(child);
+        // A serial implementation starts later children after the barrier has opened.
+        if (released) child.stdin.end();
+        return child;
+      });
+      const concurrent = children.length;
+      released = true;
+      for (const child of children) child.stdin.end();
+      const outcomes = await pending;
 
-    const outcomes = await runShardsConcurrently(commands);
-
-    expect(outcomes).toHaveLength(shardCount);
-    expect(aggregateShardResults(outcomes).passed).toBe(true);
-
-    const windows = outcomes.map((o) => {
-      const m = /WINDOW start=(\d+) end=(\d+)/.exec(o.stdout);
-      if (!m) {
-        throw new Error(`shard ${o.label}: no WINDOW marker found in stdout: ${o.stdout}`);
+      expect(concurrent).toBe(commands.length);
+      expect(outcomes.map(({ exitCode }) => exitCode)).toEqual([0, 0, 0, 0]);
+      expect(aggregateShardResults(outcomes).passed).toBe(true);
+    } finally {
+      for (const child of children) {
+        if (child.exitCode === null) child.kill();
       }
-      return { label: o.label, start: Number(m[1]), end: Number(m[2]) };
-    });
-
-    const overlaps = (
-      a: { start: number; end: number },
-      b: { start: number; end: number }
-    ): boolean => a.start < b.end && b.start < a.end;
-
-    let overlappingPairCount = 0;
-    for (let i = 0; i < windows.length; i++) {
-      const wi = windows[i];
-      if (wi === undefined) continue;
-      for (let j = i + 1; j < windows.length; j++) {
-        const wj = windows[j];
-        if (wj === undefined) continue;
-        if (overlaps(wi, wj)) {
-          overlappingPairCount++;
-        }
-      }
+      await Promise.all(children.map((child) => child.exited));
     }
-
-    expect(overlappingPairCount).toBeGreaterThan(0);
-  }, 10000);
+  }, 30_000);
 });

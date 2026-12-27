@@ -2166,3 +2166,16 @@ describe("mt#3866 — run() stamps a distinct-fire identity", () => {
     expect("turn_key" in cal).toBe(false);
   });
 });
+
+describe("citesFiledAsk with a web link (mt#5919)", () => {
+  const ORIGIN = "https://node.tail0000.ts.net:9443";
+
+  test("an ask cited by its web address is a citation", () => {
+    const url = `${ORIGIN}/ask/23a57be2-36c1-41d7-9a10-000000000001`;
+    expect(citesFiledAsk(`Waiting on your call for [the approval](${url}).`)).toBe(true);
+  });
+
+  test("a task's web address is not an ask citation", () => {
+    expect(citesFiledAsk(`Want me to file [this](${ORIGIN}/tasks/mt%232430)?`)).toBe(false);
+  });
+});

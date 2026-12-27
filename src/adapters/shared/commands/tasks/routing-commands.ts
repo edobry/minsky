@@ -1,7 +1,11 @@
 import { z } from "zod";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import { describePersistenceUnavailability } from "@minsky/domain/persistence/unconfigured-provider";
-import type { AvailableTask, TaskRoutingService } from "@minsky/domain/tasks/task-routing-service";
+import {
+  needsHiddenStatuses,
+  type AvailableTask,
+  type TaskRoutingService,
+} from "@minsky/domain/tasks/task-routing-service";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import {
   computeAutonomyClass,
@@ -43,16 +47,6 @@ const tasksAvailableParams = {
     // omitted args — a schema-only default is never applied at runtime (mt#2759).
     defaultValue: 20,
     description: "Maximum number of tasks to show",
-    required: false,
-  },
-  showEffort: {
-    schema: z.boolean().default(false),
-    description: "Include effort estimates if available",
-    required: false,
-  },
-  showPriority: {
-    schema: z.boolean().default(false),
-    description: "Include priority information if available",
     required: false,
   },
   json: {
@@ -145,8 +139,6 @@ export function createTasksAvailableCommand(
             backendFilter: params.backend,
             kind: params.kind,
             limit,
-            showEffort: params.showEffort,
-            showPriority: params.showPriority,
           });
           availableTasks = result.tasks;
           excludedByClass = result.excludedByClass;
@@ -171,6 +163,7 @@ export function createTasksAvailableCommand(
         const listedTasks = await fallbackTaskService.listTasks({
           status: statusFilter.length === 1 ? statusFilter[0] : undefined,
           kind: params.kind,
+          all: needsHiddenStatuses(statusFilter),
         });
 
         // ADR-046 (mt#2911): same consumer-side default-deny as the routing
@@ -281,7 +274,7 @@ export function createTasksAvailableCommand(
 
       if (fullyReady.length > 0) {
         output += "✅ **Ready to Start**\n";
-        for (const task of fullyReady.slice(0, 10)) {
+        for (const task of fullyReady) {
           const cls = task.autonomyClass ? `, ${task.autonomyClass}` : "";
           output += `   ${task.taskId}: ${task.title.substring(0, 60)}... (${task.status}${cls})\n`;
         }
@@ -290,7 +283,7 @@ export function createTasksAvailableCommand(
 
       if (partiallyReady.length > 0) {
         output += "🟡 **Partially Ready** (some dependencies complete)\n";
-        for (const task of partiallyReady.slice(0, 5)) {
+        for (const task of partiallyReady) {
           const readinessPercent = Math.round(task.readinessScore * 100);
           const blockerCount = task.blockedBy.length;
           output += `   ${task.taskId}: ${task.title.substring(0, 50)}... (${task.status}, ${readinessPercent}%, ${blockerCount} blockers)\n`;
@@ -300,7 +293,7 @@ export function createTasksAvailableCommand(
 
       if (lowReadiness.length > 0) {
         output += "🔴 **Low Readiness** (many dependencies pending)\n";
-        for (const task of lowReadiness.slice(0, 3)) {
+        for (const task of lowReadiness) {
           const readinessPercent = Math.round(task.readinessScore * 100);
           const blockerCount = task.blockedBy.length;
           output += `   ${task.taskId}: ${task.title.substring(0, 50)}... (${task.status}, ${readinessPercent}%, ${blockerCount} blockers)\n`;

@@ -18,16 +18,18 @@
 import type { Octokit } from "@octokit/rest";
 import {
   requiresReviewerApproval,
+  reviewedHeadFromBody,
   reviewerHeadMarker,
 } from "@minsky/domain/repository/review-verdict";
-import { submitReview, type ReviewInlineComment, type SubmittedReview } from "./github-client";
+import {
+  submitReview,
+  type BlockingSummary,
+  type ReviewInlineComment,
+  type SubmittedReview,
+} from "./github-client";
 import type { ComposedInlineComment } from "./compose-review";
 import type { ReviewerDb } from "./db/client";
-import {
-  parseRightSideAnchorableLines,
-  partitionInlineComments,
-  formatUnanchoredFindings,
-} from "./anchor-validation";
+import { parseRightSideAnchorableLines, partitionInlineComments } from "./anchor-validation";
 import {
   classifySubmissionError,
   recordSubmissionFailure,
@@ -42,8 +44,10 @@ export interface GuardedSubmitInput {
   baseBranch: string;
   prNumber: number;
   event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
-  /** Annotated review body (the unanchored-findings section is appended here). */
+  /** Annotated review body. Demoted comments stay separate until the client formats the post. */
   body: string;
+  /** An empty list means no structured blockers. Omitted for prose reviews. */
+  blockingSummaries?: readonly BlockingSummary[];
   /** Composed inline comments (file/line/body/inReplyTo) from compose-review. */
   composedInlineComments: ComposedInlineComment[];
   /** Full PR unified diff, used to resolve RIGHT-side anchors. */
@@ -82,9 +86,34 @@ export function mapComposedToReviewInlineComments(
   }));
 }
 
+/** Error notices and completed reviews must agree on the commit the worker examined. */
+export function pinReviewToHead(
+  input: Pick<GuardedSubmitInput, "owner" | "repo" | "prNumber" | "baseBranch" | "headSha" | "body">
+) {
+  const { owner, repo, prNumber, headSha } = input;
+  const prUrl = `https://github.com/${owner}/${repo}/pull/${prNumber}`;
+
+  // GitHub can move a review's commit_id after a push with the same diff.
+  // Pin the original POST and keep its SHA outside any model-generated text,
+  // for every kind of review: the approval check reads it on approvals, the
+  // sweeper on all of them (mt#6041).
+  let reviewedHead: string | undefined;
+  let reviewBody = input.body;
+  if (requiresReviewerApproval(owner, repo, input.baseBranch)) {
+    const marker = reviewerHeadMarker(headSha);
+    // A missing pin would let GitHub attach the review to a newer head.
+    if (!headSha || reviewedHeadFromBody(marker) !== headSha) {
+      throw new Error(`Cannot submit review without a valid reviewed head for ${prUrl}`);
+    }
+    reviewedHead = headSha;
+    reviewBody = `${marker}\n${input.body}`;
+  }
+  return { prUrl, reviewedHead, reviewBody };
+}
+
 export async function submitReviewWithGuards(input: GuardedSubmitInput): Promise<SubmittedReview> {
   const { octokit, owner, repo, prNumber, event, headSha, timeoutMs, db } = input;
-  const prUrl = `https://github.com/${owner}/${repo}/pull/${prNumber}`;
+  const { prUrl, reviewedHead, reviewBody } = pinReviewToHead(input);
 
   const mappedInlineComments = mapComposedToReviewInlineComments(input.composedInlineComments);
 
@@ -103,13 +132,6 @@ export async function submitReviewWithGuards(input: GuardedSubmitInput): Promise
       demoted: unanchored.map((c) => `${c.path}:${c.line}`),
     });
   }
-  // GitHub can move a review's commit_id after a push with the same diff.
-  // Pin the original POST and keep its SHA outside any model-generated text.
-  const reviewedHead = requiresReviewerApproval(owner, repo, input.baseBranch)
-    ? headSha
-    : undefined;
-  const marker = reviewedHead && event === "APPROVE" ? `${reviewerHeadMarker(reviewedHead)}\n` : "";
-  const reviewBody = marker + input.body + formatUnanchoredFindings(unanchored);
   const inlineCommentsForSubmit: ReviewInlineComment[] | undefined =
     anchored.length > 0 ? anchored : undefined;
 
@@ -124,7 +146,9 @@ export async function submitReviewWithGuards(input: GuardedSubmitInput): Promise
       reviewBody,
       timeoutMs,
       inlineCommentsForSubmit,
-      reviewedHead
+      reviewedHead,
+      input.blockingSummaries,
+      unanchored
     );
   } catch (submitErr) {
     // Part 2: record a non-retryable failure for the sweeper circuit breaker,

@@ -1,11 +1,11 @@
 /**
  * Tests for the DrizzleSessionRepository + createSessionProvider factory.
  *
- * The repository's SQL behavior (filters, ordering, pagination, CRUD) is
- * covered behaviorally by the FakeSessionProvider-backed session tests (the
- * SessionProviderInterface contract) and end-to-end by the real-Postgres
- * smoke script (`scripts/smoke-session-crud.ts`). These unit tests cover the
- * factory wiring + the connection-independent methods, which need no DB.
+ * These unit tests need no database: they cover the factory wiring, the
+ * connection-independent methods, and that a failed query reaches the caller.
+ * The SQL behavior (filters, ordering, pagination, CRUD) is NOT covered here,
+ * and the session tests that use FakeSessionProvider run none of this class.
+ * `scripts/smoke-session-crud.ts` runs it against a real Postgres, by hand.
  */
 import { describe, test, expect, mock } from "bun:test";
 import { PgDialect } from "drizzle-orm/pg-core";
@@ -15,6 +15,10 @@ import {
   type CreateSessionProviderDeps,
 } from "./drizzle-session-repository";
 import type { PersistenceProvider } from "../persistence/types";
+import { FakeSessionProvider } from "./fake-session-provider";
+import { FakeGitService } from "../git/fake-git-service";
+import { attemptSessionAutoRepair } from "./session-auto-repair";
+import { SessionAutoRepairProvider } from "./session-auto-repair-provider";
 
 // Minimal stub for the PostgresJsDatabase handle. The factory only stores it
 // on the repository; no query methods are invoked in these tests.
@@ -69,6 +73,37 @@ describe("createSessionProvider", () => {
   });
 });
 
+describe("managed workspace repair", () => {
+  const id = "18ef2903-8e13-46bf-aee9-b9bdae990317";
+
+  test("a missing managed directory cannot be reconstructed from a legacy path", async () => {
+    const sessionDB = new FakeSessionProvider();
+    const gitService = new FakeGitService();
+    const readGit = mock(async () => "");
+    gitService.execInRepository = readGit;
+
+    await expect(
+      attemptSessionAutoRepair(id, {
+        sessionDB,
+        gitService,
+        getSessionsBaseDir: () => "/state/sessions",
+        isManaged: (_path, candidate) => candidate === id,
+      })
+    ).rejects.toThrow("managed");
+    expect(readGit).not.toHaveBeenCalled();
+    expect(await sessionDB.listSessions()).toEqual([]);
+  });
+
+  test("a refusal stays visible on repeated lookup through the provider", async () => {
+    const db = new FakeSessionProvider();
+    const provider = new SessionAutoRepairProvider(db, () => true);
+
+    await expect(provider.getSessionByTaskId("mt#123")).rejects.toThrow("managed");
+    await expect(provider.getSessionByTaskId("mt#123")).rejects.toThrow("managed");
+    expect(await db.listSessions()).toEqual([]);
+  });
+});
+
 describe("DrizzleSessionRepository", () => {
   test("implements the full SessionProviderInterface surface", () => {
     const repo = new DrizzleSessionRepository(stubDb);
@@ -84,6 +119,30 @@ describe("DrizzleSessionRepository", () => {
     ]) {
       expect(typeof (repo as unknown as Record<string, unknown>)[method]).toBe("function");
     }
+  });
+
+  test("resumes the stored physical checkout through its verified logical path", async () => {
+    const resume = mock(async () => "/state/sessions/id");
+    const repo = new DrizzleSessionRepository(stubDb, {
+      resume,
+      confirmRelease: async () => "ordinary",
+    });
+
+    const path = await repo.getRepoPath({ sessionId: "id", repoPath: "/mounted/repo" });
+
+    expect(resume).toHaveBeenCalledWith("id", "/mounted/repo");
+    expect(path).toBe("/state/sessions/id");
+  });
+
+  test("does not return an unverified fallback when a mount changed", async () => {
+    const repo = new DrizzleSessionRepository(stubDb, {
+      resume: async () => {
+        throw new Error("changed mount");
+      },
+      confirmRelease: async () => "ordinary",
+    });
+
+    await expect(repo.getRepoPath({ sessionId: "id" })).rejects.toThrow("changed mount");
   });
 
   test("getRepoPath returns the record's repoPath when present", async () => {
@@ -135,6 +194,21 @@ describe("DrizzleSessionRepository", () => {
       };
       return { db, deleteCalls };
     }
+
+    test("retains the row and attachments without a verified release", async () => {
+      const { db, deleteCalls } = makeFakeDb([{ sessionId: "s1" }]);
+      const confirmRelease = mock(async () => {
+        throw new Error("still mounted");
+      });
+      const repo = new DrizzleSessionRepository(db as never, {
+        resume: async () => undefined,
+        confirmRelease,
+      });
+
+      await expect(repo.deleteSession("s1")).rejects.toThrow("still mounted");
+      expect(confirmRelease).toHaveBeenCalledWith("s1");
+      expect(deleteCalls).toEqual([]);
+    });
 
     test("clears session attachment records after a successful deletion", async () => {
       const { db, deleteCalls } = makeFakeDb([{ sessionId: "s1" }]);
@@ -279,5 +353,44 @@ describe("DrizzleSessionRepository preserve_workspace writes (mt#5650)", () => {
     const { repo, sets } = makeCapturingRepo({});
     await repo.setPreserveWorkspace("s1", true);
     expect(sets).toEqual([{ preserveWorkspace: true }]);
+  });
+});
+
+describe("DrizzleSessionRepository failed queries", () => {
+  const failure = new Error("relation sessions is unreadable (test)");
+
+  /**
+   * A query builder on which every step chains. The first `succeeding` queries
+   * answer with one matching id row; every later one fails.
+   */
+  function failingDb(succeeding = 0) {
+    let queries = 0;
+    function query() {
+      const fails = ++queries > succeeding;
+      const chain: Record<string, unknown> = {
+        then: (resolve: (rows: unknown[]) => void, reject: (reason: Error) => void) =>
+          fails ? reject(failure) : resolve([{ sessionId: "s1" }]),
+      };
+      for (const step of ["from", "where", "limit", "orderBy", "offset", "$dynamic"]) {
+        chain[step] = () => chain;
+      }
+      return chain;
+    }
+    return { select: query } as never;
+  }
+
+  test("getSession rejects with the query's error instead of reporting no session", async () => {
+    const repo = new DrizzleSessionRepository(failingDb());
+    await expect(repo.getSession("s1")).rejects.toBe(failure);
+  });
+
+  test("getSession rejects when the record query fails after the id probe", async () => {
+    const repo = new DrizzleSessionRepository(failingDb(1));
+    await expect(repo.getSession("s1")).rejects.toBe(failure);
+  });
+
+  test("listSessions rejects with the query's error instead of returning no rows", async () => {
+    const repo = new DrizzleSessionRepository(failingDb());
+    await expect(repo.listSessions()).rejects.toBe(failure);
   });
 });

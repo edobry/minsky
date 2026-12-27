@@ -102,6 +102,23 @@ describe("static asset serving (mt#2674)", () => {
     expect(res.headers.get("content-type") ?? "").toContain("javascript");
   });
 
+  test("a page that a build brings in after the start is served with its scripts", async () => {
+    const lateDist = path.join(emptyDistDir, "late");
+    const { url, close } = await startTestServer(lateDist);
+    closeServer = close;
+    const page = async () => {
+      const health = (await (await fetch(`${url}/api/health`)).json()) as {
+        page: { present: boolean };
+      };
+      return { status: (await fetch(`${url}/`)).status, present: health.page.present };
+    };
+    expect(await page()).toEqual({ status: 404, present: false });
+
+    fs.cpSync(distDir, lateDist, { recursive: true });
+    expect(await page()).toEqual({ status: 200, present: true });
+    expect((await fetch(`${url}/assets/chunk-abc123.js`)).status).toBe(200);
+  });
+
   test("missing asset returns 404 — never the text/html SPA fallback", async () => {
     const { url, close } = await startTestServer(distDir);
     closeServer = close;
@@ -194,7 +211,7 @@ describe("unmatched /api/* routes 404 as JSON, never the SPA fallback (mt#3111)"
   });
 });
 
-describe("self-hosted webfonts are served in production mode (mt#3111)", () => {
+describe("public files are served in production mode (mt#3111)", () => {
   let closeServer: (() => Promise<void>) | null = null;
 
   afterEach(async () => {
@@ -202,6 +219,14 @@ describe("self-hosted webfonts are served in production mode (mt#3111)", () => {
       await closeServer();
       closeServer = null;
     }
+  });
+
+  test("a missing page icon returns 404 instead of the HTML shell", async () => {
+    const { url, close } = await startTestServer(distDir);
+    closeServer = close;
+    const response = await fetch(`${url}/favicon.svg`);
+    expect(response.status).toBe(404);
+    expect(response.headers.get("content-type")).not.toContain("text/html");
   });
 
   test("a vendored font is served from /fonts with a font MIME type", async () => {

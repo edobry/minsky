@@ -9,8 +9,8 @@
 // visible.
 //
 //   - `record-agent-dispatch` — writes the pending `subagent_invocations` row
-//     on the RAW spawn path and stamps the parent key into the prompt. Never
-//     denies; it is a recorder.
+//     on the RAW spawn path. Never denies and never changes the call; it is a
+//     recorder.
 //   - `operator-deferral-ask-surface` — the `AskUserQuestion` surface of the
 //     operator-deferral detector: an ACTION deferred to the principal in an
 //     option label, with no same-turn capability probe.
@@ -25,35 +25,29 @@
 // See `registry-task-create-guards.ts`'s header for the `max-lines` history
 // this split resolves (mt#4115).
 
-import { ADVISORY_POSTURE, recorderEffect, mutatorEffect } from "./registry-effects";
+import { recorderEffect } from "./registry-effects";
 import type { GuardRegistration } from "./registry";
 
 export const DELEGATION_GUARDS: readonly GuardRegistration[] = [
   {
     name: "record-agent-dispatch",
     effects: [
-      mutatorEffect(
-        "updatedInput",
-        ADVISORY_POSTURE,
-        'computed purely from the payload with no DB dependency; must never be lost since the prompt is already sent — see this guard\'s own header comment ("the cheap, irreversible half must not be gated on the expensive, recoverable one").'
-      ),
       recorderEffect(
         "calibration",
-        "the dispatch-row write; recoverable via the Stop-side reconciliation if lost, so it can spool independently of the updatedInput stamp above."
+        "the dispatch-row write; recoverable via the Stop-side reconciliation if lost."
       ),
     ],
     // `invariant`: this guard has no threshold to tune. It writes an
-    // observability row and stamps a correlation key — behavior an operator
-    // turns off (the override env var) rather than adjusts.
+    // observability row — behavior an operator turns off (the override env var)
+    // rather than adjusts.
     tuningOwnership: "invariant",
     event: "PreToolUse",
     matcher: "Agent",
     module: () => import("./record-agent-dispatch").then((m) => ({ run: m.run })),
     // MUST stay above the module's DISPATCH_RECORD_TIMEOUT_MS (10s) so the
-    // guard's OWN deadline fires first: that path returns the stamp plus a
-    // recorded `write-failed` outcome, whereas a dispatcher kill loses the STAMP
-    // as well as the row — and the stamp is the unrecoverable half, since the
-    // prompt is sent either way. 13s keeps margin under the dispatcher's
+    // guard's OWN deadline fires first: that path returns a recorded
+    // `write-failed` outcome, whereas a dispatcher kill leaves no trace of the
+    // failure. 13s keeps margin under the dispatcher's
     // DERIVED (mt#3981, absorbing mt#3675) settings.json entry cap for this
     // matcher — see `.minsky/hooks/dispatch-timeout-budget.ts`.
     timeoutMs: 13000,
@@ -61,16 +55,15 @@ export const DELEGATION_GUARDS: readonly GuardRegistration[] = [
     // NEVER denies. An observability writer must not be able to block a
     // dispatch — that would trade the failure this task fixes for a worse one.
     denyCapable: false,
-    // This guard emits no agent-facing `additionalContext` at all: its outputs
-    // are `updatedInput` (consumed by the harness) and `auditLines` (stderr, for
-    // an operator reading a failure). So the attention cost is the audit line's
+    // This guard emits no agent-facing `additionalContext` at all: its only text
+    // is `auditLines` (stderr, for an operator reading a failure). So the
+    // attention cost is the audit line's
     // size, not a denial message's — measured against the longest of the three,
     // the write-failure line carrying an interpolated error message.
     attentionCost: { denialMessageSizeChars: 300, optionCount: 0 },
-    // Canaried on `updatedInput`, not `calibration`: the stamp is this guard's
-    // load-bearing output and the one whose loss is unrecoverable. `CANARY_MODE`
-    // short-circuits the DB write in the module, so this exercises the pure
-    // stamp path without reaching a live corpus (the mt#3824 lesson).
+    // `CANARY_MODE` short-circuits the DB write in the module, so this exercises
+    // the pure recording decision without reaching a live corpus (the mt#3824
+    // lesson).
     canary: {
       input: {
         tool_name: "Agent",
@@ -81,7 +74,7 @@ export const DELEGATION_GUARDS: readonly GuardRegistration[] = [
           subagent_type: "general-purpose",
         },
       },
-      expects: "updatedInput",
+      expects: "calibration",
     },
     // No `worstCaseCanary`, and the reason is a constraint rather than a
     // deferral: the only growth-shaped output is the write-failure audit line,

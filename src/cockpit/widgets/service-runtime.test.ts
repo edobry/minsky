@@ -117,6 +117,7 @@ describe("behind the checkout", () => {
       state: "current",
       head: RUNNING,
       behindForMs: null,
+      waiting: null,
       restartExpectedWithinSeconds: BOUND_SECONDS,
       restartCommand: TWO_ENDPOINTS.restartCommand,
     });

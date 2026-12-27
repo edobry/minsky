@@ -57,6 +57,8 @@ const VALUED_OPTIONS = [
   { label: "Use a separate project instead", value: "separate-project" },
 ];
 
+const KIND_AUTH_APPROVE = "authorization.approve";
+
 describe("resolveChosenOption (mt#4091)", () => {
   test("matches the payload's `chosen` against an option's value", () => {
     const ask = makeAsk({
@@ -124,7 +126,7 @@ describe("describeRecordedAnswer ladder (mt#4091)", () => {
   test("optionless authorization approval", () => {
     const approved = describeRecordedAnswer(
       makeAsk({
-        kind: "authorization.approve",
+        kind: KIND_AUTH_APPROVE,
         response: { responder: "operator", payload: { approved: true } },
       })
     );
@@ -132,7 +134,7 @@ describe("describeRecordedAnswer ladder (mt#4091)", () => {
 
     const denied = describeRecordedAnswer(
       makeAsk({
-        kind: "authorization.approve",
+        kind: KIND_AUTH_APPROVE,
         response: { responder: "operator", payload: { approved: false } },
       })
     );
@@ -174,6 +176,38 @@ describe("describeRecordedAnswer ladder (mt#4091)", () => {
         { key: "task", value: "mt#3001" },
         { key: "parentTaskId", value: "mt#3210" },
       ],
+    });
+  });
+
+  test("a stored commit ask still names the landed commit (mt#4926)", () => {
+    // Commits file no asks any more, so nothing but the stored rows exercises this.
+    const answer = describeRecordedAnswer(
+      makeAsk({
+        kind: KIND_AUTH_APPROVE,
+        title: "Commit authorization: fix(mt#4354): keep the old session readable",
+        response: {
+          responder: "system:commit-landed",
+          payload: { commitHash: "da5189bd1c0ffee0000000000000000000000000" },
+        },
+      })
+    );
+    expect(answer).toEqual({
+      kind: "systemClosure",
+      signal: "a commit landed for this session",
+      detail: [{ key: "commitHash", value: "da5189bd1c0ffee0000000000000000000000000" }],
+    });
+  });
+
+  test("a stored commit ask superseded by a retry still says so (mt#4926)", () => {
+    const answer = describeRecordedAnswer(
+      makeAsk({
+        kind: KIND_AUTH_APPROVE,
+        response: { responder: "system:superseded-by-later-commit", payload: {} },
+      })
+    );
+    expect(answer).toMatchObject({
+      kind: "systemClosure",
+      signal: "a later commit superseded the one this ask covered",
     });
   });
 

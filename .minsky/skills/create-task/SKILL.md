@@ -18,7 +18,7 @@ Required: A description of what the task should accomplish. Can be a brief inten
 Optional flags (included in the description):
 
 - `--parent <taskId>` — set a parent task for subtask relationships
-- `--tags <tag1,tag2>` — add tags for thematic batching
+- `--tags <tag1,tag2>` — add tags for thematic batching (pass as `tag: ["a", "b"]`)
 - `--backend <backend>` — specify task backend (default: minsky)
 
 ## Process
@@ -35,16 +35,18 @@ If the intent is vague, ask one clarifying question before proceeding.
 
 ### 1a. Check whether the task already exists (mt#3585)
 
-**Before writing the spec**, call `mcp__minsky__tasks_search` with the intent and read the top
-hits — including terminal-status ones (a DONE task may have already shipped the fix; a CLOSED one
-may record why it was abandoned).
+**Before writing the spec**, call `mcp__minsky__tasks_search` with the intent and `all: true`
+(without it DONE and CLOSED tasks are left out) and read the top hits: a DONE task may have already
+shipped the fix; a CLOSED one may record why it was abandoned.
 
-Then record the outcome in the spec's `## Context`, in one of two forms:
+Then record the outcome in the spec's `## Context`, in one of two forms. Start the line with
+`Duplicate check:` in both; without it `tasks_create` is refused.
 
 - **Candidates found** — name each (`mt#NNNN`, title, status) plus a one-line reconciliation:
-  **subsume** (this is the same work — stop and add to that task instead of creating a new one),
-  **supersede** (that task is stale; say why this replaces it), or **confirm-orthogonal** (state
-  explicitly why the scopes do not actually overlap).
+  **subsume** (same outcome and one task is a subset of the other: fold the narrower into the
+  broader; when this one is the narrower, stop and add to that task instead of creating a new one),
+  **coordinate** (same outcome but independent work), **supersede** (that task is stale; say why this
+  replaces it), or **confirm-orthogonal** (state explicitly why the scopes do not actually overlap).
 - **None found** — the literal line `Duplicate check: no candidates found.`
 
 Checkable from the spec text alone: one of those two shapes is present, or the step did not run.
@@ -174,27 +176,13 @@ control:
   left the live sends in place.
 - **mt#3551** (second instance) — filed as a wall-clock assertion failing "~5002ms against
   a 5s bound," 3/3, with `main` "consistently red." That is bun's **default 5s per-test
-  timeout**, not an assertion; the real bound is 13s and is never reached; CI passes
-  `--timeout=15000` and `main` was never red.
+  timeout**, not an assertion; the real bound is 13s and is never reached; CI allows
+  100 s per test and `main` was never red.
 
 Both filings were consistent with the data in hand and both were wrong. The isolation
 control is the cheapest thing that separates "the machine was busy" from "this is broken."
 
-**Enforcement tier: prompt-time prose (this step).** A deterministic version is
-mechanizable — the trigger vocabulary above is a regex, and the evidence shape (a command
-plus pass/fail counts, or the `UNVERIFIED` marker) is a presence check on the spec text,
-exactly like §2a's. It is not shipping here because building it is its own task, not a rider
-on a test fix. Tracked as **mt#3658**.
-
-**Correction (mt#3957, 2026-08-11).** This paragraph previously gave a second reason: that
-the surface it would guard, `tasks_create`, "is the one this repo requires to be
-calibration-first (the mt#2263 ladder)." That reason is **false**, and leaving it standing
-would have let each new sibling inherit it. `.minsky/hooks/require-duplicate-check-record.ts`
-ships `denyCapable: true` on this exact surface, and records why: "a deterministic test on
-text the agent itself authored … ADR-024's ladder governs trigger-phrase guidance hooks with
-recall/precision axes, and a literal-form presence check has neither." Calibration-first is
-**mechanism-scoped, not surface-scoped** — so it never applied to a presence check. The
-scheduling reason above stands on its own; the posture call is the operator's (mt#3769).
+**Enforcement:** `flakiness-control-detector` warns at `tasks_create`; it does not refuse.
 
 **Proportionality (cf. mt#2309):** a presence check on one claim in specs that make it, not
 a new gate battery. Most specs never mention flakiness and this step costs them nothing.
@@ -237,9 +225,10 @@ symptom. Both mention the live-actor gate, so it read as confirmation.
 
 It was wrong. The real cause was `SessionService.start` dropping the `recover` flag
 entirely, so the recover branch was never entered and nothing was ever swallowed. The
-falsifier was one read: `packages/domain/src/session/start-session-operations.ts:481` emits
-that exact string, and it sits in the fall-through beneath
-`if ((liveness === "stale" || liveness === "orphaned") && params.recover)` at `:401` — so it
+falsifier was one read: `validatePreconditions` in
+`packages/domain/src/session/start-session-operations.ts` emits that exact string, in the
+fall-through beneath
+`if ((liveness === "stale" || liveness === "orphaned") && params.recover)` — so it
 is reachable ONLY when `recover` is falsy, which falsifies "the delete refused" immediately.
 
 `/plan-task` gate (o) caught it about 20 minutes later, so nothing shipped wrong. But gate
@@ -273,10 +262,13 @@ finished work. Before Step 3 finalizes the spec, each such criterion must satisf
   response, or the LABEL of an option the principal explicitly selected. Name which.
 - **Phrased as input-welcome instead** — "offer X for principal input; do not block merge on it."
   This is the right default when nobody actually reserved anything and you simply want their eyes
-  on it.
+  on it. The exception is an open question that itself falls in a reserved category, unless a wrong
+  answer costs only a quick edit (`key-workflows.mdc §Skill-chain semantics`): file the Ask before
+  anything is built on it and cite its id.
 
-Checkable from the spec text alone: a quoted act with its source named, or the criterion is
-phrased so it cannot gate a merge.
+Checkable from the spec text alone: a quoted act with its source named, the criterion is
+phrased so it cannot gate a merge, or, for an open question that is the principal's, the question
+was put to them as an Ask and its id is cited.
 
 **Your own option previews are not provenance.** The trap is specific and worth naming: you write
 an `AskUserQuestion` option whose preview says a decision is "yours to write", the principal
@@ -336,6 +328,7 @@ Write a spec with ALL required sections:
 
 ## Context
 
+- Duplicate check: <candidates with reconciliation, or "no candidates found.">
 - <Relevant background, related tasks, prior art>
 - <Links to code, issues, or documentation>
 ```
@@ -348,6 +341,10 @@ Write a spec with ALL required sections:
 - **Acceptance Tests:** Each test is an action+assertion pair. Include happy path AND edge cases.
 - **Context:** Link to related tasks, PRs, or code paths. Include grep patterns that should return zero/non-zero results after completion.
 
+**A spec that introduces a recovery layer** (sweeper, retry, fallback, alert, dead-letter queue, periodic sync, health check, circuit breaker, or any mechanism meant to recover from a class of failure) MUST contain BOTH `### Covers` (the failure modes it recovers from, enumerated) and `### Does NOT cover` (the failure modes outside its reach, each with the task that owns it, or "no current owner — must be filed"). The reviewer checks the diff's actual behavior against the second list; a code comment is not evidence, and a later Success Criterion or Acceptance Test wins on conflict. Trigger words: "missed", "silent", "drop", "fail", "lost", "stale", "expired", "unhealthy", "out-of-sync" beside a recovery mechanism.
+
+**A spec that introduces an event-driven or polling mechanism** (webhook handler, scheduled job, cron, sweeper, watcher, poller) MUST name the concrete invocation path: what starts it, what calls it, how it is wired in. These fail silently in three shapes. Nothing calls it, or only a stub does. It runs, but a dependency inside it is dead and the failure became the same value as an empty result: never swallow a dependency failure into a "nothing to do" value, log the actual error. The change REMOVES the signal a consumer depended on (a process exit, an emitted event, a closed connection, a state file): enumerate what CONSUMED it before calling the design complete. Trigger words: "fires", "triggers", "polls", "watches", "scheduled", "periodic", "on event", "listener", "handler".
+
 ### 4. Create the task
 
 Call `mcp__minsky__tasks_create` with:
@@ -355,9 +352,9 @@ Call `mcp__minsky__tasks_create` with:
 - `title`: concise task title (under 80 chars)
 - `spec`: the full structured spec from step 3
 
-If `--parent`, `--tags`, or `--backend` were specified, include those parameters.
+If `--parent`, `--tags`, or `--backend` were specified, pass `parent`, `tag` (a list) and `backend`.
 
-**Gate:** before calling `tasks_create`, confirm BOTH:
+**Gate:** before calling `tasks_create`, confirm all five:
 
 1. Every load-bearing dependency claim in the drafted spec passes Step 2a — cited
    (file + symbol) or marked `UNVERIFIED`. Do not call `tasks_create` while an
@@ -376,8 +373,9 @@ If `--parent`, `--tags`, or `--backend` were specified, include those parameters
    must be the one that produces the observed symptom.
 5. Every criterion reserving a decision to the principal passes Step 2d — the
    reserving ACT quoted with its source named (principal message, ask response, or
-   an option LABEL they selected), or the criterion rephrased as input-welcome so it
-   cannot gate a merge. Your own option-preview text is not provenance.
+   an option LABEL they selected), the criterion rephrased as input-welcome so it
+   cannot gate a merge, or, for an open question that is the principal's, the Ask to
+   them filed and its id cited. Your own option-preview text is not provenance.
 
 ### 5. Confirm
 
@@ -389,17 +387,18 @@ Task creation is NOT a terminal action by default. After reporting the ID, class
 just-created task and act on the classification — do not end the turn on the report alone:
 
 - **(a) Incident-response task** — filed for a problem the user reported in the live
-  conversation, or one discovered during this conversation's work. **Continue the chain
-  now**: invoke `/plan-task <id>` (and, on gate-pass, `/implement-task <id>`) in the same
+  conversation, or one discovered during this conversation's work, and none of the (b)
+  exemptions applies. **Continue the chain now**: invoke `/plan-task <id>` (and, on gate-pass, `/implement-task <id>`) in the same
   turn. A user report of an active operational problem IS a change request for this
   principal; the harness-level "user is describing a problem → report findings and stop"
   exception is overridden by project rules (`Take direct action without asking`, `Do not
 defer identified, actionable work`). Filing the task and giving a workaround is not the
   deliverable — the fix is. Per Work Completion: **"Artifact creation is not progress."**
-- **(b) Background/tracking task** — filed for later by design (a follow-up the user asked
-  to track, a decomposition child, a deferred idea). Stopping here is correct — but say so
-  explicitly ("filed for later; not implementing now") so the stop is a visible decision,
-  not a silent default.
+- **(b) Exempt** — stop, and name which applies: **filed for later** by design (a tracked
+  follow-up, a decomposition child, a deferred idea); **asked only to file** ("file a task
+  to…", "track this"); or **found on the way** while another task is active (keep working
+  that one and surface the new task at the close; walk only if it blocks the deliverable or
+  would recur in this session).
 
 **Halt conditions** (the only valid reasons to stop after filing an incident-response task):
 
@@ -449,6 +448,7 @@ Add a `--dry-run` flag to `minsky session delete` that shows what would be delet
 
 ## Context
 
-- Session delete is in `src/adapters/shared/commands/session/lifecycle-commands.ts`
+- Duplicate check: no candidates found.
+- Session delete is in `src/adapters/shared/commands/session/management-commands.ts`
 - Related: mt#687 (session lifecycle improvements)
 ```

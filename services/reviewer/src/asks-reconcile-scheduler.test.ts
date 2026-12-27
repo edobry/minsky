@@ -20,6 +20,7 @@ import {
   type AsksReconcileSchedulerConfig,
 } from "./asks-reconcile-scheduler";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { clock } from "@minsky/shared/test-support/fake-clock";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
 
 // ---------------------------------------------------------------------------
@@ -278,26 +279,27 @@ describe("startAsksReconcileScheduler — reentrancy guard", () => {
   });
 
   test("skips tick with skipped_overlap event when previous tick still running", async () => {
-    // Use a blocking container so the first tick's domain call never completes
-    // during the test window, leaving isRunning=true when the second tick fires.
     const { logs, restore } = captureConsoleLogs();
-
-    // Use a very short interval so the second tick fires quickly.
-    const fastCfg: AsksReconcileSchedulerConfig = {
-      ...ENABLED_SCHEDULER_CONFIG,
-      intervalMs: 20,
-    };
+    const { intervalMs } = ENABLED_SCHEDULER_CONFIG;
+    const skipped = () => findLogEvent(logs, "asks_reconcile_scheduler.tick.skipped_overlap");
+    clock.useFakeTimers();
 
     try {
-      handle = startAsksReconcileScheduler(BASE_REVIEWER_CONFIG, fastCfg, makeBlockingContainer());
+      handle = startAsksReconcileScheduler(
+        BASE_REVIEWER_CONFIG,
+        ENABLED_SCHEDULER_CONFIG,
+        makeBlockingContainer()
+      );
 
-      // Wait long enough for at least two ticks to fire.
-      await new Promise((resolve) => setTimeout(resolve, 80));
+      clock.advanceTimersByTime(intervalMs);
+      expect(findLogEvent(logs, "asks_reconcile_scheduler.tick.start")).not.toBeNull();
+      expect(skipped()).toBeNull();
 
-      // The second (and subsequent) ticks should be skipped because the first
-      // tick's domain call is still "running" (makeBlockingContainer never resolves).
-      expect(findLogEvent(logs, "asks_reconcile_scheduler.tick.skipped_overlap")).not.toBeNull();
+      // The first tick's domain call never completes (makeBlockingContainer).
+      clock.advanceTimersByTime(intervalMs);
+      expect(skipped()).not.toBeNull();
     } finally {
+      clock.useRealTimers();
       restore();
     }
   });

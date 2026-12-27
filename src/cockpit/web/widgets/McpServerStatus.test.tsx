@@ -155,6 +155,7 @@ describe("McpServerStatus runtime rows (mt#5483)", () => {
       state: "current",
       head: RUNNING,
       behindForMs: null,
+      waiting: null,
       restartExpectedWithinSeconds: 120,
       restartCommand: "minsky mcp restart --execute",
     },

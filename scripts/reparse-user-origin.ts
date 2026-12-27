@@ -7,7 +7,7 @@
  * ingest, so mt#4875's fix corrects newly-ingested lines and leaves every stored
  * row at its old value. ADR-025 §Promoted-column register requires such a column
  * to be *"backfilled by re-parse, not by a bespoke script"*, and
- * `writeTurnsForTranscript` is that re-parse — but nothing drives it over a
+ * `writeStoredTurns` is that re-parse — but nothing drives it over a
  * CHOSEN population. The two candidates were both eliminated by running them:
  *
  * - `scripts/backfill-agent-transcript-turns.ts` drives the same writer, but its
@@ -41,7 +41,7 @@
  * run that errored a session.
  *
  * @see mt#4877 — this task; mt#4875 — the classifier fix it follows
- * @see packages/domain/src/transcripts/turn-writer.ts — writeTurnsForTranscript
+ * @see packages/domain/src/transcripts/turn-writer.ts — writeStoredTurns
  * @see docs/architecture/adr-025-transcript-storage-object-store-system-of-record.md
  */
 
@@ -130,14 +130,6 @@ async function fetchPage(
     agent_session_id: String(r.agent_session_id),
     shadowed: Number(r.shadowed ?? 0),
   }));
-}
-
-/** Load one session's raw line array for re-parse. */
-async function loadTranscript(db: PostgresJsDatabase, sessionId: string): Promise<unknown> {
-  const rows = (await db.execute(sql`
-    SELECT transcript FROM agent_transcripts WHERE agent_session_id = ${sessionId}
-  `)) as Array<Record<string, unknown>>;
-  return rows?.[0]?.transcript ?? null;
 }
 
 /** `user_origin` distribution over rows carrying text — the before/after evidence. */
@@ -244,7 +236,7 @@ async function main(): Promise<void> {
   const before = await originDistribution(db);
   console.log(`  user_origin BEFORE: ${JSON.stringify(before)}`);
 
-  const { writeTurnsForTranscript } = await import("@minsky/domain/transcripts/turn-writer");
+  const { writeStoredTurns } = await import("@minsky/domain/transcripts/turn-writer");
 
   let processed = 0;
   let turnsWritten = 0;
@@ -265,9 +257,8 @@ async function main(): Promise<void> {
    */
   let resumeCursor = "";
   for (const row of affected) {
-    const transcript = await loadTranscript(db, row.agent_session_id);
     try {
-      const result = await writeTurnsForTranscript(db, row.agent_session_id, transcript);
+      const { result } = await writeStoredTurns(db, row.agent_session_id);
       processed++;
       turnsWritten += result.written;
       if (erroredIds.length === 0) resumeCursor = row.agent_session_id;

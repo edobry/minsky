@@ -208,12 +208,14 @@ export function ConversationPage() {
   // that mt#3226 SC 1 and mt#3258 SC 4 twice widened, and a 4xl column would
   // squeeze it back below what those rounds fixed. The `p-4` stays either way —
   // `RunDetail`'s sticky chrome bleeds over it with negative margins.
+  // `min-h-full` (mt#5888) is what lets the film fill the space below that
+  // chrome.
   const isFilmTab =
     tabFromPathname(pathname, basePathFor("conversation", id), "conversation") === "film";
 
   const wrapperClass = cn(
     "mx-auto flex w-full flex-col gap-3 p-4",
-    isFilmTab ? "max-w-none" : "max-w-4xl"
+    isFilmTab ? "min-h-full max-w-none" : "max-w-4xl"
   );
 
   if (isDriverStarting(address)) {

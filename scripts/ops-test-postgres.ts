@@ -5,6 +5,7 @@
  * tools. There is no fallback from one to the other, and no skip.
  */
 import { mkdtempSync, rmSync } from "node:fs";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { startCiNativePostgres } from "./lib/ci-native-postgres";
 import {
   IMAGE,
@@ -19,6 +20,7 @@ const SIGNALS = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 } as const;
 function fixtureEnv(home: string, url: string, host: string, port: string) {
   return {
     HOME: home,
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     MINSKY_LOG_MODE: "STRUCTURED",
     MINSKY_LOG_LEVEL: "info",
     NODE_ENV: "test",
@@ -32,6 +34,25 @@ function fixtureEnv(home: string, url: string, host: string, port: string) {
     DATABASE_URL: url,
     MINSKY_PERSISTENCE_POSTGRES_URL: url,
   };
+}
+
+/**
+ * Stops on a signal and exits with the signal's code. A failed removal leaves a
+ * running container, so it is printed before the exit.
+ */
+export function stopAndExit(
+  stop: () => void,
+  code: number,
+  exit: (code: number) => void = process.exit,
+  report: (message: string) => void = (message) => process.stderr.write(message)
+): void {
+  try {
+    stop();
+  } catch (error) {
+    report(`[test:ops] Cleanup failed: ${getLoggableErrorSummary(error)}\n`);
+  } finally {
+    exit(code);
+  }
 }
 
 /** Resolves once the server accepts connections. */
@@ -69,13 +90,7 @@ export async function startPrivatePostgres() {
   }
   // An interrupted `bun test` runs no afterAll.
   for (const [signal, code] of Object.entries(SIGNALS)) {
-    const listener = () => {
-      try {
-        stop();
-      } finally {
-        process.exit(code);
-      }
-    };
+    const listener = () => stopAndExit(stop, code);
     listeners.set(signal, listener);
     process.on(signal, listener);
   }

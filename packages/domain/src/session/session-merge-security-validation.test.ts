@@ -13,10 +13,16 @@ import {
   mergeSessionPr,
   validateSessionApprovedForMerge,
   type SessionMergeParams,
+  type SessionMergeDependencies,
 } from "./session-merge-operations";
 import { ValidationError } from "../errors/index";
 import type { SessionRecord } from "./types";
 import { SESSION_TEST_PATTERNS } from "../../../../src/utils/test-utils/test-constants";
+import { mergeTurnForTest } from "./merge-turn/testing";
+import { FakeLockServer, ManualClock, settle } from "./merge-turn/test-support.ts";
+import { MergeTurn } from "./merge-turn/merge-turn.ts";
+import { LocalQueue } from "./merge-turn/local-queue.ts";
+import { GOAL_READ_MS } from "./session-merge-sync-report";
 
 // Mock dependencies
 const mockSessionProvider = {
@@ -193,10 +199,18 @@ describe("Session Merge Security Validation", () => {
 
       // The merge operation should be REJECTED
       await expect(
-        mergeSessionPr(params, { sessionDB: mockSessionProvider, taskService: mockTaskService })
+        mergeSessionPr(params, {
+          sessionDB: mockSessionProvider,
+          taskService: mockTaskService,
+          mergeTurn: mergeTurnForTest(),
+        })
       ).rejects.toThrow(ValidationError);
       await expect(
-        mergeSessionPr(params, { sessionDB: mockSessionProvider, taskService: mockTaskService })
+        mergeSessionPr(params, {
+          sessionDB: mockSessionProvider,
+          taskService: mockTaskService,
+          mergeTurn: mergeTurnForTest(),
+        })
       ).rejects.toThrow(/PR must be approved/);
 
       // Repository backend should NEVER be called for unapproved sessions
@@ -225,18 +239,36 @@ describe("Session Merge Security Validation", () => {
 
       // The merge operation should be REJECTED
       await expect(
-        mergeSessionPr(params, { sessionDB: mockSessionProvider, taskService: mockTaskService })
+        mergeSessionPr(params, {
+          sessionDB: mockSessionProvider,
+          taskService: mockTaskService,
+          mergeTurn: mergeTurnForTest(),
+        })
       ).rejects.toThrow(ValidationError);
       await expect(
-        mergeSessionPr(params, { sessionDB: mockSessionProvider, taskService: mockTaskService })
+        mergeSessionPr(params, {
+          sessionDB: mockSessionProvider,
+          taskService: mockTaskService,
+          mergeTurn: mergeTurnForTest(),
+        })
       ).rejects.toThrow(/has no PR branch/);
 
       // Repository backend should NEVER be called for sessions without PR
       expect(mockMerge).not.toHaveBeenCalled();
     });
 
-    it("should ALLOW merge operation only for properly approved sessions", async () => {
-      // SECURITY TEST: Only properly approved sessions should proceed to merge
+    const expectedNotice = [
+      { id: "mt#241", message: "mt#241 is still open. No task holds the next step." },
+    ];
+    const commitHash = "abc123def456";
+    const unavailable = "Could not check for goals without an open step.";
+
+    function approvedMerge(
+      before: string | undefined,
+      overrides: Partial<SessionMergeDependencies> = {},
+      webhook = false
+    ) {
+      let merged = false;
       const approvedSession: SessionRecord = {
         sessionId: SESSION_TEST_PATTERNS.APPROVED_SESSION,
         repoName: "test/repo",
@@ -248,38 +280,154 @@ describe("Session Merge Security Validation", () => {
         prApproved: true, // PROPERLY APPROVED
       };
 
-      mockSessionProvider.getSession = mock(() => Promise.resolve(approvedSession));
-      const newMerge = mock(() =>
-        Promise.resolve({
-          commitHash: "abc123def456",
+      mockSessionProvider.getSession = mock(async () =>
+        merged && webhook ? undefined : approvedSession
+      );
+      const newMerge = mock(async () => {
+        merged = true;
+        return {
+          commitHash,
           mergeDate: new Date().toISOString(),
           mergedBy: "test-user",
           mergeSha: "abc123",
           mergedAt: new Date().toISOString(),
-        })
-      );
+        };
+      });
       (mockRepositoryBackend.pr as any).merge = newMerge;
 
       const params: SessionMergeParams = {
         session: SESSION_TEST_PATTERNS.APPROVED_SESSION,
         json: false,
+        cleanupSession: false,
       };
 
-      // This should succeed and call the repository backend
-      const result = await mergeSessionPr(params, {
+      // The explicit merge result must carry the advisory even in text mode.
+      const readGoalsWithoutSteps = mock(async (id: string) =>
+        id === approvedSession.taskId ? ["mt#241"] : []
+      );
+      const result = mergeSessionPr(params, {
+        readGoalsWithoutSteps,
         sessionDB: mockSessionProvider,
         persistenceProvider: { capabilities: { sql: false, vector: false } } as any,
         createRepositoryBackend: (_config: any) => Promise.resolve(mockRepositoryBackend as any),
+        mergeTurn: mergeTurnForTest(),
         taskService: {
           setTaskStatus: async () => ({ recordsAffected: 1 }),
-          getTaskStatus: async () => "IN-REVIEW",
+          getTaskStatus: async () => (merged && webhook ? "DONE" : before),
           getTask: async () => null,
         } as any,
+        ...overrides,
       });
+      return { result, newMerge };
+    }
+
+    it.each(["cancellation", "lock loss"])(
+      "does not merge after %s during a stalled prior status read",
+      async (interruption) => {
+        const clock = new ManualClock();
+        const server = new FakeLockServer(clock);
+        const caller = new AbortController();
+        const started = Promise.withResolvers<void>();
+        const status = Promise.withResolvers<string>();
+        const { result, newMerge } = approvedMerge("IN-REVIEW", {
+          signal: caller.signal,
+          goalClock: clock,
+          mergeTurn: new MergeTurn({
+            clock,
+            queue: new LocalQueue(clock),
+            database: async () => server,
+            check: async () => ({ outcome: "not-needed", why: "no-command" }),
+            write: () => {},
+            restartIsDue: () => false,
+            now: () => new Date(0),
+          }),
+          taskService: {
+            ...mockTaskService,
+            getTaskStatus: () => {
+              started.resolve();
+              return status.promise;
+            },
+          },
+        });
+        const outcome = result.catch((error: unknown) => error);
+        await started.promise;
+        if (interruption === "cancellation") caller.abort();
+        else server.killHolder();
+        await settle();
+        status.resolve("IN-REVIEW");
+        await settle();
+        expect(newMerge).not.toHaveBeenCalled();
+        expect(await outcome).toMatchObject({
+          kind: interruption === "cancellation" ? "waited" : "no-lock",
+        });
+      }
+    );
+
+    it("returns the notice when this merge's webhook removed the workspace", async () => {
+      const { result } = approvedMerge("IN-REVIEW", {}, true);
+      expect(await result).toMatchObject({
+        mergeInfo: { commitHash },
+        taskStatusUpdated: false,
+        goalsWithoutSteps: expectedNotice,
+      });
+    });
+
+    it.each(["DONE", "CLOSED"])("omits the notice when already %s before merge", async (before) => {
+      const { result } = approvedMerge(before);
+      const response = await result;
+      expect(response.mergeInfo.commitHash).toBe(commitHash);
+      expect(response.goalsWithoutSteps).toBeUndefined();
+      expect(response.goalCheckError).toBeUndefined();
+    });
+
+    it("reports an unavailable prior status separately", async () => {
+      const { result } = approvedMerge(undefined, {}, true);
+      expect((await result).goalCheckError).toBe(unavailable);
+    });
+
+    it("returns successful merge and sync fields on a rejected goal read", async () => {
+      const { result } = approvedMerge("IN-REVIEW", {
+        readGoalsWithoutSteps: async () => {
+          throw new Error("unavailable");
+        },
+      });
+      expect(await result).toMatchObject({
+        mergeInfo: { commitHash },
+        taskStatusUpdated: true,
+        partialFailure: false,
+        goalCheckError: unavailable,
+      });
+    });
+
+    it("returns the merge even when the advisory reader never settles", async () => {
+      const goalClock = new ManualClock();
+      const started = Promise.withResolvers<AbortSignal>();
+      const { result } = approvedMerge("IN-REVIEW", {
+        goalClock,
+        readGoalsWithoutSteps: (_taskId, signal) => {
+          started.resolve(signal);
+          return new Promise<string[]>(() => {});
+        },
+      });
+      const signal = await started.promise;
+      await goalClock.advance(GOAL_READ_MS);
+      const response = await result;
+      expect(signal.aborted).toBe(true);
+      expect(goalClock.pending).toBe(0);
+      expect(response.mergeInfo.commitHash).toBe(commitHash);
+      expect(response.taskStatusUpdated).toBe(true);
+      expect(response.goalCheckError).toBe(unavailable);
+      expect(response.goalsWithoutSteps).toBeUndefined();
+    });
+
+    it("should ALLOW merge operation only for properly approved sessions", async () => {
+      const { result: pending, newMerge } = approvedMerge("IN-REVIEW");
+      const result = await pending;
 
       expect(result).toBeDefined();
       expect(result.session).toBe(SESSION_TEST_PATTERNS.APPROVED_SESSION);
       expect(result.taskId).toBe("task-999");
+      expect(result.goalsWithoutSteps).toEqual(expectedNotice);
 
       // Repository backend should be called for approved sessions.
       // Third argument (MergePROptions) varies by runtime context (service-account
@@ -326,12 +474,12 @@ describe("Session Merge Security Validation", () => {
     });
   });
 
-  // ── Acceptance tests for the acceptStaleReviewerSilence waiver (mt#1366) ────
+  // ── A silent reviewer is not waived (mt#5972) ──────────────────────────────
 
-  describe("acceptStaleReviewerSilence waiver", () => {
+  describe("silent reviewer: the author's own review never merges", () => {
     // Shared test constants to avoid magic-string duplication
     const TEST_SESSION_WORKDIR = "/test/session/workdir";
-    const COMMENT_NO_BLOCKERS = "No blockers found.";
+    const SELF_REVIEW = "## Spec verification\nMet\n\n## Documentation impact\nnone";
 
     // Shared pullRequest object so tests can spread it without non-null assertions
     const botPullRequest = {
@@ -386,6 +534,7 @@ describe("Session Merge Security Validation", () => {
           review: { getApprovalStatus: mock(getApprovalStatusImpl) },
           getType: () => "github",
         } as any),
+      mergeTurn: mergeTurnForTest(),
       taskService: {
         setTaskStatus: async () => ({ recordsAffected: 1 }),
         getTaskStatus: async () => "IN-REVIEW",
@@ -393,114 +542,46 @@ describe("Session Merge Security Validation", () => {
       } as any,
     });
 
-    // Acceptance test 1 (default-blocked):
-    // Same-identity COMMENT review, no minsky-reviewer[bot] review, no CHANGES_REQUESTED.
-    // Without the flag: session_pr_merge still refuses with a clear message.
-    it("Acceptance 1 (default): blocks merge without waiver flag when isApproved=false", async () => {
-      const approvalStatus = {
-        isApproved: false,
-        canMerge: false,
-        approvals: [],
-        requiredApprovals: 1,
-        prState: "open" as const,
-        rawReviews: [
-          {
-            reviewId: "r1",
-            reviewerLogin: "minsky-ai[bot]",
-            state: "COMMENTED",
-            submittedAt: new Date().toISOString(),
-            body: COMMENT_NO_BLOCKERS,
-          },
-        ],
-      };
+    const selfReviewOnly = {
+      isApproved: false,
+      canMerge: false,
+      hasNonApprovalMergeBlockers: false,
+      approvals: [],
+      requiredApprovals: 1,
+      prState: "open" as const,
+      rawReviews: [
+        {
+          reviewId: "r1",
+          reviewerLogin: "minsky-ai[bot]",
+          state: "COMMENTED",
+          submittedAt: new Date().toISOString(),
+          body: SELF_REVIEW,
+        },
+      ],
+    };
 
-      const deps = fakeDeps(() => Promise.resolve(approvalStatus));
+    // The second case passes the removed parameter, as an old caller would.
+    const calls = {
+      "without the old parameter": { session: "bot-pr-session", json: true },
+      "with the old parameter": {
+        session: "bot-pr-session",
+        json: true,
+        acceptStaleReviewerSilence: true,
+      },
+    };
 
-      await expect(mergeSessionPr({ session: "bot-pr-session", json: true }, deps)).rejects.toThrow(
-        ValidationError
-      );
+    for (const [name, params] of Object.entries(calls)) {
+      it(`refuses ${name}`, async () => {
+        const deps = fakeDeps(() => Promise.resolve(selfReviewOnly));
 
-      await expect(mergeSessionPr({ session: "bot-pr-session", json: true }, deps)).rejects.toThrow(
-        /does not meet approval requirements/
-      );
-    });
+        await expect(mergeSessionPr(params, deps)).rejects.toThrow(
+          /does not meet approval requirements/
+        );
+      });
+    }
 
-    // Acceptance test 1 (flag-allowed):
-    // Same-identity COMMENT review, no minsky-reviewer[bot], no CHANGES_REQUESTED.
-    // hasNonApprovalMergeBlockers=false: no draft, no merge conflicts, PR is open.
-    // NOTE: canMerge=false here (realistic: isApproved=false means canMerge is always false).
-    // The waiver check correctly uses hasNonApprovalMergeBlockers, NOT canMerge (B1 fix).
-    // With acceptStaleReviewerSilence=true: merges successfully.
-    it("Acceptance 1 (waiver): allows merge with flag when conditions hold and hasNonApprovalMergeBlockers=false", async () => {
-      const approvalStatus = {
-        isApproved: false,
-        canMerge: false, // Realistic: always false when isApproved=false
-        hasNonApprovalMergeBlockers: false, // No draft/conflict/closed blockers
-        approvals: [],
-        requiredApprovals: 1,
-        prState: "open" as const,
-        rawReviews: [
-          {
-            reviewId: "r1",
-            reviewerLogin: "minsky-ai[bot]",
-            state: "COMMENTED",
-            submittedAt: new Date().toISOString(),
-            body: COMMENT_NO_BLOCKERS,
-          },
-        ],
-      };
-
-      const deps = fakeDeps(() => Promise.resolve(approvalStatus));
-
-      const result = await mergeSessionPr(
-        { session: "bot-pr-session", json: true, acceptStaleReviewerSilence: true },
-        deps
-      );
-
-      expect(result).toBeDefined();
-      expect(result.session).toBe("bot-pr-session");
-    });
-
-    // Acceptance test 2:
-    // Self-authored PR with CHANGES_REQUESTED review: still blocked regardless of flag.
-    it("Acceptance 2: blocks merge even with flag when CHANGES_REQUESTED exists", async () => {
-      const approvalStatus = {
-        isApproved: false,
-        canMerge: false,
-        approvals: [],
-        requiredApprovals: 1,
-        prState: "open" as const,
-        rawReviews: [
-          {
-            reviewId: "r1",
-            reviewerLogin: "minsky-ai[bot]",
-            state: "CHANGES_REQUESTED",
-            submittedAt: new Date().toISOString(),
-            body: "Fix the issue first.",
-          },
-        ],
-      };
-
-      const deps = fakeDeps(() => Promise.resolve(approvalStatus));
-
-      await expect(
-        mergeSessionPr(
-          { session: "bot-pr-session", json: true, acceptStaleReviewerSilence: true },
-          deps
-        )
-      ).rejects.toThrow(ValidationError);
-
-      await expect(
-        mergeSessionPr(
-          { session: "bot-pr-session", json: true, acceptStaleReviewerSilence: true },
-          deps
-        )
-      ).rejects.toThrow(/CHANGES_REQUESTED review exists/);
-    });
-
-    // Acceptance test 3:
-    // Self-authored PR with minsky-reviewer[bot] APPROVE review: merges normally without flag.
-    it("Acceptance 3: merges normally when minsky-reviewer[bot] has approved (no flag needed)", async () => {
+    // Self-authored PR with a minsky-reviewer[bot] APPROVE review merges normally.
+    it("merges when minsky-reviewer[bot] has approved", async () => {
       const approvalStatus = {
         isApproved: true,
         canMerge: true,
@@ -527,199 +608,7 @@ describe("Session Merge Security Validation", () => {
 
       const deps = fakeDeps(() => Promise.resolve(approvalStatus));
 
-      // No waiver flag needed: normal approval path
       const result = await mergeSessionPr({ session: "bot-pr-session", json: true }, deps);
-
-      expect(result).toBeDefined();
-      expect(result.session).toBe("bot-pr-session");
-    });
-
-    // B1 acceptance test (round-4):
-    // Non-bot PR author with acceptStaleReviewerSilence=true is still blocked.
-    // The waiver only applies when PR author is minsky-ai[bot].
-    it("B1: blocks merge when PR author is not minsky-ai[bot] even with waiver flag", async () => {
-      // Build a session with a non-bot PR author by spreading the shared pullRequest object
-      const nonBotPrSession: SessionRecord = {
-        ...botPrSession,
-        pullRequest: {
-          ...botPullRequest,
-          github: {
-            ...botPullRequest.github,
-            author: "human-developer", // NOT minsky-ai[bot]
-          },
-        },
-      };
-
-      const approvalStatus = {
-        isApproved: false,
-        canMerge: false,
-        approvals: [],
-        requiredApprovals: 1,
-        prState: "open" as const,
-        rawReviews: [
-          {
-            reviewId: "r1",
-            reviewerLogin: "human-developer",
-            state: "COMMENTED",
-            submittedAt: new Date().toISOString(),
-            body: "Looks good to me.",
-          },
-        ],
-      };
-
-      // Build deps with non-bot session
-      const nonBotDeps = {
-        sessionDB: {
-          ...mockSessionProvider,
-          getSession: mock(() => Promise.resolve(nonBotPrSession)),
-          updateSession: mock(() => Promise.resolve()),
-          getSessionWorkdir: mock(() => Promise.resolve(TEST_SESSION_WORKDIR)),
-        },
-        persistenceProvider: { capabilities: { sql: false, vector: false } } as any,
-        createRepositoryBackend: (_config: any) =>
-          Promise.resolve({
-            pr: { merge: mock(() => Promise.resolve(successMergeResult)) },
-            review: { getApprovalStatus: mock(() => Promise.resolve(approvalStatus)) },
-            getType: () => "github",
-          } as any),
-        taskService: {
-          setTaskStatus: async () => ({ recordsAffected: 1 }),
-          getTaskStatus: async () => "IN-REVIEW",
-          getTask: async () => null,
-        } as any,
-      };
-
-      await expect(
-        mergeSessionPr(
-          { session: "bot-pr-session", json: true, acceptStaleReviewerSilence: true },
-          nonBotDeps
-        )
-      ).rejects.toThrow(ValidationError);
-
-      await expect(
-        mergeSessionPr(
-          { session: "bot-pr-session", json: true, acceptStaleReviewerSilence: true },
-          nonBotDeps
-        )
-      ).rejects.toThrow(/not the configured bot identity "minsky-ai\[bot\]"/);
-    });
-
-    // B2 acceptance test (round-4):
-    // Third-party COMMENTED review with acceptStaleReviewerSilence=true is still blocked.
-    // The waiver requires the COMMENTED review to be from the SAME identity as the PR author.
-    it("B2-review: blocks merge when COMMENTED review is from a third party, not the PR author", async () => {
-      const approvalStatus = {
-        isApproved: false,
-        canMerge: false,
-        approvals: [],
-        requiredApprovals: 1,
-        prState: "open" as const,
-        rawReviews: [
-          {
-            reviewId: "r1",
-            // Third-party reviewer, NOT the PR author (minsky-ai[bot])
-            reviewerLogin: "some-other-reviewer",
-            state: "COMMENTED",
-            submittedAt: new Date().toISOString(),
-            body: "I had a look.",
-          },
-        ],
-      };
-
-      const deps = fakeDeps(() => Promise.resolve(approvalStatus));
-
-      await expect(
-        mergeSessionPr(
-          { session: "bot-pr-session", json: true, acceptStaleReviewerSilence: true },
-          deps
-        )
-      ).rejects.toThrow(ValidationError);
-
-      await expect(
-        mergeSessionPr(
-          { session: "bot-pr-session", json: true, acceptStaleReviewerSilence: true },
-          deps
-        )
-      ).rejects.toThrow(/same-identity COMMENT review/);
-    });
-
-    // B2 acceptance test (round-4 NEW -- hasNonApprovalMergeBlockers check):
-    // Waiver conditions (reviews) hold, but PR has hasNonApprovalMergeBlockers=true due to a
-    // non-approval blocker (e.g. draft state, merge conflicts). Waiver must be refused.
-    // NOTE: canMerge=false here, but that is not what the implementation checks (B1 fix).
-    //       The implementation checks hasNonApprovalMergeBlockers which is true for draft PRs.
-    it("B2-canMerge: blocks merge when waiver conditions hold but hasNonApprovalMergeBlockers=true", async () => {
-      const approvalStatus = {
-        isApproved: false,
-        canMerge: false, // Realistic: always false when isApproved=false
-        hasNonApprovalMergeBlockers: true, // Draft PR is a non-approval blocker
-        nonApprovalBlockerDescription: "draft PR",
-        approvals: [],
-        requiredApprovals: 1,
-        prState: "draft" as const, // PR is a draft (B3: correctly surfaced)
-        rawReviews: [
-          {
-            reviewId: "r1",
-            reviewerLogin: "minsky-ai[bot]",
-            state: "COMMENTED",
-            submittedAt: new Date().toISOString(),
-            body: COMMENT_NO_BLOCKERS,
-          },
-        ],
-      };
-
-      const deps = fakeDeps(() => Promise.resolve(approvalStatus));
-
-      await expect(
-        mergeSessionPr(
-          { session: "bot-pr-session", json: true, acceptStaleReviewerSilence: true },
-          deps
-        )
-      ).rejects.toThrow(ValidationError);
-
-      await expect(
-        mergeSessionPr(
-          { session: "bot-pr-session", json: true, acceptStaleReviewerSilence: true },
-          deps
-        )
-      ).rejects.toThrow(/Another merge blocker is active/);
-    });
-
-    // DISMISSED CHANGES_REQUESTED test:
-    // A DISMISSED CHANGES_REQUESTED review should not block the waiver path.
-    it("Non-blocking: dismissed CHANGES_REQUESTED does not block waiver", async () => {
-      const approvalStatus = {
-        isApproved: false,
-        canMerge: false, // Realistic: always false when isApproved=false
-        hasNonApprovalMergeBlockers: false, // No draft/conflict blockers
-        approvals: [],
-        requiredApprovals: 1,
-        prState: "open" as const,
-        rawReviews: [
-          {
-            reviewId: "r1",
-            reviewerLogin: "minsky-ai[bot]",
-            state: "DISMISSED", // Previously CHANGES_REQUESTED, now dismissed
-            submittedAt: new Date().toISOString(),
-            body: "Old comment, now dismissed.",
-          },
-          {
-            reviewId: "r2",
-            reviewerLogin: "minsky-ai[bot]",
-            state: "COMMENTED",
-            submittedAt: new Date().toISOString(),
-            body: COMMENT_NO_BLOCKERS,
-          },
-        ],
-      };
-
-      const deps = fakeDeps(() => Promise.resolve(approvalStatus));
-
-      // DISMISSED review should not block the waiver -- merge should succeed
-      const result = await mergeSessionPr(
-        { session: "bot-pr-session", json: true, acceptStaleReviewerSilence: true },
-        deps
-      );
 
       expect(result).toBeDefined();
       expect(result.session).toBe("bot-pr-session");

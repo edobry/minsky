@@ -6,7 +6,11 @@ const sources = pilotSources();
 // Disposable effective settings, separate from the source and from the execution receipt.
 const lintConfig = "effective:eslint";
 const hookConfig = "effective:pre-tool-use";
-sources.set(lintConfig, "sample.test.ts custom/no-skipped-tests=error");
+sources.set(
+  lintConfig,
+  "sample.test.ts custom/no-skipped-tests=error\n" +
+    "service.ts custom/no-db-call-in-loop=error custom/no-unguarded-bulk-upsert=error"
+);
 sources.set(hookConfig, "Edit check-generated-file-edit");
 const CODEX: PilotTarget = "codex";
 const CLAUDE: PilotTarget = "claude";
@@ -27,9 +31,9 @@ describe("behavior pilot resolution", () => {
       }
       const expectedPaths =
         target === CODEX
-          ? [".agents/skills/fix-skipped-tests/SKILL.md", "AGENTS.md"]
+          ? [".agents/skills/testing-guide/SKILL.md", "AGENTS.md"]
           : [
-              ".claude/skills/fix-skipped-tests/SKILL.md",
+              ".claude/skills/testing-guide/SKILL.md",
               "CLAUDE.md",
               ".claude/rules/testing-standards.md",
               ".claude/rules/testing-boundaries.md",
@@ -52,13 +56,13 @@ describe("behavior pilot resolution", () => {
       expect(result.controls.map((c) => c.status)).toEqual([
         "unverified",
         "unverified",
-        "advisory",
+        "unverified",
       ]);
       // Path-scoped: Claude gets the rule as a scoped file; AGENTS.md does not carry it.
       expect(result.gaps.includes("unrouted:efficient-database-queries")).toBe(target === CODEX);
-      expect(
-        Object.keys(result.guidance).some((p) => p.endsWith("fix-skipped-tests/SKILL.md"))
-      ).toBe(true);
+      expect(Object.keys(result.guidance).some((p) => p.endsWith("testing-guide/SKILL.md"))).toBe(
+        true
+      );
       expect(Object.keys(result.guidance).some((p) => p.endsWith(".js") || p.endsWith(".ts"))).toBe(
         false
       );
@@ -111,6 +115,8 @@ describe("behavior pilot resolution", () => {
       [0, lintConfig],
       [1, hookConfig],
       [1, ".claude/settings.json"],
+      [2, lintConfig],
+      [2, "eslint-rules/db-call-detection.js"],
     ] as const) {
       const control = resolvePilot(CLAUDE, sources, {}).controls[index];
       if (!control) throw new Error("Missing control");
@@ -142,7 +148,7 @@ describe("behavior pilot resolution", () => {
       [canonical.id]: { status: "disabled", target: CLAUDE, digest: controls[1]?.digest ?? "" },
       [preserve.id]: { status: "installed", target: CLAUDE, digest: controls[0]?.digest ?? "" },
     });
-    expect(result.controls.map((c) => c.status)).toEqual(["installed", "disabled", "advisory"]);
+    expect(result.controls.map((c) => c.status)).toEqual(["installed", "disabled", "unverified"]);
     expect(result.gaps).toContain("disabled:edit-canonical-source");
     const partial = new Map(sources);
     partial.delete(preserve.mechanisms[0]);
@@ -153,7 +159,7 @@ describe("behavior pilot resolution", () => {
     });
     expect(missing.controls[0]?.status).toBe("unavailable");
     expect(missing.gaps).toContain("missing:hook-files");
-    expect(missing.gaps).toContain("missing:fix-skipped-tests");
+    expect(missing.gaps).toContain("missing:testing-guide");
   });
 
   test("an unsupported sidecar version or duplicate ID fails before rendering", () => {

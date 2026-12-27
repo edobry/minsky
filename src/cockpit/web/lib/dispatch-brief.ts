@@ -91,7 +91,7 @@ export interface DispatchBriefParts {
   body: string;
   /** Generated sections, in the order they appeared. */
   sections: { heading: string; content: string }[];
-  /** The mt#2292 dispatch stamp, when the prompt carries one. */
+  /** The `Agent` call that dispatched this, when known. */
   stamp?: { parentAgentSessionId: string; parentToolUseId: string };
   /** Assignment facts for the header (mt#4354). */
   facts: DispatchBriefFacts;
@@ -115,9 +115,16 @@ function foldedHeadingOf(line: string): string | null {
  * section, so nothing is dropped. A prompt with no recognized headings returns
  * all of it as `body` with an empty `sections` — which is also what an
  * unstamped, unwatermarked turn produces, so this is safe to call on anything.
+ *
+ * `launch` is the stored launch the server put on the turn (mt#5792). It wins over a stamp in
+ * the prompt, which can name a refused call; the stamp serves workers whose launch is not
+ * stored.
  */
-export function splitDispatchBrief(text: string): DispatchBriefParts {
-  const stamp = parseDispatchStamp(text) ?? undefined;
+export function splitDispatchBrief(
+  text: string,
+  launch?: DispatchBriefParts["stamp"]
+): DispatchBriefParts {
+  const stamp = launch ?? parseDispatchStamp(text) ?? undefined;
   const lines = stripPromptMarkers(text).split("\n");
 
   const bodyLines: string[] = [];

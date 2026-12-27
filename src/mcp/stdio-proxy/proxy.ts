@@ -129,6 +129,8 @@ export interface ProxyOptions {
    * mapping lookup and keeps the spawn-time env value as the only source.
    */
   harnessPid?: number | null;
+  /** Start the replacement child and await readiness after a restart tool call. */
+  spawnForRestart?: () => Promise<void>;
 }
 
 /**
@@ -347,7 +349,10 @@ export class MinskyStdioProxy {
     return this.disconnectTracker;
   }
 
+  private readonly spawnForRestart: () => Promise<void>;
+
   constructor(options: ProxyOptions = {}) {
+    this.spawnForRestart = options.spawnForRestart ?? (() => this.spawnChild());
     // mt#4475. `childCommand` and `childArgs` cannot be defaulted independently
     // any more: when we derive the executable from this process, the entry
     // script has to travel WITH it as the first argument, so a caller that
@@ -864,7 +869,7 @@ export class MinskyStdioProxy {
    * `JSON.parse` succeeds regardless of the upstream line-ending style.
    * Per-frame size protection is out of scope for this transform.
    */
-  private createInboundTransform(): Transform {
+  createInboundTransform(): Transform {
     const proxy = this;
     let inBuffer = "";
 
@@ -1111,7 +1116,7 @@ export class MinskyStdioProxy {
     // response below; the client therefore sees notification-then-response,
     // not response-then-notification with a race window in between.
     // Replaces the prior blanket 300ms wait.
-    await this.spawnChild();
+    await this.spawnForRestart();
 
     // Send the tool-call response back to Claude Code.
     // Append the operator nudge (mt#2031): Claude Code's deferred-tools cache

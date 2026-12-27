@@ -1,8 +1,7 @@
 # Skill Surfaces
 
-Minsky has two distinct skill-related directories. They are NOT integrated and
-serve different purposes. This doc names each so future agents don't conflate
-them.
+Edit Minsky skills in `.minsky/skills/`. In this repository, `minsky compile`
+renders them for both Claude Code and Codex. Each client discovers its own copy.
 
 ## `.minsky/skills/` — Minsky-authored skills (canonical)
 
@@ -12,15 +11,11 @@ Source of truth for skills authored as part of Minsky itself. Authoring is
 [original TypeScript-first ADR](https://www.notion.so/348937f03cb4811eb4bedb7057217dd3)): a skill source under `.minsky/skills/<name>/`
 may be EITHER a TypeScript module (`defineSkill()` in `skill.ts`, type-safe) OR a
 markdown source — **canonicity comes from the `.minsky/` location, not the file
-format**. Sources compile to harness-specific output under `.claude/skills/`,
-`.cursor/rules/`, etc. via `bun run minsky compile`. (The compile
+format**. Sources compile to harness-specific output under `.claude/skills/`
+and `.agents/skills/` via `bun run minsky compile`. (The compile
 pipeline reads markdown sources — `.minsky/skills/<name>/SKILL.md` — as well as
 `skill.ts`; a directory with BOTH is reported as an ambiguous canonical source
 and skipped with a warning. Both authoring formats are in active use.)
-
-These skills participate in the Minsky compile pipeline and are loaded by
-agents through harness-native discovery (Claude Code's `.claude/skills/`
-auto-load, Cursor's `.cursor/rules/` auto-load, etc.).
 
 The directory listing is the source of truth for which skills exist — run `ls
 .minsky/skills/`, or read each skill's frontmatter `description` for its trigger
@@ -77,7 +72,39 @@ authorship and break refetch-update). The unified handling of vendored skills
 across the compile pipeline + third-party installer is owned by the RFC that unifies the compile
 pipeline and the third-party skill installer. See ADR-015 for the carve-out.
 
-## `.agents/skills/` — retired third-party install destination
+## Codex project skills in `.agents/skills/`
+
+[Codex discovers skills](https://developers.openai.com/codex/skills/) in
+`.agents/skills/` from its working directory up to the repository root.
+Git ignores these copies. A fresh clone contributes no skills from this
+directory until you compile. Codex still scans other applicable project
+directories, `$HOME/.agents/skills`, `/etc/codex/skills` and its bundled
+system skills. It does not automatically substitute `.claude/skills/`.
+You can open a tracked `.claude/skills/<name>/SKILL.md` directly.
+
+Run `minsky compile` in a fresh checkout
+to populate them and again after changing a source. The repository declares
+`codex-skills` in its compile target list. The target shares the renderer for
+`.claude/skills/`, so both outputs for a Minsky skill have the same contents.
+The commit hook checks tracked skills even in a fresh clone. It skips the
+ignored Codex target only while both the output and recovery directories
+are absent and Git lists no tracked files there. An explicit freshness
+check still reports missing outputs.
+
+Keep unrelated skills in place. If the compiler reports a file it cannot
+replace, check who owns it. Do not delete the directory to clear a conflict.
+The Codex target skips symbolic links in an output path, even with
+`--overwrite`, so a linked installation keeps its own files.
+
+In a project that declares this target, the compiler keeps a recovery copy
+of each generated entry under `.agents/.minsky-skills/<name>.md`, outside
+skill discovery. When a source disappears, `minsky compile --check` flags
+the old entry and `minsky compile` removes its `SKILL.md` only if it still
+matches the verified copy. The copy retains the original text below its
+checksum line. Edited entries, older entries without a copy, references
+and other files in the retired folder stay in place.
+
+### Earlier installer
 
 `.agents/skills/` was the destination directory for third-party skills
 installed by the `npx skills` tool ([vercel-labs/skills](https://github.com/vercel-labs/skills),
@@ -103,39 +130,74 @@ should require a concrete consumer that justifies the install-time cost.
 `.agents/` is kept in `.gitignore` as a defensive measure: if any tool or
 manual invocation populates the directory, it will not be committed.
 
-### Local cleanup after upgrading
-
-Developers who had the `npx skills` postinstall fire in their local checkout
-before it was removed will have a stale `.agents/skills/` tree under the repo
-root. The directory is gitignored, so it stays around indefinitely unless
-deleted. To clean up:
-
-```sh
-rm -rf .agents
-```
-
-This is a one-time cleanup; nothing in the repo will recreate `.agents/` after
-the postinstall hook is gone.
-
-### The one current consumer: the Codex eval trial
+### The Codex eval trial
 
 Codex looks for repository skills in `.agents/skills/`. So the Harbor eval's
 Codex Minsky arm (`evals/agent/client.py`) creates that directory inside each
 disposable trial checkout. It fills it with a copy of the compiled
 `.claude/skills/`, the same set the Claude arm gets. That copy lives only in the
-trial. The repository's own `.agents/` stays retired and ignored, nothing
-installs into it, and the eval does not read it. Run with Codex, outside the
-eval, this repository offers no `.agents/skills/` today.
+trial. It does not read the checkout's ignored `.agents/` directory. The
+trial can include vendored skills that have no Minsky source.
+
+## Skills in a project Minsky manages
+
+The rules `minsky init` installs tell an agent to run `/plan-task`,
+`/implement-task` and so on. `init` therefore installs those skills too: the
+ones the shipped rules name, and no others. The list is `SHIPPED_SKILLS` in
+`packages/domain/src/skills/shipped-skills.ts`. A test fails when a shipped rule
+names a skill that is not on it, and when an entry on it is named by no rule.
+
+What `init` does with them:
+
+- It writes each skill to the project's `.minsky/skills/<name>/` as markdown.
+  These are the project's own sources and are committed, like `.minsky/rules/`.
+  They are copies of this repository's compiled skills without the
+  generated-file banner. Half of the shipped skills are `skill.ts` sources here,
+  which another project could not load.
+- It compiles them for the harness the project runs under: `.claude/skills/`
+  for Claude Code (target `claude-skills`), `.agents/skills/` for Codex (target
+  `codex-skills`). Both targets come from one function and write the same
+  content. Under any other client the sources are written and `init` says that
+  nothing was compiled. Projects that omit `codex-skills` from their target
+  list can still run `minsky compile --target codex-skills` explicitly.
+- It records a hash of every installed file in `.minsky/shipped-skills.json`.
+
+Changing the set later:
+
+- **Leaving a skill out.** List it under `skills.disabled` in
+  `.minsky/config.yaml` and run `minsky init --overwrite`. The source and its
+  compiled copies are removed. A skill named by a rule that cannot be turned off
+  stays, and `init` says so. An edited file is never deleted: if any file of the
+  skill has your edits, all its files stay, the skill stays active, and every
+  `minsky init --overwrite` names the edited files until you delete them. The
+  run after that removes the rest and the compiled copies.
+- **A new Minsky version.** `minsky init --overwrite` replaces a file that
+  still has the recorded hash and leaves an edited one alone, naming it. A plain
+  `minsky init` on a project that is already set up stops early and changes
+  nothing, so the command to repeat is always `minsky init --overwrite`.
+- **Editing a skill.** Edit the file under `.minsky/skills/` and run `minsky
+compile --target claude-skills` (or `codex-skills`). Once `SKILL.md` differs
+  from what Minsky installed, the skill is the project's own and `init` writes
+  nothing in its folder: no update, and no reference file put back that you
+  deleted. The same holds for a skill of that name the project had before. An
+  edit to a reference file alone keeps that file and still updates the others.
+
+Not handled yet:
+
+- Skills are installed but no guard hooks are. The rules that name guards are
+  still guidance only in a managed project.
+- The shipped skills are written for this repository. They cite its tasks, its
+  hooks and its source paths in places where another project has none.
 
 ## Quick reference
 
-| Question                              | `.minsky/skills/`         | `.agents/skills/`                                             |
-| ------------------------------------- | ------------------------- | ------------------------------------------------------------- |
-| Canonical authoring location?         | Yes                       | No                                                            |
-| Compiled by `bun run minsky compile`? | Yes                       | No                                                            |
-| Checked into git?                     | Yes                       | No (gitignored)                                               |
-| Active?                               | Yes                       | No (retired)                                                  |
-| Read by any agent surface?            | Yes (via compiled output) | Only inside Codex eval trials, as a copy of `.claude/skills/` |
+| Question                              | `.minsky/skills/`         | `.agents/skills/`                         |
+| ------------------------------------- | ------------------------- | ----------------------------------------- |
+| Canonical authoring location?         | Yes                       | No                                        |
+| Compiled by `bun run minsky compile`? | Used as input             | Yes, for Minsky skills in this repository |
+| Checked into git?                     | Yes                       | No (gitignored)                           |
+| Active?                               | Yes                       | Yes                                       |
+| Read by any agent surface?            | Yes (via compiled output) | Codex, including staged evals             |
 
 ## Cross-references
 

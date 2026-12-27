@@ -123,8 +123,8 @@ const serviceParam = {
  * and it is where a post-merge verification spends most of its life.
  *
  * **This was never the shim's `REQUEST_TIMEOUT_MS`** (`src/mcp/shim/client.ts`),
- * which is an ABSOLUTE bound sized above the largest declared tool wait
- * (mt#4455). Which layer actually holds the idle clock was never confirmed —
+ * which was an ABSOLUTE bound then, sized above the largest declared tool wait
+ * (mt#4455), and limits silence since mt#5880. Which layer actually holds the idle clock was never confirmed —
  * see mt#1576 Occurrence 8, which says so explicitly — and the fix does not
  * depend on knowing: progress defeats the clock wherever it lives.
  *

@@ -276,9 +276,10 @@ sharedCommandRegistry.registerCommand({
   category: CommandCategory.FORGE,
   name: "check_runs_list",
   description:
-    "List check-runs for an arbitrary commit SHA. " +
-    "Exposes the existing ci.getChecksForRef capability at the MCP surface, " +
-    "complementing session.pr.checks (which requires a PR context).",
+    "List check-runs for an arbitrary commit SHA, plus its workflow runs that are unfinished " +
+    "or failed without a listed job showing it (named '<workflow> (workflow run)'). " +
+    "allPassed is false while a run is unfinished or failed, or when the runs or check-runs " +
+    "could not all be read. Complements session.pr.checks (which requires a PR context).",
   parameters: {
     sha: {
       schema: z.string().min(1),

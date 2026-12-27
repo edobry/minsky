@@ -26,15 +26,21 @@ import implementTaskSkill from "../../.minsky/skills/implement-task/skill.ts";
 
 const REPO_ROOT = join(import.meta.dir, "../..");
 
+// §9 lives in references/after-pr.md since mt#5923.
+const readSkillFile = (path: string) => readFileSync(join(REPO_ROOT, path), "utf8") as string;
+
 const SURFACES: Array<{ name: string; content: () => string }> = [
   {
     name: ".minsky/skills/implement-task/skill.ts (source)",
-    content: () => implementTaskSkill.content as string,
+    content: () =>
+      `${implementTaskSkill.content}\n${readSkillFile(".minsky/skills/implement-task/references/after-pr.md")}`,
   },
   {
     name: ".claude/skills/implement-task/SKILL.md (generated)",
     content: () =>
-      readFileSync(join(REPO_ROOT, ".claude/skills/implement-task/SKILL.md"), "utf8") as string,
+      `${readSkillFile(".claude/skills/implement-task/SKILL.md")}\n${readSkillFile(
+        ".claude/skills/implement-task/references/after-pr.md"
+      )}`,
   },
 ];
 

@@ -2,6 +2,13 @@
 # `FROM oven/bun` lines together (root, cockpit's two stages, this one).
 FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS base
 
+# `ps` tells whether the process that holds a review's marker still runs
+# (src/marker-holder.ts). The `claude` program is deliberately not here: this image is
+# public, and its license does not allow handing it on (src/claude-program.ts).
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends procps \
+  && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # Build context is the repo root (Railway service `source.rootDirectory: ""`),
@@ -38,6 +45,7 @@ COPY package.json bun.lock ./
 # this automatically and re-stages the result (mt#2621).
 COPY packages/domain/package.json ./packages/domain/package.json
 COPY packages/shared/package.json ./packages/shared/package.json
+COPY packages/tsgo/package.json ./packages/tsgo/package.json
 COPY services/cockpit/package.json ./services/cockpit/package.json
 COPY services/reviewer/package.json ./services/reviewer/package.json
 COPY services/site/package.json ./services/site/package.json
@@ -58,10 +66,16 @@ COPY packages/domain/tsconfig.json ./packages/domain/tsconfig.json
 COPY services/reviewer/src ./services/reviewer/src
 COPY services/reviewer/migrations ./services/reviewer/migrations
 COPY services/reviewer/tsconfig.json ./services/reviewer/tsconfig.json
+# In Minikube an init container applies the migrations with this (deploy/minikube/chart.ts).
+COPY services/reviewer/scripts/migrate.ts ./services/reviewer/scripts/migrate.ts
 
 # Railway provides PORT; we default to 3000 for local.
 ENV PORT=3000
 EXPOSE 3000
+
+# A container has no checkout, so the build says which commit it holds. /health reports it.
+ARG MINSKY_BUILD_COMMIT=""
+ENV MINSKY_BUILD_COMMIT=$MINSKY_BUILD_COMMIT
 
 # Bun runs TypeScript directly; no separate build step needed.
 CMD ["bun", "run", "services/reviewer/src/server.ts"]

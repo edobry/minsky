@@ -497,3 +497,102 @@ describe("assessProviderCapacity — observed plan evidence (mt#5623)", () => {
     expect(planOf(result)).toBeUndefined();
   });
 });
+
+describe("signed-in Codex app server", () => {
+  const quota = {
+    accountId: SESSION_UUID,
+    ordinaryUsageAllowed: true,
+    rateLimits: {
+      limitId: "codex",
+      planType: "promax",
+      primary: {
+        usedPercent: 23,
+        windowDurationMins: WEEK_MINUTES,
+        resetsAt: (T0 + HOUR) / SECOND,
+      },
+      secondary: {
+        usedPercent: 50,
+        windowDurationMins: SESSION_MINUTES,
+        resetsAt: (T0 + HOUR) / SECOND,
+      },
+      credits: { balance: RAW_IDENTITY },
+    },
+    rateLimitResetCredits: { availableCount: 2 },
+  };
+
+  function assess(result: unknown, caller = LOCAL_PLAIN) {
+    const { deps } = harness({ caller });
+    return assessProviderCapacity(
+      { provider: "openai" },
+      {
+        ...deps,
+        codexClient: {
+          read: async () => result,
+          readMeta: async () =>
+            JSON.stringify({
+              type: "session_meta",
+              payload: { id: SESSION_UUID, account_scoped: true, creator_account_id: SESSION_UUID },
+            }),
+          deadlineMs: SECOND,
+        },
+      }
+    );
+  }
+
+  test("a plain local caller sees both live windows, renewal and reset count without private fields", async () => {
+    const result = await assess(quota);
+    expect(result).toMatchObject({
+      kind: "assessment",
+      plan: { observed: "promax" },
+      freshness: { nextCheck: { kind: "on-demand" } },
+      availableResetCredits: 2,
+    });
+    if (result.kind !== "assessment") throw new Error("Expected assessment");
+    expect(result.observations).toHaveLength(2);
+    expect(result.observations).toContainEqual(
+      expect.objectContaining({
+        source: "codex-app-server",
+        usedPercent: 23,
+        resetAt: T0 + HOUR,
+      })
+    );
+    expect(JSON.stringify(result)).not.toContain(SESSION_UUID);
+    expect(JSON.stringify(result)).not.toContain(RAW_IDENTITY);
+  });
+
+  test("an absent client leaves capacity unknown without disclosing its diagnostic", async () => {
+    const { deps } = harness({ caller: LOCAL_PLAIN });
+    const result = await assessProviderCapacity(
+      { provider: "openai" },
+      {
+        ...deps,
+        codexClient: {
+          read: async () => {
+            throw new Error(RAW_IDENTITY);
+          },
+          readMeta: async () => "",
+          deadlineMs: SECOND,
+        },
+      }
+    );
+    expect(result).toMatchObject({ kind: "unknown", reason: "unavailable" });
+    expect(JSON.stringify(result)).not.toContain(RAW_IDENTITY);
+  });
+
+  test("a conversation must match the signed-in account", async () => {
+    expect((await assess(quota, LOCAL_CODEX)).kind).toBe("assessment");
+    expect(
+      await assess({ ...quota, accountId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" }, LOCAL_CODEX)
+    ).toMatchObject({ kind: "unknown", reason: IDENTITY_CONFLICT });
+  });
+
+  test("unreadable identity, denied usage and a partial window cannot supply capacity", async () => {
+    for (const invalid of [
+      { ...quota, accountId: null },
+      { ...quota, ordinaryUsageAllowed: false },
+      { ...quota, rateLimits: { ...quota.rateLimits, secondary: { usedPercent: 1 } } },
+      { ...quota, rateLimits: { ...quota.rateLimits, limitId: RAW_IDENTITY } },
+    ])
+      expect((await assess(invalid)).kind).toBe("unknown");
+  });
+});

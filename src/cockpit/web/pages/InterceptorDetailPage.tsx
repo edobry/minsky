@@ -76,11 +76,27 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
  * crashes on every invocation writes `allow` each time and looks clean here.
  * The canary is the only thing that answers "does it work".
  */
-function ActivitySection({ detail }: { detail: InterceptorDetailPayload | undefined }) {
+function ActivitySection({
+  detail,
+  failed,
+}: {
+  detail: InterceptorDetailPayload | undefined;
+  /** A request for `detail` has failed and none has succeeded yet. */
+  failed: boolean;
+}) {
   if (!detail) {
     return (
       <Field label="Health, cost, activity">
         <InterceptorHealthPending testId="interceptor-detail-health-pending" />
+        {failed && (
+          <p
+            className="m-0 mt-1 text-warn-amber"
+            role="status"
+            data-testid="interceptor-detail-figures-missing"
+          >
+            The request for them failed. Asking again.
+          </p>
+        )}
       </Field>
     );
   }
@@ -106,6 +122,19 @@ function ActivitySection({ detail }: { detail: InterceptorDetailPayload | undefi
 
   return (
     <>
+      {detail.snapshotComputedAt === null && (
+        <Field label="Missing figures">
+          <p
+            className="m-0 text-warn-amber"
+            role="status"
+            data-testid="interceptor-detail-figures-missing"
+          >
+            The summary some figures come from was not ready. Override counts, calibration and error
+            streaks are missing from this page, which does not mean there are none. Asking again.
+          </p>
+        </Field>
+      )}
+
       <Field label="Does it currently work?">
         <InterceptorStateChip state={state} />
         {detail.unknownToFireLog && (
@@ -412,12 +441,19 @@ function InstallProvenanceField({ entry }: { entry: InterceptorEntry }) {
  * The page keeps the breadcrumb and the width constraint; everything a reader
  * came for lives here.
  */
-export function InterceptorDetail({ name }: { name: string }) {
+export function InterceptorDetail({
+  name,
+  missingRetryMs,
+}: {
+  name: string;
+  /** How soon to ask again for missing figures; the hook's default when unset. */
+  missingRetryMs?: number;
+}) {
   const { data, isLoading, isError } = useInterceptors();
   // Fetched for the name in the URL, not gated on the catalog resolving it: a
   // name the catalog does not declare can still have fire-log activity, and
   // that divergence is a finding worth seeing rather than hiding.
-  const { data: detail } = useInterceptorDetail(name);
+  const { data: detail, errorUpdatedAt } = useInterceptorDetail(name, missingRetryMs);
 
   const entry = data?.entries.find((e) => e.guardName === name);
 
@@ -463,7 +499,7 @@ export function InterceptorDetail({ name }: { name: string }) {
           <dl className="m-0">
             {/* Health first: "does this still work" is why an operator opens a
                 detail page, and it was the question slice 1 had to decline. */}
-            <ActivitySection detail={detail} />
+            <ActivitySection detail={detail} failed={errorUpdatedAt > 0} />
 
             <Field label="Stratum">
               {entry.stratum ? (

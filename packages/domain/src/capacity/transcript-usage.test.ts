@@ -353,6 +353,31 @@ describe("weights", () => {
     expect(m && weighMessage(m)).toBeCloseTo(200, 10);
   });
 
+  const unsplit = (lines: string[]) =>
+    report([source(lines)]).weighting.cacheWriteWithoutLifetimeAssumedFiveMinute;
+  const lifetimes = (oneHour: number, fiveMinute: number) => ({
+    cache_creation: {
+      ephemeral_1h_input_tokens: oneHour,
+      ephemeral_5m_input_tokens: fiveMinute,
+    },
+  });
+
+  test("cache writes stated on no line are all counted, in either order", () => {
+    const partial = line({ write: 0 });
+    const final = line({ write: 100 });
+    expect(unsplit([partial, final])).toBe(100);
+    expect(unsplit([final, partial])).toBe(100);
+  });
+
+  test("a lifetime stated on one line of a message covers its other lines", () => {
+    const bare = line({ write: 100 });
+    const stated = line({ write: 100, extra: lifetimes(40, 60) });
+    expect(unsplit([bare, stated])).toBe(0);
+    expect(unsplit([stated, bare])).toBe(0);
+    // Only what the stated lifetimes do not cover stays assumed.
+    expect(unsplit([line({ write: 150 }), stated])).toBe(50);
+  });
+
   test("an unlisted model is left unweighted and reported", () => {
     const r = report([source([line({ model: "claude-unreleased-9" })])]);
     expect(r.totals.weighted).toBe(0);

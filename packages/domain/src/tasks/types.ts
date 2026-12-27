@@ -9,6 +9,15 @@ import type { GitServiceInterface } from "../git/types";
 import type { FsLike } from "../interfaces/fs-like";
 import type { ProjectScope } from "../project/scope";
 import type { TaskOrigin } from "../provenance/types";
+import type { TaskStatus } from "./taskConstants";
+import type { TaskKind } from "./workflows";
+
+/** Match the stored fields exactly, including an unset legacy status or unscoped project. */
+export interface TaskStatusSnapshot {
+  readonly status: TaskStatus | null;
+  readonly kind: TaskKind;
+  readonly projectId: string | null;
+}
 
 /**
  * What a status write actually did, as reported by the backend's own store (mt#4457).
@@ -152,6 +161,14 @@ export interface TaskBackend {
   getTask(id: string): Promise<Task | null>;
   getTaskStatus(id: string): Promise<string | undefined>;
   setTaskStatus(id: string, status: string): Promise<StatusWriteOutcome>;
+  /** Read the stored values without applying display defaults such as NULL → TODO. */
+  getTaskStatusSnapshot?(taskId: string): Promise<TaskStatusSnapshot | null>;
+  /** An atomic write. Zero affected rows means the task was missing or changed. */
+  setTaskStatusIfUnchanged?(
+    taskId: string,
+    expected: TaskStatusSnapshot,
+    status: TaskStatus
+  ): Promise<StatusWriteOutcome>;
   createTaskFromTitleAndSpec(
     title: string,
     spec: string,
@@ -164,9 +181,13 @@ export interface TaskBackend {
   // ---- Optional Methods ----
   // getTasks: batch-fetch multiple tasks by ID; backends that support it avoid N+1 queries
   getTasks?(ids: string[]): Promise<Task[]>;
+  // getTaskSpecTexts: the texts of several tasks in one read; an id without a text is absent
+  getTaskSpecTexts?(ids: string[]): Promise<Record<string, string>>;
   // getTaskMetadata/setTaskMetadata: rich metadata access; only database-backed backends implement it
   getTaskMetadata?(id: string): Promise<TaskMetadata | null>;
   setTaskMetadata?(id: string, metadata: TaskMetadata): Promise<void>;
+  // replaceTaskSpec: write a new text only if the stored one still is `expected`
+  replaceTaskSpec?(id: string, expected: string, next: string): Promise<{ replaced: boolean }>;
   // updateTags: replace all tags on a task; only tag-capable backends implement it
   updateTags?(id: string, tags: string[]): Promise<void>;
   // setTaskKind: set the workflow kind on a task; only database-backed backends implement it
@@ -177,6 +198,10 @@ export interface TaskBackend {
  * Task list filtering options
  */
 export interface TaskListOptions {
+  /** Exact case-insensitive matches. Empty selects nothing. Unsupported backends must reject. */
+  exactTitles?: readonly string[];
+  /** Inclusive lower bound. Keep tasks with unknown timestamps. */
+  updatedSince?: Date;
   status?: string;
   backend?: string;
   all?: boolean;

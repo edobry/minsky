@@ -18,6 +18,8 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { Writable } from "stream";
 import { AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer2";
+import { untilTrue } from "@minsky/shared/test-support/fake-clock";
+import { endStdioProxy } from "../test-support/end-stdio-proxy";
 import { MinskyStdioProxy } from "./proxy";
 import {
   PROXY_READY_PROBE_ID_PREFIX,
@@ -85,8 +87,7 @@ describe("memory-breach restart is not a crash (mt#4112)", () => {
       expect(proxy.currentChild).not.toBeNull();
       expect(proxy.currentChild?.pid).not.toBe(firstChild?.pid);
     } finally {
-      const survivor = proxy.currentChild;
-      if (survivor) await proxy.killChild(survivor);
+      await endStdioProxy(proxy);
     }
   }, 30_000);
 });
@@ -231,7 +232,6 @@ describe("outbound transform — probe-response interception (mt#2011)", () => {
     (proxy as unknown as { spawnCount: number; pendingProbe: unknown }).spawnCount = 2;
     (proxy as unknown as { pendingProbe: unknown }).pendingProbe = {
       id: probeId,
-      timeoutHandle: setTimeout(() => {}, 99_999),
       complete: (reason: "response" | "timeout") => {
         probeState.reason = reason;
         if (reason === "response") {
@@ -286,7 +286,6 @@ describe("outbound transform — probe-response interception (mt#2011)", () => {
     // arriving, or the child of a prior spawn responded after a respawn).
     (proxy as unknown as { pendingProbe: unknown }).pendingProbe = {
       id: `${PROXY_READY_PROBE_ID_PREFIX}1`,
-      timeoutHandle: setTimeout(() => {}, 99_999),
       complete: () => {
         throw new Error("complete must NOT be called when ids do not match");
       },
@@ -533,6 +532,12 @@ describe("unknown-cause instrumentation (mt#2830)", () => {
 describe("inbound transform — conversation-identity injection (mt#3285)", () => {
   const CONV_AGENT_ID = "com.anthropic.claude-code:conv:6c6fdc74-d1b5-424f-a854-6f875b977dd2";
 
+  /** How often the proxy of the present test was asked for a new child. It starts none. */
+  let childrenAskedFor = 0;
+  beforeEach(() => {
+    childrenAskedFor = 0;
+  });
+
   function makeInboundTransform(agentId: string | null): NodeJS.ReadWriteStream {
     // Explicit null/string via the ProxyOptions seam bypasses env resolution,
     // keeping the test hermetic regardless of the environment it runs in.
@@ -540,10 +545,11 @@ describe("inbound transform — conversation-identity injection (mt#3285)", () =
       childCommand: "bun",
       childArgs: ["--version"],
       conversationAgentId: agentId,
+      spawnForRestart: async () => {
+        childrenAskedFor += 1;
+      },
     });
-    return (
-      proxy as unknown as { createInboundTransform: () => NodeJS.ReadWriteStream }
-    ).createInboundTransform();
+    return proxy.createInboundTransform();
   }
 
   function readTransformOutput(t: NodeJS.ReadableStream): Promise<string> {
@@ -606,9 +612,8 @@ describe("inbound transform — conversation-identity injection (mt#3285)", () =
 
   test("still intercepts __proxy_restart_server locally (never forwarded, never stamped)", async () => {
     const transform = makeInboundTransform(CONV_AGENT_ID);
-    // handleProxyRestart will run against a proxy with no child; it kills
-    // nothing and respawns `bun --version`. We only assert the frame is not
-    // forwarded downstream — the restart flow itself is covered elsewhere.
+    // handleProxyRestart will run against a proxy with no child: it kills
+    // nothing and asks for a new one. The restart flow itself is covered elsewhere.
     const restartLine = JSON.stringify({
       jsonrpc: "2.0",
       id: 13,
@@ -621,6 +626,8 @@ describe("inbound transform — conversation-identity injection (mt#3285)", () =
     const output = await readTransformOutput(transform);
 
     expect(output).toBe("");
+    await untilTrue(() => childrenAskedFor > 0);
+    expect(childrenAskedFor).toBe(1);
   });
 
   test("preserves an already-declared agent_id instead of overwriting (mt#2292 forward-compat)", async () => {

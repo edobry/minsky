@@ -1,0 +1,1 @@
+ALTER TABLE "reviewer_inflight_reviews" ADD COLUMN "holder" jsonb;

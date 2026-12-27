@@ -117,11 +117,11 @@ function recommend(
   overrides: Partial<RecommendationRequest> = {},
   eligibility: Partial<EligibilityRequest> = {}
 ): Recommendation {
-  const result: RecommendationResult = buildRecommendation({
-    eligibility: eligibilityOf(eligibility),
-    demand: DEMAND,
-    ...overrides,
-  });
+  const request = { eligibility: eligibilityOf(eligibility), demand: DEMAND, ...overrides };
+  const result: RecommendationResult = buildRecommendation(request);
+  // Every case also holds when the reset-backed model is not among the options.
+  const absent = [{ account: "claude-a", model: "absent" }];
+  expect(buildRecommendation({ resetBacked: absent, ...request })).toEqual(result);
   if (result.kind !== "recommendation") throw new Error(`rejected: ${result.reason}`);
   return result;
 }
@@ -230,6 +230,122 @@ describe("buildRecommendation: ranking is not by percent alone", () => {
     ]);
     expect(r.options.map((o) => o.rank)).toEqual([1, 2, 3, 4]);
     expect(r.alternatives.map(idOf)).toEqual(r.options.slice(1).map(idOf));
+  });
+});
+
+describe("buildRecommendation: a reset-backed model (mt#5589)", () => {
+  const FABLE = "claude-a/fable";
+  const OPUS = "claude-a/opus";
+  const WEEK = "all/10080";
+  const FABLE_WEEK = "model:fable/10080";
+  const RESET_BACKED = "reset-backed" as const;
+  const claude = fromVerifiedAccount("claude-a", vA, ["opus", "fable", "sonnet"]);
+  const resetBacked = [{ account: "claude-a", model: "fable" }];
+  const demand = { "all/300": range(2, 4), [WEEK]: range(5, 5), [FABLE_WEEK]: range(10, 10) };
+  /** Faster than Fable's week can sustain, which alone makes a fitting Fable tight. */
+  const recentPace = { [`claude-a|${FABLE_WEEK}`]: 5 };
+
+  const used = (weekly: number, fable: number) =>
+    stateOf(
+      claudeFrame(
+        [
+          claudeReading({ limit: "session", usedPercent: 10, observedAt: T0 }),
+          claudeReading({ limit: "weekly", usedPercent: weekly, observedAt: T0 }),
+          claudeReading({ limit: "fable", usedPercent: fable, observedAt: T0 }),
+        ],
+        T0 + SECOND,
+        { account: bound(vA.accountRef) }
+      )
+    );
+  const ask = (
+    overrides: Partial<RecommendationRequest>,
+    eligibility: Partial<EligibilityRequest> = {}
+  ) =>
+    recommend(
+      { demand, recentPace, ...overrides },
+      { candidates: [claude], state: used(40, 30), ...eligibility }
+    );
+  const option = (r: Recommendation, id: string) => {
+    const found = r.options.find((o) => idOf(o) === id);
+    if (found === undefined) throw new Error(`no option ${id}`);
+    return found;
+  };
+  const withoutRank = (r: Recommendation) =>
+    r.options
+      .map(({ rank: _rank, resetBacked: _backed, reasons: _reasons, ...rest }) => rest)
+      .sort((a, b) => idOf(a).localeCompare(idOf(b)));
+
+  test("a tight Fable goes ahead of a fitting Opus, and is still called tight", () => {
+    const today = ask({});
+    expect(option(today, FABLE).fit).toBe("tight");
+    expect(option(today, OPUS).fit).toBe("fits");
+    expect(today.decision).toMatchObject({ kind: "assign", model: "opus" });
+
+    const backed = ask({ resetBacked });
+    expect(backed.decision).toEqual({ kind: "assign", account: "claude-a", model: "fable" });
+    const top = itemAt(backed.options, 0);
+    expect(top).toMatchObject({ fit: "tight", resetBacked: true, rank: 1 });
+    expect(top.reasons).toContain(RESET_BACKED);
+    expect(top.reasons).not.toContain("renews-sooner");
+    expect(backed.reasons).toContain(RESET_BACKED);
+  });
+
+  test("only the order and its reason change: fits, windows, headroom and confidence do not", () => {
+    for (const state of [used(40, 30), used(40, 97), used(97, 30)]) {
+      expect(withoutRank(ask({ resetBacked }, { state }))).toEqual(withoutRank(ask({}, { state })));
+    }
+  });
+
+  test("a job that exceeds Fable's week or the shared week is not helped by a reset", () => {
+    const fableFull = { state: used(40, 97) };
+    const r = ask({ resetBacked }, fableFull);
+    expect(r.decision).toMatchObject({ kind: "assign", model: "opus" });
+    expect(option(r, FABLE).fit).toBe("exceeds");
+    expect(r).toEqual(ask({}, fableFull));
+
+    const sharedFull = { state: used(97, 30) };
+    expect(ask({ resetBacked }, sharedFull)).toEqual(ask({}, sharedFull));
+    expect(ask({ resetBacked }, sharedFull).decision.kind).toBe("wait");
+  });
+
+  test("an option with missing demand stays unknown and keeps its place", () => {
+    const missing = { demand: { [WEEK]: range(5, 5) } };
+    expect(ask({ ...missing, resetBacked })).toEqual(ask(missing));
+  });
+
+  test("a pin stands, on another model or on the backed one", () => {
+    for (const model of ["opus", "fable"]) {
+      const pin = { pin: { account: "claude-a", model } };
+      expect(ask({ resetBacked }, pin)).toEqual(ask({}, pin));
+    }
+  });
+
+  test("the caller's own preference comes before a reset", () => {
+    const preferences = [{ model: "opus", expiresAt: AT + HOUR }];
+    const bothFit = ask({ resetBacked, recentPace: {} }, { preferences });
+    expect(bothFit.options.map(idOf).slice(0, 2)).toEqual([OPUS, FABLE]);
+
+    // Both tight: raising Fable to the fits must not carry it past the preferred Opus.
+    const bothTight = ask(
+      { resetBacked, recentPace: { ...recentPace, [`claude-a|${WEEK}`]: 5 } },
+      { preferences }
+    );
+    expect(option(bothTight, OPUS).fit).toBe("tight");
+    expect(bothTight.options.map(idOf).slice(0, 2)).toEqual([OPUS, FABLE]);
+  });
+
+  test("malformed and oversized lists are rejected", () => {
+    const eligibility = eligibilityOf();
+    for (const bad of [
+      [{ account: "claude-a" }],
+      [{ account: "Claude A", model: "fable" }],
+      Array.from({ length: 5 }, () => itemAt(resetBacked, 0)),
+    ]) {
+      expect(buildRecommendation({ eligibility, resetBacked: bad as never })).toEqual({
+        kind: "rejected",
+        reason: "invalid-request",
+      });
+    }
   });
 });
 
@@ -446,6 +562,51 @@ describe("buildRecommendation: pace", () => {
     expect(a?.reasons).toContain("recent-pace-above-sustainable");
     expect(a?.binding?.pace.recentVsSustainable).toBe("above");
     expect(idOf(itemAt(r.options, 0))).toBe("claude-b/opus");
+  });
+
+  describe("recentPaceFrom after a counter fall (mt#6215)", () => {
+    const point = (minutes: number, usedPercent: number, resetAt = CLAUDE_WEEKLY_RESET) => ({
+      observedAt: T0 + minutes * MINUTE,
+      usedPercent,
+      resetAt,
+    });
+    // A reset can lower the meter without moving its renewal. A low first reading can
+    // hide the same fall inside a positive end-to-end change.
+    const after = Array.from({ length: 12 }, (_, i) => point(i * 10, i));
+    const now = T0 + 110 * MINUTE;
+
+    test("measures twelve readings since a fall even when the renewal is unchanged", () => {
+      expect(recentPaceFrom([...after, point(-10, 85)], now)).toBeCloseTo(6);
+    });
+
+    test("does not dilute the new pace with an older low reading", () => {
+      expect(recentPaceFrom([point(-20, 4), point(-10, 85), ...after], now)).toBeCloseTo(6);
+    });
+
+    test("does not join two runs with the same renewal across a different one", () => {
+      const intervening = point(-10, 0, CLAUDE_WEEKLY_RESET + 1);
+      expect(recentPaceFrom([point(-20, 0), intervening, ...after], now)).toBeCloseTo(6);
+    });
+
+    test("splits at one point, even when only a short span remains after the latest fall", () => {
+      const rows = [point(0, 3), point(10, 9), point(20, 8)];
+      expect(recentPaceFrom([...rows, point(21, 9)], now)).toBeNull();
+      expect(recentPaceFrom([...rows, point(30, 9)], now)).toBeCloseTo(6);
+    });
+
+    test("uses a longer minimum span only when the caller asks for one", () => {
+      const rows = [point(0, 3), point(2, 4)];
+      const minimum = 30 * MINUTE;
+      expect(recentPaceFrom(rows, now)).toBeCloseTo(30);
+      expect(recentPaceFrom(rows, now, undefined, minimum)).toBeNull();
+      expect(recentPaceFrom([...rows, point(30, 6)], now, undefined, minimum)).toBe(6);
+    });
+
+    test("keeps small corrections but never reports a negative pace", () => {
+      const rows = [point(0, 5), point(10, 4.5)];
+      expect(recentPaceFrom(rows, now)).toBeNull();
+      expect(recentPaceFrom([...rows, point(20, 6)], now)).toBeCloseTo(3);
+    });
   });
 
   test("recentPaceFrom needs two readings of one window over a real span", () => {

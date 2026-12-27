@@ -57,6 +57,7 @@ COPY package.json bun.lock ./
 # this automatically and re-stages the result (mt#2621).
 COPY packages/domain/package.json ./packages/domain/package.json
 COPY packages/shared/package.json ./packages/shared/package.json
+COPY packages/tsgo/package.json ./packages/tsgo/package.json
 COPY services/cockpit/package.json ./services/cockpit/package.json
 COPY services/reviewer/package.json ./services/reviewer/package.json
 COPY services/site/package.json ./services/site/package.json
@@ -194,6 +195,12 @@ RUN bun scripts/verify-bundle-portability.ts
 # resolved outside `/app`. mt#1787's bundle-boot-smoke CI gate now catches
 # any future regression of this exact class at PR time before merge.
 RUN mkdir -p dist/storage/migrations && cp -r packages/domain/src/storage/migrations/pg dist/storage/migrations/pg
+# Postgres' parser, which the migrate command reads migration files with. Same reason, same way.
+RUN cp node_modules/libpg-query/wasm/libpg-query.wasm dist/storage/libpg-query.wasm
+
+# A container has no checkout, so the build says which commit it holds. /health reports it.
+ARG MINSKY_BUILD_COMMIT=""
+ENV MINSKY_BUILD_COMMIT=$MINSKY_BUILD_COMMIT
 
 # Default: start MCP over HTTP with auth required. The MINSKY_MCP_AUTH_TOKEN
 # env var must be set for this to succeed. $PORT expands at container start

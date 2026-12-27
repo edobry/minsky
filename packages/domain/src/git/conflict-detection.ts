@@ -2,19 +2,25 @@
  * Conflict Detection Service
  *
  * Thin orchestrator that delegates to focused sub-modules for conflict detection,
- * analysis, resolution strategies, merge simulation, and rebase prediction.
+ * analysis, resolution strategies and merge simulation.
  */
 import { injectable } from "tsyringe";
-import { execAsync as defaultExecAsync, safeShellQuote } from "@minsky/shared/exec";
+import {
+  classifyExecFailure,
+  execAsync as defaultExecAsync,
+  safeShellQuote,
+} from "@minsky/shared/exec";
 import { log as defaultLog } from "@minsky/shared/logger";
 import { gitFetchWithTimeout as defaultGitFetchWithTimeout } from "../utils/git-exec";
-import { predictRebaseConflictsImpl } from "./rebase-conflict-prediction";
 import { generateAdvancedResolutionStrategiesImpl } from "./advanced-resolution-strategies";
+import { readUnmergedFiles } from "./unmerged-files";
 import { simulateMergeImpl } from "./merge-simulation";
 import {
   analyzeConflictSeverity,
   autoResolveDeleteConflicts,
+  checkIgnoredMergePaths,
   generateRecoveryCommands,
+  type WithMergeIndex,
 } from "./conflict-analysis-operations";
 import {
   generateResolutionStrategies,
@@ -28,10 +34,10 @@ import {
   ConflictPrediction,
   ConflictFile,
   BranchSwitchWarning,
-  RebaseConflictPrediction,
   AdvancedResolutionStrategy,
   BranchDivergenceAnalysis,
   EnhancedMergeResult,
+  SmartUpdateOptions,
   SmartUpdateResult,
   ConflictType,
   ConflictSeverity,
@@ -42,6 +48,7 @@ import {
  */
 export interface ConflictDetectionDeps {
   execAsync: typeof defaultExecAsync;
+  withMergeIndex?: WithMergeIndex;
   gitFetchWithTimeout: typeof defaultGitFetchWithTimeout;
   log: {
     debug: (message: string, context?: Record<string, unknown>) => void;
@@ -62,12 +69,25 @@ export type {
   ConflictPrediction,
   BranchDivergenceAnalysis,
   EnhancedMergeResult,
+  SmartUpdateOptions,
   SmartUpdateResult,
   AdvancedResolutionStrategy,
   ConflictFile,
-  RebaseConflictPrediction,
-  ConflictingCommit,
 } from "./conflict-detection-types";
+
+/**
+ * Fetch the named branch before either preview or merge. Fetching the whole remote
+ * can leave a deleted branch's tracking ref behind when pruning is disabled.
+ */
+export async function fetchUpdateBase(
+  workdir: string,
+  baseBranch: string,
+  fetchBranch: typeof defaultGitFetchWithTimeout = defaultGitFetchWithTimeout
+): Promise<string> {
+  // An unqualified fetch can succeed on a same-name tag and leave a stale branch.
+  await fetchBranch("origin", `refs/heads/${baseBranch}`, { workdir });
+  return `refs/remotes/origin/${baseBranch}`;
+}
 
 @injectable()
 export class ConflictDetectionService {
@@ -127,10 +147,7 @@ export class ConflictDetectionService {
     repoPath: string,
     sessionBranch: string,
     baseBranch: string,
-    options?: {
-      skipIfAlreadyMerged?: boolean;
-      autoResolveConflicts?: boolean;
-    },
+    options?: SmartUpdateOptions,
     deps?: ConflictDetectionDeps
   ): Promise<SmartUpdateResult> {
     const service = new ConflictDetectionService(deps);
@@ -146,18 +163,6 @@ export class ConflictDetectionService {
   ): Promise<BranchSwitchWarning> {
     const service = new ConflictDetectionService();
     return service.checkBranchSwitchConflicts(repoPath, targetBranch);
-  }
-
-  /**
-   * Predict conflicts for a rebase operation
-   */
-  static async predictRebaseConflicts(
-    repoPath: string,
-    baseBranch: string,
-    featureBranch: string
-  ): Promise<RebaseConflictPrediction> {
-    const service = new ConflictDetectionService();
-    return service.predictRebaseConflicts(repoPath, baseBranch, featureBranch);
   }
 
   /**
@@ -257,6 +262,45 @@ export class ConflictDetectionService {
     return analyzeBranchDivergenceImpl(repoPath, sessionBranch, baseBranch, this.deps);
   }
 
+  /** Check the same environment and index as the merge, including caller overrides. */
+  private async requireCleanMergeTarget(
+    repoPath: string,
+    sourceBranch: string,
+    env?: Record<string, string>
+  ): Promise<void> {
+    const { execAsync: run } = this.deps;
+    const options = { cwd: repoPath, env: { ...process.env, ...env }, timeout: 30_000 };
+    const { stdout } = await run(
+      "git status --porcelain -z --untracked-files=all --ignore-submodules=none",
+      options
+    );
+    if (stdout !== "") {
+      throw new Error(
+        "Automatic deletion resolution requires a clean index and working tree. Commit or stash your changes first."
+      );
+    }
+    await checkIgnoredMergePaths(sourceBranch, run, options);
+  }
+
+  /** Protect ignored files independently of the predicted conflict type. */
+  private async runMerge(
+    repoPath: string,
+    sourceBranch: string,
+    options: {
+      autoResolve?: boolean;
+      fastForwardOnly?: boolean;
+      env?: Record<string, string>;
+    }
+  ): Promise<void> {
+    const { autoResolve, fastForwardOnly, env } = options;
+    const protect = autoResolve ? "--no-overwrite-ignore " : "";
+    const mode = fastForwardOnly ? "--ff-only " : "-- ";
+    const merge = `git -C ${safeShellQuote(repoPath)} merge`;
+    const command = `${merge} ${protect}${mode}${safeShellQuote(sourceBranch)}`;
+    if (env) await this.deps.execAsync(command, { env: { ...process.env, ...env } });
+    else await this.deps.execAsync(command);
+  }
+
   async mergeWithConflictPrevention(
     repoPath: string,
     sourceBranch: string,
@@ -265,6 +309,7 @@ export class ConflictDetectionService {
       skipConflictCheck?: boolean;
       autoResolveDeleteConflicts?: boolean;
       dryRun?: boolean;
+      env?: Record<string, string>;
     }
   ): Promise<EnhancedMergeResult> {
     this.deps.log.debug("Enhanced merge with conflict prevention", {
@@ -290,26 +335,26 @@ export class ConflictDetectionService {
             prediction,
           };
         }
-
-        // Auto-resolve delete conflicts if requested
-        if (
-          prediction.hasConflicts &&
-          prediction.conflictType === ConflictType.DELETE_MODIFY &&
-          options?.autoResolveDeleteConflicts
-        ) {
-          await autoResolveDeleteConflicts(repoPath, prediction.affectedFiles);
-        }
       }
 
-      // Step 2: Perform actual merge if not dry run
+      // Prediction uses a disposable worktree. Never stage its paths here.
       if (!options?.dryRun) {
+        const resolveDeletes =
+          options?.autoResolveDeleteConflicts &&
+          prediction?.hasConflicts &&
+          prediction.conflictType === ConflictType.DELETE_MODIFY;
+        if (options?.autoResolveDeleteConflicts) {
+          await this.requireCleanMergeTarget(repoPath, sourceBranch, options.env);
+        }
         const qRepoPath = safeShellQuote(repoPath);
         const beforeHashResult = await this.deps.execAsync(`git -C ${qRepoPath} rev-parse HEAD`);
         const beforeHash = beforeHashResult?.stdout?.toString().trim() || "";
 
         try {
-          // mt#1829: sourceBranch is operator/PR-controlled; quote it.
-          await this.deps.execAsync(`git -C ${qRepoPath} merge ${safeShellQuote(sourceBranch)}`);
+          await this.runMerge(repoPath, sourceBranch, {
+            autoResolve: options?.autoResolveDeleteConflicts,
+            env: options?.env,
+          });
 
           const afterHashResult = await this.deps.execAsync(`git -C ${qRepoPath} rev-parse HEAD`);
           const afterHash = afterHashResult?.stdout?.toString().trim() || "";
@@ -322,42 +367,35 @@ export class ConflictDetectionService {
             prediction,
           };
         } catch (mergeError) {
-          // Check for conflicts by parsing the full set of conflict status codes.
-          // porcelain v1 can quote paths with spaces (surrounding double-quotes)
-          // and uses "old -> new" notation for renames. We strip quotes and take
-          // the destination path for renames so callers get a clean file list.
-          const statusResult = await this.deps.execAsync(`git -C ${qRepoPath} status --porcelain`);
-          const status = String(statusResult?.stdout || "");
-
-          // Collect the list of conflicted file paths from git status output.
-          // This is the authoritative source — hasConflicts is derived from it
-          // rather than being computed separately so both stay in sync.
-          const conflictedFiles = status
-            .split("\n")
-            .filter((line) => /^(UU|AA|DD|AU|UA|DU|UD) /.test(line))
-            .map((line) => {
-              // Slice off the two-char XY code plus the space separator
-              let rawPath = line.slice(3).trim();
-              // Strip surrounding double-quotes added by git for paths with spaces
-              if (rawPath.startsWith('"') && rawPath.endsWith('"')) {
-                rawPath = rawPath.slice(1, -1);
-              }
-              // For renames ("old -> new"), take the destination path
-              const renameSep = rawPath.indexOf(" -> ");
-              if (renameSep !== -1) {
-                rawPath = rawPath.slice(renameSep + 4).trim();
-                // Strip quotes on the destination side too
-                if (rawPath.startsWith('"') && rawPath.endsWith('"')) {
-                  rawPath = rawPath.slice(1, -1);
-                }
-              }
-              return rawPath;
-            })
-            .filter(Boolean);
-
-          const hasConflicts = conflictedFiles.length > 0;
-
-          if (hasConflicts) {
+          let files: ConflictFile[];
+          try {
+            files = await readUnmergedFiles(this.deps.execAsync, {
+              cwd: repoPath,
+              env: { ...process.env, ...options?.env },
+            });
+          } catch (statusError) {
+            this.deps.log.warn("Cannot inspect unmerged paths", { statusError, repoPath });
+            throw mergeError;
+          }
+          const conflictedFiles = files.map((file) => file.path);
+          if (conflictedFiles.length > 0) {
+            const failure = classifyExecFailure(mergeError);
+            if (
+              resolveDeletes &&
+              prediction &&
+              failure.kind === "exit" &&
+              failure.exitCode === 1 &&
+              !failure.signal &&
+              (await autoResolveDeleteConflicts(
+                repoPath,
+                prediction.affectedFiles,
+                this.deps.execAsync,
+                options?.env,
+                this.deps.withMergeIndex
+              ))
+            ) {
+              return { workdir: repoPath, merged: true, conflicts: false, prediction };
+            }
             // Leave the merge in progress so conflict markers remain in the
             // working tree. Agents can resolve them via session_edit_file /
             // session_search_replace and then commit.
@@ -400,10 +438,7 @@ export class ConflictDetectionService {
     repoPath: string,
     sessionBranch: string,
     baseBranch: string,
-    options?: {
-      skipIfAlreadyMerged?: boolean;
-      autoResolveConflicts?: boolean;
-    }
+    options?: SmartUpdateOptions
   ): Promise<SmartUpdateResult> {
     this.deps.log.debug("Smart session update", {
       repoPath,
@@ -417,16 +452,21 @@ export class ConflictDetectionService {
       // we analyze divergence. Without this, smartSessionUpdate silently no-ops
       // when origin/baseBranch is stale — the divergence analysis reads the
       // old ref, concludes "no update needed", and exits without merging. (mt#990)
-      await this.deps.gitFetchWithTimeout("origin", baseBranch, { workdir: repoPath });
-
-      // Analyze branch divergence against origin/baseBranch (remote tracking branch)
-      const remoteBranch = `origin/${baseBranch}`;
+      const ref = await fetchUpdateBase(repoPath, baseBranch, this.deps.gitFetchWithTimeout);
+      // Pin the qualified ref once. A concurrent fetch cannot change the merge after
+      // prediction or change which tree the workspace publication gate protects.
+      const revision = safeShellQuote(`${ref}^{commit}`);
+      const { stdout } = await this.deps.execAsync(
+        `git -C ${safeShellQuote(repoPath)} rev-parse --verify --end-of-options ${revision}`
+      );
+      const remoteBranch = stdout.trim();
+      const source = { workdir: repoPath, integrationCommit: remoteBranch };
       const divergence = await this.analyzeBranchDivergence(repoPath, sessionBranch, remoteBranch);
 
       // Check if we should skip update
       if (options?.skipIfAlreadyMerged && divergence.sessionChangesInBase) {
         return {
-          workdir: repoPath,
+          ...source,
           updated: false,
           skipped: true,
           reason: "Session changes already in base branch",
@@ -441,7 +481,7 @@ export class ConflictDetectionService {
       // how a session that WAS behind could be silently skipped.
       if (divergence.divergenceType === "unknown") {
         return {
-          workdir: repoPath,
+          ...source,
           updated: false,
           skipped: true,
           reason:
@@ -453,7 +493,7 @@ export class ConflictDetectionService {
       // If no update needed
       if (divergence.divergenceType === "none" || divergence.divergenceType === "ahead") {
         return {
-          workdir: repoPath,
+          ...source,
           updated: false,
           skipped: true,
           reason: "No update needed - session is current or ahead",
@@ -463,15 +503,14 @@ export class ConflictDetectionService {
 
       // Perform update based on divergence analysis
       if (divergence.recommendedAction === "fast_forward") {
-        // Base branch already fetched above; just fast-forward merge.
-        // mt#1829: remoteBranch is operator-controlled (e.g., "origin/main"
-        // but can be operator-passed); quote per mt#1742 pattern.
-        await this.deps.execAsync(
-          `git -C ${safeShellQuote(repoPath)} merge --ff-only ${safeShellQuote(remoteBranch)}`
-        );
+        await this.runMerge(repoPath, remoteBranch, {
+          autoResolve: options?.autoResolveConflicts,
+          fastForwardOnly: true,
+          env: options?.env,
+        });
 
         return {
-          workdir: repoPath,
+          ...source,
           updated: true,
           skipped: false,
           reason: "Fast-forward update completed",
@@ -483,11 +522,15 @@ export class ConflictDetectionService {
           repoPath,
           remoteBranch,
           sessionBranch,
-          { autoResolveDeleteConflicts: options?.autoResolveConflicts }
+          {
+            skipConflictCheck: options?.skipConflictCheck,
+            autoResolveDeleteConflicts: options?.autoResolveConflicts,
+            env: options?.env,
+          }
         );
 
         return {
-          workdir: repoPath,
+          ...source,
           updated: mergeResult.merged,
           skipped: false,
           reason: mergeResult.conflicts
@@ -514,14 +557,6 @@ export class ConflictDetectionService {
     targetBranch: string
   ): Promise<BranchSwitchWarning> {
     return checkBranchSwitchConflictsImpl(repoPath, targetBranch, this.deps);
-  }
-
-  async predictRebaseConflicts(
-    repoPath: string,
-    baseBranch: string,
-    featureBranch: string
-  ): Promise<RebaseConflictPrediction> {
-    return predictRebaseConflictsImpl(repoPath, baseBranch, featureBranch);
   }
 
   async generateAdvancedResolutionStrategies(

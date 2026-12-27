@@ -99,6 +99,9 @@ export interface TaskServiceInterface {
   getTask(taskId: string): Promise<Task | null>;
   getTaskStatus(taskId: string): Promise<string | undefined>;
   setTaskStatus(taskId: string, status: string): Promise<StatusWriteOutcome>;
+  getTaskStatusSnapshot?: TaskBackendInterface["getTaskStatusSnapshot"];
+  /** Refuse if the routed backend cannot check the expected row in the write itself. */
+  setTaskStatusIfUnchanged?: TaskBackendInterface["setTaskStatusIfUnchanged"];
   createTaskFromTitleAndSpec(
     title: string,
     spec: string,
@@ -107,10 +110,22 @@ export interface TaskServiceInterface {
   deleteTask(taskId: string, options?: DeleteTaskOptions): Promise<boolean>;
   getTasks(ids: string[]): Promise<Task[]>;
   getTaskSpecContent(taskId: string, section?: string): Promise<TaskSpecContentResult>;
+  /**
+   * The texts of several tasks by id, in one read. An id without a text is
+   * absent from the answer. Optional: a caller falls back to
+   * `getTaskSpecContent` per task where a service does not have it.
+   */
+  getTaskSpecTexts?(taskIds: string[]): Promise<Record<string, string>>;
   getWorkspacePath(): string;
   getBackendForTask?(taskId: string): Promise<string>;
   listBackends?(): Pick<TaskBackendInterface, "name" | "prefix">[];
   updateTask?(taskId: string, updates: Partial<Task>): Promise<Task>;
+  /**
+   * Replace a task's text only if it still is `expected`. `replaced: false`
+   * means somebody else changed it in between and nothing was written. Used by
+   * `spec-write-gate.ts`, so that the text it compared is the text it replaces.
+   */
+  replaceTaskSpec?(taskId: string, expected: string, next: string): Promise<{ replaced: boolean }>;
   setDefaultBackend?(backendName: string): void;
 }
 

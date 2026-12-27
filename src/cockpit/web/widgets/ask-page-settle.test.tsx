@@ -22,9 +22,15 @@ const ASK_ID = "0a1b2c3d-0000-0000-0000-000000000000";
 const PENDING_ASK = {
   id: ASK_ID,
   kind: "coordination.notify",
-  state: "routed",
+  // The state and target the resolve route accepts an answer for.
+  state: "suspended",
+  routingTarget: "operator",
   title: "Settle-convention fixture ask",
   question: "Does the settle convention close the tab?",
+  options: [
+    { label: "Close the tab", value: "close" },
+    { label: "Keep the tab", value: "keep" },
+  ],
   requestor: "test-agent",
   createdAt: "2026-06-10T12:00:00.000Z",
   windowMissedCount: 0,
@@ -69,7 +75,7 @@ describe("AskPage settle convention (mt#2410)", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url.includes(`/api/asks/${ASK_ID}/defer`)) {
+      if (url.endsWith(`/api/asks/${ASK_ID}/resolve`) && init?.method === "POST") {
         return new Response("{}", { status: 200 });
       }
       /** Per-id deeplink resolution path (mt#2669). */
@@ -88,7 +94,9 @@ describe("AskPage settle convention (mt#2410)", () => {
     cleanup();
   });
 
-  test("deferring an ask closes its tab and lands on /asks", async () => {
+  // Updating test expectation (mt#6158): the settle used to be driven by Defer,
+  // which is gone. An answer is what consumes an ask, so it drives it now.
+  test("answering an ask closes its tab and lands on /asks", async () => {
     renderAskRoute();
 
     // Detail loaded; the ask's entity tab opened on visit (the short id
@@ -96,7 +104,8 @@ describe("AskPage settle convention (mt#2410)", () => {
     await waitFor(() => expect(screen.getByText("Settle-convention fixture ask")).toBeDefined());
     expect(screen.getAllByText("0a1b2c3d…").length).toBeGreaterThanOrEqual(1);
 
-    fireEvent.click(screen.getByText("Defer"));
+    fireEvent.click(screen.getByRole("radio", { name: /Close the tab/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Send: / }));
 
     // Settle: single navigation to /asks, ask tab removed from the strip.
     await waitFor(() => {

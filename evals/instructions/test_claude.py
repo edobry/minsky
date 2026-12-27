@@ -1,5 +1,6 @@
 """The Claude load comparison, over event logs in the recorded hook payload shape. No model call."""
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -338,6 +339,232 @@ class FreshResults(unittest.TestCase):
                 self.assertEqual(cl.main(), 0)
             saved = json.loads(out.read_text())
         self.assertEqual((saved['model_runs'], saved['startup'], saved['runs']), (1, [row], []))
+
+
+def hooked(events, rows):
+    for index, row in enumerate(rows):
+        (Path(events)/f'event.{index}').write_text(json.dumps(row))
+
+
+class Runs(unittest.TestCase):
+    """`run_case` and `run_startup` with the client process replaced."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+        self.home = self.base/'home'
+        self.checkouts = {name: self.base/name for name in ('main', 'workspace')}
+        for checkout in self.checkouts.values():
+            checkout.mkdir()
+            (checkout/'a.sql').write_text('select 1;\n')
+            (checkout/'CLAUDE.md').write_text('x')
+
+    def run_tool(self, tool, label, client=None):
+        events = self.base/label
+        events.mkdir()
+        main = self.checkouts['main']
+
+        def process(args, **kwargs):
+            call = dict(hook_event_name='PostToolUse', tool_name='Read',
+                        tool_input=dict(file_path=str(main/'a.sql')))
+            hooked(events, [start(), loaded(main/'CLAUDE.md'), call])
+            if client:
+                client()
+            return subprocess.CompletedProcess(args, 0, stdout=b'{}')
+
+        with mock.patch.object(cl.sp, 'run', side_effect=process):
+            return cl.run_case(f'tool-{tool}', 'a.sql', self.checkouts, {}, events, 'haiku',
+                               self.home, tool)
+
+    def test_an_earlier_run_does_not_give_a_later_one_its_effect(self):
+        main = self.checkouts['main']
+
+        def sed():
+            path = main/'a.sql'
+            path.write_text(path.read_text().replace(cl.OLD_MARK, cl.NEW_MARK))
+
+        def write():
+            (main/'9999_measure_probe.sql').write_text('-- measure')
+
+        for first, second, change in (('bash-sed', 'bash-sed', sed), ('Write', 'Edit-new', write)):
+            with self.subTest(second=second):
+                self.assertTrue(self.run_tool(first, f'{second}-first', change)['effect'])
+                self.assertFalse(self.run_tool(second, f'{second}-second')['effect'])
+                self.assertEqual((main/'a.sql').read_text(), 'select 1;\n')
+                self.assertFalse((main/'9999_measure_probe.sql').exists())
+
+    def test_a_timeout_or_unreadable_output_is_stored_as_aborted(self):
+        def timeout():
+            raise subprocess.TimeoutExpired('claude', 100)
+
+        def unreadable():
+            raise json.JSONDecodeError('bad', '', 0)
+
+        for label, client, error in (('timeout', timeout, 'TimeoutExpired'),
+                                     ('unreadable', unreadable, 'JSONDecodeError')):
+            with self.subTest(label):
+                row = self.run_tool('Read', label, client)
+                self.assertEqual((row['status'], row['client_error']), ('aborted', error))
+                for key in ('expected', 'observed', 'missing', 'unexpected', 'effect'):
+                    self.assertNotIn(key, row)
+                entry = cl.repeat_entry(dict(loads=[]), row, 'haiku')
+                self.assertIsNone(entry['difference'])
+
+    def test_files_cut_off_by_the_kill_still_give_an_aborted_row(self):
+        for label, cut in (('empty', b''), ('truncated', b'{"hook_event_name":'),
+                           ('mid-character', b'{"a": "\xe2')):
+            with self.subTest(label):
+                def client():
+                    (self.base/label/'event.9').write_bytes(cut)
+                    raise subprocess.TimeoutExpired('claude', 100)
+
+                self.assertEqual(self.run_tool('Read', label, client)['status'], 'aborted')
+
+    def test_an_aborted_startup_run_survives_cut_off_files(self):
+        checkout, events = self.checkouts['main'], self.base/'startup'
+        events.mkdir()
+        folder = self.home/'.claude/projects'/re.sub(r'[^A-Za-z0-9]', '-', str(checkout))
+
+        def process(args, **kwargs):
+            folder.mkdir(parents=True)
+            transcript = folder/'t.jsonl'
+            transcript.write_bytes(b'{}\n{"type": "\xe2')
+            hooked(events, [dict(start(), transcript_path=str(transcript))])
+            (events/'event.9').write_bytes(b'')
+            raise subprocess.TimeoutExpired('claude', 100)
+
+        with mock.patch.object(cl.sp, 'run', side_effect=process):
+            row = cl.run_startup('generated', checkout, events, 'haiku', self.home)
+        self.assertEqual((row['status'], row['reason']),
+                         ('aborted', 'client error TimeoutExpired'))
+        self.assertNotIn('first_request_input_tokens', row)
+        self.assertFalse(folder.exists())
+
+    def test_a_client_error_at_startup_leaves_no_project_folder(self):
+        checkout = self.checkouts['main']
+        folder = self.home/'.claude/projects'/re.sub(r'[^A-Za-z0-9]', '-', str(checkout))
+        reply = json.dumps(dict(is_error=True, api_error_status=429, result='limit')).encode()
+        for label, hooks_ran in (('hooks', True), ('no-hooks', False)):
+            with self.subTest(label):
+                events = self.base/label
+                events.mkdir()
+
+                def process(args, **kwargs):
+                    folder.mkdir(parents=True, exist_ok=True)
+                    transcript = folder/'t.jsonl'
+                    transcript.write_text('{}\n')
+                    if hooks_ran:
+                        hooked(events, [dict(start(), transcript_path=str(transcript))])
+                    return subprocess.CompletedProcess(args, 1, stdout=reply)
+
+                with mock.patch.object(cl.sp, 'run', side_effect=process):
+                    with self.assertRaises(SystemExit):
+                        cl.run_startup('generated', checkout, events, 'haiku', self.home)
+                self.assertFalse(folder.exists())
+                self.assertTrue((self.home/'.claude/projects').is_dir())
+
+
+class Repeat(unittest.TestCase):
+    def repeat(self, mode, stored):
+        header = dict(revision='abc', client='abc', model='haiku', flags=cl.FLAGS,
+                      scoped_rules={})
+        run = mock.Mock(return_value=dict(case='x', target='x', status='verified', loads=[],
+                                          run={}))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)/'results.json'
+            out.write_text(json.dumps(dict(header, model_runs=1, runs=stored)))
+            if stored:
+                run.return_value.update(case=stored[0]['case'], target=stored[0]['target'])
+            argv = ['claude.py', *mode, '--repeat', '--out', str(out)]
+            with mock.patch.object(sys, 'argv', argv), \
+                    mock.patch.object(cl.sp, 'check_output', return_value=b'abc\n'), \
+                    mock.patch.object(cl, 'export'), \
+                    mock.patch.object(cl, 'scoped_rules', return_value={}), \
+                    mock.patch.object(cl, 'run_case', run), \
+                    mock.patch('builtins.print'):
+                try:
+                    cl.main()
+                except SystemExit as exc:
+                    return str(exc), run.call_count
+        return None, run.call_count
+
+    def test_a_missing_row_fails_before_any_model_run(self):
+        row = dict(case='checkout', target=cl.TARGETS['test'], status='verified', loads=[])
+        for mode, stored in ((['--tool', 'Write'], []),
+                             # the second planned row is missing: the first must not run either
+                             (['--case', 'checkout'], [row]),
+                             (['--case', 'checkout', '--target', 'test'],
+                              [dict(row, status='aborted')])):
+            with self.subTest(mode=mode):
+                error, runs = self.repeat(mode, stored)
+                self.assertIn('no stored row', error or '')
+                self.assertEqual(runs, 0)
+
+    def test_a_stored_row_is_found_under_the_name_the_run_gives_its_target(self):
+        probe = str(Path(cl.TARGETS['migration']).with_name('9999_measure_probe.sql'))
+        row = dict(case='tool-Write', target=probe, status='verified', loads=[])
+        self.assertEqual(self.repeat(['--tool', 'Write'], [row]), (None, 1))
+
+
+class Stored(unittest.TestCase):
+    good = dict(case='checkout', target='a', status='verified')
+    lost = dict(case='checkout', target='a', status='aborted', reason='client error X',
+                client_error='X', run={}, loads=[])
+
+    def test_an_aborted_run_does_not_replace_a_finished_row(self):
+        previous = dict(model_runs=1, runs=[self.good])
+        merged = cl.merge(previous, {}, [self.lost])
+        self.assertEqual((merged['runs'], merged['aborted'], merged['model_runs']),
+                         ([self.good], [self.lost], 2))
+        # With nothing finished to protect, it is the row; a finished one then replaces it.
+        only = cl.merge(dict(model_runs=0, runs=[]), {}, [self.lost])
+        self.assertEqual(only['runs'], [self.lost])
+        self.assertEqual(cl.merge(only, {}, [self.good])['runs'], [self.good])
+
+    def test_an_aborted_startup_run_does_not_replace_a_finished_row(self):
+        good = dict(variant='generated', status='measured')
+        lost = dict(variant='generated', status='aborted', reason='client error X')
+        header = dict(revision='abc', client='abc', model='haiku', flags=cl.FLAGS,
+                      scoped_rules={})
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)/'results.json'
+            out.write_text(json.dumps(dict(header, model_runs=1, runs=[], startup=[good])))
+            argv = ['claude.py', '--startup', '--variant', 'generated', '--out', str(out)]
+            with mock.patch.object(sys, 'argv', argv), \
+                    mock.patch.object(cl.sp, 'check_output', return_value=b'abc\n'), \
+                    mock.patch.object(cl, 'export'), \
+                    mock.patch.object(cl, 'scoped_rules', return_value={}), \
+                    mock.patch.object(cl, 'run_startup', return_value=lost), \
+                    mock.patch('builtins.print'):
+                cl.main()
+            saved = json.loads(out.read_text())
+        self.assertEqual((saved['startup'], saved['aborted'], saved['model_runs']),
+                         ([good], [lost], 2))
+
+    def test_an_aborted_repeat_keeps_its_reason(self):
+        entry = cl.repeat_entry(dict(loads=[]), self.lost, 'haiku')
+        self.assertEqual((entry['reason'], entry['client_error']), ('client error X', 'X'))
+
+    def test_the_same_value_twice_is_refused_before_any_run(self):
+        for flags in (['--tool', 'Read', '--tool', 'Read'],
+                      ['--case', 'checkout', '--case', 'checkout'],
+                      ['--case', 'checkout', '--target', 'test', '--target', 'test'],
+                      ['--startup', '--variant', 'empty', '--variant', 'empty']):
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as tmp:
+                argv = ['claude.py', *flags, '--out', str(Path(tmp)/'new.json')]
+                with mock.patch.object(sys, 'argv', argv), \
+                        mock.patch.object(cl.sp, 'check_output', return_value=b'abc\n'), \
+                        mock.patch.object(cl, 'export'), \
+                        mock.patch.object(cl, 'scoped_rules', return_value={}), \
+                        mock.patch.object(cl, 'run_case') as run_case, \
+                        mock.patch.object(cl, 'run_startup') as run_startup, \
+                        mock.patch('builtins.print'):
+                    run_case.return_value = dict(case='c', target='t', status='verified')
+                    run_startup.return_value = dict(variant='empty', status='measured')
+                    with self.assertRaisesRegex(SystemExit, 'twice'):
+                        cl.main()
+                self.assertEqual((run_case.call_count, run_startup.call_count), (0, 0))
 
 
 class Globs(unittest.TestCase):

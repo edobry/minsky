@@ -10,6 +10,8 @@ import { CapacitySourceError } from "./collector";
 import {
   MAX_TAIL_BYTES,
   createClaudeConfigReader,
+  createClaudeNoticeReader,
+  createClaudePlanReader,
   createCodexSessionReader,
   latestRateLimitLine,
   parseRolloutName,
@@ -120,6 +122,29 @@ describe("createCodexSessionReader", () => {
 });
 
 describe("latestRateLimitLine", () => {
+  test("selects one specific observation for plan evidence without guessing from a later line", async () => {
+    const at = 1_800_000_000_000;
+    function line(timestamp: number, plan = "promax") {
+      const event = JSON.parse(rateLine(4));
+      event.timestamp = new Date(timestamp).toISOString();
+      event.payload.rate_limits.plan_type = plan;
+      return JSON.stringify(event);
+    }
+    const dated = line(at);
+    const newer = line(at + 1000);
+    const chunk = [meta, dated, newer, ""].join("\n");
+    const reader = createCodexSessionReader({
+      fs: fakeFs(sessionTree(chunk)),
+      sessionsRoot: ROOT,
+      rateLimitAt: at,
+    });
+    expect(await reader.readLatestRateLimitLine(SESSION_ID, signal)).toBe(dated);
+    expect(latestRateLimitLine(chunk, true)).toBe(newer);
+    expect(latestRateLimitLine(chunk, true, at + 1)).toBeNull();
+    expect(latestRateLimitLine([dated, dated, ""].join("\n"), true, at)).toBeNull();
+    expect(latestRateLimitLine([dated, line(at + 1, "plus"), ""].join("\n"), true, at)).toBeNull();
+    expect(latestRateLimitLine([dated, ""].join("\n"), false, at)).toBeNull();
+  });
   test("takes the last complete rate-limit line and skips a partial trailing write", () => {
     const chunk = `${rateLine(1)}\n${rateLine(2)}\n${nullLimits}\n${rateLine(3).slice(0, 30)}`;
     expect(latestRateLimitLine(chunk, true)).toBe(rateLine(2));
@@ -284,6 +309,76 @@ describe("createClaudeConfigReader — selective scan", () => {
   });
 });
 
+describe("createClaudeNoticeReader — separate bounded scan (mt#5799)", () => {
+  const options = (text: string, maxBytes?: number) => ({
+    configPath: CONFIG,
+    fs: fakeFs({ dirs: {}, files: { [CONFIG]: text } }),
+    ...(maxBytes === undefined ? {} : { maxBytes }),
+  });
+  const read = (text: string, maxBytes?: number) =>
+    createClaudeNoticeReader(options(text, maxBytes)).read(signal);
+  const file = (features: string, rest = "") =>
+    `{${rest}"cachedGrowthBookFeatures":{${features}},"cachedGrowthBookFeaturesAt":1797955200000}`;
+  const LIST = '"tengu_rate_limit_promo_notices":[{"bar":"seven_day","text":"2x usage"}]';
+  const found = { cachedAt: 1797955200000, texts: ["2x usage"], dated: [] };
+
+  test("skips credentials, other features and decoration without decoding them", async () => {
+    // Each skipped value carries an escape JSON.parse would reject, so a decode would throw.
+    const entry =
+      '"code_name":{"from":"2026-12-21T19:00:00Z","to":"2027-01-04T00:00:00Z","label":"2x",' +
+      '"notice":"2x usage","grantId":"\\q","header":{"light":["\\q"]}}';
+    const text = file(
+      `"flag":"\\q","other":{"k":"\\q"},${LIST},${entry}`,
+      '"primaryApiKey":"\\q-never-decoded","oauthAccount":{"accountUuid":"\\u12zz"},'
+    );
+    expect(await read(text)).toEqual({
+      ...found,
+      dated: [
+        {
+          from: Date.parse("2026-12-21T19:00:00Z"),
+          to: Date.parse("2027-01-04T00:00:00Z"),
+          maxFactor: 2,
+        },
+      ],
+    });
+  });
+
+  test("an empty notice list, or no cache at all, reads as null", async () => {
+    expect(await read(file('"tengu_rate_limit_promo_notices":[]'))).toBeNull();
+    expect(await read("{}")).toBeNull();
+  });
+
+  test("refuses duplicate, unbalanced and unreadable parts with a code and no source text", async () => {
+    const bad = [
+      file(`${LIST},${LIST}`),
+      file(LIST).replace("{", `{"cachedGrowthBookFeatures":{},`),
+      file('"tengu_rate_limit_promo_notices":[private}'),
+      file('"tengu_rate_limit_promo_notices":[private]'),
+      `${file(LIST)} trailing`,
+      "[]",
+    ];
+    for (const text of bad) {
+      await expect(read(text)).rejects.toMatchObject({ code: "malformed", message: "malformed" });
+    }
+  });
+
+  test("a file over the size cap is refused, exactly like the usage reading", async () => {
+    const text = file(LIST);
+    expect(await read(text, text.length)).toEqual(found);
+    await expect(read(text, text.length - 1)).rejects.toMatchObject({ code: "too-large" });
+  });
+
+  test("a missing file and an expired deadline are failures, not an empty notice", async () => {
+    const missing = createClaudeNoticeReader({
+      configPath: CONFIG,
+      fs: fakeFs({ dirs: {}, files: {} }),
+    });
+    await expect(missing.read(signal)).rejects.toMatchObject({ code: "unavailable" });
+    const late = createClaudeNoticeReader(options(file(LIST))).read(AbortSignal.abort());
+    await expect(late).rejects.toMatchObject({ code: "unavailable" });
+  });
+});
+
 const CONT_A = "019b3a1c-1111-7000-8000-00000000aaaa";
 const CONT_B = "019b3a1c-2222-7000-8000-00000000bbbb";
 const DAY19 = `${ROOT}/2026/12/19`;
@@ -381,6 +476,63 @@ async function sampled(
     if (step.done) return paths;
   }
 }
+
+describe("createClaudePlanReader — the plan name and its age only (mt#5961)", () => {
+  const read = (text: string, maxBytes?: number) =>
+    createClaudePlanReader({
+      configPath: CONFIG,
+      fs: fakeFs({ dirs: {}, files: { [CONFIG]: text } }),
+      ...(maxBytes === undefined ? {} : { maxBytes }),
+    }).read(signal);
+  const account = (fields: string) => `{"oauthAccount":{${fields}}}`;
+  const ID = '"accountUuid":"uuid-1"';
+
+  test("returns the plan name and the profile time, and decodes nothing else", async () => {
+    // Each skipped value carries an escape JSON.parse would reject, so a decode would throw.
+    // The account id carries one too: only its presence is looked at.
+    const text = [
+      '{"primaryApiKey":"\\q-never-decoded","oauthAccount":{"emailAddress":"\\u12zz",',
+      '"accountUuid":"\\q-id","planDisplayName":"Ultra","profileFetchedAt":1797900000000},',
+      '"projects":{"/x":["\\q"]}}',
+    ].join("");
+    expect(await read(text)).toEqual({
+      signedIn: true,
+      planName: "Ultra",
+      profileAt: 1797900000000,
+    });
+  });
+
+  test("says that nobody is signed in when there is no account id", async () => {
+    const nobody = { signedIn: false, planName: null, profileAt: null };
+    for (const text of ["{}", '{"oauthAccount":null}', account('"accountUuid":""')]) {
+      expect(await read(text)).toEqual(nobody);
+    }
+  });
+
+  test("a plan name or time of another type or length reads as absent", async () => {
+    const absent = { signedIn: true, planName: null, profileAt: null };
+    expect(await read(account(ID))).toEqual(absent);
+    const long = "x".repeat(200);
+    for (const rest of [
+      '"planDisplayName":7,"profileFetchedAt":"yesterday"',
+      `"planDisplayName":"${long}","profileFetchedAt":${"9".repeat(200)}`,
+    ]) {
+      expect(await read(account(`${ID},${rest}`))).toEqual(absent);
+    }
+  });
+
+  test("refuses duplicate, unbalanced and oversized files with a code and no source text", async () => {
+    const bad = [
+      '{"oauthAccount":{},"oauthAccount":{}}',
+      account(`${ID},"planDisplayName":"Max","planDisplayName":"Ultra"`),
+      '{"oauthAccount":{"accountUuid":"private"',
+    ];
+    for (const text of bad) {
+      await expect(read(text)).rejects.toMatchObject({ code: "malformed", message: "malformed" });
+    }
+    await expect(read(account(ID), 8)).rejects.toMatchObject({ code: "too-large" });
+  });
+});
 
 describe("recentRollouts - actual sampler selection", () => {
   const oldName = `rollout-2026-12-20T08-00-00-${SESSION_ID}.jsonl`;

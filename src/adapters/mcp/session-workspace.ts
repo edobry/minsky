@@ -12,13 +12,13 @@ import {
   FileReadSchema,
   FileWriteSchema,
   DirectoryListSchema,
+  OptionalDirectoryPathSchema,
   FileExistsSchema,
   FileDeleteSchema,
   DirectoryCreateSchema,
   GrepSearchSchema,
   FileReadParameters,
   FileWriteParameters,
-  DirectoryListParameters,
   FileExistsParameters,
   FileDeleteParameters,
   DirectoryCreateParameters,
@@ -26,6 +26,8 @@ import {
 } from "@minsky/domain/schemas";
 import { createSuccessResponse, createErrorResponse } from "@minsky/domain/schemas";
 import { createPathResolver } from "./session-files";
+import { scopedRuleMapper } from "./scoped-rule-answer";
+import type { ScopedRuleDelivery } from "@minsky/domain/session/scoped-rule-delivery";
 import { parseGitPorcelainV1 } from "../shared/git-porcelain";
 import type { DispatchRecoveryProbeGitStatus } from "@minsky/domain/session/dispatch-recovery-probe";
 
@@ -148,12 +150,26 @@ export function processFileContentWithLineRange(
  */
 export function registerSessionWorkspaceTools(
   commandMapper: CommandMapper,
-  container?: import("@minsky/domain/composition/types").AppContainerInterface
+  container?: import("@minsky/domain/composition/types").AppContainerInterface,
+  scopedRules?: () => ScopedRuleDelivery,
+  readDirectory?: (path: string) => Promise<readonly { name: string; isDirectory(): boolean }[]>
 ): void {
   const pathResolver = createPathResolver(container);
+  const listEntries =
+    readDirectory ??
+    (async (path: string) => {
+      await pathResolver.validatePathExists(path);
+      return readdir(path, { withFileTypes: true });
+    });
+  // mt#6159: read, write and search answers carry the matching path-scoped rules.
+  const mapper = scopedRuleMapper(
+    commandMapper,
+    (sessionId) => pathResolver.getSessionWorkspacePath(sessionId),
+    scopedRules
+  );
 
   // Session read file tool
-  commandMapper.addCommand({
+  mapper.addCommand({
     name: "session.read_file",
     description: "Read a file within a session workspace with optional line range support",
     parameters: FileReadSchema,
@@ -220,7 +236,7 @@ export function registerSessionWorkspaceTools(
   });
 
   // Session write file tool
-  commandMapper.addCommand({
+  mapper.addCommand({
     name: "session.write_file",
     description: "Write content to a file within a session workspace",
     parameters: FileWriteSchema,
@@ -291,17 +307,18 @@ export function registerSessionWorkspaceTools(
   });
 
   // Session list directory tool
-  commandMapper.addCommand({
+  mapper.addCommand({
     name: "session.list_directory",
     description: "List contents of a directory within a session workspace",
     parameters: DirectoryListSchema,
     handler: async (args): Promise<Record<string, unknown>> => {
-      const typedArgs = args as DirectoryListParameters;
+      const typedArgs = args as z.input<typeof DirectoryListSchema>;
+      let path = typedArgs.path;
       try {
-        const resolvedPath = await pathResolver.resolvePath(typedArgs.sessionId, typedArgs.path);
-        await pathResolver.validatePathExists(resolvedPath);
-
-        const entries = await readdir(resolvedPath, { withFileTypes: true });
+        // The command mapper passes raw arguments without applying schema defaults.
+        path = OptionalDirectoryPathSchema.parse(path);
+        const resolvedPath = await pathResolver.resolvePath(typedArgs.sessionId, path);
+        const entries = await listEntries(resolvedPath);
 
         const files: string[] = [];
         const directories: string[] = [];
@@ -326,14 +343,14 @@ export function registerSessionWorkspaceTools(
 
         log.debug("Session directory list successful", {
           session: typedArgs.sessionId,
-          path: typedArgs.path,
+          path,
           resolvedPath,
           fileCount: files.length,
           directoryCount: directories.length,
         });
 
         return createSuccessResponse({
-          path: typedArgs.path,
+          path,
           session: typedArgs.sessionId,
           resolvedPath: relativeResolvedPath,
           files: files.sort(),
@@ -344,12 +361,12 @@ export function registerSessionWorkspaceTools(
         const errorMessage = getErrorMessage(error);
         log.error("Session directory list failed", {
           session: typedArgs.sessionId,
-          path: typedArgs.path,
+          path,
           error: errorMessage,
         });
 
         return createErrorResponse(errorMessage, undefined, {
-          path: typedArgs.path,
+          path,
           session: typedArgs.sessionId,
         });
       }
@@ -357,7 +374,7 @@ export function registerSessionWorkspaceTools(
   });
 
   // Session file exists tool
-  commandMapper.addCommand({
+  mapper.addCommand({
     name: "session.file_exists",
     description: "Check if a file or directory exists within a session workspace",
     parameters: FileExistsSchema,
@@ -423,7 +440,7 @@ export function registerSessionWorkspaceTools(
   });
 
   // Session delete file tool
-  commandMapper.addCommand({
+  mapper.addCommand({
     name: "session.delete_file",
     description: "Delete a file within a session workspace",
     parameters: FileDeleteSchema,
@@ -478,7 +495,7 @@ export function registerSessionWorkspaceTools(
   });
 
   // Session create directory tool
-  commandMapper.addCommand({
+  mapper.addCommand({
     name: "session.create_directory",
     description: "Create a directory within a session workspace",
     parameters: DirectoryCreateSchema,
@@ -531,7 +548,7 @@ export function registerSessionWorkspaceTools(
   // `RG_SEARCH_TARGET` as its search path, NOT the absolute workspace path.
   // See `rgPathToAbsolute` for why — a relative `include_pattern` matched
   // nothing before this, silently.
-  commandMapper.addCommand({
+  mapper.addCommand({
     name: "session.grep_search",
     description: "Search for patterns in files within a session workspace using regex",
     parameters: GrepSearchSchema,
@@ -576,7 +593,9 @@ export function registerSessionWorkspaceTools(
         // Search `.` relative to the workspace, NOT the absolute workspace path
         // — this is what makes a repo-relative include/exclude glob match at
         // all (mt#3163; see rgPathToAbsolute).
-        rgArgs.push(typedArgs.query, RG_SEARCH_TARGET);
+        // `-e` makes the query the pattern even when it starts with a dash.
+        // Bare, `-uuu` was read as an option and `.` as the pattern (mt#6281).
+        rgArgs.push("-e", typedArgs.query, RG_SEARCH_TARGET);
 
         // Execute ripgrep
         const proc = Bun.spawn(["rg", ...rgArgs], {
@@ -721,7 +740,7 @@ export function registerSessionWorkspaceTools(
       .describe("Show staged changes (git diff --cached) instead of unstaged changes"),
   });
 
-  commandMapper.addCommand({
+  mapper.addCommand({
     name: "session.diff",
     description:
       "Show git diff output for a session workspace. Returns unstaged changes by default, or staged changes with staged=true.",
@@ -800,7 +819,7 @@ export function registerSessionWorkspaceTools(
       ),
   });
 
-  commandMapper.addCommand({
+  mapper.addCommand({
     name: "session.status",
     description:
       "Show git status for a session workspace. Returns modified, staged, and untracked files. " +

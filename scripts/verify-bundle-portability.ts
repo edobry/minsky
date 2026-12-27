@@ -85,6 +85,22 @@ const KNOWN_BAKED_PATHS: ReadonlyArray<{ pkg: string; disposition: string }> = [
       "occurrence; zero __dirname), a diagnostic string that names the module. Nothing is " +
       "resolved through it, so a wrong value cannot change behaviour. Ruled 2026-09-10, mt#5067.",
   },
+  {
+    pkg: "libpg-query/wasm",
+    disposition:
+      "ACCEPTED — not used when the build is whole. The package would read `libpg-query.wasm` " +
+      "through the baked path, but `packages/domain/src/persistence/migration-rule.ts` hands it " +
+      "the bytes from `storage/libpg-query.wasm` beside the bundle, which `scripts/build.ts` and " +
+      "the Dockerfile copy there. If that copy is missing and the baked path is wrong too, the " +
+      "parser does not load, every migration statement counts as unknown, and the migrate " +
+      "command asks for the operator's yes: the safe side. Ruled 2026-12-22, mt#6081.",
+  },
+  {
+    pkg: "libpg-query/wasm/libpg-query.js",
+    disposition:
+      "ACCEPTED — the same module and the same ruling as `libpg-query/wasm` above: its " +
+      "`__filename` serves the same lookup of `libpg-query.wasm`. Ruled 2026-12-22, mt#6081.",
+  },
 ];
 
 /**

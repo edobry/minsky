@@ -1,7 +1,7 @@
 # Efficient database queries — long version
 
 > The rule `.minsky/rules/efficient-database-queries.mdc` carries a short text, tested as it
-> stands. This page holds the earlier long version: the code examples, the trade-offs, the
+> stands: do not reword it without repeating the test. This page holds the earlier long version: the code examples, the trade-offs, the
 > review checklist and the measured cases.
 
 ## Why the rule is short and loads by file path
@@ -9,8 +9,63 @@
 The long version loaded only when an agent asked for it by name, which did not happen in
 ordinary work over two weeks. In a test of one request without the rule, the answer made one
 database query per row in 5 of 6 runs with Haiku, 1 of 6 with Sonnet and 0 of 6 with Opus.
-With the short text it was 0 of 6 with Haiku and 0 of 6 with Sonnet. The tested texts are in
-`evals/instructions/pilots/batch-owner-lookups/`.
+With the short text it was 0 of 6 with Haiku and 0 of 6 with Sonnet. That test, of reads only,
+is in `evals/instructions/pilots/batch-owner-lookups/`, with the text as it was then.
+
+## Why it speaks about repeated writes
+
+Three tables were rewritten on every ingest of a chat, although almost nothing in them had
+changed: 19.2 million updates for 327,000 rows, 14.5 million for 58,000 inserts and 340,000
+for 480 inserts. Each result was correct, so no test, lint rule or review noticed. The later
+code had copied the earlier code, which is why the rule says not to copy a neighbour.
+
+Tested on 2026-12-22 with a small project that repeats that situation: a good writer, a
+neighbour that writes row by row, and the request to fill another table "following the
+existing step". The two lint rules `custom/no-db-call-in-loop` and
+`custom/no-unguarded-bulk-upsert` judged the code, not a model.
+
+| Rule text in the project                     | One statement per row          | Upsert without a condition     |
+| -------------------------------------------- | ------------------------------ | ------------------------------ |
+| None                                         | Sonnet 11 of 12, Haiku 6 of 12 | Sonnet 12 of 12, Haiku 5 of 12 |
+| Before: reads only (1,125 characters)        | 0 of 6, 0 of 6                 | Sonnet 6 of 6, Haiku 2 of 6    |
+| Now: with repeated writes (1,923 characters) | 0 of 6, 0 of 6                 | 0 of 6, 0 of 6                 |
+
+An ordinary request, to correct the text of one row, gave a plain one-line update in 6 of 6
+runs. An earlier wording without the last sentence of the rule added a needless condition in
+4 of 6.
+
+**The test of repeated writes is not in the repository.** `batch-owner-lookups` does not
+contain it, and neither its request nor its checks can show a write fault. To repeat it, build
+it again: a small project with one writer that does it well and a neighbour that writes row by
+row, the request to fill another table "following the existing step", a record per run that the
+rule was loaded, both wordings to compare, and a verdict on each result.
+
+**What the numbers do not show.**
+
+- "Upsert without a condition" is the verdict of the lint rule, not a count of written rows. A
+  condition that is always true, or deleting and inserting everything again, would pass. To judge
+  the writes themselves, run the code twice with the same input and count the rows written.
+- One request in one small project, six runs in each cell of the last two rows. For 0 of 6 the
+  95% range is 0 to 39%.
+- The row "None" comes from a first batch in which the rule did not load. That batch was meant
+  to be the counted one and serves only as the comparison without a rule.
+
+## What the two lint rules do not see
+
+- They read one file. A query behind a service or a repository in another file is not seen, and
+  neither is a `while` loop or a function passed by name to `map`.
+- They go by names. A list counts as chunks when it is called `chunks`, `batches`, `pages`
+  or `slices`, or comes from a function such as `chunk()`, and a loop whose item is called
+  `batch`, `chunk`, `page` or `slice` counts as many rows per round. Other names are
+  taken as one item per round.
+- A statement in a callback of `filter`, `reduce`, `some` or `find` is not reported.
+- The upsert rule passes a whole upsert when any template in its `set` holds `+` or `||`,
+  because such a column changes the row every time. It does not look at the other columns.
+- The upsert rule follows one local call from a loop. Through a longer chain only the loop rule
+  reports.
+- A time of the run among the compared columns (`updatedAt`, `ingestedAt`) makes every row
+  differ, so `anyExcludedDiffers` skips nothing and the upsert rule still passes it. Leave
+  such columns out of the map and set them beside it.
 
 ## Core Principle
 

@@ -6,6 +6,10 @@
 import { CommandCategory, type CommandDefinition } from "../../command-registry";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import { sessionStartCallerDir } from "./session-start-caller-dir";
+import { peerActivityFor, peerSourcesFrom, type ResolvePeerSources } from "../tasks/peer-activity";
+import type { SessionService } from "@minsky/domain/session/session-service";
+import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
+import { directionsField } from "../tasks/direction-field";
 import type {
   PersistenceProvider,
   SqlCapablePersistenceProvider,
@@ -34,7 +38,7 @@ import {
   type ReadScopeSummary,
 } from "@minsky/domain/project/read-scope";
 import { isAllProjects } from "@minsky/domain/project/scope";
-import { resolveCallerActorId } from "@minsky/domain/agent-identity/index";
+import { emitSessionStartedEvent, workspaceActor } from "./workspace-events";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 export function createSessionListCommand(
@@ -220,53 +224,17 @@ export function createSessionGetCommand(
   };
 }
 
-/**
- * Emit a `session.started` system event (best-effort, informational — mt#2487).
- *
- * Mirrors `emitTaskStatusChangedEvent` (mt#2340): resolves the DB from the
- * SQL-capable persistence provider and skips silently when none is available
- * (e.g., CLI without a DB) — never fabricating a provider (no DI fallback).
- * Never throws — event emission must not affect the session-start outcome.
- *
- * `actor` (mt#5086) is the creating process's resolved agentId, or null when no
- * source names one. The row used to carry no actor at all, so
- * `warn-peer-task-activity` could only say "a session you may not have caused"
- * — and on 2026-09-10 a conversation read that as its own subagent's doing when
- * a different, principal-launched conversation had started the session (the
- * mt#5055 retraction). A null is written as null, never as a fabricated id: the
- * advisory says when it could not compare, rather than guessing.
- */
-async function emitSessionStartedEvent(
-  provider: PersistenceProvider | undefined,
-  payload: { sessionId: string; taskId?: string },
-  actor: string | null
-): Promise<void> {
-  try {
-    const sqlProvider = provider as SqlCapablePersistenceProvider | undefined;
-    if (!sqlProvider?.getDatabaseConnection) return;
-    const db = await sqlProvider.getDatabaseConnection();
-    if (!db) return;
-    const { DrizzleEventEmitter } = await import("@minsky/domain/events/emitter");
-    await new DrizzleEventEmitter(db).emit({
-      eventType: "session.started",
-      payload,
-      relatedTaskId: payload.taskId,
-      relatedSessionId: payload.sessionId,
-      // Present only when resolved: a null is left OFF the row (the emitter then
-      // persists `actor: null`), never coerced into a placeholder string.
-      ...(actor !== null ? { actor } : {}),
-    });
-  } catch (err: unknown) {
-    log.warn("session.started: event emission failed (best-effort, swallowed)", {
-      sessionId: payload.sessionId,
-      error: getLoggableErrorSummary(err),
-    });
-  }
-}
-
 export function createSessionStartCommand(
   getDeps: LazySessionDeps,
-  getPersistenceProvider?: () => PersistenceProvider | undefined
+  getPersistenceProvider?: () => PersistenceProvider | undefined,
+  getTaskGraphService?: () => TaskGraphService,
+  seams: {
+    peerSources?: ResolvePeerSources;
+    startSession?: (
+      deps: ConstructorParameters<typeof SessionService>[0],
+      args: Parameters<SessionService["start"]>[0]
+    ) => Promise<{ sessionId: string; taskId?: string }>;
+  } = {}
 ): CommandDefinition {
   return {
     id: "session.start",
@@ -282,6 +250,8 @@ export function createSessionStartCommand(
       }
 
       const { SessionService } = await import("@minsky/domain/session/session-service");
+      const startSession: NonNullable<typeof seams.startSession> =
+        seams.startSession ?? ((deps, args) => new SessionService(deps).start(args));
       const baseDeps = await getDeps();
 
       // ADR-021 / mt#2416: resolve the DB so session.start can stamp project_id
@@ -305,9 +275,8 @@ export function createSessionStartCommand(
       }
 
       const deps = resolvedDb ? { ...baseDeps, db: resolvedDb } : baseDeps;
-      const service = new SessionService(deps);
 
-      const session = await service.start({
+      const session = await startSession(deps, {
         sessionId: params.sessionId as string | undefined,
         task: params.task as string | undefined,
         description: params.description as string | undefined,
@@ -331,18 +300,44 @@ export function createSessionStartCommand(
       // The actor is the server-injected `callerActorId` over MCP (mt#5086 —
       // `CALLER_ACTOR_ID_TOOL_NAMES`), falling back to the harness env on the CLI
       // path; `resolveCallerActorId` returns null rather than inventing one.
+      const actor = workspaceActor(params.callerActorId, context?.interface);
       await emitSessionStartedEvent(
-        getPersistenceProvider?.(),
+        () => provider,
         {
           sessionId: session.sessionId,
           taskId: session.taskId,
         },
-        resolveCallerActorId(params.callerActorId as string | undefined)
+        actor
       );
+
+      // mt#6168: a workspace bound to a task shows the lines of the direction that task serves.
+      const directions = session.taskId
+        ? await directionsField(
+            session.taskId,
+            () => {
+              if (!getTaskGraphService) throw new Error("TaskGraphService not available");
+              return { taskService: deps.taskService, graph: getTaskGraphService() };
+            },
+            { conversation: params.callerActorId as string | undefined, when: "always" }
+          )
+        : undefined;
+
+      // mt#6189: claims and sessions of other actors on the task this session is bound to.
+      const peerActivity = session.taskId
+        ? await peerActivityFor({
+            taskId: session.taskId,
+            callerActorId: actor,
+            resolveSources: seams.peerSources ?? peerSourcesFrom(getPersistenceProvider),
+            sessionRecords: (taskId) => deps.sessionProvider.listSessions({ taskId }),
+            ownSessionId: session.sessionId,
+          })
+        : undefined;
 
       return {
         success: true,
         session,
+        ...(peerActivity && { peerActivity }),
+        ...(directions && { directions }),
         quiet: params.quiet,
         json: params.json,
       };

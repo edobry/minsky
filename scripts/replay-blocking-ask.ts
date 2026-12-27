@@ -36,7 +36,7 @@ class FixtureRepository extends FakeAskRepository {
 const repo = new FixtureRepository();
 const app = express();
 app.use(express.json());
-mountAskRoutes(app, { askRepoOverride: repo });
+mountAskRoutes(app, { askRepoOverride: repo, answeredVia: () => "cockpit-local" });
 const operator = app.listen(0, "127.0.0.1");
 await new Promise<void>((resolve) => operator.once("listening", resolve));
 const server = new MinskyMCPServer({

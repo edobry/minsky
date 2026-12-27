@@ -145,7 +145,9 @@ describe("advanceDetectedAsk", () => {
     expect(persisted?.routingTarget).toBe("peer");
   });
 
-  it("persists a policy-covered ask as closed with the citation response", async () => {
+  it("sends a stored approval ask to the operator even when policy text reads as a grant", async () => {
+    // Used to assert a policy close. No kind is eligible for one any more, so an
+    // ask stored before that change is routed like any other when it advances.
     await writeFile(
       join(tmpDir, "CLAUDE.md"),
       "## Approvals\n\nauto-approve formatter commits without asking.\n"
@@ -156,12 +158,12 @@ describe("advanceDetectedAsk", () => {
 
     const outcome = await advanceDetectedAsk(repo, ask, ROUTER_OPTS());
 
-    expect(outcome.kind).toBe("closed-by-policy");
+    expect(outcome.kind).toBe(OUTCOME_SUSPENDED_FOR_OPERATOR);
     const persisted = await repo.getById(ask.id);
-    expect(persisted?.state).toBe("closed");
-    expect(persisted?.routingTarget).toBe("policy");
-    expect(persisted?.response?.responder).toBe("policy");
-    expect(persisted?.closedAt).toBeDefined();
+    expect(persisted?.state).toBe("suspended");
+    expect(persisted?.routingTarget).toBe("operator");
+    expect(persisted?.response).toBeUndefined();
+    expect(persisted?.closedAt).toBeUndefined();
   });
 
   it("expires a detected ask older than maxAgeMs instead of routing it", async () => {

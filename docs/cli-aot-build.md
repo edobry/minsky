@@ -46,6 +46,12 @@ then needs a stack frame of about 1.6 MB, over the compiler's limit. Minifying o
 difference. Compiling the module graph from source keeps each module separate and avoids it.
 
 Compiling source means the AOT compiler type-checks it, and nothing in the build suppresses that.
+What it checks is everything the executable takes in, which includes hook sources and some of
+`scripts/lib/`: Bun resolves an import path assembled from constant parts, so those files are
+compiled in even where the source writes the path that way. `bun run check:native-types` reports
+those type errors in seconds without building, with the build's `--define` constants, and CI runs
+it on every pull request. It can be stricter than the build: an import that does not resolve fails
+the check, where the build may only warn. Bun's checker can reject code that `tsgo` accepts.
 
 ## External packages
 

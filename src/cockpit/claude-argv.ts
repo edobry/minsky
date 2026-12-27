@@ -11,6 +11,7 @@
  * @see ./claude-transport.ts — the transport that calls these
  */
 
+import { resolveDispatchModelArg } from "@minsky/domain/ai/dispatch-models";
 import { mcpConfigArgs } from "./driven-session-mcp-config";
 import type { PermissionMode } from "./driver-transport";
 
@@ -29,6 +30,10 @@ export function buildDrivenSessionArgs(
   model?: string,
   mcpConfig?: string | null
 ): string[] {
+  // mt#5990: a launcher may hand over a registry id ("sonnet") instead of a
+  // resolved name. Only a FRESH spawn resolves it — a resume passes the stored
+  // value as it is, so a chat keeps the model it was started with.
+  const modelName = model ? (resolveDispatchModelArg(model) ?? model) : undefined;
   return [
     "-p",
     "--input-format",
@@ -37,9 +42,9 @@ export function buildDrivenSessionArgs(
     "stream-json",
     "--verbose",
     "--include-partial-messages",
-    // mt#3040: principal-selected model (a resolved dispatch alias, e.g. "fable").
+    // mt#3040: principal-selected model (a full model name, see above).
     // Omitted → the genuine claude binary resolves its own default.
-    ...(model ? ["--model", model] : []),
+    ...(modelName ? ["--model", modelName] : []),
     // mt#3377: provision the minsky MCP server explicitly. Without this the
     // child resolves MCP servers against its cwd (a session workspace), which
     // carries none — see ./driven-session-mcp-config.ts.

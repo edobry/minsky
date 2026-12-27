@@ -1,0 +1,6 @@
+export interface StoredFile {
+  path: string;
+  size: number;
+  /** Two files with the same hash have the same content. */
+  hash: string;
+}

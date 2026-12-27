@@ -52,6 +52,44 @@ describe("configurationSchema — lenient top-level mode (mt#2161, replaces mt#1
   });
 });
 
+describe("configurationSchema — the packs key", () => {
+  const PACKS_KEY = "packs";
+
+  test("is a known top-level key, so the loader does not drop it", () => {
+    expect(KNOWN_TOP_LEVEL_KEYS.has(PACKS_KEY)).toBe(true);
+  });
+
+  test("keeps a list of names as written, also a name that is not a pack", () => {
+    const result = configurationSchema.safeParse({ packs: ["core", "made-up-pack"] });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.packs).toEqual(["core", "made-up-pack"]);
+  });
+
+  test("a configuration without the key has no packs value", () => {
+    const result = configurationSchema.safeParse({});
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.packs).toBeUndefined();
+  });
+
+  // The doctor reports a wrong value. A setting that nothing applies must not
+  // stop every command from loading the configuration.
+  test("a key left empty still loads, and the empty value is kept", () => {
+    const result = configurationSchema.safeParse({ packs: null });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.packs).toBeNull();
+  });
+
+  test("a single name in place of a list still loads, and the value is kept", () => {
+    const result = configurationSchema.safeParse({ packs: "core" });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.packs).toBe("core");
+  });
+});
+
 describe("configurationSchema — supabase slot (mt#1633)", () => {
   test("accepts supabase.accessToken as a string", () => {
     const result = configurationSchema.safeParse({

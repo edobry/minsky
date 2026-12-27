@@ -342,7 +342,7 @@ export function registerKnowledgeCommands(
       }
 
       try {
-        const queryVector = await embeddingFn(params.query);
+        const queryVector = await embeddingFn(params.query, "knowledge-search");
         const rawResults = await searchFn(queryVector, {
           limit,
           // mt#4944: `sourceName` is a JSONB member of `knowledge_embeddings.metadata`,

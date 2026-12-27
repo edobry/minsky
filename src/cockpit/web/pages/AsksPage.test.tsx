@@ -11,7 +11,8 @@
  * Run via: bun run test:components
  */
 import { jsonResponse } from "../test-utils/query-client";
-import { describe, test, expect, afterEach, mock } from "bun:test";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
+import { describe, test, expect, afterEach, beforeEach, mock } from "bun:test";
 import { render, cleanup, waitFor, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -21,6 +22,10 @@ import { ProjectProvider } from "../lib/project-context";
 import { MINSKY_PROJECT, PEEZOMBIE_PROJECT, stubProjectsRoute } from "../lib/test-support/projects";
 
 const originalFetch = global.fetch;
+
+/** The send control, which exists only once an option is chosen (mt#5804). */
+const sendButton = () => screen.getByRole("button", { name: /^Send: / });
+const querySendButton = () => screen.queryByRole("button", { name: /^Send: / });
 
 /**
  * The ask ROW's expand toggle, addressed by its aria-label.
@@ -34,6 +39,7 @@ const ROW_EXPAND_SELECTOR = 'button[aria-label^="Expand question"]';
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   global.fetch = originalFetch;
 });
 
@@ -237,6 +243,37 @@ describe("AsksPage resolved view (mt#4092)", () => {
     expect(askUrls.every((u) => !u.includes("state="))).toBe(true);
   });
 
+  for (const [answer, payload] of [
+    ["North", { option: "north" }],
+    ["The written reply.", { message: "The written reply." }],
+  ] as const) {
+    test(`resolved context is paired with the recorded answer: ${answer}`, async () => {
+      const note = "Only for the preview.";
+      const closed = terminalAsk({
+        id: "paired-answer",
+        title: "Which way?",
+        options:
+          "option" in payload
+            ? [
+                { label: "North", value: "north" },
+                { label: "South", value: "south" },
+              ]
+            : [],
+        response: { responder: "operator", payload, note },
+      });
+      renderAsksPageWithViews([], [closed]);
+      await screen.findByText("No pending asks");
+      switchTo("Resolved");
+      fireEvent.click(
+        await screen.findByRole("button", { name: `Expand question: ${closed.title}` })
+      );
+      const response = screen.getByRole("group", { name: "Recorded answer" });
+      expect(response.textContent).toContain(answer);
+      expect(response.textContent).toContain(note);
+      expect(response.textContent).not.toContain("South");
+    });
+  }
+
   test("a resolved row offers no actions — there is nothing left to decide", async () => {
     renderAsksPageWithViews(
       [],
@@ -256,8 +293,8 @@ describe("AsksPage resolved view (mt#4092)", () => {
     switchTo("Resolved");
 
     await waitFor(() => expect(screen.getByText("already decided")).toBeDefined());
-    expect(screen.queryByRole("button", { name: "Defer" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Ship it" })).toBeNull();
+    expect(screen.queryAllByRole("radio")).toEqual([]);
+    expect(querySendButton()).toBeNull();
   });
 
   test("the resolved view does not poison the shared cache the home band reads", async () => {
@@ -311,26 +348,50 @@ function renderAsksPage(asks: AskItem[]) {
   );
 }
 
+describe("AsksPage offers no Defer (mt#6158)", () => {
+  const QUESTIONS: [string, Partial<AskItem>][] = [
+    ["with options", {}],
+    // Updating test expectation (mt#6344): a direction.decide question without
+    // options is now answered in words; only an approval or a review keeps two
+    // lettered answers. Before: the default kind was expected to show them.
+    ["without options", { kind: "authorization.approve", options: undefined }],
+    ["of kind quality.review", { kind: "quality.review", options: undefined }],
+  ];
+
+  test.each(QUESTIONS)("a question %s shows its answers and no Defer", async (_, overrides) => {
+    renderAsksPage([{ ...askWithLongOptions(), ...overrides }]);
+
+    expect((await screen.findAllByRole("radio")).length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByRole("button", { name: /defer/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /escalate/i })).toBeNull();
+    // The hover text of the open control named Escalate as a reason to open.
+    const open = screen.getByRole("button", { name: "Open ask ask#3346" });
+    expect(open.getAttribute("title")).not.toMatch(/defer|escalat/i);
+  });
+});
+
 describe("AsksPage row layout — long option labels stay in-bounds (mt#3246)", () => {
-  test("every inline action renders, including Defer, for a 3-long-option ask", async () => {
+  // Updating test expectation (mt#6158): Defer is gone, so the three answers
+  // are the whole set. Before, a Defer button was expected after them.
+  test("every inline answer renders for a 3-long-option ask", async () => {
     renderAsksPage([askWithLongOptions()]);
     for (const label of LONG_OPTION_LABELS) {
-      await waitFor(() => expect(screen.getByRole("button", { name: label })).toBeDefined());
+      await waitFor(() => expect(screen.getByRole("radio", { name: label })).toBeDefined());
     }
-    expect(screen.getByRole("button", { name: "Defer" })).toBeDefined();
+    expect(screen.getAllByRole("radio").length).toBe(LONG_OPTION_LABELS.length);
   });
 
   test("the action bar is a wrapping band, NOT an unshrinkable cell on the title line", async () => {
     const { container } = renderAsksPage([askWithLongOptions()]);
     const optionButton = await waitFor(() =>
-      screen.getByRole("button", { name: LONG_OPTION_LABELS[0] as string })
+      screen.getByRole("radio", { name: LONG_OPTION_LABELS[0] as string })
     );
-    const bar = optionButton.parentElement as HTMLElement;
+    const bar = optionButton.closest('[data-testid="inline-ask-bar"]') as HTMLElement;
 
     // The bar wraps its own buttons rather than forcing one long line...
     expect(bar.className).toContain("flex-wrap");
-    // ...and never pins itself at natural width, which is what pushed Defer
-    // and the open-detail affordance off-screen.
+    // ...and never pins itself at natural width, which is what pushed
+    // the open-detail affordance off-screen.
     expect(bar.className).not.toContain("flex-shrink-0");
 
     // It is a sibling band below the title line, not a cell inside it.
@@ -342,7 +403,8 @@ describe("AsksPage row layout — long option labels stay in-bounds (mt#3246)", 
   test("a long option label wraps on a narrow list and is capped on a wide one", async () => {
     const label = LONG_OPTION_LABELS[1] as string;
     renderAsksPage([askWithLongOptions()]);
-    const optionButton = await waitFor(() => screen.getByRole("button", { name: label }));
+    const radio = await waitFor(() => screen.getByRole("radio", { name: label }));
+    const optionButton = radio.closest("label") as HTMLElement;
 
     // Narrow: the whole label wraps, since there is no hover to recover a cut one.
     const classes = optionButton.className.split(" ");
@@ -422,33 +484,31 @@ describe("AsksPage option labels — redundant letter markers stripped (mt#3253)
   test("an inline action button drops the bracketed marker", async () => {
     renderAsksPage([askWithPrefixedOptions()]);
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "GitHub Actions migrate-on-merge" })).toBeDefined()
+      expect(screen.getByRole("radio", { name: "GitHub Actions migrate-on-merge" })).toBeDefined()
     );
-    expect(
-      screen.queryByRole("button", { name: "[a] GitHub Actions migrate-on-merge" })
-    ).toBeNull();
+    expect(screen.queryByRole("radio", { name: "[a] GitHub Actions migrate-on-merge" })).toBeNull();
   });
 
   test("an inline action button drops the em-dash marker", async () => {
     renderAsksPage([askWithPrefixedOptions()]);
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Railway pre-deploy command" })).toBeDefined()
+      expect(screen.getByRole("radio", { name: "Railway pre-deploy command" })).toBeDefined()
     );
   });
 
   test("a label with no marker is left exactly as authored", async () => {
     renderAsksPage([askWithPrefixedOptions()]);
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Adopt fully — no marker here" })).toBeDefined()
+      expect(screen.getByRole("radio", { name: "Adopt fully — no marker here" })).toBeDefined()
     );
   });
 
   test("the button tooltip carries the normalized label, matching what is shown", async () => {
     renderAsksPage([askWithPrefixedOptions()]);
     const button = await waitFor(() =>
-      screen.getByRole("button", { name: "GitHub Actions migrate-on-merge" })
+      screen.getByRole("radio", { name: "GitHub Actions migrate-on-merge" })
     );
-    expect(button.getAttribute("title")).toBe("GitHub Actions migrate-on-merge");
+    expect(button.closest("label")?.getAttribute("title")).toBe("GitHub Actions migrate-on-merge");
   });
 
   test("the expanded option list renders one letter, not two", async () => {
@@ -698,18 +758,23 @@ describe("AsksPage inline actions report their own outcome (mt#4503)", () => {
     renderAsksPageWithResolve([askWithLongOptions()], 500, { error: "boom" });
 
     const button = await waitFor(() =>
-      screen.getByRole("button", { name: LONG_OPTION_LABELS[0] as string })
+      screen.getByRole("radio", { name: LONG_OPTION_LABELS[0] as string })
     );
     fireEvent.click(button);
+    fireEvent.click(sendButton());
 
     await waitFor(() => expect(screen.getByTestId("inline-ask-error")).toBeDefined());
     const error = screen.getByTestId("inline-ask-error");
     expect(error.textContent).toContain("Your response was not saved");
     expect(error.textContent).toContain("500");
 
+    // The choice is kept for another try (mt#5804).
+    expect((button as HTMLInputElement).checked).toBe(true);
+    expect((sendButton() as HTMLButtonElement).disabled).toBe(false);
+
     // The row is still answerable — a failure must not strand the ask.
     expect(
-      (screen.getByRole("button", { name: LONG_OPTION_LABELS[0] as string }) as HTMLButtonElement)
+      (screen.getByRole("radio", { name: LONG_OPTION_LABELS[0] as string }) as HTMLButtonElement)
         .disabled
     ).toBe(false);
   });
@@ -718,7 +783,7 @@ describe("AsksPage inline actions report their own outcome (mt#4503)", () => {
     renderAsksPageWithResolve([askWithLongOptions()], 200, { ok: true });
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: LONG_OPTION_LABELS[0] as string })).toBeDefined()
+      expect(screen.getByRole("radio", { name: LONG_OPTION_LABELS[0] as string })).toBeDefined()
     );
     expect(screen.queryByTestId("inline-ask-status")).toBeNull();
     expect(screen.queryByTestId("inline-ask-error")).toBeNull();
@@ -837,8 +902,8 @@ describe("AsksPage rows on narrow lists (mt#5659)", () => {
       screen.getByRole("button", { name: `Expand question: ${ask.title}` })
     );
 
-    for (const name of [...LONG_OPTION_LABELS, "Defer"]) {
-      const answer = screen.getByRole("button", { name });
+    const answers = LONG_OPTION_LABELS.map((name) => screen.getByRole("radio", { name }));
+    for (const answer of answers) {
       expect(expand.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     }
 
@@ -846,5 +911,411 @@ describe("AsksPage rows on narrow lists (mt#5659)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open ask ask#3346" }));
 
     expect(methods.filter((m) => m !== "GET")).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Choosing an answer and sending it are two actions (mt#5804)
+// ---------------------------------------------------------------------------
+
+/**
+ * Lets a mutation started by a click reach `fetch`, and its answer reach the page. On the clock that
+ * the test moves, so nothing can be late.
+ */
+const settleRequests = () => passTime(50);
+
+describe("AsksPage choose, then send (mt#5804)", () => {
+  beforeEach(startFakeClock);
+
+  type Sent = { url: string; body: unknown };
+
+  /** The inbox over a mutable list, recording every non-GET request. */
+  function renderInbox(initial: AskItem[], respond: () => Promise<Response> | Response) {
+    let asks = initial;
+    const sent: Sent[] = [];
+    global.fetch = mock(async (url: string, init?: RequestInit) => {
+      if (init?.method && init.method !== "GET") {
+        sent.push({ url, body: init.body ? JSON.parse(String(init.body)) : null });
+        return respond();
+      }
+      if (url.startsWith("/api/asks")) return jsonResponse({ asks, total: asks.length });
+      return fallback();
+    }) as unknown as typeof fetch;
+    stubProjectsRoute();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ProjectProvider>
+            <AsksPage />
+          </ProjectProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    return {
+      sent,
+      /** What the 10-second refresh does, with a different answer. */
+      async refresh(next: AskItem[]) {
+        asks = next;
+        await client.refetchQueries({ queryKey: ["asks"] });
+        await settleRequests();
+      },
+    };
+  }
+
+  const ok = () => jsonResponse({ ok: true });
+  const radio = (i: number) =>
+    screen.getByRole("radio", { name: LONG_OPTION_LABELS[i] as string }) as HTMLInputElement;
+  const shown = () => waitFor(() => radio(0));
+
+  test("one tap on an option sends no request", async () => {
+    const { sent } = renderInbox([askWithLongOptions()], ok);
+    const option = await waitFor(() => screen.getByText(LONG_OPTION_LABELS[1] as string));
+
+    fireEvent.click(option);
+    await settleRequests();
+
+    expect(sent).toEqual([]);
+  });
+
+  test("changing just the referenced document sets the previous note aside", async () => {
+    const item = { ...askWithLongOptions(), contextRefs: [{ kind: "document", ref: "old.pdf" }] };
+    const { refresh, sent } = renderInbox([item], ok);
+    await shown();
+    fireEvent.click(radio(0));
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    const field = { name: "Note for the requester" };
+    fireEvent.change(screen.getByRole("textbox", field), {
+      target: { value: "First document only." },
+    });
+    await refresh([{ ...item, contextRefs: [{ kind: "document", ref: "new.pdf" }] }]);
+    expect(screen.queryByRole("textbox", field)).toBeNull();
+    fireEvent.click(radio(0));
+    fireEvent.click(sendButton());
+    await settleRequests();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.body).not.toHaveProperty("note");
+  });
+
+  test("adds context to the chosen answer only, even across row expansion", async () => {
+    const { sent } = renderInbox([askWithLongOptions()], ok);
+    await shown();
+    expect(screen.queryByRole("button", { name: "Add note" })).toBeNull();
+    fireEvent.click(radio(1));
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    const note = "This works for the preview.\nCheck again before release.";
+    const field = () =>
+      screen.getByRole("textbox", { name: "Note for the requester" }) as HTMLTextAreaElement;
+    fireEvent.change(field(), { target: { value: note } });
+    fireEvent.click(screen.getByRole("button", { name: /^Expand question:/ }));
+    expect(field().value).toBe(note);
+    fireEvent.click(radio(2));
+    expect(screen.queryByRole("textbox", { name: "Note for the requester" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    fireEvent.change(field(), { target: { value: "  Keep a copy.  " } });
+    fireEvent.click(radio(1));
+    expect(field().value).toBe(note);
+    fireEvent.click(radio(2));
+    expect(field().value).toBe("  Keep a copy.  ");
+    expect(sent).toHaveLength(0);
+    fireEvent.click(sendButton());
+    await settleRequests();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.body).toMatchObject({
+      payload: { chosen: "c", option: "c" },
+      note: "Keep a copy.",
+    });
+  });
+
+  test("send goes out once, with the chosen option, and a second tap adds nothing", async () => {
+    let release: (res: Response) => void = () => {};
+    const { sent } = renderInbox(
+      [askWithLongOptions()],
+      () => new Promise<Response>((resolve) => (release = resolve))
+    );
+    await shown();
+    expect(querySendButton()).toBeNull();
+
+    fireEvent.click(radio(0));
+    fireEvent.click(radio(2));
+    expect(radio(0).checked).toBe(false);
+    expect(radio(2).checked).toBe(true);
+    const send = sendButton();
+    expect(send.textContent).toBe(`Send: ${LONG_OPTION_LABELS[2]}`);
+
+    fireEvent.click(send);
+    fireEvent.click(send);
+    await settleRequests();
+    fireEvent.click(send);
+    await settleRequests();
+
+    expect(sent.length).toBe(1);
+    expect(sent[0]?.body).toMatchObject({ payload: { chosen: "c" } });
+    release(jsonResponse({ ok: true }));
+    await settleRequests();
+  });
+
+  test("backing out sends nothing, by the Cancel button or by Escape", async () => {
+    const { sent } = renderInbox([askWithLongOptions()], ok);
+    await shown();
+
+    fireEvent.click(radio(1));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(radio(1).checked).toBe(false);
+    expect(querySendButton()).toBeNull();
+    expect(document.activeElement).toBe(radio(1));
+
+    fireEvent.click(radio(1));
+    fireEvent.keyDown(sendButton(), { key: "Escape" });
+    expect(querySendButton()).toBeNull();
+    await settleRequests();
+
+    expect(sent).toEqual([]);
+  });
+
+  test("the choice survives a refresh and the row expanding", async () => {
+    const ask = askWithLongOptions();
+    const { refresh } = renderInbox([ask], ok);
+    await shown();
+    fireEvent.click(radio(1));
+
+    await refresh([{ ...ask, question: "Reworded." }]);
+    expect(radio(1).checked).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: `Expand question: ${ask.title}` }));
+    expect(radio(1).checked).toBe(true);
+    expect(sendButton()).toBeDefined();
+  });
+
+  test("the choice is dropped when the options change, and stays dropped", async () => {
+    const ask = askWithLongOptions();
+    const { refresh } = renderInbox([ask], ok);
+    await shown();
+    fireEvent.click(radio(1));
+
+    await refresh([{ ...ask, options: ask.options?.slice().reverse() }]);
+    expect(querySendButton()).toBeNull();
+    await refresh([ask]);
+
+    expect(radio(1).checked).toBe(false);
+    expect(querySendButton()).toBeNull();
+  });
+
+  test("the choice is dropped when the question leaves the list", async () => {
+    const ask = askWithLongOptions();
+    const { refresh } = renderInbox([ask], ok);
+    await shown();
+    fireEvent.click(radio(1));
+
+    await refresh([]);
+    await refresh([ask]);
+
+    expect((await shown()).checked).toBe(false);
+    expect(querySendButton()).toBeNull();
+  });
+
+  // Updating test expectation (mt#6158): the second half sent a one-tap Defer
+  // (`/defer`), which is gone. It now sends the chosen answer (`/resolve`).
+  test("Approve and Deny take the same two steps", async () => {
+    // Updating test expectation (mt#6344): Approve and Deny belong to an
+    // approval. Before: the fixture was a direction.decide question.
+    const ask: AskItem = {
+      ...askWithLongOptions(),
+      kind: "authorization.approve",
+      options: undefined,
+    };
+    const { sent } = renderInbox([ask], ok);
+    fireEvent.click(await waitFor(() => screen.getByRole("radio", { name: "Deny" })));
+    await settleRequests();
+    expect(sent).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send: Deny" }));
+    await settleRequests();
+    expect(sent.map((s) => s.url)).toEqual([`/api/asks/${ask.id}/resolve`]);
+  });
+
+  test("all options look alike until one is chosen", async () => {
+    renderInbox([askWithLongOptions()], ok);
+    await shown();
+    const classes = () => LONG_OPTION_LABELS.map((_, i) => radio(i).closest("label")?.className);
+
+    expect(new Set(classes()).size).toBe(1);
+    expect(screen.queryByTestId("answer-dot-chosen")).toBeNull();
+
+    fireEvent.click(radio(1));
+    expect(radio(1).closest("label")?.querySelector('[data-testid="answer-dot-chosen"]')).not.toBe(
+      null
+    );
+    expect(classes()[0]).toBe(classes()[2] as string);
+  });
+
+  test("a row's failure and choice outlast an answer sent from another row", async () => {
+    const first = askWithLongOptions();
+    const second: AskItem = {
+      ...askWithLongOptions(),
+      id: "1f0a5cfe-0000-4000-8000-000000000002",
+      shortId: "ask#3347",
+      parentTaskId: "mt#2506",
+      title: "Which region should the nightly export run in?",
+      options: [{ label: "North", value: "n" }],
+    };
+    let calls = 0;
+    renderInbox([first, second], () => {
+      calls += 1;
+      return calls === 1 ? new Response("{}", { status: 500 }) : new Promise<Response>(() => {});
+    });
+    await shown();
+    fireEvent.click(radio(0));
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(screen.getByTestId("inline-ask-error")).toBeDefined());
+
+    fireEvent.click(screen.getByRole("radio", { name: "North" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send: North" }));
+    await settleRequests();
+
+    expect(screen.getByTestId("inline-ask-error").textContent).toContain("500");
+    expect(radio(0).checked).toBe(true);
+  });
+});
+
+describe("AsksPage says what failed, or that it is not known (mt#6051)", () => {
+  /** A stand-in server; a POST is answered by `act`, which may record it or throw. */
+  function renderStandIn(act: (record: () => void) => Response) {
+    let recorded = false;
+    const reads = { failing: false };
+    global.fetch = mock(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        return act(() => {
+          recorded = true;
+        });
+      }
+      if (url.startsWith("/api/asks")) {
+        if (reads.failing) throw new TypeError("Failed to fetch");
+        const asks = recorded ? [] : [askWithLongOptions()];
+        return jsonResponse({ asks, total: asks.length });
+      }
+      return fallback();
+    }) as unknown as typeof fetch;
+    stubProjectsRoute();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ProjectProvider>
+            <AsksPage />
+          </ProjectProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    return { client, reads };
+  }
+
+  const refused = () =>
+    new Response(JSON.stringify({ error: "boom" }), {
+      status: 503,
+      headers: { "Content-Type": "application/json" },
+    });
+  const drop = (): never => {
+    throw new TypeError("Failed to fetch");
+  };
+  const chooseFirst = async () => {
+    fireEvent.click(await screen.findByRole("radio", { name: LONG_OPTION_LABELS[0] as string }));
+    fireEvent.click(sendButton());
+  };
+  const rowError = async () => (await screen.findByTestId("inline-ask-error")).textContent;
+
+  // Updating test expectations (mt#6158): these two covered a failed Defer
+  // ("The question was not deferred") beside a failed answer. Defer is gone,
+  // so the refused and the lost answer are what is left to tell apart.
+  test("a refused answer reads as not saved, and its error may wrap", async () => {
+    renderStandIn(refused);
+    await chooseFirst();
+
+    expect(await rowError()).toContain("Your response was not saved");
+    expect(screen.getByRole("alert").className).toContain("[overflow-wrap:anywhere]");
+  });
+
+  test("an answer with no reply says it is not known", async () => {
+    renderStandIn(drop);
+    await chooseFirst();
+
+    expect(await rowError()).toContain("It is not known whether your response was saved");
+  });
+
+  test.each([
+    ["a lost reply", drop],
+    [
+      "a 409",
+      () =>
+        new Response(JSON.stringify({ error: 'Ask is in "closed" state' }), {
+          status: 409,
+          headers: { "Content-Type": "application/json" },
+        }),
+    ],
+  ])("an answer recorded before %s is pointed to when its row leaves", async (_, reply) => {
+    renderStandIn((record) => {
+      record();
+      return reply();
+    });
+    await chooseFirst();
+
+    const notice = await screen.findByTestId("ask-left-pending");
+    expect(notice.textContent).toContain(askWithLongOptions().title);
+    expect(notice.querySelector("a")?.getAttribute("href")).toBe(`/ask/${askWithLongOptions().id}`);
+  });
+
+  test("a failed refresh keeps the rows on screen", async () => {
+    const { client, reads } = renderStandIn(refused);
+    const firstAnswer = { name: LONG_OPTION_LABELS[0] as string };
+    await screen.findByRole("radio", firstAnswer);
+
+    reads.failing = true;
+    await client.refetchQueries({ queryKey: ["asks"] });
+
+    await waitFor(() => expect(screen.getByText(/Failed to load asks/)).toBeDefined());
+    expect(screen.getByRole("radio", firstAnswer)).toBeDefined();
+  });
+});
+
+describe("AsksPage offers the answers the question's page offers (mt#6344)", () => {
+  const ask = (overrides: Partial<AskItem>): AskItem => ({
+    ...askWithLongOptions(),
+    options: undefined,
+    ...overrides,
+  });
+
+  test("a question answered in words has no Approve or Deny, and a link to its page", async () => {
+    const question = ask({ kind: "direction.decide" });
+    renderAsksPage([question]);
+
+    const link = await screen.findByRole("link", { name: "Answer in words" });
+    expect(link.getAttribute("href")).toBe(`/ask/${question.id}`);
+    expect(screen.queryAllByRole("radio")).toEqual([]);
+  });
+
+  test("an authorization question without options keeps Approve and Deny", async () => {
+    renderAsksPage([ask({ kind: "authorization.approve" })]);
+
+    expect((await screen.findAllByRole("radio")).length).toBe(2);
+    expect(screen.getByRole("radio", { name: "Approve" })).toBeDefined();
+    expect(screen.getByRole("radio", { name: "Deny" })).toBeDefined();
+    expect(screen.queryByRole("link", { name: "Answer in words" })).toBeNull();
+  });
+
+  test("a credential request offers Decline and its page, never Approve", async () => {
+    renderAsksPage([
+      ask({
+        kind: "authorization.approve",
+        metadata: { credentialRequest: { provider: "example-provider" } },
+      }),
+    ]);
+
+    expect((await screen.findAllByRole("radio")).length).toBe(1);
+    expect(screen.getByRole("radio", { name: "Decline" })).toBeDefined();
+    expect(screen.getByRole("link", { name: "Answer on its page" })).toBeDefined();
   });
 });

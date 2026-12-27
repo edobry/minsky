@@ -689,6 +689,9 @@ mod tests {
                     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
                     sup.daemon.port = free.local_addr().unwrap().port();
                     drop(free);
+                    // A process that a test beside this one starts can hold the
+                    // closed socket a moment longer.
+                    assert!(super::super::wait_port_free(sup.daemon.port, 5_000).await);
                 }
                 if matches!(effect, Effect::Stop | Effect::Restart | Effect::Shutdown) {
                     sup.drain = native_drain::begin(sup, effect, path, &client).await;

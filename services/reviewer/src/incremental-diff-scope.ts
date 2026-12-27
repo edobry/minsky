@@ -52,7 +52,7 @@ export type DiffScopeSource =
 export interface ResolveDiffScopeInput {
   /** REVIEWER_INCREMENTAL_DIFF_ENABLED, already parsed. */
   enabled: boolean;
-  /** The most recent prior review's `commit_id`; undefined on R1 or when absent. */
+  /** The commit the last prior review read (`reviewedCommit`); undefined on R1 or when absent. */
   priorReviewCommitId: string | undefined;
   /** Current PR HEAD sha. */
   headSha: string;

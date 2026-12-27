@@ -73,6 +73,8 @@ export function parseArgs(
 }
 
 export interface ShimDeps {
+  /** The test transport can own its listeners without changing the surrounding process. */
+  onSignal?: (name: "SIGTERM" | "SIGINT", handler: () => void) => void;
   /** Injected for tests. */
   client?: DaemonClient;
   /**
@@ -177,8 +179,10 @@ export function runShim(options: ShimOptions, deps: ShimDeps = {}): DaemonClient
     shuttingDown = true;
     void client.closeSession().finally(() => process.exit(0));
   };
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  const onSignal: NonNullable<ShimDeps["onSignal"]> =
+    deps.onSignal ?? ((name, handler) => process.on(name, handler));
+  onSignal("SIGTERM", shutdown);
+  onSignal("SIGINT", shutdown);
 
   let buffer = "";
   stdin.on("data", (chunk: Buffer | string) => {
@@ -277,8 +281,8 @@ export async function handleLine(
   ctx.client.observeInbound(outgoing);
 
   try {
-    const responses = await ctx.client.send(outgoing);
-    for (const resp of responses) {
+    // Written as each one arrives, so progress reaches the client during the call (mt#5880).
+    for await (const resp of ctx.client.send(outgoing)) {
       // mt#4128: record the tool list this conversation was actually served.
       //
       // The condition this exists for: a conversation can hold ZERO

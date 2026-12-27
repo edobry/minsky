@@ -25,6 +25,7 @@ export const FILE_KIND_SAMPLES = {
   "test-tsx": "src/cockpit/web/components/ConversationDisclosure.test.tsx",
   hook: ".minsky/hooks/check-branch-fresh.ts",
   cockpit: "src/cockpit/db-providers.ts",
+  script: "scripts/smoke-staleness-drain.ts",
 } as const;
 
 type FileKind = keyof typeof FILE_KIND_SAMPLES;
@@ -81,7 +82,10 @@ export function registeredCustomRules(eslintConfig: readonly unknown[]): string[
   return [...ids].sort();
 }
 
-/** Disagreements between the listed lint checks and the configuration. */
+/**
+ * Disagreements between the listed lint checks and the configuration. A missing entry is noticed
+ * only for this repo's own `custom/*` rules, not for ESLint's or a plugin's.
+ */
 export function auditLintList(
   mappings: EnforcementMapping[],
   setAside: SetAsideLintRule[],

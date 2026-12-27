@@ -1,11 +1,10 @@
 import { useState } from "react";
+import { localDateTime } from "../lib/conductor-allowance";
 import {
   basis,
-  exampleWindows,
   fableNote,
   isAged,
   readingIssue,
-  scenarioStart,
   untilReturn,
   type Snapshot,
 } from "../lib/conductor";
@@ -15,13 +14,6 @@ import { cn } from "../lib/utils";
 const spans = [0.5, 2, 8, 24] as const;
 const columns = "grid grid-cols-2 sm:grid-cols-[1.2fr_1fr_1.4fr_1fr] gap-x-2 gap-y-2 items-center";
 const secondary = "text-xs text-muted-foreground";
-const date = (at: number) =>
-  new Date(at).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
 const rate = (value: number, aged: boolean) =>
   value === 0
     ? aged
@@ -31,7 +23,6 @@ const rate = (value: number, aged: boolean) =>
       " pts/h";
 
 function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number; time: number }) {
-  const demo = snapshot === exampleWindows;
   const { source, rows } = snapshot;
   const dated = basis(rows, time);
   return (
@@ -40,10 +31,9 @@ function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number;
         <strong>{source}</strong>
         {(dated !== null || snapshot.assessedAt !== undefined) && (
           <span className="text-muted-foreground">
-            {dated ?? "Assessed " + date(snapshot.assessedAt ?? time)}
+            {dated ?? "Assessed " + localDateTime.format(snapshot.assessedAt ?? time)}
           </span>
         )}
-        {demo && <span>Illustrative timing</span>}
       </div>
       {rows.map((row) => {
         const issue = readingIssue(row, time);
@@ -59,16 +49,16 @@ function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number;
           >
             <div className="font-medium">
               {row.label}
-              {!demo && (
+              {
                 <div
                   className={secondary}
-                  title={row.observedAt ? date(row.observedAt) : undefined}
+                  title={row.observedAt ? localDateTime.format(row.observedAt) : undefined}
                 >
                   {age === null || age < 0
                     ? "Time unknown"
                     : "Measured " + formatDurationShort(age) + " ago"}
                 </div>
-              )}
+              }
             </div>
             <div className="text-right sm:text-left">
               <span className="font-mono">
@@ -89,7 +79,7 @@ function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number;
                       ? "Last schedule"
                       : "In " + formatDurationShort(remaining)}
               </span>
-              {!demo && reset != null && <div className={secondary}>{date(reset)}</div>}
+              {reset != null && <div className={secondary}>{localDateTime.format(reset)}</div>}
             </div>
             <div className="text-right text-xs">
               {due === null ? "Unverified" : due ? "In period" : "Later"}
@@ -144,13 +134,13 @@ function renewalSummary(rows: Renewal[], hours: number, time: number) {
       unverified.some(soon)
         ? "No verified renewal is scheduled in " + period + "."
         : "Nothing is scheduled to renew in " + period + ".",
-      "Next scheduled: " + names(together) + ", " + date(next.resetAt) + "."
+      "Next scheduled: " + names(together) + ", " + localDateTime.format(next.resetAt) + "."
     );
   }
   if (passed.length)
     text.push("A scheduled renewal has passed for " + names(passed) + ". Check it.");
   if (unverified.length) {
-    const reported = unverified.map((row) => row.name + ", " + date(row.resetAt));
+    const reported = unverified.map((row) => row.name + ", " + localDateTime.format(row.resetAt));
     text.push("Last reported, not verified: " + reported.join("; ") + ".");
   }
   const dated = new Set([...passed, ...unverified].map((row) => row.name));
@@ -161,9 +151,8 @@ function renewalSummary(rows: Renewal[], hours: number, time: number) {
 
 export function ConductorWindows({ snapshots, nowMs }: { snapshots: Snapshot[]; nowMs: number }) {
   const [hours, setHours] = useState<number>(2);
-  const demo = !snapshots.length;
-  const time = demo ? scenarioStart : nowMs;
-  const visible = demo ? [exampleWindows] : snapshots;
+  const time = nowMs;
+  const visible = snapshots;
   const results = visible.flatMap((snapshot) =>
     snapshot.rows.map((row) => ({
       name: row.label.startsWith(snapshot.source) ? row.label : snapshot.source + " · " + row.label,
@@ -210,7 +199,9 @@ export function ConductorWindows({ snapshots, nowMs }: { snapshots: Snapshot[]; 
       ))}
 
       <p className={cn(secondary, "mt-2")}>
-        Snapshots can’t show current speed, which session is spending, or whether a job will finish.
+        This comparison uses the renewal schedule for{" "}
+        {snapshots.map((item) => item.source).join(" and ")}. It cannot tell which work used the
+        allowance or when a job will finish.
       </p>
       {known > 0 && (
         <details className="mt-2 border-b pb-3 text-sm">

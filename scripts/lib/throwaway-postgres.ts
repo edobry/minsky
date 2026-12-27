@@ -4,7 +4,8 @@
  *
  * The container is capped, labelled, keeps its data in memory, trusts its own
  * clients only, and publishes to a 127.0.0.1 port that Docker chooses. It is
- * removed by id, and only when it carries this label.
+ * removed by id, and only when it carries this label. Its server is marked as a
+ * throwaway, so it accepts migrations that are not merged yet.
  *
  * Shell scripts use `throwaway-postgres.sh`, which calls this file:
  *   bun scripts/lib/throwaway-postgres.ts start <handle-file> <purpose> <user>  (prints the port)
@@ -13,6 +14,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { THROWAWAY_SERVER_ARGS } from "@minsky/domain/persistence/live-database";
 
 export const IMAGE = "postgres:17";
 export const LABEL = "minsky.throwaway-postgres";
@@ -72,8 +74,15 @@ function must(run: Docker, args: string[], failure: string): string {
   return result.stdout;
 }
 
+export interface ServerOptions {
+  /** Minsky's own migrations need an image that ships pgvector; the default does not. */
+  image?: string;
+  /** False leaves the throwaway mark off: a stand-in for a live database, to test that rule. */
+  marked?: boolean;
+}
+
 /** Fail with the reason before anything is created. There is no native fallback. */
-export function preflight(run: Docker = docker): void {
+export function preflight(run: Docker = docker, image: string = IMAGE): void {
   must(
     run,
     ["version", "--format", "{{.Server.Version}}"],
@@ -81,12 +90,17 @@ export function preflight(run: Docker = docker): void {
   );
   must(
     run,
-    ["image", "inspect", "--format", "{{.Id}}", IMAGE],
-    `The image ${IMAGE} is not on this machine. Run \`docker pull ${IMAGE}\` and retry.`
+    ["image", "inspect", "--format", "{{.Id}}", image],
+    `The image ${image} is not on this machine. Run \`docker pull ${image}\` and retry.`
   );
 }
 
-export function createArgs(handle: Handle, purpose: string, user: string): string[] {
+export function createArgs(
+  handle: Handle,
+  purpose: string,
+  user: string,
+  { image = IMAGE, marked = true }: ServerOptions = {}
+): string[] {
   return [
     "create",
     "--pull",
@@ -109,7 +123,8 @@ export function createArgs(handle: Handle, purpose: string, user: string): strin
     "POSTGRES_HOST_AUTH_METHOD=trust",
     "--publish",
     "127.0.0.1::5432",
-    IMAGE,
+    image,
+    ...(marked ? THROWAWAY_SERVER_ARGS : []),
   ];
 }
 
@@ -183,11 +198,16 @@ export async function startThrowawayPostgres(
   handle: Handle,
   purpose: string,
   user: string,
-  run: Docker = docker
+  run: Docker = docker,
+  options: ServerOptions = {}
 ): Promise<{ id: string; port: number }> {
-  preflight(run);
+  preflight(run, options.image);
   try {
-    const id = must(run, createArgs(handle, purpose, user), "Could not create the container");
+    const id = must(
+      run,
+      createArgs(handle, purpose, user, options),
+      "Could not create the container"
+    );
     must(run, ["start", id], "Could not start the container");
     const port = publishedPort(
       must(run, ["port", id, "5432/tcp"], "Could not read the published port")

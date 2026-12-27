@@ -21,6 +21,7 @@ import {
   type AddCredentialResult,
   type ProviderMeta,
   type CredentialListing,
+  type RemoveCredentialResponse,
   CredentialApiError,
   isManaged,
   credentialStatusLine,
@@ -31,6 +32,7 @@ import {
   removeCredential,
 } from "../lib/credentials-api";
 import { CredentialValidationResult } from "../components/CredentialValidationResult";
+import { CredentialFileNote } from "../components/CredentialFileNote";
 // Re-exported: this module was the original home of the error class and other
 // modules import it from here (mt#4030 moved the implementation, not the name).
 export { CredentialApiError } from "../lib/credentials-api";
@@ -380,6 +382,10 @@ function AddCredentialForm() {
             Stored at {addMutation.data.stored.configFilePath}
           </div>
         )}
+
+        {addMutation.isSuccess && addMutation.data?.note && (
+          <CredentialFileNote note={addMutation.data.note} />
+        )}
       </div>
     </div>
   );
@@ -488,7 +494,7 @@ export function CredentialsManager() {
     refetchInterval: 60_000,
   });
 
-  const removeMutation = useMutation<{ removed: boolean }, Error, string>({
+  const removeMutation = useMutation<RemoveCredentialResponse, Error, string>({
     mutationFn: (provider) => removeCredential(provider),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["credentials"] });
@@ -510,6 +516,8 @@ export function CredentialsManager() {
       <AddCredentialForm />
 
       <div className="border-t border-border" />
+
+      {removeMutation.data?.note && <CredentialFileNote note={removeMutation.data.note} />}
 
       {credentials.length === 0 ? (
         <p className="text-sm text-muted-foreground">No credential providers registered.</p>

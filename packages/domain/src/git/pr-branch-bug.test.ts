@@ -14,13 +14,13 @@ describe("PR branch prefixes", () => {
   it("shows why passing a prefixed branch to the lookup would search under pr/pr/", async () => {
     const git = new FakeGitService();
     await checkPrBranchExists(workspace, git, workdir, branch);
-    expect(git.recordedCommands[0]?.command).toContain(`${localRef}pr/pr/task-md#357 `);
+    expect(git.recordedCommands[0]?.command).toContain(`'${localRef}pr/pr/task-md#357' `);
   });
 
   it("looks up an ordinary workspace branch with one prefix", async () => {
     const git = new FakeGitService();
     await checkPrBranchExists(workspace, git, workdir);
-    expect(git.recordedCommands[0]?.command).toContain(`${localRef}${branch} `);
+    expect(git.recordedCommands[0]?.command).toContain(`'${localRef}${branch}' `);
   });
 
   it("rejects creation from an existing PR branch before looking for another PR", async () => {

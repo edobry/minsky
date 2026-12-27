@@ -6,6 +6,11 @@
  * The list is `./rule-version-history.generated.ts`: generated, because an
  * installed Minsky has no git history to ask.
  *
+ * The current content of a rule is shipped by being current and is compared
+ * directly; the list holds the versions before it. Requiring the current one to
+ * be listed made two branches that changed the same rule conflict, and left the
+ * merged text unlisted on `main` (mt#6011).
+ *
  * ## Line endings and the final newline do not make a rule edited
  *
  * Git (`core.autocrlf`) and editors change both without anyone writing a word,
@@ -39,26 +44,6 @@ export function isShippedRuleVersion(
   versions: RuleVersionTable
 ): boolean {
   return versions[id]?.includes(hashRuleVersion(content)) ?? false;
-}
-
-/**
- * A failure message when a corpus rule's current content is not listed.
- *
- * Checking the current content is what keeps the previous one listed without
- * reading git history (CI clones are shallow): every version was current once,
- * and had to be recorded then.
- */
-export function findUnrecordedRules(
-  corpus: ReadonlyArray<{ id: string; raw: string }>,
-  versions: RuleVersionTable
-): string | undefined {
-  const missing = corpus.filter((r) => !isShippedRuleVersion(r.id, r.raw, versions));
-  if (missing.length === 0) return undefined;
-  return (
-    `Corpus rule(s) changed without being recorded: ${missing.map((r) => r.id).join(", ")}. ` +
-    `Run \`${GENERATE_VERSIONS_COMMAND}\` and commit the result, or projects that have this ` +
-    `version will later be told their copy was edited.`
-  );
 }
 
 /**

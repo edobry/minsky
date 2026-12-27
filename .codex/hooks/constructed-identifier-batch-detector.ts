@@ -235,14 +235,8 @@ export function extractToolUseBlocksByMessage(turnLines: TranscriptLine[]): Tool
  * and the ordering pass indexed a filtered array as if it were the raw lines.
  */
 function blocksForLine(line: TranscriptLine): ToolUseBlock[] {
-  // Positive assistant-line check (mirrors transcript.ts's extractAssistantText /
-  // extractToolUseNames convention) — an assistant line is identified by EITHER
-  // discriminator; only skip when NEITHER matches. Written as an explicit `isAssistantLine`
-  // boolean rather than the De Morgan-equivalent `type !== "assistant" && role !== "assistant"`
-  // continue-guard so the "OR to identify, not to exclude" intent is unambiguous at a glance
-  // (PR #2244 R1).
-  const isAssistantLine = line.type === "assistant" || line.message?.role === "assistant";
-  if (!isAssistantLine) return [];
+  // The type alone decides, as in transcript.ts's extractAssistantText.
+  if (line.type !== "assistant") return [];
   const content = line.message?.content;
   if (!Array.isArray(content)) return [];
   const blocks: ToolUseBlock[] = [];

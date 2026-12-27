@@ -34,6 +34,7 @@
  * Usage:
  *   bun scripts/rationalization-review.ts                  # human-readable report (read-only)
  *   bun scripts/rationalization-review.ts --json            # structured JSON report (read-only)
+ *   bun scripts/rationalization-review.ts --no-database     # skip task lookup and canary history writes
  *   bun scripts/rationalization-review.ts --execute          # ALSO appends this review's own
  *                                                             # fire-log execution record (see
  *                                                             # "Self-review fire-logging" below)
@@ -94,8 +95,12 @@
 // by resolveFamilyRecurrences below) — mirrors scripts/backfill-close-stale-asks.ts.
 import "reflect-metadata";
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
+import { privateHomeEnvironment } from "../src/utils/test-utils/private-home";
 
 import {
   buildPanel,
@@ -118,11 +123,34 @@ const FAMILY_TAG_PREFIX = "family:";
  * `canary=MISSING`, an existing, already-handled panel state) rather than
  * crashing the whole review.
  */
-async function runCanarySuite(): Promise<CanaryStatusInput[]> {
+async function runCanarySuite(useDatabase: boolean): Promise<CanaryStatusInput[]> {
+  let home: string | undefined;
   try {
     const scriptPath = join(process.cwd(), "scripts", "run-guard-canaries.ts");
-    const proc = Bun.spawn([process.execPath, scriptPath, "--json"], {
-      cwd: process.cwd(),
+    const command = [process.execPath, scriptPath, "--json"];
+    if (!useDatabase) {
+      // --no-persist controls history only. Individual guards can also resolve
+      // the caller's database from their environment, home or local configuration.
+      command.push("--no-persist");
+      home = mkdtempSync(join(tmpdir(), "review-canaries-"));
+      // Stop project discovery here even when TMPDIR is inside another checkout.
+      writeFileSync(join(home, "package.json"), "{}");
+    }
+    const proc = Bun.spawn(command, {
+      cwd: home ?? process.cwd(),
+      // Without `env` Bun passes the environment this process started with, so the child
+      // would log to stdout and every guard would read as `canary=MISSING`.
+      env: home
+        ? privateHomeEnvironment(home, {
+            PATH: process.env.PATH,
+            TMPDIR: process.env.TMPDIR,
+            XDG_CONFIG_HOME: join(home, "config"),
+            XDG_STATE_HOME: join(home, "state"),
+            BUN_OPTIONS: "--no-env-file",
+            MINSKY_LOG_MODE: "HUMAN",
+            LOGLEVEL: "error",
+          })
+        : process.env,
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -137,7 +165,24 @@ async function runCanarySuite(): Promise<CanaryStatusInput[]> {
   } catch (err) {
     if (process.env["MT2901_DEBUG"]) console.error("runCanarySuite failed:", err);
     return [];
+  } finally {
+    if (home) rmSync(home, { recursive: true, force: true });
   }
+}
+
+/**
+ * Keep the shared logger off stdout, which carries the report.
+ *
+ * With `MINSKY_LOG_MODE=STRUCTURED` or `ENABLE_AGENT_LOGS=true` the logger writes to stdout,
+ * errors included, so an unreachable database put error records ahead of the `--json` report.
+ * In HUMAN mode errors go to stderr. `LOGLEVEL=error` drops the bootstrap's progress lines;
+ * a caller's own `LOGLEVEL` wins.
+ */
+function keepDiagnosticsOffStdout(): void {
+  process.env["MINSKY_LOG_MODE"] = "HUMAN";
+  delete process.env["ENABLE_AGENT_LOGS"];
+  process.env["LOGLEVEL"] ??= "error";
+  reinitializeDefaultLoggerFromEnv();
 }
 
 /**
@@ -147,29 +192,13 @@ async function runCanarySuite(): Promise<CanaryStatusInput[]> {
  * a `family:<slug>` tag — the convention documented in
  * docs/architecture/evaluation-loop-phase2.md. Graceful degradation: any
  * bootstrap/query failure (no DB reachable in this exec context, etc.)
- * returns `[]` rather than throwing — this is a REVIEW tool, and the panel
+ * returns `null` rather than throwing — this is a REVIEW tool, and the panel
  * must still print with `recurrencesSinceDone: "n/a"` rather than fail
  * entirely on a DB hiccup (mirrors the fire-log's own fail-open posture).
  */
 async function resolveFamilyRecurrences(
   records: RawFireRecord[]
-): Promise<FamilyRecurrenceInput[]> {
-  // The persistence/config bootstrap below (`initializeConfiguration` ->
-  // `createCliContainer`) emits its own winston `log.info(...)` lines
-  // ("Persistence provider created", "Running migrations from...", etc.) —
-  // `packages/shared/src/logger.ts`'s program logger sends "info" level to
-  // STDOUT by design, and under some inherited environments (verified: any
-  // env where a caller has set `MINSKY_LOG_MODE=STRUCTURED`, e.g. this
-  // script's own isolation tests spawn it with an inherited test-runner
-  // env) those lines land as JSON log records INTERLEAVED with this
-  // script's own `--json` output on the SAME stdout stream, corrupting it
-  // into unparseable output. `LOGLEVEL=error` (the logger's own documented
-  // env knob) silences the "info"-level noise without touching this
-  // script's own `console.log`/`process.stdout.write` calls, which are
-  // unaffected by winston's level filtering. Respects an explicit caller
-  // override (e.g. `LOGLEVEL=debug` while investigating) via `??=`.
-  process.env["LOGLEVEL"] ??= "error";
-
+): Promise<FamilyRecurrenceInput[] | null> {
   const { initializeConfiguration, CustomConfigFactory } = await import(
     "@minsky/domain/configuration"
   );
@@ -193,10 +222,10 @@ async function resolveFamilyRecurrences(
     await container.initialize();
 
     const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-    if (!persistence || !(persistence instanceof PersistenceProvider)) return [];
+    if (!persistence || !(persistence instanceof PersistenceProvider)) return null;
     persistenceToClose = persistence;
     if (!persistence.capabilities.sql || typeof persistence.getDatabaseConnection !== "function") {
-      return [];
+      return null;
     }
 
     const taskService = await createConfiguredTaskService({
@@ -255,7 +284,7 @@ async function resolveFamilyRecurrences(
   } catch (err) {
     // Fail-open — a DB/config hiccup degrades to "n/a" panel-wide, not a crash.
     if (process.env["MT2901_DEBUG"]) console.error("resolveFamilyRecurrences failed:", err);
-    return [];
+    return null;
   } finally {
     // Always release the connection, on every exit path, so the process can
     // exit naturally once main() finishes — see the doc comment above.
@@ -292,8 +321,10 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const jsonMode = args.includes("--json");
   const execute = args.includes("--execute");
+  const useDatabase = !args.includes("--no-database");
   const reportOnly = args.includes("--report-only");
   const startedAt = Date.now();
+  keepDiagnosticsOffStdout();
 
   // -------------------------------------------------------------------------
   // 1. Real reads FIRST — before any canary-sandbox env override below.
@@ -342,13 +373,20 @@ async function main(): Promise<void> {
   // 2. Family-recurrence resolution (best-effort; uses the de-duplicated
   //    records above).
   // -------------------------------------------------------------------------
-  const familyRecurrences = await resolveFamilyRecurrences(records);
+  const familyRecurrences = useDatabase ? await resolveFamilyRecurrences(records) : null;
+  let lookupCaveat: string | null = null;
+  if (!useDatabase) {
+    lookupCaveat = "recurrencesSinceDone is n/a for every guard: database access was disabled.";
+  } else if (familyRecurrences === null) {
+    lookupCaveat =
+      "recurrencesSinceDone is n/a for every guard: the task database could not be read.";
+  }
 
   // -------------------------------------------------------------------------
   // 3. Canary suite — run as a separate subprocess (see module doc comment's
   //    "Isolation" section). No env mutation in THIS process at all.
   // -------------------------------------------------------------------------
-  const canaryStatuses = await runCanarySuite();
+  const canaryStatuses = await runCanarySuite(useDatabase);
 
   // -------------------------------------------------------------------------
   // 4. Attention-cost annotations — pulled from GUARD_REGISTRY.
@@ -368,7 +406,12 @@ async function main(): Promise<void> {
   // -------------------------------------------------------------------------
   // 5. Build the panel + cadence recommendation (pure).
   // -------------------------------------------------------------------------
-  const panel = buildPanel({ records, canaryStatuses, attentionCosts, familyRecurrences });
+  const panel = buildPanel({
+    records,
+    canaryStatuses,
+    attentionCosts,
+    familyRecurrences: familyRecurrences ?? [],
+  });
   const distinctGuardsWithFires = new Set(records.map((r) => r.guardName)).size;
   const cadence = computeCadenceRecommendation({
     totalFires: records.length,
@@ -387,6 +430,8 @@ async function main(): Promise<void> {
         `Full explanation: docs/architecture/evaluation-loop-phase2.md "Known limitation."`
       : null;
 
+  const caveats = [lookupCaveat, recurrenceCaveat].filter((c): c is string => c !== null);
+
   // -------------------------------------------------------------------------
   // 6. Report.
   // -------------------------------------------------------------------------
@@ -398,7 +443,7 @@ async function main(): Promise<void> {
           cadence,
           recordCount: records.length,
           droppedAsOverlap: rawRecords.length - records.length,
-          caveats: recurrenceCaveat ? [recurrenceCaveat] : [],
+          caveats,
         },
         null,
         2
@@ -436,7 +481,7 @@ async function main(): Promise<void> {
     }
     console.log(`\nCadence recommendation: ${cadence.recommendedDays} days`);
     console.log(cadence.rationale);
-    if (recurrenceCaveat) console.log(`\n${recurrenceCaveat}`);
+    for (const caveat of caveats) console.log(`\n${caveat}`);
   }
 
   // -------------------------------------------------------------------------
@@ -452,7 +497,9 @@ async function main(): Promise<void> {
       decision: reportOnly ? "deny" : "allow",
       durationMs: Date.now() - startedAt,
     });
-    console.log(
+    // Stderr in JSON mode, where stdout holds the report and nothing else.
+    const say = jsonMode ? console.error : console.log;
+    say(
       `\nSelf-review fire-log record written: decision=${reportOnly ? "deny (report-only / failed review)" : "allow (ended in explicit ask)"}`
     );
   }

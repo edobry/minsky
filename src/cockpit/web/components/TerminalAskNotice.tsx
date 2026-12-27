@@ -19,6 +19,8 @@ import { useEntityIndex } from "../lib/use-entity-index";
 // browser bundle. See packages/shared/src/ask-closure.ts.
 import { isAutomatedClosureResponder } from "@minsky/shared/ask-closure";
 import { describeRecordedAnswer } from "../lib/ask-response";
+import { RecordedNote } from "./AskAnswerNote";
+import { defaultAnswerLabels } from "../lib/ask-groups";
 import type { AskItem, AskState } from "../widgets/AskDetail";
 
 /**
@@ -52,12 +54,17 @@ function RecordedAnswer({ ask }: { ask: AskItem }) {
         </div>
       );
 
-    case "approval":
+    case "approval": {
+      // An ask with its own options never offered "Request changes", so only an
+      // optionless one takes the wording of its kind (mt#5991).
+      const kind = ask.options?.length ? "authorization.approve" : ask.kind;
+      const [approved, refused] = defaultAnswerLabels(kind);
       return (
         <p className="text-sm text-foreground font-medium">
-          {answer.approved ? "Approved" : "Denied"}
+          {answer.approved ? approved : refused}
         </p>
       );
+    }
 
     case "message":
       return <Prose entityIndex={entityIndex}>{answer.message}</Prose>;
@@ -139,6 +146,7 @@ export function TerminalAskNotice({ ask }: { ask: AskItem }) {
             {respondedAt ? ` on ${respondedAt}` : ""}:
           </p>
           <RecordedAnswer ask={ask} />
+          <RecordedNote note={ask.response.note} />
         </>
       ) : null}
     </div>

@@ -1,30 +1,39 @@
 import { describe, test, expect } from "bun:test";
-import { execFileSync } from "child_process";
+import { execFileSync, spawnSync } from "child_process";
 import path from "path";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
 const SRC = path.join(ROOT, "src");
 const DOMAIN = path.join(ROOT, "packages/domain/src");
 
-function sourceMatches(dir: string, pattern: string) {
+/** A directory of the tree, or a made-up source for the tests of the search itself. */
+type SearchTarget = string | { source: string };
+
+function sourceMatches(target: SearchTarget, pattern: string, options: string[] = []) {
+  const dir = typeof target === "string" ? target : undefined;
   // A pipeline would report the final filter's exit status even if the search failed.
   const args = [
     "grep",
-    "-rnHE",
-    "--include=*.ts",
-    "--exclude=*.test.ts",
-    "--exclude-dir=node_modules",
+    "-nHE",
+    ...options,
+    ...(dir ? ["-r", "--include=*.ts", "--exclude=*.test.ts", "--exclude-dir=node_modules"] : []),
     ...(dir === SRC ? ["--exclude-dir=tests"] : []),
     pattern,
-    dir,
+    ...(dir ? [dir] : []),
   ];
   // BSD grep can silently skip a missing root under --include. Require it at launch.
-  const result = Bun.spawnSync(args, { cwd: dir, stderr: "pipe" });
-  if (result.exitCode === 1 && !result.stderr.length && !result.stdout.length) return [];
-  if (!result.success || result.stderr.length) {
-    throw new Error(
-      `grep failed in ${dir} (${result.signalCode ?? result.exitCode}): ${result.stderr}`
-    );
+  const [command = "grep", ...rest] = args;
+  const result = spawnSync(command, rest, {
+    cwd: dir ?? ROOT,
+    // Empty for a directory: with `-r` and a path, grep does not read it.
+    input: typeof target === "string" ? "" : target.source,
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  if (result.status === 1 && !result.stderr && !result.stdout) return [];
+  if (result.status !== 0 || result.stderr) {
+    const cause = result.error?.message ?? result.signal ?? result.status;
+    throw new Error(`grep failed in ${dir ?? "a made-up source"} (${cause}): ${result.stderr}`);
   }
 
   return result.stdout
@@ -40,26 +49,72 @@ function sourceMatches(dir: string, pattern: string) {
     });
 }
 
+/** Each banned name, with what to do in place of it. */
+const BANNED: Record<string, string> = {
+  defaultInstance: "build the instance in the composition root and pass it in",
+  getAppContainer: "take the AppContainerInterface as a parameter",
+  setAppContainer: "pass the container to the code that needs it",
+  resolveProvider: 'pass the provider in, from container.get("persistence" or "sessionProvider")',
+  createSessionDeps: 'use container.get("sessionDeps")',
+  getSharedSessionProvider: 'use container.get("sessionProvider")',
+  "session-provider-cache": 'use container.get("sessionProvider")',
+};
+
+/**
+ * Lines naming `name` as a whole word, comment lines left out. It is a text search, so a
+ * trailing comment or a string literal that holds the whole name is reported too.
+ */
+function bannedReferences(target: SearchTarget, name: string): string[] {
+  return sourceMatches(target, name, ["-w"])
+    .filter(({ text }) => !/^\s*(?:\/\/|\/\*|\*)/.test(text))
+    .map(({ file, lineNumber, text }) => `${file}:${lineNumber}: ${text} -- ${BANNED[name]}`);
+}
+
 describe("DI enforcement", () => {
   describe("banned anti-patterns in production code", () => {
-    const bannedPatterns = [
-      "defaultInstance",
-      "getAppContainer",
-      "setAppContainer",
-      "resolveProvider",
-      "createSessionDeps",
-      "getSharedSessionProvider",
-      "session-provider-cache",
-    ];
-
-    for (const pattern of bannedPatterns) {
-      test(`no '${pattern}' references outside comments`, () => {
-        const violations = sourceMatches(SRC, pattern).filter(
-          ({ text }) => !/^\s*(?:\/\/|\/\*|\*)/.test(text)
-        );
-        expect(violations).toEqual([]);
+    for (const name of Object.keys(BANNED)) {
+      test(`no '${name}' references outside comment lines`, () => {
+        expect(bannedReferences(SRC, name)).toEqual([]);
       });
     }
+  });
+
+  describe("the banned-name search", () => {
+    const reported = (source: string, name = "resolveProvider") =>
+      bannedReferences({ source }, name).length;
+
+    test("does not report a longer identifier that holds the name", () => {
+      expect(reported("const a = resolveProviderForMadeUpWidget(input);")).toBe(0);
+      expect(reported("const a = made_resolveProvider(input);")).toBe(0);
+      for (const name of Object.keys(BANNED)) {
+        expect(reported(`const a = ${name}MadeUpSuffix;`, name)).toBe(0);
+      }
+    });
+
+    test("reports a direct call, also beside a longer identifier", () => {
+      expect(reported("const d = resolveProvider(input);")).toBe(1);
+      expect(reported("resolveProviderForWidget(resolveProvider(input));")).toBe(1);
+      expect(reported("this.resolveProvider();")).toBe(1);
+    });
+
+    test("reports the banned module where an import names it", () => {
+      const source = 'import { x } from "./session-provider-cache";';
+      expect(reported(source, "session-provider-cache")).toBe(1);
+    });
+
+    test("skips a comment line, and still reports a trailing comment and a string", () => {
+      expect(reported("// resolveProvider(input);")).toBe(0);
+      expect(reported("   * resolveProvider(input)")).toBe(0);
+      // Telling these from code needs a parser. They err towards a report, never a miss.
+      expect(reported("run(); // resolveProvider(input)")).toBe(1);
+      expect(reported('const c = "resolveProvider";')).toBe(1);
+    });
+
+    test("names the file, the line and what to do instead", () => {
+      expect(bannedReferences({ source: "x();\nresolveProvider();" }, "resolveProvider")).toEqual([
+        `(standard input):2: resolveProvider(); -- ${BANNED["resolveProvider"]}`,
+      ]);
+    });
   });
 
   describe("domain singleton prevention", () => {

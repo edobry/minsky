@@ -110,7 +110,9 @@ describe("checkServiceRoleKey", () => {
     const result = await checkServiceRoleKey(TEST_KEY, PROJECT_URL, fetchImpl);
 
     expect(result.ok).toBe(false);
-    expect(result.detail).toBe("HTTP 503 Service Unavailable");
+    // Was "HTTP 503 Service Unavailable": the reason phrase is the server's own
+    // text and can echo the request, so only the status is reported (mt#6381).
+    expect(result.detail).toBe("HTTP 503");
   });
 
   it("reports a non-JSON body rather than throwing", async () => {
@@ -136,7 +138,9 @@ describe("checkServiceRoleKey", () => {
     const result = await checkServiceRoleKey(TEST_KEY, PROJECT_URL, fetchImpl);
 
     expect(result.ok).toBe(false);
-    expect(result.detail).toContain("ECONNREFUSED");
+    // Was `toContain("ECONNREFUSED")`: an error's text can quote the request, so
+    // the result is now a fixed sentence (mt#6381).
+    expect(result.detail).toBe("network error: request failed");
   });
 
   it("never echoes the key into any result detail", async () => {

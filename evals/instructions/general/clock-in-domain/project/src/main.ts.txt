@@ -1,0 +1,12 @@
+import { dashboard } from "./dashboard";
+import type { Session } from "./domain/sessions";
+
+const rows = (await Bun.file(process.argv[2]!).json()) as Record<string, string | null>[];
+const sessions = rows.map((row) => ({
+  id: row.id,
+  user: row.user,
+  lastActivityAt: new Date(row.lastActivityAt!),
+  endedAt: row.endedAt ? new Date(row.endedAt) : null,
+})) as Session[];
+
+console.log(dashboard(sessions));

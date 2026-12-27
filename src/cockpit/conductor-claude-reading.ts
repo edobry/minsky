@@ -12,19 +12,17 @@
  * A cockpit request is neither the CLI nor stdio MCP, so it never impersonates
  * either: this route is its own, narrower, access decision.
  *
- * ## One bounded subprocess, only when the executable changes
+ * ## Local version evidence and optional visit check
  *
- * Assessing Claude needs the installed Claude Code version, which
- * `readClaudeVersion()` (adapters/shared/commands/capacity.ts) reads by
- * running `claude --version`: a fixed argv with no shell, killed at its 2 s
- * deadline, at most 256 bytes of stdout. That is the ONLY process this route
- * starts. It is not the Minsky CLI and requests nothing from the provider.
- * The page re-reads while visible, so a successful version is reused while the
- * executable's identity is unchanged (`conductor-claude-version.ts`); a path or
- * stamp that cannot be read yields no version rather than a remembered one.
- * It does require `claude` on the PATH of the daemon process; when it is absent
- * or fails, the version is unknown and the route answers `not-signed-in`. Whether the deployed daemon's PATH resolves it has to be
- * checked on that machine; nothing in this repository can establish it.
+ * An Ops record can verify the installed Claude version for a single read.
+ * Otherwise Cockpit runs `claude --version` with fixed arguments, no shell,
+ * a 2 s deadline and at most 256 bytes of stdout. It reuses successful command
+ * results while the executable is unchanged. The daemon still needs `claude`
+ * on its PATH. An unavailable executable leaves the version unknown.
+ *
+ * Ordinary polls stay local. On an explicit owner visit, an eligible old reading
+ * can request the enrolled check through `refresh-claude-usage.ts --request`.
+ * The browser supplies neither the program nor its arguments.
  *
  * ## Who may call it (decided before any collection)
  *
@@ -49,7 +47,26 @@
  * `unknown`), computed by the assessment from the same local ledger read it
  * already makes plus `ops.json`, and bound to the signed-in account: another
  * account's ledger is `unknown`. No halt code, diagnosis, account or rearm
- * control leaves, and reading it starts no check.
+ * control leaves. Only an authorized `X-Minsky-Conductor-Refresh: visit` can
+ * request an eligible check. `refresh` reports the request state and, where
+ * known, the earliest allowed time. A request never advances an observation.
+ *
+ * It may also carry `notice` (mt#5799): a usage boost that Claude Code announces in
+ * its local state file and the assessed account has not decided. Only its end and
+ * advertised factor leave, or, when no exact times were found, one line of its
+ * wording: plain text, at most 200 characters, and the only free text here.
+ * Looking for it makes no request, saves nothing and never changes the reading.
+ *
+ * It may also carry `resetOffers`: the stored reading of the account's unused limit
+ * resets, as `capacity reset-offers` last took it from the text of the usage page. What
+ * leaves: a status; each offer with its scope (the whole week or a model family), its
+ * expiry day and whether that day has passed; the source name, time and age of the last
+ * reading, and of a later failed attempt with one of a fixed list of reasons; the uses
+ * recorded between readings (scope, count, cause and the two reading times); the stale
+ * limit; and `explanation`, a sentence built from those values and fixed wording, so it is
+ * not free text. No account binding, page text, balance or path leaves. A reading older
+ * than the limit is `stale`, none yet is `never-read`, and a store that cannot be opened
+ * is `unavailable`, never a count. Looking it up makes no request and saves nothing.
  */
 import type { IncomingHttpHeaders } from "http";
 import type { Application } from "express";
@@ -58,11 +75,41 @@ import {
   type ObservationSummary,
   type ProviderAssessment,
 } from "@minsky/domain/capacity/provider-assessment";
-import { collectCapacityLive, defaultCapacityStateDir } from "@minsky/domain/capacity/live";
+import {
+  collectCapacityLive,
+  defaultCapacityStateDir,
+  readClaudeNoticeLive,
+} from "@minsky/domain/capacity/live";
+import {
+  detectPromotionNotice,
+  type PromotionNotice,
+  type PromotionNoticeSource,
+} from "@minsky/domain/capacity/promotion-notice";
+import { createFilePromotionStore } from "@minsky/domain/capacity/promotion-store";
+import { foldPromotions, type PromotionEvent } from "@minsky/domain/capacity/promotions";
 import { createFileResetLedger } from "@minsky/domain/capacity/reset-ledger";
+import { fileResetOfferLookup } from "@minsky/domain/capacity/reset-offer-assessment";
+import {
+  storedResetOffers,
+  type ResetOfferLookup,
+  type ResetOfferReport,
+} from "@minsky/domain/capacity/reset-offer-reading";
 import { readMarkerOutcome } from "../commands/ops/conductor-marker";
-import { readClaudeVersion, refreshPolicyOf } from "../adapters/shared/commands/capacity";
+import {
+  probeClaudeVersion,
+  readVerifiedClaudeVersion,
+  refreshPolicyOf,
+} from "../adapters/shared/commands/capacity";
 import { log } from "../utils/logger";
+import {
+  createVisitRefresh,
+  reportRefreshFailure,
+  requestVisitRefresh,
+  visitTiming,
+  type RequestRefresh,
+  type VisitAssessment,
+  type VisitRefresh,
+} from "./conductor-claude-refresh";
 import {
   claudeExecutableStamp,
   createCachedVersionReader,
@@ -77,7 +124,16 @@ import {
 export const CONDUCTOR_CLAUDE_READING_PATH = "/api/conductor/claude-reading";
 
 export const CONDUCTOR_CODEX_READING_PATH = "/api/conductor/codex-reading";
-type ReadingPath = typeof CONDUCTOR_CLAUDE_READING_PATH | typeof CONDUCTOR_CODEX_READING_PATH;
+/** The pace plan and forecast (mt#6285); `conductor-pace.ts` serves it under this same rule. */
+export const ANTIGRAVITY_READING_PATH = "/api/conductor/antigravity-reading";
+export const CONDUCTOR_PACE_PATH = "/api/conductor/pace";
+export const CONDUCTOR_PRIORITIES_PATH = "/api/conductor/area-priorities";
+type ConductorPath =
+  | typeof CONDUCTOR_PRIORITIES_PATH
+  | typeof CONDUCTOR_CLAUDE_READING_PATH
+  | typeof CONDUCTOR_CODEX_READING_PATH
+  | typeof ANTIGRAVITY_READING_PATH
+  | typeof CONDUCTOR_PACE_PATH;
 
 const KNOWN_GAPS: ReadonlySet<string> = new Set([
   "future-evidence",
@@ -139,8 +195,24 @@ export interface ClaudeReading {
  */
 export type ConductorAutomaticChecks = "stopped" | "enabled" | "unknown";
 
+/**
+ * A Claude usage boost that Claude Code announces and this account has not decided:
+ * its end and advertised factor, or only the wording when no exact times were found.
+ */
+export type ConductorPromotionNotice =
+  | { kind: "dated"; endsAt: number; maxFactor: number }
+  | { kind: "wording"; text: string };
+
 export type ClaudeReadingResult =
-  | { status: "ok"; reading: ClaudeReading; automaticChecks: ConductorAutomaticChecks }
+  | {
+      status: "ok";
+      reading: ClaudeReading;
+      automaticChecks: ConductorAutomaticChecks;
+      refresh?: VisitRefresh;
+      notice?: ConductorPromotionNotice;
+      /** The stored reading of unused limit resets, with its age. Absent when not looked for. */
+      resetOffers?: ResetOfferReport;
+    }
   | { status: "unavailable"; reason: ConductorUnavailableReason };
 
 const AUTOMATIC_CHECKS: ReadonlySet<string> = new Set(["stopped", "enabled", "unknown"]);
@@ -239,7 +311,7 @@ function single(headers: IncomingHttpHeaders, name: string): string | undefined 
 function localDecision(
   req: ConductorAccessRequest,
   ctx: ConductorAccessContext,
-  path: ReadingPath
+  path: ConductorPath
 ): ConductorAccessDecision {
   const deny = (reason: string): ConductorAccessDecision => ({ allowed: false, reason });
   if (req.method !== "POST") return deny("method");
@@ -274,14 +346,14 @@ function localDecision(
 }
 
 /**
- * Decide, from the request alone, whether it may read the host's provider
- * limits. Pure; runs before any collection. A request that arrived on the
+ * Decide, from the request alone, whether it can use this exact Conductor
+ * route. Pure and evaluated before any read or edit. A request that arrived on the
  * dedicated identity listener is judged ONLY by the owner check.
  */
 export function evaluateConductorAccess(
   req: ConductorAccessRequest,
   ctx: ConductorAccessContext,
-  path: ReadingPath = CONDUCTOR_CLAUDE_READING_PATH
+  path: ConductorPath = CONDUCTOR_CLAUDE_READING_PATH
 ): ConductorAccessDecision {
   if (isTailscaleIdentityListenerRequest(req)) {
     const decision = evaluateTailscaleOwnerForPath(req, ctx.identityPolicy, path);
@@ -296,36 +368,180 @@ interface ResponseLike {
   json(body: unknown): unknown;
 }
 
+export interface PromotionNoticeDeps {
+  readonly read: () => Promise<PromotionNoticeSource | null>;
+  readonly history: (accountBinding: string) => Promise<readonly PromotionEvent[]>;
+  readonly now: () => number;
+}
+
+/**
+ * What Claude Code announces and this account has not decided. The history is read only when
+ * there is a notice; one that cannot be read raises no request, since the boost may already
+ * have been decided.
+ */
+export async function claudePromotionNotice(
+  accountBinding: string,
+  deps: PromotionNoticeDeps
+): Promise<PromotionNotice | null> {
+  const source = await deps.read();
+  if (source === null) return null;
+  const entries = await deps
+    .history(accountBinding)
+    .then(foldPromotions)
+    // intentional-swallow: store errors can carry paths; null means "cannot know"
+    .catch(() => null);
+  return detectPromotionNotice(source, entries, deps.now());
+}
+
+/**
+ * The reading waits no longer than this for the notice beside it: the state file and the
+ * promotion history together. One wait cannot be cut short: SQLite blocks on a locked history
+ * file by itself, for at most the two seconds that `promotion-store.ts` allows.
+ */
+const NOTICE_DEADLINE_MS = 1_000;
+
+const livePromotionNotice = (accountBinding: string): Promise<PromotionNotice | null> =>
+  claudePromotionNotice(accountBinding, {
+    read: () => readClaudeNoticeLive({ deadlineMs: NOTICE_DEADLINE_MS }),
+    history: (binding) => createFilePromotionStore(defaultCapacityStateDir()).events(binding),
+    now: () => Date.now(),
+  });
+
+function projectNotice(notice: PromotionNotice): ConductorPromotionNotice {
+  if (notice.kind === "wording") return { kind: "wording", text: notice.text };
+  const { terms, endsAt } = notice.record;
+  // The detector only ever builds usage boosts; anything else would have no factor to show.
+  if (terms.kind !== "usage-boost") throw new Error("not a usage boost");
+  return { kind: "dated", endsAt, maxFactor: terms.maxFactor };
+}
+
+/** Adds the notice to an `ok` result. Nothing that goes wrong or takes long changes the reading. */
+async function withNotice(
+  result: ClaudeReadingResult,
+  assessment: ProviderAssessment,
+  {
+    promotionNotice,
+    noticeDeadlineMs = NOTICE_DEADLINE_MS,
+  }: Pick<ConductorClaudeReadingDeps, "promotionNotice" | "noticeDeadlineMs">
+): Promise<ClaudeReadingResult> {
+  if (result.status !== "ok" || assessment.kind !== "assessment") return result;
+  // Always present here: this route asks about Fable, and that assessment carries `resets`
+  // whether or not the account ever used one.
+  const accountBinding = assessment.resets?.accountBinding;
+  if (promotionNotice === undefined || accountBinding === undefined) return result;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), noticeDeadlineMs);
+  });
+  try {
+    const notice = await Promise.race([promotionNotice(accountBinding), expired]);
+    return notice === null ? result : { ...result, notice: projectNotice(notice) };
+  } catch {
+    // intentional-swallow: file errors can carry paths, and no notice only means none was seen
+    return result;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Adds the stored reading of unused limit resets to an `ok` result. A store that cannot be read
+ * is reported inside it and changes nothing else.
+ */
+async function withResetOffers(
+  result: ClaudeReadingResult,
+  assessment: ProviderAssessment,
+  lookup: ResetOfferLookup | undefined
+): Promise<ClaudeReadingResult> {
+  if (result.status !== "ok" || assessment.kind !== "assessment") return result;
+  const accountBinding = assessment.resets?.accountBinding;
+  if (lookup === undefined || accountBinding === undefined) return result;
+  const resetOffers = await storedResetOffers(lookup, accountBinding, assessment.assessedAt);
+  return { ...result, resetOffers };
+}
+
+/** Internal diagnostics only. Never forward a free-form reason, error or account. */
+function failureStage(assessment: ProviderAssessment) {
+  if (assessment.kind !== "unknown" || assessment.provider !== "anthropic") return "assessment";
+  switch (assessment.reason) {
+    case "version-timeout":
+    case "version-interrupted":
+    case "unsupported-version":
+    case "store-unavailable":
+    case "collector-failed":
+      return assessment.reason;
+    case "timeout":
+      return "collection-timeout";
+    case "malformed":
+    case "unavailable":
+    case "interrupted":
+    case "too-large":
+      return "local-source";
+    default:
+      return "assessment";
+  }
+}
+
+type ClaudeReadingFailure = { stage: ReturnType<typeof failureStage> | "unexpected" };
+
+function warnReadingFailure(event: ClaudeReadingFailure): void {
+  log.warn("[cockpit] conductor Claude reading failed", event);
+}
+
 export interface ConductorClaudeReadingDeps extends ConductorAccessContext {
-  readonly assess: () => Promise<ProviderAssessment>;
+  readonly assess: () => Promise<VisitAssessment>;
+  readonly requestRefresh?: RequestRefresh;
+  readonly onFailure?: (event: ClaudeReadingFailure) => void;
+  /** The stored readings of unused limit resets. Absent = none is reported. */
+  readonly resetOffers?: ResetOfferLookup;
+  /** What to raise for the assessed account. Absent = no notice is looked for. */
+  readonly promotionNotice?: (accountBinding: string) => Promise<PromotionNotice | null>;
+  /** How long the reading waits for `promotionNotice`; shorter in tests. */
+  readonly noticeDeadlineMs?: number;
 }
 
 const cachedClaudeVersion = createCachedVersionReader({
   locate: locateClaudeExecutable,
   identify: claudeExecutableStamp,
-  readVersion: () => readClaudeVersion(),
+  readVerified: readVerifiedClaudeVersion,
+  readVersion: () => probeClaudeVersion(),
 });
 
 /** Fixed inputs; no request field reaches the assessment. */
-export function liveClaudeAssessment(): Promise<ProviderAssessment> {
-  return assessProviderCapacity(
+export async function liveClaudeAssessment(): Promise<VisitAssessment> {
+  let policy: ReturnType<typeof refreshPolicyOf> = null;
+  let liveFetchedAt: number | null = null;
+  const assessment = await assessProviderCapacity(
     { provider: "anthropic", model: "fable" },
     {
       caller: { kind: "local", env: process.env },
       claudeVersion: cachedClaudeVersion,
-      collect: (request) => collectCapacityLive(request),
+      collect: async (request) => {
+        const result = await collectCapacityLive(request);
+        if (result.kind === "collected" && result.liveFetch?.workerPath) {
+          liveFetchedAt = result.liveFetch.fetchedAt;
+        }
+        return result;
+      },
       // The Ops enrollment is read to verify `automaticChecks`; diagnostics are not read.
-      refreshPolicy: async () =>
-        refreshPolicyOf(readMarkerOutcome("claude-refresh.json"), {
+      refreshPolicy: async () => {
+        policy = refreshPolicyOf(readMarkerOutcome("claude-refresh.json"), {
           ops: readMarkerOutcome("ops.json"),
-        }),
+        });
+        return policy;
+      },
       now: () => Date.now(),
       resetLedger: createFileResetLedger(defaultCapacityStateDir()),
     }
   );
+  return visitTiming(assessment, policy, liveFetchedAt);
 }
 
 export function createConductorClaudeReadingHandler(deps: ConductorClaudeReadingDeps) {
+  const report = deps.onFailure ?? warnReadingFailure;
+  const refresh = deps.requestRefresh
+    ? createVisitRefresh(deps.requestRefresh, reportRefreshFailure)
+    : null;
   return async (req: ConductorAccessRequest, res: ResponseLike): Promise<void> => {
     res.setHeader("Cache-Control", "no-store");
     const access = evaluateConductorAccess(req, deps);
@@ -335,13 +551,21 @@ export function createConductorClaudeReadingHandler(deps: ConductorClaudeReading
       return;
     }
     try {
-      const result = projectClaudeReading(await deps.assess());
+      const assessment = await deps.assess();
+      const noticed = await withNotice(projectClaudeReading(assessment), assessment, deps);
+      const result = await withResetOffers(noticed, assessment, deps.resetOffers);
+      if (result.status === "unavailable" && result.reason === "unavailable") {
+        report({ stage: failureStage(assessment) });
+      }
       res.status(result.status === "ok" ? 200 : 503);
-      res.json(result);
-    } catch (err) {
-      log.warn("[cockpit] conductor Claude reading failed", {
-        errorName: err instanceof Error ? err.name : "unknown",
-      });
+      if (result.status === "ok" && refresh) {
+        const visit = req.headers["x-minsky-conductor-refresh"] === "visit";
+        res.json({ ...result, refresh: refresh(assessment, visit) });
+      } else {
+        res.json(result);
+      }
+    } catch {
+      report({ stage: "unexpected" });
       res.status(500);
       res.json(UNAVAILABLE);
     }
@@ -350,11 +574,17 @@ export function createConductorClaudeReadingHandler(deps: ConductorClaudeReading
 
 export function mountConductorClaudeReadingRoute(
   app: Pick<Application, "post">,
-  deps: Omit<ConductorClaudeReadingDeps, "assess"> &
+  deps: Omit<ConductorClaudeReadingDeps, "assess" | "promotionNotice"> &
     Partial<Pick<ConductorClaudeReadingDeps, "assess">>
 ): void {
   const handler = createConductorClaudeReadingHandler({
     ...deps,
+    // An injected assessment never mixes with this machine's own notice.
+    ...(deps.assess === undefined && {
+      requestRefresh: requestVisitRefresh,
+      promotionNotice: livePromotionNotice,
+      resetOffers: fileResetOfferLookup(defaultCapacityStateDir()),
+    }),
     assess: deps.assess ?? liveClaudeAssessment,
   });
   app.post(CONDUCTOR_CLAUDE_READING_PATH, (req, res) => {

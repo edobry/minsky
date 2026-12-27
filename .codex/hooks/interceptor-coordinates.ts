@@ -321,6 +321,14 @@ const regenStep: InterceptorCoordinates = {
   role: "infrastructure",
 };
 
+const retrospectiveStageHealth: InterceptorCoordinates = {
+  interventions: [recordFramework],
+  mechanism: "structural",
+  role: "infrastructure",
+  point: "UserPromptSubmit",
+  note: "UserPromptSubmit scans the prior assistant turn. The Stop hook turn-end-retro-scan uses the same recorder. Neither stage has its own registration.",
+};
+
 /** A calibration-first detector that injects an advisory and records evidence. */
 const lexicalDetector: InterceptorCoordinates = {
   interventions: [injectAgent, recordReview],
@@ -382,6 +390,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ],
   ["block-bulk-process-kill", structuralGate],
   ["block-concurrent-bulk-mutation", structuralGate],
+  ["block-live-cluster-deletion", structuralGate],
   ["block-secret-file-read", structuralGate],
   ["build-claim-injection-detector", lexicalRecorder],
   [
@@ -586,6 +595,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["inject-git-state", constantFeeder],
   ["inject-memory-capture", conditionalFeeder],
   ["inject-prod-state", constantFeeder],
+  ["inject-turn-starter", conditionalFeeder],
   ["knowledge-acquisition-detector", lexicalRecorder],
   ["mcp-daemon-staleness-detector", structuralInjector],
   [
@@ -610,10 +620,10 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   [
     "record-agent-dispatch",
     {
-      interventions: [mutate, recordFramework, recordOperator],
+      interventions: [recordFramework, recordOperator],
       mechanism: "structural",
       role: "infrastructure",
-      note: "Three interventions: it stamps the harness ids into the prompt (mutate), writes the pending dispatch row (record/framework), and emits operator-directed audit lines to STDERR — the third channel ontology amendment (b) added the audience parameter for.",
+      note: "Two interventions: it writes the pending dispatch row (record/framework), and emits operator-directed audit lines to STDERR — the third channel ontology amendment (b) added the audience parameter for. It stopped rewriting the prompt in mt#5792.",
     },
   ],
   [
@@ -626,8 +636,10 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   ["require-duplicate-check-record", structuralGate],
-  ["retrospective-completeness-detector", structuralRecorder],
+  ["retrospective-completeness-detector", lexicalDetector],
   ["retrospective-trigger-scanner", lexicalDetector],
+  ["retrospective-trigger-confirm", retrospectiveStageHealth],
+  ["retrospective-trigger-nomination", retrospectiveStageHealth],
   [
     "silent-stretch-detector",
     { interventions: [injectAgent, recordReview], mechanism: "structural", role: "judge" },
@@ -643,6 +655,16 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   // lexical side. Same call as `turn-end-unescalated-incident-scan`, the
   // family's other hybrid.
   ["turn-end-stale-state-assertion-scan", lexicalRecorder],
+  ["turn-end-own-work-check", structuralRecorder],
+  [
+    "turn-end-unwaited-ask-check",
+    {
+      interventions: [injectAgent, recordReview],
+      mechanism: "structural",
+      role: "judge",
+      note: "Keyed on the ask table and the Stop input's running commands; the chat's words play no part.",
+    },
+  ],
   ["turn-end-unescalated-incident-scan", lexicalDetector],
   ["turn-end-untaken-action-scan", lexicalDetector],
   [
@@ -716,7 +738,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       interventions: [deny],
       mechanism: "structural",
       role: "judge",
-      note: "Decides on the ABSENCE of the `minsky:prompt:v1` watermark in a prompt that also references a session path or a session-write tool. Fail-open: a malformed payload allows the dispatch.",
+      note: "Checks that the generated marker matches the prompt text when a prompt names a workspace path or write tool. Malformed payloads fail open.",
     },
   ],
   ["check-task-spec-read", structuralGate],
@@ -762,6 +784,21 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "pr-wait-by-timer",
+    {
+      ...structuralInjector,
+      interventions: [injectAgent, recordReview],
+      note: "Reads tool-call state only (the command's sleep length, the wait's timeout and end state, which pull request tools ran), so it has no paraphrase axis.",
+    },
+  ],
+  [
+    "new-repository-branch-protection",
+    {
+      ...structuralInjector,
+      note: "Reads tool-call state only (the tool's name, its arguments, and the repository address in its result), so it has no paraphrase axis.",
+    },
+  ],
+  [
     "guard-events-ingest-on-session-end",
     {
       interventions: [recordFramework],
@@ -793,6 +830,24 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       mechanism: "structural",
       role: "judge",
       note: "Reads live PR and task state before the first `/loop` iteration. Fail-open on a partial coverage failure — an unreadable ref permits rather than blocks.",
+    },
+  ],
+  [
+    "duplicate-check-result",
+    {
+      interventions: [injectAgent],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Adds a warning to the matching successful create. The pre-tool guard retains all decisions.",
+    },
+  ],
+  [
+    "standing-goal",
+    {
+      interventions: [deny, injectAgent],
+      mechanism: "structural",
+      role: "judge",
+      note: "PostToolUse checks delivery. PreToolUse pauses an unrelated start once, only for the same holder and unanswered notice.",
     },
   ],
   [
@@ -832,6 +887,33 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "record-agent-launch",
+    {
+      interventions: [recordFramework],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Between the two halves of the dispatch record: only the event AFTER an `Agent` launch names both the call and the worker. It writes a LOCAL file, because the stop hook needs the join before it opens a database connection, and closes the row itself for a foreground worker, whose stop event comes first.",
+    },
+  ],
+  [
+    "compose-step",
+    {
+      interventions: [injectAgent, recordReview],
+      mechanism: "structural",
+      role: "judge",
+      note: "Decides on a count of tool calls and on who started the turn, never on prose. The end-of-turn half only records: it compares the closing message with the tool's answer and writes one of four outcomes.",
+    },
+  ],
+  [
+    "record-connector-call",
+    {
+      interventions: [recordFramework],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Writes a LOCAL one-use record that the server's connector check reads. It approves and denies nothing itself; the server refuses a call that has no record.",
+    },
+  ],
+  [
     "record-conversation-run-state",
     {
       interventions: [recordFramework],
@@ -846,7 +928,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       interventions: [recordFramework],
       mechanism: "constant",
       role: "infrastructure",
-      note: "Closes the dispatch row the PreToolUse `agent-dispatch-stamp` opened, recovering the parent key from the agent transcript path.",
+      note: "Closes the dispatch row the PreToolUse `record-agent-dispatch` opened, under the parent key `record-agent-launch` stored after the launch. For older workers it reads the key from the stamped prompt.",
     },
   ],
   [
@@ -885,10 +967,19 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   [
     "session-start",
     {
-      interventions: [recordFramework, mutate],
+      interventions: [recordFramework, mutate, injectAgent],
       mechanism: "structural",
       role: "infrastructure",
-      note: "Writes the `<harness pid> -> conversation id` mapping the MCP stdio proxy reads to attribute calls to the CURRENT conversation — without it, `/clear`, resume and fork leave the proxy stamping the pre-switch conversation onto every call, so an agent's presence claims land under a stranger's id (ADR-006 Layer 3). Also bootstraps the remote environment, but only in remote/web conversations.",
+      note: "Writes the `<harness pid> -> conversation id` mapping the MCP stdio proxy reads to attribute calls to the CURRENT conversation — without it, `/clear`, resume and fork leave the proxy stamping the pre-switch conversation onto every call, so an agent's presence claims land under a stranger's id (ADR-006 Layer 3). After a compaction (`source: compact`) it injects the chat's goal, limits and the person's own words from the chat's note and file (`compaction-note-context.ts`). Also bootstraps the remote environment, but only in remote/web conversations.",
+    },
+  ],
+  [
+    "ensure-compiled",
+    {
+      interventions: [mutate, injectAgent],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Runs the compile where generated files are missing when a chat starts, then tells the agent and the person what it did or that it failed. The only chat-start entry that is not itself a generated file: it is `scripts/ensure-compiled.ts`, so it starts in a checkout that has no `.claude/hooks/` yet.",
     },
   ],
   [
@@ -1033,6 +1124,14 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   // Retired stratum — historical coordinates, kept so a fire-log row from
   // before the retirement still resolves rather than reading as unknown
   // -------------------------------------------------------------------------
+  [
+    "stop-at-decision-scan",
+    {
+      ...lexicalRecorder,
+      point: "Stop",
+      note: "Retired in fbf4c3e95. The Stop registration only recorded findings. It checked closing-message phrases after a task evidence write.",
+    },
+  ],
   [
     "migration-guard-and-duplicate-content-check",
     {
@@ -1304,11 +1403,15 @@ export const OUT_OF_MODEL_NAMES: readonly string[] = [
   "post-merge-pull",
   "post-session-start",
   "record-agent-dispatch",
+  "record-agent-launch",
+  "record-connector-call",
   "record-conversation-run-state",
   "record-subagent-invocation",
   "record-turn-anchor",
   "release-work-package-claims-on-session-end",
-  "session-start",
+  // Stage health records only feed the framework's recovery check.
+  "retrospective-trigger-confirm",
+  "retrospective-trigger-nomination",
   "stamp-ask-conversation",
   "stamp-pr-author-link",
   "stamp-session-creator-link",

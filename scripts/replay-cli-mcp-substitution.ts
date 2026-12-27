@@ -23,7 +23,12 @@ import * as os from "os";
 import * as path from "path";
 
 import { readManifest, scanCommand } from "../.minsky/hooks/detect-cli-mcp-substitution";
-import { extractToolResultText, TOOL_DENIAL_MARKER } from "../.minsky/hooks/transcript";
+import {
+  extractToolResultText,
+  parseTranscript,
+  TOOL_DENIAL_MARKER,
+  type TranscriptLine,
+} from "../.minsky/hooks/transcript";
 
 const MCP_TOOL_NAME_PATTERN = /^mcp__minsky__/;
 const COMMAND_TOOL_NAMES = new Set(["Bash", "mcp__minsky__session_exec"]);
@@ -79,26 +84,17 @@ function findTranscripts(root: string, limit: number): string[] {
  * Every tool_use on a parsed line, across BOTH transcript shapes — a top-level
  * `type: "tool_use"` line and an assistant line whose `message.content` holds `tool_use` blocks.
  * Mirrors the guard's own `toolUsesOf` (PR #3186 R1): a measurement that parses less than
- * production does biases the delta it reports.
+ * production does biases the delta it reports. The lines come from the guard's own reader for the
+ * same reason; read raw, a transcript's copies of API requests would count every call twice.
  */
-function toolUsesOf(line: string): Block[] {
+function toolUsesOf(line: TranscriptLine): Block[] {
   const uses: Block[] = [];
-  try {
-    const parsed = JSON.parse(line) as {
-      type?: string;
-      name?: string;
-      tool_name?: string;
-      id?: string;
-      input?: Record<string, unknown>;
-    };
-    if (parsed.type === "tool_use") {
-      const name = parsed.name ?? parsed.tool_name;
-      if (typeof name === "string") {
-        uses.push({ type: "tool_use", name, id: parsed.id, input: parsed.input });
-      }
+  if (line.type === "tool_use") {
+    const name = line.name ?? line.tool_name;
+    if (typeof name === "string") {
+      const { id } = line as { id?: string };
+      uses.push({ type: "tool_use", name, id, input: line.input });
     }
-  } catch {
-    // intentional-swallow: a truncated trailing line is normal in a live transcript.
   }
   for (const block of blocksOf(line)) {
     if (block.type === "tool_use") uses.push(block);
@@ -106,15 +102,9 @@ function toolUsesOf(line: string): Block[] {
   return uses;
 }
 
-function blocksOf(line: string): Block[] {
-  try {
-    const parsed = JSON.parse(line) as { message?: { content?: unknown } };
-    const content = parsed.message?.content;
-    return Array.isArray(content) ? (content as Block[]) : [];
-  } catch {
-    // intentional-swallow: a truncated trailing line is normal in a live transcript.
-    return [];
-  }
+function blocksOf(line: TranscriptLine): Block[] {
+  const content = line.message?.content;
+  return Array.isArray(content) ? (content as Block[]) : [];
 }
 
 interface Delta {
@@ -129,7 +119,7 @@ interface Delta {
 }
 
 function replay(file: string, manifest: NonNullable<ReturnType<typeof readManifest>>): Delta {
-  const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+  const lines = parseTranscript(file);
 
   // Pass 1: correlate every tool_result to its tool_use, exactly as the hook does.
   const resultById = new Map<string, { text: string; isError: boolean }>();

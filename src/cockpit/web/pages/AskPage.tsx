@@ -5,8 +5,8 @@
  * /tasks/:id, /session/:id, /agents/:id). Retires AsksPage's local-state
  * full-page swap: the ask is addressed by URL and opens as a tab.
  *
- * Settle convention (PR #1668 R1): asks are CONSUMABLE — resolving,
- * deferring, or escalating removes the ask from the pending set, so the
+ * Settle convention (PR #1668 R1): asks are CONSUMABLE — an answer removes
+ * the ask from the pending set, so the
  * entity this tab addresses ceases to exist. On settle the page therefore
  * closes its own tab and returns to /asks (via closeTab's navigateTo), in
  * the same single navigation. This intentionally diverges from durable
@@ -25,6 +25,7 @@
  * snapshot, which declared live asks "no longer pending" whenever the
  * snapshot was empty or stale (deeplink into a fresh cockpit boot).
  */
+import { useCallback, useRef, useState } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Breadcrumb } from "../components/Breadcrumb";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -32,30 +33,60 @@ import {
   AskDetail,
   fetchAskById,
   resolveAsk,
-  deferAsk,
-  escalateAsk,
   AskNotFoundError,
+  AskActionFailure,
+  isReplyLost,
+  mayHaveBeenRecorded,
   type AskItem,
   type AskActionInFlight,
   type AsksListResponse,
   composeResolvePayload,
+  composeWordsPayload,
+  clearAskWordsDraft,
+  WORDS_ANSWER,
 } from "../widgets/AskDetail";
 import { isTerminal } from "@minsky/domain/ask/state-machine";
 import { TerminalAskNotice } from "../components/TerminalAskNotice";
+import { clearAskAnswerNote } from "../components/AskAnswerNote";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { CopyId } from "../components/CopyId";
 import { useTabs } from "../lib/tabs";
 import { EntityThreadPanel } from "../widgets/EntityThreadPanel";
-import { ResolveProposalCard, RESOLVE_PROPOSAL_SURFACE } from "../components/ResolveProposalCard";
+import {
+  ResolveProposalCard,
+  RESOLVE_PROPOSAL_SURFACE,
+  resolveProposalOption,
+} from "../components/ResolveProposalCard";
 
-export function AskPage() {
+/** How often an ask is read again while an answer to it may have been recorded. */
+const LOST_REPLY_REREAD_MS = 5_000;
+
+interface AskPageProps {
+  /** Tests shorten the repeat read. */
+  rereadMs?: number;
+}
+
+/**
+ * One page per ask: moving to another ask starts afresh, so what failed on one
+ * is never shown, or read again, on the next (mt#6051).
+ */
+export function AskPage({ rereadMs = LOST_REPLY_REREAD_MS }: AskPageProps) {
   const { id } = useParams<{ id: string }>();
-  const askId = id ?? "";
+  return <AskPageForId key={id} askId={id ?? ""} rereadMs={rereadMs} />;
+}
+
+function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { closeTab } = useTabs();
   const queryClient = useQueryClient();
+
+  // Set when an answer fails and the server may have recorded it all the same,
+  // until the next one is sent.
+  const [unsettled, setUnsettled] = useState<Error | null>(null);
+  const replyLost = isReplyLost(unsettled);
+  const awaitingAnswer = unsettled !== null;
 
   const query = useQuery<AskItem, Error>({
     queryKey: ["asks", askId],
@@ -64,6 +95,8 @@ export function AskPage() {
     initialData: () =>
       queryClient.getQueryData<AsksListResponse>(["asks"])?.asks.find((a) => a.id === askId),
     initialDataUpdatedAt: () => queryClient.getQueryState(["asks"])?.dataUpdatedAt,
+    refetchInterval: ({ state }) =>
+      awaitingAnswer && !(state.data && isTerminal(state.data.state)) ? rereadMs : false,
   });
 
   const ask = query.data ?? null;
@@ -88,39 +121,90 @@ export function AskPage() {
     closeTab(pathname, { navigateTo: "/asks" });
   }
 
+  const suggestionOptionLabel = useCallback(
+    (letter: string) => (ask ? (resolveProposalOption(ask, letter)?.label ?? null) : null),
+    [ask]
+  );
+
+  // True while an answer is on the wire. A ref, because
+  // TanStack publishes `isPending` a tick late and a second tap can arrive
+  // before it does.
+  const sendingRef = useRef(false);
+  const release = () => {
+    sendingRef.current = false;
+  };
+
+  /** When the server may have acted all the same, read the ask again (mt#6051). */
+  function onFailure(error: Error): void {
+    if (!mayHaveBeenRecorded(error)) return;
+    setUnsettled(error);
+    void queryClient.invalidateQueries({ queryKey: ["asks"] });
+    void queryClient.invalidateQueries({ queryKey: ["attention"] });
+  }
+
+  /** The one way an answer leaves this page: Send and Confirm both come through
+   * here, so a tap on either blocks the other (mt#6017). */
+  function sendOnce(send: () => void): void {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    setUnsettled(null);
+    send();
+  }
+
   const resolveMutation = useMutation({
     mutationFn: async ({
       target,
       optionLetter,
       resolvedIn = "inbox",
+      words,
+      note,
     }: {
       target: AskItem;
       optionLetter: string;
+      /** Set for an answer in words; `optionLetter` is then {@link WORDS_ANSWER}. */
+      words?: string;
+      note?: string;
       /** Which surface the operator acted from. Defaults to the detail page's
-       * own option buttons; the mt#3368 thread confirm passes its own value so
-       * attention accounting can tell the two apart — and, more importantly, so
-       * the payload the proposal card SHOWS is the payload actually sent. */
+       * own option buttons; the mt#3368 thread confirm passes its own value, so
+       * the payload the proposal card SHOWS is the payload actually sent. The
+       * page tells the two apart by it while a request is out. The server does
+       * not: it records every answer from the Cockpit as "inbox" on purpose. */
       resolvedIn?: string;
     }) => {
       // Shared payload composition (mt#2882 R3) — one contract definition in
       // AskDetail serves both the inline inbox actions and this detail page.
-      await resolveAsk(target.id, composeResolvePayload(target, optionLetter, resolvedIn));
+      await resolveAsk(
+        target.id,
+        words === undefined
+          ? composeResolvePayload(target, optionLetter, resolvedIn, note)
+          : composeWordsPayload(words, resolvedIn, note)
+      );
     },
-    onSuccess: settle,
+    // A mutation-level callback still runs if the operator leaves while sending.
+    onSuccess: (_result, { target, words }) => {
+      if (words !== undefined) clearAskWordsDraft(target.id);
+      clearAskAnswerNote(target.id);
+      settle();
+    },
+    onError: onFailure,
+    onSettled: release,
   });
 
-  const deferMutation = useMutation({
-    mutationFn: (targetId: string) => deferAsk(targetId),
-    onSuccess: settle,
-  });
+  function sendAnswer(
+    target: AskItem,
+    optionLetter: string,
+    note?: string,
+    resolvedIn?: string
+  ): void {
+    sendOnce(() => resolveMutation.mutate({ target, optionLetter, resolvedIn, note }));
+  }
 
-  const escalateMutation = useMutation({
-    mutationFn: (targetId: string) => escalateAsk(targetId),
-    onSuccess: settle,
-  });
+  function sendWords(target: AskItem, words: string, note?: string): void {
+    sendOnce(() => resolveMutation.mutate({ target, optionLetter: WORDS_ANSWER, words, note }));
+  }
 
   /**
-   * Which control is mid-request, derived from the mutations themselves
+   * Which answer is mid-request, derived from the mutation itself
    * (mt#4503).
    *
    * The page used to carry `const [resolving, setResolving] = useState(false)`
@@ -146,16 +230,9 @@ export function AskPage() {
   const resolveVars = resolveMutation.variables;
 
   const acting: AskActionInFlight | null =
-    resolveMutation.isPending && resolveVars
-      ? { kind: "resolve", optionLetter: resolveVars.optionLetter }
-      : deferMutation.isPending
-        ? { kind: "defer" }
-        : escalateMutation.isPending
-          ? { kind: "escalate" }
-          : null;
+    resolveMutation.isPending && resolveVars ? { optionLetter: resolveVars.optionLetter } : null;
 
-  const actionError =
-    resolveMutation.error ?? deferMutation.error ?? escalateMutation.error ?? null;
+  const actionError = resolveMutation.error;
 
   return (
     <div className="p-4 max-w-3xl mx-auto w-full">
@@ -176,8 +253,12 @@ export function AskPage() {
             The link may be malformed, or the ask belongs to a different workspace.
           </p>
         </div>
-      ) : query.isError ? (
-        <ErrorState prefix="Failed to load ask" error={query.error} />
+      ) : query.isError && !ask ? (
+        <ErrorState
+          prefix="Failed to load ask"
+          error={query.error}
+          className="[overflow-wrap:anywhere]"
+        />
       ) : ask && terminal ? (
         // mt#4091 — a terminal ask renders the closure notice AND the full ask
         // body. This branch used to render the notice INSTEAD of <AskDetail>,
@@ -201,9 +282,8 @@ export function AskPage() {
       ) : ask ? (
         <AskDetail
           ask={ask}
-          onResolve={(target, optionLetter) => resolveMutation.mutate({ target, optionLetter })}
-          onDefer={(target) => deferMutation.mutate(target.id)}
-          onEscalate={(target) => escalateMutation.mutate(target.id)}
+          onResolve={sendAnswer}
+          onAnswerInWords={sendWords}
           acting={acting}
           actionError={actionError}
           onClose={() => navigate("/asks")}
@@ -211,6 +291,15 @@ export function AskPage() {
       ) : (
         <LoadingState message="Loading ask…" />
       )}
+
+      {/* A read that fails keeps what is already on screen (mt#6051). */}
+      {ask && query.isError && !notFound ? (
+        <ErrorState
+          prefix="Could not read the ask again"
+          error={query.error}
+          className="mt-2 text-xs [overflow-wrap:anywhere]"
+        />
+      ) : null}
 
       {/* mt#3365 — the discussion thread renders for BOTH open and terminal
           asks: "what was this asking me?" is a question the principal is at
@@ -220,6 +309,8 @@ export function AskPage() {
           entityType="ask"
           entityId={ask.id}
           className="mt-6"
+          // mt#6017 — open or closed, a proposal reads as words.
+          suggestionOptionLabel={suggestionOptionLabel}
           // mt#3368 — the confirm step. Supplied ONLY for a non-terminal ask:
           // an already-resolved ask has nothing left to confirm, and offering
           // the control there would invite a second write to a closed record.
@@ -230,30 +321,32 @@ export function AskPage() {
             ? {}
             : {
                 proposalSlot: (proposal) => (
-                  <ResolveProposalCard
-                    ask={ask}
-                    proposal={proposal}
-                    disabled={acting !== null}
-                    // The card is the acting control only when the in-flight
-                    // resolve is the one IT started — `resolvedIn` is what tells
-                    // the two apart, and it is already on the mutation's own
-                    // variables, so nothing extra has to be tracked.
-                    confirming={
-                      resolveMutation.isPending &&
-                      resolveVars?.resolvedIn === RESOLVE_PROPOSAL_SURFACE
-                    }
-                    error={resolveMutation.error}
-                    onConfirm={(optionLetter) =>
-                      resolveMutation.mutate({
-                        target: ask,
-                        optionLetter,
-                        // Must match what ResolveProposalCard rendered — the card
-                        // promises "this is what will be recorded", so a
-                        // different `resolvedIn` here would make that a lie.
-                        resolvedIn: RESOLVE_PROPOSAL_SURFACE,
-                      })
-                    }
-                  />
+                  <>
+                    <ResolveProposalCard
+                      ask={ask}
+                      proposal={proposal}
+                      disabled={acting !== null}
+                      // The card is the acting control only when the in-flight
+                      // resolve is the one IT started — `resolvedIn` is what tells
+                      // the two apart, and it is already on the mutation's own
+                      // variables, so nothing extra has to be tracked.
+                      confirming={
+                        resolveMutation.isPending &&
+                        resolveVars?.resolvedIn === RESOLVE_PROPOSAL_SURFACE
+                      }
+                      // The card words every failure as "not saved", which a lost
+                      // reply does not show, so that one is said below it.
+                      error={replyLost ? null : resolveMutation.error}
+                      // `resolvedIn` must match what ResolveProposalCard rendered —
+                      // the card offers it as exactly what is sent.
+                      onConfirm={(optionLetter, note) =>
+                        sendAnswer(ask, optionLetter, note, RESOLVE_PROPOSAL_SURFACE)
+                      }
+                    />
+                    {replyLost && resolveVars?.resolvedIn === RESOLVE_PROPOSAL_SURFACE ? (
+                      <AskActionFailure error={resolveMutation.error} className="mt-2 text-xs" />
+                    ) : null}
+                  </>
                 ),
               })}
         />

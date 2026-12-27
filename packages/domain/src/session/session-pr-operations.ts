@@ -20,9 +20,16 @@ import {
 
 import { type RepositoryBackend } from "../repository/index";
 import { assertSessionMutable } from "./session-mutability";
+import { MassDeletionGuardError } from "./mass-deletion-gate";
 import type { PersistenceProvider, SqlCapablePersistenceProvider } from "../persistence/types";
 import { ProvenanceService, computePreliminaryTier } from "../provenance/provenance-service";
 import { emitSystemEventFromProvider } from "../events/emit-best-effort";
+import {
+  addCompileOutcomeToError,
+  compileOutcomeOfError,
+  describeCompileOutcome,
+  type CheckoutCompileOutcome,
+} from "../compile/run-checkout-compile";
 
 // Re-exported for backward compatibility: external consumers (session/commands/*.ts)
 // import createRepositoryBackendFromSession from this module. The canonical
@@ -218,6 +225,8 @@ export async function sessionPrImpl(
   options?: {
     interface?: "cli" | "mcp";
     workingDirectory?: string;
+    /** Fires when the caller gives up; the update's push is then stopped (mt#3881). */
+    callSignal?: AbortSignal;
   }
 ): Promise<{
   prBranch: string;
@@ -226,6 +235,11 @@ export async function sessionPrImpl(
   body?: string;
   url?: string;
   statusTransition: StatusTransitionReceipt;
+  /**
+   * What generating the files compiled from `.minsky/` did inside the update this command runs:
+   * the same field as on the result of `session_update`. Absent when the update merged nothing.
+   */
+  compile?: CheckoutCompileOutcome;
 }> {
   // STEP 0: Validate parameters using schema
   try {
@@ -346,6 +360,10 @@ export async function sessionPrImpl(
   // STEP 6: Enhanced session update with automatic conflict detection
   log.cli("🔍 Checking for conflicts before PR creation...");
 
+  // A failed compile inside the update is a warning on this command's result, as it is on the
+  // result of `session_update`; the pull request is created all the same.
+  let compile: CheckoutCompileOutcome | undefined;
+
   try {
     // Use enhanced update with conflict detection options — pass deps through
     // so updateSessionImpl doesn't try to create its own sessionProvider.
@@ -379,17 +397,24 @@ export async function sessionPrImpl(
       pushTimeoutMs: params.pushTimeoutMs,
     };
     const updateSession = deps.updateSession ?? updateSessionImpl;
-    await updateSession(updateParams, {
+    const updateResult = await updateSession(updateParams, {
       sessionDB: deps.sessionDB,
       gitService: deps.gitService,
       getCurrentSession: async () => undefined,
+      callSignal: options?.callSignal,
     });
+    compile = updateResult?.compile;
+    for (const line of describeCompileOutcome(compile)) log.cli(line);
     log.cli("✅ Session updated successfully");
   } catch (error) {
+    // Before any look at the text: this message quotes commit subjects and file names.
+    if (error instanceof MassDeletionGuardError) throw error;
     const errorMessage = getErrorMessage(error);
 
     // Enhanced error handling for common conflict scenarios
     if (errorMessage.includes("already in base") || errorMessage.includes("already merged")) {
+      // The update compiled before it failed: its outcome belongs on this command's result.
+      compile = compileOutcomeOfError(error);
       log.cli(
         "💡 Your session changes are already in the base branch. Proceeding with PR creation..."
       );
@@ -542,8 +567,15 @@ export async function sessionPrImpl(
       body: preparedContent.body,
       url: prInfo.url, // Include PR URL from repository backend
       statusTransition,
+      ...(compile ? { compile } : {}),
     };
   } catch (error) {
-    throw new MinskyError(`Failed to create pull request: ${getErrorMessage(error)}`);
+    const failure =
+      error instanceof MassDeletionGuardError
+        ? error
+        : new MinskyError(`Failed to create pull request: ${getErrorMessage(error)}`);
+    // The result that would have carried the compile's outcome is not coming: say it here.
+    addCompileOutcomeToError(failure, compile);
+    throw failure;
   }
 }

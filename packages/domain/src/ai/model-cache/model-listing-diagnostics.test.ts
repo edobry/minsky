@@ -8,6 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
 import { overlappingWork } from "../../../../../src/utils/test-utils/overlapping-work";
+import { privateHomeEnvironment } from "../../../../../src/utils/test-utils/private-home";
 import { MARKERS, RESULT_PREFIX, type ProbeScenario } from "./__fixtures__/model-listing-probe";
 
 const PROBE = join(import.meta.dir, "__fixtures__", "model-listing-probe.ts");
@@ -53,17 +54,15 @@ async function runProbe(scenario: ProbeScenario, mode: LogMode, level: LogLevel)
   // Built from nothing, so no real key, config or state location reaches the child.
   const child = Bun.spawn([process.execPath, PROBE, JSON.stringify(scenario)], {
     cwd: import.meta.dir,
-    env: {
+    // The helper adds the home and switches Bun's transpiler cache off.
+    env: privateHomeEnvironment(home, {
       PATH: process.env.PATH ?? "",
       TMPDIR: scratch,
-      HOME: home,
       XDG_STATE_HOME: join(home, "state"),
       MINSKY_STATE_DIR: join(home, "state"),
       LOGLEVEL: level,
       MINSKY_LOG_MODE: mode,
-      // Off: every probe has a new home, so it would fill a cache that nothing reads again.
-      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-    },
+    }),
     stdout: "pipe",
     stderr: "pipe",
     timeout: 20000,

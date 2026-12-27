@@ -15,6 +15,7 @@ import type {
   ChangesetSummaryList,
   ChangesetPlatform,
 } from "@minsky/domain/changeset/types";
+import type { ChangesetService } from "@minsky/domain/changeset/changeset-service";
 import {
   sharedCommandRegistry,
   CommandCategory,
@@ -487,92 +488,103 @@ async function executeChangesetSearch(
 }
 
 /**
- * Get details for a specific changeset
+ * Get details for a specific changeset. `createService` is injected by tests.
  */
-async function executeChangesetGet(
-  params: Record<string, unknown>,
-  ctx?: CommandExecutionContext
-): Promise<Record<string, unknown>> {
-  try {
-    // Resolve repository — honors params.repo when provided (mt#2745)
-    const repoUrl = await resolveChangesetRepoUrl(params.repo as string | undefined);
+export function createChangesetGetExecutor(
+  createService?: (repoUrl: string) => Promise<ChangesetService>
+) {
+  return async (
+    params: Record<string, unknown>,
+    ctx?: CommandExecutionContext
+  ): Promise<Record<string, unknown>> => {
+    try {
+      // Resolve repository — honors params.repo when provided (mt#2745)
+      const repoUrl = await resolveChangesetRepoUrl(params.repo as string | undefined);
 
-    // Create changeset service (lazy-imported)
-    const { createChangesetService } = await import("@minsky/domain/changeset/index");
-    const changesetService = await createChangesetService(repoUrl);
+      // Create changeset service (lazy-imported)
+      const buildService =
+        createService ?? (await import("@minsky/domain/changeset/index")).createChangesetService;
+      const changesetService = await buildService(repoUrl);
 
-    // Get changeset
-    const changeset = params.details
-      ? await changesetService.getDetails(params.id as string)
-      : await changesetService.get(params.id as string);
+      // Get changeset
+      const changeset = params.details
+        ? await changesetService.getDetails(params.id as string)
+        : await changesetService.get(params.id as string);
 
-    if (!changeset) {
-      const errorMsg = `Changeset not found: ${params.id}`;
+      if (!changeset) {
+        const errorMsg = `Changeset not found: ${params.id}`;
+        log.cliError(errorMsg);
+        return { success: false, error: errorMsg };
+      }
+
+      if (params.json || ctx?.format === "json") {
+        return {
+          success: true,
+          data: withChangesetLinks(
+            [changeset],
+            await loadEntityLinkBases(),
+            changesetLinkScope(params.repo as string | undefined, repoUrl)
+          )[0],
+        };
+      }
+
+      // Human-readable output
+      const statusIcon =
+        changeset.status === "open" ? "🟢" : changeset.status === "merged" ? "🟣" : "🔴";
+
+      log.cli(`\n${statusIcon} Changeset ${changeset.id} (${changeset.platform})`);
+      log.cli(`${"━".repeat(60)}`);
+      log.cli(`Title: ${changeset.title}`);
+      log.cli(`Author: ${changeset.author.username}`);
+      log.cli(`Status: ${changeset.status}`);
+      log.cli(`Target: ${changeset.targetBranch} ← ${changeset.sourceBranch || "HEAD"}`);
+      log.cli(`Created: ${changeset.createdAt.toLocaleDateString()}`);
+      log.cli(`Updated: ${changeset.updatedAt.toLocaleDateString()}`);
+
+      if (changeset.description) {
+        log.cli(`\nDescription:\n${changeset.description}`);
+      }
+
+      if (changeset.commits.length > 0) {
+        log.cli(`\nCommits (${changeset.commits.length}):`);
+        changeset.commits.forEach((commit) => {
+          const shortSha = commit.sha.substring(0, 7);
+          log.cli(`  ${shortSha} ${commit.message.split("\n")[0]}`);
+        });
+      }
+
+      if (changeset.reviews.length > 0) {
+        log.cli(`\nReviews (${changeset.reviews.length}):`);
+        changeset.reviews.forEach((review) => {
+          const statusIcon =
+            review.status === "approved"
+              ? "✅"
+              : review.status === "changes_requested"
+                ? "❌"
+                : "⏳";
+          log.cli(`  ${statusIcon} ${review.author.username}: ${review.status}`);
+        });
+      }
+
+      // Show diff stats if available (for details mode)
+      if ("diffStats" in changeset) {
+        const details =
+          changeset as import("@minsky/domain/changeset/adapter-interface").ChangesetDetails;
+        log.cli(
+          `\nChanges: ${details.diffStats.filesChanged} files, +${details.diffStats.additions}/-${details.diffStats.deletions}`
+        );
+      }
+
+      return { success: true };
+    } catch (error) {
+      const errorMsg = `Failed to get changeset: ${getErrorMessage(error)}`;
       log.cliError(errorMsg);
       return { success: false, error: errorMsg };
     }
-
-    if (params.json || ctx?.format === "json") {
-      return {
-        success: true,
-        data: withChangesetLinks(
-          [changeset],
-          await loadEntityLinkBases(),
-          changesetLinkScope(params.repo as string | undefined, repoUrl)
-        )[0],
-      };
-    }
-
-    // Human-readable output
-    const statusIcon =
-      changeset.status === "open" ? "🟢" : changeset.status === "merged" ? "🟣" : "🔴";
-
-    log.cli(`\n${statusIcon} Changeset ${changeset.id} (${changeset.platform})`);
-    log.cli(`${"━".repeat(60)}`);
-    log.cli(`Title: ${changeset.title}`);
-    log.cli(`Author: ${changeset.author.username}`);
-    log.cli(`Status: ${changeset.status}`);
-    log.cli(`Target: ${changeset.targetBranch} ← ${changeset.sourceBranch || "HEAD"}`);
-    log.cli(`Created: ${changeset.createdAt.toLocaleDateString()}`);
-    log.cli(`Updated: ${changeset.updatedAt.toLocaleDateString()}`);
-
-    if (changeset.description) {
-      log.cli(`\nDescription:\n${changeset.description}`);
-    }
-
-    if (changeset.commits.length > 0) {
-      log.cli(`\nCommits (${changeset.commits.length}):`);
-      changeset.commits.forEach((commit) => {
-        const shortSha = commit.sha.substring(0, 7);
-        log.cli(`  ${shortSha} ${commit.message.split("\n")[0]}`);
-      });
-    }
-
-    if (changeset.reviews.length > 0) {
-      log.cli(`\nReviews (${changeset.reviews.length}):`);
-      changeset.reviews.forEach((review) => {
-        const statusIcon =
-          review.status === "approved" ? "✅" : review.status === "changes_requested" ? "❌" : "⏳";
-        log.cli(`  ${statusIcon} ${review.author.username}: ${review.status}`);
-      });
-    }
-
-    // Show diff stats if available (for details mode)
-    if ("diffStats" in changeset) {
-      const details =
-        changeset as import("@minsky/domain/changeset/adapter-interface").ChangesetDetails;
-      log.cli(
-        `\nChanges: ${details.diffStats.filesChanged} files, +${details.diffStats.additions}/-${details.diffStats.deletions}`
-      );
-    }
-
-    return { success: true };
-  } catch (error) {
-    const errorMsg = `Failed to get changeset: ${getErrorMessage(error)}`;
-    log.cliError(errorMsg);
-    return { success: false, error: errorMsg };
-  }
+  };
 }
+
+const executeChangesetGet = createChangesetGetExecutor();
 
 /**
  * Show changeset platform information and capabilities

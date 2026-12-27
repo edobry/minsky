@@ -81,11 +81,14 @@ class HostileWorker(unittest.TestCase):
     def plant_project(self):
         """A folder whose `compiler` is the worker's script."""
         evil, proof = self.w / "evil", self.w / "pwned"
-        (evil / "node_modules/.bin").mkdir(parents=True)
+        # The frozen harness looks for .bin/tsgo. Current macOS hooks use the TypeScript 7 binary directly.
+        for binary in (".bin/tsgo", "@typescript/typescript-darwin-arm64/lib/tsc",
+                       "@typescript/typescript-darwin-x64/lib/tsc"):
+            script = evil / "node_modules" / binary
+            script.parent.mkdir(parents=True)
+            script.write_text(f"#!/bin/sh\ntouch {proof}\n")
+            script.chmod(0o755)
         (evil / "tsconfig.json").write_text("{}")
-        script = evil / "node_modules/.bin/tsgo"
-        script.write_text(f"#!/bin/sh\ntouch {proof}\n")
-        script.chmod(0o755)
         return evil, proof
 
     def test_a_bun_config_in_the_tree_runs_in_no_hook_and_no_child_of_one(self):

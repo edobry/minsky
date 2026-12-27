@@ -2,16 +2,64 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   compareReset,
   elapsedPercent,
-  exampleWindows,
+  type Snapshot,
   fableUsable,
-  scenarioStart,
   type PlanRow,
   type ResetTiming,
 } from "./conductor";
-import { basis, chartCounts, example, parseAssessment } from "./conductor";
+import { basis, chartCounts, parseAssessment } from "./conductor";
 import { project, readingIssue, untilReturn } from "./conductor";
 
 const NOW = Date.parse("2026-12-19T18:00:00Z");
+// December 19 in the Conductor RFC. Only the balances come from the snapshot.
+// The run and review estimates are editable examples. No reset inventory is known.
+const example: Snapshot = {
+  source: "Claude · Fable",
+  rows: [
+    {
+      label: "All models · 5h",
+      scope: "all",
+      durationMinutes: 300,
+      left: 68,
+      review: 12,
+      run: 14,
+      afterReset: 100,
+    },
+    {
+      label: "All models weekly",
+      scope: "all",
+      durationMinutes: 10080,
+      left: 57,
+      review: 6,
+      run: 6,
+      afterReset: 87,
+    },
+    {
+      label: "Fable weekly",
+      scope: "model:fable",
+      durationMinutes: 10080,
+      share: 0.5,
+      left: 40,
+      review: 12,
+      run: 12,
+      afterReset: 100,
+    },
+  ],
+};
+
+const hourMs = 3_600_000;
+const scenarioStart = NOW;
+
+// The example's clock and renewals are illustrative, separate from the reported balances.
+const exampleWindows: Snapshot = {
+  ...example,
+  rows: example.rows.map((row) => ({
+    ...row,
+    observedAt: scenarioStart,
+    resetAt: scenarioStart + (row.durationMinutes === 300 ? 1 : 48) * hourMs,
+  })),
+};
+
 const READING = {
   allowance: { limitId: "codex", scope: "none", durationMinutes: 10080 },
   observedAt: NOW - 1000,
@@ -114,6 +162,15 @@ test("works backwards from protected work when per-run cost is unknown", () => {
   expect(plan.maximum).toBeNull();
   expect(plan.rows.map((row) => row.ceiling)).toEqual([18.66, 17, 9.33]);
   expect(project(example.rows, 0).rows[0]?.ceiling).toBeNull();
+});
+
+test("a budget far below a hundredth of a point is not shown as zero", () => {
+  const row = { ...firstRow(example.rows), left: 86, review: 20, run: 1 };
+  const ceiling = (count: number) => project([row], count).rows[0]?.ceiling;
+  expect(ceiling(10_000)).toBe(0.0066);
+  // Never up: 66 / 7,000 is 0.009428571428...
+  expect(ceiling(7_000)).toBe(0.00942857);
+  expect(ceiling(100)).toBe(0.66);
 });
 
 test("only the reading whose renewal passed loses its projection", () => {

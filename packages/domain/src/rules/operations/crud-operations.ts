@@ -9,6 +9,9 @@ import path from "path";
 import { RuleService, type RuleServiceFs } from "../../rules";
 import { readContentFromFileIfExists, parseGlobs } from "../../utils/rules-helpers";
 import type { CompileService } from "../compile/compile-service";
+import { readShortTextSetting } from "../../compile/short-text";
+import { readDeclaredCompileTargets } from "../../compile/declared-targets";
+import { monolithicSkipIfNotOurs } from "../../compile/monolithic-ownership";
 import { unknownCompileTargetMessage } from "../compile/target-error-hint";
 import type {
   ListRulesOptions,
@@ -267,6 +270,34 @@ async function compileSingleTarget(
   };
 }
 
+/** The targets whose file the short text is, when the project's setting selects it. */
+const ALWAYS_LOADED_TARGETS = ["claude.md", "agents.md"];
+// Does not apply the short text's file scopes, so it would delete the files they add.
+const SCOPED_RULES_TARGET = "claude-rules";
+
+/**
+ * This pipeline assembles the two always-loaded files from the rules and does not know the short
+ * text, so with the setting on it would write the long ones over it, and its check would call the
+ * short ones stale. It does not know the file scopes either.
+ */
+async function refuseIfShortTextReplaces(
+  target: string,
+  workspacePath: string,
+  fs: RuleServiceFs
+): Promise<void> {
+  const scoped = target === SCOPED_RULES_TARGET;
+  if (!scoped && !ALWAYS_LOADED_TARGETS.includes(target)) return;
+  const platform = target === "agents.md" ? "codex" : "claude";
+  if (!(await readShortTextSetting(workspacePath, fs, platform))) return;
+  const gap = scoped
+    ? "does not apply the short text's file scopes"
+    : "does not write the short text";
+  throw new Error(
+    `"rules compile --target ${target}" ${gap}, and compile.shortText is on in ` +
+      `.minsky/config.yaml. Run "minsky compile --target ${target}" instead.`
+  );
+}
+
 /**
  * Compile rules into a monolithic file, with optional check (staleness) mode.
  *
@@ -311,6 +342,29 @@ export async function compileRules(
   const compileService = createCompileService();
 
   if (options.target) {
+    await refuseIfShortTextReplaces(options.target, options.workspacePath, fs);
+    if (
+      options.target !== "agents.md" &&
+      options.output &&
+      path.basename(options.output).toLowerCase() === "agents.md"
+    ) {
+      throw new Error("AGENTS.md is reserved for Codex instructions. Choose a different output.");
+    }
+    if (options.target === "agents.md") {
+      // The legacy writer cannot reproduce the list used by Minsky's file tools.
+      const targets = await readDeclaredCompileTargets(options.workspacePath, fs);
+      if (targets?.includes("agents.md") && !targets.includes("claude-rules")) {
+        throw new Error(
+          'Use "minsky compile --target agents.md" to preserve the project’s file-specific rules.'
+        );
+      }
+      // A check compares content without claiming the file. Only the writer needs ownership.
+      if (!options.check) {
+        const output = options.output || path.join(options.workspacePath, "AGENTS.md");
+        const skip = await monolithicSkipIfNotOurs(output, fs);
+        if (skip) throw new Error(skip.reason);
+      }
+    }
     return compileSingleTarget(options.target, options, ruleService, compileService, fs);
   }
 

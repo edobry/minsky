@@ -14,6 +14,7 @@
 import { describe, test, expect, afterEach, beforeEach, mock } from "bun:test";
 import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import { ConversationView } from "./ConversationView";
 import type {
   SessionContextSnapshot,
@@ -61,6 +62,10 @@ function page(from: number): SessionContextSnapshot {
 let snapshotCursors: Array<string | null> = [];
 let originalFetch: typeof globalThis.fetch;
 
+// Rendering a page of 50 turns, twice, is a second of work on a busy machine, and `waitFor` gives up
+// after one second. On the fake clock that second is counted in steps of the page's own work.
+beforeEach(startFakeClock);
+
 beforeEach(() => {
   snapshotCursors = [];
   originalFetch = globalThis.fetch;
@@ -84,6 +89,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   globalThis.fetch = originalFetch;
 });
 
@@ -148,7 +154,7 @@ describe("ConversationView — a FAILED older page while paging to an address (P
     renderFetching(10);
     await waitFor(() => expect(screen.getByTestId("turn-address-page-failed")).toBeDefined());
     // Give a looping effect time to show itself before asserting it did not.
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await passTime(300);
     expect(snapshotCursors).toEqual([null, String(TOTAL - PAGE)]);
 
     failOlder = false;
@@ -186,7 +192,7 @@ describe("ConversationView — an older-page 404 is not a missing conversation (
     const onNotFound = mock(() => {});
     renderFetching(10, onNotFound);
     await waitFor(() => expect(screen.getByTestId("turn-address-page-failed")).toBeDefined());
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await passTime(200);
     expect(onNotFound).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
   });

@@ -3,12 +3,14 @@
  * Live verification for the interceptor-aggregates query surface (mt#4009,
  * §7a structural-change artifact).
  *
- * Five checks against the REAL database and the REAL on-disk fire-log:
+ * Six checks against the REAL database and the REAL on-disk fire-log:
  *
- *  1. CATALOG ROLLUP — runs the four fire-log fetchers the off-request
- *     refresh runs, timed (the AT3 refresh-side figure).
+ *  1. CATALOG ROLLUP — runs the two fire-log fetchers a refresh runs, timed
+ *     (the AT3 refresh-side figure).
  *  2. DETAIL — runs the single-guard window aggregate for a sampled guard,
  *     timed (the index-served path; expected tens of ms).
+ *  2b. WINDOW EQUALITY (mt#5955) — the sampled guard's figures out of the
+ *     catalog's one read, against the same figures added up by Postgres.
  *  3. AT2 EQUALITY — recomputes the sampled guard's decision counts directly
  *     from `~/.local/state/minsky/fire-log.jsonl` over the SAME bounded
  *     window, using the ingest's own `extractPromotedFields` (no second
@@ -48,8 +50,10 @@ import {
   fetchFireLogDecisionCounts,
   fetchFireLogDurations,
   fetchFireLogLifetime,
-  fetchFireLogOverrides,
+  fetchFireLogWindow,
   CATALOG_WINDOW_DAYS,
+  type FireLogDecisionCountRow,
+  type FireLogDurationRow,
 } from "@minsky/domain/guard-events/aggregates";
 import { extractPromotedFields } from "@minsky/domain/guard-events/parsing";
 import { guardEventsTable } from "@minsky/domain/storage/schemas/guard-events-schema";
@@ -145,6 +149,29 @@ async function recomputeFromDisk(
   return { counts, cost: { totalMs, measuredFires, maxMs } };
 }
 
+/**
+ * One guard's window figures as text that can be compared. Average and percentile
+ * are divisions, so they are cut to a millionth of a millisecond.
+ */
+function figuresOf(
+  guardName: string,
+  decisionCounts: FireLogDecisionCountRow[],
+  durations: FireLogDurationRow[]
+): string {
+  const cost = durations.find((row) => row.guardName === guardName);
+  return JSON.stringify({
+    decisions: decisionCounts
+      .filter((row) => row.guardName === guardName)
+      .map((row) => `${row.decision}=${row.fires}`)
+      .sort(),
+    cost: cost && {
+      ...cost,
+      avgMs: cost.avgMs?.toFixed(6),
+      p95Ms: cost.p95Ms?.toFixed(6),
+    },
+  });
+}
+
 async function main(): Promise<number> {
   const guardArg = process.argv.find((a) => a.startsWith("--guard="))?.split("=")[1];
 
@@ -159,11 +186,9 @@ async function main(): Promise<number> {
 
   // 1. Catalog rollup — the refresh's query set, timed.
   const rollupStart = Date.now();
-  const [decisionCounts, durations, lifetime, overrides] = await Promise.all([
-    fetchFireLogDecisionCounts(db, since),
-    fetchFireLogDurations(db, since),
+  const [{ decisionCounts, durations, overrides }, lifetime] = await Promise.all([
+    fetchFireLogWindow(db, since),
     fetchFireLogLifetime(db),
-    fetchFireLogOverrides(db, since),
   ]);
   const rollupMs = Date.now() - rollupStart;
   console.log(
@@ -197,6 +222,31 @@ async function main(): Promise<number> {
   ]);
   const detailMs = Date.now() - detailStart;
   console.log(JSON.stringify({ check: "detail", guard: sampledGuard, detailMs }));
+
+  // 2b. The catalog adds its figures up itself (mt#5955); Postgres adds up the
+  // sampled guard's. One snapshot of the data, because events keep arriving.
+  const [catalog, single] = await db.transaction(
+    async (tx) => {
+      const all = await fetchFireLogWindow(tx, since);
+      return [
+        figuresOf(sampledGuard, all.decisionCounts, all.durations),
+        figuresOf(
+          sampledGuard,
+          await fetchFireLogDecisionCounts(tx, since, sampledGuard),
+          await fetchFireLogDurations(tx, since, sampledGuard)
+        ),
+      ];
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" }
+  );
+  const windowMatches = catalog === single;
+  console.log(
+    JSON.stringify({ check: "window-equality", guard: sampledGuard, match: windowMatches })
+  );
+  if (!windowMatches) {
+    console.log(`FAIL: window figures of ${sampledGuard}: catalog=${catalog} single=${single}`);
+    return 1;
+  }
 
   // 3. AT2 equality over a bounded window (upper edge 30min back, behind ingest lag).
   const fireLogPath = path.join(stateDir(), "fire-log.jsonl");
@@ -335,7 +385,7 @@ async function main(): Promise<number> {
   }
 
   console.log(
-    "PASS: rollup + detail + AT2 count equality + AT4 cost equality + rollup-drift verified against the live corpus."
+    "PASS: rollup + detail + window equality + AT2 count equality + AT4 cost equality + rollup-drift verified against the live corpus."
   );
   return 0;
 }

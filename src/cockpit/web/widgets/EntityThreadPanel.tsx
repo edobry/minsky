@@ -34,7 +34,11 @@ import { useMemo, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
-import { findLatestResolveProposal, type ResolveProposal } from "../lib/resolve-proposal";
+import {
+  findLatestResolveProposalBlock,
+  wordResolveProposals,
+  type ResolveProposal,
+} from "../lib/resolve-proposal";
 import type { EntityThreadSupportedType } from "@minsky/shared/entity-thread-types";
 import { ConversationView } from "./ConversationView";
 import { DrivenSessionComposer } from "../components/DrivenSessionComposer";
@@ -417,9 +421,16 @@ export interface EntityThreadPanelProps {
    * memories), and what a "proposal" commits to is entirely entity-specific.
    * The panel's job is to FIND the proposal in its own blocks; deciding what it
    * means and whether the entity can currently accept it belongs to the page
-   * that owns the entity. Omitted → proposals render as ordinary prose.
+   * that owns the entity. Omitted → no card; see `suggestionOptionLabel` for how
+   * the message itself then reads.
    */
   proposalSlot?: (proposal: ResolveProposal) => ReactNode;
+  /**
+   * The words of the option a proposed letter names, or `null` when it names
+   * none (mt#6017). Supplying it makes the discussion show proposals as words
+   * instead of the marker block. Keep it stable between renders.
+   */
+  suggestionOptionLabel?: (letter: string) => string | null;
 }
 
 export function EntityThreadPanel({
@@ -427,6 +438,7 @@ export function EntityThreadPanel({
   entityId,
   className,
   proposalSlot,
+  suggestionOptionLabel,
 }: EntityThreadPanelProps) {
   const queryClient = useQueryClient();
   const queryKey = ["entity-thread", entityType, entityId];
@@ -461,6 +473,18 @@ export function EntityThreadPanel({
   const blocks = query.data?.blocks;
   const localId = query.data?.localId;
 
+  // Only looked up when a consumer supplied a slot — an entity kind with no
+  // resolve semantics should not pay to scan its blocks for proposals.
+  const latest = proposalSlot ? findLatestResolveProposalBlock(blocks ?? []) : null;
+  const cardBlockId = latest?.blockId ?? null;
+  const shownBlocks = useMemo(
+    () =>
+      blocks && suggestionOptionLabel
+        ? wordResolveProposals(blocks, { optionLabel: suggestionOptionLabel, cardBlockId })
+        : blocks,
+    [blocks, suggestionOptionLabel, cardBlockId]
+  );
+
   const snapshot = useMemo(
     () =>
       localId
@@ -471,7 +495,7 @@ export function EntityThreadPanel({
             // thread IS a Claude Code harness conversation. Mirrors the same
             // reasoning recorded in `DrivenSessionThread`.
             harness: "claude_code",
-            blocks: blocks ?? [],
+            blocks: shownBlocks ?? [],
             // Stamped when this memo recomputes — i.e. when the blocks it
             // wraps actually changed, which IS when the snapshot was
             // assembled. Truthful, and avoids handing a time-based consumer
@@ -481,7 +505,7 @@ export function EntityThreadPanel({
             assembledAt: new Date().toISOString(),
           }
         : null,
-    [localId, blocks]
+    [localId, shownBlocks]
   );
 
   if (query.isPending) return <LoadingState message="Loading discussion…" className={className} />;
@@ -510,9 +534,6 @@ export function EntityThreadPanel({
   const agentLive = query.data?.live;
   const composerState = deriveComposerState(blocks ?? [], sendMutation.isPending, agentLive);
   const stranded = isThreadStranded(blocks ?? [], sendMutation.isPending, agentLive);
-  // Only looked up when a consumer supplied a slot — an entity kind with no
-  // resolve semantics should not pay to scan its blocks for proposals.
-  const proposal = proposalSlot ? findLatestResolveProposal(blocks ?? []) : null;
   const originNotice = deriveOriginNotice(query.data?.originSeeded);
   const pendingNotice = derivePendingRepliesNotice(query.data?.pendingReplies);
   const stoppedNotice = deriveAgentStoppedNotice(query.data?.agentStopReason);
@@ -594,7 +615,7 @@ export function EntityThreadPanel({
         </p>
       ) : null}
 
-      {proposal && proposalSlot ? proposalSlot(proposal) : null}
+      {latest && proposalSlot ? proposalSlot(latest.proposal) : null}
 
       {sendMutation.isError ? (
         <ErrorState

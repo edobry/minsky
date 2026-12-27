@@ -276,3 +276,14 @@ describe("formatChecksMessage — unfinished workflow runs (mt#5791)", () => {
     expect(message).not.toContain("Unfinished workflow runs");
   });
 });
+
+describe("formatChecksStatusLine — check runs not all read (mt#5852)", () => {
+  test("says why, not that 0 checks are pending", () => {
+    const line = formatChecksStatusLine({
+      allPassed: false,
+      checkRunsIncomplete: "Only 100 of 130 check runs could be read",
+      summary: { failed: 0, pending: 0 },
+    });
+    expect(line).toContain("Not confirmed — Only 100 of 130 check runs could be read");
+  });
+});

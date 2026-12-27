@@ -122,7 +122,11 @@ export const agentTranscriptsTable = pgTable(
     divergentTipLeaves: text("divergent_tip_leaves").array(),
     divergenceCheckedAt: timestamp("divergence_checked_at", { withTimezone: true }),
 
-    // Audit
+    /**
+     * When `transcript` was last complete (mt#5974). New lines go to `transcript_lines`
+     * first and are appended here at intervals; while some wait, this is earlier than
+     * `last_ingested_jsonl_timestamp`. See `transcripts/stored-transcript.ts`.
+     */
     ingestedAt: timestamp("ingested_at", { withTimezone: true }).defaultNow(),
 
     // Project scoping (mt#2417, Phase 1.4). Unlike tasks_embeddings/memories_embeddings

@@ -20,7 +20,7 @@ const SCANNED = /\.(?:sh|bash|zsh|ts|tsx|js|mjs|cjs|py|md|mdc|json|ya?ml|toml)$|
 
 /** Whole files or directories that may name the tools, each with its reason. */
 const EXEMPT: Record<string, string> = {
-  "deploy/minikube/": "the recovery tools there are moved off native servers by mt#5741",
+  "deploy/minikube/": "its database files and runbooks describe servers that run in containers",
   "evals/agent/paired_client_postgres.py":
     "runs only inside the benchmark's disposable Linux container; it refuses any other platform",
   "scripts/lib/ci-native-postgres.ts": "the Linux CI runner path; it throws on any other platform",
@@ -28,33 +28,11 @@ const EXEMPT: Record<string, string> = {
   "tests/architecture/no-native-postgres-start.test.ts": "this check",
 };
 
-/**
- * One section waits for PR #4219, which edits `scripts/smoke-capacity-history.ts`;
- * that script connects through a socket directory, so the script and its
- * instructions move together afterwards. mt#5845 does that and removes this entry.
- */
-const PENDING_SECTIONS: Record<string, string> = {
-  "docs/conductor-history-storage.md": "Disposable smoke check",
-};
-
-function withoutSection(text: string, heading: string): string {
-  let skipping = false;
-  return text
-    .split("\n")
-    .map((line) => {
-      if (line.startsWith("## ")) skipping = line === `## ${heading}`;
-      return skipping ? "" : line;
-    })
-    .join("\n");
-}
-
 export function findNativeStarts(path: string, text: string): string[] {
   if (Object.keys(EXEMPT).some((e) => (e.endsWith("/") ? path.startsWith(e) : path === e))) {
     return [];
   }
-  const pending = PENDING_SECTIONS[path];
-  const scanned = pending ? withoutSection(text, pending) : text;
-  return scanned
+  return text
     .split("\n")
     .flatMap((line, i) =>
       NATIVE_SERVER_START.test(line) ? [`${path}:${i + 1}: ${line.trim()}`] : []
@@ -106,13 +84,8 @@ describe("native PostgreSQL server starts", () => {
     expect(source.search(NATIVE_SERVER_START)).toBeGreaterThan(check);
   });
 
-  test("allows lookalikes, the exempt paths and only the pending section", () => {
+  test("allows lookalikes and the exempt paths", () => {
     expect(findNativeStarts("x.ts", "/docker-entrypoint-initdb.d")).toEqual([]);
-    expect(findNativeStarts("deploy/minikube/recovery-smoke.py", "pg_ctl stop")).toEqual([]);
-    const doc = "docs/conductor-history-storage.md";
-    expect(findNativeStarts(doc, "## Disposable smoke check\ninitdb -D x\n")).toEqual([]);
-    expect(findNativeStarts(doc, "## Disposable smoke check\n\n## Other\ninitdb -D x\n")).toEqual([
-      `${doc}:4: initdb -D x`,
-    ]);
+    expect(findNativeStarts("deploy/minikube/backup.ts", "pg_ctl stop")).toEqual([]);
   });
 });

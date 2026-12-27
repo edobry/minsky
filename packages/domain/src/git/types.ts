@@ -3,6 +3,7 @@ import {
   ConflictPrediction,
   BranchDivergenceAnalysis,
   EnhancedMergeResult,
+  SmartUpdateOptions,
   SmartUpdateResult,
 } from "./conflict-detection";
 import type { PushWithConfirmationResult, PushWithConfirmationConfig } from "./push-operations";
@@ -41,9 +42,13 @@ export interface GitServiceInterface {
   }): Promise<BranchResult>;
 
   /**
-   * Execute a git command in a repository
+   * Execute a git command in a repository. The command must start with `git`.
    */
-  execInRepository(workdir: string, command: string): Promise<string>;
+  execInRepository(
+    workdir: string,
+    command: string,
+    options?: { timeoutMs?: number }
+  ): Promise<string>;
 
   /**
    * Get the working directory for a session
@@ -140,10 +145,7 @@ export interface GitServiceInterface {
     repoPath: string,
     sessionBranch: string,
     baseBranch: string,
-    options?: {
-      skipIfAlreadyMerged?: boolean;
-      autoResolveConflicts?: boolean;
-    }
+    options?: SmartUpdateOptions
   ): Promise<SmartUpdateResult>;
 
   /**
@@ -288,6 +290,8 @@ export interface PushOptions {
   debug?: boolean;
   /** GitHub App installation token for push authentication (mt#1477). */
   authToken?: string;
+  /** Publish only this checked fast-forward to this existing branch. Internal to workspace updates. */
+  guardedUpdate?: { branch: string; destinationTip: string; outgoingCommit: string };
 }
 
 export interface PushResult {

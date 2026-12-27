@@ -1,12 +1,34 @@
+import { resetSchema, type ResetView } from "./conductor-reset";
+import { parseRouteTiming, type RouteTiming } from "@minsky/shared/work-outlook";
+import { z } from "zod";
 // Client for the private Conductor reading endpoints. The server projects
 // the reading to the fields parseAssessment accepts. Only a confirmed stop
 // warrants a notice. Enabled cannot establish that checks are succeeding.
 
 export type ReadingReason = "not-signed-in" | "no-reading" | "unavailable" | "denied" | "network";
 
-export type ReadingResult =
-  | { status: "ok"; text: string; checksStopped?: true }
-  | { status: "unavailable"; reason: ReadingReason };
+/**
+ * A usage boost that Claude Code announces and this account has not decided. With no exact
+ * times there is only its wording, which is shown as a quote.
+ */
+export type BoostNotice =
+  | { kind: "dated"; endsAt: number; maxFactor: number }
+  | { kind: "wording"; text: string };
+
+const refreshSchema = z.object({
+  state: z.enum(["current", "updating", "waiting", "unavailable"]),
+  earliestAt: z.int().min(0).max(8_640_000_000_000_000).nullable(),
+});
+export type Refresh = z.infer<typeof refreshSchema>;
+
+export type ReadingResult = {
+  refresh?: Refresh;
+  outlook?: RouteTiming;
+  resetOutlook?: ResetView;
+} & (
+  | { status: "ok"; text: string; checksStopped?: true; notice?: BoostNotice }
+  | { status: "unavailable"; reason: ReadingReason }
+);
 
 export type ClaudeUnavailableReason = ReadingReason;
 export type ClaudeFetch = ReadingResult;
@@ -32,14 +54,37 @@ export const claudeReasonCopy: Record<ClaudeUnavailableReason, string> = {
 
 const REASONS: ReadonlySet<string> = new Set(["not-signed-in", "no-reading", "unavailable"]);
 
+// The limits the server already applies; anything outside them is not shown.
+const MAX_FACTOR = 10;
+const MAX_WORDING_CHARS = 200;
+
+function parseNotice(value: unknown): BoostNotice | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { kind, endsAt, maxFactor, text } = value as Record<string, unknown>;
+  if (kind === "wording") {
+    return typeof text === "string" && text !== "" && text.length <= MAX_WORDING_CHARS
+      ? { kind, text }
+      : undefined;
+  }
+  return kind === "dated" &&
+    typeof endsAt === "number" &&
+    Number.isSafeInteger(endsAt) &&
+    typeof maxFactor === "number" &&
+    maxFactor > 1 &&
+    maxFactor <= MAX_FACTOR
+    ? { kind, endsAt, maxFactor }
+    : undefined;
+}
+
 // Cancel outstanding reads on unmount and bound stalled requests.
 const REQUEST_TIMEOUT_MS = 10_000;
 export function fetchClaudeReading(
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal,
-  timeoutMs = REQUEST_TIMEOUT_MS
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  visit = false
 ) {
-  return fetchReading("claude", fetchImpl, signal, timeoutMs);
+  return fetchReading("claude", fetchImpl, signal, timeoutMs, visit);
 }
 export function fetchCodexReading(
   fetchImpl: typeof fetch = fetch,
@@ -52,14 +97,18 @@ async function fetchReading(
   provider: "claude" | "codex",
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
-  timeoutMs: number
+  timeoutMs: number,
+  visit = false
 ): Promise<ReadingResult> {
   let res: Response;
   const bound = AbortSignal.timeout(timeoutMs);
   try {
     res = await fetchImpl(`/api/conductor/${provider}-reading`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(provider === "claude" && visit ? { "X-Minsky-Conductor-Refresh": "visit" } : {}),
+      },
       body: "{}",
       cache: "no-store",
       signal: signal ? AbortSignal.any([signal, bound]) : bound,
@@ -79,15 +128,34 @@ async function fetchReading(
     return { status: "unavailable", reason: "unavailable" };
   }
   if (typeof body === "object" && body !== null) {
-    const { status, reading, reason, automaticChecks } = body as Record<string, unknown>;
+    const { status, reading, reason, automaticChecks, notice } = body as Record<string, unknown>;
+    const refresh =
+      provider === "claude"
+        ? refreshSchema.safeParse((body as Record<string, unknown>).refresh).data
+        : undefined;
+    const extra = refresh ? { refresh } : {};
     if (res.ok && status === "ok" && reading !== undefined) {
       const text = JSON.stringify(reading);
-      return provider === "claude" && automaticChecks === "stopped"
-        ? { status: "ok", text, checksStopped: true }
-        : { status: "ok", text };
+      const parsed = parseRouteTiming((body as Record<string, unknown>).outlook);
+      const timing = parsed?.route === provider ? { outlook: parsed } : {};
+      if (provider === "codex") {
+        const resetOutlook = resetSchema.safeParse(
+          (body as Record<string, unknown>).resetOutlook
+        ).data;
+        return { status: "ok", text, ...timing, ...(resetOutlook && { resetOutlook }) };
+      }
+      const boost = parseNotice(notice);
+      return {
+        status: "ok",
+        text,
+        ...timing,
+        ...extra,
+        ...(automaticChecks === "stopped" && { checksStopped: true }),
+        ...(boost && { notice: boost }),
+      };
     }
     if (typeof reason === "string" && REASONS.has(reason)) {
-      return { status: "unavailable", reason: reason as ReadingReason };
+      return { status: "unavailable", reason: reason as ReadingReason, ...extra };
     }
   }
   return { status: "unavailable", reason: "unavailable" };

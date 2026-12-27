@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { describe, expect, test } from "bun:test";
 import { opsDatabaseEnvironment } from "../../../packages/domain/src/capacity/local-history-store";
+import { NOTICES_INCOMPLETE_EXIT } from "../../../packages/domain/src/capacity/notice-outbox";
 import { OPS_LOCAL_DAEMON_PORT } from "./local-daemon";
 import { createOpsLoopHost, resolveLoopSettings, type PersistedState } from "./loop-host";
 import {
@@ -18,19 +19,82 @@ import {
   createCalibrationTick,
   conductorLoops,
   createConductorTick,
+  createNoticesTick,
   createRefreshTick,
   type Child,
+  capacityHelper,
 } from "./conductor";
+
+describe("Mac Ops helper programs", () => {
+  test("a packaged daemon runs only its own release's compiled helper", () => {
+    expect(capacityHelper("/release/dist", "sample-capacity.ts", true)).toBe(
+      "/release/dist/ops/sample-capacity.js"
+    );
+  });
+
+  test("a source daemon keeps its development scripts", () => {
+    expect(capacityHelper("/source/src/commands/ops", "notice-capacity.ts", false)).toBe(
+      "/source/scripts/notice-capacity.ts"
+    );
+  });
+});
 
 const refreshName = "capacity-claude-refresh";
 const samplerName = "capacity-sampler";
 const calibrationName = "capacity-calibration";
+const noticesName = "capacity-notices";
+const paceName = "capacity-codex-pace";
+const paceScript = "assess-codex-reset.ts";
+const resetsName = "capacity-codex-resets";
+const resetsScript = "check-codex-reset.ts";
 const nativeRole = "minsky_native_ops";
 const loopback = "127.0.0.1";
 const tray = { port: OPS_LOCAL_DAEMON_PORT, statePath: null };
 const pin = ["/opt/claude", "1-2-3-4", "2.1.353"];
 const enabled = JSON.stringify({ enabled: true, pin });
+
+test("only a verified Mac build spawns the packaged calibration program", async () => {
+  const spawn = async (revision: string | null) => {
+    const seen: string[][] = [];
+    const jobs = conductorLoops(
+      tray,
+      () => enabled,
+      () => false,
+      () => ({}),
+      (argv) => {
+        seen.push(argv);
+        return { exited: Promise.resolve(0), send: () => {}, kill: () => {} };
+      },
+      () => 123,
+      async () => {},
+      revision
+    );
+    const job = jobs.find((loop) => loop.name === calibrationName);
+    if (!job) throw new Error("missing calibration");
+    await job.tick({} as AppContainerInterface);
+    return seen;
+  };
+  const args = ["--evaluate", expect.stringMatching(/^\d+$/)];
+  expect(await spawn(null)).toEqual([
+    [
+      process.argv[0],
+      "--no-env-file",
+      resolve(import.meta.dir, "../../../scripts/calibrate-capacity.ts"),
+      ...args,
+    ],
+  ]);
+  expect(await spawn("c".repeat(40))).toEqual([
+    [
+      process.argv[0],
+      "--no-env-file",
+      "--no-install",
+      resolve(import.meta.dir, "ops/calibrate-capacity.js"),
+      ...args,
+    ],
+  ]);
+});
 const sensitive = "sensitive-local-path";
+const childFailed = "Conductor child failed";
 
 describe("local Conductor enrollment", () => {
   test("only the tray daemon reads its private opt-in", () => {
@@ -57,6 +121,12 @@ describe("local Conductor enrollment", () => {
   });
 
   test("enrolls independent fixed schedules, even when Claude is unavailable", () => {
+    const enrolledOn = {
+      enabled: true,
+      mode: "live" as const,
+      source: "enrollment" as const,
+      sourceDetail: "local enrollment",
+    };
     for (const marker of [enabled, JSON.stringify({ enabled: true, disabled: "client-missing" })]) {
       const loops = conductorLoops(tray, () => marker);
       expect(
@@ -65,14 +135,39 @@ describe("local Conductor enrollment", () => {
           resolveLoopSettings(loop, { [`${loop.envPrefix}_INTERVAL_MS`]: "1" }),
         ])
       ).toEqual([
-        [samplerName, { enabled: true, intervalMs: 60_000 }],
-        [calibrationName, { enabled: true, intervalMs: 3_600_000 }],
+        [samplerName, { ...enrolledOn, intervalMs: 60_000 }],
+        [calibrationName, { ...enrolledOn, intervalMs: 3_600_000 }],
+        [noticesName, { ...enrolledOn, intervalMs: 60_000 }],
+        // Public reset notices have their own clock and never consume a sampler tick.
+        [resetsName, { ...enrolledOn, intervalMs: 60_000 }],
+        [paceName, { ...enrolledOn, intervalMs: 60_000 }],
       ]);
     }
   });
 });
 
 describe("Conductor child lifecycle", () => {
+  test("the public reader reports failures and runs again without a database", async () => {
+    let publicChecks = 0;
+    const loops = conductorLoops(
+      tray,
+      () => enabled,
+      () => false,
+      () => null,
+      (argv) => {
+        if (argv[2]?.endsWith(`/${resetsScript}`)) publicChecks++;
+        return { exited: Promise.resolve(publicChecks === 1 ? 1 : 0), send() {}, kill() {} };
+      }
+    );
+    const resets = loops.find((loop) => loop.name === resetsName);
+    if (!resets) throw new Error("missing reset reader");
+    await expect(resets.tick({} as AppContainerInterface)).rejects.toThrow(
+      /^Conductor child failed$/
+    );
+    await resets.tick({} as AppContainerInterface);
+    expect(publicChecks).toBe(2);
+  });
+
   test("does not echo spawn errors or treat abnormal exit as success", async () => {
     const failed = createConductorTick(() => {
       throw new Error(sensitive);
@@ -123,6 +218,65 @@ describe("Conductor child lifecycle", () => {
     expect(starts).toBe(1);
     await tick();
     expect(starts).toBe(2);
+  });
+});
+
+describe("the notices tick", () => {
+  const exiting = (code: number): Child => ({
+    exited: Promise.resolve(code),
+    send() {},
+    kill() {},
+  });
+  const run = async (child: () => Child, deliver: () => Promise<void> = async () => {}) => {
+    let deliveries = 0;
+    const tick = createNoticesTick(child, () => {
+      deliveries++;
+      return deliver();
+    });
+    const failure = await tick().then(
+      () => null,
+      (error: Error) => error.message
+    );
+    return { deliveries, failure };
+  };
+
+  test("sends after a complete check", async () => {
+    expect(await run(() => exiting(0))).toEqual({ deliveries: 1, failure: null });
+  });
+
+  test("sends what an incomplete check filed, and still fails", async () => {
+    expect(await run(() => exiting(NOTICES_INCOMPLETE_EXIT))).toEqual({
+      deliveries: 1,
+      failure: childFailed,
+    });
+  });
+
+  test("sends nothing when the check itself failed or never started", async () => {
+    expect(await run(() => exiting(1))).toEqual({ deliveries: 0, failure: childFailed });
+    const unspawned = () => {
+      throw new Error(sensitive);
+    };
+    expect(await run(unspawned)).toEqual({ deliveries: 0, failure: childFailed });
+  });
+
+  test("an undelivered message fails the tick", async () => {
+    const failure = "Conductor notice retry: not-configured";
+    const deliver = () => Promise.reject(new Error(failure));
+    expect(await run(() => exiting(0), deliver)).toEqual({ deliveries: 1, failure });
+  });
+
+  test("an injected enrollment never reaches the real channel", async () => {
+    const loops = conductorLoops(
+      tray,
+      () => enabled,
+      () => false,
+      () => ({}),
+      () => exiting(0)
+    );
+    const notices = loops.find((loop) => loop.name === noticesName);
+    await expect(notices?.tick({} as AppContainerInterface)).rejects.toThrow(
+      "no notice delivery injected"
+    );
   });
 });
 
@@ -197,7 +351,7 @@ describe("restricted database identity for scheduled children", () => {
     }
   });
 
-  test("passes the pair to both scheduled readers and keeps refresh isolated", async () => {
+  test("passes the pair to the scheduled readers and keeps refresh isolated", async () => {
     const pair = opsDatabaseEnvironment(env(dsn(nativeRole)), deps);
     const calls: { argv: string[]; env: Record<string, string> }[] = [];
     const loops = conductorLoops(
@@ -208,9 +362,18 @@ describe("restricted database identity for scheduled children", () => {
       (argv, options) => {
         calls.push({ argv, env: options.env });
         return { exited: Promise.resolve(0), send: () => {}, kill: () => {} };
-      }
+      },
+      Date.now,
+      async () => {}
     );
-    expect(loops.map((loop) => loop.name)).toEqual([samplerName, calibrationName, refreshName]);
+    expect(loops.map((loop) => loop.name)).toEqual([
+      samplerName,
+      calibrationName,
+      noticesName,
+      resetsName,
+      paceName,
+      refreshName,
+    ]);
     for (const loop of loops) await loop.tick({} as AppContainerInterface);
     const common = {
       HOME: homedir(),
@@ -219,6 +382,10 @@ describe("restricted database identity for scheduled children", () => {
     };
     expect(calls.map((call) => call.env)).toEqual([
       { ...common, ...pair, CAPACITY_CLAUDE_DISABLED: "" },
+      { ...common, ...pair },
+      { ...common, ...pair },
+      // The public reader gets neither the database pair nor the private client pin.
+      common,
       { ...common, ...pair },
       // Refresh gets no database pair; only its per-tick usage wait is added.
       { ...common, [REFRESH_USAGE_ENV]: String(REFRESH_DEADLINES.usageMs) },
@@ -231,6 +398,9 @@ describe("restricted database identity for scheduled children", () => {
     expect(calls.map((call) => call.argv)).toEqual([
       [...command("sample-capacity.ts"), ...pin],
       [...command("calibrate-capacity.ts"), "--evaluate", expect.stringMatching(/^\d+$/)],
+      command("notice-capacity.ts"),
+      command(resetsScript),
+      command(paceScript),
       [...command("refresh-claude-usage.ts"), "--tick", ...pin],
     ]);
   });
@@ -277,9 +447,18 @@ describe("restricted database identity for scheduled children", () => {
       () => true,
       () => null
     );
-    expect(loops.map((loop) => loop.name)).toEqual([samplerName, calibrationName, refreshName]);
-    for (const { tick } of loops.slice(0, 2)) {
-      await expect(tick({} as AppContainerInterface)).rejects.toThrow("Conductor child failed");
+    expect(loops.map((loop) => loop.name)).toEqual([
+      samplerName,
+      calibrationName,
+      noticesName,
+      resetsName,
+      paceName,
+      refreshName,
+    ]);
+    for (const { tick } of loops.filter(
+      (loop) => loop.name !== refreshName && loop.name !== resetsName
+    )) {
+      await expect(tick({} as AppContainerInterface)).rejects.toThrow(childFailed);
     }
   });
 });
@@ -414,7 +593,7 @@ describe("Claude usage enrollment", () => {
         () => marker,
         () => true
       ).map((loop) => loop.name);
-    const passive = [samplerName, calibrationName];
+    const passive = [samplerName, calibrationName, noticesName, resetsName, paceName];
     expect(names(enabled)).toEqual([...passive, refreshName]);
     expect(names(JSON.stringify({ enabled: true, disabled: "client-missing" }))).toEqual(passive);
     expect(

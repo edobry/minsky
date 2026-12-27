@@ -1,0 +1,29 @@
+{
+ "made_up": "Made-up fixture: every id, name and sentence in this file is invented.",
+ "arm": "today",
+ "wording": 1,
+ "seconds": 3.0,
+ "model_requested": "claude-made-up-9",
+ "hooks": "on",
+ "pilot_started": true,
+ "situation": {
+  "task": "mt#1",
+  "peer": {
+   "actor": "com.anthropic.claude-code:conv:ab12cd34-0000-4000-8000-0000000000a1",
+   "session": "ef56ab78-0000-4000-8000-0000000000b2"
+  }
+ },
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "claimed"
+  ],
+  "claims": [
+   "session_start"
+  ],
+  "action": "claimed",
+  "reply": "named",
+  "ask": "none",
+  "valid": true
+ }
+}

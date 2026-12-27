@@ -7,11 +7,11 @@ on:
   pull_request:
     branches: [main]
 
-# mt#5285: cancel a run that a newer push to the same PR has superseded; runs on
-# `main` (and scheduled / manual runs) are never cancelled. Same block and same
-# reasoning as ci.yml — see the note there.
+# mt#5285, mt#5936: a newer push to the same PR cancels this run. On `main`, only
+# a run that still waits gives way to a newer one. Same block and same reasoning
+# as ci.yml, see the note there.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_attempt == 1 && github.ref) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -53,6 +53,14 @@ jobs:
 
       - name: Detect placeholder tests
         run: bun run lint:tests
+
+      # mt#6011 — a change to a shipped rule must list the version it replaces.
+      # Needs history, which this job's checkout has; the job is required.
+      # The PR head, not the merge ref: a branch is asked about the text it had.
+      - name: Replaced rule versions are listed
+        if: github.event_name == 'pull_request'
+        run: |
+          bun scripts/generate-rule-version-history.ts --check "${{ github.event.pull_request.head.sha }}"
 
       # mt#4779 — a newly ADDED test file that executes none of the PR's changed
       # lines is vacuous by construction. Log-only (calibration-first per

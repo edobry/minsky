@@ -2,9 +2,8 @@
  * Bot-identity resolution (mt#2392).
  *
  * Minsky's merge/review logic historically compared GitHub logins against the
- * hard-coded `BOT_IDENTITY_LOGIN` / `REVIEWER_BOT_LOGIN` constants, so the
- * merge-gate waiver path could never be satisfied for any project not running
- * Minsky's own GitHub Apps. This module resolves the identities from
+ * hard-coded `BOT_IDENTITY_LOGIN` / `REVIEWER_BOT_LOGIN` constants, which only
+ * fit a project running Minsky's own GitHub Apps. This module resolves the identities from
  * configuration with the constants as defaults:
  *
  *   - implementer bot: `github.botIdentityLogin` ← `MINSKY_GITHUB_BOT_IDENTITY_LOGIN`
@@ -15,12 +14,7 @@
  * Absent-bot semantics (the defined fallback, decided in mt#2392): when
  * NEITHER key is configured, the Minsky-default identities apply — identical
  * behavior to the pre-mt#2392 constants, which keeps Minsky's own repo working
- * with zero config. For an external project this means the waiver path stays
- * inapplicable (its PR authors won't match the Minsky bots) and the merge gate
- * falls back to standard GitHub branch-protection approvals — i.e. human
- * review. The waiver-condition error messages name the resolved identity AND
- * the config keys, so an external operator hitting the mismatch learns how to
- * configure their own bots instead of facing a silently-never-satisfied gate.
+ * with zero config.
  *
  * The constants themselves remain exported from `../constants` — the reviewer
  * service (`services/reviewer/src/github-client.ts`,
@@ -32,7 +26,7 @@ import { BOT_IDENTITY_LOGIN, REVIEWER_BOT_LOGIN } from "../constants";
 import { getConfiguration } from "./index";
 
 export interface ResolvedBotIdentities {
-  /** GitHub login of the implementer bot (PR author the waiver recognizes). */
+  /** GitHub login of the implementer bot (the PR author). */
   botIdentityLogin: string;
   /** GitHub login of the reviewer bot (whose reviews satisfy the merge gate). */
   reviewerBotLogin: string;

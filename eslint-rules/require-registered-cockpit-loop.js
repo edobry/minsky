@@ -6,9 +6,10 @@
  * … }` loop. It parked on an unsettled await for ~44 hours while the daemon stayed alive,
  * `/api/health` reported the channel `running`, and `GET /api/sweeps` listed 16 healthy sweeps
  * and never mentioned it — because membership in that registry is purely a side effect of
- * calling `createIntervalSweeper`, and this loop called nothing. Seven shipped tasks had each
- * widened the mechanism INSIDE the registry; the recurrence landed in the one place none of them
- * could reach.
+ * calling `createIntervalSweeper`, and this loop called nothing. Seven shipped tasks (mt#2625,
+ * mt#2894, mt#3039, mt#3060, mt#3682, mt#3684, mt#3637) had each widened the mechanism INSIDE the
+ * registry; the recurrence landed in the one place none of them could reach. Membership in the
+ * registry is what puts a loop in reach of `startSweepMetaWatchdog`.
  *
  * Prose could not hold this class. `docs/architecture/cockpit.md`'s meta-watchdog `What this
  * does NOT cover` block enumerates process death and total timer death; a non-registrant loop is

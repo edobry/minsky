@@ -11,7 +11,7 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
-function stubFetch(reviewer: unknown | "fail") {
+function stubFetch(reviewer: unknown | "fail", ops?: unknown) {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     const json = (body: unknown) =>
@@ -28,6 +28,7 @@ function stubFetch(reviewer: unknown | "fail") {
       if (reviewer === "fail") return new Response("boom", { status: 500 });
       return json(reviewer);
     }
+    if (url.includes("/api/widget/ops-daemon-status/") && ops !== undefined) return json(ops);
     if (url.includes("/api/health")) return json({ db: "ok" });
     if (url.includes("/api/credentials"))
       return json({ credentials: [{ provider: "x", configured: true }] });
@@ -69,5 +70,41 @@ describe("fetchSystemHealth reviewer source", () => {
     stubFetch({ state: "degraded", reason: "x" });
     const snap = await fetchSystemHealth();
     expect(snap.infra.reviewerBot).toBe("unknown");
+  });
+});
+
+describe("fetchSystemHealth ops daemon source (mt#5823)", () => {
+  const healthyReviewer = { state: "ok", payload: { health: { ok: true } } };
+  const ops = (ok: boolean, anomalies: Record<string, boolean> = {}) => ({
+    state: "ok",
+    payload: { health: { ok }, anomalies },
+  });
+
+  // Each row is one status the Services page's Ops card can show.
+  test.each([
+    [ops(true), "healthy", "healthy", "nominal"],
+    [ops(true, { loopErroring: true }), "attention", "unhealthy", "degraded"],
+    [ops(true, { restartOverdue: true }), "stale", "unhealthy", "degraded"],
+    [ops(false), "unreachable", "unhealthy", "degraded"],
+    [ops(false, { daemonDown: true }), "down", "unhealthy", "degraded"],
+  ] as const)("%o carries the card's status %s", async (body, status, health, header) => {
+    stubFetch(healthyReviewer, body);
+    const snap = await fetchSystemHealth();
+    expect(snap.opsDaemonStatus).toBe(status);
+    expect(snap.infra.opsDaemon).toBe(health);
+    expect(snap.header).toBe(header);
+  });
+
+  test.each([
+    ["an unreadable widget", undefined],
+    ["a degraded widget", { state: "degraded", reason: "x" }],
+    ["a payload without health", { state: "ok", payload: {} }],
+    ["a JSON null body", null],
+  ] as const)("%s stays unknown", async (_name, body) => {
+    stubFetch(healthyReviewer, body);
+    const snap = await fetchSystemHealth();
+    expect(snap.infra.opsDaemon).toBe("unknown");
+    expect(snap.opsDaemonStatus).toBeNull();
+    expect(snap.header).toBe("nominal");
   });
 });

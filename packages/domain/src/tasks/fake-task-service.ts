@@ -29,28 +29,41 @@ import type {
   CreateTaskOptions,
   DeleteTaskOptions,
   StatusWriteOutcome,
+  TaskStatusSnapshot,
 } from "./types";
+import type { TaskStatus } from "./taskConstants";
+import { DEFAULT_KIND } from "./workflows";
 import type { TaskServiceInterface } from "./taskService";
 
 export class FakeTaskService implements TaskServiceInterface {
   private readonly tasks = new Map<string, Task>();
   private readonly workspacePath: string;
   private nextTaskId = 1;
+  private readonly idPrefix: string;
 
   constructor(
     options: {
       initialTasks?: Task[];
       workspacePath?: string;
+      /** What created ids start with. Use "mt#" where the ids get normalised. */
+      idPrefix?: string;
     } = {}
   ) {
     this.workspacePath = options.workspacePath ?? "/fake/workspace";
+    this.idPrefix = options.idPrefix ?? "#fake-";
     for (const task of options.initialTasks ?? []) {
       this.tasks.set(task.id, task);
     }
   }
 
-  async listTasks(_options?: TaskListOptions): Promise<Task[]> {
-    return Array.from(this.tasks.values());
+  async listTasks(options?: TaskListOptions): Promise<Task[]> {
+    const since = options?.updatedSince;
+    const tasks = Array.from(this.tasks.values()).filter(
+      (task) => !since || !task.updatedAt || !(task.updatedAt < since)
+    );
+    if (!options?.exactTitles) return tasks;
+    const titles = new Set(options.exactTitles.map((title) => title.toLowerCase()));
+    return tasks.filter((task) => titles.has(task.title.toLowerCase()));
   }
 
   async getTask(taskId: string): Promise<Task | null> {
@@ -78,12 +91,31 @@ export class FakeTaskService implements TaskServiceInterface {
     return { recordsAffected: 1 };
   }
 
+  /** Keep the comparison and write synchronous, as in the single database statement. */
+  async setTaskStatusIfUnchanged(
+    taskId: string,
+    expected: TaskStatusSnapshot,
+    status: TaskStatus
+  ): Promise<StatusWriteOutcome> {
+    const task = this.tasks.get(taskId);
+    if (
+      !task ||
+      task.status !== expected.status ||
+      (task.kind ?? DEFAULT_KIND) !== expected.kind ||
+      (task.projectId ?? null) !== expected.projectId
+    ) {
+      return { recordsAffected: 0 };
+    }
+    this.tasks.set(taskId, { ...task, status });
+    return { recordsAffected: 1 };
+  }
+
   async createTaskFromTitleAndSpec(
     title: string,
     _spec: string,
     _options?: CreateTaskOptions
   ): Promise<Task> {
-    const id = `#fake-${this.nextTaskId++}`;
+    const id = `${this.idPrefix}${this.nextTaskId++}`;
     const task: Task = { id, title, status: "TODO" };
     this.tasks.set(id, task);
     return task;

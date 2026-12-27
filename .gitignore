@@ -4,6 +4,8 @@ node_modules
 # output
 out
 dist/
+# Builds in progress, and which one is in place (scripts/lib/publish-build.ts)
+dist.new*
 dist-native/
 .minsky-native-assets-*/
 .minsky-aot-*/
@@ -29,6 +31,18 @@ coverage
 logs
 _.log
 report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
+
+# One-off investigation debris: probe scripts and scratch files at the repo
+# root, pasted attachments, and ad-hoc run logs. None of it is project source.
+/probe-*.ts
+/.tmp-*
+.codex-attachments/
+/.minsky/*.log
+# A workspace's handoff note is local state. Tracked at the root it is copied
+# into every clone, where the workspace classifier reads it as that clone's own.
+/handoff.md
+# Stray compiled output; real builds go to dist/.
+/build/
 
 # dotenv environment variable files
 .env
@@ -121,6 +135,12 @@ batch-results.json
 *.bak
 *.backup
 
+# Editor temp files: Vim swap files (.swp, .swo, ...) and `~` backups and undo
+# files. A swap file is a binary copy of an editing buffer, so it can hold text
+# that was never committed.
+*.sw[a-p]
+*~
+
 # local configuration overrides (secrets, personal prefs)
 .minsky/config.local.yaml
 config/local.yaml
@@ -148,13 +168,8 @@ supabase/
 # temporary PR-body drafts (passed inline to session_pr_create, not committed)
 /pr-body.md
 
-# third-party skill installer destination (`.agents/`) — defensive ignore.
-# The `postinstall: npx skills experimental_install -y` hook that auto-populated
-# this directory was retired in mt#1902 (2026-05-19) after audit found zero
-# consumers. The ignore is kept so any manual `npx skills` invocation or future
-# third-party tooling that targets `.agents/` does not pollute the working tree.
-# See docs/architecture/skills-surfaces.md for the `.agents/` vs `.minsky/skills/`
-# distinction.
+# Codex skill output and third-party installations. Commit the Minsky sources
+# in .minsky/skills/ instead. See docs/architecture/skills-surfaces.md.
 .agents/
 .claude/worktrees/
 

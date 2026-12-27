@@ -14,14 +14,16 @@
  * @see packages/domain/src/capacity/recommendation.ts
  */
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import { CommandCategory, sharedCommandRegistry } from "../command-registry";
 import type { InferParams, SharedCommandRegistry } from "../command-registry";
 import { SCOPED_MODEL_KEYS } from "@minsky/domain/capacity/claude-source";
 import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
+import { ValidationError } from "@minsky/domain/errors/index";
 import { fromVerifiedAccount, resolveEligibility } from "@minsky/domain/capacity/eligibility";
 import type { CandidateAccount } from "@minsky/domain/capacity/eligibility";
-import { readCodexModels } from "@minsky/domain/capacity/codex-catalog";
+import { MODEL_SLUG, readCodexModels } from "@minsky/domain/capacity/codex-catalog";
 import { collectCapacityLive } from "@minsky/domain/capacity/live";
 import {
   liveAccountDeps,
@@ -30,18 +32,35 @@ import {
 } from "@minsky/domain/capacity/live-account";
 import {
   ASSESSMENT_HORIZON_MS,
-  codexSessionOf,
+  collectForCaller,
   withCollectionStatus,
 } from "@minsky/domain/capacity/provider-assessment";
 import {
-  buildRecommendation,
+  LAST_READING_MAX_AGE_MS,
+  NEARLY_FULL_ROOM_POINTS,
+  UNKNOWN_PACE_POINTS_PER_HOUR,
+} from "@minsky/domain/capacity/planning-balance";
+import {
   conciseRecommendation,
   recentPaceFrom,
   type DemandSpec,
+  type Recommendation,
   type Unassessed,
 } from "@minsky/domain/capacity/recommendation";
 import {
+  RUNNING_WINDOW_MS,
+  TRANSCRIPT_READ_LIMIT_MS,
+  runningWorkView,
+  summarizeRunningWork,
+  type RunningWork,
+} from "@minsky/domain/capacity/running-workers";
+import {
+  nodeTranscriptFs,
+  readRecentTranscripts,
+} from "@minsky/domain/capacity/transcript-usage-files";
+import {
   readRecentReadings,
+  readWeeklyReadings,
   withRecentHistory,
   type RecentReading,
 } from "@minsky/domain/capacity/recent-history";
@@ -61,19 +80,48 @@ import {
   evaluatePromotions,
   foldPromotions,
   type PromotionEvent,
+  type PromotionsView,
 } from "@minsky/domain/capacity/promotions";
+import {
+  countingSince,
+  recommendWithReset,
+  type ResetStrategy,
+  type ResetStrategyInput,
+} from "@minsky/domain/capacity/reset-strategy";
+import { planInForce, type StoredPacePlan } from "@minsky/domain/capacity/pace-plan";
+import { createFilePacePlanStore } from "@minsky/domain/capacity/pace-plan-store";
 import { createFilePromotionStore } from "@minsky/domain/capacity/promotion-store";
+import {
+  fileResetOfferLookup,
+  summarizeResetOffers,
+} from "@minsky/domain/capacity/reset-offer-assessment";
+import {
+  storedResetOffers,
+  type ResetOfferLookup,
+  type ResetOfferReport,
+} from "@minsky/domain/capacity/reset-offer-reading";
 import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
+import { localAccount } from "../../../commands/ops/codex-identity";
+import { readPrivateReset, resetBinding } from "../../../commands/ops/reset-store";
+import { resetNoticeStateSchema } from "@minsky/domain/capacity/codex-reset-notice";
+import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
+import { parseResetJournal, supervisorOutlook } from "@minsky/domain/capacity/reset-journal";
+import { readLocalResetHistory } from "../../../commands/ops/codex-reset-history";
+import type { ResetDecision } from "@minsky/domain/capacity/reset-pace";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
-import { readClaudeVersion, resolveCallerTrust } from "./capacity";
+import { liveCodexClient, readClaudeVersion, resolveCallerTrust } from "./capacity";
+import { WAIT_NOT_SHORT_BELOW } from "@minsky/domain/capacity/capacity-wait";
+import { CAPACITY_WAIT_COMMAND } from "./capacity-wait";
 
 export const CAPACITY_RECOMMEND_COMMAND_ID = "capacity.recommend";
 
 type Env = Readonly<Record<string, string | undefined>>;
+type KnownWindow = CachedReading & { readonly usedPercent: number };
 
 export interface RecommendCommandDeps {
+  readonly codexClient?: ReturnType<typeof liveCodexClient>;
   readonly env: () => Env;
   readonly transports: () => ReadonlySet<McpServerTransport>;
   readonly claudeVersion: () => Promise<string | null>;
@@ -93,9 +141,22 @@ export interface RecommendCommandDeps {
     nativeAccountId: string,
     now: number
   ) => Promise<readonly RecentReading[] | null>;
+  /**
+   * Stored weekly readings of the same account since a reset was last confirmed, read only while a
+   * recorded reset counts. Optional: a missing or failing source leaves its use unknown.
+   */
+  readonly weekly?: (
+    provider: Provider,
+    nativeAccountId: string,
+    range: { readonly sinceMs: number; readonly untilMs: number }
+  ) => Promise<readonly RecentReading[] | null>;
   /** The models the local Codex client offers now, or null when that cannot be read. */
   readonly codexModels: () => Promise<readonly string[] | null>;
   readonly now: () => number;
+  /**
+   * The IANA zone the answer's sentences give times in. Optional: without it they are ISO in UTC.
+   */
+  readonly timeZone?: () => string;
   /**
    * Decision telemetry capture (mt#5644). Optional: a command built without it neither records
    * nor reports a capture state.
@@ -106,7 +167,32 @@ export interface RecommendCommandDeps {
    * Optional: without it the response carries no promotions block. Null = unreadable.
    */
   readonly promotions?: (accountBinding: string) => Promise<readonly PromotionEvent[] | null>;
+  /**
+   * The pace plans recorded for one account, named by its derived binding token (mt#6285): the
+   * same record `capacity pace` and the Conductor page read. Optional: without it the response
+   * names no plan.
+   */
+  readonly pacePlans?: (accountBinding: string) => Promise<readonly StoredPacePlan[]>;
+  /**
+   * The stored reading of one account's unused limit resets, named by its derived binding token.
+   * Optional: without it the response carries no resetOffers block. The block is context for the
+   * chat that asks; the ranking and the reset strategy do not read it.
+   */
+  readonly resetOffers?: ResetOfferLookup;
+  /** Read only the account-bound assessment written by the local Conductor service. */
+  readonly resetAdvice?: (
+    account: string,
+    windows: readonly KnownWindow[],
+    plan: string | null
+  ) => Promise<ResetDecision["outlook"] | undefined>;
+  /**
+   * The Claude chats and workers active on this machine (mt#5588). Optional: without it the
+   * response carries no running-work block. A failure is reported as unknown running work.
+   */
+  readonly runningWork?: () => Promise<RunningWork>;
 }
+
+const CLAUDE = "claude";
 
 /**
  * Handles are fixed and carry no identity: the recommendation names assignments by them. Claude's
@@ -118,7 +204,7 @@ const LOCAL_CLIENTS: readonly {
   readonly handle: "claude" | "codex";
   readonly models: readonly string[] | null;
 }[] = [
-  { provider: "anthropic", handle: "claude", models: SCOPED_MODEL_KEYS },
+  { provider: "anthropic", handle: CLAUDE, models: SCOPED_MODEL_KEYS },
   { provider: "openai", handle: "codex", models: null },
 ];
 
@@ -140,7 +226,9 @@ const params = {
   },
   durationMinutes: {
     schema: z.number().positive().max(525_600),
-    description: "Expected run time of one worker, in minutes. Only reports a required pace.",
+    description:
+      "Expected run time of one worker, in minutes. Reports the pace it needs and what the Claude " +
+      "work already running would draw meanwhile; it never changes the fit.",
     required: false,
   },
   priority: {
@@ -149,13 +237,23 @@ const params = {
       "Workload priority, carried through; it never depends on who asked. Default normal.",
     required: false,
   },
+  difficulty: {
+    schema: z.enum(["hard", "routine"]),
+    description:
+      "Use hard for design, unclear bugs, risky changes and important reviews. Without an " +
+      "estimate, Claude normally ranks Sonnet first for routine work and Opus for hard work. " +
+      "A confirmed Fable reset favors Fable for hard work and, with enough weekly room, " +
+      "routine work without an estimate.",
+    required: false,
+  },
   demand: {
     schema: z.record(z.string(), demandValue),
     description:
       'Percentage points ONE worker draws per allowance, keyed "<scope>/<durationMinutes>", ' +
       'e.g. {"all/300":{"low":2,"high":5},"all/10080":3}. A number is a point estimate, an ' +
-      "object a range, null states the demand is unknown. An allowance with no entry is " +
-      "reported as missing demand; nothing is inferred.",
+      "object a range, null states the demand is unknown. Optional: an allowance with no entry " +
+      "or null is judged by the room it has left (plenty, little, nearly full), and no cost is " +
+      "inferred.",
     required: false,
   },
   bound: {
@@ -166,7 +264,9 @@ const params = {
   models: {
     schema: z.array(z.string().max(32)).max(16),
     description:
-      "Consider only these models (e.g. opus, sonnet, or a slug from the local Codex model list). Default: every known model.",
+      'Consider only these models, e.g. sonnet,opus or ["sonnet","opus"]: Claude names or slugs from ' +
+      "the local Codex model list. A name no model has is refused; when the Codex model list " +
+      "cannot be read, a name shaped like a Codex slug is accepted. Default: every known model.",
     required: false,
   },
   pin: {
@@ -240,6 +340,7 @@ interface Gathered {
   readonly candidate: CandidateAccount;
   readonly snapshot: Extract<CapacitySnapshot, { kind: "collected" | "cached" }>;
   readonly verified: VerifiedAccount;
+  readonly codexPlan: string | null;
 }
 
 function untrusted(deps: RecommendCommandDeps) {
@@ -251,25 +352,6 @@ function untrusted(deps: RecommendCommandDeps) {
       "A recommendation reads the caller's own signed-in clients, so it is only served to a " +
       "local CLI or a local stdio MCP caller; this caller is not one.",
   };
-}
-
-async function requestFor(
-  provider: Provider,
-  deps: RecommendCommandDeps
-): Promise<CapacityCollectRequest | "no-local-client" | "identity-unverified"> {
-  if (provider === "openai") {
-    const session = codexSessionOf(deps.env());
-    if (session === "conflict") return "identity-unverified";
-    return session === null ? "no-local-client" : { provider, sessionId: session };
-  }
-  let version: string | null;
-  try {
-    version = await deps.claudeVersion();
-  } catch {
-    // intentional-swallow: an unreadable version means no local client can be identified
-    return "no-local-client";
-  }
-  return version === null ? "no-local-client" : { provider, claudeVersion: version };
 }
 
 interface PaceRow {
@@ -319,22 +401,80 @@ function distinct(rows: readonly PaceRow[]): readonly PaceRow[] {
 type AdviceResponse = object;
 
 const WEEK_MINUTES = 10_080;
+const RESET_HINT = "A recorded reset could give room back, see resetStrategy.";
+
+/** Points a nearly full `wait` to a recorded reset, which the ranking itself never counts. */
+function withResetHint(r: Recommendation, strategy: ResetStrategy | null): Recommendation {
+  const nearlyFull = r.decision.kind === "wait" && r.reasons.includes("nearly-full");
+  if (!nearlyFull || strategy === null || strategy.reset === null) return r;
+  return { ...r, summary: `${r.summary} ${RESET_HINT}` };
+}
+
+const CLAUDE_PROVIDER = "anthropic";
+const WAIT_SENTENCE =
+  `To be woken when capacity is back, start \`${CAPACITY_WAIT_COMMAND}\` with Bash and ` +
+  "run_in_background: true, then end your turn. It uses no Claude.";
+
+const RESET_CLEARS: readonly string[] = ["all", "model:fable"];
 
 /**
- * Promotion context per assessed account (mt#5692). Advisory and additive: the ranking above is
- * computed from the provider meter as read and is never rescaled by a promotion, so an effective
- * balance that already includes a boost is not counted twice. Each account reads only its own
- * history, by its own derived binding; a failing read leaves that account's block unavailable and
- * the recommendation is still served.
+ * Whether the answer is to wait for the shared week or the Fable week of the Claude account: the
+ * two that a used reset or the weekly renewal frees, which is what `capacity wait` ends on. Not for
+ * a pin on a model whose own week is full while others have room, not for the five-hour window,
+ * and not for a job that is merely too large for the room left. The week must read at or above
+ * the level below which a wait ends at once as `not-short`; otherwise the chat would go round in a
+ * circle between the two commands.
  */
-async function promotionContext(
+function waitsForClaude(r: Recommendation): boolean {
+  const first = r.options[0];
+  if (r.decision.kind !== "wait" || first?.provider !== CLAUDE_PROVIDER) return false;
+  return first.windows.some(
+    (w) =>
+      w.verdict === "exceeds" &&
+      w.allowance.durationMinutes === WEEK_MINUTES &&
+      RESET_CLEARS.includes(w.allowance.scope) &&
+      (w.usedPercent ?? 0) >= WAIT_NOT_SHORT_BELOW
+  );
+}
+
+/** Names the command that wakes a waiting chat, so that none asks whether a reset was used. */
+function withWaitCommand(r: Recommendation): Recommendation {
+  return waitsForClaude(r) ? { ...r, summary: `${r.summary} ${WAIT_SENTENCE}` } : r;
+}
+
+/** The zone for times in sentences; undefined when it is not given or cannot be read. */
+function zoneOf(deps: RecommendCommandDeps): string | undefined {
+  try {
+    const zone = deps.timeZone?.();
+    return zone === undefined || zone === "" ? undefined : zone;
+  } catch {
+    // intentional-swallow: without a zone the sentences give times in UTC
+    return undefined;
+  }
+}
+
+interface AccountPromotions {
+  /** Only Claude exposes the local binding needed to submit reset evidence. */
+  readonly accountBinding?: string;
+  /** Null when the history could not be read. */
+  readonly view: PromotionsView | null;
+}
+
+/**
+ * Promotions per assessed account (mt#5692), evaluated once for the `promotions` block and the
+ * reset strategy. Advisory: balances are the provider meter as read and are never rescaled by a
+ * promotion, so an effective balance that already includes a boost is not counted twice. Each
+ * account reads only its own history, by its own derived binding; a failing read leaves that
+ * account's block unavailable and the recommendation is still served.
+ */
+async function readPromotionViews(
   deps: RecommendCommandDeps,
   gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
   assessedAt: number
-): Promise<Record<string, object> | undefined> {
+): Promise<Record<string, AccountPromotions> | undefined> {
   const read = deps.promotions;
   if (read === undefined) return undefined;
-  const out: Record<string, object> = {};
+  const out: Record<string, AccountPromotions> = {};
   for (const { handle, provider, value } of gathered) {
     const accountBinding = accountBindingFor(provider, value.snapshot.accountRef);
     const renewal = value.snapshot.readings.find(
@@ -351,19 +491,186 @@ async function promotionContext(
       // intentional-swallow: store errors can carry paths; this account's block is unavailable
       events = null;
     }
-    out[handle] =
+    const view =
       events === null
-        ? { accountBinding, status: "unavailable" }
-        : {
-            accountBinding,
-            status: "read",
-            ...evaluatePromotions(foldPromotions(events.filter((e) => e.appliedAt <= assessedAt)), {
-              now: assessedAt,
-              nextRenewalAt: renewal?.resetAt ?? null,
-            }),
-          };
+        ? null
+        : evaluatePromotions(foldPromotions(events.filter((e) => e.appliedAt <= assessedAt)), {
+            now: assessedAt,
+            nextRenewalAt: renewal?.resetAt ?? null,
+          });
+    out[handle] = provider === "anthropic" ? { accountBinding, view } : { view };
   }
   return out;
+}
+
+const promotionBlock = ({ view, ...publicFields }: AccountPromotions): object =>
+  view === null
+    ? { ...publicFields, status: "unavailable" }
+    : { ...publicFields, status: "read", ...view };
+
+/**
+ * The pace plan in force for the Claude account (mt#6285), read from the same record the pace
+ * read and the Conductor page use, so this advice and the page cannot name different strategies.
+ * It only names the plan: the ranking and its wording do not change with it. Undefined only when
+ * this process reads no plans. The plans are kept per account, so when Claude was not assessed
+ * there is no account to read them for and the plan is unavailable, like a record that fails.
+ */
+async function paceBasis(
+  deps: RecommendCommandDeps,
+  gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
+  assessedAt: number
+): Promise<object | undefined> {
+  if (deps.pacePlans === undefined) return undefined;
+  const claude = gathered.find((g) => g.handle === CLAUDE);
+  if (claude === undefined) return { state: "unavailable" };
+  try {
+    const binding = accountBindingFor(claude.provider, claude.value.snapshot.accountRef);
+    const inForce = planInForce(await deps.pacePlans(binding), assessedAt);
+    if (inForce === null) return { state: "none" };
+    const { plan, recordedAt } = inForce.stored;
+    return {
+      state: inForce.state,
+      name: plan.name,
+      strategy: plan.strategy,
+      ask: plan.ask,
+      setBy: plan.setBy,
+      chosenAt: plan.chosenAt,
+      recordedAt,
+    };
+  } catch {
+    // intentional-swallow: store errors can carry paths; the plan is reported as unavailable
+    return { state: "unavailable" };
+  }
+}
+
+/**
+ * The stored reading of the Claude account's unused limit resets, with its age. Read by the
+ * account's own derived binding; a store that fails is reported as `unavailable` and the
+ * recommendation is still served. Undefined without a store or an assessed Claude account.
+ */
+async function claudeResetOffers(
+  deps: RecommendCommandDeps,
+  gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
+  assessedAt: number
+): Promise<ResetOfferReport | undefined> {
+  const claude = gathered.find((g) => g.handle === CLAUDE);
+  if (deps.resetOffers === undefined || claude === undefined) return undefined;
+  const accountBinding = accountBindingFor(claude.provider, claude.value.snapshot.accountRef);
+  return storedResetOffers(deps.resetOffers, accountBinding, assessedAt);
+}
+
+/** The stored readings that can show a used reset (mt#6106); null when none counts or it fails. */
+async function readingsSinceConfirmed(
+  deps: RecommendCommandDeps,
+  provider: Provider,
+  nativeAccountId: string,
+  { grants }: PromotionsView,
+  untilMs: number
+): Promise<readonly RecentReading[] | null> {
+  const sinceMs = countingSince(grants);
+  if (deps.weekly === undefined || sinceMs === null) return null;
+  try {
+    return await deps.weekly(provider, nativeAccountId, { sinceMs, untilMs });
+  } catch {
+    // intentional-swallow: store errors can carry connection details; the use is just unknown
+    return null;
+  }
+}
+
+/** Gather the weekly readings and grants for the verified Claude account. */
+async function claudeResetInput(
+  deps: RecommendCommandDeps,
+  gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
+  promotions: Record<string, AccountPromotions> | undefined,
+  recentPace: Readonly<Record<string, number>>,
+  assessedAt: number
+): Promise<Omit<ResetStrategyInput, "hard"> | null> {
+  const claude = gathered.find((g) => g.handle === CLAUDE);
+  const view = promotions?.[CLAUDE]?.view;
+  if (claude === undefined || view === undefined || view === null) return null;
+  const { accountRef, readings } = claude.value.snapshot;
+  const own = `${CLAUDE}|`;
+  return {
+    now: assessedAt,
+    grants: view.grants,
+    readings,
+    history: await readingsSinceConfirmed(deps, claude.provider, accountRef, view, assessedAt),
+    pacePerHour: Object.fromEntries(
+      Object.entries(recentPace)
+        .filter(([key]) => key.startsWith(own))
+        .map(([key, pace]) => [key.slice(own.length), pace])
+    ),
+  };
+}
+
+/**
+ * What else is drawing on the Claude account (mt#5588). Read after the recommendation is built, so
+ * it cannot change it. Concise output speaks for the top option only, so it is silent, and reads
+ * nothing, when that is not a Claude one.
+ */
+async function runningWorkContext(
+  deps: RecommendCommandDeps,
+  { options, workload }: Recommendation,
+  detail: boolean
+): Promise<Record<string, object> | undefined> {
+  const claude = (detail ? options : options.slice(0, 1)).filter((o) => o.provider === "anthropic");
+  const handle = claude[0]?.account;
+  if (deps.runningWork === undefined || handle === undefined) return undefined;
+  let work: RunningWork;
+  try {
+    work = await deps.runningWork();
+  } catch {
+    // intentional-swallow: read errors can carry paths; running work is reported as unknown
+    work = { status: "unknown", reason: "unreadable" };
+  }
+  const view = runningWorkView(work, claude, workload);
+  return { [handle]: detail ? view : { summary: view.summary } };
+}
+
+async function codexCatalog(deps: RecommendCommandDeps): Promise<readonly string[] | null> {
+  try {
+    return await deps.codexModels();
+  } catch {
+    // intentional-swallow: read errors can carry paths; a missing catalog is just unknown
+    return null;
+  }
+}
+
+/**
+ * The names `--models` asked for (mt#6010). The CLI splits an array option on commas, so a JSON
+ * list arrives in pieces such as `["sonnet"` and `"opus"]`; join them and read it as JSON.
+ * Text that is not a JSON list of strings is left as typed, for the name check to refuse.
+ */
+function modelNames(given: readonly string[]): readonly string[] {
+  const text = given.join(",").trim();
+  if (!text.startsWith("[")) return given;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // intentional-swallow: the unparsed pieces are refused by name
+    return given;
+  }
+  return Array.isArray(parsed) && parsed.every((v) => typeof v === "string") ? parsed : given;
+}
+
+/**
+ * Refuses a filter naming a model nothing has: it would answer "no eligible assignment", which
+ * reads as no capacity left (mt#6010). With the Codex list unavailable, a name shaped like a
+ * model slug could still be a Codex model and is let through.
+ */
+function assertKnownModels(wanted: readonly string[], codex: readonly string[] | null): void {
+  const known = [...SCOPED_MODEL_KEYS, ...(codex ?? [])];
+  const unknown = wanted.filter(
+    (m) => !known.includes(m) && (codex !== null || !MODEL_SLUG.test(m))
+  );
+  if (wanted.length > 0 && unknown.length === 0) return;
+  const problem =
+    wanted.length === 0
+      ? "--models lists no model."
+      : `Unknown model in --models: ${unknown.map((m) => JSON.stringify(m)).join(", ")}.`;
+  const unavailable = codex === null ? " The local Codex model list was unavailable." : "";
+  throw new ValidationError(`${problem} Known names: ${known.join(", ")}.${unavailable}`);
 }
 
 export async function recommendFromLocal(
@@ -372,7 +679,11 @@ export async function recommendFromLocal(
   caller: ReturnType<typeof resolveCallerTrust>
 ) {
   if (caller.kind !== "local") return untrusted(deps);
-  const { response, options } = await adviseFromLocal(input, deps);
+  const codex = await codexCatalog(deps);
+  const models = input.models === undefined ? undefined : modelNames(input.models);
+  if (models !== undefined) assertKnownModels(models, codex);
+  const asked = models === undefined ? input : { ...input, models: [...models] };
+  const { response, options } = await adviseFromLocal(asked, deps, codex);
   if (deps.capture === undefined) return response;
   // The advice is complete here. Capture only decides cheaply and queues a write.
   const at = deps.now();
@@ -390,11 +701,11 @@ export async function recommendFromLocal(
           advice: response as AdviceView,
           ...(options === null ? {} : { options }),
           request: {
-            ...(input.workers === undefined ? {} : { workers: input.workers }),
-            ...(input.priority === undefined ? {} : { priority: input.priority }),
-            ...(input.models === undefined ? {} : { models: input.models }),
-            ...(input.pin === undefined ? {} : { pin: input.pin }),
-            ...(input.demand === undefined ? {} : { demand: input.demand }),
+            ...(asked.workers === undefined ? {} : { workers: asked.workers }),
+            ...(asked.priority === undefined ? {} : { priority: asked.priority }),
+            ...(asked.models === undefined ? {} : { models: asked.models }),
+            ...(asked.pin === undefined ? {} : { pin: asked.pin }),
+            ...(asked.demand === undefined ? {} : { demand: asked.demand }),
           },
         }),
     },
@@ -403,9 +714,46 @@ export async function recommendFromLocal(
   return { ...response, telemetry };
 }
 
+async function readCodexAdvice(deps: RecommendCommandDeps, account: Gathered | undefined) {
+  if (!account || !deps.resetAdvice) return undefined;
+  const { snapshot, verified } = account;
+  if (
+    snapshot.provider !== "openai" ||
+    snapshot.kind !== "collected" ||
+    !verified.matches(snapshot.accountRef)
+  )
+    return undefined;
+  const windows = snapshot.readings.filter(
+    (row) => row.limitId === "codex" && row.scope === "none"
+  );
+  if (
+    !windows.length ||
+    !windows.every(
+      (row): row is KnownWindow =>
+        row.provider === "openai" &&
+        row.accountRef === snapshot.accountRef &&
+        row.usedPercent !== null &&
+        Number.isFinite(row.usedPercent) &&
+        row.usedPercent >= 0 &&
+        row.usedPercent <= 100
+    )
+  )
+    return undefined;
+  try {
+    if (windows.some((r) => r.planType && r.planType !== account.codexPlan)) return undefined;
+    const outlook = await deps.resetAdvice(snapshot.accountRef, windows, account.codexPlan);
+    const now = deps.now();
+    return outlook && outlook.asOf <= now && now < outlook.expiresAt ? outlook : undefined;
+  } catch {
+    // intentional-swallow: a local cache failure must neither expose paths nor veto ordinary work.
+    return undefined;
+  }
+}
+
 async function adviseFromLocal(
   input: Params,
-  deps: RecommendCommandDeps
+  deps: RecommendCommandDeps,
+  codex: readonly string[] | null
 ): Promise<{ response: AdviceResponse; options: readonly OptionView[] | null }> {
   const unassessed: Unassessed[] = [];
   const gathered: {
@@ -415,31 +763,18 @@ async function adviseFromLocal(
     value: Gathered;
   }[] = [];
   for (const client of LOCAL_CLIENTS) {
-    let clientModels = client.models;
+    const clientModels = client.models ?? codex;
     if (clientModels === null) {
-      try {
-        clientModels = await deps.codexModels();
-      } catch {
-        // intentional-swallow: read errors can carry paths; a missing catalog is just unknown
-        clientModels = null;
-      }
-      if (clientModels === null) {
-        unassessed.push({
-          account: client.handle,
-          provider: client.provider,
-          reason: "catalog-unavailable",
-        });
-        continue;
-      }
-    }
-    const request = await requestFor(client.provider, deps);
-    if (typeof request === "string") {
-      unassessed.push({ account: client.handle, provider: client.provider, reason: request });
+      unassessed.push({
+        account: client.handle,
+        provider: client.provider,
+        reason: "catalog-unavailable",
+      });
       continue;
     }
-    let snapshot: CapacitySnapshot;
+    let collected;
     try {
-      snapshot = await deps.collect(request);
+      collected = await collectForCaller(client.provider, { kind: "local", env: deps.env() }, deps);
     } catch {
       // intentional-swallow: collector errors can carry paths; only the state is reported
       unassessed.push({
@@ -449,6 +784,15 @@ async function adviseFromLocal(
       });
       continue;
     }
+    if (collected === "conflict" || collected === null) {
+      unassessed.push({
+        account: client.handle,
+        provider: client.provider,
+        reason: collected === null ? "no-local-client" : "identity-unverified",
+      });
+      continue;
+    }
+    const { snapshot } = collected;
     if (snapshot.kind === "unknown") {
       const identity = snapshot.reason.startsWith("identity-");
       unassessed.push({
@@ -458,7 +802,12 @@ async function adviseFromLocal(
       });
       continue;
     }
-    const verified = await deps.verify(request, snapshot.accountRef);
+    const verified =
+      "proof" in snapshot
+        ? snapshot.proof
+        : collected.request === null
+          ? null
+          : await deps.verify(collected.request, snapshot.accountRef);
     if (verified === null) {
       unassessed.push({
         account: client.handle,
@@ -477,6 +826,10 @@ async function adviseFromLocal(
         candidate: fromVerifiedAccount(client.handle, verified, clientModels),
         snapshot,
         verified,
+        codexPlan:
+          "livePlan" in snapshot && snapshot.livePlan
+            ? snapshot.livePlan.observed
+            : (snapshot.readings[0]?.planType ?? null),
       },
     });
   }
@@ -513,11 +866,14 @@ async function adviseFromLocal(
       byWindow.set(key, [...(byWindow.get(key) ?? []), r]);
     }
     for (const [key, group] of byWindow) {
-      const pace = recentPaceFrom(distinct(group), assessedAt, ASSESSMENT_HORIZON_MS);
+      // The pace limit is the age limit of a reading, so a reading planned with has a pace.
+      const pace = recentPaceFrom(distinct(group), assessedAt, LAST_READING_MAX_AGE_MS);
       if (pace !== null) recentPace[`${handle}|${key}`] = pace;
     }
   }
 
+  // Read before any answer is built, so every answer of an assessment names the plan.
+  const pacePlan = await paceBasis(deps, gathered, assessedAt);
   const pin = input.pin;
   if (pin !== undefined && unassessed.some((u) => u.account === pin.account)) {
     return {
@@ -528,6 +884,7 @@ async function adviseFromLocal(
         unassessed,
         explanation:
           "The pinned account's client could not be assessed; no other account is substituted.",
+        ...(pacePlan === undefined ? {} : { pacePlan }),
       },
       options: null,
     };
@@ -545,10 +902,15 @@ async function adviseFromLocal(
     assessedAt,
     catalog: [],
     workload: { priority: input.priority ?? "normal" },
+    // A full allowance stays an option, so the answer is "wait" with its renewal time.
+    keepExhausted: true,
     ...(excluded.length === 0 ? {} : { exclusions: excluded }),
     ...(pin === undefined ? {} : { pin }),
   });
-  const result = buildRecommendation({
+  const promotions = await readPromotionViews(deps, gathered, assessedAt);
+  const timeZone = zoneOf(deps);
+  const resetInput = await claudeResetInput(deps, gathered, promotions, recentPace, assessedAt);
+  const request = {
     eligibility,
     ...(input.workers === undefined ? {} : { workers: input.workers }),
     ...(input.durationMinutes === undefined ? {} : { durationMinutes: input.durationMinutes }),
@@ -556,13 +918,44 @@ async function adviseFromLocal(
     ...(input.demand === undefined ? {} : { demand: specsOf(input.demand) }),
     recentPace,
     unassessed,
-  });
-  const promotions = await promotionContext(deps, gathered, assessedAt);
-  const withPromotions = <T extends object>(r: T) =>
-    promotions === undefined ? r : { ...r, promotions };
-  if (result.kind !== "recommendation") return { response: withPromotions(result), options: null };
+    // A reading up to 30 minutes old is planned with, and no estimate means ranking by room.
+    lastReading: {
+      maxAgeMs: LAST_READING_MAX_AGE_MS,
+      unknownPacePerHour: UNKNOWN_PACE_POINTS_PER_HOUR,
+    },
+    roomOnly: { nearlyFullPoints: NEARLY_FULL_ROOM_POINTS },
+    ...(input.difficulty === undefined ? {} : { difficulty: input.difficulty }),
+    ...(timeZone === undefined ? {} : { timeZone }),
+  };
+  const { result: built, strategy } = recommendWithReset(request, CLAUDE, resetInput);
+  const blocks =
+    promotions &&
+    Object.fromEntries(Object.entries(promotions).map(([k, p]) => [k, promotionBlock(p)]));
+  const detail = input.detail === true;
+  const stored = await claudeResetOffers(deps, gathered, assessedAt);
+  const resetOffers = stored === undefined || detail ? stored : summarizeResetOffers(stored);
+  const openai = gathered.find((g) => g.provider === "openai")?.value;
+  const withPromotions = async <T extends object>(r: T) => {
+    // Read last, after the optional running-work inspection. A decision can expire during it.
+    const resetOutlook = await readCodexAdvice(deps, openai);
+    return {
+      ...(resetOutlook === undefined ? {} : { resetOutlook }),
+      ...(blocks === undefined ? r : { ...r, promotions: blocks }),
+      ...(resetOffers === undefined ? {} : { resetOffers }),
+      ...(pacePlan === undefined ? {} : { pacePlan }),
+    };
+  };
+  if (built.kind !== "recommendation")
+    return { response: await withPromotions(built), options: null };
+  const result = withWaitCommand(withResetHint(built, strategy));
+  const runningWork = await runningWorkContext(deps, result, detail);
   return {
-    response: withPromotions(input.detail === true ? result : conciseRecommendation(result)),
+    response: {
+      ...(await withPromotions(detail ? result : conciseRecommendation(result))),
+      ...(waitsForClaude(result) ? { waitCommand: CAPACITY_WAIT_COMMAND } : {}),
+      ...(strategy === null ? {} : { resetStrategy: strategy }),
+      ...(runningWork === undefined ? {} : { runningWork }),
+    },
     options: result.options,
   };
 }
@@ -575,19 +968,67 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
     claudeVersion: () => readClaudeVersion(),
     collect: (request) => collectCapacityLive(request),
     verify: (request, ref) => verifyLiveAccount(request, ref, (account ??= liveAccountDeps())),
+    codexClient: liveCodexClient(),
     codexModels: () => readCodexModels(process.env, homedir()),
     recent: (provider, nativeId, now) =>
       withRecentHistory((sql) => readRecentReadings(sql, provider, nativeId, now)),
+    weekly: (provider, nativeId, range) =>
+      withRecentHistory((sql) => readWeeklyReadings(sql, provider, nativeId, range)),
     now: () => Date.now(),
+    timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
     capture: liveCaptureDeps(),
     promotions: (accountBinding) =>
       createFilePromotionStore(defaultCapacityStateDir()).events(accountBinding),
+    pacePlans: (accountBinding) =>
+      createFilePacePlanStore(defaultCapacityStateDir()).history(accountBinding),
   };
 };
 
+/**
+ * The command's own deps. Reading the running work is added here, not above: the delegation offer
+ * script shares the deps above and prints none of it, so it would only wait for the read. The
+ * stored reading of unused limit resets is added here for the same reason.
+ */
+const liveCommandDeps = (base: RecommendCommandDeps): RecommendCommandDeps => ({
+  ...base,
+  resetAdvice: async (account, windows, plan) => {
+    if ((await localAccount()) !== account) return undefined;
+    const journal = await readPrivateReset("pace", parseResetJournal);
+    if (!journal) return undefined;
+    const recommendation = journal.decision.outlook.recommended;
+    const history =
+      recommendation === "elevated" || recommendation === "push"
+        ? await readLocalResetHistory(account, () => base.now())
+        : null;
+    const notice = await readPrivateReset("notice", (value) => resetNoticeStateSchema.parse(value));
+    if ((await localAccount()) !== account) return undefined;
+    const now = base.now();
+    return supervisorOutlook(
+      journal,
+      resetBinding(account),
+      windows,
+      now,
+      currentResetOffer(notice, now),
+      history,
+      plan
+    );
+  },
+  resetOffers: (accountBinding) => fileResetOfferLookup(defaultCapacityStateDir())(accountBinding),
+  runningWork: async () =>
+    summarizeRunningWork(
+      await readRecentTranscripts(
+        nodeTranscriptFs,
+        join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects"),
+        Date.now() - RUNNING_WINDOW_MS,
+        TRANSCRIPT_READ_LIMIT_MS
+      )
+    ),
+});
+
 export function registerCapacityRecommendCommand(
   registry: SharedCommandRegistry = sharedCommandRegistry,
-  buildDeps: () => RecommendCommandDeps = liveRecommendDeps
+  buildDeps?: () => RecommendCommandDeps,
+  baseDeps: () => RecommendCommandDeps = liveRecommendDeps
 ): void {
   registry.registerCommand({
     id: CAPACITY_RECOMMEND_COMMAND_ID,
@@ -595,13 +1036,14 @@ export function registerCapacityRecommendCommand(
     name: "recommend",
     description:
       "Recommend an account and model for a proposed worker from the signed-in local clients: " +
-      "assign, wait with a next check, or say what evidence or demand is missing. Ranks by fit, " +
+      "assign, wait with a next check, or say what evidence is missing. Uses a reading up to 30 " +
+      "minutes old; with no cost estimate it ranks by the room left. Ranks by fit, " +
       "preference and renewal, not by percent alone. Advisory only; dispatches nothing. " +
       "Local CLI or stdio MCP only.",
     requiresSetup: false,
     parameters: params,
     async execute(given, context) {
-      const deps = buildDeps();
+      const deps = buildDeps?.() ?? liveCommandDeps(baseDeps());
       const caller = resolveCallerTrust(context.interface, deps.transports(), deps.env());
       return recommendFromLocal(given, deps, caller);
     },

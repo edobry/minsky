@@ -16,6 +16,11 @@
  */
 
 import { describe, test, expect, beforeEach } from "bun:test";
+import { Database } from "bun:sqlite";
+import { getTableName, SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { DEFAULT_SESSION_ACTOR_RECENCY_MS, resolveSessionActor } from "../session/session-actor";
+import { presenceClaimsTable } from "../storage/schemas/presence-claims-schema";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { PresenceClaimRecord } from "../storage/schemas/presence-claims-schema";
 import {
@@ -30,7 +35,28 @@ import { PRESENCE_CLAIM_TTL_MS } from "./types";
 // In-memory row type (mirrors PresenceClaimRecord structure)
 // ---------------------------------------------------------------------------
 
+// Evaluate the conflict expression with both row values, without duplicating its logic.
+function conflictPid(value: unknown, stored: number | null, incoming: number | null) {
+  if (!(value instanceof SQL)) return value as number | null;
+  const db = new Database(":memory:");
+  try {
+    const expression = new PgDialect().sqlToQuery(value).sql;
+    const table = getTableName(presenceClaimsTable);
+    const row = db
+      .query<
+        { pid: number | null },
+        [number | null, number | null]
+      >(`select ${expression} as pid from (select ? as pid) as "${table}", (select ? as pid) as excluded`)
+      .get(stored, incoming);
+    if (!row) throw new Error("No PID result for conflicting claim");
+    return row.pid;
+  } finally {
+    db.close();
+  }
+}
+
 interface FakeRow {
+  pid: number | null;
   id: string;
   subjectKind: string;
   subjectId: string;
@@ -85,6 +111,7 @@ function createSmartFakeDb() {
               const set = opts.set as Record<string, unknown>;
               const updated: FakeRow = {
                 ...existing,
+                pid: conflictPid(set.pid, existing.pid, vals.pid as number | null),
                 ccConversationId: (set.ccConversationId as string | null | undefined) ?? null,
                 tty: (set.tty as string | null | undefined) ?? null,
                 host: (set.host as string | null | undefined) ?? null,
@@ -97,6 +124,7 @@ function createSmartFakeDb() {
             } else {
               const row: FakeRow = {
                 id: `fake-id-${idCounter++}`,
+                pid: vals.pid as number | null,
                 subjectKind,
                 subjectId,
                 actorId,
@@ -392,6 +420,57 @@ describe("DrizzlePresenceClaimRepository", () => {
   // -------------------------------------------------------------------------
   // 1. Upsert: insert-vs-refresh (no duplicate on repeat touch)
   // -------------------------------------------------------------------------
+
+  describe("PID evidence on refresh", () => {
+    const workspace = {
+      subjectKind: "session",
+      subjectId: "shared-workspace",
+      actorId: TEST_ACTOR_ID,
+      ccConversationId: "same-conversation",
+      host: "local",
+    } satisfies UpsertPresenceClaimInput;
+    const direct = { ...workspace, pid: 713 };
+
+    test.each([
+      ["HTTP then stdio", workspace, direct],
+      ["stdio then HTTP", direct, workspace],
+    ] as const)("%s stays unverified after the direct process dies", async (_, first, second) => {
+      await repo.upsertClaim(first);
+      const refreshed = await repo.upsertClaim(second);
+      const now = Date.parse(refreshed.lastRefreshedAt);
+      const deps = {
+        getRepository: async () => repo,
+        localHost: workspace.host,
+        isPidAlive: () => false,
+      };
+
+      const recent = await resolveSessionActor(workspace.subjectId, { ...deps, now: () => now });
+      const stale = await resolveSessionActor(workspace.subjectId, {
+        ...deps,
+        now: () => now + DEFAULT_SESSION_ACTOR_RECENCY_MS + 1,
+      });
+
+      expect(recent.verdict).toBe("live");
+      expect(stale.verdict).toBe("inconclusive");
+      expect(stale.cause).toBeUndefined();
+      expect(refreshed.pid).toBeUndefined();
+      expect(refreshed.ccConversationId).toBe(workspace.ccConversationId);
+      expect(db.__rows()).toHaveLength(1);
+    });
+
+    test("direct-only refreshes keep the current parent PID", async () => {
+      await repo.upsertClaim(direct);
+      const refreshed = await repo.upsertClaim({ ...direct, pid: 714 });
+      expect(refreshed.pid).toBe(714);
+    });
+
+    test("task refreshes still accept a PID after a PID-less claim", async () => {
+      const task = { ...workspace, subjectKind: "task" } as const;
+      await repo.upsertClaim(task);
+      const refreshed = await repo.upsertClaim({ ...task, pid: direct.pid });
+      expect(refreshed.pid).toBe(direct.pid);
+    });
+  });
 
   describe("upsertClaim — insert-vs-refresh semantics", () => {
     test("inserts a new row on first upsert", async () => {

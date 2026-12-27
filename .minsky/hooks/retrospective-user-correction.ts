@@ -42,7 +42,7 @@ import {
 } from "../../packages/domain/src/detectors/llm-confirm";
 import { resolveConfirmDeps } from "../../packages/domain/src/detectors/llm-confirm-factory";
 import { scrubText } from "../../packages/domain/src/transcripts/credential-scrubber";
-import { stripHarnessMarkup } from "../../packages/domain/src/transcripts/text-snippet";
+import { principalAuthoredText } from "../../packages/domain/src/transcripts/principal-authored-text";
 
 export const USER_CORRECTION_FAMILY = "user-correction";
 
@@ -125,76 +125,6 @@ A question that merely begins "why did you" is not a correction by its wording a
 
 Return one verdict per candidate family. Keep each rationale to ONE short sentence (under 15 words) — verdict payloads are latency-bounded. When uncertain, classify false — the cost of a false confirmation is an unwarranted process interruption.`,
 };
-
-/**
- * A reminder block. Matched here rather than left to `stripHarnessMarkup`
- * because the harness sometimes repeats the block's id on the CLOSING tag
- * (`</system-reminder id="...">`), which a bare closing-tag match misses —
- * leaving a whole subagent report in the text as if the principal had typed it.
- */
-const REMINDER_BLOCK = /<system-reminder(?:\s[^>]*)?>[\s\S]*?<\/system-reminder(?:\s[^>]*)?>/gi;
-
-const AGENT_MESSAGE_BLOCK = /<agent-message(?:\s[^>]*)?>[\s\S]*?<\/agent-message>/gi;
-
-/** A skill's instructions loaded into a user-role line; they run to the end of the text. */
-const SKILL_BODY_TAIL =
-  /(?:\(Re-invocation of \/[^)]*\)\s*)?Base directory for this skill:[\s\S]*$/;
-
-/** Marker tags with no body, which the harness puts ahead of text it wrote. */
-const LEADING_MARKER_TAGS = /^\s*(?:<[a-z][\w-]*\s*\/>\s*)+/i;
-
-/**
- * Sentences and notes the app writes into a prompt, or in place of one: the
- * frame around a message sent mid-turn, the canned resume after an error or a
- * usage-limit reset, and bracketed usage-limit notes.
- */
-const HARNESS_WRITTEN_FRAGMENTS: readonly RegExp[] = [
-  /The user sent a new message while you were working:/g,
-  /This is how Claude Code surfaces messages the user sends mid-turn[\s\S]*?(?=\n\s*\n|$)/g,
-  /Something went wrong while you were working\.\s*Please continue from where you left off\./g,
-  /I hit my usage limit while you were working, but it has reset now\.\s*Please continue from where you left off\./g,
-  /\[(?:Usage limit reached|Earlier usage-limit notes)[^\]]*\]/g,
-];
-
-/**
- * Openers of user-role transcript lines the harness wrote in full: a compaction
- * summary, a subagent hand-back delivered outside a reminder block, a
- * background-task notice. None is the principal speaking, and the first two
- * routinely QUOTE earlier corrections, which is the worst text to judge.
- */
-const HARNESS_AUTHORED_OPENERS: readonly string[] = [
-  "This session is being continued from a previous conversation",
-  "The summarized conversation included",
-  "Another Claude session sent a message",
-  "[SYSTEM NOTIFICATION",
-];
-
-/**
- * The part of a user-role message the principal wrote.
- *
- * A recorded user message carries more than the prompt: instruction files and
- * hook advisories ride along in reminder blocks, subagent reports and skill
- * bodies arrive as user-role lines, and the app writes its own sentences into
- * the prompt. Measured over 200 real prompts before this existed, 28 of 30
- * nominations sat inside such text, and both confirmed fires were a Stop
- * hook's own advisory ("You named a next action and did not take it") — a
- * guard correcting the agent, read as the user doing so. Both stages judge
- * only what this returns.
- *
- * The shapes below are a hand-kept list of what the harness was observed to
- * write, not a parser, and the harness will add shapes this does not know. The
- * confirm stage is the backstop for those: it is told to reject text that is
- * not the user disputing the agent.
- */
-export function principalAuthoredText(userText: string): string {
-  let text = stripHarnessMarkup(userText.replace(REMINDER_BLOCK, " "))
-    .replace(AGENT_MESSAGE_BLOCK, " ")
-    .replace(SKILL_BODY_TAIL, " ");
-  for (const fragment of HARNESS_WRITTEN_FRAGMENTS) text = text.replace(fragment, " ");
-  text = text.replace(LEADING_MARKER_TAGS, "").trim();
-  if (HARNESS_AUTHORED_OPENERS.some((opener) => text.startsWith(opener))) return "";
-  return text;
-}
 
 /**
  * The prompt that fired a `UserPromptSubmit` hook.

@@ -35,6 +35,13 @@
 // moving them would scatter one interface family across two files to no end.
 import type { EffectFailurePosture, GuardEffectDeclaration } from "./registry";
 
+/**
+ * The lowest `contextPriority` of a note that ASKS the agent to do something
+ * (mt#6046). A note that only informs stays below it. A registration sets this
+ * from what its text says, so asks lead the merged block and are dropped last.
+ */
+export const ACTION_REQUEST_PRIORITY = 11;
+
 /** SC5 default: enforcement effects (deny/allow decisions) fail closed on both axes. */
 export const ENFORCEMENT_POSTURE: EffectFailurePosture = {
   failurePolicy: "closed",

@@ -27,6 +27,10 @@
 // table has no row for `in-scope paths ∩ changed files`, and the ADR is amended
 // by this task to record it.
 //
+// The in-scope list is parsed STRICTLY (`extractInScopeFiles(spec, { strict: true })`): the shared
+// extractor's `## Context` / whole-document fallback is right for collision detection, and here it
+// would collect every path a spec merely MENTIONS and report each as an unkept promise.
+//
 // SEAM: `session_pr_create`, decided from ADR-042 rather than re-derived. Its
 // §Sibling reconciliation records mt#4171's re-scope from `ready` to `pr`
 // (mt#4293) with measured per-seam rates, and notes that joining the existing

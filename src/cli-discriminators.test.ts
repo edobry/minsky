@@ -17,18 +17,282 @@ import { describe, test, expect } from "bun:test";
 
 import { spawnSync } from "child_process";
 import { Command } from "commander";
+import { leaked } from "@minsky/domain/capacity/sign-in-fixtures";
+import completionManifest from "./generated/completion-manifest.json";
+import { isolatedMinsky } from "./utils/test-utils/isolated-environment";
 import {
+  isCapacityPaceInvocation,
+  isCapacityPlansInvocation,
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
+  isCapacityWaitInvocation,
+  isBehaviorsInvocation,
+  isCompileInvocation,
+  needsSharedCommands,
+  registrationCommand,
   isHostedMcpServer,
   isMcpStartStdio,
   resolveMcpTransport,
   type McpStartCommandLike,
 } from "./cli-discriminators";
 
+const command = (...segments: string[]) =>
+  segments.reduce((parent, name) => parent.command(name), new Command("minsky"));
+
+describe("loading shared CLI commands", () => {
+  // The completion manifest lists the public tree independently of this invocation.
+  // A request for a shared command does not also construct the direct command groups.
+  const direct = new Set([
+    "behaviors",
+    "cockpit",
+    "compile",
+    "completions",
+    "context",
+    "github",
+    "init",
+    "lint",
+    "mcp",
+    "ops",
+    "setup",
+  ]);
+  interface ListedCommand {
+    name: string;
+    subcommands?: ListedCommand[];
+  }
+  function pathsOf(commands: ListedCommand[], prefix = ""): string[] {
+    return commands.flatMap(({ name, subcommands }) => {
+      const path = `${prefix}${name}`;
+      return [path, ...pathsOf(subcommands ?? [], `${path} `)];
+    });
+  }
+  const sharedPaths = pathsOf(
+    completionManifest.subcommands.filter(({ name }) => !direct.has(name))
+  );
+  // The hidden shell entry point is deliberately absent from the public manifest.
+  const allPaths = [...pathsOf(completionManifest.subcommands), "completion-server"];
+
+  // The root command and registry are singletons. Use a clean process for each construction
+  // so a previous command cannot make the compiler appear to register shared commands.
+  function registeredCommands(
+    argument: string | string[],
+    expectedPaths: string[],
+    readSql = false
+  ) {
+    const args = typeof argument === "string" ? [argument] : argument;
+    const probe = `
+      process.argv = [process.execPath, "minsky", ...${JSON.stringify(args)}];
+      const { createCli } = await import("./src/cli");
+      const { createCliContainer } = await import("./src/composition/cli");
+      const container = await createCliContainer();
+      try {
+        const root = await createCli(container);
+        const names = root.commands.map(command => command.name());
+        function pathsOf(commands, prefix = "") {
+          return commands.flatMap(command => {
+            const path = prefix + command.name();
+            return [path, ...pathsOf(command.commands, path + " ")];
+          });
+        }
+        const shared = require.resolve("./src/adapters/shared/commands/index");
+        const factory = require.resolve("./src/adapters/cli/cli-command-factory");
+        const parser = require.resolve("libpg-query");
+        const tokenizer = require.resolve("@minsky/domain/ai/tokenization/index");
+        const registration = {
+          paths: pathsOf(root.commands).sort(),
+          loaded: Object.hasOwn(require.cache, shared),
+          factoryLoaded: Object.hasOwn(require.cache, factory),
+          tokenizerLoaded: Object.hasOwn(require.cache, tokenizer),
+          tasks: names.includes("tasks"),
+          compile: names.includes("compile"),
+          context: names.includes("context"),
+        };
+        // A registration might start a parser import without awaiting it. Observe it through
+        // container shutdown and the end of the child process.
+        process.once("exit", () => {
+          console.log(JSON.stringify({
+            ...registration,
+            parserLoaded: Object.hasOwn(require.cache, parser),
+          }));
+        });
+        if (${readSql}) {
+          const { readTreeFacts } = await import("./packages/domain/src/persistence/migration-rule");
+          const tree = await readTreeFacts(["CREATE TABLE example (id integer);"]);
+          if (!tree.readable || !tree.tables.includes("public.example")) {
+            throw new Error("the SQL control did not read its table");
+          }
+        }
+      } finally {
+        await container.close();
+      }
+    `;
+    const result = spawnSync(process.execPath, ["--no-env-file", "--no-install", "-e", probe], {
+      env: { HOME: "/nonexistent", MINSKY_SKIP_CLI_AUTORUN: "1" },
+      encoding: "utf8",
+      timeout: 15000,
+      killSignal: "SIGKILL",
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    const { paths, ...registration } = JSON.parse(result.stdout);
+    // Compare arrays to retain duplicate registrations as well as missing and extra paths.
+    expect(paths).toEqual(expectedPaths.toSorted());
+    return registration;
+  }
+
+  test("constructs the direct compiler without loading or exposing shared commands", () => {
+    expect(registeredCommands("compile", ["compile"])).toEqual({
+      loaded: false,
+      factoryLoaded: false,
+      tokenizerLoaded: false,
+      parserLoaded: false,
+      tasks: false,
+      compile: true,
+      context: false,
+    });
+  }, 20000);
+
+  test("the registration probe detects a real SQL read before shutdown", () => {
+    expect(registeredCommands("compile", ["compile"], true).parserLoaded).toBe(true);
+  }, 20000);
+
+  const nonInteractive = "--non-interactive";
+  test("a leading noninteractive flag keeps the direct compiler and its startup shortcuts", () => {
+    expect(registeredCommands([nonInteractive, "compile"], ["compile"])).toEqual({
+      loaded: false,
+      factoryLoaded: false,
+      tokenizerLoaded: false,
+      parserLoaded: false,
+      tasks: false,
+      compile: true,
+      context: false,
+    });
+  }, 20000);
+
+  const leading = isolatedMinsky();
+  const trailing = isolatedMinsky();
+  test("both flag positions compile identical instructions in noninteractive mode", () => {
+    function compile(workspace: ReturnType<typeof isolatedMinsky>, args: string[]) {
+      // The subprocess needs real input in its own empty home. Capture only
+      // the structured observation after the command, independent of its progress text.
+      const observationPrefix = "OBSERVATION=";
+      const probe = `
+        process.argv = [process.execPath, "minsky", ...${JSON.stringify(args)}, "--target", "claude.md"];
+        await Bun.write(".minsky/rules/greeting.mdc",
+          "---\\ndescription: Fixture\\nalwaysApply: true\\n---\\nFixture greeting.\\n");
+        const { createCli } = await import(${JSON.stringify(`${import.meta.dir}/cli.ts`)});
+        const { createCliContainer } = await import(${JSON.stringify(`${import.meta.dir}/composition/cli.ts`)});
+        const container = await createCliContainer();
+        try {
+          const root = await createCli(container);
+          let mode;
+          root.hook("preAction", () => { mode = process.env.MINSKY_NON_INTERACTIVE; });
+          // This is Bun -e. Pass the user arguments explicitly to exclude the synthetic script name.
+          await root.parseAsync(process.argv.slice(2), { from: "user" });
+          console.log("\\n${observationPrefix}" + JSON.stringify({
+            mode,
+            bytes: Buffer.from(await Bun.file("CLAUDE.md").bytes()).toString("base64"),
+          }));
+        } finally {
+          await container.close();
+        }
+      `;
+      const result = spawnSync(process.execPath, ["--no-env-file", "--no-install", "-e", probe], {
+        ...workspace.place({ MINSKY_SKIP_CLI_AUTORUN: "1" }),
+        encoding: "utf8",
+        timeout: 15000,
+        killSignal: "SIGKILL",
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+      const observation = result.stdout
+        .split("\n")
+        .find((line) => line.startsWith(observationPrefix));
+      const data = JSON.parse(observation?.slice(observationPrefix.length) ?? "") as {
+        mode: string;
+        bytes: string;
+      };
+      expect(data.mode).toBe("1");
+      return Buffer.from(data.bytes, "base64");
+    }
+    const before = compile(leading, [nonInteractive, "compile"]);
+    const after = compile(trailing, ["compile", nonInteractive]);
+    expect(before.toString()).toContain("Fixture greeting.");
+    expect(before.equals(after)).toBe(true);
+  }, 40000);
+
+  test("constructs the shared command requested by an ordinary invocation", () => {
+    expect(registeredCommands("tasks", sharedPaths)).toMatchObject({
+      loaded: true,
+      factoryLoaded: true,
+      parserLoaded: false,
+      tasks: true,
+    });
+  }, 20000);
+
+  test("exposes shared and direct commands together for enumeration", () => {
+    // Listing context must not pay for token counting before a command runs.
+    expect(registeredCommands("--help", allPaths)).toEqual({
+      loaded: true,
+      factoryLoaded: true,
+      tokenizerLoaded: false,
+      parserLoaded: false,
+      tasks: true,
+      compile: true,
+      context: true,
+    });
+  }, 20000);
+
+  test("only leading copies of the known boolean precede the top-level command", () => {
+    const args = Object.freeze([nonInteractive, nonInteractive, "compile", "--help"]);
+    expect(registrationCommand(args)).toBe("compile");
+    expect(registrationCommand(["compile", nonInteractive])).toBe("compile");
+    expect(registrationCommand([nonInteractive])).toBeUndefined();
+    expect(registrationCommand([])).toBeUndefined();
+    for (const first of [
+      "tasks",
+      "rules",
+      "--",
+      "--help",
+      "-h",
+      "--version",
+      "--unknown",
+      "--config",
+    ]) {
+      expect(registrationCommand([nonInteractive, first, "compile"])).toBe(first);
+    }
+  });
+
+  test("an explicit compile has its own handler", () => {
+    expect(needsSharedCommands("compile")).toBe(false);
+  });
+
+  test("listing commands still needs the whole registry", () => {
+    for (const argument of [undefined, "help", "--help", "-h"]) {
+      expect(needsSharedCommands(argument)).toBe(true);
+    }
+  });
+
+  test("shared commands, flags and unknown names keep their normal handling", () => {
+    for (const argument of ["tasks", "rules", "--non-interactive", "compiler"]) {
+      expect(needsSharedCommands(argument)).toBe(true);
+    }
+  });
+});
+
+test("only the top-level compile command starts without persistence (mt#5934)", () => {
+  expect(isCompileInvocation(command("compile"))).toBe(true);
+  expect(isCompileInvocation(command("rules", "compile"))).toBe(false);
+  expect(isCompileInvocation(command("rules"))).toBe(false);
+});
+
+test("the behaviors subcommands start without persistence: they read files only", () => {
+  expect(isBehaviorsInvocation(command("behaviors", "list"))).toBe(true);
+  expect(isBehaviorsInvocation(command("behaviors", "status"))).toBe(true);
+  expect(isBehaviorsInvocation(command("rules", "list"))).toBe(false);
+  expect(isBehaviorsInvocation(command("tasks", "behaviors", "status"))).toBe(false);
+});
+
 describe("capacity recommendation startup", () => {
-  const command = (...segments: string[]) =>
-    segments.reduce((parent, name) => parent.command(name), new Command("minsky"));
   const category = "observability";
   const group = "capacity";
   const leaf = "recommend";
@@ -132,6 +396,78 @@ describe("capacity recommendation startup", () => {
         headroomAdjustment: "none",
         grants: [expect.objectContaining({ id: "ultra-reset-2026-12" })],
       });
+    }, 20000);
+  });
+
+  test("allows the plans command without initializing persistence (mt#5961)", () => {
+    expect(isCapacityPlansInvocation(command(category, group, "plans"))).toBe(true);
+    expect(isCapacityPlansInvocation(command(category, group, leaf))).toBe(false);
+    expect(isCapacityPlansInvocation(command(category, "plans"))).toBe(false);
+  });
+
+  test("allows the pace commands without initializing persistence (mt#6285)", () => {
+    expect(isCapacityPaceInvocation(command(category, group, "pace"))).toBe(true);
+    expect(isCapacityPaceInvocation(command(category, group, "pace-plan"))).toBe(true);
+    expect(isCapacityPaceInvocation(command(category, group, leaf))).toBe(false);
+    expect(isCapacityPaceInvocation(command(category, "pace"))).toBe(false);
+  });
+
+  test("allows the wait command without initializing persistence", () => {
+    expect(isCapacityWaitInvocation(command(category, group, "wait"))).toBe(true);
+    expect(isCapacityWaitInvocation(command(category, group, leaf))).toBe(false);
+    expect(isCapacityWaitInvocation(command(category, "wait"))).toBe(false);
+  });
+
+  describe("plans through the real CLI tree, with debug logging on (mt#5961)", () => {
+    const runPlansCli = (state: "healthy" | "damaged", ...args: string[]) => {
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--no-env-file",
+          "tests/fixtures/capacity-plans-cli.ts",
+          category,
+          group,
+          "plans",
+          ...args,
+        ],
+        {
+          env: {
+            HOME: "/nonexistent",
+            MINSKY_SKIP_CLI_AUTORUN: "1",
+            LOGLEVEL: "debug",
+            MINSKY_LOG_MODE: "STRUCTURED",
+            PLANS_FIXTURE: state,
+          },
+          encoding: "utf8",
+          timeout: 15000,
+          killSignal: "SIGKILL",
+          maxBuffer: 1024 * 1024,
+        }
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+      const output = `${result.stdout}\n${result.stderr}`;
+      // The log level really is on, so a private value in a debug line would be seen here.
+      expect(output).toContain("Creating parameter mappings");
+      expect(output).toContain('{"requests":0}');
+      expect(leaked(output)).toEqual([]);
+      return result.stdout;
+    };
+
+    test("takes the program as a plain word and prints text", () => {
+      const stdout = runPlansCli("healthy", "reviewer");
+      expect(stdout).toContain("PR reviewer, ChatGPT reviews: ChatGPT Pro plan\n  Its sign-in");
+      expect(stdout).toContain("PR reviewer, Claude reviews: Claude Ultra plan\n");
+      expect(stdout).not.toContain("Embeddings");
+      // Text only: the structured rows are for MCP.
+      expect(stdout).not.toContain('"programs"');
+    }, 20000);
+
+    test("damaged sign-ins are named by their role, without their content", () => {
+      const stdout = runPlansCli("damaged");
+      expect(stdout).toContain("Codex, app and command line: unknown (unreadable)\n");
+      expect(stdout).toContain("The reviewer's ChatGPT sign-in could not be read.");
+      expect(stdout).toContain("Embeddings for memory, task and rule search: metered OpenAI key");
     }, 20000);
   });
 });

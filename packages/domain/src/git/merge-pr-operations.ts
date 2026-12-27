@@ -1,5 +1,6 @@
 import type { SessionProviderInterface } from "../session";
 import type { MergePrOptions, MergePrResult } from "./types";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 // Declared in ./types; re-exported for importers of this module
 export type { MergePrOptions, MergePrResult };
@@ -39,13 +40,13 @@ export async function mergePrImpl(
   }
 
   // 2. Make sure we're on the base branch
-  await deps.execInRepository(workdir, `git checkout ${baseBranch}`);
+  await deps.execInRepository(workdir, `git checkout ${safeShellQuote(baseBranch)} --`);
 
   // 3. Make sure we have the latest changes
-  await deps.execInRepository(workdir, `git pull origin ${baseBranch}`);
+  await deps.execInRepository(workdir, `git pull origin ${safeShellQuote(baseBranch)}`);
 
   // 4. Merge the PR branch
-  await deps.execInRepository(workdir, `git merge --no-ff ${options.prBranch}`);
+  await deps.execInRepository(workdir, `git merge --no-ff ${safeShellQuote(options.prBranch)}`);
 
   // 5. Get the commit hash of the merge
   const commitHash = (await deps.execInRepository(workdir, "git rev-parse HEAD")).trim();
@@ -55,10 +56,13 @@ export async function mergePrImpl(
   const mergedBy = (await deps.execInRepository(workdir, "git config user.name")).trim();
 
   // 7. Push the merge to the remote
-  await deps.execInRepository(workdir, `git push origin ${baseBranch}`);
+  await deps.execInRepository(workdir, `git push origin ${safeShellQuote(baseBranch)}`);
 
   // 8. Delete the PR branch from the remote
-  await deps.execInRepository(workdir, `git push origin --delete ${options.prBranch}`);
+  await deps.execInRepository(
+    workdir,
+    `git push origin --delete ${safeShellQuote(options.prBranch)}`
+  );
 
   return {
     prBranch: options.prBranch,

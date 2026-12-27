@@ -11,10 +11,11 @@
  *
  * Run via: bun run test:components
  */
-import { describe, test, expect, afterEach, mock } from "bun:test";
+import { describe, test, expect, afterEach, beforeEach, mock } from "bun:test";
 import { render, cleanup, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import { InterceptorsPage } from "./InterceptorsPage";
 import type { InterceptorEntry, InterceptorsPayload } from "../hooks/useInterceptors";
 import type { InterceptorAggregatesCatalogPayload } from "../hooks/useInterceptorAggregates";
@@ -25,8 +26,13 @@ import type {
 
 const originalFetch = global.fetch;
 
+// Every test here waits for the whole page, up to a second of work on a busy machine, and `waitFor`
+// gives up after one second. The fake clock counts that second in steps of its polling.
+beforeEach(startFakeClock);
+
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   global.fetch = originalFetch;
 });
 

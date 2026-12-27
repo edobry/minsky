@@ -40,19 +40,20 @@ before switching writers or recovering old data.
 
 ## Disposable smoke check
 
-With Postgres tools on PATH, run from the repository root as a non-root user.
+With Docker running and the `postgres:17` image present, run from the repository root.
 
 ```sh
-scratch=$(mktemp -d /tmp/capacity.XXXXXX)
-initdb -D "$scratch/data" -A trust --no-locale -E UTF8
-pg_ctl -D "$scratch/data" -o "-k $scratch -h '' -p 5432" -l "$scratch/server.log" start
-bun scripts/smoke-capacity-history.ts "$scratch"
-pg_ctl -D "$scratch/data" stop
+bun scripts/smoke-capacity-history.ts
 ```
 
-The script applies the generated SQL in a temporary schema and checks both
-overlap orders, separate series, live advice isolation, partial consumption, rollback and retry.
-Remove the disposable directory after shutdown.
+The script takes no argument and needs no PostgreSQL tools on `PATH`. It starts its own server in
+a throwaway Docker container (`scripts/lib/throwaway-postgres.ts`), confirms that the connection
+reaches that container, and removes the container when it finishes, fails or is interrupted. It
+never reads the configured database.
+
+It applies the generated SQL in a temporary schema and checks both overlap orders, separate series,
+live advice isolation, partial consumption, rollback and retry. It then rehearses the plan evidence
+upgrade described below.
 
 ## Observed plan evidence
 

@@ -1,7 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
+import {
+  authority,
+  identity,
+  material,
+  startFront,
+  startRelay,
+} from "@minsky/domain/persistence/postgres-bounded-socket.harness";
 import { POSTGRES_REQUIRE_SYNC_COMMIT_ENV } from "@minsky/domain/persistence/postgres-sync-commit";
 import { POSTGRES_TLS_DIR_ENV } from "@minsky/domain/persistence/postgres-tls";
-import { createReviewerSql } from "./client";
+import { ALL_DATABASE_ADDRESS_VARIABLES } from "@minsky/domain/configuration/database-address";
+import { CONNECTION_STRING_ENV_VARS, createReviewerSql } from "./client";
 
 const TLS_DIR = "/run/db-tls";
 const PEM = "-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----\n";
@@ -15,6 +24,61 @@ function recordingFactory() {
   }) as never;
   return { calls, factory };
 }
+
+test("a silent TLS link rejects the Reviewer's query within the shared detection window", async () => {
+  const ca = await authority("reviewer-ca");
+  const server = await identity(ca, "localhost", true);
+  const client = await identity(ca, "reviewer");
+  const front = await startFront(server, { kind: "stand-in" });
+  const relay = await startRelay(front.port);
+  clock.useFakeTimers();
+  const sql = createReviewerSql(
+    `postgresql://reviewer:fixture@localhost:${relay.port}/sample?sslmode=verify-full`,
+    undefined,
+    material(client)
+  );
+  try {
+    let ready = false;
+    const first = sql.unsafe("select 1").then(() => {
+      ready = true;
+    });
+    await untilTrue(() => {
+      clock.advanceTimersByTime(0);
+      return ready;
+    });
+    await first;
+    expect(front.secured).toBe(1);
+
+    relay.freeze();
+    let rejected = false;
+    const pending = sql.unsafe("select 2").then(
+      () => {
+        throw new Error("frozen link returned a result");
+      },
+      () => {
+        rejected = true;
+      }
+    );
+    await untilTrue(() => relay.links[0]?.dropped === true);
+    // TLS permits 120 s of silence, plus at most two 30 s sampling intervals.
+    clock.advanceTimersByTime(180_000);
+    await untilTrue(() => rejected);
+    await pending;
+  } finally {
+    clock.useRealTimers();
+    await sql.end({ timeout: 1 });
+    await relay.close();
+    await front.close();
+  }
+}, 15000);
+
+test("runtime connections are bounded but migration statements may stay silent", () => {
+  const { calls, factory } = recordingFactory();
+  createReviewerSql(DSN, factory, { env: {} });
+  createReviewerSql(DSN, factory, { env: {} }, "migration");
+  expect(calls[0]?.[1]).toMatchObject({ connect_timeout: 10, socket: expect.any(Function) });
+  expect(calls[1]?.[1]).not.toHaveProperty("socket");
+});
 
 describe("createReviewerSql (mt#5605)", () => {
   test("without the opt-in the connection string reaches postgres-js unchanged", () => {
@@ -94,4 +158,10 @@ describe("createReviewerSql managed commit-durability profile (mt#5674)", () => 
     ).toThrow();
     expect(calls).toHaveLength(0);
   });
+});
+
+test("a program that changes a database knows every name that the Reviewer reads (mt#6086)", () => {
+  expect(ALL_DATABASE_ADDRESS_VARIABLES).toEqual(
+    expect.arrayContaining([...CONNECTION_STRING_ENV_VARS])
+  );
 });

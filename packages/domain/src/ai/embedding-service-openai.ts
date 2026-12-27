@@ -1,6 +1,16 @@
 import { injectable } from "tsyringe";
 import { getConfiguration } from "../configuration";
+import {
+  describeCodes,
+  readEmbeddingBody,
+  refusalCodes,
+  createEmbeddingRequestDeps,
+  type EmbeddingRequestDeps,
+  statusLine,
+} from "./embedding-request";
+import { resolveProviderKey } from "./provider-connection";
 import type { EmbeddingService } from "./embeddings/types";
+import { apiRoute, type UsageOperation } from "@minsky/domain/ai/internal-usage";
 import { truncateEmbeddingInput, truncateEmbeddingInputs } from "./embeddings/truncate-input";
 import { ProviderInputError, RateLimitError } from "./enhanced-error-types";
 import { IntelligentRetryService } from "./intelligent-retry-service";
@@ -16,6 +26,7 @@ import {
 // import from another provider's module (PR #2481 review).
 
 interface OpenAIEmbeddingResponse {
+  usage?: { prompt_tokens?: number; total_tokens?: number };
   data: Array<{ embedding: number[] }>;
 }
 
@@ -27,6 +38,7 @@ const sharedRetryService = new IntelligentRetryService({
 @injectable()
 export class OpenAIEmbeddingService implements EmbeddingService {
   private readonly apiKey: string;
+  private readonly route: ReturnType<typeof apiRoute>;
   private readonly baseURL: string;
   private readonly model: string;
   private readonly retryService: IntelligentRetryService;
@@ -63,9 +75,11 @@ export class OpenAIEmbeddingService implements EmbeddingService {
     baseURL?: string,
     model?: string,
     retryService?: IntelligentRetryService,
-    requestTimeoutMs?: number
+    requestTimeoutMs?: number,
+    private readonly io: EmbeddingRequestDeps = createEmbeddingRequestDeps()
   ) {
     this.apiKey = apiKey;
+    this.route = apiRoute(baseURL);
     this.baseURL = baseURL || "https://api.openai.com/v1";
     this.model = model || "text-embedding-3-small";
     this.retryService = retryService ?? sharedRetryService;
@@ -76,10 +90,11 @@ export class OpenAIEmbeddingService implements EmbeddingService {
     const config = await getConfiguration();
     const providerCfg = config.ai?.providers?.openai;
 
-    const apiKey = providerCfg?.apiKey;
+    const apiKey = resolveProviderKey(providerCfg);
     if (!apiKey) {
       throw new Error(
-        "OpenAI provider not configured. Set ai.providers.openai.apiKey in configuration."
+        "OpenAI provider not configured. Set ai.providers.openai.apiKey or apiKeyFile " +
+          "in configuration."
       );
     }
 
@@ -89,28 +104,47 @@ export class OpenAIEmbeddingService implements EmbeddingService {
     return new OpenAIEmbeddingService(apiKey, baseURL, model);
   }
 
-  async generateEmbedding(content: string): Promise<number[]> {
+  async generateEmbedding(content: string, operation?: UsageOperation): Promise<number[]> {
     const bounded = await truncateEmbeddingInput(content, this.model, "openai");
-    const resp = await this.requestWithRetry([bounded]);
-    if (!resp.data?.[0]?.embedding) throw new Error("Invalid embedding response");
-    return resp.data[0].embedding;
+    return this.requestWithRetry([bounded], operation, (resp) => {
+      if (!resp.data?.[0]?.embedding) throw new Error("Invalid embedding response");
+      return resp.data[0].embedding;
+    });
   }
 
-  async generateEmbeddings(contents: string[]): Promise<number[][]> {
+  async generateEmbeddings(contents: string[], operation?: UsageOperation): Promise<number[][]> {
     const bounded = await truncateEmbeddingInputs(contents, this.model, "openai");
-    const resp = await this.requestWithRetry(bounded);
-    return resp.data.map((d) => d.embedding);
+    return this.requestWithRetry(bounded, operation, (resp) => resp.data.map((d) => d.embedding));
   }
 
-  private async requestWithRetry(inputs: string[]) {
+  private async requestWithRetry<T>(
+    inputs: string[],
+    operation: UsageOperation | undefined,
+    mapResult: (response: OpenAIEmbeddingResponse) => T
+  ): Promise<T> {
+    const finish = this.io.meter.recorder({
+      operation,
+      kind: "embedding",
+      provider: "openai",
+      route: this.route,
+      model: this.model,
+      inputs: inputs.length,
+    });
+    let response: OpenAIEmbeddingResponse;
     try {
-      const result = await this.retryService.execute(
-        async () => this.request(inputs),
+      response = await this.retryService.execute(
+        async () => {
+          try {
+            return await this.request(inputs);
+          } catch (error) {
+            finish(false);
+            throw error;
+          }
+        },
         isRetryableAIError,
         "openai-embeddings"
       );
       EmbeddingsHealthTracker.getInstance().recordRecovery();
-      return result;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       // `timeout` is checked FIRST and by error name: a stalled request is a
@@ -129,11 +163,26 @@ export class OpenAIEmbeddingService implements EmbeddingService {
       await EmbeddingsHealthTracker.getInstance().recordError("openai", errorCode, msg);
       throw err;
     }
+
+    // Mapping stays outside retries and health tracking. A batch returns whatever vectors
+    // arrived, while a single call rejects a missing first vector.
+    let successful = false;
+    try {
+      const result = mapResult(response);
+      successful = true;
+      return result;
+    } finally {
+      finish(successful, {
+        inputTokens: response?.usage?.prompt_tokens,
+        totalTokens: response?.usage?.total_tokens,
+      });
+    }
   }
 
   private async request(inputs: string[]): Promise<OpenAIEmbeddingResponse> {
     const url = `${this.baseURL.replace(/\/$/, "")}/embeddings`;
-    const res = await fetch(url, {
+    const label = "Embedding request failed";
+    const res = await this.io.send(label, this.apiKey, url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -148,27 +197,11 @@ export class OpenAIEmbeddingService implements EmbeddingService {
     });
 
     if (!res.ok) {
-      // Try to parse a helpful JSON error first
-      let extra: string = "";
-      let errorCode: string | undefined;
-      try {
-        const asJson: unknown = await res.json();
-        const obj = asJson as { error?: { code?: unknown; type?: unknown; message?: unknown } };
-        const err = obj?.error || obj;
-        const errObj = err as { code?: unknown; type?: unknown; message?: unknown };
-        errorCode = errObj?.code ? String(errObj.code) : undefined;
-        const parts: string[] = [];
-        if (errObj?.code) parts.push(`code=${String(errObj.code)}`);
-        if (errObj?.type) parts.push(`type=${String(errObj.type)}`);
-        if (errObj?.message) parts.push(`message=${String(errObj.message)}`);
-        extra = parts.length > 0 ? ` - ${parts.join(", ")}` : ` ${JSON.stringify(asJson)}`;
-      } catch {
-        const text = await res.text().catch(() => "");
-        extra = text ? ` ${text}` : "";
-      }
+      const codes = await refusalCodes(res, this.apiKey);
+      const extra = describeCodes(codes);
 
       // Handle 429 rate limit responses with structured error
-      if (res.status === 429 && errorCode !== "insufficient_quota") {
+      if (res.status === 429 && codes.code !== "insufficient_quota") {
         const retryAfterHeader = res.headers.get("retry-after");
         const resetHeader = res.headers.get("x-ratelimit-reset-requests");
         const remainingHeader = res.headers.get("x-ratelimit-remaining-requests");
@@ -187,7 +220,7 @@ export class OpenAIEmbeddingService implements EmbeddingService {
         );
       }
 
-      const message = `Embedding request failed: ${res.status} ${res.statusText}${extra}`.trim();
+      const message = `${label}: ${statusLine(res.status)}${extra}`;
 
       // A 4xx that is not a rate limit or an auth failure means the provider
       // rejected what we SENT — an over-length input, a malformed body (mt#4212).
@@ -201,6 +234,6 @@ export class OpenAIEmbeddingService implements EmbeddingService {
 
       throw new Error(message);
     }
-    return (await res.json()) as OpenAIEmbeddingResponse;
+    return readEmbeddingBody<OpenAIEmbeddingResponse>(label, this.apiKey, res);
   }
 }

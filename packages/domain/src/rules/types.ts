@@ -124,6 +124,8 @@ export const RULE_FORMAT_OUTPUT_DIR: Record<RuleFormat, string> = {
 export const RULE_SOURCE_DIR = ".minsky/rules";
 
 export interface RuleOptions {
+  /** Called for each rule file or directory that a listing had to leave out. */
+  onUnreadable?: (path: string, reason: string) => void;
   format?: RuleFormat;
   tag?: string;
   debug?: boolean;
@@ -132,7 +134,7 @@ export interface RuleOptions {
    * Return rules the project has DESELECTED as well (mt#573 SC2).
    *
    * `listRules` honours the project's selection by default, because its
-   * consumers — the agent context assembler, the rules embeddings index and
+   * consumers — the agent context assembler, the rule search and
    * `rules list` — are all asking "what is active here?".
    *
    * Two callers are asking a different question and must set this:

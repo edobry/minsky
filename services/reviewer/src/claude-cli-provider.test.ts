@@ -1,5 +1,8 @@
-import { describe, expect, test } from "bun:test";
-import { ReviewDrain } from "./review-drain";
+import { afterEach, describe, expect, test } from "bun:test";
+import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
+import { providerReview, ReviewDrain } from "./review-drain";
+import { join } from "node:path";
+import { processLiveness } from "@minsky/shared/conversation-pid-map";
 import {
   guardProviderChild,
   providerTreeStopper,
@@ -15,8 +18,9 @@ import {
   type ClaudeRunner,
   type ClaudeScratch,
 } from "./claude-cli-provider";
+import { relayCaller } from "./claude-file-tools-mcp";
 import { structuredOutputActive } from "./review-decisions";
-import { SubscriptionUsageLimitError } from "./subscription-limit-error";
+import { SubscriptionSignInError, SubscriptionUsageLimitError } from "./subscription-limit-error";
 
 const MODEL = "claude-sonnet-4-6";
 const SYSTEM_PROMPT = "SYSTEM-PROMPT-MARKER review constitution";
@@ -156,31 +160,130 @@ describe("isolation", () => {
   test("timeout, deadline and exit cleanup signal a provider group only once", () => {
     const delivered: number[] = [];
     const child = { pid: 73, exitCode: null, signalCode: null, kill: () => delivered.push(73) };
-    const stop = providerTreeStopper(child, true, (group) => delivered.push(group));
+    const reports: unknown[] = [];
+    const stop = providerTreeStopper(
+      child,
+      true,
+      (group) => delivered.push(group),
+      (err) => reports.push(err)
+    );
     stop();
     stop();
     stop();
     expect(delivered).toEqual([-73]);
+    expect(reports).toEqual([]);
   });
 
-  test("a failed group signal is visible and leaves cleanup able to retry", () => {
-    const child = {
-      pid: 81,
-      exitCode: 0,
-      signalCode: null,
-      kill: () => {
-        throw new Error("exited");
-      },
-    };
+  /**
+   * A stopper whose group signal fails with each code in turn (the last one repeats;
+   * "ok" delivers). Re-checks are queued and run by hand.
+   */
+  function stubbornGroup(codes: string[], exitCode: number | null = 0) {
+    const kills: string[] = [];
+    const reports: unknown[] = [];
+    const rechecks: Array<() => void> = [];
     let attempts = 0;
-    const stop = providerTreeStopper(child, true, () => {
-      attempts += 1;
-      if (attempts === 1) throw Object.assign(new Error("denied"), { code: "EPERM" });
-    });
-    expect(stop).toThrow("denied");
-    stop();
-    expect(attempts).toBe(2);
+    const child = { pid: 81, exitCode, signalCode: null, kill: () => kills.push("cli") };
+    const stop = providerTreeStopper(
+      child,
+      true,
+      () => {
+        const code = codes[Math.min(attempts++, codes.length - 1)];
+        if (code !== "ok") throw Object.assign(new Error(`kill ${code}`), { code });
+      },
+      (err) => reports.push(err),
+      (run) => rechecks.push(run)
+    );
+    const runRechecks = () => {
+      while (rechecks.length > 0) rechecks.shift()?.();
+    };
+    return { stop, runRechecks, kills, reports, attempts: () => attempts };
+  }
+
+  test.each([["ESRCH"], ["ok"]])(
+    "EPERM from an exited CLI's group that then answers %s is not reported",
+    (later) => {
+      const group = stubbornGroup(["EPERM", later]);
+      group.stop();
+      group.stop(); // a second caller while the re-check is pending adds nothing
+      group.runRechecks();
+      group.stop();
+      expect(group.attempts()).toBe(2);
+      expect(group.reports).toEqual([]);
+    }
+  );
+
+  test("a group that keeps answering EPERM is reported once", () => {
+    const group = stubbornGroup(["EPERM"]);
+    group.stop();
+    expect(group.reports).toEqual([]);
+    group.runRechecks();
+    expect(group.attempts()).toBe(4);
+    expect(group.reports).toEqual([expect.objectContaining({ code: "EPERM" })]);
   });
+
+  test.each([
+    ["an unexpected error after exit", "EINVAL", 0, []],
+    ["EPERM while the CLI is still running", "EPERM", null, ["cli"]],
+  ])("%s is reported, not thrown", (_name, code, exitCode, kills) => {
+    const group = stubbornGroup([code], exitCode);
+    expect(group.stop).not.toThrow();
+    expect(group.reports).toEqual([expect.objectContaining({ code })]);
+    expect(group.kills).toEqual(kills);
+  });
+
+  test("a group failure is logged under the review that started the process", async () => {
+    const lines: Array<Record<string, unknown>> = [];
+    const child = providerReview.run("owner/repo#7", () =>
+      spawnProviderChild(
+        process.execPath,
+        { argv: ["-e", ""], cwd: "/", stdin: "", env: {} },
+        () => {
+          throw Object.assign(new Error("kill EINVAL"), { code: "EINVAL" });
+        },
+        (_message, context) => lines.push(context)
+      )
+    );
+    await child.exited;
+    await Bun.sleep(0);
+    expect(lines).toEqual([
+      expect.objectContaining({
+        event: "reviewer.claude_group_cleanup_failed",
+        review: "owner/repo#7",
+        pid: child.pid,
+        code: "EINVAL",
+      }),
+    ]);
+  });
+
+  test("twelve CLIs at once, whose helpers die with them, leave no unhandled rejection", async () => {
+    // macOS answers EPERM for a group whose last members are already dying. It is a
+    // race, so this runs three rounds; Linux does not answer that way.
+    const script = `for (let i = 0; i < 6; i++) Bun.spawn(["/usr/bin/true"], {stdout:"ignore", stderr:"ignore"}); process.exit(0);`;
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", record);
+    try {
+      for (let round = 0; round < 3; round++) {
+        await Promise.all(
+          Array.from(
+            { length: 12 },
+            () =>
+              spawnProviderChild(process.execPath, {
+                argv: ["-e", script],
+                cwd: "/",
+                stdin: "",
+                env: {},
+              }).exited
+          )
+        );
+        await Bun.sleep(100);
+      }
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", record);
+    }
+  }, 30000);
 
   test("the service deadline stops the provider and its stdio helper together", async () => {
     // The helper inherits the stdout pipe. An orphan would keep the pipe open
@@ -209,6 +312,45 @@ describe("isolation", () => {
     await Promise.race([ready.promise, running]);
     expect(await work.close(10)).toBe("timed_out");
     expect(await running).toEqual({ first: "ready", closed: true, code: 137 });
+  });
+
+  test("a CLI ends when the process that started it is killed", async () => {
+    const parent = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `const { spawnProviderChild } = await import(${JSON.stringify(join(import.meta.dir, "claude-cli-provider.ts"))});
+         const cli = spawnProviderChild("sleep", { argv: ["60"], cwd: "/", stdin: "", env: {} });
+         console.log("pid " + cli.pid);
+         await cli.exited;`,
+      ],
+      { stdout: "pipe" }
+    );
+    const { value } = await parent.stdout.getReader().read();
+    const cli = Number(new TextDecoder().decode(value).match(/pid (\d+)/)?.[1]);
+    expect(processLiveness(cli)).toBe("alive");
+
+    parent.kill("SIGKILL");
+    await parent.exited;
+
+    for (let i = 0; i < 100 && processLiveness(cli) !== "dead"; i++) await Bun.sleep(20);
+    expect(processLiveness(cli)).toBe("dead");
+  });
+
+  test("a CLI that still runs is left alone, also through garbage collections", async () => {
+    // If this process's end of the guard's pipe were collected, the guard would end the CLI.
+    const child = spawnProviderChild(process.execPath, {
+      argv: ["-e", 'await Bun.sleep(800); console.log("done")'],
+      cwd: "/",
+      stdin: "",
+      env: {},
+    });
+    for (let i = 0; i < 10; i++) {
+      Bun.gc(true);
+      await Bun.sleep(40);
+    }
+    expect(await new Response(child.stdout).text()).toBe("done\n");
+    expect(await child.exited).toBe(0);
   });
 
   test("a provider that exits first releases its stdio helper", async () => {
@@ -396,6 +538,42 @@ describe("failures", () => {
     await expect(review(run)).rejects.toBeInstanceOf(SubscriptionUsageLimitError);
   });
 
+  // What claude 2.1.353 printed on 2026-12-22 in a container, against a stand-in server.
+  for (const [name, body] of Object.entries({
+    missing: { api_error_status: null, result: "Not logged in · Please run /login" },
+    revoked: {
+      api_error_status: 401,
+      result: "Failed to authenticate. API Error: 401 OAuth token has been revoked.",
+    },
+    expired: {
+      api_error_status: 401,
+      result:
+        "Failed to authenticate. API Error: 401 OAuth token has expired. Please obtain a new token or refresh your existing token.",
+    },
+    wrong: {
+      api_error_status: 401,
+      result: "Failed to authenticate. API Error: 401 Invalid bearer token",
+    },
+  }))
+    test(`a ${name} sign-in is its own error and says what to do`, async () => {
+      const run = scripted([failure({ subtype: "success", ...body })]);
+      const outcome = review(run);
+      await expect(outcome).rejects.toBeInstanceOf(SubscriptionSignInError);
+      await expect(outcome).rejects.not.toBeInstanceOf(SubscriptionUsageLimitError);
+      await expect(outcome).rejects.toThrow("claude setup-token");
+      expect(run.requests).toHaveLength(1);
+    });
+
+  test("a 403 lets the other plan review, but does not blame the token", async () => {
+    const outcome = review(
+      scripted([failure({ api_error_status: 403, result: "API Error: 403 Forbidden" })])
+    );
+    await expect(outcome).rejects.toBeInstanceOf(SubscriptionSignInError);
+    await expect(outcome).rejects.toMatchObject({ refused: "access" });
+    await expect(outcome).rejects.toThrow("403 Forbidden");
+    await expect(outcome).rejects.not.toThrow("setup-token");
+  });
+
   test("any other failure is a plain error carrying the CLI's text", async () => {
     const run = scripted([failure({ result: "Invalid API key · Please run /login" })]);
     const outcome = review(run);
@@ -428,24 +606,140 @@ describe("failures", () => {
 });
 
 describe("concurrency", () => {
-  test("two reviews never run the CLI at the same time", async () => {
-    let active = 0;
-    let peak = 0;
-    const runner: ClaudeRunner = async () => {
-      active += 1;
-      peak = Math.max(peak, active);
-      await new Promise((resolve) => setTimeout(resolve, 15));
-      active -= 1;
-      return success(APPROVE_OUTPUT);
+  /** Like `realScratch`, every review gets a new directory, here in one shared map. */
+  function sharedScratch() {
+    const files = new Map<string, string>();
+    let made = 0;
+    const scratch: ClaudeScratch = {
+      makeDir: async () => `/scratch/${++made}`,
+      writeFile: async (path, content) => {
+        files.set(path, content);
+      },
+      remove: async () => undefined,
     };
-    await Promise.all([review({ runner }), review({ runner }), review({ runner })]);
-    expect(peak).toBe(1);
+    return { scratch, files };
+  }
+
+  /** Resolves for every caller once `count` callers have arrived, or rejects on abort. */
+  function meetingPoint(count: number) {
+    let arrived = 0;
+    let open = () => {};
+    const everyone = new Promise<void>((resolve) => (open = resolve));
+    return (signal?: AbortSignal): Promise<void> => {
+      if (++arrived === count) open();
+      return Promise.race([
+        everyone,
+        new Promise<never>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+      ]);
+    };
+  }
+
+  afterEach(() => clock.useRealTimers());
+
+  const approveAs = (id: string) =>
+    success({ ...APPROVE_OUTPUT, conclude: { event: "APPROVE", summary: id } });
+
+  test("reviews requested together all run at once, each with its own folder, file tools and result", async () => {
+    const ids = ["a", "b", "c", "d", "e", "f"];
+    const { scratch, files } = sharedScratch();
+    const meet = meetingPoint(ids.length);
+    const folders = new Set<string>();
+    const runner: ClaudeRunner = async (request) => {
+      await meet(request.signal);
+      folders.add(request.cwd);
+      const relay = JSON.parse(files.get(`${request.cwd}/relay.json`) ?? "{}");
+      const owner = await relayCaller(relay)("read_file", { path: "x" });
+      return approveAs(`${request.stdin} ${owner}`);
+    };
+    const results = await Promise.all(
+      ids.map((id) =>
+        runClaudeCliReview({
+          model: MODEL,
+          systemPrompt: SYSTEM_PROMPT,
+          userPrompt: id,
+          timeoutMs: 2000,
+          env: {},
+          runner,
+          scratch,
+          fileTools: async () => `files-of-${id}`,
+        })
+      )
+    );
+    expect(results.map((result) => result.text)).toEqual(ids.map((id) => `${id} files-of-${id}`));
+    expect(results.map((result) => result.fileToolCalls)).toEqual(ids.map(() => 1));
+    expect(folders.size).toBe(ids.length);
   });
 
-  test("a failed review does not block the next one", async () => {
-    await expect(review(scripted([new Error("boom")]))).rejects.toThrow("boom");
-    const result = await review(scripted([success(APPROVE_OUTPUT)]));
-    expect(result.toolCalls).toHaveLength(3);
+  test("a failed, a limited and a timed-out review leave the one beside them alone", async () => {
+    const meet = meetingPoint(4);
+    const run = (userPrompt: string, outcome: ClaudeRunner, timeoutMs = 2000) =>
+      runClaudeCliReview({
+        model: MODEL,
+        systemPrompt: SYSTEM_PROMPT,
+        userPrompt,
+        timeoutMs,
+        env: {},
+        runner: async (request) => {
+          await meet(request.signal);
+          return outcome(request);
+        },
+        scratch: sharedScratch().scratch,
+      });
+    clock.useFakeTimers();
+    let working = 0;
+    const slow = run(
+      "timed out",
+      (request) => {
+        working++;
+        return meetingPoint(2)(request.signal).then(() => approveAs(""));
+      },
+      200
+    );
+    const all = Promise.allSettled([
+      run("failed", async () => ({ exitCode: 1, stdout: "", stderr: "boom" })),
+      run("limited", async () => ({ exitCode: 1, stdout: "", stderr: "usage limit reached" })),
+      slow,
+      // Outlasts the 200ms limit beside it, and fails if its own signal is aborted.
+      run("approved", async (request) => {
+        working++;
+        await Promise.race([slow.catch(() => {}), meetingPoint(2)(request.signal)]);
+        return approveAs("approved");
+      }),
+    ]);
+    await untilTrue(() => working === 2);
+    clock.advanceTimersByTime(200);
+    const [failed, limited, timedOut, approved] = await all;
+    expect(failed).toMatchObject({ status: "rejected" });
+    expect(String((failed as PromiseRejectedResult).reason)).toContain("boom");
+    expect((limited as PromiseRejectedResult).reason).toBeInstanceOf(SubscriptionUsageLimitError);
+    expect(String((timedOut as PromiseRejectedResult).reason)).toContain("timed out after 200ms");
+    expect(approved).toMatchObject({ status: "fulfilled", value: { text: "approved" } });
+  });
+
+  test("a shutdown waits for every review that is running", async () => {
+    const drain = new ReviewDrain();
+    const meet = meetingPoint(4); // the three reviews and this test
+    const finish: Array<() => void> = [];
+    const runner: ClaudeRunner = async (request) => {
+      const finished = new Promise<void>((resolve) => finish.push(resolve));
+      await meet(request.signal);
+      await finished;
+      return success(APPROVE_OUTPUT);
+    };
+    const reviews = [1, 2, 3].map(() => drain.review(() => review({ runner })));
+    await Promise.race([meet(), ...reviews]);
+    expect(drain.inflightCount).toBe(3);
+
+    let outcome: string | undefined;
+    const closed = drain.close(5000).then((result) => (outcome = result));
+    for (const [index, running] of reviews.entries()) {
+      expect(outcome).toBeUndefined();
+      finish[index]?.();
+      await running;
+    }
+    expect(await closed).toBe("drained");
   });
 });
 

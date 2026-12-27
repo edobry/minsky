@@ -14,6 +14,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { environmentMappings } from "@minsky/domain/configuration/sources/environment";
+import { FULL_SUITE_PER_TEST_TIMEOUT_MS } from "../../../scripts/spawn-with-watchdog";
 import { minskyEnvironment, writeDecoyConfig } from "./isolated-environment";
 import { dotenvVariables, machineSettings } from "./machine-settings";
 
@@ -46,6 +47,9 @@ const VARIABLES = [...CONFIG_VARIABLES, ...OTHER_VARIABLES];
  * two would survive a run that removes `machineSettings` alone.
  */
 const DOTENV_VARIABLES = ["MINSKY_FROM_DOTENV_FILE", "TEST_DATABASE_URL", "NOT_KNOWN_TO_ANYONE"];
+
+/** What the caller sets to allow a test a real local database. A run must pass it on. */
+const TEST_DATABASE_CONSENT = "MINSKY_ALLOW_TEST_DB";
 
 const importOf = (path: string) => JSON.stringify(join(REPO, "packages/domain/src", path));
 
@@ -89,6 +93,25 @@ const STARTS_WITH_OWN_ENVIRONMENT: Record<string, string> = {
 };
 const ALL_STARTS = { ...STARTS, ...STARTS_WITH_OWN_ENVIRONMENT };
 
+const report = (name: string, start: string) =>
+  `seen[${JSON.stringify(name)}] = lastLine(${start});`;
+
+/**
+ * The starts that a test can wait for run side by side, so that the case takes as long as the
+ * slowest of them and not their sum. The synchronous ones block, and run one after another.
+ */
+const reports = () => {
+  const starts = Object.entries(ALL_STARTS);
+  const waited = starts.filter(([, start]) => start.includes("await "));
+  const blocking = starts.filter(([, start]) => !start.includes("await "));
+  return [
+    "  await Promise.all([",
+    ...waited.map(([name, start]) => `    (async () => { ${report(name, start)} })(),`),
+    "  ]);",
+    ...blocking.map(([name, start]) => `  ${report(name, start)}`),
+  ].join("\n");
+};
+
 /**
  * Two parts of Minsky read the files by themselves. The task backend loads `.env` once more when it
  * is imported, whatever Bun was told, and the compiler looks up `harness` in the local file.
@@ -110,9 +133,7 @@ test("report", async () => {
   const seen: Record<string, unknown> = {};
   const harness = await readRecordedHarness(process.cwd(), files as never);
   seen[${JSON.stringify(TEST_PROCESS)}] = { ...(await look()), harness };
-${Object.entries(ALL_STARTS)
-  .map(([name, start]) => `  seen[${JSON.stringify(name)}] = lastLine(${start});`)
-  .join("\n")}
+${reports()}
   writeFileSync("./seen.json", JSON.stringify(seen));
   expect(Object.keys(seen).length).toBe(${Object.keys(ALL_STARTS).length + 1});
 });
@@ -148,10 +169,14 @@ async function look(folder: string, preload: string[]): Promise<Record<string, S
   writeFileSync(join(cwd, "child.ts"), CHILD);
   writeFileSync(join(cwd, "case.test.ts"), CASE);
 
-  const run = Bun.spawn(["bun", "test", ...preload, "./case.test.ts"], {
+  // Without a limit of its own the nested run would have Bun's default of 5 seconds, which no
+  // runner here uses and which a slow machine passes.
+  const limit = `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`;
+  const run = Bun.spawn(["bun", "test", limit, ...preload, "./case.test.ts"], {
     cwd,
     env: {
       ...Object.fromEntries(VARIABLES.map((name) => [name, DECOY])),
+      [TEST_DATABASE_CONSENT]: "1",
       PATH: process.env.PATH,
       TMPDIR: tmp,
       HOME: home,
@@ -193,6 +218,12 @@ describe("tests/setup.ts keeps this machine's settings out of a test run", () =>
     for (const place of PLACES) {
       const { env } = seen[place] as Sight;
       expect([place, env.HOME, env.XDG_CONFIG_HOME]).toEqual([place, home, join(home, ".config")]);
+    }
+
+    // The caller's consent arrives. What it allows is still not one of the decoys above.
+    for (const place of [TEST_PROCESS, ...Object.keys(STARTS)]) {
+      const { env } = seen[place] as Sight;
+      expect([place, env[TEST_DATABASE_CONSENT]]).toEqual([place, "1"]);
     }
 
     // The committed file next to the local one is still read.
@@ -292,6 +323,7 @@ describe("machineSettings", () => {
       MINSKY_TEST_CLOCK_SHIFT_DAYS: "30",
       MINSKY_STATE_DIR: "/state",
       MINSKY_LOG_MODE: "STRUCTURED",
+      MINSKY_ALLOW_TEST_DB: "1",
       RUN_INTEGRATION_TESTS: "1",
     };
     expect(machineSettings(env)).toEqual([]);
@@ -306,11 +338,18 @@ describe("machineSettings", () => {
     }
   );
 
+  test("consent to a test database keeps none of the machine's own database settings", () => {
+    const env = { MINSKY_ALLOW_TEST_DB: "1", MINSKY_POSTGRES_URL: "x", DATABASE_URL: "x" };
+    expect(machineSettings(env)).toEqual(["MINSKY_POSTGRES_URL", "DATABASE_URL"]);
+  });
+
   test("removes the configured database also from a run that names a test database", () => {
     const env = { TEST_DATABASE_URL: "x", MINSKY_POSTGRES_URL: "x", DATABASE_URL: "x" };
     expect(machineSettings(env)).toEqual(["MINSKY_POSTGRES_URL", "DATABASE_URL"]);
   });
 });
+
+const CACHE = "BUN_RUNTIME_TRANSPILER_CACHE_PATH";
 
 describe("minskyEnvironment", () => {
   const home = "/private/home-of-one-test";
@@ -342,5 +381,11 @@ describe("minskyEnvironment", () => {
 
     expect(env).toMatchObject({ ADDED: "1", MINSKY_STATE_DIR: "/chosen" });
     expect(env).not.toHaveProperty("MINSKY_LOG_MODE");
+  });
+
+  test("keeps Bun's transpiler cache off, also when the test tries to remove the setting", () => {
+    const moved = minskyEnvironment(home, {}, { HOME: `${home}/pod`, [CACHE]: undefined });
+    expect(moved).toMatchObject({ HOME: `${home}/pod`, [CACHE]: "0" });
+    expect(minskyEnvironment(home, {}, { [CACHE]: "/a/folder" })[CACHE]).toBe("/a/folder");
   });
 });

@@ -13,9 +13,11 @@ import type {
   MinskyTargetOptions,
   MinskyCompileFsDeps,
 } from "./types";
+import { forgetLoadedDefinitions } from "./loaded-definitions";
 import { checkStaleness } from "./staleness";
 import {
   guardForeignWrites,
+  unsafeCodexDestination,
   foreignFileSkipReason,
   classifyOutputOwnership,
 } from "./foreign-file-guard";
@@ -25,6 +27,7 @@ import { cursorRulesTsTarget } from "./targets/cursor-rules-ts";
 import { claudeHooksTarget } from "./targets/claude-hooks";
 import { codexHooksTarget } from "./targets/codex-hooks";
 import { codexAgentsTarget } from "./targets/codex-agents";
+import { codexSkillsTarget } from "./targets/codex-skills";
 import { claudeMdTarget } from "./targets/claude-md";
 import { agentsMdTarget } from "./targets/agents-md";
 import { claudeRulesTarget } from "./targets/claude-rules";
@@ -96,6 +99,7 @@ export class MinskyCompileService {
 
     const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
     const { workspacePath, check, overwrite, ...targetOptions } = options;
+    forgetLoadedDefinitions();
 
     if (check) {
       return this.runCheckMode(target, targetOptions, workspacePath, fs);
@@ -113,7 +117,10 @@ export class MinskyCompileService {
     // is never reported as written. The monolithic targets are unaffected:
     // their foreign outputs are gated out before this runs, and a banner-
     // carrying `CLAUDE.md` passes the same predicate they already apply.
-    const guarded = guardForeignWrites(fs, { overwrite });
+    const guarded = guardForeignWrites(fs, {
+      overwrite,
+      codexRoot: target.id === codexSkillsTarget.id ? workspacePath : undefined,
+    });
     const result = await target.compile(targetOptions, workspacePath, guarded.fs);
     if (guarded.skipped.length === 0 && guarded.overwritten.length === 0) {
       return result;
@@ -135,7 +142,8 @@ export class MinskyCompileService {
     fs: MinskyCompileFsDeps
   ): Promise<MinskyCompileServiceResult> {
     // Dry-run to get expected file paths and content
-    const dryResult = await target.compile({ ...targetOptions, dryRun: true }, workspacePath, fs);
+    const checkOptions = { ...targetOptions, renderedBySource: new Map<string, string>() };
+    const dryResult = await target.compile({ ...checkOptions, dryRun: true }, workspacePath, fs);
 
     // mt#5065: a per-file output that exists without a banner is the user's,
     // and `compile` will not write it — so `--check` must not call it stale
@@ -149,6 +157,13 @@ export class MinskyCompileService {
     const expectedContents = buildExpectedContents(dryResult);
     const foreignSkips: { path: string; reason: string }[] = [];
     for (const [path, content] of expectedContents) {
+      if (target.id === codexSkillsTarget.id) {
+        const reason = await unsafeCodexDestination(fs, workspacePath, path);
+        if (reason) {
+          foreignSkips.push({ path, reason });
+          continue;
+        }
+      }
       const ownership = await classifyOutputOwnership(path, content, fs);
       if (ownership === "foreign" || ownership === "unreadable") {
         foreignSkips.push({ path, reason: foreignFileSkipReason(path, ownership) });
@@ -159,17 +174,21 @@ export class MinskyCompileService {
     // Delegate staleness check to the shared helper. Orphan detection is skipped
     // when the target declares its output directory is shared with hand-authored
     // content (e.g. claude-skills' .claude/skills/).
+    // Recovery files and retired skills do not appear in the expected-content map.
+    // Collect their permission refusals through the same sink as a writing compile.
+    const guardedCheck = target.id === codexSkillsTarget.id ? guardForeignWrites(fs) : undefined;
     const { stale, staleFile } = await checkStaleness(
       target,
-      targetOptions,
+      checkOptions,
       workspacePath,
       expectedContents,
-      fs,
+      guardedCheck?.fs ?? fs,
       {
         skipOrphanDetection: target.sharedOutputDirectory === true,
         ignorePaths: foreignPaths.size > 0 ? foreignPaths : undefined,
       }
     );
+    if (guardedCheck) foreignSkips.push(...guardedCheck.skipped);
 
     // The compiled text has done its job above — it was what the staleness
     // comparison ran over — and it is not part of what a check reports (mt#5115).
@@ -240,6 +259,8 @@ export function createMinskyCompileService(): MinskyCompileService {
   // presence-gated question `minskyCompileTargetsFromPresence` answers.
   service.registerTarget(codexHooksTarget);
   service.registerTarget(codexAgentsTarget);
+  // Bare compile selects this only when declared in compile.targets.
+  service.registerTarget(codexSkillsTarget);
   service.registerTarget(claudeMdTarget);
   service.registerTarget(agentsMdTarget);
   service.registerTarget(claudeRulesTarget);

@@ -15,6 +15,19 @@ const OPTIONS = [
 ];
 
 describe("buildAcpPermissionRequestAsk", () => {
+  test("says what is needed in the first person, and gives no order (mt#6145)", () => {
+    const draft = buildAcpPermissionRequestAsk({
+      harnessKind: "claude-code",
+      toolCallId: "call-1",
+      toolTitle: "Run the tests",
+      options: [],
+    });
+    expect(draft.title).toBe("I need permission: Run the tests");
+    expect(draft.question).toStartWith("I need permission to run this tool call");
+    expect(draft.question).toContain("I can't go on until you choose one of the options below.");
+    expect(draft.question).not.toContain("Choose one");
+  });
+
   test("uses the authorization.approve kind", () => {
     const draft = buildAcpPermissionRequestAsk({
       harnessKind: "codex",

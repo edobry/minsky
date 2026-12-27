@@ -62,6 +62,7 @@
  * insert, which is the other half the page decision requires.
  */
 
+import { stoppedByFailedReviews } from "./failed-review";
 import { log } from "./logger";
 import type { AskRepository, CreateAskInput } from "@minsky/domain/ask/repository";
 import type { PrincipalPageDeps } from "@minsky/domain/ask/principal-page";
@@ -129,7 +130,10 @@ export function providerBillingUrl(provider: string): string {
  */
 export type AskEmitOutcome = "created" | "skipped" | "failed";
 
-/** Context for a tripped submission-failure circuit breaker (mt#2350). */
+/**
+ * Context for a head that the sweeper stopped reviewing: its postings were refused, or its
+ * reviews failed before there was anything to post (`errorClass` says which).
+ */
 export interface CircuitBreakerAlertContext {
   owner: string;
   repo: string;
@@ -137,6 +141,8 @@ export interface CircuitBreakerAlertContext {
   headSha: string;
   errorClass: string;
   lastStatus: number | null;
+  /** The last failure's own text, given when the head was stopped by failed tries. */
+  lastMessage?: string | null;
   consecutiveCount: number;
   /** The open-circuit row id (for audit cross-reference). */
   circuitId: string;
@@ -323,12 +329,7 @@ export class DomainAskEmitter implements AskEmitter {
         classifierVersion: ASK_CLASSIFIER_VERSION,
         requestor: ASK_REQUESTOR,
         routingTarget: "operator",
-        title: `Reviewer submission circuit-breaker tripped — PR #${ctx.prNumber}`,
-        question:
-          `Reviewer review submission for ${ctx.owner}/${ctx.repo} PR #${ctx.prNumber} ` +
-          `@ ${ctx.headSha} keeps failing with a non-retryable error (${ctx.errorClass}, ` +
-          `status ${ctx.lastStatus ?? "unknown"}) after ${ctx.consecutiveCount} attempts; ` +
-          `the sweeper has stopped retriggering it. Operator action required.`,
+        ...circuitBreakerAskText(ctx),
         metadata: {
           severity: "error",
           crossReference: "mt#2350",
@@ -534,6 +535,31 @@ export class DomainAskEmitter implements AskEmitter {
       return "failed";
     }
   }
+}
+
+/** What the operator reads about a head that the sweeper stopped reviewing. */
+export function circuitBreakerAskText(
+  ctx: CircuitBreakerAlertContext
+): Pick<CreateAskInput, "title" | "question"> {
+  if (stoppedByFailedReviews(ctx)) {
+    return {
+      title: `Reviewer stopped trying to review PR #${ctx.prNumber}`,
+      question:
+        `The review of ${ctx.owner}/${ctx.repo} PR #${ctx.prNumber} @ ${ctx.headSha} failed ` +
+        `${ctx.consecutiveCount} times before a verdict could be posted, so the sweeper no longer ` +
+        `starts it. Last failure (${ctx.errorClass}): ${ctx.lastMessage || "no text recorded"}. ` +
+        `Once the cause is gone, a comment on the pull request that says only /review starts it ` +
+        `again; a new commit is reviewed as usual.`,
+    };
+  }
+  return {
+    title: `Reviewer submission circuit-breaker tripped — PR #${ctx.prNumber}`,
+    question:
+      `Reviewer review submission for ${ctx.owner}/${ctx.repo} PR #${ctx.prNumber} ` +
+      `@ ${ctx.headSha} keeps failing with a non-retryable error (${ctx.errorClass}, ` +
+      `status ${ctx.lastStatus ?? "unknown"}) after ${ctx.consecutiveCount} attempts; ` +
+      `the sweeper has stopped retriggering it. Operator action required.`,
+  };
 }
 
 // ---------------------------------------------------------------------------

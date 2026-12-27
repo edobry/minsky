@@ -6,12 +6,13 @@ import { FakeSessionProvider } from "./session/fake-session-provider";
 import { mergeSessionPr } from "./session/session-merge-operations";
 import { approveSessionPr } from "./session/session-pr-approval-operations";
 import { FakeTaskService } from "./tasks/fake-task-service";
+import { mergeTurnForTest } from "./session/merge-turn/testing";
 
 const session = "test-session";
 const taskId = "265";
 const prBranch = `pr/${session}`;
-const deletePr = `git branch -d ${prBranch}`;
-const deleteTask = `git branch -d ${taskId}`;
+const deletePr = `git branch -d '${prBranch}'`;
+const deleteTask = `git branch -d '${taskId}'`;
 const timestamp = "2026-01-01T00:00:00Z";
 const mergeInfo = { commitHash: "abcdef123456", mergedBy: "test-user", mergeDate: timestamp };
 const mergeParams = { session, json: true, cleanupSession: false };
@@ -58,6 +59,7 @@ function fixture(prApproved: boolean) {
     deps: {
       gitService,
       sessionDB,
+      mergeTurn: mergeTurnForTest(),
       taskService,
       createRepositoryBackend,
       createRepositoryBackendForSession: createRepositoryBackend,
@@ -90,7 +92,7 @@ describe("Local branch cleanup", () => {
     expect(result).toMatchObject({ session, taskId, mergeInfo });
     expect(commands()).toContain(deletePr);
     expect(commands()).toContain(deleteTask);
-    expect(commands()).not.toContain(`git branch -D ${prBranch}`);
+    expect(commands()).not.toContain(`git branch -D '${prBranch}'`);
   });
 
   for (const approved of [false, true]) {

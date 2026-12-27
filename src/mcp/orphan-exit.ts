@@ -84,15 +84,9 @@ export function parsePositiveIntEnv(raw: string | undefined): number | undefined
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-/**
- * Read the current process's ppid. `process.ppid` is on the real
- * NodeJS.Process type (and present at runtime in both Node and Bun), but
- * this repo's legacy ambient `process` shim (`src/types/node.d.ts`) omits
- * it — mirrors the identical cast already established in
- * `server.ts`'s `resolveAgentId` call site.
- */
+/** Read the current process's ppid. */
 export function getCurrentProcessPpid(): number {
-  return (process as typeof process & { ppid: number }).ppid;
+  return process.ppid;
 }
 
 export interface ParentDeathWatcherOptions {
@@ -364,14 +358,9 @@ export function getCurrentProcessMemoryBytes(): number | null {
   return result.ok ? result.bytes : null;
 }
 
-/**
- * Seconds this process has been running. Same ambient-shim gap as
- * `getCurrentProcessPpid` and `getCurrentProcessMemoryBytes` — hoisted
- * here rather than cast at each call site, since both `start-command.ts`
- * and the proxy CLI need it for the breach record.
- */
+/** Seconds this process has been running, for the memory-ceiling breach record. */
 export function getCurrentProcessUptimeSeconds(): number {
-  return (process as typeof process & { uptime: () => number }).uptime();
+  return process.uptime();
 }
 
 /** Details of a ceiling breach, passed to the callback and logged before exit. */

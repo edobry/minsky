@@ -3,7 +3,7 @@
  * Executable entry point for `minsky mcp shim` (mt#3812, ADR-038).
  *
  * This is the ONLY file this package builds as `dist/mcp-shim.js`
- * (see package.json's `build:mcp-shim` script) and the ONLY source file
+ * (see `scripts/build.ts`) and the ONLY source file
  * `scripts/cli-entry.ts` falls back to for a source install. Both paths
  * import `./main` — never `../../cli.ts`, never anything under
  * `src/commands/`, never the tsyringe DI container — because pulling in

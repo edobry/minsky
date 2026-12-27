@@ -226,6 +226,7 @@ export class ProvenanceService {
 
     log.cli(`Recomputing tiers for ${records.length} provenance record(s)...`);
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- started by hand; each record waits for a model's judgment
     for (let i = 0; i < records.length; i++) {
       const row = records[i];
       if (!row) continue;

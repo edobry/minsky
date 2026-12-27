@@ -9,6 +9,7 @@ import type { AgentHarness } from "../runtime/harness-detection";
 import type { RecordedRepositoryIdentity } from "../project/repository-drift";
 import type { AppRoleCoverage, AppRoleDescriptor } from "../setup/app-coverage";
 import type { TokenRepoAccess } from "../setup/token-repo-access";
+import type { DefaultBranchRead, RepositoryProfile } from "./default-branch-standard";
 
 export interface ProjectDoctorDiagnostic {
   check: string;
@@ -21,7 +22,10 @@ export interface ProjectDoctorDiagnostic {
 /** The slice of the merged project configuration the checks read. */
 export interface ProjectDoctorConfig {
   workspace?: { harness?: string; harnessSource?: string };
-  repository?: RecordedRepositoryIdentity;
+  repository?: RecordedRepositoryIdentity & {
+    /** What the repository is, for the default-branch standard (mt#6327). */
+    defaultBranchProtection?: RepositoryProfile;
+  };
   project?: { slug?: string };
   tasks?: { backend?: string };
   github?: {
@@ -29,6 +33,8 @@ export interface ProjectDoctorConfig {
     serviceAccount?: { installationId?: number };
     reviewer?: { serviceAccount?: { installationId?: number } };
   };
+  /** The project's `packs` list as written; checked by `packs-check.ts`, applied by nothing. */
+  packs?: unknown;
 }
 
 export interface ProjectDoctorInput {
@@ -55,6 +61,8 @@ export interface ProjectDoctorDeps {
     roles: readonly AppRoleDescriptor[]
   ) => Promise<AppRoleCoverage[]>;
   tokenRepoAccess?: (ownerRepo: string, token: string) => Promise<TokenRepoAccess>;
+  /** Reads the default branch's live rule; never throws in production. */
+  readDefaultBranch?: (ownerRepo: string, token: string) => Promise<DefaultBranchRead>;
   hookInstallDir?: string;
   pathExists?: (p: string) => boolean;
   readTextFile?: (p: string) => string;
@@ -75,4 +83,6 @@ export const PROJECT_CHECKS = {
   hooks: "Observability Hooks",
   ruleChecks: "Rule Checks",
   token: "Token Repository Access",
+  defaultBranch: "Default Branch Protection",
+  packs: "Packs",
 } as const;

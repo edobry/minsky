@@ -39,6 +39,19 @@ const HEALTHY_CONFIG: ProjectDoctorConfig = {
   },
 };
 
+/** A default branch that meets the base standard: no force pushes, no deletion. */
+const PROTECTED_RULES = {
+  allowsForcePushes: false,
+  allowsDeletions: false,
+  requiresPullRequest: false,
+  dismissesStaleReviews: false,
+  requiresStatusChecks: false,
+  requiresStrictStatusChecks: false,
+  requiredChecks: [],
+  requiresCommitSignatures: false,
+  isAdminEnforced: false,
+};
+
 /** A settings file that registers the full baseline, as `setup` writes it. */
 function provisionedSettings(): string {
   const merged = mergeHookRegistration({}, buildBaselineRegistration(INSTALL_DIR), INSTALL_DIR);
@@ -67,6 +80,19 @@ function healthyDeps(overrides: Partial<ProjectDoctorDeps> = {}): ProjectDoctorD
     appCoverage: async (repo, roles) =>
       roles.map((r) => ({ ...r, status: { state: "covered" as const, repo } })),
     tokenRepoAccess: async (repo) => ({ state: "push" as const, repo }),
+    readDefaultBranch: async (repo) => ({
+      kind: "read" as const,
+      repo,
+      repositoryId: "R_1",
+      isPrivate: false,
+      defaultBranch: "main",
+      rules: PROTECTED_RULES,
+      ruleId: "BPR_1",
+      rulePattern: "main",
+      checkBindings: [],
+      observedChecks: [],
+      ruleSetCount: 0,
+    }),
     hookInstallDir: INSTALL_DIR,
     pathExists: (p) => files.has(p),
     listDir: () => [],
@@ -96,6 +122,12 @@ describe("runProjectDoctorChecks — a correctly onboarded project", () => {
       "pass",
       "pass",
       "pass",
+      // Updating test expectation: nine rows, was eight. The ninth is the
+      // `packs` check, which passes for a project without the key.
+      "pass",
+      // Updating test expectation: ten rows, was nine (mt#6327). The new row
+      // is the default-branch check, which passes for a protected branch.
+      "pass",
     ]);
     const names = diags.map((d) => d.check);
     expect(names).toEqual([
@@ -107,6 +139,12 @@ describe("runProjectDoctorChecks — a correctly onboarded project", () => {
       PROJECT_CHECKS.hooks,
       PROJECT_CHECKS.ruleChecks,
       PROJECT_CHECKS.token,
+      // Updating test expectation: the default-branch check sits between the
+      // token check and `packs` (mt#6327; was: token, then packs).
+      PROJECT_CHECKS.defaultBranch,
+      // Updating test expectation: the doctor now also shows the `packs`
+      // setting, as its last project check (was: the list ended at token).
+      PROJECT_CHECKS.packs,
     ]);
     expect(byCheck(diags)[PROJECT_CHECKS.compiled]?.message).toContain(
       "harness-gated: cursor-rules-ts"
@@ -330,6 +368,95 @@ describe("runProjectDoctorChecks — individual branches", () => {
   });
 });
 
+describe("runProjectDoctorChecks — a project hosted elsewhere (mt#6362)", () => {
+  async function run(origin: string, token = "made-up-token") {
+    const asked = { coverage: [] as string[], token: [] as string[] };
+    const diags = await runProjectDoctorChecks(
+      {
+        workspacePath: WS,
+        config: { ...HEALTHY_CONFIG, github: { ...HEALTHY_CONFIG.github, token } },
+      },
+      healthyDeps({
+        readOriginUrl: () => origin,
+        appCoverage: async (repo, roles) => {
+          asked.coverage.push(repo);
+          return roles.map((r) => ({ ...r, status: { state: "covered" as const, repo } }));
+        },
+        tokenRepoAccess: async (repo) => {
+          asked.token.push(repo);
+          return { state: "push" as const, repo };
+        },
+      })
+    );
+    return { asked, rows: byCheck(diags) };
+  }
+
+  const ELSEWHERE = "git@gitlab.com:edobry/flotato.git";
+
+  test("App coverage is not looked up on GitHub under the same name", async () => {
+    const { asked, rows } = await run(ELSEWHERE);
+    expect(asked.coverage).toEqual([]);
+    expect(rows[PROJECT_CHECKS.coverage]).toMatchObject({ status: "warning" });
+    expect(rows[PROJECT_CHECKS.coverage]?.message).toContain("hosted elsewhere");
+  });
+
+  test("token access is not looked up on GitHub under the same name", async () => {
+    for (const token of ["made-up-token", ""]) {
+      const { asked, rows } = await run(ELSEWHERE, token);
+      expect(asked.token).toEqual([]);
+      expect(rows[PROJECT_CHECKS.token]).toMatchObject({ status: "warning" });
+      expect(rows[PROJECT_CHECKS.token]?.message).toContain("hosted elsewhere");
+    }
+  });
+
+  const CHECKED = { coverage: ["edobry/flotato"], token: ["edobry/flotato"] };
+
+  test("an ssh:// origin on github.com is still checked", async () => {
+    const { asked } = await run("ssh://git@github.com/edobry/flotato.git");
+    expect(asked).toEqual(CHECKED);
+  });
+
+  test("ssh.github.com is GitHub", async () => {
+    const { asked } = await run("ssh://git@ssh.github.com:443/edobry/flotato.git");
+    expect(asked).toEqual(CHECKED);
+  });
+
+  test("an SSH host alias is not taken for another host", async () => {
+    for (const origin of [
+      "git@github-work:edobry/flotato.git",
+      "git@github.com-work:edobry/flotato.git",
+      "ssh://git@github-work/edobry/flotato.git",
+    ]) {
+      const { asked } = await run(origin);
+      expect(asked).toEqual(CHECKED);
+    }
+  });
+
+  test("a local-path origin is not taken for another host: the recorded slug is looked up", async () => {
+    for (const origin of ["/srv/git/flotato.git", "../flotato", "file:///srv/git/flotato.git"]) {
+      const { asked } = await run(origin);
+      expect(asked).toEqual(CHECKED);
+    }
+  });
+
+  test("with no origin, the recorded slug is looked up", async () => {
+    const { asked } = await run("");
+    expect(asked).toEqual(CHECKED);
+  });
+
+  test("another real host is elsewhere, whatever the address form", async () => {
+    for (const origin of [
+      "https://gitlab.com/edobry/flotato.git",
+      "ssh://git@192.168.1.5:2222/edobry/flotato.git",
+      "http://gitea/edobry/flotato.git",
+      "git@notgithub.com:edobry/flotato.git",
+    ]) {
+      const { asked } = await run(origin);
+      expect(asked).toEqual({ coverage: [], token: [] });
+    }
+  });
+});
+
 describe("runProjectDoctorChecks — checks behind the installed rules", () => {
   const RULE = "minsky-session-workflow";
   const LINT_ONLY = "constants-management";
@@ -469,7 +596,11 @@ describe("runProjectDoctorChecks — installed rules that are out of date (mt#58
   const RULE_DIR = path.join(WS, ".minsky/rules");
   const target = (id: string) => path.join(RULE_DIR, `${id}.mdc`);
 
-  async function ruleRow(installed: Record<string, string>, extra: Record<string, string> = {}) {
+  async function ruleRow(
+    installed: Record<string, string>,
+    extra: Record<string, string> = {},
+    listed: string[] = [OLD, NEW]
+  ) {
     const files: Record<string, string> = { ...extra };
     for (const [id, content] of Object.entries(installed)) files[target(id)] = content;
     const diags = await runProjectDoctorChecks(
@@ -484,9 +615,7 @@ describe("runProjectDoctorChecks — installed rules that are out of date (mt#58
         },
         ruleCorpus: async () =>
           IDS.map((id) => ({ id, raw: NEW, rule: { description: "d", content: NEW } as never })),
-        ruleVersions: Object.fromEntries(
-          IDS.map((id) => [id, [hashRuleVersion(OLD), hashRuleVersion(NEW)]])
-        ),
+        ruleVersions: Object.fromEntries(IDS.map((id) => [id, listed.map(hashRuleVersion)])),
       })
     );
     const row = diags.find((d) => d.check === PROJECT_CHECKS.ruleChecks);
@@ -503,6 +632,18 @@ describe("runProjectDoctorChecks — installed rules that are out of date (mt#58
 
   test("stays silent about an edited rule and a current one", async () => {
     const row = await ruleRow({ "json-parsing": `${OLD}mine\n`, "key-workflows": NEW });
+    expect(row.status).toBe("pass");
+    expect(row.message).not.toContain("older version");
+  });
+
+  test("needs no entry for the current text (mt#6011)", async () => {
+    const row = await ruleRow({ "json-parsing": NEW, "key-workflows": OLD }, {}, [OLD]);
+    expect(row.message).toContain("1 installed rule is an older version");
+    expect(row.message).toContain("key-workflows");
+  });
+
+  test("stays silent about an older version that is not listed yet (mt#6011)", async () => {
+    const row = await ruleRow({ "json-parsing": OLD }, {}, []);
     expect(row.status).toBe("pass");
     expect(row.message).not.toContain("older version");
   });

@@ -151,6 +151,7 @@ interface RawRosterEntry {
   kind?: string;
   entrypoint?: string;
   name?: string;
+  hostSessionId?: string;
   status?: string;
   updatedAt?: number;
   statusUpdatedAt?: number;
@@ -538,4 +539,63 @@ export async function classifyConversationHolder(
         ? `all ${matches.length} roster entries for this conversation are dead: ${deadReasons.join("; ")}`
         : (deadReasons[0] ?? "no live roster entry for this conversation"),
   };
+}
+
+/** One conversation that a live process holds, as the roster describes it. */
+export interface LiveConversation {
+  conversationId: string;
+  surface: HolderSurface;
+  name: string | null;
+  /** The app's own id of the chat, which peers address it by. */
+  hostSessionId: string | null;
+  /**
+   * Epoch ms since when it is idle, or null while it is anything else. A conversation whose turn
+   * is over but whose workers still run stays `busy` (seen live on 2026-12-22, through 34 ended
+   * turns). A background command alone does not keep it busy.
+   */
+  idleSinceMs: number | null;
+  /** When the first holding process started. What ran before that is gone. */
+  processStartedMs: number;
+}
+
+/**
+ * Every conversation a live process holds right now (mt#5978), by the liveness rule of
+ * {@link classifyConversationHolder}. Fails closed the same way: one roster entry that cannot
+ * be read or judged makes the whole answer a failure with its reason, never a shorter list.
+ *
+ * Several processes can hold one conversation. It is listed once, and it is only idle when all
+ * of them are, since the last one became idle.
+ */
+export async function listLiveConversations(
+  sessionsDir: string = resolveClaudeSessionsDir(),
+  now: Date = new Date(),
+  processProbe: ProcessProbe = DEFAULT_PROCESS_PROBE,
+  fs: RosterFs = DEFAULT_ROSTER_FS
+): Promise<{ ok: true; conversations: LiveConversation[] } | { ok: false; reason: string }> {
+  const scan = await scanRoster(sessionsDir, fs);
+  if (!scan.ok) return scan;
+  const conversations = new Map<string, LiveConversation>();
+  for (const entry of scan.entries) {
+    const verdict = classifyEntry(entry, now.getTime(), processProbe);
+    if (verdict.status === "unclassifiable") return { ok: false, reason: verdict.reason };
+    if (verdict.status === "dead") continue;
+    const { holder } = verdict;
+    const idleSinceMs = holder.idleForMs === null ? null : now.getTime() - holder.idleForMs;
+    const processStartedMs = entry.startedAt ?? 0;
+    const known = conversations.get(entry.sessionId);
+    // The process that the app itself runs is the one that peers can address.
+    const addressed = known?.hostSessionId ? known : undefined;
+    conversations.set(entry.sessionId, {
+      conversationId: entry.sessionId,
+      surface: addressed?.surface ?? holder.surface,
+      name: addressed?.name ?? holder.name,
+      hostSessionId: addressed?.hostSessionId ?? entry.hostSessionId ?? null,
+      idleSinceMs:
+        idleSinceMs === null || known?.idleSinceMs === null
+          ? null
+          : Math.max(idleSinceMs, known?.idleSinceMs ?? 0),
+      processStartedMs: Math.min(processStartedMs, known?.processStartedMs ?? Infinity),
+    });
+  }
+  return { ok: true, conversations: [...conversations.values()] };
 }

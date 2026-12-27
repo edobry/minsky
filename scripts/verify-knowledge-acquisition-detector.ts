@@ -38,6 +38,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ensureGenerated } from "./lib/ensure-generated";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(SCRIPT_DIR, "..");
@@ -234,14 +235,8 @@ function readCalibrationLines(scratchDir: string): Record<string, unknown>[] {
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  if (!existsSync(REAL_SKILL_MD_PATH)) {
-    record(
-      "real skill file present",
-      false,
-      `expected ${REAL_SKILL_MD_PATH} to exist — cannot exercise the rung-2-lite gate against real skill data`
-    );
-    process.exit(1);
-  }
+  // The rung-2-lite gate is exercised against a real, generated skill file.
+  ensureGenerated(REPO_ROOT, [".claude/skills/engineering-writing/SKILL.md"]);
 
   const scratchDir = mkdtempSync(join(tmpdir(), "mt2708-verify-kad-"));
   try {

@@ -18,6 +18,7 @@
  */
 
 import { describe, test, expect } from "bun:test";
+import { join } from "node:path";
 import { handleLine, runShim } from "./main";
 import {
   AGENT_ID_META_KEY,
@@ -26,7 +27,7 @@ import {
   ShimProcessIdentity,
 } from "./identity";
 import { MAX_STDOUT_FRAME_BYTES, type ResponseBoundDeps } from "./response-bound";
-import type { DaemonClient } from "./client";
+import { DaemonRequestError, type DaemonClient } from "./client";
 import type { JsonRpcMessage } from "./protocol";
 
 /** A collecting sink standing in for a real stream. */
@@ -48,7 +49,9 @@ function makeSink(): { write: (s: string) => boolean; written: string[] } {
 function makeClient(responses: JsonRpcMessage[]): DaemonClient {
   return {
     observeInbound: () => {},
-    send: async () => responses,
+    send: async function* () {
+      yield* responses;
+    },
   } as unknown as DaemonClient;
 }
 
@@ -195,9 +198,9 @@ describe("handleLine — capability narrowing (mt#4450)", () => {
         observeInbound: (msg: JsonRpcMessage) => {
           observed.push(msg);
         },
-        send: async (msg: JsonRpcMessage) => {
+        send: async function* (msg: JsonRpcMessage) {
           sent.push(msg);
-          return [{ jsonrpc: "2.0", id: 0, result: {} }];
+          yield { jsonrpc: "2.0", id: 0, result: {} };
         },
       } as unknown as DaemonClient,
     };
@@ -303,10 +306,11 @@ describe("runShim — per-frame identity resolution (mt#4440)", () => {
   test("re-resolves the stamped agentId on EVERY frame, not once at startup", async () => {
     const sent: JsonRpcMessage[] = [];
     const client = {
+      closeSession: async () => {},
       observeInbound: () => {},
-      send: async (msg: JsonRpcMessage) => {
+      send: async function* (msg: JsonRpcMessage) {
         sent.push(msg);
-        return [];
+        yield { jsonrpc: "2.0", id: msg.id, result: {} };
       },
     } as unknown as DaemonClient;
 
@@ -314,6 +318,9 @@ describe("runShim — per-frame identity resolution (mt#4440)", () => {
     let current = FIRST;
     const stdin = makeStdin();
 
+    const originalTerm = process.listeners("SIGTERM");
+    const originalInterrupt = process.listeners("SIGINT");
+    const handlers = new Map<string, () => void>();
     runShim(
       { url: "http://127.0.0.1:1/mcp", tokenPath: "/nonexistent/token" },
       {
@@ -322,8 +329,17 @@ describe("runShim — per-frame identity resolution (mt#4440)", () => {
         stdout: { write: () => true } as unknown as NodeJS.WriteStream,
         stderr: { write: () => true } as unknown as NodeJS.WriteStream,
         resolveAgentId: () => current,
+        onSignal: (name, handler) => handlers.set(name, handler),
       }
     );
+
+    expect(process.listeners("SIGTERM")).toEqual(originalTerm);
+    expect(process.listeners("SIGINT")).toEqual(originalInterrupt);
+    expect([...handlers.keys()].sort()).toEqual(["SIGINT", "SIGTERM"]);
+    const interrupt = handlers.get("SIGINT");
+    const terminate = handlers.get("SIGTERM");
+    if (!interrupt || !terminate) throw new Error("Missing shim shutdown handler");
+    expect(interrupt).toBe(terminate);
 
     // Wait on the OBSERVABLE (a frame reaching the client), not on a fixed
     // number of microtask ticks (PR #3403 R1). `runShim` dispatches each line
@@ -485,6 +501,125 @@ describe("handleLine — oversized-response transport cap (mt#4749 AT2)", () => 
   });
 });
 
+describe("handleLine — a response that is still arriving (mt#5880)", () => {
+  const CALL = JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call" });
+  const PROGRESS: JsonRpcMessage = {
+    jsonrpc: "2.0",
+    method: "notifications/progress",
+    params: { progressToken: 3, progress: 1 },
+  };
+
+  async function framesFor(
+    send: () => AsyncGenerator<JsonRpcMessage>,
+    responseBoundDeps?: ResponseBoundDeps
+  ): Promise<JsonRpcMessage[]> {
+    const stdout = makeSink();
+    await handleLine(CALL, {
+      client: { observeInbound: () => {}, send } as unknown as DaemonClient,
+      conversationAgentId: null,
+      stdout,
+      stderr: makeSink(),
+      responseBoundDeps,
+      failureLogDeps: { stateDir: "/fake-state", appendFileSync: () => {} },
+    });
+    return stdout.written.map((frame) => JSON.parse(frame) as JsonRpcMessage);
+  }
+
+  test("a connection lost after some progress answers the call once, with the error", async () => {
+    const frames = await framesFor(async function* () {
+      yield PROGRESS;
+      throw new DaemonRequestError("socket closed", "connection-lost");
+    });
+
+    expect(frames).toHaveLength(2);
+    expect(frames[0]).toEqual(PROGRESS);
+    expect(frames[1]?.id).toBe(3);
+    expect(frames[1]?.error?.message).toContain("may have taken effect");
+  });
+
+  test("an oversized reply after some progress is still bounded", async () => {
+    const spooled: string[] = [];
+    const frames = await framesFor(
+      async function* () {
+        yield PROGRESS;
+        yield { jsonrpc: "2.0", id: 3, result: "x".repeat(MAX_STDOUT_FRAME_BYTES + 1) };
+      },
+      {
+        stateDir: "/fake-state",
+        mkdirSync: () => undefined,
+        writeFileSync: (path: unknown) => void spooled.push(String(path)),
+      } as unknown as ResponseBoundDeps
+    );
+
+    expect(frames).toHaveLength(2);
+    expect(frames[0]).toEqual(PROGRESS);
+    expect(frames[1]?.id).toBe(3);
+    expect(frames[1]?.error?.message).toContain("too large");
+    expect(spooled).toHaveLength(1);
+  });
+});
+
+describe("the shim process — a client that reads late and slowly (mt#5880)", () => {
+  test("gets every message whole and in order, more than the pipe can hold", async () => {
+    const progress = Array.from({ length: 1000 }, (_, i) => ({
+      jsonrpc: "2.0",
+      method: "notifications/progress",
+      params: { progressToken: 1, progress: i, message: "p".repeat(1000) },
+    }));
+    const reply = { jsonrpc: "2.0", id: 1, result: "\u00e9".repeat(500_000) };
+    const body = [...progress, reply].map((m) => `data: ${JSON.stringify(m)}\n\n`).join("");
+    const daemon = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+    });
+    const shim = Bun.spawn(
+      [
+        "sh",
+        "-c",
+        '"$0" "$@" | { sleep 0.5; cat; }',
+        process.execPath,
+        join(import.meta.dir, "entry.ts"),
+        "--url",
+        `${daemon.url}mcp`,
+      ],
+      {
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "ignore",
+        env: {
+          ...process.env,
+          XDG_STATE_HOME: "/nonexistent",
+          MINSKY_LOCAL_MCP_TOKEN_PATH: "/nonexistent/token",
+        },
+      }
+    );
+
+    try {
+      shim.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call" })}\n`);
+      await shim.stdin.flush();
+
+      const frames: JsonRpcMessage[] = [];
+      let unread = "";
+      const decoder = new TextDecoder();
+      for await (const chunk of shim.stdout) {
+        const lines = (unread + decoder.decode(chunk, { stream: true })).split("\n");
+        unread = lines.pop() ?? "";
+        frames.push(...lines.map((line) => JSON.parse(line) as JsonRpcMessage));
+        if (frames.at(-1)?.id === 1) break;
+        await Bun.sleep(2);
+      }
+
+      expect(frames).toEqual([...progress, reply]);
+    } finally {
+      // The shim exits when its stdin ends.
+      await shim.stdin.end();
+      await shim.exited;
+      await daemon.stop(true);
+    }
+  });
+});
+
 describe("handleLine — process identity when no conversation resolves (mt#5446)", () => {
   const SIGNALS_A = { hostname: "h", username: "u", pid: 101, startTimeMs: 1700000000000 };
   const SIGNALS_B = { hostname: "h", username: "u", pid: 202, startTimeMs: 1700000000000 };
@@ -513,9 +648,9 @@ describe("handleLine — process identity when no conversation resolves (mt#5446
       sent,
       client: {
         observeInbound: () => {},
-        send: async (msg: JsonRpcMessage) => {
+        send: async function* (msg: JsonRpcMessage) {
           sent.push(msg);
-          return [{ jsonrpc: "2.0", id: 0, result: {} }];
+          yield { jsonrpc: "2.0", id: 0, result: {} };
         },
       } as unknown as DaemonClient,
     };

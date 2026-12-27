@@ -31,6 +31,7 @@ function runtime(over: Partial<ServiceRuntimePayload> = {}): ServiceRuntimePaylo
       state: "current",
       head: RUNNING,
       behindForMs: null,
+      waiting: null,
       restartExpectedWithinSeconds: 120,
       restartCommand: RESTART,
     },
@@ -91,6 +92,7 @@ describe("ServiceRuntimeRows", () => {
           state: "behind",
           head: HEAD,
           behindForMs: 3 * 60_000,
+          waiting: null,
           restartExpectedWithinSeconds: 120,
           restartCommand: RESTART,
         },
@@ -152,6 +154,7 @@ describe("ServiceRuntimeBanners", () => {
             state: "behind",
             head: HEAD,
             behindForMs: 4 * 60_000,
+            waiting: null,
             restartExpectedWithinSeconds: 120,
             restartCommand: RESTART,
           },
@@ -198,4 +201,27 @@ describe("ServiceRuntimeBanners", () => {
     );
     expect(container.textContent).toBe("");
   });
+});
+
+describe("a service that is only waiting to restart", () => {
+  for (const [waiting, text] of [
+    ["request", "behind for 5m, waiting for a request to restart"],
+    ["running-work", "behind for 5m, waiting for running work to finish"],
+  ] as const) {
+    test(`says so in the checkout row (${waiting})`, () => {
+      renderRows(
+        runtime({
+          checkout: {
+            state: "behind",
+            head: HEAD,
+            behindForMs: 5 * 60_000,
+            waiting,
+            restartExpectedWithinSeconds: 120,
+            restartCommand: RESTART,
+          },
+        })
+      );
+      expect(screen.getByText(text)).toBeTruthy();
+    });
+  }
 });

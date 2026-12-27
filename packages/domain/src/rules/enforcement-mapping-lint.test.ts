@@ -221,6 +221,17 @@ describe("checks behind the rules Minsky ships", () => {
     const gaps = getChecksForRule("minsky-session-workflow").map((c) => c.notCovered ?? "");
     expect(gaps.join(" ")).toContain("DONE from IN-REVIEW or READY");
     expect(gaps.join(" ")).toContain("not only an approval");
+    // Both hooks see only their MCP tool (mt#6067).
+    expect(gaps.join(" ")).toContain("merges run with the minsky command line");
+    expect(gaps.join(" ")).toContain("status changes made with the minsky command line");
+  });
+
+  it("follows the text of the rules it names", () => {
+    const lint = (rule: string) => getChecksForRule(rule).map((c) => c.name);
+    // code-style states the limit; the other two no longer mention these bans (mt#6067).
+    expect(lint("code-style")).toContain("max-lines");
+    expect(lint("bun-test-patterns")).not.toContain("custom/no-cli-execution-in-tests");
+    expect(lint("test-infrastructure")).not.toContain("custom/no-jest-patterns");
   });
 
   it("gives every Claude hook behind a rule a plain sentence a stranger can read", () => {

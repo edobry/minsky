@@ -1,0 +1,12 @@
+{
+  "name": "@minsky/tsgo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Expose the native compiler as tsgo while the root tsc and compiler API stay on TypeScript 5.",
+  "bin": {
+    "tsgo": "tsgo.js"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2"
+  }
+}

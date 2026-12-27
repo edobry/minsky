@@ -7,8 +7,26 @@
 PreToolUse on `session_pr_merge`: blocks a merge adding new **test files** or **operational
 scripts** (`scripts/*.ts`) without an `Execution evidence:` block; dual-mode scripts need EACH
 branch exercised. Hook: `require-execution-evidence-before-merge.ts`. Override:
-`[unverified-tests]` title tag + follow-up task. Fail: open on unresolvable repo/PR or `gh`
-failure. Siblings: `/prepare-pr` §1b, `/implement-task` §7a.
+`[unverified-tests]` title tag + follow-up task. Fail: open on an unresolvable repo, or when GitHub
+answers that there is no pull request; a lookup or a file list that GitHub does not give refuses
+(below). Siblings: `/prepare-pr` §1b, `/implement-task` §7a.
+
+## A pull request GitHub did not answer about
+
+The gate asks for the pull request once more (at most 5s). If that is not answered either, the merge
+is refused, and the fire log records `crashed`. The `Execution evidence:` block and the
+`[unverified-tests]` tag cannot be read then, and the gate has no override, so the only way through is
+that GitHub answers. This holds also when the review gate has been overridden. It is an accepted
+limit: a merge needs GitHub to answer anyway. "No open pull request" is an answer, and it only warns.
+
+## A file list GitHub did not give
+
+For a PR that was found, "the list could not be read" is not "the PR adds no test". The gate asks
+for the list once more. If the second ask answers, the gate decides on that list. If it does not,
+the merge is refused, unless the body has an `Execution evidence:` block or the title has
+`[unverified-tests]`: then no list could make the gate refuse, and it allows with a warning. The
+fire log records `crashed` in both cases. The second ask gets at most 15s, and less when the hook's
+60s are running out. After a second ask, the warn-only checks are skipped once 20s have passed.
 
 ## AT-cross-reference trigger (calibration-first)
 
@@ -19,7 +37,7 @@ unchanged, deterministic BLOCKING floor): resolves the bound task's `## Acceptan
 and checks whether the `Execution evidence:` block addresses each executable AT by
 number/keyword or an explicit `[atN-deferred: mt#NNNN]` marker.
 
-Per the calibration ladder this is **LOG-ONLY**: an unaddressed AT appends a record to
+Per the calibration ladder this is **WARN-ONLY**: an unaddressed AT appends a record to
 `.minsky/execution-evidence-at-coverage-calibration.jsonl` and surfaces a WARN via
 `additionalContext` — it never emits `permissionDecision: "deny"`. Not handled yet: graduating to
 blocking (flip WARN to deny once the calibration false-positive rate is measured).
@@ -51,7 +69,7 @@ PR body would be near-certainly all-positive (a body reliably mentions its own s
 and any ≥5-char non-stopword token counts), classifying substantially everything as a location
 gap and carrying no signal.
 
-**Log-only, and it does NOT widen the scan.** A present-elsewhere AT is still counted
+**Recorded only, and it does NOT widen the scan.** A present-elsewhere AT is still counted
 unaddressed and still warned about; nothing branches on the field. Accepting these locations as
 evidence is a separate decision that this partition exists to inform, because widening carries
 a false-negative risk — an AT number named in a `### Does NOT cover` bullet is not evidence.
@@ -63,7 +81,7 @@ Mirrored on the success-criteria surface as `presentElsewhereCriteria`;
 
 - The original execution-evidence gate (test-file / script surface)
 - The AT-cross-reference addition (this doc)
-- Graduation from log-only WARN to blocking deny (not handled yet)
+- Graduation from warn-only to blocking deny (not handled yet)
 - The production-crash incident motivating both the original gate and this extension
 - `/prepare-pr` §1b, `/implement-task` §7a — the paired preventive-phase skill steps
 
@@ -97,7 +115,7 @@ behavioral by construction; a `## Success Criteria` list is mostly judgment pros
 renders with cockpit surface tokens"), with the executable ones a sharp minority. Inheriting
 the AT default would flag nearly every criterion and bury the real signal — a detector's
 unmatchable output trains readers to discount its correct output too. Under-flagging is the safe
-direction while this is log-only; the calibration log is how the pattern set widens on evidence.
+direction while this is warn-only; the calibration log is how the pattern set widens on evidence.
 
 ### What counts as addressing a criterion
 
@@ -144,7 +162,7 @@ calibration record; agreement produces nothing at all. The record carries `findi
 `notComparableCriterionCount`. The classes are separated so `/calibration-review` can rate them
 independently — their remedies differ ("run the command" versus "the output contradicts the
 criterion"), so a shared false-positive rate over both would be uninterpretable. Posture is
-unchanged: log-only, never a merge block.
+unchanged: warn-only, never a merge block.
 
 **The limit, measured.** A criterion such as `returns one hit per subcommand action` matches no
 expected-result pattern at all, so it is not classified executable and the surface reports
@@ -184,10 +202,8 @@ unmigrated.
 
 ## Task-id resolution
 
-This gate resolves its task id through the shared `merge-gate-task-resolution.ts` module, which
-prefers `tool_input.task`, falls back to the `task/mt-<id>` branch in `cwd`, and WARNS rather
-than silently allowing when neither resolves. See
-[Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
+This gate gets its target from the shared `merge-gate-task-resolution.ts` module. For the order, the
+warning and the refusal see [Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
 
 ## Blocking floor: which test files count
 
@@ -197,9 +213,9 @@ merged PRs in the prior 60 days: 23 newly in scope, of which **2** would newly h
 (PRs #2339 and #2253, both lacking the evidence block). 21 of 23 already carried it, which is why
 the widening shipped straight to blocking rather than calibration-first.
 
-## The other log-only surfaces
+## The other warn-only surfaces
 
-Five log-only calibration surfaces ride this gate. The AT and success-criteria surfaces are
+Five warn-only calibration surfaces ride this gate. The AT and success-criteria surfaces are
 described above. The other three:
 
 - **Test-first** (`MINSKY_SKIP_TEST_FIRST_EVIDENCE`): a bugfix-shaped PR MODIFYING an existing
@@ -219,6 +235,6 @@ described above. The other three:
   PRs touching a scanned root. `scripts/` is out: a one-shot script's exit is its own status code,
   supervised by nobody.
 
-  It deliberately has NO override of its own. A log-only surface has no decision to bypass, and
+  It deliberately has NO override of its own. A warning blocks nothing, but it is still shown, and
   minting another per-guard `MINSKY_*` name is what ADR-028 D3 exists to stop. The hook does
   not read `MINSKY_HOOK_OVERRIDE`, so nothing skips this surface.

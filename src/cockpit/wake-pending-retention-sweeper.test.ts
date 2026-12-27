@@ -37,6 +37,7 @@ const SQL_CAPABLE: PersistenceCapabilities = {
 const NOTHING_DELETED: WakePendingRetentionResult = {
   deletedDelivered: 0,
   deletedUndeliverable: 0,
+  deletedEndedStandstills: 0,
 };
 
 /**
@@ -86,7 +87,7 @@ function claimsSql(db: unknown): PersistenceProvider {
 class CountingUnconfiguredProvider extends UnconfiguredPersistenceProvider {
   connectionAttempts = 0;
 
-  override async getDatabaseConnection(): Promise<unknown> {
+  override async getDatabaseConnection(): Promise<never> {
     this.connectionAttempts++;
     return super.getDatabaseConnection();
   }
@@ -154,7 +155,7 @@ describe("runWakePendingRetentionTick", () => {
       getProvider: async () => claimsSql(db),
       sweep: async (passed) => {
         received = passed;
-        return { deletedDelivered: 1, deletedUndeliverable: 2 };
+        return { deletedDelivered: 1, deletedUndeliverable: 2, deletedEndedStandstills: 3 };
       },
     });
 

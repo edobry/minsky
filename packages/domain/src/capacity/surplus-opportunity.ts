@@ -13,7 +13,8 @@
  *   guidance naming the bound, or an abstention.
  * - Every pool the suggested model draws on must fit the job's incremental high-end demand.
  * - Outstanding claims by other supervisors are reserved surplus, reported apart from committed
- *   work, so two supervisors cannot both act on the same surplus.
+ *   work, so two supervisors cannot both act on the same surplus. An unreleased claim stays
+ *   reserved against a reading captured before it expired, which cannot show what it spent.
  *
  * Pure: time, claims and input are injected. Nothing here launches, messages, resets or spends.
  */
@@ -105,6 +106,7 @@ export const ABSTAIN_REASONS = [
   "benefit-unknown",
   "same-model",
   "no-applicable-pool",
+  "unlisted-pool",
   "evidence-unverified",
   "evidence-stale",
   "post-renewal",
@@ -160,6 +162,8 @@ export interface SurplusAdvice {
   readonly jobKey: string | null;
   readonly suggestedModel: string | null;
   readonly recommendation: string;
+  /** When this was assessed; advice the supervisor was told may have lapsed by then. */
+  readonly assessedAt: number;
   readonly reasons: readonly AbstainReason[];
   readonly rationale: readonly string[];
   readonly pools: readonly PoolLine[];
@@ -228,6 +232,22 @@ export function foldClaims(events: readonly SurplusEvent[]): SurplusClaim[] {
 
 const isActive = (c: SurplusClaim, now: number): boolean => !c.released && c.expiresAt > now;
 
+/** A reading captured before a claim expired cannot show what the claimed work spent. */
+const isUnseen = (c: SurplusClaim, p: Pool): boolean => !c.released && p.capturedAt < c.expiresAt;
+
+/**
+ * The newest unreleased claim of each supervisor on each job. A job claimed again after its claim
+ * expired is one draw, not two.
+ */
+function newestPerJob(claims: readonly SurplusClaim[]): SurplusClaim[] {
+  const newest = new Map<string, SurplusClaim>();
+  for (const c of claims) {
+    const key = `${c.jobKey}|${c.supervisor}`;
+    if (!c.released && c.at >= (newest.get(key)?.at ?? c.at)) newest.set(key, c);
+  }
+  return [...newest.values()];
+}
+
 function poolLine(
   p: Pool,
   input: SurplusInput,
@@ -235,8 +255,8 @@ function poolLine(
   jobKey: string,
   ctx: AssessContext
 ): PoolLine {
-  const reserved = ctx.claims
-    .filter((c) => isActive(c, ctx.now) && c.jobKey !== jobKey)
+  const reserved = newestPerJob(ctx.claims)
+    .filter((c) => (isActive(c, ctx.now) || isUnseen(c, p)) && c.jobKey !== jobKey)
     .flatMap((c) => c.pools.filter((x) => x.pool === p.id).map((x) => x.percent))
     .reduce((a, b) => a + b, 0);
   const d = input.demand[p.id];
@@ -320,6 +340,12 @@ export function assessSurplus(input: SurplusInput, ctx: AssessContext): SurplusA
           (p) => p.models.includes(ANY_MODEL) || p.models.includes(job.suggestedModel)
         );
   if (job !== null && applicable.length === 0) reasons.push("no-applicable-pool");
+  // The job says it draws on a pool the input does not offer for its model: one of the two is
+  // wrong, and that draw would go unchecked.
+  const unlisted = Object.entries(job?.incremental ?? {}).some(
+    ([id, draw]) => draw.high > 0 && !applicable.some((p) => p.id === id)
+  );
+  if (unlisted) reasons.push("unlisted-pool");
   const pools =
     job === null || jobKey === null
       ? []
@@ -392,6 +418,7 @@ export function assessSurplus(input: SurplusInput, ctx: AssessContext): SurplusA
     jobKey,
     suggestedModel: model,
     recommendation,
+    assessedAt: ctx.now,
     reasons,
     rationale,
     pools,
@@ -423,8 +450,9 @@ const latest = (xs: readonly Advised[]): Advised | undefined =>
   xs.reduce<Advised | undefined>((a, b) => (a === undefined || b.at >= a.at ? b : a), undefined);
 
 /**
- * Per supervisor and job: advice is suppressed only when its actionable content is the same and
- * its validity is no shorter than what the supervisor was told. A suggestion that lapses is
+ * Per supervisor and job: advice is suppressed only when its actionable content is the same, its
+ * validity is no shorter than what the supervisor was told, that validity has not run out, and no
+ * later no-job notice has withdrawn it. A suggestion that lapses is
  * withdrawn, including when its job is gone: advice with no job withdraws every suggestion the
  * supervisor still holds that no later no-job notice has already withdrawn.
  */
@@ -449,7 +477,15 @@ export function planAdviceDelivery(
     const shortened =
       advice.hardExpiry !== null &&
       (prior.hardExpiry === null || advice.hardExpiry < prior.hardExpiry);
-    return shortened
+    const lapsed =
+      advice.status !== "abstain" &&
+      prior.hardExpiry !== null &&
+      advice.assessedAt >= prior.hardExpiry;
+    const withdrawnSince =
+      prior.status !== "abstain" &&
+      advice.jobKey !== null &&
+      mine.some((e) => e.jobKey === null && e.at > prior.at);
+    return shortened || lapsed || withdrawnSince
       ? { deliver: true, reason: "changed" }
       : { deliver: false, reason: "identical" };
   }
@@ -510,7 +546,8 @@ export function planRelease(
   const claim = foldClaims(events).find(
     (c) => c.claimId === args.claimId && c.supervisor === args.supervisor
   );
-  if (claim === undefined || !isActive(claim, args.now)) {
+  // An expired claim can still hold surplus against an older reading, so it can be released too.
+  if (claim === undefined || claim.released) {
     return "no-active-claim-for-this-supervisor";
   }
   return { type: "released", claimId: args.claimId, supervisor: args.supervisor, at: args.now };

@@ -10,8 +10,7 @@ data. Retracting the message does not unsend it.
 
 The correct surface is **`credentials.request`**: it names a provider plus a reason and
 has no field that can carry a value. The advisory names that one surface and explicitly forbids
-`config.credentials.add` over MCP, which takes a `token` parameter — an agent calling it writes the
-secret into its own tool-call input, and the masking there is CLI-only.
+`config.credentials.add` over MCP. That command takes no key and refuses outside a terminal.
 
 ## Why the false-positive class is the design
 

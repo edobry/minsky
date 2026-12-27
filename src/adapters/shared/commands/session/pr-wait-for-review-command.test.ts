@@ -403,6 +403,22 @@ describe("formatTimeoutMessage (mt#2043 diagnostic visibility)", () => {
     expect(msg).toContain("[PENDING] <null> @ <no submittedAt>");
     expect(msg).toContain("missing-submittedAt:");
   });
+
+  test("a setup-phase timeout names the stalled lookup and does not report reviewer silence (mt#4021)", () => {
+    const msg = formatTimeoutMessage({
+      matched: false,
+      elapsedMs: 600_000,
+      pollCount: 0,
+      sinceUsed: "unresolved",
+      lastSeenReviews: [],
+      finalCheckPerformed: false,
+      reviewerCheckRunState: null,
+      setupStalledAt: "session-record",
+    });
+    expect(msg).toContain('the "session-record" lookup did not answer');
+    expect(msg).not.toContain("No matching review");
+    expect(msg).not.toContain("Final authoritative check");
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -255,11 +255,12 @@ export async function respondToAskFromChannel(askRef: string, text: string): Pro
   if (!repo) return "The ask store is unavailable right now — try again shortly.";
 
   try {
-    const { respondToAsk } = await import("../adapters/shared/commands/asks");
+    const { respondToAsk } = await import("../adapters/shared/commands/asks-respond");
     const { ask } = await respondToAsk(repo, {
       id: askRef,
       message: text,
       responder: "principal-channel",
+      answeredVia: "principal-channel",
     });
     return `Answered: ${ask.title ?? askRef}`;
   } catch (err: unknown) {

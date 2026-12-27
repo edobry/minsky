@@ -12,9 +12,13 @@
 import { hostname } from "node:os";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readBuildCommit } from "@minsky/shared/build-commit";
 
 export interface RuntimeIdentity {
-  /** Git HEAD of the checkout at process start, or null when unreadable (e.g. a container image with no `.git`). */
+  /**
+   * Git HEAD of the checkout at process start. A container has no checkout and reports the
+   * commit its image was built from (`MINSKY_BUILD_COMMIT`). Null when neither is known.
+   */
   commit: string | null;
   /** ISO8601 time the process started. */
   startedAt: string;
@@ -50,6 +54,7 @@ export function readGitHead(cwd: string): string | null {
 export function captureRuntimeIdentity(
   deps: {
     readHead?: (cwd: string) => string | null;
+    buildCommit?: () => string | null;
     uptimeSeconds?: () => number;
     now?: () => number;
     host?: () => string;
@@ -62,7 +67,7 @@ export function captureRuntimeIdentity(
   const host = deps.host ?? hostname;
   const cwd = deps.cwd ?? dirname(fileURLToPath(import.meta.url));
   return {
-    commit: readHead(cwd),
+    commit: readHead(cwd) ?? (deps.buildCommit ?? readBuildCommit)(),
     startedAt: new Date(now() - uptime() * 1000).toISOString(),
     host: host(),
   };

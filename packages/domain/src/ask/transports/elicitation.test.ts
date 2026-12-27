@@ -94,6 +94,7 @@ interface BuildArgs {
   kind: typeof KIND_DIRECTION_DECIDE | typeof KIND_CAPABILITY_ESCALATE | typeof KIND_QUALITY_REVIEW;
   options?: { label: string; value: unknown; description?: string }[];
   question?: string;
+  metadata?: Record<string, unknown>;
 }
 
 async function buildRoutedAsk(repo: FakeAskRepository, args: BuildArgs): Promise<RoutedAsk> {
@@ -104,7 +105,7 @@ async function buildRoutedAsk(repo: FakeAskRepository, args: BuildArgs): Promise
     title: "Test ask",
     question: args.question ?? "Test question",
     options: args.options,
-    metadata: {},
+    metadata: args.metadata ?? {},
   });
 
   const result = await policyFirstRoute(created, { workspaceRoot: NONEXISTENT_WORKSPACE_ROOT });
@@ -192,6 +193,29 @@ describe("dispatchToElicitation — buildPrompt", () => {
       question: "Apple or banana?",
     });
     expect(_testOnly.buildPrompt(routed)).toContain("Apple or banana?");
+  });
+
+  test("shows the stored downside to the person who decides (mt#6154)", async () => {
+    const repo = new FakeAskRepository();
+    const routed = await buildRoutedAsk(repo, {
+      kind: KIND_DIRECTION_DECIDE,
+      question: "Replace the connector's key?",
+      metadata: { downsideIfWrong: "The old key stops working and every client is locked out." },
+    });
+    const prompt = _testOnly.buildPrompt(routed);
+    expect(prompt).toContain("Replace the connector's key?");
+    expect(prompt).toContain(
+      "If yes turns out to be a mistake: The old key stops working and every client is locked out."
+    );
+  });
+
+  test("adds no downside line when the ask stores none", async () => {
+    const repo = new FakeAskRepository();
+    const routed = await buildRoutedAsk(repo, {
+      kind: KIND_DIRECTION_DECIDE,
+      question: "Pear or plum?",
+    });
+    expect(_testOnly.buildPrompt(routed)).not.toContain("turns out to be a mistake");
   });
 
   test("appends contextRefs as bullets when present", async () => {

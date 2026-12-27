@@ -10,7 +10,7 @@
  * Sibling: `src/cockpit/health-contract.test.ts` for the cockpit's own route.
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, beforeEach } from "bun:test";
 import type { SchemaStatus } from "@minsky/domain/persistence/schema-status";
 import type { PersistenceHealthStatus } from "@minsky/domain/persistence/health";
 import type { ReadinessResult } from "@minsky/domain/persistence/readiness-probe";
@@ -18,7 +18,9 @@ import type { ReadinessResult } from "@minsky/domain/persistence/readiness-probe
 // contract under test, so no fs access is needed (and the
 // custom/no-real-fs-in-tests rule stays satisfied without an exception).
 // Mirrors src/cockpit/health-contract.test.ts.
+import { setProcessStalenessDetector, StalenessDetector } from "./staleness-detector";
 import healthShapeFixtureJson from "../../contract/mcp-health-shape.json";
+import type { PriorityReading } from "@minsky/shared/process-priority";
 import {
   buildMcpHealthResponse,
   MCP_HEALTH_SERVICE,
@@ -59,6 +61,14 @@ function typeOf(value: unknown): string {
 
 const NOW = "2026-08-22T00:58:00.000Z";
 
+const priorityOf = (commandPriority: number): PriorityReading => ({
+  state: commandPriority < 31 ? "low" : "normal",
+  ownPriority: commandPriority,
+  commandPriority,
+  normalPriority: 31,
+  checkedAt: NOW,
+});
+
 const CONNECTED: PersistenceHealthStatus = { healthy: true, mode: "connected" };
 const UNCONFIGURED: PersistenceHealthStatus = { healthy: true, mode: "unconfigured" };
 /** The `unavailable` assessment's own reason, asserted in more than one place. */
@@ -69,6 +79,10 @@ const UNAVAILABLE: PersistenceHealthStatus = {
   mode: "unavailable",
   reason: UNAVAILABLE_REASON,
 };
+
+// The builder reads the running server's detector by default, and another test
+// file in this process may have constructed a server.
+beforeEach(() => setProcessStalenessDetector(null));
 
 describe("MCP /health golden contract (mt#4322)", () => {
   test("every contract field is present, with the declared type", () => {
@@ -303,7 +317,9 @@ describe("db / dbCheck — the machine-readable rendering (mt#4479)", () => {
       RETRY_COUNTERS,
       IDENTITY,
       [{ site: "knowledge-scheduler", state: "failed", reason: "x" }],
-      SCHEMA_CURRENT
+      SCHEMA_CURRENT,
+      { waitsFor: "request", checkIntervalSeconds: 60, secondsSinceCheck: null },
+      priorityOf(31)
     ).body as unknown as Record<string, unknown>;
 
     for (const [field, declaredType] of Object.entries(contract.conditionalFields)) {
@@ -324,7 +340,9 @@ describe("db / dbCheck — the machine-readable rendering (mt#4479)", () => {
       RETRY_COUNTERS,
       IDENTITY,
       [{ site: "knowledge-scheduler", state: "failed", reason: "x" }],
-      SCHEMA_CURRENT
+      SCHEMA_CURRENT,
+      { waitsFor: "request", checkIntervalSeconds: 60, secondsSinceCheck: null },
+      priorityOf(31)
     ).body as unknown as Record<string, unknown>;
     const expected = [
       ...Object.keys(contract.fields),
@@ -487,5 +505,70 @@ describe("MCP /health schema status (mt#5388)", () => {
 
   test("a caller that supplies no status gets no field", () => {
     expect("schema" in (withSchema().body as unknown as Record<string, unknown>)).toBe(false);
+  });
+});
+
+describe("the restart wait on /health (mt#5830)", () => {
+  test("a supplied wait is rendered as it is", () => {
+    const wait = { waitsFor: "request", checkIntervalSeconds: 60, secondsSinceCheck: 4 } as const;
+    const { body } = buildMcpHealthResponse(
+      { mode: "unconfigured", healthy: true },
+      "2026-12-22T00:00:00.000Z",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      wait
+    );
+    expect(body.restartWait).toEqual(wait);
+  });
+
+  test("the route, which passes none, gets the running server's", () => {
+    const build = () =>
+      buildMcpHealthResponse({ mode: "unconfigured", healthy: true }, "2026-12-22T00:00:00.000Z")
+        .body;
+    expect(build()).not.toHaveProperty("restartWait");
+
+    setProcessStalenessDetector(new StalenessDetector("/fake/path", () => "abc123\n"));
+    expect(build().restartWait).toEqual({
+      waitsFor: "request",
+      checkIntervalSeconds: 60,
+      secondsSinceCheck: null,
+    });
+    setProcessStalenessDetector(null);
+  });
+});
+
+describe("the priority on /health (mt#5965)", () => {
+  const build = (priority?: PriorityReading) =>
+    buildMcpHealthResponse(
+      CONNECTED,
+      NOW,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      priority
+    );
+
+  test("the state of 2026-12-22 14:20 is visible, with a sentence that says what it means", () => {
+    const { body } = build(priorityOf(20));
+    expect(body.priority).toMatchObject({ state: "low", commandPriority: 20 });
+    expect(body.priority?.hint).toContain("priority 20");
+  });
+
+  test("a low priority changes neither the status code, `status` nor `ready`", () => {
+    const low = build(priorityOf(20));
+    const none = build();
+    expect(low.statusCode).toBe(none.statusCode);
+    expect(low.body.status).toBe(none.body.status);
+    expect(low.body.ready).toBe(none.body.ready);
+  });
+
+  test("an unknown priority is no field, and not a normal one", () => {
+    expect(build().body).not.toHaveProperty("priority");
   });
 });

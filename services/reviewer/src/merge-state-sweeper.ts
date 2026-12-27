@@ -132,6 +132,7 @@
  */
 
 import type { ReviewerConfig } from "./config";
+import { workspaceCleanupParam } from "./at-merge-sync";
 import { parsePositiveIntEnv } from "./config";
 import { createOctokit } from "./github-client";
 import { githubAuthHealth } from "./auth-health";
@@ -140,6 +141,7 @@ import type { Octokit } from "@octokit/rest";
 import { log } from "./logger";
 import type { SessionProviderInterface, SessionRecord } from "@minsky/domain/session";
 import type { TaskServiceInterface } from "@minsky/domain/tasks";
+import type { BasePersistenceProvider } from "@minsky/domain/persistence/types";
 import { parseGitHubRemoteUrl } from "./sweeper-repo-targets";
 
 // ---------------------------------------------------------------------------
@@ -263,6 +265,7 @@ export interface MergeStateSweepResult {
 export interface MergeStateSweeperDeps {
   sessionProvider: SessionProviderInterface;
   taskService: TaskServiceInterface;
+  persistenceProvider?: BasePersistenceProvider;
   /**
    * Test seam for applyPostMergeStateSync. When provided, replaces the real
    * domain-import call. Allows unit tests to verify sync is triggered with the
@@ -273,7 +276,10 @@ export interface MergeStateSweeperDeps {
     mergeSha?: string;
     mergedAt?: string;
     trigger: string;
+    cleanupSession?: boolean;
   }) => Promise<void>;
+  /** Test seam for the environment. Defaults to `process.env`. */
+  env?: Record<string, string | undefined>;
 }
 
 // ---------------------------------------------------------------------------
@@ -417,6 +423,7 @@ export async function runMergeStateSweep(
             mergeSha: livePr.merge_commit_sha ?? undefined,
             mergedAt: livePr.merged_at ?? undefined,
             trigger: "sweeper",
+            ...workspaceCleanupParam(deps.env),
           };
           if (deps.applySyncFn) {
             await deps.applySyncFn(syncParams);
@@ -427,6 +434,7 @@ export async function runMergeStateSweep(
             await applyPostMergeStateSync(syncParams, {
               sessionDB: deps.sessionProvider,
               taskService: deps.taskService,
+              persistenceProvider: deps.persistenceProvider,
             });
           }
 

@@ -4,13 +4,15 @@
  * Identifies and removes stale/orphaned sessions via `deriveSessionLiveness`.
  * Completes the session lifecycle: create → track → clean.
  */
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import type { SessionProviderInterface, SessionRecord, SessionLiveness } from "./types";
 import { deriveSessionLiveness, SessionStatus } from "./types";
 import { getSessionsDir } from "@minsky/shared/paths";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors";
 import type { GitServiceInterface } from "../git/types";
+import { DELETING_SUFFIX } from "../utils/directory-jobs";
+import { isManagedPath } from "../utils/managed-workspace-path";
 
 export interface CleanupCandidate {
   session: SessionRecord;
@@ -57,29 +59,63 @@ function sessionDirExists(sessionId: string): boolean {
   return existsSync(dir);
 }
 
-/**
- * Check whether the session's local workspace has uncommitted changes.
- * Returns false (safe to delete) if the directory doesn't exist.
- * Returns true (has changes, skip) if git status output is non-empty.
- */
-export async function sessionHasUncommittedChanges(
-  sessionId: string,
-  gitService?: GitServiceInterface
-): Promise<boolean> {
-  if (!gitService) return false;
+/** How long the check waits for git before it gives up and reports a failure. */
+const STATUS_TIMEOUT_MS = 30_000;
 
-  const dir = `${getSessionsDir()}/${sessionId}`;
-  if (!existsSync(dir)) return false;
+/**
+ * The answer of the check before a workspace is deleted. `deletable` is true
+ * only when there is nothing on disk or git reports nothing unsaved.
+ */
+export type WorkspaceDeletionCheck = { deletable: true } | { deletable: false; reason: string };
+
+/**
+ * Check a workspace folder for unsaved changes (mt#6040).
+ *
+ * Anything that stops the check from getting an answer (no git service, an
+ * unreadable folder, damaged or missing git data, a timeout) means "not
+ * deletable", with the reason.
+ *
+ * Not looked at: commits that exist only in this clone, stashes, and files git
+ * ignores.
+ */
+export async function checkWorkspaceForUnsavedChanges(
+  dir: string,
+  gitService: Pick<GitServiceInterface, "execInRepository"> | undefined,
+  timeoutMs: number = STATUS_TIMEOUT_MS
+): Promise<WorkspaceDeletionCheck> {
+  const failed = (why: string): WorkspaceDeletionCheck => ({
+    deletable: false,
+    reason: `uncommitted-changes-check-failed: ${why}`,
+  });
 
   try {
-    const output = await gitService.execInRepository(dir, "status --porcelain");
-    return output.trim().length > 0;
+    // An empty folder holds nothing to lose.
+    if (readdirSync(dir).length === 0) return { deletable: true };
   } catch (error) {
-    // If we can't determine status (e.g., not a git repo), assume safe
-    log.debug(
-      `Could not check git status for session '${sessionId}': ${getLoggableErrorSummary(error)}`
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { deletable: true };
+    return failed(getLoggableErrorSummary(error));
+  }
+
+  if (!gitService) return failed("no git service available");
+
+  try {
+    // `--git-dir`: without it git searches the parent folders when the
+    // workspace's own git data is gone, and answers for another repository.
+    // `2>&1`: git exits 0 when it cannot open a folder and only warns, so the
+    // warnings have to be part of what is judged.
+    const output = await gitService.execInRepository(
+      dir,
+      "git --no-optional-locks --git-dir=.git --work-tree=. status --porcelain " +
+        "--untracked-files=normal --ignore-submodules=none 2>&1",
+      { timeoutMs }
     );
-    return false;
+    const lines = output.split("\n").filter((line) => line.trim().length > 0);
+    if (lines.length === 0) return { deletable: true };
+    const warning = lines.find((line) => line.startsWith("warning:"));
+    if (warning) return failed(warning);
+    return { deletable: false, reason: "uncommitted-changes" };
+  } catch (error) {
+    return failed(getLoggableErrorSummary(error));
   }
 }
 
@@ -179,21 +215,28 @@ const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{
  * that are not directories are skipped. Entries whose names are not valid UUID
  * session IDs (matching SESSION_ID_RE) are skipped — this prevents accidental
  * deletion of non-session subdirectories that happen to exist under the sessions
- * root. Entries that correspond to an existing DB session record are skipped.
+ * root. Entries that correspond to an existing DB session record are skipped,
+ * except what an interrupted delete left behind (`<uuid>.deleting`): that is
+ * considered only for ordinary workspaces. Protected entries are reported separately.
  *
  * Returns an empty array if getSessionsDir() does not exist or cannot be read.
  */
 export async function identifyFilesystemOrphanDirs(
-  sessionProvider: SessionProviderInterface
+  sessionProvider: SessionProviderInterface,
+  paths: {
+    entries?(dir: string): string[];
+    onProtected?(id: string): void;
+    isDirectory?(path: string): boolean;
+    isManaged(path: string, id: string): boolean;
+  } = {
+    isManaged: isManagedPath,
+  }
 ): Promise<FilesystemOrphanDir[]> {
   const sessionsDir = getSessionsDir();
-  if (!existsSync(sessionsDir)) {
-    return [];
-  }
 
   let entries: string[];
   try {
-    entries = readdirSync(sessionsDir);
+    entries = (paths.entries ?? readdirSync)(sessionsDir);
   } catch (err) {
     log.debug(
       `identifyFilesystemOrphanDirs: could not read sessions dir ${sessionsDir}: ${getLoggableErrorSummary(err)}`
@@ -210,22 +253,26 @@ export async function identifyFilesystemOrphanDirs(
     // Skip entries that are not valid UUID session IDs to avoid accidentally
     // treating non-session subdirectories (e.g. ".gitkeep", tool-created dirs)
     // as deletable orphans.
-    if (!SESSION_ID_RE.test(entry)) continue;
+    const isRemains = entry.endsWith(DELETING_SUFFIX);
+    const sessionId = isRemains ? entry.slice(0, -DELETING_SUFFIX.length) : entry;
+    if (!SESSION_ID_RE.test(sessionId)) continue;
 
+    if (!isRemains && knownIds.has(sessionId)) continue;
     const dirPath = `${sessionsDir}/${entry}`;
-    // Only consider directories (skip files like .gitkeep, etc.)
+    // Never follow links or offer a privately owned allocation as an orphan.
+    if (paths.isManaged(dirPath, sessionId)) {
+      paths.onProtected?.(sessionId);
+      continue;
+    }
     let isDir: boolean;
     try {
-      isDir = statSync(dirPath).isDirectory();
+      isDir = paths.isDirectory?.(dirPath) ?? lstatSync(dirPath).isDirectory();
     } catch {
       continue;
     }
     if (!isDir) continue;
 
-    // If the DB has a record for this sessionId, it is not a filesystem orphan.
-    if (knownIds.has(entry)) continue;
-
-    orphans.push({ sessionId: entry, dirPath });
+    orphans.push({ sessionId, dirPath });
   }
 
   return orphans;

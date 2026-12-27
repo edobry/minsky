@@ -9,7 +9,7 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 - [**Main README**](../README.md) — project overview, installation, and basic usage
 - [**CONTRIBUTING.md**](../CONTRIBUTING.md) — TypeScript dev setup, testing, and the project record stack
 - [**CLAUDE.md**](../CLAUDE.md) — instructions for AI agents working in this codebase
-- [**Bun Optimization Setup**](./bun-optimization-setup.md) — disk space optimization (60-90% savings)
+- [**Disk space of `node_modules`**](./bun-optimization-setup.md) — how Bun shares packages between workspaces, and why the defaults stay
 
 ## Core Concepts
 
@@ -30,6 +30,8 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 - [**Multi-Backend User Guide**](./multi-backend-user-guide.md) — Complete guide to the multi-backend task system
 - [**Multi-Backend Quick Reference**](./multi-backend-quick-reference.md) — Command reference and cheat sheet
 - [**Tasks Dependencies**](./tasks-dependencies.md) — Task dependency model and CLI
+- [**Main Goals That Stand Still**](./standing-goals.md) — The mark that makes a task a chat's main goal, and the check whether it moves (`tasks main-goal`)
+- [**Direction Lists**](./direction-lines.md) — The list of what the principal wants in an area, and the lines of it that the task commands show an agent (`tasks direction`)
 - [**Standing Pointings**](./standing-pointings.md) — Saved-query pointings and the capped, unordered candidate set (`tasks pointings`)
 - [**Computed Autonomy Class**](./autonomy-class.md) — principal-gated / pull-only / contained, computed never stored; the consumer-side default-deny in `tasks_available`
 
@@ -43,12 +45,15 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 ### Git Workflows
 
 - [**PR Workflow**](./pr-workflow.md) — Pull request preparation and approval workflows
+- [**The check before a merge**](./merge-check.md) — why a merge was refused, what to do, and how to switch the check off
 
 ### Configuration
 
 - [**Configuration Guide**](./configuration-guide.md) — Configuration overview
+- [**Short Always-Loaded Text**](./short-always-loaded-text.md) — The `compile.shortText` setting: how to switch it on and back
 - [**Configuration Validation Guide**](./configuration-validation-guide.md) — Validation patterns
 - [**Repository Configuration**](./repository-configuration.md) — Repository backend configuration
+- [**Packs**](./packs.md) — The provisional `packs` setting and the table of what Minsky ships into a project
 - [**GitHub App Bot Setup**](./github-app-bot-setup.md) — Configure GitHub App bot identity (`minsky-ai[bot]`) for automated PR reviews
 - [**GitHub Issues Backend Guide**](./github-issues-backend-guide.md) — GitHub Issues task backend setup
 
@@ -126,6 +131,17 @@ minsky init --backend minsky --disable json-parsing,git-safety
 
 Optional rules stay installed until you remove them, so a project nobody reviews keeps the full
 set. `minsky rules config` shows what is currently selected.
+
+### Which files to commit
+
+The sources under `.minsky/` (the config, the rules, the skills) are the project's own and are
+committed. The files Minsky generates from them for your harness (in `.claude/rules/`,
+`.claude/skills/`, `.cursor/rules/` and the like) are not: `minsky init` writes one marked block
+into `.gitignore` that names each of them, and they are regenerated on each machine with
+`minsky compile` (after editing a source, after a pull) or `minsky setup` (after a fresh clone).
+A file you wrote yourself in one of those folders is yours and is not ignored.
+`.minsky/config.local.yaml` holds one machine's settings and is not meant to be committed. Both
+commands print the lists; the project README has the details under "What to commit".
 
 ### Backend Types
 

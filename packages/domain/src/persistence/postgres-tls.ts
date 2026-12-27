@@ -3,7 +3,8 @@
  * Parse the URL once so the driver receives explicit identity, credentials and
  * trust material. The driver's sslmode string alone cannot convey these.
  * Loopback connects by address and verifies the localhost DNS certificate.
- * TLS connections must omit the plaintext socket factory (mt#3603).
+ * TLS connections carry the bounded socket factory too; postgres-js wraps the
+ * socket it returns, so the checks configured here are the ones applied (mt#3603).
  */
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -75,6 +76,14 @@ function selectedPasswordFor(connectionString: string): string | undefined {
 /** Test seam: forget registered passwords. */
 export function resetSelectedPasswordsForTests(): void {
   selectedPasswords = new Map();
+}
+
+/** Use another login's certificate directory for one connection, not the process's own. */
+export function tlsDirectoryDeps(dir: string | undefined): PostgresTlsDeps | undefined {
+  if (dir === undefined) return undefined;
+  const env: Record<string, string | undefined> = Object.assign({}, process.env);
+  env[POSTGRES_TLS_DIR_ENV] = dir;
+  return { env };
 }
 
 const defaultIsDirectory = (path: string): boolean => {

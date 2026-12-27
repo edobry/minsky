@@ -22,6 +22,9 @@ APPROVE, so don't fire one speculatively).
    `mcp__minsky__forge_check_runs_list` or `mcp__minsky__forge_ci_run_list branch:<branch>`.
    Confirm the SHA you're investigating is truly the current HEAD (a stale mental model of "the
    latest push" is a common self-inflicted error mid-iteration).
+   `forge_check_runs_list` also lists a workflow run that is waiting but has no job yet, as
+   `<workflow> (workflow run)` and in `pendingWorkflowRuns`. Such a run was dispatched, so it is
+   not this class.
 2. **Check `mergeable_state` before concluding "webhook miss."** `dirty` (real conflict) or
    `behind`/`unknown` means GitHub cannot form the PR's merge ref and therefore never dispatches
    `pull_request`-triggered workflows at all — this looks identical to a webhook miss (zero
@@ -41,11 +44,13 @@ around.
 
 - **Workflow-file trigger misconfiguration** (`paths`/`paths-ignore` filter excluding the changed
   files, wrong `branches:` filter, a `concurrency` group silently absorbing the run). Check the
-  workflow file's `on:` block directly. For this repo's `ci.yml` and `bundle-boot-smoke.yml`,
-  neither has a `paths:` filter and neither has a `concurrency:` group, so a path-filter miss or a
-  same-group cancellation are ruled out as explanations here (a genuine `cancel-in-progress`
-  cancellation would also still leave a `cancelled` `check_run` record — it would NOT produce zero
-  records, which is a useful tell: **zero runs is a different symptom from a cancelled run**).
+  workflow file's `on:` block directly. This repo's `ci.yml` and `bundle-boot-smoke.yml` have no
+  `paths:` filter. Both have a `concurrency:` group, which explains two cases that are not this
+  class. On a PR, a newer push cancels the running workflow. That run stays in the run list as
+  `cancelled`, and the new HEAD gets its own. On `main`, a run that still waits is replaced by the
+  next push before any of its jobs start, so that commit has **zero** `check_runs` although nothing
+  went wrong (see [ci-workflows.md](./ci-workflows.md) §Runs on `main`). For both, look for the
+  `cancelled` run with `mcp__minsky__forge_ci_run_list`: a missed event leaves no run at all.
 - **A genuine GitHub-side incident.** Check https://www.githubstatus.com/ — but query the actual
   incident **history/API**, not just the current homepage banner (the banner only reflects status
   _now_, not status at the time you're investigating). Compare the incident's start and end times with the affected commit's push time, and check which
@@ -161,9 +166,8 @@ created). It does NOT cover:
   just one) is consistent with a genuine dispatch miss, not a single misconfigured workflow.
 - Neither `ci.yml` nor `bundle-boot-smoke.yml` has a `paths:` filter, so no commit — including an
   empty commit or one touching only `src/cockpit/web/pages/` files — can be excluded by path.
-- No `concurrency:` group exists on `ci.yml` or `bundle-boot-smoke.yml`, so a cancellation-based
-  explanation is ruled out (and would in any case leave a `cancelled` run record, not zero
-  records).
+- Both workflows have a `concurrency:` group (§2). A run that it cancelled or replaced stays in the
+  run list as `cancelled`, so no run at all for the commit rules that explanation out.
 - GitHub's incident history for the push window: no overlapping incident covering Actions rules
   out a GitHub-side outage.
 - Push shape: normal fast-forward pushes (not force-pushed), with any empty-commit wake being a

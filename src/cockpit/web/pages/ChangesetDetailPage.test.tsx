@@ -565,4 +565,52 @@ describe("ChangesetDetailPage — needs-you strip and CI (mt#3097)", () => {
       expect(screen.getByText("3/3")).toBeDefined();
     });
   });
+
+  test("names an unfinished workflow run and does not offer the merge (mt#5852)", async () => {
+    const waiting: ChangesetDetailPayload = {
+      ...FOUND_PAYLOAD,
+      pr: { ...FOUND_PAYLOAD.pr, approved: true },
+      checks: {
+        allPassed: false,
+        total: 16,
+        passed: 15,
+        failed: 0,
+        pending: 1,
+        checks: [],
+        unfinishedRuns: [
+          { name: "Docker Build Smoke", status: "waiting", url: "https://example.test/runs/2" },
+        ],
+      },
+    };
+    mockChangesetFetch("1234", { status: 200, body: waiting });
+    renderChangesetPage("1234");
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "Docker Build Smoke (workflow run)" })).toBeDefined();
+    });
+    expect(screen.getByText(/unfinished: Docker Build Smoke/)).toBeDefined();
+    expect(screen.queryByText("Awaiting your merge")).toBeNull();
+  });
+
+  test("says CI is not confirmed when something could not be read (mt#5852)", async () => {
+    const unread: ChangesetDetailPayload = {
+      ...FOUND_PAYLOAD,
+      pr: { ...FOUND_PAYLOAD.pr, approved: true },
+      checks: {
+        allPassed: false,
+        total: 3,
+        passed: 3,
+        failed: 0,
+        pending: 0,
+        checks: [],
+        notConfirmed: "Could not read the workflow runs of this commit: Forbidden",
+      },
+    };
+    mockChangesetFetch("1234", { status: 200, body: unread });
+    renderChangesetPage("1234");
+    await waitFor(() => {
+      expect(screen.getByText(/^CI not confirmed — Could not read/)).toBeDefined();
+    });
+    expect(screen.getByText("CI state unknown")).toBeDefined();
+    expect(screen.getByText("Approved — CI not confirmed")).toBeDefined();
+  });
 });

@@ -39,6 +39,23 @@ describe("exclusive Reviewer enrollment", () => {
     });
   }
 
+  test("routing by author needs the Claude side on a plan as well, never on a key", () => {
+    const routed = {
+      ...env,
+      [REVIEWER_CALLTIME_ENV_VAR_NAMES.ROUTE_BY_AUTHOR]: "true",
+      REVIEWER_ANTHROPIC_AUTH: "subscription",
+    };
+    expect(exclusiveSubscription(routed)).toBe(true);
+    for (const wrong of [
+      { REVIEWER_ANTHROPIC_AUTH: undefined },
+      { REVIEWER_ANTHROPIC_AUTH: "api-key" },
+      { ANTHROPIC_API_KEY: "forbidden" },
+      { ANTHROPIC_AUTH_TOKEN: "forbidden" },
+      { [REVIEWER_CALLTIME_ENV_VAR_NAMES.ROUTE_BY_AUTHOR]: "yes" },
+    ])
+      expect(() => exclusiveSubscription({ ...routed, ...wrong })).toThrow();
+  });
+
   test("accepts a renewable plan grant even when its access token needs refreshing", () => {
     const grant = {
       hostId: "host",

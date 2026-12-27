@@ -1,0 +1,341 @@
+/**
+ * The behavior files of this repository, read from disk: every pointer resolves,
+ * each file says what today's unit in `rule-bundles.ts` says, and an exported copy
+ * is valid in the open format.
+ *
+ * The structural checks are the list under "Structural validity" in the format's
+ * specification, read at commit 1866cffb530c93412719b7d3e243612a11bedf97:
+ * https://github.com/braintrustdata/agentbehavior/blob/1866cffb530c93412719b7d3e243612a11bedf97/docs/specification.mdx
+ * Its first check wants the folder `.agents/behaviors/`, which git ignores here.
+ * The export is therefore written into a temporary folder that is removed afterwards.
+ */
+
+/* eslint-disable custom/no-real-fs-in-tests -- the subject is whether each pointer resolves against the files of this repository, and what an export leaves on disk */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { basename, dirname, join, resolve } from "path";
+import {
+  BEHAVIORS_EXPORT_DIR,
+  BEHAVIORS_SOURCE_DIR,
+  BEHAVIOR_FILE_NAME,
+  allPartsFound,
+  behaviorExportFiles,
+  loadBehaviors,
+  resolveBehavior,
+  structuralProblems,
+  type Behavior,
+  type CheckPointer,
+} from "@minsky/domain/rules/behaviors";
+import { getEnforcement } from "@minsky/domain/rules/enforcement-mapping";
+import { dispatcherTable } from "@minsky/domain/rules/guard-tables";
+import { RULE_BUNDLES, type RuleBundle } from "@minsky/domain/rules/rule-bundles";
+import { GUARD_REGISTRY } from "../../../.minsky/hooks/registry";
+import { scanCommandIds } from "../../utils/test-utils/command-source-scan";
+import { projectFiles } from "./project-files";
+import { renderList, renderStatus } from "./render";
+import { behaviorsReport } from "./report";
+
+const REPO_ROOT = resolve(import.meta.dir, "../../..");
+const HOOK_BEHAVIOR = "edit-canonical-source";
+/** The type the rule-to-check list gives a Claude Code hook. */
+const CLAUDE_HOOK_TYPE = "claude-code-hook" as const;
+const LIST = "list";
+const STATUS = "status";
+const repo = projectFiles(REPO_ROOT);
+const behaviors = loadBehaviors(repo);
+const bundles: readonly RuleBundle[] = RULE_BUNDLES;
+/** The behavior files this repository holds. A new file is added here by hand. */
+const EIGHT = [
+  "preserve-active-tests",
+  "edit-canonical-source",
+  "batch-owner-lookups",
+  "edit-only-in-workspace",
+  "never-print-secrets",
+  "never-guess-workspace-paths",
+  "log-errors-with-cause",
+  "no-task-ids-in-docs",
+] as const;
+
+function behaviorNamed(name: string): Behavior {
+  const behavior = behaviors.find((candidate) => candidate.name === name);
+  if (!behavior) throw new Error(`no behavior file for "${name}" under ${BEHAVIORS_SOURCE_DIR}`);
+  return behavior;
+}
+
+const stem = (file: string) => basename(file).replace(/\.[a-z]+$/, "");
+
+/** How the entry of the rule-to-check list reads for a check pointer of each kind. */
+function listedAs(check: CheckPointer): { kind: string; file: string } | null {
+  const mechanisms = getEnforcement(check.entry)?.mechanisms ?? [];
+  if (check.kind === "eslint") {
+    const [lint] = mechanisms;
+    return lint?.type === "eslint"
+      ? { kind: check.kind, file: `${lint.eslintRuleId.replace("custom/", "")}.js` }
+      : null;
+  }
+  if (check.kind === "claude-hook") {
+    const hook = mechanisms.find((m) => m.type === CLAUDE_HOOK_TYPE && !m.dispatcherGuard);
+    return hook ? { kind: check.kind, file: basename(hook.configPath ?? "") } : null;
+  }
+  if (check.kind === "dispatched-guard") {
+    // The entry names the guard, and the guard's source file carries that name.
+    const guard = mechanisms.find((m) => m.type === CLAUDE_HOOK_TYPE && m.dispatcherGuard);
+    return guard?.type === CLAUDE_HOOK_TYPE
+      ? { kind: check.kind, file: `${guard.dispatcherGuard}.ts` }
+      : null;
+  }
+  // The entry names the pipeline; the pipeline imports the file that holds the step.
+  const step = mechanisms.find((m) => m.type === "git-hook" && m.pipelineStep);
+  const pipeline = repo.read(step?.configPath ?? "") ?? "";
+  return step && pipeline.includes(`"./${stem(check.file)}"`)
+    ? { kind: check.kind, file: basename(check.file) }
+    : null;
+}
+
+describe("the behavior files of this repository", () => {
+  test("are eight: the three units of rule-bundles.ts and five more", () => {
+    expect(behaviors.map((behavior) => behavior.name)).toEqual([...EIGHT].sort());
+    for (const bundle of bundles) expect(EIGHT).toContain(bundle.id);
+  });
+
+  test("between them use every kind of check the loader knows", () => {
+    const kinds = new Set(behaviors.flatMap((behavior) => behavior.checks.map((c) => c.kind)));
+    expect([...kinds].sort()).toEqual([
+      "claude-hook",
+      "dispatched-guard",
+      "eslint",
+      "pre-commit-step",
+    ]);
+  });
+
+  for (const name of EIGHT) {
+    describe(name, () => {
+      const behavior = behaviorNamed(name);
+      const bundle = bundles.find((candidate) => candidate.id === name);
+      const status = resolveBehavior(behavior, repo);
+
+      test("each rule file exists and holds the quoted sentence exactly once", () => {
+        expect(status.guidance.filter((part) => !part.found)).toEqual([]);
+        expect(behavior.guidance.some((pointer) => pointer.kind === "rule")).toBe(true);
+      });
+
+      test("each check file exists", () => {
+        expect(status.checks.filter((part) => !part.found)).toEqual([]);
+        expect(behavior.checks.length).toBeGreaterThan(0);
+      });
+
+      test("each test file exists and names a check of this behavior", () => {
+        expect(status.tests.filter((part) => !part.found)).toEqual([]);
+        expect(behavior.tests.length).toBeGreaterThan(0);
+        const checks = behavior.checks.map((check) => stem(check.file));
+        for (const file of behavior.tests) {
+          const text = repo.read(file) ?? "";
+          expect({ file, namesACheck: checks.some((check) => text.includes(check)) }).toEqual({
+            file,
+            namesACheck: true,
+          });
+        }
+      });
+
+      test("each check is the entry of that id in the rule-to-check list", () => {
+        for (const check of behavior.checks) {
+          expect({ entry: check.entry, ...listedAs(check) }).toEqual({
+            entry: check.entry,
+            kind: check.kind,
+            file: basename(check.file),
+          });
+        }
+      });
+
+      test("carries what its unit in rule-bundles.ts carries, if it has one", () => {
+        if (!bundle) {
+          // The five later behaviors have no unit; the test above ties them to the list.
+          expect(bundles.map((candidate) => candidate.id)).not.toContain(name);
+          return;
+        }
+        const rules = behavior.guidance.filter((pointer) => pointer.kind === "rule");
+        const skills = behavior.guidance.filter((pointer) => pointer.kind === "skill");
+        expect(rules.map((pointer) => pointer.name)).toEqual([...bundle.rules]);
+        expect(skills.map((pointer) => pointer.name)).toEqual(bundle.skill ? [bundle.skill] : []);
+        expect(
+          behavior.checks.map((check) => ({ entry: check.entry, fileKinds: check.fileKinds }))
+        ).toEqual(
+          bundle.checks.map((check) => ({
+            entry: check.entry,
+            fileKinds: check.fileKinds ? [...check.fileKinds] : undefined,
+          }))
+        );
+      });
+
+      test("says in one coverage line that its check covers less than its sentence", () => {
+        expect(behavior.coverage).toMatch(/^partial: .+ does not see .+/);
+      });
+    });
+  }
+});
+
+describe("an exported copy", () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "minsky-behaviors-export-"));
+    for (const file of behaviorExportFiles(behaviors)) {
+      mkdirSync(dirname(join(root, file.path)), { recursive: true });
+      writeFileSync(join(root, file.path), file.content);
+    }
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test("passes every structural check of the format under .agents/behaviors/", () => {
+    const exported = projectFiles(root);
+    expect(exported.listFolders(BEHAVIORS_EXPORT_DIR).sort()).toEqual([...EIGHT].sort());
+    for (const name of EIGHT) {
+      const problems = structuralProblems(exported, `${BEHAVIORS_EXPORT_DIR}/${name}`);
+      expect({ behavior: name, problems }).toEqual({ behavior: name, problems: [] });
+    }
+    expect(loadBehaviors(exported, BEHAVIORS_EXPORT_DIR)).toHaveLength(EIGHT.length);
+  });
+
+  test("is the source text unchanged, and the source fails only the folder check", () => {
+    const exported = projectFiles(root);
+    for (const name of EIGHT) {
+      const file = `${name}/${BEHAVIOR_FILE_NAME}`;
+      expect(exported.read(`${BEHAVIORS_EXPORT_DIR}/${file}`)).toBe(
+        repo.read(`${BEHAVIORS_SOURCE_DIR}/${file}`)
+      );
+      expect(structuralProblems(repo, `${BEHAVIORS_SOURCE_DIR}/${name}`)).toEqual(["location"]);
+    }
+  });
+});
+
+describe("the behaviors command", () => {
+  const statuses = behaviors.map((behavior) => resolveBehavior(behavior, repo));
+
+  test("status prints eight behaviors with all three parts found", () => {
+    const text = renderStatus(statuses);
+    expect(statuses).toHaveLength(8);
+    for (const name of EIGHT) {
+      expect(text).toContain(`${name}: guidance found, check found, tests found`);
+    }
+    expect(statuses.every(allPartsFound)).toBe(true);
+  });
+
+  const checksOf = (name: string) =>
+    statuses
+      .find((candidate) => candidate.name === name)
+      ?.checks.map(({ label, claude, codex, preCommit }) => ({ label, claude, codex, preCommit }));
+
+  test("status finds both guards of the dispatcher registered for Claude and not listed for Codex", () => {
+    // The Codex hook list of this repository does not hold the dispatcher.
+    expect(checksOf("never-print-secrets")).toEqual([
+      {
+        label: "dispatched-guard secret-print-guard",
+        claude: "registered",
+        codex: "not listed",
+        preCommit: null,
+      },
+    ]);
+    expect(checksOf("never-guess-workspace-paths")).toEqual([
+      {
+        label: "dispatched-guard guessed-workspace-path-guard",
+        claude: "registered",
+        codex: "not listed",
+        preCommit: null,
+      },
+    ]);
+  });
+
+  test("status finds the pre-commit step registered in the pipeline, and prints it so", () => {
+    expect(checksOf("no-task-ids-in-docs")).toEqual([
+      {
+        label: "pre-commit-step doc-task-id-check",
+        claude: null,
+        codex: "not listed",
+        preCommit: "registered",
+      },
+    ]);
+    expect(renderStatus(statuses)).toContain("pre-commit: registered");
+  });
+
+  test("the dispatcher's table is read as the dispatcher holds it", () => {
+    // The table is read as text. Compared here with the table itself, imported:
+    // a guard the text reading missed would be called not registered.
+    const held = GUARD_REGISTRY.map(({ name, event }) => `${event} ${name}`).sort();
+    for (const hooksDir of [".minsky/hooks", ".claude/hooks", ".codex/hooks"]) {
+      const read = dispatcherTable((file) => repo.read(file), hooksDir) ?? [];
+      expect({ hooksDir, table: read.map(({ name, event }) => `${event} ${name}`).sort() }).toEqual(
+        { hooksDir, table: held }
+      );
+    }
+    expect(held.length).toBeGreaterThan(10);
+  });
+
+  test("status says for Codex only listed or not listed", () => {
+    const text = renderStatus(statuses);
+    expect(statuses.flatMap((status) => status.checks.map((check) => check.codex)).sort()).toEqual(
+      expect.arrayContaining(["not listed"])
+    );
+    expect(text).toMatch(/codex: (listed|not listed)/);
+    // "active" alone would match the name preserve-active-tests.
+    expect(text).not.toMatch(/in force|enforced|is active|\bruns? (in|on)\b/i);
+  });
+
+  test("status names the part that is not found", () => {
+    const [first] = statuses;
+    if (!first) throw new Error("no behavior loaded");
+    const gone = { ...first, tests: first.tests.map((part) => ({ ...part, found: false })) };
+    expect(renderStatus([gone])).toContain(
+      `${first.name}: guidance found, check found, tests NOT FOUND`
+    );
+  });
+
+  test("list names each behavior with its file and its pointers", () => {
+    const text = renderList(behaviors);
+    for (const behavior of behaviors) {
+      expect(text).toContain(behavior.location);
+      for (const check of behavior.checks) expect(text).toContain(check.file);
+    }
+  });
+
+  test("says where behavior files live when a project has none", () => {
+    expect(renderList([])).toContain(BEHAVIORS_SOURCE_DIR);
+    expect(renderStatus([])).toContain(BEHAVIORS_SOURCE_DIR);
+  });
+
+  test("status finds the one real hook registered for Claude and listed for Codex", () => {
+    // The lint checks are "not listed" whatever the Codex list holds; only this hook
+    // shows that the list and the settings of this repository are read as they are written.
+    const status = statuses.find((candidate) => candidate.name === HOOK_BEHAVIOR);
+    expect(status?.checks.map(({ label, claude, codex }) => ({ label, claude, codex }))).toEqual([
+      { label: "claude-hook generated-file-edit-guard", claude: "registered", codex: "listed" },
+    ]);
+  });
+
+  test("succeeds on this repository", () => {
+    expect(behaviorsReport(STATUS, REPO_ROOT, repo, false)).toMatchObject({
+      exitCode: 0,
+      isError: false,
+    });
+    expect(behaviorsReport(LIST, REPO_ROOT, repo, true).exitCode).toBe(0);
+  });
+
+  test("fails, naming the folder it looked in, where there are no behavior files", () => {
+    // A folder of this repository that is not its top, and one that does not exist.
+    for (const root of [join(REPO_ROOT, "src"), join(REPO_ROOT, "no-such-folder")]) {
+      for (const kind of [LIST, STATUS] as const) {
+        const report = behaviorsReport(kind, root, projectFiles(root), false);
+        expect({ kind, root, exitCode: report.exitCode }).toEqual({ kind, root, exitCode: 1 });
+        expect(report.isError).toBe(true);
+        expect(report.text).toContain(join(root, BEHAVIORS_SOURCE_DIR));
+      }
+    }
+  });
+
+  test("is no shared command, so the MCP tool list gains no tool", () => {
+    expect(scanCommandIds().filter((id) => id.startsWith("behavior"))).toEqual([]);
+  });
+});

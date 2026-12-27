@@ -7,9 +7,9 @@
  *   - It shows a compact, priority-sorted list of the active-window cohort —
  *     one line per ask (priority badge, kind, title, deadline, age).
  *   - It does NOT render the per-ask humility checklist, options, drivers,
- *     context refs, or response/defer/escalate buttons inline. Those belong
+ *     context refs, or response buttons inline. Those belong
  *     to the dedicated management surface (`/asks`, AsksPage), which provides
- *     list -> detail -> respond/defer/escalate.
+ *     list -> detail -> respond.
  *   - The whole digest, and each row, links through to `/asks`.
  *   - Empty state ("no pending asks") is desirable, not an error.
  *

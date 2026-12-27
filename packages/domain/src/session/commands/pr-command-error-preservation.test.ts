@@ -202,3 +202,27 @@ describe("sessionPr — a later-stage ValidationError is not relabelled (mt#4307
     expect(error.message).not.toContain("No session detected");
   });
 });
+
+describe("sessionPr — what the caller chose for the push reaches PR preparation (mt#3881)", () => {
+  test("the limit and the signal are passed on", async () => {
+    const deps = makeDeps(await makeWorkdir());
+    const seen: unknown[] = [];
+    deps.sessionPrImpl = (async (
+      params: { pushTimeoutMs?: number },
+      _deps: unknown,
+      options?: { callSignal?: AbortSignal }
+    ) => {
+      seen.push(params.pushTimeoutMs, options?.callSignal);
+      return { prBranch: "pr/task/mt-4307", baseBranch: "main" };
+    }) as never;
+    const caller = new AbortController();
+
+    await sessionPr(
+      { session: SESSION_ID, title: "A title", body: BODY_TEXT, pushTimeoutMs: 1234 } as never,
+      deps as never,
+      { interface: "mcp", callSignal: caller.signal }
+    );
+
+    expect(seen).toEqual([1234, caller.signal]);
+  });
+});
