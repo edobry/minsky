@@ -196,12 +196,17 @@ function retainEvidence<T extends { post: string; recheck?: { changed: boolean }
   activePost: string
 ): T[] {
   if (entries.length <= RESET_NEWS_LIMIT) return entries;
-  // A new correction can become the active post immediately after insertion.
-  const ordinary = entries.findIndex(
-    (x, i) => i < entries.length - 1 && x.post !== activePost && !x.recheck?.changed
-  );
-  const other = ordinary < 0 ? entries.findIndex((x) => x.post !== activePost) : ordinary;
-  return entries.filter((_, i) => i !== Math.max(0, other));
+  // Preserve the incoming entry in both lists. A correction can become active
+  // immediately, and a new fingerprint dates every replay of that conflict.
+  const older = entries.slice(0, -1);
+  const latest = new Map(entries.map((entry, i) => [entry.post, i] as const));
+  // One post can have several fingerprints. Retire its older copies before
+  // losing the only evidence for a different post.
+  const duplicate = older.findIndex((entry, i) => latest.get(entry.post) !== i);
+  const ordinary = older.findIndex((entry) => entry.post !== activePost && !entry.recheck?.changed);
+  const other = older.findIndex((entry) => entry.post !== activePost);
+  const evict = [duplicate, ordinary, other].find((i) => i >= 0) ?? 0;
+  return entries.filter((_, i) => i !== evict);
 }
 
 function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost: string) {

@@ -264,6 +264,36 @@ describe("changes between schedule checks", () => {
     expect(restored.bulletin?.withheld).toBeUndefined();
   });
 
+  test.each(["alone", "before another edit"] as const)(
+    "a linked conflict saved %s keeps its cutoff when the active post fills the history",
+    (arrival) => {
+      const saved = cancellation("reply");
+      let state = evidenceOnly(agreed(original), saved);
+      const edit = (n: number) => ({ ...original, textFull: `Active post change ${n}` });
+      for (let i = 0; i < RESET_NEWS_LIMIT; i++) {
+        state = evidenceOnly(state, edit(i), seen + i);
+      }
+      expect(state.bulletin?.undatedConflicts).toHaveLength(RESET_NEWS_LIMIT);
+      const conflict = { ...saved, textFull: conflictingText };
+      state = restart(evidenceOnly(state, conflict, seen + MINUTE));
+      if (arrival === "before another edit") {
+        state = restart(evidenceOnly(state, edit(RESET_NEWS_LIMIT), seen + MINUTE + 1));
+      }
+
+      const replay = restart(evidenceOnly(state, conflict, seen + 3 * MINUTE));
+      const tied = evidenceOnly(
+        replay,
+        { ...saved, ...rechecked(seen + MINUTE) },
+        seen + 4 * MINUTE
+      );
+      expect(tied.notice?.status).not.toBe("cancelled");
+      const proof = { ...saved, ...rechecked(seen + 2 * MINUTE) };
+      const verified = evidenceOnly(restart(tied), proof, seen + 5 * MINUTE);
+      expect(verified.notice?.status).toBe("cancelled");
+      expect(verified.bulletin?.undatedConflicts).toHaveLength(RESET_NEWS_LIMIT - 1);
+    }
+  );
+
   test("the conflict history is bounded and a verified capture clears its earlier conflicts", () => {
     let state = agreed(original);
     const changed = (n: number) => ({ ...original, textFull: `Several changes ${n}` });

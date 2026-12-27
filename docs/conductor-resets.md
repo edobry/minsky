@@ -99,10 +99,11 @@ its conflict cutoff even when unrelated posts fill the page. A correction can ta
 its place, so the watcher also keeps the incoming version. It drops an older
 uncontested follow-up first, then the oldest follow-up if all are disputed.
 
-The marker remembers at most 32 unresolved undated conflicts across all posts. It
-keeps their fingerprints separately, favoring the active post. A verified match clears
-the fingerprints for that capture. An evicted copy that reappears counts as a new
-conflict, so the watcher waits for another check.
+The marker keeps up to 32 fingerprints for undated conflicts. A new conflict always
+enters the history. If several fingerprints belong to the same post, the watcher
+drops an older one first so a busy post cannot displace the only evidence for a
+linked reply. A verified match clears that capture’s fingerprints. If an evicted
+copy reappears, the watcher treats it as a new conflict and waits for another check.
 
 A check that says the body changed puts the old text in doubt. A replay of an older
 check cannot make it current. Both schedules must agree and a fresh
