@@ -3,7 +3,7 @@
  *
  * Generates complete subagent prompt strings for session work.
  */
-import { CommandCategory, type CommandDefinition } from "../../command-registry";
+import { CommandCategory, type CommandDefinition, type InferParams } from "../../command-registry";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import { z } from "zod";
 import { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
@@ -19,7 +19,26 @@ import {
   resolveCallerActorId,
 } from "@minsky/domain/agent-identity/index";
 
+import { normalizeTaskIdInput } from "@minsky/domain/tasks/commands/shared-helpers";
+import { MinskyError } from "@minsky/domain/errors";
+import {
+  DEFAULT_MODEL_NOTICE,
+  checkWorkerWorkspace,
+  explicitWorker,
+  planWorker,
+  preparedWorker,
+  targetPrompt,
+  workerParameters,
+} from "./worker-handoff";
+
 const promptCommandParams = {
+  ...workerParameters,
+  model: {
+    schema: z.string().optional(),
+    description:
+      "Pin an exact worker model with targetClient. Choose a listed model or a registered Claude alias.",
+    required: false,
+  },
   task: { schema: z.string(), description: "Task ID (required)", required: true },
   type: {
     schema: z.enum(["implementation", "refactor", "review", "cleanup", "audit"]),
@@ -83,6 +102,8 @@ const promptCommandParams = {
   callerActorId: CALLER_ACTOR_ID_PARAM,
 };
 
+type PromptInput = InferParams<typeof promptCommandParams>;
+
 export function createSessionGeneratePromptCommand(
   getDeps: LazySessionDeps,
   getTaskGraphService?: () => TaskGraphService
@@ -93,7 +114,7 @@ export function createSessionGeneratePromptCommand(
     name: "generate_prompt",
     description: "Generate a complete subagent prompt for session work",
     parameters: promptCommandParams,
-    execute: withErrorLogging("session.generate_prompt", async (params) => {
+    execute: withErrorLogging("session.generate_prompt", async (params: PromptInput, context) => {
       const { SessionService } = await import("@minsky/domain/session/session-service");
       const { generateSubagentPrompt, parseScopeFileList } = await import(
         "@minsky/domain/session/prompt-generation"
@@ -102,16 +123,22 @@ export function createSessionGeneratePromptCommand(
         "@minsky/domain/session/resolve-session-directory"
       );
 
+      const plan =
+        explicitWorker(params) || params.model !== undefined
+          ? await planWorker(params, context?.interface)
+          : undefined;
       const deps = await getDeps();
       const service = new SessionService(deps);
 
-      const task = params.task as string;
-      const type = params.type as "implementation" | "refactor" | "review" | "cleanup" | "audit";
-      const instructions = params.instructions as string;
-      const scopeRaw = params.scope as string | undefined;
-      const scopeNotes = params.scopeNotes as string | undefined;
-      const omitOperatingEnvelope = params.omitOperatingEnvelope as boolean | undefined;
-      const intent = (params.intent as "read-only" | "implementation" | undefined) ?? undefined;
+      const {
+        task,
+        type,
+        instructions,
+        scope: scopeRaw,
+        scopeNotes,
+        omitOperatingEnvelope,
+        intent,
+      } = params;
 
       const session = await service.get({ task });
 
@@ -120,6 +147,19 @@ export function createSessionGeneratePromptCommand(
       }
 
       const sessionId = session.sessionId;
+      const qualified = normalizeTaskIdInput(task);
+      if (plan) {
+        if (session.taskId !== qualified || !sessionId) {
+          throw new MinskyError(
+            "Check the current workspace and task identity before preparing a worker."
+          );
+        }
+        const stored = await deps.sessionProvider.getSession(sessionId);
+        checkWorkerWorkspace(stored, qualified, sessionId, "direct");
+        if (plan.target.workerContext === "synthetic") {
+          return preparedWorker(plan, params, qualified, sessionId);
+        }
+      }
       const sessionDir = await resolveSessionDirectory(sessionId, deps.sessionProvider);
 
       // mt#1279: one shared parser for the split + prose rejection + session-dir
@@ -157,6 +197,7 @@ export function createSessionGeneratePromptCommand(
           callerAgentId: typeof params.callerActorId === "string" ? params.callerActorId : null,
         }),
         nameSkills: params.callerActorId === CONNECTOR_PROMPT_CALLER_ID,
+        ...(plan && { ...targetPrompt(plan), workspacePath: sessionDir }),
       });
 
       // mt#2865: write the dispatch-intent declaration BEFORE the caller
@@ -193,6 +234,13 @@ export function createSessionGeneratePromptCommand(
         }
       }
 
+      if (plan) {
+        return {
+          ...preparedWorker(plan, params, qualified, sessionId, result),
+          ...(directions && { directions }),
+        };
+      }
+
       // mt#2796: write a pending dispatch-time invocation row so
       // `suggested_model` is populated before the subagent even starts,
       // mirroring tasks.dispatch's Step 5 pending-row pattern (see
@@ -223,12 +271,9 @@ export function createSessionGeneratePromptCommand(
       // qualifies bare input to the legacy "md#" prefix, not "mt#") for the
       // rare case where the resolved session record has no taskId set.
       try {
-        const { normalizeTaskIdInput } = await import(
-          "@minsky/domain/tasks/commands/shared-helpers"
-        );
         const tracker = SubagentDispatchTracker.getInstance();
         await tracker.recordSubagentInvocation({
-          taskId: session.taskId ?? normalizeTaskIdInput(task),
+          taskId: session.taskId ?? qualified,
           subagentSessionId: sessionId,
           // mt#5610: the owner from the start. A prompt handed to a worker outside
           // the Agent tool gets no later write that could name it.
@@ -251,7 +296,12 @@ export function createSessionGeneratePromptCommand(
         log.warn(`[session.generate_prompt] Failed to write pending invocation row: ${err}`);
       }
 
-      return { success: true, ...result, ...(directions && { directions }) };
+      return {
+        success: true,
+        ...result,
+        modelNotice: DEFAULT_MODEL_NOTICE,
+        ...(directions && { directions }),
+      };
     }),
   };
 }
