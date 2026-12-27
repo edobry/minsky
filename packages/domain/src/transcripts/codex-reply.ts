@@ -256,6 +256,9 @@ export class DesktopReplies {
           if (
             event.thread_id === this.chat &&
             event.turn_id === this.current &&
+            // The public item id must identify this retained message. A caller can
+            // choose client_id. Matching words or timing cannot join distinct ids.
+            event.item.id === input.payload.id &&
             event.item.content[0].text === input.payload.content[0].text &&
             Math.abs(event.started_at_ms - at) <= 1 &&
             event.completed_at_ms >= event.started_at_ms &&

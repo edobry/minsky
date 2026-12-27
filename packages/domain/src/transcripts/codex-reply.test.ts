@@ -95,8 +95,21 @@ describe("Codex Desktop evidence at the transcript boundary", () => {
     "a second input mid-turn": ({ records, input }) => {
       records.splice(-1, 0, input);
     },
+    "same turn, text and time but a different completed item": ({ completed }) => {
+      completed.payload.item = { ...(completed.payload.item as object), id: "msg_other" };
+    },
+    "a matching client id on the wrong completed item": ({ completed, input }) => {
+      completed.payload.item = {
+        ...(completed.payload.item as object),
+        id: "another-reply",
+        client_id: input.payload.id,
+      };
+    },
     "a differently worded receipt": ({ completed }) => {
-      completed.payload.item = { type: "UserMessage", content: [{ type: "text", text: "no" }] };
+      completed.payload.item = {
+        ...(completed.payload.item as object),
+        content: [{ type: "text", text: "no", text_elements: [] }],
+      };
     },
     interruption: ({ records, event }) => {
       records.push(event(3500, "turn_aborted"));
@@ -151,6 +164,10 @@ describe("Codex Desktop evidence at the transcript boundary", () => {
     const repeated = desktopExchange(CHAT, ASK, "no", ORIGIN + 10000, true);
     repeated.input.payload.id = input.payload.id;
     repeated.input.metadata.retained_source.id.message_id = input.payload.id;
+    repeated.completed.payload.item = {
+      ...(repeated.completed.payload.item as object),
+      id: input.payload.id,
+    };
     expect(latest([...records, ...repeated.records.slice(3)])).not.toBe(true);
   });
 

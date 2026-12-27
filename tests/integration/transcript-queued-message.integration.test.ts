@@ -668,6 +668,16 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         const answer = () => respondFromStoredCodex(db, params, capture);
         return { chat, ask, save, capture, answer, params, ...example };
       };
+      test("a matching client id cannot complete an unrelated source message", async () => {
+        const { save, answer, completed, input } = await record();
+        completed.payload.item = {
+          ...(completed.payload.item as object),
+          id: "reply-item",
+          client_id: input.payload.id,
+        };
+        await save();
+        expect(await answer()).toMatchObject({ recorded: false, ask: { state: "suspended" } });
+      });
       test("the decision is visible to another reader before releasing the source", async () => {
         const { save, capture, params, ask } = await record();
         await save();

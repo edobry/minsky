@@ -63,7 +63,8 @@ export function desktopExchange(
     completed_at_ms: fromMs + 3101,
     item: {
       type: "UserMessage",
-      id: followUp ? "another-reply" : "reply-item",
+      // Synthetic supported shape. Independent item ids are negative fixtures.
+      id: input.payload.id,
       client_id: followUp ? "client-2" : "client-1",
       content: [{ type: "text", text: answer, text_elements: [] }],
     },

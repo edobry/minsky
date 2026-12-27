@@ -121,7 +121,9 @@ show numbered options, so a position alone cannot identify a choice. The usual m
 question and the reply must postdate the last edit. The original message ID, text, time,
 question and recorder are kept with the decision.
 
-The ingestion step checks the original Desktop turn and its completion. It trusts the local client
+The ingestion step requires the Desktop completion and the retained input to share the same
+native message ID. A client ID, text or timestamp cannot connect two different IDs. Other ID
+layouts are unsupported. This check trusts the local client
 on a single-user machine. A program deliberately imitating that client can produce the same
 fields. A role label, a transcript search hit or an agent’s assertion alone cannot authorize an
 answer. A queued, relayed, mixed, withdrawn or interrupted reply, a continuation, or a conflicting
