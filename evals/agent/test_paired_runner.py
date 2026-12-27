@@ -654,6 +654,18 @@ class F6ControlSplit(unittest.TestCase):
 
 
 class WholeSubmissionControls(unittest.TestCase):
+    def test_refusal_stops_before_building_candidates(self):
+        from agent import paired_exercise as ex
+        from agent.paired_supervisor import Refused
+
+        def cancel(phase):
+            self.assertEqual(phase, 'prepare')
+            raise Refused('cancelled')
+
+        with self.assertRaises(Refused):
+            ex.whole_submission_controls({}, {'tests': []}, {}, b'', {}, TREE, b'', Path('/unused'), 'F1',
+                                         b'', b'', check=cancel, builder=self.fail)
+
     def run_controls(self, verdicts):
         from unittest import mock
         from agent import blind_replay as brp, paired_exercise as ex
@@ -669,7 +681,7 @@ class WholeSubmissionControls(unittest.TestCase):
             checks = []
             out = ex.whole_submission_controls(dict(id='i'), dict(tests=['t.py']), dict(baseArchiveSha256='b' * 64), b'{}', {},
                                                TREE, b's', Path('/o'), 'F1', b'a', b'p', check=checks.append)
-        self.assertEqual(checks, ['control_grade', 'control_grade'])
+        self.assertEqual(checks, ['prepare', 'control_grade', 'control_grade'])
         self.assertEqual(seen, [(hashlib.sha256(x).hexdigest(), x) for x in (b'r', b'u')])
         return {k: v['ok'] for k, v in out.items()}
 

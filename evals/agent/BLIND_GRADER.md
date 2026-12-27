@@ -148,7 +148,14 @@ of fields. For each request, the parent must do the following.
    list of the parsed plan, frozen controller record, SHA-256 of the exact descriptor
    bytes, reviewed client pins (null for controls alone) and scope string. For an
    image step check the private plan in `ownership.jsonl` against the approved
-   manifest, config, layer chain, disk estimate and protected inventory.
+   manifest, config, layer chain, disk estimate and protected inventory. The first
+   journal entry binds the run. The planned entry keeps a private list of three
+   items under `plan`. Its first item is the engine ID and protected image map, its
+   second is the exact loader identity and tag, and its last is the expected new
+   image row. Each row contains tags, repository digests, architecture, ordered
+   layer IDs and referring containers. Recompute `asset` with `paired_image.digest`
+   over that list. A plan larger than 4 MiB stops before import. Only the digest
+   and byte estimate travel over the socket.
 2. Start a fresh observation on the same host monotonic clock after this request.
    Check backup and restore status, service responsiveness, owner and host
    reservations, actual Docker disk space, guest memory and swap, Mac pressure
@@ -169,10 +176,17 @@ or refuse the step whenever the measured host or the approved window requires it
 
 The driver reads verified local layers only, using per-file cache control on macOS.
 It checks again after load, before measurements, preparation, reference runs and
-each control grade, then before each arm, client and independent grade. These
+whole-submission patch construction and each control grade, then before each arm,
+client and independent grade. These
 decisions do not extend the client's deadline. The guarded loader always keeps
 its source layers, including with `--keep-image`. It retires only the new exact
 tag after checking the full inventory, with no force or pruning.
+
+The unbuffered, nonblocking transfer and the wait for importer exit share a single
+1,800 second allowance. A timeout closes the input pipe and records uncertainty.
+The importer or engine may still be active. Keep the host reserved and reconcile
+the importer and protected inventory under both locks before any further action.
+The timeout never grants permission to kill a process or retire a tag.
 
 Read `evidence.json` together with the private ownership journal. An interrupted
 write, an importer of uncertain status, a changed inventory or a missing handback

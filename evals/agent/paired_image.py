@@ -8,13 +8,17 @@ import os
 from pathlib import Path
 import re
 import secrets
+import selectors
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 from agent.paired_supervisor import Refused
+
+PLAN_LIMIT = 4 << 20  # cap the private reconciliation projection before starting an import
 
 
 def _require(value):
@@ -82,7 +86,66 @@ def _stream_archive(pipe, image, config, paths):
                 _require(_identity(os.fstat(stream.fileno())) == _identity(original))
 
 
-def load_cached(root, trial, rank, receipt, reviewed, *, popen=subprocess.Popen):
+class _Pipe:
+    """Use an unbuffered file descriptor. A full importer pipe must not keep both locks forever."""
+
+    def __init__(self, stream, clock, deadline):
+        self.fd = stream.fileno()
+        os.set_blocking(self.fd, False)
+        self.clock = clock
+        self.deadline = deadline
+
+    def remaining(self):
+        left = self.deadline - self.clock()
+        if left <= 0:
+            raise TimeoutError("import deadline reached")
+        return left
+
+    def write(self, data):
+        view = memoryview(data)
+        while view:
+            self.remaining()
+            try:
+                sent = os.write(self.fd, view)
+            except BlockingIOError:
+                with selectors.DefaultSelector() as ready:
+                    ready.register(self.fd, selectors.EVENT_WRITE)
+                    if not ready.select(self.remaining()):
+                        raise TimeoutError("importer stopped reading")
+                continue
+            _require(sent > 0)
+            view = view[sent:]
+        return len(data)
+
+
+def _transfer(process, receipt, output, image, config, paths, clock):
+    deadline = clock() + 1800
+    timed_out = False
+    try:
+        try:
+            receipt.started(process)
+            pipe = _Pipe(process.stdin, clock, deadline)
+            _stream_archive(pipe, image, config, paths)
+        except (TimeoutError, KeyboardInterrupt, SystemExit):
+            timed_out = True
+            raise
+        finally:
+            try:
+                process.stdin.close()  # bufsize=0, no pending writes to flush
+            finally:
+                if not timed_out:
+                    remaining = deadline - clock()
+                    if remaining <= 0:
+                        raise TimeoutError("no time left for importer exit")
+                    status = process.wait(timeout=remaining)
+                    receipt.exited(status, output.tell())
+    except (TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit):
+        receipt.uncertain()
+        raise
+    _require(status == 0)
+
+
+def load_cached(root, trial, rank, receipt, reviewed, *, popen=subprocess.Popen, clock=time.monotonic):
     """Consume verified local inputs only. Receipt.loaded validates the engine after the importer exits."""
     source = trial.source(rank)
     meta = json.loads((source / "measured.json").read_bytes())
@@ -105,22 +168,17 @@ def load_cached(root, trial, rank, receipt, reviewed, *, popen=subprocess.Popen)
     with tempfile.TemporaryFile() as output:
         receipt.plan(image, diffs, overlap)
         process = popen(["docker", "image", "load", "-q"], stdin=subprocess.PIPE,
-                        stdout=output, stderr=subprocess.STDOUT)
-        try:
-            receipt.started(process)
-            _stream_archive(process.stdin, image, config, paths)
-        finally:
-            try:
-                process.stdin.close()
-            finally:
-                status = process.wait(timeout=1800)
-                receipt.exited(status, output.tell())
-        _require(status == 0)
+                        stdout=output, stderr=subprocess.STDOUT, bufsize=0)
+        _transfer(process, receipt, output, image, config, paths, clock)
     return image
 
 
+def _encoded(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
 def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(_encoded(value)).hexdigest()
 
 
 def _sha(value):
@@ -178,10 +236,13 @@ class Receipt:
         self.image = self.process = self.before = None
         self.overlap = 0
         self.asset = self.exit_code = self.output_bytes = None
+        self.import_uncertain = False
         self.finished = self.verified = self.drift = self.retired = False
 
-    def _save(self, state, reason=None):
+    def _save(self, state, reason=None, *, plan=None):
         record = dict(state=state, asset=self.asset, overlap=self.overlap, retirementVerified=self.retired)
+        if plan is not None:
+            record["plan"] = plan
         if reason:
             record["reason"] = reason
         if self.exit_code is not None:
@@ -195,6 +256,7 @@ class Receipt:
         self.gate.check(phase, asset=self.asset, overlap=self.overlap)
 
     def plan(self, image, layers, overlap):
+        _require(set(image) == {"id", "manifest", "repo", "tag"})
         _require(self.image is None and not self.finished and _sha(image["id"]) and _sha(image["manifest"]))
         _require(re.fullmatch(r"mt5653-[a-f0-9]{16}:probe", image["tag"]))
         _require(image["repo"].endswith("@" + image["manifest"]) and layers and all(_sha(v) for v in layers))
@@ -206,8 +268,11 @@ class Receipt:
         expected = ((image["tag"],), (), "amd64", tuple(layers), ())
         self.after = (engine, {**images, image["id"]: expected})
         self.overlap = overlap
-        self.asset = digest([self.before, image, expected])
-        self._save("planned")
+        plan = [self.before, self.image, expected]
+        encoded = _encoded(plan)
+        _require(len(encoded) <= PLAN_LIMIT)
+        self.asset = hashlib.sha256(encoded).hexdigest()
+        self._save("planned", plan=plan)
         self._check("load")
         _require(self.snapshot() == self.before)
         self.gate.consume("load")
@@ -216,6 +281,10 @@ class Receipt:
         _require(self.before is not None and self.process is None and not self.finished)
         self.process = process
         self._save("started")
+
+    def uncertain(self):
+        self.import_uncertain = True
+        self._save("import_uncertain")
 
     def exited(self, status, size):
         _require(self.process is not None and self.exit_code is None and not self.finished)
@@ -250,6 +319,8 @@ class Receipt:
         if self.before is None:
             return self._save("not_started")
         try:
+            if self.import_uncertain:
+                return self._save("manual", "import_uncertain")
             reason = "identity_unverified"
             if self.drift:
                 return self._save("manual", reason)

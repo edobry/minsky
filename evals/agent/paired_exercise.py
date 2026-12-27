@@ -147,11 +147,13 @@ def grade_alone(image, spec, descriptor, desc_bytes, exp, tree, secret, out, tas
                                   worker_writable=[str(out / 'worker-scratch')])['sealed']['verdict']
 
 
-def whole_submission_controls(image, spec, descriptor, desc_bytes, exp, tree, secret, out, task, base_archive, reference, *, check):
+def whole_submission_controls(image, spec, descriptor, desc_bytes, exp, tree, secret, out, task, base_archive, reference, *, check, builder=None):
     """Controller-made candidates: the reference with extra and protected changes must pass, and unchanged code with the
     same changes must fail on the tests. Both must list exactly the protected files as left out."""
     result = {}
-    for label, (candidate, wanted, left) in brp.whole_submissions(base_archive, spec['tests'], reference).items():
+    check('prepare')
+    jobs = (builder or brp.whole_submissions)(base_archive, spec['tests'], reference)
+    for label, (candidate, wanted, left) in jobs.items():
         verdict = grade_alone(image, spec, descriptor, desc_bytes, exp, tree, secret, out, task, base_archive, candidate, check=check)
         shape = {'patch-did-not-apply', 'patch-not-canonical', 'tests-differ-from-gold'} & set(verdict.get('reasons') or [])
         ok = (verdict.get('verdict') == wanted and not shape
@@ -301,7 +303,7 @@ def exercise_loaded(image, spec, descriptor, desc_bytes, frozen, meta, pins, arg
 
 
 def journal_event(stream, record):
-    stream.write(json.dumps(record, sort_keys=True) + '\n')
+    stream.write(json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n')
     stream.flush()
     os.fsync(stream.fileno())
 
@@ -353,6 +355,7 @@ def main(argv=None, *, dependencies=None):
             ev['supervision'] = dict(run=args.run_id, owner=args.owner, pins=binding)
             gate.check('preflight')
             journal = stack.enter_context((out / 'ownership.jsonl').open('x', encoding='ascii'))
+            journal_event(journal, dict(state='bound', task=task, revision=revision, **ev['supervision']))
             mt = dependencies.loader(str(evidence))  # chdirs into the private copy
             spec = dependencies.spec_for(evidence, rank)  # needs the copy's bin/ on sys.path
             receipt = images.Receipt(mt['snapshot'], mt['cleanup'], gate, functools.partial(journal_event, journal))
