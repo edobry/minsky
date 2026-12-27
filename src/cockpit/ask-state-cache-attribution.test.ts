@@ -171,6 +171,21 @@ describe("buildAskStateSnapshot carries the consumer's fields", () => {
     });
   });
 
+  test("a long answer leaves room for the note and a pointer to the full response", async () => {
+    const note = "Use the test copy only.";
+    const response = { responder: "operator", payload: "Proceed. ".repeat(100), note };
+    const snapshot = await buildAskStateSnapshot(
+      sqlReturning([{ id: ASK_A, state: "closed", response }]),
+      [ASK_A]
+    );
+    const entry = snapshot?.[ASK_A];
+    if (!entry || !("chosen" in entry)) throw new Error("Missing answer");
+    expect(entry.chosen).toContain("Proceed.");
+    expect(entry.chosen).toContain(note);
+    expect(entry.chosen).toContain("asks_get");
+    expect(entry.chosen?.length).toBeLessThanOrEqual(MAX_CHOSEN_CHARS);
+  });
+
   test("maps title, respondedAt and chosen onto a found entry", async () => {
     const snapshot = await buildAskStateSnapshot(
       sqlReturning([

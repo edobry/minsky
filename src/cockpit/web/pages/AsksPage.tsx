@@ -42,7 +42,8 @@ import { useMutation, useQuery, useQueryClient, useMutationState } from "@tansta
 import { ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { AnswerChoice, useAnswerChoices } from "../components/AnswerChoice";
-import { clearAskAnswerNote, RecordedNote } from "../components/AskAnswerNote";
+import { clearAskAnswerNote } from "../components/AskAnswerNote";
+import { TerminalAskNotice } from "../components/TerminalAskNotice";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { EntityRef } from "../components/EntityRef";
@@ -413,7 +414,15 @@ function AskExpandedBody({ ask }: { ask: AskItem }) {
           ))}
         </ul>
       )}
-      <RecordedNote note={ask.response?.note} />
+      {ask.response?.note && (
+        <div
+          role="group"
+          aria-label="Recorded answer"
+          className="mt-3 min-w-0 [overflow-wrap:anywhere]"
+        >
+          <TerminalAskNotice ask={ask} />
+        </div>
+      )}
     </div>
   );
 }

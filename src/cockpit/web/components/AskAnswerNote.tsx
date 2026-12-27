@@ -29,11 +29,42 @@ function readDrafts(id: string, question: string): Record<string, string> {
   return {};
 }
 
+function questionKey(ask: AskItem): string {
+  return JSON.stringify([
+    ask.id,
+    ask.kind,
+    ask.title,
+    ask.question,
+    ask.options,
+    ask.contextRefs,
+    ask.parentTaskId,
+    ask.parentSessionId,
+    ask.requestor,
+  ]);
+}
+
+function saveChoice(id: string, question: string, choice: string, text: string): void {
+  const notes = readDrafts(id, question);
+  if (text) notes[choice] = text;
+  else delete notes[choice];
+  if (!Object.keys(notes).length) {
+    clearAskAnswerNote(id);
+    return;
+  }
+  try {
+    window.sessionStorage.setItem(keyFor(id), JSON.stringify({ question, notes }));
+  } catch {
+    // intentional-swallow: editing and sending still work without browser storage.
+  }
+}
+
+export function discardAnswerNote(ask: AskItem, choice: string): void {
+  saveChoice(ask.id, questionKey(ask), choice, "");
+}
+
 /** A row remounts when expanded. Restore context only for the same question and answer. */
 export function useAnswerNote(ask: AskItem | undefined, choice: string | null) {
-  const question = ask
-    ? JSON.stringify([ask.id, ask.kind, ask.title, ask.question, ask.options])
-    : "";
+  const question = ask ? questionKey(ask) : "";
   const signature = choice ? JSON.stringify([question, choice]) : "";
   const initial = () => ({
     signature,
@@ -45,18 +76,7 @@ export function useAnswerNote(ask: AskItem | undefined, choice: string | null) {
   const change = (text: string) => {
     if (!ask || !choice) return;
     setDraft({ signature, text });
-    const notes = readDrafts(ask.id, question);
-    if (text) notes[choice] = text;
-    else delete notes[choice];
-    if (!Object.keys(notes).length) {
-      clearAskAnswerNote(ask.id);
-      return;
-    }
-    try {
-      window.sessionStorage.setItem(keyFor(ask.id), JSON.stringify({ question, notes }));
-    } catch {
-      // intentional-swallow: editing and sending still work without browser storage.
-    }
+    saveChoice(ask.id, question, choice, text);
   };
   return { text: draft.signature === signature ? draft.text : "", change, signature };
 }

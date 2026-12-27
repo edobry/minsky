@@ -84,6 +84,23 @@ describe("emitAnsweredAskWakeBestEffort (mt#4476 AT1)", () => {
     expect(emitted[0]?.reviewBody).toBe(JSON.stringify({ payload, note }));
   });
 
+  test("a long written answer cannot crowd a note out of the wake", async () => {
+    const { sink, emitted } = recordingSink();
+    const note = "Use the test copy only.";
+    const payload = { message: "Proceed. ".repeat(100) };
+    await emitAnsweredAskWakeBestEffort(
+      async () => sink,
+      answeredAsk({
+        response: { responder: "operator", payload, note },
+      })
+    );
+    const preview = emitted[0]?.reviewBody;
+    expect(preview).toContain("Proceed.");
+    expect(preview).toContain(note);
+    expect(preview).toContain("asks_get");
+    expect(preview?.length).toBeLessThanOrEqual(MAX_WAKE_ANSWER_CHARS);
+  });
+
   test("a sink failure leaves the caller's result intact (SC4)", async () => {
     const failingSink: WakeSignalSink = {
       async emit(): Promise<void> {

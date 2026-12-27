@@ -395,7 +395,7 @@ export async function buildAskStateSnapshot(
       // stub tests use; normalize both to ISO-8601 rather than letting the shape of
       // the driver leak into the cache file.
       const respondedAt = toIsoOrUndefined(row.responded_at);
-      const chosen = renderChosen(answerPreviewValue(row.response));
+      const chosen = renderChosen(answerPreviewValue(row.response, MAX_CHOSEN_CHARS));
       const wakeDeliveredAt = toIsoOrUndefined(row.wake_delivered_at);
       asks[id] = {
         found: true,

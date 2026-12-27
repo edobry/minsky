@@ -13,7 +13,12 @@ import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { AnswerChoice, useAnswerChoices } from "../components/AnswerChoice";
-import { AskAnswerNote, clearAskAnswerNote, useAnswerNote } from "../components/AskAnswerNote";
+import {
+  AskAnswerNote,
+  clearAskAnswerNote,
+  discardAnswerNote,
+  useAnswerNote,
+} from "../components/AskAnswerNote";
 import { ErrorState } from "../components/ErrorState";
 import { cn } from "../lib/utils";
 import { Prose } from "../components/Prose";
@@ -693,6 +698,7 @@ function AskWordsAnswer({
           }}
           onChange={(event) => {
             const value = event.target.value;
+            if (!value.trim()) discardAnswerNote(ask, WORDS_ANSWER);
             setWords(value);
             if (keepDraft) saveWordsDraft(ask.id, value);
             setSetAside(false);

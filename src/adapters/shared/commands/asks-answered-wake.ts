@@ -164,7 +164,7 @@ export async function emitAnsweredAskWakeBestEffort(
       // the middleware renders is a JSON line an agent reads, so carrying the answer
       // in `reviewBody` needs no consumer change, where a new field shape would need
       // one in every reader.
-      reviewBody: renderAnswerForWake(answerPreviewValue(ask.response)),
+      reviewBody: renderAnswerForWake(answerPreviewValue(ask.response, MAX_WAKE_ANSWER_CHARS)),
       reviewState: "responded",
       reviewAuthor: ask.response?.responder ?? null,
       prNumber: 0,

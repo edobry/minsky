@@ -1549,6 +1549,27 @@ describe("AskPage takes an answer in words (mt#6344)", () => {
     expect(bodies).toEqual([]);
   });
 
+  test("emptying a written answer discards its note before another reply", async () => {
+    const { bodies } = standIn(() => jsonResponse({ ok: true }));
+    renderAskPage(ID);
+    await writeAnswer(WORDS);
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    const label = "Note for the requester";
+    fireEvent.change(screen.getByRole("textbox", { name: label }), {
+      target: { value: "First reply only" },
+    });
+    await writeAnswer(`${WORDS} One edit.`);
+    expect((screen.getByRole("textbox", { name: label }) as HTMLTextAreaElement).value).toBe(
+      "First reply only"
+    );
+    await writeAnswer("   ");
+    await writeAnswer("A different answer.");
+    expect(screen.queryByRole("textbox", { name: label })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: SEND_LABEL }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).not.toHaveProperty("note");
+  });
+
   test("a written answer and its context survive a failed send and stay separate on retry", async () => {
     const { bodies } = standIn(() => jsonResponse({ error: "try again" }, 500));
     const page = renderAskPage(ID);
