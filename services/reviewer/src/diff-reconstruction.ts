@@ -41,6 +41,17 @@
 
 import type { PrFileEntry } from "./github-client";
 
+/** GitHub refused the whole diff and no file supplied a usable patch. */
+export class UnavailableDiffError extends Error {
+  static readonly advice =
+    "too large to review — split the PR or review it locally; retrying will not help.";
+
+  constructor(detail: string) {
+    super(`${UnavailableDiffError.advice} ${detail}`);
+    this.name = "UnavailableDiffError";
+  }
+}
+
 /** Marker GitHub returns for a file with no left or right side. */
 const DEV_NULL = "/dev/null";
 

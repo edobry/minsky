@@ -68,6 +68,41 @@ function unsupported(block) {
   return block.processor || options?.project || options?.projectService || block.basePath;
 }
 
+const FORMAT = "prettier/prettier";
+
+// Keep plugin identity consistent across overlapping flat config blocks. Wrap only
+// the rule, so ESLint still applies its normal parser, severity and directives.
+function wrapPrettier(pending, clean) {
+  const plugins = new Map();
+  return (block) => {
+    const plugin = block.plugins?.prettier;
+    const rule = plugin?.rules?.prettier;
+    if (!rule?.create) return block;
+    if (!plugins.has(plugin)) {
+      const prettier = {
+        ...rule,
+        create(context) {
+          const file = pending.get(context.physicalFilename);
+          if (!file) return rule.create(context);
+          // Options can load plugins and ignore files outside the tracked inputs.
+          if (
+            context.id !== FORMAT ||
+            context.filename !== context.physicalFilename ||
+            context.options.length
+          ) {
+            file.whole = false;
+            return rule.create(context);
+          }
+          file.format = `format:${file.key}`;
+          return clean.has(file.format) ? {} : rule.create(context);
+        },
+      };
+      plugins.set(plugin, { ...plugin, rules: { ...plugin.rules, prettier } });
+    }
+    return { ...block, plugins: { ...block.plugins, prettier: plugins.get(plugin) } };
+  };
+}
+
 /**
  * Read the shared inputs before importing the config, whose modules capture state
  * at load time. Recheck before publishing so an edit during lint cannot seed the
@@ -101,36 +136,42 @@ export async function loadLintConfig(deps) {
     optional(() => deps.writeSnapshot(`${digest(body)}\n${body}`));
   });
 
-  const processor = {
-    supportsAutofix: true,
-    preprocess(text, filename) {
-      // A string block preserves the physical filename and the original text including
-      // BOM. Inline config can turn on non-local rules outside their ordinary scopes.
-      if (!filename.startsWith(deps.root + sep) || /eslint/i.test(text)) return [text];
-      const directory = directoryDigest(dirname(filename));
-      if (!directory) return [text];
-      const key = digest(`${directory}${filename}\0${text}`);
-      pending.set(filename, key);
-      return clean.has(key) ? [] : [text];
-    },
-    postprocess(blocks, filename) {
-      const messages = blocks.flat();
-      const key = pending.get(filename);
-      pending.delete(filename);
-      // This includes suppressed diagnostics. Never serialize or reconstruct findings.
-      if (key && messages.length === 0) next.add(key);
-      return messages;
-    },
-  };
-  // Let ESLint apply each block's exact files and ignores. A matching import
-  // check replaces the cache processor, including when several blocks overlap.
-  const fresh = {
-    supportsAutofix: true,
-    preprocess: (text) => [text],
-    postprocess: (blocks) => blocks.flat(),
-  };
+  function processor(checkImports) {
+    return {
+      supportsAutofix: true,
+      preprocess(text, filename) {
+        // A string block preserves the physical filename and original text including BOM.
+        if (!filename.startsWith(deps.root + sep)) return [text];
+        const directory = directoryDigest(dirname(filename));
+        if (!directory) return [text];
+        const key = digest(`${directory}${filename}\0${text}`);
+        // Inline config can turn on non-local rules outside their ordinary scopes.
+        const whole = !checkImports && !/eslint/i.test(text);
+        pending.set(filename, { key, whole });
+        return whole && clean.has(key) ? [] : [text];
+      },
+      postprocess(blocks, filename) {
+        const messages = blocks.flat();
+        const file = pending.get(filename);
+        pending.delete(filename);
+        // ESLint includes suppressed findings here. A clean formatter result proves
+        // nothing about other rules, even when those rules reported no findings.
+        if (file?.whole && messages.length === 0) next.add(file.key);
+        else if (file?.format && !messages.some((m) => m.fatal || m.ruleId === FORMAT)) {
+          next.add(file.format);
+        }
+        return messages;
+      },
+    };
+  }
+
+  // Let ESLint apply each block's exact files and ignores, including overlapping blocks.
+  const imports = processor(true);
+  const wrap = wrapPrettier(pending, clean);
   return [
-    { processor },
-    ...config.map((block) => (checksImports(block) ? { ...block, processor: fresh } : block)),
+    { processor: processor(false) },
+    ...config
+      .map(wrap)
+      .map((block) => (checksImports(block) ? { ...block, processor: imports } : block)),
   ];
 }

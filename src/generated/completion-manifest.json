@@ -2616,6 +2616,20 @@
               "takesValue": true
             },
             {
+              "flags": ["--history"],
+              "description": "Track implementation tasks from creation through merge, grouped by day and forecast version"
+            },
+            {
+              "flags": ["--since"],
+              "description": "With --history, include tasks created on or after this UTC date (YYYY-MM-DD)",
+              "takesValue": true
+            },
+            {
+              "flags": ["--until"],
+              "description": "With --history, exclude tasks created on or after this UTC date (YYYY-MM-DD)",
+              "takesValue": true
+            },
+            {
               "flags": ["--details"],
               "description": "Include per-task forecasts, outcomes and worker measurements"
             }

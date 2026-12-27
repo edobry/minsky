@@ -19,6 +19,8 @@ import type { ReviewerConfig } from "./config";
 import type { ReviewResult } from "./review-worker";
 import { createApp, type RunReviewFn, type TerminalCheckRunPublication } from "./server";
 import type { AlertSink } from "./alert-sink";
+import { foldResponsesStream } from "./openai-responses-client";
+import { buildCheckRunPayload } from "./check-run-publisher";
 import { READY_FOR_REVIEW, recoverPendingReviews } from "./boot-recovery";
 
 // ---------------------------------------------------------------------------
@@ -471,12 +473,34 @@ describe("terminal check-run publication wiring (mt#4271)", () => {
   let published: TerminalCheckRunPublication[];
   let baseUrl: string;
 
-  function startWithResult(result: ReviewResult): void {
+  let comments: string[];
+
+  function startWithResult(result: ReviewResult | RunReviewFn): void {
     published = [];
-    const runReviewFn: RunReviewFn = async () => result;
-    const app = createApp(BASE_CONFIG, runReviewFn, undefined, undefined, undefined, async (p) => {
-      published.push(p);
-    });
+    comments = [];
+    const runReviewFn: RunReviewFn = typeof result === "function" ? result : async () => result;
+    const app = createApp(
+      BASE_CONFIG,
+      runReviewFn,
+      undefined,
+      undefined,
+      undefined,
+      async (p) => {
+        published.push(p);
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        writeStatusComment: async (_owner, _repo, _number, body) => {
+          comments.push(body);
+        },
+      }
+    );
     server = app.server;
     shutdown = app.gracefulShutdown;
     baseUrl = `http://localhost:${server.port}`;
@@ -486,6 +510,49 @@ describe("terminal check-run publication wiring (mt#4271)", () => {
     server?.stop(true);
     server = undefined;
     shutdown = undefined;
+  });
+
+  // mt#6687: a failed stream appears in two GitHub surfaces.
+  const overloadCode = "server_is_overloaded";
+  const privateMarker = "synthetic-private-provider-detail";
+  const overload = { code: overloadCode, message: privateMarker };
+  const failed = { type: "response.failed", response: { error: overload } } as const;
+  const message = `${overloadCode} ${privateMarker}`;
+  const unrelated = { type: "error", code: "server_error", message } as const;
+  const generic = "an internal error occurred";
+
+  test.each([
+    ["error", { type: "error", ...overload }, "OpenAI was overloaded"],
+    ["response.failed", failed, "OpenAI was overloaded"],
+    ["unrelated failure", unrelated, generic],
+    ["timeout prefix", new Error(`timeout: ${privateMarker}`), generic],
+    ["thrown string", `routing: ${privateMarker}`, generic],
+  ] as const)("%s publishes only safe failure details", async (_, terminal, expected) => {
+    startWithResult(async () => {
+      if (terminal instanceof Error || typeof terminal === "string") throw terminal;
+      foldResponsesStream([terminal], BASE_CONFIG.providerModel, 0);
+      return STUB_REVIEW_RESULT;
+    });
+
+    const response = await sendWebhook(baseUrl, buildPRPayload());
+    expect(response.status).toBe(200);
+    await shutdown?.();
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({ kind: "failure", headSha: "abc123", prNumber: 42 });
+    const payload = buildCheckRunPayload({
+      toolCalls: [],
+      convergenceState: { roundNumber: null, blockingCount: 0 },
+      failureSummary: published[0]?.detail,
+    });
+    expect(payload.conclusion).toBe("failure");
+    // The pending and in-progress updates precede the single terminal status.
+    expect(comments).toHaveLength(3);
+    expect(comments[2]).toContain("Review failed");
+    for (const visible of [payload.output.summary, ...comments]) {
+      expect(visible).not.toContain(privateMarker);
+    }
+    expect(comments[2]).toContain(expected);
+    expect(payload.output.summary).toContain(expected);
   });
 
   test("a DECLINED review publishes a skip check-run carrying the reason", async () => {
