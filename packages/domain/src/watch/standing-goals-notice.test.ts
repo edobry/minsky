@@ -189,13 +189,50 @@ test("no receipt, handover, wrong app and legacy notices cannot pause a start", 
   expect(attempts).toBe(0);
 });
 
+test("an unnamed sibling under the same goal still pauses, even if it was just filed", async () => {
+  const input = check();
+  for (const createdMs of [LAST, NOW]) {
+    const goal = { ...input.goal, steps: [step(NAMED), { ...step(SIDE), createdMs }] };
+    expect(await considerStart({ ...input, goal }, async () => true)).toContain(NAMED);
+  }
+});
+
+test("a side worker cannot hide an unanswered notice when the holder is gone or ambiguous", async () => {
+  const input = check();
+  const later = at("08:00");
+  const told = new Map([[input.record.key, input.record]]);
+  const missing = {
+    ...input.goal,
+    conversationId: null,
+    owner: undefined,
+    chatRunning: false,
+    busyStretches: null,
+  };
+  for (const binding of [
+    missing,
+    { ...missing, ambiguousChat: true },
+    { ...missing, unreadable: "unreadable register" },
+  ]) {
+    const goal = { ...binding, steps: [step(NAMED), { ...step(SIDE), workerRunning: true }] };
+    const plan = planSpeak(decideGoals({ ok: true, value: [goal] }, later), told, later, ON);
+    expect(plan.lines).toMatchObject([{ goalId: GOAL, sinceMs: LAST, toldMs: TOLD }]);
+    expect(plan.messages).toEqual([]);
+    expect(await considerStart({ ...input, goal }, async () => true)).toBeNull();
+  }
+  const answered = { ...missing, steps: [{ ...step(NAMED), lastWorkMs: later }] };
+  expect(
+    planSpeak(decideGoals({ ok: true, value: [answered] }, later), told, later, ON).lines
+  ).toEqual([]);
+});
+
 test("a goal step, a filed wait or a stated priority never consumes the one pause", async () => {
   const input = check();
   const { goal } = input;
   const variants: Partial<StartCheck>[] = [
     { taskId: NAMED },
     { taskId: GOAL },
-    { taskId: SIDE, goal: { ...goal, steps: [step(NAMED), step(SIDE)] } },
+    // Only a verified descendant of a named step belongs to the delivered scope.
+    { taskId: SIDE, goal: { ...goal, steps: [{ ...step(SIDE), above: [step(NAMED)] }] } },
     { goal: { ...goal, steps: [{ ...step(NAMED), openAskIds: ["ask#9"] }] } },
     { goal: { ...goal, steps: [{ ...step(NAMED), status: "BLOCKED" }] } },
     { goal: { ...goal, spec: `Priority ${TOLD}: live incident` } },

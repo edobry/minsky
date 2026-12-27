@@ -482,6 +482,20 @@ describe("the queries read by the ids of the goals' tasks, whatever the history 
     expect(refreshed.has(GOAL)).toBe(false);
   });
 
+  test("a tool check reads only open asks or waits since the notice without grouping old history", async () => {
+    const noticeMs = NOW - HOUR;
+    const at = NOW - MINUTE;
+    const { db, seen } = fakeTree({ asks: [{ task: STEP, id: null, created: at }] });
+    const rows = await queryGoalRows(db, [GOAL], [], NOW, noticeMs);
+    expect(rows.asks).toContainEqual({ task: STEP, id: "", closed: true, createdMs: at });
+    const query = single(seen, ASKS);
+    expect(query.params).toContain(noticeMs);
+    expect(query.text).toContain("created_at >=");
+    expect(query.text).toContain("coalesce(responded_at, closed_at");
+    expect(query.text).not.toMatch(/group by|max\(created_at\)/i);
+    expect(query.params).toContain(MAX_ROWS);
+  });
+
   test("refresh reads open questions once by task and keeps the owner for nested goals", async () => {
     const question = { id: "ask#1", task: DEEPER, created: NOW - MINUTE };
     const { db, seen } = fakeTree({

@@ -61,9 +61,11 @@ test("a receipt requires the exact addressed wake in a real tool result, not a q
     ],
   });
   expect(hasWakeResult(block(wake), signal, agent, wake.reviewBody)).toBe(true);
+  expect(hasWakeResult(block(wake).content, signal, agent, wake.reviewBody)).toBe(true);
   for (const other of [
     block({ ...wake, agentId: "shared" }),
     block({ ...wake, askId: "earlier" }),
+    block({ ...wake, agentId: "shared" }).content,
     block({ ...wake, reviewBody: "different" }),
     { content: [{ type: "text", text: JSON.stringify(wake) }] },
     undefined,

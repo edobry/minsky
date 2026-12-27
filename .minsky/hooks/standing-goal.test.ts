@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { hasWakeResult } from "../../packages/domain/src/watch/standing-goals-delivery";
 import { runStandingGoal, type StandingGoalDeps } from "./standing-goal";
 
 const id = "11111111-1111-4111-8111-111111111111";
@@ -46,6 +47,66 @@ function fake(overrides: Partial<StandingGoalDeps> = {}) {
   };
   return { checks, problems, deps };
 }
+
+test("Claude confirms a wake after the tool result and recognizes starts through server aliases", async () => {
+  const agent = `com.anthropic.claude-code:conv:${id}`;
+  const body = "Standing still";
+  const wake = {
+    kind: "goal.standstill",
+    agentId: agent,
+    askId: key,
+    parentTaskId: goalId,
+    reviewAuthor: "minsky:main-goal-check",
+    reviewBody: body,
+  };
+  const blocks = [
+    { type: "text", text: JSON.stringify({ success: true }) },
+    {
+      type: "text",
+      text: `<wake-events tool="tasks.get" session="${agent}" count="1">\n${JSON.stringify(wake)}\n</wake-events>`,
+    },
+  ];
+  const claude = {
+    ...JSON.parse(index),
+    signals: [{ app: "claude", conversationId: id, chat, goalId, key }],
+  };
+  const { deps } = fake({
+    index: async () => JSON.stringify(claude),
+    check: async (signal, call) => {
+      if (call.event === "result")
+        return { received: hasWakeResult(call.response, signal, agent, body) };
+      return { deny: call.taskId };
+    },
+  });
+  await runStandingGoal(
+    {
+      ...post,
+      turn_id: undefined,
+      tool_name: "mcp__minsky-server__tasks_get",
+      tool_response: blocks,
+    },
+    deps,
+    now
+  );
+  expect(await deps.seen(id)).toBe(key);
+  for (const [tool_name, tool_input] of [
+    ["mcp__minsky-server__session_start", { task: "mt#14" }],
+    ["mcp__connector-123__tasks_dispatch", { taskId: "mt#14" }],
+  ] as const) {
+    const result = await runStandingGoal(
+      { ...start, turn_id: undefined, tool_name, tool_input },
+      deps,
+      now
+    );
+    expect(result?.hookSpecificOutput).toMatchObject({
+      permissionDecision: "deny",
+      permissionDecisionReason: "mt#14",
+    });
+  }
+  expect(
+    await runStandingGoal({ ...start, tool_name: "mcp__other__session_start" }, deps, now)
+  ).toBeNull();
+});
 
 test("a received notice skips repeated delivery checks but every start consults the live record", async () => {
   const decisions: string[] = [];

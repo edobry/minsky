@@ -46,6 +46,12 @@ function object(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
+/** Claude passes the blocks directly. Some wrappers preserve the outer result instead. */
+function wakeBlocks(response: unknown): unknown[] {
+  const blocks = Array.isArray(response) ? response : object(response).content;
+  return Array.isArray(blocks) ? blocks : [];
+}
+
 /** Check the native PostToolUse response. A row drained in the server is insufficient. */
 export function hasWakeResult(
   response: unknown,
@@ -53,9 +59,8 @@ export function hasWakeResult(
   agent: string,
   body: string
 ): boolean {
-  const { content } = object(response);
-  if (!Array.isArray(content)) return false;
-  for (const item of content) {
+  for (const block of wakeBlocks(response)) {
+    const item = object(block);
     if (item?.type !== "text" || typeof item.text !== "string") continue;
     const lines = item.text.trim().split("\n");
     if (!lines[0]?.startsWith("<wake-events ") || lines.at(-1) !== "</wake-events>") continue;
@@ -137,17 +142,16 @@ export function goalInvocation(
   if (hook_event_name === "PostToolUse") {
     if (!tool_name.startsWith("mcp__minsky__")) return null;
     if (app === "claude") {
-      const { content } = object(tool_response);
-      if (
-        !Array.isArray(content) ||
-        !content.some(
-          (part) =>
-            typeof part?.text === "string" &&
-            part.text.startsWith("<wake-events ") &&
-            part.text.includes(signal.key)
-        )
-      )
-        return null;
+      const wake = wakeBlocks(tool_response).some((block) => {
+        const { type, text } = object(block);
+        return (
+          type === "text" &&
+          typeof text === "string" &&
+          text.trimStart().startsWith("<wake-events ") &&
+          text.includes(signal.key)
+        );
+      });
+      if (!wake) return null;
     }
     return { signal, call: { event: "result", response: tool_response } };
   }

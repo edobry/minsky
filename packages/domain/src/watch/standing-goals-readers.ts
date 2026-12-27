@@ -689,7 +689,7 @@ async function questionRows(
   tx: Queryable,
   scope: SQL,
   now: SQL,
-  view: "open" | "history"
+  view: "open" | "history" | { noticeMs: number }
 ): Promise<GoalRows["asks"]> {
   const open = sql`coalesce(responded_at, closed_at, 'infinity') > ${now}
       and (state not in ('cancelled', 'expired') or closed_at > ${now})`;
@@ -697,7 +697,15 @@ async function questionRows(
   // The hourly look keeps one timestamp per task for closed asks. An ask answered
   // between looks cannot re-arm the pause. The Home refresh reads open asks only.
   const history = view === "history";
-  const key = history ? sql`case when ${open} then ${id} end` : id;
+  const key = view === "open" ? id : sql`case when ${open} then ${id} end`;
+  // A hook needs only open questions and waits filed since this particular notice.
+  // Filter before the row budget, without grouping a long-lived goal's entire history.
+  const filter =
+    typeof view === "object"
+      ? sql`and (created_at >= to_timestamp(${view.noticeMs}::double precision / 1000) or (${open}))`
+      : history
+        ? sql`group by 1, 2`
+        : sql`and ${open}`;
   const created = history ? sql`max(created_at)` : sql`created_at`;
   const asks = await rowsOf(
     tx,
@@ -706,7 +714,7 @@ async function questionRows(
       (extract(epoch from ${created}) * 1000)::bigint as created from asks
     where parent_task_id in (${scope}) and created_at <= ${now}
       and kind <> 'quality.review' and title not like 'Commit authorization:%'
-      ${history ? sql`group by 1, 2` : sql`and ${open}`}
+      ${filter}
     limit ${MAX_ROWS}::int`
   );
   // Let Postgres stop at the overflow limit. Only a complete list needs sorting.
@@ -794,7 +802,8 @@ export async function queryGoalRows(
   db: PostgresJsDatabase,
   goalIds: string[],
   conversationIds: string[],
-  nowMs: number
+  nowMs: number,
+  noticeMs?: number
 ): Promise<GoalRows> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`set transaction read only`);
@@ -816,7 +825,7 @@ export async function queryGoalRows(
       goalIds,
       sizes.map((row) => ({ goal: String(row.goal), tasks: Number(row.tasks) }))
     );
-    return { ...(await queryRowsOf(tx, read, conversationIds, nowMs)), tooLarge };
+    return { ...(await queryRowsOf(tx, read, conversationIds, nowMs, noticeMs)), tooLarge };
   });
 }
 
@@ -834,7 +843,8 @@ async function queryRowsOf(
   tx: Queryable,
   goalIds: string[],
   conversationIds: string[],
-  nowMs: number
+  nowMs: number,
+  noticeMs?: number
 ): Promise<GoalRows> {
   const goals = valuesOf(goalIds);
   const closed = listOf(TERMINAL_TASK_STATUS_VALUES);
@@ -937,7 +947,12 @@ async function queryRowsOf(
       from presence_claims c join tasks t on c.subject_id = replace(t.id, '#', '')
       where c.subject_kind = 'task' and ${inScope(sql`t.id`)} and c.last_refreshed_at <= ${now}
       group by 1 ${limit}`);
-    const asks = await questionRows(tx, scope, now, "history");
+    const asks = await questionRows(
+      tx,
+      scope,
+      now,
+      noticeMs === undefined ? "history" : { noticeMs }
+    );
     const toolCalls = await read(sql`
       select coalesce(w.parent_agent_session_id, p.agent_session_id) as conversation,
         floor(extract(epoch from p."timestamp") * 1000 / ${STRETCH_MS}::int)::bigint as stretch
@@ -1009,6 +1024,8 @@ async function queryRowsOf(
 
 export interface GoalsQuery {
   nowMs: number;
+  /** Only a hook rechecking a specific delivered notice can bound the wait history. */
+  noticeMs?: number;
   /** Marks to use in place of the tags, for a replay of a day on which no mark stood. */
   marks?: Mark[];
 }
@@ -1024,7 +1041,12 @@ export interface GoalsSources {
     | { ok: true; conversations: Array<{ conversationId: string; name: string | null }> }
     | { ok: false; reason: string }
   >;
-  rows: (goalIds: string[], conversationIds: string[], nowMs: number) => Promise<GoalRows>;
+  rows: (
+    goalIds: string[],
+    conversationIds: string[],
+    nowMs: number,
+    noticeMs?: number
+  ) => Promise<GoalRows>;
   /** Tasks a chat said something waits for, with the time it said so. */
   explained: (conversationId: string) => Promise<ReadonlyMap<string, number>>;
 }
@@ -1040,9 +1062,9 @@ export const DEFAULT_GOALS_SOURCES: GoalsSources = {
       .map((task) => ({ taskId: task.id, chat: task.chat }));
   },
   conversations: (now) => listLiveConversations(undefined, now),
-  rows: (goalIds, conversationIds, nowMs) =>
+  rows: (goalIds, conversationIds, nowMs, noticeMs) =>
     withDatabase("the goals and their steps", (db) =>
-      queryGoalRows(db, goalIds, conversationIds, nowMs)
+      queryGoalRows(db, goalIds, conversationIds, nowMs, noticeMs)
     ),
   explained: async (conversationId) =>
     (await DEFAULT_CHATS_SOURCES.record(conversationId)).explained,
@@ -1069,7 +1091,8 @@ export async function readGoals(
     const rows = await sources.rows(
       resolved.map((mark) => mark.taskId),
       conversationIds,
-      query.nowMs
+      query.nowMs,
+      query.noticeMs
     );
     const calls =
       sources.activity && codex.length > 0

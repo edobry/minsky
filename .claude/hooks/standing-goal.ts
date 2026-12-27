@@ -15,7 +15,7 @@ import {
 import type { GoalCall, GoalReply } from "../../packages/domain/src/watch/standing-goals-call";
 import { recordFireLogEntry, type RecordFireLogInput } from "./fire-log";
 import { ensureHookDomainBootstrap } from "./domain-bootstrap";
-import { writeOutput, type HookOutput } from "./types";
+import { canonicalMinskyToolName, writeOutput, type HookOutput } from "./types";
 
 export interface StandingGoalDeps {
   index(): Promise<string | null>;
@@ -34,7 +34,14 @@ export async function runStandingGoal(
   try {
     const raw = await deps.index();
     if (!raw) return null;
-    const invocation = goalInvocation(input, JSON.parse(raw), nowMs);
+    // Claude MCP names include the configured server or connector. Keep the original
+    // content blocks intact, including any wake appended after the tool's own JSON.
+    const payload = input as { turn_id?: unknown; tool_name?: unknown } | null;
+    const normalized =
+      payload?.turn_id === undefined && typeof payload?.tool_name === "string"
+        ? { ...payload, tool_name: canonicalMinskyToolName(payload.tool_name) }
+        : input;
+    const invocation = goalInvocation(normalized, JSON.parse(raw), nowMs);
     if (!invocation) return null;
     const { signal, call } = invocation;
     // This file can skip a redundant receipt check, never justify a refusal.
@@ -119,7 +126,7 @@ if (import.meta.main) {
   const problem = (reason: string) =>
     console.error(`Standing goal could not be checked: ${reason}`);
   try {
-    // Keep the server name intact. readInput canonicalizes other servers with the same tool.
+    // Codex's matchers are server-specific. Only canonicalize Claude tool names.
     const input: unknown = await Bun.stdin.json();
     const start = Date.now();
     const output = await runStandingGoal(

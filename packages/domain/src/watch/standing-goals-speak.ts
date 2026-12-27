@@ -20,7 +20,7 @@
 
 import {
   noticeRecipient,
-  noticeState,
+  noticeProgress,
   standstillKey,
   parseStandstillKey,
 } from "./standing-goals-notice";
@@ -402,6 +402,18 @@ export function lastTold(
   return last;
 }
 
+/** History for the marked goal. A missing or replaced holder cannot authorize a pause,
+ * but a change of holder is not evidence that the named work moved. */
+function lastForMark(told: ReadonlyMap<string, ToldRecord>, goal: GoalReading): ToldRecord | null {
+  let latest: ToldRecord | null = null;
+  for (const row of told.values()) {
+    if (!row.notice || row.uncertain || row.notice.chat !== goal.chat) continue;
+    if (parseStandstillKey(row.key)?.goalId !== goal.id) continue;
+    if (!latest || row.toldMs > latest.toldMs) latest = row;
+  }
+  return latest;
+}
+
 /** What follows from one look: whom to tell now, and what stands on the list. */
 export function planSpeak(
   look: StandingGoalsLook,
@@ -415,8 +427,22 @@ export function planSpeak(
   if (look.state !== "looked") return plan;
 
   for (const { goal, verdict } of look.goals) {
+    const previous = lastForMark(told, goal);
     if (verdict.state === "could-not-look") {
-      plan.lines.push(line("could-not-look", goal, `Could not look: ${verdict.reason}.`));
+      const original = previous && parseStandstillKey(previous.key);
+      const pending = previous && noticeProgress(goal, previous, nowMs);
+      const preserve = original && (pending?.kind === "pending" || pending?.kind === "priority");
+      const detail = preserve
+        ? ` Last known standstill since ${when(original.sinceMs, nowMs)}.`
+        : "";
+      plan.lines.push(
+        line(
+          "could-not-look",
+          goal,
+          `Could not look: ${verdict.reason}.${detail}`,
+          preserve ? { sinceMs: original.sinceMs, toldMs: previous?.toldMs ?? null } : {}
+        )
+      );
       continue;
     }
 
@@ -427,9 +453,13 @@ export function planSpeak(
 
     const conversationId = goal.conversationId ? goal.conversationId : null;
     const recipient = noticeRecipient(goal);
-    const last = recipient === null ? null : lastTold(told, goal.id, recipient);
+    const addressed = recipient === null ? null : lastTold(told, goal.id, recipient);
+    // Let a verified successor receive its own notice when eligible. Only the list
+    // follows an old notice. The hook and the delivery index require an exact recipient.
+    const canTell = recipient !== null && verdict.tellChat && messages.state === "on";
+    const last = canTell ? addressed : (previous ?? addressed);
     if (last?.notice) {
-      const state = noticeState(goal, last, nowMs);
+      const state = noticeProgress(goal, last, nowMs);
       const original = parseStandstillKey(last.key);
       if (original && (state.kind === "pending" || state.kind === "priority")) {
         if (state.kind === "pending" && nowMs - last.toldMs < speak.reactionMs) {
@@ -442,7 +472,9 @@ export function planSpeak(
         const status =
           last.receivedMs === undefined
             ? `Notice queued at ${when(last.toldMs, nowMs)}. Pickup unconfirmed.`
-            : `Its chat was told at ${when(last.toldMs, nowMs)}.`;
+            : last !== addressed
+              ? `The previous chat was told at ${when(last.toldMs, nowMs)}.`
+              : `Its chat was told at ${when(last.toldMs, nowMs)}.`;
         const detail =
           state.kind === "priority"
             ? `Other work goes first: ${short(state.reason, REASON_CHARS)}`
@@ -467,7 +499,7 @@ export function planSpeak(
     }
     if (verdict.state === "moving") {
       // The chat started a step after it was told: the line is gone, and for a day this says why.
-      if (last !== null && nowMs - last.toldMs < speak.noteMs)
+      if (last !== null && last === addressed && nowMs - last.toldMs < speak.noteMs)
         plan.notes.push({
           kind: "moved-after-told",
           atMs: last.toldMs,

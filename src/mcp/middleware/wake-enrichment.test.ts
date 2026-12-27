@@ -82,6 +82,41 @@ const ANSWERED_ASK: WakeSignalPayload = {
 };
 
 describe("conversation-keyed delivery (mt#4476)", () => {
+  test("a former holder cannot drain a legacy notice without a verifiable owner", async () => {
+    const repo = new FakeWakePendingRepository();
+    const legacy = { ...ANSWERED_ASK, askId: "main-goal:mt#91", kind: "goal.standstill" as const };
+    await repo.insert(legacy);
+    await repo.insert({
+      ...legacy,
+      askId: "main-goal:mt#92",
+      notice: { chat: "Rules supervisor", stepIds: [] },
+    });
+    await repo.insert(ANSWERED_ASK);
+
+    const delivered = await enrichWakeResponse(NOT_ALLOWLISTED_TOOL, {}, repo, undefined, {
+      callerAgentId: AGENT_ID,
+      supervisorRegister: () =>
+        JSON.stringify({
+          rules: {
+            holder: "11111111-1111-4111-8111-111111111122",
+            app: "codex",
+            phase: "active",
+            log: [],
+            since: "2026-12-24T05:00:00Z",
+          },
+        }),
+      nowMs: Date.parse("2026-12-24T06:00:00Z"),
+    });
+    expect(delivered?.text).toContain(ANSWERED_ASK.askId);
+    expect(delivered?.text).not.toContain("goal.standstill");
+    expect(
+      repo
+        .listAll()
+        .slice(0, 2)
+        .map((row) => row.drainedAt)
+    ).toEqual([null, null]);
+  });
+
   test("only a current Claude holder can drain its supervisor notice on the MCP path", async () => {
     const holder = AGENT_ID.slice(AGENT_ID.lastIndexOf(":") + 1);
     const chat = "Rules supervisor";

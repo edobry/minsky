@@ -27,18 +27,22 @@ export function priorityLine(record: ToldRecord): string {
 
 /** A receipt, an answer and making progress are three different events. */
 export function noticeState(goal: GoalReading, record: ToldRecord, nowMs: number): NoticeState {
-  const { notice, toldMs } = record;
   if (
-    !notice ||
-    record.uncertain ||
-    notice.chat !== goal.chat ||
-    !sameOwner(notice.owner, goal.owner) ||
+    !sameOwner(record.notice?.owner, goal.owner) ||
     !goal.chatRunning ||
     !goal.conversationId ||
     goal.ambiguousChat ||
-    goal.unreadable ||
-    !(toldMs <= nowMs)
+    goal.unreadable
   )
+    return { kind: "unbound" };
+  return noticeProgress(goal, record, nowMs);
+}
+
+/** The list can still report a missed deadline after a chat disappears.
+ * Only noticeState, with its live binding checks, can authorize intervention. */
+export function noticeProgress(goal: GoalReading, record: ToldRecord, nowMs: number): NoticeState {
+  const { notice, toldMs } = record;
+  if (!notice || record.uncertain || notice.chat !== goal.chat || !(toldMs <= nowMs))
     return { kind: "unbound" };
 
   const prefix = priorityLine(record);
@@ -140,16 +144,24 @@ export async function considerStart(
     record.receivedMs === undefined ||
     !(record.receivedMs >= record.toldMs && record.receivedMs <= nowMs) ||
     !taskId ||
-    taskId === goal.id ||
-    goal.steps.some(
-      (step) => step.id === taskId || step.above?.some((entry) => entry.id === taskId)
-    )
+    taskId === goal.id
+  )
+    return null;
+  const stepIds = record.notice?.stepIds ?? [];
+  // The delivered list, not later siblings under the same umbrella, defines the scope.
+  // The reader records the path from the goal down to each open leaf, in that order.
+  if (
+    stepIds.includes(taskId) ||
+    goal.steps.some((step) => {
+      const path = [...(step.above ?? []), step];
+      const target = path.findIndex((entry) => entry.id === taskId);
+      return target >= 0 && path.some((entry, i) => i < target && stepIds.includes(entry.id));
+    })
   )
     return null;
   const state = noticeState(goal, record, nowMs);
   if (state.kind !== "pending" || state.missing || !(await take(record))) return null;
 
-  const stepIds = record.notice?.stepIds ?? [];
   const next = stepIds.length
     ? `Start a step (${stepIds.join(", ")})`
     : "File the next step under it";

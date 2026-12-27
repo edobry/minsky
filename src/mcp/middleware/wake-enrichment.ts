@@ -26,6 +26,7 @@ import { homedir } from "node:os";
 import {
   goalOwner,
   readRegister,
+  registeredChat,
   registerPath,
   sameOwner,
 } from "@minsky/domain/watch/supervisor-register";
@@ -489,16 +490,16 @@ function supervisorFilter(claimed: WakeSignalPayload[], options: WakeEnrichmentO
   }
   const nowMs = options.nowMs ?? Date.now();
   return (row: WakeSignalPayload) => {
-    const owner = row.notice?.owner;
-    if (!owner || row.kind !== "goal.standstill") return true;
-    if (
-      owner.app !== "claude" ||
-      row.agentId !== toConversationAgentId(owner.holder) ||
-      row.agentId !== options.callerAgentId
-    )
+    if (row.kind !== "goal.standstill") return true;
+    // A legacy row has no chat or term to verify after a handover. Leave it in history.
+    const chat = row.notice?.chat;
+    if (typeof chat !== "string" || !chat.trim() || row.agentId !== options.callerAgentId)
       return false;
+    const owner = row.notice?.owner;
+    if (!owner) return !registeredChat(chat);
+    if (owner.app !== "claude" || row.agentId !== toConversationAgentId(owner.holder)) return false;
     try {
-      return sameOwner(goalOwner(owners, row.notice?.chat ?? "", nowMs), owner);
+      return sameOwner(goalOwner(owners, chat, nowMs), owner);
     } catch {
       // intentional-swallow: an unconfirmed holder must leave this one notice pending.
       return false;

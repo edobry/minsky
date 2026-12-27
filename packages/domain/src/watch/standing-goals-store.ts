@@ -340,8 +340,12 @@ export function realGoalCallDeps(
       const [mark] = marks;
       if (marks.length !== 1 || !mark || mark.taskId !== signal.goalId || mark.chat !== signal.chat)
         return null;
+      const told = await withDatabase("the current standstill", queryTold);
+      const record = told.get(signal.key);
+      if (!record?.notice || record.uncertain || record.paused || record.toldMs > nowMs)
+        return null;
       const reading = await readGoals(
-        { nowMs },
+        { nowMs, noticeMs: record.toldMs },
         {
           ...sources,
           marks: async () => marks,
@@ -354,9 +358,7 @@ export function realGoalCallDeps(
       if (!goal || goal.unreadable || goal.ambiguousChat) return null;
       const recipient = noticeRecipient(goal);
       if (!recipient) return null;
-      const told = await withDatabase("the current standstill", queryTold);
-      const record = lastTold(told, goal.id, recipient);
-      return record?.key === signal.key ? { goal, record } : null;
+      return lastTold(told, goal.id, recipient)?.key === signal.key ? { goal, record } : null;
     },
     current: (goal) => stillBound(goal, sources, nowMs),
     receipt,

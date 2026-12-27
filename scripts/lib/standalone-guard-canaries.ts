@@ -514,8 +514,12 @@ export const STANDALONE_GUARD_CANARIES: StandaloneGuardCanary[] = [
     ],
     expects: "deny",
     check: async () => {
-      // No real row, chat or claim. Use the same decision and one-use predicate as a tool start.
-      const { considerStart, standstillKey } = await import(
+      // Use the native start, real adapter and decision, but no real conversation or database.
+      const { runStandingGoal } = await import("../../.minsky/hooks/standing-goal");
+      const { handleGoalCall } = await import(
+        "../../packages/domain/src/watch/standing-goals-call"
+      );
+      const { standstillKey } = await import(
         "../../packages/domain/src/watch/standing-goals-notice"
       );
       const id = "mt#100";
@@ -523,37 +527,71 @@ export const STANDALONE_GUARD_CANARIES: StandaloneGuardCanary[] = [
       const conversationId = "11111111-1111-4111-8111-111111111111";
       const since = Date.parse("2026-12-23T21:18:00Z");
       const toldMs = Date.parse("2026-12-24T05:19:00Z");
-      const denied = await considerStart(
+      const nowMs = toldMs + 1;
+      const key = standstillKey(id, since, conversationId);
+      const result = await runStandingGoal(
         {
-          caller: { app: "claude", conversationId },
-          taskId: "mt#101",
-          nowMs: toldMs + 1,
-          goal: {
-            id,
-            title: chat,
-            status: "TODO",
-            chat,
-            conversationId,
-            chatRunning: true,
-            createdMs: since,
-            lastWorkMs: null,
-            lastStepClosedMs: since,
-            workerRunning: false,
-            busyStretches: 3,
-            steps: [],
-            explained: new Map(),
-          },
-          record: {
-            key: standstillKey(id, since, conversationId),
-            notice: { chat, stepIds: [] },
-            toldMs,
-            pickedUpMs: toldMs,
-            receivedMs: toldMs,
-          },
+          session_id: conversationId,
+          tool_name: "mcp__minsky__session_start",
+          hook_event_name: "PreToolUse",
+          tool_input: { task: "mt#101" },
         },
-        async () => true
+        {
+          index: async () =>
+            JSON.stringify({
+              lastLookMs: toldMs,
+              validUntilMs: nowMs,
+              marks: { [chat]: id },
+              signals: [{ app: "claude", conversationId, chat, goalId: id, key }],
+            }),
+          seen: async () => null,
+          remember: async () => {},
+          record: () => {},
+          problem: (reason) => {
+            throw new Error(reason);
+          },
+          check: (signal, call, at) =>
+            handleGoalCall(
+              signal,
+              call,
+              {
+                read: async () => ({
+                  goal: {
+                    id,
+                    title: chat,
+                    status: "TODO",
+                    chat,
+                    conversationId,
+                    chatRunning: true,
+                    createdMs: since,
+                    lastWorkMs: null,
+                    lastStepClosedMs: since,
+                    workerRunning: false,
+                    busyStretches: 3,
+                    steps: [],
+                    explained: new Map(),
+                  },
+                  record: {
+                    key,
+                    notice: { chat, stepIds: [] },
+                    toldMs,
+                    pickedUpMs: toldMs,
+                    receivedMs: toldMs,
+                    agent: `com.anthropic.claude-code:conv:${conversationId}`,
+                    rowId: "canary",
+                    body: "Standing still",
+                  },
+                }),
+                current: async () => true,
+                receipt: async () => false,
+                advance: async (_row, action) => action === "pause",
+              },
+              at
+            ),
+        },
+        nowMs
       );
-      return denied !== null;
+      return result?.hookSpecificOutput?.permissionDecision === "deny";
     },
   },
   {
