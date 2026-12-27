@@ -19,8 +19,8 @@ export { PAGE_FOLDER };
 
 const vite = (root: string, args: string[]) => run(root, ["bun", "run", "vite", "build", ...args]);
 
-export function buildPage(root: string, outDir: string): void {
-  vite(root, ["--outDir", outDir, "--emptyOutDir"]);
+export function buildPage(root: string, outDir: string, manifest?: string): void {
+  vite(root, ["--outDir", outDir, "--emptyOutDir", ...(manifest ? ["--manifest", manifest] : [])]);
 }
 
 if (import.meta.main) {
