@@ -33,8 +33,16 @@ function header(id = owner, timestamp = from, extra = {}) {
   return line("session_meta", { id, timestamp, cwd: project, ...extra }, timestamp);
 }
 
-function message(text: string, role = "user") {
-  return line("response_item", { type: "message", role, content: [{ type: "input_text", text }] });
+const guideKind = "agents_md.instructions";
+const promptKind = "user.text";
+
+function message(text: string, role = "user", kind: string | null = guideKind) {
+  return line("response_item", {
+    type: "message",
+    role,
+    content: [{ type: "input_text", text }],
+    internal_chat_message_metadata_passthrough: kind ? { content_item_kinds: [kind] } : undefined,
+  });
 }
 
 function instructions(body: string, prefix = "") {
@@ -154,6 +162,24 @@ describe("guide exposure at the first owned response", () => {
     }
   });
 
+  test("requires the native origin before counting an exact instruction wrapper", () => {
+    const wrapped = instructions(short);
+    const report = measureGuideUsage(config, [
+      [header(), message(wrapped, "user", promptKind), receipt()],
+      [header(child), message(wrapped, "user", null), receipt(child)],
+      [header(third), message(wrapped, "user", "other.origin"), receipt(third)],
+      [header(fourth), message(wrapped), message(wrapped, "user", promptKind), receipt(fourth)],
+    ]);
+    expect(report.before.versions).toEqual({
+      base: 0,
+      candidate: 1,
+      other: 0,
+      missing: 1,
+      ambiguous: 2,
+    });
+    expect(report.before.n).toBe(4);
+  });
+
   test("discards copied parent events and uses the first owned receipt only", () => {
     const report = measureGuideUsage(config, [
       [
@@ -222,6 +248,24 @@ describe("guide exposure at the first owned response", () => {
     }
   });
 
+  test("checks receipt ownership before filtering on either time boundary", () => {
+    for (const time of ["2026-12-26T20:25:09Z", until]) {
+      const outside = [
+        header(child, time),
+        receipt(child, time, counters(), { response_id: `reply-${owner}` }),
+      ];
+      const unrelated = [header(third, time), receipt(third, time)];
+      for (const pair of [
+        [parent, outside],
+        [outside, parent],
+      ]) {
+        const report = measureGuideUsage(config, [...pair, unrelated]);
+        expect(report.coverage).toMatchObject({ conflicting: 2, outsideRange: 1 });
+        expect(report.before.n + report.after.n).toBe(0);
+      }
+    }
+  });
+
   test("counts duplicate copies consistently even when a conflicting copy is interleaved", () => {
     const other = [header(), message(instructions(short)), receipt()];
     for (const files of [
@@ -236,15 +280,22 @@ describe("guide exposure at the first owned response", () => {
   });
 
   test("ignores a guide quoted after the first part of a user message", () => {
-    const multipart = (first: string, second: string) =>
+    const multipart = (first: string, second: string, kind = promptKind) =>
       line("response_item", {
         type: "message",
         role: "user",
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: [kind, "environments.environment_context"],
+        },
         content: [first, second].map((text) => ({ type: "input_text", text })),
       });
     const report = measureGuideUsage(config, [
       [header(), multipart("Review this", instructions(long)), receipt()],
-      [header(child), multipart(instructions(short), "<environment_context/>"), receipt(child)],
+      [
+        header(child),
+        multipart(instructions(short), "<environment_context/>", guideKind),
+        receipt(child),
+      ],
     ]);
     expect(report.before.versions).toEqual({
       base: 0,

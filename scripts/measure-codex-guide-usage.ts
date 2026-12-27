@@ -71,7 +71,6 @@ type Exclusion =
 type Observation = Exposure & {
   role: "worker" | "parent";
   parent?: string | null;
-  response: string;
   started: number;
   at: number;
   model: string;
@@ -130,7 +129,8 @@ function firstResponse(lines: Iterable<string>, config: Config) {
   let copied = 0;
   let meta: z.infer<typeof metadata> | undefined;
   let guide: Exposure = { guide: "missing", bytes: null };
-  const finish = (result: Result) => ({ conversation, copied, result });
+  let response: string | undefined;
+  const finish = (result: Result) => ({ conversation, copied, response, result });
 
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -168,8 +168,15 @@ function firstResponse(lines: Iterable<string>, config: Config) {
       // Codex puts the guide first. A later part can contain a quoted guide or environment data.
       const part = object(data.content[0]);
       if (part?.type === "input_text" && typeof part.text === "string") {
+        // A submitted prompt may reproduce the whole wrapper. Corroborate the first part's origin.
+        const kinds = object(data.internal_chat_message_metadata_passthrough)?.content_item_kinds;
+        const origin = Array.isArray(kinds) ? kinds[0] : undefined;
+        if (origin === "user.text") continue;
         const found = exposure(part.text, meta.cwd, config);
-        if (found) guide = guide.guide === "missing" ? found : ambiguous;
+        if (found) {
+          guide =
+            guide.guide === "missing" && origin === "agents_md.instructions" ? found : ambiguous;
+        }
       }
     }
     if (record.type !== "token_usage_record") continue;
@@ -183,7 +190,7 @@ function firstResponse(lines: Iterable<string>, config: Config) {
     const parsed = charge.safeParse(data);
     const stamp = time.safeParse(record.timestamp);
     if (!parsed.success || !stamp.success) return finish("malformed");
-    const { usage, thread_token_usage: total, response_id, model } = parsed.data;
+    const { usage, thread_token_usage: total, model } = parsed.data;
     const at = Date.parse(stamp.data);
     const started = Date.parse(meta.timestamp);
     if (at < started || usage.input_tokens === 0) return finish("malformed");
@@ -196,6 +203,8 @@ function firstResponse(lines: Iterable<string>, config: Config) {
     ) {
       return finish("malformed");
     }
+    // Another project conversation can claim the same receipt, even outside the report window.
+    response = parsed.data.response_id;
     if (total.total_tokens !== usage.total_tokens) return finish("inherited");
     // Filtering individual events first would turn a resumed conversation into a fresh start.
     if (started < Date.parse(config.from) || at >= Date.parse(config.until)) {
@@ -205,7 +214,6 @@ function firstResponse(lines: Iterable<string>, config: Config) {
       ...guide,
       role: meta.parent_thread_id ? "worker" : "parent",
       parent: meta.parent_thread_id,
-      response: response_id,
       started,
       at,
       model,
@@ -277,7 +285,7 @@ export function measureGuideUsage(config: Config, files: Iterable<Iterable<strin
   const disputed = new Set<string>();
   for (const file of files) {
     coverage.files++;
-    const { conversation, copied, result } = firstResponse(file, config);
+    const { conversation, copied, response, result } = firstResponse(file, config);
     coverage.copiedResponses += copied;
     if (!conversation) {
       coverage.malformed++;
@@ -286,7 +294,7 @@ export function measureGuideUsage(config: Config, files: Iterable<Iterable<strin
 
     // Keep each distinct observation even if we have already seen conflicting evidence.
     // This makes A, B, A count the same as A, A, B, without counting either version as usable.
-    const signature = JSON.stringify(result);
+    const signature = JSON.stringify([response, result]);
     const prior = byConversation.get(conversation);
     if (!prior) {
       byConversation.set(conversation, { first: result, copies: new Set([signature]) });
@@ -298,13 +306,13 @@ export function measureGuideUsage(config: Config, files: Iterable<Iterable<strin
     }
 
     // A disputed response cannot establish a fresh start for any of its owners.
-    if (typeof result !== "string") {
-      const owner = ownerByResponse.get(result.response);
+    if (response !== undefined) {
+      const owner = ownerByResponse.get(response);
       if (owner && owner !== conversation) {
         disputed.add(owner);
         disputed.add(conversation);
       } else {
-        ownerByResponse.set(result.response, conversation);
+        ownerByResponse.set(response, conversation);
       }
     }
   }
