@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isAllProjects } from "@minsky/domain/project/scope";
 import { ALL_PROJECTS_PARAM } from "../project-scope";
 import { buildQueryRows, type QueryRowsFn } from "../widgets/reviewer-bot-status";
+import { attachPasses } from "../reviewer-history/passes";
 import { loadEvidence } from "../reviewer-history/queries";
 import { historyRows, summarize, type HistoryRow } from "../reviewer-history/rows";
 
@@ -28,6 +29,13 @@ const filters = z
     limit: integer.pipe(z.number().positive().max(100)).default(50),
     provider: label.optional(),
     model: label.optional(),
+    passes: z.literal("1").optional(),
+    branch: label.optional(),
+    lens: z.enum(["initial", "verification"]).optional(),
+    observedProvider: label.optional(),
+    observedModel: label.optional(),
+    postedFrom: z.iso.datetime().optional(),
+    overview: z.string().length(64).optional(),
     outcome: z
       .enum(["approve", "request_changes", "comment", "unknown", "skipped", "failure"])
       .optional(),
@@ -41,6 +49,14 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
   const f = filters.parse(input);
   const end = f.until ? Math.min(Date.parse(f.until), nowMs) : nowMs;
   const start = end - periods[f.period];
+  const width = f.period === "24h" ? hour : day;
+  const selected = f.postedFrom ? Date.parse(f.postedFrom) : null;
+  if (
+    selected !== null &&
+    (selected < start || selected >= end || (selected - start) % width !== 0)
+  ) {
+    throw new InvalidIntervalError("Invalid posting interval");
+  }
   const until = new Date(end).toISOString();
   const from = new Date(start).toISOString();
   const project = f.project === ALL_PROJECTS_PARAM ? undefined : f.project;
@@ -55,40 +71,60 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
   const unavailable = Object.entries(evidence)
     .filter(([, value]) => value === null)
     .map(([name]) => name);
-  if (!evidence.attempts) {
-    return {
-      snapshot: null,
-      status: "unavailable" as const,
-      from,
-      until,
-      unavailable,
-      rows: [] as HistoryRow[],
-      total: null,
-      totals: null,
-      buckets: [],
-    };
-  }
-  const rows = historyRows(
+  type Coverage = Awaited<ReturnType<typeof attachPasses>>;
+  const noData = (passes?: Coverage) => ({
+    enrichment: passes ? { passes, titles: false as const } : undefined,
+    snapshot: null,
+    status: "unavailable" as const,
+    from,
+    until,
+    unavailable,
+    rows: [] as HistoryRow[],
+    total: null,
+    totals: null,
+    buckets: [],
+  });
+  if (!evidence.attempts) return noData();
+  const population = historyRows(
     evidence.attempts,
     evidence.findings ?? [],
     evidence.failures ?? [],
     from,
     until
-  )
+  ).filter(
+    (r) =>
+      r.at >= from &&
+      r.at < until &&
+      (!project || r.repository === project) &&
+      (!f.repository || r.repository === f.repository) &&
+      (!f.pr || r.pr === f.pr) &&
+      (!f.sha || r.sha === f.sha)
+  );
+  const byPass = Boolean(f.lens || f.observedModel || f.observedProvider);
+  const passes = f.passes || byPass ? await attachPasses(population, query) : undefined;
+  if (passes && passes !== "available") {
+    unavailable.push("passes");
+    if (byPass) return noData(passes);
+  }
+  const rows = population
     .filter(
       (r) =>
-        r.at >= from &&
-        r.at < until &&
-        (!project || r.repository === project) &&
-        (!f.repository || r.repository === f.repository) &&
-        (!f.pr || r.pr === f.pr) &&
-        (!f.sha || r.sha === f.sha) &&
+        (!f.branch || r.branch?.toLowerCase().includes(f.branch.toLowerCase())) &&
+        (!byPass ||
+          r.passes?.some(
+            (p) =>
+              p.calls > 0 &&
+              p.outcome !== "skipped" &&
+              (!f.lens || f.lens === p.mode) &&
+              (!f.observedProvider || f.observedProvider === p.provider) &&
+              (!f.observedModel || f.observedModel === p.model)
+          )) &&
         (!f.model || r.model === f.model) &&
         (!f.provider || r.provider === f.provider) &&
         (!f.outcome || r.outcome === f.outcome)
     )
     .sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
-  const snapshot = new Bun.CryptoHasher("sha256")
+  const overview = new Bun.CryptoHasher("sha256")
     .update(
       JSON.stringify([
         from,
@@ -100,13 +136,34 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
         f.model,
         f.provider,
         f.outcome,
+        f.branch,
+        f.lens,
+        f.observedProvider,
+        f.observedModel,
+        passes,
         unavailable,
         rows,
       ])
     )
     .digest("hex");
-  if (f.snapshot && f.snapshot !== snapshot) throw new HistoryChangedError("History changed");
-  const width = f.period === "24h" ? hour : day;
+  const snapshot = f.postedFrom
+    ? new Bun.CryptoHasher("sha256").update(JSON.stringify([overview, f.postedFrom])).digest("hex")
+    : overview;
+  if ((f.overview && f.overview !== overview) || (f.snapshot && f.snapshot !== snapshot)) {
+    throw new HistoryChangedError("History changed");
+  }
+  // Keep the full overview when drilling into a bar. A bar counts posted verdicts
+  // only. The list uses that very population, including across page boundaries.
+  const visible =
+    selected === null
+      ? rows
+      : rows.filter(
+          (r) =>
+            r.source === "post" &&
+            r.outcome !== "unknown" &&
+            Date.parse(r.at) >= selected &&
+            Date.parse(r.at) < selected + width
+        );
   const groups = Array.from({ length: (end - start) / width }, () => ({
     events: [] as HistoryRow[],
     timings: [] as HistoryRow[],
@@ -120,6 +177,8 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
     evidence.failures !== null &&
     !f.model &&
     !f.provider &&
+    !byPass &&
+    !f.branch &&
     (!f.outcome || f.outcome === "failure");
   const buckets = groups.map((group, i) => ({
     from: new Date(start + i * width).toISOString(),
@@ -130,19 +189,27 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
     from,
     until,
     unavailable,
-    total: rows.length,
-    rows: rows.slice(f.offset, f.offset + f.limit),
+    enrichment: passes ? { passes, titles: false as const } : undefined,
+    total: visible.length,
+    rows: visible.slice(f.offset, f.offset + f.limit),
     snapshot,
     totals: summarize(rows, known, timings),
     buckets,
   };
 }
-export type ReviewerHistory = Awaited<ReturnType<typeof readReviewerHistory>>;
+type Result = Awaited<ReturnType<typeof readReviewerHistory>>;
+// Older servers and cached pages predate the opt-in pass source.
+type WithOptionalEvidence<T> = T extends Result
+  ? Omit<T, "enrichment"> & { enrichment?: T["enrichment"] }
+  : never;
+export type ReviewerHistory = WithOptionalEvidence<Result>;
+
+class InvalidIntervalError extends Error {}
 
 class HistoryChangedError extends Error {}
 
 // Match the status widget's DB deadline. One history request adds at most three
-// reads alongside the widget's four, leaving room in the 15-connection pool.
+// simultaneous reads (the pass probe and lookup follow that batch) alongside the widget's four, leaving room in the 15-connection pool.
 function deadline() {
   const elapsed = Promise.withResolvers<void>();
   const timer = setTimeout(() => elapsed.resolve(), 15_000);
@@ -201,6 +268,10 @@ export function mountReviewerHistoryRoutes(
       }
       res.json(result);
     } catch (err) {
+      if (err instanceof InvalidIntervalError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
       if (err instanceof HistoryChangedError) {
         res.status(409).json({
           code: "history_changed",

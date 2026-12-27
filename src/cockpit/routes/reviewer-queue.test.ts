@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import express from "express";
+import { createPassLoader } from "../reviewer-history/passes";
 import { createProjectScopeMiddleware } from "../project-scope";
 import { ALL_PROJECTS } from "@minsky/domain/project/scope";
 import {
@@ -412,6 +413,43 @@ describe("Reviewer queue", () => {
     expect((await readQueueDetail(detail, scope, deps, now)).threads).toBeNull();
     pr.headRefOid = old;
     await expect(readQueueDetail(detail, scope, deps, now)).rejects.toThrow(/head changed/i);
+  });
+
+  test("the shared batch reader keeps a posted review usable on older schemas and driver text", async () => {
+    const deps = sources([review(posted)], { iteration: 1 });
+    const observed = {
+      index: 0,
+      parentIndex: null,
+      role: "primary",
+      mode: "verification",
+      scope: "full",
+      provider: "brand",
+      model: "ready",
+      outcome: "returned",
+      calls: 1,
+      retries: 0,
+      unit: "diff",
+      supplied: 1,
+      total: 1,
+      truncated: false,
+      coverage: "complete",
+    };
+    const requests: unknown[] = [];
+    let available = false;
+    deps.loadPasses = createPassLoader(async () => async (sql, params) => {
+      if (sql.includes("to_regclass")) return [{ available }];
+      requests.push(JSON.parse(String(params?.[0])));
+      return [{ ...key, iteration: 1, passes: JSON.stringify([observed]) }];
+    });
+    const older = await queue(deps);
+    expect(older.rows[0]).toMatchObject({ verdict: "approved", passes: null });
+    expect(older.unavailable).toContain("pass evidence");
+    expect(requests).toEqual([]);
+    available = true;
+    const current = await queue(deps);
+    expect(requests).toEqual([[{ ...key, iteration: 1 }]]);
+    expect(current.rows[0]).toMatchObject({ verdict: "approved", passes: [observed] });
+    expect(current.unavailable).not.toContain("pass evidence");
   });
 
   test("only unambiguous, matching pass evidence is served, including partial coverage", async () => {

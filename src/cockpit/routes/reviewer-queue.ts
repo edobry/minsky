@@ -19,6 +19,7 @@ import {
 import { ALL_PROJECTS_PARAM } from "../project-scope";
 import { respondIfDatabaseUnavailable } from "../db-unavailable-response";
 import { buildQueryRows, WINDOW_24H_MS, type QueryRowsFn } from "../widgets/reviewer-bot-status";
+import { createPassLoader } from "../reviewer-history/passes";
 import { activity, headKey, passEvidence, type LoadPasses } from "../reviewer-queue/activity";
 import {
   head,
@@ -81,6 +82,7 @@ const production: QueueSources = {
   github: getReviewerQueueGraph,
   checks: getServerChecksReader,
   query: buildQueryRows,
+  loadPasses: createPassLoader(buildQueryRows),
 };
 
 // The middleware intentionally degrades failed slug resolution to ALL. Do not perform

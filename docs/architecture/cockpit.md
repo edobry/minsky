@@ -232,8 +232,20 @@ project and period. Trends keeps the full period totals. Open a record for its s
 and link to the PR in that repository. Only a timing record uniquely matched to a post outside
 the period shows that post’s verdict in the inspector. It does not count toward posted totals.
 Unmatched or ambiguous timings show an unknown outcome. Skips are labeled separately.
-**Refresh history** reloads the period and returns to page one with the applied filters.
+**Refresh history** reloads the period and returns to page one with the applied search fields.
 If the evidence changes between pages, use **Restart history** to start again from page one.
+
+Select a posting bar to see just those verdicts in History. Arrow keys move between bars.
+Enter selects the focused interval. **Clear interval** keeps the other applied filters.
+Changing period or refreshing clears the interval because the bucket boundaries can move.
+Search can match part of a recorded branch name, ignoring case. Historical titles are
+unavailable. Current titles in the queue cover only open PRs.
+
+Timing labels can reflect configuration. History shows recorded calls separately. Expand a
+record to see each pass, including its role, provider, model, lens, scope, calls and retries.
+Delivery counts the diff or chunks supplied to a pass. One truncated diff out of one is still
+partial. Omitted counts require a known total. No field measures what the model inspected.
+The same rules apply in the queue.
 
 `GET /api/reviewer/history` accepts `project=owner/repo` (omitted or `all` for all projects).
 An unresolved explicit project returns 503. Optional `repository`, `pr`, `sha` (full lowercase SHA),
@@ -241,6 +253,19 @@ An unresolved explicit project returns 503. Optional `repository`, `pr`, `sha` (
 `request_changes`, `comment`, `unknown`, `skipped` and `failure`. Select `period=24h`, `7d`
 (default) or `30d`. The interval includes `from` and excludes `until` (ISO UTC, at most now).
 Buckets start at `from` and span one hour for 24h or one day otherwise.
+
+Send `passes=1` to request pass evidence. `branch` searches the recorded head ref.
+`observedProvider`, `observedModel` and `lens` (`initial` or `verification`) must all
+match the same pass with a recorded call. `provider` and `model` still match timing labels.
+Passes match by owner, repository, PR, full head SHA and positive iteration. History requires
+the same stored repository spelling. The queue uses GitHub’s case-insensitive identity.
+A missing or ambiguous match leaves the field unknown. Extra passes and retries never add verdicts.
+
+`postedFrom` must equal a bucket start. Send the same `until` to hold the window fixed.
+This narrows `rows` and `total` to posted verdicts in that half-open interval. It leaves
+the aggregates for the whole filtered period. On a direct selection from the unfiltered
+chart, send its snapshot as `overview` to reject changes since the chart loaded. A search
+with additional filters has its own population and token.
 
 Request `limit` (1–100, default 50) rows, newest first with ID breaking ties. For subsequent
 pages send the same filters, the returned `until` and `snapshot`, and an `offset` equal to the
@@ -261,6 +286,13 @@ Check `status` and `unavailable` before charting. A failed query or more than 10
 in a source marks that source unavailable. Missing attempts suppress totals. Missing findings
 or failures produce partial data. A missing finding count can also mean no evidence was
 recorded. Use sample counts to distinguish missing evidence from measured zero.
+
+When requested, `enrichment.passes` reports `available`, `missing`, `error`, `invalid` or
+`overflow`. A missing table, unreadable batch, invalid data or overflow leaves ordinary
+history usable. A search requiring unavailable pass evidence returns unknown totals.
+The reader checks table availability before a bounded batch lookup. Both queries follow
+the three ordinary history reads. Older servers omit `enrichment`, so the page keeps the
+original search controls and rejects results for unsupported filters.
 
 ## Widgets
 

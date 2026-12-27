@@ -5,21 +5,14 @@ import { ErrorState } from "../components/ErrorState";
 import { LoadingState } from "../components/LoadingState";
 import { PaginationBar } from "../components/PaginationBar";
 import { Button } from "../components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../components/ui/select";
+import { SearchForm } from "./ReviewerHistoryFilters";
+import { ReviewerPasses } from "./ReviewerPasses";
 import { TrendsPanel, estimate, quantity, seconds } from "./ReviewerTrends";
 import {
   PAGE_SIZE,
-  fields,
   joins,
   reference,
   outcomes,
-  normalizeFilters,
   useReviewerHistory,
   type Filters,
   type HistoryRequest,
@@ -29,90 +22,8 @@ import {
 
 const muted = "text-xs text-subtle dark:text-muted-foreground";
 const action = "h-8 px-3 text-xs";
-interface SearchProps {
-  current: Filters;
-  draft: Filters;
-  setDraft: (filters: Filters) => void;
-  apply: (filters: Filters) => void;
-}
-
-function SearchForm({ current, draft, setDraft, apply }: SearchProps) {
-  const pending = normalizeFilters(draft);
-  const edited = [...fields.map(({ name }) => name), "outcome" as const].some(
-    (key) => pending[key] !== current[key]
-  );
-  const applied = fields
-    .filter(({ name }) => current[name])
-    .map(({ name, label }) => `${label} ${current[name]}`);
-  if (current.outcome) applied.push(`Outcome ${outcomes[current.outcome as RecordRow["outcome"]]}`);
-  return (
-    <form
-      aria-label="Search history"
-      className="grid grid-cols-2 items-end gap-2 md:grid-cols-4 xl:grid-cols-[1.3fr_.6fr_1.2fr_1fr_1fr_1.15fr_auto]"
-      onSubmit={(event) => {
-        event.preventDefault();
-        apply(pending);
-      }}
-    >
-      {fields.map(({ name, label, placeholder, pattern }) => (
-        <label key={name} className={muted}>
-          {label}
-          <input
-            className="mt-1 h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-foreground placeholder:text-subtle dark:placeholder:text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
-            inputMode={name === "pr" ? "numeric" : "text"}
-            value={draft[name] ?? ""}
-            placeholder={placeholder}
-            pattern={pattern}
-            maxLength={256}
-            onChange={(event) => setDraft({ ...draft, [name]: event.target.value })}
-          />
-        </label>
-      ))}
-      <div className={`col-span-full min-[375px]:col-span-1 ${muted}`}>
-        Outcome
-        <Select
-          value={draft.outcome || "all"}
-          onValueChange={(outcome) =>
-            setDraft({ ...draft, outcome: outcome === "all" ? "" : outcome })
-          }
-        >
-          <SelectTrigger className="mt-1 w-full text-foreground" aria-label="Outcome">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">Any outcome</SelectItem>
-            {Object.entries(outcomes).map(([key, label]) => (
-              <SelectItem key={key} value={key}>
-                {label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-      <div className="col-span-2 flex items-center gap-1 xl:col-span-1">
-        <Button className={action} type="submit">
-          Search
-        </Button>
-        <Button
-          className={action}
-          type="button"
-          variant="ghost"
-          onClick={() => {
-            setDraft({});
-            apply({});
-          }}
-        >
-          Clear filters
-        </Button>
-      </div>
-      {(edited || applied.length > 0) && (
-        <p role="status" className={`col-span-full [overflow-wrap:anywhere] ${muted}`}>
-          {applied.length ? `Applied · ${applied.join(" · ")}` : "All records"}
-          {edited && <span className="font-medium text-foreground"> · Search to apply edits</span>}
-        </p>
-      )}
-    </form>
-  );
+function recordedTime(at: string | null) {
+  return at ? <time dateTime={at}>{at.replace("T", " ").replace(/Z$/, " UTC")}</time> : null;
 }
 
 function outcomeFields(row: RecordRow) {
@@ -134,11 +45,12 @@ function Details({ row, close, id }: { row: RecordRow; close: () => void; id: st
     "Record ID": row.id,
     "Full SHA": row.sha,
     Iteration: row.iteration,
-    "Source time": row.at,
-    "Timing recorded": row.timingAt,
+    "Source time": recordedTime(row.at),
+    "Timing recorded": recordedTime(row.timingAt),
     Join: joins[row.join],
-    Provider: row.provider,
-    Model: row.model,
+    Branch: row.branch,
+    "Timing provider": row.provider,
+    "Timing model": row.model,
     Execution: seconds(row.executionMs),
     Findings: quantity(row.findings),
     "Estimated USD": estimate(row.estimatedUsd),
@@ -177,6 +89,7 @@ function Details({ row, close, id }: { row: RecordRow; close: () => void; id: st
           </div>
         ))}
       </dl>
+      <ReviewerPasses passes={row.passes} />
     </section>
   );
 }
@@ -190,6 +103,9 @@ function HistoryRow({ row, expanded, toggle }: RowProps) {
   const id = useId();
   const label = outcomeFields(row).Outcome;
   const Icon = expanded ? ChevronDown : ChevronRight;
+  const observed = row.passes?.filter((p) => p.calls > 0 && p.outcome !== "skipped") ?? [];
+  const first = observed[0];
+  const more = observed.length - 1;
   return (
     <li>
       <button
@@ -216,8 +132,20 @@ function HistoryRow({ row, expanded, toggle }: RowProps) {
           </span>
         </span>
         <span className="[overflow-wrap:anywhere]">
-          {row.model ?? "Unknown"}
-          <span className={`block ${muted}`}>{row.provider ?? "Unknown"}</span>
+          {first ? (
+            <>
+              {first.provider ?? "Unknown"} / {first.model ?? "Unknown"}
+              <span className={`block ${muted}`}>
+                {first.mode ?? "unknown lens"} · observed
+                {more > 0 && ` · +${more} ${more === 1 ? "pass" : "passes"}`}
+              </span>
+            </>
+          ) : (
+            <>
+              {row.model ?? "Unknown"}
+              <span className={`block ${muted}`}>{row.provider ?? "Unknown"} · timing</span>
+            </>
+          )}
         </span>
         <span>
           <span className="md:sr-only">Findings </span>
@@ -269,8 +197,15 @@ function HistoryWindow({ project, request }: Props) {
     setDetail(undefined);
     setPage(number);
   }
-  function refresh() {
+  function selectInterval(postedFrom?: string) {
+    const selection = { ...filters };
+    if (postedFrom) selection.postedFrom = postedFrom;
+    else delete selection.postedFrom;
+    setFilters(selection);
     moveTo(1);
+  }
+  function refresh() {
+    selectInterval();
     void base.refetch();
   }
   return (
@@ -279,9 +214,11 @@ function HistoryWindow({ project, request }: Props) {
         base={base}
         period={period}
         refresh={refresh}
+        postedFrom={filters.postedFrom}
+        selectInterval={base.data?.enrichment && !base.isFetching ? selectInterval : undefined}
         onPeriod={(item) => {
           setPeriod(item);
-          moveTo(1);
+          selectInterval();
         }}
       />
       <section
@@ -294,8 +231,26 @@ function HistoryWindow({ project, request }: Props) {
           </h2>
           <p className={muted}>Records · {period} · UTC · filters leave trends unchanged</p>
         </div>
+        {filters.postedFrom && (
+          <div className="flex flex-wrap items-center gap-2 text-xs" role="status">
+            <span>
+              Posted verdicts · {filters.postedFrom.slice(0, 19).replace("T", " ")} UTC
+              {" · "}
+              {period === "24h" ? "1 hour" : "24 hours"}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              className={action}
+              onClick={() => selectInterval()}
+            >
+              Clear interval
+            </Button>
+          </div>
+        )}
         {base.data && (
           <SearchForm
+            enrichment={base.data.enrichment}
             current={filters}
             draft={draft}
             setDraft={setDraft}
@@ -353,7 +308,7 @@ function HistoryWindow({ project, request }: Props) {
                       <span>Time · UTC</span>
                       <span>PR · commit</span>
                       <span>Outcome · source</span>
-                      <span>Model · provider</span>
+                      <span>Model evidence</span>
                       <span>Findings</span>
                       <span>Execution</span>
                     </div>
