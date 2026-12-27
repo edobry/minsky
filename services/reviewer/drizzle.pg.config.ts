@@ -19,6 +19,7 @@ export default {
     "./src/db/schemas/review-timing-schema.ts",
     "./src/db/schemas/submission-failures-schema.ts",
     "./src/db/schemas/findings-schema.ts",
+    "./src/db/schemas/review-evidence-schema.ts",
   ],
   out: "./migrations/pg",
   dialect: "postgresql",
