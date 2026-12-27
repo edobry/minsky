@@ -14,12 +14,18 @@ from pathlib import Path
 from shlex import quote as shell_quote
 from tempfile import TemporaryDirectory
 
+if __package__:
+    from .paired_minsky_process import Observation, observe
+else:
+    from paired_minsky_process import Observation, observe
+
 # Trust anchor for the original frozen study, including the plans, Git tree
 # listings, archive bytes, control patches and the manifest with the cache hash.
 INDEX = "70a5d397c57fea3906eda9812ebdf8cdebd63fa1929f5d74f7deaa297d2e4733"
 MODULES = "node_modules"
 NATIVE_TSGO = Path("@typescript/native-preview-darwin-arm64/lib/tsgo")
 TIMEOUT = 90  # Same per-process budget as the calibration.
+OUTPUT_LIMIT = 20_000_000
 WEB = "src/cockpit/web/tsconfig.json"
 DOM = ["--preload", "./tests/dom-setup.ts", "--preload", "./tests/setup.ts",
        "--path-ignore-patterns=services/**", "--path-ignore-patterns=src/cockpit/web/dist/**"]
@@ -245,7 +251,8 @@ def verdict(log, code, names, suites):
             != [(str(required), str(suites))]
             or re.findall(r"^ *(\d+) pass$", log, re.M) != [str(passed)]
             or re.findall(r"^ *(\d+) fail$", log, re.M) != [str(len(fails))]
-            or len(assertions) != 1 or int(assertions[0]) < required
+            # Bound the decimal field before parsing. Even an unsigned 64-bit count fits in 20 digits.
+            or len(assertions) != 1 or len(assertions[0]) > 20 or int(assertions[0]) < required
             or len(errors) != len(fails)
             or any(not e.startswith(("expect(received)", "Received value must be ")) for e in errors)
             or re.search(r"^(?:\w+Error:|Unhandled| *\d+ (?:errors?|skip|todo)\b)"
@@ -253,6 +260,33 @@ def verdict(log, code, names, suites):
         return invalid("abnormal Bun exit, diagnostics or incomplete test inventory", required, evidence)
     return dict(outcome="unsolved" if fails else "solved", passed=passed, required=required,
                 reason="assertion failures" if fails else "all checks passed", evidence=evidence)
+
+
+def attempted_verdict(run, names, suites):
+    """Only the bounded launcher can supply the separate lifecycle observation."""
+    if not isinstance(run, Observation):
+        # A bare transcript from a legacy injected runner has no independent start evidence.
+        code, log = run
+        return verdict(log, code, names, suites)
+
+    marks = run.marks
+    required = len(names)
+    check(marks.startswith(b"S"), "Bun test environment did not attest start")
+    check(not marks[1:].strip(b"BEA"), "invalid Bun lifecycle marker")
+    result = verdict(run.log, run.code, names, suites)
+    evidence = result["evidence"]
+    evidence.update(attempted=True, timed_out=run.timed_out, completed_tests=marks.count(b"E"),
+                    lifecycle_sha256=hashlib.sha256(marks).hexdigest())
+    if run.timed_out:
+        reason = "submission timeout"
+    elif marks != b"S" + b"BE" * required + b"A":
+        reason = "incomplete test execution after start"
+    elif result["outcome"] == "invalid":
+        reason = "submission failed to produce an exact Bun result"
+    else:
+        return result
+    # Partial or noisy rows cannot establish a passed count, even on exit zero.
+    return dict(outcome="unsolved", reason=reason, passed=0, required=required, evidence=evidence)
 
 
 def module_stamp(modules):
@@ -328,6 +362,18 @@ PROFILE = """
 """
 
 
+# This file is installed only in the freshly created, read-only grading tree.
+# S begins test loading, B/E bracket each test, A is the final suite hook.
+LIFECYCLE = """import { beforeEach, afterEach, afterAll } from "bun:test";
+import { writeSync } from "node:fs";
+const mark = (event) => { writeSync(MARKER_FD, event); };
+beforeEach(() => mark("B"));
+afterEach(() => mark("E"));
+afterAll(() => mark("A"));
+mark("S");
+"""
+
+
 def run_checked(tree, cache, home, argv):
     settings = dict(REPO=tree, CACHE=cache, HOME=home, FIXTURE=home / "minsky",
                     BUN=cache / "bin/bun",
@@ -340,11 +386,21 @@ def run_checked(tree, cache, home, argv):
         args.extend(["-D", f"P{i}={path}"])
     parents = " ".join(f'(literal (param "P{i}"))' for i in range(len(ancestors)))
     profile = PROFILE + f"(allow file-read-metadata {parents})"
-    args.extend(["-p", profile, settings[argv[0]], *argv[1:]])
-    return bounded_run(args, tree, environment(home, cache))
+    args.extend(["-p", profile, settings[argv[0]]])
+    env = environment(home, cache)
+    if argv[:2] == ["BUN", "test"]:
+        def with_observer(fd):
+            preload = ".git/grade-lifecycle.js"
+            with (tree / preload).open("x", encoding="utf-8") as script:
+                script.write(LIFECYCLE.replace("MARKER_FD", str(fd)))
+            return [*args, "test", "--preload", "./" + preload, *argv[2:]]
+
+        return observe(with_observer, tree, env, timeout=TIMEOUT, limit=OUTPUT_LIMIT,
+                       marker_limit=OUTPUT_LIMIT)
+    return bounded_run([*args, *argv[1:]], tree, env)
 
 
-def bounded_run(args, tree, env, *, limit=20_000_000):
+def bounded_run(args, tree, env, *, limit=OUTPUT_LIMIT):
     """Apply the calibration's maxBuffer while draining, even without newlines."""
     deadline = time.monotonic() + TIMEOUT
     output = bytearray()
@@ -391,6 +447,7 @@ class Case:
     def __init__(self, study, folder, *, runner=run_checked):
         self.run = runner
         self.study = study
+        self.held_inventory = (tuple(study.names), tuple(study.tests))
         self.folder = folder
         self.workspace = folder / "workspace"
         self.prompt = study.input("input/request.md").read_text().strip() + "\n" + INSTRUCTIONS
@@ -449,9 +506,11 @@ class Case:
     def grade(self):
         study = self.study
         evidence = dict(base=study.case["base"], pin=study.meta["pin"], types=[])
-        required = len(study.names)
+        required = len(self.held_inventory[0])
         stage = "dependencies"
         try:
+            check((tuple(study.names), tuple(study.tests)) == self.held_inventory,
+                  "changed held test inventory")
             check(stat.S_ISDIR(self.workspace.lstat().st_mode), "workspace replaced")
             check(module_stamp(self.workspace / MODULES) == self.modules, "dependency edits")
             check(fingerprint(study.cache) == study.meta["deps"]["sha256"], "cache drift")
@@ -501,9 +560,10 @@ class Case:
                     shutil.copyfile(study.input("grade/" + name), path)
                 stage = "bun"
                 args = ["BUN", "test", "--timeout=15000", *study.flags]
-                code, log = self.run(tree, study.cache, home,
-                                        args + ["./" + name for name in study.tests])
-                result = verdict(log, code, study.names, len(study.tests))
+                run = self.run(tree, study.cache, home, args + ["./" + name for name in study.tests])
+                check((tuple(study.names), tuple(study.tests)) == self.held_inventory,
+                      "changed held test inventory")
+                result = attempted_verdict(run, study.names, len(study.tests))
                 result["evidence"].update(evidence)
                 return result
         except (ValueError, OSError, subprocess.SubprocessError, KeyError) as error:

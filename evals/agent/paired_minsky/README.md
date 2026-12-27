@@ -143,8 +143,34 @@ falsifying test output inside the Bun process. Keep the evidence private.
 It records changed paths and digests, not a recoverable source patch. Capture
 any needed submission before leaving the context.
 
-A completed assertion failure or TypeScript diagnostic is unsolved. Infrastructure
-errors, rejected paths, abnormal exits or incomplete test inventories are invalid.
-Treat exceptions during preparation, client teardown or cleanup as invalid too.
-Retry with a new private root after correcting the cause. Never fall back to
-running the grader outside the sandbox.
+## How the historical grader counts a submission
+
+Both conditions use the same grader. A TypeScript diagnostic or an assertion
+failure is a miss. The grader also keeps the miss when a submission throws,
+times out, prints a fake diagnostic or stops Bun early. An ambiguous attempt
+gets no partial credit. An ordinary assertion failure with a complete report
+keeps the count of passed tests.
+
+The grader checks the held files and test inventory against the frozen study.
+For the final test command only, it adds a lifecycle script under the protected
+`.git` directory of the disposable checkout. The script writes to a separate
+pipe inherited from the launcher. It signals start after registering the hooks
+and before loading the held tests, marks test entry and exit, and signals the
+last suite hook. The parent drains both pipes through the existing deadline.
+A submission that stops after startup cannot discard its pair by printing a
+plausible setup failure. A solve requires every lifecycle event in order,
+normal process completion, the exact frozen names, file counts and assertion
+evidence, and a clean Bun report. Console text alone cannot provide the
+lifecycle events.
+
+Missing startup evidence, changed trusted inputs, a broken collector, excess
+output and teardown faults invalidate the run. A transcript without a trusted
+start record retains the strict standalone parser rules. Record the result,
+correct the cause and prepare a new private root before any authorized retry.
+Keep the sandbox on.
+
+The pipe separates console output from lifecycle evidence. Candidate code
+and the hooks still share the Bun process. The mechanism cannot authenticate
+events against a deliberate in-process forgery. The synthetic fixture checks
+the installed Bun. Verify the frozen binary and its suite-specific preloads
+separately before relying on that combination.

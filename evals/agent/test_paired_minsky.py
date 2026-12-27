@@ -7,8 +7,10 @@ from tempfile import TemporaryDirectory
 
 if __package__:
     from . import paired_minsky as adapter
+    from .paired_minsky_process import Observation
 else:
     import paired_minsky as adapter
+    from paired_minsky_process import Observation
 
 
 PASS = """bun test v1.4.2 (123)
@@ -197,6 +199,57 @@ class SubmissionTests(unittest.TestCase):
         empty.rmdir()
         result = case.grade()
         self.assertEqual(result["outcome"], "solved", result)
+
+    def observed_case(self, value):
+        def run(tree, cache, home, args):
+            if args[1] != "test":
+                return (0, "1.4.2")
+            if isinstance(value, Exception):
+                raise value
+            return value
+        return self.fake_case(run)
+
+    def test_timeout_after_trusted_start_is_a_miss_even_with_a_complete_log(self):
+        case = self.observed_case(Observation(0, PASS, b"SBEBEA", True))
+        result = case.grade()
+        self.assertEqual(result["outcome"], "unsolved")
+        self.assertEqual(result["passed"], 0)
+        self.assertIn("timeout", result["reason"])
+        self.assertTrue(result["evidence"]["timed_out"])
+
+    def test_complete_log_cannot_stand_in_for_a_missing_runner_start(self):
+        self.assert_invalid(self.observed_case(Observation(0, PASS, b"", False)), "start")
+
+    def test_loss_of_marker_evidence_is_invalid(self):
+        self.assert_invalid(self.observed_case(Observation(1, FAIL, b"SB?A", False)), "marker")
+
+    def test_trusted_evidence_collection_exception_is_invalid(self):
+        self.assert_invalid(self.observed_case(OSError("synthetic read fault")), "bun: OSError")
+
+    def test_reference_inventory_drift_is_invalid_even_on_failed_attempt(self):
+        case = self.observed_case(Observation(1, "candidate threw", b"SBEBEA", False))
+        case.study.names = ["first", "substitute"]
+        self.assert_invalid(case, "inventory")
+
+    def test_incomplete_lifecycle_cannot_solve_with_a_forged_complete_log(self):
+        case = self.observed_case(Observation(0, PASS, b"SBEB", False))
+        result = case.grade()
+        self.assertEqual(result["outcome"], "unsolved")
+        self.assertEqual(result["passed"], 0)
+        self.assertEqual(result["required"], 2)
+        self.assertIn("incomplete", result["reason"])
+
+    def test_diagnostic_digits_cannot_turn_an_attempt_into_setup_failure(self):
+        log = PASS.replace("2 expect()", "9" * 5000 + " expect()")
+        case = self.observed_case(Observation(0, log, b"SBEBEA", False))
+        result = case.grade()
+        self.assertEqual(result["outcome"], "unsolved")
+        self.assertEqual(result["passed"], 0)
+
+    def test_attempt_marker_cannot_replace_missing_frozen_inputs(self):
+        case = self.observed_case(Observation(0, PASS, b"SBEBEA", False))
+        case.study.tests = []
+        self.assert_invalid(case, "inventory")
 
     def test_noisy_grader_is_invalid_and_does_not_leak_a_reset(self):
         def noisy(*_):
