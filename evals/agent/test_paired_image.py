@@ -107,6 +107,28 @@ class Ownership(unittest.TestCase):
         self.receipt.plan(SPEC, LAYERS, 1024)
         self.receipt.started(SimpleNamespace(poll=lambda: None if self.busy else 0))
 
+    def test_a_missing_trial_result_is_not_a_clean_image_handback(self):
+        self.begin()
+        self.images[NEW] = EXACT
+        self.receipt.loaded(SPEC)
+        self.receipt.trial("a" * 32, None)
+        record = self.receipt.finish(False)
+        self.assertEqual(record["trials"], {"a" * 32: None})
+        self.assertEqual((record["state"], record["reason"]), ("manual", "trial_unverified"))
+        self.assertEqual(self.removed, [])
+        self.assertNotIn("handback", self.calls)
+
+    def test_trial_ids_cannot_be_reused_or_reassigned(self):
+        self.begin()
+        self.images[NEW] = EXACT
+        self.receipt.loaded(SPEC)
+        self.receipt.trial("a" * 32, None)
+        self.receipt.trial("a" * 32, True)
+        with self.assertRaises(RuntimeError):
+            self.receipt.trial("a" * 32, None)
+        self.assertEqual(self.receipt.finish(False)["state"], "manual")
+        self.assertEqual(self.removed, [])
+
     def test_private_plan_survives_loss_of_the_in_memory_receipt(self):
         self.begin()
         self.images[NEW] = EXACT

@@ -192,7 +192,7 @@ class ExerciseDependencies:
 
 
 def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, manifest, case_id, record, out, base_archive,
-           dependencies, gate):
+           dependencies, gate, receipt):
     grader = dependencies.grader(image, spec, desc_bytes, exp, prepared['tree'], secret, args.task, base_archive)
     entries = []
     for provider, model in PROBES:
@@ -223,7 +223,8 @@ def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, man
                 yield running
 
         gate.check('client')
-        result = dependencies.client(record, before_native=functools.partial(gate.check, 'native'), **kwargs)
+        result = dependencies.client(record, before_native=functools.partial(gate.check, 'native'),
+                                     on_trial=receipt.trial, **kwargs)
         if result.get('status') == 'completed' and argv_prompts.get(blind_id, {}).get('sha256') != frozen_sha:
             return dict(result, status='invalid', reason='native task argument differs from the frozen bytes')
         return result
@@ -243,6 +244,7 @@ def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, man
                 public_root=Path(args.runs), env=dict(PATH=os.environ.get('PATH', '')),
                 client_extra=dict(exact_task=True))
             gate.ensure()  # run_entry reports a refused client or grade as an invalid entry
+            receipt.require_retired()
     commitment = grader.commit()
     seals = {b: o['sealed'] for b, o in outcomes.items() if 'sealed' in o}
     assert commitment == bg.commit_seals(list(seals.values())) or len(seals) != len(entries)
@@ -258,7 +260,7 @@ def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, man
 
 
 def exercise_loaded(image, spec, descriptor, desc_bytes, frozen, meta, pins, args, case_manifest, out, ev,
-                    dependencies, gate):
+                    dependencies, gate, receipt):
     task = args.task
     secret = secrets.token_bytes(32)
     done = False
@@ -292,7 +294,7 @@ def exercise_loaded(image, spec, descriptor, desc_bytes, frozen, meta, pins, arg
     elif graded:
         record = dict(frozen, **pins, stagedTreeDigest=staged, baselineTreeOid=meta['tree'], ready=True)
         ev['probes'] = probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args,
-                              case_manifest, meta['id'], record, out, base_archive, dependencies, gate)
+                              case_manifest, meta['id'], record, out, base_archive, dependencies, gate, receipt)
         seen = ev['probes']['argvPrompts']
         ev['probes']['argvExact'] = {b: seen.get(b, {}).get('sha256') == ev['prompt']['frozenSha256']
                                      for b in ev['probes']['outcomes']}
@@ -364,7 +366,7 @@ def main(argv=None, *, dependencies=None):
             receipt.loaded(image)
             ev['imageId'] = image['id']
             done = exercise_loaded(image, spec, descriptor, desc_bytes, frozen, meta, pins, args,
-                                   evidence / 'manifest.json', out, ev, dependencies, gate)
+                                   evidence / 'manifest.json', out, ev, dependencies, gate, receipt)
         except Refused as exc:
             ev['admission'] = exc.status
         except Exception as exc:

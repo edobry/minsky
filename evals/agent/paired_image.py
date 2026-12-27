@@ -236,11 +236,14 @@ class Receipt:
         self.image = self.process = self.before = None
         self.overlap = 0
         self.asset = self.exit_code = self.output_bytes = None
-        self.import_uncertain = False
+        self.import_uncertain = self.trial_fault = False
+        self.trials = {}
         self.finished = self.verified = self.drift = self.retired = False
 
     def _save(self, state, reason=None, *, plan=None):
         record = dict(state=state, asset=self.asset, overlap=self.overlap, retirementVerified=self.retired)
+        if self.trials:
+            record["trials"] = dict(self.trials)
         if plan is not None:
             record["plan"] = plan
         if reason:
@@ -251,6 +254,25 @@ class Receipt:
             record.update(id=self.image["id"], tag=self.image["tag"])
         self.journal(record)
         return record
+
+    def trial(self, trial_id, removed):
+        """Record the client label before resources exist and its verified cleanup after teardown."""
+        _require(not self.trial_fault)
+        self.trial_fault = True  # A broken or conflicting lifecycle cannot be repaired by a later callback.
+        _require(self.verified and not self.finished and type(trial_id) is str)
+        _require(re.fullmatch(r"[0-9a-f]{32}", trial_id))
+        if removed is None:
+            _require(trial_id not in self.trials and all(self.trials.values()))
+            state = "trial_started"
+        else:
+            _require(type(removed) is bool and self.trials.get(trial_id, False) is None)
+            state = "trial_retired" if removed else "trial_unverified"
+        self.trials[trial_id] = removed
+        self._save(state)
+        self.trial_fault = False
+
+    def require_retired(self):
+        _require(not self.trial_fault and all(self.trials.values()))
 
     def _check(self, phase):
         self.gate.check(phase, asset=self.asset, overlap=self.overlap)
@@ -319,6 +341,8 @@ class Receipt:
         if self.before is None:
             return self._save("not_started")
         try:
+            if self.trial_fault or not all(self.trials.values()):
+                return self._save("manual", "trial_unverified")
             if self.import_uncertain:
                 return self._save("manual", "import_uncertain")
             reason = "identity_unverified"

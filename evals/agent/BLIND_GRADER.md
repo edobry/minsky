@@ -190,6 +190,13 @@ The importer or engine may still be active. Keep the host reserved and reconcile
 the importer and protected inventory under both locks before any further action.
 The timeout never grants permission to kill a process or retire a tag.
 
+The private journal records `trial_started` before setup. In `trials`, a trial ID
+maps to null while cleanup is outstanding, true after verifying removal of its
+labelled containers and volumes (`trial_retired`), or false on failed verification
+(`trial_unverified`). Check both resource types independently under the locks.
+An interrupted or unverified trial stops new arms and automatic image retirement.
+Keep the host reserved for manual recovery even if the image inventory matches.
+
 Read `evidence.json` together with the private ownership journal. An interrupted
 write, an importer of uncertain status, a changed inventory or a missing handback
 requires the owner to reconcile actual state before further work. A verified

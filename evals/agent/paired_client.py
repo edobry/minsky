@@ -178,7 +178,7 @@ def run_client(*, workspace: Path, root: Path, prompt: str, dev: bool, provider:
 
 
 def _run_client(native_process, *, workspace, root, prompt, dev, provider, model, effort, arm, mode,
-                exact_task=False, memory=None, before_native=None):
+                exact_task=False, memory=None, before_native=None, on_trial=None):
     """Use the supplied launcher for this contained client only. The host backend keeps its own launcher."""
     start = time.monotonic()
     evidence = dict(hooks=[], usage=None, dev_ok=None)
@@ -188,14 +188,14 @@ def _run_client(native_process, *, workspace, root, prompt, dev, provider, model
         require(provider in ("claude", "codex"), "invalid provider")
         require(model and effort and prompt and isinstance(dev, bool), "missing settings")
         workspace, root, contained = workspace.resolve(), root.resolve(), CONTAINER.get()
-        require(before_native is None or contained, "supervised launch requires the container backend")
+        require((before_native is None and on_trial is None) or contained, "supervised launch requires the container backend")
         if contained:
             require(memory is None, "memory trials require the host backend")
             verify_roots(workspace, root)
             paired_client_container.run(
                 workspace=workspace, root=root, prompt=prompt, dev=dev, exact_task=exact_task, provider=provider,
                 model=model, effort=effort, arm=arm, settings=contained, process=native_process, evidence=evidence,
-                before_native=before_native)
+                before_native=before_native, on_trial=on_trial)
         else:
             execute(workspace, root, prompt, dev, provider, model, effort, arm, evidence, exact_task, memory=memory)
         status, reason = "completed", "offline protocol verified"

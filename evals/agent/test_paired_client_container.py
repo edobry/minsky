@@ -396,6 +396,24 @@ class HostSide(unittest.TestCase):
                 self.assertLess(r["evidence"]["elapsed_s"], 20)
                 self.assertFalse([a for a in self.log() if "--" in a], "the client ran")
 
+    def test_volume_left_after_native_refusal_is_reported_to_the_owner(self):
+        self.say["stuck"] = ["-tree"]
+        observations = []
+
+        def observed(trial, removed):
+            observations.append((trial, removed, (self.fake / "volumes").exists()))
+
+        def refuse():
+            raise Invalid("cancelled")
+
+        result = self.refused("left behind", launcher=paired_client.process, before_native=refuse, on_trial=observed)
+        trial = result["evidence"]["trial"]
+        self.assertIs(result["evidence"]["removed"], False)
+        self.assertEqual(observations, [(trial, None, False), (trial, False, True)])
+        self.assertEqual(len(list((self.fake / "volumes").iterdir())), 1)
+        self.assertFalse(list((self.fake / "containers").iterdir()))
+        self.assertFalse([a for a in self.log() if "--" in a])
+
     def test_leftovers_are_the_final_word_even_after_another_failure(self):
         self.say.update(stuck=["-tree"], staged=dict(protectedFiles="0" * 64))
         r = self.refused("left behind")

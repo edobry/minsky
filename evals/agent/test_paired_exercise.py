@@ -38,6 +38,7 @@ class Exercise(unittest.TestCase):
         self.native_prompt = PROMPT
         self.launch = True
         self.setup_ns = self.starts = 0
+        self.leftover = False
         self.client_raises = False
         self.seals = []
         self.real_process = paired_client.process
@@ -144,13 +145,24 @@ class Exercise(unittest.TestCase):
     def client(self, launcher, *, prompt, provider, model, effort, arm, mode, exact_task, before_native=None, **kw):
         self.launches.append((provider, model, effort, arm, mode, exact_task, paired_client.CONTAINER.get().agent_seconds))
         self.assertEqual(prompt, PROMPT)
-        if self.launch:
-            self.setup_ns += 31 * 10**9  # Container setup can outlast its 30-second decision.
-            if before_native:
-                before_native()
-            with launcher(["synthetic-client", "--", self.native_prompt]):
-                pass
-        return dict(status="completed")
+        trial = f"{len(self.launches):032x}"
+        on_trial = kw.get("on_trial")
+        if on_trial:
+            on_trial(trial, None)
+        try:
+            if self.launch:
+                self.setup_ns += 31 * 10**9  # Container setup can outlast its 30-second decision.
+                if before_native:
+                    before_native()
+                with launcher(["synthetic-client", "--", self.native_prompt]):
+                    pass
+            status = "completed"
+        except Refused:
+            status = "invalid"  # The contained adapter reports an invalid client after a refusal.
+        finally:
+            if on_trial:
+                on_trial(trial, not self.leftover)
+        return dict(status="invalid" if self.leftover else status, evidence=dict(trial=trial, removed=not self.leftover))
 
     def run_entry(self, entry, *, records, client_extra, opener, submission, **kw):
         contained = paired_client.CONTAINER.get()
@@ -274,6 +286,27 @@ class Exercise(unittest.TestCase):
         self.assertEqual([r["phase"] for r in requests[-4:]], ["client", "native", "cleanup", "handback"])
         self.assertGreater(requests[-3]["requested_ns"] - requests[-4]["requested_ns"], 30 * 10**9)
         self.assertEqual(evidence["recovery"]["state"], "retired")
+
+    def test_native_refusal_with_a_leftover_volume_requires_manual_recovery(self):
+        self.leftover = True
+        code, ev, requests = self.exchange(cancelled="native")
+        self.assertEqual((code, ev["admission"], self.starts), (1, "cancelled", 0))
+        self.assertEqual(ev["recovery"]["state"], "manual")
+        self.assertEqual(ev["recovery"]["trials"], {f"{1:032x}": False})
+        self.assertFalse(ev["teardown"]["ok"])
+        self.assertEqual((self.purged, len(self.entries), self.seals), ([], 1, []))
+        self.assertEqual(requests[-1]["phase"], "native")
+        self.assertNotIn("probes", ev)
+        events = [json.loads(row) for row in (self.out / "ownership.jsonl").read_text().splitlines()]
+        self.assertEqual([e["state"] for e in events[-3:]], ["trial_started", "trial_unverified", "manual"])
+        self.assertIsNone(events[-3]["trials"][f"{1:032x}"])
+
+    def test_unverified_removal_without_cancellation_also_stops_the_next_arm(self):
+        self.leftover = True
+        code, ev = self.main("F1")
+        self.assertEqual((code, len(self.entries), self.purged, self.seals), (1, 1, [], []))
+        self.assertEqual(ev["recovery"]["state"], "manual")
+        self.assertNotIn("probes", ev)
 
     def test_a_stale_reading_before_measuring_aborts_without_a_client(self):
         code, evidence, requests = self.exchange(stale="measure")
