@@ -100,7 +100,19 @@ describe("task sizing", () => {
 
   test("keeps the READY snapshot on its original event and leaves inputs untouched", async () => {
     const event = await sizingAtReady(ready, read);
-    expect(event.payload).toEqual({ ...ready.payload, sizing: assessTask(sample) });
+    // Also freeze the baseline at the decision point so a later release cannot rewrite it.
+    expect(event.payload).toEqual({
+      ...ready.payload,
+      sizing: assessTask(sample),
+      sizingComparison: {
+        ...sizingReference,
+        method: "model-median-v1",
+        medians: { breadth: 9, workload: 1_819_312 },
+      },
+    });
+    expect(event.payload.sizingComparison).toMatchObject({
+      byWorker: { "claude-sonnet-5-6": { count: 98, p50: 1_383_677 } },
+    });
     expect(ready.payload).not.toHaveProperty("sizing");
     expect(event.relatedTaskId).toEqual(taskId);
     expect(JSON.stringify(event)).not.toContain("Display a filtered list");

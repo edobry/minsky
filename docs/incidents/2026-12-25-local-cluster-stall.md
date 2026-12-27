@@ -201,6 +201,129 @@ jq -n --slurpfile a "$DIR/memory-before.json" --slurpfile b "$DIR/memory-after.j
   '{before:$a[0],after:$b[0]}' | bun --no-env-file deploy/minikube/memory-budget.ts
 ```
 
+## Replay a missing final sample offline
+
+The [history replay](../../deploy/minikube/incident-history.ts) reads an invented
+JSON array from stdin. It prints a bounded summary and measurements to stdout.
+It never starts a collector, writes a history file or calls Docker. Supply only
+synthetic fields. Keep output private. An invalid document, more than 358 attempts
+or more than 358 KiB of input gives exit 2 and a fixed error. Exit 0 means the
+replay succeeded, including when observations are missing.
+
+```sh
+bun --no-env-file deploy/minikube/incident-history.ts <<'JSON'
+[
+  {"atMs":1798228020000,"node":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","boot":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","maxBytes":8589934592,"current":8400000000,"inactiveFile":6000000000,"pressureUs":17,"max":8,"oom":0,"oomKill":0,"hostPressure":"warning","runtime":"running"},
+  {"atMs":1798228080000,"node":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runtime":"exited"},
+  {"atMs":1798233420000,"node":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","boot":"cccccccccccccccccccccccccccccccc","maxBytes":8589934592,"current":1048576,"inactiveFile":0,"pressureUs":0,"max":0,"oom":0,"oomKill":0,"hostPressure":"normal","runtime":"running"}
+]
+JSON
+```
+
+The three attempts cover 19:47 to 21:17 UTC. The second reports an exit with
+unknown status. The last follows an 89-minute gap and a new boot. The old count
+of eight contacts survives in `previousLifetime`. The new zero belongs to the
+new boot. All three deltas are null. No controller lifetime was supplied.
+
+- Each row uses the [memory fields](#preserve-evidence-across-recovery) plus
+  `maxBytes` from the outer controller, optional Mac `hostPressure` (normal,
+  warning or critical) and optional `runtime` (running or exited). Use an
+  attempt with only `atMs` for a missed read. Time is the Mac observation time.
+  Match UTC intervals against the [incident clock](../../deploy/minikube/incident.ts).
+  The last observed exit can predate detection. A runtime default zero while
+  running cannot count as an exit. An explicit zero on an observed exit still
+  cannot identify its cause.
+- `coverage` gives first and last ordered times within the retained attempts,
+  the retained and discarded counts, complete controller readings and gaps
+  longer than 60 seconds. Check each row's `elapsedMs` and `reason`. Late ticks,
+  including scheduling jitter, suppress comparison. A missing source, clock
+  reversal, reset or lifetime change can also break continuity. Host pressure
+  and runtime may be unknown even on a complete controller reading.
+- `lastMeasured` preserves numeric readings with node and boot identity.
+  `lastGood` also requires a controller lifetime. Without it, preserve
+  measurements but leave deltas unknown. After a change of lifetime,
+  `previousLifetime` keeps the latest previous measurement. `previousGood`
+  keeps the prior complete reading even if a later measurement lacked a
+  controller identity. A change of boot between two such measurements
+  cannot establish that they share a controller. Match node fingerprints
+  and times before associating the separately retained exit with an incident.
+  Never use a limit contact alone to infer a kill.
+
+### What an optional Mac capture would require
+
+No scheduled capture is enabled by this change. On December 25 the Mac disk
+log supplied 19 free-space readings between 19:49:56 and 21:20:07 UTC.
+It recorded no node counters. The surviving node journal starts at 21:16:06.
+The prior exit status and controller readings remain unknown.
+
+By December 26 at 23:03 UTC the December 25 warnings had already rotated
+out of Docker Desktop's VM `init.log` files. The earliest timestamp in the
+current set was December 26 at 04:59:42 UTC. Two later archives of about
+1 MiB each covered just 18:40:03–18:48:26 UTC together. Rotation can erase
+evidence quickly even with free space. Preserve the times and error
+categories promptly when available. Never hold up recovery for a sample.
+
+1. The existing [job list](../../deploy/minikube/jobs.ts) registers
+   `diskAlarmJob`. [lookJob](../../deploy/minikube/backup-alarm.ts) schedules
+   [disk-alarm.ts look](../../deploy/minikube/disk-alarm.ts) every 60 seconds.
+   Disk logging runs when the five-minute temporary-file scan is due or an
+   error changes. A separately enabled observer would start only after the
+   ordinary state save and alarm delivery return, independently of disk logging.
+   Leave the alarm result, retry handling and exit intact. A failed send
+   normally returns a retry state. The replay requires an explicit outcome
+   from the caller. Only a confirmed send or no send due allows capture.
+   A rejected delivery, unsuccessful send or failed state save must skip it.
+   No database or Kubernetes dependency.
+
+   The alarm already records each disk reading before it tries to send.
+   Supply only the last two timestamps from `before.readings`, the state
+   saved before this attempt. Use the current disk reading's `at` as the
+   capture time. On a fresh invocation the latest prior alarm time must be
+   unambiguous and match the last recorded attempt. Otherwise keep the new
+   reading without a delta. This catches a failed send between two samples,
+   even within one minute, without running the observer on failure. If both
+   the alarm save and capture fail, a new process can miss that interruption.
+   No comparison can rule out work that left no trace.
+
+2. Test isolation before enabling anything. The replay models an injectable
+   reader and atomic replacement. A real worker would need a single-owner lock,
+   bounded output and cancellation of the whole read within the manual capture's
+   ten seconds. Never wait for it to deliver an alarm or repair service. The
+   job owns its process group, so a detached child might die on job exit.
+   Keep the observer off unless its lifetime and alarm independence are proven.
+   Skip overlaps. Report busy, timeout, unavailable and write failure separately
+   using fixed categories in the private job log. Treat a stale file as a gap.
+3. An ordinary Mac shell with existing Docker access could read the node ID,
+   state and hard limit, and obtain the outer memory counters when the node
+   responded. Mac pressure is independent of Docker. The job has a restricted
+   search path and no explicit Docker discovery. Verify its access and endpoint
+   separately. Do not grant additional rights or guess identities. An unreachable
+   engine can hide the exit. A one-minute interval can miss the final change,
+   even on a healthy Mac. Sleep, a blocked job and a failed save can extend it.
+4. Use a private Mac directory outside Docker (0700). Validate prior schema,
+   ownership, size and type. Refuse symlinks. Project fields before writing,
+   fingerprint identities once and exclude raw output, commands and errors.
+   Write a new exclusive 0600 sibling, flush it and atomically rename on the
+   same filesystem. Preserve the old file on interruption and reconcile a
+   leftover candidate before another write. A corrupt file needs separate
+   handling. Never replace it with an empty history.
+   The rehearsal opens the last committed document on each call. Only an
+   explicitly absent file starts a new history. `beforeWindow` holds the
+   measurements, exit, clock and continuity at the start of the retained
+   rows. The reader validates those fields and replays the rows. A mismatch
+   with the exact saved encoding returns `checkpoint-failed` and leaves the
+   saved document alone. Validation cannot authenticate the writer. The real
+   worker would have to enforce ownership and hold the lock through replacement.
+5. Keep 179 attempts for 178 one-minute intervals, twice the observed outage.
+   The projected document is capped at 188 KiB including both sets of measurements.
+   Two files need at most 376 KiB of contents against the 193 GiB of free space
+   observed during the incident. Replacing a full document every minute would
+   write up to 264.375 MiB daily before filesystem overhead. Measure CPU, launch
+   time and actual write volume in isolation before activation. To roll back,
+   disable the optional call, verify the ordinary alarm still runs and retain
+   the last private file for the owner. No new job or settings change is needed
+   for this replay.
+
 ## Response procedure
 
 1. Identify the response owner, coordinate a write hold and preserve the original database

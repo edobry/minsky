@@ -33,7 +33,11 @@ import {
   type SubscriptionTokenSource,
 } from "./openai-subscription-auth";
 import { SDK_DEFAULT_MAX_RETRIES, retryDelayMs, shouldRetryResponse } from "./openai-retry-policy";
-import { SubscriptionTokenError, SubscriptionUsageLimitError } from "./subscription-limit-error";
+import {
+  OpenAIStreamError,
+  SubscriptionTokenError,
+  SubscriptionUsageLimitError,
+} from "./subscription-limit-error";
 
 type ChatCompletion = OpenAI.Chat.Completions.ChatCompletion;
 type ChatMessageParam = OpenAI.Chat.Completions.ChatCompletionMessageParam;
@@ -220,7 +224,7 @@ function failure(code: string | undefined, message: string | undefined): Error {
   if (code && USAGE_LIMIT_CODES.has(code)) {
     return new SubscriptionUsageLimitError(PROVIDER_LABEL, code, message);
   }
-  return new Error(`OpenAI Responses stream failed (${code ?? "unknown"}): ${message ?? ""}`);
+  return new OpenAIStreamError(code, message);
 }
 
 /**

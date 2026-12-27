@@ -49,6 +49,128 @@ function fixture() {
   return { state, deps, start, seed };
 }
 
+const FORMAT = "prettier/prettier";
+const INLINE = "/* eslint-disable no-alert */ alert(1);";
+
+function formatting({ imports = true, level = "warn" } = {}) {
+  const run = fixture();
+  const { state } = run;
+  const formatted = [];
+  const prettier = {
+    meta: { fixable: "code", schema: [{ type: "object" }] },
+    create(context) {
+      return {
+        Program(node) {
+          formatted.push(context.filename);
+          const end = context.sourceCode.text.length;
+          if (context.sourceCode.text.endsWith(" ")) {
+            context.report({
+              node,
+              message: "Trailing space",
+              fix: (fixer) => fixer.removeRange([end - 1, end]),
+            });
+          }
+        },
+      };
+    },
+  };
+  const resolve = {
+    create: (context) => ({
+      Program(node) {
+        if (state.missing) context.report({ node, message: "Missing target" });
+      },
+    }),
+  };
+  const plugins = {
+    prettier: { rules: { prettier } },
+    import: { rules: { "no-unresolved": resolve } },
+  };
+  state.config.push({ plugins, rules: { [FORMAT]: level } });
+  if (imports) state.config.push({ rules: { [UNRESOLVED]: "error" } });
+  return { ...run, formatted };
+}
+
+describe("independent Prettier results", () => {
+  test("reuses clean formatting through repeated import checks that can start failing", async () => {
+    const { seed, start, state, formatted } = formatting();
+    await seed();
+    await seed();
+    state.missing = true;
+    const { verify } = await start();
+    expect(verify(GOOD).messages).toMatchObject([{ ruleId: UNRESOLVED, severity: 2 }]);
+    expect(formatted).toEqual([`${ROOT}/${FILE}`]);
+  });
+
+  test("still reports suppressed findings when only formatting is reusable", async () => {
+    const { seed, formatted } = formatting({ imports: false });
+    const first = await seed(INLINE);
+    expect(first.suppressed).toMatchObject([{ ruleId: "no-alert" }]);
+    expect(await seed(INLINE)).toEqual(first);
+    expect(formatted).toHaveLength(1);
+  });
+
+  test.each([GOOD, "/* eslint-disable prettier/prettier */ const x = 1;"])(
+    "recomputes the formatter warning and fix, even when suppressed in %s",
+    async (source) => {
+      const { seed, formatted } = formatting();
+      const input = `${source} `;
+      const first = await seed(input);
+      expect([...first.messages, ...first.suppressed]).toMatchObject([
+        { ruleId: FORMAT, severity: 1, fix: { text: "" } },
+      ]);
+      expect(await seed(input)).toEqual(first);
+      expect(formatted).toHaveLength(2);
+    }
+  );
+
+  test("requires the same filename, bytes including BOM, and formatting inputs", async () => {
+    const { seed, start, state, formatted } = formatting();
+    await seed();
+    const { verify } = await start();
+    verify(GOOD);
+    verify(GOOD, "src/moved.js");
+    verify(`\uFEFF${GOOD}`);
+    expect(verify(`${GOOD} `).messages).toMatchObject([{ ruleId: FORMAT }]);
+    expect(formatted).toHaveLength(4);
+    state.nested = "changed";
+    await seed();
+    state.shared = "replacement";
+    await seed();
+    state.snapshot += "damaged";
+    await seed();
+    expect(formatted).toHaveLength(7);
+  });
+
+  test("a failed run or mid-run change cannot publish clean formatting", async () => {
+    const { seed, start, state, formatted } = formatting();
+    const failed = await start();
+    failed.verify(GOOD);
+    failed.finish(1);
+    const pending = await start();
+    pending.verify(GOOD);
+    state.nested = "different";
+    pending.finish(0);
+    state.nested = "format";
+    await seed();
+    expect(formatted).toHaveLength(3);
+  });
+
+  test("leaves executable config and inline or configured rule options to Prettier", async () => {
+    const { seed, state, formatted } = formatting({ imports: false });
+    const options = '/* eslint prettier/prettier: ["warn", {"semi": false}] */ const x = 1;';
+    await seed(options);
+    await seed(options);
+    state.nested = undefined;
+    await seed(INLINE);
+    await seed(INLINE);
+    expect(formatted).toHaveLength(4);
+    const configured = formatting({ imports: false, level: ["warn", { plugins: ["external"] }] });
+    await configured.seed();
+    await configured.seed();
+    expect(configured.formatted).toHaveLength(2);
+  });
+});
+
 describe("workspace lint cache", () => {
   test("each native cache run invalidates only blocks with active import rules", () => {
     const ordinary = { rules: { [UNRESOLVED]: ["off"], "no-alert": 2 } };
