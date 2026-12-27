@@ -113,7 +113,7 @@ def observe(build, tree, env, *, timeout, limit, marker_limit) -> Observation:
     try:
         decoded = log.decode()
     except UnicodeDecodeError:
-        if not marks.startswith((b"S", b"C")):
+        if not marks.startswith((b"S", b"C", b"P")):
             raise ValueError("grader output before test start is not valid UTF-8") from None
         return Observation(child.returncode, "", bytes(marks), not completed, hashlib.sha256(log).hexdigest())
     return Observation(child.returncode, decoded, bytes(marks), not completed)

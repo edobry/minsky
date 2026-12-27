@@ -23,9 +23,10 @@ class HistoricalAttemptTests(unittest.TestCase):
         (self.root / "manifest.json").write_text("{}", encoding="utf-8")
         self.held = self.root / "held.test.ts"
 
-    def make_case(self, setup=None, flags=(), configured=True):
+    def make_case(self, setup=None, flags=(), configured=True, dom=None):
         self.case = fixtures.SubmissionTests.fake_case(
             self, runner=adapter.run_checked, held=self.held, setup=setup, suite_flags=flags, configured=configured,
+            original='export const attempt = () => {};', dom=dom,
         )
 
         installed = shutil.which("bun")
@@ -48,8 +49,8 @@ class HistoricalAttemptTests(unittest.TestCase):
         self.case.study.meta["bun"] = version
         self.case.study.meta["deps"]["sha256"] = adapter.fingerprint(cache)
 
-    def assert_grade(self, source, outcome, *, passed=None, setup=None, flags=(), configured=True):
-        self.make_case(setup, flags, configured)
+    def assert_grade(self, source, outcome, *, passed=None, setup=None, flags=(), configured=True, dom=None):
+        self.make_case(setup, flags, configured, dom)
         self.held.write_text(
             """import { expect, test } from "bun:test";
 import { attempt } from "./a";
@@ -58,7 +59,11 @@ test("second", attempt, 25);
 """,
             encoding="utf-8",
         )
-        (self.case.workspace / "src/a.ts").write_text(source, encoding="utf-8")
+        submission = self.case.workspace / "src/a.ts"
+        if source is None:
+            submission.unlink()
+        else:
+            submission.write_text(source, encoding="utf-8")
         result = self.case.grade()
         if outcome != "invalid":
             self.assertIn("exit", result["evidence"], result)
@@ -181,6 +186,17 @@ export const attempt = () => {
             'process.exit(0); export const attempt = () => {};',
             "unsolved", passed=0, setup='import "../src/a";', flags=adapter.DOM,
         )
+
+    def test_removed_dependency_imported_by_setup_is_a_miss(self):
+        self.assert_grade(None, "unsolved", passed=0, setup='import "../src/a";', flags=adapter.DOM)
+
+    def test_later_independent_preload_failure_invalidates_changed_import(self):
+        self.assert_grade('export const attempt = () => 3;', "invalid",
+                          setup='import "../src/a";', flags=adapter.DOM,
+                          dom='throw Error("unavailable dom fixture");')
+
+    def test_removed_unrelated_source_cannot_hide_a_setup_failure(self):
+        self.assert_grade(None, "invalid", setup='throw Error("broken setup");', flags=adapter.DOM)
 
     def test_genuine_setup_fault_is_invalid(self):
         self.make_case()

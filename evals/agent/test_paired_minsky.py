@@ -220,6 +220,9 @@ class SubmissionTests(unittest.TestCase):
     def test_complete_log_cannot_stand_in_for_a_missing_runner_start(self):
         self.assert_invalid(self.observed_case(Observation(0, PASS, b"", False)), "start")
 
+    def test_preload_observation_alone_does_not_prove_a_submission_fault(self):
+        self.assert_invalid(self.observed_case(Observation(1, "setup failed", b"C", False)), "start")
+
     def test_loss_of_marker_evidence_is_invalid(self):
         self.assert_invalid(self.observed_case(Observation(1, FAIL, b"SB?A", False)), "marker")
 
@@ -296,7 +299,8 @@ class SubmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "native compiler"):
             self.fake_case(executable=False)
 
-    def fake_case(self, runner=None, *, executable=True, held=None, setup=None, suite_flags=(), configured=True):
+    def fake_case(self, runner=None, *, executable=True, held=None, setup=None, suite_flags=(), configured=True,
+                  original="initial", dom=None):
         class Fixture:
             projects = []
             tests = ["src/check.held.test.ts"]
@@ -328,10 +332,12 @@ class SubmissionTests(unittest.TestCase):
 
             def extract(self, tree):
                 (tree / "src").mkdir()
-                (tree / "src/a.ts").write_text("initial")
+                (tree / "src/a.ts").write_text(original)
                 if setup is not None:
                     (tree / "tests").mkdir()
-                    (tree / "tests/dom-setup.ts").write_text('globalThis.order = (globalThis.order ?? "") + "D";')
+                    (tree / "tests/dom-setup.ts").write_text(
+                        dom if dom is not None else 'globalThis.order = (globalThis.order ?? "") + "D";'
+                    )
                     (tree / "tests/setup.ts").write_text(setup)
                     if configured:
                         (tree / "bunfig.toml").write_text('[test]\npreload = ["./tests/setup.ts"]\n')

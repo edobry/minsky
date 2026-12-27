@@ -159,11 +159,21 @@ configured preloads and the explicit DOM and setup flags. A final preload
 registers test callbacks after that setup. Both scripts and the configuration
 live under the protected `.git` directory of the disposable checkout.
 
-The observer records the first submitted module Bun loads during setup.
-This matters when a protected setup script imports editable application code.
-An earlier failure of trusted setup invalidates the run. Reaching submitted
-code in setup and failing there counts as an attempt. Otherwise the last
-preload marks startup before loading the held tests. The same private pipe
+For a suite with Bun configuration or explicit preloads, the grader first
+opens a separate authenticated copy of the unchanged project and a fresh
+home under the same sandbox. It runs the same setup with the same flags
+and test paths. A trusted final preload stops before any test runs. This
+control has its own per-process limit. An unsuccessful control invalidates
+the grade before the submission reaches the test runner.
+
+A private observer records startup and checks which modules setup loads.
+On the unchanged tree it records whether setup reaches a module that the
+submission removed. On the submitted tree it watches for changed modules.
+A startup interruption after the observer loads counts as a miss when the
+independent setup passed and either observation establishes a link to the
+submitted changes. Otherwise an incomplete startup invalidates the run.
+After successful setup, the last preload marks readiness before loading
+the held tests. The same private pipe
 records test entry, exit and the last suite hook. The parent drains it alongside
 the console through the original deadline. Malformed console bytes after an
 attempt preserve the raw digest and get no credit. The parent reaps the leader

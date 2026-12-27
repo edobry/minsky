@@ -263,7 +263,7 @@ def verdict(log, code, names, suites):
                 reason="assertion failures" if fails else "all checks passed", evidence=evidence)
 
 
-def attempted_verdict(run, names, suites):
+def attempted_verdict(run, names, suites, *, setup=None):
     """Only the bounded launcher can supply the separate lifecycle observation."""
     if not isinstance(run, Observation):
         # A bare transcript from a legacy injected runner has no independent start evidence.
@@ -272,15 +272,23 @@ def attempted_verdict(run, names, suites):
 
     marks = run.marks
     required = len(names)
-    # C records the first submitted module reached by a required preload.
-    lifecycle = marks.removeprefix(b"C")
-    check(marks == b"C" or lifecycle.startswith(b"S"), "Bun test environment did not attest start")
+    # P proves the observer loaded. C records a changed module reached by
+    # setup. On the clean tree we watch specifically for removed modules,
+    # which cannot emit C when Bun attempts to resolve them after deletion.
+    started = marks.removeprefix(b"P")
+    lifecycle = started.removeprefix(b"C")
+    early = (marks in (b"P", b"PC") and setup is not None
+             and (started == b"C" or setup.marks == b"PCS"))
+    check(early or lifecycle.startswith(b"S"), "Bun test environment did not attest start")
     check(not lifecycle[1:].strip(b"BEA"), "invalid Bun lifecycle marker")
     result = verdict(run.log, run.code, names, suites)
     evidence = result["evidence"]
     evidence.update(attempted=True, timed_out=run.timed_out, completed_tests=marks.count(b"E"),
                     lifecycle_sha256=hashlib.sha256(marks).hexdigest())
-    evidence.update(log_decoded=run.undecodable_sha256 is None, setup_submission=marks.startswith(b"C"))
+    evidence.update(log_decoded=run.undecodable_sha256 is None, setup_submission=started.startswith(b"C"))
+    if setup is not None:
+        evidence.update(setup_control=True, deleted_preload=setup.marks == b"PCS",
+                        setup_log_sha256=hashlib.sha256(setup.log.encode()).hexdigest())
     if run.undecodable_sha256 is not None:
         evidence["log_sha256"] = run.undecodable_sha256
     if run.timed_out:
@@ -373,6 +381,7 @@ PROFILE = """
 # A protected preload can itself import a submitted application module.
 # Observe that boundary without replacing the module, resolver or loader.
 ENTRY = r"""import { writeSync } from "node:fs";
+writeSync(MARKER_FD, "P");
 const changed = new Set(CHANGED_FILES);
 let observing = true;
 Bun.plugin({
@@ -403,6 +412,16 @@ mark("S");
 """
 
 
+# Only in the unchanged, independently extracted tree. Stop before any held
+# tests run. The candidate is never executed to diagnose its own failure.
+SETUP_ONLY = """import { ready } from "./grade-entry.js";
+import { writeSync } from "node:fs";
+ready();
+writeSync(MARKER_FD, "S");
+process.exit(0);
+"""
+
+
 def observed_config(tree):
     """Prepend one passive observer in a private config, preserving Bun's configured preload order."""
     config = tree / "bunfig.toml"
@@ -427,7 +446,7 @@ def observed_config(tree):
     return text
 
 
-def run_checked(tree, cache, home, argv, *, changes=()):
+def run_checked(tree, cache, home, argv, *, changes=(), setup_only=False):
     settings = dict(REPO=tree, CACHE=cache, HOME=home, FIXTURE=home / "minsky",
                     BUN=cache / "bin/bun",
                     TSGO=cache / MODULES / NATIVE_TSGO)
@@ -445,7 +464,8 @@ def run_checked(tree, cache, home, argv, *, changes=()):
         def with_observer(fd):
             changed = [str(tree / name) for name in changes]
             entry = ENTRY.replace("MARKER_FD", str(fd)).replace("CHANGED_FILES", json.dumps(changed))
-            files = {"grade-entry.js": entry, "grade-lifecycle.js": LIFECYCLE.replace("MARKER_FD", str(fd)),
+            final = SETUP_ONLY if setup_only else LIFECYCLE
+            files = {"grade-entry.js": entry, "grade-lifecycle.js": final.replace("MARKER_FD", str(fd)),
                      "grade.toml": observed_config(tree)}
             for name, contents in files.items():
                 with (tree / ".git" / name).open("x", encoding="utf-8") as script:
@@ -497,6 +517,25 @@ def dependencies(tree, cache):
                 (local / package.name).symlink_to(os.readlink(package))
         else:
             (modules / path.name).symlink_to(path)
+
+
+def check_preloads(study, root, command, changes):
+    """Prove trusted setup works on the same base, flags and dependency cache."""
+    tree, home = root / "setup-base", root / "setup-home"
+    tree.mkdir()
+    home.mkdir()
+    study.extract(tree)
+    (tree / ".git").mkdir()
+    dependencies(tree, study.cache)
+    for name in study.tests:
+        path = tree / name
+        check(not path.exists(), "setup control test collision")
+        path.write_text('throw Error("past the setup boundary");', encoding="utf-8")
+    removed = [name for name, value in changes.items() if value is None]
+    control = run_checked(tree, study.cache, home, command, changes=removed, setup_only=True)
+    check(control.code == 0 and not control.timed_out and control.undecodable_sha256 is None
+          and control.marks in (b"PS", b"PCS"), "trusted preload startup failed")
+    return control
 
 
 class Case:
@@ -618,11 +657,16 @@ class Case:
                     shutil.copyfile(study.input("grade/" + name), path)
                 stage = "bun"
                 args = ["BUN", "test", "--timeout=15000", *study.flags]
-                options = {"changes": evidence["changes"]} if self.run is run_checked else {}
-                run = self.run(tree, study.cache, home, args + ["./" + name for name in study.tests], **options)
+                command = args + ["./" + name for name in study.tests]
+                options, setup = {}, None
+                if self.run is run_checked:
+                    options["changes"] = evidence["changes"]
+                    if study.flags or (tree / "bunfig.toml").exists():
+                        setup = check_preloads(study, Path(temp), command, evidence["changes"])
+                run = self.run(tree, study.cache, home, command, **options)
                 check((tuple(study.names), tuple(study.tests)) == self.held_inventory,
                       "changed held test inventory")
-                result = attempted_verdict(run, study.names, len(study.tests))
+                result = attempted_verdict(run, study.names, len(study.tests), setup=setup)
                 result["evidence"].update(evidence)
                 return result
         except (ValueError, OSError, subprocess.SubprocessError, KeyError) as error:
