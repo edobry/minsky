@@ -178,6 +178,34 @@ describe("reading what was told", () => {
     });
   });
 
+  test("a hook reads only its own key and checks for newer notices to the same holder", async () => {
+    const recipient = `${CONVERSATION}:codex:rules:1764547200000`;
+    const key = standstillKey(MESSAGE.goalId, 1, recipient);
+    const { db, seen } = fakeDatabase([{ key, told: TOLD, picked_up: null }]);
+
+    const told = await queryTold(db, key);
+
+    expect(told.get(key)?.toldMs).toBe(TOLD);
+    expect(seen).toHaveLength(1);
+    const [statement] = seen;
+    expect(statement?.params).toContain(key);
+    expect(statement?.params).toContain(`main-goal:${MESSAGE.goalId}:`);
+    expect(statement?.params).toContain(recipient);
+    expect(statement?.text).toContain("where ask_id =");
+    expect(statement?.text).toContain("not exists");
+    expect(statement?.text).toContain("having min(");
+    expect(statement?.text).not.toContain("jsonb_agg");
+  });
+
+  test("a malformed hook key cannot fall back to the hourly history", async () => {
+    const { db, seen } = fakeDatabase([]);
+
+    const told = await queryTold(db, "broken");
+
+    expect(told.size).toBe(0);
+    expect(seen).toHaveLength(0);
+  });
+
   test("the times are asked for as numbers, not as text the driver formats", async () => {
     const { db, seen } = fakeDatabase([]);
     await queryTold(db);

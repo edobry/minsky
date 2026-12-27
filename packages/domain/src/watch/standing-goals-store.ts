@@ -38,7 +38,6 @@ import { withDatabase } from "./hourly-watch-readers";
 import { DEFAULT_GOALS_SOURCES, readGoals, type GoalsSources } from "./standing-goals-readers";
 import type { LookDeps, LookMemory } from "./standing-goals-look";
 import {
-  lastTold,
   STANDSTILL_KEY_PREFIX,
   parseStandstillKey,
   type GoalMessage,
@@ -135,21 +134,41 @@ function msOrNull(value: unknown): number | null {
 }
 
 /**
- * Every standstill a chat was told of, by its key. A row is kept for as long as its standstill
- * lasts: the retention sweep removes it only once the goal is closed, has lost its mark, or
- * was told again later (`../ask/wake-pending-retention`).
+ * The hourly look reads the history kept by ../ask/wake-pending-retention. A hook asks
+ * for just the signalled key. A newer or tied notice for this goal and recipient disqualifies
+ * it. Compare the first emission of each key and fetch a payload only for a unique row.
  */
 export async function queryTold(
-  db: Pick<PostgresJsDatabase, "execute">
+  db: Pick<PostgresJsDatabase, "execute">,
+  key?: string
 ): Promise<Map<string, ToldRecord>> {
+  const parts = key === undefined ? null : parseStandstillKey(key);
+  if (key !== undefined && !parts) return new Map();
+  const target = parts ? sql`ask_id = ${key}` : sql`ask_id like ${`${STANDSTILL_KEY_PREFIX}%`}`;
+  // The recipient is everything after the third colon, including app, area and term.
+  const latest = parts
+    ? sql`where not exists (
+        select 1 from wake_pending other
+        where starts_with(other.ask_id, ${`${STANDSTILL_KEY_PREFIX}${parts.goalId}:`})
+          and other.ask_id <> history.key
+          and substring(other.ask_id from '^[^:]+:[^:]+:[^:]+:(.+)$') = ${parts.conversationId}
+        group by other.ask_id having min(other.emitted_at) >= history.first_at
+      )`
+    : sql``;
   const rows = [
     ...(await db.execute(sql`
-      select ask_id as key,
-        (extract(epoch from min(emitted_at)) * 1000)::bigint as told,
-        (extract(epoch from min(drained_at)) * 1000)::bigint as picked_up,
-        count(*)::int as copies, min(id::text) as id, min(agent_id) as agent, (jsonb_agg(payload_json)->0) as payload
-      from wake_pending where ask_id like ${`${STANDSTILL_KEY_PREFIX}%`}
-      group by 1 limit 2000`)),
+      with history as (
+        select ask_id as key, min(emitted_at) as first_at,
+          (extract(epoch from min(emitted_at)) * 1000)::bigint as told,
+          (extract(epoch from min(drained_at)) * 1000)::bigint as picked_up,
+          count(*)::int as copies, min(id::text)::uuid as id
+        from wake_pending where ${target}
+        group by ask_id limit 2000
+      )
+      select history.key, history.told, history.picked_up, history.copies, history.id,
+        w.agent_id as agent, w.payload_json as payload
+      from history left join wake_pending w on history.copies = 1 and w.id = history.id
+      ${latest}`)),
   ] as Array<Record<string, unknown>>;
   const told = new Map<string, ToldRecord>();
   for (const row of rows) {
@@ -340,7 +359,7 @@ export function realGoalCallDeps(
       const [mark] = marks;
       if (marks.length !== 1 || !mark || mark.taskId !== signal.goalId || mark.chat !== signal.chat)
         return null;
-      const told = await withDatabase("the current standstill", queryTold);
+      const told = await withDatabase("the current standstill", (db) => queryTold(db, signal.key));
       const record = told.get(signal.key);
       if (!record?.notice || record.uncertain || record.paused || record.toldMs > nowMs)
         return null;
@@ -358,7 +377,8 @@ export function realGoalCallDeps(
       if (!goal || goal.unreadable || goal.ambiguousChat) return null;
       const recipient = noticeRecipient(goal);
       if (!recipient) return null;
-      return lastTold(told, goal.id, recipient)?.key === signal.key ? { goal, record } : null;
+      const key = parseStandstillKey(record.key);
+      return key?.goalId === goal.id && key.conversationId === recipient ? { goal, record } : null;
     },
     current: (goal) => stillBound(goal, sources, nowMs),
     receipt,
