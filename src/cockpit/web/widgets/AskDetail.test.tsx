@@ -292,6 +292,72 @@ describe("AskDetail — option letter prefixes are not doubled (mt#3253)", () =>
   });
 });
 
+describe("decline notes on refreshed requests", () => {
+  const grant = (repo: string) => ({
+    appGrantRequest: { repo, slug: "fixture-app", role: "implementer" },
+  });
+  const credential = (provider: string) => ({ credentialRequest: { provider } });
+
+  test.each([
+    ["app-grant", grant("fixture/old"), grant("fixture/new")],
+    ["credential", credential("first-provider"), credential("second-provider")],
+  ] as const)(
+    "%s decline does not send a note about the previous subject",
+    async (kind, initial, changed) => {
+      global.fetch = mock(async (url: string) =>
+        url.startsWith("/api/credentials/providers")
+          ? jsonResponse({
+              providers: ["first-provider", "second-provider"].map((id) => ({
+                id,
+                displayName: id,
+              })),
+            })
+          : fallback()
+      ) as unknown as typeof fetch;
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const received: unknown[] = [];
+      const ask = baseAsk({
+        id: "refresh-" + kind,
+        kind: "authorization.approve",
+        state: "routed",
+      });
+      const panel = (metadata: AskItem["metadata"]) => (
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <AskDetail
+              ask={{ ...ask, metadata }}
+              onResolve={(_, letter, note) => received.push([letter, note])}
+              onAnswerInWords={() => {}}
+              acting={null}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+      const { rerender } = render(panel(initial));
+      const declineId = kind + "-request-decline";
+      await screen.findByTestId(declineId);
+      const entry = () => screen.getByTestId("credential-request-token-input") as HTMLInputElement;
+      if (kind === "credential") {
+        fireEvent.change(entry(), { target: { value: "fixture-only" } });
+      }
+      fireEvent.click(screen.getByRole("button", { name: "Add a note to your decline" }));
+      const field = () =>
+        screen.getByRole("textbox", { name: "Note for the requester" }) as HTMLTextAreaElement;
+      fireEvent.change(field(), { target: { value: "Only the old request is obsolete." } });
+      rerender(panel({ ...initial, unrelated: "new status" }));
+      expect(field().value).toBe("Only the old request is obsolete.");
+
+      if (kind === "credential") expect(entry().value.length).toBeGreaterThan(0);
+      rerender(panel(changed));
+      await screen.findByTestId(declineId);
+      if (kind === "credential") expect(entry().value.length).toBe(0);
+      fireEvent.click(screen.getByTestId(declineId));
+      expect(received).toEqual([["B", ""]]);
+      expect(screen.queryByRole("textbox", { name: "Note for the requester" })).toBeNull();
+    }
+  );
+});
+
 describe("AskDetail — credential-request render mode (mt#4030)", () => {
   /**
    * The mt#4030 ↔ mt#4447 seam decision in test form: a `metadata` key selects

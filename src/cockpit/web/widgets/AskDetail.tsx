@@ -980,6 +980,7 @@ export function AskDetail(props: AskDetailProps) {
             )}
             {credentialRequest && actions && (
               <CredentialRequestForm
+                key={JSON.stringify([ask.id, credentialRequest.provider])}
                 providerId={credentialRequest.provider}
                 declining={isResolvingOption(actions.acting, "B")}
                 blocked={actions.acting !== null}

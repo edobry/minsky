@@ -1,4 +1,6 @@
 import { useId, useRef, useState } from "react";
+import { readAppGrantRequest } from "@minsky/shared/app-grant-request";
+import { readCredentialRequest } from "@minsky/shared/credential-request";
 import type { AskItem } from "../widgets/AskDetail";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
@@ -40,6 +42,10 @@ function questionKey(ask: AskItem): string {
     ask.parentTaskId,
     ask.parentSessionId,
     ask.requestor,
+    // Panel subjects can change without editing the wording or B) decline.
+    // Use the same readers as AskDetail. Do not store arbitrary metadata.
+    readAppGrantRequest(ask),
+    readCredentialRequest(ask)?.provider,
   ]);
 }
 
