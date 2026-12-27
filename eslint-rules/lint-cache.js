@@ -38,11 +38,67 @@ function optional(read) {
   }
 }
 
-function readClean(readSnapshot) {
+// One checksum covers all entries. Clean and formatter keys stand alone.
+// For local reports a tab separates the key from JSON, which escapes tabs
+// and line breaks in diagnostic text.
+const SEPARATOR = "\t";
+const FORMAT = "prettier/prettier";
+
+function readResults(readSnapshot) {
+  const results = { clean: new Set(), local: new Map() };
   const data = optional(readSnapshot);
-  if (!data) return new Set();
+  if (typeof data !== "string") return results;
   const [checksum, ...entries] = data.split("\n");
-  return digest(entries.join("\n")) === checksum ? new Set(entries) : new Set();
+  if (digest(entries.join("\n")) !== checksum) return results;
+  for (const entry of entries) {
+    const split = entry.indexOf(SEPARATOR);
+    if (split === -1) results.clean.add(entry);
+    else results.local.set(entry.slice(0, split), entry);
+  }
+  return results;
+}
+
+// Decode at the point of use so a caller cannot mutate the next report.
+function readLocal(local, key) {
+  const entry = local.get(key);
+  if (!entry) return undefined;
+  const messages = optional(() => JSON.parse(entry.slice(key.length + SEPARATOR.length)));
+  return reusableMessages(messages) ? { entry, messages } : undefined;
+}
+
+function reusableMessages(messages) {
+  return (
+    Array.isArray(messages) &&
+    messages.every(
+      (m) =>
+        !m?.fatal &&
+        typeof m?.ruleId === "string" &&
+        m.ruleId !== FORMAT &&
+        !m.ruleId.startsWith("import/") &&
+        (m.severity === 1 || m.severity === 2) &&
+        Number.isInteger(m.line) &&
+        Number.isInteger(m.column) &&
+        typeof m.message === "string" &&
+        Array.isArray(m.suppressions) &&
+        m.suppressions.length > 0 &&
+        m.suppressions.every((s) => s?.kind === "directive" && typeof s.justification === "string")
+    )
+  );
+}
+
+// Use the same parsed comments ESLint consults when it enables rules inline.
+// A missing API, unknown directive or rule setting requires fresh lint.
+function onlySuppressionDirectives(sourceCode) {
+  const nodes = optional(() => sourceCode.getInlineConfigNodes());
+  return (
+    Array.isArray(nodes) &&
+    nodes.every(
+      (node) =>
+        (node?.type === "Line" || node?.type === "Block") &&
+        typeof node.value === "string" &&
+        /^\s*eslint-(?:disable(?:-(?:next-)?line)?|enable)(?:\s|$)/u.test(node.value)
+    )
+  );
 }
 
 function checksImports(block) {
@@ -68,8 +124,6 @@ function unsupported(block) {
   return block.processor || options?.project || options?.projectService || block.basePath;
 }
 
-const FORMAT = "prettier/prettier";
-
 // Keep plugin identity consistent across overlapping flat config blocks. Wrap only
 // the rule, so ESLint still applies its normal parser, severity and directives.
 function wrapPrettier(pending, clean) {
@@ -93,6 +147,7 @@ function wrapPrettier(pending, clean) {
             file.whole = false;
             return rule.create(context);
           }
+          if (file.inline) file.verified = onlySuppressionDirectives(context.sourceCode);
           file.format = `format:${file.key}`;
           return clean.has(file.format) ? {} : rule.create(context);
         },
@@ -106,14 +161,14 @@ function wrapPrettier(pending, clean) {
 /**
  * Read the shared inputs before importing the config, whose modules capture state
  * at load time. Recheck before publishing so an edit during lint cannot seed the
- * next run. Each process publishes a complete, independent set of clean keys.
+ * next run. Each process publishes a complete, independent snapshot.
  */
 export async function loadLintConfig(deps) {
   const shared = optional(deps.sharedKey);
   const config = await deps.loadConfig();
   if (!shared || !Array.isArray(config) || config.some(unsupported)) return config;
 
-  const clean = readClean(deps.readSnapshot);
+  const { clean, local } = readResults(deps.readSnapshot);
   const next = new Set();
   const pending = new Map();
   const directories = new Map();
@@ -147,18 +202,27 @@ export async function loadLintConfig(deps) {
         const key = digest(`${directory}${filename}\0${text}`);
         // Inline config can turn on non-local rules outside their ordinary scopes.
         const whole = !checkImports && !/eslint/i.test(text);
-        pending.set(filename, { key, whole });
-        return whole && clean.has(key) ? [] : [text];
+        const inline = !checkImports && !whole;
+        const replay = inline && readLocal(local, key);
+        pending.set(filename, { key, whole, inline, replay });
+        return replay || (whole && clean.has(key)) ? [] : [text];
       },
       postprocess(blocks, filename) {
         const messages = blocks.flat();
         const file = pending.get(filename);
         pending.delete(filename);
-        // ESLint includes suppressed findings here. A clean formatter result proves
-        // nothing about other rules, even when those rules reported no findings.
+        if (file?.replay) {
+          next.add(file.replay.entry);
+          return messages.concat(file.replay.messages);
+        }
         if (file?.whole && messages.length === 0) next.add(file.key);
         else if (file?.format && !messages.some((m) => m.fatal || m.ruleId === FORMAT)) {
-          next.add(file.format);
+          // A clean formatter result alone proves nothing about other rules.
+          const encoded =
+            file.verified && reusableMessages(messages)
+              ? optional(() => JSON.stringify(messages))
+              : undefined;
+          next.add(encoded ? `${file.key}${SEPARATOR}${encoded}` : file.format);
         }
         return messages;
       },

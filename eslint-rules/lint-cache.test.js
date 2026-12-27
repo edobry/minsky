@@ -90,6 +90,200 @@ function formatting({ imports = true, level = "warn" } = {}) {
   return { ...run, formatted };
 }
 
+const LOCAL = "local/rename";
+const OLD = "oldName";
+const REASON = "published name";
+const SUPPRESSED = `/* eslint-disable ${LOCAL} -- ${REASON} */
+const ${OLD} = 1;
+/* eslint-enable ${LOCAL} */`;
+
+function localChecks(options = { imports: false }) {
+  const run = formatting(options);
+  const visits = [];
+  const rename = {
+    meta: { fixable: "code", hasSuggestions: true },
+    create(context) {
+      return {
+        Program: () => visits.push(context.filename),
+        Identifier(node) {
+          if (node.name !== OLD) return;
+          context.report({
+            node,
+            message: "Use a new name",
+            fix: (fixer) => fixer.replaceText(node, "newName"),
+            suggest: [{ desc: "Alternative", fix: (fixer) => fixer.replaceText(node, "alias") }],
+          });
+        },
+      };
+    },
+  };
+  run.state.config.push({
+    plugins: { local: { rules: { rename } } },
+    rules: { [LOCAL]: "error" },
+  });
+  return { ...run, visits };
+}
+
+describe("verified local results", () => {
+  test("replays suppression reasons, locations, fixes and suggestions on consecutive hits", async () => {
+    const { seed, visits } = localChecks();
+    const first = await seed(SUPPRESSED);
+    expect(first.messages).toEqual([]);
+    expect(first.suppressed).toMatchObject([
+      {
+        ruleId: LOCAL,
+        line: 2,
+        column: 7,
+        fix: { text: "newName" },
+        suggestions: [{ fix: { text: "alias" } }],
+        suppressions: [{ kind: "directive", justification: REASON }],
+      },
+    ]);
+    expect(await seed(SUPPRESSED)).toEqual(first);
+    expect(await seed(SUPPRESSED)).toEqual(first);
+    expect(visits).toHaveLength(1);
+  });
+
+  test("reuses empty reports when ESLint appears only in ordinary text", async () => {
+    const { seed, visits } = localChecks();
+    const source = 'const tool = "ESLint";';
+    expect(await seed(source)).toEqual({ messages: [], suppressed: [] });
+    expect(await seed(source)).toEqual({ messages: [], suppressed: [] });
+    expect(visits).toHaveLength(1);
+  });
+
+  test("a consumer editing a replay cannot change the next report", async () => {
+    const { seed, start } = localChecks();
+    const expected = await seed(SUPPRESSED);
+    const run = await start();
+    const first = run.verify(SUPPRESSED);
+    first.suppressed[0].suppressions[0].justification = "edited";
+    expect(run.verify(SUPPRESSED)).toEqual(expected);
+  });
+
+  test("preserves order, severity and multiple reasons for line suppressions", async () => {
+    const { seed, visits } = localChecks();
+    const source = `// eslint-disable-next-line ${LOCAL} -- one
+const ${OLD} = 1;
+alert(${OLD}); // eslint-disable-line no-alert, ${LOCAL} -- two`;
+    const expected = await seed(source);
+    expect(expected.messages).toEqual([]);
+    expect(expected.suppressed).toMatchObject([
+      { ruleId: LOCAL, severity: 2, suppressions: [{ justification: "one" }] },
+      { ruleId: "no-alert", severity: 1, suppressions: [{ justification: "two" }] },
+      { ruleId: LOCAL, severity: 2, suppressions: [{ justification: "two" }] },
+    ]);
+    expect(await seed(source)).toEqual(expected);
+    expect(visits).toHaveLength(1);
+  });
+
+  test("rechecks settings outside the supported directives", async () => {
+    const { seed, visits } = localChecks();
+    const source = `/* global something */\n${SUPPRESSED}`;
+    const first = await seed(source);
+    expect(first.suppressed).toHaveLength(1);
+    expect(await seed(source)).toEqual(first);
+    expect(visits).toHaveLength(2);
+  });
+
+  test("keeps a suppressed formatter fix live even with no import checks", async () => {
+    const { seed, formatted } = localChecks();
+    const source = `/* eslint-disable ${FORMAT} */\n${SUPPRESSED} `;
+    const first = await seed(source);
+    expect(first.suppressed).toContainEqual(
+      expect.objectContaining({ ruleId: FORMAT, fix: expect.objectContaining({ text: "" }) })
+    );
+    expect(await seed(source)).toEqual(first);
+    expect(formatted).toHaveLength(2);
+  });
+
+  test("keeps inline rule settings live when an unchanged file loses its import", async () => {
+    const { seed, state, visits } = localChecks();
+    const input = `/* eslint ${UNRESOLVED}: "error" */\n${SUPPRESSED}`;
+    const original = await seed(input);
+    expect(original.messages).toEqual([]);
+    expect(original.suppressed).toHaveLength(1);
+    state.missing = true;
+    const changed = await seed(input);
+    expect(changed.messages).toMatchObject([{ ruleId: UNRESOLVED, severity: 2 }]);
+    expect(changed.suppressed).toEqual(original.suppressed);
+    expect(visits).toHaveLength(2);
+  });
+
+  test("rechecks configured imports even with only directive-suppressed findings", async () => {
+    const { seed, state } = localChecks({ imports: true });
+    const first = await seed(SUPPRESSED);
+    expect(first.messages).toEqual([]);
+    state.missing = true;
+    const second = await seed(SUPPRESSED);
+    expect(second.messages).toMatchObject([{ ruleId: UNRESOLVED }]);
+    expect(second.suppressed).toEqual(first.suppressed);
+  });
+
+  test("cannot hide a visible warning, a new error or an unused disable", async () => {
+    const { seed, visits } = localChecks();
+    await seed(SUPPRESSED);
+    const warning = `${SUPPRESSED}\n${BAD}`;
+    for (const result of [await seed(warning), await seed(warning)]) {
+      expect(result.messages).toMatchObject([{ ruleId: "no-alert", severity: 1 }]);
+      expect(result.suppressed).toHaveLength(1);
+    }
+    expect((await seed(`${SUPPRESSED}\n${OLD};`)).messages).toMatchObject([
+      { ruleId: LOCAL, severity: 2 },
+    ]);
+    expect((await seed(SUPPRESSED.replace(OLD, "other"))).messages).toMatchObject([
+      { ruleId: null },
+    ]);
+    expect(visits).toHaveLength(5);
+  });
+
+  test("requires identical bytes, path, directory settings and shared inputs", async () => {
+    const { seed, start, state, visits } = localChecks();
+    const original = await seed(SUPPRESSED);
+    expect(await seed(SUPPRESSED)).toEqual(original);
+    const check = await start();
+    check.verify(SUPPRESSED, "src/renamed.js");
+    check.verify(`\uFEFF${SUPPRESSED}`);
+    check.verify(SUPPRESSED.replace(REASON, "another reason"));
+    expect(visits).toHaveLength(4);
+    state.nested = "changed";
+    expect(await seed(SUPPRESSED)).toEqual(original);
+    state.shared = "upgraded";
+    expect(await seed(SUPPRESSED)).toEqual(original);
+    expect(visits).toHaveLength(6);
+  });
+
+  test("rechecks a damaged snapshot and preserves the last good result after failures", async () => {
+    const { seed, state, visits, start } = localChecks();
+    const original = await seed(SUPPRESSED);
+    state.snapshot += "damaged";
+    expect(await seed(SUPPRESSED)).toEqual(original);
+    const failed = await start();
+    failed.verify(BAD);
+    failed.finish(1);
+    const racing = await start();
+    racing.verify(GOOD);
+    state.nested = "changed";
+    racing.finish(0);
+    state.nested = "format";
+    expect(await seed(SUPPRESSED)).toEqual(original);
+    expect(visits).toHaveLength(4);
+  });
+
+  test("an overlapping publisher cannot attach an earlier suppression to edited source", async () => {
+    const { start, seed } = localChecks();
+    const original = await start();
+    const edited = await start();
+    const next = SUPPRESSED.replace(REASON, "edited");
+    const first = original.verify(SUPPRESSED);
+    const second = edited.verify(next);
+    expect(second.suppressed).not.toEqual(first.suppressed);
+    edited.finish(0);
+    original.finish(0);
+    expect(await seed(next)).toEqual(second);
+  });
+});
+
 describe("independent Prettier results", () => {
   test("reuses clean formatting through repeated import checks that can start failing", async () => {
     const { seed, start, state, formatted } = formatting();
