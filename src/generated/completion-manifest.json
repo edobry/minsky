@@ -6763,7 +6763,7 @@
           "subcommands": [
             {
               "name": "assess",
-              "description": "Assess capacity for one provider from the signed-in local client: sanitized observations, fit for the stated estimates, a suggested action and an explanation, or an explicit unknown reason. Advisory only; changes no settings. Local CLI or stdio MCP only.",
+              "description": "Assess capacity for one provider from the signed-in local client: sanitized observations, fit for the stated estimates, a suggested action and an explanation, or an explicit unknown reason. Advisory only; changes no settings. Local CLI, stdio MCP or authenticated personal daemon.",
               "options": [
                 {
                   "flags": ["--model"],
@@ -6797,7 +6797,7 @@
             },
             {
               "name": "recommend",
-              "description": "Recommend an account and model for a proposed worker from the signed-in local clients: assign, wait with a next check, or say what evidence is missing. Uses a reading up to 30 minutes old; with no cost estimate it ranks by the room left. Ranks by fit, preference and renewal, not by percent alone. Advisory only; dispatches nothing. Local CLI or stdio MCP only.",
+              "description": "Recommend an account and model for a proposed worker from the signed-in local clients: assign, wait with a next check, or say what evidence is missing. Uses a reading up to 30 minutes old; with no cost estimate it ranks by the room left. Ranks by fit, preference and renewal, not by percent alone. Advisory only; dispatches nothing. Local CLI, stdio MCP or authenticated personal daemon.",
               "options": [
                 {
                   "flags": ["--workers"],
@@ -6944,7 +6944,7 @@
             },
             {
               "name": "plans",
-              "description": "Say which AI plan or metered key each program on this Mac uses, how that is known and how old it is, or why it is unknown. Selecting or recording Antigravity asks agy for live limits. Local CLI or stdio MCP only.",
+              "description": "Say which AI plan or metered key each program on this Mac uses, how that is known and how old it is, or why it is unknown. Selecting or recording Antigravity asks agy for live limits. Local CLI, stdio MCP or authenticated personal daemon.",
               "arguments": [
                 {
                   "name": "program",
@@ -7018,7 +7018,7 @@
             },
             {
               "name": "pace",
-              "description": "One read of where the Claude week stands: the pace plan in force, the shared week, Fable and five-hour levels with their age, the measured pace, today's share, the recorded reset and a forecast of when each line is reached, as ranges. Unknown values carry their reason. Reads stored readings only; asks no provider. Changes nothing. Local only.",
+              "description": "One read of where the Claude week stands: the pace plan in force, the shared week, Fable and five-hour levels with their age, the measured pace, today's share, the recorded reset and a forecast of when each line is reached, as ranges. Unknown values carry their reason. Reads stored readings only; asks no provider. Changes nothing. Includes authenticated personal daemon access.",
               "options": [
                 {
                   "flags": ["--json"],

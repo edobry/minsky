@@ -215,7 +215,7 @@ minsky observability capacity assess anthropic --model fable \
   --reset-demand '{"scopedPoints":2,"sharedPoints":1}'
 ```
 
-MCP: `capacity_assess` with `resetEvidence` and `resetDemand`, stdio only. The `resets` field
+Use `capacity_assess` with `resetEvidence` and `resetDemand` over MCP. The `resets` field
 (present for a scoped model or when either argument is given) in a sanitized sample, with
 50% share, 68.7% shared and 92% Fable used:
 
@@ -377,9 +377,18 @@ at 1h.
 
 ## Limitations
 
-- Callers must be local: the CLI, or MCP over a stdio server the client spawned itself. A
-  process serving MCP over HTTP, including the shared local daemon, answers
-  `untrusted-caller`, because its environment does not describe the connected client's account.
+- Use the named MCP tools `capacity_assess`, `capacity_plans`, `capacity_pace` and
+  `capacity_recommend` to read this Mac's capacity. The personal daemon checks its own
+  bearer credential on each HTTP request. This also covers the installed worker model
+  catalog. The account comes from the provider signed in on the Mac and can differ
+  from the account on a connecting device.
+- A client can reach the personal daemon over the trusted tailnet. A network address,
+  forwarding header, tool argument or earlier request cannot supply the credential.
+  Hosted OAuth and unauthenticated HTTP requests receive no host access. An unsupported
+  caller gets `untrusted-caller` from the capacity tools. Check the connection to the
+  personal daemon if this happens. Local CLI and standalone stdio reads still work.
+- Reading capacity grants no permission to record a pace plan, promote an account,
+  collect a reset or change a worker's task permissions.
 - Freshness uses a provisional 90-second horizon for every source.
 - Claude Code's version comes from the `claude` on `PATH`, which may differ from the running
   client. Only accepted versions are read (2.1.353 or later, below 3.0.0); others
@@ -746,9 +755,9 @@ MINSKY_ANTIGRAVITY_PLAN=pro minsky observability capacity plans
 ```
 
 The optional program is `claude`, `codex`, `reviewer`, `benchmarks`, `embeddings`, `summaries`
-or `antigravity`. The command line prints text. MCP returns the same answer as rows. Like
-`capacity.assess`, the command accepts only local CLI and stdio MCP calls. It refuses a process
-that serves HTTP before opening files or starting a child process.
+or `antigravity`. The command line prints text. MCP returns the same answer as rows.
+The `capacity_plans` tool checks the same host read permission as `capacity_assess` before
+opening files or starting a child process.
 
 Selecting `antigravity` runs `agy usage --json` with agy's own sign-in. This can contact Google.
 The response reports limits but leaves the plan name unknown. To record Google AI Pro for the
