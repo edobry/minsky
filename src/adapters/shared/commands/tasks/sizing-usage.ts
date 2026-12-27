@@ -2,10 +2,12 @@ import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
+import { parseUsageLine } from "@minsky/domain/tasks/task-sizing-receipts";
 import {
   nodeTranscriptFs,
   type TranscriptFs,
 } from "@minsky/domain/capacity/transcript-usage-files";
+import { directCollector, type ReceiptReader } from "@minsky/domain/tasks/task-sizing-direct";
 import { DEFAULT_LIST_CAP } from "@minsky/domain/utils/list-pagination";
 import type { FeedbackTask, WorkerReading } from "@minsky/domain/tasks/task-sizing-feedback";
 import {
@@ -17,10 +19,12 @@ import {
 
 interface WorkerRoots {
   codex: string;
+  archived?: string;
   claude: string;
 }
 export interface WorkerFiles extends Pick<TranscriptFs, "list"> {
   read(path: string, header: boolean): Promise<string>;
+  chunks?: TranscriptFs["chunks"];
 }
 
 // On the Dec 25-26 sample the largest metadata record was 29 KB and largest
@@ -32,6 +36,11 @@ const CODEX_GAP = "codex-read-incomplete";
 const CLAUDE_GAP = "claude-read-incomplete";
 const liveFiles: WorkerFiles = {
   list: nodeTranscriptFs.list,
+  async *chunks(path) {
+    if (!isAbsolute(path) || (await realpath(path)) !== path)
+      throw new Error("Untrusted creator path");
+    yield* nodeTranscriptFs.chunks(path);
+  },
   async read(path, header) {
     if (!isAbsolute(path) || (await realpath(path)) !== path)
       throw new Error("Untrusted worker path");
@@ -46,15 +55,76 @@ export function workerRoots(
   env: Readonly<Record<string, string | undefined>>,
   home = homedir()
 ): WorkerRoots {
+  const codex = env.CODEX_HOME || join(home, ".codex");
   return {
-    codex: join(env.CODEX_HOME || join(home, ".codex"), "sessions"),
+    codex: join(codex, "sessions"),
+    archived: join(codex, "archived_sessions"),
     claude: join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "projects"),
   };
 }
 
 type Issues = Set<string>;
 
-async function codexWorkers(tasks: FeedbackTask[], root: string, fs: WorkerFiles, issues: Issues) {
+type Direct = ReturnType<typeof directCollector>;
+const DIRECT_GAP = "direct-read-incomplete";
+// The largest creator file in the five-day replay was 464 MB. Stream it
+// with a bounded per-record remainder and keep the worker read cap intact.
+const CREATOR_BYTES = 512 * 1024 * 1024;
+
+async function readCreator(fs: WorkerFiles, path: string, reader: ReceiptReader, issues: Issues) {
+  try {
+    if (!fs.chunks) throw new Error("Missing transcript stream");
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let rest = "";
+    let bytes = 0;
+    for await (const chunk of fs.chunks(path)) {
+      bytes += chunk.length;
+      if (bytes > CREATOR_BYTES) throw new Error("Creator exceeds read limit");
+      const text = rest + decoder.decode(chunk, { stream: true });
+      let begin = 0;
+      for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", begin)) {
+        reader.push(text.slice(begin, end));
+        begin = end + 1;
+      }
+      rest = text.slice(begin);
+      if (rest.length > FILE_BYTES) throw new Error("Oversized transcript record");
+    }
+    reader.push(rest + decoder.decode());
+    reader.finish();
+  } catch {
+    // intentional-swallow: never disclose paths, user data or OS errors
+    issues.add(DIRECT_GAP);
+  }
+}
+
+function creatorId(head: string) {
+  const meta = parseUsageLine(head);
+  if (meta?.type !== "session_meta") return null;
+  const payload = meta.payload as Record<string, unknown> | undefined;
+  if (
+    typeof payload?.id !== "string" ||
+    payload.parent_thread_id != null ||
+    typeof payload.source !== "string"
+  )
+    return null;
+  return payload.id;
+}
+
+function includePartial(tasks: FeedbackTask[], readings: WorkerReading[]) {
+  return !readings.some((r) => {
+    if (r.state !== "complete" || !r.ended) return false;
+    const bound = tasks.find((t) => t.taskId === r.taskId)?.through;
+    return bound == null || r.ended <= bound;
+  });
+}
+
+async function codexWorkers(
+  tasks: FeedbackTask[],
+  roots: WorkerRoots,
+  fs: WorkerFiles,
+  issues: Issues,
+  direct?: Direct
+) {
   const owners = new Set<string>();
   let from = Infinity;
   for (const task of tasks) {
@@ -64,10 +134,15 @@ async function codexWorkers(tasks: FeedbackTask[], root: string, fs: WorkerFiles
       from = Math.min(from, w.started);
     }
   }
+  for (const [owner, created] of direct?.authors ?? []) {
+    owners.add(owner);
+    from = Math.min(from, created);
+  }
   if (!owners.size) return [];
   // Filenames are in a local calendar. Include the preceding UTC day at a boundary.
   const floor = new Date(from - DAY).toISOString().slice(0, 10).replaceAll("-", "");
-  const workers: ReturnType<typeof parseCodexWorker>[] = [];
+  const workers: WorkerReading[] = [];
+  const seen = new Set<string>();
   let count = 0;
   async function scan(path: string, prefix: string): Promise<void> {
     if (count > DEFAULT_LIST_CAP) return;
@@ -79,10 +154,14 @@ async function codexWorkers(tasks: FeedbackTask[], root: string, fs: WorkerFiles
       if (prefix.length < 8) {
         if (!entry.isDirectory || !(prefix ? /^\d{2}$/ : /^\d{4}$/).test(name)) continue;
         const date = prefix + name;
-        if (date >= floor.slice(0, date.length)) await scan(sub, date);
+        if (direct || date >= floor.slice(0, date.length)) await scan(sub, date);
         continue;
       }
       if (entry.isDirectory || !/^rollout-[\da-fT-]+\.jsonl$/.test(name)) continue;
+      // A creator may have started months before the task. On older
+      // days inspect names only. Never open all the earlier worker files.
+      const fileDay = name.slice(8, 18).replaceAll("-", "");
+      if (fileDay < floor && (!direct || !owners.has(name.slice(-42, -6)))) continue;
       count++;
       if (count > DEFAULT_LIST_CAP) {
         issues.add("codex-history-truncated");
@@ -94,6 +173,11 @@ async function codexWorkers(tasks: FeedbackTask[], root: string, fs: WorkerFiles
           issues.add(CODEX_GAP);
           continue;
         }
+        const creator = direct && creatorId(head);
+        if (direct && creator && owners.has(creator) && name.endsWith(`-${creator}.jsonl`)) {
+          await readCreator(fs, sub, direct.codex(creator, creator), issues);
+          continue;
+        }
         const identity = codexIdentity(head);
         if (
           !identity ||
@@ -102,9 +186,21 @@ async function codexWorkers(tasks: FeedbackTask[], root: string, fs: WorkerFiles
           !name.endsWith(`-${identity.id}.jsonl`)
         )
           continue;
-        const worker = parseCodexWorker((await fs.read(sub, false)).split("\n"));
-        if (worker?.id === identity.id) workers.push(worker);
-        else issues.add(CODEX_GAP);
+        if (seen.has(identity.id)) continue;
+        const lines = (await fs.read(sub, false)).split("\n");
+        const worker = parseCodexWorker(lines);
+        if (!worker || worker.id !== identity.id || worker.owner !== identity.owner) {
+          issues.add(CODEX_GAP);
+          continue;
+        }
+        seen.add(worker.id);
+        const linked = linkCodexWorkers(tasks, [worker]);
+        workers.push(...linked);
+        if (direct && includePartial(tasks, linked)) {
+          const reader = direct.codex(worker.owner, worker.id);
+          for (const line of lines) reader.push(line);
+          reader.finish();
+        }
       } catch {
         // intentional-swallow: these errors include private paths
         issues.add(CODEX_GAP);
@@ -112,28 +208,88 @@ async function codexWorkers(tasks: FeedbackTask[], root: string, fs: WorkerFiles
     }
   }
   try {
-    await scan(root, "");
+    await scan(roots.codex, "");
   } catch {
     // intentional-swallow: the other archive may still be available
     issues.add(CODEX_GAP);
   }
-  return linkCodexWorkers(tasks, workers);
+  if (roots.archived) {
+    try {
+      await scan(roots.archived, "archived");
+    } catch (error) {
+      // Not all local installations have archived a conversation.
+      if ((error as { code?: string })?.code !== "ENOENT") issues.add(CODEX_GAP);
+    }
+  }
+  return workers;
 }
 
-async function claudeWorkers(tasks: FeedbackTask[], root: string, fs: WorkerFiles, issues: Issues) {
+/** Multi-task sidechains may have no invocation for any individual task.
+ * Only count isolated responses. A known launch is handled by its own window. */
+async function readOtherChildren(
+  fs: WorkerFiles,
+  directory: string,
+  owner: string,
+  known: ReadonlySet<string>,
+  direct: Direct,
+  issues: Issues
+) {
+  const path = join(directory, owner, "subagents");
+  try {
+    const children = await fs.list(path);
+    let count = 0;
+    for (const child of children) {
+      const agent = /^agent-([a-f0-9]{1,64})\.jsonl$/.exec(child.name)?.[1];
+      if (child.isDirectory || !agent || known.has(`${owner}/${agent}`)) continue;
+      if (++count > DEFAULT_LIST_CAP) {
+        issues.add(DIRECT_GAP);
+        return;
+      }
+      try {
+        const reader = direct.claude(owner, agent);
+        for (const line of (await fs.read(join(path, child.name), false)).split("\n"))
+          reader.push(line);
+        reader.finish();
+      } catch {
+        // intentional-swallow: other files remain independently verifiable
+        issues.add(DIRECT_GAP);
+      }
+    }
+  } catch (error) {
+    if ((error as { code?: string })?.code !== "ENOENT") issues.add(DIRECT_GAP);
+  }
+}
+
+async function claudeWorkers(
+  tasks: FeedbackTask[],
+  root: string,
+  fs: WorkerFiles,
+  issues: Issues,
+  direct?: Direct
+) {
   const launches = tasks.flatMap((task) =>
     task.launches
       .filter((l) => l.agent && l.parent)
       .map((launch) => ({ taskId: task.taskId, launch }))
   );
-  if (!launches.length) return [];
+  const creators = new Set(
+    direct ? tasks.flatMap((t) => t.workspaces.flatMap((w) => (w.owner ? [w.owner] : []))) : []
+  );
+  for (const owner of direct?.authors.keys() ?? []) creators.add(owner);
+  if (!launches.length && !creators.size) return [];
   const projects = new Map<string, string[]>();
-  const parents = new Set(launches.map((l) => l.launch.parent));
+  const parents = new Set([...creators, ...launches.map((l) => l.launch.parent)]);
   try {
     for (const project of await fs.list(root)) {
       if (!project.isDirectory) continue;
       const directory = join(root, project.name);
       for (const chat of await fs.list(directory)) {
+        if (!chat.isDirectory && direct && chat.name.endsWith(".jsonl")) {
+          const id = chat.name.slice(0, -6);
+          if (creators.has(id) && z.uuid().safeParse(id).success) {
+            await readCreator(fs, join(directory, chat.name), direct.claude(id), issues);
+          }
+        }
         if (!chat.isDirectory || !parents.has(chat.name)) continue;
         projects.set(chat.name, [...(projects.get(chat.name) ?? []), directory]);
       }
@@ -143,14 +299,35 @@ async function claudeWorkers(tasks: FeedbackTask[], root: string, fs: WorkerFile
     issues.add(CLAUDE_GAP);
   }
 
-  const seen = new Set<string>();
   const readings: WorkerReading[] = [];
-  for (const { taskId, launch } of launches) {
+  const unique = [...new Map(launches.map((row) => [JSON.stringify(row), row])).values()];
+  const byAgent = Map.groupBy(unique, ({ launch }) => `${launch.parent}/${launch.agent}`);
+  if (direct) {
+    const known = new Set(byAgent.keys());
+    for (const owner of creators) {
+      const paths = projects.get(owner);
+      if (paths?.length === 1 && paths[0] && z.uuid().safeParse(owner).success)
+        await readOtherChildren(fs, paths[0], owner, known, direct, issues);
+    }
+  }
+  for (const { taskId, launch } of unique) {
     const { agent, parent } = launch;
-    const key = [parent, agent, launch.started].join("/");
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const related = byAgent.get(`${parent}/${agent}`) ?? [];
+    // Never resolve a conflict by input order. Duplicate edges were folded
+    // above. Only disjoint windows can share a resumed worker file.
+    if (
+      related.some(
+        ({ launch: other, taskId: id }) =>
+          (other !== launch || id !== taskId) &&
+          other.started <= (launch.ended ?? Infinity) &&
+          launch.started <= (other.ended ?? Infinity)
+      )
+    ) {
+      readings.push({ ...readClaudeWorker(taskId, launch, null), state: "ambiguous" });
+      continue;
+    }
     let lines: string[] | null = null;
+    let meta: string | null = null;
     const paths = projects.get(parent ?? "") ?? [];
     const dir = paths[0];
     if (
@@ -162,7 +339,9 @@ async function claudeWorkers(tasks: FeedbackTask[], root: string, fs: WorkerFile
       z.uuid().safeParse(parent).success
     ) {
       try {
-        const data = await fs.read(join(dir, parent, "subagents", `agent-${agent}.jsonl`), false);
+        const base = join(dir, parent, "subagents", `agent-${agent}`);
+        if (launch.spawnTool != null) meta = await fs.read(`${base}.meta.json`, false);
+        const data = await fs.read(`${base}.jsonl`, false);
         lines = data.split("\n");
       } catch {
         // intentional-swallow: missing measurements must not reveal paths
@@ -170,7 +349,20 @@ async function claudeWorkers(tasks: FeedbackTask[], root: string, fs: WorkerFile
       }
     }
     if (!lines) issues.add(CLAUDE_GAP);
-    readings.push(readClaudeWorker(taskId, launch, lines));
+    const reading = readClaudeWorker(taskId, launch, lines, meta);
+    readings.push(reading);
+    if (
+      direct &&
+      agent &&
+      parent &&
+      lines &&
+      includePartial(tasks, [reading]) &&
+      related.length === 1
+    ) {
+      const reader = direct.claude(parent, agent);
+      for (const line of lines) reader.push(line);
+      reader.finish();
+    }
   }
   return readings;
 }
@@ -179,10 +371,16 @@ async function claudeWorkers(tasks: FeedbackTask[], root: string, fs: WorkerFile
 export async function collectWorkerReadings(
   tasks: FeedbackTask[],
   roots: WorkerRoots,
-  fs: WorkerFiles = liveFiles
+  fs: WorkerFiles = liveFiles,
+  includeDirect = false
 ) {
   const issues = new Set<string>();
-  const codex = await codexWorkers(tasks, roots.codex, fs, issues);
-  const claude = await claudeWorkers(tasks, roots.claude, fs, issues);
-  return { workers: [...codex, ...claude], issues: [...issues] };
+  const direct = includeDirect ? directCollector(tasks) : undefined;
+  const codex = await codexWorkers(tasks, roots, fs, issues, direct);
+  const claude = await claudeWorkers(tasks, roots.claude, fs, issues, direct);
+  return {
+    workers: [...codex, ...claude],
+    issues: [...issues],
+    ...(direct && { direct: direct.results(), shared: direct.shared() }),
+  };
 }

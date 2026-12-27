@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readHistoryTasks } from "./task-sizing-history-store";
 import { EVIDENCE_CAP } from "./task-sizing-feedback-store";
-import { buildSizingHistory, type HistoryRow } from "./task-sizing-history";
+import { buildSizingHistory, measurementTarget, type HistoryRow } from "./task-sizing-history";
 
 const project = "one";
 const since = "2026-12-20";
@@ -244,4 +244,36 @@ test("genuine overflow withholds partial steps but retains the independently kno
     firstPlanning: null,
     transitions: [],
   });
+});
+
+test("a PR author is a lookup hint only and stays out of public history and workspace starts", async () => {
+  const directAuthors = [{ id: "workspace-address", owner: "author-chat" }];
+  const result = await readHistoryTasks(
+    project,
+    { since, until },
+    async () => [{ ...entry, directAuthors }],
+    observed
+  );
+  const [row] = result.rows;
+  if (!row) throw new Error("Expected a task with PR author evidence");
+  expect(measurementTarget(row, observed)).toMatchObject({ workspaces: [], directAuthors });
+  const view = buildSizingHistory({ ...result, measuredAt: observed, issues: [], workers: [] });
+  expect(view.cases[0]).toMatchObject({ workspaces: 0, firstWorker: null, workspaceStarts: [] });
+  expect(JSON.stringify(view)).not.toContain("author-chat");
+  expect(JSON.stringify(view)).not.toContain("workspace-address");
+});
+
+test("overfull author evidence cannot silently pick one workspace", async () => {
+  const directAuthors = Array.from({ length: EVIDENCE_CAP + 1 }, (_, i) => ({
+    id: `ws-${i}`,
+    owner: `chat-${i}`,
+  }));
+  const result = await readHistoryTasks(
+    project,
+    { since, until },
+    async () => [{ ...entry, directAuthors }],
+    observed
+  );
+  expect(result.truncated).toBe(true);
+  expect(result.rows[0]).toMatchObject({ incomplete: true, directAuthors: [] });
 });

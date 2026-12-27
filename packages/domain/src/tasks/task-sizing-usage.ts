@@ -3,8 +3,20 @@ import { createFileAccumulator, dedupeMessages, weighMessage } from "../capacity
 import { priceFor } from "../capacity/transcript-usage-prices";
 import type { FeedbackTask, Launch, WorkerReading } from "./task-sizing-feedback";
 
-const implementer = "implementer";
-const role = z.literal(implementer);
+import {
+  parseUsageLine,
+  codexCharge,
+  codexTargets,
+  execution,
+  uuid,
+  object,
+  implementer,
+  synthetic,
+  completedSpawn,
+  conflictingWrites,
+} from "./task-sizing-receipts";
+
+const role = z.enum([implementer, "worker"]);
 const metadata = z.object({
   type: z.literal("session_meta"),
   payload: z.object({
@@ -20,48 +32,27 @@ const metadata = z.object({
   }),
 });
 
-function parse(line: string): Record<string, unknown> | null {
-  try {
-    const value: unknown = JSON.parse(line);
-    return value && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : null;
-  } catch {
-    // intentional-swallow: a malformed record invalidates the measurement
-    return null;
-  }
-}
-
 /** Inspect just the header before loading the body. Reject main, fork and non-implementation work. */
 export function codexIdentity(line: string) {
-  const parsed = metadata.safeParse(parse(line));
+  const parsed = metadata.safeParse(parseUsageLine(line));
   if (!parsed.success) return null;
   const { id, timestamp, parent_thread_id: owner, source } = parsed.data.payload;
   const started = Date.parse(timestamp);
   if (
     owner !== source.subagent.thread_spawn.parent_thread_id ||
+    parsed.data.payload.agent_role !== source.subagent.thread_spawn.agent_role ||
     owner === id ||
     !Number.isFinite(started)
   )
     return null;
-  return { id, owner, started };
+  return { id, owner, started, role: parsed.data.payload.agent_role };
 }
 
-const count = z.int().nonnegative();
-const charge = z.object({
-  response_id: z.string().min(1),
-  model: z.string().regex(/^(?:gpt-\d+(?:\.\d+)?|codex|o\d+)(?:-[a-z0-9]{1,10}){0,3}$/),
-  usage: z.object({
-    input_tokens: count,
-    output_tokens: count,
-    cached_input_tokens: count,
-    total_tokens: count,
-  }),
-  thread_token_usage: z.object({ total_tokens: count }),
-});
-const uuid = /\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/gi;
-
 interface CodexWorker {
+  role: z.infer<typeof role>;
+  writes: Set<string>;
+  resolvedWrites: Set<string>;
+  addresses: Set<string>;
   id: string;
   owner: string;
   started: number;
@@ -82,6 +73,7 @@ function recordReferences(worker: CodexWorker, call: Record<string, unknown>) {
         ? call.arguments
         : undefined;
   if (typeof args !== "string") return;
+  for (const ref of codexTargets(call, true)) worker.writes.add(ref);
   for (const match of args.matchAll(uuid)) worker.ids.add(match[0].toLowerCase());
   for (const match of args.matchAll(/\bmt#\d+\b/g)) worker.tasks.add(match[0]);
 }
@@ -94,6 +86,8 @@ export function parseCodexWorker(lines: Iterable<string>): CodexWorker | null {
   const models = new Set<string>();
   let invalid = false;
   let active = false;
+  let turn: string | undefined;
+  let latestCharge = -Infinity;
   let finished = false;
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -104,6 +98,9 @@ export function parseCodexWorker(lines: Iterable<string>): CodexWorker | null {
         ...identity,
         ended: null,
         ids: new Set(),
+        writes: new Set(),
+        resolvedWrites: new Set(),
+        addresses: new Set(),
         tasks: new Set(),
         tokens: 0,
         cached: 0,
@@ -112,7 +109,7 @@ export function parseCodexWorker(lines: Iterable<string>): CodexWorker | null {
       };
       continue;
     }
-    const item = parse(line);
+    const item = parseUsageLine(line);
     if (!item) {
       invalid = true;
       continue;
@@ -123,12 +120,27 @@ export function parseCodexWorker(lines: Iterable<string>): CodexWorker | null {
     if (item.type === "session_meta") invalid = true;
     if (item.type === "event_msg") {
       if (data.type === "task_started") {
+        turn = typeof data.turn_id === "string" ? data.turn_id : undefined;
         active = true;
         finished = false;
       }
+      if (active && data.type === "item_completed") {
+        const action = execution(data, worker.id, turn);
+        if (action?.scoped) {
+          for (const id of action.refs) {
+            worker.addresses.add(id);
+            if (action.write) worker.resolvedWrites.add(id);
+          }
+        }
+      }
       if (data.type === "task_complete" && active) {
         const at = Date.parse(String(item.timestamp));
-        worker.ended = Number.isFinite(at) && at >= worker.started ? at : null;
+        // Older rollouts don't include a turn id on the completion. Never
+        // let a conflicting or backdated completion certify a newer charge.
+        const mismatch = data.turn_id != null && data.turn_id !== turn;
+        if (mismatch || !Number.isFinite(at) || at < worker.started || at < latestCharge)
+          invalid = true;
+        worker.ended = !invalid ? at : null;
         finished = true;
         active = false;
       }
@@ -139,8 +151,11 @@ export function parseCodexWorker(lines: Iterable<string>): CodexWorker | null {
     }
     if (active && item.type === "response_item") recordReferences(worker, data);
     if (item.type !== "token_usage_record" || data.thread_id !== worker.id) continue;
-    if (!active) invalid = true;
-    const parsed = charge.safeParse(data);
+    const at = Date.parse(String(item.timestamp));
+    if (!active || data.turn_id !== turn || !Number.isFinite(at) || at < worker.started)
+      invalid = true;
+    latestCharge = Math.max(latestCharge, at);
+    const parsed = codexCharge.safeParse(data);
     if (!parsed.success) {
       invalid = true;
       continue;
@@ -181,16 +196,44 @@ export function linkCodexWorkers(
     if (!worker || seen.has(worker.id)) continue;
     seen.add(worker.id);
     const matched = tasks.flatMap((t) =>
-      t.workspaces.filter((w) => worker.ids.has(w.id)).map((w) => ({ taskId: t.taskId, ...w }))
+      t.workspaces
+        .filter((w) => worker.ids.has(w.id))
+        .map((w) => ({ taskId: t.taskId, launches: t.launches, ...w }))
     );
-    const ambiguous = worker.tasks.size !== 1 || new Set(matched.map((m) => m.id)).size > 1;
+    const multiple = new Set(matched.map((m) => m.id)).size > 1;
     for (const m of matched) {
       if (m.owner !== worker.owner || worker.started < m.started || !worker.tasks.has(m.taskId))
         continue;
+      // A task in a spec or code example is weak evidence. Only the actual
+      // execution of a write on this workspace can resolve extra mentions.
+      // A conflicting execution counts even outside the report's date range.
+      const executed = worker.resolvedWrites.has(m.id);
+      const conflict = [...worker.addresses].some((ref) => ref !== m.id && ref !== m.taskId);
+      const ambiguous = multiple || conflict || (worker.tasks.size !== 1 && !executed);
+      // "worker" is also used for investigations. Without a dedicated
+      // implementation dispatch and actual work, leave it unassigned.
+      const generic = worker.role !== implementer;
+      if (generic) {
+        const pending = m.launches.filter(
+          (l) =>
+            l.workspace === m.id &&
+            l.started >= m.started &&
+            l.started <= worker.started &&
+            !l.parent &&
+            !l.agent &&
+            l.ended === null
+        );
+        const worked = [m.id, m.taskId].some(
+          (ref) => worker.resolvedWrites.has(ref) || worker.writes.has(ref)
+        );
+        if (pending.length !== 1 || !worked) continue;
+      }
       const measured = worker.complete && !ambiguous;
       readings.push({
         taskId: m.taskId,
         source: "codex",
+        ...(generic && { attribution: "dispatch-workspace" as const }),
+        ...(!generic && executed && worker.tasks.size > 1 && { attribution: "execution" as const }),
         started: worker.started,
         ended: worker.complete ? worker.ended : null,
         model: worker.model,
@@ -209,12 +252,17 @@ export function linkCodexWorkers(
 export function readClaudeWorker(
   taskId: string,
   launch: Launch,
-  lines: Iterable<string> | null
+  lines: Iterable<string> | null,
+  meta: string | null = null
 ): WorkerReading {
-  const { agent, parent, started, ended } = launch;
+  const { agent, parent, started } = launch;
+  const input = lines === null ? null : Array.isArray(lines) ? lines : [...lines];
+  const ended =
+    launch.spawnTool != null ? completedSpawn(taskId, launch, input ?? [], meta) : launch.ended;
   const result: WorkerReading = {
     taskId,
     source: "claude",
+    ...(launch.spawnTool != null && { attribution: "spawn" as const }),
     started,
     ended,
     state: "missing",
@@ -223,19 +271,24 @@ export function readClaudeWorker(
     cached: null,
     weighted: null,
   };
-  if (!agent || !parent || lines === null) return result;
+  if (!agent || !parent || input === null) return result;
   result.state = "incomplete";
   if (ended === null || ended < started) return result;
   const file = createFileAccumulator();
-  for (const line of lines) {
+  const workspaces = new Set<string>(launch.workspace ? [launch.workspace] : []);
+  for (const line of input) {
     if (!line.trim()) continue;
-    const row = parse(line);
+    const row = parseUsageLine(line);
     if (!row) return result;
     if (row.type !== "assistant") continue;
     const timestamp = Date.parse(String(row.timestamp));
     if (!Number.isFinite(timestamp)) return result;
     if (timestamp < started || timestamp > ended) continue;
     if (row.sessionId !== parent || row.agentId !== agent) return { ...result, state: "ambiguous" };
+    if (row.isApiErrorMessage === true && synthetic.safeParse(row).success) continue;
+    if (conflictingWrites(row, taskId, workspaces)) return { ...result, state: "ambiguous" };
+    const id = object(row.message)?.id;
+    if (typeof id !== "string" || !id) return result;
     file.push(line);
   }
   const data = file.finish();

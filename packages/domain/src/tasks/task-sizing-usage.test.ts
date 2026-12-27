@@ -198,3 +198,265 @@ describe("Claude task usage", () => {
     expect(JSON.stringify(unpriced)).not.toContain("private");
   });
 });
+
+describe("Claude spawn evidence", () => {
+  const callId = "toolu_abc";
+  const spawn = { ...launch, ended: null, spawnTool: callId };
+  const metadata = JSON.stringify({ toolUseId: callId, agentType: "implementer", finished: true });
+  function sidechain(type: string, content: unknown, id = "msg-1", at = now) {
+    const entry = JSON.parse(assistant());
+    return JSON.stringify({
+      ...entry,
+      type,
+      timestamp: at,
+      isSidechain: true,
+      message: type === "user" ? { content } : { ...entry.message, content, id },
+    });
+  }
+  const prompt = sidechain("user", `Implement ${taskId} in ${workspace}.`);
+  const tool = (id: string) =>
+    sidechain("assistant", [
+      { type: "tool_use", name: "mcp__minsky__session_write_file", input: { sessionId: id } },
+    ]);
+  const handback = sidechain(
+    "assistant",
+    [{ type: "tool_use", name: "SubagentHandback", input: {} }],
+    "reply"
+  );
+  const data = [prompt, tool(workspace), handback];
+
+  test("a completed child requires native execution in the assigned workspace and matching tool identity", () => {
+    const reading = readClaudeWorker(taskId, spawn, data, metadata);
+    expect(reading).toMatchObject({
+      attribution: "spawn",
+      started: spawn.started,
+      ended: time,
+      state: "complete",
+      tokens: 80,
+      weighted: 92,
+      model: claudeModel,
+    });
+    expect(
+      readClaudeWorker(taskId, spawn, data, metadata.replace(callId, "other")).tokens
+    ).toBeNull();
+    expect(
+      readClaudeWorker(taskId, spawn, data, metadata.replace("true", "false")).tokens
+    ).toBeNull();
+    expect(readClaudeWorker(taskId, spawn, data, null).tokens).toBeNull();
+  });
+
+  test("prompt alone, a resume or other assignment cannot supply complete measurements", () => {
+    for (const entries of [
+      [prompt, handback],
+      [prompt, tool(next), handback],
+      [prompt, tool(workspace), tool(next), handback],
+      [prompt, tool(workspace), prompt, handback],
+      [prompt.replace(taskId, `${taskId}0`), tool(workspace), handback],
+      [prompt, tool(workspace)],
+      [...data, "{"],
+    ])
+      expect(readClaudeWorker(taskId, spawn, entries, metadata).tokens).toBeNull();
+  });
+
+  test("an independent stop receipt can confirm the last of several handbacks", () => {
+    const another = handback.replace("reply", "reply-2");
+    const entries = [...data, another];
+    expect(readClaudeWorker(taskId, spawn, entries, metadata).tokens).toBeNull();
+    const confirmed = { ...spawn, ended: time + 1 };
+    expect(readClaudeWorker(taskId, confirmed, entries, metadata)).toMatchObject({
+      tokens: 120,
+      ended: time + 1,
+      state: "complete",
+    });
+    expect(
+      readClaudeWorker(taskId, { ...confirmed, ended: time - 1 }, entries, metadata).tokens
+    ).toBeNull();
+  });
+  test("a session operation addressed by task also proves work on the matching assignment", () => {
+    const op = sidechain("assistant", [
+      { type: "tool_use", name: "mcp__minsky__session_commit", input: { task: taskId } },
+    ]);
+    const result = readClaudeWorker(taskId, spawn, [prompt, op, handback], metadata);
+    expect(result.tokens).toBe(80);
+    const wrong = op.replace(taskId, "mt#203");
+    expect(
+      readClaudeWorker(taskId, spawn, [prompt, op, wrong, handback], metadata).tokens
+    ).toBeNull();
+  });
+
+  test("only an explicit zero-usage synthetic API error is not a missing charge", () => {
+    const marker = JSON.parse(assistant("<synthetic>"));
+    marker.message.id = "marker";
+    marker.isApiErrorMessage = true;
+    marker.message.usage = {
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0,
+    };
+    const measure = () => readClaudeWorker(taskId, launch, [JSON.stringify(marker), assistant()]);
+    expect(measure().tokens).toBe(40);
+    marker.isApiErrorMessage = false;
+    expect(measure().tokens).toBeNull();
+    marker.isApiErrorMessage = true;
+    marker.message.usage.output_tokens = 1;
+    expect(measure().tokens).toBeNull();
+  });
+});
+
+describe("Codex workers with a recorded implementation dispatch", () => {
+  const dispatched = {
+    ...task,
+    launches: [{ parent: null, agent: null, workspace, started: time - 1, ended: null }],
+  };
+  const native = header.replaceAll("implementer", "worker");
+  const action = tool(
+    `await tools.mcp__minsky__session_commit({task:"${taskId}", sessionId:"${workspace}"})`
+  );
+  const read = (calls: string[], targets = [dispatched]) =>
+    codex([native, start, ...calls, charge("one"), done], targets);
+  test("a generic worker needs a single matching dispatch and evidence of implementation", () => {
+    expect(read([action])[0]).toMatchObject({
+      taskId,
+      state: "complete",
+      tokens: 100,
+      attribution: "dispatch-workspace",
+    });
+    expect(read([scope])[0]?.tokens ?? null).toBeNull();
+    expect(read([action], [{ ...dispatched, launches: [] }])[0]?.tokens ?? null).toBeNull();
+    expect(
+      read(
+        [action],
+        [
+          {
+            ...dispatched,
+            launches: [
+              { agent: null, parent: null, ended: null, started: time - 1, workspace: next },
+            ],
+          },
+        ]
+      )[0]?.tokens ?? null
+    ).toBeNull();
+    expect(read([action, tool("mt#203")])[0]?.tokens ?? null).toBeNull();
+    const unknown = header.replaceAll("implementer", "explorer");
+    expect(codex([unknown, start, action, charge("one"), done], [dispatched])).toEqual([]);
+  });
+});
+
+describe("resolved Codex execution", () => {
+  const turn = "active";
+  const begin = line("event_msg", { type: "task_started", turn_id: turn });
+  const resolved = (sessionId: string, executor = thread, turnId = turn) =>
+    line("event_msg", {
+      type: "item_completed",
+      thread_id: executor,
+      turn_id: turnId,
+      item: {
+        type: "McpToolCall",
+        server: "minsky",
+        tool: "session_commit",
+        status: "completed",
+        arguments: { sessionId },
+      },
+    });
+  const receipt = JSON.stringify({
+    ...JSON.parse(charge("worked")),
+    payload: { ...JSON.parse(charge("worked")).payload, turn_id: turn },
+  });
+  const mention = tool("compare mt#203");
+  const read = (...calls: string[]) =>
+    codex([header, begin, scope, mention, receipt, ...calls, done])[0];
+  test("a receipt or completion from a different turn cannot close this worker", () => {
+    const wrongTurn = { turn_id: "another-turn" };
+    const displaced = JSON.stringify({
+      ...JSON.parse(receipt),
+      payload: { ...JSON.parse(receipt).payload, ...wrongTurn },
+    });
+    const otherEnd = line("event_msg", { type: "task_complete", ...wrongTurn });
+    for (const tail of [
+      [displaced, done],
+      [receipt, otherEnd],
+    ]) {
+      expect(codex([header, begin, scope, ...tail])[0]).toMatchObject({
+        state: "incomplete",
+        tokens: null,
+      });
+    }
+  });
+
+  test("a receipt has to fall inside the worker's measured lifetime", () => {
+    for (const timestamp of [
+      undefined,
+      "invalid",
+      "2026-12-24T09:00:00Z",
+      "2026-12-26T01:00:00Z",
+    ]) {
+      const displaced = JSON.stringify({ ...JSON.parse(receipt), timestamp });
+      expect(codex([header, begin, scope, displaced, done])[0]).toMatchObject({
+        state: "incomplete",
+        tokens: null,
+      });
+    }
+  });
+
+  test("a completed write to the sole workspace resolves incidental task mentions", () => {
+    expect(read(resolved(workspace))).toMatchObject({
+      taskId,
+      state: "complete",
+      tokens: 100,
+      attribution: "execution",
+    });
+    for (const rows of [
+      [resolved(next)],
+      [resolved(workspace), resolved(next)],
+      [resolved(workspace, owner)],
+      [resolved(workspace, thread, "other")],
+      [resolved(workspace).replace("session_commit", "session_list")],
+    ]) {
+      expect(read(...rows)?.tokens).toBeNull();
+    }
+  });
+  test("a second workspace outside the query invalidates even a single task number", () => {
+    expect(
+      codex([header, begin, scope, receipt, resolved(workspace), resolved(next), done])[0]
+    ).toMatchObject({ state: "ambiguous", tokens: null });
+  });
+  test("a generic worker cannot prove work with an example in prose", () => {
+    const worker = header.replaceAll("implementer", "worker");
+    const launch = { parent: null, agent: null, workspace, started: time - 1, ended: null };
+    const prose = tool(`example: session_commit for ${taskId}`);
+    const readWorker = (op: string) =>
+      codex([worker, begin, scope, op, receipt, done], [{ ...task, launches: [launch] }])[0];
+    expect(readWorker(prose)?.tokens ?? null).toBeNull();
+    expect(readWorker(resolved(workspace))).toMatchObject({ state: "complete", tokens: 100 });
+  });
+});
+test("a valid Claude response cannot hide an unidentifiable assistant message", () => {
+  const missing = JSON.parse(assistant());
+  delete missing.message.id;
+  expect(
+    readClaudeWorker(taskId, launch, [assistant(), JSON.stringify(missing)]).tokens
+  ).toBeNull();
+});
+
+test("a named Claude worker cannot bill writes for several tasks to the first one", () => {
+  function write(target: object, id: string) {
+    const row = JSON.parse(assistant());
+    row.message.id = id;
+    row.message.content = [
+      { type: "tool_use", name: "mcp__minsky__session_pr_create", input: target },
+    ];
+    return JSON.stringify(row);
+  }
+  const first = write({ sessionId: workspace }, "first");
+  const check = (
+    second: object,
+    job: typeof launch | ({ workspace: null } & Omit<typeof launch, "workspace">) = launch
+  ) => readClaudeWorker(taskId, job, [first, write(second, "second")]);
+  for (const target of [{ task: "mt#203" }, { sessionId: next }]) {
+    expect(check(target)).toMatchObject({ state: "ambiguous", tokens: null, weighted: null });
+  }
+  const unknown = { ...launch, workspace: null };
+  expect(check({ sessionId: next }, unknown).tokens).toBeNull();
+  expect(check({ task: taskId }, unknown).tokens).toBe(80);
+});

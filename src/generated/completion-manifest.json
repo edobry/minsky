@@ -2606,6 +2606,10 @@
               "takesValue": true
             },
             {
+              "flags": ["--direct"],
+              "description": "With --history, also read local transcripts for individually attributable responses"
+            },
+            {
               "flags": ["--history"],
               "description": "Track implementation tasks from creation through merge, grouped by day and forecast version"
             },

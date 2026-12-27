@@ -11,6 +11,8 @@ const id = "01000000-0000-7001-8800-000000000084";
 const taskId = "mt#1";
 const role = "implementer";
 const claudeModel = "claude-sonnet-5-6";
+const codexModel = "gpt-6.3-astra";
+const commitTool = "mcp__minsky__session_commit";
 const agent = "a123456789affef95";
 const task: FeedbackTask = {
   taskId,
@@ -50,7 +52,7 @@ function io() {
     async read(path, header) {
       calls.push(header ? "header" : "body");
       const body = files.get(path);
-      if (!body) throw new Error("private path");
+      if (body === undefined) throw new Error("private path");
       return body;
     },
   };
@@ -82,7 +84,9 @@ test("filters on creator before opening worker bodies and handles a partial loca
 });
 
 function addWorker(files: Map<string, string>) {
-  const record = (type: string, payload: object) => JSON.stringify({ type, payload });
+  // Worker receipts need a timestamp inside their native start and finish window.
+  const record = (type: string, payload: object) =>
+    JSON.stringify({ type, payload, timestamp: now });
   files.set(
     codexFile,
     [
@@ -92,7 +96,7 @@ function addWorker(files: Map<string, string>) {
       record("token_usage_record", {
         thread_id: child,
         response_id: "r1",
-        model: "gpt-6.3-astra",
+        model: codexModel,
         usage: { input_tokens: 200, cached_input_tokens: 70, output_tokens: 2, total_tokens: 202 },
         thread_token_usage: { total_tokens: 202 },
       }),
@@ -186,4 +190,294 @@ test("uses a named Claude invocation once and leaves a missing file unknown", as
   const noFile = await collectWorkerReadings(input, roots, fs);
   expect(noFile.workers[0]?.tokens).toBeNull();
   expect(noFile.issues).toContain("claude-read-incomplete");
+});
+
+test("a verified workspace spawn supplies a missing Claude invocation once", async () => {
+  const { fs, files } = io();
+  const spawnTool = "toolu_XYZ";
+  const spawn = {
+    agent,
+    parent: owner,
+    workspace: id,
+    started: start - 10,
+    ended: null,
+    spawnTool,
+  };
+  const tasks = [{ ...task, launches: [spawn, spawn] }];
+  const stamp = { agentId: agent, sessionId: owner, timestamp: now, isSidechain: true };
+  files.set(
+    worker.replace(".jsonl", ".meta.json"),
+    JSON.stringify({
+      agentType: "implementer",
+      toolUseId: spawnTool,
+      finished: true,
+    })
+  );
+  files.set(
+    worker,
+    [
+      { ...stamp, type: "user", message: { content: `Implement ${taskId} in ${id}` } },
+      {
+        ...stamp,
+        type: "assistant",
+        message: {
+          id: "reply",
+          model: claudeModel,
+          usage: { input_tokens: 40, output_tokens: 2 },
+          content: [
+            { type: "tool_use", name: "mcp__minsky__session_write_file", input: { sessionId: id } },
+            { type: "tool_use", name: "SubagentHandback", input: {} },
+          ],
+        },
+      },
+    ]
+      .map((t) => JSON.stringify(t))
+      .join("\n")
+  );
+  const result = await collectWorkerReadings(tasks, roots, fs);
+  expect(result.workers).toHaveLength(1);
+  expect(result.workers[0]).toMatchObject({ state: "complete", attribution: "spawn", tokens: 42 });
+  files.delete(worker.replace(".jsonl", ".meta.json"));
+  const partial = await collectWorkerReadings(tasks, roots, fs);
+  expect(partial.issues).toContain("claude-read-incomplete");
+  expect(partial.workers[0]?.tokens).toBeNull();
+});
+
+test("only an explicit direct scan opens the creator archive and counts addressed calls", async () => {
+  const { fs, files } = io();
+  const parentPath = `/claude/project/${owner}.jsonl`;
+  const entry = JSON.stringify({
+    type: "assistant",
+    timestamp: now,
+    sessionId: owner,
+    isSidechain: false,
+    message: {
+      model: claudeModel,
+      id: "native-parent",
+      usage: { input_tokens: 60, output_tokens: 5 },
+      content: [{ type: "tool_use", name: commitTool, input: { task: taskId } }],
+    },
+  });
+  const listing: WorkerFiles = {
+    ...fs,
+    list: async (path) =>
+      path === "/claude/project" ? [{ name: `${owner}.jsonl`, isDirectory: false }] : fs.list(path),
+    chunks: async function* (path) {
+      if (path !== parentPath) throw new Error("wrong archive");
+      const bytes = new TextEncoder().encode(entry);
+      yield bytes.slice(0, 10);
+      yield bytes.slice(10);
+    },
+  };
+  files.set(codexFile, meta(id));
+  expect(await collectWorkerReadings([task], roots, listing)).not.toHaveProperty("direct");
+  const report = await collectWorkerReadings([task], roots, listing, true);
+  expect(report.workers).toEqual([]);
+  expect(report.direct).toEqual([
+    { taskId, origin: "creator", source: "claude", model: claudeModel, tokens: 65, at: start },
+  ]);
+  expect(JSON.stringify(report)).not.toContain(owner);
+});
+test("a damaged creator scan never counts partial files as previously verified work", async () => {
+  const { fs } = io();
+  const listing: WorkerFiles = {
+    ...fs,
+    list: async (path) =>
+      path === "/claude/project" ? [{ name: `${owner}.jsonl`, isDirectory: false }] : fs.list(path),
+    chunks: async function* () {
+      yield new Uint8Array([10]);
+      throw new Error("private name");
+    },
+  };
+  const report = await collectWorkerReadings([task], roots, listing, true);
+  expect(report.issues).toContain("direct-read-incomplete");
+  expect(report.direct).toEqual([]);
+  expect(JSON.stringify(report)).not.toContain("private name");
+});
+
+test("opt-in scans can follow a long-lived Codex creator to an older day or an archived rollout", async () => {
+  const { fs, files } = io();
+  // The shared fixture lists a separate Claude child. It must be readable too.
+  files.set(worker, "");
+  const oldDay = "/codex/2026/12/20";
+  const archived = "/archived_sessions";
+  const parentFile = `rollout-2026-12-20T01-00-00-${owner}.jsonl`;
+  const turn = "creator-turn";
+  const row = (type: string, payload: object) => JSON.stringify({ type, payload, timestamp: now });
+  const contents = [
+    row("session_meta", { id: owner, source: "cli" }),
+    row("event_msg", { type: "task_started", turn_id: turn }),
+    row("response_item", {
+      type: "custom_tool_call",
+      name: "exec",
+      input: `await tools.${commitTool}({task:"${taskId}"})`,
+    }),
+    row("token_usage_record", {
+      thread_id: owner,
+      turn_id: turn,
+      response_id: "creator-response",
+      model: codexModel,
+      usage: { input_tokens: 42, output_tokens: 2, total_tokens: 44, cached_input_tokens: 10 },
+      thread_token_usage: { total_tokens: 44 },
+    }),
+  ].join("\n");
+  files.set(codexFile, meta(id));
+  for (const location of [oldDay, archived]) {
+    const key = `${location}/${parentFile}`;
+    files.set(key, contents);
+    const listing: WorkerFiles = {
+      ...fs,
+      async list(path) {
+        if (path === location) return [{ name: parentFile, isDirectory: false }];
+        const entries = await fs.list(path);
+        if (path === "/codex/2026/12") entries.push({ name: "20", isDirectory: true });
+        return entries;
+      },
+      async *chunks(path) {
+        if (path !== key) throw new Error("wrong creator");
+        yield new TextEncoder().encode(contents);
+      },
+    };
+    const r = await collectWorkerReadings([task], { ...roots, archived }, listing, true);
+    expect(r.issues).toEqual([]);
+    expect(r.direct).toEqual([
+      { taskId, at: start, source: "codex", origin: "creator", tokens: 44, model: codexModel },
+    ]);
+    const byAuthor = await collectWorkerReadings(
+      [{ ...task, created: start - 1, workspaces: [], directAuthors: [{ owner, id }] }],
+      { ...roots, archived },
+      listing,
+      true
+    );
+    expect(byAuthor.direct).toEqual([
+      {
+        taskId,
+        at: start,
+        source: "codex",
+        origin: "pr-author",
+        tokens: 44,
+        model: codexModel,
+      },
+    ]);
+    expect(byAuthor.workers).toEqual([]);
+    files.delete(key);
+  }
+});
+
+test("rejects duplicate Claude ownership and overlapping metering windows", async () => {
+  const { fs, files } = io();
+  const launch = { parent: owner, agent, workspace: id, started: start - 20, ended: start + 1 };
+  files.set(
+    worker,
+    JSON.stringify({
+      type: "assistant",
+      agentId: agent,
+      sessionId: owner,
+      timestamp: now,
+      message: { id: "reply", model: claudeModel, usage: { input_tokens: 20, output_tokens: 3 } },
+    })
+  );
+  const first = { ...task, workspaces: [], launches: [launch] };
+  for (const extra of [
+    { ...first, taskId: "mt#2" },
+    { ...first, launches: [{ ...launch, started: start - 10 }] },
+  ]) {
+    const r = await collectWorkerReadings([first, extra], roots, fs, true);
+    expect(r.workers.map((w) => w.state)).toEqual(["ambiguous", "ambiguous"]);
+    expect(r.workers.every((w) => w.tokens === null)).toBe(true);
+    expect(r.direct).toEqual([]);
+  }
+});
+
+test("direct mode finds individual Claude child actions even when a multi-task dispatch has no single launch", async () => {
+  const { fs, files } = io();
+  const second = "mt#2";
+  const tasks = [
+    task,
+    { ...task, taskId: second, workspaces: [{ owner, id: child, started: start - 1 }] },
+  ];
+  files.set(codexFile, meta(id));
+  function action(sessionId: string, agentId: string, message: string) {
+    return JSON.stringify({
+      type: "assistant",
+      agentId,
+      sessionId: owner,
+      timestamp: now,
+      isSidechain: true,
+      message: {
+        id: message,
+        model: claudeModel,
+        usage: { input_tokens: 21, output_tokens: 1 },
+        content: [{ type: "tool_use", name: commitTool, input: { sessionId } }],
+      },
+    });
+  }
+  files.set(
+    worker,
+    [
+      action(id, agent, "first"),
+      action(child, agent, "second"),
+      action(child, "unowned", "foreign"),
+    ].join("\n")
+  );
+  const plain = await collectWorkerReadings(tasks, roots, fs);
+  expect(plain.workers).toEqual([]);
+  expect(plain.direct).toBeUndefined();
+  const observed = await collectWorkerReadings(tasks, roots, fs, true);
+  expect(observed.workers).toEqual([]);
+  expect(observed.direct?.map((r) => [r.taskId, r.origin, r.tokens])).toEqual([
+    [taskId, "worker", 22],
+    [second, "worker", 22],
+  ]);
+  expect(observed.issues).toEqual([]);
+});
+
+test("a PR author only locates addressed responses and never establishes a workspace creator", async () => {
+  const { fs, files } = io();
+  addWorker(files);
+  files.set(
+    worker,
+    JSON.stringify({
+      type: "assistant",
+      timestamp: now,
+      sessionId: owner,
+      agentId: agent,
+      isSidechain: true,
+      message: {
+        id: "verified",
+        model: claudeModel,
+        usage: { input_tokens: 10, output_tokens: 2 },
+        content: [{ type: "tool_use", name: commitTool, input: { sessionId: id } }],
+      },
+    })
+  );
+  const aggregate = {
+    ...task,
+    created: start - 50,
+    workspaces: [],
+    directAuthors: [{ id, owner }],
+  };
+  const plain = await collectWorkerReadings([aggregate], roots, fs);
+  expect(plain.workers).toEqual([]);
+  expect(plain.direct).toBeUndefined();
+  const report = await collectWorkerReadings([aggregate], roots, fs, true);
+  expect(report.workers).toEqual([]);
+  expect(report.direct).toEqual([
+    { taskId, at: start, source: "claude", origin: "worker", tokens: 12, model: claudeModel },
+  ]);
+  const invalid = [
+    { ...aggregate, created: start + 1 },
+    { ...aggregate, directAuthors: [{ id: child, owner }] },
+    {
+      ...aggregate,
+      directAuthors: [
+        { id, owner },
+        { id, owner: child },
+      ],
+    },
+    { ...aggregate, workspaces: [{ id, owner: child, started: start - 1 }] },
+  ];
+  for (const t of invalid) {
+    expect((await collectWorkerReadings([t], roots, fs, true)).direct).toEqual([]);
+  }
 });

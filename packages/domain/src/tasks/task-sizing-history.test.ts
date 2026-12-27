@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { WorkerReading } from "./task-sizing-feedback";
 import { sizingComparison } from "./task-sizing";
 import { readHistoryTasks } from "./task-sizing-history-store";
-import { buildSizingHistory, type HistoryRow } from "./task-sizing-history";
+import { buildSizingHistory, measurementTarget, type HistoryRow } from "./task-sizing-history";
 
 const born = Date.parse("2026-12-24T23:59:59Z");
 const measuredAt = born + 10_000;
@@ -480,4 +480,71 @@ describe("lifecycle evidence boundaries", () => {
       [6, 1],
     ]);
   });
+});
+
+test("separates direct responses from comparable workers and excludes charges outside the lifecycle", () => {
+  const direct = {
+    source: "claude" as const,
+    origin: "creator" as const,
+    at: born + 2200,
+    taskId,
+    model,
+    tokens: 17,
+  };
+  const out = buildSizingHistory({
+    rows: [record],
+    truncated: false,
+    issues: [],
+    workers: [],
+    measuredAt,
+    direct: [direct, { ...direct, at: born - 1 }, { ...direct, at: born + 7001 }],
+  });
+  expect(out.summary.coverage).toMatchObject({
+    directOnly: 1,
+    withoutUsage: 1,
+    withoutAnyUsage: 0,
+  });
+  expect(out.cases[0]).toMatchObject({
+    firstWorker: null,
+    direct: [{ source: "claude", model, origin: "creator", responses: 1, tokens: 17 }],
+  });
+  expect(out.summary.providers.claude.measuredWorkers).toBe(0);
+  expect(out.byForecast[0]?.workload.primary.n).toBe(0);
+});
+
+test("shared work is visible but does not reduce the count without a token measurement", () => {
+  const shared = { taskId, source: "claude" as const, at: born + 2200 };
+  const out = buildSizingHistory({
+    rows: [record],
+    truncated: false,
+    issues: [],
+    workers: [],
+    measuredAt,
+    direct: [],
+    shared: [shared, { ...shared, at: born + 7001 }],
+  });
+  expect(out.cases[0]?.sharedActivity).toEqual(["claude"]);
+  expect(out.summary.coverage).toMatchObject({ sharedOnly: 1, withoutAnyUsage: 1, directOnly: 0 });
+});
+
+test("first-worker exports its own completion and units, independent of later retries", () => {
+  const retry = { ...reading, tokens: 50, weighted: 75, started: born + 4000, ended: born + 6000 };
+  expect(report([record], [retry, reading]).cases[0]?.firstWorker).toMatchObject({
+    started: reading.started,
+    ended: reading.ended,
+    tokens: reading.tokens,
+    weighted: reading.weighted,
+  });
+});
+test("the diagnostic can use an early receipt when a worker is still running at observation", () => {
+  expect(measurementTarget(record, measuredAt)).toMatchObject({
+    created: born,
+    through: measuredAt,
+  });
+  expect(
+    measurementTarget(
+      { ...record, merge: { number: 99, at: born + 3500, source: "webhook", openedAt: opened.at } },
+      measuredAt
+    ).through
+  ).toBe(born + 3500);
 });
