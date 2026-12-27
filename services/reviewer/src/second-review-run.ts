@@ -17,6 +17,7 @@ import type { ReviewThread } from "./github-client";
 import { log } from "./logger";
 import { finalizeReviewError, writeMainPathTiming, type ReviewRunContext } from "./review-finalize";
 import type { PriorReviewIngestionResult, ReviewResult } from "./review-worker";
+import { OpenAIStreamError } from "./subscription-limit-error";
 import {
   SECOND_REVIEW_NO_USABLE_OUTPUT,
   buildSecondReviewFailureNote,
@@ -92,6 +93,7 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
   let failureWords: string;
   let detail: string;
   let failedReview: NonNullable<ReviewResult["failedReview"]> | null;
+  let providerFailure: ReviewResult["providerFailure"];
   try {
     const result = await input.review();
     if (result.status === "reviewed") {
@@ -131,6 +133,7 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
       });
       throw err;
     }
+    if (err instanceof OpenAIStreamError) providerFailure = err.category;
     failureWords = secondReviewFailureWords(err);
     detail = getLoggableErrorSummary(err);
     const errorClass = pass.postingStarted ? null : classifyFailedReview(err);
@@ -165,5 +168,5 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
     firstReview,
     secondReviewFailureReason(pr.headSha, failureWords)
   );
-  return { ...result, failedReview };
+  return { ...result, failedReview, ...(providerFailure ? { providerFailure } : {}) };
 }

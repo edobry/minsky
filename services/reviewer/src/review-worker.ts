@@ -114,6 +114,7 @@ import { extractFixCommitDiff, type FixCommitLineRangeMap } from "./diff-scoper"
 import { resolveDiffScope } from "./incremental-diff-scope";
 import { submitReviewWithGuards } from "./guarded-submit";
 import { classifyFailedReview, type FailedReviewClass } from "./failed-review";
+import type { OpenAIStreamError } from "./subscription-limit-error";
 import { recordFailedReview } from "./submission-failure-tracker";
 import { fetchAndVerifyDocImpact } from "./doc-impact-verifier";
 import { runStructuralClaimVerification, matchPathsForFileRef } from "./structural-claim-verifier";
@@ -293,6 +294,8 @@ export interface ReviewResult {
    * to be counted for the commit. Absent on every other result.
    */
   failedReview?: { errorClass: FailedReviewClass; detail: string } | null;
+  /** Public failure category when a second review returns an error instead of throwing. */
+  providerFailure?: OpenAIStreamError["category"];
 }
 
 /**

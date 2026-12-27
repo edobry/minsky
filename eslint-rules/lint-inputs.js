@@ -163,11 +163,14 @@ export function sharedKey(root, io, runtime) {
 // shareable presets and plugins can read arbitrary inputs. Do not cache that subtree.
 export function directoryKey(dir, io) {
   const hash = fingerprint(io);
-  for (const name of io.readdirSync(dir)) {
+  for (const entry of io.readdirSync(dir)) {
+    // A case-insensitive volume can resolve .PrettierIgnore as .prettierignore.
+    // Fingerprint the actual entry so a rename on a case-sensitive volume also counts.
+    const name = entry.toLowerCase();
     if (name === EDITOR || name === ".prettierignore") {
-      hash.read(join(dir, name));
+      hash.read(join(dir, entry));
     } else if (name === MANIFEST || name === PRETTIER) {
-      const json = JSON.parse(hash.read(join(dir, name)).toString());
+      const json = JSON.parse(hash.read(join(dir, entry)).toString());
       const options = name === MANIFEST ? json.prettier : json;
       if (
         options !== undefined &&

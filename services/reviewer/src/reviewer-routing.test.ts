@@ -7,6 +7,7 @@ import type { Octokit } from "@octokit/rest";
 import { REVIEWER_CALLTIME_ENV_VAR_NAMES, type ReviewerConfig } from "./config";
 import type { PullRequestContext, SubmittedReview } from "./github-client";
 import type { ReviewOutput } from "./providers";
+import { foldResponsesStream } from "./openai-responses-client";
 import { runReview, type RunReviewDeps } from "./review-worker";
 import { annotateReviewBody } from "./review-log-builders";
 import {
@@ -576,6 +577,19 @@ describe("runReview with per-PR routing", () => {
     expect(h.bodies[0]).toContain(
       "Fallback reviewer: the openai plan had no usage left. Same model family as the author (anthropic)."
     );
+  });
+
+  test("an overloaded stream fails the only attempt and posts no review", async () => {
+    const h = harness([`fix: x\n\n${CLAUDE_TRAILER}`]);
+    const code = "server_is_overloaded";
+    h.deps.reviewerCaller = async (config) => {
+      h.calls.push(`${config.provider}:${config.providerModel}`);
+      foldResponsesStream([{ type: "error", code }], config.providerModel, 0);
+      throw new Error("expected a stream failure");
+    };
+    await expect(review(h, true)).rejects.toThrow(code);
+    expect(h.calls).toEqual([CANDIDATE_CALL]);
+    expect(h.bodies).toEqual([]);
   });
 
   test("both plans out of usage: no review is posted and a usage-limit error is thrown", async () => {
