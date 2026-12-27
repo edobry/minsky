@@ -167,12 +167,15 @@ bun service.ts --service reviewer --image IMAGE             # then: the Deployme
 
 ### Reviewer evidence permissions after migration 0013
 
-An earlier run of [logins.sql](logins.sql) skips `public.reviewer_pass_evidence` if the table
-does not yet exist. Migration 0013 removes excess writes without granting access. Reviewer
-startup checks that the table exists. The writer also needs the right permissions.
+Use a schema-only release first. The deploy command runs the migration Job and
+can proceed to the swap as soon as the Job and identity checks pass. There is
+no pause for a permission check. Keep the writer out of this release.
 
-After the approved migration and before releasing the writer, check the effective rights on
-the target database.
+An earlier run of [logins.sql](logins.sql) skips `public.reviewer_pass_evidence` if the table
+does not yet exist. Migration 0013 removes excess writes without granting access.
+Reviewer startup checks for the table. Before a writer release, verify the Reviewer
+ledger entry for 0013, the table and its `idx_reviewer_pass_review` index.
+Then check effective rights on the target database.
 
 ```sql
 SELECT role_name,
@@ -185,10 +188,12 @@ FROM (VALUES ('minsky_reviewer'), ('minsky_native_reviewer'), ('minsky_cli'),
 ```
 
 All six roles must be able to read. Only `minsky_reviewer` and `minsky_native_reviewer`
-may insert and update. None may delete. If any role is missing, the query fails or a right
-differs, hold the writer release. Reconcile the roles with the updated [login procedure](#ops-and-its-jobs)
-and repeat the check. If verification still fails, keep or restore the previous Reviewer
-build. It works with the new table in place, so recovery does not require dropping the table.
+may insert and update. None may delete. With separate authorization, reconcile the
+roles using the [login procedure](#ops-and-its-jobs) and the version of
+`logins.sql` that names this table. An older script can restore excess writes.
+Repeat the query after reconciliation. If a role is missing, a check fails, or the
+result differs, hold the writer release. The previous Reviewer can run with the
+unused table in place. Recovery does not require dropping it.
 
 ## Ops and its jobs
 
