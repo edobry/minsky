@@ -165,12 +165,43 @@ bun service.ts --service reviewer --image IMAGE             # then: the Deployme
 - An image that `deploy.ts` brought in before the Job existed still has its own container for
   this, `migrate`. A way back to it works, as long as the two Secrets stay in the cluster.
 
+### Reviewer evidence permissions after migration 0013
+
+Use a schema-only release first. The deploy command runs the migration Job and
+can proceed to the swap as soon as the Job and identity checks pass. There is
+no pause for a permission check. Keep the writer out of this release.
+
+An earlier run of [logins.sql](logins.sql) skips `public.reviewer_pass_evidence` if the table
+does not yet exist. Migration 0013 removes excess writes without granting access.
+Reviewer startup checks for the table. Before a writer release, verify the Reviewer
+ledger entry for 0013, the table and its `idx_reviewer_pass_review` index.
+Then check effective rights on the target database.
+
+```sql
+SELECT role_name,
+       has_table_privilege(role_name, 'public.reviewer_pass_evidence', 'SELECT') AS can_read,
+       has_table_privilege(role_name, 'public.reviewer_pass_evidence', 'INSERT') AS can_insert,
+       has_table_privilege(role_name, 'public.reviewer_pass_evidence', 'UPDATE') AS can_update,
+       has_table_privilege(role_name, 'public.reviewer_pass_evidence', 'DELETE') AS can_delete
+FROM (VALUES ('minsky_reviewer'), ('minsky_native_reviewer'), ('minsky_cli'),
+             ('minsky_mcp'), ('minsky_cockpit'), ('minsky_native_ops')) AS roles(role_name);
+```
+
+All six roles must be able to read. Only `minsky_reviewer` and `minsky_native_reviewer`
+may insert and update. None may delete. With separate authorization, reconcile the
+roles using the [login procedure](#ops-and-its-jobs) and the version of
+`logins.sql` that names this table. An older script can restore excess writes.
+Repeat the query after reconciliation. If a role is missing, a check fails, or the
+result differs, hold the writer release. The previous Reviewer can run with the
+unused table in place. Recovery does not require dropping it.
+
 ## Ops and its jobs
 
 The Ops pod runs `package-lifecycle` in dry-run and `table-writes` live. `deploy.ts` brings in the
 settings of `chart.ts` with the image, but not database rights. When [logins.sql](logins.sql) has
-changed, run it first. It is one transaction and can run again on the live database. It sets no
-password:
+changed, run it first. For migration 0013, also check [Reviewer evidence permissions](#reviewer-evidence-permissions-after-migration-0013)
+after the table exists. The script is one transaction and can run again on the live database.
+It sets no password:
 
 ```bash
 "${K[@]}" --namespace local-minsky exec -i postgres-0 -c postgres -- \
