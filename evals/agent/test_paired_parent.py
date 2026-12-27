@@ -21,12 +21,18 @@ def binding(clients=False, task="F1"):
     return parent.Binding(**{**IDENTITY, "task": task}, **ASSET, clients=clients)
 
 
-def good(phase, start, end):
+def readings(phase, start, end):
     return dict.fromkeys(wire.BOOLEAN_FIELDS, True) | dict(
         pressure_level=1, swapouts=3, pageouts=5, guest_swap_bytes=0,
         guest_available_bytes=27 * wire.GIB, production_headroom_bytes=11 * wire.GIB,
         docker_free_bytes=88 * wire.GIB, restore_bytes=23 * wire.GIB,
         growth_bytes=2 * wire.GIB, overhead_bytes=2 * wire.GIB)
+
+
+def good(phase, start, end, **changes):
+    # Stand in for the verified local observer, including its independent journal binding.
+    digest = ASSET["asset"] if phase in wire.ASSET_PHASES else None
+    return parent.Observed(readings(phase, start, end) | changes, digest)
 
 
 def request(phase="preflight", n=1, **replace):
@@ -37,6 +43,22 @@ def request(phase="preflight", n=1, **replace):
 
 
 class ParentTests(unittest.TestCase):
+    def test_fixed_digest_does_not_authorize_plain_measurements(self):
+        for unverified in ("preflight", "load", "post_load", "cleanup", "handback"):
+            with self.subTest(unverified=unverified):
+                def observe(phase, start, end):
+                    source = readings if phase == unverified else good
+                    return source(phase, start, end)
+
+                ctx = parent.Parent(binding(), observe)
+                for n, phase in enumerate((*CONTROLS[:4], "cleanup", "handback"), 1):
+                    decision = ctx.answer(request(phase, n))["decision"]
+                    if phase == unverified:
+                        self.assertEqual(decision, "denied")
+                        self.assertFalse(ctx.finished)
+                        break
+                    self.assertEqual(decision, "allow")
+
     def test_full_round_over_real_socket_without_operator_data(self):
         for task, clients in (("F1", True), ("F1", False), ("F6", False)):
             with self.subTest(task=task, clients=clients):
@@ -97,10 +119,10 @@ class ParentTests(unittest.TestCase):
     def test_refused_observation_does_not_forward_raw_material(self):
         def broken(*_):
             raise OSError("private")
-        for sensor in (broken, lambda *a: good(*a) | dict(secret="private"),
-                       lambda *a: good(*a) | dict(owner_current=1),
-                       lambda *a: good(*a) | dict(locks_held=False),
-                       lambda *a: good(*a) | dict(docker_free_bytes=1)):
+        for sensor in (broken, lambda *a: good(*a, secret="private"),
+                       lambda *a: good(*a, owner_current=1),
+                       lambda *a: good(*a, locks_held=False),
+                       lambda *a: good(*a, docker_free_bytes=1)):
             ctx = parent.Parent(binding(), sensor)
             result = ctx.answer(request())
             self.assertEqual(result["decision"], "denied")
@@ -127,13 +149,13 @@ class ParentTests(unittest.TestCase):
         self.assertTrue(ctx.finished)
 
     def test_denial_is_not_a_retry_token(self):
-        ctx = parent.Parent(binding(), lambda *a: good(*a) | dict(slot_approved=False))
+        ctx = parent.Parent(binding(), lambda *a: good(*a, slot_approved=False))
         self.assertEqual(ctx.answer(request())["decision"], "denied")
         with self.assertRaises(wire.Refused):
             ctx.answer(request("capacity", 2))
 
     def test_recovery_needs_fresh_checks_and_cannot_restart_the_run(self):
-        ctx = parent.Parent(binding(), lambda *a: good(*a) | dict(import_idle=a[0] != "cleanup"))
+        ctx = parent.Parent(binding(), lambda *a: good(*a, import_idle=a[0] != "cleanup"))
         for n, phase in enumerate(CONTROLS[:3], 1):
             ctx.answer(request(phase, n))
         self.assertEqual(ctx.answer(request("cleanup", 4))["decision"], "denied")

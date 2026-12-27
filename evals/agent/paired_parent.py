@@ -160,17 +160,16 @@ class Parent:
 
     def _check_observation(self, req, sample):
         phase = req["phase"]
-        if type(sample) is Observed:
-            asset, readings = sample.asset, sample.readings
-            if phase in wire.ASSET_PHASES:
-                if not wire._hex(asset, 64) or asset != req["asset"]:
-                    return None
-                self._asset = asset
-            elif asset is not None:
+        # A preselected digest constrains the observed plan. It cannot replace
+        # the local checks of journal history, trial retirement and inventory.
+        if type(sample) is not Observed:
+            return None
+        asset, readings = sample.asset, sample.readings
+        if phase in wire.ASSET_PHASES:
+            if not wire._hex(asset, 64) or asset != req["asset"]:
                 return None
-        elif self.binding.asset is not None:
-            readings = sample
-        else:
+            self._asset = asset
+        elif asset is not None:
             return None
         if not _safe(readings):
             return None

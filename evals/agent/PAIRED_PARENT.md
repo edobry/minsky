@@ -23,6 +23,9 @@ workloads, timing, limits and [wire protocol](paired_supervisor.py) unchanged.
   tag after the capacity check. At load, the parent verifies that tag is new
   and checks the entire bound plan against the retained inputs before
   comparing its digest with the challenge. Never adopt a digest from the child.
+  A preselected digest adds a comparison. Both configurations require the
+  observer's independent result at every step, including recovery. A plain
+  dictionary of resource readings is never sufficient.
 - Obtain separate evidence for the host slot, exclusion of other jobs, a
   bound on engine demand, and loader approval. The four references in
   `paired_observations.Approval` identify those records. Possession of an

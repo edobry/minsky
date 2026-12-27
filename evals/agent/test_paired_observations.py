@@ -1,5 +1,6 @@
 """Local, synthetic evidence only. Never read a production file, process or service."""
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
@@ -160,6 +161,41 @@ class Window:
 
 
 class Observations(unittest.TestCase):
+    def test_fixed_digest_requires_a_verified_journal_and_recovery(self):
+        for change in ("planned", "history", "inventory", "trial", "clean"):
+            with self.subTest(change=change):
+                env = Window()
+                e = env.exercise
+                asset = e.receipt.asset
+                e.run = replace(e.run, asset=asset)
+                ctx = parent.Parent(e.run, env.make())
+                self.assertEqual(ctx.answer(request())["decision"], "allow")
+                env.advance()
+                self.assertEqual(ctx.answer(request("capacity", 2))["decision"], "allow")
+                env.records = e.journal
+                if change == "planned":
+                    env.records[1]["tag"] = "unrelated"
+                    self.assertEqual(ctx.answer(request("load", 3, asset=asset))["decision"], "denied")
+                    continue
+                self.assertEqual(ctx.answer(request("load", 3, asset=asset))["decision"], "allow")
+                e.loaded()
+                if change == "history":
+                    env.records[0]["task"] = "F2"
+                if change == "inventory":
+                    e.now = e.before
+                if change == "trial":
+                    env.change = lambda row: row.update(resources={"x" * 32: "active"})
+                decision = ctx.answer(request("cleanup", 4, asset=asset))["decision"]
+                if change != "clean":
+                    self.assertEqual(decision, "denied")
+                    self.assertFalse(ctx.finished)
+                    continue
+                self.assertEqual(decision, "allow")
+                self.assertEqual(e.receipt.finish(False)["state"], "retired")
+                env.records = e.journal[:-1]  # The driver writes its final state only after handback.
+                self.assertEqual(ctx.answer(request("handback", 5, asset=asset))["decision"], "allow")
+                self.assertTrue(ctx.finished)
+
     def test_bracket_actual_local_records_and_bind_the_generated_tag(self):
         env = Window()
         ctx = parent.Parent(env.exercise.run, env.make())
