@@ -50,7 +50,10 @@ import type { Octokit } from "@octokit/rest";
 import { runReview, type RunReviewDeps } from "./review-worker";
 import type { ReviewerConfig } from "./config";
 import type { ReviewerDb } from "./db/client";
-import type { PullRequestContext, SubmittedReview } from "./github-client";
+import { reviewedHeadFromBody } from "@minsky/domain/repository/review-verdict";
+import { fetchPriorReviews, type PullRequestContext, type SubmittedReview } from "./github-client";
+import { readPullRequestSnapshot, recoverySkipReason } from "./boot-recovery";
+import { runSweep } from "./sweeper";
 import type { ReviewOutput } from "./providers";
 import type { SanitizeResult } from "./sanitize";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
@@ -461,5 +464,240 @@ describe("runReview — prose-path sanitize wiring (mt#1263)", () => {
     // this also re-pins the event against a second observer.
     expect(metricWrites[0]?.verdict).toBe("request_changes");
     expect(metricWrites[0]?.newBlockerCount).toBe(1);
+  });
+});
+
+// A text change with no patch is deliberately chunked. Supply the patch for
+// the single-pass retry control, and exercise the omitted case separately.
+const SINGLE_PASS_PR = {
+  ...PR_CONTEXT,
+  fileEntries: PR_CONTEXT.fileEntries.map((file) => ({
+    ...file,
+    patch: "@@ -1 +1 @@\n-old\n+new",
+  })),
+};
+const NEW_HEAD = "b".repeat(40);
+const EVENT_RECEIVED = new Date("2026-03-13T16:00:00Z");
+const PUSHED_PR = { owner: PR_CONTEXT.owner, repo: PR_CONTEXT.repo, prNumber: PR_CONTEXT.number };
+const SCRATCH = "Tool call incoming";
+type Post = { body: string; event: string; commit_id?: string };
+type Case = "empty" | "scratch" | "substantive" | "self";
+
+async function postDuringPush(
+  scenario: Case,
+  {
+    context = SINGLE_PASS_PR,
+    rejected = false,
+  }: { context?: PullRequestContext; rejected?: boolean } = {}
+) {
+  let currentHead = context.headSha;
+  const posts: Post[] = [];
+  const checks: { headSha: string; failureSummary?: string }[] = [];
+  let attempts = 0;
+  const octokit = {
+    rest: {
+      pulls: {
+        createReview: async (post: Post) => {
+          posts.push(post);
+          if (rejected) throw new Error("post refused");
+          return { data: { id: SUBMITTED.id, html_url: SUBMITTED.htmlUrl } };
+        },
+      },
+    },
+  } as unknown as Octokit;
+  const empty = scenario === "empty";
+  const config: ReviewerConfig = empty
+    ? { ...CONFIG, provider: "openai", providerModel: "mock" }
+    : CONFIG;
+  const text = empty ? "" : scenario === "scratch" ? SCRATCH : STRIPPED_BODY;
+  const deps: RunReviewDeps = {
+    octokitFactory: async () => octokit,
+    prContextFetcher: async () => ({ ...context, headSha: currentHead }),
+    appIdentityFetcher: async () => ({ login: REVIEWER_LOGIN }),
+    priorReviewFetcher: async () => [],
+    reviewerCaller: async () => {
+      attempts++;
+      currentHead = NEW_HEAD;
+      return { ...MODEL_OUTPUT, provider: config.provider, model: config.providerModel, text };
+    },
+    checkRunPublisher: async ({ headSha, failureSummary }) => {
+      checks.push({ headSha, failureSummary });
+    },
+    eventEmitter: async () => {},
+  };
+  const result = await runReview(
+    config,
+    context.owner,
+    context.repo,
+    context.number,
+    scenario === "self" ? REVIEWER_LOGIN : PR_AUTHOR,
+    "notice-delivery",
+    context.headSha,
+    deps
+  );
+  expect(currentHead).toBe(NEW_HEAD);
+  return { result, posts, checks, attempts };
+}
+
+/** Simulate the API moving commit_id when the diff is unchanged. */
+async function readAfterPush(post: Post, headSha: string, onLastCheckOnly = false) {
+  const pr = {
+    state: "open",
+    draft: false,
+    head: { sha: headSha },
+    user: { login: PR_AUTHOR },
+    number: PR_CONTEXT.number,
+    body: PR_CONTEXT.body,
+    base: { ref: PR_CONTEXT.baseBranch },
+  };
+  const reviews = [
+    {
+      id: SUBMITTED.id,
+      user: { login: REVIEWER_LOGIN },
+      commit_id: headSha,
+      body: post.body,
+      state: post.event === "COMMENT" ? "COMMENTED" : "CHANGES_REQUESTED",
+      submitted_at: new Date(EVENT_RECEIVED.getTime() + 1000).toISOString(),
+    },
+  ];
+  let reads = 0;
+  const octokit = {
+    rest: { pulls: { list: {}, listReviews: {}, get: async () => ({ data: pr }) } },
+    paginate: async (_endpoint: unknown, params: object) => {
+      if ("state" in params) return [pr];
+      reads++;
+      return onLastCheckOnly && reads === 1 ? [] : reviews;
+    },
+  } as unknown as Octokit;
+  const dispatched: (string | undefined)[] = [];
+  const sweep = await runSweep(
+    CONFIG,
+    {
+      owner: PR_CONTEXT.owner,
+      repo: PR_CONTEXT.repo,
+      intervalMs: 600000,
+      enabled: true,
+      ownerDefaulted: false,
+      repoDefaulted: false,
+      bootCatchupEnabled: false,
+    },
+    {
+      octokit,
+      botLogin: REVIEWER_LOGIN,
+      runReviewFn: async (_config, _owner, _repo, _pr, _author, _delivery, head) => {
+        dispatched.push(head);
+        return { status: "skipped", tier: 3, reason: "recorded" };
+      },
+    }
+  );
+  const sweepReads = reads;
+  const snapshot = await readPullRequestSnapshot(octokit, REVIEWER_LOGIN, PUSHED_PR);
+  const skip = recoverySkipReason(
+    { ...PUSHED_PR, prAuthorLogin: PR_AUTHOR, headSha },
+    EVENT_RECEIVED,
+    snapshot
+  );
+  const prior = await fetchPriorReviews(
+    octokit,
+    PR_CONTEXT.owner,
+    PR_CONTEXT.repo,
+    PR_CONTEXT.number
+  );
+  return { sweep, sweepReads, dispatched, skip, prior };
+}
+
+function singlePost(posts: Post[]): Post {
+  expect(posts).toHaveLength(1);
+  const [post] = posts;
+  if (!post) throw new Error("missing review POST");
+  return post;
+}
+
+describe("failed review notices during a push", () => {
+  for (const scenario of ["empty", "scratch"] as const) {
+    test(`${scenario} stays on the examined commit and out of the findings history`, async () => {
+      const { result, posts, checks, attempts } = await postDuringPush(scenario);
+      const post = singlePost(posts);
+      expect(post.event).toBe("COMMENT");
+      expect(post.commit_id).toBe(PR_CONTEXT.headSha);
+      expect(reviewedHeadFromBody(post.body)).toBe(PR_CONTEXT.headSha);
+      expect(post.body).not.toContain(SCRATCH);
+      expect(result.status).toBe("error");
+      expect(result.review).toBeUndefined();
+      expect(attempts).toBe(scenario === "empty" ? 2 : 1);
+      expect(result.retryAttempted).toBe(scenario === "empty");
+      expect(checks).toEqual([{ headSha: PR_CONTEXT.headSha, failureSummary: result.reason }]);
+      for (const late of [false, true]) {
+        const next = await readAfterPush(post, NEW_HEAD, late);
+        expect(next.sweep.missing.map((pr) => pr.headSha)).toEqual([NEW_HEAD]);
+        expect(next.sweepReads).toBe(2);
+        expect(next.dispatched).toEqual([NEW_HEAD]);
+        expect(next.skip).toBeNull();
+        expect(next.prior).toEqual([]);
+      }
+      const same = await readAfterPush(post, PR_CONTEXT.headSha);
+      expect(same.dispatched).toEqual([]);
+      expect(same.skip).toBe("already_reviewed");
+      expect(same.prior).toEqual([]);
+    });
+
+    test(`${scenario} cannot retry a rejected POST without the pin or hide the failure`, async () => {
+      const { posts, result, checks } = await postDuringPush(scenario, { rejected: true });
+      expect(singlePost(posts).commit_id).toBe(PR_CONTEXT.headSha);
+      expect(result.status).toBe("error");
+      expect(result.reason).toContain(scenario === "empty" ? "empty content" : "cot-leak");
+      expect(checks).toEqual([{ headSha: PR_CONTEXT.headSha, failureSummary: result.reason }]);
+    });
+
+    test(`${scenario} posts nothing without an identifiable protected head`, async () => {
+      for (const headSha of ["", "abc"]) {
+        const { result, posts } = await postDuringPush(scenario, {
+          context: { ...PR_CONTEXT, headSha },
+        });
+        expect(result.status).toBe("error");
+        expect(posts).toEqual([]);
+      }
+    });
+
+    test(`${scenario} preserves the unpinned policy for another repository or base`, async () => {
+      for (const override of [{ repo: "other" }, { baseBranch: "dev" }]) {
+        const { posts } = await postDuringPush(scenario, {
+          context: { ...PR_CONTEXT, ...override },
+        });
+        const post = singlePost(posts);
+        expect(post.commit_id).toBeUndefined();
+        expect(reviewedHeadFromBody(post.body)).toBeNull();
+      }
+    });
+  }
+
+  test("an omitted patch keeps chunked retry accounting and the same head pin", async () => {
+    const { posts, result, attempts } = await postDuringPush("empty", { context: PR_CONTEXT });
+    expect(attempts).toBe(2);
+    // The per-chunk retry does not count as a retry of the aggregate review.
+    expect(result.retryAttempted).toBe(false);
+    const post = singlePost(posts);
+    expect(post.commit_id).toBe(PR_CONTEXT.headSha);
+    expect(reviewedHeadFromBody(post.body)).toBe(PR_CONTEXT.headSha);
+  });
+
+  test("a substantive review follows A even after the supplier relabels it", async () => {
+    const post = singlePost((await postDuringPush("substantive")).posts);
+    expect(post.event).toBe("REQUEST_CHANGES");
+    expect(post.commit_id).toBe(PR_CONTEXT.headSha);
+    const next = await readAfterPush(post, NEW_HEAD);
+    expect(next.dispatched).toEqual([NEW_HEAD]);
+    expect(next.prior.map((r) => r.commitId)).toEqual([PR_CONTEXT.headSha]);
+  });
+
+  test("a substantive self-review comment still counts, including historical unmarked bodies", async () => {
+    const post = singlePost((await postDuringPush("self")).posts);
+    expect(post.event).toBe("COMMENT");
+    for (const body of [post.body, post.body.split("\n").slice(1).join("\n")]) {
+      const same = await readAfterPush({ ...post, body }, PR_CONTEXT.headSha);
+      expect(same.dispatched).toEqual([]);
+      expect(same.prior.map((r) => r.commitId)).toEqual([PR_CONTEXT.headSha]);
+      expect(same.skip).toBe("already_reviewed");
+    }
   });
 });
