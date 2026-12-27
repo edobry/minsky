@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import express from "express";
 import { createPassLoader } from "../reviewer-history/passes";
+import { createQueueListGate } from "./reviewer-history";
 import { createProjectScopeMiddleware } from "../project-scope";
 import { ALL_PROJECTS } from "@minsky/domain/project/scope";
 import {
@@ -22,6 +23,7 @@ const sha = "a".repeat(40);
 const old = "b".repeat(40);
 const now = Date.parse("2026-12-01T12:00:00Z");
 const minute = 60_000;
+const queueFreshMs = 15_000;
 const at = (minutes: number) => new Date(now - minutes * minute).toISOString();
 const key = { owner: "team", repo: "example", pr: 7, sha };
 const selector = { project: slug };
@@ -95,11 +97,12 @@ async function withRoute(
   resolve: express.RequestHandler = (req, _res, next) => {
     req.projectScope = req.query.project === slug ? scope : ALL_PROJECTS;
     next();
-  }
+  },
+  runList?: ReturnType<typeof createQueueListGate>
 ) {
   const app = express();
   app.use(resolve);
-  mountReviewerQueueRoutes(app, deps, () => now);
+  mountReviewerQueueRoutes(app, deps, () => now, runList);
   const server = app.listen(0, "127.0.0.1");
   try {
     await new Promise<void>((resolve) => server.once("listening", resolve));
@@ -414,6 +417,111 @@ describe("Reviewer queue", () => {
     pr.headRefOid = old;
     await expect(readQueueDetail(detail, scope, deps, now)).rejects.toThrow(/head changed/i);
   });
+
+  test("a base read can still finish after the optional budget without starting pass SQL", async () => {
+    const baseStarted = Promise.withResolvers<void>();
+    const finishBase = Promise.withResolvers<void>();
+    const cutoff = Promise.withResolvers<void>();
+    const gate = createQueueListGate((ms) => ({
+      elapsed: ms < queueFreshMs ? cutoff.promise : Promise.withResolvers<void>().promise,
+      clear: () => {},
+    }));
+    const deps = sources([review(posted)]);
+    deps.query = async () => async () => {
+      baseStarted.resolve();
+      await finishBase.promise;
+      return [{ ...empty, iteration: 1 }];
+    };
+    let connections = 0;
+    deps.loadPasses = createPassLoader(async () => {
+      connections++;
+      return async () => [];
+    });
+    await withRoute(
+      deps,
+      async (get) => {
+        const first = get(`project=${slug}`);
+        await baseStarted.promise;
+        cutoff.resolve();
+        finishBase.resolve();
+        const result = await first;
+        expect(result.status).toBe(200);
+        expect(await result.json()).toMatchObject({
+          rows: [{ verdict: "approved", passes: null }],
+          unavailable: ["pass evidence"],
+        });
+        expect(connections).toBe(0);
+      },
+      undefined,
+      gate
+    );
+  });
+
+  test.each(["connection", "probe", "batch"])(
+    "a stalled pass %s keeps the base queue usable and retains the busy slot",
+    async (stage) => {
+      const entered = Promise.withResolvers<void>();
+      const pending = Promise.withResolvers<void>();
+      const timeout = Promise.withResolvers<void>();
+      let starts = 0;
+      const gate = createQueueListGate((ms) => {
+        if (ms < queueFreshMs) starts++;
+        return {
+          elapsed:
+            ms < queueFreshMs && starts === 1
+              ? timeout.promise
+              : Promise.withResolvers<void>().promise,
+          clear: () => {},
+        };
+      });
+      const reads: string[] = [];
+      const record = async (name: string) => {
+        reads.push(name);
+        if (starts === 1 && name === stage) {
+          entered.resolve();
+          await pending.promise;
+        }
+      };
+      const deps = sources([review(posted)], { iteration: 1 });
+      deps.loadPasses = createPassLoader(async () => {
+        await record("connection");
+        return async (sql) => {
+          const check = sql.includes("to_regclass");
+          await record(check ? "probe" : "batch");
+          return check ? [{ available: true }] : [];
+        };
+      });
+      await withRoute(
+        deps,
+        async (get) => {
+          const params = `project=${slug}`;
+          const first = get(params);
+          try {
+            await entered.promise;
+            timeout.resolve();
+            const result = await first;
+            expect(result.status).toBe(200);
+            expect(await result.json()).toMatchObject({
+              rows: [{ verdict: "approved", passes: null }],
+              unavailable: ["pass evidence"],
+            });
+            const busy = await get(params);
+            expect(busy.status).toBe(503);
+            expect(await busy.json()).toMatchObject({ error: "Reviewer queue busy or timed out" });
+          } finally {
+            pending.resolve();
+          }
+          const next = await get(params);
+          expect(next.status).toBe(200);
+          expect(await next.json()).toMatchObject({ unavailable: [] });
+          const sequence = ["connection", "probe", "batch"];
+          expect(reads).toEqual([...sequence.slice(0, sequence.indexOf(stage) + 1), ...sequence]);
+        },
+        undefined,
+        gate
+      );
+    }
+  );
 
   test("the shared batch reader keeps a posted review usable on older schemas and driver text", async () => {
     const deps = sources([review(posted)], { iteration: 1 });

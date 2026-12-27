@@ -199,6 +199,9 @@ function HistoryWindow({ project, request }: Props) {
   const history = results.data;
   const total = history?.total ?? 0;
   const unknown = history?.enrichment?.unclassified ?? 0;
+  const outside = filters.postedFrom ? (history?.enrichment?.periodUnclassified ?? 0) - unknown : 0;
+  const otherUnavailable =
+    history?.unavailable.filter((source) => source !== "observed identity") ?? [];
   const offset = (page - 1) * PAGE_SIZE;
   const shown = quantity(offset + (history?.rows.length ?? 0));
   const count =
@@ -311,12 +314,18 @@ function HistoryWindow({ project, request }: Props) {
                     pass evidence to check the observed filters. Only confirmed matches are counted.
                   </p>
                 )}
-                {history !== base.data &&
-                  history.unavailable.some((source) => source !== "observed identity") && (
-                    <p role="status" className={muted}>
-                      Partial results · unavailable sources · {history.unavailable.join(", ")}
-                    </p>
-                  )}
+                {outside > 0 && (
+                  <p role="status" className={muted}>
+                    Outside this selection, {quantity(outside)}{" "}
+                    {outside === 1 ? "record lacks" : "records lack"} enough pass evidence to check
+                    the observed filters.
+                  </p>
+                )}
+                {history !== base.data && otherUnavailable.length > 0 && (
+                  <p role="status" className={muted}>
+                    Partial results · unavailable sources · {otherUnavailable.join(", ")}
+                  </p>
+                )}
                 {total === 0 ? (
                   <p role="status">
                     {unknown
@@ -324,7 +333,7 @@ function HistoryWindow({ project, request }: Props) {
                       : isFiltered
                         ? "No matching records. Try clearing filters."
                         : "No records in this period."}
-                    {history.unavailable.length > 0 && " Only available sources were searched."}
+                    {otherUnavailable.length > 0 && " Only available sources were searched."}
                   </p>
                 ) : (
                   <div>

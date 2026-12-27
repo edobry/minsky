@@ -395,6 +395,29 @@ test("a supplied diff with known truncation is partial even with an unknown cove
   expect(record.textContent).toContain("1 of 1 diff · partial delivery · truncated");
 });
 
+test("an unknown model outside the selected interval does not hide a confirmed empty list", async () => {
+  show(async (_path, params) =>
+    Response.json(
+      params.observedModel && params.postedFrom
+        ? {
+            ...payload([], 0, filteredToken),
+            status: "partial",
+            unavailable: ["observed identity"],
+            enrichment: { ...measured, periodUnclassified: 1 },
+          }
+        : enriched
+    )
+  );
+  fireEvent.click(await screen.findByRole("button", { name: /UTC.*1 posted/ }));
+  fireEvent.change(await screen.findByLabelText("Observed model"), { target: { value: "B" } });
+  fireEvent.click(screen.getByRole("button", search));
+  await screen.findByText(/No matching records/);
+  expect(
+    screen.getByText(/Outside this selection, 1 record lacks enough pass evidence/)
+  ).toBeDefined();
+  expect(screen.queryByText(/Only available sources were searched/)).toBeNull();
+});
+
 test("no confirmed model match distinguishes missing evidence from zero matches", async () => {
   show(async (_path, params) =>
     Response.json(

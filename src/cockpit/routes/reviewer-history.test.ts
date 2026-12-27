@@ -434,6 +434,41 @@ describe("Reviewer history enrichment", () => {
     expect(scoped).toMatchObject({ status: "available", total: 1 });
   });
 
+  test("unknown matches outside a selected hour make the period totals partial only", async () => {
+    const at = new Date(now - day + 3_600_000);
+    const fullDay = archive(
+      [evidenceRow],
+      [
+        withBranch,
+        timing,
+        { ...withBranch, id: "later-post", iteration: 2, at },
+        { ...timing, id: "later-timing", iteration: 2, at },
+      ]
+    );
+    const filter = { ...enhanced, observedModel: "one", postedFrom: base.at.toISOString() };
+    const result = await readReviewerHistory(filter, fullDay.query, now);
+    expect(result).toMatchObject({
+      status: "partial",
+      total: 1,
+      rows: [{ id: post.id }],
+      enrichment: { passes: "available", periodUnclassified: 1 },
+    });
+    expect(result.enrichment).not.toHaveProperty("unclassified");
+    expect(result.unavailable).toContain("observed identity");
+    const selected = await readReviewerHistory(
+      { ...filter, postedFrom: at.toISOString() },
+      fullDay.query,
+      now
+    );
+    expect(selected).toMatchObject({
+      status: "partial",
+      total: 0,
+      enrichment: { unclassified: 1, periodUnclassified: 1 },
+      totals: result.totals,
+      buckets: result.buckets,
+    });
+  });
+
   test("a missing selected label is unknown unless another known label rules the pass out", async () => {
     const query = archive([{ ...evidenceRow, passes: [{ ...firstPass, model: null }] }]).query;
     const filter = { ...enhanced, observedModel: "two" };

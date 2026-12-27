@@ -4,6 +4,7 @@ import { isAllProjects } from "@minsky/domain/project/scope";
 import { ALL_PROJECTS_PARAM } from "../project-scope";
 import { buildQueryRows, type QueryRowsFn } from "../widgets/reviewer-bot-status";
 import { attachPasses } from "../reviewer-history/passes";
+import type { OptionalRead } from "../reviewer-queue/activity";
 import { loadEvidence } from "../reviewer-history/queries";
 import { historyRows, summarize, type HistoryRow } from "../reviewer-history/rows";
 
@@ -64,13 +65,11 @@ function matchesObservedPass(row: HistoryRow, f: z.infer<typeof filters>): boole
   return unknown ? null : false;
 }
 
-type OptionalQuery = (query: QueryRowsFn) => QueryRowsFn;
-
 export async function readReviewerHistory(
   input: unknown,
   query: QueryRowsFn,
   nowMs = Date.now(),
-  optional: OptionalQuery = (read) => read
+  optional?: OptionalRead
 ) {
   const f = filters.parse(input);
   const end = f.until ? Math.min(Date.parse(f.until), nowMs) : nowMs;
@@ -127,7 +126,7 @@ export async function readReviewerHistory(
       (!f.sha || r.sha === f.sha)
   );
   const byPass = Boolean(f.lens || f.observedModel || f.observedProvider);
-  const passes = f.passes || byPass ? await attachPasses(population, optional(query)) : undefined;
+  const passes = f.passes || byPass ? await attachPasses(population, query, optional) : undefined;
   if (passes && passes !== "available") {
     unavailable.push("passes");
     if (byPass) return noData(passes);
@@ -155,7 +154,9 @@ export async function readReviewerHistory(
       return match === true;
     });
   const unclassified = uncertain.filter(inBar).length;
-  if (unclassified) unavailable.push("observed identity");
+  // Totals and buckets span the entire period even when the list is narrowed to one bar.
+  const periodUnclassified = uncertain.length;
+  if (periodUnclassified) unavailable.push("observed identity");
   const overview = new Bun.CryptoHasher("sha256")
     .update(
       JSON.stringify([
@@ -214,7 +215,12 @@ export async function readReviewerHistory(
     until,
     unavailable,
     enrichment: passes
-      ? { passes, titles: false as const, ...(unclassified ? { unclassified } : {}) }
+      ? {
+          passes,
+          titles: false as const,
+          ...(unclassified ? { unclassified } : {}),
+          ...(periodUnclassified ? { periodUnclassified } : {}),
+        }
       : undefined,
     total: visible.length,
     rows: visible.slice(f.offset, f.offset + f.limit),
@@ -234,34 +240,45 @@ class InvalidIntervalError extends Error {}
 
 class HistoryChangedError extends Error {}
 
-// Match the status widget's DB deadline. One history request adds at most three
-// simultaneous reads (the pass probe and lookup follow that batch) alongside the widget's four, leaving room in the 15-connection pool.
-function deadline() {
+// Match the status widget's DB deadline. The pass probe and lookup follow the
+// three base reads, leaving room for the other widgets in the 15-connection pool.
+const readDeadlineMs = 15_000;
+
+function deadline(ms: number) {
   const elapsed = Promise.withResolvers<void>();
-  const timer = setTimeout(() => elapsed.resolve(), 15_000);
+  const timer = setTimeout(() => elapsed.resolve(), ms);
   return { elapsed: elapsed.promise, clear: () => clearTimeout(timer) };
 }
-export function createHistoryGate(start = deadline) {
+
+// Queue snapshots expire after one read window, including transport time.
+// Reserve the second half for delivery and display without shortening the base read.
+export function createQueueListGate(start = deadline) {
+  return createHistoryGate(start, readDeadlineMs / 2);
+}
+
+export function createHistoryGate(start = deadline, optionalBudgetMs?: number) {
   let busy = false;
-  return async function run<T>(read: (optional: OptionalQuery) => Promise<T>) {
+  return async function run<T>(read: (optional: OptionalRead) => Promise<T>) {
     if (busy) return null;
     busy = true;
-    const timer = start();
+    const timer = start(readDeadlineMs);
+    const early = optionalBudgetMs === undefined ? undefined : start(optionalBudgetMs);
     let expired = false;
-    const deadlineReached = timer.elapsed.then(() => {
+    const deadlineReached = timer.elapsed.then(() => null);
+    const cutoff = early ? Promise.race([early.elapsed, timer.elapsed]) : timer.elapsed;
+    const optionalDone = cutoff.then(() => {
       expired = true;
-      return null;
     });
-    // Optional reads are sequential. Never start a batch after the probe timed out.
-    let pending: ReturnType<QueryRowsFn> | undefined;
-    const optional: OptionalQuery = (query) => async (sql, params, fail) => {
+    // Optional operations are sequential. Never start another one after expiry.
+    let pending: Promise<unknown> | undefined;
+    const optional: OptionalRead = async (operation) => {
       if (!expired) {
-        pending = query(sql, params, fail);
-        const rows = await Promise.race([pending, deadlineReached]);
-        if (rows !== null) return rows;
+        const current = operation();
+        pending = current;
+        await Promise.race([current, optionalDone]);
+        if (!expired) return current;
       }
-      fail?.();
-      return [];
+      throw new Error("Pass evidence timed out");
     };
     const release = () => {
       busy = false;
@@ -280,6 +297,7 @@ export function createHistoryGate(start = deadline) {
       return await Promise.race([work, deadlineReached.then(() => (pending ? work : null))]);
     } finally {
       timer.clear();
+      early?.clear();
     }
   };
 }

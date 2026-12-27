@@ -251,7 +251,8 @@ const passRow = passIdentity.extend({
 });
 
 export type PassKey = Head & { iteration: number };
-export type LoadPasses = (keys: PassKey[]) => Promise<readonly unknown[]>;
+export type OptionalRead = <T>(read: () => Promise<T>) => Promise<T>;
+export type LoadPasses = (keys: PassKey[], optional?: OptionalRead) => Promise<readonly unknown[]>;
 export type Pass = z.infer<typeof pass>;
 
 export function passKey(item: PassKey) {
@@ -261,14 +262,15 @@ export function passKey(item: PassKey) {
 export async function passEvidence(
   keys: PassKey[],
   load?: LoadPasses,
-  spelling: "github" | "recorded" = "github"
+  spelling: "github" | "recorded" = "github",
+  optional?: OptionalRead
 ) {
   const records = new Map<string, Pass[] | null>();
   if (!load || keys.length === 0) return { records, unavailable: false };
   const wanted = new Map(keys.map((value) => [passKey(value), value]));
   let unavailable = false;
   try {
-    for (const row of await load(keys)) {
+    for (const row of await load(keys, optional)) {
       // Check uniqueness before inspecting the payload. A malformed sibling is still
       // a second candidate for the same review, regardless of its position in the batch.
       const match = passIdentity.safeParse(row);

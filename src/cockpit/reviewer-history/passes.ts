@@ -1,5 +1,11 @@
 import type { QueryRowsFn } from "../widgets/reviewer-bot-status";
-import { passEvidence, passKey, type LoadPasses, type PassKey } from "../reviewer-queue/activity";
+import {
+  passEvidence,
+  passKey,
+  type LoadPasses,
+  type OptionalRead,
+  type PassKey,
+} from "../reviewer-queue/activity";
 import { maxRows } from "./queries";
 import type { HistoryRow } from "./rows";
 
@@ -20,17 +26,19 @@ LIMIT ${maxRows + 1}`;
 
 type Status = "available" | "missing" | "error" | "overflow" | "invalid";
 
-async function readBatch(query: QueryRowsFn, keys: PassKey[]) {
+const immediate: OptionalRead = (read) => read();
+
+async function readBatch(query: QueryRowsFn, keys: PassKey[], optional = immediate) {
   let failed = false;
   function markFailure() {
     failed = true;
   }
   try {
-    const check = await query(probe, [], markFailure);
+    const check = await optional(() => query(probe, [], markFailure));
     if (failed || typeof check[0]?.available !== "boolean") return "error";
     if (!check[0].available) return "missing";
     if (!keys.length) return [];
-    const rows = await query(batch, [JSON.stringify(keys)], markFailure);
+    const rows = await optional(() => query(batch, [JSON.stringify(keys)], markFailure));
     if (failed) return "error";
     if (rows.length > maxRows) return "overflow";
     // The Drizzle connection can return JSONB as text. Decode before validation.
@@ -46,8 +54,8 @@ async function readBatch(query: QueryRowsFn, keys: PassKey[]) {
 }
 
 export function createPassLoader(load: () => Promise<QueryRowsFn>): LoadPasses {
-  return async (keys) => {
-    const result = await readBatch(await load(), keys);
+  return async (keys, optional = immediate) => {
+    const result = await readBatch(await optional(load), keys, optional);
     if (typeof result === "string") throw new Error("Pass evidence unavailable");
     return result;
   };
@@ -61,7 +69,11 @@ function keyOf(row: HistoryRow): PassKey | undefined {
   return { owner, repo, pr: row.pr, sha: row.sha, iteration: row.iteration };
 }
 
-export async function attachPasses(rows: HistoryRow[], query: QueryRowsFn): Promise<Status> {
+export async function attachPasses(
+  rows: HistoryRow[],
+  query: QueryRowsFn,
+  optional?: OptionalRead
+): Promise<Status> {
   const candidates = new Map<string, PassKey | null>();
   for (const row of rows) {
     row.passes = null;
@@ -72,7 +84,7 @@ export async function attachPasses(rows: HistoryRow[], query: QueryRowsFn): Prom
     }
   }
   const keys = [...candidates.values()].filter((v) => v !== null);
-  const result = await readBatch(query, keys);
+  const result = await readBatch(query, keys, optional);
   if (typeof result === "string") return result;
   const evidence = await passEvidence(keys, async () => result, "recorded");
   for (const row of rows) {

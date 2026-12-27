@@ -212,6 +212,10 @@ A manual retrigger using another spelling can leave evidence outside those looku
 The page follows the tracked Changesets refresh. It withdraws current claims on a failed
 refresh or when a snapshot reaches 15 seconds, including time spent fetching it. Expiry
 uses the query's stale notification and does not request another read.
+The queue spends at most the first half of that window waiting for optional pass details.
+If the base read finishes later, it skips the lookup. If the lookup stalls, the response
+keeps the base rows and marks pass evidence unavailable. The list slot stays occupied
+until the outstanding read settles.
 The oldest-work control scrolls to the PR and places keyboard focus on its link.
 
 To load details, supply `repository=owner/repo`, `pr` and the full `sha` together. The route
@@ -293,10 +297,12 @@ recorded. Use sample counts to distinguish missing evidence from measured zero.
 When requested, `enrichment.passes` reports `available`, `missing`, `error`, `invalid` or
 `overflow`. A missing table, unreadable batch, invalid data or overflow leaves ordinary
 history usable. A search requiring unavailable pass evidence returns unknown totals.
-When the lookup succeeds but some records lack the selected labels, the response is partial.
-`enrichment.unclassified` counts these records in the selected interval after the other
-filters. `total` then counts confirmed matches only. A pass that contradicts a selected
-label cannot qualify, even if it lacks another label.
+When the lookup succeeds but some records lack the selected labels, the response is partial
+even if all the selected postings have labels. After the other filters, `enrichment.periodUnclassified`
+counts these records across the full period used for `totals` and `buckets`.
+`enrichment.unclassified` counts those in the current list selection before pagination.
+The server omits each count when it is zero. `total` and period aggregates count confirmed
+matches only. A pass that contradicts a selected label cannot qualify, even if it lacks another label.
 The reader checks table availability before a bounded batch lookup. Both queries follow
 the three ordinary history reads. Older servers omit `enrichment`, so the page keeps the
 original search controls and rejects results for unsupported filters.
