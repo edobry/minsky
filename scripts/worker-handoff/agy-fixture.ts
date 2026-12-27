@@ -3,7 +3,7 @@
  * Never imports the generator, a model client or the parent's launch instructions. */
 import { z } from "zod";
 
-export type FixtureChannel = "project" | "public-synthetic";
+export type FixtureChannel = "project" | "project-read-only" | "public-synthetic";
 export type FixtureInput = { args: string[]; stdin?: string };
 
 const syntheticSettings = z
@@ -41,7 +41,7 @@ export function decodeAgyInput(input: FixtureInput, channel: FixtureChannel): st
   take("--no-server");
   take("--model");
   if (!/^gemini-[a-z0-9._-]+$/.test(args.shift() ?? "")) throw new Error("Expected Gemini");
-  if (synthetic || args[0] === "--mode") {
+  if (synthetic || channel === "project-read-only") {
     take("--mode");
     take("plan");
     take("--sandbox");
@@ -75,7 +75,7 @@ export function decodeAgyInput(input: FixtureInput, channel: FixtureChannel): st
 if (import.meta.main) {
   try {
     const [channel, ...args] = Bun.argv.slice(2);
-    if (channel !== "project" && channel !== "public-synthetic")
+    if (channel !== "project" && channel !== "project-read-only" && channel !== "public-synthetic")
       throw new Error("Expected fixture channel");
     const stdin = await Bun.stdin.text();
     const prompt = decodeAgyInput({ args, stdin: stdin || undefined }, channel);

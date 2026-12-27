@@ -84,7 +84,12 @@ minsky session generate_prompt "$task" --type review --intent read-only \
 
 Keep the JSON in the parent. Use only its `prompt` field as input, preserving whitespace.
 For a synthetic handoff, first confirm that the text is safe to expose in process arguments.
-Stop if that is uncertain. The value of `handoff.launch.input` must be `argument`.
+Stop if that is uncertain. The public prompt can contain up to 65,536 UTF-8 bytes.
+This leaves room for flags and the environment on the tested Mac. Host limits still
+apply. For a larger input, request a smaller approved assignment. Never truncate it
+or change the channel to get around the limit.
+
+The value of `handoff.launch.input` must be `argument`.
 Append `handoff.launch.promptFlag` (`--print`) and then `prompt` to the returned array
 as two separate arguments. Leave stdin closed. Never pass a bare `--print` or interpolate
 text into a shell command.
@@ -178,6 +183,13 @@ commands on a disposable record and checks the observed requests, answer and pro
 A restricted child gets only the assignment in an empty directory without an MCP connection.
 The output counts these processes separately from preparations. Repeated model choices
 with identical text do not trigger repeated child runs.
+
+For Gemini, the requested profile controls which flags the verifier expects. Both
+the public review and read-only project profiles require `--mode plan --sandbox`.
+The implementation profile rejects those flags. Each read-only project child should
+return the correct result. Because the fixture cannot prove enforcement, the matrix
+counts these replies under `scriptedChildrenAwaitingEnforcement` and withholds
+acceptance. A correct answer alone cannot establish that writes were blocked.
 
 The client profiles, model start and billing fields are synthetic. The matrix starts no model.
 It exercises the message and tool boundaries. It cannot certify a provider's live permissions,

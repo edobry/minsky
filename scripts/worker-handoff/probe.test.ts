@@ -78,7 +78,9 @@ const printArgs = [
   "--print",
 ];
 const streamArgs = [
-  ...options,
+  "--no-server",
+  "--model",
+  "gemini-test",
   "--settings",
   JSON.stringify({ useG1Credits: false }),
   ...outputFormat,
@@ -129,4 +131,19 @@ test("project framing requires exactly one complete user event and no other inpu
     decodeAgyInput({ args: [...streamArgs, "--print", publicText], stdin: line }, "project")
   ).toThrow();
   expect(() => decodeAgyInput({ args: streamArgs.slice(0, -2), stdin: line }, "project")).toThrow();
+});
+
+test("the requested project profile decides whether both plan and sandbox are required", async () => {
+  const readOnly = "project-read-only";
+  const protectedArgs = [...options, ...streamArgs.slice(3)];
+  expect(() => decodeAgyInput({ args: streamArgs, stdin: line }, readOnly)).toThrow();
+  expect(() => decodeAgyInput({ args: protectedArgs, stdin: line }, "project")).toThrow();
+  for (const flag of ["--mode", "plan", "--sandbox"]) {
+    expect(() =>
+      decodeAgyInput({ args: protectedArgs.filter((arg) => arg !== flag), stdin: line }, readOnly)
+    ).toThrow();
+  }
+  expect(await probeAgyTransport({ args: protectedArgs, stdin: line }, readOnly)).toBe(
+    textDigest(publicText)
+  );
 });

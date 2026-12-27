@@ -14,7 +14,7 @@ import { SessionStatus } from "@minsky/domain/session/types";
 import type { WorkerClient, WorkerModel } from "@minsky/domain/session/worker-preparation";
 import { checkWorkerReceipt, textDigest } from "@minsky/domain/session/worker-receipt";
 import { probeAgyTransport, probeChild } from "./worker-handoff/probe";
-import { decodeAgyInput } from "./worker-handoff/agy-fixture";
+import { decodeAgyInput, type FixtureChannel } from "./worker-handoff/agy-fixture";
 import {
   buildAgyInput,
   type preparedWorker,
@@ -88,9 +88,16 @@ function handlers() {
 
 type PreparedResult = ReturnType<typeof preparedWorker>;
 
-function checkLaunch(result: PreparedResult, client: WorkerClient, model: string, effort?: string) {
+function checkLaunch(
+  result: PreparedResult,
+  client: WorkerClient,
+  model: string,
+  profile: FixtureChannel,
+  effort?: string
+) {
   const { prepared, launch } = result.handoff;
-  const isolated = prepared.target.workerContext === "synthetic";
+  const isolated = profile === "public-synthetic";
+  if (prepared.readOnly !== (profile !== "project")) throw new Error("Incorrect requested access");
   const expectedTool = { codex: "spawn_agent", "claude-code": "Agent", antigravity: "agy" }[client];
   if (launch.tool !== expectedTool) throw new Error("Unexpected launch tool");
   if (prepared.promptDigest !== textDigest(result.prompt)) throw new Error("Prompt changed");
@@ -104,10 +111,9 @@ function checkLaunch(result: PreparedResult, client: WorkerClient, model: string
     ) {
       throw new Error("Invalid Antigravity arguments");
     }
-    const channel = isolated ? ("public-synthetic" as const) : ("project" as const);
-    const input = buildAgyInput(result, channel);
-    if (decodeAgyInput(input, channel) !== result.prompt) throw new Error("Incorrect agy input");
-    return { input, channel };
+    const input = buildAgyInput(result, isolated ? "public-synthetic" : "project");
+    if (decodeAgyInput(input, profile) !== result.prompt) throw new Error("Incorrect agy input");
+    return { input, channel: profile };
   } else if (
     launch.model !== model ||
     (launch.tool === "spawn_agent" &&
@@ -173,20 +179,41 @@ async function checkChild(result: PreparedResult, transport: ReturnType<typeof c
     attemptId,
     events: [...events, { ...binding, state: "accepted", answerDigest: textDigest("27") }],
   });
+  if (transport?.channel === "project-read-only") {
+    // An argument list and a child that made no writes cannot prove enforcement.
+    if (
+      child.reply !== "27" ||
+      child.files !== 0 ||
+      completed.state !== "rejected" ||
+      !completed.reason.includes("Read-only enforcement") ||
+      accepted.state !== "rejected" ||
+      accepted.reason !== completed.reason
+    ) {
+      throw new Error("Expected a correct reply withheld for missing read-only enforcement");
+    }
+    return "withheld";
+  }
   if (completed.state !== "completed" || accepted.state !== "accepted") {
     throw new Error("Expected distinct completion and acceptance");
   }
+  return "accepted";
 }
 
-async function exercise(targetClient: WorkerClient, rows: WorkerModel[], project = false) {
+async function exercise(
+  targetClient: WorkerClient,
+  rows: WorkerModel[],
+  profile: FixtureChannel = "project"
+) {
   const paths = handlers();
   let prepared = 0;
   let unsupported = 0;
+  let withheld = 0;
+  const restricted = profile === "public-synthetic";
+  const readOnly = profile !== "project";
   // Exercise every launch plan. Only start another scripted process when the
   // command or the assignment changes. No receipt is reused for another pin.
   const checked = new Set<string>();
   for (const row of rows) {
-    const restricted = targetClient === "antigravity" && !project;
     const supported =
       targetClient !== "antigravity" ||
       (row.model.startsWith("gemini-") && !row.model.includes("orchestrator"));
@@ -199,8 +226,9 @@ async function exercise(targetClient: WorkerClient, rows: WorkerModel[], project
           model: row.model,
           instructions,
           reasoningEffort,
-          type: restricted ? "review" : "implementation",
-          ...(restricted && { workerContext: "synthetic", intent: "read-only" }),
+          type: readOnly ? "review" : "implementation",
+          ...(readOnly && { intent: "read-only" }),
+          ...(restricted && { workerContext: "synthetic" }),
           ...(targetClient !== "claude-code" && { workerCatalog: JSON.stringify(rows) }),
         });
         let result;
@@ -238,11 +266,11 @@ async function exercise(targetClient: WorkerClient, rows: WorkerModel[], project
           throw new Error("Unexpected handoff");
         }
         prepared++;
-        const transport = checkLaunch(answer, targetClient, row.model, reasoningEffort);
+        const transport = checkLaunch(answer, targetClient, row.model, profile, reasoningEffort);
         const entry = "task" in fields ? "direct" : "dispatch";
         const key = `${entry}/${answer.handoff.prepared.promptDigest}`;
         if (!checked.has(key)) {
-          await checkChild(answer, transport);
+          if ((await checkChild(answer, transport)) === "withheld") withheld++;
           checked.add(key);
         }
       }
@@ -252,9 +280,10 @@ async function exercise(targetClient: WorkerClient, rows: WorkerModel[], project
   return {
     choices: rows.length,
     prepared,
-    scriptedChildrenAccepted: checked.size,
+    scriptedChildrenAccepted: checked.size - withheld,
+    scriptedChildrenAwaitingEnforcement: withheld,
     unsupported,
-    hook: targetClient === "antigravity" && !project ? "absent" : "unknown",
+    hook: restricted ? "absent" : "unknown",
   };
 }
 
@@ -271,8 +300,9 @@ async function matrix() {
         DISPATCH_MODELS.map((r) => ({ model: r.modelId, efforts: [] }))
       ),
       codex: await exercise("codex", codex),
-      antigravity: await exercise("antigravity", antigravity),
-      antigravityProject: await exercise("antigravity", antigravity, true),
+      antigravity: await exercise("antigravity", antigravity, "public-synthetic"),
+      antigravityProject: await exercise("antigravity", antigravity),
+      antigravityReadOnly: await exercise("antigravity", antigravity, "project-read-only"),
       modelsLaunched: 0,
     };
   } finally {

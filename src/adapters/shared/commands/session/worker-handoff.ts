@@ -101,7 +101,16 @@ export function explicitWorker(input: WorkerRequest): boolean {
   );
 }
 
+// The host limit is shared with flags and the environment. Reserve room for both
+// and fail before allocating a workspace or returning an unusable argument.
+const MAX_PUBLIC_PROMPT_BYTES = 64 * 1024;
+
 function checkArgument(prompt: string): void {
+  if (Buffer.byteLength(prompt, "utf8") > MAX_PUBLIC_PROMPT_BYTES) {
+    throw new ValidationError(
+      `The approved public prompt exceeds ${MAX_PUBLIC_PROMPT_BYTES} UTF-8 bytes. Request a smaller assignment. Do not truncate it or switch channels.`
+    );
+  }
   if (!prompt.trim() || prompt.includes("\0") || !prompt.isWellFormed()) {
     throw new ValidationError(
       "The synthetic prompt must be valid nonempty text without NUL bytes."

@@ -4,7 +4,7 @@ import { createPartialMock } from "../../../../utils/test-utils/mocking";
 import { buildAgyInput, type preparedWorker } from "../session/worker-handoff";
 import { createSessionGeneratePromptCommand } from "../session/prompt-command";
 import type { SessionCommandDependencies } from "../session/types";
-import { checkWorkerReceipt } from "@minsky/domain/session/worker-receipt";
+import { checkWorkerReceipt, prepareIdentity } from "@minsky/domain/session/worker-receipt";
 import { FakePersistenceProvider } from "@minsky/domain/persistence/fake-persistence-provider";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import { SessionStatus } from "@minsky/domain/session/types";
@@ -170,7 +170,10 @@ test("explicit implementation capability preserves the review assignment without
         };
         const readOnly = intent !== "implementation";
         expect(r.handoff.prepared.readOnly).toBe(readOnly);
-        expect(r.handoff.launch.args.includes("--sandbox")).toBe(readOnly);
+        const { args } = r.handoff.launch;
+        expect(args.includes("--sandbox")).toBe(readOnly);
+        expect(args.includes("--mode")).toBe(readOnly);
+        if (readOnly) expect(args[args.indexOf("--mode") + 1]).toBe("plan");
         expect(r.prompt).toContain(
           type === "review" ? "Do NOT make any changes" : "Verify the merged changes"
         );
@@ -220,6 +223,8 @@ test("both project plans require one framed input and no process-visible message
     const { launch, nextStep } = result.handoff;
     expect(result.prompt).toContain("青");
     expect(launch.input).toBe("stream-json");
+    const start = launch.args.indexOf("--mode");
+    expect(launch.args.slice(start, start + 3)).toEqual(["--mode", "plan", "--sandbox"]);
     expect(launch.promptFlag).toBeUndefined();
     expect(launch.args).not.toContain("--print");
     expect(launch.args).toContain("--input-format");
@@ -310,5 +315,37 @@ test("after a JSON round trip, project batches require the matching identity and
     expect(next.args).toEqual(first.args);
     expect(next.args.join(" ")).not.toContain("file-40");
     expect(next.args.join(" ")).not.toContain(workspaceId);
+  }
+});
+
+test("public prompts must fit a single argument in UTF-8, including when restored from a saved handoff", async () => {
+  const boundary = `${"青".repeat(21845)}x`;
+  expect(Buffer.byteLength(boundary)).toBe(65536);
+  for (const prepare of projectHandlers()) {
+    const request = { ...project, workerContext: "synthetic", intent: "read-only" };
+    const saved = (await prepare({ ...request, instructions: boundary })) as ReturnType<
+      typeof preparedWorker
+    >;
+    expect(buildAgyInput(saved, publicChannel).args.at(-1) === boundary).toBe(true);
+    for (const prompt of [boundary.concat("y"), "z".repeat(1048576)]) {
+      const outcome = await prepare({ ...request, instructions: prompt }).then(
+        () => "prepared",
+        (error: unknown) => (error instanceof Error ? error.message : "unexpected error")
+      );
+      expect(outcome).toContain("65536 UTF-8 bytes");
+      const { taskId, sessionId, handoff } = saved;
+      const { target, parentClient } = handoff;
+      const prepared = prepareIdentity({
+        taskId,
+        sessionId,
+        parentClient,
+        target,
+        prompt,
+        readOnly: true,
+      });
+      expect(() =>
+        buildAgyInput({ ...saved, prompt, handoff: { ...handoff, prepared } }, publicChannel)
+      ).toThrow(/65536/);
+    }
   }
 });
