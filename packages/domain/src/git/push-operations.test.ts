@@ -365,6 +365,59 @@ describe("pushImpl", () => {
     expect(pushCall?.command).toBe(`git -C '/tmp/work' push 'origin' 'task/mt-994'`);
   });
 
+  describe("guarded workspace publication", () => {
+    const branch = "task/mt-6491";
+    const destinationTip = "a".repeat(40);
+    const outgoingCommit = "b".repeat(40);
+    const guardedUpdate = { branch, destinationTip, outgoingCommit };
+    const options = { repoPath: WORKDIR, guardedUpdate };
+    const ancestry = /merge-base --is-ancestor/;
+    const responses: HandlerEntry[] = [
+      [CMD_REV_PARSE_BRANCH, { stdout: branch }],
+      [CMD_REMOTE, { stdout: "origin\n" }],
+      [CMD_REV_PARSE_HEAD, { stdout: outgoingCommit }],
+    ];
+
+    test("does not allow an unconditional force flag to override the checked tip", async () => {
+      const { deps, calls } = makeDeps([...responses, [RX_PUSH, { stdout: "" }]]);
+
+      await expect(pushImpl({ ...options, force: true }, deps)).rejects.toThrow(/force/i);
+
+      expect(calls.some(({ command }) => RX_PUSH.test(command))).toBe(false);
+    });
+
+    test("does not publish a branch that changed after the deletion check", async () => {
+      const { deps, calls } = makeDeps([
+        [CMD_REV_PARSE_BRANCH, { stdout: "another" }],
+        ...responses,
+        [RX_PUSH, { stdout: "" }],
+      ]);
+
+      await expect(pushImpl(options, deps)).rejects.toThrow(/branch changed/i);
+
+      expect(calls.some(({ command }) => RX_PUSH.test(command))).toBe(false);
+    });
+
+    test("claims and publishes exactly the checked commit and destination", async () => {
+      const { deps, calls, claims } = makeDeps([
+        ...responses,
+        [ancestry, { stdout: "" }],
+        [RX_PUSH, { stdout: "" }],
+      ]);
+
+      const result = await pushWithConfirmation(options, deps);
+
+      expect(result.pushed).toBe(true);
+      expect(claims).toEqual([`claimed ${branch} ${outgoingCommit}`, "released"]);
+      const command = calls.find((call) => RX_PUSH.test(call.command))?.command;
+      expect(command).toContain(`--force-with-lease=refs/heads/${branch}:${destinationTip}`);
+      expect(command).toContain(`${outgoingCommit}:refs/heads/${branch}`);
+      expect(calls.find((call) => ancestry.test(call.command))?.command).toContain(
+        `'${destinationTip}' '${outgoingCommit}'`
+      );
+    });
+  });
+
   test("appends --force when options.force is true", async () => {
     const { deps, calls } = makeDeps([
       [CMD_REV_PARSE_BRANCH, { stdout: "task/mt-994\n" }],
@@ -505,6 +558,18 @@ describe("verifyRemoteRefAdvanced", () => {
     const { deps } = makeDeps([[RX_LS_REMOTE, { stdout: `${SHA_B}\trefs/heads/task/mt-3177\n` }]]);
 
     const result = await verifyRemoteRefAdvanced(WORKDIR, "task/mt-3177", SHA_A, deps);
+
+    expect(result).toEqual({ confirmed: false, remoteSha: SHA_B });
+  });
+
+  test("never confirms a different ref with the requested suffix after a push timeout", async () => {
+    const branch = "topic";
+    const ref = `refs/heads/${branch}`;
+    const { deps } = makeDeps([
+      [RX_LS_REMOTE, { stdout: `${SHA_A}\trefs/heads/nested/${ref}\n${SHA_B}\t${ref}\n` }],
+    ]);
+
+    const result = await verifyRemoteRefAdvanced(WORKDIR, branch, SHA_A, deps);
 
     expect(result).toEqual({ confirmed: false, remoteSha: SHA_B });
   });

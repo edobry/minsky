@@ -330,7 +330,8 @@ export const sessionUpdateCommandParams = {
   repo: commonSessionParams.repo,
   branch: {
     schema: z.string(),
-    description: "Branch to update from",
+    description:
+      "Base branch. Even preview and --no-push need a standard origin fetch mapping without exclusions unless --force selects the local base. Updates that can push require one matching fetch and push URL and no custom push mapping.",
     required: false,
   },
   noStash: commonSessionParams.noStash,
@@ -607,7 +608,8 @@ export const sessionPrCreateCommandParams = {
     description:
       "Override the push-phase wall-clock bound in milliseconds for the session update this " +
       "command performs before opening the PR. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. Raise it when pushes from " +
-      "this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480).",
+      "this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480). " +
+      "The update requires a standard origin fetch mapping without exclusions, one matching fetch and push URL and no custom push mapping.",
     required: false,
   },
 };
