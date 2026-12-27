@@ -43,6 +43,31 @@ export const meterOf = (
 export const unitOf = (o: Pick<MeasuredOutcome, "provider" | "subscription" | "workUnit">) =>
   JSON.stringify([o.provider, o.subscription, o.workUnit]);
 
+function openingKey(outcome: MeasuredOutcome) {
+  return JSON.stringify([meterOf(outcome), outcome.workUnit, outcome.outcomeId, outcome.before]);
+}
+
+/** Freeze the split on each opening's first result. Keep ties for duplicate screening. */
+export function initialDemandCohort(rows: readonly unknown[], now: number) {
+  const first = new Map<string, number>();
+  const closes = rows.map((row) => {
+    const outcome = bracket.safeParse(row).data?.outcome;
+    if (!outcome) return null;
+    const key = openingKey(outcome);
+    const at = Math.max(outcome.endedAt, outcome.after.observedAt);
+    first.set(key, Math.min(first.get(key) ?? Infinity, at));
+    return { key, at };
+  });
+  let revisedAt = Infinity;
+  const initial = rows.filter((_, index) => {
+    const close = closes[index];
+    if (!close || close.at === first.get(close.key)) return true;
+    revisedAt = Math.min(revisedAt, close.at);
+    return false;
+  });
+  return revisedAt > now ? null : { revisedAt, eligible: screenDemandMeter(initial, now).eligible };
+}
+
 function indexBrackets(rows: readonly unknown[], now: number, reject: Reject) {
   const meters = new Map<string, MeasuredOutcome[]>();
   const records = new Map<string, { outcome: MeasuredOutcome; evidence?: Evidence }>();
@@ -69,7 +94,7 @@ function indexBrackets(rows: readonly unknown[], now: number, reject: Reject) {
     // A second copy with a later result only repeats the opening we already saw.
     // Leave independent openings on the meter without indexing their future metadata.
     const meter = meterOf(outcome);
-    const key = JSON.stringify([meter, outcome.workUnit, outcome.outcomeId, outcome.before]);
+    const key = openingKey(outcome);
     if (outcome.after.observedAt > now || outcome.endedAt > now) {
       pending.set(key, { meter, at: outcome.before.observedAt });
       reject("future");

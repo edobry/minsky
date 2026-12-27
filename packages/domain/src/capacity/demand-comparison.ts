@@ -8,7 +8,14 @@ import {
   type DemandQuery,
   type MeasuredOutcome,
 } from "./demand-estimate";
-import { contiguousTraining, meterOf, unitOf, type DemandSnapshot } from "./demand-meter";
+import {
+  contiguousTraining,
+  initialDemandCohort,
+  meterOf,
+  screenDemandMeter,
+  unitOf,
+  type DemandSnapshot,
+} from "./demand-meter";
 import { weighMessage, type Tokens } from "./transcript-usage";
 import { PRICE_READ_ON, priceFor } from "./transcript-usage-prices";
 
@@ -254,6 +261,34 @@ function paired(model: Scores, comparator: Scores) {
   };
 }
 
+/** Share one holdout and decision-time history between ranking and forecast scoring. */
+export function prepareDemandComparison(
+  rows: readonly MeasuredOutcome[],
+  rawEvidence?: readonly unknown[],
+  snapshots: readonly DemandSnapshot[] = [],
+  now = Number.MAX_SAFE_INTEGER
+) {
+  const initial = rawEvidence && initialDemandCohort(rawEvidence, now);
+  const cohort = initial?.eligible ?? rows;
+  const split = splitDemandEvidence(cohort);
+  const valid = new Set(uniqueMeasurements(cohort));
+  const candidates = split.train.filter((row) => valid.has(row));
+  const confirmed = new Set(rows.map(outcomeId));
+  const retained = (row: MeasuredOutcome) => confirmed.has(row.outcomeId);
+
+  function historyAt(at: number) {
+    if (!rawEvidence) return candidates;
+    // Both the observed close and the work end must predate the decision.
+    let prior = candidates;
+    if (initial && initial.revisedAt < at) {
+      const known = new Set(screenDemandMeter(rawEvidence, at - 1).eligible.map(outcomeId));
+      prior = candidates.filter((r) => known.has(r.outcomeId));
+    }
+    return contiguousTraining(rawEvidence, prior, at, snapshots);
+  }
+  return { cohort, split, valid, retained, historyAt };
+}
+
 /**
  * Error is absolute error in percentage points of the individual allowance. Fit and
  * shortfall use the conservative high end where available. An observed full meter
@@ -265,11 +300,20 @@ export function compareDemandForecasts(
   rawEvidence?: readonly unknown[],
   snapshots: readonly DemandSnapshot[] = []
 ) {
-  const split = splitDemandEvidence(rows);
-  const valid = new Set(uniqueMeasurements(rows));
-  const train = split.train.filter((r) => valid.has(r));
+  return scoreDemandForecasts(prepareDemandComparison(rows, rawEvidence, snapshots), inputs);
+}
+
+export function scoreDemandForecasts(
+  comparison: ReturnType<typeof prepareDemandComparison>,
+  inputs: readonly DemandForecastInput[]
+) {
+  const { cohort, split, valid, retained, historyAt } = comparison;
+  // A dispute can remove a final measurement, never promote another job into its place.
+  const targets = split.test.filter(retained);
+  const train = split.train.filter(retained);
+  const eligible = cohort.filter(retained).length;
   const decisions = uniqueIndex(inputs, outcomeId);
-  for (const row of rows) {
+  for (const row of cohort) {
     const original = decisions.get(row.outcomeId);
     if (
       !valid.has(row) ||
@@ -293,17 +337,13 @@ export function compareDemandForecasts(
   let heldOutReceipts = 0;
   let prospectivePlans = 0;
 
-  for (const row of split.test) {
+  for (const row of targets) {
     const original = decisions.get(row.outcomeId);
     if (!original) continue;
     const { decisionAt, tokenPlan, tokenReceipt } = original;
 
     const meter = meterOf(row);
-    const prior =
-      rawEvidence === undefined
-        ? train
-        : contiguousTraining(rawEvidence, train, decisionAt, snapshots);
-    const history = prior.filter(
+    const history = historyAt(decisionAt).filter(
       (t) =>
         t.after.observedAt < decisionAt &&
         t.after.planEpoch === row.before.planEpoch &&
@@ -328,16 +368,16 @@ export function compareDemandForecasts(
     record(tokenWeighted, row, tokenForecast(comparable, decisions, plan, cutoff));
   }
 
-  const test = split.test.length;
+  const test = targets.length;
   const matched = paired(model, coarse);
   return {
     kind: matched.pairedSamples ? ("evaluated" as const) : ("insufficient-data" as const),
     winner: null,
-    eligible: rows.length,
-    train: train.length,
+    eligible,
+    train: train.filter((r) => valid.has(r)).length,
     test,
-    embargoed: split.embargoed,
-    independentIntervals: intervals(split.test.filter((r) => valid.has(r))),
+    embargoed: eligible - train.length - test,
+    independentIntervals: intervals(targets.filter((r) => valid.has(r))),
     methods: {
       model: summarize(model, test),
       baseline: summarize(coarse, test),

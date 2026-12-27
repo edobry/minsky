@@ -1,17 +1,11 @@
 /** Offline comparison. Only counts and errors leave this boundary. */
 import {
-  compareDemandForecasts,
-  splitDemandEvidence,
+  prepareDemandComparison,
+  scoreDemandForecasts,
   type DemandForecastInput,
 } from "./demand-comparison";
 import type { MeasuredOutcome } from "./demand-estimate";
-import {
-  contiguousTraining,
-  meterOf,
-  screenDemandMeter,
-  unitOf,
-  type DemandSnapshot,
-} from "./demand-meter";
+import { meterOf, screenDemandMeter, unitOf, type DemandSnapshot } from "./demand-meter";
 import { originalRequest, replayFile, type RecordedDecision } from "./demand-records";
 import { replayDemandChoice } from "./demand-replay";
 import type { Decision, RankedOption } from "./recommendation";
@@ -110,10 +104,13 @@ export function demandReport(raw: unknown) {
   if (!parsed.success) return { kind: "rejected" as const, reason: "invalid-aggregates" as const };
   const { now, rows, decisions } = parsed.data;
   const { eligible, ...meter } = screenDemandMeter(rows, now);
-  const { train, test } = splitDemandEvidence(eligible);
-  const targets = new Set(test);
+  const available = decisions.filter((d) => d.at <= now);
+  const requests = available.map((d) => ({ d, request: originalRequest(d) }));
+  const snapshots = requests.flatMap(({ d, request }) => (request ? decisionReadings(d) : []));
+  const comparison = prepareDemandComparison(eligible, rows, snapshots, now);
+  const targets = new Set(comparison.split.test);
   const byUnit = new Map<string, MeasuredOutcome[]>();
-  for (const r of eligible) {
+  for (const r of comparison.cohort) {
     const group = byUnit.get(unitOf(r)) ?? [];
     group.push(r);
     byUnit.set(unitOf(r), group);
@@ -121,7 +118,7 @@ export function demandReport(raw: unknown) {
   // The decision population exists independently of meter coverage. Where we can
   // split the evidence, keep the test-period ranking separate from that population.
   const cohort = { replayed: 0, measured: 0, waits: 0, unknown: 0 };
-  const first = test[0]?.before.observedAt;
+  const first = comparison.split.test[0]?.before.observedAt;
   const inputs: DemandForecastInput[] = [];
   const choices = {
     provided: decisions.length,
@@ -147,12 +144,9 @@ export function demandReport(raw: unknown) {
     exhausted: 0,
     counterfactual: "unknown" as const,
   };
-  const available = decisions.filter((d) => d.at <= now);
   choices.invalid = decisions.length - available.length;
   const ids = counts(available.map((d) => d.id));
   const units = counts(available.map(chosenUnit).filter((k): k is string => k !== null));
-  const requests = available.map((d) => ({ d, request: originalRequest(d) }));
-  const snapshots = requests.flatMap(({ d, request }) => (request ? decisionReadings(d) : []));
   for (const { d, request } of requests) {
     const o = d.observed;
     const unit = chosenUnit(d);
@@ -168,15 +162,16 @@ export function demandReport(raw: unknown) {
         ])
       ).values(),
     ];
-    const prior = contiguousTraining(rows, train, d.at, snapshots);
+    const prior = comparison.historyAt(d.at);
     const replay = replayDemandChoice(request, prior, d.workload, bindings);
     const { current, alternative } = replay;
     if (current.kind !== "recommendation" || alternative.kind !== "recommendation") {
       choices.invalid++;
       continue;
     }
-    const measured = unit !== null ? (byUnit.get(unit) ?? []).filter((r) => matched(d, r)) : [];
-    for (const r of measured) inputs.push(forecast(d, r, now));
+    const original = unit !== null ? (byUnit.get(unit) ?? []).filter((r) => matched(d, r)) : [];
+    for (const r of original) inputs.push(forecast(d, r, now));
+    const measured = original.filter(comparison.retained);
     const wasTest = measured.some((r) => targets.has(r));
     cohort.replayed++;
     if (o.kind === "wait") cohort.waits++;
@@ -219,6 +214,6 @@ export function demandReport(raw: unknown) {
     cohort,
     choices,
     observed,
-    forecasts: compareDemandForecasts(eligible, inputs, rows, snapshots),
+    forecasts: scoreDemandForecasts(comparison, inputs),
   };
 }

@@ -130,6 +130,80 @@ describe("offline demand report", () => {
     expect(result.forecasts.methods.model.answered).toBe(3);
   });
 
+  test("a disputed later close cannot remove an earlier ranking or move the holdout", () => {
+    const data = exampleDemandReplay();
+    const training = data.rows[FIRST_HELD_OUT - 2];
+    if (!training) throw new Error("missing training row");
+    const { outcome } = training;
+    // The conflicting close spans the test jobs, so their measurements can no longer
+    // be scored. All three ranking decisions predate the dispute.
+    const late = {
+      ...training,
+      outcome: { ...outcome, after: { ...outcome.after, observedAt: data.now - MINUTE } },
+    };
+
+    const result = demandReport({ ...data, rows: [late, ...data.rows] });
+
+    if (result.kind !== "reported") throw new Error("missing report");
+    expect(result.meter.rejected["conflicting-duplicate"]).toBe(2);
+    expect(result.choices).toMatchObject({ replayed: 3, estimated: 3, abstained: 0 });
+    expect(result.observed).toMatchObject({ ran: 0, unknown: 3 });
+    expect(result.forecasts.test).toBe(0);
+  });
+
+  test("a disputed second allowance only affects forecasts made after the dispute", () => {
+    const data = exampleDemandReplay();
+    const training = data.rows[FIRST_HELD_OUT - 2];
+    const first = data.decisions[FIRST_HELD_OUT];
+    if (!training || !first) throw new Error("missing replay rows");
+    const outcome = { ...training.outcome, outcomeId: "second-meter", scope: "other" };
+    const second = { ...training, outcome };
+    // The second meter disputes the end of the third Sonnet job after the first
+    // Sonnet forecast. Only its later forecast should lose that job and its receipt.
+    function run(endedAt: number) {
+      const disputed = {
+        ...second,
+        outcome: { ...outcome, endedAt, after: { ...outcome.after, observedAt: endedAt } },
+      };
+      const result = demandReport({ ...data, rows: [...data.rows, second, disputed] });
+      if (result.kind !== "reported") throw new Error("missing report");
+      return result;
+    }
+
+    const result = run(first.at + MINUTE);
+
+    expect(result.meter.eligible).toBe(9);
+    expect(result.choices).toMatchObject({ replayed: 4, estimated: 4, abstained: 1 });
+    expect(result.forecasts).toMatchObject({
+      eligible: 9,
+      train: 5,
+      test: 4,
+      embargoed: 0,
+      methods: {
+        model: { answered: 3, abstained: 1 },
+        baseline: { answered: 3, abstained: 1 },
+        tokenWeighted: { answered: 3, abstained: 1 },
+      },
+    });
+    // Only evidence strictly before the forecast counts.
+    expect(run(first.at).forecasts.methods).toEqual(result.forecasts.methods);
+    expect(run(first.at - 1).forecasts.methods.model.answered).toBe(2);
+  });
+
+  test("an earlier held-out job cannot supply missing support to a later prediction", () => {
+    const data = exampleDemandReplay();
+    const rows = data.rows.map((row, i) =>
+      i === 1 ? { ...row, outcome: { ...row.outcome, size: "s" } } : row
+    );
+
+    const result = demandReport({ ...data, rows });
+
+    if (result.kind !== "reported") throw new Error("missing report");
+    expect(result.choices).toMatchObject({ estimated: 1, abstained: 2 });
+    expect(result.forecasts.methods.model).toMatchObject({ answered: 1, abstained: 2 });
+    expect(result.forecasts.methods.tokenWeighted).toMatchObject({ answered: 1, abstained: 2 });
+  });
+
   test("distinguishes the decision made from the alternatives that could have been taken", () => {
     const example = exampleDemandReplay();
     const report = demandReport(example);
