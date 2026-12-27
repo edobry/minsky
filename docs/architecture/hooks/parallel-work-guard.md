@@ -333,6 +333,33 @@ mapped to `persistence.postgres.connectTimeout`, an operator-set parent-env valu
 CLI fails in ~2.5s with a clearly attributed `CONNECT_TIMEOUT` error that the GUARD DEGRADED
 stderr line reports verbatim. Same fail-open outcome, minus the hang and the vague signature.
 
+#### What a skipped check looks like
+
+On a failed or degraded standalone probe, the hook keeps the immediate reminder and the
+guard-health event. When the client can link the skip to the same successful `tasks_create`,
+the result also carries `duplicateCheck: "skipped"` and a warning in `message`. Search for an
+existing task before relying on that result. The warning describes this call only. It does
+not change the saved task, grant permission or run another search.
+
+The pre-tool guard writes a short-lived record only for a skipped check. The lookup key
+binds the client, conversation, invocation and arguments. The record holds just the write
+time and expires after the same ten minutes as connector call records. Only the reader
+that removes it can add a warning. Neither client searches the health log for a match.
+
+Claude Code's separate `duplicate-check-result` hook can replace the returned MCP content in
+[PostToolUse](https://code.claude.com/docs/en/hooks) without changing the request.
+[Codex 0.179.0](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/tools/registry.rs#L1271-L1280)
+passes the same [hook identifiers](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/hook_runtime.rs#L247-L261)
+to MCP as [sessionId](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/mcp_tool_call.rs#L705-L710)
+and [callId](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/mcp_tool_call.rs#L1530-L1542)
+in request metadata. The server matches those exact fields. It ignores thread and item IDs
+for this purpose. Client-supplied metadata can only select a warning. It never establishes
+identity or grants access. Neither harness requires an input rewrite or a permission
+decision. An older server still receives the original arguments.
+Missing call identifiers, an unavailable handoff, an older client or a result the hook
+cannot recognize can leave only the original reminder. A completed probe adds no skip
+warning. The absence of the field alone cannot prove that a check ran.
+
 **No override mechanism.** This check is advisory-only and never blocks, so there is nothing to
 bypass — unlike the duplicate-child matcher's `MINSKY_FORCE_DUPLICATE_OK`/grant-file channel.
 

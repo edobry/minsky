@@ -32,7 +32,8 @@ import {
 } from "./second-review";
 import { SECOND_REVIEW_EVENT, runSecondReview, type SecondReviewPass } from "./second-review-run";
 import type { ReviewRunContext } from "./review-finalize";
-import { updateStatusCommentIfPresent } from "./status-comment";
+import { buildErrorBody, updateStatusCommentIfPresent } from "./status-comment";
+import { OpenAIStreamError } from "./subscription-limit-error";
 import { detectMissingReview, retriggerViaRunReview } from "./sweeper";
 import { TimeoutError } from "./with-timeout";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
@@ -423,6 +424,27 @@ describe("runReview: the structured path, which the deployed reviewer takes", ()
 
     expect(recorded.prompts).toHaveLength(1);
     expect(only(recorded.reviews).body).not.toContain(SECOND_REVIEW_WORDS);
+  });
+
+  test("an overloaded second review fails publicly without posting the first approval", async () => {
+    const marker = "synthetic-private-provider-detail";
+    const { recorded, run } = scenario({
+      model: [APPROVING_CALLS, new OpenAIStreamError("server_is_overloaded", marker)],
+    });
+
+    const { result } = await run(SUBSCRIPTION);
+
+    expect(recorded.prompts).toHaveLength(2);
+    expect(recorded.reviews).toEqual([]);
+    expect(recorded.notices).toEqual([]);
+    expect(result.status).toBe("error");
+    expect(result.failedReview?.errorClass).toBe("review_error");
+    expect(only(recorded.notes)).toContain(NOT_APPROVED);
+    expect(only(recorded.checks)).toBe(result.reason);
+    for (const text of [only(recorded.notes), result.reason, buildErrorBody(result)]) {
+      expect(text).toContain("OpenAI was overloaded");
+      expect(text).not.toContain(marker);
+    }
   });
 
   test("a second review that fails leaves the pull request without approval and says why", async () => {

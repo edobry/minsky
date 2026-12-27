@@ -12,20 +12,17 @@
  * A cockpit request is neither the CLI nor stdio MCP, so it never impersonates
  * either: this route is its own, narrower, access decision.
  *
- * ## Local version probe and optional visit check
+ * ## Local version evidence and optional visit check
  *
- * Assessing Claude needs the installed Claude Code version, which
- * `readClaudeVersion()` (adapters/shared/commands/capacity.ts) reads by
- * running `claude --version`: a fixed argv with no shell, killed at its 2 s
- * deadline, at most 256 bytes of stdout. Ordinary polls stay local. On an explicit
- * owner visit, an eligible old reading can request the enrolled check through
- * refresh-claude-usage.ts --request. No program or arguments come from the browser.
- * The page re-reads while visible, so a successful version is reused while the
- * executable's identity is unchanged (`conductor-claude-version.ts`); a path or
- * stamp that cannot be read yields no version rather than a remembered one.
- * It does require `claude` on the PATH of the daemon process; when it is absent
- * or fails, the version is unknown. The deployed daemon's PATH must be
- * checked on that machine; nothing in this repository can establish it.
+ * An Ops record can verify the installed Claude version for a single read.
+ * Otherwise Cockpit runs `claude --version` with fixed arguments, no shell,
+ * a 2 s deadline and at most 256 bytes of stdout. It reuses successful command
+ * results while the executable is unchanged. The daemon still needs `claude`
+ * on its PATH. An unavailable executable leaves the version unknown.
+ *
+ * Ordinary polls stay local. On an explicit owner visit, an eligible old reading
+ * can request the enrolled check through `refresh-claude-usage.ts --request`.
+ * The browser supplies neither the program nor its arguments.
  *
  * ## Who may call it (decided before any collection)
  *
@@ -98,7 +95,11 @@ import {
   type ResetOfferReport,
 } from "@minsky/domain/capacity/reset-offer-reading";
 import { readMarkerOutcome } from "../commands/ops/conductor-marker";
-import { readClaudeVersion, refreshPolicyOf } from "../adapters/shared/commands/capacity";
+import {
+  probeClaudeVersion,
+  readVerifiedClaudeVersion,
+  refreshPolicyOf,
+} from "../adapters/shared/commands/capacity";
 import { log } from "../utils/logger";
 import {
   createVisitRefresh,
@@ -500,7 +501,8 @@ export interface ConductorClaudeReadingDeps extends ConductorAccessContext {
 const cachedClaudeVersion = createCachedVersionReader({
   locate: locateClaudeExecutable,
   identify: claudeExecutableStamp,
-  readVersion: () => readClaudeVersion(),
+  readVerified: readVerifiedClaudeVersion,
+  readVersion: () => probeClaudeVersion(),
 });
 
 /** Fixed inputs; no request field reaches the assessment. */

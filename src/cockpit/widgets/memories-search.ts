@@ -1,14 +1,11 @@
 import type { WidgetModule, WidgetContext, WidgetData } from "../types";
 import { getSharedMemoryService } from "./shared-memory-service";
 import { describeWidgetDegradedReason } from "../db-providers";
-import type { MemorySearchResult } from "@minsky/domain/memory/types";
+import type { MemorySearchResponse } from "@minsky/domain/memory/types";
 import type { MemoryServiceSurface } from "@minsky/domain/memory/memory-service";
 import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
 
-export interface MemoriesSearchPayload {
-  results: MemorySearchResult[];
-  backend: "embeddings" | "lexical" | "none";
-  degraded: boolean;
+export interface MemoriesSearchPayload extends MemorySearchResponse {
   query: string;
 }
 
@@ -66,12 +63,7 @@ export function createMemoriesSearchWidget(
           filter: { projectScope },
         });
 
-        const payload: MemoriesSearchPayload = {
-          results: response.results,
-          backend: response.backend,
-          degraded: response.degraded,
-          query: searchQuery,
-        };
+        const payload: MemoriesSearchPayload = { ...response, query: searchQuery };
 
         return { state: "ok", payload };
       } catch (err) {

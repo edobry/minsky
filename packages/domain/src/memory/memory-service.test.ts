@@ -217,6 +217,79 @@ function makeService(db: MemoryServiceDb): MemoryService {
 // Tests
 // ---------------------------------------------------------------------------
 
+describe("MemoryService embedding failures", () => {
+  it("distinguishes unsupported stores and invalid query vectors from no matches", async () => {
+    const db = createFakeMemoryDb().db;
+    const unsupported = new MemoryService({
+      db,
+      vectorStorage: {
+        search: async () => [],
+        store: async () => {},
+        delete: async () => {},
+      },
+      embeddingService: {
+        ...mockEmbeddingService,
+        generateEmbedding: async () => [1, 0, 0, 0],
+      },
+    });
+    const invalid = new MemoryService({
+      db,
+      vectorStorage: new MemoryVectorStorage(4),
+      embeddingService: {
+        ...mockEmbeddingService,
+        generateEmbedding: async () => [0, 0, 0, 0],
+      },
+    });
+
+    expect(await unsupported.search("sample")).toMatchObject({
+      degraded: true,
+      issue: "unsupported",
+    });
+    expect(await invalid.search("sample")).toMatchObject({
+      degraded: true,
+      issue: "embedding-unavailable",
+    });
+  });
+
+  // mt#6637: a provider can echo the request text in an error, including its cause.
+  it("reports search and indexing failures without forwarding provider data", async () => {
+    const warnings: unknown[][] = [];
+    const providerDetail = "sensitive provider detail";
+    const query = "private prompt";
+    const content = "private memory";
+    const service = new MemoryService({
+      db: createFakeMemoryDb().db,
+      vectorStorage: new MemoryVectorStorage(4),
+      embeddingService: {
+        ...mockEmbeddingService,
+        async generateEmbedding(input: string): Promise<number[]> {
+          throw new Error(providerDetail, { cause: new Error(input) });
+        },
+      },
+      embeddingWarnings: { warn: (...args: unknown[]) => warnings.push(args) },
+    });
+
+    const response = await service.search(query);
+    const created = await service.create(makeInput({ content }));
+
+    // A provider failure now carries a typed cause as well as the legacy degraded flag.
+    expect(response).toEqual({
+      results: [],
+      backend: "none",
+      degraded: true,
+      issue: "embedding-unavailable",
+    });
+    expect(created.content).toBe(content);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]?.[1]).toEqual({ operation: "memory-search" });
+    expect(warnings[1]?.[1]).toEqual({ operation: "memory-index", id: created.id });
+    const emitted = Bun.inspect(warnings);
+    expect(emitted).not.toContain(providerDetail);
+    expect(emitted).not.toContain(query);
+    expect(emitted).not.toContain(content);
+  });
+});
+
 describe("MemoryService — mem#N short id minting (mt#2966)", () => {
   it("mints mem#1 then mem#2 on sequential creates against the real minting path", async () => {
     const { db } = createFakeMemoryDb();

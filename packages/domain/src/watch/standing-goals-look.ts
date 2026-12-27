@@ -11,6 +11,8 @@
  */
 
 import { getLoggableErrorSummary } from "../errors/index";
+import type { GoalSignal } from "./standing-goals-delivery";
+import { noticeRecipient, noticeState } from "./standing-goals-notice";
 import type { Reading } from "./stalled-chats";
 import {
   DEFAULT_STANDING_GOALS_CONFIG,
@@ -21,10 +23,12 @@ import {
 import {
   DEFAULT_SPEAK_CONFIG,
   planSpeak,
+  lastTold,
   when,
   type GoalMessage,
   type ListLine,
   type MessagesSwitch,
+  type QuestionGoal,
   type SpeakConfig,
   type ToldRecord,
 } from "./standing-goals-speak";
@@ -47,6 +51,9 @@ export interface MarkChange {
 /** Kept in a file beside the looks of the hourly watch. Lost, it only loses these notes. */
 export interface LookMemory {
   lastLookMs: number;
+  /** Fast negative check for tool hooks. The database and current owner remain authoritative. */
+  signals?: GoalSignal[];
+  validUntilMs?: number;
   /** The main goal of each chat at the last look that could read them. */
   marks: Record<string, string>;
   gaps: Array<{ fromMs: number; toMs: number }>;
@@ -180,6 +187,8 @@ export interface LookOptions {
 
 export interface LookOutcome {
   list: StandingGoalsList;
+  /** Includes moving goals with no line. Keep this out of the public list. */
+  questionGoals: QuestionGoal[];
   /** Messages written by this look. */
   sent: GoalMessage[];
   /** With `dryRun`: the messages it would have written. */
@@ -267,6 +276,31 @@ export async function lookAtStandingGoals(
     nowMs,
     speak
   );
+  if (look.state === "looked" && told.ok && messages.state === "on") {
+    memory.validUntilMs = nowMs + GAP_INTERVALS * speak.intervalMs;
+    memory.signals = look.goals.flatMap(({ goal }) => {
+      const recipient = noticeRecipient(goal);
+      if (!recipient || !goal.conversationId || goal.unreadable) return [];
+      const previous = lastTold(told.value, goal.id, recipient);
+      const sentNow = sent.find((message) => message.goalId === goal.id);
+      const key = sentNow?.key ?? previous?.key;
+      if (!key) return [];
+      if (
+        !sentNow &&
+        (!previous || previous.paused || noticeState(goal, previous, nowMs).kind !== "pending")
+      )
+        return [];
+      return [
+        {
+          goalId: goal.id,
+          chat: goal.chat,
+          conversationId: goal.conversationId,
+          app: goal.owner?.app ?? "claude",
+          key,
+        },
+      ];
+    });
+  }
   notes.push(...notesOf(memory, nowMs));
   if (!before.ok)
     notes.push({
@@ -283,5 +317,13 @@ export async function lookAtStandingGoals(
         text: `This look could not be recorded (${saved.reason}), so the next one may report a pause that was none.`,
       });
   }
-  return { list, sent, wouldSend };
+  const questionGoals =
+    look.state === "looked" && told.ok
+      ? look.goals.flatMap(({ goal, verdict }) =>
+          verdict.state === "could-not-look"
+            ? []
+            : [{ id: goal.id, title: goal.title, chat: goal.chat }]
+        )
+      : [];
+  return { list, questionGoals, sent, wouldSend };
 }

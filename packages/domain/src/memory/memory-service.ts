@@ -227,7 +227,7 @@ import { log } from "@minsky/shared/logger";
 import { UUID_RE } from "@minsky/shared/constants";
 import { isAllProjects } from "../project/scope";
 import { MEMORY_SCOPES, DEFAULT_COLD_DAYS } from "./types";
-import { l2DistanceToSimilarity, similarityToL2Distance } from "./similarity-score";
+import { searchEligibleMemories, unavailable } from "./semantic-search";
 import { nextShortId, formatShortId, parseShortId } from "../utils/short-id";
 import type {
   MemoryRecord,
@@ -239,6 +239,7 @@ import type {
   MemorySearchOptions,
   MemorySearchResponse,
   MemorySearchResult,
+  MemorySimilarOptions,
   MemoryType,
 } from "./types";
 
@@ -329,17 +330,9 @@ export interface MemoryServiceSurface {
   create(input: MemoryCreateInput): Promise<MemoryRecord>;
   update(id: string, input: MemoryUpdateInput): Promise<MemoryRecord | null>;
   delete(id: string): Promise<void>;
-  similar(
-    id: string,
-    opts?: Pick<MemorySearchOptions, "limit" | "threshold"> & {
-      /**
-       * Project scope for filtering (ADR-021, mt#2939). When set to a uuid
-       * string, filters results to memories belonging to that project. When
-       * set to ALL_PROJECTS or omitted, returns cross-project neighbors.
-       */
-      projectScope?: import("../project/scope").ProjectScope;
-    }
-  ): Promise<MemorySearchResult[]>;
+  similar(id: string, opts?: MemorySimilarOptions): Promise<MemorySearchResult[]>;
+  /** Array-only implementations remain valid for existing readers. */
+  similarWithStatus?(id: string, opts?: MemorySimilarOptions): Promise<MemorySearchResponse>;
   supersede(
     oldId: string,
     newInput: MemoryCreateInput,
@@ -360,6 +353,8 @@ export interface MemoryServiceDeps {
   db: MemoryServiceDb;
   vectorStorage: VectorStorage;
   embeddingService: EmbeddingService;
+  /** Observe degradation without needing a global logger in a caller or test. */
+  embeddingWarnings?: { warn(message: string, fields: Record<string, unknown>): void };
   /**
    * Batched task-status lookup used to decide whether a memory's own retirement clause has
    * already been met (mt#1709). Given task ids, return a map from id to current status;
@@ -1028,85 +1023,32 @@ export class MemoryService implements MemoryServiceSurface {
   // Search (semantic)
   // -------------------------------------------------------------------------
 
-  /**
-   * Compute a query embedding, then search the vector store.
-   * Returns degraded={true} when the embedding service is unavailable.
-   */
-  async search(query: string, opts?: MemorySearchOptions): Promise<MemorySearchResponse> {
-    let queryVector: number[];
+  async search(query: string, opts: MemorySearchOptions = {}): Promise<MemorySearchResponse> {
+    return this.retrieve(query, opts);
+  }
 
-    try {
-      queryVector = await this.deps.embeddingService.generateEmbedding(query, "memory-search");
-    } catch (err) {
-      log.warn("[memory.search] Embedding service unavailable; returning empty results", { err });
-      return { results: [], backend: "none", degraded: true };
-    }
-
-    const searchResults = await this.deps.vectorStorage.search(queryVector, {
-      limit: opts?.limit ?? 10,
-      // mt#4787: `opts.threshold` is a MINIMUM SIMILARITY; the store applies
-      // its `threshold` as `score <= threshold` against an L2 DISTANCE. The
-      // two are opposite directions, so the value must be converted, not
-      // forwarded.
-      threshold: opts?.threshold === undefined ? undefined : similarityToL2Distance(opts.threshold),
+  private async retrieve(
+    query: string,
+    options: MemorySearchOptions,
+    sourceId?: string
+  ): Promise<MemorySearchResponse> {
+    const conditions = buildListConditions({
+      ...options.filter,
+      excludeSuperseded: options.filter?.excludeSuperseded !== false,
     });
-
-    if (searchResults.length === 0) {
-      return { results: [], backend: "embeddings", degraded: false };
+    const response = await searchEligibleMemories(
+      this.deps,
+      { query, options, predicate: and(...conditions), sourceId },
+      rowToRecord
+    );
+    if (!sourceId) await this.annotateStaleness(response.results);
+    // As before, an indexed source counts as read even when its provider fails.
+    const read = response.results.map((hit) => hit.record.id);
+    if (sourceId && (!response.degraded || response.issue === "embedding-unavailable")) {
+      read.push(sourceId);
     }
-
-    // Fetch the actual memory records for the returned IDs.
-    const ids = searchResults.map((r) => r.id);
-
-    // Build a filter query for the IDs
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const conditions: any[] = [inArray(memoriesTable.id, ids)];
-
-    // Apply optional domain filters post-hoc.
-    if (opts?.filter?.type) {
-      conditions.push(eq(memoriesTable.type, opts.filter.type));
-    }
-    if (opts?.filter?.scope) {
-      conditions.push(eq(memoriesTable.scope, opts.filter.scope));
-    }
-    // projectScope takes precedence over projectId when both are set (ADR-021, mt#2416)
-    if (opts?.filter?.projectScope && !isAllProjects(opts.filter.projectScope)) {
-      conditions.push(scopedToProject(opts.filter.projectScope));
-    } else if (opts?.filter?.projectId) {
-      conditions.push(eq(memoriesTable.projectId, opts.filter.projectId));
-    }
-    if (opts?.filter?.excludeSuperseded) {
-      conditions.push(isNull(memoriesTable.supersededBy));
-    }
-
-    const rows = (await this.deps.db
-      .select()
-      .from(memoriesTable)
-      .where(and(...conditions))) as Record<string, unknown>[];
-
-    // Map rows by ID for O(1) lookup, preserving vector-score ordering.
-    const rowById = new Map(rows.map((r) => [String(r["id"]), r]));
-
-    const results: MemorySearchResult[] = [];
-    for (const sr of searchResults) {
-      const row = rowById.get(sr.id);
-      if (row) {
-        // mt#4787: `sr.score` is the store's L2 DISTANCE. Converting here —
-        // once, at the boundary where the metric is known — is what lets every
-        // display site render it directly. Do not convert per render site, and
-        // do not convert in the shared vector layer: three other consumers
-        // read that layer's score as a distance (mt#4805).
-        results.push({ record: rowToRecord(row), score: l2DistanceToSimilarity(sr.score) });
-      }
-    }
-
-    // Read-time staleness annotation (mt#1709). Mutates only the response, never the row.
-    await this.annotateStaleness(results);
-
-    // Access tracking: bump non-blocking (fire-and-forget).
-    this.bumpAccessCount(results.map((r) => r.record.id));
-
-    return { results, backend: "embeddings", degraded: false };
+    this.bumpAccessCount(read);
+    return response;
   }
 
   /**
@@ -1262,78 +1204,30 @@ export class MemoryService implements MemoryServiceSurface {
   // Similar (find neighbors of an existing memory)
   // -------------------------------------------------------------------------
 
-  async similar(
+  async similar(id: string, opts?: MemorySimilarOptions): Promise<MemorySearchResult[]> {
+    return (await this.similarWithStatus(id, opts)).results;
+  }
+
+  async similarWithStatus(
     id: string,
-    opts?: Pick<MemorySearchOptions, "limit" | "threshold"> & {
-      projectScope?: import("../project/scope").ProjectScope;
-    }
-  ): Promise<MemorySearchResult[]> {
-    // Note: this.get(id) below bumps the source record's access_count via
-    // bumpAccessCount. That is intentional — a similar(id) call counts as an
-    // access of the source as well as the neighbors. If this turns out to be
-    // wrong, revisit the bump semantics at that point.
-    const embeddingMeta = await this.deps.vectorStorage.getMetadata?.(id);
-    if (!embeddingMeta) {
-      return [];
-    }
-
-    // Re-fetch the record's own content to get its vector.
-    const record = await this.get(id);
-    if (!record) return [];
-
-    let vector: number[];
+    options: MemorySimilarOptions = {}
+  ): Promise<MemorySearchResponse> {
+    // Resolve aliases before looking up the vector or excluding the source.
+    let source: MemoryRecord | null;
     try {
-      vector = await this.deps.embeddingService.generateEmbedding(record.content, "memory-similar");
+      source = await this.fetchById(id);
     } catch {
-      return [];
+      (this.deps.embeddingWarnings ?? log).warn("Memory source unavailable", {
+        operation: "memory-similar",
+      });
+      return unavailable("storage-unavailable");
     }
-
-    const searchResults = await this.deps.vectorStorage.search(vector, {
-      limit: (opts?.limit ?? 10) + 1, // +1 to account for self
-      // mt#4787: minimum-similarity in, maximum-distance out. Same conversion
-      // as `search()` — the two methods must agree, since both feed surfaces
-      // that render the result as one number.
-      threshold: opts?.threshold === undefined ? undefined : similarityToL2Distance(opts.threshold),
-    });
-
-    // Exclude self from results.
-    const filtered = searchResults.filter((r) => r.id !== id).slice(0, opts?.limit ?? 10);
-
-    if (filtered.length === 0) return [];
-
-    const ids = filtered.map((r) => r.id);
-
-    // mt#2939: cross-check against the live `memories` table's project scope, the same
-    // way search()/list() already do (ADR-021, mt#2416). A uuid projectScope adds the
-    // shared `scopedToProject` predicate; ALL_PROJECTS (or omitted) adds none — any
-    // candidate whose row falls outside the scope simply isn't in `rows`, so it's
-    // dropped below by rowById.get(sr.id) returning undefined (same "missing row =>
-    // drop" pattern search() already relies on for excludeSuperseded/type/scope filters).
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const conditions: any[] = [inArray(memoriesTable.id, ids)];
-    if (opts?.projectScope && !isAllProjects(opts.projectScope)) {
-      conditions.push(scopedToProject(opts.projectScope));
-    }
-
-    const rows = (await this.deps.db
-      .select()
-      .from(memoriesTable)
-      .where(and(...conditions))) as Record<string, unknown>[];
-
-    const rowById = new Map(rows.map((r) => [String(r["id"]), r]));
-
-    const similarResults = filtered
-      .map((sr) => {
-        const row = rowById.get(sr.id);
-        // mt#4787: L2 distance -> cosine similarity, same boundary as search().
-        return row ? { record: rowToRecord(row), score: l2DistanceToSimilarity(sr.score) } : null;
-      })
-      .filter((r): r is MemorySearchResult => r !== null);
-
-    // Access tracking: bump non-blocking (fire-and-forget).
-    this.bumpAccessCount(similarResults.map((r) => r.record.id));
-
-    return similarResults;
+    if (!source) return unavailable("source-not-found");
+    const filter = {
+      ...options.filter,
+      projectScope: options.projectScope ?? options.filter?.projectScope,
+    };
+    return this.retrieve(source.content, { ...options, filter }, source.id);
   }
 
   // -------------------------------------------------------------------------
@@ -1341,38 +1235,60 @@ export class MemoryService implements MemoryServiceSurface {
   // -------------------------------------------------------------------------
 
   /**
-   * Atomically create a replacement memory and mark the old one as superseded.
-   * The old memory remains in the database but is excluded from
-   * `list({ excludeSuperseded: true })`.
+   * Only the current version can be replaced. Lock it before reading scope and provenance
+   * so a competing replacement cannot split the chain. Old links still resolve by id.
    *
-   * Mints a `mem#N` short id (mt#2966) for the replacement row, computed
-   * within the same transaction (`tx`, not `this.deps.db`) for read/write
-   * consistency. Unlike `create()`, this is a single-attempt mint with no
-   * onConflictDoNothing/retry loop — supersede is a much lower-frequency
-   * path than create, so the same collision-retry ceremony was judged not
-   * worth the added transaction complexity for v1; a genuine collision here
-   * (extremely rare) surfaces as a raw unique-constraint error, matching
-   * pre-mt#2966 behavior for any other constraint violation on this insert.
+   * Short ids use a single mint inside this transaction (mt#2966). A collision with a
+   * different writer rolls back both the replacement and the predecessor update.
    */
   async supersede(
     oldId: string,
     newInput: MemoryCreateInput,
     reason?: string
   ): Promise<{ old: MemoryRecord; replacement: MemoryRecord }> {
-    // Resolve the old id's shape BEFORE opening the transaction (mt#3108).
-    // Unlike update/delete this cannot return a not-found value — the
-    // signature promises a record pair — so a malformed id throws here rather
-    // than inserting the replacement and only then failing the old-row update
-    // on a uuid cast, which would roll back the insert and surface a raw SQL
-    // dump instead of naming the problem.
+    // Reject a malformed id before a uuid cast can expose a raw SQL error (mt#3108).
     const oldWhere = memoryIdWhere(oldId);
     if (!oldWhere) {
       throw new Error(`Invalid memory id "${oldId}": expected a full uuid or a mem#N short id.`);
     }
 
     const { oldRecord, newRecord } = await this.deps.db.transaction(async (tx: MemoryServiceDb) => {
+      // Lock the source before minting an id. Concurrent edits and a second supersede
+      // must observe the same lineage and project as the row we mark obsolete.
+      const [row] = await tx.select().from(memoriesTable).where(oldWhere).for("update");
+      if (!row) {
+        throw new Error(`Memory not found: "${oldId}" — nothing to supersede.`);
+      }
+      const previous = rowToRecord(row);
+      if (previous.supersededBy) {
+        throw new Error(
+          `Memory "${oldId}" is already superseded. Check its lineage for the current version.`
+        );
+      }
+      if (newInput.scope !== undefined && newInput.scope !== previous.scope) {
+        throw new Error("A replacement must keep its predecessor's scope.");
+      }
+      // Never infer a missing project from a caller, including a shared daemon's cwd.
+      const projectId = previous.scope === MEMORY_SCOPES.project ? previous.projectId : null;
+      if (previous.scope === MEMORY_SCOPES.project && !projectId) {
+        throw new Error(`Repair the missing projectId on "${oldId}" before replacing it.`);
+      }
+      if (newInput.projectId != null && newInput.projectId.toLowerCase() !== projectId) {
+        throw new Error("A replacement cannot change the project. Omit projectId to inherit it.");
+      }
+
+      // Explicit null clears attribution. Only absent values inherit it.
+      const {
+        sourceAgentId = previous.sourceAgentId,
+        sourceSessionId = previous.sourceSessionId,
+        confidence = previous.confidence,
+      } = newInput;
+      // Apply the same key removals as update before the replacement becomes visible.
+      const { merge, remove } = planAssociationsUpdate(newInput.associations ?? {});
+      const associations = { ...previous.associations, ...merge };
+      for (const key of remove) delete associations[key];
+
       const shortId = await this.nextMemoryShortId(tx);
-      // Insert new memory inside the transaction.
       const newRows = await tx
         .insert(memoriesTable)
         .values({
@@ -1381,36 +1297,20 @@ export class MemoryService implements MemoryServiceSurface {
           name: newInput.name,
           description: newInput.description,
           content: newInput.content,
-          // mt#2663: same last-line-of-defense default as create() — an
-          // untyped caller passing undefined would otherwise hit the
-          // `memories.scope` NOT NULL constraint at the DB.
-          scope: newInput.scope ?? MEMORY_SCOPES.project,
-          projectId: newInput.projectId ?? null,
-          tags: newInput.tags ?? [],
-          sourceAgentId: newInput.sourceAgentId ?? null,
-          sourceSessionId: newInput.sourceSessionId ?? null,
-          confidence: newInput.confidence ?? null,
+          scope: previous.scope,
+          projectId,
+          tags: newInput.tags ?? previous.tags,
+          sourceAgentId,
+          sourceSessionId,
+          confidence,
+          associations,
           supersededBy: null,
         })
         .returning();
 
       const replacement = rowToRecord(newRows[0] as Record<string, unknown>);
-
-      // Read the old memory's current metadata so we can append rather than overwrite.
-      const oldRowsBefore = await tx.select().from(memoriesTable).where(oldWhere);
-      const oldBefore = oldRowsBefore[0] as Record<string, unknown> | undefined;
-      // Fail loudly and by name when the old memory does not exist. Without
-      // this the missing row surfaces further down as `rowToRecord(undefined)`
-      // reading properties of undefined — an error whose text says nothing
-      // about the actual problem (PR #2348 R1). The transaction rolls back, so
-      // the replacement inserted above is not left behind.
-      if (!oldBefore) {
-        throw new Error(`Memory not found: "${oldId}" — nothing to supersede.`);
-      }
-      const existingMetadata =
-        (oldBefore?.["metadata"] as Record<string, unknown> | null | undefined) ?? {};
       const mergedMetadata = {
-        ...existingMetadata,
+        ...previous.metadata,
         supersession_reason: reason ?? null,
         superseded_at: new Date().toISOString(),
       };
@@ -1559,8 +1459,12 @@ export class MemoryService implements MemoryServiceSurface {
     try {
       const vector = await this.deps.embeddingService.generateEmbedding(content, "memory-index");
       await this.deps.vectorStorage.store(id, vector, { memoryId: id });
-    } catch (err) {
-      log.warn("[memory.create] Embedding failed; record stored without vector", { id, err });
+    } catch {
+      // The provider may echo the memory body. The id identifies the row for repair.
+      (this.deps.embeddingWarnings ?? log).warn(
+        "[memory.create] Embedding failed. Record stored without vector.",
+        { operation: "memory-index", id }
+      );
     }
   }
 }

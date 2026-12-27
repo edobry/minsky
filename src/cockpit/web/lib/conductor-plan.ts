@@ -69,7 +69,7 @@ export const NEEDS_WORDS: Record<NeedsItem, { text: string; link: string }> = {
   },
   "plan-ended": { text: "The plan has ended: choose the next one.", link: "Open the question" },
   "choose-plan": {
-    text: "Choose a plan: tell Conductor what you want this week.",
+    text: "Choose a weekly budget for Claude.",
     link: "Open the question",
   },
 };

@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { DAY_LIMIT } from "@minsky/domain/capacity/claude-refresh";
-import { createVisitRefresh, visitTiming } from "./conductor-claude-refresh";
+import {
+  createVisitRefresh,
+  createVisitRequest,
+  visitTiming,
+  type VisitHost,
+} from "./conductor-claude-refresh";
 import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
 import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
 import { scanClaudePromotionNotice } from "@minsky/domain/capacity/local-sources";
@@ -778,6 +783,62 @@ describe("eligibility for a fresh Claude reading on a visit", () => {
     ]) {
       expect(blocked(await from(state), true)).toEqual({ state: "unavailable", earliestAt: null });
     }
+  });
+
+  // mt#6546: a source-shaped directory can lack the collector or run inside a bundle.
+  const bun = "/opt/bin/bun";
+  const helper = "/checkout/scripts/refresh-claude-usage.ts";
+  function launchFixture(overrides: Partial<VisitHost>) {
+    const launches: string[][] = [];
+    const start = createVisitRequest({
+      directory: "/checkout/src/cockpit",
+      execPath: bun,
+      bunVersion: "1.5.0",
+      lstat: (path) => ({ isFile: () => path === helper }),
+      requireReadable: (path) => {
+        if (path !== helper) throw new Error("wrong helper");
+      },
+      run: async (argv) => {
+        launches.push(argv);
+        return 0;
+      },
+      ...overrides,
+    });
+    return { request: createVisitRefresh(start, () => {}), launches };
+  }
+
+  const fileError = (code: string) => (): never => {
+    throw new Error(code);
+  };
+  const unsupported: [string, Partial<VisitHost>][] = [
+    ["missing helper", { lstat: fileError("ENOENT") }],
+    ["non-regular helper", { lstat: () => ({ isFile: () => false }) }],
+    ["unreadable helper", { requireReadable: fileError("EACCES") }],
+    ["non-Bun runtime", { bunVersion: undefined }],
+    ["bundled executable", { execPath: "/opt/bin/minsky" }],
+    ["relative executable", { execPath: "bun" }],
+    ["non-source layout", { directory: "/checkout/dist" }],
+  ];
+
+  test.each(unsupported)("%s leaves the visit unavailable without spawning", async (_, host) => {
+    const { request, launches } = launchFixture(host);
+    const reading = await from(ledger({ attempts: [] }));
+
+    const refresh = request(reading, true);
+
+    expect({ refresh, launches }).toEqual({
+      refresh: { state: "unavailable", earliestAt: null },
+      launches: [],
+    });
+  });
+
+  test("a supported checkout requests only the fixed helper and coalesces visits", async () => {
+    const { request, launches } = launchFixture({});
+    const reading = await from(ledger({ attempts: [] }));
+
+    expect(request(reading, true).state).toBe("updating");
+    expect(request(reading, true).state).toBe("updating");
+    expect(launches).toEqual([[bun, "--no-env-file", helper, "--request"]]);
   });
 
   test("an interrupted or failed launch releases the guard and never updates the old evidence", async () => {

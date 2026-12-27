@@ -10,7 +10,8 @@
  *   - Failure tolerance: a throwing provider yields an empty map, never a
  *     rejected promise.
  */
-import { describe, test, expect } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { TaskTitleCache, type TaskProviderLike } from "./task-title-cache";
 
 function makeProvider(
@@ -28,6 +29,67 @@ function makeProvider(
     },
   });
 }
+
+describe("TaskTitleCache provider initialization", () => {
+  const task = { id: "mt#17", title: "Sort widgets" };
+  const deadlineMs = 5_000;
+
+  beforeEach(() => clock.useFakeTimers());
+  afterEach(() => clock.useRealTimers());
+
+  test("releases the initialization deadline while the title lookup is still pending", async () => {
+    const lookupStarted = Promise.withResolvers<void>();
+    const batch = Promise.withResolvers<(typeof task)[]>();
+    const cache = new TaskTitleCache(async () => ({
+      getTask: async () => null,
+      getTasks() {
+        lookupStarted.resolve();
+        return batch.promise;
+      },
+    }));
+
+    const lookup = cache.getTitles([task.id]);
+    await lookupStarted.promise;
+    expect(clock.getTimerCount()).toBe(0);
+
+    batch.resolve([task]);
+    const titles = await lookup;
+
+    expect(titles.get(task.id)).toBe(task.title);
+    expect(clock.getTimerCount()).toBe(0);
+  });
+
+  test("releases the deadline when initialization rejects and returns no titles", async () => {
+    const cache = new TaskTitleCache(async () => {
+      throw new Error("Provider unavailable");
+    });
+
+    const titles = await cache.getTitles([task.id]);
+
+    expect(titles.size).toBe(0);
+    expect(clock.getTimerCount()).toBe(0);
+  });
+
+  test("waits five seconds for a stalled provider and retries on the next lookup", async () => {
+    const stalled = Promise.withResolvers<TaskProviderLike>();
+    const ready = makeProvider([task]);
+    let attempts = 0;
+    const cache = new TaskTitleCache(() => (++attempts === 1 ? stalled.promise : ready()));
+    const results: Map<string, string>[] = [];
+
+    const lookup = cache.getTitles([task.id]).then((titles) => results.push(titles));
+    await pass(deadlineMs - 1, { stepMs: deadlineMs });
+    expect(results).toEqual([]);
+    await pass(1);
+    expect(results).toEqual([new Map()]);
+    await lookup;
+    expect(clock.getTimerCount()).toBe(0);
+
+    stalled.resolve(await makeProvider([{ ...task, title: "Outdated" }])());
+    const retry = await cache.getTitles([task.id]);
+    expect(retry.get(task.id)).toBe(task.title);
+  });
+});
 
 describe("TaskTitleCache.getTaskMeta", () => {
   test("returns {title, status} for resolvable ids", async () => {

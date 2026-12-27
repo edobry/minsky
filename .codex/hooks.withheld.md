@@ -2,7 +2,7 @@
 
 # Claude hook entries that Codex does not run
 
-`.claude/settings.json` has 92 hook entries. `.codex/hooks.json` has 33 of them.
+`.claude/settings.json` has 95 hook entries. `.codex/hooks.json` has 35 of them.
 The rest are below. Codex does not read this file.
 
 To turn an entry on for Codex, add it to
@@ -98,6 +98,7 @@ runs on Codex.
 - PostToolUse: `drive-ready-to-implementation` on `tasks_status_set`
 - PostToolUse: `unowned-finding-scan` on `tasks_status_set`
 - PostToolUse: `record-conversation-run-state` on `*`
+- PostToolUse: `duplicate-check-result` on `tasks_create`
 - UserPromptSubmit: `dispatch-userpromptsubmit`
 - UserPromptSubmit: `record-conversation-run-state`
 - UserPromptSubmit: `compose-step`
@@ -111,6 +112,7 @@ These run on Codex, but for fewer tools than on Claude.
 
 - PreToolUse: `require-session-for-main-workspace-edits`: Codex has no tool named `NotebookEdit`
 - PreToolUse: `check-generated-file-edit`: not turned on for `session_edit-file`, `session_move_file`, `session_rename_file`, `session_delete_file`
+- PreToolUse: `standing-goal`: not turned on for `Agent`, `Task`
 - PostToolUse: `two-strikes-record`: Codex has no tool named `Read`, `Grep`, `Glob`
 
 Not run, so not certain:

@@ -442,6 +442,22 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
+    id: "standing-goal",
+    backs: { rules: ["work-completion"] },
+    mechanisms: [
+      {
+        type: "claude-code-hook",
+        name: "PreToolUse[session_start|tasks_dispatch|Agent|Task]: standing-goal.ts",
+        description:
+          "After confirmed delivery, pauses one unrelated start in the chat that still holds an unanswered main goal. PostToolUse checks delivery.",
+        enforces: "brings the outstanding goal back before starting other work",
+        configPath: ".claude/hooks/standing-goal.ts",
+        portability: "harness-trapped",
+      },
+    ],
+  },
+
+  {
     id: "parallel-work-guard",
     backs: { rules: ["user-preferences"] },
     mechanisms: [
@@ -805,6 +821,11 @@ export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
     configPath: ".claude/hooks/compose-step.ts",
     reason:
       "mt#6182 — counts a turn's tool calls, gives one note to compose the closing message, and logs at the end of the turn whether it was composed; advisory and recording, denies nothing (hook-observers.mdc)",
+  },
+  {
+    configPath: ".claude/hooks/duplicate-check-result.ts",
+    reason:
+      "mt#4336 adds an advisory to the matching successful create after a skipped standalone duplicate check. This observer never denies or approves a call.",
   },
   {
     configPath: ".claude/hooks/record-connector-call.ts",

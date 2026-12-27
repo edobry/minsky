@@ -9,6 +9,7 @@
  */
 
 import { isFiledForLater, type Reading } from "./stalled-chats";
+import type { GoalOwner } from "./supervisor-register";
 
 const MINUTE_MS = 60_000;
 
@@ -158,6 +159,16 @@ export interface OpenAsk {
   createdMs: number | null;
 }
 
+/** Open questions by goal. A missing entry means none, null means the goal exceeded the limit. */
+export type GoalQuestions = ReadonlyMap<string, readonly OpenAsk[] | null>;
+
+/** What was named when the notice was sent. Reranking the goal must not change it. */
+export interface GoalNotice {
+  chat: string;
+  stepIds: string[];
+  owner?: GoalOwner;
+}
+
 export interface GoalReading {
   id: string;
   title: string;
@@ -166,6 +177,8 @@ export interface GoalReading {
   chat: string;
   /** The running conversation that carries the name, or null when Minsky cannot reach one. */
   conversationId?: string | null;
+  /** Identity and tenure of a registered supervisor. */
+  owner?: GoalOwner;
   createdMs: number;
   /** Its open child tasks. */
   steps: StepReading[];
@@ -174,6 +187,10 @@ export interface GoalReading {
   lastWorkMs: number | null;
   /** When a child task was last closed. */
   lastStepClosedMs: number | null;
+  /** A missing link alone is not evidence that the step finished. */
+  completed?: Array<{ id: string; atMs: number }>;
+  /** The latest recorded wait for each task, even after the wait ends. */
+  waits?: Array<{ id: string; atMs: number }>;
   /** More than one running conversation carries the name and no explicit id was given. */
   ambiguousChat?: boolean;
   /** Whether the mark resolves to one running chat. */

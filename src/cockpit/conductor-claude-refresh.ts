@@ -1,6 +1,7 @@
 /** A visible owner visit may request one check on the existing local collector's budget. */
+import { accessSync, constants, lstatSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { nextEligibleAt, REFRESH_TICK_WATCHDOG_MS } from "@minsky/domain/capacity/claude-refresh";
 import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
 import type { RefreshPolicyState } from "@minsky/domain/capacity/refresh-eligibility";
@@ -94,23 +95,51 @@ export function reportRefreshFailure() {
   log.warn("[cockpit] Claude visit check could not finish");
 }
 
+export interface VisitHost {
+  readonly directory: string;
+  readonly execPath: string;
+  readonly bunVersion: string | undefined;
+  lstat(path: string): { isFile(): boolean };
+  requireReadable(path: string): void;
+  run(argv: string[]): Promise<number>;
+}
+
+export function createVisitRequest(host: VisitHost): RequestRefresh {
+  return () => {
+    if (!host.directory.endsWith("/src/cockpit")) throw new Error("No local checkout");
+    // A compiled app can report a Bun version while execPath points at the app itself.
+    if (!host.bunVersion || !isAbsolute(host.execPath) || basename(host.execPath) !== "bun") {
+      throw new Error("No local Bun runtime");
+    }
+    const script = resolve(host.directory, "../../scripts/refresh-claude-usage.ts");
+    // Synchronous failures reach the visit guard before it can report an in-flight check.
+    if (!host.lstat(script).isFile()) throw new Error("No regular Claude refresh helper");
+    host.requireReadable(script);
+    return host.run([host.execPath, "--no-env-file", script, "--request"]).then((code) => {
+      if (code !== 0) throw new Error("Claude visit check failed");
+    });
+  };
+}
+
 /**
  * Match the local Ops launcher. Only the trusted source checkout has this helper.
  * No inherited client tokens, request parameters, shell, standard input or output.
  */
-export function requestVisitRefresh(): Promise<void> {
-  const home = homedir();
-  if (!import.meta.dir.endsWith("/src/cockpit")) throw new Error("No local checkout");
-  const script = resolve(import.meta.dir, "../../scripts/refresh-claude-usage.ts");
-  const check = Bun.spawn([process.execPath, "--no-env-file", script, "--request"], {
-    cwd: join(home, ".local/state/minsky/conductor"),
-    env: { HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin" },
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "ignore",
-    timeout: REFRESH_TICK_WATCHDOG_MS,
-  });
-  return check.exited.then((code) => {
-    if (code !== 0) throw new Error("Claude visit check failed");
-  });
-}
+export const requestVisitRefresh = createVisitRequest({
+  directory: import.meta.dir,
+  execPath: process.execPath,
+  bunVersion: process.versions.bun,
+  lstat: lstatSync,
+  requireReadable: (path) => accessSync(path, constants.R_OK),
+  run(argv) {
+    const home = homedir();
+    return Bun.spawn(argv, {
+      cwd: join(home, ".local/state/minsky/conductor"),
+      env: { HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin" },
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      timeout: REFRESH_TICK_WATCHDOG_MS,
+    }).exited;
+  },
+});
