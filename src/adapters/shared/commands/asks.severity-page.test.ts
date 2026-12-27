@@ -86,13 +86,9 @@ describe("createAsk severity page dispatch (mt#3595)", () => {
     expect(ask.id).toBeTruthy();
     expect(repo.all).toHaveLength(1);
 
-    // The claim IS burned even though nothing was delivered, because the claim
-    // is taken BEFORE the send (see claimPrincipalPage's docblock: a crash
-    // between send and write would otherwise re-notify). The consequence, worth
-    // stating because it is easy to misread as a bug: a failed delivery marks
-    // the ask paged permanently and is surfaced only through the actionable
-    // `ask.page_failed` event — there is no retry. That is the documented
-    // trade, not an accident.
+    // Claim before sending so a crash cannot cause a second page. The claim
+    // stays even after a failed delivery. In tests the failure is logged
+    // locally. Production also tries to publish an ask.page_failed event.
     expect(repo.all[0]?.principalPagedAt).toBeTruthy();
   });
 
