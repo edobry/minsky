@@ -23,10 +23,10 @@ class HistoricalAttemptTests(unittest.TestCase):
         (self.root / "manifest.json").write_text("{}", encoding="utf-8")
         self.held = self.root / "held.test.ts"
 
-    def make_case(self, setup=None, flags=(), configured=True, dom=None):
+    def make_case(self, setup=None, flags=(), configured=True, dom=None, original=None):
         self.case = fixtures.SubmissionTests.fake_case(
             self, runner=adapter.run_checked, held=self.held, setup=setup, suite_flags=flags, configured=configured,
-            original='export const attempt = () => {};', dom=dom,
+            original=original or 'export const attempt = () => {};', dom=dom,
         )
 
         installed = shutil.which("bun")
@@ -49,8 +49,9 @@ class HistoricalAttemptTests(unittest.TestCase):
         self.case.study.meta["bun"] = version
         self.case.study.meta["deps"]["sha256"] = adapter.fingerprint(cache)
 
-    def assert_grade(self, source, outcome, *, passed=None, setup=None, flags=(), configured=True, dom=None):
-        self.make_case(setup, flags, configured, dom)
+    def assert_grade(self, source, outcome, *, passed=None, setup=None, flags=(), configured=True,
+                     dom=None, original=None):
+        self.make_case(setup, flags, configured, dom, original)
         self.held.write_text(
             """import { expect, test } from "bun:test";
 import { attempt } from "./a";
@@ -197,6 +198,20 @@ export const attempt = () => {
 
     def test_removed_unrelated_source_cannot_hide_a_setup_failure(self):
         self.assert_grade(None, "invalid", setup='throw Error("broken setup");', flags=adapter.DOM)
+
+    def test_submission_can_repair_a_broken_preload_dependency(self):
+        self.assert_grade(
+            'import { expect } from "bun:test"; export const attempt = () => expect(1).toBe(1);',
+            "solved", passed=2, original='throw Error("broken original"); export const attempt = () => {};',
+            setup='import "../src/a";', flags=adapter.DOM,
+        )
+
+    def test_repairing_setup_then_failing_held_tests_is_a_miss(self):
+        self.assert_grade(
+            'import { expect } from "bun:test"; export const attempt = () => expect(1).toBe(2);',
+            "unsolved", passed=1, original='throw Error("broken original"); export const attempt = () => {};',
+            setup='import "../src/a";', flags=adapter.DOM,
+        )
 
     def test_genuine_setup_fault_is_invalid(self):
         self.make_case()

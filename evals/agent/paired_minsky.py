@@ -658,12 +658,15 @@ class Case:
                 stage = "bun"
                 args = ["BUN", "test", "--timeout=15000", *study.flags]
                 command = args + ["./" + name for name in study.tests]
-                options, setup = {}, None
-                if self.run is run_checked:
-                    options["changes"] = evidence["changes"]
-                    if study.flags or (tree / "bunfig.toml").exists():
-                        setup = check_preloads(study, Path(temp), command, evidence["changes"])
+                changes = evidence["changes"]
+                options = {"changes": changes} if self.run is run_checked else {}
                 run = self.run(tree, study.cache, home, command, **options)
+                setup = None
+                # A submission may repair the very module that kept the
+                # original suite from starting. Only diagnose a failed start.
+                if self.run is run_checked and (run.marks == b"PC" or
+                                                (run.marks == b"P" and None in changes.values())):
+                    setup = check_preloads(study, Path(temp), command, changes)
                 check((tuple(study.names), tuple(study.tests)) == self.held_inventory,
                       "changed held test inventory")
                 result = attempted_verdict(run, study.names, len(study.tests), setup=setup)

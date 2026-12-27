@@ -159,19 +159,21 @@ configured preloads and the explicit DOM and setup flags. A final preload
 registers test callbacks after that setup. Both scripts and the configuration
 live under the protected `.git` directory of the disposable checkout.
 
-For a suite with Bun configuration or explicit preloads, the grader first
-opens a separate authenticated copy of the unchanged project and a fresh
-home under the same sandbox. It runs the same setup with the same flags
-and test paths. A trusted final preload stops before any test runs. This
-control has its own per-process limit. An unsuccessful control invalidates
-the grade before the submission reaches the test runner.
+The grader runs the submission first. A working submission can repair a
+startup fault in the original project. Once setup finishes, only the submitted
+run supplies the test outcome. No additional control runs for such a result.
 
-A private observer records startup and checks which modules setup loads.
-On the unchanged tree it records whether setup reaches a module that the
-submission removed. On the submitted tree it watches for changed modules.
-A startup interruption after the observer loads counts as a miss when the
-independent setup passed and either observation establishes a link to the
-submitted changes. Otherwise an incomplete startup invalidates the run.
+A private observer records startup and detects when a preload reaches a
+changed module. If startup stops there or a deletion could have prevented
+resolution, the grader opens a separate authenticated copy of the unchanged
+project and a fresh home under the same sandbox. This diagnostic control
+runs the same setup with the same flags and test paths. It observes whether
+setup needs a module the submission deleted. A trusted final preload stops
+before any held tests run. The control has its own per-process limit.
+
+An incomplete startup counts as a miss only when the observer started,
+the independent control passed and one of these observations links the
+failure to the submitted changes. Otherwise it invalidates the run.
 After successful setup, the last preload marks readiness before loading
 the held tests. The same private pipe
 records test entry, exit and the last suite hook. The parent drains it alongside
