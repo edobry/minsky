@@ -1,8 +1,10 @@
 """Offline tests for agent/harness_preflight.py. No model calls, no Docker, no Minsky checkout writes."""
 import datetime, json, os, shutil, sys, tempfile, unittest
+from contextlib import ExitStack
 from pathlib import Path
 from agent import harness_preflight as hp
 from agent import client
+from agent.test_fingerprint import Trial, harness_root
 
 TSGO = hp.ROOT/'node_modules/.bin/tsgo'
 
@@ -28,6 +30,34 @@ class Instructions(unittest.TestCase):
         self.assertEqual(hp.instructions_check(b'# A\n', 0)['status'], 'failed')
 
 
+class ClaudeStaging(unittest.TestCase):
+    def test_pre_bootstrap_harness_stages_without_compiler_sources(self):
+        # The trusted paired checkout predates ensure-compiled.ts. Keep its original handlers.
+        with ExitStack() as stack:
+            root = harness_root(stack)
+            cfg = root/'.claude/settings.json'
+            settings = json.loads(cfg.read_text())
+            for group in settings['hooks']['SessionStart']:
+                group['hooks'] = [h for h in group['hooks']
+                                  if h['command'] != '$CLAUDE_PROJECT_DIR/'+client.CLAUDE_COMPILE_HOOK]
+            cfg.write_text(json.dumps(settings))
+            for rel in client.CLAUDE_COMPILE_INPUTS:
+                (root/rel).rename(root/Path(rel).name)
+            trial = Trial(stack)
+            client.stage(trial.d, 'haiku')
+            staged = json.loads((trial.d/'.claude/settings.json').read_text())
+            self.assertEqual(staged, settings)
+            self.assertIsNotNone(hp.configured(staged, 'SessionStart', 'session-start.ts')[1])
+
+    def test_configured_bootstrap_requires_each_source_before_staging(self):
+        for rel in client.CLAUDE_COMPILE_INPUTS:
+            with self.subTest(rel=rel), ExitStack() as stack:
+                root = harness_root(stack)
+                (root/rel).rename(root/Path(rel).name)
+                with self.assertRaises(client.HarnessInvalid):
+                    client.stage(Trial(stack).d, 'haiku')
+
+
 class Freshness(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -48,6 +78,16 @@ class Freshness(unittest.TestCase):
         r = hp.freshness_check(self.tmp/'out', self.tmp/'src', [])
         self.assertEqual(r['status'], 'failed')
         self.assertEqual(r['evidence']['stale'], ['a.ts'])
+
+    def test_only_the_tracked_bootstrap_is_not_generated(self):
+        self.compiled('const a = 1;\n')
+        bootstrap = hp.ROOT/'scripts/ensure-compiled.ts'
+        for path, status in ((bootstrap, 'verified'), (self.tmp/bootstrap.name, 'failed')):
+            with self.subTest(path=path):
+                report = hp.freshness_check(self.tmp/'out', self.tmp/'src', [path])
+                self.assertEqual(report['status'], status)
+                if status == 'verified':
+                    self.assertEqual(report['evidence']['checked'], 1)
 
     def test_referenced_hook_missing_fails(self):
         self.compiled('const a = 1;\n')
@@ -168,6 +208,12 @@ class Digest(unittest.TestCase):
         self.assertIn('.minsky/hooks', hp.INPUTS)
         for p in ('.minsky/skills', '.minsky/rules', '.claude/skills', 'AGENTS.md', 'CLAUDE.md'):
             self.assertIn(p, hp.INPUTS)
+
+    def test_covers_the_compilation_hook_and_every_claude_arm_input(self):
+        inputs = set(client.MINSKY_FILES['haiku'])
+        self.assertLessEqual({'scripts/ensure-compiled.ts', 'packages/domain/src/compile/run-checkout-compile.ts',
+                              'AGENTS.md'}, inputs)
+        self.assertLessEqual(inputs, set(hp.INPUTS))
 
     def test_covers_every_codex_arm_input_and_no_untracked_one(self):
         """mt#5459: the Codex arm's skills and hook manifest are tracked inputs, and the report digest covers
