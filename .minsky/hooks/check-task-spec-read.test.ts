@@ -1811,6 +1811,28 @@ describe("Codex spec evidence", () => {
       expect(codexSpecReads([...old, ...restarted])).toEqual([{ id: target, content: raw }]);
     });
 
+    test("a later reused id disqualifies only the affected evidence", () => {
+      const again = item({ ...call.payload, input: 'text("other")' });
+      expect(codexSpecReads([call, output(result), again])).toEqual([]);
+      expect(codexSpecReads([...complete, start[0]])).toEqual([]);
+      expect(codexSpecReads([...start, start[0], ...pair(2), ...rest])).toEqual([]);
+      expect(codexSpecReads([...complete, start[1]])).toEqual([]);
+      expect(codexSpecReads([call, output(result), again, ...complete])).toEqual([
+        { id: target, content: raw },
+      ]);
+    });
+
+    test("a failed or unanswered page requires restarting from page one", () => {
+      const [request, reply] = pair(2);
+      const failed = item({ ...request.payload, status: "failed" });
+      const retry = pair(2, undefined, "", "retry");
+      for (const interrupted of [[failed], [request], [failed, reply]]) {
+        const lines = [...start, ...interrupted, ...retry, ...rest];
+        expect(codexSpecReads(lines)).toEqual([]);
+      }
+      expect(codexSpecReads([...start, request, ...pair(3), reply, ...rest.slice(2)])).toEqual([]);
+    });
+
     test("cannot pair two different requests sharing a call id", () => {
       const [request, reply] = pair(2);
       const duplicate = [request, reply].map((line) =>

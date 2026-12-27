@@ -221,12 +221,42 @@ interface RequestedSpec {
   id: string;
   cli: boolean;
   page?: number;
+  requestedAt: number;
 }
 
 interface PartialSpec {
   sha256: string;
   total: number;
   parts: string[];
+  receivedAt: number;
+}
+
+interface SpecReply {
+  receivedAt: number;
+  output: unknown;
+}
+
+// Index before granting any credit. Another call or reply with the same id, even later in
+// the conversation, makes that pair ambiguous. An output without a preceding call also fails.
+function uniqueReplies(lines: TranscriptLine[]) {
+  const calls = new Set<string>();
+  const replies = new Map<string, SpecReply | null>();
+  for (const [receivedAt, line] of lines.entries()) {
+    if (line.type !== "response_item") continue;
+    const payload = line.payload;
+    const id = payload?.call_id;
+    if (!payload || typeof id !== "string" || !id) continue;
+    if (payload.type === "custom_tool_call") {
+      if (calls.has(id)) replies.set(id, null);
+      calls.add(id);
+    } else if (payload.type === "custom_tool_call_output") {
+      replies.set(
+        id,
+        !calls.has(id) || replies.has(id) ? null : { receivedAt, output: payload.output }
+      );
+    }
+  }
+  return replies;
 }
 
 // A display omission can still be valid JSON. Paged reads instead verify the original digest,
@@ -235,13 +265,15 @@ const OMITTED = /…\s*\d+ tokens? truncated\s*…|\[omitted \d+ text items? \.\
 
 function verifiedBody(
   read: RequestedSpec,
-  output: unknown,
+  reply: SpecReply | null | undefined,
   partial: Map<string, PartialSpec>
 ): string | undefined {
   // An invalid next page breaks the sequence. Hold only pieces actually returned, never
   // allocate storage based on the declared total.
   const previous = read.page === 1 ? undefined : partial.get(read.id);
   if (read.page !== undefined) partial.delete(read.id);
+  if (!reply || (previous && previous.receivedAt >= read.requestedAt)) return;
+  const { output, receivedAt } = reply;
   if (!Array.isArray(output) || output.length !== 2) return;
   const [header, body] = output;
   if (
@@ -278,7 +310,12 @@ function verifiedBody(
       !/^[a-f0-9]{64}$/.test(page.sha256)
     )
       return;
-    const sequence: PartialSpec = previous ?? { sha256: page.sha256, total: page.total, parts: [] };
+    const sequence: PartialSpec = previous ?? {
+      sha256: page.sha256,
+      total: page.total,
+      parts: [],
+      receivedAt,
+    };
     if (
       sequence.total !== page.total ||
       sequence.sha256 !== page.sha256 ||
@@ -287,7 +324,7 @@ function verifiedBody(
       return;
     sequence.parts.push(spec.content);
     if (sequence.parts.length < sequence.total) {
-      partial.set(read.id, sequence);
+      partial.set(read.id, { ...sequence, receivedAt });
       return;
     }
     const full = sequence.parts.join("");
@@ -303,37 +340,28 @@ function verifiedBody(
  */
 export function codexSpecReads(lines: TranscriptLine[]): Array<{ id: string; content: string }> {
   const reads: Array<{ id: string; content: string }> = [];
-  const pending = new Map<string, RequestedSpec>();
-  const seenCalls = new Set<string>();
+  const replies = uniqueReplies(lines);
   const partial = new Map<string, PartialSpec>();
-  for (const line of lines) {
+  // Walk requests, not just replies. A failed or unanswered page must break the sequence.
+  for (const [requestedAt, line] of lines.entries()) {
     if (line.type !== "response_item") continue;
     const payload = line.payload;
-    if (!payload || typeof payload.call_id !== "string" || !payload.call_id) continue;
-    if (payload.type === "custom_tool_call") {
-      if (seenCalls.has(payload.call_id)) {
-        pending.delete(payload.call_id);
-        continue;
-      }
-      seenCalls.add(payload.call_id);
-      if (
-        payload.name !== "exec" ||
-        payload.status !== "completed" ||
-        typeof payload.input !== "string"
-      )
-        continue;
-      const direct = DIRECT_READ.exec(payload.input);
-      const id = direct ? direct[2] : CLI_READ.exec(payload.input)?.[1];
-      const page = direct?.[3] === undefined ? undefined : Number(direct[3]);
-      if (id) pending.set(payload.call_id, { id, cli: !direct, page });
+    if (
+      payload?.type !== "custom_tool_call" ||
+      payload.name !== "exec" ||
+      typeof payload.input !== "string"
+    )
       continue;
-    }
-    if (payload.type !== "custom_tool_call_output") continue;
-    const read = pending.get(payload.call_id);
-    pending.delete(payload.call_id);
-    if (!read) continue;
-    const content = verifiedBody(read, payload.output, partial);
-    if (content?.trim()) reads.push({ id: normalizeTaskId(read.id), content });
+    const direct = DIRECT_READ.exec(payload.input);
+    const id = direct ? direct[2] : CLI_READ.exec(payload.input)?.[1];
+    if (!id) continue;
+    const page = direct?.[3] === undefined ? undefined : Number(direct[3]);
+    const reply =
+      payload.status === "completed" && typeof payload.call_id === "string"
+        ? replies.get(payload.call_id)
+        : undefined;
+    const content = verifiedBody({ id, page, cli: !direct, requestedAt }, reply, partial);
+    if (content?.trim()) reads.push({ id: normalizeTaskId(id), content });
   }
   return reads;
 }
