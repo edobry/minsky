@@ -162,6 +162,104 @@ describe("offline demand report", () => {
     }
   });
 
+  test("a later dispute preserves the independent opening that already limited the holdout", () => {
+    const data = exampleDemandReplay();
+    const training = data.rows[FIRST_HELD_OUT - 2];
+    const overlapping = data.rows[FIRST_HELD_OUT];
+    if (!training || !overlapping) throw new Error("missing bracket");
+    const opensAt = overlapping.outcome.startedAt + MINUTE;
+    const closesAt = data.now - MINUTE;
+
+    // The first seven jobs can be split before the result arrives. The open
+    // measurement spans the last three and could already have affected all three.
+    for (const identity of [{ outcomeId: "another-receipt" }, { workUnit: "another-unit" }, {}]) {
+      const receipt = {
+        ...training,
+        outcome: {
+          ...training.outcome,
+          ...identity,
+          before: { ...overlapping.outcome.before, observedAt: opensAt },
+          startedAt: opensAt + MINUTE,
+          endedAt: closesAt - MINUTE,
+          after: { ...overlapping.outcome.after, observedAt: closesAt },
+        },
+      };
+      for (const rows of [
+        [receipt, ...data.rows],
+        [...data.rows, receipt],
+      ]) {
+        const before = demandReport({ ...data, rows, now: closesAt - 1 });
+        const after = demandReport({ ...data, rows, now: closesAt });
+        if (before.kind !== "reported" || after.kind !== "reported") {
+          throw new Error("missing replay");
+        }
+        expect(before.meter.rejected["tracked-overlap"]).toBe(3);
+        expect(before.forecasts).toMatchObject({ train: 4, test: 3 });
+        expect(before.choices.replayed).toBe(6);
+        // The dispute disqualifies the original test result. It cannot add jobs,
+        // move decisions into training or change which earlier choices had estimates.
+        expect(after.choices.replayed).toBe(before.choices.replayed);
+        expect(after.choices.estimated).toBe(before.choices.estimated);
+        expect(after.choices.abstained).toBe(before.choices.abstained);
+        expect(after.forecasts).toMatchObject({ train: 4, test: 2 });
+      }
+    }
+  });
+
+  test("work after a disputed interval can still enter the holdout", () => {
+    const data = exampleDemandReplay();
+    const training = data.rows[FIRST_HELD_OUT - 2];
+    const overlapping = data.rows[FIRST_HELD_OUT];
+    if (!training || !overlapping) throw new Error("missing bracket");
+    // This independent opening affected exactly one interval and had already
+    // closed by the time the final two jobs started.
+    const receipt = {
+      ...overlapping,
+      outcome: {
+        ...overlapping.outcome,
+        workUnit: training.outcome.workUnit,
+        outcomeId: "reused-unit",
+        after: {
+          ...overlapping.outcome.after,
+          observedAt: overlapping.outcome.after.observedAt + 1,
+        },
+      },
+    };
+
+    const result = demandReport({ ...data, rows: [...data.rows, receipt] });
+
+    if (result.kind !== "reported") throw new Error("missing replay");
+    expect(result.choices.replayed).toBe(4);
+    expect(result.forecasts).toMatchObject({ train: 5, test: 3 });
+
+    // A second disputed receipt for this opening spans the next two jobs.
+    // It can disqualify both measurements, but cannot move the original split.
+    const last = data.rows.at(-1);
+    if (!last) throw new Error("missing final bracket");
+    const cutoff = last.outcome.after.observedAt;
+    const repeat = {
+      ...receipt,
+      outcome: {
+        ...receipt.outcome,
+        outcomeId: "repeat-unit",
+        endedAt: cutoff + 1,
+        after: { ...last.outcome.after, observedAt: cutoff + 2 },
+      },
+    };
+    const batch = [...data.rows, receipt, repeat];
+    for (const rows of [batch, [...batch].reverse()]) {
+      const before = demandReport({ ...data, rows, now: cutoff });
+      const after = demandReport({ ...data, rows, now: cutoff + 2 });
+      if (before.kind !== "reported" || after.kind !== "reported") {
+        throw new Error("missing replay");
+      }
+      expect(before.choices.replayed).toBe(4);
+      expect(after.choices.replayed).toBe(before.choices.replayed);
+      expect(before.forecasts).toMatchObject({ train: 5, test: 3 });
+      expect(after.forecasts).toMatchObject({ train: 5, test: 1 });
+    }
+  });
+
   test("a new opening cannot retroactively erase a completed training job", () => {
     const data = exampleDemandReplay();
     const training = data.rows[FIRST_HELD_OUT - 2];

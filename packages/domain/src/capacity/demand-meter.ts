@@ -82,23 +82,37 @@ export function initialDemandCohort(rows: readonly unknown[], now: number) {
   });
 
   let revisedAt = Infinity;
-  const initial = rows.filter((_, index) => {
-    const close = closes[index];
-    if (!close) return true;
+  const revised = new Set<number>();
+  closes.forEach((close, index) => {
+    if (!close) return;
     // Different meters can finish observing the same job at different times.
     // Keep those observations and all ties for the ordinary dispute screen.
     const first = firstByUnit.get(close.unit);
     const changedJob = first && first.at < close.at && first.identity !== close.identity;
     const firstReceipt = close.at === firstById.get(close.outcomeId);
     const firstMeasurement = close.at === firstByMeterUnit.get(close.meterUnit);
-    if (!changedJob && firstReceipt && firstMeasurement) return true;
+    if (!changedJob && firstReceipt && firstMeasurement) return;
     revisedAt = Math.min(revisedAt, close.at);
-    return false;
+    revised.add(index);
   });
-  return revisedAt > now ? null : { revisedAt, eligible: screenDemandMeter(initial, now).eligible };
+  if (revisedAt > now) return null;
+  // A disputed close cannot supply a result for the split. Its opening was
+  // already visible and could have prevented attribution to another job.
+  return { revisedAt, eligible: screenBrackets(rows, now, revised).eligible };
 }
 
-function indexBrackets(rows: readonly unknown[], now: number, reject: Reject) {
+interface OpenInterval {
+  readonly meter: string;
+  readonly at: number;
+  readonly until: number;
+}
+
+function indexBrackets(
+  rows: readonly unknown[],
+  now: number,
+  reject: Reject,
+  revised?: ReadonlySet<number>
+) {
   const meters = new Map<string, MeasuredOutcome[]>();
   const records = new Map<string, { outcome: MeasuredOutcome; evidence?: Evidence }>();
   const variants = new Map<string, Set<string | undefined>>();
@@ -106,9 +120,9 @@ function indexBrackets(rows: readonly unknown[], now: number, reject: Reject) {
   const conflictingIds = new Set<string>();
   const conflictingUnits = new Set<string>();
   const closed = new Set<string>();
-  const pending = new Map<string, { meter: string; at: number }>();
+  const pending = new Map<string, OpenInterval>();
 
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     // Keep a valid inner bracket as evidence of other work even if its flags are unusable.
     const parsed = bracket.safeParse(row);
     if (!parsed.success) {
@@ -125,8 +139,13 @@ function indexBrackets(rows: readonly unknown[], now: number, reject: Reject) {
     // Leave independent openings on the meter without indexing their future metadata.
     const meter = meterOf(outcome);
     const key = openingKey(outcome);
-    if (outcome.after.observedAt > now || outcome.endedAt > now) {
-      pending.set(key, { meter, at: outcome.before.observedAt });
+    const until = Math.max(outcome.after.observedAt, outcome.endedAt);
+    if (until > now || revised?.has(index)) {
+      // A distinct opening blocks only intersecting brackets. Later receipts
+      // for that same opening cannot extend the interval past its first close.
+      if (until < (pending.get(key)?.until ?? Infinity)) {
+        pending.set(key, { meter, at: outcome.before.observedAt, until });
+      }
       reject("future");
       continue;
     }
@@ -158,20 +177,27 @@ function indexBrackets(rows: readonly unknown[], now: number, reject: Reject) {
     if (group) group.push(outcome);
     else meters.set(meter, [outcome]);
   }
-  const openSince = new Map<string, number>();
-  for (const [key, { meter, at }] of pending) {
-    if (!closed.has(key)) openSince.set(meter, Math.min(at, openSince.get(meter) ?? Infinity));
+  const openings = new Map<string, OpenInterval[]>();
+  for (const [key, interval] of pending) {
+    if (closed.has(key)) continue;
+    const group = openings.get(interval.meter);
+    if (group) group.push(interval);
+    else openings.set(interval.meter, [interval]);
   }
-  return { meters, records, conflictingIds, conflictingUnits, openSince };
+  return { meters, records, conflictingIds, conflictingUnits, openings };
 }
 
 /** The run times alone do not catch overlap in the margins of two reading brackets. */
 function boundaryConflict(
   o: MeasuredOutcome,
   meter: readonly MeasuredOutcome[],
-  openSince: number
+  openings: readonly OpenInterval[]
 ) {
   const { before, after } = o;
+  let openSince = Infinity;
+  for (const { at, until } of openings) {
+    if (until >= before.observedAt) openSince = Math.min(openSince, at);
+  }
   if (openSince === after.observedAt) return "duplicate-timestamp";
   if (openSince < after.observedAt) return "tracked-overlap";
   let previous: MeasuredOutcome["after"] | undefined;
@@ -218,20 +244,29 @@ function countSteps(o: MeasuredOutcome, data: Evidence): number | string {
 
 /** Offline screening only. Neither ambiguous attribution nor a flat display is a zero cost. */
 export function screenDemandMeter(rows: readonly unknown[], now: number): DemandMeterScreen {
+  return screenBrackets(rows, now);
+}
+
+function screenBrackets(
+  rows: readonly unknown[],
+  now: number,
+  revised?: ReadonlySet<number>
+): DemandMeterScreen {
   const rejected: Record<string, number> = {};
   const reject: Reject = (reason, count = 1) => {
     rejected[reason] = (rejected[reason] ?? 0) + count;
   };
-  const { meters, records, conflictingIds, conflictingUnits, openSince } = indexBrackets(
+  const { meters, records, conflictingIds, conflictingUnits, openings } = indexBrackets(
     rows,
     now,
-    reject
+    reject,
+    revised
   );
   const accepted = new Set<string>();
   const units = new Set<string>();
   let completeSteps = 0;
   for (const [key, meter] of meters) {
-    const pendingAt = openSince.get(key) ?? Infinity;
+    const pending = openings.get(key) ?? [];
     const screened = screenOutcomes(meter, { now });
     for (const [reason, count] of Object.entries(screened.rejected)) reject(reason, count);
     for (const outcome of screened.eligible) {
@@ -246,7 +281,7 @@ export function screenDemandMeter(rows: readonly unknown[], now: number): Demand
         reject("malformed");
         continue;
       }
-      const result = boundaryConflict(outcome, meter, pendingAt) ?? countSteps(outcome, data);
+      const result = boundaryConflict(outcome, meter, pending) ?? countSteps(outcome, data);
       if (typeof result === "string") {
         reject(result);
         continue;
