@@ -179,24 +179,50 @@ export function sentText(raw: string): string {
   return isInterruptMarker(raw) ? "" : principalAuthoredText(raw);
 }
 
+/** Pasted text, and a dictation the app inserts as a paste. The closing tag repeats the id. */
+const PASTE = /<pasted_content\b[^>]*>\s*([\s\S]*?)\s*<\/pasted_content\b[^>]*>/gi;
+
+/** Match and remove the same card, without looking inside or across a pasted quotation. */
+function replyCard(raw: string, quotedSender: boolean) {
+  const pattern = new RegExp(tagBlockSource("send_user_message_question_reply", true), "i");
+  const inSpan = (start: number, end: number) => {
+    const match = pattern.exec(raw.slice(start, end));
+    if (!match?.[1]) return undefined;
+    const index = start + match.index;
+    const rest = (raw.slice(0, index) + raw.slice(index + match[0].length)).trim();
+    return { body: match[1], rest };
+  };
+  let start = 0;
+  if (quotedSender) {
+    for (const paste of raw.matchAll(PASTE)) {
+      const found = inSpan(start, paste.index);
+      if (found) return found;
+      start = paste.index + paste[0].length;
+    }
+  }
+  return inSpan(start, raw.length);
+}
+
 /** His answers to questions the agent sent him outside a card, as the app records them. */
-function sentAnswers(raw: string): HisWords | null {
-  const tag = "send_user_message_question_reply";
-  const body = bodyOf(tag, raw);
-  if (body === undefined) return null;
+function sentAnswers(raw: string, quotedSender: boolean): HisWords | null {
+  const card = replyCard(raw, quotedSender);
+  if (!card) return null;
   try {
-    const pairs: unknown = JSON.parse(body);
+    const pairs: unknown = JSON.parse(card.body);
     const answers = Array.isArray(pairs) ? answered(pairs) : null;
-    const rest = raw.replace(new RegExp(tagBlockSource(tag), "i"), "").trim();
+    const { rest } = card;
     if (!answers || !rest) return answers;
-    return { ...answers, text: `${answers.text}\n${rest}`, own: `${answers.own}\n${rest}` };
+    // Preserve the whole quotation in the audit, outside the words of his answer.
+    const prose = quotedSender ? rest.replace(PASTE, "").trim() : rest;
+    return {
+      ...answers,
+      text: `${answers.text}\n${rest}`,
+      own: prose ? `${answers.own}\n${prose}` : answers.own,
+    };
   } catch {
     return null; // intentional-swallow: an unknown form is listed as it stands
   }
 }
-
-/** Pasted text, and a dictation the app inserts as a paste. The closing tag repeats the id. */
-const PASTE = /<pasted_content\b[^>]*>\s*([\s\S]*?)\s*<\/pasted_content\b[^>]*>/gi;
 
 /** A passage he replied to or attached: the app's marker, then the quoted lines. */
 const QUOTED_PASSAGE = /<!-- (?:reply|attach)\b[^>]*-->\s*((?:^>.*(?:\n|$))+)/gm;
@@ -205,9 +231,7 @@ const QUOTED_PASSAGE = /<!-- (?:reply|attach)\b[^>]*-->\s*((?:^>.*(?:\n|$))+)/gm
 function hisWords(raw: string, written: string, quotedSender: boolean): HisWords | null {
   if (TYPED_COMMAND.test(raw)) return { text: written };
   if (!written) return null;
-  // A card inside a pasted sender message is quoted material, even if the
-  // surrounding prose is his. Keep it in the paste instead of decoding an answer.
-  const answers = quotedSender ? null : sentAnswers(written);
+  const answers = sentAnswers(written, quotedSender);
   if (answers) return answers;
 
   const pasted = written.search(PASTE) >= 0;

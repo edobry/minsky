@@ -524,6 +524,29 @@ describe("Codex conversations", () => {
     ]);
   });
 
+  test.each(["before", "after"])(
+    "reads the real reply card %s a pasted sender message without using its quoted answer",
+    (order) => {
+      const real = `<${REPLY_TAG}>[{"questionItemId":"outside","question":"Continue?","answer":"No."}]</${REPLY_TAG}>`;
+      const quoted = paste(quotedCard);
+      const parts = order === "before" ? [real, quoted] : [quoted, real];
+      const input = his(parts.join("\n"));
+      const lines = [meta(), finalAnswer("Continue?"), start("queue"), input];
+      const { messages, chats } = readChats([{ id: CHAT, lines }]);
+
+      expect(messages).toMatchObject([
+        {
+          from: "him",
+          text: `Question: Continue?\nHis answer: No.\n${quoted}`,
+          own: "No.",
+          how: "answer",
+          replyTo: "Continue?",
+        },
+      ]);
+      expect(chats[0]?.his).toBe(1);
+    }
+  );
+
   test("keeps paste delimiters inside a disputed body for review", () => {
     const text = `${labelled} <pasted_content>Also the gate.</pasted_content>`;
     expect(read([meta(), his(text)])).toEqual([`unverified: ${text}`]);
