@@ -210,7 +210,7 @@ export async function createProject(state: string) {
     return { workdir, updated: true };
   };
   service.smartSessionUpdate = async (workdir, branch, main) => {
-    ensure(branch === DIRECT && main === MAIN);
+    ensure((branch === DIRECT || branch === taskIdToBranchName(DISPATCH)) && main === MAIN);
     await git(workdir, ...COMMIT_ARGS.slice(0, 4), "merge", "--ff-only", REMOTE_MAIN);
     return { workdir, updated: true, skipped: false };
   };
@@ -239,10 +239,10 @@ export async function createProject(state: string) {
     recovered,
     recoveredBranch,
     publish,
-    async advance(changeInputs = false) {
+    async advance(changeInputs = false, sourceText = "new-main") {
       const version = changeInputs ? "1.0.1" : INITIAL;
       if (changeInputs) manifest(version);
-      const next = await revision(changeInputs ? "refresh" : "new-main", version);
+      const next = await revision(changeInputs ? "refresh" : sourceText, version);
       await publish(source, MAIN);
       return next;
     },
@@ -265,6 +265,20 @@ export async function createProject(state: string) {
     },
     async checkEdit(dir: string) {
       ensure(read(dir, USER_FILE) === USER_EDIT && (await git(dir, "stash", "list")) === "");
+    },
+    async stageManifest(dir: string) {
+      const path = join(dir, MANIFEST);
+      const edit = read(dir, MANIFEST).replace(/^\{/, '{"description":"local change",');
+      ensure(edit !== read(dir, MANIFEST));
+      writeFileSync(path, edit);
+      await git(dir, "add", "--", MANIFEST);
+      ensure((await git(dir, "show", `:${MANIFEST}`)) === edit);
+      return async () => {
+        ensure(read(dir, MANIFEST) === edit && (await git(dir, "stash", "list")) === "");
+        // Keep the restored edit in the private origin so release can prove publication.
+        await commit(dir);
+        ensure((await git(dir, "show", `HEAD:${MANIFEST}`)) === edit);
+      };
     },
     async userCommit(dir: string) {
       ensure(!lstatSync(join(dir, ".git/fixture-hook"), { throwIfNoEntry: false }));

@@ -52,10 +52,13 @@ Each new copy still needs local work. Minsky reinstalls the native packages
 whose install scripts the image build skipped, checks their entry points,
 installs nested dependencies and compiles generated files. A completion record
 identifies the verified installation. Updating a workspace uses the same volume
-and the usual stash and restore flow. A failed fetch or refusal before mutation
-leaves the completed installation alone. Once checkout changes can begin,
-the workspace becomes unavailable to new workers. Minsky checks install inputs
-again after restoring local edits and on reuse. A source edit can remain in the
+and the usual stash and restore flow. Minsky checks the owner, branch, origin
+and commit before fetching and again when claiming the update. A failed fetch
+leaves the completed installation alone. While the update holds the claim,
+new workers cannot use the workspace. Staged and unstaged manifest edits can
+go into the stash before Minsky verifies the installation. With `--no-stash`
+or `--force`, the install inputs must already match. Minsky checks them again
+after restoring local edits and on reuse. A source edit can remain in the
 working tree. A manifest or lockfile edit can invalidate readiness even when
 the commit has not changed. Preserve local work and inspect the setup, stash
 and owner before recovery. Never edit the completion record to force a retry.
@@ -73,7 +76,9 @@ bun --no-install --no-env-file scripts/verify-clove-start.ts --clove /absolute/p
 The fixture uses local workspace packages and injected task services. It stops
 at the worker prompt. It checks the mounted device and both path spellings, a
 newer main, branch recovery, source and lockfile updates, a local commit and its
-hook, and release. Require exit zero and every JSON check marked `passed`.
+hook, and release. A staged manifest edit must survive an update and prevent
+reuse. The fixture commits that edit to its private origin before release.
+Require exit zero and every JSON check marked `passed`.
 The printed directory retains the ordinary control, a detached base image and
 the evidence. A failure identifies the first unconfirmed step. Inspect the
 directory before attempting cleanup.

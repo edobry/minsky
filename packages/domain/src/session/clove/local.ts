@@ -23,7 +23,12 @@ import {
   type CloveControls,
 } from "./host";
 import { checkWorkerDependencies } from "./local-install";
-import { confirmRevision, firstCompletion, readCompletion } from "./completion";
+import {
+  confirmRevision,
+  confirmUpdateTarget,
+  firstCompletion,
+  readCompletion,
+} from "./completion";
 import type { WorkspaceIdentity } from "./workspace";
 import { BUN_VERSION, checkTree, decode, GIT, runBounded, runChecked, safePath } from "./seed";
 import { checkAlternate, checkOwner, verifyMountedCopy } from "./storage";
@@ -419,28 +424,33 @@ function completionOperations(fixture?: Fixture) {
     );
   }
 
+  // Both the initial read and the later claim run under the profile lock. The fetch
+  // in between may take time, so never carry the earlier proof into the mutation.
+  async function updateTarget(input: WorkspaceIdentity, copy: PreparedCopy) {
+    const path = await copy.receipt();
+    const { repo } = await copy.verify();
+    const ready = await confirmUpdateTarget(repo, input, read(path), copy.volume);
+    return { path, ready };
+  }
+
+  async function verifyCloveUpdateTarget(input: WorkspaceIdentity) {
+    await withPreparedCopy(fixture, input.id, input.logicalPath, async (copy) => {
+      await updateTarget(input, copy);
+    });
+  }
+
   /**
    * Claim the ready revision before the first mutation. A crash leaves an explicit refusal.
    * The exact in-progress record gates publication, even if another process has the same HEAD.
    */
   async function beginCloveUpdate(input: WorkspaceIdentity) {
     const { id, logicalPath } = input;
-    const pending = await withPreparedCopy(
-      fixture,
-      id,
-      logicalPath,
-      async ({ volume, verify, receipt }) => {
-        await confirmRevision((await verify()).repo, input);
-        const path = await receipt();
-        const ready = readCompletion(read(path), volume);
-        if (ready.repository !== input.repository || ready.branchName !== input.branchName) {
-          throw new Error("Unexpected workspace update target");
-        }
-        const updating = { ...ready, state: "updating", revision: ready.revision + 1 };
-        replaceOwner(path, ready, updating);
-        return updating;
-      }
-    );
+    const pending = await withPreparedCopy(fixture, id, logicalPath, async (copy) => {
+      const { path, ready } = await updateTarget(input, copy);
+      const updating = { ...ready, state: "updating", revision: ready.revision + 1 };
+      replaceOwner(path, ready, updating);
+      return updating;
+    });
     return {
       installedCommit: pending.commit,
       async complete(commit: string) {
@@ -460,6 +470,7 @@ function completionOperations(fixture?: Fixture) {
     verifyPreparedCloveWorkspace,
     verifyLocalCloveDependencies,
     publishCloveWorkspace,
+    verifyCloveUpdateTarget,
     beginCloveUpdate,
   };
 }
@@ -469,6 +480,7 @@ export const {
   verifyPreparedCloveWorkspace,
   verifyLocalCloveDependencies,
   publishCloveWorkspace,
+  verifyCloveUpdateTarget,
   beginCloveUpdate,
 } = completionOperations();
 

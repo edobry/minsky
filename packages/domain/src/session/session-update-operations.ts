@@ -54,11 +54,16 @@ import { isManagedPath, type ManagedPathCheck } from "../utils/managed-workspace
 import { resumeCloveWorkspace } from "./clove/storage";
 import { commitId } from "./clove/volume";
 import { compareLiveCloveInputs } from "./clove/completion";
-import { beginCloveUpdate, verifyPreparedCloveWorkspace } from "./clove/local";
+import {
+  beginCloveUpdate,
+  verifyCloveUpdateTarget,
+  verifyPreparedCloveWorkspace,
+} from "./clove/local";
 import type { WorkspaceSetup } from "./clove/workspace";
 
 const liveClove = {
   resume: resumeCloveWorkspace,
+  verifyTarget: verifyCloveUpdateTarget,
   verify: verifyPreparedCloveWorkspace,
   begin: beginCloveUpdate,
   compare: compareLiveCloveInputs,
@@ -479,9 +484,13 @@ export async function updateSessionImpl(
       };
     };
     let update: Awaited<ReturnType<typeof beginCloveUpdate>> | undefined;
+    const canStash = !force && !noStash;
     if (managed) {
       try {
-        await managed.verify(workspaceIdentity(preUpdateSha));
+        const target = workspaceIdentity(preUpdateSha);
+        await managed.verifyTarget(target);
+        // Without a stash, dirty install inputs would be visible to the merge and installer.
+        if (!canStash) await managed.verify(target);
       } catch {
         throw new MinskyError(
           `Cannot verify managed workspace '${sessionId}' before update. Check for an incomplete or active update.`
@@ -869,6 +878,9 @@ export async function updateSessionImpl(
         }
         untouched = true;
         await stashIfNeeded();
+        // Allow local manifest edits to enter the stash. Verify the installation on the
+        // resulting checkout before merge, then again after restore before issuing it.
+        if (canStash) await managed.verify(workspaceIdentity(preUpdateSha));
       }
 
       baseline = await snapshotWithoutThrowing(workdir, deps.snapshotWorktree);

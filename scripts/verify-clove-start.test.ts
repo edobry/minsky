@@ -37,6 +37,12 @@ describe("isolated Clove start verification", () => {
     expect(interrupted.checks[checks[3]]).toBe("pending");
   });
 
+  test("a source update alone cannot attest to preserving a dirty manifest", () => {
+    const edit = "manifest-edit-update";
+    const proof = checks.filter((check: string) => check !== edit);
+    expect(result(proof, 0)).toMatchObject({ status: "failed", failedCheck: edit });
+  });
+
   test("never repeats unexpected child output as evidence", () => {
     const unexpected = "private error";
     const failure = result([checks[0], unexpected], 1);

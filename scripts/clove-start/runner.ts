@@ -97,6 +97,13 @@ async function run() {
   await project.verify(dispatched.path, branch, next);
   await project.verify(direct.path, DIRECT, project.seed);
   passed("newer-main-dispatch");
+  const commitRestoredEdit = await project.stageManifest(dispatched.path);
+  const newer = await project.advance(false, "after-dispatch");
+  ensure(newer.commit !== next.commit);
+  await starts.update(dispatched.id, "verification");
+  await project.verify(dispatched.path, branch, newer);
+  await commitRestoredEdit();
+  passed("manifest-edit-update");
   await project.publish(dispatched.path, branch);
   await release(state, dispatched);
   passed("dispatch-release");
@@ -107,14 +114,14 @@ async function run() {
       recovered.volume.generation === seed.generation &&
       project.recovered.commit !== next.commit
   );
-  await project.verify(recovered.path, project.recoveredBranch, project.recovered, next);
+  await project.verify(recovered.path, project.recoveredBranch, project.recovered, newer);
   passed("remote-branch-recovery");
   await release(state, recovered);
   passed("recovery-release");
 
   project.edit(direct.path);
   await starts.update(direct.id, "unchanged");
-  await project.verify(direct.path, DIRECT, next);
+  await project.verify(direct.path, DIRECT, newer);
   await project.checkEdit(direct.path);
   passed("source-only-update");
   const changed = await project.advance(true);

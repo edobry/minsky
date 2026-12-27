@@ -53,7 +53,9 @@ process that invokes it differs.
      one is skipped. Notes, specs and PR text often name finished workspaces
      that way. A path later inside a backtick command is still checked.
 3. Resolves each distinct reference. A verified mount maps to its logical
-   workspace. The guard checks that directory for existence.
+   workspace. When a path is missing, the guard checks the logical name for an
+   existing reservation. An interruption can leave an owner record before the
+   link or checkout exists. Both spellings then lead to recovery guidance.
 
 **On hit** the hook returns `permissionDecision: "deny"`. For an absent directory,
 read the workspace ID and path from `session_start` or `session_dir`. For an

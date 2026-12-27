@@ -129,6 +129,7 @@ describe("managed workspace dependency refresh", () => {
       return { updated: true, skipped: false, workdir: WORKDIR };
     });
     gitService.smartSessionUpdate = merge;
+    const verifyTarget = mock(async () => {});
     const verify = mock(async () => {});
     const complete = mock(async (_commit: string) => {});
     const begin = mock(async () => ({ installedCommit: before, complete }));
@@ -136,6 +137,7 @@ describe("managed workspace dependency refresh", () => {
     const clove: NonNullable<UpdateSessionDependencies["clove"]> = {
       resume: async () => WORKDIR,
       begin,
+      verifyTarget,
       verify,
       compare: async () => "inputs-changed",
     };
@@ -149,7 +151,7 @@ describe("managed workspace dependency refresh", () => {
       compileCheckout: async () => ({ status: "compiled" }),
       snapshotWorktree: async () => new Map(),
     };
-    return { deps, clove, merge, verify, refresh, begin, complete };
+    return { deps, clove, merge, verifyTarget, verify, refresh, begin, complete };
   }
 
   test("invalidates before the first mutation and republishes only after successful update", async () => {
@@ -194,7 +196,7 @@ describe("managed workspace dependency refresh", () => {
   );
 
   test("rechecks an untouched checkout before releasing a failed pre-merge claim", async () => {
-    const { deps, verify, begin, complete, merge } = workspace();
+    const { deps, verifyTarget, verify, begin, complete, merge } = workspace();
     deps.gitService.hasUncommittedChanges = async () => {
       expect(begin).toHaveBeenCalledTimes(1);
       throw new Error("status failed");
@@ -202,7 +204,9 @@ describe("managed workspace dependency refresh", () => {
 
     await expect(updateSessionImpl(params, deps)).rejects.toThrow("status failed");
     expect(merge).not.toHaveBeenCalled();
-    expect(verify).toHaveBeenCalledTimes(2);
+    // The initial proof checks identity. Only releasing the untouched claim proves the install.
+    expect(verifyTarget).toHaveBeenCalledTimes(1);
+    expect(verify).toHaveBeenCalledTimes(1);
     expect(complete).toHaveBeenCalledWith(before);
   });
 
@@ -226,11 +230,9 @@ describe("managed workspace dependency refresh", () => {
     async (failure) => {
       const { deps, clove, verify, complete } = workspace();
       if (failure === "verification") {
-        verify
-          .mockImplementationOnce(async () => {})
-          .mockImplementationOnce(async () => {
-            throw new Error("edited inputs");
-          });
+        verify.mockImplementationOnce(async () => {
+          throw new Error("edited inputs");
+        });
       } else if (failure === "different install") {
         clove.begin = async () => ({ installedCommit: after, complete });
       }
@@ -251,18 +253,33 @@ describe("managed workspace dependency refresh", () => {
     }
   );
 
-  test.each(["package.json", "source.ts"])(
-    "checks the restored %s against the completed install after a source-only refresh",
-    async (editedPath) => {
-      const { deps, clove, complete } = workspace();
-      const manifest = "package.json";
+  const manifest = "package.json";
+  const source = "source.ts";
+  test.each([
+    [manifest, false],
+    [manifest, true],
+    [source, false],
+  ] as const)(
+    "stashes the initial %s edit (staged %s) and verifies it after a source-only merge",
+    async (editedPath, staged) => {
+      const { deps, clove, complete, begin, merge } = workspace();
       const files = [manifest, "bun.lock", "bunfig.toml"];
       const emptyBlob = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
       const edit = JSON.stringify({ dependencies: { missing: "1.0.0" } });
-      const restored = new Map<string, string>();
-      deps.gitService.hasUncommittedChanges = async () => true;
+      const restored = new Map<string, string>([[editedPath, edit]]);
+      let inIndex = staged;
+      let saved: string | undefined;
+      deps.gitService.hasUncommittedChanges = async () => restored.has(editedPath);
+      deps.gitService.stashChanges = async () => {
+        expect(begin).toHaveBeenCalledTimes(1);
+        saved = restored.get(editedPath);
+        restored.delete(editedPath);
+        inIndex = false;
+        return { workdir: WORKDIR, stashed: true };
+      };
       deps.gitService.popStash = async () => {
-        restored.set(editedPath, edit);
+        if (saved === undefined) throw new Error("No saved edit");
+        restored.set(editedPath, saved);
         return { workdir: WORKDIR, stashed: true };
       };
       deps.refreshDependencies = async () => ({ checked: true, changed: false, installed: false });
@@ -274,11 +291,16 @@ describe("managed workspace dependency refresh", () => {
           if (verb === "ls-tree")
             return files.map((name) => `100644 blob ${emptyBlob}\t${name}\0`).join("");
           if (verb === "ls-files")
-            return files.map((name) => `100644 ${emptyBlob} 0\t${name}\0`).join("");
+            return files
+              .map(
+                (name) =>
+                  `100644 ${inIndex && name === editedPath ? before : emptyBlob} 0\t${name}\0`
+              )
+              .join("");
           throw new Error("Unexpected repository read");
         };
         await confirmRevision(WORKDIR, input, false, git, undefined, {
-          entries: async () => [...files, "source.ts"].map((name) => ({ name, kind: "file" })),
+          entries: async () => [...files, source].map((name) => ({ name, kind: "file" })),
           read: async (path) => ({
             mode: 0o644,
             bytes: new TextEncoder().encode(restored.get(path.slice(WORKDIR.length + 1)) ?? ""),
@@ -288,6 +310,8 @@ describe("managed workspace dependency refresh", () => {
 
       const result = await updateSessionImpl(params, deps);
       expect(result.stashRestore?.restored).toBe(true);
+      expect(merge).toHaveBeenCalledTimes(1);
+      expect(saved).toBe(edit);
       expect(restored.get(editedPath)).toBe(edit);
       if (editedPath === manifest) {
         expect(result.setup).toEqual({ source: "clove", ready: false, reason: "verification" });
@@ -386,14 +410,33 @@ describe("managed workspace dependency refresh", () => {
 
   test("never merges into an unconfirmed owner", async () => {
     const { deps, clove, merge, begin } = workspace();
-    clove.verify = async () => {
+    const fetch = mock(async () => ({ updated: true, workdir: WORKDIR }));
+    deps.gitService.fetchLatest = fetch;
+    clove.verifyTarget = async () => {
       throw new Error("incomplete");
     };
 
     await expect(updateSessionImpl(params, deps)).rejects.toThrow(/workspace/i);
+    expect(fetch).not.toHaveBeenCalled();
     expect(begin).not.toHaveBeenCalled();
     expect(merge).not.toHaveBeenCalled();
   });
+
+  test.each(["force", "noStash"])(
+    "requires a verified install before claiming an update without a stash (%s)",
+    async (flag) => {
+      const { deps, clove, merge, begin } = workspace();
+      clove.verify = async () => {
+        throw new Error("dirty manifest");
+      };
+
+      await expect(updateSessionImpl({ ...params, [flag]: true }, deps)).rejects.toThrow(
+        /workspace/i
+      );
+      expect(begin).not.toHaveBeenCalled();
+      expect(merge).not.toHaveBeenCalled();
+    }
+  );
 
   test("stops if ownership is lost after the merge, before installation or compilation", async () => {
     const { deps, refresh } = workspace();

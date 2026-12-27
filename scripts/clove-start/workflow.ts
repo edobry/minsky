@@ -199,7 +199,7 @@ export function workflow(state: string, binary: string, project: Project) {
     return worker;
   }
 
-  async function update(id: string, expected: "unchanged" | "refreshed") {
+  async function update(id: string, expected: "unchanged" | "refreshed" | "verification") {
     const updated = await updateSessionImpl(
       SessionUpdateParametersSchema.parse({
         sessionId: id,
@@ -218,6 +218,7 @@ export function workflow(state: string, binary: string, project: Project) {
             return fixtureOperation(state, key, "resume");
           },
           verify: completion.verifyPreparedCloveWorkspace,
+          verifyTarget: completion.verifyCloveUpdateTarget,
           begin: completion.beginCloveUpdate,
           compare: compareLiveCloveInputs,
         },
@@ -239,11 +240,19 @@ export function workflow(state: string, binary: string, project: Project) {
     );
     ensure(
       updated.setup?.source === CLOVE &&
-        updated.setup.ready &&
+        updated.setup.ready === (expected !== "verification") &&
         updated.setup.reason === expected &&
         updated.stashRestore?.restored
     );
-    await managed(id);
+    if (expected === "verification") {
+      const reusable = await completion.verifyLocalCloveDependencies(id, workspacePath(id)).then(
+        () => true,
+        () => false
+      );
+      ensure(!reusable);
+    } else {
+      await managed(id);
+    }
   }
 
   return {

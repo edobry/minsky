@@ -123,15 +123,13 @@ async function confirmInstallInputs(
   if (remaining.size) throw new Error("Missing install input");
 }
 
-/** Writes require the exact head. Reuse permits the worker's own edits and source-only commits. */
-export async function confirmRevision(
-  repo: string,
-  expected: Pick<WorkspaceIdentity, "branchName" | "repository" | "commit">,
-  reuse = false,
-  git = (...args: string[]) => runChecked({ executable: GIT, args, cwd: repo, home: EMPTY_HOME }),
-  compare = compareLiveCloveInputs,
-  disk: InputDisk = localInputs
-) {
+type Target = Pick<WorkspaceIdentity, "branchName" | "repository" | "commit">;
+const readGit =
+  (repo: string) =>
+  (...args: string[]) =>
+    runChecked({ executable: GIT, args, cwd: repo, home: EMPTY_HOME });
+
+async function workspaceHead(expected: Target, git: ReturnType<typeof readGit>) {
   const head = commitId.parse((await git("rev-parse", "--verify", "HEAD")).trimEnd());
   if (
     (await git("symbolic-ref", "HEAD")) !== `refs/heads/${expected.branchName}\n` ||
@@ -139,6 +137,40 @@ export async function confirmRevision(
     (await git("remote", "get-url", "--push", "--all", "origin")) !== `${expected.repository}\n`
   )
     throw new Error("Unexpected live workspace identity");
+  return head;
+}
+
+/** Verify an update against the worker's current HEAD, even with local files to stash.
+ * Only the ready record identifies the earlier commit whose install we can reuse. */
+export async function confirmUpdateTarget(
+  repo: string,
+  input: WorkspaceIdentity,
+  raw: string,
+  owner: Owner,
+  git = readGit(repo)
+) {
+  const installed = readCompletion(raw, owner);
+  if (
+    input.id !== installed.id ||
+    input.repository !== installed.repository ||
+    input.branchName !== installed.branchName ||
+    (await workspaceHead(input, git)) !== input.commit
+  ) {
+    throw new Error("Unexpected workspace update target");
+  }
+  return installed;
+}
+
+/** Writes require the exact head. Reuse permits the worker's own edits and source-only commits. */
+export async function confirmRevision(
+  repo: string,
+  expected: Target,
+  reuse = false,
+  git = readGit(repo),
+  compare = compareLiveCloveInputs,
+  disk: InputDisk = localInputs
+) {
+  const head = await workspaceHead(expected, git);
   if (
     head !== expected.commit &&
     (!reuse || (await compare(repo, expected.commit, head)) !== "matching-inputs")

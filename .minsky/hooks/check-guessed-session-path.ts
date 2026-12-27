@@ -78,7 +78,7 @@ export interface MissingSessionRef {
   path: string;
   /** The `<sessionId>` segment of that path. */
   sessionId: string;
-  /** Omitted for an absent directory, preserving the ordinary missing-path result. */
+  /** Omitted for an absent directory with no allocation evidence. */
   reason?: "unverified";
 }
 
@@ -123,10 +123,14 @@ export function findMissingSessionPaths(
       const fullPath = `${root}${sessionId}${root === mountRoot ? "/repo" : ""}`;
       if (seen.has(fullPath)) continue;
       seen.add(fullPath);
-      if (!exists(fullPath)) {
-        missing.push({ path: fullPath, sessionId });
-      } else if (configured && map(fullPath, sessions) !== `${logicalRoot}${sessionId}`) {
+      const present = exists(fullPath);
+      const logical = `${logicalRoot}${sessionId}`;
+      // A reservation can precede either path. Mapping the logical name checks the owner
+      // even then. A missing physical path alone cannot distinguish a guess from an owner.
+      if (configured && map(present ? fullPath : logical, sessions) !== logical) {
         missing.push({ path: fullPath, sessionId, reason: "unverified" });
+      } else if (!present) {
+        missing.push({ path: fullPath, sessionId });
       }
     }
   }
@@ -144,7 +148,7 @@ export function buildDenialReason(refs: MissingSessionRef[]): string {
   const lines: string[] = [];
   if (unverified.length > 0) {
     lines.push(
-      "Minsky could not verify ownership of these existing Clove workspaces.",
+      "Minsky could not verify ownership of these Clove allocations.",
       ...unverified.map(describe),
       "Keep the allocation and follow the checks in docs/clove-pilot.md#ownership-and-recovery."
     );

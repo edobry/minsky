@@ -7,7 +7,12 @@ import {
   localEligibility,
   checkRuntime,
 } from "./local";
-import { confirmRevision, firstCompletion, readCompletion } from "./completion";
+import {
+  confirmRevision,
+  confirmUpdateTarget,
+  firstCompletion,
+  readCompletion,
+} from "./completion";
 import { checkCompilerLink, checkInstallOutputs, privateBunEnvironment } from "./local-install";
 
 const ROOT = "/state";
@@ -122,6 +127,41 @@ describe("local Clove setup", () => {
     ]) {
       expect(() => readCompletion(stale, owner)).toThrow();
     }
+  });
+
+  describe("claiming a workspace update", () => {
+    const owner = { id: ID, targetCommit: MAIN, generation: ID, backingId: "1:2" };
+    const ready = firstCompletion(owner, { ...REQUEST, commit: MAIN });
+    const input = { ...REQUEST, commit: "b".repeat(40) };
+    const target = async (change?: string) => {
+      const git = async (verb: string, ...args: string[]) => {
+        if (verb === "rev-parse") return change === "head" ? MAIN : input.commit;
+        if (verb === "symbolic-ref") return `refs/heads/${change === "branch" ? "other" : NAME}\n`;
+        if (verb === "remote") {
+          const direction = args.includes("--push") ? "push" : "fetch";
+          return change === direction ? "elsewhere\n" : `${ORIGIN}\n`;
+        }
+        throw new Error("The dirty index and worktree must be available to stash");
+      };
+      const raw = {
+        ...ready,
+        ...(change === "record" && { branchName: "other" }),
+        ...(change === "owner" && { backingId: "obsolete" }),
+        ...(change === "active" && { state: "updating" }),
+      };
+      return confirmUpdateTarget(SOURCE, input, JSON.stringify(raw), owner, git);
+    };
+
+    test("keeps the installed baseline when the current commit and local inputs differ", async () => {
+      await expect(target()).resolves.toEqual(ready);
+    });
+
+    test.each(["branch", "head", "fetch", "push", "record", "owner", "active"])(
+      "refuses a changed %s without permitting a claim",
+      async (change) => {
+        await expect(target(change)).rejects.toThrow();
+      }
+    );
   });
 
   describe("live install inputs", () => {

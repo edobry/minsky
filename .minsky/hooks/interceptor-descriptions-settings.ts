@@ -201,6 +201,16 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     },
   ],
   [
+    "standing-goal",
+    {
+      description:
+        "Checks delivery of a main goal notice. Pauses the first unrelated start after receipt until the chat sees how to record its answer. A repeat start goes through.",
+      failureClasses: ["lost-signal", "stale-context"],
+      provenance: [hook("standing-goal"), HOOK_FILES_RULE],
+      stratum: "standalone",
+    },
+  ],
+  [
     "parallel-work-guard",
     {
       description:

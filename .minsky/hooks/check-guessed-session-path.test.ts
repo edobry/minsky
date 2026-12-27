@@ -11,6 +11,7 @@ import {
 import type { DispatchContext } from "./registry";
 import type { ToolHookInput } from "./types";
 
+const RECOVERY_GUIDE = "docs/clove-pilot.md#ownership-and-recovery";
 const SESSION_ID = "deadbeef-0000-0000-0000-000000000000";
 const NONEXISTENT = `/Users/x/.local/state/minsky/sessions/${SESSION_ID}`;
 
@@ -73,6 +74,37 @@ describe("findMissingSessionPaths", () => {
     ).toEqual([]);
   });
 
+  const reservedId = "d56e2868-c98d-4806-a83e-b5886b5eefff";
+  const logicalPath = `${getSessionsDir()}/${reservedId}`;
+  const mountPath = `${getMinskyStateDir()}/clove/mounts/${reservedId}/repo`;
+
+  test.each([logicalPath, mountPath])(
+    "directs a reserved workspace with a missing checkout at %s to recovery",
+    (path) => {
+      // The owner record exists, but neither the logical link nor its target is available.
+      const refs = findMissingSessionPaths(
+        `cd ${path}`,
+        () => false,
+        (candidate) => (candidate === logicalPath ? undefined : candidate)
+      );
+      expect(refs).toEqual([{ path, sessionId: reservedId, reason: "unverified" }]);
+      const message = buildDenialReason(refs);
+      expect(message).toContain(RECOVERY_GUIDE);
+      expect(message).not.toContain("guessed id");
+      expect(message).not.toContain(OVERRIDE_ENV_VAR);
+    }
+  );
+
+  test("a missing physical path without an allocation still reports a guessed id", () => {
+    const refs = findMissingSessionPaths(
+      `cd ${mountPath}`,
+      () => false,
+      (candidate) => (candidate === logicalPath ? logicalPath : undefined)
+    );
+    expect(refs).toEqual([{ path: mountPath, sessionId: reservedId }]);
+    expect(buildDenialReason(refs)).toContain("session_dir");
+  });
+
   test("directs an unverified existing workspace to ownership recovery", () => {
     const logical = `${getSessionsDir()}/${SESSION_ID}`;
     const refs = findMissingSessionPaths(
@@ -83,7 +115,7 @@ describe("findMissingSessionPaths", () => {
     const message = buildDenialReason(refs);
 
     expect(message).toContain(logical);
-    expect(message).toContain("docs/clove-pilot.md#ownership-and-recovery");
+    expect(message).toContain(RECOVERY_GUIDE);
     expect(message).not.toContain("does not exist");
     expect(message).not.toContain("session_start");
     expect(message).not.toContain(OVERRIDE_ENV_VAR);
@@ -100,7 +132,7 @@ describe("findMissingSessionPaths", () => {
     expect(message).toContain(NONEXISTENT);
     expect(message).toContain(repo);
     expect(message).toContain("session_dir");
-    expect(message).toContain("docs/clove-pilot.md#ownership-and-recovery");
+    expect(message).toContain(RECOVERY_GUIDE);
     expect(message).not.toContain(OVERRIDE_ENV_VAR);
   });
 
