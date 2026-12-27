@@ -11,6 +11,49 @@ import type { WorkerClient } from "@minsky/domain/session/worker-preparation";
 import { createSharedCommandRegistry } from "../../src/adapters/shared/command-registry";
 import { registerMemoryCommands } from "../../src/adapters/shared/commands/memory";
 import { privateHomeEnvironment } from "../../src/utils/test-utils/private-home";
+import { decodeAgyInput, type FixtureInput, type FixtureChannel } from "./agy-fixture";
+
+/** Only accepts the offline fixture's public examples. Validate before making any
+ * arguments process-visible. The child reports a digest, never the received text. */
+export async function probeAgyTransport(input: FixtureInput, channel: FixtureChannel) {
+  const prompt = decodeAgyInput(input, channel);
+  const folder = mkdtempSync(join(tmpdir(), "handoff-input-"));
+  try {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--no-env-file",
+        join(import.meta.dir, "agy-fixture.ts"),
+        channel,
+        ...input.args,
+      ],
+      {
+        cwd: folder,
+        env: privateHomeEnvironment(folder),
+        stdin: input.stdin === undefined ? "ignore" : Buffer.from(input.stdin),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 10_000,
+      }
+    );
+    const [exit, digest, errors] = await Promise.all([
+      child.exited,
+      Bun.readableStreamToText(child.stdout),
+      Bun.readableStreamToBytes(child.stderr),
+    ]);
+    if (
+      exit !== 0 ||
+      errors.length ||
+      digest !== textDigest(prompt) ||
+      readdirSync(folder).length
+    ) {
+      throw new Error("Offline agy transport failed");
+    }
+    return digest;
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
 
 function memoryFixture(queryName: string) {
   const record: MemoryRecord = {

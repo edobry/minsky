@@ -1,7 +1,8 @@
 import "reflect-metadata";
 import { expect, test } from "bun:test";
 import { textDigest } from "@minsky/domain/session/worker-receipt";
-import { probeChild } from "./probe";
+import { probeAgyTransport, probeChild } from "./probe";
+import { decodeAgyInput } from "./agy-fixture";
 
 const prompt = "Read AGENTS.md. Use memory_search then memory_get. Return the larger of 13 and 27.";
 
@@ -53,4 +54,96 @@ test("the server refuses an unrelated id even after the child saw a search hit",
   expect(run.memoryGet).toBe(false);
   expect(run.denied).toBe(true);
   expect(run.reply).toBeUndefined();
+});
+
+const publicChannel = "public-synthetic";
+const publicText = "--sample\nChoose '青' or \"blue\" $HOME $(false)  \n";
+const options = ["--no-server", "--model", "gemini-test", "--mode", "plan", "--sandbox"];
+const outputFormat = ["--output-format", "stream-json"];
+const deny = [
+  "read_file(*)",
+  "write_file(*)",
+  "read_url(*)",
+  "execute_url(*)",
+  "download_url(*)",
+  "command(*)",
+  "mcp(*)",
+];
+const printArgs = [
+  ...options,
+  "--disable-slash-commands",
+  "--settings",
+  JSON.stringify({ useG1Credits: false, permissions: { deny } }),
+  ...outputFormat,
+  "--print",
+];
+const streamArgs = [
+  "--no-server",
+  "--model",
+  "gemini-test",
+  "--settings",
+  JSON.stringify({ useG1Credits: false }),
+  ...outputFormat,
+  "--input-format",
+  "stream-json",
+];
+const line = `${JSON.stringify({ event: "user", message: { content: publicText } })}\n`;
+
+test("the fake agy process receives a separate literal argument or a single private user line", async () => {
+  expect(await probeAgyTransport({ args: [...printArgs, publicText] }, publicChannel)).toBe(
+    textDigest(publicText)
+  );
+  expect(await probeAgyTransport({ args: streamArgs, stdin: line }, "project")).toBe(
+    textDigest(publicText)
+  );
+  expect(decodeAgyInput({ args: [...printArgs, "--print"] }, publicChannel)).toBe("--print");
+  await expect(
+    probeAgyTransport({ args: [...printArgs, publicText] }, "project")
+  ).rejects.toThrow();
+});
+
+test("the fake agy parser rejects bare --print even with the original plain stdin", () => {
+  for (const input of [
+    { args: printArgs, stdin: publicText },
+    { args: printArgs },
+    { args: [...printArgs, publicText], stdin: line },
+    { args: [...printArgs, publicText, "additional"] },
+    { args: [...printArgs.filter((a) => a !== "--sandbox"), publicText] },
+    { args: [...printArgs.map((a) => (a.startsWith("{") ? "{}" : a)), publicText] },
+  ])
+    expect(() => decodeAgyInput(input, publicChannel)).toThrow();
+});
+
+test("project framing requires exactly one complete user event and no other input", () => {
+  for (const stdin of [
+    undefined,
+    publicText,
+    line.trimEnd(),
+    line.repeat(2),
+    `${line}\n`,
+    line.replace("user", "assistant"),
+    line.replace("content", "other"),
+    line.replace('"message"', '"extra":1,"message"'),
+  ]) {
+    expect(() => decodeAgyInput({ args: streamArgs, stdin }, "project")).toThrow();
+  }
+  expect(() =>
+    decodeAgyInput({ args: [...streamArgs, "--print", publicText], stdin: line }, "project")
+  ).toThrow();
+  expect(() => decodeAgyInput({ args: streamArgs.slice(0, -2), stdin: line }, "project")).toThrow();
+});
+
+test("the requested project profile decides whether both plan and sandbox are required", async () => {
+  const readOnly = "project-read-only";
+  const protectedArgs = [...options, ...streamArgs.slice(3)];
+  expect(() => decodeAgyInput({ args: streamArgs, stdin: line }, readOnly)).toThrow();
+  expect(() => decodeAgyInput({ args: protectedArgs, stdin: line }, "project")).toThrow();
+  for (const flag of ["--mode", "plan", "--sandbox"]) {
+    expect(() =>
+      decodeAgyInput({ args: protectedArgs.filter((arg) => arg !== flag), stdin: line }, readOnly)
+    ).toThrow();
+  }
+  expect(await probeAgyTransport({ args: protectedArgs, stdin: line }, readOnly)).toBe(
+    textDigest(publicText)
+  );
 });

@@ -188,6 +188,9 @@ describe("public preparation boundary", () => {
       [direct, { task: taskId }],
       [dispatch, { taskId, ...premise }],
     ] as const) {
+      expect(command.parameters).toMatchObject({
+        workerContext: { description: expect.stringContaining("process arguments") },
+      });
       const schema = convertParametersToZodSchema(command.parameters);
       const { callerActorId: _actor, ...request } = review;
       const args = { ...request, ...extra, billingRoute: "subscription" };
@@ -226,6 +229,8 @@ describe("public preparation boundary", () => {
       { scope: "hidden.ts" },
       { intent: "implementation" },
       { workerContext: "synthetic", instructions: "  " },
+      { workerContext: "synthetic", instructions: "before\0after" },
+      { workerContext: "synthetic", instructions: "before\ud800after" },
       { targetClient: undefined },
     ]) {
       await expect(dispatch.execute({ ...args, ...delta } as never)).rejects.toThrow();

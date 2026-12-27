@@ -2337,7 +2337,7 @@
             },
             {
               "flags": ["--worker-context"],
-              "description": "Use project for a workspace worker. For an isolated read-only Gemini review choose synthetic and supply only approved synthetic instructions. Send only prompt.",
+              "description": "Use project for a workspace worker. Choose synthetic only for an isolated read-only Gemini review or audit with approved public text safe to expose in process arguments. Forward only prompt as directed by handoff.launch.",
               "takesValue": true,
               "values": ["project", "synthetic"]
             },
@@ -4681,7 +4681,7 @@
             },
             {
               "flags": ["--worker-context"],
-              "description": "Use project for a workspace worker. For an isolated read-only Gemini review choose synthetic and supply only approved synthetic instructions. Send only prompt.",
+              "description": "Use project for a workspace worker. Choose synthetic only for an isolated read-only Gemini review or audit with approved public text safe to expose in process arguments. Forward only prompt as directed by handoff.launch.",
               "takesValue": true,
               "values": ["project", "synthetic"]
             },
