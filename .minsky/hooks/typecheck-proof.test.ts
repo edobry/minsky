@@ -844,6 +844,35 @@ describe("checkRootWithProof", () => {
   });
 });
 
+describe("fingerprintRoot Git status", () => {
+  test("disables parallel preload only for the full status scan and rejects a failed scan", () => {
+    const calls: string[][] = [];
+    const exec = (cmd: string[]): ExecResult => {
+      calls.push(cmd);
+      return cmd.includes("rev-parse")
+        ? { exitCode: 0, stdout: "/project\nhead", stderr: "", timedOut: false }
+        : { exitCode: 1, stdout: "", stderr: "status failed", timedOut: false };
+    };
+
+    const result = fingerprintRoot("/project", "/checker", exec);
+
+    expect(calls.filter((cmd) => cmd.includes("core.preloadIndex=false"))).toEqual([
+      [
+        "git",
+        "-c",
+        "core.preloadIndex=false",
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+      ],
+    ]);
+    expect(result).toEqual({ ok: false, reason: "git status failed" });
+  });
+});
+
 describe("fingerprintRoot and ignored directories", () => {
   const GEN_1 = "export const g = 1;\n";
   const GEN_2 = "export const g = 2;\n";
