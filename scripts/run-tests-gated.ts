@@ -28,7 +28,7 @@ import { runsAlways } from "./merge-combination/selection";
 import {
   Dependencies,
   DEPENDENCY_SOURCE,
-  type FileFacts,
+  type FactsOf,
   readFacts,
   withRemoved,
 } from "./merge-combination/dependencies";
@@ -446,8 +446,7 @@ interface Workspace {
 function workspaceConsumers(
   changed: readonly string[],
   { root, fs = realFs }: Workspace,
-  tests: readonly string[],
-  inspectTest: (file: string) => FileFacts
+  factsOf?: FactsOf
 ) {
   const dirs = discoverWorkspacePackageDirs(root, fs, true);
   const sources = changed.filter(
@@ -459,10 +458,9 @@ function workspaceConsumers(
     strict: true,
   });
   const removed = sources.filter((file) => !fs.existsSync(join(root, file)));
-  const mainTests = new Set(tests);
   return Dependencies.read(root, files, removed, withRemoved(root, removed, fs), {
     strictWorkspace: true,
-    factsOf: (file, work) => (mainTests.has(file) ? inspectTest(file) : work()),
+    factsOf,
   }).reachedByImport(sources);
 }
 
@@ -480,6 +478,15 @@ export function folderTestsFor(
   read: (file: string) => string,
   workspace?: Workspace
 ): string[] {
+  // This reader supplies paths only. Imports always come from the checkout.
+  return additionalTests(changedFiles, tests, { read, workspace });
+}
+
+function additionalTests(
+  changedFiles: readonly string[],
+  tests: readonly string[],
+  source: { workspace: Workspace } | { read: (file: string) => string; workspace?: Workspace }
+): string[] {
   if (changedFiles.length === 0) return [];
   const changed = new Set(changedFiles.map((path) => basename(path)));
   function matches(file: string, text: string): boolean {
@@ -492,16 +499,25 @@ export function folderTestsFor(
     return false;
   }
 
-  // While the graph has the test open, check its paths too. Keep just the
-  // decision for this call. Tests outside the graph still need their own read.
+  // Only the gate itself gets both kinds of evidence from the same file.
+  // Retain only its path decision for this call.
   const byPath = new Map<string, boolean>();
-  const consumers =
-    workspace &&
-    workspaceConsumers(changedFiles, workspace, tests, (file) => {
+  let read: (file: string) => string;
+  let factsOf: FactsOf | undefined;
+  if ("read" in source) {
+    read = source.read;
+  } else {
+    const { root, fs = realFs } = source.workspace;
+    const mainTests = new Set(tests);
+    read = (file) => String(fs.readFileSync(join(root, file)));
+    factsOf = (file, work) => {
+      if (!mainTests.has(file)) return work();
       const text = read(file);
       byPath.set(file, matches(file, text));
       return readFacts(file, text);
-    });
+    };
+  }
+  const consumers = source.workspace && workspaceConsumers(changedFiles, source.workspace, factsOf);
   return tests.filter(
     (file) => consumers?.has(file) || (byPath.get(file) ?? matches(file, read(file)))
   );
@@ -513,11 +529,9 @@ export function selectGateTests(
   tests: readonly string[],
   workspace: Workspace
 ): Pick<GateRun, "plan" | "folderTests"> {
-  const read = (file: string) =>
-    String((workspace.fs ?? realFs).readFileSync(join(workspace.root, file)));
   if (plan.base === null) return { plan, folderTests: [] };
   try {
-    return { plan, folderTests: folderTestsFor(changed, tests, read, workspace) };
+    return { plan, folderTests: additionalTests(changed, tests, { workspace }) };
   } catch (error) {
     return {
       plan: {

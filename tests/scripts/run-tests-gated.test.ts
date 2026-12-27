@@ -205,6 +205,24 @@ describe("additional tests across workspace imports", () => {
   const scoped: RunPlan = { base: "HEAD", reason: "scoped" };
   const mentionsValue = 'readFileSync("value.ts");';
 
+  // mt#6708: the caller can supply different text for path checks than the checkout imports.
+  test("keeps workspace imports alongside matches seen only by the path reader", () => {
+    const paths = (file: string) => (file === other ? mentionsValue : "");
+    const tests = [indirect, other, direct];
+
+    const selected = folderTestsFor([changed], tests, paths, { root, fs: filesystem() });
+
+    expect(selected).toEqual([indirect, other, direct]);
+  });
+
+  test("ignores imports found only by the path reader", () => {
+    const paths = () => sources[direct] ?? "";
+
+    const selected = folderTestsFor([changed], [other], paths, { root, fs: filesystem() });
+
+    expect(selected).toEqual([]);
+  });
+
   test("uses one read per test for import, path and directory checks in one plan", () => {
     const named = "src/mentions.test.ts";
     const scan = "src/scan.test.ts";
