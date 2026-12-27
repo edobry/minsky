@@ -483,6 +483,107 @@ test("a PR author only locates addressed responses and never establishes a works
   }
 });
 
+const archiveRoot = "/archive";
+function workerCopies() {
+  const { fs, files } = io();
+  addWorker(files);
+  const original = files.get(codexFile);
+  if (!original) throw new Error("Missing worker");
+  const listing: WorkerFiles = {
+    ...fs,
+    list: async (path) =>
+      path === archiveRoot ? [{ name: file, isDirectory: false }] : fs.list(path),
+  };
+  files.set(worker, "");
+  return {
+    original,
+    collect(active: string, archived?: string) {
+      files.set(codexFile, active);
+      if (archived !== undefined) files.set(`${archiveRoot}/${file}`, archived);
+      return collectWorkerReadings([task], { ...roots, archived: archiveRoot }, listing, true);
+    },
+  };
+}
+
+test("matching active and archived copies of a child give one worker total", async () => {
+  const { original, collect } = workerCopies();
+  const both = await collect(original, original);
+  expect(both.workers.map((r) => r.tokens)).toEqual([202]);
+  expect(both.direct).toEqual([]);
+  expect(both.issues).toEqual([]);
+});
+
+test("a conflicting or resumed copy of a child invalidates the total in either order", async () => {
+  const { original, collect } = workerCopies();
+  const resumed = `${original}\n${JSON.stringify({ type: "event_msg", timestamp: now, payload: { type: "task_started" } })}`;
+  const changed = original
+    .replace('"input_tokens":200', '"input_tokens":201')
+    .replaceAll(":202", ":203");
+  for (const other of [resumed, changed]) {
+    for (const pair of [
+      [original, other],
+      [other, original],
+    ] as const) {
+      const both = await collect(pair[0], pair[1]);
+      expect(both.workers.map((r) => [r.state, r.tokens])).toEqual([["ambiguous", null]]);
+      expect(both.direct).toEqual([]);
+    }
+  }
+});
+
+test("disputed child metadata cannot move the earliest observed attempt", async () => {
+  const { original, collect } = workerCopies();
+  const later = original.replaceAll(now, new Date(start + 1).toISOString());
+  for (const pair of [
+    [later, original],
+    [original, later],
+  ] as const) {
+    const result = await collect(pair[0], pair[1]);
+    expect(result.workers).toHaveLength(1);
+    expect(result.workers[0]).toMatchObject({
+      taskId,
+      state: "ambiguous",
+      started: start,
+      ended: null,
+      model: null,
+      tokens: null,
+    });
+  }
+});
+
+test("an unreadable second copy cannot certify the only visible one", async () => {
+  const { original, collect } = workerCopies();
+  const both = await collect(original);
+  expect(both.issues).toContain("codex-read-incomplete");
+  expect(both.workers.map((r) => r.tokens)).toEqual([null]);
+});
+
+test("disagreeing copies cannot leak individual charges from an incomplete child", async () => {
+  const { original, collect } = workerCopies();
+  const literal = `await tools.${commitTool}({task:"${taskId}",sessionId:"${id}"})`;
+  const unfinished = original
+    .split("\n")
+    .slice(0, -1)
+    .map((line) => {
+      const row = JSON.parse(line);
+      row.payload.turn_id = "worker-turn";
+      if (row.type === "response_item")
+        Object.assign(row.payload, { name: "exec", input: literal });
+      return JSON.stringify(row);
+    })
+    .join("\n");
+  const mixed = unfinished.replace(id, "01000000-0000-7001-8800-000000000099");
+  const same = await collect(unfinished, unfinished);
+  expect(same.direct?.map((r) => r.tokens)).toEqual([202]);
+  for (const pair of [
+    [unfinished, mixed],
+    [mixed, unfinished],
+  ] as const) {
+    const both = await collect(pair[0], pair[1]);
+    expect(both.direct).toEqual([]);
+  }
+});
+
 test("two active and archived workers claiming one dispatch stay unmeasured", async () => {
   const { fs, files } = io();
   addWorker(files);
@@ -497,7 +598,7 @@ test("two active and archived workers claiming one dispatch stay unmeasured", as
     })
   );
   const secondId = "01000000-0000-7001-8800-000000000085";
-  const archived = "/archive";
+  const archived = archiveRoot;
   const secondFile = file.replace(child, secondId);
   files.set(codexFile, one);
   files.set(`${archived}/${secondFile}`, one.replaceAll(child, secondId).replace("r1", "r2"));

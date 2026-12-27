@@ -141,7 +141,11 @@ async function codexWorkers(
   if (!owners.size) return [];
   // Filenames are in a local calendar. Include the preceding UTC day at a boundary.
   const floor = new Date(from - DAY).toISOString().slice(0, 10).replaceAll("-", "");
-  const workers = new Map<string, NonNullable<ReturnType<typeof parseCodexWorker>>>();
+  const workers: NonNullable<ReturnType<typeof parseCodexWorker>>[] = [];
+  // An archive can overlap the live store. Retain only a fingerprint of
+  // each body and withhold the child if any copy disagrees or cannot be read.
+  const revisions = new Map<string, string>();
+  const disputed = new Set<string>();
   const candidates = new Map<string, ReceiptReader>();
   let count = 0;
   async function scan(path: string, prefix: string): Promise<void> {
@@ -167,9 +171,11 @@ async function codexWorkers(
         issues.add("codex-history-truncated");
         return;
       }
+      const fileId = name.slice(-42, -6);
       try {
         const head = (await fs.read(sub, true)).split("\n", 1)[0];
         if (!head || !head.trimEnd().endsWith("}")) {
+          disputed.add(fileId);
           issues.add(CODEX_GAP);
           continue;
         }
@@ -184,17 +190,31 @@ async function codexWorkers(
           !owners.has(identity.owner) ||
           identity.started < from ||
           !name.endsWith(`-${identity.id}.jsonl`)
-        )
+        ) {
+          disputed.add(fileId);
           continue;
-        if (workers.has(identity.id)) continue;
-        const lines = (await fs.read(sub, false)).split("\n");
+        }
+        const body = await fs.read(sub, false);
+        const revision = new Bun.CryptoHasher("sha256").update(body.trimEnd()).digest("hex");
+        const previous = revisions.get(identity.id);
+        if (previous === revision) continue;
+        if (previous !== undefined) disputed.add(identity.id);
+        revisions.set(identity.id, revision);
+        const lines = body.split("\n");
         const worker = parseCodexWorker(lines);
-        if (!worker || worker.id !== identity.id || worker.owner !== identity.owner) {
+        if (
+          !worker ||
+          worker.id !== identity.id ||
+          worker.owner !== identity.owner ||
+          worker.started !== identity.started ||
+          worker.role !== identity.role
+        ) {
+          disputed.add(identity.id);
           issues.add(CODEX_GAP);
           continue;
         }
-        workers.set(worker.id, worker);
-        if (direct) {
+        workers.push(worker);
+        if (direct && !disputed.has(worker.id)) {
           // Buffer numeric receipts only. Wait until both archives are scanned
           // before deciding which children lack a complete measurement.
           const reader = direct.codex(worker.owner, worker.id);
@@ -203,6 +223,7 @@ async function codexWorkers(
         }
       } catch {
         // intentional-swallow: these errors include private paths
+        disputed.add(fileId);
         issues.add(CODEX_GAP);
       }
     }
@@ -221,9 +242,9 @@ async function codexWorkers(
       if ((error as { code?: string })?.code !== "ENOENT") issues.add(CODEX_GAP);
     }
   }
-  const linked = linkCodexWorkers(tasks, [...workers.values()]);
+  const linked = linkCodexWorkers(tasks, workers, disputed);
   for (const [id, reader] of candidates) {
-    if (includePartial(tasks, linked.get(id) ?? [])) reader.finish();
+    if (!disputed.has(id) && includePartial(tasks, linked.get(id) ?? [])) reader.finish();
   }
   return [...linked.values()].flat();
 }

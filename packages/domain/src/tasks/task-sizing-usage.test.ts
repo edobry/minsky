@@ -475,6 +475,36 @@ describe("resolved Codex execution", () => {
       codex([header, begin, scope, receipt, resolved(workspace), resolved(next), done])[0]
     ).toMatchObject({ state: "ambiguous", tokens: null });
   });
+  test("a resolved write cannot cancel an outside write missing its completion", () => {
+    const write = (address: string) =>
+      tool(`await tools.mcp__minsky__session_commit({${address}})`);
+    expect(read(resolved(workspace), write(`sessionId:"${workspace}"`))?.tokens).toBe(100);
+    for (const address of [
+      `sessionId:"${next}"`,
+      `task:"mt#203"`,
+      `task:"${taskId}",sessionId:"${next}"`,
+    ]) {
+      expect(read(resolved(workspace), write(address))).toMatchObject({
+        state: "ambiguous",
+        tokens: null,
+        cached: null,
+      });
+    }
+  });
+
+  test("a later or reordered literal write can veto a resolved workspace", () => {
+    const outside = `tools.mcp__minsky__session_commit({message:"other",sessionId:"${next}"})`;
+    for (const call of [
+      `await ${outside}`,
+      `const info = await tools.mcp__minsky__tasks_get({taskId:"${taskId}"}); await ${outside}`,
+    ]) {
+      expect(read(resolved(workspace), tool(call))).toMatchObject({
+        state: "ambiguous",
+        tokens: null,
+      });
+    }
+  });
+
   test("a generic worker cannot prove work with an example in prose", () => {
     const worker = header.replaceAll("implementer", "worker");
     const launch = { parent: null, agent: null, workspace, started: time - 1, ended: null };

@@ -7,6 +7,7 @@ import {
   parseUsageLine,
   codexCharge,
   codexTargets,
+  codexWriteReferences,
   execution,
   uuid,
   object,
@@ -75,6 +76,7 @@ function recordReferences(worker: CodexWorker, call: Record<string, unknown>) {
         : undefined;
   if (typeof args !== "string") return;
   for (const ref of codexTargets(call, true)) worker.writes.add(ref);
+  for (const ref of codexWriteReferences(call)) worker.addresses.add(ref);
   for (const match of args.matchAll(uuid)) worker.ids.add(match[0].toLowerCase());
   for (const match of args.matchAll(/\bmt#\d+\b/g)) worker.tasks.add(match[0]);
 }
@@ -194,14 +196,15 @@ export function parseCodexWorker(lines: Iterable<string>): CodexWorker | null {
  * inputs, name its task and descend from the corresponding creator. */
 export function linkCodexWorkers(
   tasks: FeedbackTask[],
-  parsed: (CodexWorker | null)[]
+  parsed: (CodexWorker | null)[],
+  disputed: ReadonlySet<string> = new Set()
 ): Map<string, WorkerReading[]> {
   const byChild = new Map<string, WorkerReading[]>();
   const competitors = new Map<Launch, Set<string>>();
   const inferred = new Map<WorkerReading, Launch>();
   for (const worker of parsed) {
-    if (!worker || byChild.has(worker.id)) continue;
-    const readings: WorkerReading[] = [];
+    if (!worker) continue;
+    const readings = byChild.get(worker.id) ?? [];
     byChild.set(worker.id, readings);
     const matched = tasks.flatMap((t) =>
       t.workspaces
@@ -216,7 +219,12 @@ export function linkCodexWorkers(
       // execution of a write on this workspace can resolve extra mentions.
       // A conflicting execution counts even outside the report's date range.
       const executed = worker.resolvedWrites.has(m.id);
-      const conflict = [...worker.addresses].some((ref) => ref !== m.id && ref !== m.taskId);
+      // Resolved events can settle a prose reference, never a contradictory
+      // write whose completion may be missing. Keep disputed copies out of
+      // the totals even when just one of them names an in-scope workspace.
+      const conflict = [...worker.addresses, ...worker.writes].some(
+        (ref) => ref !== m.id && ref !== m.taskId
+      );
       const ambiguous = multiple || conflict || (worker.tasks.size !== 1 && !executed);
       // "worker" is also used for investigations. Without a dedicated
       // implementation dispatch and actual work, leave it unassigned.
@@ -239,6 +247,27 @@ export function linkCodexWorkers(
         const claims = competitors.get(dispatch) ?? new Set<string>();
         claims.add(worker.id);
         competitors.set(dispatch, claims);
+      }
+      const existing = readings.find((r) => r.taskId === m.taskId);
+      if (existing) {
+        // Never let the order of the archives move a disputed attempt past
+        // a later, successful one and thereby promote the retry to first.
+        existing.started = Math.min(existing.started, worker.started);
+        continue;
+      }
+      if (disputed.has(worker.id)) {
+        readings.push({
+          taskId: m.taskId,
+          source: "codex",
+          started: worker.started,
+          ended: null,
+          state: "ambiguous",
+          model: null,
+          tokens: null,
+          cached: null,
+          weighted: null,
+        });
+        continue;
       }
       const measured = worker.complete && !ambiguous;
       const reading: WorkerReading = {

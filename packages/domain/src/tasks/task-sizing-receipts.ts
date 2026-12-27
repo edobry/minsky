@@ -71,6 +71,22 @@ export function codexTargets(call: Json, writesOnly = false): string[] {
   return [target, ...(args.match(taskNumber) ?? []), ...(args.match(uuid) ?? [])];
 }
 
+/** Additional literal addresses are a veto only. They can come after other
+ * arguments or from a second call, neither of which proves work by itself. */
+export function codexWriteReferences(call: Json) {
+  if (call.name !== "exec" || typeof call.input !== "string") return [];
+  const calls = call.input.matchAll(/\btools\.(mcp__minsky__\w+)\s*\(\s*\{([^{}]*)\}/g);
+  const refs: string[] = [];
+  for (const [, name, args] of calls) {
+    if (!name || !args || !isWrite(name)) continue;
+    const addresses = args.matchAll(
+      /(?:^|,)\s*["']?(?:sessionId|session|taskId|task)["']?\s*:\s*["']([^"'\s]+)["']/g
+    );
+    for (const [, ref] of addresses) if (ref) refs.push(ref);
+  }
+  return refs;
+}
+
 function isWrite(name: string) {
   return /^mcp__minsky__session_(?:commit|write_file|search_replace|edit_file|pr_create)$/.test(
     name

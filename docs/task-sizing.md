@@ -168,13 +168,16 @@ an implementation action. These cases carry `dispatch-workspace` attribution.
 If two children claim one launch across active and archived files, the inferred
 assignments stay ambiguous. A second turn makes a finished worker `resumed` and
 excludes its combined total from first-attempt measurements.
+Identical copies of a child count once. If copies disagree or one cannot be read,
+the reader withholds that child's total and individual responses. It keeps the
+earliest observed start for the task so a retry cannot replace a disputed attempt.
 The [usage reader](../packages/domain/src/tasks/task-sizing-usage.ts) checks the owning
 thread, distinct response IDs, a finished turn, one model and agreement with the cumulative
 token counter. This avoids [recounting inherited history](https://github.com/ccusage/ccusage/issues/897).
 If other tasks appear in the inputs, a completed Minsky write must identify the
 single matching workspace in the child's native execution records. A conflicting
-workspace operation, including one outside the cohort, rules out a whole-worker
-count. An unrelated task cited in a spec can still appear. Unrecorded side work
+workspace operation, including a literal write outside the cohort with no completion
+event, rules out a whole-worker count. An unrelated task cited in a spec can still appear. Unrecorded side work
 can escape the check.
 Keep this evidence apart from a direct Claude invocation. Work done directly in a
 supervisor chat can have a PR and remain unmetered.
