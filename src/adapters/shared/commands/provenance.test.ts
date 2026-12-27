@@ -198,7 +198,7 @@ describe("provenance.recompute deprecated alias", () => {
     expect(cmd?.description).toContain("DEPRECATED");
   });
 
-  test("provenance.recompute emits a deprecation warning and delegates to authorship.recompute", async () => {
+  test("provenance.recompute delegates to authorship.recompute in the same registry", async () => {
     const registry = createSharedCommandRegistry();
 
     // Register a spy command in place of authorship.recompute so we can
@@ -217,14 +217,8 @@ describe("provenance.recompute deprecated alias", () => {
     });
 
     const { registerProvenanceCommands } = await import("./provenance");
-    // Keep the deprecation notice local to this registry, even when another caller registers.
-    // Assert the deprecation event and both command IDs independently of logger formatting.
-    const notices: Array<{ command: string; replacement: string }> = [];
-    registerProvenanceCommands(undefined, registry, (notice) => notices.push(notice));
-    const otherNotices: typeof notices = [];
-    registerProvenanceCommands(undefined, createSharedCommandRegistry(), (notice) =>
-      otherNotices.push(notice)
-    );
+    registerProvenanceCommands(undefined, registry);
+    registerProvenanceCommands(undefined, createSharedCommandRegistry());
 
     const cmd = requireCommand(registry, PROVENANCE_RECOMPUTE_ID);
     const result = await cmd.execute({ dryRun: false }, {});
@@ -232,10 +226,45 @@ describe("provenance.recompute deprecated alias", () => {
     expect(authorshipRecomputeExecute).toHaveBeenCalledTimes(1);
     expect(authorshipRecomputeExecute).toHaveBeenCalledWith({ dryRun: false }, {});
     expect(result).toEqual(recomputeResult);
-    expect(notices).toEqual([
-      { command: "provenance.recompute", replacement: "authorship.recompute" },
+  });
+
+  test("the production alias emits one deprecation event naming both commands", () => {
+    // The old proxy read through a different object than the patched warning method.
+    // Observe the real structured event in a fresh process, outside the silent preload.
+    const probe = `
+      import "reflect-metadata";
+      import { createSharedCommandRegistry, CommandCategory } from "../command-registry";
+      import { registerProvenanceCommands } from "./provenance";
+      const registry = createSharedCommandRegistry();
+      registry.registerCommand({
+        id: "authorship.recompute", category: CommandCategory.AUTHORSHIP,
+        name: "recompute", description: "fixture", parameters: {},
+        execute: async ({ dryRun }) => ({ dryRun }),
+      });
+      registerProvenanceCommands(undefined, registry);
+      await registry.getCommand("provenance.recompute").execute({ dryRun: true }, {});
+    `;
+    const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e", probe], {
+      cwd: import.meta.dir,
+      env: { MINSKY_LOG_MODE: "STRUCTURED", LOGLEVEL: "warn" },
+      timeout: 10000,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    const events = child.stdout
+      .toString()
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    expect(events).toEqual([
+      expect.objectContaining({
+        level: "warn",
+        command: PROVENANCE_RECOMPUTE_ID,
+        replacement: "authorship.recompute",
+      }),
     ]);
-    expect(otherNotices).toEqual([]);
   });
 
   test("provenance.recompute throws when authorship.recompute is not registered", async () => {
