@@ -77,7 +77,11 @@ It reads this page even if the forecast is unchanged and the two schedules agree
 The evidence request has its own due time and backoff. Its result cannot refresh a schedule.
 A different post in the forecast gives no opinion about the original. A different deadline
 for the same post is a conflict. The supervisor can still plan against the dated primary
-while account coverage and the right to accelerate remain open questions.
+while account coverage and the right to accelerate remain open questions. An attributed
+withdrawal has its own notice with no competing deadline. Edits to a post follow the
+source version sequence, even when the earlier version reached us after the edit.
+If the evidence page puts a schedule on hold, both schedules must agree and a fresh
+matching capture must clear the hold before the supervisor hears that timing is restored.
 
 “By” and “before” are upper bounds. “At” states a time. The parser accepts a short
 follow-up sentence giving the time for an unambiguous next reset. It keeps a prior

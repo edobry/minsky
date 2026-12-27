@@ -112,7 +112,7 @@ const bulletin = z.strictObject({
   versions: z.array(revision).max(RESET_NEWS_LIMIT).optional(),
   withheld: id.optional(),
   nextAt: epoch,
-  comparison: z.enum(["other-post", "unknown", "same-post", "conflict"]),
+  comparison: z.enum(["other-post", "unknown", "same-post", "conflict", "withdrawn"]),
   otherDeadline: epoch.optional(),
   archive: z.enum(["matched", "historical", "inconsistent", "unknown"]),
   feed: z.enum(["ok", "invalid", "unavailable", "inactive"]),
@@ -362,7 +362,8 @@ export function supersedeReset(
   state.reason = "needs-agreement";
 }
 
-/** A verified version of the announcement can precede the primary schedule cache. */
+/** The capture ledger validates source order before applying a revision. A cached
+ * schedule can arrive locally after this revision was captured upstream. */
 export function revisedReset(
   state: ResetNoticeState,
   row: {
@@ -380,8 +381,7 @@ export function revisedReset(
     terminal(old) ||
     row.version <= 1 ||
     row.sourceId !== old.id ||
-    row.sourceTimestamp !== old.announcedAt ||
-    row.capturedAt <= old.updatedAt
+    row.sourceTimestamp !== old.announcedAt
   )
     return null;
   const post: Post = {

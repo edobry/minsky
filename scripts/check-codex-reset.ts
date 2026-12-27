@@ -112,11 +112,10 @@ function comparison(state: ResetNoticeState, beacon: ResetTransportResult | null
   if (differentTopic(parsed.data, post)) return { comparison: "other-post" } as const;
   const { answer } = parsed.data;
   if (state.corroboration === "disagreed" && attributed(parsed.data, post)) {
+    if (parsed.data.publicationState === "withdrawn") return { comparison: "withdrawn" } as const;
     return {
       comparison: "conflict",
-      ...(parsed.data.publicationState === "scheduled" &&
-      answer.deadline !== null &&
-      answer.deadline !== post.deadline
+      ...(answer.deadline !== null && answer.deadline !== post.deadline
         ? { otherDeadline: answer.deadline }
         : {}),
     } as const;
@@ -183,9 +182,10 @@ function crossCheck(
   )
     return { ...generation, ...unavailable };
   if (publicationState === "withdrawn" || answer.deadline !== post.deadline) {
+    const cause = publicationState === "withdrawn" ? "withdrawn" : "tracker-dispute";
     if (
       calculatedAt === state.beaconCursor &&
-      post.suspendedFor === "tracker-dispute" &&
+      post.suspendedFor === cause &&
       post.disputedAt !== undefined &&
       post.disputedAt >= calculatedAt
     )
@@ -198,12 +198,12 @@ function crossCheck(
         ? { nextCheckAt: refreshBefore(state, until) }
         : {}),
       health: "conflict",
-      reason: "tracker-dispute",
+      reason: cause,
       corroboration: "disagreed",
       notice: {
         ...post,
         status: "uncertain",
-        suspendedFor: "tracker-dispute",
+        suspendedFor: cause,
         disputedAt: Math.max(
           post.disputedAt ?? (post.suspendedFor ? post.updatedAt : 0),
           calculatedAt,

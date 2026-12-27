@@ -204,7 +204,7 @@ describe("public reset check", () => {
       "disagreed",
     ],
     ["withdrawal", { publicationState: "withdrawn" }, "disagreed"],
-  ] as const)("drops agreement after %s on the second feed", async (_, change, expected) => {
+  ] as const)("drops agreement after %s on the second feed", async (name, change, expected) => {
     const { io, advance } = example();
     const first = await runResetCheck(io);
     const next = first.state.nextCheckAt;
@@ -216,7 +216,8 @@ describe("public reset check", () => {
     expect(state.corroboration).toBe(expected);
     if (expected === "disagreed") {
       expect(state.health).toBe("conflict");
-      expect(state.reason).toBe("tracker-dispute");
+      // An attributed withdrawal has a distinct reason even though both cases suspend the clock.
+      expect(state.reason).toBe(name === "withdrawal" ? "withdrawn" : "tracker-dispute");
       expect(state.notice?.status).toBe("uncertain");
       expect(state.notice?.deadline).toBe(Date.parse(DUE));
     } else {
@@ -939,36 +940,56 @@ describe("material public reset news", () => {
     expect(resetEvents(next).map((x) => x.minutes)).toEqual([undefined, 15, 10]);
   });
 
-  test("matching revised primary, capture and forecast lift an in-place hold without reviving an old copy", async () => {
-    const { io, advance } = example();
-    const revisedText = "Codex reset by 2pm PST.";
-    const due = asUTC(Date.parse(DUE) + 60 * minuteMs);
-    const copy = {
-      ...archiveRow(POST, Date.parse(POSTED), revisedText),
-      version: 2,
-      changed: true,
-      previousVersionId: REVISED_ADVICE_ID,
-    };
-    io.evidence = async () => ({ kind: "ok", payload: { items: [copy] } });
-    const stale = (await runResetCheck(io)).state;
-    expect(stale.bulletin?.withheld).toBe(POST);
-    expect(currentResetOffer(stale, START)?.verifiedUntil).toBeNull();
-    advance(stale.nextCheckAt);
-    io.fetch = async (at) => feed(at, due, revisedText);
-    io.beacon = async (at) => ({
-      kind: "ok",
-      payload: { ...forecast(at), answer: { ...forecast(at).answer, deadline: due } },
-    });
-    const corrected = resetNoticeStateSchema.parse((await runResetCheck(io)).state);
-    expect(corrected.bulletin?.withheld).toBeUndefined();
-    expect(currentResetOffer(corrected, corrected.checkedAt)).toMatchObject({
-      id: POST,
-      deadline: Date.parse(due),
-      status: "scheduled",
-      verifiedUntil: corrected.corroboratedUntil,
-    });
-    expect(corrected.corroboratedUntil).toBeGreaterThan(corrected.checkedAt);
-  });
+  test.each([false, true])(
+    "only matching revised primary, capture and forecast lift an in-place hold (backoff %s)",
+    async (backoff) => {
+      const { io, advance } = example();
+      const revisedText = "Codex reset by 2pm PST.";
+      const due = asUTC(Date.parse(DUE) + 60 * minuteMs);
+      const copy = {
+        ...archiveRow(POST, Date.parse(POSTED), revisedText),
+        version: 2,
+        changed: true,
+        previousVersionId: REVISED_ADVICE_ID,
+      };
+      io.evidence = async () => ({ kind: "ok", payload: { items: [copy] } });
+      const stale = (await runResetCheck(io)).state;
+      expect(stale.bulletin?.withheld).toBe(POST);
+      expect(currentResetOffer(stale, START)?.verifiedUntil).toBeNull();
+      advance(stale.nextCheckAt);
+      io.fetch = async (at) => feed(at, due, revisedText);
+      io.beacon = async (at) => ({
+        kind: "ok",
+        payload: { ...forecast(at), answer: { ...forecast(at).answer, deadline: due } },
+      });
+      if (backoff) {
+        const held = (
+          await runResetCheck({
+            ...io,
+            evidence: async () => ({ kind: "error", reason: "network" }),
+          })
+        ).state;
+        expect(currentResetOffer(held, held.checkedAt)?.verifiedUntil).toBeNull();
+        expect(resetEvents(held)).toEqual(resetEvents(stale));
+        advance(Math.max(held.nextCheckAt, held.bulletin?.nextAt ?? 0));
+        io.read = async () => resetNoticeStateSchema.parse(held);
+        io.evidence = async (at) => ({
+          kind: "ok",
+          payload: { items: [{ ...copy, lastRecheckAt: asUTC(at), recheckResult: "unchanged" }] },
+        });
+      }
+      const corrected = resetNoticeStateSchema.parse((await runResetCheck(io)).state);
+      expect(resetEvents(corrected).map((e) => e.kind)).toEqual(["corrected", "restored"]);
+      expect(corrected.bulletin?.withheld).toBeUndefined();
+      expect(currentResetOffer(corrected, corrected.checkedAt)).toMatchObject({
+        id: POST,
+        deadline: Date.parse(due),
+        status: "scheduled",
+        verifiedUntil: corrected.corroboratedUntil,
+      });
+      expect(corrected.corroboratedUntil).toBeGreaterThan(corrected.checkedAt);
+    }
+  );
 
   test("keeps the upper bound without treating a different hint or an old archive as a second promise", async () => {
     const { run } = evidenceExample();
@@ -1108,39 +1129,55 @@ describe("private reset delivery", () => {
     });
   });
 
-  test("new same-post evidence displaces an outdated clock before the forecast catches up", async () => {
-    const { io, advance } = example();
-    let rows: unknown[] = [];
-    io.evidence = async () => ({ kind: "ok", payload: { items: rows } });
-    const first = (await runResetCheck(io)).state;
-    const copy = {
-      ...archiveRow(POST, Date.parse(POSTED), "Codex reset by 2pm PST."),
-      version: 2,
-      changed: true,
-      capturedAt: asUTC(START + 1000),
-      previousVersionId: REVISED_ADVICE_ID,
-    };
-    rows = [copy];
-    advance(START + minuteMs);
-    const amended = resetNoticeStateSchema.parse((await runResetCheck(io)).state);
-    const expected = {
-      id: POST,
-      deadline: Date.parse(DUE) + 60 * minuteMs,
-      status: "uncertain",
-      verifiedUntil: null,
-    };
-    expect(currentResetOffer(amended, START + minuteMs)).toMatchObject(expected);
-    expect(resetEvents(amended).at(-1)).toMatchObject({
-      kind: "corrected",
-      version: 2,
-      post: POST,
-    });
-    rows = [];
-    advance(first.nextCheckAt);
-    const replay = (await runResetCheck(io)).state;
-    expect(currentResetOffer(replay, first.nextCheckAt)).toMatchObject(expected);
-    expect(resetEvents(replay)).toEqual(resetEvents(amended));
-  });
+  test.each(["new", "delayed", "cancel"])(
+    "same-post revision %s displaces the cached clock before the forecast catches up",
+    async (delivery) => {
+      const { io, advance } = example();
+      const original = {
+        ...archiveRow(POST, Date.parse(POSTED), "Codex reset before 1 PM Pacific."),
+        id: REVISED_ADVICE_ID,
+      };
+      let rows: unknown[] = delivery === "new" ? [] : [original];
+      io.evidence = async () => ({ kind: "ok", payload: { items: rows } });
+      const first = (await runResetCheck(io)).state;
+      const copy = {
+        ...archiveRow(POST, Date.parse(POSTED), "Codex reset by 2pm PST."),
+        version: 2,
+        changed: true,
+        capturedAt: asUTC(START + (delivery === "new" ? 1000 : -1000)),
+        previousVersionId: REVISED_ADVICE_ID,
+      };
+      rows = [delivery === "cancel" ? { ...copy, textFull: "Codex reset cancelled." } : copy];
+      advance(START + minuteMs);
+      const amended = resetNoticeStateSchema.parse((await runResetCheck(io)).state);
+      if (delivery === "cancel") {
+        expect(amended.notice?.status).toBe("cancelled");
+        expect(resetEvents(amended).at(-1)).toMatchObject({
+          kind: "cancelled",
+          version: 2,
+          post: POST,
+        });
+        return;
+      }
+      const expected = {
+        id: POST,
+        deadline: Date.parse(DUE) + 60 * minuteMs,
+        status: "uncertain",
+        verifiedUntil: null,
+      };
+      expect(currentResetOffer(amended, START + minuteMs)).toMatchObject(expected);
+      expect(resetEvents(amended).at(-1)).toMatchObject({
+        kind: "corrected",
+        version: 2,
+        post: POST,
+      });
+      rows = [];
+      advance(first.nextCheckAt);
+      const replay = (await runResetCheck(io)).state;
+      expect(currentResetOffer(replay, first.nextCheckAt)).toMatchObject(expected);
+      expect(resetEvents(replay)).toEqual(resetEvents(amended));
+    }
+  );
 
   test("an unlinked forecast with a wrong author cannot withdraw a restored post", async () => {
     const { io, advance } = example();
@@ -1167,7 +1204,7 @@ describe("private reset delivery", () => {
   });
 
   test("reports a competing interpretation without changing the author deadline or allowing extra work", async () => {
-    const { io } = example();
+    const { io, advance } = example();
     const alternative = Date.parse(DUE) + 8 * 60 * minuteMs;
     io.evidence = async () => ({ kind: "ok", payload: { items: [] } });
     io.beacon = async (at) => ({
@@ -1192,6 +1229,20 @@ describe("private reset delivery", () => {
     expect(currentResetOffer(first, START)?.verifiedUntil).toBeNull();
     expect(delivery.gap).toBe(false);
     expect(delivery.items[0]?.coverage).toBe("unknown");
+    const receipt = acknowledgeNews(first, null, batchId(delivery), START + 25);
+    advance(first.nextCheckAt);
+    io.beacon = async (at) => ({
+      kind: "ok",
+      payload: { ...forecast(at), publicationState: "withdrawn" },
+    });
+    const stopped = resetNoticeStateSchema.parse((await runResetCheck(io)).state);
+    const pending = pendingResetNews(stopped, receipt, stopped.checkedAt);
+    expect(pending.items).toMatchObject([
+      { kind: "withdrawn", post: POST, deadline: Date.parse(DUE) },
+    ]);
+    expect(pending.items[0]?.otherDeadline).toBeUndefined();
+    expect(stopped.bulletin?.comparison).toBe("withdrawn");
+    expect(currentResetOffer(stopped, stopped.checkedAt)?.verifiedUntil).toBeNull();
   });
 
   test("keeps an urgent reply pending across a missed pickup, then acknowledges it once at the actual receipt", async () => {

@@ -209,7 +209,7 @@ function trackVersion(book: ResetBulletin, row: Capture) {
       removed,
     },
   ].slice(-RESET_NEWS_LIMIT);
-  return true;
+  return last?.version === row.version ? "repeat" : "new";
 }
 
 function takeFollowUp(
@@ -320,21 +320,34 @@ function assessArchive(
 }
 
 type Observation = Pick<ResetBulletin, "comparison" | "otherDeadline">;
+
+function scheduleState(post: Notice, book?: ResetBulletin) {
+  if (post.status === "cancelled" || post.status === "confirmed") return post.status;
+  if (post.suspendedFor === "withdrawn" || post.suspendedFor === "tracker-dispute")
+    return post.suspendedFor;
+  if (book?.withheld === post.id) return "withheld";
+  return post.suspendedFor ?? post.status;
+}
+
 function scheduleEvent(
   state: ResetNoticeState,
   previous: ResetNoticeState | null,
   book: ResetBulletin,
-  rows: Capture[]
+  rows: Capture[],
+  revision: Entry | null
 ) {
   const post = state.notice;
-  if (post && post.deadline > state.checkedAt) {
+  if (revision) record(book, revision);
+  else if (post && post.deadline > state.checkedAt) {
     const old = previous?.notice;
     const changed =
       old?.id !== post.id || old.deadline !== post.deadline || old.bound !== post.bound;
     const disagreement = book.comparison === "conflict";
     const unresolved = post.suspendedFor === "tracker-dispute" && !disagreement;
     const moved = old?.id === post.id && old.deadline !== post.deadline;
-    const statusChanged = old?.status !== post.status || old?.suspendedFor !== post.suspendedFor;
+    const before = old && scheduleState(old, previous?.bulletin);
+    const after = scheduleState(post, book);
+    const statusChanged = before !== after;
     if (
       (!unresolved || moved) &&
       (changed ||
@@ -356,11 +369,9 @@ function scheduleEvent(
                 ? "conflict"
                 : changed && old?.id === post.id
                   ? "corrected"
-                  : post.status === "uncertain"
+                  : after !== "scheduled"
                     ? "revision"
-                    : old?.status === "uncertain" &&
-                        post.status === "scheduled" &&
-                        old.id === post.id
+                    : old?.id === post.id && before !== "scheduled"
                       ? "restored"
                       : "announced";
       record(book, {
@@ -441,33 +452,54 @@ export function readBulletin(
   } else if (prior?.retry) book.retry = prior.retry;
   if (book.retry) book.nextAt = book.retry.until;
   const rows = parsed?.rows ?? [];
-  if (primary) scheduleEvent(state, previous, book, rows);
   const post = state.notice;
   if (prior?.withheld && prior.withheld === post?.id) book.withheld = prior.withheld;
-  if (!active || !post) return book;
-  for (const row of rows) {
-    const current = state.notice;
-    if (!current || !activeAnnouncement(state, now)) break;
-    if (row.sourceTimestamp < current.announcedAt || !trackVersion(book, row)) continue;
-    if (row.sourceId === current.id) {
-      assessArchive(book, row, current, primary, now);
+  // Resolve the original capture first. A cached primary agreement is not a
+  // restoration while that capture is withheld, even on a page retry tick.
+  const source = active && post ? rows.find((row) => row.sourceId === post.id) : undefined;
+  let revision: Entry | null = null;
+  if (post && source && source.sourceTimestamp === post.announcedAt) {
+    const accepted = trackVersion(book, source);
+    if (accepted) {
+      assessArchive(book, source, post, primary, now);
       if (book.archive === "inconsistent") {
-        book.withheld = current.id;
-        if (row.unreachableAt === null && time(row) >= now - RESET_NOTICE_FRESH_MS) {
-          const revised = revisedReset(state, row, now);
-          if (revised) record(book, revised);
+        book.withheld = post.id;
+        if (
+          accepted === "new" &&
+          source.unreachableAt === null &&
+          time(source) >= now - RESET_NOTICE_FRESH_MS
+        ) {
+          revision = revisedReset(state, source, now);
+          if (revision) {
+            book.comparison = "unknown";
+            delete book.otherDeadline;
+          }
         }
       } else if (
         book.archive === "matched" &&
         state.corroboration === "agreed" &&
         state.cursor !== previous?.cursor &&
         state.cursor !== null &&
-        state.cursor >= row.capturedAt &&
+        state.cursor >= source.capturedAt &&
         state.beaconCursor !== undefined &&
-        state.beaconCursor >= row.capturedAt
+        state.beaconCursor >= source.capturedAt
       )
         delete book.withheld;
-    } else takeFollowUp(state, book, row, current, now);
+    }
+  }
+  if (primary) scheduleEvent(state, previous, book, rows, revision);
+  else if (revision) record(book, revision);
+  if (!active || !post) return book;
+  for (const row of rows) {
+    const current = state.notice;
+    if (!current || !activeAnnouncement(state, now)) break;
+    if (
+      row.sourceId === post.id ||
+      row.sourceTimestamp < current.announcedAt ||
+      !trackVersion(book, row)
+    )
+      continue;
+    takeFollowUp(state, book, row, current, now);
   }
   if (state.notice?.id !== post.id) {
     delete book.withheld;
