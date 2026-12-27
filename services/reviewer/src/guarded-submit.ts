@@ -86,8 +86,11 @@ export function mapComposedToReviewInlineComments(
   }));
 }
 
-export async function submitReviewWithGuards(input: GuardedSubmitInput): Promise<SubmittedReview> {
-  const { octokit, owner, repo, prNumber, event, headSha, timeoutMs, db } = input;
+/** Error notices and completed reviews must agree on the commit the worker examined. */
+export function pinReviewToHead(
+  input: Pick<GuardedSubmitInput, "owner" | "repo" | "prNumber" | "baseBranch" | "headSha" | "body">
+) {
+  const { owner, repo, prNumber, headSha } = input;
   const prUrl = `https://github.com/${owner}/${repo}/pull/${prNumber}`;
 
   // GitHub can move a review's commit_id after a push with the same diff.
@@ -105,6 +108,12 @@ export async function submitReviewWithGuards(input: GuardedSubmitInput): Promise
     reviewedHead = headSha;
     reviewBody = `${marker}\n${input.body}`;
   }
+  return { prUrl, reviewedHead, reviewBody };
+}
+
+export async function submitReviewWithGuards(input: GuardedSubmitInput): Promise<SubmittedReview> {
+  const { octokit, owner, repo, prNumber, event, headSha, timeoutMs, db } = input;
+  const { prUrl, reviewedHead, reviewBody } = pinReviewToHead(input);
 
   const mappedInlineComments = mapComposedToReviewInlineComments(input.composedInlineComments);
 
