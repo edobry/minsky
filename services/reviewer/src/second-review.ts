@@ -18,7 +18,13 @@ import { reviewedHeadFromBody } from "@minsky/domain/repository/review-verdict";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { assessDiffRisk, describeDiffRisk, type DiffRisk } from "./diff-risk";
 import { FAILED_REVIEW_LIMIT, classifyFailedReview } from "./failed-review";
-import { SubscriptionSignInError, SubscriptionUsageLimitError } from "./subscription-limit-error";
+import {
+  OPENAI_OVERLOAD,
+  OPENAI_OVERLOAD_REASON,
+  OpenAIStreamError,
+  SubscriptionSignInError,
+  SubscriptionUsageLimitError,
+} from "./subscription-limit-error";
 
 export type SecondReviewOutcome = "approved" | "changes-requested" | "comment";
 
@@ -137,6 +143,8 @@ export function withSecondReviewHeader(body: string, header: string | null): str
 
 /** Why a second review could not run, in words for the pull request. No error text is passed on. */
 export function secondReviewFailureWords(failure: unknown): string {
+  if (failure instanceof OpenAIStreamError && failure.category === OPENAI_OVERLOAD)
+    return OPENAI_OVERLOAD_REASON;
   if (failure instanceof SubscriptionUsageLimitError)
     return `the ${failure.provider} plan has no usage left`;
   if (failure instanceof SubscriptionSignInError)

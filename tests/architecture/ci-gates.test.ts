@@ -12,13 +12,20 @@ import { parse } from "yaml";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { describePart } from "../../scripts/run-tests-main-sharded";
 
+interface Step {
+  id?: string;
+  if?: string;
+  run?: string;
+  env?: Record<string, string>;
+  "continue-on-error"?: boolean | string;
+}
 interface Job {
   needs?: string[];
   if?: string;
   env?: Record<string, string>;
   strategy?: { matrix?: { part?: string[] } };
   outputs?: Record<string, string>;
-  steps: { run?: string; env?: Record<string, string> }[];
+  steps: Step[];
 }
 type Jobs = Record<string, Job>;
 type Needs = Record<string, { result: string; outputs: Record<string, string> }>;
@@ -36,6 +43,8 @@ function jobOf(jobs: Jobs, name: string): Job {
   return job;
 }
 
+const OPS_JOB = "test-suites";
+const REJECTED = ["failure", "cancelled", "skipped"];
 const GATES = [
   { gate: "test-unit", leg: "test-unit-part" },
   { gate: "build", leg: "test-unit-part" },
@@ -71,6 +80,7 @@ function reportOf(part: string, planned = part): string {
 function outputsOf(leg: Job): Record<string, string> {
   const commands = leg.steps.map((step) => step.run ?? "").join("\n");
   const outputs: Record<string, string> = {};
+  if (leg.outputs?.ops) outputs.ops = "success";
   for (const [suite, command] of Object.entries(SUITE_COMMANDS)) {
     if (!commands.includes(command)) continue;
     for (const part of leg.strategy?.matrix?.part ?? []) {
@@ -104,6 +114,57 @@ test("the number of parts is written once, and the gates below are tested with i
   }
 });
 
+describe("private Ops checks", () => {
+  test("run once outside the main matrix even if a previous step failed", () => {
+    const jobs = ciJobs();
+    const invocations = Object.entries(jobs).flatMap(([job, leg]) =>
+      leg.steps.filter((s) => s.run?.includes("bun run test:ops")).map((step) => ({ job, step }))
+    );
+    expect(invocations.map(({ job }) => job)).toEqual([OPS_JOB]);
+    const suites = jobOf(jobs, OPS_JOB);
+    expect(suites.strategy).toBeUndefined();
+    expect(suites.needs).toBeUndefined();
+    expect(suites.if).toBeUndefined();
+    const step = invocations[0]?.step;
+    expect(step?.if).toBe("${{ !cancelled() }}");
+    expect(step?.["continue-on-error"]).toBeUndefined();
+    expect(step?.run?.trim().split("\n")).toEqual([
+      'pg_bin="$(pg_config --bindir)"',
+      'export PATH="$pg_bin:$PATH"',
+      "bun run test:ops",
+    ]);
+    expect(step?.id).toBe("ops");
+    expect(suites.outputs?.ops).toBe("${{ steps.ops.outcome }}");
+  });
+
+  describe.each(["test-unit", "build"])("%s requires Ops", (gate) => {
+    test("rejects an absent or unsuccessful suite job", () => {
+      const needs = healthyNeeds(ciJobs(), gate);
+      const suites = needs[OPS_JOB];
+      if (!suites) throw new Error(`${gate} must require ${OPS_JOB}`);
+      for (const result of REJECTED) {
+        suites.result = result;
+        expect({ result, exit: runGate(gate, needs).exitCode }).toEqual({ result, exit: 1 });
+      }
+      delete needs[OPS_JOB];
+      expect(runGate(gate, needs).exitCode).toBe(1);
+    });
+
+    test("rejects a green job missing the Ops result or reporting a non-pass", () => {
+      const needs = healthyNeeds(ciJobs(), gate);
+      const suites = needs[OPS_JOB];
+      if (!suites) throw new Error(`${gate} must require ${OPS_JOB}`);
+      expect(runGate(gate, needs).exitCode).toBe(0);
+      delete suites.outputs.ops;
+      expect(runGate(gate, needs).exitCode).toBe(1);
+      for (const ops of REJECTED) {
+        suites.outputs.ops = ops;
+        expect({ ops, exit: runGate(gate, needs).exitCode }).toEqual({ ops, exit: 1 });
+      }
+    });
+  });
+});
+
 const CASES = GATES.flatMap((gate) =>
   LAYOUTS.map((parts) => ({ ...gate, parts, count: parts.length }))
 );
@@ -130,7 +191,7 @@ describe.each(CASES)("the check $gate, over $leg in $count part(s)", ({ gate, le
     expect(exitCode).toBe(0);
   });
 
-  test.each(["failure", "cancelled", "skipped"])("is red when the leg is %s", (result) => {
+  test.each(REJECTED)("is red when the leg is %s", (result) => {
     const { exitCode, output } = afterChange((handed) => {
       handed.result = result;
     });

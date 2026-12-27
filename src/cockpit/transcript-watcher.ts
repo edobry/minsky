@@ -833,8 +833,7 @@ export class TranscriptWatcher {
         });
         return null;
       }
-      const db = await provider.getDatabaseConnection();
-      return db ?? null;
+      return await provider.getDatabaseConnection();
     } catch (err) {
       log.warn("cockpit transcript-watcher: DB acquisition failed", { message: messageOf(err) });
       return null;

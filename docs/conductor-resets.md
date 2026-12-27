@@ -1,0 +1,232 @@
+# Codex reset announcements
+
+A global announcement tells the Conductor service when capacity **might** return. Only an account
+reading can show whether the allowance actually changed. A single post can describe the
+previous rollout and announce the next one.
+
+## Check a notice
+
+From the checkout, run `bun --no-env-file scripts/check-codex-reset.ts --preview`.
+This reads two public endpoints without consulting or changing your stored notices. It
+prints a status and UTC times in milliseconds. `scheduled` is an attributed promise.
+`agreed` means two trackers interpreted the same post and deadline the same way.
+A late, missing or conflicting report leaves the timing uncertain.
+
+On a Mac already enrolled in local Conductor, Ops runs the check even when Cockpit
+is closed. The job is separate from private allowance collection. It has no database
+connection, provider credentials or model calls. It cannot use a saved credit or change
+a plan. It sends a fixed anonymous GET to each tracker. As with any web request the
+tracker receives the host's network address. It receives no account or usage fields.
+
+## How Conductor checks sources
+
+- [Codex Resets](https://codex-resets.com/llms.txt) documents the
+  [v1 public API](https://codex-resets.com/api/openapi.json). The status response
+  includes the source post, generation time and separate fields for the latest reset
+  and the next schedule. Conductor ignores the watch prediction. It accepts only a
+  regular reset with an attributed post, a narrow Pacific time expression and a
+  matching scheduled instant. It resolves tomorrow relative to publication in Los Angeles.
+  Missing, contradictory and ambiguous local times remain unresolved.
+- [Reset Beacon](https://resetbeacon.com/api/docs/) publishes a free read-only forecast.
+  The check compares the post, author, source link, publication time, deadline, feed
+  health and validity. The same post on two sites counts once. Neither public interface
+  requires an account or offers evidence about your personal balance.
+- [Tibo.cc](https://tibo.cc/guide/api) republishes the first source.
+  [NextReset](https://nextreset.org/developers/) publishes historical records with
+  explicit limits on coverage. Its build time can differ from observation time.
+  These are useful for comparisons. Counting copies would exaggerate confidence.
+
+Direct retrieval of the original X post bodies was unavailable during verification on
+December 25, 2026. Attribution rests on tracker metadata and the text supplied by Codex
+Resets. Agreement checks two interpretations of one post. A fresh disagreement suspends
+the schedule. A withdrawal or timing mismatch can clear only on a newer coherent primary
+reading with agreement. An explicit cancellation cannot be reversed by replaying the post.
+
+[Codex Resets documents read-only access](https://codex-resets.com/api/openapi.json)
+and [Reset Beacon documents anonymous public GETs](https://resetbeacon.com/api/docs/).
+Both reads worked without an account. I could not verify separate terms for sustained
+polling, redistribution rights or a numeric request allowance on either route. Conductor
+does not republish post bodies. Cache headers describe freshness, not a service guarantee
+or a polling entitlement. The primary feed advertises a one-minute shared cache and five
+minutes of stale revalidation. Reset Beacon can cache status for a minute. Agreement ends
+at the earliest of the primary freshness limit, the second feed's expiry and the deadline.
+Replaying a cached primary reading cannot renew agreement.
+Ops checks the due time each minute. Most reads are five minutes apart. While both
+trackers agree on a future announcement, the service aims to refresh one minute and
+fifteen seconds before the earliest expiry. That allows a scheduling tick and the full
+child budget. It never extends the evidence or requests a new copy more than once per
+minute. Network requests run together with an eight-second
+budget each, a 64 KiB response limit and no redirects. The child has fifteen seconds.
+A failed request increases the wait up to an hour. One overdue check suffices after sleep.
+
+The private Conductor directory holds `codex-reset-notice.json` with up to 64 historical
+entries, the active notice, source cursor, check times and retry state. The reader rejects
+unsafe ownership or permissions. Failure remains visible without advancing the last
+successful source read. Publication, public confirmation and local recovery are separate
+times. A stale public response cannot prove that a reset took place.
+
+## How the Conductor service advises the supervisor
+
+On the enrolled Mac, the private `capacity-codex-pace` job checks for a dated notice
+each minute. When one is present, the job compares the signed-in client's limits with
+the passive sampler for the same account. Its private `codex-reset-pace.json` file
+keeps up to five weekly readings, the last host sample and a short-lived decision.
+The public reader never receives these records.
+
+The target is the weekly percentage left divided by hours to the stated deadline.
+A rate of 4 means four percentage points of the weekly allowance per hour. The service
+uses up to an hour of recent readings and needs at least half an hour. It allows for
+rounding before suggesting extra work. A short limit, a change of account, missing
+evidence or a busy host can prevent that suggestion. Check the timestamp on the
+recommendation. It expires within a minute and can expire earlier when evidence does.
+
+The Conductor supervisor reads that advice and decides whether to assign more work.
+A reduced recommendation means fewer new tasks should start in parallel. When a
+rounded reading could put the current pace on either side of the target, the reason
+explains that the account may run out early. The applied pace remains unknown until
+the supervisor confirms the change. An elevated recommendation covers one
+read-only review of supplied material. The service cannot start an agent or change
+its speed. A return to normal pace ends extra starts. Existing tasks continue.
+
+At the stated time, the service stops recommending extra work against the old allowance.
+It looks for a fall to near zero, a changed weekly renewal and a second reading of the
+new period. A natural renewal, plan change or change in saved reset credits can leave
+the cause unresolved. Public confirmation alone never proves an account refill.
+
+## How the supervisor offers one review
+
+The supervisor can offer one read-only review of supplied material at Standard
+speed. In the private program call `writePrivateReset("review", evidence,
+parseReviewEvidence)`, use the writer from `src/commands/ops/reset-store.ts` and
+the parser from `packages/domain/src/capacity/reset-budget.ts`. Build the account
+binding with `resetBinding` from the signed-in account. Include the dated
+announcement, current plan and limits, time checked, protected demand and the
+maximum duration of the available review. Supply the endpoints of an isolated
+comparison at the same model, effort and speed from before the ordinary usage
+sample. Omit the offer if that evidence is missing. Keep identifiers for work,
+conversation text and credentials out of the record.
+
+The service verifies the plan for every reading used to price the review or
+protect ordinary work. The comparison must last exactly as long as the maximum
+review duration. A shorter sample could miss a burst of usage. Missing or
+conflicting evidence, a missing receipt or a receipt at least two minutes old
+rules out extra work. The account check continues. With an elevated recommendation,
+`usablePoints` gives the upper cost for the one review in weekly percentage
+points. The service adds one point to the measured cost in each window to
+account for rounding. A review must finish before the announced time and before
+every applicable limit renews. Subtract the full duration from the earliest of
+those times to get the cutoff for starting. A two-minute review with two minutes
+and ten seconds left has less than ten seconds to start, even if the readings
+remain fresh. Recheck the time, account, outstanding work and machine load before
+assigning it. A past offer does not authorize a second review.
+
+## When Codex would run out
+
+The Cockpit reads up to the last hour of the signed-in account's shared usage.
+It needs at least half an hour of readings from the same window and a current
+balance. At six weekly percentage points per hour, 62 points left would last about
+ten hours and twenty minutes. A shorter limit can run out first.
+
+The estimate describes what would happen if the pace continued. A dated announcement
+provides a separate comparison time. Neither proves a refill. An earlier exhausted
+limit stays binding for that period. If account, window or timing evidence is
+uncertain, the balance can still appear without a run-out estimate.
+
+Before showing a suggestion to increase work, the Cockpit checks each displayed
+window against the latest usage history read during the same request. A missing
+or different reading, or exhaustion in any active window, hides the suggestion.
+If the database already contains a reading newer than the request's time, the
+Cockpit waits for the next refresh to compare the limits. The original balance
+and its observation time remain visible.
+
+## How to check the decision as the Conductor supervisor
+
+Use the existing private capacity recommendation with Codex enabled. The optional
+`resetOutlook` field comes from the enrolled service. Check `asOf` and
+`expiresAt`, compare the recent and target percentage points per hour, and use the
+stated deadline. Missing or expired advice gives no reason to add work. Leave
+ordinary work and its existing safeguards in place.
+
+The Conductor supervisor decides whether to change pace. A recommendation alone
+cannot show that anyone applied it. The check starts no new agent, sends no Desktop
+message and installs no timer. A supervisor that is not running sees the advice
+only on its next check.
+
+After applying a change, the Conductor supervisor can confirm it for the current
+announcement using `writePrivateReset("applied", receipt, parseSupervisorPace)`.
+Use the parser from `packages/domain/src/capacity/reset-journal.ts`. Include the
+owner binding, plan, weekly renewal, announcement ID, announcement time,
+deadline, confirmation time, the applied pace and the end of the instruction.
+Use the actual start of the instruction. Keep the end within the announced time.
+Replace the receipt when the instruction changes. If the supervisor issued a
+reduced schedule with an explicit allowance, record its whole minutes per hour
+(0 through 60) in `minutesPerHour`. The confirmed time and allowance belong to
+that instruction. A reduced pace without a number leaves the allowance unknown.
+Do not infer minutes from a recommendation.
+
+In Cockpit, **In use** shows the current instruction that the Conductor
+supervisor confirmed. **Recommended** shows what the Conductor service advises
+now. A 25-minute allowance means background work may run for 25 minutes each
+hour. It does not measure actual activity. The supervisor can raise that
+allowance while keeping the pace below normal. Both instructions still read
+**Slower**. An uncertain announcement can withhold extra work while those two
+pace labels remain useful.
+
+The optional `appliedAt` is the issue time in epoch milliseconds, between
+`announcedAt` and the reading's `asOf`, inclusive. Only a matching, unexpired
+reduced instruction with that time can supply `appliedMinutesPerHour`.
+**Last confirmed pace** describes an earlier reading. Its timestamp does not
+renew the instruction. A missing allowance means the number is unknown.
+
+The service reads this record alongside the current account readings. A receipt
+describes a decision the supervisor already communicated. It cannot grant extra
+work, change an account setting or establish how much work each chat completed.
+A new recommendation leaves the prior instruction visible until it expires or the
+announcement changes or is cancelled. The command also drops the previous
+recommendation as soon as it detects the change, even if the supervisor issued
+no instruction. A refill already observed on the account remains visible.
+A changed plan invalidates the previous
+assessment even when the balances match. Without matching evidence the applied
+pace remains unconfirmed.
+
+For any suggestion to take on extra work the command also checks the latest
+passive limits against the local account. If they disagree or any limit is
+exhausted, the command omits the suggestion.
+
+## Checking a completed reset push
+
+Run `bun --no-env-file scripts/read-codex-reset-report.ts` on the enrolled Mac.
+It checks the signed-in account before and after the local read. It prints the
+latest aggregate without chat text, account identifiers, response IDs or task
+labels. An unavailable result means there is no matching readable report.
+
+After work stops, the supervisor records a complete local snapshot using
+`writePrivateReset("receipt", snapshot, parseSupervisorReceipt)`. The schema
+in `packages/domain/src/capacity/reset-receipts.ts` checks the owner binding,
+announcement ID, announcement time and deadline. Include only measured work,
+observations with known provenance. For each accelerated reading set `period`
+to the window duration in minutes, a colon and its renewal in epoch milliseconds.
+Both endpoints must match retained local samples for that account, including
+the passive observation time and used percentage. Otherwise the comparison
+stays unknown. The private history retains only the samples needed to check
+these values. The printed report omits the period keys.
+
+Use the original start and the end of the push for its interval. Workers that
+finish later still count toward the result if they started during the push.
+Usage stops at the earlier of that cutoff and the first observed refill.
+Supply a later complete snapshot
+to correct missing evidence. Keep it within the private file limit. The service
+checks for it after each local assessment, including after a restart.
+
+Only the supervisor's measured receipts establish what actually ran. Missing
+receipts mean the activity is unknown. A recorded decision to make no extra
+starts is a separate control. An announcement by itself proves neither. If the
+account later confirms a refill, the service updates the same report. It keeps
+the newest complete reports within the private file size limit.
+
+Weekly plan value allocates the known monthly fee across the year by multiplying
+it by 12 and dividing by 52. The incremental value range uses observed work
+above the two comparison rates, bounded by the room that was usable at the
+start. Shorter limits stay separate. API-equivalent prices model what those
+responses would cost at the recorded rates. Only an actual bill change or
+documented displaced cost can establish a cash saving.

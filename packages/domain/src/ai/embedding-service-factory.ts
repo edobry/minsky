@@ -1,4 +1,5 @@
 import { getConfiguration } from "../configuration";
+import type { UsageOperation } from "@minsky/domain/ai/internal-usage";
 import type { EmbeddingService } from "./embeddings/types";
 import { OpenAIEmbeddingService } from "./embedding-service-openai";
 import { LocalEmbeddingService } from "./embedding-service-local";
@@ -20,21 +21,21 @@ class FallbackEmbeddingService implements EmbeddingService {
     private readonly fallbackName: string
   ) {}
 
-  async generateEmbedding(content: string): Promise<number[]> {
+  async generateEmbedding(content: string, operation?: UsageOperation): Promise<number[]> {
     try {
-      return await this.primary.generateEmbedding(content);
+      return await this.primary.generateEmbedding(content, operation);
     } catch (err) {
       if (!isQuotaExhausted(err)) throw err;
-      return this.activateFallback(() => this.fallback.generateEmbedding(content));
+      return this.activateFallback(() => this.fallback.generateEmbedding(content, operation));
     }
   }
 
-  async generateEmbeddings(contents: string[]): Promise<number[][]> {
+  async generateEmbeddings(contents: string[], operation?: UsageOperation): Promise<number[][]> {
     try {
-      return await this.primary.generateEmbeddings(contents);
+      return await this.primary.generateEmbeddings(contents, operation);
     } catch (err) {
       if (!isQuotaExhausted(err)) throw err;
-      return this.activateFallback(() => this.fallback.generateEmbeddings(contents));
+      return this.activateFallback(() => this.fallback.generateEmbeddings(contents, operation));
     }
   }
 
@@ -97,19 +98,22 @@ export async function createPrimaryEmbeddingServiceFromConfig(
   return create(primaryProviderName(await readConfig()));
 }
 
-export async function createEmbeddingServiceFromConfig(): Promise<EmbeddingService> {
-  const config = await getConfiguration();
+export async function createEmbeddingServiceFromConfig(
+  io: Required<PrimaryEmbeddingServiceIo> = { readConfig: getConfiguration, createProvider }
+): Promise<EmbeddingService> {
+  const config = await io.readConfig();
+  const create = io.createProvider;
   const primaryName = primaryProviderName(config);
   const fallbackName = config.embeddings?.fallbackProvider;
 
-  const primary = await createProvider(primaryName);
+  const primary = await create(primaryName);
 
   if (!fallbackName || fallbackName === primaryName) {
     return primary;
   }
 
   try {
-    const fallback = await createProvider(fallbackName);
+    const fallback = await create(fallbackName);
     log.info(`Embedding fallback chain: ${primaryName} → ${fallbackName}`);
     return new FallbackEmbeddingService(primary, fallback, primaryName, fallbackName);
   } catch (err) {

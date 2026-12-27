@@ -101,6 +101,7 @@ import {
   buildInProgressBody,
   buildCompletedBody,
   buildErrorBody,
+  buildThrownFailure,
   buildSkippedBody,
   buildResolvedBody,
 } from "./status-comment";
@@ -697,9 +698,7 @@ export function createApp(
             publishSkipCheckRunSafe(owner, repo, prNumber, headSha, result.reason ?? "unspecified")
           );
         } else {
-          work.follow(
-            updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(result.reason))
-          );
+          work.follow(updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(result)));
         }
 
         // Persist final outcome: review_submitted on success, failed_at_reviewer otherwise.
@@ -735,7 +734,8 @@ export function createApp(
         const message = err instanceof Error ? err.message : String(err);
         const stack = err instanceof Error ? err.stack?.slice(0, 500) : undefined;
 
-        work.follow(updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(message)));
+        const failure = buildThrownFailure(err);
+        work.follow(updateStatusCommentSafe(owner, repo, prNumber, failure.body));
         settleRequest(requestRow, "skipped");
 
         log.error("review_error", {
@@ -780,7 +780,7 @@ export function createApp(
             repo,
             prNumber,
             headSha,
-            detail: message,
+            detail: failure.detail,
           })
         );
         log.error("webhook_processing_failed", {
@@ -1230,6 +1230,7 @@ export function createApp(
         ? {
             sessionProvider: domainServices.sessionProvider,
             taskService: domainServices.taskService,
+            persistenceProvider: domainServices.persistenceProvider,
           }
         : undefined);
     if (!syncDeps) {
@@ -2149,6 +2150,7 @@ if (import.meta.main) {
       ? {
           sessionProvider: domainServices.sessionProvider,
           taskService: domainServices.taskService,
+          persistenceProvider: domainServices.persistenceProvider,
         }
       : undefined
   );

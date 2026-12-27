@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { request as httpRequest } from "http";
 import type { PaceReadResult } from "@minsky/domain/capacity/pace-read-types";
-import { CONDUCTOR_PACE_PATH } from "./conductor-claude-reading";
+import { CONDUCTOR_PACE_PATH, CONDUCTOR_PRIORITIES_PATH } from "./conductor-claude-reading";
 import { createCockpitServer } from "./server";
 import { startIdentityListeners } from "./tailscale-identity-listeners.test-helpers";
 
@@ -46,7 +46,8 @@ async function start(extra: Record<string, unknown> = {}) {
 function post(
   port: number,
   path: string,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  body: object = {}
 ): Promise<{ status: number; body: string; cacheControl: string | undefined }> {
   return new Promise((resolve, reject) => {
     const req = httpRequest({ host: "127.0.0.1", port, path, method: "POST", headers }, (res) => {
@@ -61,7 +62,7 @@ function post(
       );
     });
     req.on("error", reject);
-    req.end("{}");
+    req.end(JSON.stringify(body));
   });
 }
 
@@ -116,5 +117,56 @@ describe("Conductor pace read through the assembled server", () => {
     }
     expect(s.calls()).toBe(0);
     expect(pub.calls()).toBe(0);
+  });
+});
+
+describe("Conductor area preferences through the assembled server", () => {
+  test("only the verified owner or an authenticated local browser can change the order", async () => {
+    const projectId = "d06d3e3e-2287-4125-9df5-633a7d258ee6";
+    const path = CONDUCTOR_PRIORITIES_PATH;
+    const body = { action: "save", project: "example", expected: "before", order: ["web"] };
+    let reads = 0;
+    let writes = 0;
+    const overrideAreaPriorities = {
+      resolve: async (slug: string) => ({ kind: "resolved" as const, slug, projectId }),
+      areas: async () => [{ key: "web", phase: "active" }],
+      tasks: async () => [],
+      store: {
+        read: async () => {
+          reads++;
+          return { order: [], token: "before" };
+        },
+        save: async () => {
+          writes++;
+          return { order: body.order, token: "after" };
+        },
+      },
+    };
+    const s = await start({ overrideAreaPriorities });
+    const pub = await start({ isPublicDeployment: true, overrideAreaPriorities });
+    for (const [port, url, headers] of [
+      [s.port, path, localHeaders(s.port)],
+      [s.port, path, localHeaders(s.port, { ...auth, Origin: "http://localhost:9" })],
+      [s.port, path, localHeaders(s.port, { ...auth, "X-Forwarded-For": "100.64.0.9" })],
+      [s.port, path, serveHeaders(auth)],
+      [s.identityPort, path, serveHeaders({ ...auth, [LOGIN]: "other@example.com" })],
+      [s.identityPort, `${path}?project=other`, serveHeaders(auth)],
+      [s.port, `${path}/`, localHeaders(s.port, auth)],
+      [pub.port, path, localHeaders(pub.port, auth)],
+    ] as const) {
+      expect((await post(port, url, headers, body)).status).toBeGreaterThanOrEqual(400);
+    }
+    expect(reads).toBe(0);
+    expect(writes).toBe(0);
+    for (const [port, headers] of [
+      [s.port, localHeaders(s.port, auth)],
+      [s.identityPort, serveHeaders()],
+    ] as const) {
+      const result = await post(port, path, headers, body);
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.body)).toMatchObject({ token: "after", order: body.order });
+      expect(result.cacheControl).toBe("no-store");
+    }
+    expect(writes).toBe(2);
   });
 });

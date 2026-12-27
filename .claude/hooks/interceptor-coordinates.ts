@@ -833,6 +833,24 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "duplicate-check-result",
+    {
+      interventions: [injectAgent],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Adds a warning to the matching successful create. The pre-tool guard retains all decisions.",
+    },
+  ],
+  [
+    "standing-goal",
+    {
+      interventions: [deny, injectAgent],
+      mechanism: "structural",
+      role: "judge",
+      note: "PostToolUse checks delivery. PreToolUse pauses an unrelated start once, only for the same holder and unanswered notice.",
+    },
+  ],
+  [
     "parallel-work-guard",
     {
       interventions: [deny],

@@ -57,6 +57,7 @@ COPY package.json bun.lock ./
 # this automatically and re-stages the result (mt#2621).
 COPY packages/domain/package.json ./packages/domain/package.json
 COPY packages/shared/package.json ./packages/shared/package.json
+COPY packages/tsgo/package.json ./packages/tsgo/package.json
 COPY services/cockpit/package.json ./services/cockpit/package.json
 COPY services/reviewer/package.json ./services/reviewer/package.json
 COPY services/site/package.json ./services/site/package.json

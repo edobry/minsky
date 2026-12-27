@@ -191,6 +191,26 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     },
   ],
   [
+    "duplicate-check-result",
+    {
+      description:
+        "Adds a warning to the successful task result when the standalone duplicate check was skipped on that call.",
+      failureClasses: ["duplicate-work"],
+      provenance: [hook("duplicate-check-result"), hook("parallel-work-guard-standalone")],
+      stratum: "standalone",
+    },
+  ],
+  [
+    "standing-goal",
+    {
+      description:
+        "Checks delivery of a main goal notice. Pauses the first unrelated start after receipt until the chat sees how to record its answer. A repeat start goes through.",
+      failureClasses: ["lost-signal", "stale-context"],
+      provenance: [hook("standing-goal"), HOOK_FILES_RULE],
+      stratum: "standalone",
+    },
+  ],
+  [
     "parallel-work-guard",
     {
       description:

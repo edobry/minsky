@@ -187,6 +187,7 @@ export class AuthorshipJudge {
     });
 
     const result = await this.completionService.generateObject({
+      operation: "authorship-judge",
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
         { role: "user", content: userPrompt },

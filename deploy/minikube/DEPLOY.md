@@ -49,8 +49,11 @@ bun deploy.ts --home ~/.local/share/minsky/cluster --profile local-minsky \
 
 The command ends with 0 only when the new version runs, and names its commit. If interrupted,
 it records the way back in `deploy-<service>.json` in the cluster's folder. Retrying the same
-version checks its health again. A healthy retry clears the note even if it lacks a usable
-rollback revision.
+version checks its health again. After a healthy answer, the command verifies that the
+Deployment still belongs to this rollout, matches the requested version, is ready and
+is not being deleted. It also checks that the saved note is unchanged. If any check
+fails, the command stops without clearing the note or removing images. If all checks
+pass, the retry clears the note even if it lacks a usable rollback revision.
 
 Run only one deployment per service at a time. Two runs for the same service share trial pods,
 migration Jobs and network policies. One run can remove resources the other is using.

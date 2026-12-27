@@ -113,6 +113,26 @@ export interface StartOptions {
   entry?: string;
 }
 
+interface IsolatedChild {
+  on(event: "exit", listener: () => void): void;
+  kill(signal: "SIGKILL"): boolean;
+}
+
+/** The owner removes each child from the live set on exit. */
+export async function stopIsolatedChildren(
+  live: ReadonlySet<IsolatedChild>,
+  removeFolder: () => void
+): Promise<void> {
+  for (const child of [...live]) {
+    // Another child can exit while we await an earlier one. Its exit will not fire again.
+    if (!live.has(child)) continue;
+    const exited = new Promise<void>((resolve) => child.on("exit", () => resolve()));
+    child.kill("SIGKILL");
+    await exited;
+  }
+  removeFolder();
+}
+
 /**
  * A private home folder and the Minsky processes that run in it. Call `stop` when done: it ends
  * what still runs and removes the folder.
@@ -189,13 +209,8 @@ export function createIsolatedServices() {
     },
 
     /** End every process that is still running, and remove the folder. */
-    async stop(): Promise<void> {
-      for (const child of [...live]) {
-        const exited = new Promise<void>((resolve) => child.on("exit", () => resolve()));
-        child.kill("SIGKILL");
-        await exited;
-      }
-      removeFolder();
+    stop(): Promise<void> {
+      return stopIsolatedChildren(live, removeFolder);
     },
   };
 }

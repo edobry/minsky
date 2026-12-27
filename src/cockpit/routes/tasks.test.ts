@@ -1,15 +1,10 @@
 /**
- * Tests for the pure query-parsing helper backing GET /api/tasks/meta
- * (mt#3174). The route itself calls `getServerTaskService()` directly (no DI
- * seam, matching the existing untested-at-this-layer convention for
- * /api/tasks/ids and /api/tasks/:id in this file — no routes/tasks.test.ts
- * predates this one) and `mock.module` is banned in this codebase (see
- * `shared-persistence.test.ts`, `events-broker-init.test.ts`), so the
- * ids-parsing logic is extracted into a pure, directly-testable function
- * instead. Data-layer correctness (the actual label resolution) is covered
- * by `../task-title-cache.test.ts`'s `getTaskMeta` suite.
+ * Task route helpers and loopback HTTP tests. The task-meta label lookup itself
+ * is covered by the getTaskMeta suite in ../task-title-cache.test.ts.
  */
-import { describe, test, expect, afterEach } from "bun:test";
+import { describe, test, expect, afterEach, mock } from "bun:test";
+import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
+import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import type { Server } from "http";
 import express from "express";
 import {
@@ -17,6 +12,7 @@ import {
   parseTaskMetaIds,
   selectLiveDrivenSession,
   mountTaskRoutes,
+  type TaskRoutesOptions,
 } from "./tasks";
 import type { Task, TaskListOptions } from "@minsky/domain/tasks/types";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
@@ -273,6 +269,76 @@ describe("selectLiveDrivenSession (mt#3400)", () => {
   });
 });
 
+const servers: Server[] = [];
+
+afterEach(async () => {
+  await Promise.all(
+    servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve())))
+  );
+});
+
+async function serveTaskRoutes(options: TaskRoutesOptions) {
+  const app = express();
+  mountTaskRoutes(app, options);
+  const server = app.listen(0, "127.0.0.1");
+  servers.push(server);
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("no ephemeral port");
+  return { url: `http://127.0.0.1:${address.port}` };
+}
+
+describe("GET /api/tasks/:id — drive and workspace actions", () => {
+  const taskId = "mt#42";
+  const sessionId = "open-workspace";
+  const startedAt = "2026-07-30T10:00:00.000Z";
+  const resume = { kind: "resume", sessionId };
+
+  async function readDetail(listDrives: NonNullable<TaskRoutesOptions["listDrives"]>) {
+    const taskService = new FakeTaskService({
+      initialTasks: [{ id: taskId, title: "Repair fountain", status: "IN-PROGRESS" }],
+    });
+    const provider = new FakeSessionProvider({
+      initialSessions: [
+        { sessionId, taskId, repoName: "garden", repoUrl: "/garden", createdAt: startedAt },
+      ],
+    });
+    const { url } = await serveTaskRoutes({
+      getTaskDetailDeps: async () => ({
+        taskService,
+        taskGraphService: {
+          getParent: async () => null,
+          listChildren: async () => [],
+          listDependencies: async () => [],
+          listDependents: async () => [],
+        },
+      }),
+      getSessionProvider: async () => provider,
+      listDrives,
+    });
+    const response = await fetch(`${url}/api/tasks/${encodeURIComponent(taskId)}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    expect(response.status).toBe(200);
+    return response.json();
+  }
+
+  test("keeps the workspace action when the drive registry throws", async () => {
+    const listDrives = mock(() => {
+      throw new Error("registry unavailable");
+    });
+    const detail = await readDetail(listDrives);
+    expect(listDrives).toHaveBeenCalledTimes(1);
+    expect(detail.actions).toEqual([resume]);
+  });
+
+  test("offers a matching live drive ahead of the same workspace action", async () => {
+    const localId = "live-drive";
+    const detail = await readDetail(() => [{ localId, taskId, status: "running", startedAt }]);
+    expect(detail.actions).toEqual([{ kind: "drive", drivenSessionId: localId }, resume]);
+  });
+});
+
 /**
  * GET /api/tasks and GET /api/tasks/ids project-scope wiring (mt#4727).
  *
@@ -346,30 +412,11 @@ describe("GET /api/tasks & /api/tasks/ids — project-scope wiring (mt#4727)", (
     };
   }
 
-  const servers: Server[] = [];
-
-  afterEach(async () => {
-    await Promise.all(
-      servers
-        .splice(0)
-        .map((server) => new Promise<void>((resolve) => server.close(() => resolve())))
-    );
-  });
-
-  async function makeHarness(scopeDbRows: Array<{ id: string; slug: string }>): Promise<{
-    url: string;
-  }> {
-    const app = express();
-    mountTaskRoutes(app, {
+  async function makeHarness(scopeDbRows: Array<{ id: string; slug: string }>) {
+    return serveTaskRoutes({
       taskServiceOverride: makeTwoProjectTaskService(),
       getProjectScopeDb: async () => makeScopeResolverDb(scopeDbRows),
     });
-    const server = app.listen(0, "127.0.0.1");
-    servers.push(server);
-    await new Promise<void>((resolve) => server.once("listening", resolve));
-    const address = server.address();
-    if (address === null || typeof address === "string") throw new Error("no ephemeral port");
-    return { url: `http://127.0.0.1:${address.port}` };
   }
 
   test("GET /api/tasks with no ?project= returns every project's tasks (ALL_PROJECTS default)", async () => {

@@ -17,7 +17,12 @@ import { Prose } from "../components/Prose";
 import { TypeBadge } from "../components/MemoryTypeBadge";
 import { EntityRef } from "../components/EntityRef";
 import { useEntityIndex } from "../lib/use-entity-index";
-import type { MemoryRecord, MemoryType, MemoryScope } from "@minsky/domain/memory/types";
+import type {
+  MemoryRecord,
+  MemorySearchIssue,
+  MemoryType,
+  MemoryScope,
+} from "@minsky/domain/memory/types";
 import type { AssociationType } from "@minsky/domain/memory/associations";
 import type { RoutableEntityType } from "../lib/entity-codec";
 import { Button } from "../components/ui/button";
@@ -44,7 +49,7 @@ import {
   type MemorySupersedeInput,
 } from "../lib/memory-mutations";
 import { relativeTime, shortenId } from "../lib/format";
-import type { MemorySearchResult } from "./MemorySearch";
+import { memorySearchNotice, type MemorySearchResult } from "./MemorySearch";
 
 /**
  * ADR-012's association vocabulary, declared LOCALLY rather than imported
@@ -125,6 +130,7 @@ export interface MemoriesDetailPayload {
   lineage: MemoryRecord[];
   lineageTruncated: boolean;
   similar: MemorySearchResult[];
+  similarIssue?: MemorySearchIssue;
 }
 
 /**
@@ -154,6 +160,7 @@ export function MemoryDetailContent({
   onNavigate?: (id: string) => void;
 }) {
   const { record, lineage, lineageTruncated, similar } = payload;
+  const similarNotice = memorySearchNotice({ issue: payload.similarIssue });
   const entityIndex = useEntityIndex();
   // Project shown as slug/displayName, not the raw uuid (mt#4773 SC2). The
   // uuid stays as the last-resort fallback for a project the shell's list
@@ -357,44 +364,45 @@ export function MemoryDetailContent({
       )}
 
       {/* Similar memories */}
-      {similar.length > 0 && (
+      {(similar.length > 0 || similarNotice) && (
         // mt#4787: a stable hook for the section whose numbers this task
         // corrected — used by scripts/capture-memories-render.ts to know the
         // list has actually rendered before the shutter, and available to any
         // future test of the orientation.
-        <section data-testid="memory-similar">
+        <section data-testid={similar.length > 0 ? "memory-similar" : undefined}>
           <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">
             Similar Memories
           </h3>
-          <ul className="space-y-1">
-            {similar.map(({ record: sim, score }) => (
-              <li key={sim.id} className="flex items-center gap-2 text-xs">
-                {onNavigate ? (
-                  <button
-                    onClick={() => onNavigate(sim.id)}
-                    className="truncate text-left text-primary hover:underline flex-1 min-w-0"
+          {similarNotice && (
+            <p role="status" className="text-xs text-muted-foreground">
+              {similarNotice}
+            </p>
+          )}
+          {similar.length > 0 && (
+            <ul className="space-y-1">
+              {similar.map(({ record: sim, score }) => (
+                <li key={sim.id} className="flex items-center gap-2 text-xs">
+                  {onNavigate ? (
+                    <button
+                      onClick={() => onNavigate(sim.id)}
+                      className="truncate text-left text-primary hover:underline flex-1 min-w-0"
+                    >
+                      {sim.name}
+                    </button>
+                  ) : (
+                    <span className="truncate flex-1 min-w-0">{sim.name}</span>
+                  )}
+                  {/* The service supplies cosine similarity clamped to [0,1]. */}
+                  <span
+                    className="text-muted-foreground flex-shrink-0 tabular-nums"
+                    title="Cosine similarity — higher is more similar"
                   >
-                    {sim.name}
-                  </button>
-                ) : (
-                  <span className="truncate flex-1 min-w-0">{sim.name}</span>
-                )}
-                {/* mt#4787: this expression is UNCHANGED and is now correct.
-                    `score` used to be the vector store's raw L2 distance, so
-                    the closest match rendered the smallest number; it is now a
-                    cosine similarity in [0,1], converted once at the
-                    MemoryService boundary. Do not add a `1 - x` here — that
-                    would re-invert it, and the two other render sites would
-                    then disagree with this one. */}
-                <span
-                  className="text-muted-foreground flex-shrink-0 tabular-nums"
-                  title="Cosine similarity — higher is more similar"
-                >
-                  {(score * 100).toFixed(0)}%
-                </span>
-              </li>
-            ))}
-          </ul>
+                    {(score * 100).toFixed(0)}%
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
       )}
     </div>

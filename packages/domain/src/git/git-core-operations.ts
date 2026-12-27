@@ -226,10 +226,12 @@ export async function fetchDefaultBranchImpl(
   repoPath: string
 ): Promise<string> {
   try {
-    const defaultBranchCmd = "git symbolic-ref refs/remotes/origin/HEAD --short";
-    const defaultBranch = await execInRepository(repoPath, defaultBranchCmd);
-    const result = defaultBranch.trim().replace(/^origin\//, "");
-    return result;
+    // --short can yield "remotes/origin/main" when a tag shadows origin/main.
+    const defaultBranch = await execInRepository(
+      repoPath,
+      "git symbolic-ref refs/remotes/origin/HEAD"
+    );
+    return defaultBranch.trim().replace(/^refs\/remotes\/origin\//, "");
   } catch (error) {
     log.error("Could not determine default branch, falling back to 'main'", {
       error: getLoggableErrorSummary(error),

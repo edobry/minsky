@@ -26,7 +26,7 @@
  * @see mt#3184 — this task
  */
 import type express from "express";
-import { and, desc, eq, isNotNull } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { TranscriptMessage } from "@minsky/domain/provenance/transcript-service";
@@ -389,28 +389,47 @@ export async function fetchConversationBlocks(
  * first review round) — `agentTranscriptsTable.projectId` already exists and
  * is exactly what `routes/conversation-search.ts` threads through too.
  */
-async function defaultListSessions(projectId?: string): Promise<SessionFilmPickerRow[]> {
-  const db = await getContextInspectorDb();
-  if (!db) return [];
+export function filmPickerQuery(
+  db: PostgresJsDatabase | null,
+  projectId?: string
+): PromiseLike<
+  Pick<
+    typeof agentTranscriptsTable.$inferSelect,
+    "agentSessionId" | "startedAt" | "cwd" | "ingestedAt"
+  >[]
+> & { toSQL(): { sql: string; params: unknown[] } } {
+  if (!db) throw new Error("Film picker database unavailable");
 
-  const { deriveFallbackLabel } = await import("@minsky/domain/transcripts/conversation-label");
-
-  const conditions = [isNotNull(agentTranscriptsTable.agentSessionId)];
+  // getTranscript first appends waiting turns (stored-transcript.ts). Check that
+  // marker before inspecting the body. PostgreSQL rejects array_length on a scalar,
+  // so guard it with CASE rather than relying on the order of WHERE predicates.
+  const { ingestedAt, lastIngestedJsonlTimestamp, transcript } = agentTranscriptsTable;
+  const hasTurns = sql<boolean>`CASE
+    WHEN coalesce(${ingestedAt} < ${lastIngestedJsonlTimestamp}, false) THEN true
+    WHEN jsonb_typeof(${transcript}) = 'array' THEN jsonb_array_length(${transcript}) > 0
+    ELSE false
+  END`;
+  const conditions = [isNotNull(agentTranscriptsTable.agentSessionId), hasTurns];
   if (projectId) {
     conditions.push(eq(agentTranscriptsTable.projectId, projectId));
   }
 
-  const rows = await db
+  return db
     .select({
       agentSessionId: agentTranscriptsTable.agentSessionId,
       startedAt: agentTranscriptsTable.startedAt,
       cwd: agentTranscriptsTable.cwd,
-      ingestedAt: agentTranscriptsTable.ingestedAt,
+      ingestedAt,
     })
     .from(agentTranscriptsTable)
     .where(and(...conditions))
-    .orderBy(desc(agentTranscriptsTable.startedAt))
+    .orderBy(sql`${desc(agentTranscriptsTable.startedAt)} NULLS LAST`)
     .limit(MAX_PICKER_SESSIONS);
+}
+
+async function defaultListSessions(projectId?: string): Promise<SessionFilmPickerRow[]> {
+  const { deriveFallbackLabel } = await import("@minsky/domain/transcripts/conversation-label");
+  const rows = await filmPickerQuery(await getContextInspectorDb(), projectId);
 
   return filterAdmissiblePickerRows(rows).map((r) => {
     const startedAt = r.startedAt ? new Date(r.startedAt) : null;

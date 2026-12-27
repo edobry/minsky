@@ -14,6 +14,7 @@
  */
 
 import { log } from "@minsky/shared/logger";
+import type { GoalNotice } from "../watch/standing-goals";
 import type { WakePendingRepository } from "./wake-pending-repository";
 
 // ---------------------------------------------------------------------------
@@ -37,6 +38,10 @@ import type { WakePendingRepository } from "./wake-pending-repository";
  * identity respectively.
  */
 export interface WakeSignalPayload {
+  /** Present only on new goal.standstill rows. Older rows are advisory. */
+  notice?: GoalNotice;
+  receivedMs?: number;
+  paused?: boolean;
   /**
    * Discriminator identifying which subsystem produced this wake.
    *
@@ -154,6 +159,17 @@ const WAKE_LOG_TAG = "ask.wake";
 /** Tag prefix when a wake is intentionally skipped (no parentSessionId). */
 const WAKE_SKIPPED_LOG_TAG = "ask.wake.skipped";
 
+// Only the pending delivery may carry the answer and responder. A database
+// exception can repeat the same values in its query parameters.
+function answeredWakeIdentity(signal: WakeSignalPayload) {
+  if (signal.kind === "ask.answered") return { kind: signal.kind, askId: signal.askId };
+  return undefined;
+}
+
+function failureMessage(failure: unknown): string {
+  return failure instanceof Error ? failure.message : String(failure);
+}
+
 /**
  * Default `WakeSignalSink` that writes the wake event to the program logger so
  * it always emits regardless of log mode.
@@ -173,7 +189,8 @@ const WAKE_SKIPPED_LOG_TAG = "ask.wake.skipped";
  *   - JSON `event`: always `"ask.wake"` — the routing/filtering key
  *   - JSON `cause`: identifies the upstream transition that triggered the wake;
  *     `"quality.review.responded"` for the mt#1481 path
- *   - All seven `WakeSignalPayload` fields are spread into the JSON
+ *   - Review wakes retain the full payload. For `ask.answered`, the cause is
+ *     `ask.answered` and only `kind` and `askId` accompany the event and cause.
  *   - Line prefix is the literal string `ask.wake` followed by a single space
  *
  * When mt#1001 / mt#1144 lands, swap this default at composition time —
@@ -187,10 +204,11 @@ export class LoggingWakeSignalSink implements WakeSignalSink {
   }
 
   emit(signal: WakeSignalPayload): void {
+    const answer = answeredWakeIdentity(signal);
     const payload = {
       event: WAKE_LOG_TAG,
-      cause: "quality.review.responded",
-      ...signal,
+      cause: answer?.kind ?? "quality.review.responded",
+      ...(answer ?? signal),
     };
     this.logger.cli(`${WAKE_LOG_TAG} ${JSON.stringify(payload)}`);
   }
@@ -218,19 +236,24 @@ const WAKE_PERSIST_FAILED_LOG_TAG = "ask.wake.persist.failed";
  * unambiguous case.
  */
 export class PersistentWakeSignalSink implements WakeSignalSink {
-  constructor(private readonly repo: WakePendingRepository) {}
+  constructor(
+    private readonly repo: WakePendingRepository,
+    private readonly logger: WakeSinkLogger = log
+  ) {}
 
   async emit(signal: WakeSignalPayload): Promise<void> {
     try {
       await this.repo.insert(signal);
     } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      log.cli(
+      const fields = answeredWakeIdentity(signal) ?? {
+        askId: signal.askId,
+        parentSessionId: signal.parentSessionId,
+        error: failureMessage(err),
+      };
+      this.logger.cli(
         `${WAKE_PERSIST_FAILED_LOG_TAG} ${JSON.stringify({
           event: WAKE_PERSIST_FAILED_LOG_TAG,
-          askId: signal.askId,
-          parentSessionId: signal.parentSessionId,
-          error: errMsg,
+          ...fields,
         })}`
       );
       throw err;
@@ -261,32 +284,35 @@ const WAKE_COMPOSITE_CHILD_FAILED_LOG_TAG = "ask.wake.composite.child.failed";
  * adding partial-failure tolerance.
  */
 export class CompositeWakeSignalSink implements WakeSignalSink {
-  constructor(private readonly sinks: ReadonlyArray<WakeSignalSink>) {}
+  constructor(
+    private readonly sinks: ReadonlyArray<WakeSignalSink>,
+    private readonly logger: WakeSinkLogger = log
+  ) {}
 
   async emit(signal: WakeSignalPayload): Promise<void> {
     if (this.sinks.length === 0) return;
-    const errors: Array<{ index: number; error: Error }> = [];
+    const errors: string[] = [];
     for (const [i, sink] of this.sinks.entries()) {
       try {
         await sink.emit(signal);
       } catch (err: unknown) {
-        const error = err instanceof Error ? err : new Error(String(err));
-        errors.push({ index: i, error });
-        log.cli(
+        const fields = answeredWakeIdentity(signal) ?? {
+          askId: signal.askId,
+          error: failureMessage(err),
+        };
+        errors.push("error" in fields ? `sink[${i}]: ${fields.error}` : `sink[${i}]`);
+        this.logger.cli(
           `${WAKE_COMPOSITE_CHILD_FAILED_LOG_TAG} ${JSON.stringify({
             event: WAKE_COMPOSITE_CHILD_FAILED_LOG_TAG,
             sinkIndex: i,
-            askId: signal.askId,
-            error: error.message,
+            ...fields,
           })}`
         );
       }
     }
     // All children failed — surface to caller so reconciler can decide.
     if (errors.length === this.sinks.length) {
-      const summary = errors
-        .map(({ index, error }) => `sink[${index}]: ${error.message}`)
-        .join("; ");
+      const summary = errors.join("; ");
       throw new Error(
         `CompositeWakeSignalSink: all ${this.sinks.length} sinks failed — ${summary}`
       );

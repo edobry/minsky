@@ -12,6 +12,7 @@ import { MONOLITHIC_GENERATED_BANNER } from "../rules/compile/banner-constants";
 import { classifyRuleType, RuleType } from "../rules/rule-classifier";
 import { assembleShortText, SHORT_TEXT_MAX_BYTES, SHORT_TEXT_SOURCE } from "./short-text";
 import { findShortTextDrift, hashRuleBody, SHORT_TEXT_COMPARED } from "./short-text-drift";
+import { parseShortTextScopes, SHORT_TEXT_SCOPES } from "./short-text-scopes";
 import { loadAdaptedRules } from "./targets/rule-loader";
 import type { MinskyCompileFsDeps } from "./types";
 
@@ -58,6 +59,14 @@ describe("findShortTextDrift", () => {
 });
 
 describe("the committed short text", () => {
+  test("gives native Codex readers the file scope list and names each moved rule", () => {
+    const guide = assembleShortText(SOURCE, "codex");
+    const scopes = parseShortTextScopes(read(SHORT_TEXT_SCOPES));
+
+    expect(guide).toContain(`\`${SHORT_TEXT_SCOPES}\``);
+    for (const id of Object.keys(scopes)) expect(guide).toContain(`\`${id}\``);
+  });
+
   test("has been compared with every always-loaded rule as it is now", async () => {
     const skipped: string[] = [];
     const all = await loadAdaptedRules(REPO_ROOT, realFs as MinskyCompileFsDeps, (message) =>

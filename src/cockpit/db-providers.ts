@@ -891,6 +891,17 @@ async function getChangesetReadDeps(
   return deps;
 }
 
+/** Reuse the changeset reader's per-repository credential selection and request limits. */
+export async function getReviewerQueueGraph(repo: ChangesetRepoRef) {
+  const deps = await getChangesetReadDeps(repo);
+  if (!deps) return null;
+  // Keep the GitHub client lazy, as with the checks reader below.
+  const { createOctokit } = await import("@minsky/domain/repository/github-pr-operations");
+  const client = createOctokit(await deps.tokenProvider.getServiceToken());
+  return (document: string, variables: Record<string, unknown>) =>
+    client.graphql<unknown>(document, variables);
+}
+
 /**
  * Build a changeset service for the project's configured repository, or null
  * when GitHub isn't configured / the credential can't be resolved.

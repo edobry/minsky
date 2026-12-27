@@ -9,6 +9,12 @@
   // them: under the root project's `types: ["bun"]`, drizzle.pg.config.ts fails
   // with `Property 'trim' does not exist on type 'Buffer'` (the readFileSync
   // overload skew this repo documents around `String(...)` wrappers).
-  "include": ["scripts", "vite.config.ts", "tailwind.config.ts", "drizzle.pg.config.ts"],
+  "include": [
+    "scripts",
+    "eslint-rules/tests/**/*.ts",
+    "vite.config.ts",
+    "tailwind.config.ts",
+    "drizzle.pg.config.ts"
+  ],
   "exclude": []
 }

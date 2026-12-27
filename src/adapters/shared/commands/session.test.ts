@@ -104,7 +104,12 @@ describe("Workspace operations through the registry", () => {
     });
     sessionProvider.getSessionWorkdir = async (id) => `/fixture/${id}`;
     const gitService = new FakeGitService({ defaultBranch: branch });
-    const update = mock(async () => ({ workdir, updated: true, skipped: false }));
+    const update = mock(async () => ({
+      workdir,
+      updated: true,
+      skipped: false,
+      integrationCommit: FakeGitService.originCommit,
+    }));
     gitService.smartSessionUpdate = update;
     const deps = createTestDeps({ sessionDB: sessionProvider, gitService });
     const getDeps = async () => ({
@@ -190,5 +195,16 @@ describe("Workspace operations through the registry", () => {
       autoResolveConflicts: true,
     });
     expect(gitService.pushConfigs).toEqual([{ pushTimeoutMs: params.pushTimeoutMs, callSignal }]);
+    expect(gitService.pushedCalls).toEqual([
+      {
+        repoPath: workdir,
+        remote: "origin",
+        guardedUpdate: {
+          branch,
+          destinationTip: FakeGitService.destinationTip,
+          outgoingCommit: "4".repeat(40),
+        },
+      },
+    ]);
   });
 });

@@ -1,9 +1,10 @@
-import { ConductorOutlook } from "./ConductorOutlook";
+import type { ResetView } from "../lib/conductor-reset";
+import { ConductorOutlook, type Timings } from "./ConductorOutlook";
 import type { PlanReading } from "../lib/conductor-plan";
 import type { Refresh } from "../lib/conductor-claude";
 import { z } from "zod";
 import { useQuery } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
+import { type ReactNode, useSyncExternalStore } from "react";
 import { ChevronDown, TriangleAlert, CirclePause } from "lucide-react";
 import type { AntigravityPlan } from "@minsky/domain/capacity/antigravity";
 import { isAged, provisionalHorizon, type PlanRow, type Snapshot } from "../lib/conductor";
@@ -20,7 +21,7 @@ import { cn } from "../lib/utils";
 
 type Groups = Array<AntigravityPlan["groups"][number] & { expired: ("weekly" | "fiveHour")[] }>;
 type Reading = { observedAt: number; groups: Groups };
-export type GroupLoader = () => Promise<Reading>;
+export type GroupLoader = (signal: AbortSignal) => Promise<Reading>;
 
 const unavailable = "Limits unavailable";
 const muted = "text-xs text-muted-foreground";
@@ -57,13 +58,13 @@ const quotaResponse = z.object({
     )
     .min(1),
 });
-export async function checkGroups(): Promise<Reading> {
+export async function checkGroups(signal: AbortSignal): Promise<Reading> {
   const response = await fetch("/api/conductor/antigravity-reading", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: "{}",
     cache: "no-store",
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
   });
   if (response.status >= 500) throw new TypeError(unavailable);
   if (!response.ok) throw new Error(unavailable);
@@ -98,7 +99,15 @@ function renewal(row: PlanRow, nowMs: number) {
 type Entry = { name: string; rows: PlanRow[]; pending?: boolean };
 type Balance = ReturnType<typeof allowance>;
 
-function Evidence({ entry, nowMs }: { entry: Entry; nowMs: number }) {
+function Evidence({
+  entry,
+  nowMs,
+  counterOnly,
+}: {
+  entry: Entry;
+  nowMs: number;
+  counterOnly?: boolean;
+}) {
   return (
     <div className="mt-3 divide-y border-t">
       {entry.rows.map((row) => {
@@ -118,7 +127,7 @@ function Evidence({ entry, nowMs }: { entry: Entry; nowMs: number }) {
                     ? "Unknown"
                     : raw
                       ? percent(row.left)
-                      : `${percent(row.left)} ${isAged(row, nowMs) ? "last seen" : "left"}`}
+                      : `${percent(row.left)} ${isAged(row, nowMs) ? "last seen" : counterOnly ? "reported" : "left"}`}
               </span>
             </div>
             <div className={cn(muted, "flex flex-wrap justify-between gap-x-2")}>
@@ -176,13 +185,32 @@ function Provider({
   balance,
   nowMs,
   group = false,
+  counterOnly = false,
 }: {
   entry: Entry;
   balance: Balance;
   nowMs: number;
   group?: boolean;
+  counterOnly?: boolean;
 }) {
   const { name, rows, pending } = entry;
+  // Keep the counter for inspection. It cannot lift an earlier confirmed stop in this window.
+  if (counterOnly) {
+    return (
+      <div
+        role="group"
+        aria-label={name}
+        className="rounded-2xl border border-warn-red/40 bg-warn-red/10 p-4 sm:p-5"
+      >
+        <h3 className="text-lg font-semibold text-warn-red">{name} is out of quota</h3>
+        <p className={muted}>These counters do not reflect the limit already reached.</p>
+        <details>
+          <summary className="cursor-pointer py-3 text-sm">All {name} limits</summary>
+          <Evidence entry={entry} nowMs={nowMs} counterOnly />
+        </details>
+      </div>
+    );
+  }
   const { left, lead, note, stale, incomplete, severity } = balance;
   const empty = severity === "empty";
   const warning = empty || severity === "low" || (stale && left !== null && left <= NEAR_EMPTY);
@@ -286,7 +314,7 @@ function Provider({
               >
                 {stale && (
                   <p className="text-warn-amber">
-                    Stale ·{" "}
+                    Last reading ·{" "}
                     {lead.observedAt ? (
                       <span className="inline-block">{stamp.format(lead.observedAt)}</span>
                     ) : (
@@ -364,17 +392,25 @@ export function ConductorAllowance({
   refreshMs,
   claudeLoading,
   codexLoading,
+  claudeNotice,
+  codexNotice,
+  resetOutlook,
+  timings,
   plan,
   refresh,
   last,
 }: {
   snapshots: Snapshot[];
+  resetOutlook?: ResetView;
+  timings?: Timings;
   plan?: PlanReading | null;
   refresh?: Refresh;
   last?: (Snapshot | null | undefined)[];
   nowMs: number;
   load?: GroupLoader | null;
   refreshMs?: number;
+  claudeNotice?: ReactNode;
+  codexNotice?: ReactNode;
   claudeLoading: boolean;
   codexLoading: boolean;
 }) {
@@ -383,10 +419,14 @@ export function ConductorAllowance({
   // during a Strict Mode remount. Stop periodic reads on failure until a new visit.
   const query = useQuery({
     queryKey: ["conductor", "antigravity"],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
+      // Strict Mode discards the first subscription synchronously. Only start a live read.
+      await Promise.resolve();
+      signal.throwIfAborted();
       try {
-        return (await load?.()) ?? null;
+        return (await load?.(signal)) ?? null;
       } catch (error) {
+        if (signal.aborted) throw error;
         if (error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError"))
           throw error;
         // Replace cached data on denial or invalid responses. Later network errors
@@ -413,6 +453,8 @@ export function ConductorAllowance({
       name,
       rows: prior ? prior.rows.map((row) => ({ ...row, expiresAt: 0 })) : (current?.rows ?? []),
       pending: name === "Claude" ? claudeLoading : codexLoading,
+      notice: name === "Claude" ? claudeNotice : codexNotice,
+      stamped: name === "Claude" && !!current && !!claudeNotice,
     };
     return { entry, balance: allowance(entry.rows, nowMs) };
   });
@@ -436,58 +478,71 @@ export function ConductorAllowance({
         !!group.weekly?.resetsAt &&
         !!group.fiveHour?.resetsAt,
       pending: !!load && query.isPending,
+      notice:
+        i === 0 && load && !query.isPending && !reading
+          ? "Antigravity didn’t update. It will try again when you return."
+          : null,
     };
   });
   return (
-    <>
-      <ConductorOutlook
-        pools={[...entries.map((pair) => pair.entry), ...groups]}
-        plan={plan}
-        now={nowMs}
-        refresh={refresh}
-      />
-      <section aria-label="Remaining allowance" className="mb-5">
-        <details>
-          <summary className="cursor-pointer py-2 text-sm font-semibold">
-            Limits, renewals and last readings
-          </summary>
-          <div className="grid gap-3 lg:grid-cols-2">
-            {entries.map(({ entry, balance }) => (
-              <Provider key={entry.name} entry={entry} balance={balance} nowMs={nowMs} />
-            ))}
-          </div>
-          <div className="mt-3 rounded-2xl border bg-card px-4 pt-3 sm:px-5">
-            <h3 className="text-lg font-semibold tracking-tight">Antigravity</h3>
-            {reading ? (
-              <div className="grid divide-y lg:grid-cols-2 lg:divide-x lg:divide-y-0">
-                {reading.groups
-                  .slice()
-                  .sort((a, b) => Number(b.models === "Gemini") - Number(a.models === "Gemini"))
-                  .map((group) => {
-                    const rows = groupRows(group, reading.observedAt);
-                    return (
-                      <div key={group.models} className="lg:odd:pr-5 lg:even:pl-5">
-                        <Provider
-                          entry={{
-                            name: group.models === "Gemini" ? "Gemini" : "Other models",
-                            rows,
-                          }}
-                          balance={allowance(rows, nowMs)}
-                          nowMs={nowMs}
-                          group
-                        />
-                      </div>
-                    );
-                  })}
-              </div>
-            ) : (
-              <p className={cn(muted, "pb-4 pt-1")}>
-                {load && query.isPending ? "Reading…" : unavailable}
-              </p>
-            )}
-          </div>
-        </details>
-      </section>
-    </>
+    <ConductorOutlook
+      pools={[...entries.map((pair) => pair.entry), ...groups]}
+      plan={plan}
+      resetOutlook={resetOutlook}
+      timings={timings}
+      now={nowMs}
+      refresh={refresh}
+    >
+      {(rebounded) => (
+        <section aria-label="Remaining allowance" className="mb-3">
+          <details>
+            <summary className="cursor-pointer py-3 text-sm font-medium text-muted-foreground hover:text-foreground">
+              Limits, renewals and last readings
+            </summary>
+            <div className="grid gap-3 lg:grid-cols-2">
+              {entries.map(({ entry, balance }) => (
+                <Provider
+                  key={entry.name}
+                  entry={entry}
+                  balance={balance}
+                  nowMs={nowMs}
+                  counterOnly={rebounded.has(entry.name)}
+                />
+              ))}
+            </div>
+            <div className="mt-3 rounded-2xl border bg-card px-4 pt-3 sm:px-5">
+              <h3 className="text-lg font-semibold tracking-tight">Antigravity</h3>
+              {reading ? (
+                <div className="grid divide-y lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+                  {reading.groups
+                    .slice()
+                    .sort((a, b) => Number(b.models === "Gemini") - Number(a.models === "Gemini"))
+                    .map((group) => {
+                      const rows = groupRows(group, reading.observedAt);
+                      return (
+                        <div key={group.models} className="lg:odd:pr-5 lg:even:pl-5">
+                          <Provider
+                            entry={{
+                              name: group.models === "Gemini" ? "Gemini" : "Other models",
+                              rows,
+                            }}
+                            balance={allowance(rows, nowMs)}
+                            nowMs={nowMs}
+                            group
+                          />
+                        </div>
+                      );
+                    })}
+                </div>
+              ) : (
+                <p className={cn(muted, "pb-4 pt-1")}>
+                  {load && query.isPending ? "Reading…" : unavailable}
+                </p>
+              )}
+            </div>
+          </details>
+        </section>
+      )}
+    </ConductorOutlook>
   );
 }

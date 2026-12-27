@@ -13,11 +13,17 @@
  */
 
 import { describe, it, expect, mock } from "bun:test";
-import { mergeSessionPr, type SessionMergeParams } from "./session-merge-operations";
+import {
+  mergeSessionPr,
+  type SessionMergeParams,
+  type SessionMergeDependencies,
+} from "./session-merge-operations";
 import { ValidationError } from "../errors/index";
 import type { SessionRecord } from "./types";
 import { FakeAskRepository } from "../ask/repository";
 import { mergeTurnForTest } from "./merge-turn/testing";
+import { AuthorshipTier } from "../provenance/types";
+import { LABEL_AGENT_AUTHORED } from "../provenance/authorship-labels";
 
 const TEST_SESSION_WORKDIR = "/test/session/workdir";
 const REFUSED = "would break main";
@@ -353,6 +359,60 @@ describe("session merge — taking turns", () => {
   const approved = { isApproved: true, canMerge: true, approvals: [], requiredApprovals: 1 };
   const target = { baseRef: "main", baseSha: "base", headSha: "checked-head" };
   const params = { session: botPrSession.sessionId, json: true };
+
+  function appOnlyMerge() {
+    const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
+    const calls: number[] = [];
+    const service = "fixture-app";
+    const getServiceToken = mock(async (_scope?: string) => {
+      calls.push(mocks.merge.mock.calls.length);
+      return service;
+    });
+    const addLabels = mock(async () => ({}));
+    const createLabelClient = mock((_token: string) => ({
+      rest: { issues: { getLabel: async () => ({}), createLabel: async () => ({}), addLabels } },
+    }));
+    const db = {
+      select: () => db,
+      from: () => db,
+      where: () => db,
+      limit: async () => [{ authorshipTier: AuthorshipTier.AGENT_AUTHORED }],
+    };
+    deps.persistenceProvider.getDatabaseConnection = async () => db;
+    deps.tierTokenProvider = {
+      isServiceAccountConfigured: () => true,
+      getServiceIdentity: async () => ({ login: service, type: "app" }),
+      getUserToken: async () => "",
+      getServiceToken,
+    } satisfies SessionMergeDependencies["tierTokenProvider"];
+    deps.createLabelClient = createLabelClient;
+
+    return { deps, mocks, service, getServiceToken, calls, addLabels, createLabelClient };
+  }
+
+  it("does not request a label credential when the merge fails", async () => {
+    const { deps, mocks, getServiceToken, createLabelClient } = appOnlyMerge();
+    mocks.merge.mockImplementationOnce(() => Promise.reject(new Error("merge rejected")));
+    await expect(mergeSessionPr(params, deps)).rejects.toThrow("merge rejected");
+    expect(getServiceToken).not.toHaveBeenCalled();
+    expect(createLabelClient).not.toHaveBeenCalled();
+  });
+
+  it("uses the tier provider to label an App-only merge after the backend succeeds", async () => {
+    const { deps, service, getServiceToken, calls, addLabels, createLabelClient } = appOnlyMerge();
+    const result = await mergeSessionPr(params, deps);
+
+    expect(result.mergeInfo.commitHash).toBe(successMergeResult.commitHash);
+    expect(calls).toEqual([1]);
+    expect(getServiceToken).toHaveBeenCalledWith(botPrSession.repoName);
+    expect(createLabelClient).toHaveBeenCalledWith(service);
+    expect(addLabels).toHaveBeenCalledWith({
+      owner: "test",
+      repo: "repo",
+      issue_number: botPullRequest.number,
+      labels: [LABEL_AGENT_AUTHORED],
+    });
+  });
 
   it("merges in its turn, and exactly the head that the turn checked", async () => {
     const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });

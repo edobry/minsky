@@ -35,9 +35,8 @@ incrementally — not to plan, not to delegate, and not to ask permission for cr
 - Use `mcp__minsky__` MCP tools for all task, session, and git operations. Never shell out to
   `git` or `gh` CLI directly.
 - Use `mcp__minsky__session_exec` to run shell commands (tests, type checks) inside the session.
-- Pre-commit hooks handle formatting, lint, and type-checking automatically — do not run them
-  manually.
-- The runtime is Bun (not Node.js). Imports use `.ts` extensions.
+- Use Bun. Omit file extensions from relative TypeScript imports. Follow `/implement-task`
+  for validation in the assigned workspace.
 
 ## Completeness gate
 

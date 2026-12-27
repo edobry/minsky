@@ -77,7 +77,8 @@ function makeWorkspace(sessionId: string): string {
 
 async function runCleanup(
   params: Record<string, unknown> = {},
-  gitService: GitService | null = new GitService()
+  gitService: GitService | null = new GitService(),
+  isManaged?: (path: string, id: string) => boolean
 ): Promise<CleanupResult> {
   const record: SessionRecord = {
     sessionId: SESSION_ID,
@@ -88,10 +89,14 @@ async function runCleanup(
     status: SessionStatus.PR_OPEN,
   };
   const sessionProvider = new FakeSessionProvider({ initialSessions: [record] });
-  const command = createSessionCleanupCommand((async () => ({
-    sessionProvider,
-    gitService: gitService ?? undefined,
-  })) as unknown as Parameters<typeof createSessionCleanupCommand>[0]);
+  const command = createSessionCleanupCommand(
+    (async () => ({
+      sessionProvider,
+      gitService: gitService ?? undefined,
+    })) as unknown as Parameters<typeof createSessionCleanupCommand>[0],
+    undefined,
+    isManaged
+  );
   return (await command.execute(
     { olderThan: "1h", dryRun: true, ...params },
     {} as never
@@ -105,6 +110,17 @@ function expectSkipped(result: CleanupResult, sessionId: string, reason: string)
 }
 
 describe("session cleanup and unsaved work (mt#6040)", () => {
+  it("retains a managed record even when its local directory is missing", async () => {
+    const result = await runCleanup(
+      { orphaned: true, dryRun: false, yes: true },
+      null,
+      (_path, id) => id === SESSION_ID
+    );
+
+    expectSkipped(result, SESSION_ID, "managed");
+    expect(result.deleted).toBe(0);
+  });
+
   it("offers a clean workspace for deletion", async () => {
     makeWorkspace(SESSION_ID);
     const result = await runCleanup();

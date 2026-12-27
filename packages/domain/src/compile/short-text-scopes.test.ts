@@ -155,6 +155,22 @@ describe("the four file scopes", () => {
     expect(on[outputOf("made-up")]).toBe(before[outputOf("made-up")] as string);
   });
 
+  test("leaves Claude rule files unchanged when only Codex uses the short guide", async () => {
+    const files = workspace({ [CONFIG]: OFF });
+    await compile(files);
+    const original = ruleFiles(files);
+    files[CONFIG] = "compile:\n  shortText: codex\n";
+    await compile(files);
+    expect(ruleFiles(files)).toEqual(original);
+  });
+
+  test("rejects invalid modes even when the Claude rules carry always-loaded text", async () => {
+    const files = workspace({ [CONFIG]: "compile:\n  shortText: both\n" });
+    delete files[`${WORKSPACE}/CLAUDE.md`];
+    await expect(compile(files)).rejects.toThrow(/compile\.shortText/);
+    expect(ruleFiles(files)).toEqual({});
+  });
+
   test("a rule keeps the globs it has and gets the listed ones in addition", async () => {
     const files = workspace({ [CONFIG]: ON });
 

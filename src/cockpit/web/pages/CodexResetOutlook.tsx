@@ -1,0 +1,234 @@
+import type { WorkLane } from "@minsky/shared/work-outlook";
+import { duration } from "./WorkTimeline";
+import type { ResetView } from "../lib/conductor-reset";
+
+const local = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+const pace = {
+  hold: "On hold",
+  reduced: "Slower",
+  normal: "Normal",
+  elevated: "Faster",
+  push: "Full push",
+};
+const amount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+function points(value: number) {
+  return value > 0 && value < 0.1 ? "<0.1" : amount.format(value);
+}
+
+function timing(view: ResetView, now: number) {
+  if (view.confirmation === "observed") return "Reset confirmed on this account";
+  if (view.status === "cancelled") return "Announcement cancelled";
+  if (view.status === "confirmed") return "Public reset confirmed · Account reset unconfirmed";
+  if (view.status === "expired") return "Reset unconfirmed · notice expired";
+  if (view.deadline !== null && view.deadline <= now) return "Reset unconfirmed · deadline passed";
+  if (view.deadline === null) return "No stated deadline";
+  if (view.status === "uncertain")
+    return "Announced deadline · " + local.format(view.deadline) + " · Timing unconfirmed";
+  return "Due by " + local.format(view.deadline);
+}
+
+function hasAnnouncement(
+  view: ResetView,
+  now: number
+): view is ResetView & { announcedAt: number; sourceUrl: string } {
+  return (
+    view.status !== "none" &&
+    view.asOf <= now &&
+    view.announcedAt !== null &&
+    view.announcedAt <= view.asOf &&
+    !!view.sourceUrl
+  );
+}
+
+// Keep the comparison with the binding limit, even when the notice is below the first screen.
+export function resetImpact(view: ResetView, lane: WorkLane, now: number) {
+  if (!hasAnnouncement(view, now)) return null;
+  const { deadline } = view;
+  const compare =
+    lane.route === "codex" &&
+    lane.until !== null &&
+    lane.until > now &&
+    view.status === "scheduled" &&
+    view.confirmation === "pending" &&
+    (view.expiresAt === null || view.expiresAt > now) &&
+    deadline !== null &&
+    deadline > now &&
+    (lane.state === "available" || lane.state === "low") &&
+    (lane.kind === "runs-out" || lane.kind === "on-pace");
+  if (!compare) return null;
+  const covered = lane.until >= deadline;
+  if (!covered && lane.kind !== "runs-out") return null;
+  return (
+    <span className="flex flex-wrap items-baseline gap-x-2">
+      {covered ? (
+        <span className="font-medium">Should last through the announced reset.</span>
+      ) : (
+        <strong className="text-warn-amber">
+          Runs out {duration(deadline - lane.until)} before the announced reset.
+        </strong>
+      )}
+      <a
+        className="inline-flex flex-wrap items-baseline gap-x-1 underline underline-offset-2"
+        href={view.sourceUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <time dateTime={new Date(deadline).toISOString()}>Due by {local.format(deadline)}</time>
+        <span>· @thsottiaux</span>
+      </a>
+    </span>
+  );
+}
+
+export function CodexResetOutlook({
+  view,
+  now,
+  lane,
+}: {
+  view: ResetView;
+  now: number;
+  lane?: WorkLane;
+}) {
+  if (!hasAnnouncement(view, now)) return null;
+  const { expiresAt, usablePoints, deadline } = view;
+  const current =
+    view.status === "scheduled" &&
+    view.confirmation !== "observed" &&
+    (expiresAt === null || expiresAt > now) &&
+    deadline !== null &&
+    deadline > now;
+  // A disputed deadline can still have a live instruction. It cannot establish extra room.
+  const active =
+    view.status !== "cancelled" &&
+    view.status !== "expired" &&
+    (deadline === null || deadline > now) &&
+    (expiresAt === null || expiresAt > now);
+  const showPace =
+    (active && view.status === "uncertain") ||
+    (current && view.confirmation === "pending") ||
+    view.confirmation === "observed";
+  const applied =
+    view.appliedAt != null && (view.appliedAt < view.announcedAt || view.appliedAt > view.asOf)
+      ? null
+      : view.applied;
+  const issued = applied && view.appliedAt != null ? local.format(view.appliedAt) : null;
+  const minutes = active && applied === "reduced" && issued ? view.appliedMinutesPerHour : null;
+  return (
+    <section
+      aria-label="Codex reset"
+      className="mt-4 rounded-xl border bg-card px-3 py-3 text-sm sm:px-5"
+    >
+      <div className="grid gap-3 lg:grid-cols-[1.5fr_1fr] lg:gap-6">
+        <div className="space-y-1">
+          <div className="flex items-baseline gap-2">
+            <h2 className="font-semibold">Codex reset</h2>
+            <a
+              className="text-xs text-muted-foreground underline underline-offset-2"
+              href={view.sourceUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              @thsottiaux
+            </a>
+          </div>
+          <p className="font-medium tabular-nums">{timing(view, now)}</p>{" "}
+          {view.confirmation !== "observed" &&
+            (view.status === "scheduled" || view.status === "uncertain") &&
+            deadline !== null &&
+            deadline > now && (
+              <p className="text-xs text-muted-foreground">Awaiting account confirmation</p>
+            )}
+          {lane && resetImpact(view, lane, now)}
+          {current && (
+            <p className="mt-2">
+              {view.confirmation !== "pending" || usablePoints === null || expiresAt === null ? (
+                "Extra room unknown"
+              ) : (
+                <>
+                  <strong>
+                    Up to {points(Math.floor(usablePoints * 10) / 10)}% of the Codex week
+                  </strong>{" "}
+                  for extra work until{" "}
+                  <span className="whitespace-nowrap">
+                    {local.format(Math.min(expiresAt, deadline))}.
+                  </span>
+                </>
+              )}
+            </p>
+          )}
+        </div>
+        <div className="border-t pt-2 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+          {" "}
+          {!showPace && applied && (
+            <p className="mt-1">
+              Last confirmed pace · {pace[applied]}
+              {issued && ` · ${issued}`}
+            </p>
+          )}
+          {showPace && (
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                <strong>
+                  <span className="block text-xs text-muted-foreground font-normal">In use </span>
+                  {active && applied ? pace[applied] : "Unconfirmed"}
+                </strong>
+                <span>
+                  <span className="block text-xs text-muted-foreground">Recommended </span>
+                  {pace[view.recommended]}
+                </span>
+              </div>
+              {active && issued && (
+                <p className="mt-1">
+                  {minutes != null && (
+                    <strong className="block tabular-nums">
+                      {minutes} min/hour for background work
+                    </strong>
+                  )}
+                  <span className="text-muted-foreground text-xs">Instruction issued {issued}</span>
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+      <details className="mt-2 text-muted-foreground">
+        <summary className="cursor-pointer py-1 text-xs font-medium hover:text-foreground">
+          Reset details
+        </summary>
+        <div className="space-y-1 break-words">
+          <p className="text-foreground">{view.reason}</p>
+          <p>Recommendation as of {local.format(view.asOf)}</p>
+          {showPace && (
+            <p>
+              In use shows the supervisor’s confirmed instruction. Recommended shows Conductor’s
+              advice, even when reset timing is uncertain. A dated slowdown can limit background
+              minutes each hour. This adds no quota and does not guarantee a start.
+            </p>
+          )}
+          {current && (
+            <p>
+              One point is 1% of the Codex weekly allowance. Extra room excludes the reserve for
+              ordinary work.
+            </p>
+          )}
+          {current && showPace && view.targetPointsPerHour !== null && (
+            <p>Total target · {points(view.targetPointsPerHour)} weekly points per hour</p>
+          )}
+          {current && view.recentPointsPerHour !== null && (
+            <p>Recent use · {points(view.recentPointsPerHour)} weekly points per hour</p>
+          )}
+          <p>Announced {local.format(view.announcedAt)}</p>
+          {deadline !== null && (!current || view.status !== "scheduled") && (
+            <p>Stated deadline · {local.format(deadline)}</p>
+          )}
+        </div>
+      </details>
+    </section>
+  );
+}

@@ -13,44 +13,27 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 
-const APP = z.enum(["claude", "antigravity", "codex"]);
-const label = z
-  .string()
-  .min(1)
-  .refine((s) => s.trim() === s && !/[\r\n\0]/.test(s));
-const successor = z.object({ id: label, app: APP });
-const areaSchema = z
-  .object({
-    holder: label.nullable(),
-    app: APP.nullable(),
-    phase: z.enum(["active", "preparing", "released"]),
-    next: successor.optional(),
-    note: label.optional(),
-    since: label,
-    log: z.array(z.string()),
-  })
-  .refine((area) => {
-    if (area.phase === "released") {
-      return area.holder === null && area.app === null && !!area.next && !!area.note;
-    }
-    if (!area.holder || !area.app) return false;
-    if (area.phase === "active") return !area.next;
-    return !!area.next && area.next.id !== area.holder;
-  });
+import {
+  APP,
+  label,
+  readRegister,
+  registerPath,
+  type Area,
+} from "@minsky/domain/watch/supervisor-register";
 
-type Area = z.infer<typeof areaSchema>;
 const target = { area: label, by: label };
 const mutation = { ...target, execute: z.boolean().optional() };
+const nomination = { ...mutation, to: label, app: APP };
 const request = z.discriminatedUnion("command", [
   z.strictObject({ command: z.literal("status") }),
   z.strictObject({ command: z.literal("check"), ...target }),
-  z.strictObject({ command: z.literal("prepare"), ...mutation, to: label, app: APP }),
-  z.strictObject({ command: z.literal("cancel"), ...mutation }),
-  z.strictObject({ command: z.literal("release"), ...mutation, note: label }),
+  z.strictObject({ command: z.literal("prepare"), ...nomination }),
+  z.strictObject({ command: z.literal("cancel"), ...nomination }),
+  z.strictObject({ command: z.literal("release"), ...nomination, note: label }),
   z.strictObject({ command: z.literal("claim"), ...mutation }),
 ]);
 type Request = z.infer<typeof request>;
@@ -75,7 +58,7 @@ function parse(args: string[]): Request {
   if (!parsed.success || positionals.length > 2 || count !== Object.keys(values).length) {
     throw new Error(
       "Use status or check|prepare|cancel|release|claim AREA --by ID. " +
-        "Prepare needs --to ID --app claude|antigravity|codex. Release needs --note FILE. " +
+        "Prepare, cancel and release need --to ID --app claude|antigravity|codex. Release also needs --note FILE. " +
         "Add --execute to apply a change."
     );
   }
@@ -89,28 +72,6 @@ export interface Register {
   tryLock(): boolean;
   wait(): Promise<void>;
   unlock(): void;
-}
-
-function readRegister(contents: string): Record<string, Area> {
-  let data: unknown;
-  try {
-    data = JSON.parse(contents);
-  } catch {
-    throw new Error("Invalid ownership register JSON.");
-  }
-  if (
-    !data ||
-    typeof data !== "object" ||
-    Array.isArray(data) ||
-    !Object.keys(data).length ||
-    Object.entries(data).some(
-      ([key, row]) => !label.safeParse(key).success || !areaSchema.safeParse(row).success
-    )
-  ) {
-    throw new Error("Invalid ownership register. Check the holder, successor and phase.");
-  }
-  // Validate in place so older or newer writers' additional fields survive a round trip.
-  return data as Record<string, Area>;
 }
 
 function requireHolder(area: Area, by: string): void {
@@ -140,10 +101,13 @@ function change(area: Area, input: Change, isFile: Register["isFile"]): string {
 
   if (area.phase !== "preparing" || !area.next)
     throw new Error("Refused. First prepare a successor.");
+  if (input.to !== area.next.id || input.app !== area.next.app) {
+    throw new Error("Refused. Prepared successor differs. Check status and preview again.");
+  }
   if (input.command === "cancel") {
     area.phase = "active";
     delete area.next;
-    return `move cancelled. ${area.holder} holds it`;
+    return `move to ${input.app} ${input.to} cancelled. ${area.holder} holds it`;
   }
 
   if (!isFile(input.note)) throw new Error("Refused. --note must name an existing handover file.");
@@ -151,7 +115,10 @@ function change(area: Area, input: Change, isFile: Register["isFile"]): string {
   area.phase = "released";
   area.holder = null;
   area.app = null;
-  return `released by ${input.by}. Only ${area.next.id} may claim it`;
+  return (
+    `released by ${input.by}. Destination ${input.app} ${input.to}. ` +
+    "Claim matches --by to the ID only"
+  );
 }
 
 // Match the existing private writer's mkdir lock and contention budget across checkouts.
@@ -246,9 +213,7 @@ function localRegister(path: string): Register {
 }
 
 if (import.meta.main) {
-  const path =
-    process.env.OWNERS_FILE ??
-    join(homedir(), ".local", "share", "minsky", "supervisor-handover", "owners.json");
+  const path = registerPath(homedir(), process.env.OWNERS_FILE);
   try {
     console.log(await runOwner(Bun.argv.slice(2), localRegister(path)));
   } catch (error) {

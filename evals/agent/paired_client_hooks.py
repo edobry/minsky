@@ -27,11 +27,43 @@ if (process.argv[3] === "hook") {
   process.exitCode = rc;
 } else {
   for await (const line of console) {
+    // Bun can yield an empty final line after the last newline at EOF.
+    if (line.length === 0) continue;
     const response = await send(line);
     if (response) console.log(JSON.stringify(response));
   }
 }
 """
+
+
+COMPILE_CHECK = "scripts/ensure-compiled.ts"
+BOOTSTRAP = ROOT / COMPILE_CHECK
+
+
+def hook_source(command, event, claude):
+    """Resolve the tracked Claude bootstrap separately from generated hooks."""
+    if claude and event == "SessionStart" and command == "$CLAUDE_PROJECT_DIR/" + COMPILE_CHECK:
+        return BOOTSTRAP
+    path = Path(command.replace("$CLAUDE_PROJECT_DIR", str(ROOT)))
+    expected = ROOT / (".claude" if claude else ".codex") / "hooks"
+    require(path.parent == expected, "unknown hook")
+    return path
+
+
+def hook_execution(path, home, workspace, body):
+    if path == BOOTSTRAP:
+        # The harness owns the compiled hooks. A case is an incomplete overlay,
+        # never a source checkout to build, even if it has its own src/cli.ts.
+        return ROOT, json.dumps(dict(hook_event_name="SessionStart", cwd=str(ROOT))), [home]
+    return workspace, body, [home, workspace]
+
+
+def require_compiled():
+    # Stop before the repair branch of ensure-compiled.ts. No write to either tree.
+    require(all((ROOT / name).is_file() for name in
+                ("CLAUDE.md", "AGENTS.md", ".claude/hooks/session-start.ts"))
+            and all(any((ROOT / ".claude" / name).iterdir())
+                    for name in ("rules", "agents", "skills", "hooks")), "uncompiled harness")
 
 
 class Relay:
@@ -79,9 +111,16 @@ class Relay:
                     self.ledger = ledger
                 require(self.ledger == ledger, "changed conversation")
             extra.append(ledger)
-        args = sandbox([ROOT], [self.home, self.w], literals=extra)
-        p = sp.run([*args, BUN, "--no-env-file", path], cwd=self.w, input=body, env=self.env,
+        cwd, payload, writes = hook_execution(path, self.home, self.w, body)
+        if path == BOOTSTRAP:
+            require_compiled()
+        args = sandbox([ROOT], writes, literals=extra)
+        env = self.env if path != BOOTSTRAP else dict(self.env, CLAUDE_PROJECT_DIR=str(ROOT))
+        p = sp.run([*args, BUN, "--no-env-file", path], cwd=cwd, input=payload, env=env,
                    capture_output=True, text=True, timeout=90)
+        if path == BOOTSTRAP:
+            # The bootstrap reports errors on stdout/stderr and also exits zero.
+            require(p.returncode == 0 and not p.stdout and not p.stderr, "harness repair attempted")
         self.ev["hooks"].append(dict(event=event, name=path.name, rc=p.returncode,
                                      denied="deny" in p.stdout or p.returncode == 2,
                                      diagnostic="TS2322" in (p.stdout + p.stderr)))
@@ -121,9 +160,8 @@ class Relay:
         for event, groups in cfg["hooks"].items():
             for group in groups:
                 for hook in group["hooks"]:
-                    path = Path(hook["command"].replace("$CLAUDE_PROJECT_DIR", str(ROOT)))
-                    expected = ROOT / (".claude" if claude else ".codex") / "hooks"
-                    require(path.resolve().parent == expected and path.is_file(), "unknown hook")
+                    path = hook_source(hook["command"], event, claude)
+                    require(path.resolve() == path and path.is_file(), "unknown hook")
                     hook["command"] = shlex.join([str(BUN), "--no-env-file", str(script),
                                                   str(len(self.hooks)), "hook"])
                     self.hooks.append((event, path))

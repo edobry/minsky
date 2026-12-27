@@ -147,6 +147,7 @@ export function recentPlans(
       chosenAt: plan.chosenAt,
       recordedAt,
       ask: stated(plan.ask),
+      priority: plan.priority,
       state: seq === inForce?.stored.seq ? inForce.state : "replaced",
     }));
 }

@@ -253,6 +253,13 @@ describe("discovery record", () => {
     expect(readDiscoveryRecord({ env: ENV, deps })).toEqual(record);
   });
 
+  test("a replacing listener needs no extra capability for create warnings", () => {
+    const { deps } = makeMemoryFs();
+    writeDiscoveryRecord(record, { env: ENV, deps });
+    const replacement = { ...record, pid: record.pid + 1 };
+    writeDiscoveryRecord(replacement, { env: ENV, deps });
+    expect(readDiscoveryRecord({ env: ENV, deps })).toEqual(replacement);
+  });
   test("writes via a temp file and rename so no reader sees a partial record", () => {
     const { deps, files } = makeMemoryFs();
     writeDiscoveryRecord(record, { env: ENV, deps });
