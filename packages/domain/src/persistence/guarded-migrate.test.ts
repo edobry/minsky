@@ -8,6 +8,7 @@ import {
   formatApprovalMetadata,
   formatJudgedMigrations,
   formatLedgerComparison,
+  judgeMigrationFiles,
   MIGRATION_LIMITS,
   planMigrations,
   type MigrationFile,
@@ -65,6 +66,38 @@ describe("planMigrations", () => {
       "Ledger and files agree: l has all 2 migration(s). It also has 1 newer one(s) that " +
         "this version does not know, from a newer version of Minsky. That is fine."
     );
+  });
+});
+
+describe("preview and execution use the same default", () => {
+  test("only the UPDATE in a mixed file needs a yes, and only its file needs metadata", async () => {
+    const addition = {
+      ...file("0001", 1),
+      text: "CREATE TABLE t (id int); ALTER TABLE t ADD COLUMN a int; CREATE INDEX i ON t(a);",
+    };
+    const mixed = {
+      ...file("0002", 2),
+      text: "ALTER TABLE t ADD COLUMN b text; UPDATE t SET b = 'filled';",
+    };
+    const files = [addition, mixed];
+    const judged = await judgeMigrationFiles(files, files);
+    expect(judged.map(({ judgment }) => judgment)).toEqual([
+      { needsApproval: false, reasons: [] },
+      {
+        needsApproval: true,
+        reasons: [
+          {
+            kind: "touches-data",
+            reason: "updates stored rows",
+            statement: "UPDATE t SET b = 'filled'",
+          },
+        ],
+      },
+    ]);
+    const needing = judged.filter((entry) => entry.judgment.needsApproval);
+    expect(JSON.parse(formatApprovalMetadata(needing.map((entry) => entry.file)))).toEqual({
+      migrationApproval: { migrations: [{ tag: mixed.tag, hash: mixed.hash }] },
+    });
   });
 });
 

@@ -19,11 +19,11 @@ export type StatementKind =
   /** New tables, views, types, enum values, ordinary indexes, columns that rewrite nothing. */
   | "adds"
   /**
-   * Constraints and defaults added or replaced, `SET NOT NULL` and `DROP NOT NULL`,
-   * an ordinary index removed.
+   * Adds or validates a constraint, sets NOT NULL, changes a default,
+   * renames an index or removes a known ordinary index.
    */
   | "changes-limit"
-  /** Takes away something that keeps data right, or makes later deletions take more. */
+  /** Removes a safeguard or makes later writes change other rows. */
   | "weakens-protection"
   /** An index on JSON contents or vectors: longer than the run may take. */
   | "slow-index"
@@ -33,11 +33,10 @@ export type StatementKind =
   | "unknown";
 
 /**
- * THE RULE: the kinds of statement that reach a live database without the
- * operator's yes. Empty, so every change asks, until ask#15581 is answered.
- * Nothing else decides this, and no setting changes it.
+ * Only additions and limit changes that leave stored values and protections
+ * intact can pass without approval. A single other finding gates the file.
  */
-export const KINDS_APPLIED_WITHOUT_APPROVAL: readonly StatementKind[] = [];
+export const KINDS_APPLIED_WITHOUT_APPROVAL: readonly StatementKind[] = ["adds", "changes-limit"];
 
 export interface StatementFact {
   kind: StatementKind;
@@ -49,11 +48,9 @@ export interface StatementFact {
 
 /** What the files of a whole migration tree say, for judging one of them. */
 export interface TreeFacts {
-  /**
-   * Every named index and constraint that the files add: how often, and as what
-   * (an index as unique or ordinary, a constraint by its kind).
-   */
-  named: ReadonlyMap<string, { count: number; traits: ReadonlySet<string> }>;
+  /** Non-unique indexes known before a file containing DROP, and at the end of the tree. */
+  beforeDrop: ReadonlyMap<string, ReadonlySet<string>>;
+  ordinaryIndexes: ReadonlySet<string>;
   /** The tables that the files create, as `schema.name`. */
   tables: readonly string[];
   /** False when the parser did not load: then nothing above is known. */
@@ -90,7 +87,10 @@ const typed = (value: unknown): [string, Node] => {
  */
 const tableKey = (relation: unknown): string =>
   `${str(obj(relation).schemaname) || "public"}.${str(obj(relation).relname)}`;
-const hasCascade = (node: Node): boolean => JSON.stringify(node).includes('"fk_del_action":"c"');
+// Postgres encodes CASCADE, SET NULL and SET DEFAULT as c, n and d respectively.
+const changesRelatedRows = (node: Node): boolean =>
+  /"fk_(?:del|upd)_action":"[cnd]"/.test(JSON.stringify(node));
+const CHANGES_RELATED_ROWS = "adds a foreign key that can change or delete related rows";
 
 const BREAKPOINT = "--> statement-breakpoint";
 const PARSER_FILE = "libpg-query.wasm";
@@ -130,77 +130,46 @@ function loadParser(): Promise<Parser> {
   return parser;
 }
 
-const UNIQUE_INDEX = "unique";
-const indexKey = (name: string): string => `index ${name}`;
-/** A constraint's name counts within its table. */
-const constraintKey = (relation: unknown, name: string): string =>
-  `constraint ${tableKey(relation)} ${name}`;
-/** Where a statement, and an action inside it, stands in its file. */
-const placeOf = (statement: number, part = 0): number => statement * 10_000 + part;
-
-interface Addition {
-  key: string;
-  trait: string;
-  /** The action's number inside its statement. */
-  part: number;
-}
-
-/** The named indexes and constraints that one statement adds. */
-function additionsOf(type: string, node: Node): Addition[] {
-  const constraint = (def: unknown, part: number): Addition[] => {
-    const [kind, body] = typed(def);
-    const name = str(body.conname);
-    return kind === "Constraint" && name !== ""
-      ? [{ key: constraintKey(node.relation, name), trait: str(body.contype), part }]
-      : [];
-  };
-  switch (type) {
-    case "IndexStmt":
-      return [
-        {
-          key: indexKey(str(node.idxname)),
-          trait: node.unique === true ? UNIQUE_INDEX : "ordinary",
-          part: 0,
-        },
-      ];
-    case "CreateStmt":
-      return arr(node.tableElts).flatMap((element, part) => constraint(element, part));
-    case "AlterTableStmt":
-      return arr(node.cmds).flatMap((entry, part) => {
-        const command = obj(obj(entry).AlterTableCmd);
-        return str(command.subtype) === "AT_AddConstraint" ? constraint(command.def, part) : [];
-      });
-    default:
-      return [];
-  }
-}
+/** Postgres names indexes in the schema of their table. Keep quoted dots unambiguous. */
+const indexKey = (schema: string, name: string): string =>
+  JSON.stringify([schema || "public", name]);
 
 interface FileContext {
-  tree: TreeFacts;
-  /**
-   * Tables created earlier in this file: what is done to them touches no stored data.
-   * Not one created with IF NOT EXISTS, which may be there already, with data.
-   */
+  ordinaryIndexes: Set<string>;
+  /** Only an unconditional CREATE proves an index will be built on an empty table. */
   newTables: Set<string>;
-  /** The named indexes and constraints that this file adds, each with its place. */
-  addedHere: { key: string; trait: string; place: number }[];
-  /** The number of the statement that is being judged. */
-  statement: number;
 }
 
-/**
- * What a removed index or constraint is replaced by: an addition under the same
- * name (for a constraint also on the same table) that comes later in the file.
- */
-function replacementOf(key: string, part: number, context: FileContext) {
-  const here = context.addedHere.filter((added) => added.key === key);
-  const known = context.tree.named.get(key);
-  return {
-    next: here.find((added) => added.place > placeOf(context.statement, part)),
-    traits: known?.traits ?? new Set<string>(),
-    /** Whether another file adds it too, so that the tree knows what it was. */
-    knownElsewhere: (known?.count ?? 0) > here.length,
-  };
+function indexNames(node: Node) {
+  return arr(node.objects).map((entry) => {
+    const parts = arr(obj(obj(entry).List).items).map((item) => str(typed(item)[1].sval));
+    const name = parts.at(-1) ?? "";
+    return { name, key: parts.length <= 2 ? indexKey(parts.at(-2) ?? "", name) : "" };
+  });
+}
+
+/** Keep only proven ordinary indexes. An opaque operation can change a name's meaning. */
+function advanceIndexes(ordinary: Set<string>, statement: ParsedStatement | UnreadStatement): void {
+  if ("failed" in statement || statement.type === "DoStmt") {
+    ordinary.clear();
+    return;
+  }
+  const { type, node } = statement;
+  const schema = str(obj(node.relation).schemaname);
+  if (type === "IndexStmt" && node.idxname) {
+    const key = indexKey(schema, str(node.idxname));
+    if (node.unique || node.if_not_exists) ordinary.delete(key);
+    else ordinary.add(key);
+  } else if (type === "DropStmt") {
+    if (node.removeType === "OBJECT_INDEX") {
+      for (const { key } of indexNames(node)) ordinary.delete(key);
+    } else if (node.removeType === "OBJECT_TABLE" || node.behavior === "DROP_CASCADE") {
+      ordinary.clear();
+    }
+  } else if (type === "RenameStmt" && node.renameType === "OBJECT_INDEX") {
+    ordinary.delete(indexKey(schema, str(obj(node.relation).relname)));
+    ordinary.delete(indexKey(schema, str(node.newname)));
+  }
 }
 
 type Finding = [StatementKind, string];
@@ -212,12 +181,14 @@ function isConstantDefault(expr: unknown): boolean {
   if (CONSTANT_DEFAULTS.has(type)) return true;
   if (type === "TypeCast") return isConstantDefault(body.arg);
   if (type === "A_ArrayExpr") return arr(body.elements).every(isConstantDefault);
-  // `now()` is fixed for the statement, so Postgres stores it without rewriting the table.
+  // Only the zero-argument built-in is known stable. A same-named overload
+  // can evaluate a volatile argument once per row.
   if (type === "FuncCall") {
+    const name = arr(body.funcname).map((part) => str(typed(part)[1].sval));
     return (
-      arr(body.funcname)
-        .map((name) => str(typed(name)[1].sval))
-        .join(".") === "now"
+      arr(body.args).length === 0 &&
+      name.at(-1) === "now" &&
+      (name.length === 1 || (name.length === 2 && name[0] === "pg_catalog"))
     );
   }
   return false;
@@ -239,8 +210,8 @@ function addColumn(def: Node): Finding {
       return ["touches-data", "adds a column with a computed default, which rewrites the table"];
     }
   }
-  if (hasCascade(column)) {
-    return ["weakens-protection", "adds a foreign key with ON DELETE CASCADE"];
+  if (changesRelatedRows(column)) {
+    return ["weakens-protection", CHANGES_RELATED_ROWS];
   }
   return ["adds", "adds a column that is empty or has a constant default"];
 }
@@ -249,10 +220,8 @@ function alterTable(node: Node, context: FileContext): Finding[] {
   if (str(node.objtype) !== "OBJECT_TABLE") {
     return [["unknown", `alters a ${str(node.objtype) || "thing"} the check does not know`]];
   }
-  if (context.newTables.has(tableKey(node.relation)) && !hasCascade(node)) {
-    return [["adds", "changes a table that this file creates"]];
-  }
-  return arr(node.cmds).map((entry, part): Finding => {
+  // A new table can still lose a safeguard. Judge every action separately.
+  return arr(node.cmds).map((entry): Finding => {
     const command = obj(obj(entry).AlterTableCmd);
     const name = str(command.name);
     switch (str(command.subtype)) {
@@ -263,24 +232,21 @@ function alterTable(node: Node, context: FileContext): Finding[] {
       case "AT_AlterColumnType":
         return ["touches-data", `changes the type of the column ${name}`];
       case "AT_AddConstraint":
-        return hasCascade(command)
-          ? ["weakens-protection", "adds a foreign key with ON DELETE CASCADE"]
+        if (changesRelatedRows(command)) return ["weakens-protection", CHANGES_RELATED_ROWS];
+        return context.newTables.has(tableKey(node.relation))
+          ? ["adds", "adds a constraint on a new table"]
           : ["changes-limit", "adds a constraint"];
-      case "AT_DropConstraint": {
-        const { next, traits } = replacementOf(constraintKey(node.relation, name), part, context);
-        if (!next) return ["weakens-protection", `removes the constraint ${name} for good`];
-        return traits.size > 1
-          ? ["weakens-protection", `replaces the constraint ${name} by one of another kind`]
-          : ["changes-limit", `replaces the constraint ${name} under the same name`];
-      }
+      case "AT_DropConstraint":
+        // A subsequent ADD under the same name may enforce a different condition.
+        return ["weakens-protection", `drops the constraint ${name}`];
       case "AT_DropNotNull":
-        // A widened limit, like a replaced CHECK: nothing stored is lost, SET NOT NULL
-        // undoes it, and it is the usual first step of a change in two steps.
-        return ["changes-limit", `removes NOT NULL from the column ${name}`];
+        return ["weakens-protection", `removes NOT NULL from the column ${name}`];
       case "AT_SetNotNull":
+        return ["changes-limit", `requires a value for the column ${name}`];
       case "AT_ColumnDefault":
+        return ["changes-limit", `changes the default for the column ${name}`];
       case "AT_ValidateConstraint":
-        return ["changes-limit", "changes a default or a NOT NULL"];
+        return ["changes-limit", `validates the constraint ${name}`];
       default:
         return [
           "unknown",
@@ -317,44 +283,29 @@ const DROPS_DATA = new Set([
 
 function drop(node: Node, context: FileContext): Finding[] {
   const removeType = str(node.removeType);
-  if (removeType === "OBJECT_VIEW") return [["changes-limit", "drops a view, which holds no data"]];
   if (DROPS_DATA.has(removeType)) {
     return [["touches-data", `drops a ${removeType.replace("OBJECT_", "").toLowerCase()}`]];
   }
-  if (removeType !== "OBJECT_INDEX") {
-    return [["unknown", `drops a ${removeType} the check does not know`]];
+  if (node.behavior === "DROP_CASCADE") {
+    return [["weakens-protection", "can remove dependent objects with CASCADE"]];
   }
-  return arr(node.objects).map((entry): Finding => {
-    const name = str(typed(arr(obj(obj(entry).List).items).at(-1))[1].sval);
-    const { next, traits, knownElsewhere } = replacementOf(indexKey(name), 0, context);
-    // An index that comes back as a unique one keeps what it protected.
-    if (next?.trait === UNIQUE_INDEX) {
-      return ["changes-limit", `replaces the index ${name} by a unique one`];
+  if (removeType === "OBJECT_VIEW") {
+    return [["weakens-protection", "drops a view that may restrict access"]];
+  }
+  if (removeType !== "OBJECT_INDEX" || node.concurrent === true) {
+    return [["unknown", `drops a ${removeType} outside the known ordinary case`]];
+  }
+  return indexNames(node).map(({ name, key }): Finding => {
+    // A new unique index with the same name may have different keys or a filter.
+    if (!context.ordinaryIndexes.has(key)) {
+      return ["weakens-protection", `drops index ${name} without proof that it is non-unique`];
     }
-    if (traits.has(UNIQUE_INDEX)) {
-      return [
-        "weakens-protection",
-        next
-          ? `replaces the unique index ${name} by an ordinary one`
-          : `removes the unique index ${name}`,
-      ];
-    }
-    if (!knownElsewhere) {
-      return [
-        "weakens-protection",
-        `removes the index ${name}, which no other migration file creates, so it may be unique`,
-      ];
-    }
-    return next
-      ? ["changes-limit", `replaces the ordinary index ${name} under the same name`]
-      : ["changes-limit", `removes the ordinary index ${name}, which can be built again`];
+    return ["changes-limit", `removes the ordinary index ${name}, which can be built again`];
   });
 }
 
 const ADDS = new Map([
   ["CreateEnumStmt", "adds an enum type"],
-  ["ViewStmt", "adds or replaces a view"],
-  ["CreateSchemaStmt", "adds a schema"],
   ["CreateSeqStmt", "adds a sequence"],
   ["CompositeTypeStmt", "adds a type"],
   ["CommentStmt", "sets a comment"],
@@ -384,10 +335,18 @@ function findingsOf(type: string, node: Node, context: FileContext): Finding[] {
   const touches = TOUCHES_DATA.get(type);
   if (touches) return [["touches-data", touches]];
   switch (type) {
+    case "ViewStmt":
+      return node.replace === true
+        ? [["weakens-protection", "replaces a view that may restrict access"]]
+        : [["adds", "adds a view"]];
+    case "CreateSchemaStmt":
+      return arr(node.schemaElts).length > 0 || node.authrole
+        ? [["unknown", "creates a schema with nested commands or an explicit owner"]]
+        : [["adds", "adds a schema"]];
     case "CreateStmt":
       if (node.if_not_exists !== true) context.newTables.add(tableKey(node.relation));
-      return hasCascade(node)
-        ? [["weakens-protection", "adds a table with a foreign key with ON DELETE CASCADE"]]
+      return changesRelatedRows(node)
+        ? [["weakens-protection", CHANGES_RELATED_ROWS]]
         : [["adds", "adds a table"]];
     case "AlterEnumStmt":
       return node.oldVal === undefined
@@ -461,21 +420,31 @@ async function parseFile(sqlText: string): Promise<(ParsedStatement | UnreadStat
 
 /** Collect what the files of one tree add and create. */
 export async function readTreeFacts(sqlTexts: string[]): Promise<TreeFacts> {
-  const named = new Map<string, { count: number; traits: Set<string> }>();
+  const ordinaryIndexes = new Set<string>();
+  const beforeDrop = new Map<string, ReadonlySet<string>>();
   const tables = new Set<string>();
   for (const sqlText of sqlTexts) {
-    for (const statement of await parseFile(sqlText)) {
-      if ("failed" in statement) continue;
-      if (statement.type === "CreateStmt") tables.add(tableKey(statement.node.relation));
-      for (const { key, trait } of additionsOf(statement.type, statement.node)) {
-        const known = named.get(key) ?? { count: 0, traits: new Set<string>() };
-        known.count += 1;
-        known.traits.add(trait);
-        named.set(key, known);
-      }
+    const statements = await parseFile(sqlText);
+    if (
+      statements.some(
+        (s) => "type" in s && s.type === "DropStmt" && s.node.removeType === "OBJECT_INDEX"
+      )
+    ) {
+      // Identical files cannot be distinguished by text. In that case require proof anew.
+      beforeDrop.set(sqlText, beforeDrop.has(sqlText) ? new Set() : new Set(ordinaryIndexes));
+    }
+    for (const statement of statements) {
+      if ("type" in statement && statement.type === "CreateStmt")
+        tables.add(tableKey(statement.node.relation));
+      advanceIndexes(ordinaryIndexes, statement);
     }
   }
-  return { named, tables: [...tables], readable: "parse" in (await loadParser()) };
+  return {
+    beforeDrop,
+    ordinaryIndexes,
+    tables: [...tables],
+    readable: "parse" in (await loadParser()),
+  };
 }
 
 /** The facts about every statement of one migration file. */
@@ -484,21 +453,20 @@ export async function describeMigrationFile(
   tree: TreeFacts
 ): Promise<StatementFact[]> {
   const statements = await parseFile(sqlText);
-  const context: FileContext = { tree, newTables: new Set(), addedHere: [], statement: 0 };
-  statements.forEach((statement, index) => {
-    if ("failed" in statement) return;
-    for (const { key, trait, part } of additionsOf(statement.type, statement.node)) {
-      context.addedHere.push({ key, trait, place: placeOf(index, part) });
-    }
-  });
-  return statements.flatMap((statement, index): StatementFact[] => {
-    context.statement = index;
-    return "failed" in statement
-      ? [{ kind: "unknown", reason: statement.failed, statement: statement.text }]
-      : findingsOf(statement.type, statement.node, context).map(([kind, reason]) => ({
-          kind,
-          reason,
-          statement: statement.text,
-        }));
+  const context: FileContext = {
+    ordinaryIndexes: new Set(tree.beforeDrop.get(sqlText) ?? tree.ordinaryIndexes),
+    newTables: new Set(),
+  };
+  return statements.flatMap((statement): StatementFact[] => {
+    const facts: StatementFact[] =
+      "failed" in statement
+        ? [{ kind: "unknown", reason: statement.failed, statement: statement.text }]
+        : findingsOf(statement.type, statement.node, context).map(([kind, reason]) => ({
+            kind,
+            reason,
+            statement: statement.text,
+          }));
+    advanceIndexes(context.ordinaryIndexes, statement);
+    return facts;
   });
 }

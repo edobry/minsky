@@ -1,5 +1,5 @@
 import { sleep as defaultSleep } from "@minsky/shared/sleep";
-import { isApproveShapedToken } from "@minsky/shared/ask-approval";
+import { evaluateAskRows, isApproveShapedToken } from "@minsky/shared/ask-approval";
 import {
   MinskyError,
   ResourceNotFoundError,
@@ -99,7 +99,9 @@ async function locateFiling(
 }
 
 function explicitApproval(ask: Ask, payload: unknown): boolean {
-  if (ask.kind !== "authorization.approve") return false;
+  // A receipt may report an answer even when it cannot prove authorization.
+  // Apply the same proof as the migration and merge guards before checking the offered choice.
+  if (evaluateAskRows([ask], ask.id).verdict !== "approved") return false;
   const offered = (value: unknown) =>
     isApproveShapedToken(value) &&
     (!ask.options?.length || ask.options.some((option) => option.value === value));

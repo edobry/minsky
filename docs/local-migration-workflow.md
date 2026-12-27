@@ -47,29 +47,30 @@ migrate command checks. It holds for both sets of migrations, Minsky's own
 
 ## When the operator is asked
 
-The command reads every statement of a pending migration with Postgres' own parser and
-sorts it into one of these kinds. A table counts as new only if the same file creates it
-without `IF NOT EXISTS`: with it, the table may be there already, with data.
+A merged migration goes in without an Ask when every statement adds to the schema
+or changes a limit while preserving existing data and protections. Use the preview to
+check. A new nullable column and an ordinary index are common examples. A single
+`UPDATE` in the same file makes that file require approval.
 
-| Kind                 | Examples                                                                                                                                                                                                    |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| adds                 | a new table, view, type or enum value; a new column that may be empty or has a constant default; an ordinary index                                                                                          |
-| changes a limit      | a constraint or default added, or replaced later in the same file under the same name on the same table; `SET NOT NULL` and `DROP NOT NULL`; an ordinary index removed                                      |
-| weakens a protection | a constraint removed for good or replaced by one of another kind; a unique index removed or replaced by an ordinary one; a removed index that no other file creates; a foreign key with `ON DELETE CASCADE` |
-| slow index           | an index on JSON contents or on vectors (`gin`, `hnsw`, `ivfflat`)                                                                                                                                          |
-| touches stored data  | `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `UPDATE`, `DELETE`, `INSERT`, a changed column type, a rename, a new column that rewrites the table                                                                |
-| unknown              | everything else: `DO` blocks, functions, triggers, rights, row security, extensions                                                                                                                         |
+| Kind                 | Examples                                                                                                                                      | Needs approval |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| adds                 | New table, view, type or enum value, empty column or column with a constant default, ordinary index                                           | No             |
+| changes a limit      | Add or validate a constraint, set `NOT NULL`, change a default, rename an index, remove a known non-unique index                              | No             |
+| weakens a protection | Drop a constraint, `NOT NULL`, a view or a potentially unique index, replace a view, add a foreign key that can change or delete related rows | Yes            |
+| slow index           | Build a JSON or vector index (`gin`, `hnsw`, `ivfflat`) on an existing table                                                                  | Yes            |
+| touches stored data  | Drop a table or column, change its type, rename it, rewrite rows, insert, update, delete or truncate                                          | Yes            |
+| unknown              | Unreadable SQL, unavailable parser, procedural code, triggers, rights, row security or extensions                                             | Yes            |
 
-Which kinds go in without a yes is one list in
-`packages/domain/src/persistence/migration-rule.ts`. **Today that list is empty: every
-migration needs the operator's yes on a live database.**
+The command uses Postgres' parser. Each action in an `ALTER TABLE` is checked even
+on a new table. Only an unconditional creation in this file counts as a new table.
+A replacement constraint or unique index can have the same name and protect different
+values. Its removal still requires approval. The rule is in
+`packages/domain/src/persistence/migration-rule.ts`.
 
-The yes is found by the command itself, without a flag: an `authorization.approve` ask
-whose title or question names the migration and whose metadata names it with its file
-hash, answered with yes by the operator. The operator reads the title and the question,
-not the metadata. So a migration that only the metadata names has no yes, and the refusal
-says so. An answer that an agent gave does not count. So the same command works by hand,
-in a pod and in a job.
+The command finds the operator's yes on an `authorization.approve` Ask. Its title or
+question must name the migration, and the metadata must match the tag and exact file
+hash. Neither a reply from an agent nor a typed yes whose receipt says the question
+was not shown grants approval. The same checks apply by hand, in a pod and in a job.
 
 All pending migrations go in together, in one transaction. If one of them lacks its yes,
 none is applied.
@@ -78,7 +79,8 @@ A database counts as live unless its server says that it is a throwaway
 (`-c cluster_name=minsky-throwaway`). A first installation needs no yes either: the run
 filled the empty database from the snapshot itself, or the tree's ledger is empty and none
 of the tables that the tree's files create exists. An empty ledger beside such tables is a
-lost ledger, not a first installation, and the rule applies.
+lost ledger. Check and restore the history first. The runner keeps every file subject
+to approval when a live database has an empty ledger and cannot be verified as new.
 
 ## What the command guarantees
 

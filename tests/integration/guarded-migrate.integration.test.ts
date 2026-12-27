@@ -53,8 +53,6 @@ const GATED =
   process.env.RUN_INTEGRATION_TESTS === "1" && process.env.RUN_TESTCONTAINER_TESTS === "1";
 const USER = "guarded";
 const NEEDS_YES = "needs the operator's yes";
-/** The rule recommended in ask#15581. Not in force: only these tests pass it in. */
-const RECOMMENDED: readonly StatementKind[] = ["adds", "changes-limit"];
 const BASE = { tag: "0000_base", sql: "CREATE TABLE t (a int, b int);" };
 const NULLABLE = { tag: "0001_nullable", sql: "ALTER TABLE t ADD COLUMN c text;" };
 const DROP = { tag: "0001_drop", sql: "ALTER TABLE t DROP COLUMN b;" };
@@ -187,6 +185,7 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
         state?: string;
         responder?: string;
         payload?: unknown;
+        inChat?: { questionShownBefore: boolean };
         hash?: string;
         /** What the operator reads. By default it names the migration. */
         title?: string;
@@ -202,6 +201,7 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
           : {
               responder: answer.responder ?? "operator",
               payload: answer.payload ?? { chosen: "approve" },
+              inChat: answer.inChat,
             };
       await sql`INSERT INTO asks (kind, state, title, question, response, metadata) VALUES
         ('authorization.approve', ${answer.state ?? "closed"},
@@ -213,10 +213,10 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     return { sql, url, run, columns, ledger, ask, said, close: () => sql.end({ timeout: 5 }) };
   }
 
-  test("AT1: with the recommended rule a nullable column goes in, and a DROP COLUMN, an UPDATE and a DO block are refused with the statement named", async () => {
+  test("AT1: a nullable column goes in, and a DROP COLUMN, an UPDATE and a DO block are refused with the statement named", async () => {
     const db = await newDatabase();
     try {
-      await db.run(folderOf(BASE, NULLABLE), { approvalFreeKinds: RECOMMENDED });
+      await db.run(folderOf(BASE, NULLABLE));
       expect(await db.columns()).toEqual(["a", "b", "c"]);
 
       for (const sql of [
@@ -224,9 +224,7 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
         "UPDATE t SET a = 1;",
         "DO $$ BEGIN DELETE FROM t; END $$;",
       ]) {
-        const refused = db.run(folderOf(BASE, NULLABLE, { tag: "0002_harm", sql }), {
-          approvalFreeKinds: RECOMMENDED,
-        });
+        const refused = db.run(folderOf(BASE, NULLABLE, { tag: "0002_harm", sql }));
         await expect(refused).rejects.toThrow(MigrationRefusedError);
         await expect(refused).rejects.toThrow(sql.replace(/;$/, ""));
       }
@@ -237,13 +235,38 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     }
   });
 
+  test("a new index and a tighter limit pass together, removing the limit requires a yes", async () => {
+    const db = await newDatabase();
+    try {
+      await db.sql`INSERT INTO t (a) VALUES (7)`;
+      const limit = {
+        tag: "0001_limit",
+        sql: "ALTER TABLE t ALTER COLUMN a SET NOT NULL;--> statement-breakpoint\nCREATE INDEX lookup_t ON t(a);",
+      };
+      const relax = { tag: "0002_relax", sql: "ALTER TABLE t ALTER COLUMN a DROP NOT NULL;" };
+      expect((await db.run(folderOf(BASE, limit))).applied).toEqual([limit.tag]);
+      expect(
+        (await db.sql`SELECT to_regclass('public.lookup_t') IS NOT NULL AS present`)[0]?.present
+      ).toBe(true);
+      await expect(db.run(folderOf(BASE, limit, relax))).rejects.toThrow("DROP NOT NULL");
+      expect(
+        (
+          await db.sql`SELECT is_nullable FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 't' AND column_name = 'a'`
+        )[0]?.is_nullable
+      ).toBe("NO");
+      expect((await db.sql`SELECT a FROM t`).map((row) => row.a)).toEqual([7]);
+      expect(await db.ledger()).toBe(2);
+    } finally {
+      await db.close();
+    }
+  });
+
   test("AT2: a harmless and a harmful migration pending together are refused as a whole", async () => {
     const db = await newDatabase();
     try {
       const folder = folderOf(BASE, NULLABLE, { tag: "0002_drop", sql: DROP.sql });
-      await expect(db.run(folder, { approvalFreeKinds: RECOMMENDED })).rejects.toThrow(
-        "migration 0002_drop needs the operator's yes"
-      );
+      await expect(db.run(folder)).rejects.toThrow("migration 0002_drop needs the operator's yes");
       expect(await db.columns()).toEqual(["a", "b"]);
       expect(await db.ledger()).toBe(1);
     } finally {
@@ -251,15 +274,17 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     }
   });
 
-  test("AT3: with the rule in force a nullable column is refused too, and applied with the operator's yes", async () => {
+  test("AT3: a stricter rule can still require approval for a nullable column", async () => {
     const db = await newDatabase();
     try {
       const folder = folderOf(BASE, NULLABLE);
-      await expect(db.run(folder)).rejects.toThrow(NEEDS_YES);
+      // Preserve coverage of the previous rule after additions became automatic.
+      const strict = { approvalFreeKinds: [] };
+      await expect(db.run(folder, strict)).rejects.toThrow(NEEDS_YES);
       expect(await db.columns()).toEqual(["a", "b"]);
 
       await db.ask(folder, NULLABLE.tag);
-      const result = await db.run(folder);
+      const result = await db.run(folder, strict);
       expect(result.applied).toEqual([NULLABLE.tag]);
       expect(await db.columns()).toEqual(["a", "b", "c"]);
     } finally {
@@ -283,6 +308,22 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       await db.run(folder);
       expect(await db.columns()).toEqual(["a"]);
       expect(db.said.join("\n")).toContain("The operator's yes was found");
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("a chat yes for the right file counts only when the question was shown", async () => {
+    const db = await newDatabase();
+    try {
+      const folder = folderOf(BASE, DROP);
+      await db.ask(folder, DROP.tag, { inChat: { questionShownBefore: false } });
+      await expect(db.run(folder)).rejects.toThrow(NEEDS_YES);
+      expect(await db.columns()).toEqual(["a", "b"]);
+      expect(await db.ledger()).toBe(1);
+      await db.ask(folder, DROP.tag, { inChat: { questionShownBefore: true } });
+      expect((await db.run(folder)).applied).toEqual([DROP.tag]);
+      expect(await db.columns()).toEqual(["a"]);
     } finally {
       await db.close();
     }
@@ -369,7 +410,6 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
         tree: MINSKY_MIGRATIONS,
         target: "waiting",
         say: () => {},
-        approvalFreeKinds: RECOMMENDED,
       });
       // Reject late, so that a failure shows in the assertion below and not as an unhandled one.
       const outcome = run.then(
@@ -425,7 +465,7 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       });
       await isHolding;
       const started = performance.now();
-      const second = db.run(folder, { approvalFreeKinds: RECOMMENDED, limits }).then(
+      const second = db.run(folder, { limits }).then(
         (result) => result.applied,
         (error: unknown) => String(error)
       );
@@ -460,7 +500,7 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       await isHolding;
       const started = performance.now();
       // This migration needs no yes, so the run does not read asks again under the run lock.
-      const result = await db.run(folder, { approvalFreeKinds: RECOMMENDED, limits });
+      const result = await db.run(folder, { limits });
       const took = performance.now() - started;
       release();
       await held;
@@ -525,13 +565,13 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
         );
 
       await holder.unsafe(`SELECT pg_advisory_lock(${MIGRATION_RUN_LOCK_KEY})`);
-      pending = refusal(db.run(folder, { approvalFreeKinds: RECOMMENDED }));
+      pending = refusal(db.run(folder));
       await observer.unsafe(`SELECT pg_cancel_backend(${await waitingPid(observer, "advisory")})`);
       expect(await pending).toContain("MigrationRefusedError: Stopped on the database db_");
       expect(await pending).toContain("cancelled from outside while it waited for the run lock");
 
       await withAsksLocked(holder, async () => {
-        pending = refusal(db.run(folder, { approvalFreeKinds: RECOMMENDED }));
+        pending = refusal(db.run(folder));
         const pid = await waitingPid(observer, "relation");
         await observer.unsafe(`SELECT pg_cancel_backend(${pid})`);
         expect(await pending).toContain("MigrationRefusedError: Stopped on the database db_");
@@ -609,7 +649,6 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       await isHolding;
       const started = performance.now();
       const refused = db.run(folder, {
-        approvalFreeKinds: RECOMMENDED,
         limits: { tableWaitMs: 400, tableWaitPauseMs: 50 },
       });
       await expect(refused).rejects.toThrow("stayed in use by another session");
@@ -765,17 +804,13 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
   test("a migration that the ledger's order would skip is refused with its name", async () => {
     const db = await newDatabase();
     try {
-      await db.run(folderOf(BASE, { ...NULLABLE, when: 1_800_000_000_000 }), {
-        approvalFreeKinds: RECOMMENDED,
-      });
+      await db.run(folderOf(BASE, { ...NULLABLE, when: 1_800_000_000_000 }));
       const folder = folderOf(
         BASE,
         { tag: "0001_late", sql: "ALTER TABLE t ADD COLUMN d text;", when: 1_750_000_000_000 },
         { ...NULLABLE, when: 1_800_000_000_000 }
       );
-      await expect(db.run(folder, { approvalFreeKinds: RECOMMENDED })).rejects.toThrow(
-        "migration 0001_late would be passed over"
-      );
+      await expect(db.run(folder)).rejects.toThrow("migration 0001_late would be passed over");
       expect(await db.columns()).toEqual(["a", "b", "c"]);
     } finally {
       await db.close();
@@ -785,7 +820,7 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
   test("going back: an older version against a ledger with newer entries has nothing to do and succeeds", async () => {
     const db = await newDatabase();
     try {
-      await db.run(folderOf(BASE, NULLABLE), { approvalFreeKinds: RECOMMENDED });
+      await db.run(folderOf(BASE, NULLABLE));
       const result = await db.run(folderOf(BASE));
       expect(result).toMatchObject({ applied: [], newerInLedger: 1 });
       expect(result.comparison).toContain("Ledger and files agree");
@@ -802,7 +837,6 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       const plan = await runPostgresSchemaMigrations(db.url, {
         dryRun: true,
         migrationsFolder: folder,
-        approvalFreeKinds: RECOMMENDED,
       });
       expect("plan" in plan && plan.plan.pendingJudgments).toEqual([
         { file: "0001_nullable.sql", needsApproval: false, reasons: [] },
@@ -823,14 +857,14 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
         runPostgresSchemaMigrations(db.url, { dryRun: false, migrationsFolder: folder });
       process.env[UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV] = "1";
       try {
-        await expect(execute()).rejects.toThrow(
-          "migrations 0001_nullable and 1 more need the operator's yes"
-        );
+        // The default now agrees with preview. Only the drop needs approval.
+        await expect(execute()).rejects.toThrow("migration 0002_drop needs the operator's yes");
         expect(await db.columns()).toEqual(["a", "b"]);
-        await db.ask(folder, NULLABLE.tag);
+        expect(await db.ledger()).toBe(1);
         await db.ask(folder, "0002_drop");
         await execute();
         expect(await db.columns()).toEqual(["a", "c"]);
+        expect(await db.ledger()).toBe(3);
       } finally {
         delete process.env[UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV];
       }
@@ -843,7 +877,7 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     const db = await newDatabase();
     try {
       const late = { tag: "0002_late", sql: NULLABLE.sql, when: 1_700_000_000_005 };
-      await db.run(folderOf(BASE, late), { approvalFreeKinds: RECOMMENDED });
+      await db.run(folderOf(BASE, late));
       const mid = {
         tag: "0001_mid",
         sql: "ALTER TABLE t ADD COLUMN d text;",
@@ -888,15 +922,32 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       const path = join(reviewerFolder, "meta", "_journal.json");
       const journal = JSON.parse(String(readFileSync(path, "utf8")));
       const last = journal.entries.at(-1);
-      journal.entries.push({ ...last, idx: last.idx + 1, when: last.when + 1, tag: "9999_more" });
+      // Exercise the Reviewer's default on an addition before testing its approval check.
+      journal.entries.push({ ...last, idx: last.idx + 1, when: last.when + 1, tag: "9998_add" });
       writeFileSync(path, JSON.stringify(journal));
-      writeFileSync(join(reviewerFolder, "9999_more.sql"), "CREATE TABLE reviewer_more ();");
+      writeFileSync(join(reviewerFolder, "9998_add.sql"), "CREATE TABLE reviewer_more (a int);");
+      await start(reviewerFolder);
+      const reviewerColumns = async () =>
+        (
+          await db.sql`SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'reviewer_more'`
+        ).map((row) => row.column_name);
+      expect(await reviewerColumns()).toEqual(["a"]);
+
+      journal.entries.push({ ...last, idx: last.idx + 2, when: last.when + 2, tag: "9999_more" });
+      writeFileSync(path, JSON.stringify(journal));
+      writeFileSync(
+        join(reviewerFolder, "9999_more.sql"),
+        "ALTER TABLE reviewer_more DROP COLUMN a;"
+      );
 
       await expect(start(reviewerFolder)).rejects.toThrow(
         "migration 9999_more needs the operator's yes"
       );
+      expect(await reviewerColumns()).toEqual(["a"]);
       await db.ask(reviewerFolder, "9999_more");
       await start(reviewerFolder);
+      expect(await reviewerColumns()).toEqual([]);
       expect((await db.sql.unsafe("SELECT to_regclass('reviewer_more') AS t"))[0]?.t).toBe(
         "reviewer_more"
       );

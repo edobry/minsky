@@ -518,7 +518,10 @@ export async function applyMigrationsGuarded(
                     `it first: applying everything again is not the way.`
               }\n\n`;
         if (whyLive !== null) {
-          const judged = await judgeMigrationFiles(files, plan.pending, options.approvalFreeKinds);
+          // A missing history beside existing tables makes even a replay of additions
+          // uncertain. Keep the previous requirement for approval of every file here.
+          const allowed = before.length === 0 ? [] : options.approvalFreeKinds;
+          const judged = await judgeMigrationFiles(files, plan.pending, allowed);
           const asking = judged.filter((entry) => entry.judgment.needsApproval);
           const { approvals, unread } =
             asking.length > 0 ? await findApprovals(tx) : { approvals: [], unread: [] };

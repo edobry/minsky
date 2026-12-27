@@ -16,13 +16,18 @@ import {
 } from "./migration-rule";
 import answers from "./migration-rule.answers.json";
 
-/** The rule recommended in ask#15581. Not in force: production passes nothing. */
-const RECOMMENDED: readonly StatementKind[] = ["adds", "changes-limit"];
 const WEAKENS = "weakens-protection";
 const UNIQUE_U = "CREATE UNIQUE INDEX u ON t (a);";
+const ADD_COLUMN = "ALTER TABLE t ADD COLUMN a text;";
+const ORDINARY_INDEX = "CREATE INDEX p ON t(a);";
 const EXAMPLE_TABLE = "public.example";
 const MIXED_SQL = "CREATE TABLE example (id integer); DO $$ BEGIN PERFORM 1; END $$;";
-const NO_INDEXES: TreeFacts = { named: new Map(), tables: [], readable: true };
+const NO_INDEXES: TreeFacts = {
+  beforeDrop: new Map(),
+  ordinaryIndexes: new Set(),
+  tables: [],
+  readable: true,
+};
 const ROOT = join(import.meta.dir, "../../../..");
 const TREES = {
   minsky: "packages/domain/src/storage/migrations/pg",
@@ -32,15 +37,61 @@ const TREES = {
 const kindsOf = async (sql: string, tree: TreeFacts = NO_INDEXES) =>
   (await describeMigrationFile(sql, tree)).map((fact) => fact.kind);
 
+/** Use a fresh module cache so parser availability is independent of test order. */
+function runParserProbe(probe: string): unknown {
+  const result = Bun.spawnSync({
+    cmd: [process.execPath, "--no-env-file", "--no-install", "-e", probe],
+    cwd: ROOT,
+    env: { HOME: "/nonexistent" },
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 15000,
+    killSignal: "SIGKILL",
+  });
+  expect(result.success).toBe(true);
+  expect(result.exitCode).toBe(0);
+  return JSON.parse(result.stdout.toString());
+}
+
 describe("the rule that is in force", () => {
-  test("lets no kind in without the operator's yes", () => {
-    expect(KINDS_APPLIED_WITHOUT_APPROVAL).toEqual([]);
+  test("only additions and changes that preserve protections go in by themselves", () => {
+    expect(KINDS_APPLIED_WITHOUT_APPROVAL).toEqual(["adds", "changes-limit"]);
   });
 
-  test("so a new nullable column asks too", async () => {
-    const facts = await describeMigrationFile("ALTER TABLE t ADD COLUMN a text;", NO_INDEXES);
-    expect(judgeMigration(facts).needsApproval).toBe(true);
-    expect(judgeMigration(facts, RECOMMENDED).needsApproval).toBe(false);
+  test("a nullable column goes in by default and a stricter rule can still refuse it", async () => {
+    const facts = await describeMigrationFile(ADD_COLUMN, NO_INDEXES);
+    // The default now permits additions. An explicit empty list preserves the old policy.
+    expect(judgeMigration(facts).needsApproval).toBe(false);
+    expect(judgeMigration(facts, []).needsApproval).toBe(true);
+  });
+
+  test("without a parser even an ordinary addition needs a yes", () => {
+    // Isolate the package resolver from the suite's initialized parser.
+    const probe = `
+      Bun.plugin({
+        name: "no-postgres-parser",
+        setup(build) {
+          build.onResolve({ filter: /^libpg-query$/ }, () => { throw Error("no parser"); });
+        },
+      });
+      const { describeMigrationFile, judgeMigration, readTreeFacts } =
+        await import("./packages/domain/src/persistence/migration-rule");
+      const sql = ${JSON.stringify(ADD_COLUMN)};
+      const tree = await readTreeFacts([sql]);
+      const judgment = judgeMigration(await describeMigrationFile(sql, tree));
+      console.log(JSON.stringify({ readable: tree.readable, ...judgment }));
+    `;
+    expect(runParserProbe(probe)).toEqual({
+      readable: false,
+      needsApproval: true,
+      reasons: [
+        {
+          kind: "unknown",
+          reason: expect.stringContaining("parser did not load"),
+          statement: ADD_COLUMN,
+        },
+      ],
+    });
   });
 });
 
@@ -63,7 +114,7 @@ test("first callers share one parser initialization and a later read reuses it",
     const [empty, tree, facts] = await Promise.all([
       readTreeFacts([]),
       readTreeFacts([sql]),
-      describeMigrationFile(sql, { named: new Map(), tables: [], readable: true }),
+      describeMigrationFile(sql, { beforeDrop: new Map(), ordinaryIndexes: new Set(), tables: [], readable: true }),
     ]);
     const first = starts;
     const again = await readTreeFacts([sql]);
@@ -72,18 +123,7 @@ test("first callers share one parser initialization and a later read reuses it",
       kinds: facts.map(fact => fact.kind), again: again.tables,
     }));
   `;
-  const result = Bun.spawnSync({
-    cmd: [process.execPath, "--no-env-file", "--no-install", "-e", probe],
-    cwd: ROOT,
-    env: { HOME: "/nonexistent" },
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: 15000,
-    killSignal: "SIGKILL",
-  });
-  expect(result.success).toBe(true);
-  expect(result.exitCode).toBe(0);
-  expect(JSON.parse(result.stdout.toString())).toEqual({
+  expect(runParserProbe(probe)).toEqual({
     before: 0,
     first: 1,
     after: 1,
@@ -105,16 +145,20 @@ test("concurrent tree and file reads keep unknown statements subject to approval
   expect(empty.readable).toBe(true);
   expect(tree.tables).toEqual([EXAMPLE_TABLE]);
   expect(facts.map((fact) => fact.kind)).toEqual(["adds", "unknown"]);
-  expect(judgeMigration(facts).reasons).toEqual(facts);
-  expect(judgeMigration(facts, RECOMMENDED).reasons).toEqual(facts.slice(1));
+  expect(judgeMigration(facts, []).reasons).toEqual(facts);
+  expect(judgeMigration(facts).reasons).toEqual(facts.slice(1));
 });
 
 describe("facts per statement", () => {
   test.each([
     ["CREATE TABLE t (id int);", ["adds"]],
-    ["ALTER TABLE t ADD COLUMN a text;", ["adds"]],
+    [ADD_COLUMN, ["adds"]],
     ["ALTER TABLE t ADD COLUMN a int DEFAULT 5 NOT NULL;", ["adds"]],
     ["ALTER TABLE t ADD COLUMN a timestamptz DEFAULT now();", ["adds"]],
+    ["ALTER TABLE t ADD COLUMN a timestamptz DEFAULT pg_catalog.now();", ["adds"]],
+    // An overload can evaluate a volatile argument once per row.
+    ["ALTER TABLE t ADD COLUMN a timestamptz DEFAULT now(random());", ["touches-data"]],
+    ["ALTER TABLE t ADD COLUMN a timestamptz DEFAULT other.now();", ["touches-data"]],
     ["ALTER TABLE t ADD COLUMN a jsonb DEFAULT '{}'::jsonb;", ["adds"]],
     ["CREATE INDEX i ON t USING btree (a);", ["adds"]],
     ["ALTER TYPE e ADD VALUE 'x';", ["adds"]],
@@ -122,7 +166,22 @@ describe("facts per statement", () => {
     ["ALTER TABLE t ALTER COLUMN a SET NOT NULL;", ["changes-limit"]],
     ["ALTER TABLE t ALTER COLUMN a SET DEFAULT 1;", ["changes-limit"]],
     ["ALTER TABLE t DROP CONSTRAINT c;", [WEAKENS]],
-    ["ALTER TABLE t ALTER COLUMN a DROP NOT NULL;", ["changes-limit"]],
+    // Existing values survive, but a future write could store NULL.
+    ["ALTER TABLE t ALTER COLUMN a DROP NOT NULL;", [WEAKENS]],
+    ["ALTER TABLE t ALTER COLUMN a DROP DEFAULT;", ["changes-limit"]],
+    ["ALTER TABLE t VALIDATE CONSTRAINT c;", ["changes-limit"]],
+    ["ALTER INDEX u RENAME TO v;", ["changes-limit"]],
+    ["CREATE VIEW v AS SELECT a FROM t;", ["adds"]],
+    ["CREATE OR REPLACE VIEW v AS SELECT * FROM t;", [WEAKENS]],
+    ["DROP VIEW v;", [WEAKENS]],
+    ["DROP VIEW v CASCADE;", [WEAKENS]],
+    ["CREATE SCHEMA s GRANT SELECT ON t TO r;", ["unknown"]],
+    ["CREATE TABLE c (x int REFERENCES p(id) ON UPDATE CASCADE);", [WEAKENS]],
+    ["ALTER TABLE t ADD COLUMN f int REFERENCES p(id) ON DELETE SET NULL;", [WEAKENS]],
+    ["ALTER TABLE t ADD FOREIGN KEY (f) REFERENCES p(id) ON UPDATE SET DEFAULT;", [WEAKENS]],
+    ["ALTER TABLE t ADD FOREIGN KEY (f) REFERENCES p(id) ON DELETE RESTRICT;", ["changes-limit"]],
+    ["CREATE TABLE t (a int); ALTER TABLE t DISABLE TRIGGER ALL;", ["adds", "unknown"]],
+    ["CREATE TABLE t (a int); ALTER TABLE t DISABLE ROW LEVEL SECURITY;", ["adds", "unknown"]],
     [
       "ALTER TABLE t ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES u(id) ON DELETE CASCADE;",
       [WEAKENS],
@@ -149,7 +208,11 @@ describe("facts per statement", () => {
     ["ALTER TABLE t ENABLE ROW LEVEL SECURITY;", ["unknown"]],
     ["this is not sql;", ["unknown"]],
   ] as [string, StatementKind[]][])("%s", async (sql, kinds) => {
-    expect(await kindsOf(sql)).toEqual(kinds);
+    const facts = await describeMigrationFile(sql, NO_INDEXES);
+    expect(facts.map((fact) => fact.kind)).toEqual(kinds);
+    expect(judgeMigration(facts).needsApproval).toBe(
+      kinds.some((kind) => kind !== "adds" && kind !== "changes-limit")
+    );
   });
 
   test("each action of one ALTER TABLE is judged by itself", async () => {
@@ -173,11 +236,11 @@ describe("facts per statement", () => {
     expect(await kindsOf(sql)).toEqual(["adds", "adds", "adds"]);
   });
 
-  test("a constraint that comes back under its name in the same file is a changed limit", async () => {
+  test("the name of a replacement does not prove what the old constraint protected", async () => {
     const sql =
       "ALTER TABLE t DROP CONSTRAINT c;--> statement-breakpoint\n" +
       "ALTER TABLE t ADD CONSTRAINT c CHECK (a IN ('x', 'y'));";
-    expect(await kindsOf(sql)).toEqual(["changes-limit", "changes-limit"]);
+    expect(await kindsOf(sql)).toEqual([WEAKENS, "changes-limit"]);
   });
 
   test("a constraint is not replaced by one on another table, an earlier one, or another kind", async () => {
@@ -205,10 +268,11 @@ describe("facts per statement", () => {
       "ALTER TABLE t ADD CONSTRAINT c CHECK (x > 1);",
       otherKind,
     ]);
-    expect(await kindsOf(otherKind, sameKind)).toEqual(["changes-limit", "changes-limit"]);
+    // The new CHECK accepts values that the previous one refused.
+    expect(await kindsOf(otherKind, sameKind)).toEqual([WEAKENS, "changes-limit"]);
 
     const oneStatement = "ALTER TABLE t DROP CONSTRAINT c, ADD CONSTRAINT c CHECK (x > 0);";
-    expect(await kindsOf(oneStatement)).toEqual(["changes-limit", "changes-limit"]);
+    expect(await kindsOf(oneStatement)).toEqual([WEAKENS, "changes-limit"]);
     const reversed = "ALTER TABLE t ADD CONSTRAINT c CHECK (x > 0), DROP CONSTRAINT c;";
     expect(await kindsOf(reversed)).toEqual(["changes-limit", WEAKENS]);
   });
@@ -239,7 +303,8 @@ describe("facts per statement", () => {
       "ALTER TABLE other.t DROP COLUMN y;--> statement-breakpoint\n" +
       "CREATE TABLE public.u (id int);--> statement-breakpoint\n" +
       "ALTER TABLE u ADD CONSTRAINT c CHECK (id > 0);";
-    expect(await kindsOf(sql)).toEqual(["adds", "touches-data", "adds", "adds", "adds"]);
+    // A DROP is judged even on a table created here; its name alone never exempts an action.
+    expect(await kindsOf(sql)).toEqual(["adds", "touches-data", "touches-data", "adds", "adds"]);
   });
 
   test("a unique index that comes back under its name as an ordinary one weakens a protection", async () => {
@@ -253,12 +318,76 @@ describe("facts per statement", () => {
     expect(await kindsOf(file, await readTreeFacts([file]))).toEqual([WEAKENS, "adds"]);
   });
 
-  test("an index that comes back as it was is a replacement", async () => {
+  test("adding a second key to a unique index permits duplicates of the first key", async () => {
     const ordinary = "DROP INDEX p;--> statement-breakpoint\nCREATE INDEX p ON t (a, b);";
     const unique = "DROP INDEX u;--> statement-breakpoint\nCREATE UNIQUE INDEX u ON t (a, b);";
     const tree = await readTreeFacts(["CREATE INDEX p ON t (a);", UNIQUE_U, ordinary, unique]);
     expect(await kindsOf(ordinary, tree)).toEqual(["changes-limit", "adds"]);
-    expect(await kindsOf(unique, tree)).toEqual(["changes-limit", "adds"]);
+    expect(await kindsOf(unique, tree)).toEqual([WEAKENS, "adds"]);
+  });
+
+  test("a partial unique index cannot replace uniqueness for all rows", async () => {
+    const change = "DROP INDEX u; CREATE UNIQUE INDEX u ON t (a) WHERE a > 0;";
+    expect(await kindsOf(change, await readTreeFacts([UNIQUE_U, change]))).toEqual([
+      WEAKENS,
+      "adds",
+    ]);
+  });
+
+  test("a later, conditional or differently scoped creation cannot prove an index was ordinary", async () => {
+    const drop = "DROP INDEX p;";
+    for (const files of [
+      [drop, ORDINARY_INDEX],
+      ["CREATE INDEX IF NOT EXISTS p ON t(a);", drop],
+      ["CREATE INDEX p ON other.t(a);", drop],
+      [ORDINARY_INDEX, "ALTER INDEX u RENAME TO p;", drop],
+    ]) {
+      expect(await kindsOf(drop, await readTreeFacts(files))).toEqual([WEAKENS]);
+    }
+    const tree = await readTreeFacts([ORDINARY_INDEX]);
+    expect(await kindsOf("DROP INDEX other.p;", tree)).toEqual([WEAKENS]);
+    expect(await kindsOf("DROP INDEX public.p CASCADE;", tree)).toEqual([WEAKENS]);
+    expect(await kindsOf("DROP INDEX public.p;", tree)).toEqual(["changes-limit"]);
+  });
+
+  test("a past creation cannot authorize dropping a name after it was removed or reused", async () => {
+    const first = "DROP INDEX p;";
+    const later = "DROP INDEX IF EXISTS p;";
+    const tree = await readTreeFacts([ORDINARY_INDEX, first, later]);
+    expect(await kindsOf(first, tree)).toEqual(["changes-limit"]);
+    expect(await kindsOf(later, tree)).toEqual([WEAKENS]);
+
+    const changed = "DO $$ BEGIN DROP INDEX p; CREATE UNIQUE INDEX p ON t(a); END $$;";
+    const opaque = await readTreeFacts([ORDINARY_INDEX, changed, later]);
+    expect(await kindsOf(later, opaque)).toEqual([WEAKENS]);
+    const reintroduced = await readTreeFacts([
+      ORDINARY_INDEX,
+      first,
+      UNIQUE_U,
+      ORDINARY_INDEX,
+      later,
+    ]);
+    expect(await kindsOf(later, reintroduced)).toEqual(["changes-limit"]);
+  });
+
+  test("a later unique declaration cannot change what an earlier ordinary drop removes", async () => {
+    const first = "DROP INDEX p;";
+    const tree = await readTreeFacts([ORDINARY_INDEX, first, "CREATE UNIQUE INDEX p ON t(a);"]);
+    expect(await kindsOf(first, tree)).toEqual(["changes-limit"]);
+  });
+
+  test("reusing a name in the same file cannot carry the previous index's proof forward", async () => {
+    const file = "DROP INDEX p; CREATE UNIQUE INDEX p ON t(a); DROP INDEX p;";
+    const tree = await readTreeFacts([ORDINARY_INDEX, file]);
+    expect(await kindsOf(file, tree)).toEqual(["changes-limit", "adds", WEAKENS]);
+  });
+
+  test("replacing a foreign key does not prove the original relationship survives", async () => {
+    const before = "ALTER TABLE t ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES p(id);";
+    const file =
+      "ALTER TABLE t DROP CONSTRAINT f, ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES q(id);";
+    const facts = await describeMigrationFile(file, await readTreeFacts([before, file]));
+    expect(judgeMigration(facts).reasons.map((fact) => fact.kind)).toEqual([WEAKENS]);
   });
 
   test("the reason names the statement", async () => {
