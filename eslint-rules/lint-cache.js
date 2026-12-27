@@ -59,25 +59,68 @@ function readResults(readSnapshot) {
 }
 
 // Decode at the point of use so a caller cannot mutate the next report.
-function readLocal(local, key) {
+function readLocal(local, key, sourceLength) {
   const entry = local.get(key);
   if (!entry) return undefined;
   const messages = optional(() => JSON.parse(entry.slice(key.length + SEPARATOR.length)));
-  return reusableMessages(messages) ? { entry, messages } : undefined;
+  return reusableMessages(messages, sourceLength) ? { entry, messages } : undefined;
 }
 
-function reusableMessages(messages) {
+function validFix(fix, sourceLength) {
+  const range = fix?.range;
+  return (
+    typeof fix?.text === "string" &&
+    Array.isArray(range) &&
+    range.length === 2 &&
+    range.every(Number.isSafeInteger) &&
+    0 <= range[0] &&
+    range[0] <= range[1] &&
+    range[1] <= sourceLength
+  );
+}
+
+const optionalString = (value) => value === undefined || typeof value === "string";
+const position = (value) => Number.isSafeInteger(value) && value > 0;
+
+function validLocation({ line, column, endLine, endColumn }) {
+  if (!position(line) || !position(column)) return false;
+  if (endLine === undefined && endColumn === undefined) return true;
+  return (
+    position(endLine) &&
+    position(endColumn) &&
+    (endLine > line || (endLine === line && endColumn >= column))
+  );
+}
+
+function validEdits({ fix, suggestions }, sourceLength) {
+  if (fix !== undefined && !validFix(fix, sourceLength)) return false;
+  return (
+    suggestions === undefined ||
+    (Array.isArray(suggestions) &&
+      suggestions.every(
+        (s) =>
+          typeof s?.desc === "string" &&
+          optionalString(s.messageId) &&
+          validFix(s.fix, sourceLength)
+      ))
+  );
+}
+
+function reusableMessages(messages, sourceLength) {
   return (
     Array.isArray(messages) &&
     messages.every(
       (m) =>
-        !m?.fatal &&
+        m?.fatal === undefined &&
         typeof m?.ruleId === "string" &&
+        m.ruleId.length > 0 &&
         m.ruleId !== FORMAT &&
         !m.ruleId.startsWith("import/") &&
         (m.severity === 1 || m.severity === 2) &&
-        Number.isInteger(m.line) &&
-        Number.isInteger(m.column) &&
+        validLocation(m) &&
+        optionalString(m.messageId) &&
+        (m.nodeType === null || optionalString(m.nodeType)) &&
+        validEdits(m, sourceLength) &&
         typeof m.message === "string" &&
         Array.isArray(m.suppressions) &&
         m.suppressions.length > 0 &&
@@ -203,8 +246,9 @@ export async function loadLintConfig(deps) {
         // Inline config can turn on non-local rules outside their ordinary scopes.
         const whole = !checkImports && !/eslint/i.test(text);
         const inline = !checkImports && !whole;
-        const replay = inline && readLocal(local, key);
-        pending.set(filename, { key, whole, inline, replay });
+        const sourceLength = text.length;
+        const replay = inline && readLocal(local, key, sourceLength);
+        pending.set(filename, { key, whole, inline, replay, sourceLength });
         return replay || (whole && clean.has(key)) ? [] : [text];
       },
       postprocess(blocks, filename) {
@@ -219,7 +263,7 @@ export async function loadLintConfig(deps) {
         else if (file?.format && !messages.some((m) => m.fatal || m.ruleId === FORMAT)) {
           // A clean formatter result alone proves nothing about other rules.
           const encoded =
-            file.verified && reusableMessages(messages)
+            file.verified && reusableMessages(messages, file.sourceLength)
               ? optional(() => JSON.stringify(messages))
               : undefined;
           next.add(encoded ? `${file.key}${SEPARATOR}${encoded}` : file.format);

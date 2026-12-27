@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { Linter } from "eslint";
 import { freshImportChecks, loadLintConfig, workspaceSnapshot } from "./lint-cache";
 
@@ -251,6 +252,38 @@ alert(${OLD}); // eslint-disable-line no-alert, ${LOCAL} -- two`;
     state.shared = "upgraded";
     expect(await seed(SUPPRESSED)).toEqual(original);
     expect(visits).toHaveLength(6);
+  });
+
+  const edit = { text: "newName", range: [0, 1] };
+  test.each([
+    ["fix text", { fix: { ...edit, text: 42 } }],
+    ["short fix range", { fix: { ...edit, range: [10] } }],
+    ["reversed fix range", { fix: { ...edit, range: [1, 0] } }],
+    ["fractional offset", { fix: { ...edit, range: [0, 0.5] } }],
+    ["out-of-bounds fix", { fix: { ...edit, range: [0, SUPPRESSED.length + 1] } }],
+    ["suggestions list", { suggestions: "invalid" }],
+    ["missing suggestion fix", { suggestions: [{ desc: "rename" }] }],
+    ["suggestion description", { suggestions: [{ desc: null, fix: edit }] }],
+    ["suggestion offset", { suggestions: [{ desc: "rename", fix: { ...edit, range: [-2, 1] } }] }],
+    ["suggestion ID", { suggestions: [{ messageId: 1, desc: "rename", fix: edit }] }],
+    ["message ID", { messageId: 12 }],
+    ["node type", { nodeType: [] }],
+    ["location", { line: 0 }],
+    ["end location", { endColumn: "invalid" }],
+  ])("rechecks a checksum-valid report with malformed %s", async (_label, invalid) => {
+    const { seed, visits, state } = localChecks();
+    const expected = await seed(SUPPRESSED);
+    const [, entry] = state.snapshot.split("\n");
+    const [key, json] = entry.split("\t");
+    const report = JSON.parse(json);
+    Object.assign(report[0], invalid);
+    const body = `${key}\t${JSON.stringify(report)}`;
+    const checksum = createHash("sha256").update(body).digest("hex");
+    state.snapshot = `${checksum}\n${body}`;
+
+    expect(await seed(SUPPRESSED)).toEqual(expected);
+    expect(await seed(SUPPRESSED)).toEqual(expected);
+    expect(visits).toHaveLength(2);
   });
 
   test("rechecks a damaged snapshot and preserves the last good result after failures", async () => {
