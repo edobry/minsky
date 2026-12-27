@@ -1,6 +1,7 @@
 """Bounded observation of a historical grader process and its marker pipe."""
 
 from dataclasses import dataclass
+import hashlib
 import math
 import os
 import selectors
@@ -15,6 +16,7 @@ class Observation:
     log: str
     marks: bytes
     timed_out: bool
+    undecodable_sha256: str | None = None
 
 
 def _collect(child, marker_read, deadline, log, marks, limit, marker_limit):
@@ -44,20 +46,34 @@ def _collect(child, marker_read, deadline, log, marks, limit, marker_limit):
     return False
 
 
+# Grace for the OS to reap the killed process group. Never extends the test deadline.
+RETIRE_SECONDS = 2.0
+
+
 def _retire_group(child):
+    deadline = time.monotonic() + RETIRE_SECONDS
     try:
+        # The unreaped leader still reserves this PGID. Never signal it again
+        # after reaping, even if the OS reuses the number.
         os.killpg(child.pid, signal.SIGKILL)
     except ProcessLookupError:
-        return
+        pass  # The leader may already be waiting to be reaped.
     except PermissionError:
-        # macOS can report EPERM for a group with only its unreaped leader.
+        # macOS can report EPERM for an unreaped leader with no living members.
         if child.poll() is None:
             raise
+    child.wait(timeout=max(0, deadline - time.monotonic()))
+    while True:
         try:
             os.killpg(child.pid, 0)
         except ProcessLookupError:
             return
-        raise
+        except PermissionError:
+            pass  # A group we cannot inspect is not confirmed gone.
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError("grader process group retirement unverified")
+        time.sleep(min(0.01, remaining))
 
 
 def observe(build, tree, env, *, timeout, limit, marker_limit) -> Observation:
@@ -80,7 +96,7 @@ def observe(build, tree, env, *, timeout, limit, marker_limit) -> Observation:
         except OSError as error:
             raise OSError(error.errno, "grader process launch failed") from None
 
-        with child:
+        with child.stdout:
             try:
                 os.close(marker_write)
                 marker_write = None
@@ -97,5 +113,7 @@ def observe(build, tree, env, *, timeout, limit, marker_limit) -> Observation:
     try:
         decoded = log.decode()
     except UnicodeDecodeError:
-        raise ValueError("grader output is not valid UTF-8") from None
+        if not marks.startswith((b"S", b"C")):
+            raise ValueError("grader output before test start is not valid UTF-8") from None
+        return Observation(child.returncode, "", bytes(marks), not completed, hashlib.sha256(log).hexdigest())
     return Observation(child.returncode, decoded, bytes(marks), not completed)

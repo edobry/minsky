@@ -152,16 +152,28 @@ gets no partial credit. An ordinary assertion failure with a complete report
 keeps the count of passed tests.
 
 The grader checks the held files and test inventory against the frozen study.
-For the final test command only, it adds a lifecycle script under the protected
-`.git` directory of the disposable checkout. The script writes to a separate
-pipe inherited from the launcher. It signals start after registering the hooks
-and before loading the held tests, marks test entry and exit, and signals the
-last suite hook. The parent drains both pipes through the existing deadline.
-A submission that stops after startup cannot discard its pair by printing a
-plausible setup failure. A solve requires every lifecycle event in order,
-normal process completion, the exact frozen names, file counts and assertion
-evidence, and a clean Bun report. Console text alone cannot provide the
-lifecycle events.
+For the final command, a private Bun configuration prepends a passive loader
+observer. The grader checks its parsed contents against the original test
+configuration plus that observer. It preserves the order Bun uses for the
+configured preloads and the explicit DOM and setup flags. A final preload
+registers test callbacks after that setup. Both scripts and the configuration
+live under the protected `.git` directory of the disposable checkout.
+
+The observer records the first submitted module Bun loads during setup.
+This matters when a protected setup script imports editable application code.
+An earlier failure of trusted setup invalidates the run. Reaching submitted
+code in setup and failing there counts as an attempt. Otherwise the last
+preload marks startup before loading the held tests. The same private pipe
+records test entry, exit and the last suite hook. The parent drains it alongside
+the console through the original deadline. Malformed console bytes after an
+attempt preserve the raw digest and get no credit. The parent reaps the leader
+and verifies that the process group disappeared within two seconds of sending
+the termination signal. Returning from the grader requires this check even
+when descendants closed the output descriptors.
+
+A solve requires every lifecycle event in order, normal process completion,
+the exact frozen names, file counts and assertion evidence, and a clean Bun
+report. Console text alone cannot provide the lifecycle events.
 
 Missing startup evidence, changed trusted inputs, a broken collector, excess
 output and teardown faults invalidate the run. A transcript without a trusted

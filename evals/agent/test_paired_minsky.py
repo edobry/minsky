@@ -239,6 +239,14 @@ class SubmissionTests(unittest.TestCase):
         self.assertEqual(result["required"], 2)
         self.assertIn("incomplete", result["reason"])
 
+    def test_undecodable_transcript_keeps_byte_digest_and_can_never_solve(self):
+        digest = "a" * 64
+        result = self.observed_case(Observation(0, PASS, b"SBEBEA", False, digest)).grade()
+        self.assertEqual(result["outcome"], "unsolved")
+        self.assertEqual(result["passed"], 0)
+        self.assertEqual(result["evidence"]["log_sha256"], digest)
+        self.assertFalse(result["evidence"]["log_decoded"])
+
     def test_diagnostic_digits_cannot_turn_an_attempt_into_setup_failure(self):
         log = PASS.replace("2 expect()", "9" * 5000 + " expect()")
         case = self.observed_case(Observation(0, log, b"SBEBEA", False))
@@ -288,12 +296,12 @@ class SubmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "native compiler"):
             self.fake_case(executable=False)
 
-    def fake_case(self, runner=None, *, executable=True):
+    def fake_case(self, runner=None, *, executable=True, held=None, setup=None, suite_flags=(), configured=True):
         class Fixture:
             projects = []
             tests = ["src/check.held.test.ts"]
             names = ["first", "second"]
-            flags = []
+            flags = list(suite_flags)
             case = {"base": "fixture"}
 
             def __init__(self, root):
@@ -314,11 +322,19 @@ class SubmissionTests(unittest.TestCase):
                              "deps": {"sha256": adapter.fingerprint(self.cache)}}
 
             def input(self, name):
+                if held is not None and name == "grade/src/check.held.test.ts":
+                    return held
                 return self.root / "work/src/a.ts"
 
             def extract(self, tree):
                 (tree / "src").mkdir()
                 (tree / "src/a.ts").write_text("initial")
+                if setup is not None:
+                    (tree / "tests").mkdir()
+                    (tree / "tests/dom-setup.ts").write_text('globalThis.order = (globalThis.order ?? "") + "D";')
+                    (tree / "tests/setup.ts").write_text(setup)
+                    if configured:
+                        (tree / "bunfig.toml").write_text('[test]\npreload = ["./tests/setup.ts"]\n')
 
         def complete(tree, cache, home, args):
             return (0, PASS) if args[1] == "test" else (0, "1.4.2")

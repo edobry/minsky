@@ -22,7 +22,11 @@ class HistoricalAttemptTests(unittest.TestCase):
         (self.root / "work/src/a.ts").write_text("synthetic request", encoding="utf-8")
         (self.root / "manifest.json").write_text("{}", encoding="utf-8")
         self.held = self.root / "held.test.ts"
-        self.case = fixtures.SubmissionTests.fake_case(self, runner=adapter.run_checked)
+
+    def make_case(self, setup=None, flags=(), configured=True):
+        self.case = fixtures.SubmissionTests.fake_case(
+            self, runner=adapter.run_checked, held=self.held, setup=setup, suite_flags=flags, configured=configured,
+        )
 
         installed = shutil.which("bun")
         self.assertIsNotNone(installed, "expected an installed Bun on the fixture PATH")
@@ -44,16 +48,8 @@ class HistoricalAttemptTests(unittest.TestCase):
         self.case.study.meta["bun"] = version
         self.case.study.meta["deps"]["sha256"] = adapter.fingerprint(cache)
 
-        original_input = self.case.study.input
-
-        def fixture_input(name):
-            if name == "grade/src/check.held.test.ts":
-                return self.held
-            return original_input(name)
-
-        self.case.study.input = fixture_input
-
-    def assert_grade(self, source, outcome, *, passed=None):
+    def assert_grade(self, source, outcome, *, passed=None, setup=None, flags=(), configured=True):
+        self.make_case(setup, flags, configured)
         self.held.write_text(
             """import { expect, test } from "bun:test";
 import { attempt } from "./a";
@@ -64,8 +60,9 @@ test("second", attempt, 25);
         )
         (self.case.workspace / "src/a.ts").write_text(source, encoding="utf-8")
         result = self.case.grade()
-        self.assertIn("exit", result["evidence"], result)
-        self.assertIn("log_sha256", result["evidence"], result)
+        if outcome != "invalid":
+            self.assertIn("exit", result["evidence"], result)
+            self.assertIn("log_sha256", result["evidence"], result)
         self.assertEqual(result["required"], 2, result)
         self.assertEqual(result["outcome"], outcome, result)
         if passed is not None:
@@ -124,7 +121,69 @@ export const attempt = () => {
     def test_exit_while_importing_the_attempt_is_unsolved(self):
         self.assert_grade("process.exit(0); export const attempt = () => {};", "unsolved", passed=0)
 
+    def test_malformed_text_cannot_drop_attempt_or_receive_credit(self):
+        self.assert_grade(
+            'import { writeSync } from "node:fs"; import { expect } from "bun:test"; '
+            'export const attempt = () => { writeSync(1, new Uint8Array([255])); expect(2).toBe(2); };',
+            "unsolved", passed=0,
+        )
+
+    def test_required_dom_setup_fails_before_start(self):
+        self.assert_grade("export const attempt = () => {};", "invalid",
+                          setup='throw Error("unavailable fixture");', flags=adapter.DOM)
+
+    def test_explicit_later_preload_fails_before_start(self):
+        self.assert_grade("export const attempt = () => {};", "invalid", configured=False,
+                          setup='throw Error("unavailable fixture");', flags=adapter.DOM)
+
+    def test_required_default_setup_fails_before_start(self):
+        self.assert_grade("export const attempt = () => {};", "invalid",
+                          setup='throw Error("unavailable fixture");')
+
+    def test_default_setup_must_run(self):
+        self.assert_grade(
+            'import { expect } from "bun:test"; export const attempt = () => expect(globalThis.ok).toBe(1);',
+            "solved", setup="globalThis.ok = 1;",
+        )
+
+    def test_configured_setup_then_explicit_dom_preserve_bun_order(self):
+        # Bun loads bunfig first and deduplicates its repeated CLI setup.
+        self.assert_grade(
+            'import { expect } from "bun:test"; export const attempt = () => expect(globalThis.order).toBe("SD");',
+            "solved", setup='globalThis.order = (globalThis.order ?? "") + "S";', flags=adapter.DOM,
+        )
+
+    def test_ordered_dom_and_main_setup_must_both_run(self):
+        self.assert_grade(
+            'import { expect } from "bun:test"; export const attempt = () => expect(globalThis.order).toBe("DS");',
+            "solved", setup='globalThis.order = (globalThis.order ?? "") + "S";', flags=adapter.DOM,
+            configured=False,
+        )
+
+    def test_early_candidate_exit_after_required_setup_counts(self):
+        self.assert_grade("process.exit(0); export const attempt = () => {};", "unsolved", passed=0,
+                          setup="if (globalThis.order !== 'D') throw Error('missing dom');", flags=adapter.DOM,
+                          configured=False)
+
+    def test_clean_candidate_imported_from_setup_can_still_solve(self):
+        self.assert_grade(
+            'import { expect } from "bun:test"; export const attempt = () => expect(2).toBe(2);',
+            "solved", setup='import "../src/a";', flags=adapter.DOM,
+        )
+
+    def test_candidate_imported_from_setup_can_fail_before_test_loading(self):
+        self.assert_grade("throw Error('bad import'); export const attempt = () => {};", "unsolved",
+                          passed=0, setup='import "../src/a";', flags=adapter.DOM)
+
+    def test_unreadable_output_from_a_submission_reached_by_setup_counts(self):
+        self.assert_grade(
+            'import { writeSync } from "node:fs"; writeSync(2, new Uint8Array([255])); '
+            'process.exit(0); export const attempt = () => {};',
+            "unsolved", passed=0, setup='import "../src/a";', flags=adapter.DOM,
+        )
+
     def test_genuine_setup_fault_is_invalid(self):
+        self.make_case()
         self.case.study.meta["bun"] = "0.0.0"
         result = self.case.grade()
         self.assertEqual(result["outcome"], "invalid", result)
