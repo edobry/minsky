@@ -305,6 +305,11 @@ export async function computePushDeletionStats(
   if (main && since && since !== main) {
     const beside = await filesDeletedBesideMain(gitService, workdir, { base, since, main, head });
     for (const path of beside) deleted.add(path);
+  } else if (update && !since) {
+    // An update may already contain two unrelated histories. Neither tree can
+    // explain removals in the other, so compare each one directly with the result.
+    const lost = await changedPaths(gitService, workdir, DELETED, update.integrationCommit, head);
+    for (const path of lost) deleted.add(path);
   }
   // A local base can contain unpublished removals. A mirror can retain files that
   // origin removed. Count destination losses independently in both cases.

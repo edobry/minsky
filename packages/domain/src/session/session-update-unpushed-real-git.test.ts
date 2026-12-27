@@ -271,6 +271,22 @@ describe("a separate publication remote", () => {
     });
   }
 
+  it("protects files from an independently rooted release merged into the topic", async () => {
+    const mirror = addMirror(origin);
+    const before = git(mirror, "rev-parse", BRANCH);
+    const other = join(root, "other");
+    git(other, "checkout", "--orphan", "release");
+    git(other, "commit", "-m", "start an independent release");
+    addFiles(other);
+    git(origin, "fetch", other, "release:release");
+    git(repo, "fetch", "origin");
+    git(repo, "merge", "--allow-unrelated-histories", "--no-edit", "-s", "ours", "origin/release");
+
+    await expect(checkedUpdate({ branch: "release" })).rejects.toThrow(deletionRefusal);
+
+    expect(git(mirror, "rev-parse", BRANCH)).toBe(before);
+  });
+
   it("protects files from origin/main that a merge dropped before publishing to a mirror", async () => {
     const mirror = addMirror(origin);
     const before = git(mirror, "rev-parse", BRANCH);
