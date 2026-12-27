@@ -3,22 +3,40 @@ import { useState } from "react";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
 import { TypeBadge } from "../components/MemoryTypeBadge";
-import type { MemoryRecord } from "@minsky/domain/memory/types";
+import type {
+  MemoryRecord,
+  MemorySearchIssue,
+  MemorySearchResponse,
+} from "@minsky/domain/memory/types";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { LinkifiedText } from "../components/LinkifiedText";
 import { useProject } from "../lib/project-context";
 
-export interface MemorySearchResult {
-  record: MemoryRecord;
-  score: number;
+export type { MemorySearchResult } from "@minsky/domain/memory/types";
+
+export interface MemoriesSearchPayload extends MemorySearchResponse {
+  query: string;
 }
 
-export interface MemoriesSearchPayload {
-  results: MemorySearchResult[];
-  backend: "embeddings" | "lexical" | "none";
-  degraded: boolean;
-  query: string;
+const issueText: Record<MemorySearchIssue, string> = {
+  "source-not-found": "The source memory could not be found.",
+  "source-unindexed":
+    "Related memories are unavailable because this memory has no usable embedding.",
+  "embedding-unavailable": "The embedding service is unavailable. Try again later.",
+  "storage-unavailable": "The memory index could not be read. Try again later.",
+  unsupported: "This storage provider does not support semantic search.",
+  "candidate-limit": "Only part of the memory index was searched. Closer matches may be missing.",
+  "index-gap": "Some memories have no usable embedding, so these results may be incomplete.",
+  "eligibility-changed": "Memories changed during the search. Search again for current results.",
+};
+
+export function memorySearchNotice(
+  response?: Partial<Pick<MemorySearchResponse, "issue" | "backend" | "degraded">> | null
+): string | undefined {
+  if (response?.issue) return issueText[response.issue];
+  if (response?.degraded && response.backend === "none") return "Memory search is unavailable.";
+  return undefined;
 }
 
 interface MemorySearchProps {
@@ -52,7 +70,8 @@ function MemorySearchBody({
   const data = query.data;
   const payload = data?.state === "ok" ? (data.payload as MemoriesSearchPayload) : null;
 
-  const showDegradedWarning = payload?.degraded || payload?.backend === "lexical";
+  const notice =
+    data?.state === "degraded" ? "Memory search is unavailable." : memorySearchNotice(payload);
   const backendLabel =
     payload?.backend === "embeddings"
       ? "Semantic"
@@ -63,18 +82,9 @@ function MemorySearchBody({
   return (
     <div className="space-y-3">
       {/* Backend indicator — was in CardHeader alongside title */}
-      {payload && debouncedQuery && (
+      {backendLabel && debouncedQuery && (
         <div className="flex items-center gap-2 justify-end -mt-1">
-          {showDegradedWarning && (
-            <span className="text-xs text-amber-500">
-              {payload.degraded
-                ? "Embeddings degraded — lexical fallback"
-                : "Lexical search active"}
-            </span>
-          )}
-          {backendLabel && !showDegradedWarning && (
-            <span className="text-xs text-muted-foreground">{backendLabel}</span>
-          )}
+          <span className="text-xs text-muted-foreground">{backendLabel}</span>
         </div>
       )}
 
@@ -94,12 +104,12 @@ function MemorySearchBody({
         />
       </div>
 
-      {/* Degradation warning banner */}
-      {showDegradedWarning && debouncedQuery && (
-        <div className="rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-500">
-          {payload?.degraded
-            ? "Embeddings provider is degraded or unavailable. Showing lexical fallback results — semantic similarity unavailable."
-            : "Showing lexical search results. Semantic similarity unavailable."}
+      {debouncedQuery && (notice || payload?.backend === "lexical") && (
+        <div
+          role="status"
+          className="rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-500"
+        >
+          {notice ?? "Showing lexical search results. Semantic similarity unavailable."}
         </div>
       )}
 
@@ -115,9 +125,11 @@ function MemorySearchBody({
       {payload && debouncedQuery && !query.isLoading && (
         <>
           {payload.results.length === 0 ? (
-            <p className="text-xs text-muted-foreground text-center py-4">
-              No memories match &ldquo;{debouncedQuery}&rdquo;.
-            </p>
+            !notice && (
+              <p className="text-xs text-muted-foreground text-center py-4">
+                No memories match &ldquo;{debouncedQuery}&rdquo;.
+              </p>
+            )
           ) : (
             <ul className="space-y-1.5 max-h-80 overflow-y-auto">
               {payload.results.map(({ record, score }) => (
@@ -149,10 +161,7 @@ function MemorySearchBody({
                         {record.name}
                       </span>
                     </div>
-                    {/* mt#4787: unchanged and now correct — see the matching
-                        note in MemoryDetail.tsx. `score` is a cosine similarity
-                        converted once at the MemoryService boundary, not the
-                        vector store's raw L2 distance. */}
+                    {/* The service supplies cosine similarity clamped to [0,1]. */}
                     {payload.backend === "embeddings" && (
                       <span
                         className="text-[10px] text-muted-foreground tabular-nums flex-shrink-0"

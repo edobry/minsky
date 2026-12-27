@@ -5,6 +5,7 @@
  */
 import { TaskCommandRegistry } from "./base-task-command";
 import { sizingFrom } from "./task-sizing";
+import { createTasksSizingFeedbackCommand, feedbackFrom } from "./sizing-feedback";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { DrizzleAskRepository } from "@minsky/domain/ask/repository";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
@@ -357,6 +358,7 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
       getTaskService,
       sizingFrom(getPersistenceProvider)
     ),
+    createTasksSizingFeedbackCommand(feedbackFrom(getPersistenceProvider)),
     createTasksAnalyzeCommand(getTaskGraphService, getTaskService),
     // Presence/claim commands (mt#2562; release mt#4568)
     createTasksClaimsListCommand(getPersistenceProvider),

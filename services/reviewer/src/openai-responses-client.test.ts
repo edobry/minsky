@@ -387,6 +387,21 @@ describe("createResponsesChatClient retries", () => {
     return { client, waits, notices, calls: () => calls };
   }
 
+  test("an overloaded stream discards partial output without a transport retry", async () => {
+    const error = { code: "server_is_overloaded", message: "provider detail" };
+    const partial = functionCallStream(CONCLUDE, CONCLUDE_ARGS).slice(0, -1);
+    for (const terminal of [
+      { type: "error", ...error },
+      { type: "response.failed", response: { error } },
+    ]) {
+      const run = scripted([() => new Response(sse([...partial, terminal])), okResponse]);
+      await expect(run.client.chat.completions.create(REQUEST)).rejects.toThrow(error.code);
+      expect(run.calls()).toBe(1);
+      expect(run.waits).toEqual([]);
+      expect(run.notices).toEqual([]);
+    }
+  });
+
   test("a server error is retried and the review call succeeds", async () => {
     const run = scripted([() => new Response("upstream", { status: 503 }), okResponse]);
     const completion = await run.client.chat.completions.create(REQUEST);

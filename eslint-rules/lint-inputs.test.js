@@ -169,7 +169,17 @@ describe("ESLint dependency fingerprints", () => {
     }
   );
 
-  test.each([".prettierrc.mjs", "prettier.config.js", PRETTIER])(
+  test.each([".PrettierIgnore", ".EditorConfig", "Package.json", ".PrettierRc.json"])(
+    "tracks %s even where the filesystem resolves a differently cased name",
+    (name) => {
+      const { files, format } = inputs();
+      const before = format();
+      files[`${DIR}/${name}`] = "{}";
+      expect(format()).not.toBe(before);
+    }
+  );
+
+  test.each([".prettierrc.mjs", "prettier.config.js", ".Prettierrc.js", PRETTIER])(
     "refuses dynamic or plugin-based configuration in %s",
     (name) => {
       const { files, format } = inputs();

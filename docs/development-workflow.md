@@ -450,6 +450,20 @@ The pre-commit hooks are optimized for fast execution:
 idle (the full suite no longer runs at commit time). On a machine where many
 workspaces commit at once the type check can wait up to two minutes for a place.
 
+### Choosing the TypeScript compiler
+
+Run `bun install --frozen-lockfile` at the repository root. The root `typescript`
+dependency supplies the JavaScript API and `.bin/tsc` for tools on TypeScript 5.
+The private `packages/tsgo` workspace pins the stable native CLI separately.
+Check its version with `./node_modules/.bin/tsgo --version`.
+
+The package scripts, coverage check and merge checks use that local `tsgo` entry.
+Validation and pre-commit resolve the workspace's official launcher. They reuse
+a pass only with a recognized launcher and resolver and the same native binary.
+The edit and stop hooks run the installed platform binary directly. Local checks
+use two checker workers per process. The raw package scripts and CI keep the
+compiler defaults.
+
 ### Type checks share the machine
 
 A type check takes 1 to 2 GB of memory. Edit and stop hooks, pre-commit and
@@ -534,12 +548,20 @@ rule and config sources, environment registry, installed tool dependencies,
 runtime and applicable Prettier and EditorConfig settings. Timestamps do not
 decide a hit.
 
-Files covered by import resolution checks always run again, including when an
-import target has disappeared or a package declaration changed. Files containing
-`eslint` (including inline rule settings and disable comments) and files with
-findings also run again. Each successful run replaces the snapshot atomically.
-A concurrent write may cost a cache hit. An unreadable or damaged cache costs a
-fresh check.
+ESLint always rechecks imports, so removing a target or changing a package
+declaration can still produce an error in an unchanged file. Files containing
+`eslint` (including inline settings and disable comments) and files with findings
+also run again.
+
+During those checks, ESLint can reuse a clean `prettier/prettier` result on its
+own. All other rules still run. A formatter finding, even a suppressed one, must
+be recomputed with its location and fix. Explicit formatter rule options,
+executable Prettier configs and external formatter plugins require a fresh check.
+This cache is separate from the one used by `format:check`.
+
+A successful run replaces the snapshot atomically after checking the shared
+inputs and directory settings again. A concurrent write may cost a cache hit.
+An unreadable or damaged cache costs a fresh check.
 
 Run `bun run lint --no-cache` to bypass reuse. Delete `.cache/minsky-eslint/`
 to start cold. Local commands reject the native `--cache` flag because it can
