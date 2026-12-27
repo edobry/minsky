@@ -146,6 +146,7 @@ async function codexWorkers(
   // each body and withhold the child if any copy disagrees or cannot be read.
   const revisions = new Map<string, string>();
   const disputed = new Set<string>();
+  const starts = new Map<string, number>();
   const candidates = new Map<string, ReceiptReader>();
   let count = 0;
   async function scan(path: string, prefix: string): Promise<void> {
@@ -185,6 +186,12 @@ async function codexWorkers(
           continue;
         }
         const identity = codexIdentity(head);
+        // A shorter or unreadable copy may have a valid header without a
+        // workspace call. Remember its start before filtering or reading
+        // the body so a later retry cannot become the first attempt.
+        if (identity && identity.id === fileId) {
+          starts.set(fileId, Math.min(starts.get(fileId) ?? Infinity, identity.started));
+        }
         if (
           !identity ||
           !owners.has(identity.owner) ||
@@ -242,7 +249,8 @@ async function codexWorkers(
       if ((error as { code?: string })?.code !== "ENOENT") issues.add(CODEX_GAP);
     }
   }
-  const linked = linkCodexWorkers(tasks, workers, disputed);
+  const disputedStarts = new Map([...starts].filter(([id]) => disputed.has(id)));
+  const linked = linkCodexWorkers(tasks, workers, disputedStarts);
   for (const [id, reader] of candidates) {
     if (!disputed.has(id) && includePartial(tasks, linked.get(id) ?? [])) reader.finish();
   }

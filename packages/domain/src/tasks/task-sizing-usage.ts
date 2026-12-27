@@ -197,7 +197,7 @@ export function parseCodexWorker(lines: Iterable<string>): CodexWorker | null {
 export function linkCodexWorkers(
   tasks: FeedbackTask[],
   parsed: (CodexWorker | null)[],
-  disputed: ReadonlySet<string> = new Set()
+  disputedStarts: ReadonlyMap<string, number> = new Map()
 ): Map<string, WorkerReading[]> {
   const byChild = new Map<string, WorkerReading[]>();
   const competitors = new Map<Launch, Set<string>>();
@@ -248,18 +248,13 @@ export function linkCodexWorkers(
         claims.add(worker.id);
         competitors.set(dispatch, claims);
       }
-      const existing = readings.find((r) => r.taskId === m.taskId);
-      if (existing) {
-        // Never let the order of the archives move a disputed attempt past
-        // a later, successful one and thereby promote the retry to first.
-        existing.started = Math.min(existing.started, worker.started);
-        continue;
-      }
-      if (disputed.has(worker.id)) {
+      if (readings.some((reading) => reading.taskId === m.taskId)) continue;
+      const earliest = disputedStarts.get(worker.id);
+      if (earliest !== undefined) {
         readings.push({
           taskId: m.taskId,
           source: "codex",
-          started: worker.started,
+          started: earliest,
           ended: null,
           state: "ambiguous",
           model: null,

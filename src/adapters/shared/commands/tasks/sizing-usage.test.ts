@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { buildSizingFeedback, type FeedbackTask } from "@minsky/domain/tasks/task-sizing-feedback";
+import {
+  buildSizingFeedback,
+  observedUsage,
+  type FeedbackTask,
+} from "@minsky/domain/tasks/task-sizing-feedback";
 import { SIZING_VERSION } from "@minsky/domain/tasks/task-sizing-calibration";
 import { collectWorkerReadings, type WorkerFiles } from "./sizing-usage";
 
@@ -484,15 +488,29 @@ test("a PR author only locates addressed responses and never establishes a works
 });
 
 const archiveRoot = "/archive";
-function workerCopies() {
+function workerCopies(withRetry = false) {
   const { fs, files } = io();
   addWorker(files);
   const original = files.get(codexFile);
   if (!original) throw new Error("Missing worker");
+  const retry = "01000000-0000-7001-8800-000000000086";
+  const retryFile = file.replace(child, retry);
+  if (withRetry)
+    files.set(
+      `${day}/${retryFile}`,
+      original
+        .replaceAll(child, retry)
+        .replace("r1", "retry")
+        .replaceAll(now, new Date(start + 1).toISOString())
+    );
   const listing: WorkerFiles = {
     ...fs,
-    list: async (path) =>
-      path === archiveRoot ? [{ name: file, isDirectory: false }] : fs.list(path),
+    async list(path) {
+      if (path === archiveRoot) return [{ name: file, isDirectory: false }];
+      const entries = await fs.list(path);
+      if (withRetry && path === day) entries.push({ name: retryFile, isDirectory: false });
+      return entries;
+    },
   };
   files.set(worker, "");
   return {
@@ -546,6 +564,27 @@ test("disputed child metadata cannot move the earliest observed attempt", async 
       started: start,
       ended: null,
       model: null,
+      tokens: null,
+    });
+  }
+});
+
+test("a header-only earlier copy keeps the intervening retry out of first attempts", async () => {
+  const { original, collect } = workerCopies(true);
+  const later = original.replaceAll(now, new Date(start + 2).toISOString());
+  const headerOnly = meta(owner);
+  for (const [active, archived] of [
+    [headerOnly, later],
+    [later, headerOnly],
+  ] as const) {
+    const { workers } = await collect(active, archived);
+    expect(workers.find((w) => w.state === "complete")).toMatchObject({
+      started: start + 1,
+      tokens: 202,
+    });
+    expect(observedUsage(workers, undefined, task).first).toBeNull();
+    expect(workers.find((w) => w.state === "ambiguous")).toMatchObject({
+      started: start,
       tokens: null,
     });
   }
