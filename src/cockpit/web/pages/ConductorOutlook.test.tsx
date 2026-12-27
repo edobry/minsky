@@ -836,3 +836,50 @@ test("the forecast and the recommendation never extend a provider past an earlie
   expect(paceOf(1).textContent).toContain("5h limit · Renews in 2h");
   expect(forecast().getByText("2h to renewal").closest("li")?.textContent).toContain("Codex");
 });
+
+test("different renewals on the same weekday keep their calendar dates beyond either scale", () => {
+  const followingWeek = renewal + 7 * 24 * hour;
+  const shared = (ms: number) => ({ ...row, resetAt: ms });
+  render(
+    <ConductorOutlook
+      pools={[
+        pools[0]!,
+        pools[1]!,
+        { name: "Gemini", rows: [shared(renewal)] },
+        { name: "Other models", rows: [shared(followingWeek)] },
+      ]}
+      now={now}
+      plan={plan}
+    />
+  );
+  const calendar = (at: number) =>
+    new Intl.DateTimeFormat(undefined, {
+      ...(new Date(at).getFullYear() !== new Date(now).getFullYear() ? { year: "numeric" } : {}),
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).format(at);
+  const compare = () => {
+    for (const [name, at] of [
+      ["Gemini", renewal],
+      ["Other models", followingWeek],
+    ] as const) {
+      const label = forecast().getByRole("img", { name: new RegExp(name) });
+      const date = calendar(at);
+      expect(label.getAttribute("aria-label")).toContain(date);
+      const time = label.closest("li")!.querySelector("time");
+      expect(time?.textContent).toBe(date);
+      expect(time?.dateTime).toBe(new Date(at).toISOString());
+    }
+  };
+  compare();
+  fireEvent.click(forecast().getByRole("button", { name: "7 days" }));
+  compare();
+  expect(
+    forecast()
+      .getByRole("img", { name: /Other models/ })
+      .getAttribute("aria-label")
+  ).toContain("Beyond 7 days");
+});

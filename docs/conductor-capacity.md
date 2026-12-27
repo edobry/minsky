@@ -521,8 +521,9 @@ dates even when there is no measured usage rate. The solid bar shows the
 time supported by recent usage, up to the first constraint. An × marks
 projected exhaustion. A bar ending at renewal means the pace needs to be
 assessed again then. A renewal changes one limit and may leave another
-restriction in place. The dates use local time and remain listed even when
-they fall beyond the selected range.
+restriction in place. Times are local. The list uses calendar dates for events a day or more away
+and includes the year when it changes. Times outside the selected range stay
+in the list.
 
 On a wide display the two graphs share provider rows. On a phone the
 forecast follows the four balances. Collapse the forecast to keep just the

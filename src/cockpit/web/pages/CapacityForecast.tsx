@@ -1,12 +1,33 @@
 import { useId, useState } from "react";
 import { ChevronDown, X } from "lucide-react";
-import { FIVE_HOURS, WEEK, issueOf, localTime, timeLeft } from "../lib/conductor-allowance";
+import {
+  FIVE_HOURS,
+  WEEK,
+  issueOf,
+  clockOptions,
+  localDateTime,
+  localTime,
+  timeLeft,
+} from "../lib/conductor-allowance";
 import { isAged } from "../lib/conductor";
 import { cn } from "../lib/utils";
 import type { ComparisonLane } from "./WorkTimeline";
 
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
+const withYear = new Intl.DateTimeFormat(undefined, {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  ...clockOptions,
+});
+
+// Off-scale events can be weeks apart and still share a weekday and time.
+// Keep their labels stable when switching between the day and week views.
+function eventTime(at: number, now: number) {
+  if (new Date(at).getFullYear() !== new Date(now).getFullYear()) return withYear.format(at);
+  return (at - now >= DAY ? localDateTime : localTime).format(at);
+}
 const week = "7 days";
 const day = "24 hours";
 const muted = "text-muted-foreground";
@@ -112,7 +133,7 @@ function Track({ item, now, days }: { item: ComparisonLane; now: number; days: n
   const labelText = marks.length
     ? marks
         .map(
-          (m) => (m.kind === "out" ? "runs out" : m.kind + " renews") + " " + localTime.format(m.at)
+          (m) => (m.kind === "out" ? "runs out" : m.kind + " renews") + " " + eventTime(m.at, now)
         )
         .join(", ")
     : empty;
@@ -204,11 +225,13 @@ function Track({ item, now, days }: { item: ComparisonLane; now: number; days: n
         {[...renewals]
           .sort((a, b) => Number(b.kind === "week") - Number(a.kind === "week"))
           .map((m) => (
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap" key={m.kind}>
+            <span className="inline-flex min-w-0 max-w-full items-center gap-1.5" key={m.kind}>
               <SymbolMark kind={m.kind} />
               <span>
                 {m.kind === "week" ? "Week" : "5h"}{" "}
-                <time dateTime={new Date(m.at).toISOString()}>{localTime.format(m.at)}</time>
+                <time title={localTime.format(m.at)} dateTime={new Date(m.at).toISOString()}>
+                  {eventTime(m.at, now)}
+                </time>
               </span>
             </span>
           ))}
