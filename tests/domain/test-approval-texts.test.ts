@@ -46,8 +46,9 @@ describe("a corrected test expectation needs no approval, on every surface (mt#6
     "correcting an expectation needs no approval",
     "(a corrected expectation is not one)",
   ];
+  // Item 5 covers intended behavior even before documentation catches up.
   const grantedShort = [
-    "correcting an expectation to changed, documented behavior needs no approval",
+    "correcting expectations to match documented or intended behavior needs no approval",
     "(a corrected expectation is not one)",
   ];
 

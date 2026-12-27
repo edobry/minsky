@@ -27,6 +27,34 @@ The `SessionPathResolver` class provides robust path validation:
 - Handles edge cases like symlinks, special characters, and complex path structures
 - Provides clear error messages for invalid path attempts
 
+## Rules that apply to a file
+
+`session_read_file`, `session_write_file`, `session_edit_file` and
+`session_search_replace` can include a `scopedRules` field in their answers.
+It lists the matching rules, their paths and the patterns that selected them.
+Long rules and rules that do not fit come with a pointer. `session_grep_search`
+returns pointers only. Read each referenced rule before editing. The shell and
+`session_exec` do not attach rules.
+
+When a project declares `agents.md` without `claude-rules`, the long guide lists the
+file-specific sources. A short guide needs that index only for scoped TypeScript
+modules. The tools use the patterns in the generated index to point to
+`<name>/rule.ts`. Read the file as text. The tools never run the module. Without
+an index, they cannot verify a module's scope from an old compiled copy.
+
+The server identifies Codex callers. With the [short guide](short-always-loaded-text.md)
+selected, it checks that the guide matches the project source before adding the
+scopes from `.minsky/rules/always-loaded/switch.yaml`. Projects without this file
+still get ordinary matching Markdown rules. In a fresh clone with an explicit
+`agents.md` target, the tools can match selected `.mdc` sources before the guide
+exists. A handwritten guide does not opt in. Run `minsky setup` before starting Codex
+and `minsky compile` after changing rules or targets.
+
+Claude can keep its long guide in the same workspace. While its rules are being
+generated, Codex can use the selected sources without reading partial output.
+A read by one client does not satisfy the other client's first read. For native
+Codex tools, open the applicable rules listed in section 8 of the short guide yourself.
+
 ## Available Tools
 
 ### 1. session_read_file

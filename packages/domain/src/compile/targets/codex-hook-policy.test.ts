@@ -108,14 +108,28 @@ describe("the entries turned on for Codex, against Claude's real list", () => {
     }
   });
 
-  test("each matcher compares whole tool names, except the one that names every MCP tool", () => {
+  test("a goal check catches known starts and observes the next MCP result", () => {
+    const hooks = CODEX_TURNED_ON.filter((entry) => entry.script === "standing-goal");
+    expect(
+      hooks.map((entry) => [
+        entry.event,
+        toCodexMatcher(entry.claudeMatcher, entry.leaveOut).matcher,
+      ])
+    ).toEqual([
+      ["PreToolUse", "mcp__minsky__session_start|mcp__minsky__tasks_dispatch"],
+      ["PostToolUse", "mcp__.*"],
+    ]);
+  });
+
+  test("each matcher compares whole tool names, except those that name every MCP tool", () => {
     // Any character outside this set makes Codex treat the whole matcher as a regular
     // expression that may match part of a name.
     const regexes = CODEX_TURNED_ON.filter((e) => {
       const matcher = toCodexMatcher(e.claudeMatcher, e.leaveOut).matcher;
       return matcher !== undefined && !/^[A-Za-z0-9_|]+$/.test(matcher);
     });
-    expect(regexes.map((e) => e.script)).toEqual(["two-strikes-record"]);
+    // The post-tool goal notice has to arrive on the next Minsky call as well.
+    expect(regexes.map((e) => e.script)).toEqual(["two-strikes-record", "standing-goal"]);
   });
 
   test("each names a tool Codex has", () => {

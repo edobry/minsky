@@ -22,9 +22,8 @@
  * Two data sources feed the same table:
  *  - No search query: `memories-list` (mt#4761) — full server-side sort,
  *    filter (type/scope/excludeSuperseded) and pagination.
- *  - A search query is active: `memories-search` (semantic when embeddings
- *    are healthy, lexical fallback otherwise — same degraded banner as
- *    before). Its results are NOT paginated server-side (a bounded batch),
+ *  - A search query is active: `memories-search` reports the backend and
+ *    any retrieval issue. Its results are a bounded batch without pagination,
  *    so sort is applied client-side over that batch — the mechanism differs
  *    from list mode, but the sortKey/sortDir/URL contract does not; a header
  *    click behaves identically in both modes from the operator's chair.
@@ -46,7 +45,7 @@ import type {
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { LinkifiedText } from "../components/LinkifiedText";
-import type { MemoriesSearchPayload } from "./MemorySearch";
+import { memorySearchNotice, type MemoriesSearchPayload } from "./MemorySearch";
 import { useProject } from "../lib/project-context";
 import { useListControls, readListControlsState, type SortDir } from "../lib/useListControls";
 import { SortIndicator } from "../components/SortIndicator";
@@ -1247,28 +1246,30 @@ function MemoriesListInner({
   const searchPayload = isSearching
     ? (activeQuery.data.payload as MemoriesSearchPayload)
     : undefined;
-  const showDegradedBanner =
-    isSearching && searchPayload && (searchPayload.degraded || searchPayload.backend === "lexical");
+  const notice = memorySearchNotice(searchPayload);
 
   return (
     <>
       {toolbar}
-      {showDegradedBanner && (
-        <div className="rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-500 mb-2">
-          {searchPayload?.degraded
-            ? "Embeddings provider is degraded or unavailable. Showing lexical fallback results — semantic similarity unavailable."
-            : "Showing lexical search results. Semantic similarity unavailable."}
+      {(notice || searchPayload?.backend === "lexical") && (
+        <div
+          role="status"
+          className="rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-500 mb-2"
+        >
+          {notice ?? "Showing lexical search results. Semantic similarity unavailable."}
         </div>
       )}
       {selectedIds.size > 0 && (
         <BulkActionsBar selectedIds={[...selectedIds]} onClear={() => setSelectedIds(new Set())} />
       )}
       {controls.pageItems.length === 0 ? (
-        <p className="text-xs text-muted-foreground text-center py-8 px-4">
-          {isSearching
-            ? `No memories match "${urlState.filters.q}".`
-            : "No memories match the current filters."}
-        </p>
+        !notice && (
+          <p className="text-xs text-muted-foreground text-center py-8 px-4">
+            {isSearching
+              ? `No memories match "${urlState.filters.q}".`
+              : "No memories match the current filters."}
+          </p>
+        )
       ) : (
         <div className="overflow-x-auto -mx-6 px-6 [container-type:inline-size]">
           <MemoriesTableHeader

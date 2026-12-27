@@ -109,6 +109,21 @@ describe("identifyFilesystemOrphanDirs (mt#1941 — orphan detection)", () => {
     }
   });
 
+  it("excludes reserved UUIDs and interrupted removals even without database rows", async () => {
+    const provider = new FakeSessionProvider();
+    const entries = [ORPHAN_UUID, `${KNOWN_UUID}.deleting`];
+    const retained: string[] = [];
+    const found = await identifyFilesystemOrphanDirs(provider, {
+      entries: () => entries,
+      onProtected: (id) => retained.push(id),
+      isDirectory: () => true,
+      isManaged: (_path, id) => id === ORPHAN_UUID || id === KNOWN_UUID,
+    });
+
+    expect(found).toEqual([]);
+    expect(retained).toEqual([ORPHAN_UUID, KNOWN_UUID]);
+  });
+
   it("returns empty array when sessions dir is empty", async () => {
     const sessionProvider = new FakeSessionProvider({ initialSessions: [] });
     const orphans = await identifyFilesystemOrphanDirs(sessionProvider);

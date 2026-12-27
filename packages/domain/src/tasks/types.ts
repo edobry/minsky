@@ -9,6 +9,15 @@ import type { GitServiceInterface } from "../git/types";
 import type { FsLike } from "../interfaces/fs-like";
 import type { ProjectScope } from "../project/scope";
 import type { TaskOrigin } from "../provenance/types";
+import type { TaskStatus } from "./taskConstants";
+import type { TaskKind } from "./workflows";
+
+/** Match the stored fields exactly, including an unset legacy status or unscoped project. */
+export interface TaskStatusSnapshot {
+  readonly status: TaskStatus | null;
+  readonly kind: TaskKind;
+  readonly projectId: string | null;
+}
 
 /**
  * What a status write actually did, as reported by the backend's own store (mt#4457).
@@ -152,6 +161,14 @@ export interface TaskBackend {
   getTask(id: string): Promise<Task | null>;
   getTaskStatus(id: string): Promise<string | undefined>;
   setTaskStatus(id: string, status: string): Promise<StatusWriteOutcome>;
+  /** Read the stored values without applying display defaults such as NULL → TODO. */
+  getTaskStatusSnapshot?(taskId: string): Promise<TaskStatusSnapshot | null>;
+  /** An atomic write. Zero affected rows means the task was missing or changed. */
+  setTaskStatusIfUnchanged?(
+    taskId: string,
+    expected: TaskStatusSnapshot,
+    status: TaskStatus
+  ): Promise<StatusWriteOutcome>;
   createTaskFromTitleAndSpec(
     title: string,
     spec: string,
@@ -181,6 +198,10 @@ export interface TaskBackend {
  * Task list filtering options
  */
 export interface TaskListOptions {
+  /** Exact case-insensitive matches. Empty selects nothing. Unsupported backends must reject. */
+  exactTitles?: readonly string[];
+  /** Inclusive lower bound. Keep tasks with unknown timestamps. */
+  updatedSince?: Date;
   status?: string;
   backend?: string;
   all?: boolean;

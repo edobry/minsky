@@ -15,6 +15,7 @@ import {
   resolveValidateWorkspace,
   buildSessionDirResolver,
   registerValidateCommands,
+  liveValidateCommandDeps,
   lintParams,
   typecheckParams,
   type ValidateCommandDeps,
@@ -643,6 +644,55 @@ describe("validate param sets — no workspace defaultValue (mt#2336 routing reg
   });
 });
 
+describe("validate.typecheck runner", () => {
+  const binary = "/pinned compiler/bin/tsgo";
+  const project = "a project/tsconfig.json";
+
+  for (const { mode, CI, workers } of [
+    { mode: "local", CI: undefined, workers: ["--checkers", "2"] },
+    { mode: "CI", CI: "true", workers: [] },
+  ]) {
+    for (const config of [undefined, project]) {
+      test(`runs the ${config ? "explicit" : "default"} project with ${mode} arguments`, async () => {
+        const calls: Array<{ argv: string[]; cwd: string }> = [];
+        const label = config ?? ".";
+
+        const errors = await liveValidateCommandDeps.runTypecheckTarget(
+          ROOT,
+          label,
+          binary,
+          config,
+          {
+            env: { CI },
+            spawn: (argv, { cwd }) => {
+              calls.push({ argv, cwd });
+              return {
+                stdout: new Blob(["consumer.ts(3,7): error TS2322: incompatible type\n"]).stream(),
+                stderr: new Blob().stream(),
+                exited: Promise.resolve(2),
+                signalCode: null,
+              };
+            },
+          }
+        );
+
+        const target = config ? ["-p", project] : [];
+        expect(calls).toEqual([{ argv: [binary, "--noEmit", ...workers, ...target], cwd: ROOT }]);
+        expect(errors).toEqual([
+          {
+            workspace: label,
+            file: "consumer.ts",
+            line: 3,
+            column: 7,
+            code: "TS2322",
+            message: "incompatible type",
+          },
+        ]);
+      });
+    }
+  }
+});
+
 describe("validate.lint and validate.typecheck — the folder each one checks", () => {
   /** Stands for the main checkout: the folder the server itself runs in. */
   const MAIN = "/work/minsky";
@@ -685,7 +735,10 @@ describe("validate.lint and validate.typecheck — the folder each one checks", 
    * Both commands, registered into a registry of the test's own, with every process they would
    * start replaced by a fake that records the folder it was started in. The tree has no links.
    */
-  function commandsOver(container?: Parameters<typeof registerValidateCommands>[0]) {
+  function commandsOver(
+    container?: Parameters<typeof registerValidateCommands>[0],
+    eslintRun = { stdout: "[]", stderr: "", exitCode: 0 }
+  ) {
     const ran = {
       eslintIn: [] as string[],
       typecheckIn: [] as Array<{ cwd: string; label: string }>,
@@ -695,7 +748,7 @@ describe("validate.lint and validate.typecheck — the folder each one checks", 
       realpath: (path) => path,
       runEslint: async (cwd) => {
         ran.eslintIn.push(cwd);
-        return { stdout: "[]", stderr: "", exitCode: 0 };
+        return eslintRun;
       },
       resolveTsgoBinary: (root) => ({
         kind: "resolved",
@@ -727,6 +780,78 @@ describe("validate.lint and validate.typecheck — the folder each one checks", 
       };
     return { lint: run("validate.lint"), typecheck: run("validate.typecheck"), ran };
   }
+
+  test.each([
+    [2, "[]"],
+    [1, "[]"],
+    [137, "[]"],
+    [0, "{}"],
+    [0, "[{}]"],
+    [0, "not JSON"],
+  ] as const)("lint rejects broken runner output (exit %i, %s)", async (exitCode, stdout) => {
+    const { lint } = commandsOver(undefined, { exitCode, stdout, stderr: "worker failure" });
+    expect(await lint({})).toMatchObject({
+      status: "fail",
+      success: false,
+      diagnostic: expect.stringContaining("worker failure"),
+    });
+  });
+
+  const cleanFile = { filePath: "consumer.ts", errorCount: 0, warningCount: 0, messages: [] };
+  const warning = { ruleId: "no-alert", severity: 1, message: "unexpected alert" };
+  test.each([
+    { ...cleanFile, filePath: undefined },
+    { ...cleanFile, filePath: " " },
+    { ...cleanFile, warningCount: 1, messages: [{ ...warning, severity: undefined }] },
+    { ...cleanFile, warningCount: 1, messages: [{ ...warning, message: undefined }] },
+    { ...cleanFile, warningCount: 1, messages: [{ ...warning, severity: 2 }] },
+    { ...cleanFile, warningCount: 1, messages: [{ ...warning, severity: 0 }] },
+  ])("lint rejects an invalid file or diagnostic in %j", async (file) => {
+    const { lint } = commandsOver(undefined, {
+      stdout: JSON.stringify([file]),
+      stderr: "",
+      exitCode: 0,
+    });
+    expect(await lint({})).toMatchObject({
+      status: "fail",
+      success: false,
+      diagnostic: expect.stringContaining("ESLINT_RUNNER"),
+    });
+  });
+
+  test("a failed runner never echoes the reported source into diagnostics", async () => {
+    const stdout = JSON.stringify([{ ...cleanFile, source: "private source" }]);
+    const { lint } = commandsOver(undefined, { stdout, stderr: "", exitCode: 2 });
+    const result = await lint({});
+    expect(result).toMatchObject({ status: "fail", diagnostic: expect.stringContaining("code 2") });
+    expect(result).not.toMatchObject({ diagnostic: expect.stringContaining("private source") });
+  });
+
+  test("lint preserves warnings and a failed runner's findings together", async () => {
+    const stdout = JSON.stringify([
+      {
+        filePath: "source.ts",
+        errorCount: 0,
+        warningCount: 1,
+        messages: [{ ruleId: "no-alert", severity: 1, message: "warning" }],
+      },
+    ]);
+    const failure = commandsOver(undefined, { exitCode: 2, stdout, stderr: "plugin failed" });
+    expect(await failure.lint({})).toMatchObject({
+      status: "fail",
+      success: false,
+      warningCount: 1,
+      ruleBreakdown: { "no-alert": 1 },
+      diagnostic: expect.stringContaining("plugin failed"),
+    });
+    const success = commandsOver(undefined, { exitCode: 0, stdout, stderr: "" });
+    expect(await success.lint({})).toMatchObject({
+      status: "pass",
+      success: true,
+      warningCount: 1,
+      ruleBreakdown: { "no-alert": 1 },
+    });
+  });
 
   describe.each([
     ["sessionId", { sessionId: "sess-1" }],

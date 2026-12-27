@@ -15,6 +15,12 @@
  *   - a report: messages to pass on, an ask to file, or a check that could not look;
  *   - the morning report, after the principal's next typed message in that chat.
  *
+ * --preview-reviewer-logs (dry run only) reads a bounded timestamped sample from the selected
+ * local-minsky Reviewer using the cluster's own kubeconfig. It never reads the node or Docker.
+ * Active logs alone cannot establish rotation coverage. The watch leaves its cursor in place
+ * and reports incomplete coverage without raising a provider alarm. A native deployment uses
+ * the Mac log. Unknown deployments and unverified cluster access report unavailable.
+ *
  * Options for a test: --interval <minutes>, --idle <minutes>, --only <conversation id>
  * (repeatable, looks at these chats alone, in any client). A run with --only does not look at
  * the main goals, so it tells no chat anything, unless that look is named too:
@@ -24,7 +30,7 @@
  *
  * What leaves this process: stdout (task ids and titles, chat names, never a chat's text), the
  * state and the log of looks under `<Minsky state>/hourly-watch/`, reads of the database and of
- * GitHub. Its three own checks send no message and file no ask. The look at the main goals
+ * GitHub, and optionally the cluster API in preview. Its three own checks send no message and file no ask. The look at the main goals
  * does send, with --execute alone: for each chat whose goal stands still it writes one message
  * row into the database (`wake_pending`: the goal's id and title and the ids and titles of up
  * to three of its steps), which Minsky hands to that chat with its next tool result. That look
@@ -38,8 +44,11 @@
 import "reflect-metadata";
 
 import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import type { LocalDeploymentConfig } from "@minsky/shared/deployment-config";
+import reviewerDeployment from "../services/reviewer/deploy.config.ts";
 import { getMinskyStateDir, getMinskyStateDirWithOverride } from "../packages/shared/src/paths";
 import {
   CustomConfigFactory,
@@ -61,6 +70,12 @@ import { renderMorningReport, renderReport } from "../packages/domain/src/watch/
 import { DEFAULT_WATCH_CONFIG, type WatchConfig } from "../packages/domain/src/watch/stalled-chats";
 import {
   fileLog,
+  MAX_ROWS,
+  REVIEWER_CLUSTER,
+  reviewerWindow,
+  runCommand,
+  type CommandRunner,
+  type LogSource,
   hasPrincipalTypedSince,
   readChats,
   readMainRedIssues,
@@ -72,6 +87,8 @@ import {
 import { lookAtStandingGoals, onlyChats } from "../packages/domain/src/watch/standing-goals-look";
 import { realLookDeps } from "../packages/domain/src/watch/standing-goals-store";
 
+const PREVIEW_FLAG = "preview-reviewer-logs";
+const PREVIEW_ONLY = `--${PREVIEW_FLAG} is available only without --execute`;
 const MINUTE_MS = 60_000;
 /** A failed check is repeated once after this long, then reported. */
 const RETRY_MS = 5 * MINUTE_MS;
@@ -87,6 +104,7 @@ export interface WatchOptions {
   /** Folder for the state and the log of looks. */
   dir: string;
   restartCommand: string;
+  previewReviewerLogs?: boolean;
 }
 
 function statePath({ dir, coordinatorId }: WatchOptions): string {
@@ -212,10 +230,78 @@ function principalCheck(): WatchDeps["isPrincipalBack"] {
   };
 }
 
+interface ReviewerSelection {
+  platform: string;
+  local?: Partial<LocalDeploymentConfig>;
+}
+
+export async function selectedReviewer(
+  deployment: ReviewerSelection,
+  sinceMs: number,
+  nowMs: number,
+  preview: boolean,
+  deps: { native: () => LogSource; run: CommandRunner; home: string },
+  intervalMs?: number
+): Promise<WatchReadings["reviewer"]> {
+  const local = deployment.platform === "local" ? deployment.local : undefined;
+  if (
+    local?.workingDirectory === "services/reviewer" &&
+    /^bun (?:run )?(?:scripts\/local-start\.ts|src\/server\.ts|start)$/.test(
+      local.startCommand ?? ""
+    ) &&
+    (local.trayDaemon === undefined || local.trayDaemon === "reviewer") &&
+    !local.rollout
+  ) {
+    return readReviewerFallbacks(deps.native(), sinceMs, nowMs, intervalMs);
+  }
+  const command = "deploy.ts --service reviewer";
+  if (
+    local?.workingDirectory !== "deploy/minikube" ||
+    local.startCommand !== `bun ${command}` ||
+    local.rollout?.command !== `${local.workingDirectory}/${command}` ||
+    local.trayDaemon !== undefined ||
+    local.selfRestart !== undefined
+  ) {
+    return { ok: false, reason: reviewerWindow("unknown Reviewer source", sinceMs, nowMs) };
+  }
+  const range = reviewerWindow(REVIEWER_CLUSTER, sinceMs, nowMs);
+  if (!preview) {
+    return { ok: false, reason: `${range}, unavailable (log access unverified)` };
+  }
+
+  return readReviewerFallbacks(
+    {
+      cluster: REVIEWER_CLUSTER,
+      complete: false,
+      async *records() {
+        const { code, out } = await deps.run([
+          "kubectl",
+          `--kubeconfig=${join(deps.home, ".local/share/minsky/cluster/kubeconfig")}`,
+          `--context=${REVIEWER_CLUSTER}`,
+          `--namespace=${REVIEWER_CLUSTER}`,
+          "logs",
+          "deployment/reviewer",
+          "-c",
+          "reviewer",
+          "--timestamps",
+          `--tail=${MAX_ROWS}`,
+        ]);
+        if (code !== 0) throw new Error("Reviewer log read failed");
+        const lines = out.split("\n");
+        if (lines.at(-1) === "") lines.pop();
+        for (const [offset, text] of lines.entries()) yield { source: "active", offset, text };
+      },
+    },
+    sinceMs,
+    nowMs,
+    intervalMs
+  );
+}
+
 export const DEFAULT_WATCH_DEPS: WatchDeps = {
   now: () => Date.now(),
   sleep: (ms) => Bun.sleep(ms),
-  read: async ({ coordinatorId, only }, sinceMs, nowMs) => {
+  read: async ({ coordinatorId, only, previewReviewerLogs, config }, sinceMs, nowMs) => {
     // `--only main-goals` names a look, not a chat: it matches no conversation id here, so a
     // run with that word alone finds no stalled chat. The other two checks are not per chat.
     const include =
@@ -223,11 +309,21 @@ export const DEFAULT_WATCH_DEPS: WatchDeps = {
         ? ({ conversationId }: { conversationId: string }) => only.includes(conversationId)
         : ({ surface, conversationId }: { surface: string; conversationId: string }) =>
             surface === "claude-desktop" || conversationId === coordinatorId;
-    const log = fileLog(join(getMinskyStateDir(), "logs", "reviewer-stdout.log"));
     const [chats, main, reviewer] = await Promise.all([
       readChats({ nowMs, include }),
       readMainRedIssues(),
-      readReviewerFallbacks(log, sinceMs),
+      selectedReviewer(
+        reviewerDeployment,
+        sinceMs,
+        nowMs,
+        previewReviewerLogs === true,
+        {
+          native: () => fileLog(join(getMinskyStateDir(), "logs", "reviewer-stdout.log")),
+          run: runCommand,
+          home: homedir(),
+        },
+        config.intervalMs
+      ),
     ]);
     return { chats, main, reviewer };
   },
@@ -267,6 +363,7 @@ export async function runWatch(
   start: boolean,
   deps: WatchDeps = DEFAULT_WATCH_DEPS
 ): Promise<string> {
+  if (options.previewReviewerLogs) throw new Error(PREVIEW_ONLY);
   const previous = await deps.load(options);
   if (!start && (previous === null || previous.endedMs !== null))
     return `The watch is not on. Start it only when Eugene signs off:\n${options.restartCommand} --start`;
@@ -331,6 +428,7 @@ function printDryRun(result: LookResult, state: WatchState, options: WatchOption
     const found = result.checks[check];
     const detail =
       found.state === "found" ? found.detail : found.state === "clear" ? "" : found.reason;
+    if (found.coverage) console.log(found.coverage);
     console.log(`${check}: ${found.state}${detail ? ` (${detail})` : ""}`);
   }
   for (const [name, reason] of Object.entries(result.quiet)) console.log(`  ${name}: ${reason}`);
@@ -350,6 +448,7 @@ function printDryRun(result: LookResult, state: WatchState, options: WatchOption
 async function main(): Promise<number> {
   const { values } = parseArgs({
     options: {
+      [PREVIEW_FLAG]: { type: "boolean", default: false },
       execute: { type: "boolean", default: false },
       start: { type: "boolean", default: false },
       interval: { type: "string" },
@@ -358,6 +457,10 @@ async function main(): Promise<number> {
       coordinator: { type: "string" },
     },
   });
+  if (values.execute && values[PREVIEW_FLAG]) {
+    console.error(PREVIEW_ONLY);
+    return 2;
+  }
   const coordinatorId = values.coordinator ?? process.env.CLAUDE_CODE_SESSION_ID ?? "";
   if (!coordinatorId) {
     console.error(
@@ -375,6 +478,7 @@ async function main(): Promise<number> {
     config,
     coordinatorId,
     only: values.only,
+    previewReviewerLogs: values[PREVIEW_FLAG],
     dir: join(getMinskyStateDirWithOverride(), "hourly-watch"),
     restartCommand: [
       "bun scripts/hourly-watch.ts --execute",

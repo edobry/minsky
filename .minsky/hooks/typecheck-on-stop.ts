@@ -25,7 +25,12 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from "fs";
 import { readInput, resolveTsgoBinary, typecheckRootsStateFile } from "./types";
 import type { StopHookInput } from "./types";
 import { recordFireLogEntry } from "./fire-log";
-import { checkRootWithProof, recordTypecheckRun } from "./typecheck-proof";
+import {
+  checkRootWithProof,
+  FINGERPRINT_BUDGET_MS,
+  recordTypecheckRun,
+  STOP_CHECK_TIMEOUT_MS,
+} from "./typecheck-proof";
 
 /** This guard's fire-log identifier (mt#5081). */
 const GUARD_NAME = "typecheck-on-stop";
@@ -301,15 +306,13 @@ async function main(): Promise<void> {
     fallback: input.cwd || process.env.CLAUDE_PROJECT_DIR,
   });
 
-  // Per-root timeout: 15s each — prevents one hung check from consuming the entire hook budget
-  const PER_ROOT_TIMEOUT_MS = 15_000;
-  // Longest wait for another process's proof: its check can take the per-root limit.
-  const MAX_WAIT_MS = PER_ROOT_TIMEOUT_MS + 5_000;
+  // One wait deadline covers both the other process's proof and machine admission.
+  const MAX_WAIT_MS = STOP_CHECK_TIMEOUT_MS + 5_000;
   // Of the 60 s the settings give this hook, what waiting and checking may use together.
   const HOOK_BUDGET_MS = 55_000;
   // Kept free per root still to check: the check itself and the fingerprints around it
   // (two of them after a wait, two git commands of at most 3 s each).
-  const ROOT_RESERVE_MS = PER_ROOT_TIMEOUT_MS + 12_000;
+  const ROOT_RESERVE_MS = STOP_CHECK_TIMEOUT_MS + 2 * FINGERPRINT_BUDGET_MS;
   const failures: RootFailure[] = [];
   const inconclusive: string[] = [];
 
@@ -332,7 +335,7 @@ async function main(): Promise<void> {
     const result = checkRootWithProof({
       root,
       checker: localBinary,
-      timeoutMs: PER_ROOT_TIMEOUT_MS,
+      timeoutMs: STOP_CHECK_TIMEOUT_MS,
       waitDeadlineMs: Math.min(
         rootStartMs + MAX_WAIT_MS,
         startMs + HOOK_BUDGET_MS - rootsLeft * ROOT_RESERVE_MS

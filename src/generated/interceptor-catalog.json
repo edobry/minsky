@@ -1828,6 +1828,43 @@
       "sourceFile": "duplicate-check-candidate-read"
     },
     {
+      "guardName": "duplicate-check-result",
+      "description": "Adds a warning to the successful task result when the standalone duplicate check was skipped on that call.",
+      "failureClasses": ["duplicate-work"],
+      "provenance": [
+        ".minsky/hooks/duplicate-check-result.ts",
+        ".minsky/hooks/parallel-work-guard-standalone.ts"
+      ],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "reason": "Exercise the result observer with a synthetic one-use skip record.",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "infrastructure",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "duplicate-check-result"
+    },
+    {
       "guardName": "duplicate-check-search-provenance",
       "description": "Records whether the search a `Duplicate check:` line claims to have run was actually run in the turn, and injects when it was not. When the record NAMES its query, that query is compared against the session's actual search arguments (mt#4975); when it only claims a search without quoting one, any search discharges it.",
       "failureClasses": ["duplicate-work", "unfounded-claim"],
@@ -4799,6 +4836,41 @@
       "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "parallel-work-guard-standalone"
+    },
+    {
+      "guardName": "standing-goal",
+      "description": "Checks delivery of a main goal notice. Pauses the first unrelated start after receipt until the chat sees how to record its answer. A repeat start goes through.",
+      "failureClasses": ["lost-signal", "stale-context"],
+      "provenance": [".minsky/hooks/standing-goal.ts", ".minsky/rules/hook-files.mdc"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "deny"
+        },
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["guard", "injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "standing-goal"
     },
     {
       "guardName": "stop-at-decision-scan",

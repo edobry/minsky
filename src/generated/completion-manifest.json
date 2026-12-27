@@ -345,7 +345,7 @@
         },
         {
           "name": "merge",
-          "description": "Merge a branch with conflict detection",
+          "description": "Merge a branch in a named repository or workspace. Automatic deletion resolution requires a clean index and working tree and keeps our side of matching conflicts.",
           "options": [
             {
               "flags": ["--session"],
@@ -1404,6 +1404,10 @@
             {
               "flags": ["--all-projects"],
               "description": "Return tasks from all projects (disable project-scope filtering; ADR-021, mt#2416)"
+            },
+            {
+              "flags": ["--show-sizing"],
+              "description": "Include advisory pre-work scope and demand estimates, with uncertainty in JSON"
             },
             {
               "flags": ["--repo"],
@@ -2558,12 +2562,20 @@
         },
         {
           "name": "estimate",
-          "description": "Gather task context and generate an estimation prompt for complexity/effort",
+          "description": "Estimate task scope and first-worker demand and include the estimation prompt",
           "options": [
             {
               "flags": ["--similar-limit"],
               "description": "Maximum number of similar tasks to include",
               "takesValue": true
+            },
+            {
+              "flags": ["--json"],
+              "description": "Output in JSON format"
+            },
+            {
+              "flags": ["--sizing-only"],
+              "description": "Return the sizing result without the specification, prompt or child lookups"
             }
           ],
           "arguments": [
@@ -2574,6 +2586,49 @@
             }
           ],
           "commandId": "tasks.estimate"
+        },
+        {
+          "name": "sizing-feedback",
+          "description": "Compare recorded forecasts with worker usage, opening reviews and revisions in one project. Local CLI or stdio MCP for worker usage.",
+          "options": [
+            {
+              "flags": ["--json"],
+              "description": "Output in JSON format"
+            },
+            {
+              "flags": ["--workspace"],
+              "description": "Workspace path for the project",
+              "takesValue": true
+            },
+            {
+              "flags": ["--repo"],
+              "description": "Project repository path or owner/name",
+              "takesValue": true
+            },
+            {
+              "flags": ["--direct"],
+              "description": "With --history, also read local transcripts for individually attributable responses"
+            },
+            {
+              "flags": ["--history"],
+              "description": "Track implementation tasks from creation through merge, grouped by day and forecast version"
+            },
+            {
+              "flags": ["--since"],
+              "description": "With --history, include tasks created on or after this UTC date (YYYY-MM-DD)",
+              "takesValue": true
+            },
+            {
+              "flags": ["--until"],
+              "description": "With --history, exclude tasks created on or after this UTC date (YYYY-MM-DD)",
+              "takesValue": true
+            },
+            {
+              "flags": ["--details"],
+              "description": "Include per-task forecasts, outcomes and worker measurements"
+            }
+          ],
+          "commandId": "tasks.sizing-feedback"
         },
         {
           "name": "analyze",
@@ -3383,7 +3438,7 @@
             },
             {
               "flags": ["--branch"],
-              "description": "Branch to update from",
+              "description": "Base branch. Even preview and --no-push need a standard origin fetch mapping without exclusions unless --force selects the local base. Updates that can push require one matching fetch and push URL and no custom push mapping.",
               "takesValue": true
             },
             {
@@ -3744,7 +3799,7 @@
                 },
                 {
                   "flags": ["--push-timeout-ms"],
-                  "description": "Override the push-phase wall-clock bound in milliseconds for the session update this command performs before opening the PR. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. Raise it when pushes from this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480).",
+                  "description": "Override the push-phase wall-clock bound in milliseconds for the session update this command performs before opening the PR. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. Raise it when pushes from this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480). The update requires a standard origin fetch mapping without exclusions, one matching fetch and push URL and no custom push mapping.",
                   "takesValue": true
                 }
               ],
@@ -5903,7 +5958,7 @@
             },
             {
               "name": "respond",
-              "description": "Respond to any suspended Ask (mt#1458, ADR-008). An answer closes the Ask, so nobody can answer it again. v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). An answer the operator typed in a chat: pass `chat` (its id), `quote` (some of his exact words) and, when the ask has options, `option`. Minsky finds the message in the chat's file, among those a person sent after the ask, and reads the whole message. If it clearly answers the ask, the answer is recorded as the operator's, with the question and his message side by side, and he need not answer on the ask again. Otherwise (not found, a question, a no or a condition on an approval, a part of the message that is not known, no option named) nothing is recorded, the ask stays open and the result says why; then ask him once more, in one line. A reply with numbered parts (\"1. Yes. 2. No.\") is split at its numbers: record each ask with a call of its own. Only the part whose number is that of the chat's numbered question naming this ask (by a link, its short number or its exact title) is read, alone and by the same rules. If that tie is not certain, or words before the first number or after the last answer may be meant for every part, nothing is recorded. Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, never as the operator's, and opens no guard; from the chat that filed the ask for the operator it is refused and nothing is recorded. This refusal works only when Minsky stored which chat filed the ask. An ask without that, as one filed in a terminal, is not protected: a plain answer from the filing chat closes it under the agent's id.",
+              "description": "Respond to any suspended Ask (mt#1458, ADR-008). An answer closes the Ask, so nobody can answer it again. v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). For Codex Desktop, require current capture of the stored transcript. Show the exact question with its Ask link alone, then quote the whole direct composer reply. Only one simple answer to an unchanged Ask with options can count. Queued, relayed or unverified input leaves the Ask open. Without that evidence, show the original Ask in Cockpit. Do not retry without `chat` and `quote`, answer as the agent or file another Ask. For a Claude reply, pass `chat` (its id), `quote` (some of his exact words) and, when the ask has options, `option`. Minsky finds the message in the chat's file, among those a person sent after the ask, and reads the whole message. If it clearly answers the ask, the answer is recorded as the operator's, with the question and his message side by side, and he need not answer on the ask again. Otherwise (not found, a question, a no or a condition on an approval, a part of the message that is not known, no option named) nothing is recorded, the ask stays open and the result says why. For `no-chat-file`, show the operator the Cockpit link in the notice. A reply with numbered parts (\"1. Yes. 2. No.\") is split at its numbers: record each ask with a call of its own. Only the part whose number is that of the chat's numbered question naming this ask (by a link, its short number or its exact title) is read, alone and by the same rules. If that tie is not certain, or words before the first number or after the last answer may be meant for every part, nothing is recorded. Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, never as the operator's, and opens no guard; from the chat that filed the ask for the operator it is refused and nothing is recorded. This refusal works only when Minsky stored which chat filed the ask. An ask without that, as one filed in a terminal, is not protected: a plain answer from the filing chat closes it under the agent's id.",
               "options": [
                 {
                   "flags": ["--message"],
@@ -5912,12 +5967,12 @@
                 },
                 {
                   "flags": ["--chat"],
-                  "description": "Id of the Claude chat in which the operator typed the answer. Give it with `quote`: Minsky then finds his words in that chat's file and records the answer as his.",
+                  "description": "ID of the Claude chat or stored Codex Desktop conversation. Give it with `quote`. Codex requires current capture and a verified direct composer reply.",
                   "takesValue": true
                 },
                 {
                   "flags": ["--quote"],
-                  "description": "Some of the operator's exact words from that chat, in whole words. They only find his message, which must be newer than the ask and its last change. Whether it answers the ask is read from the whole message, not from this part.",
+                  "description": "Give the whole Codex reply or some exact words from Claude, in whole words. They only find his message, which must be newer than the ask and its last change. Whether it answers the ask is read from the whole message, not from this part.",
                   "takesValue": true
                 },
                 {
@@ -6567,7 +6622,7 @@
         },
         {
           "name": "reviewer-cost",
-          "description": "Report reviewer LLM spend from `review_timing`: total and per-day cost, the R1 vs R>=2 split, median input and uncached-input tokens, cache-hit ratio, and how many calls terminated at the tool-loop round cap. Reads through the daemon's existing database connection — no credential is passed by the caller and none appears in the output. Rows with iteration_index = 0 (pre-model skip paths) are excluded from every statistic and counted separately; rows with a null cached_tokens are counted separately because their cost is mis-priced (mt#3665) and a window containing them is not comparable.",
+          "description": "Report reviewer token coverage and recorded cost estimates from review_timing, including the round split, cache-hit ratio, tool-loop cap and active days. Calls have recorded input tokens. A missing count or estimate means unknown. Pre-model skips are counted separately. Uses the daemon's database connection.",
           "options": [
             {
               "flags": ["--since"],
@@ -6986,6 +7041,10 @@
           "description": "Semantic search over memory records. Returns ranked results with similarity scores. For a web `link`, call `refs_status`.",
           "options": [
             {
+              "flags": ["--query-stdin"],
+              "description": "Read the exact query from standard input. Use '-' as the query argument."
+            },
+            {
               "flags": ["--limit"],
               "description": "Maximum number of results to return (default 10)",
               "takesValue": true
@@ -7009,7 +7068,11 @@
             },
             {
               "flags": ["--exclude-superseded"],
-              "description": "When true, exclude superseded memories from results"
+              "description": "Return only current versions (default). In MCP, false includes history."
+            },
+            {
+              "flags": ["--include-superseded"],
+              "description": "Include historical versions unless explicitly excluded."
             },
             {
               "flags": ["--workspace"],
@@ -7416,33 +7479,38 @@
             },
             {
               "flags": ["--scope"],
-              "description": "Scope for the replacement memory",
+              "description": "Use the original scope. A replacement cannot move between scopes.",
               "takesValue": true,
               "values": ["project", "user", "cross_project"]
             },
             {
               "flags": ["--project-id"],
-              "description": "Project identifier for the replacement (uuid)",
+              "description": "Omit or pass null to inherit the existing project. A different project is rejected.",
               "takesValue": true
             },
             {
               "flags": ["--tags"],
-              "description": "Tags for the replacement memory",
+              "description": "Tags for the replacement. Omit to inherit or supply an empty list to clear.",
               "takesValue": true
             },
             {
               "flags": ["--source-agent-id"],
-              "description": "Source agent for the replacement",
+              "description": "Source agent. Omit to inherit or pass null to clear.",
               "takesValue": true
             },
             {
               "flags": ["--source-session-id"],
-              "description": "Source session for the replacement",
+              "description": "Source conversation. Omit to inherit or pass null to clear.",
               "takesValue": true
             },
             {
               "flags": ["--confidence"],
-              "description": "Confidence score for the replacement",
+              "description": "Confidence score. Omit to inherit or pass null to clear.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--associations"],
+              "description": "Omit keys to inherit their links. Supply a list to replace a link or [] to remove it. Non-empty lists must use an ADR-012 association type.",
               "takesValue": true
             },
             {

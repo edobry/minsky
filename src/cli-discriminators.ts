@@ -282,6 +282,15 @@ export function isCapacityRecommendInvocation(cmd: Command): boolean {
   );
 }
 
+export const NON_INTERACTIVE_FLAG = "--non-interactive";
+
+/** Choose registrations without changing the arguments Commander will parse.
+ * Stop at any other option: its value could itself look like a command.
+ */
+export function registrationCommand(args: readonly string[]): string | undefined {
+  return args.find((argument) => argument !== NON_INTERACTIVE_FLAG);
+}
+
 /**
  * Only the direct compile handler is needed for an explicit top-level compile. Keep the
  * full registry when listing commands or when a leading option makes the command uncertain.

@@ -100,6 +100,11 @@ export interface ChecksResult {
    * is present.
    */
   checkRunsIncomplete?: string;
+  /**
+   * The legacy status request failed while the Checks API succeeded. Expose
+   * the missing source without changing the existing check verdict.
+   */
+  legacyStatusesUnreadable?: true;
 }
 
 // ── Internal GitHub API shapes ───────────────────────────────────────────
@@ -400,5 +405,8 @@ export async function getCheckRunsForRef(
     ...(failedRuns.length > 0 ? { failedWorkflowRuns: failedRuns } : {}),
     ...(workflowRunsUnreadable ? { workflowRunsUnreadable } : {}),
     ...(checkRunsIncomplete ? { checkRunsIncomplete } : {}),
+    ...(combinedStatusResp.status === "rejected"
+      ? { legacyStatusesUnreadable: true as const }
+      : {}),
   };
 }

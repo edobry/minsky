@@ -38,6 +38,20 @@ from peer messages, automation prompts and summaries.
    brings them back after a turn ends. Check the destination, trigger and scope
    of that mechanism. Record a missing trigger as a gap. The move creates no goal
    or permission.
+
+   For a continuing Codex assignment, check how the parent can keep working
+   within a turn. In the private brief, record the app, model and selected
+   mode from the parent picker or `read_thread`. Separately, match the parent
+   turn ID to `payload.effort` in its local `turn_context` record if available.
+   Flag missing or conflicting evidence. A goal record, worker setting, speed
+   or elapsed time cannot establish the parent's mode.
+
+   Check the [current app guide](https://learn.chatgpt.com/docs/long-running-work?surface=app#app-persistent-vs-goal).
+   For supported desktop models such as GPT-6.3 Astra, recommend Persistent
+   to continue across feedback and mention that it can use substantially more
+   tokens. If already active, unavailable, unverified or unsuitable, record
+   which and why. Verify the next parent turn after an authorized change.
+   Advice grants no permission to change settings, spend more or lift a hold.
 4. **Inventory work independently.** Compare the brief with tasks filed, delegated,
    touched and mentioned, including never-started work. Check current task status,
    workspaces, PR heads, reviews, outstanding questions, watches, workers and running
@@ -162,6 +176,13 @@ after answering a question leaves the start of the second task unproven.
 When the operator asks about a decision, answer first, then continue the existing
 assignment within its limits. Respect explicit pauses and communication-only stops.
 
+For continuing Codex work, report the recommendation and tradeoff from step 3
+or why it does not apply, even if a progress update mentioned it. Repeat the
+check at the first unexplained stop with eligible work. Carry any new finding
+into the next operator report without reopening a settled decision. If Persistent
+was active, check for interruptions and verify who takes the next step. Mode
+alone proves no progress.
+
 - Check what is eligible. A wait covers only the items that depend on it. Look
   for other authorized work. For an area hold or an exhausted queue, record the
   reason and what would allow work to restart, including who acts then. Do not
@@ -170,8 +191,11 @@ assignment within its limits. Respect explicit pauses and communication-only sto
 - In the private record, identify the boundary, the next eligible action and
   executor, and direct evidence of the start, such as a task-specific tool result
   or a worker actually beginning that assignment. Record any intervention and its
-  timing separately. Count independent continuation only when the successor takes
-  that step without a new prompt to resume. A prompted restart is assisted recovery.
+  timing separately. In Codex, check worker returns (`agent_message`) as well as
+  operator messages and cross-chat deliveries. If a worker replies between
+  the start and the result, say which work preceded that reply. Count independent
+  continuation only when the successor takes that step without a new prompt to
+  resume. A prompted restart is assisted recovery.
   A later unprompted step proves only the boundary it crosses.
 - Leave continuation unproven if all you see is a promise, receipt, registered
   timer, decision-only check, unrelated activity or more checks within the same

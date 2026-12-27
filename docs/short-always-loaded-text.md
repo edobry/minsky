@@ -1,7 +1,7 @@
 # The short always-loaded text
 
 Every conversation loads `CLAUDE.md` (Claude) or `AGENTS.md` (Codex) before it does anything. By
-default both are assembled from the always-loaded rules. A project setting replaces them with a
+default both are assembled from the always-loaded rules. A project setting can replace one or both with a
 short text written by hand. The setting is off unless the project turns it on.
 
 ## The setting
@@ -13,13 +13,24 @@ compile:
   shortText: true
 ```
 
-Absent or `false` is off. Any other value stops the compile with an error.
+| `compile.shortText` | Codex (`AGENTS.md`) | Claude (`CLAUDE.md`) | Extra files in `.claude/rules/`                                          |
+| ------------------- | ------------------- | -------------------- | ------------------------------------------------------------------------ |
+| absent or `false`   | long                | long                 | none                                                                     |
+| `codex`             | short               | long                 | none                                                                     |
+| `true`              | short               | short                | the rules in `.minsky/rules/always-loaded/switch.yaml`, with file scopes |
 
-With the setting on:
+Other values stop compilation. The setting does not change which targets a project selects.
+With `codex`, the [workspace file tools](session-workspace-tools.md#rules-that-apply-to-a-file)
+use the caller's client to choose rules. Claude keeps its usual compiled rules. A Codex caller
+with the generated short guide gets matching Markdown rules from the selected sources, including
+the extra file scopes in `switch.yaml`. Changing the setting does not replace a stale guide.
+Run `minsky compile` and check delivery on a matching file before relying on it.
 
-- `CLAUDE.md` and `AGENTS.md` hold the short text.
-- The rules listed in `.minsky/rules/always-loaded/switch.yaml` get file scopes and are written
-  under `.claude/rules/`, so they load with the files they are about. The rule files do not change.
+Codex's native file tools and the shell attach no rules. Before using them, read the rules for
+the job in section 8 of the short guide. Also read every rule whose pattern in
+`.minsky/rules/always-loaded/switch.yaml` matches the path, even for a read. For example,
+`scripts/verify-compile-parity.ts` matches both `code-style` and `operational-safety-dry-run-first`.
+Open each rule with `rules_get` or at `.minsky/rules/<name>.mdc`. Follow pointers to the full text.
 
 ## The source
 
@@ -43,14 +54,13 @@ When it fails:
 
 ## Switching it on
 
-1. Set `compile.shortText: true` in `.minsky/config.yaml`.
+1. Set `compile.shortText` in `.minsky/config.yaml` to `codex` for Codex alone or `true` for both.
 2. Run `minsky compile`.
-3. Commit the config with the regenerated `CLAUDE.md`, `AGENTS.md` and the new files under
-   `.claude/rules/`.
+3. Commit the setting with the regenerated guide or guides and any changes under `.claude/rules/`.
 
-The older `minsky rules compile` command does not know the short text or the file scopes. While the
-setting is on it refuses `--target claude.md`, `--target agents.md` and `--target claude-rules`, in
-every mode, and names the command to use instead.
+The older `minsky rules compile` command refuses `--target agents.md` in either short mode.
+With `true` it also refuses `--target claude.md` and `--target claude-rules`. These restrictions
+apply in every mode, including checks. Use `minsky compile` for these targets.
 
 ## Going back
 
@@ -58,7 +68,7 @@ every mode, and names the command to use instead.
 2. Run `minsky compile`. It writes the long files again and removes the scoped files it had added.
 3. Commit the result, including the removed files.
 
-Going back makes the always-loaded text grow by about 80,000 characters. If the pull request that
+Going back increases the size of each guide that was short. If the pull request that
 goes back also changes a file under `.minsky/rules/` (a revert of the whole switch may), the merge
 gate asks for a `Size-budget justification:` line in the pull request body.
 

@@ -78,10 +78,17 @@ import {
   CONDUCTOR_CODEX_READING_PATH,
   CONDUCTOR_CLAUDE_READING_PATH,
   CONDUCTOR_PACE_PATH,
+  CONDUCTOR_PRIORITIES_PATH,
   mountConductorClaudeReadingRoute,
 } from "./conductor-claude-reading";
+import { mountConductorPriorities, type AreaPrioritySources } from "./conductor-priorities";
 import { mountConductorPaceRoute, type ConductorPaceDeps } from "./conductor-pace";
 import type { AskRepository } from "@minsky/domain/ask/repository";
+import { getCachedPersistenceProvider } from "./db-providers";
+import {
+  createAnsweredAskSinks,
+  type AnsweredAskSinks,
+} from "../adapters/shared/commands/asks-answered-wake";
 import type { CredentialModuleOverride } from "./routes/credentials";
 import { mountHealthRoutes } from "./routes/health";
 import { mountTaskRoutes } from "./routes/tasks";
@@ -95,6 +102,7 @@ import { mountConversationSearchRoutes } from "./routes/conversation-search";
 import type { ConversationSearchRouteOptions } from "./routes/conversation-search";
 import { mountChangesetRoutes } from "./routes/changesets";
 import { mountReviewerHistoryRoutes } from "./routes/reviewer-history";
+import { mountReviewerQueueRoutes } from "./routes/reviewer-queue";
 import { mountWorkPackageRoutes } from "./routes/work-packages";
 import { mountProjectRoutes, type ProjectRoutesOptions } from "./routes/projects";
 import { mountEventsRoutes } from "./routes/events";
@@ -349,6 +357,8 @@ export interface CockpitServerOptions {
    * the default PersistenceService (same pattern as attention.ts).
    */
   overrideAskRepository?: AskRepository;
+  /** A substitute repository has no live notification sinks unless explicitly provided. */
+  overrideAskAnswerSinks?: AnsweredAskSinks;
   /**
    * Override the SseBroker used by the /api/events endpoint (used in tests).
    * When absent, the route lazily initialises a real broker backed by a
@@ -510,6 +520,8 @@ export interface CockpitServerOptions {
    * state. Never set in production.
    */
   overrideConductorAssess?: () => Promise<ProviderAssessment>;
+  /** Test-only, together with a synthetic assessment. */
+  overrideConductorRefresh?: () => Promise<void>;
   overrideConductorCodex?: typeof liveCodexReading;
   overrideConductorUsage?: typeof readAntigravityUsage;
   /**
@@ -517,6 +529,7 @@ export interface CockpitServerOptions {
    * the real route and its access rule without reading any local state. Never set in production.
    */
   overrideConductorPace?: ConductorPaceDeps["read"];
+  overrideAreaPriorities?: AreaPrioritySources;
   /**
    * Test-only: replaces the macOS `open` program and this machine's Tailscale
    * addresses in `./open-in-app.ts` (mt#5963), so no test brings a window to the
@@ -548,6 +561,17 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   };
 
   const askRepoOverride = opts.overrideAskRepository ?? null;
+  // Share Cockpit's existing provider. Tests that replace the Ask repository must
+  // never open a real database to deliver a synthetic answer.
+  const answerSinks =
+    opts.overrideAskAnswerSinks ??
+    (askRepoOverride
+      ? undefined
+      : createAnsweredAskSinks(async () => {
+          const persistence = await getCachedPersistenceProvider();
+          if (!isSqlCapable(persistence)) throw new Error("Ask notification database unavailable");
+          return { has: (key) => key === "persistence", get: () => persistence };
+        }));
   /** Requests that only the owner's Tailscale sign-in let through, not the daemon token. */
   const admittedByOwnerSignIn = new WeakSet<object>();
   const sseBrokerOverride = opts.overrideSseBroker ?? null;
@@ -649,7 +673,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     //
     // Optional Tailscale Serve identity (mt#5618, default OFF) admits the configured
     // owner on the configured HTTPS origin for ask resolution and the exact
-    // read-only Conductor paths listed below.
+    // Conductor reads and area preference route listed below.
     // See ./tailscale-identity-approval.ts.
     const identityPolicy = resolveTailscaleIdentityApproval(
       trustedHttpsOrigins,
@@ -667,12 +691,13 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
             });
             return true;
           }
-          // Every Conductor handler verifies the owner again before reading.
+          // Every Conductor handler verifies the owner again before reading or saving.
           return [
             CONDUCTOR_CLAUDE_READING_PATH,
             ANTIGRAVITY_READING_PATH,
             CONDUCTOR_CODEX_READING_PATH,
             CONDUCTOR_PACE_PATH,
+            CONDUCTOR_PRIORITIES_PATH,
           ].some((path) => evaluateTailscaleOwnerForPath(req, identityPolicy, path).allowed);
         }
       : undefined;
@@ -711,8 +736,11 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
       });
       mountConductorClaudeReadingRoute(app, {
         identityPolicy,
-        ...(opts.overrideConductorAssess ? { assess: opts.overrideConductorAssess } : {}),
+        ...(opts.overrideConductorAssess
+          ? { assess: opts.overrideConductorAssess, requestRefresh: opts.overrideConductorRefresh }
+          : {}),
       });
+      mountConductorPriorities(app, { identityPolicy }, opts.overrideAreaPriorities);
       // The pace plan in force and the forecast, as one read for the same page (mt#6285).
       mountConductorPaceRoute(app, {
         identityPolicy,
@@ -914,12 +942,14 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   mountConversationSearchRoutes(app, opts.overrideConversationSearch ?? {});
   mountChangesetRoutes(app);
   mountReviewerHistoryRoutes(app);
+  mountReviewerQueueRoutes(app);
   mountWorkPackageRoutes(app);
   mountProjectRoutes(app, opts.overrideProjectRoutes ?? {}); // mt#2418 — GET /api/projects (shell project selector)
   mountEventsRoutes(app, { sseBrokerOverride });
   mountActivityRoutes(app);
   mountAskRoutes(app, {
     askRepoOverride,
+    answerSinks,
     // The public deployment is reached only from elsewhere, behind its passkey.
     answeredVia: (req) =>
       opts.isPublicDeployment || admittedByOwnerSignIn.has(req)

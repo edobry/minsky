@@ -28,8 +28,14 @@ arguments.
   (`300` is the session window, `10080` the weekly one). `null` says the demand is unknown; an
   allowance left out counts as missing demand.
 
-The command takes no account, path, credential or time argument. For Claude Code it uses
-the version reported by `claude --version` and the signed-in account in its local config.
+The command takes no account, path, credential or time argument. It checks the signed-in
+Claude account separately from the version of the installed program. When Ops and the active
+usage checker agree about that exact executable, Conductor can reuse the supported version
+recorded when the program changed. The record must still match the file on `PATH` and
+postdate its last change. Cockpit checks those records again on each read that
+uses them. If the records stop matching, the bounded `claude --version` check
+supplies the version. Only a successful command result can be reused across
+requests while the executable stays the same.
 
 The CLI and MCP return `kind: "unknown"` when the Claude version check cannot establish
 which client to use. Check the `reason` before suggesting that someone sign in.
@@ -494,16 +500,49 @@ also exercise account changes, contradictory windows and malformed units.
 
 ## Reading allowances in Cockpit
 
-The work outlook compares Claude, Codex and two Antigravity model groups in a
-fixed order. Conductor advises on compatible work. It does not move jobs.
-Each bar shows the share left in one limit and its renewal time, when known.
-The count includes allowances above 5% in their reported windows with a
-current weekly reading. A missing five-hour reading provides no assurance
-about that window. Low balances appear in amber and empty ones in red.
+Start with the headline. It names the options with confirmed room or says
+how many there are. When several can take work, Conductor recommends one for
+compatible jobs. It gives preference to the longest supported interval among
+measured options. It does not switch jobs. Switching can change the pace, and
+two subscriptions can be in use at once. Adding their percentages or their
+estimated hours would overstate what is available.
+
+**Capacity left** compares Claude, Codex, Gemini on Antigravity and Other
+models on Antigravity in that order. Each pair of bars uses the same 0–100%
+scale. A full bar means the entire allowance for that window remains.
+Week and 5h are separate limits. Either can stop work. The two model groups
+on Antigravity also have separate limits.
+
+**Forecast across providers** opens with the next 24 hours so that short
+limits are easy to see. Select **7 days** to compare the coming week. The
+clock starts at Now. A diamond marks a weekly
+renewal and a circle marks a five-hour renewal. Dashed lines lead to those
+dates even when there is no measured usage rate. The solid bar shows the
+time supported by recent usage, up to the first constraint. An × marks
+projected exhaustion. A bar ending at renewal means the pace needs to be
+assessed again then. A renewal changes one limit and may leave another
+restriction in place. Times are local. The list uses calendar dates for events a day or more away
+and includes the year when it changes. Times outside the selected range stay
+in the list.
+
+On a wide display the two graphs share provider rows. On a phone the
+forecast follows the four balances. Collapse the forecast to keep just the
+balances and the explanation of any imminent shortfall.
+
+Claude and Codex can supply an optional `outlook` beside the existing
+reading. The page checks the provider, observations and renewals against
+the shared limits before using it. Antigravity can report renewals without
+an observed rate. A balance alone cannot establish a duration.
+
+The count includes only options with confirmed room. They need a current
+weekly reading and more than 5% left in each reported window. A missing Codex
+five-hour reading gives no assurance about that window. A budget pause or a
+confirmed stop can exclude a provider even when its counters are positive.
+Low balances appear in amber and empty ones in red. Older readings are dated.
 Open **Limits, renewals and last readings** for the observation times.
 
-Claude’s shared limits apply across models. The Fable figure accounts for
-both weekly limits. The shared week and five-hour balance each show their own renewal. A zero
+Claude’s shared limits apply across models. Fable is part of Claude. Its
+ceiling accounts for both weekly limits and a Claude pause includes Fable. The shared week and five-hour balance each show their own renewal. A zero
 balance in either window pauses use. The raw Fable cap appears in the
 expanded readings.
 
@@ -511,18 +550,48 @@ Antigravity loads automatically while Conductor is visible. The host can
 contact Google through its signed-in `agy` command. Gemini and Other models have separate limits.
 Other models includes Claude on Antigravity. If a request fails, the page says
 **Limits unavailable** and stops scheduled checks until you return.
-A missing window is unknown. A passed renewal needs a newer reading.
+Antigravity needs both renewal times for an allowance to count. A full balance
+can still appear when its renewal time is unknown. A passed renewal needs a
+newer reading.
 
-**Claude usage forecast** starts open. **Estimate a workload** uses automatic
-readings only. You can vary run counts and expected costs without changing
-a balance. When neither Claude nor Codex reports limits, the calculator is hidden.
+When a global **Codex reset** is announced, the notice distinguishes the public
+deadline from a refill observed on this account.
+Only the latter confirms a new balance. With a supported estimate and an
+active, attributed deadline, the Codex row compares the two and links to the
+announcement. A disputed deadline cannot support that comparison.
+Room for extra work is a share of the
+Codex week after reserving ordinary use. It expires at the displayed cutoff.
+**In use** shows the last confirmed pace and **Recommended** shows the target.
+Open the notice for the announcement time, recent use and total target rate. One weekly point is 1% of the weekly allowance.
+
+**Claude budget and usage history** holds the detailed weekly plan. Claude
+reports a budget and a series of readings that support this additional view.
+When projected usage falls below the budget, the summary shows how much
+could remain at renewal. The history graph uses the share already spent to
+compare it with the budget. Any decision needed from you stays visible when
+the history is closed.
+
+**Estimate a workload** opens the calculator for one provider at a time.
+Choose Claude or Codex when both have readings. Changing the run count or
+estimated costs leaves live balances unchanged. The comparisons below it
+show how fast the allowances would need to be spent to run out, usage
+relative to elapsed time and, when supported, a Fable reset scenario.
+The calculator is hidden when neither provider reports limits.
 
 ## Keeping Claude and Codex limits current
 
-The Conductor page asks the cockpit for both readings, and for the plan read
-its plan view shows (see "The plan view" below), when it opens, again
-every 30 seconds while the tab is visible, and when the tab becomes visible
-again. The initial visible Claude request and a return to the page
+Open Conductor and leave the tab visible. Cockpit checks for saved Claude
+and Codex readings every five seconds. It checks the plan and Antigravity
+every 30 seconds while available. Hidden tabs pause periodic checks. If an
+Antigravity read fails, return to the tab to try that source again.
+
+**Checking for updates** stays visible while any request is in progress.
+**Last check** shows when Cockpit last checked for saved Claude or Codex
+readings, even if the values stayed the same. Each provider's observation
+time stays with its own limits. If your device loses its connection, the
+page waits for it to return and checks again automatically.
+
+The initial visible Claude request and a return to the page
 send `X-Minsky-Conductor-Refresh: visit`. The host decides whether a new
 observation is due and allowed. Interval reads stay passive. The earliest
 possible check is not a scheduled update.
@@ -584,8 +653,9 @@ possible check is not a scheduled update.
   can retain its dated last reading. Loss of access clears it.
   Run `bun --no-env-file scripts/check-conductor-codex.ts` locally to check
   the binding and display parser without printing balances or identifiers.
-- **Version evidence.** Simultaneous owner reads share one `claude --version`
-  check for the same executable. Each read checks the signed-in account independently.
+- **Version evidence.** Simultaneous owner reads share the same version lookup.
+  A matching local record can avoid starting `claude --version` on a cold read.
+  Each read checks the signed-in account independently.
   Cockpit reuses a successful result while the resolved path and file stamp match.
   If the two-second deadline expires, the executable changes during a check, or
   its identity cannot be read, Cockpit cannot confirm current Claude limits.
@@ -596,8 +666,11 @@ possible check is not a scheduled update.
 ### The plan view
 
 The plan view shows what was decided, the pace, and when the allowance runs out. It comes from a third read, `POST /api/conductor/pace`,
-asked as often as the two readings above. Open **Forecast assumptions and history** for the underlying
+requested every 30 seconds while visible. Open **Forecast assumptions and history** for the underlying
 decision, budget, usage rate, reset assumptions and earlier plans.
+
+The separate [Area priorities](conductor-pace.md#area-priorities) panel before the calculator
+stores a project's order and compares hypothetical schedules. It does not change the account plan.
 
 - **Failures.** Unlike the Claude reading, a plan read that fails is not kept.
   The view then says "Can't tell" with the reason (the cockpit did not answer,

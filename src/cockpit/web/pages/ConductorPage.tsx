@@ -1,10 +1,13 @@
+import { Activity } from "lucide-react";
 import { checkGroups, ConductorAllowance, type GroupLoader } from "./ConductorAllowance";
 import { ConductorBrief, NumberField } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
+import { ConductorPriorities, type PriorityProject } from "./ConductorPriorities";
 import { ConductorPlan } from "./ConductorPlan";
 import { fetchPaceRead } from "../lib/conductor-plan";
 import { useConductorPlan, type PlanLoader } from "../lib/use-conductor-plan";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
+import { useIsFetching, onlineManager } from "@tanstack/react-query";
 import { useConductorReading } from "../lib/use-conductor-reading";
 import { LoadingState } from "../components/LoadingState";
 import {
@@ -30,6 +33,7 @@ import {
   type Snapshot,
 } from "../lib/conductor";
 import { cn } from "../lib/utils";
+import { clockOptions } from "../lib/conductor-allowance";
 
 type Plan = ReturnType<typeof project>;
 type Line = Plan["rows"][number];
@@ -41,8 +45,7 @@ const stamp = (ms: number) =>
   new Date(ms).toLocaleString(undefined, {
     month: "short",
     day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
+    ...clockOptions,
     second: "2-digit",
   });
 const smallest = 0.00000001;
@@ -535,8 +538,51 @@ function Planner({
 
 const claudeSource = "Claude";
 
-// The cadence other cockpit pages use for local reads.
+// As on the Agents board, reread local state while the page is visible.
+// The plan and the external Antigravity checker retain their slower cadence.
+const LOCAL_READING_MS = 5_000;
 const REREAD_MS = 30_000;
+
+const onConnection = (notify: () => void) => onlineManager.subscribe(notify);
+const connected = () => onlineManager.isOnline();
+
+function ReadingActivity({ checkedAt }: { checkedAt: number }) {
+  const online = useSyncExternalStore(onConnection, connected, connected);
+  const active = useIsFetching({ queryKey: ["conductor"] }) > 0;
+  const last = checkedAt > 0 ? new Date(checkedAt) : null;
+  return (
+    <div
+      className="flex h-5 items-center justify-end gap-2 text-xs tabular-nums text-muted-foreground"
+      role="group"
+      aria-label="Reading activity"
+      aria-busy={active}
+    >
+      <span
+        aria-hidden="true"
+        className={
+          active
+            ? "size-3 rounded-full border-2 border-primary border-t-transparent motion-safe:animate-spin"
+            : "size-2 rounded-full bg-current opacity-60"
+        }
+      />
+      {active ? (
+        "Checking for updates"
+      ) : !online ? (
+        "Waiting for connection"
+      ) : last ? (
+        <span title="When Cockpit last checked for saved readings. Provider times are shown with the limits.">
+          Last check<span className="max-[375px]:sr-only"> of saved limits</span>{" "}
+          <time dateTime={last.toISOString()}>
+            {last.toLocaleTimeString(undefined, { hourCycle: "h23" })}
+          </time>
+        </span>
+      ) : (
+        "Automatic updates on"
+      )}
+    </div>
+  );
+}
+
 const codexSource = "Codex";
 type Loader = ((signal?: AbortSignal, visit?: boolean) => Promise<ReadingResult>) | null;
 
@@ -546,8 +592,10 @@ export function ConductorPage({
   loadCodex = (signal) => fetchCodexReading(fetch, signal),
   loadAntigravity = checkGroups,
   loadPlan = (signal) => fetchPaceRead(fetch, signal),
-  refreshMs = REREAD_MS,
+  refreshMs,
+  priorityProject,
 }: {
+  priorityProject?: PriorityProject;
   now?: () => number;
   loadClaude?: Loader;
   loadCodex?: Loader;
@@ -555,9 +603,10 @@ export function ConductorPage({
   loadPlan?: PlanLoader;
   refreshMs?: number;
 }) {
-  const claude = useConductorReading(claudeSource, loadClaude, now, refreshMs);
-  const codex = useConductorReading(codexSource, loadCodex, now, refreshMs);
-  const plan = useConductorPlan(loadPlan, now, refreshMs);
+  const localInterval = refreshMs ?? LOCAL_READING_MS;
+  const claude = useConductorReading(claudeSource, loadClaude, now, localInterval);
+  const codex = useConductorReading(codexSource, loadCodex, now, localInterval);
+  const plan = useConductorPlan(loadPlan, now, refreshMs ?? REREAD_MS);
   const loading = claude.loading || codex.loading;
   const snapshots = useMemo(
     () => [claude.snapshot, codex.snapshot].flatMap((s) => (s ? [s] : [])),
@@ -588,43 +637,51 @@ export function ConductorPage({
   const codexReason = codex.reason;
   const visibleStamp = claude.checksStopped || claude.notice ? claude.snapshot : null;
   return (
-    <div className="mx-auto max-w-5xl p-4 pb-12 sm:p-6 lg:px-10">
+    <div className="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:p-6 lg:px-10">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <span className="inline-flex items-center gap-2 text-sm font-semibold tracking-tight">
+          <Activity aria-hidden size={16} className="text-primary" />
+          Conductor
+        </span>
+        {(loadClaude || loadCodex || loadPlan || loadAntigravity) && (
+          <ReadingActivity checkedAt={Math.max(claude.at, codex.at)} />
+        )}
+      </div>
       <ConductorAllowance
         snapshots={snapshots}
         last={[claude.last, codex.last]}
+        resetOutlook={codex.resetOutlook}
+        timings={{ claude: claude.outlook, codex: codex.outlook }}
         plan={plan.reading}
         refresh={claude.refresh}
         nowMs={time}
         load={loadAntigravity}
-        refreshMs={refreshMs}
+        refreshMs={refreshMs ?? REREAD_MS}
+        claudeNotice={
+          (visibleStamp && (
+            <ReadingStamp
+              item={visibleStamp}
+              nowMs={time}
+              checksStopped={claude.checksStopped}
+              notice={claude.notice}
+            />
+          )) ||
+          (reason && <span className="block">{claudeReasonCopy[reason]}</span>)
+        }
+        codexNotice={codexReason && <span className="block">{codexReasonCopy[codexReason]}</span>}
         claudeLoading={claude.loading}
         codexLoading={codex.loading}
       />
-      {visibleStamp && (
-        <ReadingStamp
-          item={visibleStamp}
-          nowMs={time}
-          checksStopped={claude.checksStopped}
-          notice={claude.notice}
+      {loadPlan && <ConductorPlan reading={plan.reading} loading={plan.loading} nowMs={time} />}
+      {priorityProject && (
+        <ConductorPriorities
+          project={priorityProject}
+          notes={plan.reading?.state === "read" ? plan.reading.read.recentPlans : []}
         />
       )}
-      {loadPlan && (
-        <details open className="border-b pb-3">
-          <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-            Claude usage forecast
-          </summary>
-          <div className="mt-4">
-            <ConductorPlan reading={plan.reading} loading={plan.loading} nowMs={time} />
-          </div>
-        </details>
-      )}
       {!snapshots.length && !loading && (
-        <p className={small}>
-          <span>No automatic readings available</span> for Claude or Codex.
-        </p>
+        <p className={small}>Workload estimates need a Claude or Codex reading.</p>
       )}
-      {reason && <p className={cn(small, "mt-4")}>{claudeReasonCopy[reason]}</p>}
-      {codexReason && <p className={cn(small, "mt-4")}>{codexReasonCopy[codexReason]}</p>}
       {loading && !snapshots.length && (
         <LoadingState
           className="mt-4"
@@ -632,13 +689,56 @@ export function ConductorPage({
         />
       )}
       {snapshots.length > 0 && (
-        <details className="mt-4">
-          <summary className="cursor-pointer py-3 text-sm text-muted-foreground">
+        <details className="border-b">
+          <summary className="cursor-pointer py-3 text-sm font-medium hover:text-primary">
             Estimate a workload
           </summary>
-          <details className="py-3">
+          <p className={cn(small, "mb-4 mt-3")}>
+            This calculation uses {snapshot?.source} limits only. Changing a run count or cost
+            leaves the live allowances unchanged.
+          </p>
+          {snapshots.length > 1 && (
+            <div className="mt-2 flex flex-wrap gap-2">
+              {snapshots.map((item) => (
+                <Button
+                  key={item.source}
+                  size="sm"
+                  variant="outline"
+                  className={cn(
+                    "transition-none",
+                    snapshot === item && "border-primary bg-primary/10 text-primary"
+                  )}
+                  aria-pressed={item === snapshot}
+                  onClick={() => setPicked(item.source)}
+                >
+                  Plan with {item.source}
+                </Button>
+              ))}
+            </div>
+          )}
+          {snapshots.map((item) => (
+            <div hidden={item !== snapshot} key={item.source}>
+              <Planner
+                snapshot={item}
+                saved={plans[item.source]}
+                onEdit={(draft) => setPlans((previous) => ({ ...previous, [item.source]: draft }))}
+                time={time}
+              />
+            </div>
+          ))}
+
+          <details className="border-t py-3">
             <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-              Capacity details and scenarios
+              Compare upcoming renewals and spending rates
+            </summary>
+            <ConductorWindows snapshots={snapshots} nowMs={time} />
+          </details>
+          <details className="border-t py-3">
+            <summary className="cursor-pointer text-sm font-medium hover:text-primary">
+              Compare usage with elapsed time
+              {snapshots.some((item) => item.rows.some((row) => row.scope === "model:fable"))
+                ? " and model a Fable reset"
+                : ""}
             </summary>
             {snapshots
               .filter((item) => item !== visibleStamp)
@@ -651,48 +751,6 @@ export function ConductorPage({
                 />
               ))}
             <ConductorBrief snapshots={snapshots} nowMs={time} />
-          </details>
-          <details className="border-y py-3">
-            <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-              Which limits renew in the next few hours?
-            </summary>
-            <ConductorWindows snapshots={snapshots} nowMs={time} />
-          </details>
-          <details className="border-b py-3">
-            <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-              How many research runs fit alongside final review?
-            </summary>
-            {snapshots.length > 1 && (
-              <div className="mt-6 flex flex-wrap gap-2">
-                {snapshots.map((item) => (
-                  <Button
-                    key={item.source}
-                    size="sm"
-                    variant="outline"
-                    className={cn(
-                      "transition-none",
-                      snapshot === item && "border-primary bg-primary/10 text-primary"
-                    )}
-                    aria-pressed={item === snapshot}
-                    onClick={() => setPicked(item.source)}
-                  >
-                    Plan with {item.source}
-                  </Button>
-                ))}
-              </div>
-            )}
-            {snapshots.map((item) => (
-              <div hidden={item !== snapshot} key={item.source}>
-                <Planner
-                  snapshot={item}
-                  saved={plans[item.source]}
-                  onEdit={(draft) =>
-                    setPlans((previous) => ({ ...previous, [item.source]: draft }))
-                  }
-                  time={time}
-                />
-              </div>
-            ))}
           </details>
         </details>
       )}
@@ -714,8 +772,7 @@ function BoostLine({ notice, nowMs }: { notice: BoostNotice; nowMs: number }) {
   const end = new Date(notice.endsAt).toLocaleString(undefined, {
     month: "short",
     day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
+    ...clockOptions,
     timeZoneName: "short",
   });
   return (

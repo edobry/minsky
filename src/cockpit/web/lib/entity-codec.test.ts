@@ -8,7 +8,16 @@
  *   - parseMinskyUri rejects non-minsky URIs and unknown types
  */
 import { describe, test, expect } from "bun:test";
-import { entityToPath, entityToMinskyUri, parseMinskyUri, minskyUriToPath } from "./entity-codec";
+import { buildEntityLink } from "../../../adapters/shared/entity-link-build";
+import {
+  entityToMinskyUri,
+  entityToPath,
+  minskyUriToPath,
+  parseEntityBridgeHref,
+  parseMinskyUri,
+  ROUTABLE_ENTITY_TYPES,
+  type RoutableEntityType,
+} from "./entity-codec";
 import { matchEntityRoute } from "./tabs";
 import { tokenEntity } from "./entity-linkifier";
 
@@ -170,6 +179,110 @@ describe("parseMinskyUri", () => {
     // mt%232370 → mt#2370
     const parsed = parseMinskyUri("minsky://task/mt%232370");
     expect(parsed?.id).toBe("mt#2370");
+  });
+});
+
+describe("parseEntityBridgeHref", () => {
+  const bridgeUrl = "https://minsky-mcp-production.up.railway.app";
+  const base = `${bridgeUrl}/r`;
+  const task = "task/mt%232865";
+  const examples: Record<RoutableEntityType, string> = {
+    task: "mt#2865",
+    ask: ASK_ID,
+    session: SESSION_ID,
+    memory: "ea5c0000-0000-4000-8000-000000000001",
+    changeset: "atlas/maps#42",
+    conversation: "eae10000-0000-4000-8000-000000000002",
+    interceptor: "example-guard",
+  };
+
+  for (const type of ROUTABLE_ENTITY_TYPES) {
+    test(`resolves an emitted ${type} link to the same entity as its native URI`, () => {
+      const id = examples[type];
+      const href = buildEntityLink(type, id, { bridgeUrl });
+      if (!href) throw new Error(`Expected a bridge link for ${type}`);
+
+      const parsed = parseEntityBridgeHref(href);
+
+      expect(parsed).toEqual({ type, id });
+      expect(parsed).toEqual(parseMinskyUri(entityToMinskyUri(type, id)));
+      expect(matchEntityRoute(entityToPath(type, id))?.entityId).toBe(id);
+    });
+  }
+
+  // The builder percent-encodes these characters as data. Earlier tests treated
+  // the decoded keys as malformed URL syntax and incorrectly expected null.
+  test.each([
+    ["conversation", "first?detail"],
+    ["conversation", "first#section"],
+    ["conversation", "first\\second"],
+    ["conversation", "%"],
+    ["interceptor", "guard%2"],
+    ["conversation", "entity-thread:task:mt%232865"],
+    ["conversation", "agent-a0123456789abcdef"],
+    ["interceptor", "example/guard"],
+    ["changeset", "42"],
+  ] as const)("keeps the opaque %s ID %s intact", (type, id) => {
+    const href = buildEntityLink(type, id, { bridgeUrl });
+    if (!href) throw new Error(`Expected a bridge link for ${type}`);
+
+    expect(parseEntityBridgeHref(href)).toEqual({ type, id });
+  });
+
+  test.each([
+    `https://example.com/r/${task}`,
+    `${bridgeUrl}.example.com/r/${task}`,
+    `${bridgeUrl}:8443/r/${task}`,
+    `${bridgeUrl.replace("https:", "http:")}/r/${task}`,
+    `${bridgeUrl.replace("://", "://reader@")}/r/${task}`,
+    `${bridgeUrl}/other/../r/${task}`,
+    `${bridgeUrl}/%2e/r/${task}`,
+    `${bridgeUrl}/docs/${task}`,
+    `${base}/${task}/other`,
+    `${base}/${task}/`,
+    `${base}/${task}?`,
+    `${base}/${task}#`,
+    `${base}/${task}?tab=info`,
+    `${base}/${task}#title`,
+  ])("leaves other origins and non-bridge URLs external: %s", (href) => {
+    expect(parseEntityBridgeHref(href)).toBeNull();
+  });
+
+  test("rejects a lone surrogate without throwing while re-encoding", () => {
+    expect(parseEntityBridgeHref(`${base}/interceptor/\uD800`)).toBeNull();
+  });
+
+  test.each([
+    "unknown/42",
+    "task/",
+    "task/mt#2865",
+    "task/mt%25232865",
+    "task/mt%2",
+    "interceptor/guard%2",
+    "conversation/%",
+    "task/%C3",
+    "task/mt%232865%2Fmore",
+    "task/mt%232865%3Fdetail",
+    "task/mt%232865%5Cmore",
+    "task/mt%232865.",
+    "task/mt%232865%29",
+    "memory/mem%2312",
+    "changeset/atlas/maps%2342",
+    "changeset/atlas%2Fmaps%23bad",
+    "changeset/42%20",
+    "changeset/..%2Fmaps%2342",
+    "interceptor/guard%2F..%2Fother",
+    "conversation/first?detail",
+    "conversation/first#section",
+    "conversation/first\\second",
+    "conversation/first second",
+    "conversation/first/second",
+    "conversation/one%5C..%5Ctwo",
+    "conversation/first%00second",
+    "changeset/42!",
+    "changeset/42%3A",
+  ])("does not repair or reinterpret an invalid target: %s", (target) => {
+    expect(parseEntityBridgeHref(`${base}/${target}`)).toBeNull();
   });
 });
 

@@ -706,8 +706,12 @@ approval's `commit_id` and its marker to match the current head. An older approv
 cannot authorize a merge.
 
 The sweeper, boot recovery and the summary of prior reviews use the marker to identify the reviewed
-commit. They fall back to `commit_id` for older reviews without a marker. Skip and error notices
-still carry no marker.
+commit. They fall back to `commit_id` for older reviews without a marker.
+
+The same pin applies to comments reporting empty output or a sanitizer error. If the commit
+cannot be identified, the worker reports the error without posting a comment. A notice counts
+for recovery on its original head only. Neither notice carries the substantive review heading,
+so neither enters the next review's findings history.
 
 ## PR status comment
 
