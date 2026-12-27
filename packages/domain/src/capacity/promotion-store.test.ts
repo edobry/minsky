@@ -9,6 +9,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { projectPromotions, projectedIsolator } from "./promotion-projection";
 import { createFilePromotionStore, PROMOTION_STORE_FILE_NAME } from "./promotion-store";
 import { foldPromotions, planPromotionChange, promotionChangeSchema } from "./promotions";
 
@@ -81,6 +82,71 @@ describe("file promotion store", () => {
     expect(await store.mark(A, [mark, mark])).toBe(1);
     expect(await store.mark(A, [mark])).toBe(0);
     expect((await store.everything()).marks).toEqual([{ ...mark, binding: A }]);
+  });
+
+  test("calibration reads each binding in sequence order alongside its own marks", async () => {
+    const store = createFilePromotionStore(tempDir());
+    if (record.action !== "record") throw new Error("expected a record");
+    const id = "boost-1";
+    const boost = promotionChangeSchema.parse({
+      action: "record",
+      record: {
+        ...record.record,
+        id,
+        terms: {
+          kind: "usage-boost",
+          maxFactor: 2,
+          provenFactor: null,
+          pools: null,
+          models: null,
+          surfaces: null,
+          peakExceptions: "unknown",
+          meterBasis: "unknown",
+        },
+      },
+    });
+    const withdraw = promotionChangeSchema.parse({ action: "withdraw", id });
+    await store.apply(B, NOW, () => ({ value: null, change: boost }));
+    await store.apply(A, NOW, () => ({ value: null, change: boost }));
+    await store.apply(B, NOW + 1, () => ({ value: null, change: withdraw }));
+    const mark = {
+      recordId: id,
+      provider: "anthropic",
+      limitId: "claude",
+      scope: "all",
+      durationMinutes: 10_080,
+      observedAt: NOW,
+    };
+    await store.mark(A, [mark]);
+    const { events, marks } = await store.everything();
+    const first = { seq: 1, appliedAt: NOW, change: boost };
+    expect([...events]).toEqual([
+      [A, [first]],
+      [B, [first, { seq: 2, appliedAt: NOW + 1, change: withdraw }]],
+    ]);
+    expect(marks).toEqual([{ binding: A, ...mark }]);
+    const isolate = projectedIsolator(projectPromotions({ events, marks }));
+    expect(isolate(mark)).toBe(true);
+    expect(isolate({ ...mark, observedAt: NOW + 1 })).toBe(false);
+  });
+
+  test.each([
+    "UPDATE promotion_events_v1 SET seq = 2",
+    "UPDATE promotion_events_v1 SET binding = 'invalid'",
+    "UPDATE promotion_events_v1 SET applied_at = -1",
+    "DROP TABLE promotion_marks_v1",
+    "DROP TABLE promotion_events_v1",
+  ])("rejects damaged history during calibration: %s", async (damage) => {
+    const dir = tempDir();
+    const store = createFilePromotionStore(dir);
+    await store.apply(A, NOW, () => ({ value: null, change: record }));
+    const db = new Database(join(dir, PROMOTION_STORE_FILE_NAME));
+    try {
+      db.exec(damage);
+    } finally {
+      db.close(false);
+    }
+    await expect(store.everything()).rejects.toThrow();
   });
 
   test("a hand-edited row with free text fails the read instead of being trusted", async () => {
