@@ -55,28 +55,24 @@ import {
 import type { AskRepository } from "./repository";
 import type { Ask } from "./types";
 import { getLoggableErrorSummary } from "../errors/index";
+import type { SystemEventInput } from "../storage/schemas/system-events-schema";
 
-/**
- * Build the production delivery seam for the severity page.
- *
- * A factory rather than a constant so each dispatch gets a fresh closure and
- * tests can substitute the whole object at the caller's seam.
- */
-export function makeProductionPageDeps(): PrincipalPageDeps {
+type PageEffects = Pick<PrincipalPageDeps, "send" | "now"> & {
+  report(payload: Record<string, unknown>): void;
+  publish(event: SystemEventInput): Promise<void>;
+};
+
+/** Select the page effects once for the lifetime of a dispatch. */
+export function buildPageDeps(
+  environment: string | undefined,
+  effects: PageEffects
+): PrincipalPageDeps {
+  const isTest = environment === "test";
   return {
+    now: effects.now,
     async send(message) {
-      // Never reach the live channel from a test run (mt#3557 / mt#3538 class).
-      // `notifyPrincipal` resolves credentials from the Pulumi stack when env
-      // vars are absent, so an un-injected call here would spawn `pulumi` and
-      // message the principal for real. That hazard WIDENED with mt#2719: this
-      // seam is now reachable from the reviewer's emit path as well as from
-      // `createAsk`, so more test paths can reach it than before.
-      //
-      // Reported as a LOUD non-delivery rather than a silent success: the
-      // caller records it, so a test that genuinely expects delivery fails
-      // visibly instead of passing against a no-op. A test that wants the real
-      // decision path injects deps at its caller's seam.
-      if (process.env.NODE_ENV === "test") {
+      // A missing injection can otherwise resolve credentials and page a real phone.
+      if (isTest) {
         return {
           delivered: false,
           error:
@@ -84,6 +80,28 @@ export function makeProductionPageDeps(): PrincipalPageDeps {
             "inject page deps at the caller's seam to exercise this path",
         };
       }
+      return effects.send(message);
+    },
+
+    async recordFailure(ask, error) {
+      const payload = { askId: ask.id, shortId: ask.shortId, error };
+      // A failing database may itself be the incident. Always report locally first.
+      effects.report(payload);
+      // Test failures must stop before the shared provider is even resolved (mt#6709).
+      if (isTest) return;
+      await effects.publish({
+        eventType: "ask.page_failed",
+        payload,
+        ...(ask.parentTaskId === undefined ? {} : { relatedTaskId: ask.parentTaskId }),
+      });
+    },
+  };
+}
+
+export function makeProductionPageDeps(): PrincipalPageDeps {
+  return buildPageDeps(process.env.NODE_ENV, {
+    now: () => new Date(),
+    async send(message) {
       try {
         const result = await notifyPrincipal({
           message: message.message,
@@ -104,43 +122,28 @@ export function makeProductionPageDeps(): PrincipalPageDeps {
         return { delivered: false, error: err instanceof Error ? err.message : String(err) };
       }
     },
-
-    async recordFailure(ask, error) {
-      // Log FIRST and unconditionally. The event row is best-effort by nature
-      // (it needs a live DB, which may be the very thing that is broken), so it
-      // cannot be the only record — a page failure that leaves no trace at all
-      // is indistinguishable from an incident nobody reported.
-      log.error("ask.page_failed: could not page the principal about a severity ask", {
-        askId: ask.id,
-        shortId: ask.shortId,
-        error,
-      });
+    report(payload) {
+      log.error("ask.page_failed: could not page the principal about a severity ask", payload);
+    },
+    async publish(event) {
       try {
         const provider = await resolvePersistenceProvider();
-        await emitSystemEventFromProvider(provider ?? undefined, {
-          eventType: "ask.page_failed",
-          payload: { askId: ask.id, shortId: ask.shortId, error },
-          ...(ask.parentTaskId === undefined ? {} : { relatedTaskId: ask.parentTaskId }),
-        });
+        await emitSystemEventFromProvider(provider ?? undefined, event);
       } catch (err: unknown) {
         log.warn("ask.page_failed: event emission also failed (already logged above)", {
           error: getLoggableErrorSummary(err),
         });
       }
     },
-
-    now: () => new Date(),
-  };
+  });
 }
 
 /**
  * Run the severity-page dispatch for an Ask that is already persisted.
  *
- * Swallow-by-design at this boundary, and the ONE place in these flows where
- * that is correct: `pagePrincipalForAsk` already records its own failures
- * durably, so anything escaping here is a defect in the page path itself — and
- * failing ask creation because a notification broke would destroy the decision
- * record to protect the reminder about it.
+ * Keep the persisted Ask even if paging throws. The default recorder logs
+ * failures locally and, outside tests, tries to publish an event. A failure
+ * here cannot undo the underlying request for a decision.
  *
  * **Call it only with a PERSISTED ask whose routing is settled.** The decision
  * reads `ask.routingTarget`, so an ask that has not routed yet reads as
