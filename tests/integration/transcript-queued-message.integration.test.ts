@@ -20,6 +20,13 @@ import { transcriptLinesTable } from "@minsky/domain/storage/schemas/transcript-
 import { agentTranscriptTurnsTable } from "@minsky/domain/storage/schemas/agent-transcript-turns-schema";
 import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
 import { AgentTranscriptIngestService } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
+import { asksTable } from "@minsky/domain/storage/schemas/ask-schema";
+import { desktopExchange } from "@minsky/domain/transcripts/__fixtures__/codex-desktop";
+import { respondFromStoredCodex } from "../../src/adapters/shared/commands/asks-respond";
+import { DrizzleAskRepository } from "@minsky/domain/ask/repository";
+import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { registerAsksCommands } from "../../src/adapters/shared/commands/asks";
+import { sharedCommandRegistry } from "../../src/adapters/shared/command-registry";
 import { ingestCodexConversation } from "@minsky/domain/transcripts/codex-ingest";
 import { ingestAntigravityConversation } from "@minsky/domain/transcripts/antigravity-ingest";
 import { readAntigravitySteps } from "@minsky/domain/transcripts/antigravity-steps";
@@ -612,6 +619,197 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       UNION ALL SELECT xmin::text, 'line', line_ordinal FROM transcript_lines WHERE agent_session_id=${id}
       UNION ALL SELECT xmin::text, 'turn', turn_index FROM agent_transcript_turns WHERE agent_session_id=${id}
       ORDER BY kind,n`;
+
+    describe("Desktop approval evidence", () => {
+      const author = "verifier-test";
+      const prompt = "Open the door?";
+      const selected = "approve";
+      const record = async () => {
+        const [ask] = await db
+          .insert(asksTable)
+          .values({
+            kind: "authorization.approve",
+            classifierVersion: "fixture",
+            state: "suspended",
+            requestor: author,
+            filedByAgentId: author,
+            title: "Open the door",
+            question: prompt,
+            createdAt: START,
+            shortId: `ask#${process.pid}${ids++}`,
+            options: [
+              { label: "Open", value: selected },
+              { label: "Keep closed", value: "decline" },
+            ],
+          })
+          .returning();
+        if (!ask?.shortId) throw Error("missing fixture Ask");
+        const chat = newChat();
+        const example = desktopExchange(
+          chat,
+          `${prompt} [${ask.shortId}](minsky://ask/${ask.id})`,
+          "yes",
+          START.getTime()
+        );
+        const save = () => ingestCodexConversation(db, [{ records: example.records }]);
+        const params = { chat, id: ask.id, quote: "yes", option: selected, recordedBy: author };
+        const answer = () => respondFromStoredCodex(db, params, save);
+        return { chat, ask, save, answer, params, ...example };
+      };
+      test("a caller cannot trigger a new import by naming an unknown conversation", async () => {
+        const { save, params } = await record();
+        const lookedUp: string[] = [];
+        const response = await respondFromStoredCodex(db, params, async (id) => {
+          lookedUp.push(id);
+          return save();
+        });
+        expect(lookedUp).toEqual([]);
+        expect(response).toBeNull();
+      });
+      test("a prior receipt cannot answer while capture is absent, stale or unable to check", async () => {
+        const { save, params, chat } = await record();
+        expect(await respondFromStoredCodex(db, params)).toBeNull();
+        await save();
+        expect(await respondFromStoredCodex(db, params)).toMatchObject({
+          recorded: false,
+          ask: { state: "suspended" },
+        });
+        const tip = await save();
+        for (const wrong of [
+          { ...tip, conversationId: `${chat}2` },
+          { ...tip, through: 0 },
+          { ...tip, lastReplyOrdinal: -1 },
+        ]) {
+          expect(await respondFromStoredCodex(db, params, async () => wrong)).toMatchObject({
+            recorded: false,
+            ask: { state: "suspended" },
+          });
+        }
+        expect(
+          await respondFromStoredCodex(db, params, async () => {
+            throw new Error("unavailable");
+          })
+        ).toMatchObject({ recorded: false, ask: { state: "suspended" } });
+      });
+      test("a retraction that was not in Postgres reaches the reader before the decision", async () => {
+        const { save, answer, records, event } = await record();
+        await save();
+        records.push(event(4100, "thread_rolled_back"));
+        expect(await answer()).toMatchObject({ recorded: false, ask: { state: "suspended" } });
+        expect((await save()).appended).toBe(0);
+      });
+      test("the shared command trusts server capture only and notifies the filer once after closing", async () => {
+        const { save, ask, params, chat } = await record();
+        const tip = await save();
+        const container = {
+          has: (key: string) => key === "persistence",
+          get: () => ({ getDatabaseConnection: async () => db }),
+        } as unknown as AppContainerInterface;
+        const events: unknown[] = [];
+        const wakes: unknown[] = [];
+        const registered = () =>
+          sharedCommandRegistry.getAllCommands().filter(({ id }) => id.startsWith("asks."));
+        const saved = registered();
+        for (const { id } of saved) sharedCommandRegistry.unregisterCommand(id);
+        try {
+          let connected = false;
+          registerAsksCommands(
+            container,
+            {
+              repo: new DrizzleAskRepository(db),
+              answerSinks: {
+                emitEvent: async (event) => {
+                  events.push(event);
+                },
+                buildWakeSink: async () => ({
+                  emit(signal) {
+                    wakes.push(signal);
+                  },
+                }),
+              },
+            },
+            async (id) => (connected && id === chat ? save() : null)
+          );
+          const cmd = sharedCommandRegistry.getCommand("asks.respond");
+          if (!cmd) throw new Error("missing answer command");
+          const submit = () =>
+            cmd.execute(
+              {
+                ...params,
+                id: ask.shortId,
+                callerActorId: "recorder",
+                responder: "operator",
+                ...tip,
+              },
+              { interface: "mcp" }
+            );
+          expect(await submit()).toMatchObject({ recorded: false, ask: { state: "suspended" } });
+          expect(events).toEqual([]);
+          expect(wakes).toEqual([]);
+          connected = true;
+          expect(await submit()).toMatchObject({
+            ask: { state: "closed", response: { inChat: { recordedBy: "recorder" } } },
+          });
+          expect(events).toMatchObject([
+            {
+              eventType: "ask.answered",
+              payload: { askId: ask.id, responder: "operator", answeredVia: "chat" },
+            },
+          ]);
+          expect(wakes).toMatchObject([{ kind: "ask.answered", askId: ask.id, agentId: author }]);
+        } finally {
+          for (const { id } of registered()) sharedCommandRegistry.unregisterCommand(id);
+          for (const command of saved) sharedCommandRegistry.registerCommand(command);
+        }
+      });
+      test("only the stored native pair closes the exact question once, with replay idempotence", async () => {
+        const { answer, save, chat } = await record();
+        await save();
+        const prefix = await versions(chat);
+        expect((await save()).appended).toBe(0);
+        expect(await versions(chat)).toEqual(prefix);
+        const turns = await turnsOf(chat);
+        expect(turns.map((t) => t.userText)).toEqual(["Which change?", "yes"]);
+        const attempts = await Promise.allSettled([answer(), answer()]);
+        const closed = attempts.filter(
+          (a) =>
+            a.status === "fulfilled" &&
+            a.value?.ask.response?.responder === "operator" &&
+            a.value.recorded !== false
+        );
+        expect(closed).toHaveLength(1);
+        expect(closed[0]).toMatchObject({
+          value: {
+            ask: {
+              response: {
+                answeredVia: "chat",
+                payload: { option: selected },
+                inChat: { lineId: "msg_reply-1", chat, recordedBy: author, message: "yes" },
+              },
+            },
+          },
+        });
+      });
+      test("a rollback after storage invalidates the earlier decision even without another search hit", async () => {
+        const { save, answer, records, event, chat } = await record();
+        await save();
+        const turns = await turnsOf(chat);
+        records.push(event(4100, "thread_rolled_back"));
+        await save();
+        expect(await turnsOf(chat)).toEqual(turns);
+        expect(await answer()).toMatchObject({ recorded: false, ask: { state: "suspended" } });
+      });
+      test("a changed prefix cannot leave an actionable earlier yes", async () => {
+        const { save, answer, input } = await record();
+        await save();
+        const original = input.payload.content[0];
+        if (!original) throw new Error("missing synthetic message");
+        original.text = "no";
+        await expect(save()).rejects.toThrow("prefix");
+        original.text = "yes";
+        expect(await answer()).toMatchObject({ recorded: false, ask: { state: "suspended" } });
+      });
+    });
 
     test("keeps repeated prompts and peer boundaries searchable across overlap, replay and turn rebuild", async () => {
       const id = newChat();

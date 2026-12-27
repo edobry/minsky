@@ -111,12 +111,29 @@ This refusal works only when Minsky stored which chat filed the ask. An ask with
 filed in a terminal, is not protected: a plain answer from the filing chat closes it under the
 agent's id.
 
-**Answers typed in Codex.** A Codex client can supply both the text and the message ID. The time
-a message reached a chat does not establish when someone typed it or which version of the question
-they saw. Minsky cannot verify an operator decision from that record. Leave the original Ask open
-and show the operator its Cockpit link. When the verifier finds no supported chat file, the
-`no-chat-file` notice links to that same Ask. Do not retry without `chat` and `quote`, switch to
-an agent answer or file a second Ask. The original wait still belongs to the filer.
+**Answers typed in Codex Desktop.** Minsky checks the ingested conversation in Postgres.
+For one Ask with options, send the exact question and its Ask link as the entire final message.
+The link can precede or follow the question. The short number followed by the question also works.
+For example, if the question is “Open the door?”, the complete message can be `ask#42 Open the door?`.
+Supply the conversation ID in `chat`, the entire direct composer reply in `quote`, and its
+`option`. Use a simple yes, no or an unambiguous option label. This question format does not
+show numbered options, so a position alone cannot identify a choice. The usual meaning checks apply. Both the
+question and the reply must postdate the last edit. The original message ID, text, time,
+question and recorder are kept with the decision.
+
+The ingestion step checks the original Desktop turn and its completion. It trusts the local client
+on a single-user machine. A program deliberately imitating that client can produce the same
+fields. A role label, a transcript search hit or an agent’s assertion alone cannot authorize an
+answer. A queued, relayed, mixed, withdrawn or interrupted reply, a continuation, or a conflicting
+capture leaves the decision with the operator. No Codex file is read by the answer command.
+The server must confirm current capture for this request. A stored answer alone could miss a
+later correction. With capture disconnected, out of date or unable to check, the Ask stays
+open. The automatic Codex collector is not enabled. Use the original Ask in Cockpit when
+current capture is unavailable. The answer command does not import earlier conversations.
+
+If evidence is missing or uncertain, show the operator the link to the original Ask in Cockpit.
+Do not retry without `chat` and `quote`, switch to an agent answer or file a second Ask.
+The original wait still belongs to the filer.
 
 **With `chat` and `quote`: an answer the operator typed in Claude.** The agent passes `chat` (the id
 of the Claude chat), `quote` (some of his exact words, in whole words) and, when the ask has
@@ -245,7 +262,7 @@ once more, in one line.
 
 | Refused, with nothing recorded                               | `refusal`                       |
 | ------------------------------------------------------------ | ------------------------------- |
-| The chat has no Claude file (Codex, the phone channel)       | `no-chat-file`                  |
+| No supported chat source (including the phone channel)       | `no-chat-file`                  |
 | The chat's file could not be read                            | `lookup-failed`                 |
 | The words are in no message a person sent                    | `words-not-found`               |
 | The words stand only in text someone else wrote              | `words-by-other-writer`         |
@@ -296,9 +313,6 @@ chat had not named the ask just before his message, the answer is still recorded
 The file is looked at again for up to 40 seconds, because a message typed while a chat is busy
 reaches the file late; each later look reads only what was added. An older message with the same
 words does not end that wait. The ask is read again right before the answer is stored.
-
-Codex chats are refused. Their files do mark who supplied each part of a message
-(`provenance.type: user`), but whether another program can produce that mark has not been checked.
 
 What the name `operator` proves and what it does not:
 [Ask-permission bridge](architecture/hooks/ask-permission-bridge.md#what-operator-on-an-answer-proves).

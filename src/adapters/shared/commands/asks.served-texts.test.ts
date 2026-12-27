@@ -69,6 +69,10 @@ describe("served texts of the ask tools", () => {
     expect(served).toContain("Do not retry without");
     expect(typedWordsParams.chat.description).toContain("Claude");
     expect(typedWordsParams.chat.description).toContain("Codex");
+    expect(served).toContain("composer");
+    expect(served).toContain("stored");
+    expect(served).toContain("current capture");
+    expect(typedWordsParams.quote.description).toContain("whole Codex reply");
   });
 
   test("asks.respond says which ask its refusal does not protect", () => {

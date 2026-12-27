@@ -30,6 +30,8 @@
  * machine can clear the variables, use the local Cockpit or write into a
  * chat's file.
  */
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { withStoredCodexReply, type SynchronizeCodex } from "@minsky/domain/ask/stored-codex-reply";
 import { resolveCallerActorId } from "@minsky/domain/agent-identity/caller";
 import { EDIT_HISTORY_METADATA_KEY } from "@minsky/domain/ask/edit";
 import { respondAndCloseAsk, type AskRepository } from "@minsky/domain/ask/repository";
@@ -39,6 +41,8 @@ import {
   hasNumberedParts,
   checkTheRequest,
   judgeTypedAnswer,
+  judgeCodexReply,
+  type StoredCodexReply,
   type TypedAnswerRefusal,
   type TypedAnswerRequest,
   type TypedAnswerVerdict,
@@ -58,13 +62,17 @@ import { entityToMinskyUri } from "../../../cockpit/web/lib/entity-codec";
 
 export const OPERATOR = "operator";
 
-const CODEX_REPLY_LIMIT = "Minsky cannot verify who sent a Codex reply or when they typed it. ";
+const CODEX_REPLY_LIMIT =
+  "No supported reply was found in a stored Codex conversation or a local Claude chat. ";
 const KEEP_ORIGINAL_ASK =
   "Do not retry without `chat` and `quote`, answer as the agent or file another Ask.";
 
 /** The part of the `asks.respond` text that says how an answer typed in a chat is recorded. */
 export const TYPED_WORDS_HELP =
-  `${CODEX_REPLY_LIMIT}For Codex, ask the operator to answer the original Ask in Cockpit. ${
+  "For Codex Desktop, require current capture of the stored transcript. Show the exact question with its Ask link " +
+  "alone, then quote the whole direct composer reply. Only one simple answer to an unchanged " +
+  "Ask with options can count. Queued, relayed or unverified input leaves the Ask open. " +
+  `Without that evidence, show the original Ask in Cockpit. ${
     KEEP_ORIGINAL_ASK
   } For a Claude reply, pass \`chat\` (its id), \`quote\` (some of his exact ` +
   `words) and, when the ask has options, \`option\`. Minsky finds the message in the chat's ` +
@@ -90,15 +98,14 @@ export const TYPED_WORDS_HELP =
 export const typedWordsParams = {
   chat: {
     schema: z.string().trim().min(1),
-    description: `ID of the Claude chat where the operator typed the answer. Give it with \`quote\`. ${
-      CODEX_REPLY_LIMIT
-    }For Codex, keep the Ask open for the operator in Cockpit.`,
+    description:
+      "ID of the Claude chat or stored Codex Desktop conversation. Give it with `quote`. Codex requires current capture and a verified direct composer reply.",
     required: false,
   },
   quote: {
     schema: z.string().trim().min(1),
     description:
-      "Some of the operator's exact words from that chat, in whole words. They only find his " +
+      "Give the whole Codex reply or some exact words from Claude, in whole words. They only find his " +
       "message, which must be newer than the ask and its last change. Whether it answers the " +
       "ask is read from the whole message, not from this part.",
     required: false,
@@ -318,6 +325,8 @@ export async function respondAsCaller(
 
 /** What the lookup of typed words needs from outside. Injected, so a test reads no real chat. */
 export interface TypedAnswerDeps {
+  /** The transcript store alone can supply Codex evidence. Null means that it declined. */
+  codex?: StoredCodexReply | null;
   /** The lines of each file of a chat, or null when it has none. May throw. */
   readChat(chat: string): readonly (readonly unknown[])[] | null;
   sleep(ms: number): Promise<void>;
@@ -463,6 +472,34 @@ async function otherAsksMeant(
   }
 }
 
+type RecordedWords = TypedAnswerRequest & { id: string; recordedBy: string };
+
+/** An existing Codex row can never fall back to another source for its answer. */
+export function respondFromStoredCodex(
+  db: PostgresJsDatabase,
+  params: RecordedWords,
+  synchronize?: SynchronizeCodex
+) {
+  return withStoredCodexReply(
+    db,
+    params.chat.trim(),
+    params.id,
+    (repo, codex) =>
+      respondWithTypedWords(repo, params, { codex, readChat: () => null, sleep: async () => {} }),
+    synchronize
+  );
+}
+
+export async function respondFromTranscript(
+  repo: AskRepository,
+  params: RecordedWords,
+  db: PostgresJsDatabase | null,
+  synchronize?: SynchronizeCodex
+) {
+  const stored = db ? await respondFromStoredCodex(db, params, synchronize) : null;
+  return stored ?? respondWithTypedWords(repo, params, machineTypedAnswerDeps());
+}
+
 /**
  * Record an answer the operator typed in a chat, if Minsky finds his words there.
  *
@@ -472,7 +509,7 @@ async function otherAsksMeant(
  */
 export async function respondWithTypedWords(
   repo: AskRepository,
-  params: TypedAnswerRequest & { id: string; recordedBy: string },
+  params: RecordedWords,
   deps: TypedAnswerDeps
 ): Promise<RespondToAskResult> {
   refuseStrayTypedParams(params);
@@ -485,15 +522,15 @@ export async function respondWithTypedWords(
   }
   const request = { ...params, chat: params.chat.trim() };
   const open = (verdict: Refused, others: AskTheWordsMayAnswer[] = []): RespondToAskResult => {
-    if (verdict.refusal === "no-chat-file") {
+    if (verdict.refusal === "no-chat-file" || deps.codex !== undefined) {
       // The missing file does not identify the client. Link only the stored Ask.
       const link = entityToMinskyUri("ask", ask.id);
       return {
         ask,
         recorded: false,
         refusal: verdict.refusal,
-        notice: `Nothing was recorded and the ask is still open. No matching Claude chat file was found. ${
-          CODEX_REPLY_LIMIT
+        notice: `Nothing was recorded and the ask is still open. ${
+          deps.codex !== undefined ? `${verdict.why} ` : CODEX_REPLY_LIMIT
         }Please have the operator answer [${ask.shortId ?? "the original Ask"}](${link}) in Cockpit. ${
           KEEP_ORIGINAL_ASK
         }`,
@@ -533,9 +570,13 @@ export async function respondWithTypedWords(
 
   const everyMs = deps.everyMs ?? LOOK_EVERY_MS;
   let waited = 0;
-  let verdict = await lookUp(repo, ask, request, params.recordedBy, deps);
+  let verdict =
+    deps.codex !== undefined
+      ? judgeCodexReply(ask, request, deps.codex, params.recordedBy)
+      : await lookUp(repo, ask, request, params.recordedBy, deps);
   while (
     !verdict.accepted &&
+    deps.codex === undefined &&
     MAY_STILL_ARRIVE.includes(verdict.refusal) &&
     waited < (deps.waitMs ?? LOOK_FOR_MS)
   ) {

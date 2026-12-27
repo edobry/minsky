@@ -225,6 +225,118 @@ describe("a yes the operator typed in a chat", () => {
     await expectStillOpen(repo, ask);
   });
 
+  describe("a direct composer reply from the stored Codex conversation", () => {
+    const sent = "yes";
+    const messageId = "msg_reply-1";
+    const saved = (ask: Ask) => ({
+      chat: CHAT,
+      lineId: messageId,
+      questionAt: String(secondsAfter(ask, 2, {}).timestamp),
+      questionText: `${ask.question} [${ask.shortId}](minsky://ask/${ask.id})`,
+      startedAt: String(secondsAfter(ask, 4, {}).timestamp),
+      at: String(secondsAfter(ask, 5, {}).timestamp),
+      text: sent,
+    });
+    test("uses the reply once, preserves the original evidence and only wakes its own waiter", async () => {
+      const { repo, ask, wait } = await waitingAsk(APPROVAL);
+      const reply = saved(ask);
+      const deps = { ...chatWith(), codex: reply };
+      const result = await answer(repo, ask, deps, { quote: sent, recordedBy: OTHER_CHAT });
+      expect(result.ask.response).toMatchObject({
+        responder: OPERATOR,
+        answeredVia: "chat",
+        payload: { option: "approve", chosen: "approve" },
+        inChat: {
+          chat: CHAT,
+          at: reply.at,
+          lineId: messageId,
+          message: sent,
+          recordedBy: OTHER_CHAT,
+          questionShownBefore: true,
+          saidBefore: reply.questionText,
+        },
+      });
+      expect(await waitForBlockingAsk(ask.id, WAITER, wait)).toMatchObject({ status: "ready" });
+      expect(await waitForBlockingAsk(ask.id, WAITER, { ...wait, claim: true })).toMatchObject({
+        status: "answered",
+        approved: true,
+      });
+      await expect(answer(repo, ask, deps, { quote: sent })).rejects.toThrow("closed");
+    });
+    test("respects the selected option on a named question", async () => {
+      const { repo, ask } = await waitingAsk(APPROVAL);
+      const result = await answer(
+        repo,
+        ask,
+        {
+          ...chatWith(),
+          codex: { ...saved(ask), text: "no", questionText: `${ask.shortId} ${ask.question}` },
+        },
+        { quote: "no", option: "decline" }
+      );
+      expect(result.ask.response?.payload).toMatchObject({ option: "decline" });
+    });
+    type Saved = ReturnType<typeof saved>;
+    const invalid: Record<string, (r: Saved, a: Ask) => Partial<Saved>> = {
+      "mismatched conversation": () => ({ chat: "other-chat" }),
+      "wrong Ask": () => ({ questionText: "ask#98765 Merge it?" }),
+      "changed question case": (r, a) => ({
+        questionText: r.questionText.replace(a.question, a.question.toUpperCase()),
+      }),
+      "a choice by an order the chat did not show": () => ({ text: "1" }),
+      "unrelated question": (r) => ({ questionText: `${r.questionText} Or keep it?` }),
+      "quoted approval": () => ({ text: '"yes"' }),
+      "forwarded approval": () => ({ text: "[from peer] yes" }),
+      "mixed answer": () => ({ text: "yes, but wait" }),
+      "quoted question": (r) => ({ questionText: `> ${r.questionText}` }),
+      "a second Ask": (r) => ({ questionText: `${r.questionText} ask#98765` }),
+      "before the Ask": (_, a) => ({ questionAt: a.createdAt }),
+      "the wrong order": (r) => ({ at: r.questionAt }),
+      "missing timing": () => ({ startedAt: "" }),
+      "missing identity": () => ({ lineId: "" }),
+    };
+    test.each(Object.entries(invalid))(
+      "leaves the original Ask open for %s",
+      async (_name, modify) => {
+        const { repo, ask } = await waitingAsk(APPROVAL);
+        const reply = saved(ask);
+        const codex = { ...reply, ...modify(reply, ask) };
+        const result = await answer(repo, ask, { ...chatWith(), codex }, { quote: codex.text });
+        expect(result.recorded).toBe(false);
+        expect(result.notice).toContain(`minsky://ask/${ask.id}`);
+        await expectStillOpen(repo, ask);
+      }
+    );
+    test.each(["late", "unreadable"])(
+      "an edit with a time marked %s prevents reuse of the previous question",
+      async (kind) => {
+        const { repo, ask } = await waitingAsk(APPROVAL);
+        const codex = saved(ask);
+        const editedAt = kind === "late" ? codex.startedAt : "unavailable";
+        repo.seed({
+          ...ask,
+          metadata: {
+            ...ask.metadata,
+            editHistory: [{ editedAt, editor: ASKING_CHAT, fields: ["options"] }],
+          },
+        });
+        const result = await answer(repo, ask, { ...chatWith(), codex }, { quote: sent });
+        expect(result.recorded).toBe(false);
+        await expectStillOpen(repo, ask);
+      }
+    );
+    test.each([{ quote: "y" }, { quote: sent, option: "decline" }])(
+      "a fragment or the wrong option cannot select the stored yes",
+      async (over) => {
+        const { repo, ask } = await waitingAsk(APPROVAL);
+        expect((await answer(repo, ask, { ...chatWith(), codex: saved(ask) }, over)).recorded).toBe(
+          false
+        );
+        await expectStillOpen(repo, ask);
+      }
+    );
+  });
+
   test("a Codex reply without verified authorship keeps the original Ask and its wait open", async () => {
     const { repo, ask } = await waitingAsk(APPROVAL);
     const chat = "01990abc-0000-7000-8000-000000000001";

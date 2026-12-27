@@ -12,6 +12,7 @@
  * message he took back is still something he typed.
  */
 import { suppliedTool, linkToolResults } from "./codex-rollout-tools";
+import { DesktopReplies } from "./codex-reply";
 import type { ConversationId } from "../ids";
 import type { RawTurnLine } from "./transcript-source";
 import { parseJsonlLine, readField } from "./transcript-line-fields";
@@ -115,10 +116,12 @@ function* userLines(
 /** Yield the messages of a rollout as transcript lines. A null record (unreadable) stays null. */
 export function* codexRolloutLines(
   records: Iterable<unknown>,
-  storage?: { initialSource: unknown }
+  storage?: { initialSource: unknown; evidence?: DesktopReplies }
 ): Generator<unknown> {
   let source: unknown = storage?.initialSource;
   for (const record of records) {
+    const receipt = storage?.evidence?.observe(record);
+    if (receipt) yield receipt;
     if (record === null) yield null;
     const payload = readField(record, "payload");
     if (isCodexRollout(record))
@@ -226,7 +229,8 @@ function project(
   part: CodexRolloutPart,
   conversationId: string,
   initialSource: unknown,
-  reserved: Set<string>
+  reserved: Set<string>,
+  evidence: DesktopReplies
 ) {
   let source = initialSource;
   if (!isCodexRollout(part.records[0])) throw new Error("Missing Codex conversation identity");
@@ -256,7 +260,7 @@ function project(
     }
   }
   const messages: Projection[] = [];
-  for (const mapped of codexRolloutLines(part.records, { initialSource })) {
+  for (const mapped of codexRolloutLines(part.records, { initialSource, evidence })) {
     if (!mapped) continue;
     const { uuid, timestamp, ...rest } = mapped as RawTurnLine;
     if (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))) continue;
@@ -311,12 +315,13 @@ function copiedPrefix(
  * replays. The header id identifies the conversation, never a continuation
  * suffix or fork parent. Rewinds do not erase earlier utterances.
  *
- * An older import that omitted routed peer messages or tools can have different
- * ordinals from the first such message onward. Reconcile that projection
+ * An older import that omitted peer messages, tools or reply boundaries can have
+ * different ordinals from the first omission onward. Reconcile that projection
  * and recount explicit overlaps before appending across reader versions. This reader never updates storage.
  *
  * Ordinary queued steering and replies are read as user messages. No separate
- * queue, card-answer or rewind event format is inferred. Omit internal events,
+ * queue or card-answer format is inferred. A direct Desktop exchange may add
+ * a non-turn receipt and a later invalidation. Omit other internal events,
  * reasoning, instructions, unsupported tools, outputs without call IDs and missing
  * times. Audit still receives the original unfiltered projection.
  */
@@ -330,8 +335,9 @@ export function readCodexConversation(parts: readonly CodexRolloutPart[]): {
   const reserved = new Set<string>();
   const positions = new Map<string, number>();
   let source: unknown;
+  const evidence = new DesktopReplies();
   for (const part of parts) {
-    const projection = project(part, id, source, reserved);
+    const projection = project(part, id, source, reserved, evidence);
     source = projection.source;
     const projected = projection.messages;
     const offset = copiedPrefix(messages, projected, part.overlap, positions);
