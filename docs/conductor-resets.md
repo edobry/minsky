@@ -113,8 +113,11 @@ uncontested follow-up first, then the oldest follow-up if all are disputed.
 The marker keeps up to 32 fingerprints for undated conflicts. A new conflict always
 enters the history. If several fingerprints belong to the same post, the watcher
 drops an older one first so a busy post cannot displace the only evidence for a
-linked reply. A verified match clears that capture’s fingerprints. If an evicted
-copy reappears, the watcher treats it as a new conflict and waits for another check.
+linked reply. A newer verification clears the pending dispute. The marker keeps
+up to 32 resolved fingerprints separately, shared by disputed pages and individual
+copies. A replay after restart cannot suspend the offer again or clear a newer hold.
+A changed set of copies, a newly dated contradiction or an evicted fingerprint
+can trigger another hold. The marker stores hashes, never the text of a dispute.
 
 A check that says the body changed puts the old text in doubt. A replay of an older
 check cannot make it current. Both schedules must agree and a fresh

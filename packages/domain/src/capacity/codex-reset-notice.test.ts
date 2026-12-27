@@ -104,16 +104,21 @@ describe("changes between schedule checks", () => {
     return state.bulletin.events;
   }
 
-  function evidenceOnly(previous: ResetNoticeState, capture: unknown, at = seen) {
+  function evidenceOnly(
+    previous: ResetNoticeState,
+    capture: unknown,
+    at = seen,
+    expectedAt = checked
+  ) {
     const state = resetNoticeStateSchema.parse(previous);
     const input = Array.isArray(capture)
       ? { kind: "ok" as const, payload: { items: capture } }
       : page(capture);
     state.bulletin = readBulletin(state, previous, null, input, null, at, at);
-    expect(state.checkedAt).toBe(checked);
+    expect(state.checkedAt).toBe(expectedAt);
     expect(state.nextCheckAt).toBe(previous.nextCheckAt);
     expect(state.cursor).toBe(previous.cursor);
-    expect(state.beaconCursor).toBe(checked);
+    expect(state.beaconCursor).toBe(expectedAt);
     return resetNoticeStateSchema.parse(state);
   }
 
@@ -191,11 +196,12 @@ describe("changes between schedule checks", () => {
         };
   }
 
-  test.each(["original first", "other first", "no saved capture"])(
+  const noSavedCapture = "no saved capture";
+  test.each(["original first", "other first", noSavedCapture])(
     "conflicting copies on one page withhold the live offer across restart (%s)",
     (order) => {
       const before = agreed(original);
-      if (order === "no saved capture") delete before.bulletin?.versions;
+      if (order === noSavedCapture) delete before.bulletin?.versions;
       expect(currentResetOffer(before, seen)?.verifiedUntil).toBe(checked + CADENCE);
       const other = { ...original, textFull: conflictingText };
       const items = order === "other first" ? [other, original] : [original, other];
@@ -222,6 +228,46 @@ describe("changes between schedule checks", () => {
       const fresh = checkBoth(stale, seen + MINUTE, seen + 4 * MINUTE);
       expect(currentResetOffer(fresh, seen + 4 * MINUTE)?.verifiedUntil).toBe(seen + 9 * MINUTE);
       expect(events(fresh).at(-1)?.kind).toBe("restored");
+    }
+  );
+
+  test.each(["same page", "reverse and repeat", noSavedCapture, "single copy"])(
+    "resolved conflicts stay resolved after restart until new evidence appears (%s)",
+    (kind) => {
+      const before = agreed(original);
+      if (kind === noSavedCapture) delete before.bulletin?.versions;
+      const other = { ...original, textFull: conflictingText };
+      const disputed = kind === "single copy" ? [other] : [original, other];
+      const held = restart(evidenceOnly(before, disputed));
+      expect(held.bulletin?.withheld).toBe(first.id);
+      const recoveredAt = seen + 2 * MINUTE;
+      const fresh = checkBoth(held, seen + MINUTE, recoveredAt);
+      expect(events(fresh).at(-1)?.kind).toBe("restored");
+      const until = recoveredAt + CADENCE;
+      const replayAt = seen + 3 * MINUTE;
+      expect(currentResetOffer(fresh, replayAt)?.verifiedUntil).toBe(until);
+      const copies = kind === "reverse and repeat" ? [other, other, original] : disputed;
+      const replayed = restart(evidenceOnly(restart(fresh), copies, replayAt, recoveredAt));
+      expect(currentResetOffer(replayed, replayAt)?.verifiedUntil).toBe(until);
+      expect(events(replayed)).toEqual(events(fresh));
+      expect(JSON.stringify(replayed)).not.toContain(conflictingText);
+
+      const later = seen + 4 * MINUTE;
+      const changed = { ...other, ...rechecked(later) };
+      const newItems = kind === "single copy" ? [changed] : [original, changed];
+      const again = restart(evidenceOnly(replayed, newItems, later, recoveredAt));
+      expect(currentResetOffer(again, later)?.verifiedUntil).toBeNull();
+      expect(events(again)).toEqual([
+        ...events(fresh),
+        expect.objectContaining({ kind: "revision", detectedAt: later, withheld: true }),
+      ]);
+      const repeated = restart(evidenceOnly(again, copies, later + MINUTE, recoveredAt));
+      expect(events(repeated)).toEqual(events(again));
+      expect(repeated.bulletin?.withheld).toBe(first.id);
+      const stale = checkBoth(repeated, later, later + 2 * MINUTE);
+      expect(stale.bulletin?.withheld).toBe(first.id);
+      const recovery = checkBoth(stale, later + 1, later + 3 * MINUTE);
+      expect(events(recovery).at(-1)?.kind).toBe("restored");
     }
   );
 
@@ -396,6 +442,16 @@ describe("changes between schedule checks", () => {
     expect(resolved.bulletin?.archive).toBe("matched");
     expect(resolved.bulletin?.withheld).toBeUndefined();
     expect(resolved.bulletin?.undatedConflicts).toBeUndefined();
+    const cached = evidenceOnly(
+      restart(resolved),
+      changed(0),
+      seen + 4 * MINUTE,
+      seen + 3 * MINUTE
+    );
+    expect(events(cached)).toEqual(events(resolved));
+    // The oldest conflict was evicted when the last distinct copy arrived.
+    const evicted = evidenceOnly(cached, changed(1), seen + 4 * MINUTE + 1, seen + 3 * MINUTE);
+    expect(evicted.bulletin?.withheld).toBe(first.id);
   });
 
   test.each(["original", "reply"] as const)(

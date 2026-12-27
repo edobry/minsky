@@ -118,12 +118,24 @@ const bulletin = z.strictObject({
   versions: z.array(revision).max(RESET_NEWS_LIMIT).optional(),
   // Bound conflict evidence across the whole bulletin, not per version.
   undatedConflicts: z
-    .array(z.strictObject({ post: id, captureId: z.uuid(), bodyHash: fingerprint, at: epoch }))
+    .array(
+      z.strictObject({
+        post: id,
+        captureId: z.uuid(),
+        bodyHash: fingerprint,
+        unreachableAt: epoch.optional(),
+        at: epoch,
+      })
+    )
     .max(RESET_NEWS_LIMIT)
     .optional(),
   // A rejected page can precede the first saved version of this post.
   pageConflicts: z
     .array(z.strictObject({ post: id, fingerprint, at: epoch }))
+    .max(RESET_NEWS_LIMIT)
+    .optional(),
+  resolvedConflicts: z
+    .array(z.strictObject({ post: id, fingerprint }))
     .max(RESET_NEWS_LIMIT)
     .optional(),
   withheld: id.optional(),
