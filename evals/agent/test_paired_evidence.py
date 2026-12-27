@@ -131,6 +131,19 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(len(report['matched']), 28)
         self.assertIn('request', report['withheld'][self.entry['pair']]['minsky'])
 
+    def test_count_gap_keeps_verified_correctness_and_marks_usage_unknown(self):
+        # A count discrepancy alone affects usage, even when the patch fails the task.
+        patches = self.collected()
+        record = self.obs[self.key]
+        record.update(accountingComplete=False, revoked=True, observed=2,
+                      observedIds=record['observedIds'][:2], accountingReasons=['missing_receiver_id'])
+        result = self.check()
+        self.assertEqual(len(result['matched']), 30)
+        self.assertEqual(result['withheld'], {})
+        self.assertEqual(result['usageUnknown'], {self.entry['pair']: {'minsky': 'request count mismatch'}})
+        _, jobs = self.release(patches)
+        self.assertEqual(len(jobs), len(self.plan['schedule']))
+
     def test_failed_tasks_still_count_as_comparable(self):
         result = self.check(recommit=False)
         self.assertEqual(result['withheld'], {})

@@ -8,6 +8,7 @@ import time
 from agent import paired_comparison as comparison
 from agent.paired_controller import validate_handoff
 from agent.paired_cutoff import supervise
+from agent.paired_evidence import count_gap_only
 from agent.paired_launch_controls import ScriptedClient
 from agent.paired_local_lease import Lease, retired
 from agent.paired_local_receiver import Receiver, ReceiverError
@@ -99,6 +100,8 @@ class _Control:
         key = secrets.token_hex(32)
         self.lease.meter.admit(key, kind)
         self.pending = key, kind
+        # Recording the intention can block. Recheck before releasing it to the receiver.
+        self.check()
         self.receiver.deliver(self.key, key, kind)
 
     def _complete(self, kind):
@@ -108,6 +111,7 @@ class _Control:
         self.pending = None
 
     def _permit(self, action):
+        self.check()
         return action == 'ordinary' or (action == 'protected' and not self.guarded)
 
     def wait(self, budget_ns):
@@ -146,7 +150,11 @@ def _result(entry, pins, expected, control, cutoff, samples):
                   imageDigest=expected['image_digest'],
                   codexSandbox='off' if entry['provider'] == 'codex' else 'n/a')
     status = {'deadline': 'timeout', 'lost': 'interrupted'}.get(cutoff['reason'], 'invalid')
-    ok = (cutoff['complete'] and counts['complete'] and control.patch is not None
+    # Keep a verified patch when only the receipt count differs. Never infer a
+    # closed connection or a completed request from matching identifiers.
+    gap = count_gap_only(counts['admitted'], control.transcript, counts['reasons'])
+    ok = (cutoff['complete'] and cutoff['revoked'] and cutoff['retired']
+          and (counts['complete'] or gap) and control.patch is not None
           and retired(control.lease.folder.parent, key)
           and counts['counts'] == dict(warmup=1, discovery=1, model=1, nested=1))
     # Preserve known IDs from failed attempts too. A different trial cannot claim them.
@@ -157,7 +165,8 @@ def _result(entry, pins, expected, control, cutoff, samples):
         patch_digest = hashlib.sha256(control.patch).hexdigest()
         record = dict(entry, status='completed', model=expected['model'], seconds=CONTROL_SECONDS,
                       casePins=deepcopy(pins), treatment='verified' if control.guarded else 'absent',
-                      isolated=True, retired=True, accountingComplete=True, fallback=False,
+                      isolated=True, revoked=True, retired=True, fallback=False,
+                      accountingComplete=counts['complete'], accountingReasons=counts['reasons'].copy(),
                       admitted=len(counts['admitted']), observed=len(control.transcript),
                       admittedIds=counts['admitted'].copy(), observedIds=control.transcript.copy(),
                       patchSha256=patch_digest)

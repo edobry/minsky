@@ -4,11 +4,12 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from agent import paired_comparison as comparison
-from agent import paired_evidence
+from agent import paired_evidence, paired_launch_batch as batch, paired_launch_cli as cli
 from agent.paired_launch_batch import exercise_round
 from agent.paired_launcher import fixture
 
@@ -107,3 +108,36 @@ class BatchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.exercise()
         self.assertFalse((self.root / 'order.json').exists())
+
+    def test_report_keeps_unknown_usage_out_of_the_comparable_total(self):
+        joined = dict(matched=['x', 'y', 'z'], withheld={'w': {'stock': 'interrupted'}},
+                      usageUnknown={'x': {'stock': 'request count mismatch',
+                                          'minsky': 'request count mismatch'},
+                                    'w': {'minsky': 'request count mismatch'}})
+        report = batch._report(self.plan, joined, jobs=7, admissions=28, unsupported=0,
+                               bad_timing={'y'})
+        self.assertEqual(report['matched'], 3)
+        self.assertEqual(report['withheld'], 1)
+        self.assertEqual(report['timingUsable'], 2)
+        self.assertIsNone(report['admissions'])
+        self.assertEqual(report['usage'], 'unknown')
+        self.assertEqual(report['usageComparable'], 2)
+        self.assertEqual(report['usageUnknown'], 1)
+
+    def test_single_report_keeps_both_counts_without_claiming_usage(self):
+        args = SimpleNamespace(case='F1', arm='minsky', client='gemini', tier=2)
+        record = dict(status='completed', admitted=4, observed=3, accountingComplete=False)
+        result = dict(observation=record, cutoff=dict(retired=True), timing=dict(timing_usable=True))
+        report = cli._report(args, result)
+        self.assertEqual(report['usage'], 'unknown')
+        self.assertEqual((report['admitted'], report['received']), (4, 3))
+        self.assertEqual(report['status'], 'completed')
+        self.assertFalse(report['scored'])
+
+    def test_exact_usage_keeps_the_existing_admission_count(self):
+        joined = dict(matched=['x'], withheld={})
+        report = batch._report(self.plan, joined, jobs=2, admissions=8, unsupported=0, bad_timing=set())
+        self.assertEqual(report['admissions'], 8)
+        self.assertEqual(report['usageComparable'], 1)
+        self.assertEqual(report['usageUnknown'], 0)
+        self.assertNotIn('usage', report)

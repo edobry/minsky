@@ -39,13 +39,20 @@ def _one(args, plan, pins):
             if row['modelCandidate'] == model and row['arm'] == args.arm and row['task'] == args.case)
     controls = fixture(plan, key, now_ns=time.monotonic_ns(), approve_synthetic=args.approve_synthetic)
     result = run_control(args.directory, plan, key, **pins, **controls)
+    return _report(args, result)
+
+
+def _report(args, result):
     record = result['observation']
     if record['status'] != 'completed' or not result['cutoff']['retired']:
         raise ValueError('incomplete control')
-    return dict(synthetic=True, launch=False, scored=False, case=args.case, arm=args.arm,
-                client=args.client, tier=args.tier, status=record['status'],
-                admitted=record['admitted'], received=record['observed'],
-                timingUsable=result['timing']['timing_usable'], retired=result['cutoff']['retired'])
+    report = dict(synthetic=True, launch=False, scored=False, case=args.case, arm=args.arm,
+                  client=args.client, tier=args.tier, status=record['status'],
+                  admitted=record['admitted'], received=record['observed'],
+                  timingUsable=result['timing']['timing_usable'], retired=result['cutoff']['retired'])
+    if record['accountingComplete'] is False:
+        report['usage'] = 'unknown'
+    return report
 
 
 def main(argv=None):

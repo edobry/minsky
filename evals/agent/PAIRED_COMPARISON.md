@@ -85,8 +85,9 @@ authenticate the collector or make a client self-report trustworthy.
    after independently confirming Minsky activation. Instructions alone are insufficient.
    Preserve the raw verification separately under operator control.
 2. Count each admitted generation, including descendants through teardown. The meter
-   and independent receiver supply positive integer counts `admitted` and `observed`
-   with matching unique `admittedIds` and `observedIds`. Use opaque SHA-256 values
+   and independent receiver supply counts `admitted` and `observed`. Each count must
+   match its own list of unique identifiers, `admittedIds` or `observedIds`.
+   For comparable usage the two lists must identify the same requests. Use opaque SHA-256 values
    derived from unique per-request identifiers, never prompt text or credentials.
    Counts describe admitted requests. Provider completion and billing remain separate.
    A request identifier claimed for different attempts by either source withholds
@@ -98,7 +99,15 @@ authenticate the collector or make a client self-report trustworthy.
    failed task remains comparable.
 
 The result gives matched pair identifiers and reasons for withheld arms. No half-pair
-can contribute an outcome. See `test_paired_evidence.py` for synthetic records.
+can contribute an outcome. If only one source has extra receipts and the supervisor
+verified cutoff and cleanup, keep the correctness verdict, including a miss. Record
+`revoked: true`, `accountingComplete: false` and the single `accountingReasons`
+entry `missing_receiver_id` or `unknown_receiver_id`. The join reports affected
+pairs and arms under `usageUnknown`. Exclude those pairs from usage and efficiency
+comparisons. Do not estimate the missing amount or substitute zero.
+
+An unresolved request, duplicate, crossed identity or missing record is a separate
+fault. Any of these still prevents credit. See `test_paired_evidence.py` for synthetic records.
 
 ## What remains before a real run
 

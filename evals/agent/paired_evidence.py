@@ -36,6 +36,20 @@ def _request_owners(observations):
     return conflicts
 
 
+def _request_ids(ids):
+    return (type(ids) is list and all(comparison.is_digest(i) for i in ids)
+            and len(set(ids)) == len(ids))
+
+
+def count_gap_only(admitted, observed, reasons):
+    """Only a strict subset explains unequal totals without also crossing identities."""
+    if not _request_ids(admitted) or not _request_ids(observed):
+        return False
+    sent, received = set(admitted), set(observed)
+    return ((received < sent and reasons == ['missing_receiver_id'])
+            or (sent < received and reasons == ['unknown_receiver_id']))
+
+
 def _observed(record, entry, pins, seconds, conflicts):
     if not isinstance(record, dict):
         return 'missing observation'
@@ -54,23 +68,28 @@ def _observed(record, entry, pins, seconds, conflicts):
         return 'casePins mismatch'
     if record.get('treatment') != ('verified' if entry['arm'] == 'minsky' else 'absent'):
         return 'treatment unverified'
-    for field, expected in (('isolated', True), ('retired', True), ('accountingComplete', True),
-                            ('fallback', False)):
+    for field, expected in (('isolated', True), ('retired', True), ('fallback', False)):
         if record.get(field) is not expected:
             return f'{field} unverified'
-    for field in ('admitted', 'observed'):
-        if type(record.get(field)) is not int or record[field] <= 0:
-            return f'{field} request count missing'
-    if record['admitted'] != record['observed']:
-        return 'admitted and observed request counts differ'
+    if record.get('revoked', True) is not True:
+        return 'revocation unverified'
     if record['blindId'] in conflicts:
         return 'request claimed by multiple attempts'
-    for field in ('admittedIds', 'observedIds'):
-        ids = record.get(field)
-        if (type(ids) is not list or len(ids) != record['admitted']
-                or not all(comparison.is_digest(i) for i in ids) or len(set(ids)) != len(ids)):
+    for field in ('admitted', 'observed'):
+        count, ids = record.get(field), record.get(field + 'Ids')
+        if type(count) is not int or count < 0 or (field == 'admitted' and count == 0):
+            return f'{field} request count missing'
+        if not _request_ids(ids) or len(ids) != count:
             return f'{field} invalid request identifiers'
-    if set(record['admittedIds']) != set(record['observedIds']):
+    admitted, observed = record['admittedIds'], record['observedIds']
+    if record['admitted'] != record['observed']:
+        if (record.get('revoked') is True and record.get('accountingComplete') is False
+                and count_gap_only(admitted, observed, record.get('accountingReasons'))):
+            return None
+        return 'unverified request count mismatch'
+    if record.get('accountingComplete') is not True or record.get('accountingReasons', []) != []:
+        return 'accountingComplete unverified'
+    if set(admitted) != set(observed):
         return 'mismatched request identifiers'
     return None
 
@@ -152,7 +171,7 @@ def reconcile(plan, expected_commitment, observations, handoffs, seals, receipt,
     comparison.require((observations.keys() | handoffs.keys() | seals.keys()) <= planned,
                        'unplanned evidence')
     conflicts = _request_owners(observations)
-    eligible, reasons = {}, {}
+    eligible, reasons, unknown = {}, {}, {}
     for entry in schedule:
         key = entry['blindId']
         record = observations.get(key)
@@ -163,9 +182,14 @@ def reconcile(plan, expected_commitment, observations, handoffs, seals, receipt,
             reasons.setdefault(entry['pair'], {})[entry['arm']] = problem
         else:
             eligible[key] = dict(status='completed')
+            if record['accountingComplete'] is False:
+                unknown.setdefault(entry['pair'], {})[entry['arm']] = 'request count mismatch'
 
     # Only rows already verified above may reach the existing join. Never infer a win from a
     # missing outcome or trust a resolved flag from an observation in place of a sealed verdict.
     complete, invalid = runner.join_pairs(schedule, eligible, seals, receipt['sealSha256'])
     comparison.require(set(invalid) == set(reasons), 'inconsistent independent join')
-    return dict(matched=sorted(complete), withheld=reasons)
+    joined = dict(matched=sorted(complete), withheld=reasons)
+    if unknown:
+        joined['usageUnknown'] = unknown
+    return joined

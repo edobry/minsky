@@ -3,6 +3,7 @@
 from copy import deepcopy
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import signal
 import tempfile
 import unittest
@@ -10,8 +11,9 @@ from unittest.mock import patch
 
 from agent import paired_comparison as comparison
 from agent.paired_launch_controls import ScriptedClient
-from agent.paired_launcher import fixture, run_control
-from agent.paired_local_lease import retired, recover
+from agent.paired_cutoff import supervise
+from agent.paired_launcher import _Control, _expected, _result, fixture, run_control
+from agent.paired_local_lease import Lease, retired, recover
 from agent.paired_meter import Meter
 
 
@@ -216,6 +218,60 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(result['observation']['status'], 'invalid')
         self.assertIsNone(result['handoff'])
 
+    def test_loss_while_journaling_holds_the_request_before_delivery(self):
+        # A durable intention can outlast the approval or the observed client route.
+        admit = Meter.admit
+        for arm, kind, flag, count in (('stock', 'model', 'allowed', 3),
+                                        ('minsky', 'nested', 'native_access', 4)):
+            with self.subTest(kind=kind):
+                key = self.select('gemini', arm)
+                controls = self.inputs(key)
+                route = controls['approval']['route'] if flag == 'allowed' else controls['observed']
+
+                def record_then_lose_access(meter, request_id, request_kind):
+                    admit(meter, request_id, request_kind)
+                    if request_kind == kind:
+                        route[flag] = False
+
+                with patch.object(Meter, 'admit', record_then_lose_access):
+                    result = self.launch(key, controls)
+                observation = result['observation']
+                self.assertIs(route[flag], False)
+                self.assertEqual(len(observation['admittedIds']), count)
+                self.assertEqual(observation['observedIds'], observation['admittedIds'][:-1])
+                self.assertEqual(result['accounting']['reasons'], ['missing_receiver_id', 'pending_completion'])
+                self.assertFalse(result['accounting']['complete'])
+                self.assertEqual(observation['status'], 'invalid')
+                self.assertIsNone(result['handoff'])
+                self.assertIsNone(result['patch'])
+                self.assertTrue(result['cutoff']['revoked'])
+                self.assertTrue(retired(self.root, key))
+
+    def test_lost_approval_before_edit_never_releases_an_edit(self):
+        controls = self.inputs(self.key)
+        wait = ScriptedClient.wait
+        requested, released = [], []
+
+        def lose_approval(client, budget_ns, admit, complete, decide):
+            def revoked(action):
+                requested.append(action)
+                controls['approval']['route']['allowed'] = False
+                allowed = decide(action)
+                if allowed:
+                    released.append(action)
+                return allowed
+            return wait(client, budget_ns, admit, complete, revoked)
+
+        with patch.object(ScriptedClient, 'wait', lose_approval):
+            result = self.launch(controls=controls)
+        self.assertTrue(requested)
+        self.assertEqual(released, [])
+        self.assertTrue(result['accounting']['complete'])
+        self.assertTrue(result['cutoff']['revoked'])
+        self.assertTrue(retired(self.root, self.key))
+        self.assertEqual(result['observation']['status'], 'invalid')
+        self.assertIsNone(result['handoff'])
+
     def test_clock_regression_during_requests_stops_later_delivery(self):
         readings = iter((NOW, NOW + 100, NOW + 101, NOW + 100))
         result = self.launch(clock=lambda: next(readings, NOW + 102))
@@ -236,3 +292,54 @@ class LauncherTest(unittest.TestCase):
         result = self.launch(controls=data)
         self.assertEqual(result['observation']['status'], 'completed')
         self.assertEqual(result['timing']['reasons'], ['invalid_host_load'])
+
+    def result_with_receipts(self, change, *, pending=False, retire=True):
+        entry = next(e for e in self.plan['schedule'] if e['blindId'] == self.key)
+        pins = self.plan['cases'][entry['task']]
+        expected = _expected(entry, pins, self.digest)
+        received = []
+        receiver = SimpleNamespace(deliver=lambda _, rid, kind: received.append(rid),
+                                   close=lambda: change(received), exited=True)
+        with Lease(self.root, self.key) as lease:
+            control = _Control(self.key, lease, receiver, True, lambda: None)
+            for kind in ('warmup', 'discovery', 'model', 'nested'):
+                control._admit(kind)
+                if kind != 'nested' or not pending:
+                    control._complete(kind)
+            control.patch = b'control edit\n'
+            cutoff = supervise(trial_id=self.key, deadline_ns=NOW + HOUR, clock_ns=lambda: NOW,
+                               wait_event=lambda budget: 'completed', revoke=control.revoke,
+                               retire=control.retire if retire else lambda _: False)
+            result = _result(entry, pins, expected, control, cutoff, self.inputs(self.key)['samples'])
+            if not retire:
+                self.assertTrue(lease.retire())
+            return result
+
+    def test_short_receiver_list_preserves_patch_with_unknown_usage(self):
+        result = self.result_with_receipts(lambda ids: ids[:-1])
+        self.assertEqual(result['observation']['status'], 'completed')
+        self.assertIs(result['observation']['accountingComplete'], False)
+        self.assertTrue(result['observation']['revoked'])
+        self.assertEqual(result['observation']['accountingReasons'], ['missing_receiver_id'])
+        self.assertEqual(result['patch'], b'control edit\n')
+        self.assertEqual(result['handoff']['blindId'], self.key)
+        self.assertIsNone(result['tokenUsage'])
+
+    def test_extra_receipt_preserves_patch_without_claiming_exact_usage(self):
+        result = self.result_with_receipts(lambda ids: ids + ['f' * 64])
+        self.assertEqual(result['observation']['status'], 'completed')
+        self.assertEqual(result['observation']['accountingReasons'], ['unknown_receiver_id'])
+        self.assertEqual(result['observation']['observed'], 5)
+        self.assertFalse(result['accounting']['complete'])
+
+    def test_gap_does_not_override_unconfirmed_teardown(self):
+        result = self.result_with_receipts(lambda ids: ids[:-1], retire=False)
+        self.assertFalse(result['cutoff']['retired'])
+        self.assertIsNone(result['handoff'])
+        self.assertIsNone(result['patch'])
+
+    def test_gap_does_not_hide_a_pending_completion(self):
+        result = self.result_with_receipts(lambda ids: ids[:-1], pending=True)
+        self.assertIn('pending_completion', result['accounting']['reasons'])
+        self.assertIsNone(result['handoff'])
+        self.assertIsNone(result['patch'])

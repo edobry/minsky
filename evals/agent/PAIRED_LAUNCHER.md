@@ -52,6 +52,20 @@ synthetic miss. Neither command produces a benchmark score.
   It checks the patch, task and synthetic pins. The supervisor saves
   `evidence.json` before it joins either condition to a sealed result.
 
+## Reading the results
+
+If a completed attempt has a verified submission, cutoff and cleanup, a difference
+between its request counts alone preserves correctness. The one-attempt command
+keeps both counts and sets `usage` to `unknown`. The round reports `matched` for
+correctness, `usageComparable` for matched pairs with reconciled request counts,
+and `usageUnknown` for other matched pairs. A discrepancy on either arm removes
+that pair from usage comparisons only. The command reports aggregate `admissions`
+as null when counts disagree. Keep unknown usage out of cost comparisons.
+
+This exception requires a strict subset of verified identifiers from one source.
+It cannot resolve a pending acknowledgement, a mixed-up trial identity or an
+unconfirmed shutdown. See [the measurement rule](../../docs/architecture/adr-050-benchmark-correctness-and-usage.md).
+
 ## Limits
 
 The program has no provider or Docker transport. It never reads a real login,

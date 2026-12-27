@@ -113,7 +113,19 @@ def exercise_round(root, plan, controls, *, commitment, original_profiles, clock
     saved = _retain(root / 'evidence.json', expected)
     joined = evidence.reconcile(plan, commitment, observations, handoffs, seals, saved,
                                 original_profiles=original_profiles)
-    return dict(synthetic=True, launch=False, scored=False, jobs=len(jobs), admissions=admissions,
-                byClient=dict(Counter(e['provider'] for e in plan['schedule'])),
-                matched=len(joined['matched']), withheld=len(joined['withheld']), unsupported=unsupported,
-                timingUsable=len(set(joined['matched']) - bad_timing))
+    return _report(plan, joined, jobs=len(jobs), admissions=admissions, unsupported=unsupported,
+                   bad_timing=bad_timing)
+
+
+def _report(plan, joined, *, jobs, admissions, unsupported, bad_timing):
+    matched = set(joined['matched'])
+    unknown = set(joined.get('usageUnknown', {}))
+    report = dict(synthetic=True, launch=False, scored=False, jobs=jobs,
+                  admissions=None if unknown else admissions,
+                  byClient=dict(Counter(e['provider'] for e in plan['schedule'])),
+                  matched=len(matched), withheld=len(joined['withheld']), unsupported=unsupported,
+                  usageComparable=len(matched - unknown), usageUnknown=len(matched & unknown),
+                  timingUsable=len(matched - bad_timing))
+    if unknown:
+        report['usage'] = 'unknown'
+    return report
