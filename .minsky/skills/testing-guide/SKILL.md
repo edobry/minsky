@@ -114,8 +114,9 @@ In this order:
 3. The fixes don't break other categories
 4. No infinite loops (execution under 30 seconds)
 5. Verify the full suite before merge. Before joining a local queue, check which suites the PR workflow runs for this change.
-   - Run the affected tests and required local checks, including `bun run test:all`, lint, types and `bun run lint:tests`. Fix failures before pushing. Keep the normal hooks and honor explicit holds. During a hold, use any permitted time to check a reproduction or trace a caller.
-   - If CI covers the remaining suites, release duplicate reservations and push when permitted. Confirm each expected suite ran and passed on the current PR head. Investigate missing, skipped or stale results. Keep the merge blocked until checks and review pass.
+   - Run the affected tests and required local checks, including lint, types and `bun run lint:tests`. Fix failures before pushing. Keep the normal hooks and honor explicit holds. During a hold, use any permitted time to check a reproduction or trace a caller.
+   - The pre-push hook runs the same gate as `bun run test:all`. Use the standalone command to diagnose a failure or meet an explicit earlier checkpoint. If that change has already passed, let the hook run without adding another manual run.
+   - If CI covers the remaining suites, release duplicate reservations and push when permitted. Confirm each expected suite ran and passed on the current PR head. Investigate missing, skipped or stale results. Restore the job or run the uncovered tests separately on that commit and record the evidence. Wait for coverage, all required checks and approval on that head before merging.
    - Keep local runs for coverage CI omits, explicit local requirements, reproducing a failure on a particular platform or seed, and measuring local performance.
 
 For the full main list locally, use `MINSKY_PREPUSH_FULL_SUITE=1 bun scripts/run-tests-gated.ts`. Run `test:components`, `test:hooks`, `test:integration`, `test:reviewer` and other separate suites as applicable. Never use bare `bun test` or hand-type `bun test <directories>` for a broad run. The gated runner rejects an early exit without a `Ran N tests across M files` line even if the exit code is 0.
