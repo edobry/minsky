@@ -63,6 +63,7 @@ interface CodexWorker {
   cached: number;
   model: string | null;
   complete: boolean;
+  resumed: boolean;
 }
 
 function recordReferences(worker: CodexWorker, call: Record<string, unknown>) {
@@ -86,6 +87,7 @@ export function parseCodexWorker(lines: Iterable<string>): CodexWorker | null {
   const models = new Set<string>();
   let invalid = false;
   let active = false;
+  let started = false;
   let turn: string | undefined;
   let latestCharge = -Infinity;
   let finished = false;
@@ -106,6 +108,7 @@ export function parseCodexWorker(lines: Iterable<string>): CodexWorker | null {
         cached: 0,
         model: null,
         complete: false,
+        resumed: false,
       };
       continue;
     }
@@ -120,6 +123,9 @@ export function parseCodexWorker(lines: Iterable<string>): CodexWorker | null {
     if (item.type === "session_meta") invalid = true;
     if (item.type === "event_msg") {
       if (data.type === "task_started") {
+        worker.ended = null;
+        worker.resumed = started;
+        started = true;
         turn = typeof data.turn_id === "string" ? data.turn_id : undefined;
         active = true;
         finished = false;
@@ -179,7 +185,7 @@ export function parseCodexWorker(lines: Iterable<string>): CodexWorker | null {
   }
   if (!worker) return null;
   worker.model = models.size === 1 ? ([...models][0] ?? null) : null;
-  worker.complete = finished && !invalid && !!worker.model && worker.tokens > 0;
+  worker.complete = !worker.resumed && finished && !invalid && !!worker.model && worker.tokens > 0;
   return worker;
 }
 
@@ -189,15 +195,17 @@ export function parseCodexWorker(lines: Iterable<string>): CodexWorker | null {
 export function linkCodexWorkers(
   tasks: FeedbackTask[],
   parsed: (CodexWorker | null)[]
-): WorkerReading[] {
-  const readings: WorkerReading[] = [];
-  const seen = new Set<string>();
+): Map<string, WorkerReading[]> {
+  const byChild = new Map<string, WorkerReading[]>();
+  const competitors = new Map<Launch, Set<string>>();
+  const inferred = new Map<WorkerReading, Launch>();
   for (const worker of parsed) {
-    if (!worker || seen.has(worker.id)) continue;
-    seen.add(worker.id);
+    if (!worker || byChild.has(worker.id)) continue;
+    const readings: WorkerReading[] = [];
+    byChild.set(worker.id, readings);
     const matched = tasks.flatMap((t) =>
       t.workspaces
-        .filter((w) => worker.ids.has(w.id))
+        .filter((w) => worker.ids.has(w.id) && worker.started <= (t.through ?? Infinity))
         .map((w) => ({ taskId: t.taskId, launches: t.launches, ...w }))
     );
     const multiple = new Set(matched.map((m) => m.id)).size > 1;
@@ -213,38 +221,58 @@ export function linkCodexWorkers(
       // "worker" is also used for investigations. Without a dedicated
       // implementation dispatch and actual work, leave it unassigned.
       const generic = worker.role !== implementer;
-      if (generic) {
-        const pending = m.launches.filter(
-          (l) =>
-            l.workspace === m.id &&
-            l.started >= m.started &&
-            l.started <= worker.started &&
-            !l.parent &&
-            !l.agent &&
-            l.ended === null
-        );
-        const worked = [m.id, m.taskId].some(
-          (ref) => worker.resolvedWrites.has(ref) || worker.writes.has(ref)
-        );
-        if (pending.length !== 1 || !worked) continue;
+      const pending = m.launches.filter(
+        (l) =>
+          l.workspace === m.id &&
+          l.started >= m.started &&
+          l.started <= worker.started &&
+          !l.parent &&
+          !l.agent &&
+          l.ended === null
+      );
+      const worked = [m.id, m.taskId].some(
+        (ref) => worker.resolvedWrites.has(ref) || worker.writes.has(ref)
+      );
+      if (generic && (pending.length !== 1 || !worked)) continue;
+      const dispatch = pending.length === 1 ? pending[0] : undefined;
+      if (dispatch) {
+        const claims = competitors.get(dispatch) ?? new Set<string>();
+        claims.add(worker.id);
+        competitors.set(dispatch, claims);
       }
       const measured = worker.complete && !ambiguous;
-      readings.push({
+      const reading: WorkerReading = {
         taskId: m.taskId,
         source: "codex",
         ...(generic && { attribution: "dispatch-workspace" as const }),
         ...(!generic && executed && worker.tasks.size > 1 && { attribution: "execution" as const }),
         started: worker.started,
-        ended: worker.complete ? worker.ended : null,
+        ended: worker.complete || worker.resumed ? worker.ended : null,
         model: worker.model,
-        state: ambiguous ? "ambiguous" : measured ? "complete" : "incomplete",
+        state: ambiguous
+          ? "ambiguous"
+          : worker.resumed && worker.ended !== null
+            ? "resumed"
+            : measured
+              ? "complete"
+              : "incomplete",
         tokens: measured ? worker.tokens : null,
         cached: measured ? worker.cached : null,
         weighted: null,
-      });
+      };
+      readings.push(reading);
+      if (generic && dispatch) inferred.set(reading, dispatch);
     }
   }
-  return readings;
+  // A generic child is inferred from a dispatch. A competing child invalidates
+  // that inference in both scan orders, even across active and archived files.
+  for (const [reading, dispatch] of inferred) {
+    if (competitors.get(dispatch)?.size === 1) continue;
+    reading.state = "ambiguous";
+    reading.tokens = null;
+    reading.cached = null;
+  }
+  return byChild;
 }
 
 /** Direct attribution from the named invocation. Worker files may be resumed.

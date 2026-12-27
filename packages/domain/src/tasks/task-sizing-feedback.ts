@@ -56,7 +56,7 @@ export interface WorkerReading {
   started: number;
   ended?: number | null;
   model: string | null;
-  state: "complete" | "incomplete" | "ambiguous" | "missing";
+  state: "complete" | "incomplete" | "ambiguous" | "resumed" | "missing";
   tokens: number | null;
   cached: number | null;
   weighted: number | null;

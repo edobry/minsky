@@ -53,8 +53,13 @@ function charge(response: string, total = 100, id = thread) {
 }
 
 const ok = [header, start, scope, charge("one"), done];
+function linked(tasks: FeedbackTask[], workers: ReturnType<typeof parseCodexWorker>[]) {
+  // The adapter now receives a group per child to reconcile competing dispatches.
+  return [...linkCodexWorkers(tasks, workers).values()].flat();
+}
+
 function codex(lines: string[], tasks = [task]) {
-  return linkCodexWorkers(tasks, [parseCodexWorker(lines)]);
+  return linked(tasks, [parseCodexWorker(lines)]);
 }
 
 describe("Codex task usage", () => {
@@ -65,6 +70,19 @@ describe("Codex task usage", () => {
       Date.parse("2026-12-26T00:00:00Z")
     );
     expect(codex([...ok, start, charge("extra", 200), untimed])[0]?.ended).toBeNull();
+  });
+
+  test("a new Codex turn cannot finish or extend the original measurement", () => {
+    for (const previous of [ok, ok.slice(0, -1)]) {
+      const result = codex([...previous, start, charge("second", 200), done]);
+      expect(result).toHaveLength(1);
+      expect(result[0]).toMatchObject({
+        state: "resumed",
+        ended: time,
+        tokens: null,
+        cached: null,
+      });
+    }
   });
 
   test("pairs an actual child with its creator and the sole workspace in tool calls, counts a response once", () => {
@@ -80,7 +98,7 @@ describe("Codex task usage", () => {
       done,
     ];
     const parsed = parseCodexWorker(lines);
-    expect(linkCodexWorkers([task], [parsed, parsed])).toEqual([
+    expect(linked([task], [parsed, parsed])).toEqual([
       {
         taskId,
         source: "codex",
@@ -258,6 +276,20 @@ describe("Claude spawn evidence", () => {
       expect(readClaudeWorker(taskId, spawn, entries, metadata).tokens).toBeNull();
   });
 
+  test("a workspace read or arbitrary command cannot establish Claude implementation", () => {
+    for (const name of ["session_read_file", "session_get", "session_exec"]) {
+      for (const target of [{ sessionId: workspace }, { task: taskId }]) {
+        const read = sidechain("assistant", [
+          { type: "tool_use", name: `mcp__minsky__${name}`, input: { ...target, command: "pwd" } },
+        ]);
+        expect(readClaudeWorker(taskId, spawn, [prompt, read, handback], metadata)).toMatchObject({
+          state: "incomplete",
+          tokens: null,
+        });
+      }
+    }
+  });
+
   test("an independent stop receipt can confirm the last of several handbacks", () => {
     const another = handback.replace("reply", "reply-2");
     const entries = [...data, another];
@@ -315,6 +347,28 @@ describe("Codex workers with a recorded implementation dispatch", () => {
   );
   const read = (calls: string[], targets = [dispatched]) =>
     codex([native, start, ...calls, charge("one"), done], targets);
+  test("a single dispatch cannot supply two worker totals in either order", () => {
+    const first = parseCodexWorker([native, start, action, charge("first"), done]);
+    const second = parseCodexWorker([
+      native.replaceAll(thread, next),
+      start,
+      action,
+      charge("second", 100, next),
+      done,
+    ]);
+    for (const children of [
+      [first, second],
+      [second, first],
+    ]) {
+      const found = linked([dispatched], children);
+      expect(found.map((w) => [w.state, w.tokens])).toEqual([
+        ["ambiguous", null],
+        ["ambiguous", null],
+      ]);
+    }
+    expect(linked([dispatched], [first, first]).map((w) => w.tokens)).toEqual([100]);
+  });
+
   test("a generic worker needs a single matching dispatch and evidence of implementation", () => {
     expect(read([action])[0]).toMatchObject({
       taskId,

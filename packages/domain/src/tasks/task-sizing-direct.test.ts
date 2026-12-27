@@ -120,6 +120,32 @@ describe("response-level task measurements", () => {
     log.finish();
     expect(d.results()).toEqual([]);
   });
+  test("a mixed duplicate vetoes the attributed copy in both orders and across files", () => {
+    const shared = tool(`await tools.${callName}({task:"${taskId}",command:"check ${other}"})`);
+    const key = "shared-copy";
+    for (const order of [
+      [operation, shared],
+      [shared, operation],
+    ]) {
+      const codex = directCollector([task]);
+      const claudeFiles = directCollector([task]);
+      for (const action of order) {
+        const reader = codex.codex(owner, owner);
+        for (const row of [start, action, charge(key), finish]) reader.push(row);
+        reader.finish();
+        const child = claudeFiles.claude(owner);
+        const calls = [call({ task: taskId })];
+        if (action === shared) calls.push(call({ task: other }));
+        child.push(claude(key, calls));
+        child.finish();
+      }
+      expect(codex.results()).toEqual([]);
+      expect(codex.shared()).toEqual([{ taskId, at: now, source: "codex" }]);
+      expect(claudeFiles.results()).toEqual([]);
+      expect(claudeFiles.shared()).toEqual([{ taskId, at: now, source: "claude" }]);
+    }
+  });
+
   test("a partial child only supplies individually matched charges on the owning thread", () => {
     const d = directCollector([task]);
     const log = d.codex(owner, thread);

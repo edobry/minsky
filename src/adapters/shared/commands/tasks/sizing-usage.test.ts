@@ -12,6 +12,7 @@ const taskId = "mt#1";
 const role = "implementer";
 const claudeModel = "claude-sonnet-5-6";
 const codexModel = "gpt-6.3-astra";
+const customCall = "custom_tool_call";
 const commitTool = "mcp__minsky__session_commit";
 const agent = "a123456789affef95";
 const task: FeedbackTask = {
@@ -92,7 +93,7 @@ function addWorker(files: Map<string, string>) {
     [
       meta(owner),
       record("event_msg", { type: "task_started" }),
-      record("response_item", { type: "custom_tool_call", input: `${taskId} ${id}` }),
+      record("response_item", { type: customCall, input: `${taskId} ${id}` }),
       record("token_usage_record", {
         thread_id: child,
         response_id: "r1",
@@ -308,7 +309,7 @@ test("opt-in scans can follow a long-lived Codex creator to an older day or an a
     row("session_meta", { id: owner, source: "cli" }),
     row("event_msg", { type: "task_started", turn_id: turn }),
     row("response_item", {
-      type: "custom_tool_call",
+      type: customCall,
       name: "exec",
       input: `await tools.${commitTool}({task:"${taskId}"})`,
     }),
@@ -480,4 +481,40 @@ test("a PR author only locates addressed responses and never establishes a works
   for (const t of invalid) {
     expect((await collectWorkerReadings([t], roots, fs, true)).direct).toEqual([]);
   }
+});
+
+test("two active and archived workers claiming one dispatch stay unmeasured", async () => {
+  const { fs, files } = io();
+  addWorker(files);
+  const original = files.get(codexFile);
+  if (!original) throw new Error("Missing test rollout");
+  const one = original.replaceAll("implementer", "worker").replace(
+    JSON.stringify({ type: customCall, input: `${taskId} ${id}` }),
+    JSON.stringify({
+      type: customCall,
+      name: "exec",
+      input: `await tools.${commitTool}({sessionId:"${id}",task:"${taskId}"})`,
+    })
+  );
+  const secondId = "01000000-0000-7001-8800-000000000085";
+  const archived = "/archive";
+  const secondFile = file.replace(child, secondId);
+  files.set(codexFile, one);
+  files.set(`${archived}/${secondFile}`, one.replaceAll(child, secondId).replace("r1", "r2"));
+  const listing: WorkerFiles = {
+    ...fs,
+    list: async (path) =>
+      path === archived ? [{ name: secondFile, isDirectory: false }] : fs.list(path),
+  };
+  const dispatched = {
+    ...task,
+    launches: [{ workspace: id, started: start - 1, parent: null, agent: null, ended: null }],
+  };
+  const activeOnly = await collectWorkerReadings([dispatched], roots, listing);
+  expect(activeOnly.workers.map((r) => r.tokens)).toEqual([202]);
+  const both = await collectWorkerReadings([dispatched], { ...roots, archived }, listing);
+  expect(both.workers.map((r) => [r.state, r.tokens])).toEqual([
+    ["ambiguous", null],
+    ["ambiguous", null],
+  ]);
 });

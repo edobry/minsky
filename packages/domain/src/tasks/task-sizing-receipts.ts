@@ -187,17 +187,12 @@ export function completedSpawn(
       for (const id of [input.sessionId, input.session]) {
         if (id == null) continue;
         if (id !== launch.workspace) return null;
-        worked = true;
+        if (isWrite(name)) worked = true;
       }
       for (const task of [input.task, input.taskId]) {
         if (task == null) continue;
         if (task !== taskId) return null;
-        if (
-          /^mcp__minsky__session_(?:exec|commit|write_file|search_replace|edit_file|pr_create)$/.test(
-            name
-          )
-        )
-          worked = true;
+        if (isWrite(name)) worked = true;
       }
     }
   }

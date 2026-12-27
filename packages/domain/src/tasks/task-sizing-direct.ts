@@ -32,7 +32,7 @@ interface Binding {
   started: number;
 }
 type Save = (key: string, charge: DirectCharge) => void;
-type Assign = (targets: string[], time: number) => string | undefined;
+type Assign = (targets: string[], time: number, key: string) => string | undefined;
 
 function claudeReader(
   owner: string,
@@ -83,7 +83,7 @@ function claudeReader(
         },
       ]);
       for (const m of messages) {
-        const id = assign(targets.get(m.messageId) ?? [], m.timeMs);
+        const id = assign(targets.get(m.messageId) ?? [], m.timeMs, m.messageId);
         if (!id || !priceFor(m.model)) continue;
         const tokens = m.input + m.output + m.cacheWrite + m.cacheRead;
         save(m.messageId, {
@@ -191,7 +191,7 @@ function codexReader(owner: string, thread: string, assign: Assign, save: Save):
     },
     finish() {
       for (const { ids, key, at, model, tokens } of pending) {
-        const id = assign(ids, at);
+        const id = assign(ids, at, key);
         if (id)
           save(key, {
             source: "codex",
@@ -245,8 +245,13 @@ export function directCollector(tasks: FeedbackTask[]) {
   const shared: SharedActivity[] = [];
   const assign =
     (owner: string, source: DirectCharge["source"]): Assign =>
-    (refs, at) => {
-      if (!Number.isFinite(at)) return;
+    (refs, at, key) => {
+      // A shared copy of a native ID vetoes an earlier or later clean copy,
+      // including when the observations came from two different archives.
+      if (!Number.isFinite(at)) {
+        evidence.set(`${source}/${key}`, null);
+        return;
+      }
       const known = new Set<string>();
       let conflict = false;
       for (const ref of refs) {
@@ -255,6 +260,7 @@ export function directCollector(tasks: FeedbackTask[]) {
         else known.add(binding.taskId);
       }
       if (!conflict && known.size === 1) return [...known][0];
+      evidence.set(`${source}/${key}`, null);
       for (const taskId of known) shared.push({ taskId, at, source });
       return undefined;
     };

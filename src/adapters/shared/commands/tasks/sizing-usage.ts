@@ -141,8 +141,8 @@ async function codexWorkers(
   if (!owners.size) return [];
   // Filenames are in a local calendar. Include the preceding UTC day at a boundary.
   const floor = new Date(from - DAY).toISOString().slice(0, 10).replaceAll("-", "");
-  const workers: WorkerReading[] = [];
-  const seen = new Set<string>();
+  const workers = new Map<string, NonNullable<ReturnType<typeof parseCodexWorker>>>();
+  const candidates = new Map<string, ReceiptReader>();
   let count = 0;
   async function scan(path: string, prefix: string): Promise<void> {
     if (count > DEFAULT_LIST_CAP) return;
@@ -186,20 +186,20 @@ async function codexWorkers(
           !name.endsWith(`-${identity.id}.jsonl`)
         )
           continue;
-        if (seen.has(identity.id)) continue;
+        if (workers.has(identity.id)) continue;
         const lines = (await fs.read(sub, false)).split("\n");
         const worker = parseCodexWorker(lines);
         if (!worker || worker.id !== identity.id || worker.owner !== identity.owner) {
           issues.add(CODEX_GAP);
           continue;
         }
-        seen.add(worker.id);
-        const linked = linkCodexWorkers(tasks, [worker]);
-        workers.push(...linked);
-        if (direct && includePartial(tasks, linked)) {
+        workers.set(worker.id, worker);
+        if (direct) {
+          // Buffer numeric receipts only. Wait until both archives are scanned
+          // before deciding which children lack a complete measurement.
           const reader = direct.codex(worker.owner, worker.id);
           for (const line of lines) reader.push(line);
-          reader.finish();
+          candidates.set(worker.id, reader);
         }
       } catch {
         // intentional-swallow: these errors include private paths
@@ -221,7 +221,11 @@ async function codexWorkers(
       if ((error as { code?: string })?.code !== "ENOENT") issues.add(CODEX_GAP);
     }
   }
-  return workers;
+  const linked = linkCodexWorkers(tasks, [...workers.values()]);
+  for (const [id, reader] of candidates) {
+    if (includePartial(tasks, linked.get(id) ?? [])) reader.finish();
+  }
+  return [...linked.values()].flat();
 }
 
 /** Multi-task sidechains may have no invocation for any individual task.

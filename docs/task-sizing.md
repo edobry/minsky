@@ -155,7 +155,7 @@ the original prediction still faces the eventual outcome. A miss can reflect sco
 Claude readings need a matching parent and worker, a confirmed end and a readable
 transcript. When a launch has no task ID, the reader can recover the assignment from
 Minsky's workspace and spawn records. It checks the native agent file, parent tool ID,
-assignment, actual workspace operations and handback. The result carries `spawn`
+assignment, a write to that workspace and handback. A read or arbitrary shell command cannot qualify a child on its own. The result carries `spawn`
 attribution. A conflicting named task prevents this recovery. The reader deduplicates streaming message snapshots within
 the invocation window and applies the original reference rates. A missing first attempt
 cannot be replaced with a later successful one.
@@ -165,6 +165,9 @@ creator and reference the workspace and task in its own tool inputs. A matching 
 title, a prompt or a conversation that created several workspaces is insufficient.
 A generic Codex worker also needs a matching pending implementation launch and
 an implementation action. These cases carry `dispatch-workspace` attribution.
+If two children claim one launch across active and archived files, the inferred
+assignments stay ambiguous. A second turn makes a finished worker `resumed` and
+excludes its combined total from first-attempt measurements.
 The [usage reader](../packages/domain/src/tasks/task-sizing-usage.ts) checks the owning
 thread, distinct response IDs, a finished turn, one model and agreement with the cumulative
 token counter. This avoids [recounting inherited history](https://github.com/ccusage/ccusage/issues/897).
@@ -293,6 +296,7 @@ means the diagnostic was not run. Check `summary.issues` and `summary.truncated`
 - `withoutAnyUsage` counts tasks with neither measurement. Its `sharedOnly` subset
   has evidence of activity mixed with other or unresolved operations. See
   `sharedActivity` for the provider. No fraction of that response is allocated.
+  A shared copy also invalidates a matching individual response ID, in either order.
 
 Claude snapshots are matched by message ID, including individual actions of children
 that handled several tasks. The Codex reader checks active and archived files, including
