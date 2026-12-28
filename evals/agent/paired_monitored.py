@@ -24,7 +24,9 @@ RAM = HEADROOM + 8 * wire.GIB
 NS = 1_000_000_000
 UNBOUNDED = {"demand_covered", "engine_bounded", "auxiliary_bounded"}
 MONITOR = {"subject", "at_ns", "since_ns", "cadence_ns", "max_gap_ns", "continuous", "healthy",
-           "settled", "min_available", "min_disk", "pageouts", "recheck", "evidence", "recovery", "restored"}
+           "settled", "min_available", "min_disk", "max_pressure", "max_swapouts",
+           "max_guest_swap", "max_node_swap", "event_changes", "pageouts", "recheck",
+           "evidence", "recovery", "restored"}
 
 
 def subject(ownership, *, custody, journal, resources):
@@ -80,18 +82,63 @@ def _floors(phase, restore, growth, overhead):
     return continuous, continuous
 
 
-def _review(review, previous, current, since, until):
+def _interval(data, grant):
+    require(uint(data["max_pressure"]) == 1 and uint(data["max_swapouts"]) == grant.swapouts)
+    for key in ("max_guest_swap", "max_node_swap", "event_changes"):
+        require(uint(data[key]) == 0)
+
+
+def _review(data, grant, previous, last_at):
+    review, current = data["recheck"], uint(data["pageouts"])
     if current == previous:
         require(review is None)
         return
     require(current > previous and type(review) is dict)
-    require(review.keys() == {"prior", "current", "flat", "isolated", "steady", "owner",
-                              "start_ns", "end_ns", "evidence", "independent"})
+    require(review.keys() == {"prior", "current", "flat", "isolated", "steady", "owner", "subject",
+                              "start_ns", "end_ns", "evidence", "independent", "samples"})
+    require(review["subject"] == grant.subject)
     require(uint(review["prior"]) == previous and uint(review["current"]) == current)
-    require(since <= uint(review["start_ns"]) < uint(review["end_ns"]) <= until)
-    require(uint(review["flat"]) >= 3 and all(review[k] is True for k in ("owner", "isolated", "steady")))
+    require(all(review[k] is True for k in ("owner", "isolated", "steady")))
     require(all(wire._hex(review[k], 64) for k in ("evidence", "independent")))
     require(review["evidence"] != review["independent"])
+    origin, until = uint(data["since_ns"]), uint(data["at_ns"])
+    start, end = uint(review["start_ns"]), uint(review["end_ns"])
+    require(max(origin, last_at) <= start < end <= until)
+    rows = review["samples"]
+    require(type(rows) is list and len(rows) == uint(review["flat"]) == 3)
+    prior = compressed = None
+    for row in rows:
+        require(type(row) is dict and row.keys() == {"scheduled_ns", "at_ns", "pageouts", "swapouts",
+                                                    "pressure", "compressions"})
+        slot, at = uint(row["scheduled_ns"]), uint(row["at_ns"])
+        require(start <= slot <= at <= end and at < slot + 2 * NS)
+        require((slot - origin) % (2 * NS) == 0 and (prior is None or slot == prior + 2 * NS))
+        require(uint(row["pressure"]) == 1 and uint(row["swapouts"]) == grant.swapouts)
+        require(uint(row["pageouts"]) == current)
+        value = uint(row["compressions"])
+        require(compressed is None or value == compressed)
+        prior, compressed = slot, value
+    require(until - rows[-1]["at_ns"] < 5 * NS)
+
+
+def _authority(grant, phase, asset, proof, used):
+    clearance = proof["clearance"]
+    if phase not in wire.RECOVERY_PHASES:
+        require(clearance is None)
+        return grant.expires_ns
+    require(type(clearance) is dict and clearance.keys() == {"subject", "asset", "phase", "receipt", "expires_ns"})
+    require(clearance["subject"] == grant.subject and clearance["phase"] == phase)
+    require(wire._hex(asset, 64) and clearance["asset"] == asset)
+    receipt = clearance["receipt"]
+    require(wire._hex(receipt, 64) and receipt not in used | {grant.execution, grant.slot})
+    return uint(clearance["expires_ns"])
+
+
+def _cutoff(proof, expires):
+    end = min(proof["first_ns"] + 5 * NS, expires)
+    if proof["recheck"] is not None:
+        end = min(end, proof["recheck"]["samples"][-1]["at_ns"] + 5 * NS)
+    return end
 
 
 @dataclass(frozen=True)
@@ -105,10 +152,13 @@ class MonitoredObserver(obs.Observer):
     approval_type = Grant
     fields = obs.PROJECTION | {"monitor"}
 
-    def __init__(self, ownership, approval, *, custody, journal, resources, claim, **kwargs):
+    def __init__(self, ownership, approval, *, custody, journal, resources, claim, recover, **kwargs):
         super().__init__(ownership, approval, **kwargs)
         self._identity = dict(custody=custody, journal=journal, resources=resources)
         require(approval.subject == subject(ownership, **self._identity) and callable(claim))
+        require(callable(recover))
+        self._recover = recover
+        self._used = set()
         self._claim = claim
         self._claimed = False
         self._attempted = False
@@ -147,7 +197,8 @@ class MonitoredObserver(obs.Observer):
         require(uint(data["pageouts"]) == self._current)
         minimum = uint(data["min_available"]), uint(data["min_disk"])
         require(RAM < minimum[0] <= self._last_min[0] and floor <= minimum[1] <= self._last_min[1])
-        _review(data["recheck"], self._previous, self._current, max(start, self._last_at), at)
+        _interval(data, self.approval)
+        _review(data, self.approval, self._previous, self._last_at)
         return minimum
 
     def _project(self, phase, first, last, size):
@@ -171,7 +222,9 @@ class MonitoredObserver(obs.Observer):
     def __call__(self, phase, start, deadline):
         grant = self.approval
         require(subject(self.ownership, **self._identity) == grant.subject)
-        deadline = min(deadline, grant.expires_ns)
+        recovery = phase in wire.RECOVERY_PHASES
+        if not recovery:
+            deadline = min(deadline, grant.expires_ns)
         obs.remaining(deadline)
         if phase == "preflight":
             require(not self._attempted)
@@ -183,7 +236,15 @@ class MonitoredObserver(obs.Observer):
         self._current = None
         result = super().__call__(phase, start, deadline)
         require(phase != "preflight" or self._current == grant.pageouts)
-        require(time.monotonic_ns() < min(grant.expires_ns, self._proof["first_ns"] + 5 * NS))
+        limit = _cutoff(self._proof, deadline)
+        obs.remaining(limit)
+        self._proof["clearance"] = None
+        if recovery:
+            self._proof["clearance"] = deepcopy(self._recover(grant, phase, result.asset, limit))
+        expires = _authority(grant, phase, result.asset, self._proof, self._used)
+        obs.remaining(min(limit, expires))
+        if recovery:
+            self._used.add(self._proof["clearance"]["receipt"])
         self._previous = self._current
         self._last_at = self._proof["at_ns"]
         return Measurement(result, self._proof)
@@ -220,22 +281,26 @@ class MonitoredParent(parent.Parent):
 class MonitoredGate(wire.Gate):
     """Explicit driver injection only. A strict peer cannot answer a measured challenge."""
 
-    def __init__(self, fd, *, ticket, **kwargs):
+    def __init__(self, fd, *, grant, verify_recovery, **kwargs):
         super().__init__(fd, **kwargs)
-        if not wire._hex(ticket, 64) or self._binding["task"] != "F1":
+        if type(grant) is not Grant or not callable(verify_recovery) or self._binding["task"] != "F1":
             self.close()
             raise wire.Refused("invalid")
-        self._binding.update(mode=MODE, ticket=ticket)
+        self._grant = grant
+        self._verify = verify_recovery
+        self._used = set()
+        self._minimum = (wire.MAX_INTEGER, wire.MAX_INTEGER)
+        self._binding.update(mode=MODE, ticket=ticket(grant))
         self._last_at = 0
         self._since = None
-        self._previous = None
+        self._previous = grant.pageouts
         self._proof = None
 
     def _timeout(self, requested):
         # Gate.consume rechecks after the final inventory read, right at launch.
         remaining = super()._timeout(requested)
         if self._proof is not None:
-            end = min(self._proof["first_ns"] + 5 * NS, self._proof["expires_ns"])
+            end = self._end
             now = self._now()
             if not self._proof["at_ns"] <= now < end:
                 raise wire.Refused("stale")
@@ -255,28 +320,46 @@ class MonitoredGate(wire.Gate):
             return readings
         proof = reply["monitor"]
         try:
-            require(type(proof) is dict and proof.keys() == MONITOR | {"first_ns", "expires_ns"})
+            require(type(proof) is dict and proof.keys() == MONITOR | {"first_ns", "expires_ns", "clearance"})
+            grant = self._grant
+            require(proof["subject"] == grant.subject and uint(proof["expires_ns"]) == grant.expires_ns)
+            require(readings["swapouts"] == grant.swapouts and readings["growth_bytes"] == grant.growth_bytes)
+            require(readings["overhead_bytes"] == grant.overhead_bytes)
+            _interval(proof, grant)
             phase = request["phase"]
             floor, entry = _floors(phase, readings["restore_bytes"], readings["growth_bytes"],
                                    readings["overhead_bytes"])
             require(readings["production_headroom_bytes"] == HEADROOM and readings["docker_free_bytes"] >= entry)
             require(readings["pageouts"] == uint(proof["pageouts"]))
-            require(uint(proof["min_available"]) > RAM and uint(proof["min_disk"]) >= floor)
+            require(RAM < uint(proof["min_available"]) <= self._minimum[0])
+            require(floor <= uint(proof["min_disk"]) <= self._minimum[1])
             require(all(proof[k] is True for k in ("continuous", "settled", "healthy")))
             require(proof["recovery"] is (phase in wire.RECOVERY_PHASES))
-            require(phase != "handback" or uint(proof["restored"]) >= 3)
+            count = uint(proof["restored"])
+            require(count >= 3 if phase == "handback" else count == 0)
             start, at = uint(proof["since_ns"]), uint(proof["at_ns"])
             require(uint(proof["cadence_ns"]) == 2 * NS and uint(proof["max_gap_ns"]) < 5 * NS)
             require(wire._hex(proof["evidence"], 64) and wire._hex(proof["subject"], 64))
             if self._since is None:
-                self._since = start, proof["subject"]
-                self._previous = readings["pageouts"]
-            require((start, proof["subject"]) == self._since)
+                require(phase == "preflight" and 0 < start <= request["requested_ns"])
+                require(readings["pageouts"] == grant.pageouts)
+                self._since = start
+            require(start == self._since)
             first = uint(proof["first_ns"])
             require(max(start, self._last_at) <= first <= at <= self._now())
-            require(self._now() < min(uint(proof["expires_ns"]), first + 5 * NS))
-            _review(proof["recheck"], self._previous, readings["pageouts"], max(start, self._last_at), at)
-        except ValueError:
+            _review(proof, grant, self._previous, self._last_at)
+            expires = _authority(grant, phase, request["asset"], proof, self._used)
+            self._end = _cutoff(proof, min(expires, request["requested_ns"] + wire.WINDOW_NS))
+            require(self._now() < self._end)
+            if phase in wire.RECOVERY_PHASES:
+                clearance = deepcopy(proof["clearance"])
+                require(self._verify(grant, clearance, self._end) is True)
+                require(image._encoded(clearance) == image._encoded(proof["clearance"]))
+                require(self._now() < self._end)
+                self._used.add(clearance["receipt"])
+            self._minimum = proof["min_available"], proof["min_disk"]
+        except Exception:
+            # A missing or unavailable independent issuer cannot authorize recovery.
             raise wire.Refused("denied") from None
         self._proof = deepcopy(proof)
         return readings

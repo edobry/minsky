@@ -145,10 +145,11 @@ must independently verify all of the following.
   A new process must refuse a previously consumed grant. Never derive a
   receipt from a decision to prepare, a supplied digest or the study data.
 - Use `MonitoredObserver` with those same independent identities and
-  `MonitoredParent` on the trusted side. Inject `MonitoredGate` with
-  `ticket(grant)` through the exercise's supervisor dependency. A mismatched
-  peer refuses the challenge. The ticket correlates evidence. It cannot
-  authorize a run.
+  `MonitoredParent` on the trusted side. Inject `MonitoredGate` with the
+  same nonsecret `grant` through the exercise's supervisor dependency.
+  Both peers derive the ticket independently. The driver checks the exact
+  subject, original expiry, paging counters and margins even when the
+  challenge echo matches. The ticket alone cannot authorize a run.
 
 ### Readings and recovery
 
@@ -162,6 +163,14 @@ all nanosecond fields. Sample every two seconds from a fixed start. Reject
 a gap or age of five seconds, a failed reading, a lost witness or a reset
 of the series. Keep full production, audit, contingency and one grader
 allowance with no resident-memory credit.
+
+The reader records the worst values since the fixed `since_ns` in each
+projection. `max_pressure` must be 1 and `max_swapouts` must equal the
+grant baseline. `max_guest_swap` and `max_node_swap` must both be zero.
+`event_changes` counts changes across all production memory event counters
+since the start, including resets, and must be zero. Discontinuity of
+the source, loss of the evidence or an unobserved interval invalidates the
+series even if both later snapshots are healthy.
 
 | Check | Required margin |
 | --- | --- |
@@ -177,12 +186,29 @@ then grade five controls one at a time with the existing 8 GiB limit.
 A pageout increase pauses new work. The observer can report a transition
 only after three fresh flat samples over the retained interval and separate
 owner and Local Production receipts bound to the subject and counter change.
-Require stable pressure, swap, compression, responsiveness and service health.
+Retain the last three consecutive `samples` in the signed-off interval,
+including each `scheduled_ns` on the two-second grid from `since_ns`,
+the actual `at_ns` within that slot, `pageouts`, `swapouts`, `pressure`
+and `compressions`. A changed counter or pressure reading invalidates
+the triple. The last reading must still be under five seconds old at use.
+Require stable responsiveness and service health.
 Do not reset the original counters. Any missing evidence or other deterioration
 stops new work. An active transfer still needs observation through settlement.
 
-Only independent recovery authority permits cleanup. Hold both locks, verify
-the owned tag, image, layers, zero users and quiescence. Retire that tag once
+The monitor's recovery flag marks the phase only. For each cleanup or
+handback the observer calls the trusted owner’s
+`recover(grant, phase, asset, deadline_ns)` after the inventory checks.
+It must return independent clearance with the exact `subject`, `asset`,
+`phase`, a fresh 64-hex `receipt` and its own monotonic `expires_ns`.
+The driver's `verify_recovery(grant, clearance, deadline_ns)` must match
+that decision against the independent issuer, including a current host
+reservation. Both callbacks must enforce the supplied absolute deadline.
+This allows a separately authorized cleanup after execution expires
+without reviving work. Missing custody or a lost channel requires
+independent manual reconciliation.
+
+Hold both locks. Verify the owned tag, image, layers, zero users and
+quiescence. Retire that tag once
 without force or pruning. Verify three matching original inventories and
 independent post-cleanup health before releasing ownership. If the holder
 is lost, retain the external reservation for independent reconciliation.

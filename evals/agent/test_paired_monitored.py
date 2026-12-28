@@ -1,125 +1,30 @@
-"""Synthetic owner, journal and driver. No network, engine or account."""
-from copy import deepcopy
+"""Test the separate F1 supervisor with synthetic monitors and no external services."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import socket
 import time
 import unittest
 from unittest.mock import patch
 
-from agent import paired_host_budget as budget
-from agent import paired_image as image
-from agent import paired_observations as obs
+from agent import paired_monitored as mode
 from agent import paired_parent as parent
 from agent import paired_supervisor as wire
-from agent.paired_ownership import Ownership
-from agent import paired_monitored as mode
+from agent.paired_monitored_fixture import Clock, Fixture, ENTRY, NS, RAM, USED
 
-
-RESTORE = 24_536_302_080
-ENTRY = 79_753_908_736
-RAM = 24_471_801_856
-NS = 1_000_000_000
-USED = "a" * 64
-
-
-class Fixture:
-    def __init__(self):
-        self.run = parent.Binding("12345678-1234-1234-1234-123456789abc", "a" * 32,
-                                  "F1", "b" * 40, "c" * 40, "d" * 64, None, 28_195_860_810, False)
-        self.layers = tuple("sha256:" + format(i, "064x") for i in range(19))
-        self.before = ("engine", {"sha256:" + USED: (("prior",), (), "arm64", (), ())})
-        self.owner = Ownership(self.run, self.before, mode.PIN, self.layers)
-        self.identity = dict(custody="a" * 64, journal="b" * 64, resources="c" * 64)
-        self.grant = mode.Grant(purpose="execute-f1-controls", execution="e" * 64, slot="f" * 64,
-                                subject=mode.subject(self.owner, **self.identity),
-                                expires_ns=time.monotonic_ns() + 60 * NS,
-                                system="pg", minimum_end=100, node=USED, swapouts=11, pageouts=12)
-        self.paging = (1, 11, 12)
-        self.claims = set()
-        self.check = lambda sample: None
-        self.at = time.monotonic_ns() - NS
-        self.read_count = 0
-        tag = "mt5653-" + "1" * 16 + ":probe"
-        expected = ((tag,), (), "amd64", self.layers, ())
-        plan = [self.before, mode.PIN | dict(tag=tag), expected]
-        self.after = (self.before[0], self.before[1] | {mode.PIN["id"]: expected})
-        self.fields = dict(asset=image.digest(plan), overlap=self.run.overlap, id=mode.PIN["id"],
-                           tag=tag, retirementVerified=False)
-        self.plan = self.fields | dict(state="planned", plan=plan)
-        self.bound = dict(state="bound", task="F1", run=self.run.run, owner=self.run.owner,
-                          pins=self.run.pins, revision=dict(commit=self.run.commit, evalsTree=self.run.tree))
-        self.restore = RESTORE
-        self.mutate = lambda phase, response: None
-        self.recheck = None
-
-    def files(self, phase, deadline):
-        status = dict(system="pg", at=400, kept=100, safe=dict(end=100, since=2),
-                      unprotected=dict(bytes=0, since=2), warnings=[], problems=[], counts={})
-        report = dict(system="pg", at=400, broken=False, tests={"b": dict(ok=True, at=320)},
-                      backups=[dict(name="b", start=2, finish=315, end=100, restored=self.restore)])
-        fields = self.fields | dict(loaderExit=0, outputBytes=16)
-        log = [self.bound, self.plan, self.fields | dict(state="started"), fields | dict(state="exited"),
-               fields | dict(state="verified"), fields | dict(state="retirement_verified", retirementVerified=True)]
-        count = {"preflight": 0, "capacity": 1, "load": 2, "post_load": 4, "handback": 6}.get(phase, 5)
-        return status, report, deepcopy(log[:count])
-
-    def claim(self, grant, deadline):
-        if grant.execution in self.claims:
-            return False
-        self.claims.add(grant.execution)
-        return True
-
-    def read(self, phase, deadline):
-        self.read_count += 1
-        guest = dict(node=USED, available_kib=RAM // 1024 + 1, disk_bytes=ENTRY, cap_bytes=8 * wire.GIB,
-                     current_bytes=wire.GIB, anon_bytes=wire.GIB, swap_bytes=0, guest_swap_bytes=0,
-                     events=dict.fromkeys(budget.EVENT_FIELDS, 0))
-        checks = dict.fromkeys(obs.CHECKS, True)
-        checks.update(demand_covered=False, engine_bounded=False, auxiliary_bounded=False)
-        before = phase in ("preflight", "capacity", "load", "handback")
-        record = dict(at_ns=time.monotonic_ns(), phase=phase, binding=self.run, approval=self.grant,
-                      checks=checks, caps=obs.CAPS, held=obs.LOCKS, resources={}, guest=guest,
-                      inventory=deepcopy(self.before if before else self.after))
-        record["monitor"] = dict(subject=self.grant.subject, since_ns=self.at, at_ns=record["at_ns"],
-                                 cadence_ns=2 * NS, max_gap_ns=2 * NS, continuous=True, healthy=True,
-                                 min_available=RAM + 1, min_disk=50 * wire.GIB, settled=True,
-                                 pageouts=self.paging[2], recheck=deepcopy(self.recheck), evidence=USED,
-                                 recovery=phase in wire.RECOVERY_PHASES,
-                                 restored=3 if phase == "handback" else 0)
-        self.check(record)
-        return record
-
-    def connect(self):
-        reader = mode.MonitoredObserver(self.owner, self.grant, **self.identity, read=self.read, files=self.files,
-                                        paging=lambda deadline: self.paging, clock_ms=lambda: 500, claim=self.claim)
-        self.supervisor = mode.MonitoredParent(reader)
-        self.driver = self.gate()
-        self.driver._exchange = self.exchange
-
-    def gate(self):
-        with patch.object(wire, "_private_socket"):
-            return mode.MonitoredGate(7, ticket=mode.ticket(self.grant),
-                                      **{k: getattr(self.run, k) for k in
-                                         ("run", "owner", "task", "pins", "commit", "tree")})
-
-    def exchange(self, req):
-        reply = self.supervisor.answer(req)
-        self.mutate(req["phase"], reply)
-        return reply
-
-    def step(self, phase):
-        if phase in wire.ASSET_PHASES:
-            self.driver.check(phase, asset=self.fields["asset"], overlap=self.run.overlap)
-            self.driver.consume(phase)
-        else:
-            self.driver.check(phase)
 
 class TestSeaborn(unittest.TestCase):
     def test_full_exercise_uses_two_snapshots_per_step_and_no_credit(self):
         f = Fixture()
-        f.connect()
+        f.install()
         phases = f.run.phases() + ("cleanup", "handback")
-        for phase in phases:
-            f.step(phase)
+        left, right = socket.socketpair()
+        with ThreadPoolExecutor(1) as worker, left, right:
+            with f.gate(left.detach()) as f.driver:
+                for phase in phases:
+                    decision = worker.submit(f.supervisor.serve_one, right)
+                    f.step(phase)
+                    decision.result(timeout=2)
+                    self.assertEqual(f.driver.events[-1]["status"], "accepted")
         self.assertEqual(phases.count("reference"), 2)
         self.assertEqual(phases.count("control_grade"), 5)
         self.assertEqual(f.read_count, len(phases) * 2)
@@ -129,6 +34,43 @@ class TestSeaborn(unittest.TestCase):
         for event in f.driver.events:
             self.assertEqual(event["mode"], mode.MODE)
             self.assertEqual(event["production_headroom_bytes"], RAM - 8 * wire.GIB)
+
+    def test_ticket_rejects_substituted_grant_fields_even_with_a_matching_echo(self):
+        for key, fields in (("monitor", dict(subject="0" * 64)),
+                            ("monitor", dict(expires_ns=time.monotonic_ns() + 120 * NS)),
+                            ("observation", dict(swapouts=42)), ("observation", dict(pageouts=13))):
+            f = Fixture()
+            f.connect()
+            f.mutate = lambda phase, reply: reply[key].update(fields)
+            with self.subTest(fields=fields), self.assertRaises(wire.Refused):
+                f.step("preflight")
+
+    def test_pageout_count_alone_cannot_replace_three_stable_samples(self):
+        f = Fixture()
+        f.connect()
+        f.step("preflight")
+        f.paging = (1, 11, 13)
+        start = time.monotonic_ns()
+        f.recheck = dict(prior=12, current=13, owner=True, isolated=True, flat=3, steady=True,
+                         start_ns=start, end_ns=start + 1, independent="5" * 64, evidence="4" * 64)
+        with self.assertRaises(wire.Refused):
+            f.step("capacity")
+
+    def test_recovery_needs_a_separate_decision_for_the_exact_phase_and_image(self):
+        f = Fixture()
+        f.recover = lambda *args: None
+        f.connect()
+        for phase in f.run.phases():
+            f.step(phase)
+        with self.assertRaises(wire.Refused):
+            f.step("cleanup")
+
+    def test_healthy_endpoints_do_not_replace_interval_evidence(self):
+        f = Fixture()
+        f.connect()
+        f.check = lambda row: row["monitor"].pop("max_guest_swap", None)
+        with self.assertRaises(wire.Refused):
+            f.step("preflight")
 
     def test_target_and_grant_cannot_drift(self):
         for change in (dict(task="F2"), dict(clients=True), dict(asset=USED), dict(overlap=1),
@@ -185,6 +127,9 @@ class TestSeaborn(unittest.TestCase):
                 ("monitor", dict(since_ns=True)), ("monitor", dict(min_disk=50 * wire.GIB - 1)),
                 ("monitor", dict(at_ns=time.monotonic_ns() - 5 * NS)),
                 ("monitor", dict(healthy=False)), ("monitor", dict(continuous=False)),
+                ("monitor", dict(max_pressure=2)), ("monitor", dict(max_swapouts=12)),
+                ("monitor", dict(max_guest_swap=4096)), ("monitor", dict(max_node_swap=4096)),
+                ("monitor", dict(event_changes=1)), ("monitor", dict(event_changes=False)),
                 ("monitor", dict(max_gap_ns=5 * NS)), ("monitor", dict(subject=USED)),
                 ("monitor", dict(cadence_ns=NS)), ("monitor", dict(evidence=""))):
                 with self.subTest(which=which, key=key, changes=changes), self.assertRaises(wire.Refused):
@@ -192,6 +137,20 @@ class TestSeaborn(unittest.TestCase):
                     f.connect()
                     f.check = lambda row: row[key].update(changes) if f.read_count == which else None
                     f.step("preflight")
+
+    def test_transient_violation_during_load_stops_a_healthy_post_load_snapshot(self):
+        for field in ("max_guest_swap", "max_node_swap", "max_pressure", "max_swapouts", "event_changes"):
+            with self.subTest(field=field):
+                f = Fixture()
+                f.connect()
+                for phase in ("preflight", "capacity", "load"):
+                    f.step(phase)
+                f.check = lambda row: row["monitor"].update({field: 17})
+                with self.assertRaises(wire.Refused):
+                    f.step("post_load")
+                f.check = lambda row: None
+                with self.assertRaises(wire.Refused):
+                    f.step("measure")
 
     def test_disk_refresh_and_no_unsettled_import(self):
         for phase, key, changes in (("load", "guest", dict(disk_bytes=ENTRY - 1)),
@@ -237,26 +196,78 @@ class TestSeaborn(unittest.TestCase):
 
     def test_only_independently_confirmed_pageout_can_resume(self):
         for invalid in (dict(prior=11), dict(current=14), dict(owner=False), dict(isolated=False),
-                        dict(flat=2), dict(evidence=""), dict(flat=True), dict(start_ns=0),
-                        dict(end_ns=0), dict(steady=False), dict(independent=""), {}):
+                        dict(flat=2), dict(evidence=""), dict(flat=True), dict(start_ns=0), dict(samples=[]),
+                        dict(end_ns=0), dict(steady=False), dict(independent=""), dict(subject=USED), {}):
+            with self.subTest(invalid=invalid), patch.object(time, "monotonic_ns", Clock()) as clock:
+                f = Fixture()
+                f.connect()
+                f.step("preflight")
+                clock.transition(f)
+                f.recheck.update(invalid)
+                if invalid:
+                    with self.assertRaises(wire.Refused):
+                        f.step("capacity")
+                else:
+                    f.step("capacity")
+                    self.assertEqual(f.driver.events[-1]["pageout_review"], f.recheck)
+                    self.assertEqual(f.driver.events[0]["pageouts"], 12)
+                    f.recheck = None
+                    f.step("load")
+                    self.assertEqual(f.driver.events[-1]["pageouts"], 13)
+
+    def test_pageout_readings_cannot_be_bunched_repeated_or_stale(self):
+        for bad in ("pressure", "pageouts", "swapouts", "compressions", "scheduled_ns", "at_ns", "short", "stale"):
+            with self.subTest(bad=bad), patch.object(time, "monotonic_ns", Clock()) as clock:
+                f = Fixture()
+                f.connect()
+                f.step("preflight")
+                clock.transition(f)
+                rows = f.recheck["samples"]
+                if bad == "stale":
+                    clock.ns += 5 * NS
+                elif bad == "short":
+                    rows[-1]["at_ns"] = rows[1]["at_ns"] + 1
+                else:
+                    rows[1][bad] = rows[0][bad] if bad.endswith("_ns") else 77
+                with self.assertRaises(wire.Refused):
+                    f.step("capacity")
+
+    def test_bound_recovery_can_outlast_work_but_cannot_resume_it(self):
+        with patch.object(time, "monotonic_ns", Clock()) as clock:
             f = Fixture()
             f.connect()
-            f.step("preflight")
-            f.paging = (1, 11,13)
-            start = time.monotonic_ns()
-            f.recheck = dict(prior=12, current=13, owner=True, isolated=True, flat=3, steady=True,
-                             start_ns=start, end_ns=max(start + 1, time.monotonic_ns()),
-                             independent="5" * 64, evidence="4" * 64) | invalid
-            if invalid:
-                with self.subTest(invalid=invalid), self.assertRaises(wire.Refused):
-                    f.step("capacity")
-            else:
-                f.step("capacity")
-                self.assertEqual(f.driver.events[-1]["pageout_review"], f.recheck)
-                self.assertEqual(f.driver.events[0]["pageouts"], 12)
-                f.recheck = None
-                f.step("load")
-                self.assertEqual(f.driver.events[-1]["pageouts"], 13)
+            for phase in f.run.phases()[:4]:
+                f.step(phase)
+            clock.ns = f.grant.expires_ns
+            with self.assertRaises(wire.Refused):
+                f.step("measure")
+            f.step("cleanup")
+            f.step("handback")
+            self.assertTrue(f.supervisor.stopped)
+            with self.assertRaises(wire.Refused):
+                f.driver.ensure()
+
+    def test_missing_mismatched_or_expired_clearance_cannot_authorize_cleanup(self):
+        for bad in ("asset", "phase", "subject", "expires_ns", "receipt", "verify", "expired_at_use"):
+            with self.subTest(bad=bad):
+                f = Fixture()
+                f.connect()
+                for phase in f.run.phases():
+                    f.step(phase)
+                if bad == "verify":
+                    f.trusted = False
+                elif bad != "expired_at_use":
+                    value = 1 if bad == "expires_ns" else "handback" if bad == "phase" else "0" * 64
+                    f.mutate = lambda phase, reply: reply["monitor"]["clearance"].update({bad: value})
+                if bad == "expired_at_use":
+                    f.driver.check("cleanup", asset=f.fields["asset"], overlap=f.run.overlap)
+                    end = f.driver.events[-1]["monitor"]["clearance"]["expires_ns"]
+                    f.driver._clock = lambda: end
+                    with self.assertRaises(wire.Refused):
+                        f.driver.consume("cleanup")
+                else:
+                    with self.assertRaises(wire.Refused):
+                        f.step("cleanup")
 
     def test_reservation_does_not_reach_an_ordinary_endpoint(self):
         f = Fixture()
