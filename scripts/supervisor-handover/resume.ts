@@ -22,6 +22,7 @@ const binding = {
   holder: thread,
   // Null requires a direct appointment outside the ownership register.
   since: ref.nullable(),
+  directSince: time.optional(),
   step: ref,
 };
 const member = z.strictObject({ ...binding, suspended: z.boolean() });
@@ -29,6 +30,7 @@ const release = z.strictObject({ hold: ref, id: ref, by: thread, since: ref, at:
 const serviceRecipients = z.array(ref).min(1).optional();
 const serviceSend = z.strictObject({
   since: binding.since,
+  directSince: time.optional(),
   mode: z.enum(["notice", "combined"]),
   returned: z.strictObject({ target: thread, turn: proof }).optional(),
 });
@@ -58,6 +60,7 @@ const snapshot = z.strictObject({
   serviceRecipients,
 });
 const notice = z.strictObject({
+  directSince: time.optional(),
   hold: ref,
   release: ref,
   attempt: proof,
@@ -69,6 +72,7 @@ const previousContact = z.strictObject({
   attempt: proof,
   holder: thread,
   since: binding.since,
+  directSince: time.optional(),
   endedAt: time,
   outcome: z.enum(["delivered", "not-delivered"]),
   proof,
@@ -154,7 +158,24 @@ function current(owners: Register, area: string, holder: string, since: string |
 }
 
 type Previous = z.infer<typeof previousContact>;
-type Recipient = Pick<Member, "holder" | "since"> & { notice?: z.infer<typeof notice> };
+type Appointment = Pick<Member, "holder" | "since" | "directSince">;
+type Recipient = Appointment & { notice?: z.infer<typeof notice> };
+
+function sameAppointment(a: Appointment, b: Appointment) {
+  return a.holder === b.holder && a.since === b.since && a.directSince === b.directSince;
+}
+
+// Direct and registered appointments have different sources. For a service recipient
+// we must be able to order either one against sends and the end of the previous tenure.
+function startedAt(recipient: Appointment): number | undefined {
+  if (recipient.since === null) return recipient.directSince;
+  if (
+    recipient.directSince !== undefined ||
+    !z.string().datetime().safeParse(recipient.since).success
+  )
+    return undefined;
+  return Date.parse(recipient.since);
+}
 
 function matchesNotice(sent: Attempt, recipient: Recipient, issued: Release, checkedAt: number) {
   const message = recipient.notice;
@@ -164,6 +185,8 @@ function matchesNotice(sent: Attempt, recipient: Recipient, issued: Release, che
     message.hold === issued.hold &&
     message.release === issued.id &&
     service.since === recipient.since &&
+    service.directSince === recipient.directSince &&
+    message.directSince === recipient.directSince &&
     service.returned.target === recipient.holder &&
     service.returned.turn === message.turn &&
     sent.id === message.attempt &&
@@ -181,24 +204,24 @@ function closedContact(
   issued: Release,
   row: Observation
 ) {
+  const oldStart = startedAt(old);
+  const currentStart = startedAt(row);
   if (
+    oldStart === undefined ||
+    currentStart === undefined ||
     old.attempt !== sent.id ||
     old.holder !== sent.holder ||
-    (old.holder === row.holder && old.since === row.since) ||
-    (old.since !== null &&
-      (!z.string().datetime().safeParse(old.since).success || sent.at <= Date.parse(old.since))) ||
+    sameAppointment(old, row) ||
+    sent.at <= oldStart ||
     sent.at >= old.endedAt ||
-    old.endedAt > (row.since ? Date.parse(row.since) : row.checkedAt) ||
-    (sent.service && sent.service.since !== old.since)
+    old.endedAt > currentStart ||
+    (sent.service &&
+      (sent.service.since !== old.since || sent.service.directSince !== old.directSince))
   )
     return false;
   if (prior) {
-    const same = prior.holder === old.holder && prior.since === old.since;
-    if (
-      same
-        ? prior.endedAt !== old.endedAt
-        : sent.at <= prior.endedAt || (old.since && Date.parse(old.since) < prior.endedAt)
-    )
+    const same = sameAppointment(prior, old);
+    if (same ? prior.endedAt !== old.endedAt : sent.at <= prior.endedAt || oldStart < prior.endedAt)
       return false;
   }
   if (!sent.service) return !old.notice;
@@ -209,8 +232,7 @@ function closedContact(
 function currentContacts(entry: Member, row: Observation, issued: Release, all: Attempt[]) {
   const previous = row.previous ?? [];
   if (
-    row.holder !== entry.holder ||
-    row.since !== entry.since ||
+    !sameAppointment(row, entry) ||
     row.step !== entry.step ||
     row.release !== issued.id ||
     row.contacts.length !== all.length ||
@@ -219,7 +241,7 @@ function currentContacts(entry: Member, row: Observation, issued: Release, all: 
     return undefined;
 
   let last = issued.at;
-  let after = entry.since ? Math.max(last, Date.parse(entry.since)) : last;
+  let after = Math.max(last, startedAt(entry) ?? last);
   for (const [index, sent] of all.entries()) {
     if (sent.release !== issued.id || sent.at <= last || sent.id !== row.contacts[index])
       return undefined;
@@ -368,6 +390,7 @@ function reconcile(
       entry.holder === issued.by ||
       entries.length !== 1 ||
       members.some((other) => other.area !== area && other.holder === entry.holder) ||
+      (service.has(area) ? startedAt(entry) === undefined : entry.directSince !== undefined) ||
       !current(owners, area, entry.holder, entry.since)
     )
       return review;

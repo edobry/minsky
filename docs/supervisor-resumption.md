@@ -81,6 +81,17 @@ restrictions still in force. For a service-only message, explicitly state that
 it requests no work or reply. Leave a protected user pause untouched. If a
 notice would wake it, leave the gap visible until authorized contact is possible.
 
+For a direct appointment outside the register, keep `since` null. For a
+service release, verify its actual start in the appointment record and put the
+epoch milliseconds in `directSince` on the affected member of `parked` or
+`added`. Check the current appointment independently for the observation.
+Include that start in the outgoing message and in the attempt's `service`
+object. Read it back from the received message into `notice`. All four
+values must agree and the send must come after the start. If the start is
+unknown or ambiguous, keep the release open. Never guess from the first
+message or reuse a former appointment. Omit `directSince` for registered
+appointments and ordinary releases.
+
 1. Before sending, record the usual attempt with `service.since` copied from
    the intended appointment and `service.mode` set to `notice`. Use `combined`
    only when the same message also carries an independently authorized work
@@ -97,8 +108,9 @@ notice would wake it, leave the gap visible until authorized contact is possible
    as the item ID.
 
 For example, both documents can name `"serviceRecipients": ["lead"]` in the
-example below. For a holder still under a quota hold, the recorded attempt
-after the return would be
+example below. Add `"directSince": 1767225600000` to the parked member for
+this service example. For a holder still under a quota hold, the recorded
+attempt after the return would be
 
 ```json
 {
@@ -109,6 +121,7 @@ after the return would be
   "at": 1767225602000,
   "service": {
     "since": null,
+    "directSince": 1767225600000,
     "mode": "notice",
     "returned": { "target": "00000000-0000-4000-8000-000000000002", "turn": "turn-a" }
   }
@@ -122,6 +135,7 @@ Use this observation in place of the example's missed work
   "area": "lead",
   "holder": "00000000-0000-4000-8000-000000000002",
   "since": null,
+  "directSince": 1767225600000,
   "step": "verify",
   "release": "lab-release",
   "checkedAt": 1767225603000,
@@ -131,6 +145,7 @@ Use this observation in place of the example's missed work
   "state": "held",
   "otherHold": "weekly-limit",
   "notice": {
+    "directSince": 1767225600000,
     "hold": "lab-hold",
     "release": "lab-release",
     "attempt": "send-a",
@@ -165,10 +180,12 @@ after transferring the example above, the first entry would be
   "attempt": "send-a",
   "holder": "00000000-0000-4000-8000-000000000002",
   "since": null,
+  "directSince": 1767225600000,
   "endedAt": 1767225604000,
   "outcome": "delivered",
   "proof": "checked-handoff-and-delivery",
   "notice": {
+    "directSince": 1767225600000,
     "hold": "lab-hold",
     "release": "lab-release",
     "attempt": "send-a",
@@ -179,7 +196,8 @@ after transferring the example above, the first entry would be
 }
 ```
 
-Verify each former assignment's exact `holder`, `since` and end time, and
+Verify each former assignment's exact `holder`, `since`, `directSince` where
+applicable and end time. Its end must be at or before the next start. Always
 use a distinct `proof` of that transfer and the final contact outcome. Keep
 the original receipt on a delivered service send. Omit it for ordinary work
 and for confirmed non-delivery (`not-delivered`). A missing return alone proves

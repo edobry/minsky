@@ -388,6 +388,17 @@ describe("service restoration", () => {
     };
   }
 
+  // Direct service contacts need a dated appointment in both independently assembled records.
+  const direct = { directSince: 20 };
+  function datedDelivery(item: typeof lab | typeof coordinator, mode = "notice") {
+    const { attempt, read } = delivery(item, mode);
+    if (item.since !== null) return { attempt, read };
+    return {
+      attempt: { ...attempt, service: { ...attempt.service, ...direct } },
+      read: { ...read, ...direct, notice: { ...read.notice, ...direct } },
+    };
+  }
+
   const { attempt, read } = delivery(lab);
   const recorded = { ...serviceLedger, attempts: [attempt] };
   const observed = { ...held, ...read };
@@ -416,17 +427,23 @@ describe("service restoration", () => {
     const stopped = affected.slice(work.length);
     const holds = stopped.map((item, index) => ({
       ...seeing(item),
+      ...direct,
       state: "held",
       otherHold:
         index < 7 ? "queue" : index < 10 ? "quota-o" : index < 13 ? "quota-n" : "discretionary",
     }));
-    const combined = work.map((item) => delivery(item, "combined"));
-    const notices = stopped.map((item) => delivery(item));
+    const combined = work.map((item) => datedDelivery(item, "combined"));
+    const notices = stopped.map((item) => datedDelivery(item));
     const reconcile = (count: number) =>
       run(
         {
           ...ledger,
-          parked: all.slice(0, -1),
+          parked: all
+            .slice(0, -1)
+            .map((item) =>
+              item.since === null && roster.includes(item.area) ? { ...item, ...direct } : item
+            ),
+          added: [{ ...late, ...direct }],
           serviceRecipients: roster,
           attempts: [...combined, ...notices.slice(0, count)].map((d) => d.attempt),
         },
@@ -527,7 +544,7 @@ describe("service restoration", () => {
   });
 
   test("two separate areas cannot share the same observed message", () => {
-    const other = delivery(late);
+    const other = datedDelivery(late);
     const roster = [lab.area, late.area];
     const input = {
       ...snapshot,
@@ -538,7 +555,14 @@ describe("service restoration", () => {
         { ...lateWork, ...other.read, notice: { ...other.read.notice, item: read.notice.item } },
       ],
     };
-    const log = { ...recorded, serviceRecipients: roster, attempts: [attempt, other.attempt] };
+    const log = {
+      ...recorded,
+      added: [{ ...late, ...direct }],
+      serviceRecipients: roster,
+      attempts: [attempt, other.attempt],
+    };
+    const separate = [observed, coordinatorWork, { ...lateWork, ...other.read }];
+    expect(run(log, { ...input, observations: separate }).complete).toBe(true);
     expect(run(log, input).complete).toBe(false);
   });
 
@@ -648,6 +672,73 @@ describe("service restoration", () => {
       { notice: { ...read.notice, turn: "wrong" } },
     ])
       expect(check({ previous: [{ ...transfer, ...patch }] }).complete).toBe(false);
+  });
+
+  test("an undated direct appointment cannot reuse a former receipt after a return", () => {
+    // The same holder can leave and return without a send to the intervening holder.
+    const { attempt: first, read: firstRead } = delivery(late);
+    const roster = [late.area];
+    const log = { ...ledger, serviceRecipients: roster, attempts: [first] };
+    const row = { ...seeing(late), ...firstRead, state: "held", otherHold: "queue" };
+    const check = (current: object) =>
+      run(log, {
+        ...snapshot,
+        serviceRecipients: roster,
+        observations: [coordinatorWork, continued(lab), current],
+      });
+    expect(check(row).complete).toBe(false);
+  });
+
+  test("the returning direct holder must reconcile the former receipt and receive a new one", () => {
+    const roster = [late.area];
+    const old = delivery(late);
+    const first = { ...old.attempt, service: { ...old.attempt.service, directSince: 20 } };
+    const initial = { ...old.read.notice, directSince: 20 };
+    const current = { ...late, directSince: 125 };
+    const start = { ...seeing(late), directSince: 125, state: "held", otherHold: "queue" };
+    const log = { ...ledger, serviceRecipients: roster, added: [current] };
+    const input = (row: unknown) => ({
+      ...snapshot,
+      serviceRecipients: roster,
+      observations: [coordinatorWork, continued(lab), row],
+    });
+    const oldOnly = { ...start, notice: initial, contacts: [first.id] };
+    expect(run({ ...log, attempts: [first] }, input(oldOnly)).complete).toBe(false);
+    const previous = {
+      attempt: first.id,
+      holder: late.holder,
+      since: null,
+      directSince: 20,
+      endedAt: 120,
+      outcome: "delivered",
+      proof: "direct-transfer",
+      notice: initial,
+    };
+    const second = {
+      ...first,
+      id: "direct-again",
+      at: 130,
+      service: { ...first.service, directSince: 125 },
+    };
+    const notice = { ...initial, directSince: 125, attempt: second.id, item: "new-item", at: 135 };
+    const record = { ...log, attempts: [first, second] };
+    const row = { ...start, contacts: [first.id, second.id], previous: [previous], notice };
+    const ok = run(record, input(row));
+    expect(ok.complete).toBe(true);
+    expect(ok.rows).toContainEqual({ area: late.area, decision: "held", notice: "verified" });
+    for (const delta of [
+      { directSince: undefined },
+      { directSince: 20 },
+      { previous: undefined },
+      { previous: [{ ...previous, directSince: 125 }] },
+      { previous: [{ ...previous, endedAt: 126 }] },
+      { notice: { ...notice, directSince: 20 } },
+    ])
+      expect(run(record, input({ ...row, ...delta })).complete).toBe(false);
+    const early = { ...second, at: current.directSince };
+    expect(run({ ...log, attempts: [first, early] }, input(row)).complete).toBe(false);
+    const wrong = { ...second, service: { ...second.service, directSince: 20 } };
+    expect(run({ ...log, attempts: [first, wrong] }, input(row)).complete).toBe(false);
   });
 
   test("a new tenure for the same holder cannot reuse the former service send", () => {
