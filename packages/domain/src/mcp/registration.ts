@@ -430,6 +430,83 @@ function editSettings(
   return editJsonSettings(existing, rootKey, desired, overwrite);
 }
 
+interface PlannedRegistration {
+  generated: string;
+  filePath: string;
+  existing: string | undefined;
+  edit: SettingsEdit | undefined;
+  result: RegistrationResult;
+}
+
+async function planClientRegistration(
+  projectRoot: string,
+  mcpConfig: { transport: string; port?: number; host?: string },
+  client: string,
+  fileSystem: FsLike,
+  overwrite: boolean
+): Promise<PlannedRegistration> {
+  const registrar = getRegistrar(client);
+  const generated = registrar.generateConfig(mcpConfig.transport, mcpConfig.port, mcpConfig.host);
+  const filePath = registrar.configPath(projectRoot);
+  const result = (outcome: RegistrationOutcome, name: string, detail: string) => ({
+    outcome,
+    name,
+    filePath,
+    message: `MCP registration (${client}, ${filePath}): ${detail}`,
+  });
+
+  if (!(await fileSystem.exists(filePath))) {
+    return {
+      generated,
+      filePath,
+      existing: undefined,
+      edit: undefined,
+      result: result("added", MINSKY_ENTRY_NAME, `added the "${MINSKY_ENTRY_NAME}" entry.`),
+    };
+  }
+
+  const existing = await fileSystem.readFile(filePath, "utf-8");
+  let edit: SettingsEdit;
+  try {
+    edit = editSettings(registrar, existing, generated, overwrite);
+  } catch (error) {
+    if (!(error instanceof UnsafeSettingsError)) throw error;
+    throw new Error(
+      `Did not register Minsky with ${client}: ${filePath} cannot be edited safely because ` +
+        `${error.message}. The file was not changed. Add this to it by hand:\n\n${generated}`,
+      { cause: error }
+    );
+  }
+  return {
+    generated,
+    filePath,
+    existing,
+    edit,
+    result: result(edit.plan.outcome, edit.plan.name, edit.plan.detail),
+  };
+}
+
+/**
+ * Read-only registration decision. Setup uses this to skip daemon startup when
+ * the client config will keep a foreign `minsky` entry.
+ */
+export async function previewClientRegistration(
+  projectRoot: string,
+  mcpConfig: { transport: string; port?: number; host?: string },
+  client = "cursor",
+  fileSystem: FsLike = createRealFs(),
+  overwrite = false
+): Promise<RegistrationResult> {
+  const planned = await planClientRegistration(
+    projectRoot,
+    mcpConfig,
+    client,
+    fileSystem,
+    overwrite
+  );
+  return planned.result;
+}
+
 /**
  * Orchestrates registering Minsky as an MCP server with the given client.
  *
@@ -445,35 +522,19 @@ export async function registerWithClient(
   fileSystem: FsLike = createRealFs(),
   overwrite = false
 ): Promise<RegistrationResult> {
-  const registrar = getRegistrar(client);
-  const generated = registrar.generateConfig(mcpConfig.transport, mcpConfig.port, mcpConfig.host);
-  const filePath = registrar.configPath(projectRoot);
-  const result = (outcome: RegistrationOutcome, name: string, detail: string) => ({
-    outcome,
-    name,
-    filePath,
-    message: `MCP registration (${client}, ${filePath}): ${detail}`,
-  });
-
-  if (!(await fileSystem.exists(filePath))) {
-    await createFileIfNotExists(filePath, generated, false, fileSystem);
-    return result("added", MINSKY_ENTRY_NAME, `added the "${MINSKY_ENTRY_NAME}" entry.`);
+  const planned = await planClientRegistration(
+    projectRoot,
+    mcpConfig,
+    client,
+    fileSystem,
+    overwrite
+  );
+  if (planned.existing === undefined) {
+    await createFileIfNotExists(planned.filePath, planned.generated, false, fileSystem);
+    return planned.result;
   }
-
-  const existing = await fileSystem.readFile(filePath, "utf-8");
-  let edit: SettingsEdit;
-  try {
-    edit = editSettings(registrar, existing, generated, overwrite);
-  } catch (error) {
-    if (!(error instanceof UnsafeSettingsError)) throw error;
-    throw new Error(
-      `Did not register Minsky with ${client}: ${filePath} cannot be edited safely because ` +
-        `${error.message}. The file was not changed. Add this to it by hand:\n\n${generated}`,
-      { cause: error }
-    );
+  if (planned.edit?.text !== undefined && planned.edit.text !== planned.existing) {
+    await fileSystem.writeFile(planned.filePath, planned.edit.text);
   }
-  if (edit.text !== undefined && edit.text !== existing) {
-    await fileSystem.writeFile(filePath, edit.text);
-  }
-  return result(edit.plan.outcome, edit.plan.name, edit.plan.detail);
+  return planned.result;
 }

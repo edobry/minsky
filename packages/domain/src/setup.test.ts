@@ -710,6 +710,28 @@ describe("mt#4707 — ensuring the shared local daemon at setup time", () => {
     expect(result.localDaemon).toEqual({ kind: "already-running", url: DAEMON_URL });
   });
 
+  test("a foreign Cursor minsky entry left alone does not start the daemon", async () => {
+    const mockFs = makeMockFs();
+    const foreign = JSON.stringify({
+      mcpServers: { minsky: { url: "https://example.invalid/mcp" } },
+    });
+    await mockFs.writeFile(`${REPO_PATH}/.cursor/mcp.json`, foreign);
+    const { calls, dep } = recordingDaemonDep({ kind: "started", url: DAEMON_URL });
+
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "cursor" },
+      mockFs,
+      NO_DB_DEPS,
+      NO_PROVISION_DEPS,
+      dep
+    );
+
+    expect(result.registration.outcome).toBe("left-alone");
+    expect(calls).toEqual([]);
+    expect(result.localDaemon).toBeUndefined();
+    expect(mockFs.readFileSync(`${REPO_PATH}/.cursor/mcp.json`, "utf-8")).toBe(foreign);
+  });
+
   test("an unavailable daemon does not fail cursor setup — the shim is still written", async () => {
     const mockFs = makeMockFs();
     const result = await performSetup(

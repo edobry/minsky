@@ -14,7 +14,11 @@ import type { FsLike } from "./interfaces/fs-like";
 import { createRealFs } from "./interfaces/real-fs";
 import { createFileIfNotExists } from "./init/file-system";
 import { mergeProjectConfigYaml } from "./init/config-merge";
-import { registerWithClient, type RegistrationResult } from "./mcp/registration";
+import {
+  previewClientRegistration,
+  registerWithClient,
+  type RegistrationResult,
+} from "./mcp/registration";
 import {
   resolveExistingPostgresConnection,
   type ResolveExistingConnectionDeps,
@@ -218,6 +222,10 @@ export async function performSetup(
   // The remaining registrars spawn their own stdio server and must not gain a
   // daemon dependency as a side effect.
   //
+  // Also skipped when registration will leave a foreign `minsky` entry alone:
+  // that config will not talk to the daemon, so starting one would be unused
+  // and the later report would claim a shim that was never written.
+  //
   // The written config is CORRECT either way — this makes it live. So a daemon
   // that cannot be ensured is reported, not fatal; see the `unavailable`
   // branch below.
@@ -233,7 +241,16 @@ export async function performSetup(
     (client === "claude-code" || client === "cursor") &&
     setupDeps.ensureLocalDaemon !== undefined
   ) {
-    localDaemon = await setupDeps.ensureLocalDaemon(repoPath);
+    const planned = await previewClientRegistration(
+      repoPath,
+      { transport, port: mcpConfig.port, host: mcpConfig.host },
+      client,
+      fileSystem,
+      options.overwrite === true
+    );
+    if (planned.outcome !== "left-alone") {
+      localDaemon = await setupDeps.ensureLocalDaemon(repoPath);
+    }
   }
 
   // 4. Register with the MCP client — writes the harness config file (e.g. .cursor/mcp.json)
