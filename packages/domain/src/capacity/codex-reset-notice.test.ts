@@ -243,6 +243,14 @@ describe("changes between schedule checks", () => {
     },
     { name: noSavedCapture, initialPage: disputedPage, cached: disputedPage, unsaved: true },
     { name: "single copy", initialPage: [otherCopy], cached: [otherCopy] },
+    {
+      name: "a dated contradiction rejoins a fresh matching recheck",
+      initialPage: [{ ...otherCopy, ...rechecked(seen) }],
+      cached: [
+        { ...otherCopy, ...rechecked(seen) },
+        { ...original, ...rechecked(seen + 3 * MINUTE) },
+      ],
+    },
     { name: "only the contradiction", initialPage: disputedPage, cached: [otherCopy] },
     {
       name: "conflict before the first save",
@@ -302,6 +310,61 @@ describe("changes between schedule checks", () => {
       expect(events(recovery).at(-1)?.kind).toBe("restored");
     }
   );
+
+  test.each(["first", "last", "repeated"])(
+    "a resolved copy (%s) cannot discredit a newer matching recheck after restart",
+    (position) => {
+      const held = restart(evidenceOnly(agreed(original), disputedPage));
+      const recoveredAt = seen + 2 * MINUTE;
+      const restored = checkBoth(held, seen + MINUTE, recoveredAt);
+      const later = recoveredAt + MINUTE;
+      const matching = { ...original, ...rechecked(later) };
+      const items =
+        position === "first"
+          ? [otherCopy, matching]
+          : position === "last"
+            ? [matching, otherCopy]
+            : [...disputedPage, matching, otherCopy];
+
+      const mixed = restart(evidenceOnly(restored, items, later, recoveredAt));
+      const alone = restart(evidenceOnly(restored, matching, later, recoveredAt));
+
+      // An evidence-only read has no primary schedule to compare with the capture.
+      if (!alone.bulletin?.versions?.length) throw new Error("Missing reference capture");
+      expect(alone.bulletin.archive).toBe("unknown");
+      expect(mixed.bulletin?.archive).toBe(alone.bulletin.archive);
+      expect(mixed.bulletin?.versions).toEqual(alone.bulletin.versions);
+      expect(mixed.bulletin?.pageConflicts).toBeUndefined();
+      expect(events(mixed)).toEqual(events(restored));
+      expect(currentResetOffer(mixed, later)?.verifiedUntil).toBe(recoveredAt + CADENCE);
+      expect(checkBoth(mixed, later, later + MINUTE).bulletin?.withheld).toBeUndefined();
+    }
+  );
+
+  test("resolved copies cannot hide a new disagreement at the same instant", () => {
+    const held = restart(evidenceOnly(agreed(original), disputedPage));
+    const recoveredAt = seen + 2 * MINUTE;
+    const restored = checkBoth(held, seen + MINUTE, recoveredAt);
+    const later = recoveredAt + MINUTE;
+    const matching = { ...original, ...rechecked(later) };
+    const conflicting = { ...otherCopy, ...rechecked(later) };
+
+    for (const page of [
+      [otherCopy, matching, conflicting, original],
+      [conflicting, original, matching, otherCopy],
+    ]) {
+      const mixed = restart(evidenceOnly(restored, page, later, recoveredAt));
+
+      expect(mixed.bulletin?.withheld).toBe(first.id);
+      expect(mixed.bulletin?.pageConflicts).toHaveLength(2);
+      expect(currentResetOffer(mixed, later)?.verifiedUntil).toBeNull();
+      const tied = restart(checkBoth(mixed, later, later + MINUTE));
+      expect(tied.bulletin?.withheld).toBe(first.id);
+      const fresh = checkBoth(tied, later + 1, later + 2 * MINUTE);
+      expect(fresh.bulletin?.withheld).toBeUndefined();
+      expect(events(fresh).at(-1)?.kind).toBe("restored");
+    }
+  });
 
   test("a new undated contradiction still suspends an offer alongside resolved copies", () => {
     const held = restart(evidenceOnly(agreed(original), disputedPage));

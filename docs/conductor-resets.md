@@ -69,20 +69,22 @@ unsafe ownership or permissions. Failure remains visible without advancing the l
 successful source read. Publication, public confirmation and local recovery are separate
 times. A stale public response cannot prove that a reset took place.
 
-## What reaches the supervisor
+## How the coordinator receives reset updates
 
 While a dated announcement is open, the minute check also reads the
 [20 most recent public captures](https://resetbeacon.com/api/v1/evidence?limit=20).
 It reads this page even if the forecast is unchanged and the two schedules agree.
 The evidence request has its own due time and backoff. Its result cannot refresh a schedule.
 A different post in the forecast gives no opinion about the original. A different deadline
-for the same post is a conflict. The supervisor can still plan against the dated primary
-while account coverage and the right to accelerate remain open questions. An attributed
-withdrawal has its own notice with no competing deadline. Edits to a post follow the
-source version sequence, even when the earlier version reached us after the edit.
-A minute check that puts a schedule on hold alerts the supervisor immediately. It does
-not renew the older schedule. Losing the original while two clocks already disagree
-issues a separate warning and keeps both times. A stale edit sets the source order.
+for the same post is a conflict. The coordinator can use the dated announcement for
+planning. Account coverage and permission to accelerate require separate checks.
+An attributed withdrawal has its own notice with no competing deadline. Edits follow
+the source version sequence, even when the earlier version reached us after the edit.
+
+When a minute check puts a schedule on hold, the service records a warning without
+renewing the older schedule. A running reader can pick it up immediately. Losing
+the original while two clocks already disagree adds a separate warning and keeps
+both times. A stale edit sets the source order.
 It can take effect once if the source later verifies that exact version as unchanged.
 Each saved capture includes a SHA-256 fingerprint of its text with whitespace
 trimmed and runs of whitespace collapsed to a single space. A recheck can refresh
@@ -94,7 +96,7 @@ after a restart leaves that time unchanged. A different conflicting body or a ne
 dated contradiction advances the cutoff. Only a later check matching the saved
 text can verify that capture. A new version can supply new text.
 
-The watcher compares all copies of each post on a page before choosing a version.
+The watcher sets aside resolved copies, then compares the remaining copies of each post.
 If two copies disagree, it rejects the whole group for that post. A dispute about
 the current announcement suspends the offer even if no earlier capture survives.
 A dispute about a reply blocks that reply alone. A cached check at or before the
@@ -117,13 +119,15 @@ enters the history. If several fingerprints belong to the same post, the watcher
 drops an older one first so a busy post cannot displace the only evidence for a
 linked reply. A newer verification clears the pending dispute. The marker keeps
 up to 32 resolved fingerprints separately, shared by disputed pages and individual
-copies. A replay after restart cannot suspend the offer again or clear a newer hold.
+copies. The watcher drops these resolved observations before comparing rows, so an old
+contradiction on the same page cannot discredit a fresh matching recheck. A replay
+after restart cannot suspend the offer again or clear a newer hold.
 An unseen copy, a newly dated contradiction or an evicted fingerprint
 can trigger another hold. The marker stores hashes, never the text of a dispute.
 
 A check that says the body changed puts the old text in doubt. A replay of an older
-check cannot make it current. Both schedules must agree and a fresh
-matching capture must clear the hold before the supervisor hears that timing is restored.
+check cannot make it current. The service records a restoration only after both
+schedules agree and a fresh matching capture clears the hold.
 
 “By” and “before” are upper bounds. “At” states a time. The parser accepts a short
 follow-up sentence giving the time for an unambiguous next reset. It keeps a prior
@@ -137,7 +141,11 @@ association, reason, and times for publication, upstream capture when available 
 local detection. No raw post, account identifier or model request is needed.
 A delay before upstream publication can consume the entire warning period.
 
-From the existing local Conductor supervisor, keep one foreground reader while waiting.
+Only the active Conductor Coordinator handles these batches. Follow the supervisor
+register instructions in `/move-supervisors` to verify the `conductor` holder’s app,
+conversation ID and `since` before reading and again before acknowledging.
+After a transfer, leave pending items for the new holder. The implementation chat
+maintains the code. Keep one foreground reader in the active coordinator chat.
 
 ```sh
 bun --no-env-file scripts/codex-reset-delivery.ts --wait 300
@@ -146,8 +154,8 @@ bun --no-env-file scripts/codex-reset-delivery.ts --wait 300
 It subscribes before reading and checks once more at timeout. A pending batch returns
 immediately. With an active conversation, check for outstanding changes on entry and
 after any interruption with `bun --no-env-file scripts/codex-reset-delivery.ts --pending`.
-Run only one consumer. Inspect the source and reason, compare the private account
-readings, and record the pacing decision before acknowledging the batch.
+Inspect the source and reason, compare the private account readings and record the
+pacing decision or continued hold before acknowledging the batch.
 
 ```sh
 bun --no-env-file scripts/codex-reset-delivery.ts --received "$receipt" --execute
@@ -155,6 +163,7 @@ bun --no-env-file scripts/codex-reset-delivery.ts --received "$receipt" --execut
 
 Use the exact non-null batch reference from the handled output. The private
 `codex-reset-delivered.json` records the handled sequence and receipt time.
+The receipt alone cannot identify who acted or which decision they made.
 An acknowledgment cannot consume a newer event. A gap means older changes fell out
 of the retained history. Reconcile the current schedule and account before proceeding.
 A read error or a failed listener exits with an error. An empty batch means no new

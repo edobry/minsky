@@ -86,7 +86,7 @@ function latestCapture(a: Capture, b: Capture) {
   return a.recheckResult === "changed" || b.lastRecheckAt === null ? a : b;
 }
 
-function recent(input: Report, now: number) {
+function recent(input: Report, now: number, book: ResetBulletin) {
   const parsed = page.safeParse(input.kind === "ok" ? input.payload : null);
   if (!parsed.success) return null;
   const groups = new Map<string, Capture[]>();
@@ -100,6 +100,9 @@ function recent(input: Report, now: number) {
       continue;
     }
     const row = r.data;
+    // A resolved observation cannot discredit a newer verification beside it.
+    // Exclude it before comparing copies or selecting the most recent one.
+    if (resolved(book, row.sourceId, copyFingerprint(row))) continue;
     groups.set(row.sourceId, [...(groups.get(row.sourceId) ?? []), row]);
   }
   const rows: Capture[] = [];
@@ -319,7 +322,11 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost
       if (conflict) {
         // Keep the saved body and its evaluation status. A restart must not let a cached
         // verification at or before this conflict restore confidence in the saved text.
-        if (undated && !prior) {
+        if (!undated) {
+          // A dated contradiction can return beside a later match. Remember the
+          // exact observation so resolving it also survives a change of page.
+          notePageConflict(book, row.sourceId, [row], activePost, now);
+        } else if (!prior) {
           book.undatedConflicts = retainEvidence(
             [
               ...(book.undatedConflicts ?? []),
@@ -625,7 +632,7 @@ export function readBulletin(
     book.comparison !== "conflict"
   )
     book.otherDeadline = saved.otherDeadline;
-  const parsed = input?.kind === "ok" ? recent(input, now) : null;
+  const parsed = input?.kind === "ok" ? recent(input, now, book) : null;
   if (input) {
     book.feed =
       input.kind === "error" ? "unavailable" : !parsed || parsed.invalid ? "invalid" : "ok";
