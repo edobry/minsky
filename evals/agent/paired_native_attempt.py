@@ -19,6 +19,7 @@ from agent import paired_runner as runner
 from agent import paired_comparison as comparison
 from agent import paired_controller as controller
 from agent import paired_evidence as evidence
+from agent.paired_client_layout import NOT_TASK
 from agent.paired_gemini_identity import read_gemini_identity
 from agent.paired_launch_inputs import supervise_trial
 from agent.paired_native_identity import read_native_identity, SUPPORTED_PROVIDERS
@@ -30,6 +31,7 @@ from agent.paired_timing import assess_timing
 # paired_client_trusted.tree_listing and paired_client_tree.LIMIT.
 TREE_LIMIT = 128 << 20
 ARCHIVE_LIMIT = TREE_LIMIT + (8 << 20)
+SETUP_ROOTS = frozenset(name.casefold() for name in NOT_TASK)
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,13 @@ def _bound(exit_record, sandbox, staging, start, deadline):
             and type(receipt.retrieved_ns) is int and start <= receipt.retrieved_ns < deadline)
 
 
+def _task_path(name):
+    # The export omits protected setup roots in both arms. Silently dropping
+    # one here could leak the arm or turn a project file into a deletion.
+    if name.partition("/")[0].casefold() in SETUP_ROOTS:
+        raise ValueError("client setup collides with task content")
+
+
 def _workspace_files(raw):
     """Read a plain tar in memory. Never extract a client-supplied path."""
     tree, names = {}, set()
@@ -89,6 +98,7 @@ def _workspace_files(raw):
                 continue
             name = member.name.removeprefix("./")
             public.check_name(name)
+            _task_path(name)
             if name in names:
                 raise ValueError("duplicate archive entry")
             names.add(name)
@@ -113,7 +123,9 @@ def _candidate(raw, receipt, record, public_root, pins, case):
             or hashlib.sha256(raw).hexdigest() != receipt.archive_sha256):
         return None
     reviewed = runner.load_base_archive(record, public_root, {"baseArchiveSha256": pins["baseSha256"]})
-    base, _ = public.unpack(reviewed, ())
+    base, folders = public.unpack(reviewed, ())
+    for name in (*base, *folders):
+        _task_path(name)
     updated = _workspace_files(raw)
     rules = submission.Rules(**submission.rules_for(case["id"], (), ()))
     # Apply the same new-generated-file rule as paired_runner.real_submission.

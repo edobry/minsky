@@ -1,5 +1,6 @@
 """Retain exactly the owner's single pre-retirement transfer, using only invented archives."""
 from dataclasses import replace
+from unittest.mock import patch
 import hashlib
 
 from agent import paired_native_attempt as attempt
@@ -105,3 +106,34 @@ class RetrievalTests(NativeFixture):
             self.assertIsNone(result["handoff"])
             self.assertTrue(result["cutoff"]["retired"])
             self.submission.assert_not_called()
+
+    def test_reject_exported_client_setup_before_blind_grading(self):
+        for name in ("CLAUDE.md", "AGENTS.md", ".agents/skills/instruction.md",
+                     "node_modules/tool.js", ".minsky/file", ".codex/config", ".claude/config",
+                     "./agents.MD", "./.Agents/skill.md", "./NODE_MODULES/lib/index.js"):
+            with self.subTest(name=name):
+                self.select("codex", "minsky")
+                self.submission.reset_mock()
+                raw = archive(("edit.py", b"new"), (name, b"not task content"))
+                self.capture["archive"] = raw
+                self.exit = replace(self.exit, retrieval=replace(
+                    self.exit.retrieval, archive_bytes=len(raw), archive_sha256=hashlib.sha256(raw).hexdigest()))
+                result = self.run_one()
+                self.assertIsNone(result["patch"])
+                self.assertIsNone(result["handoff"])
+                self.assertTrue(result["cutoff"]["retired"])
+                self.submission.assert_not_called()
+
+    def test_allow_nested_project_files_that_share_a_setup_basename(self):
+        raw = archive(("docs/AGENTS.md", b"project notes"), ("src/.agents/file", b"task content"))
+        self.assertEqual(attempt._workspace_files(raw),
+                         {"docs/AGENTS.md": (False, b"project notes"), "src/.agents/file": (False, b"task content")})
+
+    def test_reserved_public_path_cannot_be_submitted_as_an_apparent_deletion(self):
+        self.select("codex", "stock")
+        base = archive(("edit.py", b"old"), ("AGENTS.md", b"original task file"), compressed=True)
+        with patch.object(attempt.runner, "load_base_archive", return_value=base):
+            outcome = self.run_one()
+        self.assertIsNone(outcome["patch"])
+        self.assertIsNone(outcome["handoff"])
+        self.submission.assert_not_called()

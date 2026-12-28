@@ -131,6 +131,11 @@ with independent evidence for that attempt. Never accept a patch from
 the client. After verified retirement, the trusted side checks the
 archive against the receipt and derives the patch from the public base.
 The archive limit is 136 MiB and its files may total up to 128 MiB.
+Exclude the verified client setup files at export in both arms.
+The reader rejects a setup directory or file at the root of either
+the public base or the export. This keeps setup files out of the
+blind patch and prevents accidental deletions. A project may use
+the same basenames below its own subdirectories.
 Keep the archive digest separate from the resulting patch digest.
 
 Keep the native events, policy and case pins, meter reconciliation,
