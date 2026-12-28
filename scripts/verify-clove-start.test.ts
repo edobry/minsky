@@ -43,6 +43,12 @@ describe("isolated Clove start verification", () => {
     expect(result(proof, 0)).toMatchObject({ status: "failed", failedCheck: edit });
   });
 
+  test("requires the same workspace to become usable after restoring the manifest", () => {
+    const retry = "manifest-retry";
+    const proof = checks.filter((check: string) => check !== retry);
+    expect(result(proof, 0)).toMatchObject({ status: "failed", failedCheck: retry });
+  });
+
   test("never repeats unexpected child output as evidence", () => {
     const unexpected = "private error";
     const failure = result([checks[0], unexpected], 1);

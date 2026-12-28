@@ -42,6 +42,8 @@ import { useMutation, useQuery, useQueryClient, useMutationState } from "@tansta
 import { ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { AnswerChoice, useAnswerChoices } from "../components/AnswerChoice";
+import { clearAskAnswerNote } from "../components/AskAnswerNote";
+import { TerminalAskNotice } from "../components/TerminalAskNotice";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { EntityRef } from "../components/EntityRef";
@@ -119,7 +121,7 @@ type Filters = {
 
 const INLINE_ACTION_KEY = "asks-inline-action";
 
-type ResolveVariables = { ask: AskItem; optionLetter: string };
+type ResolveVariables = { ask: AskItem; optionLetter: string; note?: string };
 type ActionVariables = ResolveVariables & { scope: string | null };
 
 function useInlineAskActions() {
@@ -151,11 +153,12 @@ function useInlineAskActions() {
 
   const resolveMutation = useMutation({
     mutationKey: [INLINE_ACTION_KEY, "resolve"],
-    mutationFn: ({ ask, optionLetter }: ActionVariables) =>
-      resolveAsk(ask.id, composeResolvePayload(ask, optionLetter, "inbox")),
+    mutationFn: ({ ask, optionLetter, note }: ActionVariables) =>
+      resolveAsk(ask.id, composeResolvePayload(ask, optionLetter, "inbox", note)),
     onSuccess: (_data, { ask }) => {
       // Only a sent answer is forgotten; a failed one keeps its choice (mt#5804).
       choices.clear(ask.id);
+      clearAskAnswerNote(ask.id);
       settle();
     },
     onError: onFailure,
@@ -335,7 +338,8 @@ function InlineActionBar({
       chosen={chosen}
       onChoose={(letter) => actions.choices.choose(ask, letter)}
       onCancel={() => actions.choices.clear(ask.id)}
-      onSend={(optionLetter) => actions.resolve({ ask, optionLetter })}
+      noteTarget={ask}
+      onSend={(optionLetter, note) => actions.resolve({ ask, optionLetter, note })}
       busy={pending}
       sending={acting?.optionLetter !== undefined && acting.optionLetter === chosen}
       layout={layout}
@@ -409,6 +413,15 @@ function AskExpandedBody({ ask }: { ask: AskItem }) {
             </li>
           ))}
         </ul>
+      )}
+      {ask.response?.note && (
+        <div
+          role="group"
+          aria-label="Recorded answer"
+          className="mt-3 min-w-0 [overflow-wrap:anywhere]"
+        >
+          <TerminalAskNotice ask={ask} />
+        </div>
       )}
     </div>
   );

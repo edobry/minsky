@@ -110,7 +110,7 @@ writeFileSync("${MARKER}", version);
   return { put, manifest };
 }
 
-export function verifyOutputs(dir: string) {
+export function verifyInstallation(dir: string) {
   const physical = realpathSync(dir);
   for (const [name, member] of Object.entries(members)) {
     const link = join(dir, "node_modules", name);
@@ -118,6 +118,12 @@ export function verifyOutputs(dir: string) {
   }
   const hook = lstatSync(join(dir, HOOK));
   ensure(hook.isFile() && (hook.mode & 0o111) !== 0);
+  const shared = JSON.parse(read(dir, join(members[SHARED], MANIFEST)));
+  ensure(read(dir, MARKER) === shared.version);
+}
+
+export function verifyOutputs(dir: string) {
+  verifyInstallation(dir);
   ensure(read(dir, OUTPUT) === `${read(dir, MARKER)}/${read(dir, INPUT)}`);
 }
 
@@ -269,16 +275,27 @@ export async function createProject(state: string) {
     },
     async stageManifest(dir: string) {
       const path = join(dir, MANIFEST);
-      const edit = read(dir, MANIFEST).replace(/^\{/, '{"description":"local change",');
-      ensure(edit !== read(dir, MANIFEST));
+      const original = read(dir, MANIFEST);
+      const edit = original.replace(/^\{/, '{"description":"local change",');
+      ensure(edit !== original);
       writeFileSync(path, edit);
       await git(dir, "add", "--", MANIFEST);
       ensure((await git(dir, "show", `:${MANIFEST}`)) === edit);
-      return async () => {
-        ensure(read(dir, MANIFEST) === edit && (await git(dir, "stash", "list")) === "");
-        // Keep the restored edit in the private origin so release can prove publication.
-        await commit(dir);
-        ensure((await git(dir, "show", `HEAD:${MANIFEST}`)) === edit);
+      return {
+        async restoreOriginal() {
+          ensure(read(dir, MANIFEST) === edit && (await git(dir, "stash", "list")) === "");
+          ensure((await git(dir, "show", `HEAD:${MANIFEST}`)) === original);
+          writeFileSync(path, original);
+          await git(dir, "add", "--", MANIFEST);
+          ensure((await git(dir, "status", "--porcelain")) === "");
+        },
+        async publishEdit() {
+          // Keep the exact restored bytes in the private origin for the publication proof.
+          ensure(read(dir, MANIFEST) === original && (await git(dir, "stash", "list")) === "");
+          writeFileSync(path, edit);
+          await commit(dir);
+          ensure((await git(dir, "show", `HEAD:${MANIFEST}`)) === edit);
+        },
       };
     },
     async userCommit(dir: string) {

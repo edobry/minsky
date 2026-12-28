@@ -644,7 +644,19 @@ export async function updateSessionImpl(
     // a failed pop is REPORTED via stashRestore + a CLI warning, not swallowed.
     const finalize = async (): Promise<SessionUpdateResult> => {
       let stashRestore: StashRestoreOutcome | undefined;
+      let verifiedBeforeRestore = false;
       if (didStash && !mergeInProgress) {
+        // Prove the merged install before local inputs can obscure it. Even a failed
+        // proof must give the worker its stash back.
+        if (managed && update && setup?.ready) {
+          try {
+            await managed.verify(workspaceIdentity(mergedHead));
+            verifiedBeforeRestore = true;
+          } catch {
+            // intentional-swallow: keep the interrupted claim and report setup failure below.
+            setup = { ...setup, ready: false, reason: "verification" };
+          }
+        }
         stashRestore = await restoreSessionStash(workdir, deps.gitService, stashSha);
         if (!stashRestore.restored) {
           const parked = (stashRestore.parkedFiles ?? []).map((f) => `     - ${f}`).join("\n");
@@ -685,7 +697,16 @@ export async function updateSessionImpl(
       if (managed && update && setup?.ready) {
         try {
           const identity = workspaceIdentity(mergedHead);
-          await managed.verify(identity);
+          try {
+            await managed.verify(identity);
+          } catch (error) {
+            // A restored manifest can block dispatch even though installation finished.
+            // Never release an interrupted merge, failed restore, or publication failure.
+            if (verifiedBeforeRestore && stashRestore?.restored) {
+              await update.finishUnready(identity.commit);
+            }
+            throw error;
+          }
           if (compile?.status !== "compiled" || compile.skippedSources?.length) {
             setup = { ...setup, ready: false, reason: "compile" };
           }
@@ -1108,7 +1129,8 @@ export async function updateSessionImpl(
               "matching-inputs"
           ) {
             await managed.verify(identity);
-            await update.complete(identity.commit);
+            if (update.wasReady) await update.complete(identity.commit);
+            else await update.finishUnready(identity.commit);
           }
         } catch {
           // intentional-swallow: preserve the original failure and leave the claim in place.

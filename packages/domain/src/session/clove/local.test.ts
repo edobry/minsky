@@ -11,6 +11,7 @@ import {
   confirmRevision,
   confirmUpdateTarget,
   firstCompletion,
+  NEEDS_VERIFICATION,
   readCompletion,
 } from "./completion";
 import { checkCompilerLink, checkInstallOutputs, privateBunEnvironment } from "./local-install";
@@ -120,6 +121,7 @@ describe("local Clove setup", () => {
       "{}",
       JSON.stringify({ id: ID, targetCommit: MAIN }),
       JSON.stringify({ ...receipt, state: "updating" }),
+      JSON.stringify({ ...receipt, state: NEEDS_VERIFICATION }),
       JSON.stringify({ ...receipt, backingId: "1:3" }),
       JSON.stringify({ ...receipt, revision: -1 }),
       JSON.stringify({ ...receipt, commit: "invalid" }),
@@ -133,7 +135,7 @@ describe("local Clove setup", () => {
     const owner = { id: ID, targetCommit: MAIN, generation: ID, backingId: "1:2" };
     const ready = firstCompletion(owner, { ...REQUEST, commit: MAIN });
     const input = { ...REQUEST, commit: "b".repeat(40) };
-    const target = async (change?: string) => {
+    const target = async (change?: string, retry = false) => {
       const git = async (verb: string, ...args: string[]) => {
         if (verb === "rev-parse") return change === "head" ? MAIN : input.commit;
         if (verb === "symbolic-ref") return `refs/heads/${change === "branch" ? "other" : NAME}\n`;
@@ -145,6 +147,7 @@ describe("local Clove setup", () => {
       };
       const raw = {
         ...ready,
+        ...(retry && { state: NEEDS_VERIFICATION }),
         ...(change === "record" && { branchName: "other" }),
         ...(change === "owner" && { backingId: "obsolete" }),
         ...(change === "active" && { state: "updating" }),
@@ -156,10 +159,17 @@ describe("local Clove setup", () => {
       await expect(target()).resolves.toEqual(ready);
     });
 
+    test("a finished update permits verification on the same volume but no dispatch", async () => {
+      const checkpoint = await target(undefined, true);
+      expect(checkpoint).toEqual({ ...ready, state: NEEDS_VERIFICATION });
+      expect(() => readCompletion(JSON.stringify(checkpoint), owner)).toThrow();
+    });
+
     test.each(["branch", "head", "fetch", "push", "record", "owner", "active"])(
       "refuses a changed %s without permitting a claim",
       async (change) => {
         await expect(target(change)).rejects.toThrow();
+        await expect(target(change, true)).rejects.toThrow();
       }
     );
   });

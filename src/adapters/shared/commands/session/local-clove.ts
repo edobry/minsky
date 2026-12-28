@@ -43,6 +43,22 @@ export function cloveFailure(error: unknown) {
   };
 }
 
+export function workerSetupFailure(
+  sessionId: string,
+  taskId: string,
+  reason: string,
+  setup?: WorkspaceSetup
+) {
+  return {
+    success: false as const,
+    taskId,
+    sessionId,
+    reason,
+    ...(setup && { setup }),
+    error: `Verify workspace ${sessionId} for ${taskId} before retrying (${reason}).`,
+  };
+}
+
 /** A retry has no start result and might not have opted in on this call. */
 export async function verifyWorkerSetup(
   id: string,

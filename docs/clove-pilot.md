@@ -39,6 +39,11 @@ skip those steps. Interrupted or failed preparation blocks dispatch and handoff
 even when the next call omits the flag. Keep the checkout and the record for
 inspection. Never remove the record to make the workspace appear ready.
 
+When preparing a project worker, both direct prompt generation and task
+dispatch check the copy again. If the check fails, neither returns a prompt.
+A synthetic assignment carries no project access and does not need this check.
+The same task, workspace and ownership checks still apply.
+
 ## What changes when main advances
 
 An ordinary source commit can reuse the same image. Minsky checks the install
@@ -60,8 +65,12 @@ go into the stash before Minsky verifies the installation. With `--no-stash`
 or `--force`, the install inputs must already match. Minsky checks them again
 after restoring local edits and on reuse. A source edit can remain in the
 working tree. A manifest or lockfile edit can invalidate readiness even when
-the commit has not changed. Preserve local work and inspect the setup, stash
-and owner before recovery. Never edit the completion record to force a retry.
+the commit has not changed. If the merged install was verified and the stash
+was restored, a failed recheck leaves the workspace unavailable for dispatch.
+Preserve the edit, restore the installed inputs and run `minsky session update`
+on the same workspace. Minsky checks the install again even when main has
+no new commits. An interrupted operation still needs an ownership and stash
+check before recovery. Never edit the completion record to force a retry.
 
 ## Check start, dispatch and update offline
 
@@ -77,7 +86,9 @@ The fixture uses local workspace packages and injected task services. It stops
 at the worker prompt. It checks the mounted device and both path spellings, a
 newer main, branch recovery, source and lockfile updates, a local commit and its
 hook, and release. A staged manifest edit must survive an update and prevent
-reuse. The fixture commits that edit to its private origin before release.
+reuse. The fixture keeps the edit, restores the original manifest and verifies
+that a second update allows reuse on the same volume. It then commits the
+saved edit to its private origin before release.
 Require exit zero and every JSON check marked `passed`.
 The printed directory retains the ordinary control, a detached base image and
 the evidence. A failure identifies the first unconfirmed step. Inspect the
@@ -180,14 +191,30 @@ verified owner can reattach a detached image. A changed disk device number after
 a reboot is allowed when the image and volume identities still match. Existing
 owners retain their original profile and executable when provisioning is off.
 
-A per-profile macOS file lock serializes allocation, remount and release. The
-lock file stays in place when a process exits. A separate `.mutating` record
+A per-profile macOS file lock protects allocation, setup, remount and release.
+A competing start does not queue. If the first lock attempt fails, the start
+stops at `profile-lock` before allocating a volume. After reservation, a lock
+failure can leave a copy for inspection. Check the returned workspace ID and
+its owner before retrying. A busy lock never authorizes a second checkout.
+
+The lock file stays in place when a process exits. A separate `.mutating` record
 survives an interrupted command. A legacy directory lock, incomplete write,
 reserved, attaching, releasing or quarantined owner needs inspection. Do not
 remove a lock, backing or record on age alone. Inspect the owner, generation,
 carrier, clone manifest, Clove pending removals and macOS disk attachments
-together. Keep any unexpected trash in place. The profile retains at most two
-generations and never evicts them automatically.
+together. Keep any unexpected trash in place.
+
+The pilot keeps at most two image generations per profile. This lets an older
+workspace finish while a new image serves workers with changed dependencies.
+Each generation can serve multiple workers. Neither is evicted automatically.
+If both slots are full and neither image matches, Minsky can use an ordinary
+checkout after verifying the target and confirming there is no reservation.
+
+Keep each managed base intact. Do not run `clove refresh` on it to make room.
+[Refresh replaces the base](https://github.com/pierre-borckmans/clove/blob/v0.1.67/docs/freshness.md)
+while leaving existing copies in place. Minsky still checks the original base
+before it can reattach or remove those copies. A merged PR alone cannot prove
+that every copy has been released.
 
 Recent workspace claims block removal even after merge. An older attachment from a
 shared HTTP server may remain unresolved if the process cannot be proved to have

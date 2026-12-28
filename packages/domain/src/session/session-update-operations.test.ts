@@ -136,7 +136,9 @@ describe("managed workspace dependency refresh", () => {
     const verifyTarget = mock(async () => {});
     const verify = mock(async () => {});
     const complete = mock(async (_commit: string) => {});
-    const begin = mock(async () => ({ installedCommit: before, complete }));
+    const finishUnready = mock(async (_commit: string) => {});
+    const claim = { installedCommit: before, wasReady: true, complete, finishUnready };
+    const begin = mock(async () => ({ ...claim }));
     const refresh = mock(async () => ({ checked: true, changed: true, installed: true }));
     const clove: NonNullable<UpdateSessionDependencies["clove"]> = {
       resume: async () => WORKDIR,
@@ -155,7 +157,7 @@ describe("managed workspace dependency refresh", () => {
       compileCheckout: async () => ({ status: "compiled" }),
       snapshotWorktree: async () => new Map(),
     };
-    return { deps, clove, merge, verifyTarget, verify, refresh, begin, complete };
+    return { deps, clove, merge, verifyTarget, verify, refresh, begin, complete, claim };
   }
 
   test("invalidates before the first mutation and republishes only after successful update", async () => {
@@ -214,11 +216,24 @@ describe("managed workspace dependency refresh", () => {
     expect(complete).toHaveBeenCalledWith(before);
   });
 
+  test("an interrupted retry cannot publish readiness through the untouched path", async () => {
+    const { deps, claim, complete, merge } = workspace();
+    claim.wasReady = false;
+    deps.gitService.hasUncommittedChanges = async () => {
+      throw new Error("status failed");
+    };
+
+    await expect(updateSessionImpl(params, deps)).rejects.toThrow("status failed");
+    expect(merge).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    expect(claim.finishUnready).toHaveBeenCalledWith(before);
+  });
+
   test("releases the failed claim after proving a manual commit preserved the install", async () => {
-    const { deps, clove, complete } = workspace();
+    const { deps, clove, complete, claim } = workspace();
     const installedCommit = "c".repeat(40);
     const compare = mock(async () => "matching-inputs");
-    clove.begin = async () => ({ installedCommit, complete });
+    clove.begin = async () => ({ ...claim, installedCommit });
     clove.compare = compare;
     deps.gitService.hasUncommittedChanges = async () => {
       throw new Error("status failed");
@@ -232,13 +247,13 @@ describe("managed workspace dependency refresh", () => {
   test.each(["verification", "different install", "stash", "merge"])(
     "leaves the claim invalid on an uncertain %s failure",
     async (failure) => {
-      const { deps, clove, verify, complete } = workspace();
+      const { deps, clove, verify, complete, claim } = workspace();
       if (failure === "verification") {
         verify.mockImplementationOnce(async () => {
           throw new Error("edited inputs");
         });
       } else if (failure === "different install") {
-        clove.begin = async () => ({ installedCommit: after, complete });
+        clove.begin = async () => ({ ...claim, installedCommit: after });
       }
       deps.gitService.hasUncommittedChanges = async () => {
         if (failure === "stash") return true;
@@ -254,6 +269,7 @@ describe("managed workspace dependency refresh", () => {
 
       await expect(updateSessionImpl(params, deps)).rejects.toThrow(/failed/);
       expect(complete).not.toHaveBeenCalled();
+      expect(claim.finishUnready).not.toHaveBeenCalled();
     }
   );
 
@@ -266,7 +282,25 @@ describe("managed workspace dependency refresh", () => {
   ] as const)(
     "stashes the initial %s edit (staged %s) and verifies it after a source-only merge",
     async (editedPath, staged) => {
-      const { deps, clove, complete, begin, merge } = workspace();
+      const { deps, clove, merge } = workspace();
+      const readyState = "ready";
+      let state: string = readyState;
+      let installedCommit = before;
+      const finishUnready = mock(async (commit: string) => {
+        installedCommit = commit;
+        state = "needs-verification";
+      });
+      const complete = mock(async (commit: string) => {
+        installedCommit = commit;
+        state = readyState;
+      });
+      const begin = mock(async () => {
+        if (state === "updating") throw new Error("Previous update still owns the copy");
+        const wasReady = state === readyState;
+        state = "updating";
+        return { installedCommit, wasReady, finishUnready, complete };
+      });
+      clove.begin = begin;
       const files = [manifest, "bun.lock", "bunfig.toml"];
       const emptyBlob = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
       const edit = JSON.stringify({ dependencies: { missing: "1.0.0" } });
@@ -320,7 +354,24 @@ describe("managed workspace dependency refresh", () => {
       if (editedPath === manifest) {
         expect(result.setup).toEqual({ source: "clove", ready: false, reason: "verification" });
         expect(complete).not.toHaveBeenCalled();
+        expect(state).toBe("needs-verification");
+        expect(finishUnready).toHaveBeenCalledWith(after);
+
+        // The worker put back the installed manifest. A no-op update can now recheck it.
+        restored.delete(editedPath);
+        deps.gitService.smartSessionUpdate = async () => ({
+          workdir: WORKDIR,
+          updated: false,
+          skipped: true,
+          reason: "already in base",
+        });
+        const retry = await updateSessionImpl(params, deps);
+        expect(retry.setup).toEqual({ source: "clove", ready: true, reason: "unchanged" });
+        expect(state).toBe(readyState);
+        expect(complete).toHaveBeenCalledWith(after);
+        expect(begin).toHaveBeenCalledTimes(2);
       } else {
+        expect(finishUnready).not.toHaveBeenCalled();
         expect(result.setup).toEqual({ source: "clove", ready: true, reason: "unchanged" });
         expect(complete).toHaveBeenCalledWith(after);
       }
@@ -337,9 +388,9 @@ describe("managed workspace dependency refresh", () => {
   });
 
   test("uses the completed install as baseline after a manual commit", async () => {
-    const { deps, clove, complete, refresh } = workspace();
+    const { deps, clove, refresh, claim } = workspace();
     const installedCommit = "d".repeat(40);
-    clove.begin = async () => ({ installedCommit, complete });
+    clove.begin = async () => ({ ...claim, installedCommit });
     await updateSessionImpl(params, deps);
     expect(refresh).toHaveBeenCalledWith(
       WORKDIR,
@@ -459,7 +510,7 @@ describe("managed workspace dependency refresh", () => {
   test.each(["compile", "verification", "install", "nested"])(
     "retains the update and reports a failed %s check",
     async (reason) => {
-      const { deps, verify, complete } = workspace();
+      const { deps, verify, complete, claim } = workspace();
       if (reason === "compile") deps.compileCheckout = async () => ({ status: "failed" });
       if (reason === "verification") {
         verify
@@ -479,6 +530,7 @@ describe("managed workspace dependency refresh", () => {
       const result = await updateSessionImpl(params, deps);
 
       expect(complete).not.toHaveBeenCalled();
+      expect(claim.finishUnready).not.toHaveBeenCalled();
       expect(result.setup).toEqual({ source: "clove", ready: false, reason });
       expect(result.compile?.status).toBe(reason === "compile" ? "failed" : "compiled");
     }

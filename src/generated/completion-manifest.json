@@ -2321,6 +2321,38 @@
           "description": "Create a subtask, start a session, and generate a subagent prompt — all in one call",
           "options": [
             {
+              "flags": ["--json"],
+              "description": "Output the full handoff as JSON. Forward only the prompt field."
+            },
+            {
+              "flags": ["--target-client"],
+              "description": "Prepare a worker for claude-code, codex or antigravity. Pin model. Preparation never launches a worker. Check the returned handoff before launch.",
+              "takesValue": true,
+              "values": ["claude-code", "codex", "antigravity"]
+            },
+            {
+              "flags": ["--reasoning-effort"],
+              "description": "Exact Codex effort from the worker picker. Antigravity effort is part of its model name.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--worker-context"],
+              "description": "Use project for a workspace worker. Choose synthetic only for an isolated read-only Gemini review or audit with approved public text safe to expose in process arguments. Forward only prompt as directed by handoff.launch.",
+              "takesValue": true,
+              "values": ["project", "synthetic"]
+            },
+            {
+              "flags": ["--worker-catalog"],
+              "description": "For remote MCP, supply a JSON array from the worker host, e.g. [{\"model\":\"<id>\",\"efforts\":[]}]. A reported list is for preparation in an existing workspace only. Verify it again before launch.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--billing-route"],
+              "description": "Explicit worker requests require existing subscription authority. No paid fallback.",
+              "takesValue": true,
+              "values": ["subscription"]
+            },
+            {
               "flags": ["--clove-binary"],
               "description": "Local macOS CLI only. Try the Clove pilot for this start using the absolute path to the pinned executable. The ordinary checkout remains the default.",
               "takesValue": true
@@ -2369,7 +2401,7 @@
             },
             {
               "flags": ["--model"],
-              "description": "Dispatch model (mt#3043) — which model the subagent should run on. One of the dispatch-model registry ids (sonnet | opus | haiku | fable; see packages/domain/src/ai/dispatch-models.ts, the same registry the cockpit launch picker uses). Returned to the caller as `suggestedModel` so it can be passed as the harness Agent-spawn `model` arg. Omitted → the registry default. An unrecognized id is REJECTED rather than silently defaulting, so a typo never quietly downgrades the dispatch.",
+              "description": "With targetClient, use an exact worker model and an existing taskId. Otherwise, select a legacy Claude model. One of the dispatch-model registry ids (sonnet | opus | haiku | fable; see packages/domain/src/ai/dispatch-models.ts, the same registry the cockpit launch picker uses). Returned to the caller as `suggestedModel` so it can be passed as the harness Agent-spawn `model` arg. Omitted → the registry default. An unrecognized id is REJECTED rather than silently defaulting, so a typo never quietly downgrades the dispatch.",
               "takesValue": true
             },
             {
@@ -2614,6 +2646,10 @@
               "flags": ["--repo"],
               "description": "Project repository path or owner/name",
               "takesValue": true
+            },
+            {
+              "flags": ["--direct"],
+              "description": "With --history, also read local transcripts for individually attributable responses"
             },
             {
               "flags": ["--history"],
@@ -4643,6 +4679,43 @@
           "name": "generate_prompt",
           "description": "Generate a complete subagent prompt for session work",
           "options": [
+            {
+              "flags": ["--json"],
+              "description": "Output the full handoff as JSON. Forward only the prompt field."
+            },
+            {
+              "flags": ["--target-client"],
+              "description": "Prepare a worker for claude-code, codex or antigravity. Pin model. Preparation never launches a worker. Check the returned handoff before launch.",
+              "takesValue": true,
+              "values": ["claude-code", "codex", "antigravity"]
+            },
+            {
+              "flags": ["--reasoning-effort"],
+              "description": "Exact Codex effort from the worker picker. Antigravity effort is part of its model name.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--worker-context"],
+              "description": "Use project for a workspace worker. Choose synthetic only for an isolated read-only Gemini review or audit with approved public text safe to expose in process arguments. Forward only prompt as directed by handoff.launch.",
+              "takesValue": true,
+              "values": ["project", "synthetic"]
+            },
+            {
+              "flags": ["--worker-catalog"],
+              "description": "For remote MCP, supply a JSON array from the worker host, e.g. [{\"model\":\"<id>\",\"efforts\":[]}]. A reported list is for preparation in an existing workspace only. Verify it again before launch.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--billing-route"],
+              "description": "Explicit worker requests require existing subscription authority. No paid fallback.",
+              "takesValue": true,
+              "values": ["subscription"]
+            },
+            {
+              "flags": ["--model"],
+              "description": "Pin an exact worker model with targetClient. Choose a listed model or a registered Claude alias.",
+              "takesValue": true
+            },
             {
               "flags": ["--type"],
               "description": "Prompt type: implementation, refactor, review, cleanup, or audit",

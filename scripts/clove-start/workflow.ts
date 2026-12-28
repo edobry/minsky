@@ -26,10 +26,20 @@ import { discoverNestedPackages } from "@minsky/domain/utils/package-manager";
 import { FakeWorkspaceUtils } from "@minsky/domain/workspace/fake-workspace-utils";
 import { verifyWorkerSetup } from "../../src/adapters/shared/commands/session/local-clove";
 import { createTasksDispatchCommand } from "../../src/adapters/shared/commands/tasks/dispatch-command";
-import { CONTROL, DIRECT, DISPATCH, RECOVER, ensure, verifyOutputs, type Project } from "./project";
+import {
+  CONTROL,
+  DIRECT,
+  DISPATCH,
+  RECOVER,
+  ensure,
+  verifyInstallation,
+  verifyOutputs,
+  type Project,
+} from "./project";
 
 const BUN = "bun";
 const CLOVE = "clove";
+const RETRY = "retry";
 
 export function workflow(state: string, binary: string, project: Project) {
   const { source, remote, workspacePath, service: gitService } = project;
@@ -45,6 +55,9 @@ export function workflow(state: string, binary: string, project: Project) {
     })),
   });
   const completion = fixtureCompletion(state, verifyOutputs);
+  // The merge deliberately holds compilation until local edits have been restored.
+  // Check install outputs inside the update, then all generated files again on reuse.
+  const installation = fixtureCompletion(state, verifyInstallation);
   const isManaged = (path: string, id?: string) => isManagedPath(path, id, localProbe(state));
   const volumes = new Map<string, CloveVolume>();
   const pilot: ClovePilot = {
@@ -184,6 +197,12 @@ export function workflow(state: string, binary: string, project: Project) {
         scopeNotes: undefined,
         intent: undefined,
         model: undefined,
+        json: false,
+        targetClient: undefined,
+        reasoningEffort: undefined,
+        workerContext: undefined,
+        workerCatalog: undefined,
+        billingRoute: undefined,
       },
       { interface: "cli" }
     );
@@ -192,14 +211,18 @@ export function workflow(state: string, binary: string, project: Project) {
     );
     const worker = await managed(workspaceId.parse(response.sessionId));
     ensure(
-      response.sessionDir === worker.path &&
+      "sessionDir" in response &&
+        response.sessionDir === worker.path &&
         response.prompt.includes(worker.id) &&
         response.prompt.includes(worker.path)
     );
     return worker;
   }
 
-  async function update(id: string, expected: "unchanged" | "refreshed" | "verification") {
+  async function update(
+    id: string,
+    expected: "unchanged" | "refreshed" | "verification" | typeof RETRY
+  ) {
     const updated = await updateSessionImpl(
       SessionUpdateParametersSchema.parse({
         sessionId: id,
@@ -217,7 +240,7 @@ export function workflow(state: string, binary: string, project: Project) {
             ensure(key === id && path === workspacePath(key));
             return fixtureOperation(state, key, "resume");
           },
-          verify: completion.verifyPreparedCloveWorkspace,
+          verify: installation.verifyPreparedCloveWorkspace,
           verifyTarget: completion.verifyCloveUpdateTarget,
           begin: completion.beginCloveUpdate,
           compare: compareLiveCloveInputs,
@@ -241,8 +264,8 @@ export function workflow(state: string, binary: string, project: Project) {
     ensure(
       updated.setup?.source === CLOVE &&
         updated.setup.ready === (expected !== "verification") &&
-        updated.setup.reason === expected &&
-        updated.stashRestore?.restored
+        updated.setup.reason === (expected === RETRY ? "unchanged" : expected) &&
+        (expected === RETRY ? !updated.stashRestore : updated.stashRestore?.restored)
     );
     if (expected === "verification") {
       const reusable = await completion.verifyLocalCloveDependencies(id, workspacePath(id)).then(

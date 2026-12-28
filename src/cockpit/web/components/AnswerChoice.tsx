@@ -15,6 +15,7 @@
 import { useCallback, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Button } from "./ui/button";
 import { PendingButton } from "./PendingButton";
+import { AskAnswerNote, useAnswerNote } from "./AskAnswerNote";
 import { cn } from "../lib/utils";
 import type { AskItem } from "../widgets/AskDetail";
 
@@ -97,7 +98,8 @@ export interface AnswerChoiceProps {
   chosen: string | null;
   onChoose: (letter: string) => void;
   onCancel: () => void;
-  onSend: (letter: string) => void;
+  onSend: (letter: string, note?: string) => void;
+  noteTarget?: AskItem;
   /** True while any action on this ask is in flight. */
   busy: boolean;
   /** True while the chosen answer itself is being sent. */
@@ -117,6 +119,7 @@ export function AnswerChoice({
   onChoose,
   onCancel,
   onSend,
+  noteTarget,
   busy,
   sending,
   layout,
@@ -127,11 +130,13 @@ export function AnswerChoice({
   const name = useId();
   const groupRef = useRef<HTMLDivElement>(null);
   const selected = options.find((o) => o.letter === chosen) ?? null;
+  const draft = useAnswerNote(noteTarget, selected?.letter ?? null);
 
   const cancel = (): void => {
     // Focus goes back to the option that was chosen: the control being used to
     // back out is about to disappear.
     groupRef.current?.querySelector<HTMLInputElement>("input:checked")?.focus();
+    if (draft.text) draft.change("");
     onCancel();
   };
 
@@ -203,12 +208,15 @@ export function AnswerChoice({
                 Answering: {question}
               </p>
               <div className="flex min-w-0 flex-wrap items-center gap-2">
+                {noteTarget && (
+                  <AskAnswerNote key={draft.signature} draft={draft} disabled={busy} />
+                )}
                 <PendingButton
                   size="sm"
                   className="h-auto min-h-9 min-w-0 max-w-full whitespace-normal py-1 text-left text-xs"
                   pending={sending}
                   disabled={busy}
-                  onClick={() => onSend(selected.letter)}
+                  onClick={() => onSend(selected.letter, draft.text.trim() || undefined)}
                 >
                   <span className="min-w-0 [overflow-wrap:anywhere]">Send: {selected.name}</span>
                 </PendingButton>

@@ -44,12 +44,13 @@ export function reserveNativeProbePort(): number {
 }
 
 export async function verifyNativeShim(
-  exe: string,
+  exe: string | readonly string[],
   cwd: string,
   env: Record<string, string>,
   port: number
 ): Promise<void> {
-  const shim = Bun.spawn([exe, "mcp", "shim", "--url", `http://127.0.0.1:${port}/mcp`], {
+  const command = typeof exe === "string" ? [exe] : exe;
+  const shim = Bun.spawn([...command, "mcp", "shim", "--url", `http://127.0.0.1:${port}/mcp`], {
     cwd,
     env,
     stdin: "pipe",

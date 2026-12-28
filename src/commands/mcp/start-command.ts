@@ -62,6 +62,7 @@ import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 export { MCP_CATEGORY_ADAPTERS } from "./discovery-config";
 import { setHostedMode } from "@minsky/domain/configuration/guard";
 import { hasLocalGitCapability } from "@minsky/domain/utils/git-exec";
+import { macServiceCommit } from "../../mac-service-build";
 import { isHostedMcpServer, resolveMcpTransport } from "../../cli-discriminators";
 import { MCPConnectionTracker } from "../../mcp/client-capabilities";
 import type { MemoryServiceSurface } from "@minsky/domain/memory/memory-service";
@@ -979,7 +980,8 @@ async function startHttpServer(
   // bundle), never just the checkout's HEAD, which can name a merge a stale
   // bundle does not contain. Unknown is omitted, not guessed.
   const runtimeIdentity: McpRuntimeIdentity = buildRuntimeIdentity({
-    commit: resolveLoadedBuildCommit(import.meta.dir, defaultLoadedBuildCommitDeps),
+    commit:
+      macServiceCommit ?? resolveLoadedBuildCommit(import.meta.dir, defaultLoadedBuildCommitDeps),
     // `timeOrigin` is the process start in epoch ms, not this route's registration.
     startedAt: new Date(performance.timeOrigin).toISOString(),
     // Reported on a loopback listener only; a hosted one omits it.

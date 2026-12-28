@@ -29,6 +29,7 @@
  */
 import { Card, CardContent } from "./ui/card";
 import { PendingButton } from "./PendingButton";
+import { AskAnswerNote, useAnswerNote } from "./AskAnswerNote";
 import { ErrorState } from "./ErrorState";
 import { stripOptionLetterPrefix } from "@minsky/shared/ask-option-label";
 import { composeResolvePayload, SAVING_ANSWER_WORDS, type AskItem } from "../widgets/AskDetail";
@@ -70,7 +71,7 @@ export interface ResolveProposalCardProps {
   /** Commit the proposal. Must route into the SAME resolve path the detail
    * panel's own option buttons use — one resolve path, not two. That path also
    * drops a repeat tap while an answer is on the wire; the card does not. */
-  onConfirm: (optionLetter: string) => void;
+  onConfirm: (optionLetter: string, note?: string) => void;
   /** True while an answer is already in flight. */
   disabled: boolean;
   /**
@@ -94,6 +95,8 @@ export function ResolveProposalCard({
   error,
 }: ResolveProposalCardProps) {
   const option = resolveProposalOption(ask, proposal.optionLetter);
+  const draft = useAnswerNote(ask, option ? `proposal:${proposal.optionLetter}` : null);
+  const note = draft.text.trim() || undefined;
 
   // The agent named an option this ask does not have — a malformed-proposal
   // signal the operator should SEE rather than one the panel should quietly
@@ -118,7 +121,7 @@ export function ResolveProposalCard({
     );
   }
 
-  const payload = composeResolvePayload(ask, proposal.optionLetter, RESOLVE_PROPOSAL_SURFACE);
+  const payload = composeResolvePayload(ask, proposal.optionLetter, RESOLVE_PROPOSAL_SURFACE, note);
 
   return (
     <Card className="border-border mt-3">
@@ -142,6 +145,8 @@ export function ResolveProposalCard({
           {proposal.rationale ? " The reason is not saved with it." : null}
         </p>
 
+        <AskAnswerNote key={draft.signature} draft={draft} disabled={disabled} />
+
         <details>
           <summary className="cursor-pointer select-none rounded py-2 text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             Show exactly what is sent
@@ -163,7 +168,7 @@ export function ResolveProposalCard({
             size="sm"
             pending={confirming}
             disabled={disabled}
-            onClick={() => onConfirm(proposal.optionLetter)}
+            onClick={() => onConfirm(proposal.optionLetter, note)}
           >
             Confirm and answer
           </PendingButton>

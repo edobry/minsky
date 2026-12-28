@@ -14,8 +14,10 @@ import { commitId, workspaceId, type CloveVolume } from "./volume";
 import type { WorkspaceIdentity } from "./workspace";
 
 const EMPTY_HOME = "/var/empty";
-const ready = z.strictObject({
-  state: z.literal("ready"),
+const READY = "ready";
+export const NEEDS_VERIFICATION = "needs-verification";
+const finished = z.strictObject({
+  state: z.enum([READY, NEEDS_VERIFICATION]),
   revision: z.number().int().positive().safe(),
   id: workspaceId,
   generation: workspaceId,
@@ -26,10 +28,12 @@ const ready = z.strictObject({
   commit: commitId,
 });
 
+const ready = finished.extend({ state: z.literal(READY) });
+
 type Owner = Pick<CloveVolume, "id" | "generation" | "targetCommit" | "backingId">;
 
-export function readCompletion(raw: string, owner: Owner) {
-  const receipt = ready.parse(JSON.parse(raw));
+function readFinished(raw: string, owner: Owner) {
+  const receipt = finished.parse(JSON.parse(raw));
   if (
     receipt.id !== owner.id ||
     receipt.generation !== owner.generation ||
@@ -38,6 +42,11 @@ export function readCompletion(raw: string, owner: Owner) {
   )
     throw new Error("Stale workspace completion");
   return receipt;
+}
+
+/** Dispatch requires a published install. Only another update may retry verification. */
+export function readCompletion(raw: string, owner: Owner) {
+  return ready.parse(readFinished(raw, owner));
 }
 
 export function firstCompletion(owner: Owner, input: WorkspaceIdentity) {
@@ -49,7 +58,7 @@ export function firstCompletion(owner: Owner, input: WorkspaceIdentity) {
     generation,
     targetCommit,
     backingId,
-    state: "ready",
+    state: READY,
     revision: 1,
     branchName: input.branchName,
     repository: input.repository,
@@ -141,7 +150,7 @@ async function workspaceHead(expected: Target, git: ReturnType<typeof readGit>) 
 }
 
 /** Verify an update against the worker's current HEAD, even with local files to stash.
- * Only the ready record identifies the earlier commit whose install we can reuse. */
+ * Both finished states carry the installation baseline. An active claim accepts no retry. */
 export async function confirmUpdateTarget(
   repo: string,
   input: WorkspaceIdentity,
@@ -149,7 +158,7 @@ export async function confirmUpdateTarget(
   owner: Owner,
   git = readGit(repo)
 ) {
-  const installed = readCompletion(raw, owner);
+  const installed = readFinished(raw, owner);
   if (
     input.id !== installed.id ||
     input.repository !== installed.repository ||

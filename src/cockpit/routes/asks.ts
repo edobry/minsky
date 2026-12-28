@@ -314,6 +314,23 @@ function makeDeferOrEscalateHandler(
   };
 }
 
+/** A contextual note needs a separate answer, including an explicit no. */
+function hasAnswer(payload: unknown): boolean {
+  const present = (value: unknown) =>
+    typeof value === "string"
+      ? value.trim().length > 0
+      : typeof value === "boolean" || typeof value === "number";
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return present(payload);
+  const answer = payload as Record<string, unknown>;
+  return (
+    typeof answer.approved === "boolean" ||
+    present(answer.chosen) ||
+    present(answer.option) ||
+    present(answer.value) ||
+    (typeof answer.message === "string" && answer.message.trim().length > 0)
+  );
+}
+
 /** Mount the /api/asks* routes on `app`. */
 export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): void {
   const { askRepoOverride, answeredVia } = opts;
@@ -580,7 +597,7 @@ export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): vo
   /**
    * POST /api/asks/:id/resolve — mark an Ask as resolved (mt#1147)
    *
-   * Body: { payload?: unknown }. A `responder` in the body is ignored.
+   * Body: { payload?: unknown, note?: string }. A `responder` in the body is ignored.
    *
    * Routes through the shared `respondAndCloseAsk` domain function (mt#2615)
    * — the same suspended-state precondition check, responder trimming, and
@@ -631,18 +648,29 @@ export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): vo
         return;
       }
 
-      // Trust-boundary guard: only `payload` is read from the request body.
+      // Only the answer and its optional context come from the request.
       // Who answered and which way it came are decided here (mt#2898), because
       // the merge guard and the ask-permission bridge act on `operator`.
       // `attentionCost` is always the fixed server-computed value below, closing
       // the unvalidated-attentionCost-passthrough finding (mt#2607 audit #3).
-      const body = req.body as { payload?: unknown };
+      const body = (req.body ?? {}) as { payload?: unknown; note?: unknown };
+      if (body.note !== undefined) {
+        if (typeof body.note !== "string") {
+          res.status(400).json({ error: "The note must be plain text." });
+          return;
+        }
+        if (!hasAnswer(body.payload)) {
+          res.status(400).json({ error: "Choose or write an answer to send with the note." });
+          return;
+        }
+      }
 
       const { ask } = await respondAndCloseAsk(repo, {
         id: existing.id,
         responder: "operator",
         answeredVia: answeredVia(req),
         payload: body.payload ?? {},
+        note: body.note,
         attentionCost: { transport: "inbox", resolvedIn: "inbox" },
       });
 

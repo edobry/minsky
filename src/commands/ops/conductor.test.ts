@@ -22,7 +22,22 @@ import {
   createNoticesTick,
   createRefreshTick,
   type Child,
+  capacityHelper,
 } from "./conductor";
+
+describe("Mac Ops helper programs", () => {
+  test("a packaged daemon runs only its own release's compiled helper", () => {
+    expect(capacityHelper("/release/dist", "sample-capacity.ts", true)).toBe(
+      "/release/dist/ops/sample-capacity.js"
+    );
+  });
+
+  test("a source daemon keeps its development scripts", () => {
+    expect(capacityHelper("/source/src/commands/ops", "notice-capacity.ts", false)).toBe(
+      "/source/scripts/notice-capacity.ts"
+    );
+  });
+});
 
 const refreshName = "capacity-claude-refresh";
 const samplerName = "capacity-sampler";
@@ -37,6 +52,47 @@ const loopback = "127.0.0.1";
 const tray = { port: OPS_LOCAL_DAEMON_PORT, statePath: null };
 const pin = ["/opt/claude", "1-2-3-4", "2.1.353"];
 const enabled = JSON.stringify({ enabled: true, pin });
+
+test("only a verified Mac build spawns the packaged calibration program", async () => {
+  const spawn = async (revision: string | null) => {
+    const seen: string[][] = [];
+    const jobs = conductorLoops(
+      tray,
+      () => enabled,
+      () => false,
+      () => ({}),
+      (argv) => {
+        seen.push(argv);
+        return { exited: Promise.resolve(0), send: () => {}, kill: () => {} };
+      },
+      () => 123,
+      async () => {},
+      revision
+    );
+    const job = jobs.find((loop) => loop.name === calibrationName);
+    if (!job) throw new Error("missing calibration");
+    await job.tick({} as AppContainerInterface);
+    return seen;
+  };
+  const args = ["--evaluate", expect.stringMatching(/^\d+$/)];
+  expect(await spawn(null)).toEqual([
+    [
+      process.argv[0],
+      "--no-env-file",
+      resolve(import.meta.dir, "../../../scripts/calibrate-capacity.ts"),
+      ...args,
+    ],
+  ]);
+  expect(await spawn("c".repeat(40))).toEqual([
+    [
+      process.argv[0],
+      "--no-env-file",
+      "--no-install",
+      resolve(import.meta.dir, "ops/calibrate-capacity.js"),
+      ...args,
+    ],
+  ]);
+});
 const sensitive = "sensitive-local-path";
 const childFailed = "Conductor child failed";
 

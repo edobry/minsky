@@ -18,6 +18,7 @@ export const checks = [
   "mounted-device-and-path",
   "newer-main-dispatch",
   "manifest-edit-update",
+  "manifest-retry",
   "dispatch-release",
   "remote-branch-recovery",
   "recovery-release",

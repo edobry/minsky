@@ -27,6 +27,7 @@ import {
   confirmRevision,
   confirmUpdateTarget,
   firstCompletion,
+  NEEDS_VERIFICATION,
   readCompletion,
 } from "./completion";
 import type { WorkspaceIdentity } from "./workspace";
@@ -429,8 +430,8 @@ function completionOperations(fixture?: Fixture) {
   async function updateTarget(input: WorkspaceIdentity, copy: PreparedCopy) {
     const path = await copy.receipt();
     const { repo } = await copy.verify();
-    const ready = await confirmUpdateTarget(repo, input, read(path), copy.volume);
-    return { path, ready };
+    const previous = await confirmUpdateTarget(repo, input, read(path), copy.volume);
+    return { path, previous };
   }
 
   async function verifyCloveUpdateTarget(input: WorkspaceIdentity) {
@@ -440,19 +441,32 @@ function completionOperations(fixture?: Fixture) {
   }
 
   /**
-   * Claim the ready revision before the first mutation. A crash leaves an explicit refusal.
+   * Claim a finished revision before the first mutation. A crash leaves an explicit refusal.
    * The exact in-progress record gates publication, even if another process has the same HEAD.
    */
   async function beginCloveUpdate(input: WorkspaceIdentity) {
     const { id, logicalPath } = input;
-    const pending = await withPreparedCopy(fixture, id, logicalPath, async (copy) => {
-      const { path, ready } = await updateTarget(input, copy);
-      const updating = { ...ready, state: "updating", revision: ready.revision + 1 };
-      replaceOwner(path, ready, updating);
-      return updating;
+    const { pending, wasReady } = await withPreparedCopy(fixture, id, logicalPath, async (copy) => {
+      const { path, previous } = await updateTarget(input, copy);
+      const updating = { ...previous, state: "updating", revision: previous.revision + 1 };
+      replaceOwner(path, previous, updating);
+      return { pending: updating, wasReady: previous.state !== NEEDS_VERIFICATION };
     });
     return {
+      wasReady,
       installedCommit: pending.commit,
+      async finishUnready(commit: string) {
+        await withPreparedCopy(fixture, id, logicalPath, async ({ volume, verify, receipt }) => {
+          // Only this exact claim can record that a verified installation now has local edits.
+          const checkpoint = await confirmUpdateTarget(
+            (await verify()).repo,
+            { ...input, commit },
+            JSON.stringify({ ...pending, state: NEEDS_VERIFICATION, commit }),
+            volume
+          );
+          replaceOwner(await receipt(), pending, checkpoint);
+        });
+      },
       async complete(commit: string) {
         await withPreparedCopy(fixture, id, logicalPath, async ({ volume, verify, receipt }) => {
           const ready = readCompletion(

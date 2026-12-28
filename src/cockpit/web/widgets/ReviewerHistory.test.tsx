@@ -93,6 +93,9 @@ test("inspect the precise source, join, full SHA and timing and restore keyboard
   fireEvent.click(toggle);
   expect(screen.getByText(sha)).toBeDefined();
   expect(screen.getByText("p7")).toBeDefined();
+  const timestamps = screen.getAllByText("2026-11-24 00:00:00.000 UTC");
+  expect(timestamps).toHaveLength(2);
+  for (const timestamp of timestamps) expect(timestamp.getAttribute("datetime")).toBe(from);
   expect(screen.getByText("Matched")).toBeDefined();
   const close = screen.getByRole("button", { name: "Close record" });
   close.focus();
@@ -170,7 +173,9 @@ test("server filtering and pagination keep period totals and use the filtered sn
   fireEvent.click(screen.getByRole("button", search));
   fireEvent.click(await screen.findByRole("button", next));
   await screen.findByRole("button", otherButton);
+  // The UI now opts into optional pass evidence on every page, including refreshes.
   const applied = {
+    passes: "1",
     project: "all",
     period: "7d",
     limit: PAGE_SIZE,
@@ -182,7 +187,7 @@ test("server filtering and pagination keep period totals and use the filtered sn
     until,
   };
   expect(requests).toEqual([
-    { project: "all", period: "7d", limit: PAGE_SIZE },
+    { project: "all", period: "7d", limit: PAGE_SIZE, passes: "1" },
     applied,
     { ...applied, snapshot: filteredToken, offset: PAGE_SIZE },
   ]);
@@ -228,7 +233,8 @@ test("409 explains the changed history and refresh discards the old page and det
   await waitFor(() => expect(screen.queryByRole("button", next)).toBeNull());
   await screen.findByRole("button", otherButton);
   expect(calls[1]).toMatchObject({ until, snapshot, offset: PAGE_SIZE });
-  const initial = { project: "all", period: "7d", limit: PAGE_SIZE };
+  // The UI now opts into optional pass evidence on every page, including refreshes.
+  const initial = { project: "all", period: "7d", limit: PAGE_SIZE, passes: "1" };
   expect(calls).toEqual([initial, { ...initial, until, snapshot, offset: PAGE_SIZE }, initial]);
   expect(screen.queryByText(/History changed/)).toBeNull();
 });
@@ -313,4 +319,259 @@ test.each([
   show(async () => response());
   await screen.findByText(message);
   expect(screen.queryByText(/0 posted verdicts|No records in this period/)).toBeNull();
+});
+
+const measured = { passes: "available", titles: false } as const;
+const one = {
+  index: 0,
+  role: "primary",
+  parentIndex: null,
+  mode: "initial",
+  scope: "full",
+  provider: "Brand",
+  model: "A",
+  outcome: "returned",
+  calls: 2,
+  retries: 1,
+  coverage: "partial",
+  supplied: 1,
+  total: 1,
+  unit: "diff",
+  truncated: true,
+} as const;
+const two = {
+  ...one,
+  index: 1,
+  parentIndex: 0,
+  role: "second",
+  mode: "verification",
+  scope: "incremental",
+  provider: "Second",
+  model: "B",
+  retries: undefined,
+  unit: "chunks",
+  supplied: 2,
+  total: 5,
+  truncated: false,
+} as const;
+const enriched = {
+  ...payload([{ ...records[0]!, branch: "feature/one", passes: [one, two] }]),
+  enrichment: measured,
+};
+
+test("restarts the selected bar with a fresh overview of the same window after a page changed", async () => {
+  const calls: ApiFetchParams[] = [];
+  const nextOverview = "d".repeat(64);
+  let restart = false;
+  show(async (_path, params) => {
+    calls.push(params);
+    if (params.offset) {
+      restart = true;
+      return Response.json({ code: "history_changed" }, { status: 409 });
+    }
+    if (!params.postedFrom)
+      return Response.json({ ...enriched, snapshot: restart ? nextOverview : snapshot });
+    return Response.json({
+      ...enriched,
+      ...payload(restart ? other : records, restart ? 1 : PAGE_SIZE + 1, filteredToken),
+    });
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /UTC.*1 posted/ }));
+  fireEvent.click(await screen.findByRole("button", next));
+  await screen.findByText(/History changed.*first page/);
+  fireEvent.click(screen.getByRole("button", { name: "Restart history" }));
+  await waitFor(() => expect(calls[3]).toMatchObject({ until }));
+  await screen.findByRole("button", otherButton);
+  expect(calls[4]).toMatchObject({ until, postedFrom: from, overview: nextOverview });
+  expect(calls[4]).not.toHaveProperty("offset");
+  expect(screen.getByRole("button", { name: "Clear interval" })).toBeDefined();
+});
+
+test("a supplied diff with known truncation is partial even with an unknown coverage label", async () => {
+  const result = payload([{ ...records[0]!, passes: [{ ...one, coverage: "unknown" }] }]);
+  show(async () => Response.json({ ...result, enrichment: measured }));
+  fireEvent.click(await screen.findByRole("button", firstButton));
+  const record = screen.getByRole("region", { name: "Record for org/first#7" });
+  expect(record.textContent).toContain("1 of 1 diff · partial delivery · truncated");
+});
+
+test("an unknown model outside the selected interval does not hide a confirmed empty list", async () => {
+  show(async (_path, params) =>
+    Response.json(
+      params.observedModel && params.postedFrom
+        ? {
+            ...payload([], 0, filteredToken),
+            status: "partial",
+            unavailable: ["observed identity"],
+            enrichment: { ...measured, periodUnclassified: 1 },
+          }
+        : enriched
+    )
+  );
+  fireEvent.click(await screen.findByRole("button", { name: /UTC.*1 posted/ }));
+  fireEvent.change(await screen.findByLabelText("Observed model"), { target: { value: "B" } });
+  fireEvent.click(screen.getByRole("button", search));
+  await screen.findByText(/No matching records/);
+  expect(
+    screen.getByText(/Outside this selection, 1 record lacks enough pass evidence/)
+  ).toBeDefined();
+  expect(screen.queryByText(/Only available sources were searched/)).toBeNull();
+});
+
+test("no confirmed model match distinguishes missing evidence from zero matches", async () => {
+  show(async (_path, params) =>
+    Response.json(
+      params.observedModel
+        ? {
+            ...payload([], 0, filteredToken),
+            status: "partial",
+            unavailable: ["observed identity"],
+            enrichment: { ...measured, unclassified: 1 },
+          }
+        : enriched
+    )
+  );
+  fireEvent.change(await screen.findByLabelText("Observed model"), { target: { value: "B" } });
+  fireEvent.click(screen.getByRole("button", search));
+  await screen.findByText(/1 record lacks enough pass evidence/);
+  expect(screen.queryByText(/No matching records/)).toBeNull();
+});
+
+test("separates timing labels and branch from observed passes and reports omitted units", async () => {
+  show(async () => Response.json(enriched));
+  fireEvent.click(await screen.findByRole("button", firstButton));
+  const record = screen.getByRole("region", { name: "Record for org/first#7" });
+  expect(record.textContent).toContain("feature/one");
+  expect(record.textContent).toContain("Timing providerSample");
+  expect(record.textContent).toContain("Timing modelOne");
+  expect(record.textContent).toContain("primary · initial · Brand / A");
+  expect(record.textContent).toContain("second · verification · Second / B");
+  expect(record.textContent).toContain("1 of 1 diff · partial delivery · truncated");
+  expect(record.textContent).toContain("2 of 5 chunks · 3 omitted");
+  expect(record.textContent).toContain("2 calls · 1 retry");
+  expect(record.textContent).toContain("unknown retries");
+  expect(record.textContent).not.toContain("0 omitted");
+  expect(screen.getByText("1 posted verdict")).toBeDefined();
+});
+
+test("unknown coverage has no invented denominator or model when no call was made", async () => {
+  const skipped = {
+    ...one,
+    total: null,
+    supplied: 0,
+    truncated: null,
+    calls: 0,
+    retries: 0,
+    outcome: "skipped",
+    coverage: "skipped",
+  };
+  show(async () =>
+    Response.json({ ...enriched, rows: [{ ...enriched.rows[0], passes: [skipped] }] })
+  );
+  fireEvent.click(await screen.findByRole("button", firstButton));
+  const record = screen.getByRole("region", { name: "Record for org/first#7" });
+  expect(record.textContent).toContain("No model call recorded");
+  expect(record.textContent).toContain("0 of unknown diff");
+  expect(record.textContent).not.toMatch(/Brand|omitted/);
+});
+
+test("chart selection uses the UTC boundary without discarding filters, drafts or the overview", async () => {
+  const requests: ApiFetchParams[] = [];
+  show(async (_path, params) => {
+    requests.push(params);
+    return Response.json({ ...enriched, snapshot: params.postedFrom ? filteredToken : snapshot });
+  });
+  const bar = await screen.findByRole("button", { name: /UTC.*1 posted/ });
+  const branch = screen.getByLabelText("Branch");
+  fireEvent.change(branch, { target: { value: "one" } });
+  fireEvent.change(screen.getByLabelText("Observed provider"), { target: { value: " Brand " } });
+  fireEvent.change(screen.getByLabelText("Observed model"), { target: { value: "A" } });
+  fireEvent.click(screen.getByRole("button", search));
+  await screen.findByRole("button", firstButton);
+  fireEvent.change(branch, { target: { value: "two" } });
+  fireEvent.click(bar);
+  await waitFor(() =>
+    expect(requests.at(-1)).toMatchObject({
+      postedFrom: from,
+      until,
+      branch: "one",
+      observedProvider: "Brand",
+      observedModel: "A",
+      passes: "1",
+    })
+  );
+  expect(bar.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByText(/Search to apply edits/)).toBeDefined();
+  expect(screen.getByLabelText("Branch").getAttribute("value")).toBe("two");
+  expect(screen.getByText("1 posted verdict")).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Clear interval" }));
+  expect(bar.getAttribute("aria-pressed")).toBe("false");
+  expect(screen.getByText(/Applied.*Branch one/)).toBeDefined();
+});
+
+test("switching period clears a bar and closes the old detail", async () => {
+  const calls: ApiFetchParams[] = [];
+  show(async (_path, params) => {
+    calls.push(params);
+    return Response.json(enriched);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /UTC.*1 posted/ }));
+  await waitFor(() => expect(calls.at(-1)?.postedFrom).toBe(from));
+  expect(calls.at(-1)?.overview).toBe(snapshot);
+  fireEvent.click(await screen.findByRole("button", firstButton));
+  fireEvent.click(screen.getByRole("button", { name: "30d" }));
+  await waitFor(() => expect(calls.at(-1)?.period).toBe("30d"));
+  expect(calls.at(-1)?.postedFrom).toBeUndefined();
+  expect(screen.queryByRole("button", { name: "Clear interval" })).toBeNull();
+  expect(screen.queryByText(sha)).toBeNull();
+});
+
+test("list rows expose observed provider and lens separately from timing", async () => {
+  show(async () => Response.json(enriched));
+  const row = await screen.findByRole("button", firstButton);
+  expect(row.textContent).toContain("Brand / A");
+  expect(row.textContent).toContain("initial");
+  expect(row.textContent).toContain("+1 pass");
+  fireEvent.click(row);
+  expect(screen.getByRole("region", { name: "Record for org/first#7" }).textContent).toContain(
+    "Timing modelOne"
+  );
+});
+
+test("loss of pass evidence while filtering never reads as zero results", async () => {
+  show(async (_path, params) =>
+    Response.json(
+      params.observedModel
+        ? {
+            status: "unavailable",
+            total: null,
+            enrichment: { ...measured, passes: "error" },
+          }
+        : enriched
+    )
+  );
+  fireEvent.change(await screen.findByLabelText("Observed model"), { target: { value: "A" } });
+  fireEvent.click(screen.getByRole("button", search));
+  await screen.findByText(/Clear observed filters/);
+  expect(screen.queryByText(/No matching records/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+  await screen.findByRole("button", firstButton);
+});
+
+test("an older server offers the existing filters and explains the missing evidence", async () => {
+  show(async () => Response.json(payload()));
+  fireEvent.click(await screen.findByRole("button", firstButton));
+  expect(screen.queryByLabelText("Observed provider")).toBeNull();
+  expect(screen.queryByLabelText("Branch")).toBeNull();
+  expect(screen.getByLabelText("Timing provider")).toBeDefined();
+  expect(screen.getByText(/Provider, model, lens and coverage unknown/)).toBeDefined();
+  expect(screen.getByText(/History backend lacks/)).toBeDefined();
+});
+
+test("an old backend cannot silently discard an active branch filter", async () => {
+  show(async (_path, params) => Response.json(params.branch ? payload() : enriched));
+  fireEvent.change(await screen.findByLabelText("Branch"), { target: { value: "other" } });
+  fireEvent.click(screen.getByRole("button", search));
+  await screen.findByText(/does not support these filters/);
+  expect(screen.queryByRole("button", otherButton)).toBeNull();
 });
