@@ -51,6 +51,8 @@ export function upcomingReset(view: ResetView | undefined, now: number) {
   if (
     !view ||
     !hasAnnouncement(view, now) ||
+    view.expiresAt === null ||
+    view.expiresAt <= now ||
     (view.status !== "scheduled" && view.status !== "uncertain") ||
     view.confirmation === "observed" ||
     view.deadline === null ||

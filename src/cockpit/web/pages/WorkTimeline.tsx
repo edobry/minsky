@@ -69,12 +69,14 @@ const barColumns =
   "grid grid-cols-[auto_minmax(0,1fr)] gap-x-1.5 items-center text-xs leading-4 sm:grid-cols-[2.25rem_minmax(0,1fr)_4.25rem] sm:gap-x-2";
 
 function Balance({
+  pace,
   row,
   now,
   first,
   name,
   open,
 }: {
+  pace?: Series;
   row: PlanRow;
   now: number;
   first: boolean;
@@ -85,7 +87,7 @@ function Balance({
   const position = cn(
     barColumns,
     "col-start-1 min-h-8 py-1 tabular-nums lg:col-start-2",
-    first ? "row-start-2" : "row-start-3",
+    first ? "row-start-2" : "row-start-4",
     !open && "col-span-full"
   );
   const issue = issueOf(row, now);
@@ -112,37 +114,55 @@ function Balance({
             ? "text-primary"
             : "text-foreground";
   return (
-    <td className={cn(position, color)}>
-      {label}
-      <div
-        role="meter"
-        aria-label={name + " · " + caption}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={value}
-        aria-valuetext={(previous ? "Last reading, " : "") + percent(value) + " left"}
-        className="relative col-span-full row-start-2 h-1 overflow-hidden rounded-sm bg-foreground/10 sm:col-span-1 sm:col-start-2 sm:row-start-1 sm:h-1.5"
-      >
+    <td className="contents">
+      <div className={cn(position, color)}>
+        {label}
         <div
-          className={cn(
-            "h-full rounded-sm bg-current",
-            value > 0 && "min-w-px",
-            previous && "opacity-70"
-          )}
-          style={{ width: value + "%" }}
-        />
-      </div>
-      <span className="text-right font-semibold sm:text-sm">
-        {previous ? <span className="sr-only">Last </span> : null}
-        {percent(value)}
-      </span>
-      {row.resetAt != null ? (
-        <span className="sr-only">
-          Renews <Clock at={row.resetAt} />
+          role="meter"
+          aria-label={name + " · " + caption}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={value}
+          aria-valuetext={(previous ? "Last reading, " : "") + percent(value) + " left"}
+          className="relative col-span-full row-start-2 h-1 overflow-hidden rounded-sm bg-foreground/10 sm:col-span-1 sm:col-start-2 sm:row-start-1 sm:h-1.5"
+        >
+          <div
+            className={cn(
+              "h-full rounded-sm bg-current",
+              value > 0 && "min-w-px",
+              previous && "opacity-70"
+            )}
+            style={{ width: value + "%" }}
+          />
+        </div>
+        <span className="text-right font-semibold sm:text-sm">
+          {previous ? <span className="sr-only">Last </span> : null}
+          {percent(value)}
         </span>
-      ) : (
-        <span className={cn(muted, "col-span-full")}>
-          {value === 100 && !previous ? "Full · " : ""}No renewal time
+        {row.resetAt != null ? (
+          <span className="sr-only">
+            Renews <Clock at={row.resetAt} />
+          </span>
+        ) : (
+          <span className={cn(muted, "col-span-full")}>
+            {value === 100 && !previous ? "Full · " : ""}No renewal time
+          </span>
+        )}
+      </div>
+      {pace && (pace.current || pace.target != null) && (
+        <span
+          className={cn(
+            "col-span-full flex flex-wrap items-baseline gap-x-3 pb-1 text-xs leading-4 tabular-nums text-muted-foreground lg:col-start-2",
+            first ? "row-start-3" : "row-start-5"
+          )}
+        >
+          <span className="sr-only">{caption} pace in percentage points per hour</span>
+          {pace.current && (
+            <span>
+              {rateLabel(pace.current.value)} · last {timeLeft(pace.current.to - pace.current.from)}
+            </span>
+          )}
+          {pace.target != null && <span>Target {rateLabel(pace.target)}</span>}
         </span>
       )}
     </td>
@@ -275,12 +295,9 @@ function BalanceRow({
   const previousLow = rows.find(
     (r) => isAged(r, now) && !issueOf(r, now) && r.left !== null && r.left <= NEAR_EMPTY
   );
-  const pace = entry.history?.find((e) => e.duration === (lane.durationMinutes ?? WEEK));
   const showNote =
     !!entry.reset ||
-    !!pace?.current ||
-    !!pace?.applied ||
-    pace?.target != null ||
+    entry.history?.some((series) => !!series.applied) ||
     !!message ||
     lane.until !== null ||
     incompleteRenewals ||
@@ -294,7 +311,7 @@ function BalanceRow({
         scope="row"
         className={cn(
           "col-span-full row-start-1 flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-sm font-semibold leading-5 lg:col-span-1 lg:col-start-1 lg:row-start-2 lg:flex-col lg:items-start lg:text-base",
-          windows.length === 2 && "lg:row-span-2"
+          windows.length === 2 && "lg:row-span-3"
         )}
       >
         <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
@@ -342,6 +359,7 @@ function BalanceRow({
             now={now}
             first={i === 0}
             name={label}
+            pace={entry.history?.find((series) => series.duration === row.durationMinutes)}
             open={open}
           />
         ))
@@ -350,7 +368,7 @@ function BalanceRow({
       {windows.length > 0 && (
         <td
           className={cn(
-            "col-span-full row-start-5 text-xs leading-5 text-muted-foreground lg:col-start-2",
+            "col-span-full row-start-7 text-xs leading-5 text-muted-foreground lg:col-start-2",
             open && entry.announcement && "[&_[data-comparison-time]]:sr-only",
             showNote || entry.details ? "mt-0.5" : "sr-only"
           )}
@@ -358,17 +376,6 @@ function BalanceRow({
         >
           <div className="flex flex-wrap items-baseline justify-between gap-x-2">
             <Pace lane={lane} entry={entry} now={now} />
-            {pace && (pace.current || pace.target != null) && (
-              <span className="inline-flex flex-wrap gap-x-2">
-                {pace.current && (
-                  <span>
-                    {rateLabel(pace.current.value)} · last{" "}
-                    {timeLeft(pace.current.to - pace.current.from)}
-                  </span>
-                )}
-                {pace.target != null && <span>Target {rateLabel(pace.target)}</span>}
-              </span>
-            )}
             {incompleteRenewals && (
               <span className="font-medium text-warn-amber">
                 Excluded from advice until both renewal times are known.

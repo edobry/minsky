@@ -188,7 +188,7 @@ export function Track({
       onClick={() =>
         onInspect({ key: entry.route + "-" + WEEK, kind: "announcement", at: notice.at })
       }
-      className="hover:underline focus-visible:outline-primary col-span-full row-start-1 inline-flex flex-wrap items-center gap-x-1.5 py-1 text-xs font-medium text-primary max-lg:row-start-4 lg:col-start-3"
+      className="hover:underline focus-visible:outline-primary col-span-full row-start-1 inline-flex flex-wrap items-center gap-x-1.5 py-1 text-xs font-medium text-primary max-lg:row-start-6 lg:col-start-3"
     >
       <SymbolMark kind={announcement} />
       <span>
@@ -213,8 +213,8 @@ export function Track({
           coverage
         }
         className={cn(
-          "relative col-start-2 row-start-2 mx-1.5 grid min-h-8 min-w-0 grid-rows-subgrid self-stretch [container-type:inline-size] lg:col-start-3",
-          rows.length === 2 && "row-span-2"
+          "relative col-start-2 row-start-2 mx-1.5 grid min-h-8 min-w-0 grid-rows-subgrid self-stretch lg:col-start-3",
+          rows.length === 2 && "row-span-3"
         )}
       >
         <Guideline ticks={days === 1 ? 4 : 7} />
@@ -251,12 +251,19 @@ export function Track({
           return (
             <span
               key={kind}
-              className="relative min-h-8"
-              // The flag sits above the highest mark, even when both dates coincide.
-              style={{ minHeight: flag ? `calc(3rem + 2 * ${lift})` : `calc(2rem + ${lift})` }}
+              className={cn(
+                "relative min-h-8 [container-type:inline-size]",
+                index === 0 ? "row-start-1" : "row-start-3"
+              )}
               data-window={kind}
               aria-hidden
             >
+              {/* Size each window inside the inherited row. Container sizing on the
+                  subgrid itself would make it redistribute space between the rates. */}
+              <span
+                className="block"
+                style={{ minHeight: flag ? `calc(3rem + 2 * ${lift})` : `calc(2rem + ${lift})` }}
+              />
               {mark && (
                 <>
                   <span
@@ -331,7 +338,7 @@ export function Track({
             key={kind}
             className={cn(
               "hover:underline focus-visible:outline-primary col-start-3 inline-flex min-h-8 items-center justify-end gap-2 py-1 text-right text-xs tabular-nums sm:justify-start sm:text-left lg:col-start-4",
-              index === 0 ? "row-start-2" : "row-start-3",
+              index === 0 ? "row-start-2" : "row-start-4",
               muted
             )}
           >

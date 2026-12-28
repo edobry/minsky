@@ -25,7 +25,16 @@ const icons = {
   announcement: Flag,
   estimate: Timer,
 };
-const identity = (event: Moment) => [event.at, event.kind, event.title].join("-");
+// Identical labels can describe different orders issued together. Use exact
+// receipt values because the visible timestamps are rounded to minutes.
+const identity = (event: Moment) =>
+  JSON.stringify([
+    event.at,
+    event.kind,
+    event.title,
+    event.source,
+    event.instruction ?? event.detail,
+  ]);
 const unique = (events: Moment[]) =>
   [...new Map(events.map((event) => [identity(event), event])).values()].sort(
     (a, b) => a.at - b.at
@@ -90,7 +99,16 @@ function Observations({
                 {...line}
                 className="stroke-warn-amber"
                 strokeDasharray="4 3"
-                d={"M50 " + y(projection.left) + " L" + x(projection.to) + " " + y(0)}
+                d={
+                  "M" +
+                  x(projection.from) +
+                  " " +
+                  y(projection.left) +
+                  " L" +
+                  x(projection.to) +
+                  " " +
+                  y(0)
+                }
               />
             )}
           </>
@@ -280,7 +298,18 @@ function EventDetails({
               )}
               onClick={() => select(event)}
             >
-              <span>{event.title}</span>
+              <span>
+                {event.title}
+                {event.instruction && (
+                  <span className="ml-2 text-xs text-muted-foreground">
+                    {event.instruction.minutes != null && (
+                      <>{event.instruction.minutes} min/hour · </>
+                    )}
+                    {event.instruction.ended ? "Ended " : "Until "}
+                    {stamp(event.instruction.ended ?? event.instruction.until)}
+                  </span>
+                )}
+              </span>
               <span>{stamp(event.at)}</span>
             </button>
           ))}

@@ -8,7 +8,7 @@ import { resetExample } from "../lib/conductor-reset.fixtures";
 afterEach(cleanup);
 const { now, read } = fixtures.behind;
 const at = (h: number) => now + h * 3600000;
-const weekly = { durationMinutes: 10080, resetAt: at(23) };
+const weekly = { durationMinutes: 10080, resetAt: at(23) } as const;
 const row = {
   ...weekly,
   label: "Weekly",
@@ -215,4 +215,99 @@ test("coincident decisions remain independently reachable from their grouped mar
   expect(found.has("Recommendation · Normal")).toBe(true);
   expect(found.has("Instruction · Slower")).toBe(true);
   expect(found.has("Week renews")).toBe(true);
+});
+
+test("an expired reset reading keeps the dated post without advertising future capacity", () => {
+  const notice = { ...resetExample(now), expiresAt: now + 1000 };
+  const show = (time: number) => (
+    <ConductorOutlook pools={[{ name: "Codex", rows: [row] }]} now={time} resetOutlook={notice} />
+  );
+  const { rerender } = render(show(now));
+  expect(openEvent(/Announced reset/).textContent).toContain("Announced reset");
+  rerender(show(now + 1000));
+  expect(graph().queryByRole("button", { name: /Announced reset/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Inspect Codex announcement/ })).toBeNull();
+  expect(
+    openEvent(/Reset announced/)
+      .querySelector("a")
+      ?.getAttribute("href")
+  ).toBe(notice.sourceUrl);
+});
+
+test("same-time instructions for different allowances are independently selectable after polling", async () => {
+  const base = sample.instructions[0]!;
+  const entries = [base, { ...base, minutesPerHour: 15 }, { ...base, until: at(3) }];
+  const show = (instructions: typeof entries) => page({ ...sample, instructions });
+  const { rerender } = render(await show(entries));
+  const matches = () => graph().getAllByRole("button", { name: /Instruction · Slower/ });
+  expect(matches()).toHaveLength(3);
+  const detail = graph().getByRole("region", { name: "Event details" });
+  const labels = new Set<string>();
+  for (const button of matches()) {
+    fireEvent.click(button);
+    labels.add(detail.textContent!.split("Actual usage")[0]!);
+  }
+  expect(labels.size).toBe(3);
+  const held = matches()[1]!;
+  held.focus();
+  fireEvent.click(held);
+  expect(detail.textContent).toContain("15 min/hour");
+  rerender(await show([...entries].reverse()));
+  expect(held.getAttribute("aria-pressed")).toBe("true");
+  expect(document.activeElement).toBe(held);
+  expect(detail.textContent).toContain("15 min/hour");
+});
+
+test("the projected line starts at the observation even as Now moves", () => {
+  const timings = {
+    codex: {
+      route: "codex" as const,
+      assessedAt: now,
+      windows: [{ ...weekly, observedAt: now, kind: "runs-out" as const, runsOutAt: at(2) }],
+    },
+  };
+  const show = (time: number) => (
+    <ConductorOutlook
+      pools={[{ name: "Codex", rows: [row] }]}
+      now={time}
+      timings={timings}
+      paceHistory={{ asOf: now, from: sample.from, truncated: false, balances: sample.balances }}
+    />
+  );
+  const { rerender } = render(show(now));
+  fireEvent.click(graph().getByRole("button", { name: "Balance" }));
+  const start = () => {
+    const path = graph()
+      .getByRole("group", { name: "Codex weekly balance" })
+      .querySelector("path[stroke-dasharray]");
+    return Number(path?.getAttribute("d")?.split(" ")[0]?.slice(1));
+  };
+  expect(start()).toBe(50);
+  rerender(show(now + 60_000));
+  expect(start()).toBeCloseTo(50 - 50 / (24 * 60), 5);
+});
+
+test("the pace and target stay beside their own window without a combined estimate", async () => {
+  const short = { ...row, durationMinutes: 300, resetAt: at(2), label: "Five hours" };
+  const rate = { durationMinutes: 300, resetAt: at(2), from: at(-0.5), to: now, pointsPerHour: 8 };
+  const show = async (weeklyRate: boolean) => {
+    const reading = await get({ ...sample, rates: weeklyRate ? [...sample.rates, rate] : [rate] });
+    return (
+      <ConductorOutlook
+        now={now}
+        pools={[{ name: "Codex", rows: [short, row] }]}
+        paceHistory={reading.paceHistory}
+        resetOutlook={resetExample(now)}
+      />
+    );
+  };
+  const { rerender } = render(await show(true));
+  const cell = (name: RegExp) => screen.getByRole("meter", { name }).closest("td")!.textContent;
+  expect(cell(/Codex · Weekly/)).toContain("3 pts/h");
+  expect(cell(/Codex · Weekly/)).toContain("Target 4 pts/h");
+  expect(cell(/Codex · 5 hours/)).toContain("8 pts/h");
+  expect(cell(/Codex · 5 hours/)).not.toContain("Target");
+  rerender(await show(false));
+  expect(cell(/Codex · Weekly/)).not.toContain("3 pts/h");
+  expect(cell(/Codex · 5 hours/)).toContain("8 pts/h");
 });

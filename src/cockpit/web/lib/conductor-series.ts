@@ -33,6 +33,7 @@ export type Moment = {
   title: string;
   detail: string;
   source?: string;
+  instruction?: { until: number; minutes?: number; ended?: number };
 };
 export type Series = {
   duration: number;
@@ -45,7 +46,7 @@ export type Series = {
   applied?: string;
   truncated?: boolean;
   period?: string;
-  projection?: { to: number; left: number };
+  projection?: { from: number; to: number; left: number };
 };
 export function emptySeries(duration: number): Series {
   return { duration, rates: [], balances: [], targets: [], events: [] };
@@ -65,10 +66,12 @@ export function addWindow(series: Series, row: PlanRow, lane: WorkLane, now: num
   if (
     lane.kind === "runs-out" &&
     lane.durationMinutes === row.durationMinutes &&
+    row.observedAt != null &&
+    row.observedAt <= now &&
     lane.until !== null &&
     lane.until > now
   ) {
-    series.projection = { to: lane.until, left: row.left };
+    series.projection = { from: row.observedAt, to: lane.until, left: row.left };
     series.events.push({
       kind: "estimate",
       at: lane.until,
@@ -105,7 +108,10 @@ function addDecisionEvents(s: Series, history: PaceHistory) {
   for (const [i, a] of orders.entries()) {
     const previous = orders[i - 1];
     const change =
-      previous && previous.until >= a.at && (previous.endedAt == null || previous.endedAt >= a.at)
+      previous &&
+      previous.at < a.at &&
+      previous.until >= a.at &&
+      (previous.endedAt == null || previous.endedAt >= a.at)
         ? `${paceNames[previous.pace]} to ${paceNames[a.pace]}. `
         : "";
     const allowance =
@@ -117,6 +123,11 @@ function addDecisionEvents(s: Series, history: PaceHistory) {
     s.events.push({
       kind: "instruction",
       at: a.at,
+      instruction: {
+        until: a.until,
+        minutes: a.pace === "reduced" ? a.minutesPerHour : undefined,
+        ended: ended ? endedAt : undefined,
+      },
       title: `Instruction · ${paceNames[a.pace]}`,
       detail: `${
         change + allowance + (ended ? `Ended ${stamp(endedAt)}` : `Valid until ${stamp(a.until)}`)
@@ -199,6 +210,8 @@ function addNotice(s: Series, view: ResetView, now: number) {
   )
     return;
   const pending =
+    view.expiresAt !== null &&
+    view.expiresAt > now &&
     view.confirmation !== "observed" &&
     (view.status === "scheduled" || view.status === "uncertain") &&
     view.deadline !== null &&
