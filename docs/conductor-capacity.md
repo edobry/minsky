@@ -540,14 +540,40 @@ restriction in place. Times are local. The list uses calendar dates for events a
 and includes the year when it changes. Times outside the selected range stay
 in the list.
 
-On a wide display the two graphs share provider rows. On a phone the
-forecast follows the four balances. Collapse the forecast to keep just the
-balances and the explanation of any imminent shortfall.
+Each provider's balances, timeline and renewal dates share one row on the
+phone and desktop. Week comes first and 5h follows whenever the provider
+reports it. If a balance is available without a renewal time, the balance
+stays visible. Collapse the forecast to keep the balances and shortfalls.
+
+The step chart counts allowances with a time estimate. **Together** lasts
+until the first of them runs out or needs a new reading at renewal. Select the
+chart to see which allowances have time left after that change and which
+lack estimates. The chart assumes each keeps its own recent workload. For
+example, if two allowances last two and eight hours, they support two hours
+together, followed by six hours on the second one. It assumes no job moves.
+
+When the service supplies a matching projection, **If Codex resets** shows
+what would change if a full Codex week replaced the current week at the
+announced time. The dashed forecast uses the same recent pace. It keeps
+any interruption before the announcement, and a five-hour limit can still
+stop work. The regular weekly renewal belongs to the ordinary forecast
+only. Actual readings supersede this scenario.
+
+**Pace and decisions** shows recorded history on the left of Now. Choose an
+allowance and switch between **Pace**, in percentage points of that allowance
+per hour, and **Balance**, the percentage left. Gaps can mean there is too
+little evidence. Dated markers include changes to targets, budget choices,
+recommendations, issued instructions, planned resets and observed refills.
+Select a marker to inspect the evidence. If it contains several changes,
+select it again to cycle through them, or open **All changes** for the list.
+The first observation, confirmation and announced deadline can all differ.
+An instruction alone cannot establish the actual pace.
 
 Claude and Codex can supply an optional `outlook` beside the existing
-reading. The page checks the provider, observations and renewals against
-the shared limits before using it. Antigravity can report renewals without
-an observed rate. A balance alone cannot establish a duration.
+reading. The page matches the provider, observations and renewals to the
+reported limits. Antigravity can supply a separate rate for each window
+of each model group. Both windows need matching estimates to contribute
+time together. Older servers can report renewals without an observed rate.
 
 The count includes only options with confirmed room. They need a current
 weekly reading and more than 5% left in each reported window. A missing Codex
@@ -610,6 +636,12 @@ The initial visible Claude request and a return to the page
 send `X-Minsky-Conductor-Refresh: visit`. The host decides whether a new
 observation is due and allowed. Interval reads stay passive. The earliest
 possible check is not a scheduled update.
+
+A dot beside Claude identifies a check in progress. During a check, the
+collector protects against a crash by recording the attempt as incomplete.
+Cockpit recognises a recent live attempt on the same verified enrollment.
+That display preserves the collector's crash protection. A stopped check
+still shows a warning and the time of the last saved reading.
 
 - **Age is a stated condition, not a lock.** The research-runs planner, the
   renewal comparison, and the Fable reset comparison use
