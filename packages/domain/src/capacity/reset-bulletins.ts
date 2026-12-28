@@ -283,21 +283,30 @@ function notePageConflict(
 
 function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost: string) {
   const disputes = book.pageConflicts;
-  if (disputes?.some((entry) => entry.post === row.sourceId && time(row) <= entry.at)) return false;
-  const bodyHash = createHash("sha256").update(row.textFull).digest("hex");
   const versions = book.versions ?? [];
   const last = versions.find((x) => x.post === row.sourceId);
   const removed = row.unreachableAt !== null;
+  if (last && (row.sourceTimestamp !== last.publishedAt || row.version < last.version))
+    return false;
+  const sameVersion = last?.version === row.version;
+  if (
+    sameVersion &&
+    (row.id !== last.captureId || row.capturedAt !== last.capturedAt || (last.removed && !removed))
+  )
+    return false;
+
+  const bodyHash = createHash("sha256").update(row.textFull).digest("hex");
+  const conflict = sameVersion && last.bodyHash !== bodyHash;
+  if (disputes?.some((entry) => entry.post === row.sourceId && time(row) <= entry.at)) {
+    // A stale capture cannot verify the post, but a different body may be new.
+    // If the first page was disputed, there may be no trusted body to compare.
+    // Keep the first sighting of each undated copy across repeats and restarts.
+    if (conflict || (!last && row.lastRecheckAt === null))
+      notePageConflict(book, row.sourceId, [row], activePost, now);
+    return false;
+  }
   if (last) {
-    if (row.sourceTimestamp !== last.publishedAt || row.version < last.version) return false;
-    if (row.version === last.version) {
-      if (
-        row.id !== last.captureId ||
-        row.capturedAt !== last.capturedAt ||
-        (last.removed && !removed)
-      )
-        return false;
-      const conflict = last.bodyHash !== bodyHash;
+    if (sameVersion) {
       const undated = conflict && row.lastRecheckAt === null;
       const fingerprint = copyFingerprint(row);
       if (conflict && resolved(book, row.sourceId, fingerprint)) return false;

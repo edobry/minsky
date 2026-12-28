@@ -383,6 +383,59 @@ describe("changes between schedule checks", () => {
     expect(checkBoth(mixed, later + 1, later + 2 * MINUTE).bulletin?.withheld).toBeUndefined();
   });
 
+  // mt#6727: a copy's capture time can predate the first sighting of its changed text.
+  test.each([
+    { name: "a dated contradiction", evidence: { ...otherCopy, ...rechecked(seen) } },
+    { name: "a disputed page", evidence: disputedPage },
+    { name: noSavedCapture, evidence: disputedPage },
+  ])("an intervening match cannot clear a new undated conflict ($name)", ({ name, evidence }) => {
+    const before = agreed(original);
+    if (name === noSavedCapture) delete before.bulletin?.versions;
+    const held = restart(evidenceOnly(before, evidence));
+    const discovered = seen + 2 * MINUTE;
+    const next = restart(evidenceOnly(held, thirdCopy, discovered));
+    const repeat = { ...thirdCopy, textFull: "Another  archived\nedit." };
+    const replay = restart(evidenceOnly(next, repeat, discovered + MINUTE));
+
+    const poll = discovered + 2 * MINUTE;
+    const stale = checkBoth(replay, seen + MINUTE, poll);
+    expect(currentResetOffer(stale, poll)?.verifiedUntil).toBeNull();
+    expect(events(stale)).toEqual(events(held));
+    const tied = checkBoth(stale, discovered, poll + MINUTE);
+    expect(tied.bulletin?.withheld).toBe(first.id);
+
+    // The replay must not move the cutoff past a genuinely later check.
+    const fresh = checkBoth(tied, discovered + 1, poll + 2 * MINUTE);
+    expect(fresh.bulletin?.withheld).toBeUndefined();
+    expect(events(fresh).at(-1)?.kind).toBe("restored");
+    const cached = restart(evidenceOnly(fresh, thirdCopy, poll + 3 * MINUTE, poll + 2 * MINUTE));
+    expect(events(cached)).toEqual(events(fresh));
+    expect(cached.bulletin?.withheld).toBeUndefined();
+  });
+
+  test("a disputed page returning as one undated copy keeps its original cutoff", () => {
+    const held = restart(evidenceOnly(agreed(original), disputedPage));
+    const cached = restart(evidenceOnly(held, otherCopy, seen + 2 * MINUTE));
+    const fresh = checkBoth(cached, seen + MINUTE, seen + 3 * MINUTE);
+    expect(fresh.bulletin?.withheld).toBeUndefined();
+    expect(events(fresh).at(-1)?.kind).toBe("restored");
+  });
+
+  test("an undated edit to a disputed reply blocks only a stale cancellation", () => {
+    const saved = cancellation("reply");
+    const firstEdit = { ...saved, ...rechecked(seen), textFull: conflictingText };
+    const held = restart(evidenceOnly(agreed(saved), firstEdit));
+    const discovered = seen + 2 * MINUTE;
+    const edit = { ...saved, textFull: thirdCopy.textFull };
+    const next = restart(evidenceOnly(held, edit, discovered));
+    expect(next.bulletin?.withheld).toBeUndefined();
+    const stale = { ...saved, ...rechecked(seen + MINUTE) };
+    const cached = restart(evidenceOnly(next, stale, discovered + MINUTE));
+    expect(cached.notice?.status).toBe("scheduled");
+    const fresh = { ...saved, ...rechecked(discovered + 1) };
+    expect(evidenceOnly(cached, fresh, discovered + 2 * MINUTE).notice?.status).toBe("cancelled");
+  });
+
   test("a disputed linked reply holds only its own cancellation pending verification", () => {
     const saved = cancellation("reply");
     const before = agreed(saved);
