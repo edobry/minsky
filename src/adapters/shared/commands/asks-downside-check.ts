@@ -181,7 +181,7 @@ const NEGATED_IRREVERSIBLE =
   /\b(nothing|not|no|never|isn't|is not|aren't)\s+(\w+\s+){0,2}(permanent|irreversibl|for good)/i;
 
 /** A placeholder in place of an answer. */
-const PLACEHOLDER =
+export const ASK_REASON_PLACEHOLDER =
   /^\W*(tbd|todo|unknown|unclear|not sure|n\/?a|see (the )?(question|above|title|ask))\W*$/i;
 
 /**
@@ -268,7 +268,7 @@ const MIN_LEADING_SENTENCE_WORDS = 4;
 export function isEmptyDownside(text: string | undefined): boolean {
   const trimmed = (text ?? "").trim();
   if (trimmed.length === 0) return true;
-  if (PLACEHOLDER.test(trimmed)) return true;
+  if (ASK_REASON_PLACEHOLDER.test(trimmed)) return true;
   if (IRREVERSIBLE.test(trimmed) && !NEGATED_IRREVERSIBLE.test(trimmed)) return false;
 
   const { rest, denied } = stripDenials(trimmed);
