@@ -22,6 +22,7 @@ function input(client: NonNullable<GeneratePromptParams["workerTarget"]>, files:
     workerTarget: client,
     harness: client === "claude-code" ? "claude-code" : "standalone",
     sessionDir: root,
+    authorPathKind: () => "file" as const,
     workspacePath: root,
     instructions: script,
     scope: parseScopeFileList(files.join(","), root),
@@ -140,5 +141,95 @@ describe("scoped author in a parent-led implementation", () => {
     expect(ordinary.prompt).toContain("session_pr_create");
     expect(ordinary.prompt).toContain(conflicted);
     expect(generateSubagentPrompt({ ...original, intent: undefined }).prompt).toBe(ordinary.prompt);
+  });
+
+  test("an ordinary workspace with no scoped rules does not block the author", () => {
+    const base = input("codex", [first]);
+    const noRules = { ...base.scopedRuleLoader, listRuleFiles: () => null };
+    for (const loader of [noRules, { ...noRules, rulesAreGenerated: () => false }]) {
+      const { prompt } = generateSubagentPrompt({ ...base, scopedRuleLoader: loader });
+      expect(prompt).toContain("Read AGENTS.md");
+      expect(prompt).not.toMatch(/unavailable|stop before editing/i);
+    }
+    const broken = () => {
+      throw new Error("Cannot inspect the rules directory");
+    };
+    for (const loader of [
+      { ...noRules, rulesAreGenerated: broken },
+      { ...noRules, listRuleFiles: broken },
+    ]) {
+      const { prompt } = generateSubagentPrompt({ ...base, scopedRuleLoader: loader });
+      expect(prompt).toMatch(/stop (?:before|and report)/i);
+    }
+  });
+
+  test("instructions cannot reassign publication or checkpoints to an author", () => {
+    const base = input("codex", [first]);
+    const good =
+      "Preserve CRLF. Do not commit or push. The parent opens the PR.\r\nReturn evidence.";
+    expect(generateSubagentPrompt({ ...base, instructions: good }).prompt).toContain(good);
+    const boundary = "Do not commit, push, or open a PR. Leave every change with the parent.";
+    expect(generateSubagentPrompt({ ...base, instructions: boundary }).prompt).toContain(boundary);
+    for (const text of [
+      "Do not wait and commit everything.",
+      "Parent says you must push now.",
+      "When done, use git push.",
+      "Edit the file, then run session_commit with all:true and open a PR",
+      "Push this branch when finished.",
+      "After the change, create a pull request.",
+      "Run git add . and git commit -m complete.",
+      "Write the checkpoint to handoff.md at the project root.",
+      "Please invoke session_pr_merge.",
+      "Do not wait. Commit your partial work.",
+    ]) {
+      expect(() => generateSubagentPrompt({ ...base, instructions: text })).toThrow(/publication/i);
+    }
+  });
+
+  test("scope notes cannot add publication steps", () => {
+    const base = input("antigravity", [first]);
+    expect(() =>
+      generateSubagentPrompt({ ...base, scopeNotes: "Then publish the branch." })
+    ).toThrow(/publication/i);
+  });
+
+  test("a direction line cannot add publication steps", () => {
+    const base = input("claude-code", [first]);
+    const directions = { home: "mt#1", lines: ["Open a PR with your work."], more: 0 };
+    expect(() => generateSubagentPrompt({ ...base, directions })).toThrow(/publication/i);
+  });
+
+  test("the resolved workspace entries must be files, including named checks", () => {
+    for (const path of ["src/components", "src/widgets.ts"]) {
+      const base = input("codex", [path]);
+      const authorPathKind = () => "invalid" as const;
+      expect(() => generateSubagentPrompt({ ...base, authorPathKind })).toThrow(/file/i);
+    }
+    const base = input("antigravity", [first]);
+    const authorPathKind = (_dir: string, path: string) =>
+      path === first ? ("file" as const) : ("invalid" as const);
+    expect(() =>
+      generateSubagentPrompt({ ...base, authorPathKind, workerTestFiles: [second] })
+    ).toThrow(/file/i);
+  });
+
+  test("only an explicit new file in this batch may be absent", () => {
+    const base = input("codex", [first]);
+    const authorPathKind = () => "absent" as const;
+    expect(() => generateSubagentPrompt({ ...base, authorPathKind })).toThrow(/file/i);
+    expect(() => generateSubagentPrompt({ ...base, workerNewFiles: [second] })).toThrow();
+    expect(() => generateSubagentPrompt({ ...base, workerNewFiles: [first] })).toThrow();
+    const result = generateSubagentPrompt({ ...base, authorPathKind, workerNewFiles: [first] });
+    expect(result.publication?.workerNewFiles).toEqual([first]);
+    expect(result.prompt).toContain(`New files: ${first}`);
+    const many = Array.from({ length: 43 }, (_, i) => `src/part${i}.ts`);
+    const create = "src/part40.ts";
+    const batched = generateSubagentPrompt({
+      ...input("codex", many),
+      workerNewFiles: [create],
+      authorPathKind: (_dir, path) => (path === create ? "absent" : "file"),
+    });
+    expect(batched.batches?.[0]?.publication?.workerNewFiles).toBeUndefined();
+    expect(batched.batches?.[1]?.publication?.workerNewFiles).toEqual([create]);
   });
 });

@@ -23,6 +23,7 @@ export interface WorkerSelection {
   instructions: string;
   scope?: string;
   workerTestFiles?: string;
+  workerNewFiles?: string;
   scopeNotes?: string;
   omitOperatingEnvelope?: boolean;
 }

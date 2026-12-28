@@ -1,3 +1,4 @@
+import type { AuthorPathKind } from "@minsky/domain/session/parent-publication";
 /**
  * Task Dispatch Command
  *
@@ -383,7 +384,8 @@ export function createTasksDispatchCommand(
    * pre-mt#3017 behavior — well before it could stall Step 5.
    */
   getTracker?: () => Promise<SubagentDispatchTracker | null>,
-  startSession: DispatchSessionStarter = startDispatchSession
+  startSession: DispatchSessionStarter = startDispatchSession,
+  authorPathKind?: AuthorPathKind
 ) {
   const taskDeps = () => ({
     persistenceProvider: getPersistenceProvider(),
@@ -720,7 +722,7 @@ export function createTasksDispatchCommand(
         // without it the generator re-detects from `process.env`, reads
         // `standalone`, and embeds every skill body inline (~150 KB).
         harness,
-        ...(plan && { ...targetPrompt(plan, p), workspacePath: sessionDir }),
+        ...(plan && { ...targetPrompt(plan, p, authorPathKind), workspacePath: sessionDir }),
       });
 
       // mt#2865: write the dispatch-intent declaration BEFORE returning the

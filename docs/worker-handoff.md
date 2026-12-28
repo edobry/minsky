@@ -240,6 +240,14 @@ subscription route. Supply the exact writable files in `scope`. For example,
 commits, pushes, PRs and merging. The ordinary implementation role keeps its
 existing responsibilities when you omit the new intent.
 
+Both the writable paths and any focused test paths must resolve to regular files.
+For a new file, name its exact relative path in both `scope` and `workerNewFiles`.
+List multiple paths with commas. The parent directories must already exist.
+The worker stops if a new file already exists, a path is a directory or a path
+passes through a symbolic link. Recheck at the actual write. A preparation only
+records the assignment at that point in time. Keep publication steps out of the
+brief, notes and directions. A conflicting instruction can prevent preparation.
+
 By default the author can use the three workspace file tools named in the
 prompt and both memory lookups. The author reads the workspace guide and
 matching rules, edits only the listed files, and returns evidence in a message
@@ -249,7 +257,8 @@ checks through `session_exec`. It adds no writable files. Avoid globs, aliases,
 spaces, absolute paths and repeated entries in either list.
 
 Before sending, compare the original assignment with `handoff.prepared.publication`.
-Check `intent`, `files` and `workerTestFiles` for that batch. Verify the exact
+Check `intent`, `files`, `workerTestFiles` and any `workerNewFiles` for that batch.
+Verify the exact
 prompt, including the required guide, memory checks, role and any parent instructions.
 A stale client can omit a field. Stop if any part is missing, ambiguous or in conflict.
 Use the Codex worker or Claude general-purpose role only after verifying its

@@ -1,3 +1,4 @@
+import type { AuthorPathKind } from "@minsky/domain/session/parent-publication";
 /**
  * Session Generate Prompt Command
  *
@@ -107,7 +108,8 @@ type PromptInput = InferParams<typeof promptCommandParams>;
 
 export function createSessionGeneratePromptCommand(
   getDeps: LazySessionDeps,
-  getTaskGraphService?: () => TaskGraphService
+  getTaskGraphService?: () => TaskGraphService,
+  authorPathKind?: AuthorPathKind
 ): CommandDefinition {
   return {
     id: "session.generate_prompt",
@@ -204,7 +206,7 @@ export function createSessionGeneratePromptCommand(
           callerAgentId: typeof params.callerActorId === "string" ? params.callerActorId : null,
         }),
         nameSkills: params.callerActorId === CONNECTOR_PROMPT_CALLER_ID,
-        ...(plan && { ...targetPrompt(plan, params), workspacePath: sessionDir }),
+        ...(plan && { ...targetPrompt(plan, params, authorPathKind), workspacePath: sessionDir }),
       });
 
       // mt#2865: write the dispatch-intent declaration BEFORE the caller

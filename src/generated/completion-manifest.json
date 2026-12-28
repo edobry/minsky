@@ -2321,6 +2321,11 @@
           "description": "Create a subtask, start a session, and generate a subagent prompt — all in one call",
           "options": [
             {
+              "flags": ["--worker-new-files"],
+              "description": "For parent-publishes only. List the exact comma-separated files in scope to create. Their parent directories must already exist.",
+              "takesValue": true
+            },
+            {
               "flags": ["--worker-test-files"],
               "description": "Only for parent-publishes. Comma-separated relative .test files for focused checks. Omit to leave every check with the parent. No extra write access.",
               "takesValue": true
@@ -4669,6 +4674,11 @@
           "name": "generate_prompt",
           "description": "Generate a complete subagent prompt for session work",
           "options": [
+            {
+              "flags": ["--worker-new-files"],
+              "description": "For parent-publishes only. List the exact comma-separated files in scope to create. Their parent directories must already exist.",
+              "takesValue": true
+            },
             {
               "flags": ["--worker-test-files"],
               "description": "Only for parent-publishes. Comma-separated relative .test files for focused checks. Omit to leave every check with the parent. No extra write access.",

@@ -26,6 +26,8 @@ import {
   renderScopedAuthor,
   scopedRole,
   type ParentPublication,
+  type AuthorPathKind,
+  creationsIn,
 } from "./parent-publication";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
 import { ValidationError } from "../errors/index";
@@ -153,6 +155,8 @@ export interface GeneratePromptParams {
   intent?: DispatchIntent;
   /** Exact relative test paths for a scoped author. No other command is delegated. */
   workerTestFiles?: string[];
+  workerNewFiles?: string[];
+  authorPathKind?: AuthorPathKind;
   /**
    * Principal/caller-selected dispatch model id (mt#3043), e.g. "fable".
    * Validated against the dispatch-model registry by the CALLER (the
@@ -931,10 +935,15 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
 
     const batches: GeneratePromptResult[] = chunks.map((chunk, idx) => {
       const batchIndex = idx + 1;
-      const part = publication && {
-        ...publication,
-        files: publication.files.slice(idx * BATCH_SIZE, (idx + 1) * BATCH_SIZE),
-      };
+      const files = publication?.files.slice(idx * BATCH_SIZE, (idx + 1) * BATCH_SIZE);
+      const create = publication && files && creationsIn(publication, files);
+      const part = publication &&
+        files && {
+          intent: publication.intent,
+          workerTestFiles: publication.workerTestFiles,
+          files,
+          ...(create && { workerNewFiles: create }),
+        };
       const prompt = generateSinglePrompt(
         resolvedParams,
         skillPlan.rendered,

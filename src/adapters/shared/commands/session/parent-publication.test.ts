@@ -38,7 +38,7 @@ const request = {
 } as const;
 type Prepared = ReturnType<typeof preparedWorker>;
 
-function fixture() {
+function fixture(authorPathKind: () => "file" | "absent" | "invalid" = () => "file") {
   const taskService = new FakeTaskService({
     initialTasks: [{ id: taskId, title: "Private title", status: TASK_STATUS.IN_PROGRESS }],
   });
@@ -57,8 +57,10 @@ function fixture() {
   const unexpected = (): never => {
     throw new Error("Unexpected start or invocation");
   };
-  const direct = createSessionGeneratePromptCommand(async () =>
-    createPartialMock<SessionCommandDependencies>({ sessionProvider, taskService })
+  const direct = createSessionGeneratePromptCommand(
+    async () => createPartialMock<SessionCommandDependencies>({ sessionProvider, taskService }),
+    undefined,
+    authorPathKind
   );
   const dispatch = createTasksDispatchCommand(
     () => new FakePersistenceProvider(),
@@ -66,7 +68,8 @@ function fixture() {
     unexpected,
     () => taskService,
     unexpected,
-    unexpected
+    unexpected,
+    authorPathKind
   );
   return { direct, dispatch, taskService, sessionProvider };
 }
@@ -354,5 +357,29 @@ test("a missing role or a changed assignment is rejected before binding", async 
         skillsEmbedded: [],
       })
     ).toThrow();
+  }
+});
+
+test("direct and dispatch bind authorized creations and refuse existing directories", async () => {
+  for (const kind of ["invalid", "absent"] as const) {
+    const { direct, dispatch } = fixture(() => kind);
+    for (const [command, extra] of [
+      [direct, { task: taskId }],
+      [dispatch, { taskId, ...premise }],
+    ] as const) {
+      const args = { ...request, ...extra, scope: "src/component.ts", callerActorId };
+      await expect(command.execute(args as never, { interface: "mcp" })).rejects.toThrow(/file/i);
+      const create = { ...args, workerNewFiles: args.scope };
+      const schema = convertParametersToZodSchema(command.parameters);
+      expect(schema.parse(create)).toMatchObject(create);
+      if (kind === "invalid") {
+        await expect(command.execute(create as never, { interface: "mcp" })).rejects.toThrow(
+          /file/i
+        );
+      } else {
+        const result = (await command.execute(create as never, { interface: "mcp" })) as Prepared;
+        expect(result.handoff.prepared.publication?.workerNewFiles).toEqual([args.scope]);
+      }
+    }
   }
 });

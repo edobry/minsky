@@ -1,8 +1,10 @@
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { ValidationError } from "../errors";
 import type { GeneratePromptParams, GeneratePromptResult } from "./prompt-generation";
-import { findScopedRules, SCOPED_RULES_HEADER } from "./scoped-rules";
+import { defaultScopedRuleLoader, findScopedRules, SCOPED_RULES_HEADER } from "./scoped-rules";
 import type { WorkerClient, WorkerSelection, WorkerTarget } from "./worker-preparation";
 
 // Lexical limits only. The parent must also check the resolved paths and the worker's access.
@@ -33,17 +35,56 @@ export const parentPublication = z
     intent: z.literal(PARENT_PUBLISHES),
     files: z.array(file).min(1).refine(unique),
     workerTestFiles: z.array(testFile).refine(unique),
+    workerNewFiles: z.array(file).min(1).refine(unique).optional(),
   })
-  .strict();
+  .strict()
+  .refine((value) => value.workerNewFiles?.every((path) => value.files.includes(path)) ?? true);
 
 export type ParentPublication = z.infer<typeof parentPublication>;
+
+export type AuthorPathKind = (root: string, relative: string) => "file" | "absent" | "invalid";
+
+// Check from the trusted workspace root. Never follow a link or treat a missing parent
+// as permission to create a directory. The host must check again at the actual edit.
+function inspectPath(root: string, relative: string): ReturnType<AuthorPathKind> {
+  if (!lstatSync(root).isDirectory()) return "invalid";
+  const parts = relative.split("/");
+  let cursor = root;
+  for (const [i, part] of parts.entries()) {
+    cursor = join(cursor, part);
+    const stat = lstatSync(cursor, { throwIfNoEntry: false });
+    if (i === parts.length - 1) {
+      if (!stat) return "absent";
+      return stat.isFile() ? "file" : "invalid";
+    }
+    if (!stat?.isDirectory()) return "invalid";
+  }
+  return "invalid";
+}
+
+export function creationsIn(assignment: ParentPublication, files: string[]) {
+  const subset = assignment.workerNewFiles?.filter((path) => files.includes(path));
+  return subset?.length ? subset : undefined;
+}
+
+function checkFiles(params: GeneratePromptParams, assignment: ParentPublication) {
+  const kind = params.authorPathKind ?? inspectPath;
+  for (const path of new Set([...assignment.files, ...assignment.workerTestFiles])) {
+    const expected = assignment.workerNewFiles?.includes(path) ? "absent" : "file";
+    if (kind(params.sessionDir, path) !== expected) {
+      throw new ValidationError(
+        "Use regular workspace files. Name only absent files in workerNewFiles and check every parent directory."
+      );
+    }
+  }
+}
 
 // Parse the command form before a picker lookup, task status walk or workspace start.
 // Empty entries cannot disappear in the more permissive legacy scope parser.
 export function requestedPublication(input: WorkerSelection): ParentPublication | undefined {
   if (input.intent !== PARENT_PUBLISHES) {
-    if (input.workerTestFiles !== undefined) {
-      throw new ValidationError("workerTestFiles requires parent-publishes.");
+    if (input.workerTestFiles !== undefined || input.workerNewFiles !== undefined) {
+      throw new ValidationError("workerTestFiles and workerNewFiles require parent-publishes.");
     }
     return undefined;
   }
@@ -56,10 +97,13 @@ export function requestedPublication(input: WorkerSelection): ParentPublication 
   ) {
     throw new ValidationError("Choose a project implementation, targetClient and model.");
   }
+  checkDirections(input.instructions);
+  if (input.scopeNotes) checkDirections(input.scopeNotes);
   const parts = (raw: string) => raw.split(",").map((path) => path.trim());
   const result = parentPublication.safeParse({
     intent: input.intent,
     files: typeof input.scope === "string" ? parts(input.scope) : undefined,
+    ...(input.workerNewFiles === undefined ? {} : { workerNewFiles: parts(input.workerNewFiles) }),
     workerTestFiles: input.workerTestFiles === undefined ? [] : parts(input.workerTestFiles),
   });
   if (!result.success) {
@@ -110,6 +154,10 @@ export function checkAuthorBatches(
       (part) =>
         part.agentType !== role ||
         part.publication?.intent !== expected.intent ||
+        !isDeepStrictEqual(
+          part.publication.workerNewFiles,
+          creationsIn(expected, part.publication.files)
+        ) ||
         !isDeepStrictEqual(part.publication.workerTestFiles, expected.workerTestFiles) ||
         part.skillsEmbedded.length > 0 ||
         !part.prompt.includes(input.instructions)
@@ -119,10 +167,57 @@ export function checkAuthorBatches(
   }
 }
 
+// Inspect the request before wrapping it in parent-owned instructions. Reject a conflict
+// instead of deleting it or changing the evidence that a worker was asked to return.
+function checkDirections(text: string): void {
+  const normalized = text
+    .normalize("NFKC")
+    .replace(/[\x60*~]/g, "")
+    .replace(/_/g, " ");
+  for (const part of normalized.split(
+    /\.(?=\s|$)|[!?;:\r\n]|\b(?:then|but|instead|afterwards)\b/i
+  )) {
+    const clause = part.trim().replace(/\s+/g, " ");
+    if (!clause) continue;
+    const command =
+      /\b(?:session (?:commit|pr \w+)|git (?:add|push|commit|merge)|gh pr (?:create|merge)|prepare-pr|implement-task)\b/i;
+    const publication =
+      /\b(?:commit|push|publish|merge|stage|submit|open|create|raise|file|make|send)\b/i;
+    const pullRequest = /\b(?:pr|pull[ -]request)\b/i;
+    const checkpoint =
+      /\b(?:write|create|save|record|update)\b.*\b(?:checkpoint|handoff)(?:[ -]file|\.md| to | in )/i;
+    const writes =
+      /(?:^[-\d.)\s]*|\b(?:and|please|must|should|to|you|also|now|first|finally|can|may|run)\s+|[,>&|]\s*)(?:commit|push|publish|merge|stage)\b/i;
+    if (
+      !command.test(clause) &&
+      !writes.test(clause) &&
+      !(publication.test(clause) && pullRequest.test(clause)) &&
+      !checkpoint.test(clause)
+    )
+      continue;
+    // A parent can reserve publication or forbid it in a list. Don't trust a
+    // parent attribution or a negation of an unrelated verb ("do not wait").
+    const prohibition =
+      /^(?:please )?(?:do not|don['’]t|never|no|avoid) (?:run |use |invoke )?(?:git|gh|session|commit|push|publish|merge|stage|open|create|submit|write|save|record|update)\b/i;
+    const parent =
+      /^(?:(?:the |your )?parent) (?:owns|handles|will|performs|runs|commits|pushes|publishes|opens|creates|merges)\b/i;
+    const redirected = /\b(?:you|worker|author|please|now|must|should)\b|&&|\|\|/i;
+    if (
+      (prohibition.test(clause) || parent.test(clause)) &&
+      !redirected.test(clause.replace(/^please /i, ""))
+    ) {
+      continue;
+    }
+    throw new ValidationError(
+      "Remove conflicting publication or checkpoint instructions from the scoped author request."
+    );
+  }
+}
+
 export function publicationForPrompt(params: GeneratePromptParams): ParentPublication | undefined {
   if (params.intent !== PARENT_PUBLISHES) {
-    if (params.workerTestFiles !== undefined) {
-      throw new ValidationError("workerTestFiles requires parent-publishes.");
+    if (params.workerTestFiles !== undefined || params.workerNewFiles !== undefined) {
+      throw new ValidationError("workerTestFiles and workerNewFiles require parent-publishes.");
     }
     return undefined;
   }
@@ -139,22 +234,39 @@ export function publicationForPrompt(params: GeneratePromptParams): ParentPublic
     throw new ValidationError("A scoped author needs an explicit project implementation.");
   }
 
+  for (const text of [
+    params.instructions,
+    params.scopeNotes ?? "",
+    ...(params.directions?.lines ?? []),
+  ]) {
+    checkDirections(text);
+  }
   const root = `${params.sessionDir}/`;
   const result = parentPublication.safeParse({
     intent: params.intent,
     files: params.scope?.map((path) => (path.startsWith(root) ? path.slice(root.length) : "")),
+    ...(params.workerNewFiles === undefined ? {} : { workerNewFiles: params.workerNewFiles }),
     workerTestFiles: params.workerTestFiles === undefined ? [] : params.workerTestFiles,
   });
   if (!result.success) {
     throw new ValidationError("List unique workspace files and only exact .test files for checks.");
   }
+  checkFiles(params, result.data);
   return result.data;
 }
 
 function guidance(params: GeneratePromptParams, files: string[]): string {
-  const rules = findScopedRules(params.sessionDir, files, params.scopedRuleLoader);
+  const loader = params.scopedRuleLoader ?? defaultScopedRuleLoader;
+  const rules = findScopedRules(params.sessionDir, files, loader);
   if (!rules) {
-    return "Scoped guidance is unavailable. Stop before editing and report this to the parent.";
+    const unavailable =
+      "Scoped guidance is unavailable. Stop before editing and report this to the parent.";
+    try {
+      return loader.rulesAreGenerated?.(params.sessionDir) ? unavailable : "";
+    } catch {
+      // intentional-swallow: an unreadable generation policy stops the author.
+      return unavailable;
+    }
   }
   const paths = [...rules.rules, ...rules.claudeMdFiles];
   const lines = [
@@ -186,6 +298,9 @@ export function renderScopedAuthor(
     "Use only session_read_file, session_search_replace and session_write_file on workspace-relative paths, and memory_search and memory_get for the required memory checks. Verify both memory operations. Preserve existing edits. Do not delegate or write outside the listed files.",
     // The overlap guard reads the first scope heading. Free text may quote another prompt.
     assignment.scope,
+    publication.workerNewFiles
+      ? `New files: ${publication.workerNewFiles.join(", ")}. Stop if any now exists.`
+      : "",
     "## Assignment",
     params.instructions,
   ];

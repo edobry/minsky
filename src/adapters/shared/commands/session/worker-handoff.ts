@@ -28,6 +28,12 @@ export const DEFAULT_MODEL_NOTICE =
   "This legacy suggestion is for Claude Code only. Set targetClient and model to prepare a specific worker. No launch has been confirmed.";
 
 export const workerParameters = {
+  workerNewFiles: {
+    schema: z.string().optional(),
+    required: false,
+    description:
+      "For parent-publishes only. List the exact comma-separated files in scope to create. Their parent directories must already exist.",
+  },
   workerTestFiles: {
     schema: z.string().optional(),
     required: false,
@@ -106,6 +112,7 @@ export function explicitWorker(input: WorkerRequest): boolean {
   return (
     input.intent === PARENT_PUBLISHES ||
     input.workerTestFiles !== undefined ||
+    input.workerNewFiles !== undefined ||
     input.targetClient !== undefined ||
     input.reasoningEffort !== undefined ||
     input.workerContext !== undefined ||
@@ -175,11 +182,16 @@ export async function planWorker(
 
 export function targetPrompt(
   plan: WorkerPlan,
-  input?: WorkerRequest
+  input?: WorkerRequest,
+  authorPathKind?: GeneratePromptParams["authorPathKind"]
 ): Partial<GeneratePromptParams> {
   const publication = input && requestedPublication(input);
   return {
-    ...(publication && { workerTestFiles: publication.workerTestFiles }),
+    ...(publication && {
+      workerTestFiles: publication.workerTestFiles,
+      workerNewFiles: publication.workerNewFiles,
+      authorPathKind,
+    }),
     harness: plan.target.client === "claude-code" ? "claude-code" : "standalone",
     workerTarget: plan.target.client,
     model: plan.target.model,
