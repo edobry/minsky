@@ -42,7 +42,8 @@ test("a restricted child gets the math problem and no MCP connection or project 
   expect(run.pid).not.toBe(process.pid);
   expect(run.tools).toEqual([]);
   expect(run.instructionsRead).toBe(false);
-  expect(run.hook).toBe("absent");
+  // This local child proves the transport only. It never observes the Gemini client's hooks.
+  expect(run.hook).toBe("unknown");
   expect(run.files).toBe(0);
   expect(run.reply).toBe("27");
 });
