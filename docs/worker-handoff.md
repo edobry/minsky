@@ -89,9 +89,9 @@ This leaves room for flags and the environment on the tested Mac. Host limits st
 apply. For a larger input, request a smaller approved assignment. Never truncate it
 or change the channel to get around the limit.
 
-The value of `handoff.launch.input` must be `argument`.
-Append `handoff.launch.promptFlag` (`--print`) and then `prompt` to the returned array
-as two separate arguments. Leave stdin closed. Never pass a bare `--print` or interpolate
+The parent adapter requires `handoff.launch.input` to be `argument`.
+It appends `handoff.launch.promptFlag` (`--print`) and then `prompt` to the returned array
+as two separate arguments and closes stdin. Never pass a bare `--print` or interpolate
 text into a shell command.
 
 Independently check the executable, an empty private working directory, no inherited
@@ -100,6 +100,70 @@ Check the complete stream for the actual
 model, every tool attempt, the final reply and normal exit. Check the directory again. Any
 unexpected access, incomplete stream, model mismatch or uncertain isolation disqualifies
 the result. A restricted worker has no Minsky tool access by design.
+
+### Check a restricted Gemini reply
+
+Use `checkRestrictedGemini` from `scripts/worker-handoff/restricted-gemini.ts` in
+the trusted parent. It takes the original prepared packet, a canonical empty private
+directory outside the project, and the parent's authorization function. Create a fresh
+0700 directory under a quiet, trusted personal folder. The shared system temporary
+folder can change during the check. The home directory itself, the application's
+profile and every project tree are unsuitable. The observer checks the full path
+including the home customization folder when it is an ancestor.
+It starts the observer before reading launch arguments, runs the approved command
+once, drains its output and checks the observed directory through process exit.
+Do not launch a second copy by hand. Passing a saved result to `--receipt` cannot
+establish hook absence.
+
+The parent checks the exact prompt and destination against the original approval,
+the task owner, current allocation, actual model list, existing subscription, disabled
+credits, sandbox, effective tool restrictions and absence of inherited context.
+Make those checks independently of the packet. Authorize the fresh attempt once.
+Return `undefined` on uncertainty, including when a check cannot be made. The
+callback receives the preparation and attempt IDs, model, working directory and
+prompt digest. Return that binding unchanged with the authorized timeout in
+milliseconds and positive evidence for `authorized`, `publicInput`,
+`currentSubscription`, `toolIsolation` and `noInheritedContext`. The function
+does not authorize new work or supply a different account.
+
+Only a `completed` result exposes the answer. The following code belongs in the parent.
+Supply its existing authorization check and answer review. Never create a grant from
+values in the preparation.
+
+```ts
+import { checkRestrictedGemini } from "./scripts/worker-handoff/restricted-gemini";
+
+const result = await checkRestrictedGemini(packet, privateDirectory, authorizeAttempt);
+if (result.state === "completed" && (await reviewAnswer(result.answer))) {
+  const decision = result.accept(result.answer);
+  if (decision.state === "accepted") useVerifiedAnswer(result.answer);
+}
+```
+
+Accept once and keep only the disposition for accounting. A rejected or uncertain
+result requires reconciliation. Do not repeat the launch, disable a hook or move
+the user profile to obtain a pass. For earlier restricted replies with only a saved
+hook claim, preserve the evidence of delivery and record hook coverage as unknown.
+
+The supported profile is Apple silicon macOS with the Homebrew Antigravity CLI
+1.6.4 wrapper. It fixes the working directory, the real subscription home, a
+system-only search path, a private server and the generated settings.
+The observer pins [hook sources](https://antigravity.google/docs/hooks/?tab=cli)
+and [discovery folders](https://antigravity.google/docs/customization-discovery/)
+before examining them. It checks all ancestors including alternate customization
+folders, the user configuration and each native [plugin](https://antigravity.google/docs/build-plugins/).
+It refuses indirect plugin lists, unfamiliar manifests, links in discovery,
+a source it cannot read, changes during execution and lost monitoring.
+A short-lived change can invalidate the run even when the final listing looks
+unchanged. An unrelated entry changing in a monitored directory can also disqualify
+the run. No file names or contents from those events are retained.
+
+Only the executable itself treats attribute events separately. On this Mac, executing
+the binary sent an attribute event even for `--version`. Its pinned device, inode,
+owner, mode, link count, size and timestamps must stay the same. Every hook-source
+change still disqualifies the run. A trusted local OS, executable and parent are
+required. This observes hooks and does not establish account eligibility or isolation
+on its own.
 
 ## Send a project assignment
 
@@ -143,8 +207,12 @@ merge rules still apply.
 
 ## Reconcile the host's evidence
 
-Keep the parent's original `handoff.prepared`. Give each attempt a new id before the host
-call and record that id with the host's own launch id. Supply the verifier a JSON object on
+For a restricted reply the parent function above generates the attempt ID and
+handles settlement in memory. The file verifier can describe preparation and launch
+but rejects any restricted completion. It cannot recover an earlier observation.
+
+For other receipts keep the parent's original `handoff.prepared`. Give each attempt a new
+id before the host call and record that id with the host's own launch id. Supply a JSON object on
 standard input with `prepared`, `attemptId` and an ordered array `events`. Use independently
 observed evidence. Checksums catch accidental mix-ups. They cannot authenticate a sender,
 an account, the truth of the observations or the parent's acceptance.
@@ -165,12 +233,14 @@ prompts, provider traces and private records out of the evidence stream.
 ```sh
 bun scripts/verify-worker-handoff.ts --receipt < "$evidence"
 bun scripts/verify-worker-handoff.ts --matrix
+bun scripts/verify-worker-handoff.ts --offline-matrix
 ```
 
 The receipt check exits 0 for accepted, 2 for incomplete or confirmed pre-launch refusal,
 and 1 for inconsistent or malformed evidence. Check `mayRetry` and the live host before a
 retry. A lost response, timeout or missing completion is never a confirmed refusal.
-Replaying the same evidence has no effect on a live task or worker. The matrix checks every supported
+Replaying the same evidence has no effect on a live task or worker. Use `--offline-matrix` for fixed synthetic catalogs without querying installed clients.
+The ordinary matrix checks every supported
 launch plan against the installed lists using both command handlers. For Antigravity
 a separate parser checks each argument array and input. For each distinct assignment and
 handler a local CLI fixture receives the arguments and stdin through a real process
@@ -181,6 +251,8 @@ Bun process. The project child reads a fresh lookup name from its instruction fi
 two tools over MCP, searches and opens the returned ID. The parent runs Minsky's two read
 commands on a disposable record and checks the observed requests, answer and process exit.
 A restricted child gets only the assignment in an empty directory without an MCP connection.
+It does not run the provider or monitor its hooks. Its response counts under
+`scriptedChildrenAwaitingHookEvidence`. The hook observation remains unknown.
 The output counts these processes separately from preparations. Repeated model choices
 with identical text do not trigger repeated child runs.
 
