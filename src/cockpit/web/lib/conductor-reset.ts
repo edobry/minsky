@@ -7,6 +7,7 @@ export const resetSchema = z
   .object({
     asOf: instant,
     deadline: instant.nullable(),
+    bound: z.enum(["by", "at"]).optional().catch(undefined),
     announcedAt: instant.nullable(),
     status: z.enum(["scheduled", "uncertain", "confirmed", "cancelled", "expired", "none"]),
     sourceUrl: z

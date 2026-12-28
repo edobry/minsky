@@ -205,6 +205,8 @@ test("both commands describe the final agy argument for public synthetic text wi
     expect(launch.args).not.toContain("--input-format");
     expect(JSON.stringify(launch)).not.toContain("青");
     expect(nextStep).toContain("process arguments");
+    expect(nextStep).toContain("checkRestrictedGemini");
+    expect(nextStep).toContain("before launch");
     const argv = [...launch.args, launch.promptFlag, result.prompt];
     expect(argv.slice(-2)).toEqual(["--print", exactText]);
   }
