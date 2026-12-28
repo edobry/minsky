@@ -24,10 +24,10 @@ From the repo root, pipe the proposed public fields as JSON on stdin to this loc
 ```bash
 # Replace this synthetic example with the proposed public fields.
 cat <<'JSON' | bun --preload reflect-metadata -e '
-  import { validateAsksCreateParams, validateAuthorizationApproveOptions } from "./src/adapters/shared/commands/asks";
+  import { validateAsksCreateParams, validateAuthorizationApproveOptions, validateFormLintNotViolated } from "./src/adapters/shared/commands/asks";
   import { validatePermissionQuestionNamesDownside } from "./src/adapters/shared/commands/asks-downside-check";
   const input = await Bun.stdin.json();
-  for (const check of [validateAsksCreateParams, validateAuthorizationApproveOptions, validatePermissionQuestionNamesDownside]) {
+  for (const check of [validateAsksCreateParams, validateAuthorizationApproveOptions, validatePermissionQuestionNamesDownside, validateFormLintNotViolated]) {
     try { check(input); }
     catch { console.error(check.name, "rejected the proposed request"); process.exitCode = 1; }
   }
@@ -53,14 +53,13 @@ JSON
 
 ## When filing fails
 
-In Codex, inspect `isError` and retain the original diagnostic privately **before** trying to parse any text as JSON. Prefer structured content. Treat malformed output, a thrown transport error or a result without a confirmed Ask ID as unconfirmed. Never print the raw envelope, receipt or private request. A parser exception can hide the server's explanation.
+Keep the gated action paused. A permission refusal or an operator decline is binding. In Codex, inspect `isError` and retain the original diagnostic privately before parsing text as JSON. Prefer structured content. Never print the raw envelope, receipt or private request.
 
-Stop the gated action in either case. Never refile or repeat recovery.
+- **An Ask ID was returned.** Keep that Ask and its receipt, even if the reply includes a warning. Correct warnings with `asks_edit`. If validation rejected an edit before writing, correct and retry that edit on the same ID. Follow the usual wait and claim rules. Creation grants no permission.
+- **The server rejected input before creation.** Require an explicit diagnostic identifying a field check that failed before any write. Correct the fields yourself. For example, shorten a long label, keeping the scope of consent in the label and moving the rationale to the description. Preserve the decision, risks, meaning of each choice, valid option values and original `waiterId` if present. Rerun the local checks above. When they pass, call `asks_create` with the corrected input and classify the response again. Skip receipt recovery for that rejection. Never switch to chat, override validation or retry unchanged input.
+- **Filing is uncertain.** A timeout, transport error, unreadable reply or generic error flag alone cannot establish rejection. A local check cannot tell you whether the server stored the Ask. Never resubmit. Only a create timeout with a retained receipt permits one `asks_list` lookup using just `waiterId` (see `work-completion.mdc §Blocking operator Asks`). Resume only with a unique `matched` ID. In every other uncertain case, stop the gated action and report the uncertainty.
 
-- **Confirmed rejection.** Only an explicit server validation error identifying a failed pre-write check establishes rejection. Name the rejected fields and test corrections offline. A receipt lookup cannot recover a write that never ran.
-- **Uncertain filing.** A timeout, transport error, unreadable reply or generic error flag alone leaves the write outcome unknown. Follow the single receipt lookup in `work-completion.mdc §Blocking operator Asks`. An empty lookup is inconclusive.
-
-Continue read-only diagnosis, including the local input checks above, and independent work. Report the specific failure and what still needs a decision in plain language. An offline rejection establishes an input defect, not whether the server stored a request.
+If a correction would change the decision or the same validation error persists after correction, stop retrying and diagnose it. Continue independent work.
 
 ## Content checklist
 
@@ -106,7 +105,7 @@ I need three decisions:
 6. **Options are the buttons.** Don't restate option prose in the body under [a]/[b] labels AND in the options array with different wording — the body says how to act; the options are the possible replies.
 7. **Every artifact the reader needs must be reachable by click.** Full URL for an external doc (`https://app.notion.com/p/<32-hex, no dashes>` for a Notion page — that form is what Notion's own API returns for a page, verified via a `notion-search` response rather than assumed, so re-derive it from a live response rather than this line if Notion ever changes shape; the GitHub URL for an issue or PR), `minsky://` deeplink for a Minsky entity. A bare id is a corpus citation, not a reader affordance — the convention that says "cross-link by page id, because titles drift" is correct for specs and memories and wrong here. This generalizes item 3, which covers only the portal-action case: the obligation is on every artifact the decision rests on, not just the one you are asking the principal to click through to. `asks_create` now appends the URL for a Notion page id you cue by name (mt#2918) and warns when it finds an artifact reference it cannot linkify — but it resolves only what it can recognize, so the obligation is still yours. Note what that warning does and does not say: it reports that a reference was not turned into a link, never that a destination was checked. Nothing probes reachability, deliberately (an HTTP status check returns 200 for any route-shaped URL on an SPA console, including a garbage id — see mt#2918's spec).
 
-8. **A non-empty `formWarnings` array is fix-before-ship, not advisory.** `asks_create` and `asks_edit` both hard-reject on a blocking check and both return warnings for the rest; either way, fix via `asks_edit` before the turn ends. The channel exists precisely because authors cannot self-assess their own form. `acknowledgeFormWarnings: true` is the sanctioned override for a genuinely long or complex ask — it is recorded for calibration review, not a silent bypass, so use it deliberately rather than to make a message go away.
+8. **A non-empty `formWarnings` array is fix-before-ship, not advisory.** Fix warnings on an existing Ask with `asks_edit` before the turn ends. If a blocking check rejected input before creation, correct it and retry creation as described in [When filing fails](#when-filing-fails). If creation is uncertain, never resubmit. The channel exists precisely because authors cannot self-assess their own form. `acknowledgeFormWarnings: true` is the sanctioned override for a genuinely long or complex ask — it is recorded for calibration review, not a silent bypass, so use it deliberately rather than to make a message go away.
 
 ## The cold-reader bar
 
