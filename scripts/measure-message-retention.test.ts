@@ -15,12 +15,16 @@ const COUNTS = {
 describe("runRetentionExample", () => {
   test("requires an explicit example and never reflects unexpected arguments", () => {
     const counter = mock(() => 5);
-    for (const args of [[], ["--help"], [PRIVATE], [EXAMPLE, PRIVATE]]) {
-      const result = runRetentionExample(args, counter);
-
-      expect(result).toEqual({
-        kind: args.length === 0 || args[0] === "--help" ? "help" : "usage",
-      });
+    // Only --help by itself is help. Extra arguments always make this a usage error.
+    const cases = [
+      { args: [], kind: "help" },
+      { args: ["--help"], kind: "help" },
+      { args: ["--help", PRIVATE], kind: "usage" },
+      { args: [PRIVATE], kind: "usage" },
+      { args: [EXAMPLE, PRIVATE], kind: "usage" },
+    ] as const;
+    for (const { args, kind } of cases) {
+      expect(runRetentionExample(args, counter)).toEqual({ kind });
     }
     expect(counter).not.toHaveBeenCalled();
   });
