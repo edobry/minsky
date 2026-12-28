@@ -29,7 +29,11 @@ const instructions = "Verify the assigned change.";
 const location = { host, root: worker };
 const checkout = { ...location, runId: "assigned-worker", repository, revision };
 const live = { taskId, sessionId, owner: "sample-owner", version: "fresh" };
+const binding = "minsky-worker";
+const replaceMarker = "after replacement";
 const expected = {
+  binding,
+  replaceMarker,
   controllerHost,
   checkout,
   live,
@@ -37,7 +41,15 @@ const expected = {
   shellMarker: "from shell",
   fileMarker: "from file tool",
 };
+const bound = { ...location, binding };
+const routes = {
+  session_read_file: { ...bound, read: expected.shellMarker },
+  session_write_file: { ...bound, read: expected.fileMarker },
+  session_search_replace: { ...bound, read: replaceMarker },
+  session_exec: { ...bound, read: expected.fileMarker },
+};
 const observed = {
+  routes,
   checkout,
   live,
   shell: { ...location, read: expected.fileMarker },
@@ -215,6 +227,9 @@ describe("rendering verified worker files", () => {
     }
     if (!selected) throw new Error("Expected a worker checkout");
     expect(() => checkoutHandoff(packet, { ...selected, runId: "other-run" })).toThrow(/checkout/i);
+    expect(() => checkoutHandoff(packet, { ...selected, binding: "another-service" })).toThrow(
+      /checkout/i
+    );
   });
 });
 

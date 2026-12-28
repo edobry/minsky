@@ -25,7 +25,8 @@ capability. It does not change what the assignment or the project permits.
 | `codex`       | A visible worker model. If requested, set `reasoningEffort` to an effort it lists. | Use native `spawn_agent` with the returned role, model, effort and `fork_turns: "none"`. Put `prompt` in `message`.  |
 | `antigravity` | A listed Gemini worker id, including its effort suffix.                            | Check `handoff.launch.input` before using the authorized `agy` client. Follow the matching input instructions below. |
 
-Read `handoff.delivery` before using `handoff.launch`. A value of `native` names a tool for
+Check for [an existing checkout](#continue-an-existing-project-worker) first.
+For a new worker, read `handoff.delivery` before using `handoff.launch`. A value of `native` names a tool for
 the same client. With `handoff-required`, arrange a handoff to the named worker host before
 launch. With `local-cli`, check the local Antigravity executable and its account first.
 These are delivery instructions. The host must still confirm that the tool is available.
@@ -193,7 +194,58 @@ on its own.
 ## Send a project assignment
 
 Use `workerContext: "project"` and keep the generated workspace instructions intact.
-For Antigravity, require `handoff.launch.input` to be `stream-json`. Keep the argument
+
+### Continue an existing project worker
+
+Choose the existing provider run and verify its owner, model, role, permissions and
+subscription. Use `session.generate_prompt` with `workerContext: "project"` and the exact
+comma-separated list of relative paths in `scope`. Supply `workerCheckout` as a JSON string
+(`--worker-checkout` in the CLI). Prepare new evidence on every resume. The comparison
+cannot detect a replay of both the assignment and its observations.
+
+1. Set `expected.checkout` from the assignment and obtain `observed.checkout` on the worker.
+   Each contains `repository`, the full 40-character `revision`, physical `host` and absolute
+   `root`, and provider `runId`. A conversation can outlive its checkout.
+2. Read the live task independently on each side. Put `taskId`, `sessionId`, `owner` and a
+   fresh `version` in both `expected.live` and `observed.live`. Stop when live access is lost.
+3. Set `expected.binding` to the nonsecret label of the selected worker MCP connection.
+   Use letters, digits, dots, underscores and hyphens. Set `expected.controllerHost` for
+   work attribution. List assignment capabilities in `expected.required`. In
+   `observed.tools` record each as `exercised`, `unavailable` or `unverified`.
+   Project preparation checks workspace instructions, hooks, `memory_search` and
+   `memory_get`. Check Bun and `session_exec` for scoped tests.
+4. Exchange fresh distinct values using permitted disposable probe files outside the
+   work being edited. Record `{host, root, read}` in `observed.files` for the value
+   `expected.shellMarker` written by the shell, and in `observed.shell` for the value
+   `expected.fileMarker` written by the file probe. The host can prepare probe files
+   before a read-only handoff. A read-only worker receives no write permission.
+5. Exercise the exact operations the brief will prescribe on that connection. For each
+   name below put `{binding, host, root, read}` under `observed.routes[name]`. Resolve the
+   host and root through that operation. A provider terminal and a remote MCP tool
+   can address different machines.
+
+| Operation                | Value to record as `read`                                                                                                |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `session_read_file`      | Read `shellMarker` through the worker's file reader.                                                                     |
+| `session_write_file`     | For edits, independently read back `fileMarker` in the worker shell after the named writer runs.                         |
+| `session_exec`           | Read `fileMarker` through this command tool before replacement. Required for an ordinary implementation or scoped tests. |
+| `session_search_replace` | For edits, replace the marker through this tool. Read the distinct `expected.replaceMarker` back in the worker shell.    |
+
+For a read-only audit without commands, supply just the reader route. For a scoped
+author the host must also inspect the exact writable and test files and load effective
+guidance from that same checkout. A missing inspector stops authoring. Supplying
+JSON alone cannot perform that inspection. The parent retains publication.
+
+Compare `handoff.checkout` to the current run and check `handoff.delivery` is
+`handoff-required` and `handoff.launch.input` is `prompt`. Deliver the unchanged prompt
+to the matching run, including for Antigravity. This continuation has no launch tool or
+argument array. If the option is unsupported, omitted or ignored, a local brief or
+a bare `handoff-required` does not verify a checkout. Stop before sending it to the worker.
+Recheck actual tools and permissions there and reconcile the normal receipt on return.
+
+### Start a new project worker
+
+For a new Antigravity launch, require `handoff.launch.input` to be `stream-json`. Keep the argument
 array unchanged. It sets both input and output formats to `stream-json` and omits
 `--print`. Send one JSON line on stdin, then close the stream. The newline frames the
 message and leaves the prompt unchanged. See [Google's headless CLI guide](https://antigravity.google/docs/cli/headless/).

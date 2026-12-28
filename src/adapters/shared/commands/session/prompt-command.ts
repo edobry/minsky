@@ -51,9 +51,13 @@ const promptCommandParams = {
     description:
       "A verified project worker in an existing checkout. " +
       "Omit for local preparation. " +
-      "Pass JSON {expected:{checkout,live,controllerHost,required,shellMarker,fileMarker},observed:{checkout,live,shell,files,tools,steps}}. " +
+      "Pass JSON {expected:{checkout,live,binding,controllerHost,required,shellMarker,fileMarker,replaceMarker},observed:{checkout,live,shell,files,routes,tools,steps}}. " +
       "Supply the assignment and a fresh independent observation. checkout={host,root,repository,revision,runId}, with the full commit and physical absolute root. live={taskId,sessionId,owner,version}. " +
       "Each of shell and files reports {host,root,read} from its actual tool, reading the other tool's distinct marker. " +
+      "Use a nonsecret label for the worker MCP connection in binding. " +
+      "In routes supply {binding,host,root,read} per prescribed tool. " +
+      "session_read_file reads shellMarker. For edits the worker shell reads back fileMarker after session_write_file and a distinct replaceMarker after session_search_replace. " +
+      "session_exec must read fileMarker independently when the brief prescribes commands. " +
       "Map tools to exercised, unverified or unavailable. " +
       "Project receipts require memory_search and memory_get. " +
       "List assignment needs in required, including workspace, hooks, bun or session_exec as applicable. " +

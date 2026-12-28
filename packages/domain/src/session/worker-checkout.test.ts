@@ -24,14 +24,26 @@ const checkout = {
   revision,
   runId: "assignment-1",
 };
+const binding = "minsky-worker";
+const replaceMarker = "after replacement";
 const expected = {
+  binding,
+  replaceMarker,
   checkout,
   live,
   shellMarker: "shell-1",
   fileMarker: "tool-1",
   required: ["bun", "hooks"],
 };
+const bound = { ...location, binding };
+const routes = {
+  session_read_file: { ...bound, read: expected.shellMarker },
+  session_write_file: { ...bound, read: expected.fileMarker },
+  session_search_replace: { ...bound, read: replaceMarker },
+  session_exec: { ...bound, read: expected.fileMarker },
+};
 const observed = {
+  routes,
   checkout,
   live,
   shell: { ...location, read: expected.fileMarker },
@@ -51,6 +63,18 @@ describe("preparing a worker checkout", () => {
       scope: [`${root}/src/index.ts`],
       tools: { memory_get: "unverified" },
     });
+  });
+
+  test("independent endpoint challenges cannot be interchanged", () => {
+    const swapped = { ...routes, session_search_replace: routes.session_write_file };
+    expect(() => check({ routes: swapped })).toThrow(/session_search_replace/);
+    expect(() =>
+      checkWorkerCheckout(controller, {
+        expected: { ...expected, replaceMarker: expected.fileMarker },
+        observed,
+      })
+    ).toThrow(/distinct/i);
+    expect(check()).toMatchObject({ binding });
   });
 
   test("an earlier commit on the same branch cannot satisfy the request", () => {

@@ -48,10 +48,22 @@ function executionSite(host: string, worker: string, controller?: string) {
   return "unknown";
 }
 
+// A binding is a nonsecret name for the worker's selected MCP connection.
+const binding = identifier.regex(/^[a-zA-Z0-9_.-]+$/);
+const route = z.enum([
+  "session_read_file",
+  "session_write_file",
+  "session_search_replace",
+  "session_exec",
+]);
+type WorkerRoute = z.infer<typeof route>;
+
 const evidence = z.object({
   expected: z.object({
     checkout,
     live,
+    binding,
+    replaceMarker: identifier.optional(),
     shellMarker: identifier,
     fileMarker: identifier,
     required: z.array(capability),
@@ -62,10 +74,41 @@ const evidence = z.object({
     live,
     shell: observation,
     files: observation,
+    routes: z.partialRecord(route, observation.extend({ binding })),
     tools: z.partialRecord(capability, toolState),
     steps: z.array(step).optional(),
   }),
 });
+
+// For reads and commands, read is the value returned by that tool. For writes and
+// replacements it is the value the independent worker shell read back afterwards.
+function checkedRoutes({ expected, observed }: z.infer<typeof evidence>): WorkerRoute[] {
+  const markers = {
+    session_read_file: expected.shellMarker,
+    session_write_file: expected.fileMarker,
+    session_search_replace: expected.replaceMarker,
+    session_exec: expected.fileMarker,
+  };
+  const verified: WorkerRoute[] = [];
+  for (const name of route.options) {
+    const endpoint = observed.routes[name];
+    if (!endpoint) continue;
+    same(`${name} host`, endpoint.host, observed.checkout.host);
+    same(`${name} root`, endpoint.root, observed.checkout.root);
+    same(`${name} binding`, endpoint.binding, expected.binding);
+    const marker = markers[name];
+    if (!marker) throw new ValidationError(`Missing worker ${name} marker.`);
+    if (
+      name === "session_search_replace" &&
+      (marker === expected.shellMarker || marker === expected.fileMarker)
+    ) {
+      throw new ValidationError("Use a distinct session_search_replace marker.");
+    }
+    same(`${name} marker`, endpoint.read, marker);
+    verified.push(name);
+  }
+  return verified;
+}
 
 export interface CheckoutController {
   repository: string;
@@ -164,6 +207,9 @@ export function checkWorkerCheckout(controller: CheckoutController, input: unkno
     ...actual,
     live: observed.live,
     scope: checkScope(controller, actual.root),
+    binding: expected.binding,
+    routes: checkedRoutes(parsed.data),
+    requiresExec: expected.required.includes("session_exec"),
     tools: observed.tools,
     steps: (observed.steps ?? []).map((operation) => ({
       ...operation,

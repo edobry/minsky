@@ -27,7 +27,11 @@ const instructions = "Verify the assigned change.";
 const location = { host, root: worker };
 const checkout = { ...location, runId: "assigned-worker", repository, revision };
 const live = { taskId, sessionId, owner: "sample-owner", version: "fresh" };
+const binding = "minsky-worker";
+const replaceMarker = "after replacement";
 const expected = {
+  binding,
+  replaceMarker,
   controllerHost,
   checkout,
   live,
@@ -35,7 +39,15 @@ const expected = {
   shellMarker: "from shell",
   fileMarker: "from file tool",
 };
+const bound = { ...location, binding };
+const routes = {
+  session_read_file: { ...bound, read: expected.shellMarker },
+  session_write_file: { ...bound, read: expected.fileMarker },
+  session_search_replace: { ...bound, read: replaceMarker },
+  session_exec: { ...bound, read: expected.fileMarker },
+};
 const observed = {
+  routes,
   checkout,
   live,
   shell: { ...location, read: expected.fileMarker },
@@ -104,13 +116,14 @@ function command(authorPathKind?: AuthorPathKind, guides: string[] = []) {
   return {
     sessionProvider,
     schema: convertParametersToZodSchema(direct.parameters),
+    checkoutHelp: direct.parameters.workerCheckout?.description,
     execute: async (params: Record<string, unknown>) =>
       (await direct.execute(params, { interface: "mcp" })) as {
         prompt: string;
         agentType: string;
         batches?: { prompt: string }[];
         handoff: {
-          prepared: { promptDigest: string };
+          prepared: { promptDigest: string; readOnly: boolean };
           launch: unknown;
           nextStep: string;
           required: string[];
@@ -156,6 +169,108 @@ describe("preparing a Codex assignment in another checkout", () => {
     await expect(execute({ ...codex, workerCheckout: receipt(workerFile) })).rejects.toThrow(
       /marker/i
     );
+  });
+
+  test.each(Object.keys(routes) as (keyof typeof routes)[])(
+    "a provider-side exchange cannot stand in for %s on another machine",
+    async (name) => {
+      const { execute } = command();
+      const job = { ...codex, type: "implementation" };
+      for (const change of [
+        { host: controllerHost },
+        { root: workspace },
+        { binding: "other-connection" },
+        { read: "stale marker" },
+      ]) {
+        const split = { ...routes, [name]: { ...routes[name], ...change } };
+        await expect(
+          execute({ ...job, workerCheckout: remote({ routes: split }) })
+        ).rejects.toThrow(new RegExp(name));
+      }
+      const missing = { ...routes, [name]: undefined };
+      await expect(
+        execute({ ...job, workerCheckout: remote({ routes: missing }) })
+      ).rejects.toThrow(new RegExp(name));
+    }
+  );
+
+  test("a scoped test cannot use a controller shell even if another shell passed", async () => {
+    const { execute } = command(() => "file");
+    const split = { ...routes, session_exec: { ...routes.session_exec, host: controllerHost } };
+    await expect(
+      execute({
+        ...codex,
+        type: "implementation",
+        intent: publicationIntent,
+        scope: application,
+        workerTestFiles: "checks/unit/check.test.ts",
+        workerCheckout: remote({ routes: split }),
+      })
+    ).rejects.toThrow(/session_exec/);
+  });
+
+  test("a read-only audit names only the file reader on the checked connection", async () => {
+    const { execute } = command();
+    const workerCheckout = remote({ routes: { session_read_file: routes.session_read_file } });
+    const result = await execute({ ...codex, intent: "read-only", workerCheckout });
+    expect(result.prompt).toContain(binding);
+    expect(result.prompt).toContain("session_read_file");
+    expect(result.prompt).not.toMatch(/session_(?:write_file|search_replace|edit_file|exec)/);
+    expect(result.handoff.prepared.readOnly).toBe(true);
+  });
+
+  test("a normal implementation requires the prescribed command tool and binds its identity", async () => {
+    const { execute } = command();
+    const job = { ...codex, type: "implementation" };
+    const tools = { ...observed.tools, session_exec: "unavailable" };
+    await expect(execute({ ...job, workerCheckout: remote({ tools }) })).rejects.toThrow(
+      /session_exec/
+    );
+    const result = await execute({ ...job, workerCheckout: remote() });
+    for (const name of Object.keys(routes)) expect(result.prompt).toContain(name);
+    expect(result.prompt).not.toContain("session_edit_file");
+    expect(result.handoff).toMatchObject({ checkout: { binding } });
+    expect(result.prompt).toContain(binding);
+  });
+
+  test("records the result of each named operation against the worker fixture", async () => {
+    const { execute } = command();
+    const path = `${worker}/probe`;
+    const control = `${workspace}/probe`;
+    const disk = createMockFilesystem({ [path]: expected.shellMarker, [control]: "untouched" });
+    const shellRead = () => {
+      const value = disk.readFileSync(path, "utf8");
+      if (typeof value !== "string") throw new Error("Expected the text marker in the worker.");
+      return value;
+    };
+    const operations = {
+      session_read_file: () => disk.readFileSync(path, "utf8"),
+      session_write_file: (value: string) => disk.writeFileSync(path, value),
+      session_exec: shellRead,
+      session_search_replace: (before: string, after: string) => {
+        expect(shellRead()).toBe(before);
+        disk.writeFileSync(path, after);
+      },
+    };
+    const read = operations.session_read_file();
+    operations.session_write_file(expected.fileMarker);
+    const written = shellRead();
+    const fromCommand = operations.session_exec();
+    operations.session_search_replace(written, replaceMarker);
+    const proof = {
+      session_read_file: { ...bound, read },
+      session_write_file: { ...bound, read: written },
+      session_exec: { ...bound, read: fromCommand },
+      session_search_replace: { ...bound, read: shellRead() },
+    };
+    const result = await execute({
+      ...codex,
+      type: "implementation",
+      workerCheckout: remote({ routes: proof }),
+    });
+    expect(result.prompt).toContain(binding);
+    expect(result.handoff.prepared.promptDigest).toBe(textDigest(result.prompt));
+    expect(disk.readFileSync(control, "utf8")).toBe("untouched");
   });
 
   test("every author batch keeps the original file list and parent publication", async () => {
@@ -248,7 +363,10 @@ describe("preparing a Codex assignment in another checkout", () => {
   });
 
   test("keeps the explicit selection through the public MCP schema", () => {
-    const { schema } = command();
+    const { schema, checkoutHelp } = command();
+    for (const field of ["binding", "replaceMarker", "routes", "session_search_replace"]) {
+      expect(checkoutHelp).toContain(field);
+    }
     const { callerActorId: _actor, ...input } = codex;
     const workerCheckout = remote();
     expect(schema.parse({ ...input, workerCheckout })).toMatchObject({ workerCheckout });

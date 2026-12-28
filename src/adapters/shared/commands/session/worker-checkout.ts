@@ -11,6 +11,7 @@ import {
   type CheckoutController,
   type CheckedWorkerCheckout,
 } from "@minsky/domain/session/worker-checkout";
+import { workerReadOnly } from "@minsky/domain/session/worker-preparation";
 import { textDigest } from "@minsky/domain/session/worker-receipt";
 import type { WorkerPlan, preparedWorker } from "./worker-handoff";
 
@@ -68,6 +69,30 @@ function controllerRules(root: string, loader: ScopedRuleLoader): ScopedRuleLoad
   };
 }
 
+// Require each endpoint that the renderer will tell this role to use. A provider
+// shell can be in the right place while a separately registered MCP tool is not.
+function toolsForBrief(params: GeneratePromptParams, checkout: CheckedWorkerCheckout) {
+  const tools = ["session_read_file"] as const;
+  const files = workerReadOnly(params)
+    ? tools
+    : ([...tools, "session_search_replace", "session_write_file"] as const);
+  const shell =
+    params.intent === PARENT_PUBLISHES
+      ? Boolean(params.workerTestFiles?.length)
+      : checkout.requiresExec || (params.type !== "audit" && params.type !== "review");
+  for (const file of files) {
+    if (!checkout.routes.includes(file))
+      throw new ValidationError(`Verify worker endpoint ${file}.`);
+  }
+  if (shell || checkout.requiresExec) {
+    requireWorkerTools(checkout.tools, ["session_exec"]);
+    if (!checkout.routes.includes("session_exec")) {
+      throw new ValidationError("Verify worker endpoint session_exec.");
+    }
+  }
+  return { files, shell };
+}
+
 /** Select paths before the ordinary renderer, batching, watermark and receipt run. */
 export function prepareAtCheckout(
   params: GeneratePromptParams,
@@ -102,11 +127,13 @@ export function prepareAtCheckout(
     }
   }
 
+  const workerTools = toolsForBrief(params, checkout);
   const instructions = [
     params.instructions,
     "",
     `Continue in the verified checkout for ${repository} at ${revision} on ${host} (run ${runId}).`,
     `Recheck the physical root, shell, file tools and live Minsky task ${live.taskId} on resume.`,
+    `Use the verified Minsky connection ${checkout.binding} for this checkout. Stop if any prescribed tool resolves elsewhere.`,
     "Keep work in this checkout. Count commands by the machine that runs them.",
     "Follow the existing enrollment terms across jobs, including any specified cleanup or expiry.",
     checkoutLine(checkout),
@@ -114,6 +141,7 @@ export function prepareAtCheckout(
 
   return {
     ...params,
+    workerTools,
     sessionDir: root,
     workspacePath: sessionDir,
     scope: checkout.scope,
@@ -128,9 +156,33 @@ export function prepareAtCheckout(
 // Bind the checkout before the normal prompt digest is calculated. Command timings are
 // observations about resource use and play no part in deciding where the work may run.
 function checkoutLine(checkout: CheckedWorkerCheckout) {
-  const { host, root, repository, revision, runId, live, scope, tools } = checkout;
+  const {
+    host,
+    root,
+    repository,
+    revision,
+    runId,
+    live,
+    scope,
+    tools,
+    binding,
+    routes,
+    requiresExec,
+  } = checkout;
   return `Worker checkout record ${textDigest(
-    JSON.stringify({ host, root, repository, revision, runId, live, scope, tools })
+    JSON.stringify({
+      host,
+      root,
+      repository,
+      revision,
+      runId,
+      live,
+      scope,
+      tools,
+      binding,
+      routes,
+      requiresExec,
+    })
   )}`;
 }
 
