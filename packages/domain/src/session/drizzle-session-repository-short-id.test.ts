@@ -30,6 +30,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { DrizzleSessionRepository } from "./drizzle-session-repository";
 import type { SessionRecord } from "./types";
 
@@ -225,57 +226,28 @@ describe("DrizzleSessionRepository — ws#N short id minting (mt#2967)", () => {
 // legacy-name input, all to the same canonical session row.
 // ---------------------------------------------------------------------------
 
-/**
- * A fake db modeling `getSession()`'s query sequence (PR #2140 R1: exact
- * match is now always tried FIRST, before any short-id/prefix resolution):
- *
- *  1. `resolveToCanonicalSessionId`'s exact-match probe: `.select({sessionId})
- *     .from(table).where(eq(...)).limit(1)` — ALWAYS the first call.
- *  2. IF the probe misses AND the input is `ws#N`/hex-prefix shaped:
- *     `resolveEntityIdPrefix`'s candidate query — `.select(shape).from(table)
- *     .where(cond)`, AWAITED DIRECTLY (no `.limit()`).
- *  3. `getSession()`'s own final full-row fetch: `.select().from(table)
- *     .where(eq(resolvedId)).limit(1)` — always the LAST call, once a
- *     canonical id is known (whether from step 1's immediate hit, or step
- *     2's resolution).
- *
- * Distinguishing these by CALL ORDER (the 1st `.limit()`-using call is
- * always the exact-match probe; any later one is the final fetch; a
- * `.then()`-direct-await use is always the candidate query) rather than by
- * interpreting the opaque drizzle `cond`/`shape` values lets this fake stay
- * simple. `classifyEntityIdInput`/`resolveEntityIdPrefix` themselves are
- * exhaustively covered elsewhere (`../utils/id-prefix-resolver.test.ts`).
- */
+/** Match the requested key and projection. A literal hit now selects a complete row. */
 function createFakeGetSessionDb(opts: {
-  /** Does the exact-match probe (always call #1) find a row? */
-  exactMatchHits: boolean;
-  /** Rows returned by the candidate query, only reached if exactMatchHits=false. */
   candidates?: Array<{ id: string }>;
-  /** The full row returned by getSession's own final fetch. */
   fullRow: Record<string, unknown> | null;
 }) {
-  let limitCallCount = 0;
+  const dialect = new PgDialect();
   const db = {
-    select(_shape?: unknown) {
+    select(shape?: unknown) {
       return {
         from(_table: unknown) {
           return {
-            where(_cond: unknown) {
+            where(condition: unknown) {
+              const { params } = dialect.sqlToQuery(condition as never);
               return {
                 then(resolve: (v: unknown[]) => void, reject?: (err: unknown) => void) {
-                  // Direct-await usage: resolveEntityIdPrefix's candidate query.
+                  // The alias resolver awaits its candidate query directly.
                   Promise.resolve(opts.candidates ?? []).then(resolve, reject);
                 },
                 limit(_n: number) {
-                  limitCallCount += 1;
-                  if (limitCallCount === 1) {
-                    // Always the exact-match probe.
-                    return Promise.resolve(
-                      opts.exactMatchHits ? [{ sessionId: "matched-by-exact-probe" }] : []
-                    );
-                  }
-                  // Any subsequent .limit() call is getSession's final fetch.
-                  return Promise.resolve(opts.fullRow ? [opts.fullRow] : []);
+                  const row = opts.fullRow;
+                  if (!row || row.sessionId !== params[0]) return Promise.resolve([]);
+                  return Promise.resolve([shape ? { sessionId: row.sessionId } : row]);
                 },
               };
             },
@@ -316,7 +288,6 @@ describe("DrizzleSessionRepository — ws#N / uuid / hex-prefix / name resolutio
 
   it("resolves ws#7 to the row carrying that short id", async () => {
     const db = createFakeGetSessionDb({
-      exactMatchHits: false, // no session is literally named "ws#7"
       candidates: [{ id: CANONICAL_UUID }],
       fullRow: fullRowFor(CANONICAL_UUID, "ws#7"),
     });
@@ -330,7 +301,6 @@ describe("DrizzleSessionRepository — ws#N / uuid / hex-prefix / name resolutio
 
   it("passes a full uuid straight through via the exact-match probe (identical to pre-mt#2967 behavior)", async () => {
     const db = createFakeGetSessionDb({
-      exactMatchHits: true, // a real uuid row is found by the probe immediately
       fullRow: fullRowFor(CANONICAL_UUID, "ws#7"),
     });
     const repo = new DrizzleSessionRepository(db);
@@ -342,7 +312,6 @@ describe("DrizzleSessionRepository — ws#N / uuid / hex-prefix / name resolutio
 
   it("resolves an 8+ char hex prefix of the uuid to the same row", async () => {
     const db = createFakeGetSessionDb({
-      exactMatchHits: false, // no row is literally named just the 8-char prefix
       candidates: [{ id: CANONICAL_UUID }],
       fullRow: fullRowFor(CANONICAL_UUID, "ws#7"),
     });
@@ -354,14 +323,8 @@ describe("DrizzleSessionRepository — ws#N / uuid / hex-prefix / name resolutio
   });
 
   it("falls through UNCHANGED for a legacy custom session name (regression)", async () => {
-    // "my-session" is neither uuid-shaped, ws#N-shaped, nor an 8+ char hex
-    // fragment -- classifyEntityIdInput reports "invalid", and
-    // resolveToCanonicalSessionId falls through to the raw exact-match
-    // query exactly as it did before mt#2967 (no resolveEntityIdPrefix
-    // call, no candidate query at all -- the exact-match probe itself
-    // finds the row and short-circuits).
+    // A literal name must work even when it cannot be parsed as an alias.
     const db = createFakeGetSessionDb({
-      exactMatchHits: true,
       fullRow: fullRowFor("my-session", null),
     });
     const repo = new DrizzleSessionRepository(db);
@@ -372,18 +335,9 @@ describe("DrizzleSessionRepository — ws#N / uuid / hex-prefix / name resolutio
   });
 
   it("REGRESSION (PR #2140 R1 BLOCKING): a hex-like legacy session name exact-matches instead of throwing an ambiguity error", async () => {
-    // "deadbeef12" is 8+ hex chars -- classifyEntityIdInput would classify
-    // it as a "prefix" candidate for short-id/uuid-prefix resolution. If
-    // that resolution ran FIRST (the pre-fix bug), and some UNRELATED row
-    // (a different uuid or ws#N) happened to share this same prefix, the
-    // candidate query would return 2+ rows and throw an ambiguity error --
-    // even though there IS a row literally named exactly "deadbeef12".
-    // Trying the exact-match probe FIRST means this case resolves
-    // immediately and NEVER reaches the (would-be-ambiguous) candidate
-    // query at all -- candidates is deliberately left undefined/unused here
-    // to prove it's never consulted.
+    // The prefix would be ambiguous. The literal match must win before that query.
     const db = createFakeGetSessionDb({
-      exactMatchHits: true,
+      candidates: [{ id: "deadbeef12" }, { id: "deadbeef1234" }],
       fullRow: fullRowFor("deadbeef12", null),
     });
     const repo = new DrizzleSessionRepository(db);
@@ -394,7 +348,7 @@ describe("DrizzleSessionRepository — ws#N / uuid / hex-prefix / name resolutio
   });
 
   it("returns null for a ws#N input with no matching row (never falls through to a name lookup)", async () => {
-    const db = createFakeGetSessionDb({ exactMatchHits: false, candidates: [], fullRow: null });
+    const db = createFakeGetSessionDb({ candidates: [], fullRow: null });
     const repo = new DrizzleSessionRepository(db);
 
     const session = await repo.getSession("ws#999");

@@ -20,7 +20,12 @@
  *      (no regression to the ADR-021 / mt#2416 behavior).
  */
 import { describe, it, expect, mock } from "bun:test";
-import { createSessionListCommand } from "./basic-commands";
+import { createSessionExecCommand, createSessionListCommand } from "./basic-commands";
+import { getTableColumns } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/pg-proxy";
+import { postgresSessions } from "@minsky/domain/storage/schemas/session-schema";
+import { DrizzleSessionRepository } from "@minsky/domain/session/drizzle-session-repository";
+import { SessionAutoRepairProvider } from "@minsky/domain/session/session-auto-repair-provider";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import type { SessionRecord } from "@minsky/domain/session/types";
 import { SessionStatus } from "@minsky/domain/session/types";
@@ -46,12 +51,50 @@ function buildUnstampedSession(): SessionRecord {
   };
 }
 
-function buildGetDeps(sessionDB: FakeSessionProvider): () => Promise<SessionCommandDependencies> {
+function buildGetDeps(
+  sessionDB: SessionCommandDependencies["sessionProvider"]
+): () => Promise<SessionCommandDependencies> {
   return async () =>
     ({
       sessionProvider: sessionDB,
     }) as unknown as SessionCommandDependencies;
 }
+
+describe("session.exec workspace lookup", () => {
+  it("reads an explicit UUID once and executes in the verified directory even with a task", async () => {
+    const sessionId = "bb819f6d-baef-45d8-9993-34d131e32bc6";
+    const record: Record<string, unknown> = {
+      sessionId,
+      repoName: "example",
+      repoUrl: "local",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const columns = Object.keys(getTableColumns(postgresSessions));
+    const reads: unknown[] = [];
+    const db = drizzle(async (_query, [value]) => {
+      reads.push(value);
+      return { rows: value === sessionId ? [columns.map((key) => record[key] ?? null)] : [] };
+    });
+    // The shell builtin does no work. Only checkout validation supplies its directory.
+    const resume = mock(async (_id: string, _path: string) => ".");
+    const repo = new DrizzleSessionRepository(db as never, {
+      resume,
+      confirmRelease: async () => "ordinary",
+    });
+    const sessionDB = new SessionAutoRepairProvider(repo, () => true);
+    const command = createSessionExecCommand(buildGetDeps(sessionDB));
+
+    const result = await command.execute({ sessionId, task: "mt#456", command: ":" }, {});
+
+    expect(result).toMatchObject({ success: true, exitCode: 0, workdir: "." });
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(resume).toHaveBeenCalledWith(
+      sessionId,
+      expect.stringContaining(`/sessions/${sessionId}`)
+    );
+    expect(reads).toEqual([sessionId]);
+  });
+});
 
 describe("createSessionListCommand - project-scope resolution (mt#2697)", () => {
   it("returns a task-filtered session row even when it has no project_id (predicate stays unscoped)", async () => {

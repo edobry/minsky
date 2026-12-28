@@ -102,7 +102,9 @@ describe("Workspace operations through the registry", () => {
         },
       ],
     });
-    sessionProvider.getSessionWorkdir = async (id) => `/fixture/${id}`;
+    const checkout = (id: string) => `/fixture/${id}`;
+    sessionProvider.getSessionWorkdir = async (id) => checkout(id);
+    sessionProvider.getRepoPath = async (record) => checkout(String(record.sessionId));
     const gitService = new FakeGitService({ defaultBranch: branch });
     const update = mock(async () => ({
       workdir,
