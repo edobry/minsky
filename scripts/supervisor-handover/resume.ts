@@ -57,6 +57,23 @@ const snapshot = z.strictObject({
   observations: z.array(z.unknown()),
   serviceRecipients,
 });
+const notice = z.strictObject({
+  hold: ref,
+  release: ref,
+  attempt: proof,
+  turn: proof,
+  item: proof,
+  at: time,
+});
+const previousContact = z.strictObject({
+  attempt: proof,
+  holder: thread,
+  since: binding.since,
+  endedAt: time,
+  outcome: z.enum(["delivered", "not-delivered"]),
+  proof,
+  notice: notice.optional(),
+});
 const evidence = {
   ...binding,
   release: ref,
@@ -64,7 +81,8 @@ const evidence = {
   checkedAt: time,
   contacts: z.array(ref),
   proof,
-  notice: z.strictObject({ attempt: proof, turn: proof, item: proof, at: time }).optional(),
+  previous: z.array(previousContact).min(1).optional(),
+  notice: notice.optional(),
 };
 const available = {
   ...evidence,
@@ -135,37 +153,88 @@ function current(owners: Register, area: string, holder: string, since: string |
   );
 }
 
-function workAfter(entry: Member, row: Observation, issued: Release, contacts: Attempt[]) {
+type Previous = z.infer<typeof previousContact>;
+type Recipient = Pick<Member, "holder" | "since"> & { notice?: z.infer<typeof notice> };
+
+function matchesNotice(sent: Attempt, recipient: Recipient, issued: Release, checkedAt: number) {
+  const message = recipient.notice;
+  const service = sent.service;
+  if (!message || !service?.returned) return false;
+  return (
+    message.hold === issued.hold &&
+    message.release === issued.id &&
+    service.since === recipient.since &&
+    service.returned.target === recipient.holder &&
+    service.returned.turn === message.turn &&
+    sent.id === message.attempt &&
+    message.at >= sent.at &&
+    message.at <= checkedAt
+  );
+}
+
+// Historical sends must form a closed prefix. A change of tenure for the
+// same conversation still requires fresh evidence for the new appointment.
+function closedContact(
+  old: Previous,
+  prior: Previous | undefined,
+  sent: Attempt,
+  issued: Release,
+  row: Observation
+) {
+  if (
+    old.attempt !== sent.id ||
+    old.holder !== sent.holder ||
+    (old.holder === row.holder && old.since === row.since) ||
+    (old.since !== null &&
+      (!z.string().datetime().safeParse(old.since).success || sent.at <= Date.parse(old.since))) ||
+    sent.at >= old.endedAt ||
+    old.endedAt > (row.since ? Date.parse(row.since) : row.checkedAt) ||
+    (sent.service && sent.service.since !== old.since)
+  )
+    return false;
+  if (prior) {
+    const same = prior.holder === old.holder && prior.since === old.since;
+    if (
+      same
+        ? prior.endedAt !== old.endedAt
+        : sent.at <= prior.endedAt || (old.since && Date.parse(old.since) < prior.endedAt)
+    )
+      return false;
+  }
+  if (!sent.service) return !old.notice;
+  if (old.outcome === "not-delivered") return !sent.service.returned && !old.notice;
+  return matchesNotice(sent, old, issued, old.endedAt);
+}
+
+function currentContacts(entry: Member, row: Observation, issued: Release, all: Attempt[]) {
+  const previous = row.previous ?? [];
   if (
     row.holder !== entry.holder ||
     row.since !== entry.since ||
     row.step !== entry.step ||
     row.release !== issued.id ||
-    row.contacts.length !== contacts.length
+    row.contacts.length !== all.length ||
+    previous.length > all.length
   )
     return undefined;
 
-  let boundary = entry.since ? Math.max(issued.at, Date.parse(entry.since)) : issued.at;
-  let workBoundary = boundary;
-  for (const [index, sent] of contacts.entries()) {
-    if (
-      sent.holder !== entry.holder ||
-      sent.release !== issued.id ||
-      sent.at <= boundary ||
-      sent.id !== row.contacts[index]
-    )
+  let last = issued.at;
+  let after = entry.since ? Math.max(last, Date.parse(entry.since)) : last;
+  for (const [index, sent] of all.entries()) {
+    if (sent.release !== issued.id || sent.at <= last || sent.id !== row.contacts[index])
       return undefined;
-    boundary = sent.at;
-    // A service-only notice may arrive after the work has already been verified.
-    if (sent.service?.mode === "notice") continue;
-    // A follow-up can be sent before an earlier combined release arrives.
-    workBoundary = Math.max(workBoundary, boundary);
-    if (sent.service?.mode === "combined" && row.notice?.attempt === sent.id) {
-      workBoundary = Math.max(workBoundary, row.notice.at);
+    last = sent.at;
+    const old = previous[index];
+    if (old) {
+      if (!closedContact(old, previous[index - 1], sent, issued, row)) return undefined;
+      after = Math.max(after, old.endedAt);
+      continue;
     }
+    if (sent.holder !== entry.holder || sent.at <= after) return undefined;
+    if (sent.service?.mode !== "notice") after = sent.at;
   }
-  if (row.checkedAt <= boundary) return undefined;
-  return workBoundary;
+  if (row.checkedAt <= Math.max(last, after)) return undefined;
+  return { contacts: all.slice(previous.length), after };
 }
 
 function decide(
@@ -200,6 +269,10 @@ function decide(
 
 function proofs(row: Observation): string[] {
   const refs = [row.proof];
+  for (const old of row.previous ?? []) {
+    refs.push(old.proof);
+    if (old.notice) refs.push(old.notice.item);
+  }
   if (row.notice) refs.push(row.notice.item);
   if ("first" in row) refs.push(row.first.proof);
   if (row.state === "continued") {
@@ -207,25 +280,6 @@ function proofs(row: Observation): string[] {
     if (row.restored) refs.push(row.restored);
   }
   return refs;
-}
-
-// Conductor records the intended send first, then the transport result. The
-// recipient observation must independently match the attempt in the message.
-// Turn IDs alone are ambiguous when a notice joins work already in progress.
-function receivedNotice(row: Observation, contacts: Attempt[]) {
-  const notice = row.notice;
-  const sends = contacts.filter((contact) => contact.service);
-  const sent = sends[0];
-  const service = sent?.service;
-  if (!notice || sends.length !== 1 || !sent || !service?.returned) return false;
-  return (
-    service.since === row.since &&
-    service.returned.target === row.holder &&
-    service.returned.turn === notice.turn &&
-    sent.id === notice.attempt &&
-    notice.at >= sent.at &&
-    notice.at <= row.checkedAt
-  );
 }
 
 function repeated(values: string[]) {
@@ -273,7 +327,7 @@ function reconcile(
     new Set(observed).size !== service.size ||
     [...service].some((area) => !expected.has(area)) ||
     attempts.some((a) => !areas.has(a.area) || (a.service && !service.has(a.area))) ||
-    rows.some((row) => row.notice && !service.has(row.area)) ||
+    rows.some((row) => (row.notice || row.previous) && !service.has(row.area)) ||
     repeated([record.hold, facts.release, ...attempts.map((a) => a.id)]).size > 0;
   // A bad row cannot make another one disappear. Retain identifiable bad
   // observations as conflicts for that area, and flag unplaced ones globally.
@@ -281,7 +335,11 @@ function reconcile(
   const ambiguous = labels.some((item) => !item.success || !areas.has(item.data.area));
   // Many areas can share one quota hold. A delivery turn can also contain
   // multiple messages. Neither is a message ID, an attempt or a work result.
-  const turns = new Set(rows.flatMap((row) => (row.notice ? [row.notice.turn] : [])));
+  const turns = new Set(
+    rows.flatMap((row) =>
+      [row, ...(row.previous ?? [])].flatMap((r) => (r.notice ? [r.notice.turn] : []))
+    )
+  );
   const restrictions = new Set(
     rows.flatMap((row) => (row.state === "held" && service.has(row.area) ? [row.otherHold] : []))
   );
@@ -294,7 +352,11 @@ function reconcile(
     ...restrictions,
   ]);
 
-  const conversations = new Set([issued?.by, ...members.map((member) => member.holder)]);
+  const conversations = new Set([
+    issued?.by,
+    ...members.map((m) => m.holder),
+    ...attempts.map((a) => a.holder),
+  ]);
   function assess(area: string): Assessment {
     const review: Assessment = { area, decision: "review" };
     if (service.has(area)) review.notice = "unverified";
@@ -315,21 +377,38 @@ function reconcile(
       count !== 1 ||
       !row ||
       proofs(row).some((p) => duplicates.has(p)) ||
-      (row.notice && duplicates.has(row.notice.turn)) ||
+      [row, ...(row.previous ?? [])].some(
+        ({ notice: item }) =>
+          item &&
+          (duplicates.has(item.turn) ||
+            conversations.has(item.item) ||
+            conversations.has(item.turn) ||
+            conversations.has(item.attempt))
+      ) ||
       (row.state === "held" && service.has(area) && duplicates.has(row.otherHold))
     )
       return review;
-    const contacts = attempts.filter((a) => a.area === area);
-    const boundary = workAfter(entry, row, issued, contacts);
-    if (boundary === undefined) return review;
+    const resolved = currentContacts(
+      entry,
+      row,
+      issued,
+      attempts.filter((a) => a.area === area)
+    );
+    if (!resolved) return review;
+    const { contacts, after } = resolved;
+    if (!service.has(area)) return { area, decision: decide(entry, row, issued, contacts, after) };
+
+    const sends = contacts.filter((contact) => contact.service);
+    const sent = sends[0];
+    const verified = sends.length === 1 && sent && matchesNotice(sent, row, issued, row.checkedAt);
+    let boundary = after;
+    if ("first" in row && sends.some((send) => send.service?.mode === "combined")) {
+      if (!verified || !row.notice) return review;
+      // Independent work may precede a service-only notice. Combined work
+      // must follow both verified delivery and any later work attempt.
+      boundary = Math.max(boundary, row.notice.at);
+    }
     const decision = decide(entry, row, issued, contacts, boundary);
-    if (!service.has(area)) return { area, decision };
-    const verified =
-      row.notice &&
-      !conversations.has(row.notice.item) &&
-      !conversations.has(row.notice.turn) &&
-      !conversations.has(row.notice.attempt) &&
-      receivedNotice(row, contacts);
     // Review outstanding service evidence separately. Neither its absence
     // nor a service-only contact authorizes a wake or another send.
     return {

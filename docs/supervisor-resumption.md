@@ -90,8 +90,9 @@ notice would wake it, leave the gap visible until authorized contact is possible
    service-only attempts, in the ledger and the observation's `contacts`.
 3. Independently inspect the receiving conversation. Match the actual
    restoration message, its attempt ID, hold and release in the intended
-   holder's thread and returned turn. Record the receiving item ID and its
-   time as `notice` on that area's fresh observation. Several messages can
+   holder's thread and returned turn. In `notice`, copy `hold`, `release` and
+   `attempt` from that message, along with the observed turn, receiving item
+   ID and time. Never fill these IDs from the ledger. Several messages can
    share one turn. Never use the turn ID, an acknowledgment or a work result
    as the item ID.
 
@@ -129,7 +130,14 @@ Use this observation in place of the example's missed work
   "contacts": ["send-a"],
   "state": "held",
   "otherHold": "weekly-limit",
-  "notice": { "attempt": "send-a", "turn": "turn-a", "item": "message-a", "at": 1767225602500 }
+  "notice": {
+    "hold": "lab-hold",
+    "release": "lab-release",
+    "attempt": "send-a",
+    "turn": "turn-a",
+    "item": "message-a",
+    "at": 1767225602500
+  }
 }
 ```
 
@@ -143,6 +151,44 @@ An affected area with missing or conflicting evidence stays open. `unverified`,
 or wake a conversation on that basis. Keep the original evidence if more than
 one service send exists and resolve the ambiguity at source. The checker cannot
 authenticate a message or detect a recipient omitted from both lists.
+
+### After a transfer during a service release
+
+Keep the ledger attempts and the observation's `contacts` intact. Verify the
+new holder independently and update the roster and observation. For earlier
+appointments, add `previous` to that observation. List one entry for each
+earlier contact, in order from the beginning of `contacts`. For example,
+after transferring the example above, the first entry would be
+
+```json
+{
+  "attempt": "send-a",
+  "holder": "00000000-0000-4000-8000-000000000002",
+  "since": null,
+  "endedAt": 1767225604000,
+  "outcome": "delivered",
+  "proof": "checked-handoff-and-delivery",
+  "notice": {
+    "hold": "lab-hold",
+    "release": "lab-release",
+    "attempt": "send-a",
+    "turn": "turn-a",
+    "item": "message-a",
+    "at": 1767225602500
+  }
+}
+```
+
+Verify each former assignment's exact `holder`, `since` and end time, and
+use a distinct `proof` of that transfer and the final contact outcome. Keep
+the original receipt on a delivered service send. Omit it for ordinary work
+and for confirmed non-delivery (`not-delivered`). A missing return alone proves
+nothing. A pending, conflicting or uncertain earlier delivery stays open.
+
+The same conversation can return in a new appointment. Earlier contacts
+cannot satisfy its new obligation. Reconcile the successor's own send and
+receipt separately. Never use this process to exclude a current attempt or
+to grant a new contact.
 
 ## Run the release check
 
@@ -193,7 +239,10 @@ Use epoch milliseconds for the release, attempts, work and observation times.
 Keep `release` null until the hold is lifted.
 
 For every area give the observed binding, fresh proof reference, release ID
-and all contact IDs in order. Verify the work against the latest contact.
+and all contact IDs in order. Verify work against the latest work-bearing
+contact in this appointment. Ignore service-only notices for that comparison.
+For a combined release, use the verified receipt time and any later work
+contact, whichever comes last.
 Use a new proof reference for each distinct observation and work result.
 `fresh` attests to an independent recheck now. The command validates consistency.
 It cannot authenticate the private source, prove the absence of later changes

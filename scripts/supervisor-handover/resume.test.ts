@@ -376,7 +376,14 @@ describe("service restoration", () => {
       attempt: { ...sent, area: item.area, holder: item.holder, id, service },
       read: {
         contacts: [id],
-        notice: { attempt: id, turn, item: `message-${item.area}`, at: 115 },
+        notice: {
+          hold,
+          release: release.id,
+          attempt: id,
+          turn,
+          item: `message-${item.area}`,
+          at: 115,
+        },
       },
     };
   }
@@ -533,6 +540,114 @@ describe("service restoration", () => {
     };
     const log = { ...recorded, serviceRecipients: roster, attempts: [attempt, other.attempt] };
     expect(run(log, input).complete).toBe(false);
+  });
+
+  test("an otherwise matching item must name this hold and release in the message", () => {
+    for (const named of [{ hold: "prior-hold" }, { release: "prior-release" }]) {
+      const row = { ...observed, notice: { ...read.notice, ...named } };
+      expect(run(recorded, facts(row)).complete).toBe(false);
+    }
+  });
+
+  test("combined work needs a verified receipt before crediting continuation", () => {
+    const combined = delivery(lab, "combined");
+    const log = { ...serviceLedger, attempts: [combined.attempt] };
+    const work = { ...continued(lab), ...combined.read };
+    expect(run(log, facts(work)).complete).toBe(true);
+    for (const notice of [
+      undefined,
+      { ...work.notice, turn: "another" },
+      { ...work.notice, at: 108 },
+    ]) {
+      const report = run(log, facts({ ...work, notice }));
+      expect(report.complete).toBe(false);
+      expect(report.rows[1]).toEqual({ area: lab.area, decision: "review", notice: "unverified" });
+    }
+  });
+
+  test.each([2, 8])("a successor keeps closed prior contacts for holder %i", (next) => {
+    const started = "1970-01-01T00:00:00.125Z";
+    const current = { ...lab, holder: thread(next), since: started };
+    const owners = { ...register, lab: { ...owner(next), since: started } };
+    const transfer = {
+      attempt: attempt.id,
+      holder: lab.holder,
+      since,
+      endedAt: 120,
+      outcome: "delivered",
+      proof: "verified-transfer",
+      notice: read.notice,
+    };
+    const target = { target: current.holder, turn: "current-turn" };
+    const nextSend = {
+      ...attempt,
+      id: "current-attempt",
+      at: 130,
+      holder: current.holder,
+      service: { ...attempt.service, since: started, returned: target },
+    };
+    const currentItem = {
+      ...read.notice,
+      attempt: nextSend.id,
+      turn: target.turn,
+      item: "current-item",
+      at: 135,
+    };
+    const row = {
+      ...held,
+      ...seeing(current),
+      contacts: [attempt.id, nextSend.id],
+      previous: [transfer],
+      notice: currentItem,
+    };
+    const log = { ...serviceLedger, parked: [coordinator, current], attempts: [attempt, nextSend] };
+    const check = (changes: object) => run(log, facts({ ...row, ...changes }), owners);
+    expect(check({}).complete).toBe(true);
+    expect(check({}).rows[1]).toEqual({ area: lab.area, decision: "held", notice: "verified" });
+    // A missing transport return alone cannot settle an earlier attempt.
+    const noReturn = { ...attempt, service: { ...attempt.service, returned: undefined } };
+    const uncertain = { ...log, attempts: [noReturn, nextSend] };
+    const missedOld = { ...transfer, notice: undefined, outcome: "not-delivered" };
+    const confirmed = { ...row, previous: [missedOld] };
+    expect(run(uncertain, facts(row), owners).complete).toBe(false);
+    expect(run(log, facts(confirmed), owners).complete).toBe(false);
+    expect(run(uncertain, facts(confirmed), owners).complete).toBe(true);
+    const earlier = { ...sent, id: "old-work", at: 103 };
+    const workLog = { ...log, attempts: [earlier, attempt, nextSend] };
+    const pastWork = {
+      ...transfer,
+      attempt: earlier.id,
+      proof: "checked-old-work",
+      notice: undefined,
+    };
+    const all = {
+      ...row,
+      previous: [pastWork, transfer],
+      contacts: [earlier.id, ...row.contacts],
+    };
+    expect(run(workLog, facts(all), owners).complete).toBe(true);
+    const conflicting = { ...all, previous: [{ ...pastWork, endedAt: 118 }, transfer] };
+    expect(run(workLog, facts(conflicting), owners).complete).toBe(false);
+    for (const patch of [
+      { previous: undefined },
+      { contacts: [nextSend.id] },
+      { notice: read.notice },
+      { notice: { ...currentItem, item: transfer.notice.item } },
+      { notice: undefined },
+    ])
+      expect(check(patch).complete).toBe(false);
+    for (const patch of [
+      { holder: thread(7) },
+      { since: started },
+      { endedAt: 108 },
+      { endedAt: 127 },
+      { proof: currentItem.item },
+      { outcome: "pending" },
+      { outcome: "not-delivered" },
+      { notice: undefined },
+      { notice: { ...read.notice, turn: "wrong" } },
+    ])
+      expect(check({ previous: [{ ...transfer, ...patch }] }).complete).toBe(false);
   });
 
   test("a new tenure for the same holder cannot reuse the former service send", () => {
