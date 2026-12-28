@@ -20,6 +20,7 @@
  *   prId: "SYN-1", priorReviewId: "rev-1", priorVerdict: "CHANGES_REQUESTED",
  *   priorHeadSha: "sha-a", priorBlockers: [{ id: "B-1", file: "src/app.ts" }],
  *   subsequentReviewId: "rev-2", subsequentVerdict: "CHANGES_REQUESTED",
+ *   repairOpportunity: true,
  *   candidateHeadSha: "sha-b", responses: [], changedFiles: ["src/app.ts"],
  *   subsequentBlockers: [{ id: "B-1r", origin: "continued", repeatsPriorBlockerId: "B-1" }],
  * }]);
@@ -58,6 +59,7 @@ export type UnresolvedReason =
   | "wrong_head"
   | "invalid_kind"
   | "missing_evidence"
+  | "unverified_evidence"
   | "duplicate"
   | "contradictory"
   | "invalid_blocker_id";
@@ -106,6 +108,8 @@ export interface BlockerResponse {
   readonly kind?: string | null;
   readonly headSha?: string | null;
   readonly evidence?: string | null;
+  /** Supplied by a separate assessment with access to the candidate and the prior finding only. */
+  readonly evidenceStatus?: "supported" | "unsupported" | "unknown";
 }
 
 export interface BlockerCheckItem {
@@ -180,6 +184,8 @@ export interface ReviewTransitionInput {
   readonly candidateHeadSha: string;
   readonly subsequentSubmitted?: boolean;
   readonly afterFirstApproval?: boolean;
+  /** True only when this revision could have acted on the previous review before submission. */
+  readonly repairOpportunity?: boolean;
   readonly responses: readonly BlockerResponse[];
   readonly changedFiles?: readonly string[] | null;
   readonly subsequentBlockers?: readonly SubsequentBlocker[] | null;
@@ -190,9 +196,11 @@ export interface StrategyScoreSummary {
   readonly actionableRepeatRounds: number;
   readonly unsupportedWarningsOnApproved: number;
   readonly unsupportedWarningsOnChangeRequest: number;
+  readonly unknownWarningsOnChangeRequest: number;
   readonly potentialAvoidableRounds: number;
   readonly caughtRepeatBlockers: number;
   readonly missedRepeatBlockers: number;
+  readonly unknownRepeatBlockers: number;
 }
 
 export interface RoundOverlapSummary {
@@ -242,6 +250,7 @@ export interface ReplayBlockerRepairsReport {
     readonly blockersWithMissingCitedFile: number;
     readonly changeRequestTransitionsWithMissingBlockers: number;
     readonly unknownSubsequentBlockers: number;
+    readonly unconfirmedRepairOpportunities: number;
     readonly missingIdentifierResponses: number;
     readonly unmatchedBlockerIdResponses: number;
     readonly notes: readonly string[];
@@ -251,7 +260,7 @@ export interface ReplayBlockerRepairsReport {
 
 const METHODOLOGY_LIMIT_NOTES: readonly string[] = [
   "Potential avoidable rounds are reported separately from observed outcomes; offline replay cannot prove technical repair validity.",
-  "A candidate round is credited at most once and only when every subsequent blocker is an adjudicated prior-blocker repeat catchable in advance.",
+  "Only a verified opportunity to repair, a nonempty patch and known repeats all flagged by that strategy qualify for whole-round credit.",
   "Final independent review and genuinely new blockers are always preserved; approvals are alert-burden controls and never counted as avoided rounds.",
 ];
 
@@ -266,17 +275,34 @@ const nonEmpty = (v: unknown): string | null => {
 
 const normPath = (v: unknown): string | null => {
   const t = nonEmpty(v);
-  return t === null ? null : t.replace(/^(?:\.\/|\/)+/, "");
+  if (t === null) return null;
+  const path = t.replace(/^(?:\.\/|\/)+/, "");
+  if (path.split("/").some((part) => !part || part === "." || part === "..")) return null;
+  return nonEmpty(path);
 };
+
+function ambiguousIds(items: readonly { readonly id: string }[]): Set<string> {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const item of items) {
+    const id = nonEmpty(item?.id);
+    if (id === null) continue;
+    if (seen.has(id)) duplicates.add(id);
+    seen.add(id);
+  }
+  return duplicates;
+}
 
 const emptyScore = (): { -readonly [K in keyof StrategyScoreSummary]: number } => ({
   warnedRounds: 0,
   actionableRepeatRounds: 0,
   unsupportedWarningsOnApproved: 0,
   unsupportedWarningsOnChangeRequest: 0,
+  unknownWarningsOnChangeRequest: 0,
   potentialAvoidableRounds: 0,
   caughtRepeatBlockers: 0,
   missedRepeatBlockers: 0,
+  unknownRepeatBlockers: 0,
 });
 
 function responsesContradict(list: readonly BlockerResponse[]): boolean {
@@ -288,7 +314,11 @@ function responsesContradict(list: readonly BlockerResponse[]): boolean {
   return list
     .slice(1)
     .some(
-      (r) => nonEmpty(r.kind) !== k0 || nonEmpty(r.headSha) !== h0 || nonEmpty(r.evidence) !== e0
+      (r) =>
+        nonEmpty(r.kind) !== k0 ||
+        nonEmpty(r.headSha) !== h0 ||
+        nonEmpty(r.evidence) !== e0 ||
+        r.evidenceStatus !== first.evidenceStatus
     );
 }
 
@@ -307,6 +337,7 @@ export function evaluatePreReviewChecklist(
   const knownIds = new Set(
     input.priorBlockers.map((b) => nonEmpty(b?.id)).filter((x): x is string => x !== null)
   );
+  const duplicates = ambiguousIds(input.priorBlockers);
   const byId = new Map<string, BlockerResponse[]>();
   const anomalies: ResponseAnomaly[] = [];
 
@@ -330,6 +361,7 @@ export function evaluatePreReviewChecklist(
     wrong_head: 0,
     invalid_kind: 0,
     missing_evidence: 0,
+    unverified_evidence: 0,
     duplicate: 0,
     contradictory: 0,
     invalid_blocker_id: 0,
@@ -359,8 +391,8 @@ export function evaluatePreReviewChecklist(
   for (const blocker of input.priorBlockers) {
     const id = nonEmpty(blocker?.id);
     const file = normPath(blocker?.file);
-    if (id === null) {
-      pushUnresolved("", file, "invalid_blocker_id", 0);
+    if (id === null || duplicates.has(id)) {
+      pushUnresolved(id ?? "", file, "invalid_blocker_id", 0);
       continue;
     }
 
@@ -394,7 +426,9 @@ export function evaluatePreReviewChecklist(
               ? "invalid_kind"
               : rEvidence === null
                 ? "missing_evidence"
-                : null;
+                : r.evidenceStatus !== "supported"
+                  ? "unverified_evidence"
+                  : null;
 
     if (fail !== null) {
       pushUnresolved(id, file, fail, 1);
@@ -453,10 +487,10 @@ export function evaluateFileOnlyBaseline(input: FileOnlyBaselineInput): FileOnly
     );
   }
 
-  const hasDiff = Array.isArray(input.changedFiles);
-  const changed = new Set(
-    hasDiff ? input.changedFiles.map(normPath).filter((x): x is string => x !== null) : []
-  );
+  // Array.from visits sparse entries too. A partial list cannot prove a path was untouched.
+  const paths = input.changedFiles == null ? null : Array.from(input.changedFiles, normPath);
+  const hasDiff = paths !== null && !paths.includes(null);
+  const changed = new Set(paths);
   let unchangedCitedFileCount = 0;
   let changedCitedFileCount = 0;
   let missingCitedFileCount = 0;
@@ -466,12 +500,12 @@ export function evaluateFileOnlyBaseline(input: FileOnlyBaselineInput): FileOnly
     const blockerId = nonEmpty(blocker?.id) ?? "";
     const file = normPath(blocker?.file);
     let signal: FileBaselineSignal;
+    if (file === null) missingCitedFileCount += 1;
     if (!hasDiff) {
       signal = "missing_changed_files";
       missingChangedFilesCount += 1;
     } else if (file === null) {
       signal = "missing_cited_file";
-      missingCitedFileCount += 1;
     } else if (changed.has(file)) {
       signal = "cited_file_changed";
       changedCitedFileCount += 1;
@@ -537,6 +571,7 @@ function validateEntry(entry: unknown, idx: number): ReviewTransitionInput {
       typeof entry.subsequentSubmitted === "boolean" ? entry.subsequentSubmitted : undefined,
     afterFirstApproval:
       typeof entry.afterFirstApproval === "boolean" ? entry.afterFirstApproval : undefined,
+    repairOpportunity: entry.repairOpportunity === true,
     responses: entry.responses,
     changedFiles:
       entry.changedFiles === undefined || entry.changedFiles === null
@@ -544,10 +579,7 @@ function validateEntry(entry: unknown, idx: number): ReviewTransitionInput {
         : Array.isArray(entry.changedFiles)
           ? entry.changedFiles
           : undefined,
-    subsequentBlockers:
-      entry.subsequentBlockers === undefined || entry.subsequentBlockers === null
-        ? entry.subsequentBlockers
-        : entry.subsequentBlockers,
+    subsequentBlockers: entry.subsequentBlockers as ReviewTransitionInput["subsequentBlockers"],
   };
 }
 
@@ -594,6 +626,7 @@ export function replayBlockerRepairs(
   let missingDiffRounds = 0;
   let missingFileBlockers = 0;
   let missingCrBlockers = 0;
+  let unconfirmedRepairOpportunities = 0;
   let missingIdResps = 0;
   let unmatchedIdResps = 0;
 
@@ -605,17 +638,17 @@ export function replayBlockerRepairs(
     const priorHead = nonEmpty(e.priorHeadSha);
     const candidateHead = nonEmpty(e.candidateHeadSha);
 
-    if (!prId || !priorReviewId || !subsequentReviewId || !priorHead || !candidateHead) {
+    if (
+      !prId ||
+      !priorReviewId ||
+      !subsequentReviewId ||
+      priorReviewId === subsequentReviewId ||
+      !priorHead ||
+      !candidateHead
+    ) {
       exclusions.incomplete_identity += 1;
       continue;
     }
-    const idKey = `${prId}::${subsequentReviewId}`;
-    if (seenReviews.has(idKey)) {
-      exclusions.duplicate_review_identity += 1;
-      continue;
-    }
-    seenReviews.add(idKey);
-
     if (e.subsequentSubmitted === false) {
       exclusions.unsubmitted_review += 1;
       continue;
@@ -648,6 +681,15 @@ export function replayBlockerRepairs(
       continue;
     }
 
+    // Only eligible records compete for a submitted review. Escaped tuple keys keep opaque
+    // identifiers distinct even when a PR id and review id contain the same delimiter.
+    const idKey = JSON.stringify([prId, subsequentReviewId]);
+    if (seenReviews.has(idKey)) {
+      exclusions.duplicate_review_identity += 1;
+      continue;
+    }
+    seenReviews.add(idKey);
+
     const checklist = evaluatePreReviewChecklist({
       candidateHeadSha: candidateHead,
       priorBlockers: e.priorBlockers,
@@ -658,7 +700,7 @@ export function replayBlockerRepairs(
       changedFiles: e.changedFiles,
     });
     totalPrior += checklist.totalPriorBlockers;
-    if (e.changedFiles == null) missingDiffRounds += 1;
+    if (fileBaseline.missingChangedFilesCount > 0) missingDiffRounds += 1;
     missingFileBlockers += fileBaseline.missingCitedFileCount;
     for (const a of checklist.anomalies) {
       if (a.reason === "missing_identifier") missingIdResps += 1;
@@ -708,11 +750,14 @@ export function replayBlockerRepairs(
     const missingSubs = subs === null || subs.length === 0;
     if (missingSubs) missingCrBlockers += 1;
 
+    const ambiguousLaterIds = ambiguousIds(subs ?? []);
     const continuedSet = new Set<string>();
     let newCount = 0;
     let unknownCount = 0;
     for (const sb of subs ?? []) {
-      if (sb.origin === ORIGIN_NEW) newCount += 1;
+      const id = nonEmpty(sb.id);
+      if (id === null || ambiguousLaterIds.has(id)) unknownCount += 1;
+      else if (sb.origin === ORIGIN_NEW) newCount += 1;
       else if (sb.origin === ORIGIN_CONTINUED) {
         const pid = nonEmpty(sb.repeatsPriorBlockerId);
         if (pid !== null && checkById.has(pid)) continuedSet.add(pid);
@@ -731,21 +776,33 @@ export function replayBlockerRepairs(
       if (checkById.get(pid)?.disposition === DISP_UNRESOLVED) checkCaught += 1;
       const sig = fileById.get(pid);
       if (sig === "cited_file_unchanged") fileCaught += 1;
-      else if (sig === "cited_file_changed") fileChurnMissedRepeat += 1;
+      else if (sig === "cited_file_changed") {
+        fileScore.missedRepeatBlockers += 1;
+        fileChurnMissedRepeat += 1;
+      } else fileScore.unknownRepeatBlockers += 1;
     }
 
     checklistScore.caughtRepeatBlockers += checkCaught;
     checklistScore.missedRepeatBlockers += continuedIds.length - checkCaught;
     fileScore.caughtRepeatBlockers += fileCaught;
-    fileScore.missedRepeatBlockers += continuedIds.length - fileCaught;
 
-    if (checkCaught > 0) checklistScore.actionableRepeatRounds += 1;
-    else if (checklist.wouldWarn) checklistScore.unsupportedWarningsOnChangeRequest += 1;
-    if (fileCaught > 0) fileScore.actionableRepeatRounds += 1;
-    else if (fileBaseline.wouldWarn) fileScore.unsupportedWarningsOnChangeRequest += 1;
+    const indeterminate = missingSubs || unknownCount > 0;
+    for (const [score, warned, caught] of [
+      [checklistScore, checklist.wouldWarn, checkCaught],
+      [fileScore, fileBaseline.wouldWarn, fileCaught],
+    ] as const) {
+      if (caught > 0) score.actionableRepeatRounds += 1;
+      else if (warned && indeterminate) score.unknownWarningsOnChangeRequest += 1;
+      else if (warned) score.unsupportedWarningsOnChangeRequest += 1;
+    }
 
+    const couldRepair =
+      e.repairOpportunity === true &&
+      fileBaseline.missingChangedFilesCount === 0 &&
+      (e.changedFiles?.length ?? 0) > 0;
+    if (!couldRepair) unconfirmedRepairOpportunities += 1;
     const allAdjudicatedRepeats =
-      !missingSubs && newCount === 0 && unknownCount === 0 && continuedIds.length > 0;
+      couldRepair && !indeterminate && newCount === 0 && continuedIds.length > 0;
     const checklistCreditableAvoidable =
       allAdjudicatedRepeats && checkCaught === continuedIds.length;
     const fileBaselineCreditableAvoidable =
@@ -800,6 +857,7 @@ export function replayBlockerRepairs(
       blockersWithMissingCitedFile: missingFileBlockers,
       changeRequestTransitionsWithMissingBlockers: missingCrBlockers,
       unknownSubsequentBlockers: totalUnknown,
+      unconfirmedRepairOpportunities,
       missingIdentifierResponses: missingIdResps,
       unmatchedBlockerIdResponses: unmatchedIdResps,
       notes: METHODOLOGY_LIMIT_NOTES,

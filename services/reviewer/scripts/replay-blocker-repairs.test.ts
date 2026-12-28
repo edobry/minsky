@@ -9,7 +9,64 @@ import {
 
 const CR = "CHANGES_REQUESTED" as const;
 
+const verifiedRepair = {
+  blockerId: "cache",
+  kind: "fix",
+  headSha: "after",
+  evidence: "expiry now evicts both entries",
+  evidenceStatus: "supported",
+} as const;
+
+function repeatTransition(overrides: Partial<ReviewTransitionInput> = {}): ReviewTransitionInput {
+  return {
+    prId: "sample",
+    priorReviewId: "first",
+    priorVerdict: CR,
+    priorHeadSha: "before",
+    priorBlockers: [{ id: "cache", file: "cache.ts" }],
+    subsequentReviewId: "second",
+    subsequentVerdict: CR,
+    candidateHeadSha: "after",
+    repairOpportunity: true,
+    responses: [],
+    changedFiles: ["worker.ts"],
+    subsequentBlockers: [{ id: "later", origin: "continued", repeatsPriorBlockerId: "cache" }],
+    ...overrides,
+  };
+}
+
 describe("evaluatePreReviewChecklist", () => {
+  test("keeps every occurrence of an ambiguous blocker unresolved", () => {
+    const result = evaluatePreReviewChecklist({
+      candidateHeadSha: "after",
+      priorBlockers: [
+        { id: "cache", file: "a.ts" },
+        { id: " cache ", file: "b.ts" },
+      ],
+      responses: [verifiedRepair],
+    });
+
+    expect(result.unresolvedCount).toBe(2);
+    expect(result.unresolvedByReason.invalid_blocker_id).toBe(2);
+    expect(result.supportedFixCount).toBe(0);
+    expect(result.wouldWarn).toBe(true);
+  });
+
+  test("requires an independent evidence assessment for a fix or refutation", () => {
+    for (const kind of ["fix", "refutation"]) {
+      for (const evidenceStatus of [undefined, "unsupported", "unknown"] as const) {
+        const result = evaluatePreReviewChecklist({
+          candidateHeadSha: "after",
+          priorBlockers: [{ id: "cache" }],
+          responses: [{ ...verifiedRepair, kind, evidenceStatus }],
+        });
+
+        expect(result.unresolvedByReason.unverified_evidence).toBe(1);
+        expect(result.wouldWarn).toBe(true);
+      }
+    }
+  });
+
   test("leaves one unresolved when two prior findings have one exact fix and one missing response", () => {
     const result = evaluatePreReviewChecklist({
       candidateHeadSha: "sha-200",
@@ -22,6 +79,7 @@ describe("evaluatePreReviewChecklist", () => {
           blockerId: "B-1",
           kind: "fix",
           headSha: "sha-200",
+          evidenceStatus: "supported",
           evidence: "commit sha-200 adds null guard on token lookup",
         },
       ],
@@ -136,6 +194,7 @@ describe("evaluatePreReviewChecklist", () => {
           blockerId: "B-refute",
           kind: "refutation",
           headSha: "sha-300",
+          evidenceStatus: "supported",
           evidence: "invariant already guaranteed by upstream schema validation",
         },
       ],
@@ -231,6 +290,112 @@ describe("evaluateFileOnlyBaseline", () => {
 });
 
 describe("replayBlockerRepairs", () => {
+  test("keeps overlapping gaps out of the file comparison denominator", () => {
+    const report = replayBlockerRepairs([
+      repeatTransition({ priorBlockers: [{ id: "cache" }], changedFiles: null }),
+      repeatTransition({ prId: "other", priorBlockers: [{ id: "cache" }] }),
+    ]);
+
+    expect(report.qualityLimits.blockersWithMissingCitedFile).toBe(2);
+    expect(report.qualityLimits.transitionsWithMissingChangedFiles).toBe(1);
+    expect(report.fileBaseline.unknownRepeatBlockers).toBe(2);
+    expect(report.fileBaseline.missedRepeatBlockers).toBe(0);
+    expect(report.fileBaseline.caughtRepeatBlockers).toBe(0);
+    expect(report.fileBaseline.potentialAvoidableRounds).toBe(0);
+  });
+
+  test("does not turn incomplete path lists into evidence of an untouched file", () => {
+    for (const changedFiles of [["./"], [" "], new Array<string>(1)]) {
+      const report = replayBlockerRepairs([repeatTransition({ changedFiles })]);
+
+      expect(report.qualityLimits.transitionsWithMissingChangedFiles).toBe(1);
+      expect(report.fileBaseline.unknownRepeatBlockers).toBe(1);
+      expect(report.fileBaseline.warnedRounds).toBe(0);
+    }
+  });
+
+  test("reserves a review identity only for the first eligible submitted record", () => {
+    const valid = repeatTransition();
+    const report = replayBlockerRepairs([
+      { ...valid, subsequentSubmitted: false },
+      { ...valid, afterFirstApproval: true },
+      { ...valid, candidateHeadSha: "before" },
+      { ...valid, priorBlockers: [{ id: "cache" }, { id: "cache" }] },
+      valid,
+      valid,
+    ]);
+
+    expect(report.denominators.evaluatedAdjacentTransitions).toBe(1);
+    expect(report.exclusionsByReason.duplicate_review_identity).toBe(1);
+    expect(report.exclusionsByReason.invalid_prior_blockers).toBe(1);
+    expect(report.denominators.sameRevisionRepeatCount).toBe(1);
+    expect(report.checklist.potentialAvoidableRounds).toBe(1);
+  });
+
+  test("keeps IDs containing delimiters distinct and excludes self-pairing", () => {
+    const report = replayBlockerRepairs([
+      repeatTransition({ prId: "a::b", subsequentReviewId: "c" }),
+      repeatTransition({ prId: "a", subsequentReviewId: "b::c" }),
+      repeatTransition({ priorReviewId: "second" }),
+    ]);
+
+    expect(report.denominators.evaluatedAdjacentTransitions).toBe(2);
+    expect(report.exclusionsByReason.duplicate_review_identity).toBe(0);
+    expect(report.exclusionsByReason.incomplete_identity).toBe(1);
+  });
+
+  test("a missing or ambiguous later ID prevents credit without inventing false alarms", () => {
+    const repeat = { id: "later", origin: "continued", repeatsPriorBlockerId: "cache" } as const;
+    for (const subsequentBlockers of [
+      [{ ...repeat, id: "" }],
+      [repeat, { ...repeat, id: " later " }],
+    ]) {
+      const report = replayBlockerRepairs([repeatTransition({ subsequentBlockers })]);
+
+      expect(report.denominators.totalContinuedRepeatBlockers).toBe(0);
+      expect(report.denominators.totalUnknownSubsequentBlockers).toBe(subsequentBlockers.length);
+      for (const score of [report.fileBaseline, report.checklist]) {
+        expect(score.potentialAvoidableRounds).toBe(0);
+        expect(score.unsupportedWarningsOnChangeRequest).toBe(0);
+        expect(score.unknownWarningsOnChangeRequest).toBe(1);
+      }
+    }
+  });
+
+  test("preserves negative controls and counts known repeats once per prior obligation", () => {
+    const repeated = {
+      id: "first-item",
+      origin: "continued",
+      repeatsPriorBlockerId: "cache",
+    } as const;
+    const report = replayBlockerRepairs([
+      repeatTransition({ subsequentBlockers: [repeated, { ...repeated, id: "second-item" }] }),
+      repeatTransition({ prId: "new", subsequentBlockers: [{ id: "n", origin: "new" }] }),
+      repeatTransition({ prId: "gap", subsequentBlockers: null }),
+    ]);
+
+    for (const score of [report.fileBaseline, report.checklist]) {
+      expect(score.caughtRepeatBlockers).toBe(1);
+      expect(score.potentialAvoidableRounds).toBe(1);
+      expect(score.unsupportedWarningsOnChangeRequest).toBe(1);
+      expect(score.unknownWarningsOnChangeRequest).toBe(1);
+    }
+  });
+
+  test("withholds whole-round credit when the patch could not have used the feedback", () => {
+    const report = replayBlockerRepairs([
+      repeatTransition({ repairOpportunity: false }),
+      repeatTransition({ prId: "unknown", repairOpportunity: undefined }),
+      repeatTransition({ prId: "empty", changedFiles: [] }),
+    ]);
+
+    expect(report.qualityLimits.unconfirmedRepairOpportunities).toBe(3);
+    for (const score of [report.fileBaseline, report.checklist]) {
+      expect(score.warnedRounds).toBe(3);
+      expect(score.potentialAvoidableRounds).toBe(0);
+    }
+  });
+
   test("scores CR->CR and CR->APPROVED transitions, separates file-only misleading cases, and credits rounds at most once", () => {
     const transitions: ReviewTransitionInput[] = [
       // 1. CR -> CR where all subsequent blockers are continued repeats caught by checklist,
@@ -247,11 +412,13 @@ describe("replayBlockerRepairs", () => {
         subsequentReviewId: "rev-2",
         subsequentVerdict: CR,
         candidateHeadSha: "sha-1b",
+        repairOpportunity: true,
         responses: [
           {
             blockerId: "F-1",
             kind: "fix",
             headSha: "sha-1b",
+            evidenceStatus: "supported",
             evidence: "fixed F-1 in sha-1b",
           },
         ],
@@ -294,6 +461,7 @@ describe("replayBlockerRepairs", () => {
             blockerId: "H-1",
             kind: "refutation",
             headSha: "sha-3b",
+            evidenceStatus: "supported",
             evidence: "caller already enforces non-empty invariant",
           },
         ],
@@ -343,11 +511,13 @@ describe("replayBlockerRepairs", () => {
         subsequentReviewId: "rev-2",
         subsequentVerdict: CR,
         candidateHeadSha: "sha-1b",
+        repairOpportunity: true,
         responses: [
           {
             blockerId: "F-1",
             kind: "fix",
             headSha: "sha-1b",
+            evidenceStatus: "supported",
             evidence: "fixed F-1 in sha-1b",
           },
         ],
@@ -434,7 +604,9 @@ describe("replayBlockerRepairs", () => {
     expect(report.denominators.evaluatedAdjacentTransitions).toBe(2);
     expect(report.checklist.potentialAvoidableRounds).toBe(0);
     expect(report.checklist.actionableRepeatRounds).toBe(0);
-    expect(report.checklist.unsupportedWarningsOnChangeRequest).toBe(2);
+    // Both alerts have unknown outcomes, so neither can be classified as unsupported.
+    expect(report.checklist.unsupportedWarningsOnChangeRequest).toBe(0);
+    expect(report.checklist.unknownWarningsOnChangeRequest).toBe(2);
     expect(report.qualityLimits.transitionsWithMissingChangedFiles).toBe(1);
     expect(report.qualityLimits.blockersWithMissingCitedFile).toBe(1);
     expect(report.qualityLimits.changeRequestTransitionsWithMissingBlockers).toBe(1);
@@ -521,6 +693,7 @@ describe("replayBlockerRepairs", () => {
             blockerId: "P-1",
             kind: "fix",
             headSha: "sha-10b",
+            evidenceStatus: "supported",
             evidence: "attempted fix for P-1 on sha-10b",
           },
         ],
