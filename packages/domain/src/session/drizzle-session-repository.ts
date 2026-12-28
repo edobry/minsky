@@ -99,48 +99,19 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
   async getSession(sessionId: string): Promise<SessionRecord | null> {
     log.debug(`Getting session: ${sessionId}`);
     return withPgPoolRetry(async () => {
-      const resolvedId = await this.resolveToCanonicalSessionId(sessionId);
-      const result = await this.db
-        .select()
-        .from(postgresSessions)
-        .where(eq(postgresSessions.sessionId, resolvedId as WorkspaceId))
-        .limit(1);
-      return result.length > 0 ? fromPostgresSelect(first(result, "session query")) : null;
+      // A literal name can look like an alias. Load the entire exact row first.
+      const exact = await this.getSessionInternal(sessionId);
+      if (exact) return exact;
+
+      const resolvedId = await this.resolveAlias(sessionId);
+      return resolvedId === null ? null : this.getSessionInternal(resolvedId);
     }, "drizzle-session-repository.getSession");
   }
 
   /**
-   * Resolve raw session-id input (mt#2967) to the canonical uuid `sessionId`,
-   * for use by `getSession`/`updateSession`/`deleteSession` alike (PR #2140
-   * R1: `updateSession`/`deleteSession` must resolve too — reusing a raw
-   * `ws#N`/prefix input that only `getSession` resolved internally silently
-   * no-ops the subsequent write).
-   *
-   * Two steps, in order:
-   *
-   *  1. **Exact match FIRST, unconditionally**, regardless of input shape.
-   *     This is the pre-mt#2967 behavior and must never regress for any
-   *     existing uuid or custom session NAME — including a legacy
-   *     hex-shaped custom name. (PR #2140 R1 BLOCKING: an earlier version of
-   *     this method routed anything 8+ hex chars through short-id/prefix
-   *     resolution FIRST; a hex-like legacy session NAME that happened to
-   *     share its prefix with an unrelated uuid or `ws#N` row could then
-   *     throw an ambiguity error instead of exact-matching the name it
-   *     actually is. Trying the exact match first means a real row named
-   *     exactly that string is found immediately and prefix resolution is
-   *     never reached for it.)
-   *  2. **If no exact match**, try `ws#N` short-id / 8+ char hex-prefix
-   *     resolution (mt#2967 net-new capability) via the shared
-   *     `resolveEntityIdPrefix` (`../utils/id-prefix-resolver.ts`).
-   *
-   * Returns the raw input UNCHANGED when neither step finds a match, so the
-   * caller's own not-found handling (`getSession` returning null,
-   * `updateSession`/`deleteSession` finding zero rows) behaves exactly as it
-   * did before this task for a genuinely nonexistent id.
-   *
-   * Throws only on a genuine ambiguity (two+ rows sharing the same
-   * short-id/hex-prefix, with no row exactly named the input) — mirrors the
-   * ask/memory resolver contract.
+   * Writes need the canonical ID even when the caller passed a short ID or prefix.
+   * Match literal names first just as getSession does, but only fetch the key.
+   * A miss leaves the input unchanged for the write's own not-found handling.
    */
   private async resolveToCanonicalSessionId(input: string): Promise<string> {
     const exactMatch = await this.db
@@ -152,16 +123,14 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
       return input;
     }
 
-    const classification = classifyEntityIdInput(input);
-    if (classification.kind === "invalid" || classification.kind === "resolved") {
-      // "invalid": not short-id/hex-prefix shaped — no further resolution
-      // possible. "resolved" (a full uuid): the exact match above already
-      // covers this shape and just failed — also genuinely not found.
-      return input;
-    }
+    return (await this.resolveAlias(input)) ?? input;
+  }
 
-    // "short_id" (ws#N) or "prefix" (8+ char hex fragment) with no exact
-    // name match — try short-id/prefix resolution.
+  /** Only after an exact miss. A hex-shaped name can itself be an ambiguous prefix. */
+  private async resolveAlias(input: string): Promise<string | null> {
+    const { kind } = classifyEntityIdInput(input);
+    if (kind === "invalid" || kind === "resolved") return null;
+
     const resolution = await resolveEntityIdPrefix({
       db: this.db,
       table: postgresSessions,
@@ -172,7 +141,7 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
       entityName: "session",
     });
     if (resolution.kind === "resolved") return resolution.id;
-    if (resolution.kind === "not_found") return input;
+    if (resolution.kind === "not_found") return null;
     throw idPrefixResolutionError("session", resolution);
   }
 
@@ -512,7 +481,7 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
 
   /**
    * Non-retrying single-session read for use inside an already-retried closure
-   * (updateSession), avoiding nested retry/backoff doubling.
+   * (getSession or updateSession), avoiding nested retry/backoff doubling.
    */
   private async getSessionInternal(sessionId: string): Promise<SessionRecord | null> {
     const result = await this.db

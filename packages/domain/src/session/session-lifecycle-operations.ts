@@ -13,6 +13,7 @@ import {
 import { getCurrentSessionContext } from "../workspace";
 import type { SessionProviderInterface, Session } from "./";
 import { deriveSessionLiveness, SessionStatus, type SessionRecord } from "./types";
+import { classifyEntityIdInput } from "../utils/id-prefix-resolver";
 import { isManagedPath } from "../utils/managed-workspace-path";
 import { releaseCloveWorkspace, type confirmCloveRelease } from "./clove/storage";
 import { log } from "@minsky/shared/logger";
@@ -401,21 +402,16 @@ export async function getSessionDirImpl(
     sessionDB: SessionProviderInterface;
   }
 ): Promise<string> {
-  let resolvedId: string;
-
   if (params.task && !params.sessionId) {
-    // Find session by task ID
     const validatedTaskId = TaskIdSchema.parse(params.task);
     const session = await deps.sessionDB.getSessionByTaskId(validatedTaskId);
-
     if (!session) {
       throw new ResourceNotFoundError(describeMissingTaskSession(validatedTaskId));
     }
+    return deps.sessionDB.getRepoPath(session);
+  }
 
-    resolvedId = session.sessionId;
-  } else if (params.sessionId) {
-    resolvedId = params.sessionId;
-  } else {
+  if (!params.sessionId) {
     throw new ResourceNotFoundError(`🚫 Session Directory: Missing Required Parameter
 
 You must provide either a session ID or task ID to get the session directory.
@@ -435,13 +431,21 @@ You must provide either a session ID or task ID to get the session directory.
   • Check current session: minsky session inspect`);
   }
 
-  const session = await deps.sessionDB.getSession(resolvedId);
-
+  const session = await deps.sessionDB.getSession(params.sessionId);
   if (!session) {
-    throw new ResourceNotFoundError(`Session "${resolvedId}" not found`);
+    throw new ResourceNotFoundError(`Session "${params.sessionId}" not found`);
   }
 
-  return deps.sessionDB.getSessionWorkdir(resolvedId);
+  if (session.sessionId !== params.sessionId) {
+    // A repair can reconstruct a different legacy directory for the same task.
+    // Only an alias may legitimately resolve to a different workspace ID.
+    const { kind } = classifyEntityIdInput(params.sessionId);
+    if (kind !== "short_id" && kind !== "prefix") {
+      return deps.sessionDB.getSessionWorkdir(params.sessionId);
+    }
+  }
+  // getRepoPath still validates the checkout through the provider's backing store.
+  return deps.sessionDB.getRepoPath(session);
 }
 
 /**

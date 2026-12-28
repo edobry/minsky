@@ -2,13 +2,16 @@
  * Tests for the DrizzleSessionRepository + createSessionProvider factory.
  *
  * These unit tests need no database: they cover the factory wiring, the
- * connection-independent methods, and that a failed query reaches the caller.
- * The SQL behavior (filters, ordering, pagination, CRUD) is NOT covered here,
+ * workspace lookups against synthetic rows, and error propagation.
+ * Real PostgreSQL execution (filters, ordering, pagination, CRUD) is not covered here,
  * and the session tests that use FakeSessionProvider run none of this class.
  * `scripts/smoke-session-crud.ts` runs it against a real Postgres, by hand.
  */
 import { describe, test, expect, mock } from "bun:test";
-import { PgDialect } from "drizzle-orm/pg-core";
+import { getTableColumns } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/pg-proxy";
+import { postgresSessions } from "../storage/schemas/session-schema";
+import { getSessionDirImpl } from "./session-lifecycle-operations";
 import {
   createSessionProvider,
   DrizzleSessionRepository,
@@ -264,42 +267,159 @@ describe("DrizzleSessionRepository", () => {
   });
 });
 
-describe("DrizzleSessionRepository short-id lookup (mt#2967)", () => {
+describe("workspace read counts", () => {
+  const prefix = "6f9a3b10";
   const row = {
-    sessionId: "6f9a3b10-1111-4a22-8888-abcdefabcdef",
+    sessionId: `${prefix}-1111-4a22-8888-abcdefabcdef`,
     shortId: "ws#7",
-    repoName: "r",
-    repoUrl: "u",
-    createdAt: new Date(0),
+    repoName: "repo",
+    repoUrl: "test",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    taskId: "mt#123",
   };
-  const dialect = new PgDialect();
+  const missing = "7bacfc91-3210-4311-8111-abcdefab1234";
+  const mounted = "/state/verified";
 
-  /**
-   * A one-row db that honours each WHERE clause, so a read by the wrong id
-   * finds nothing. `limit()` serves the two reads by session id; awaiting the
-   * query directly serves the short-id candidate lookup.
-   */
-  const filteringDb = {
-    select: () => ({
-      from: () => ({
-        where: (condition: unknown) => {
-          const { params } = dialect.sqlToQuery(condition as never);
-          return {
-            limit: () => Promise.resolve(params.includes(row.sessionId) ? [row] : []),
-            then: (resolve: (rows: unknown[]) => void) =>
-              resolve(params.includes(row.shortId) ? [{ id: row.sessionId }] : []),
-          };
-        },
-      }),
-    }),
-  };
+  // Record executed queries at Drizzle's driver boundary. Only the rows are
+  // synthetic. The repository builds the SQL and maps the result as usual.
+  function workspaceDb(rows = [row], resumePath: string | Error = mounted) {
+    const reads: unknown[] = [];
+    const columns = Object.keys(getTableColumns(postgresSessions));
+    const db = drizzle(async (sql, params) => {
+      const [value] = params;
+      reads.push(value);
+      if (sql.includes("::text LIKE")) {
+        return {
+          rows: rows
+            .filter(({ sessionId }) => sessionId.startsWith(String(value).slice(0, -1)))
+            .map(({ sessionId }) => [sessionId]),
+        };
+      }
+      if (sql.includes('"short_id" =')) {
+        return {
+          rows: rows.filter(({ shortId }) => shortId === value).map(({ sessionId }) => [sessionId]),
+        };
+      }
+      const matched = rows.filter(({ sessionId }) => value === undefined || sessionId === value);
+      return {
+        rows: matched.map((record: Record<string, unknown>) =>
+          columns.map((key) => record[key] ?? null)
+        ),
+      };
+    });
+    const resume = mock(async (_id: string, _path: string) => {
+      if (resumePath instanceof Error) throw resumePath;
+      return resumePath;
+    });
+    const repo = new DrizzleSessionRepository(db as never, {
+      resume,
+      confirmRelease: async () => "ordinary",
+    });
+    const sessionDB = new SessionAutoRepairProvider(repo, () => true);
+    return { repo, sessionDB, reads, resume };
+  }
+
+  test("an exact UUID loads the complete record in a single query", async () => {
+    const { repo, reads } = workspaceDb();
+    expect(await repo.getSession(row.sessionId)).toMatchObject(row);
+    expect(reads).toEqual([row.sessionId]);
+  });
+
+  test("a missing UUID is final after the exact read", async () => {
+    const { repo, reads } = workspaceDb();
+    expect(await repo.getSession(missing)).toBeNull();
+    expect(reads).toEqual([missing]);
+  });
+
+  test("a literal hex name wins even when prefix resolution would be ambiguous", async () => {
+    const legacy = { ...row, sessionId: prefix, shortId: "ws#8" };
+    const { repo, reads } = workspaceDb([row, legacy]);
+    expect(await repo.getSession(prefix)).toMatchObject(legacy);
+    expect(reads).toEqual([prefix]);
+  });
+
+  test("a literal short-id name wins over another workspace's alias", async () => {
+    const legacy = { ...row, sessionId: row.shortId, shortId: "ws#9" };
+    const { repo, reads } = workspaceDb([row, legacy]);
+    expect(await repo.getSession(row.shortId)).toMatchObject(legacy);
+    expect(reads).toEqual([row.shortId]);
+  });
+
+  test("a unique prefix resolves to the full record after an exact miss", async () => {
+    const { repo, reads } = workspaceDb();
+    expect(await repo.getSession(prefix)).toMatchObject(row);
+    expect(reads).toEqual([prefix, `${prefix}%`, row.sessionId]);
+  });
 
   test("a short id that no session is named after resolves to the session carrying it", async () => {
-    const repo = new DrizzleSessionRepository(filteringDb as never);
-
+    const { repo, reads } = workspaceDb();
     const session = await repo.getSession(row.shortId);
-
     expect(session?.sessionId).toBe(row.sessionId);
+    expect(session).toMatchObject(row);
+    expect(reads).toEqual([row.shortId, row.shortId, row.sessionId]);
+  });
+
+  test.each([row.shortId, prefix])(
+    "validates the canonical checkout once for %s",
+    async (input) => {
+      const { sessionDB, reads, resume } = workspaceDb();
+
+      expect(await getSessionDirImpl({ sessionId: input }, { sessionDB })).toBe(mounted);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledWith(
+        row.sessionId,
+        expect.stringContaining(`/sessions/${row.sessionId}`)
+      );
+      expect(reads).toHaveLength(3);
+    }
+  );
+
+  test("an ambiguous prefix cannot select a directory", async () => {
+    const other = { ...row, sessionId: `${prefix}-3333-4a22-8888-abcdefabcdef`, shortId: "ws#8" };
+    const { sessionDB, resume } = workspaceDb([row, other]);
+    await expect(getSessionDirImpl({ sessionId: prefix }, { sessionDB })).rejects.toThrow(
+      "Ambiguous session id prefix"
+    );
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  test("task lookup reuses the selected record for checkout validation", async () => {
+    const { sessionDB, reads, resume } = workspaceDb();
+    expect(await getSessionDirImpl({ task: row.taskId }, { sessionDB })).toBe(mounted);
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(reads).toHaveLength(1);
+  });
+
+  test("a missing managed workspace cannot fall back to a different checkout", async () => {
+    const { sessionDB, reads, resume } = workspaceDb();
+    await expect(getSessionDirImpl({ sessionId: missing }, { sessionDB })).rejects.toThrow(
+      `Session "${missing}" not found`
+    );
+    expect(resume).not.toHaveBeenCalled();
+    expect(reads).toEqual([missing]);
+  });
+
+  test("a reconstructed legacy name cannot silently select a different workspace", async () => {
+    const original = "task123";
+    const replacement = new FakeSessionProvider({ repoPath: mounted });
+    replacement.getSession = async () => ({ ...row, sessionId: "task#123" });
+    const verify = mock(async (id: string) => {
+      throw new Error(`Missing original workspace ${id}`);
+    });
+    replacement.getSessionWorkdir = verify;
+
+    await expect(
+      getSessionDirImpl({ sessionId: original }, { sessionDB: replacement })
+    ).rejects.toThrow(`Missing original workspace ${original}`);
+    expect(verify).toHaveBeenCalledWith(original);
+  });
+
+  test("a changed mount stops directory resolution", async () => {
+    const failure = new Error("checkout changed");
+    const { sessionDB } = workspaceDb([row], failure);
+    await expect(getSessionDirImpl({ sessionId: row.sessionId }, { sessionDB })).rejects.toBe(
+      failure
+    );
   });
 });
 
@@ -360,16 +480,14 @@ describe("DrizzleSessionRepository failed queries", () => {
   const failure = new Error("relation sessions is unreadable (test)");
 
   /**
-   * A query builder on which every step chains. The first `succeeding` queries
-   * answer with one matching id row; every later one fails.
+   * Each successful query consumes one response. The next fails with the original error.
    */
-  function failingDb(succeeding = 0) {
-    let queries = 0;
+  function failingDb(...responses: unknown[][]) {
     function query() {
-      const fails = ++queries > succeeding;
+      const rows = responses.shift();
       const chain: Record<string, unknown> = {
         then: (resolve: (rows: unknown[]) => void, reject: (reason: Error) => void) =>
-          fails ? reject(failure) : resolve([{ sessionId: "s1" }]),
+          rows ? resolve(rows) : reject(failure),
       };
       for (const step of ["from", "where", "limit", "orderBy", "offset", "$dynamic"]) {
         chain[step] = () => chain;
@@ -384,9 +502,10 @@ describe("DrizzleSessionRepository failed queries", () => {
     await expect(repo.getSession("s1")).rejects.toBe(failure);
   });
 
-  test("getSession rejects when the record query fails after the id probe", async () => {
-    const repo = new DrizzleSessionRepository(failingDb(1));
-    await expect(repo.getSession("s1")).rejects.toBe(failure);
+  test("getSession rejects when the record query fails after short ID resolution", async () => {
+    // Exact hits have no second read. Force an exact miss, a candidate, then a failed fetch.
+    const repo = new DrizzleSessionRepository(failingDb([], [{ id: "s1" }]));
+    await expect(repo.getSession("ws#1")).rejects.toBe(failure);
   });
 
   test("listSessions rejects with the query's error instead of returning no rows", async () => {
