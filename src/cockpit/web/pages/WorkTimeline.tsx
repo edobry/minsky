@@ -1,6 +1,7 @@
 import type { WorkLane, WorkRoute } from "@minsky/shared/work-outlook";
 import { cn } from "../lib/utils";
 import { CapacityForecast } from "./CapacityForecast";
+import type { upcomingReset } from "./CodexResetOutlook";
 import { useState, type ReactNode } from "react";
 import { CircleAlert, CirclePause, CircleCheck } from "lucide-react";
 import { isAged, type PlanRow } from "../lib/conductor";
@@ -32,6 +33,7 @@ export type Comparison = {
   message?: ReactNode;
   stamped?: boolean;
   renewal?: number;
+  announcement?: ReturnType<typeof upcomingReset>;
 };
 
 function Clock({ at, withDate = false }: { at: number; withDate?: boolean }) {
@@ -367,7 +369,8 @@ export function WorkTimeline({
   const missing = count("unknown");
   // Both plots keep their own reading order at narrow widths. On wide screens
   // they share one scale row and four provider rows, even when notices wrap.
-  const paired = anyReadings && open;
+  const showForecast = anyReadings || ordered.some(({ entry }) => entry.announcement);
+  const paired = showForecast && open;
   return (
     <figure
       aria-label="Capacity across providers"
@@ -386,7 +389,8 @@ export function WorkTimeline({
         aria-label="Remaining capacity"
         className={cn(
           "block w-full text-left",
-          paired && "xl:col-start-1 xl:grid xl:[grid-row:3/span_5] xl:grid-rows-subgrid"
+          paired && "xl:col-start-1 xl:grid xl:grid-rows-subgrid",
+          paired && (anyReadings ? "xl:[grid-row:3/span_5]" : "xl:[grid-row:4/span_4]")
         )}
       >
         <thead className="sr-only">
@@ -417,7 +421,7 @@ export function WorkTimeline({
           ))}
         </tbody>
       </table>
-      {anyReadings && (
+      {showForecast && (
         <CapacityForecast items={ordered} now={now} open={open} toggle={() => setOpen(!open)} />
       )}
     </figure>
