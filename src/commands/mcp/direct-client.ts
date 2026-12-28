@@ -1,5 +1,6 @@
 import { spawn } from "child_process";
 import { log } from "@minsky/shared/logger";
+import { envForOneShotMcpStart } from "@minsky/domain/configuration/local-cli-selection";
 import { resolveMinskyServerSpawn } from "../../mcp/resolve-server-command";
 
 /**
@@ -76,7 +77,7 @@ export async function callMcpToolDirectly(
     const child = spawn(spawnCommand, spawnArgs, {
       stdio: ["pipe", "pipe", "pipe"],
       cwd: process.cwd(),
-      env: { ...process.env },
+      env: envForOneShotMcpStart(process.env),
     });
 
     let stdout = "";

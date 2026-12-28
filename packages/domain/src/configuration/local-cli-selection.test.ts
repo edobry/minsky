@@ -23,7 +23,7 @@ import {
   SESSION_ADDRESS_VARIABLES,
 } from "./database-address";
 import { shouldAutoMigrate } from "../persistence/providers/postgres-provider";
-import { resolvePostgresTlsConnection } from "../persistence/postgres-tls";
+import { POSTGRES_TLS_DIR_ENV, resolvePostgresTlsConnection } from "../persistence/postgres-tls";
 
 // Fully in-memory fixture: no filesystem, no sockets, no real credentials.
 // What a command inherits from a Minsky service: another login on the selected database.
@@ -318,6 +318,26 @@ describe("local CLI selection (mt#5667)", () => {
         { argv: ["tasks", "list", "--local-daemon"] }
       );
       expect(() => applyLocalCliSelection(held)).toThrow(LocalCliMaintenanceHoldError);
+    });
+    test("a one-shot mcp start child honors local CLI selection when marked", () => {
+      const deps = fixture(goodSelection, { argv: ["mcp", "start"] });
+      deps.env.MINSKY_HONOR_LOCAL_CLI_SELECTION = "1";
+      expect(applyLocalCliSelection(deps)).toEqual({ status: "applied" });
+      expect(deps.env[POSTGRES_TLS_DIR_ENV]).toBe(TLS);
+    });
+    test("applyLocalCliSelectionForProgram honors the one-shot mcp start mark", () => {
+      const deps = fixture(goodSelection, { argv: ["mcp", "start"] });
+      deps.env.MINSKY_HONOR_LOCAL_CLI_SELECTION = "1";
+      // A one-shot child does not inherit a complete service login; otherwise ForProgram
+      // would keep that login even after the native-service bypass is lifted.
+      for (const name of ALL_DATABASE_ADDRESS_VARIABLES) delete deps.env[name];
+      delete deps.env.MINSKY_PERSISTENCE_POSTGRES_TLS_DIR;
+      expect(applyLocalCliSelectionForProgram(deps)).toEqual({ status: "applied" });
+    });
+    test("an unmarked mcp start still bypasses even when the honor flag is unset", () => {
+      const deps = fixture(goodSelection, { argv: ["mcp", "start"] });
+      expect(applyLocalCliSelection(deps)).toEqual({ status: "bypassed" });
+      expect(applyLocalCliSelectionForProgram(deps)).toEqual({ status: "bypassed" });
     });
   });
 

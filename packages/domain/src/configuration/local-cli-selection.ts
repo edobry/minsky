@@ -30,6 +30,7 @@
  */
 import { lstatSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import {
   ALL_DATABASE_ADDRESS_VARIABLES,
   DATABASE_ADDRESS_VARIABLES,
@@ -47,6 +48,8 @@ import {
 } from "../persistence/postgres-tls";
 
 export const LOCAL_CLI_ROLE = "minsky_cli";
+/** Marks a one-shot `mcp start` spawned by a CLI helper so it honors local CLI selection. */
+export const HONOR_LOCAL_CLI_SELECTION_ENV = "MINSKY_HONOR_LOCAL_CLI_SELECTION";
 /** The one login that may create or change tables (`deploy/minikube/logins.sql`). */
 export const LOCAL_MIGRATION_ROLE = "minsky_migrate";
 export const LOCAL_CLI_SELECTION_RELATIVE_PATH = ".local/state/minsky/local-cli.json";
@@ -154,6 +157,22 @@ export function isNativeServiceInvocation(argv: readonly string[]): boolean {
   const first = argv[i];
   const second = argv[i + 1];
   return first !== undefined && SERVICE_TOP_LEVEL.has(first) && second === "start";
+}
+
+/** True when a native service start must keep the service login. */
+export function shouldBypassLocalCliSelection(
+  argv: readonly string[],
+  env: Record<string, string | undefined>
+): boolean {
+  if (isTruthyEnvValue(env[HONOR_LOCAL_CLI_SELECTION_ENV])) return false;
+  return isNativeServiceInvocation(argv);
+}
+
+/** Child env for `minsky mcp call` / `inspect` / `tools`, which spawn `mcp start`. */
+export function envForOneShotMcpStart(
+  env: Record<string, string | undefined> = process.env
+): Record<string, string | undefined> {
+  return { ...env, [HONOR_LOCAL_CLI_SELECTION_ENV]: "1" };
 }
 
 function safeStat(deps: LocalCliSelectionDeps, path: string, label: string): LocalFileStat | null {
@@ -508,7 +527,7 @@ export function applyLocalCliSelection(
   const selectionPath = selectionPathFor(deps.env);
   if (!selectionPath) return { status: "absent" };
   // Classify first: a native service start must never fail on the selection's inspectability.
-  if (isNativeServiceInvocation(deps.argv)) return { status: "bypassed" };
+  if (shouldBypassLocalCliSelection(deps.argv, deps.env)) return { status: "bypassed" };
   const present = safeStat(deps, selectionPath, "selection file");
   if (!present) return { status: "absent" };
 
@@ -586,7 +605,9 @@ export function declareDatabaseService(): void {
 export function applyLocalCliSelectionForProgram(
   deps: LocalCliSelectionDeps = defaultLocalCliSelectionDeps()
 ): LocalCliSelectionResult {
-  if (databaseService || isNativeServiceInvocation(deps.argv)) return { status: "bypassed" };
+  if (databaseService || shouldBypassLocalCliSelection(deps.argv, deps.env)) {
+    return { status: "bypassed" };
+  }
   const selectionPath = selectionPathFor(deps.env);
   if (!selectionPath || !safeStat(deps, selectionPath, "selection file")) {
     return { status: "absent" };
