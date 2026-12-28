@@ -9,6 +9,7 @@
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory, defineCommand } from "../../command-registry";
 import { getWorkspaceInfo } from "@minsky/domain/workspace/info";
+import { createExactSessionLookupProvider } from "@minsky/domain/session/session-auto-repair-provider";
 
 const workspaceInfoParams = {
   cwd: {
@@ -29,8 +30,13 @@ const workspaceInfoCommand = defineCommand({
     "active backends). Call this first to inform subsequent tool calls.",
   parameters: workspaceInfoParams,
   requiresSetup: false,
-  execute: async (params) => {
-    const info = await getWorkspaceInfo(params.cwd);
+  execute: async (params, context) => {
+    // Always inject the read-only adapter. Without it the domain helper tries
+    // to construct a provider when a workspace directory has no ready service.
+    const sessionProvider = createExactSessionLookupProvider(() =>
+      context?.container?.getResolved?.("sessionProvider")
+    );
+    const info = await getWorkspaceInfo(params.cwd, { sessionProvider });
     return { success: true, ...info };
   },
 });

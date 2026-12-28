@@ -194,6 +194,7 @@ test("a sub-minute estimate never rounds up to a full minute", () => {
 });
 
 test("an exhausted week remains binding when the short window renews first", () => {
+  // The accessible description follows the visual window order, not the earliest renewal.
   const short = { ...row, durationMinutes: 300, resetAt: now + hour };
   render(
     <ConductorOutlook
@@ -405,7 +406,8 @@ test("puts the combined comparison and headline ahead of an attributed reset not
   const codex = displayed()[1]!;
   expect(codex.textContent).toContain("80%");
   expect(codex.textContent).toContain("Week runs out");
-  expect(codex.textContent).toContain("Not reported");
+  // A weekly-only assessment supplies no short limit to put on the page.
+  expect(codex.textContent).not.toMatch(/5h|Not reported/);
   expect(paceOf(1).textContent).toContain("8h");
   expect(codex.textContent).toContain("Should last through the announced reset");
   expect(
@@ -506,7 +508,11 @@ test("a scheduled reset shortfall belongs next to the run-out estimate only whil
   expect(screen.getByRole("region", { name: "Codex reset" }).textContent).not.toContain(gap);
   rerender(show({ ...announcement, status: "uncertain" }));
   expect(displayed()[1]?.textContent).not.toContain(gap);
-  expect(displayed()[1]?.querySelector("a")).toBeNull();
+  // The notice now lives in this row. Keep its attribution under uncertainty,
+  // but withdraw the linked comparison time and any claim about a shortfall.
+  expect(displayed()[1]?.querySelector("a time")).toBeNull();
+  expect(displayed()[1]?.querySelector("a")?.getAttribute("href")).toBe(announcement.sourceUrl);
+  expect(displayed()[1]?.textContent).toContain("Timing unconfirmed");
   expect(displayed()[1]?.textContent).toContain("Week runs out");
   rerender(show({ ...announcement, announcedAt: now + 1 }));
   expect(displayed()[1]?.textContent).not.toContain(gap);
@@ -563,7 +569,8 @@ test.each(["Unverified time", "Unavailable", "Specify model", "Incomplete"])(
     const cells = within(displayed()[0]!).getAllByRole("cell");
     // Shared horizontal scale gives each window its own label beside its reading.
     expect(cells[0]?.textContent).toBe("Week" + issue);
-    expect(cells[1]?.textContent).toBe("5hNot reported");
+    // Only a reported window with missing evidence gets an issue label.
+    expect(displayed()[0]?.textContent).not.toContain("5hNot reported");
     expect(displayed()[0]?.textContent).not.toContain("80%");
   }
 );
@@ -620,7 +627,7 @@ test("compares current balances together on a single scale even with only one me
   ).toBe("100");
   expect(displayed()[0]?.textContent).toContain("up to 0.8%");
   expect(displayed()[0]?.textContent).not.toContain("16%");
-  expect(displayed()[1]?.textContent).toContain("Not reported");
+  expect(displayed()[1]?.textContent).not.toMatch(/5h|Not reported/);
   expect(displayed()[3]?.textContent).toContain("No renewal time");
   expect(
     forecast()
@@ -629,10 +636,9 @@ test("compares current balances together on a single scale even with only one me
   ).toEqual(["Claude", "Codex", "Antigravity · Gemini", "Antigravity · Other models"]);
   expect(forecast().getByRole("img", { name: /Codex — .*runs out/ })).toBeDefined();
   expect(forecast().getAllByRole("img", { name: /runs out/ })).toHaveLength(1);
-  // At narrow widths the graph follows the balances, so identify the end of
-  // the usage bar beside the actual series, separately from renewal dates.
+  // Match the duration and graph in the same provider row at every width.
   const end = forecast().getByText("8h to empty");
-  expect(end.closest("li")?.textContent).toContain("Codex");
+  expect(end.closest("tr")?.textContent).toContain("Codex");
   expect(forecast().getAllByText(/to empty/)).toHaveLength(1);
   expect(
     forecast()
@@ -643,7 +649,37 @@ test("compares current balances together on a single scale even with only one me
     forecast()
       .getByRole("img", { name: /Gemini/ })
       .getAttribute("aria-label")
-  ).toMatch(/5h renews .*week renews /i);
+  ).toMatch(/week renews .*5h renews /i);
+});
+
+// The two rows used to trade places in the renewal column on every date crossover.
+// The week comes first in all columns, even with the readings in reverse order.
+test("Gemini keeps the week, then 5h, paired with their own dates after a poll", () => {
+  const show = (weekHours: number) => (
+    <ConductorOutlook
+      pools={[{ name: "Gemini", rows: [short, { ...row, resetAt: now + weekHours * hour }] }]}
+      now={now}
+    />
+  );
+  const { rerender } = render(show(1));
+  const check = (hours: number) => {
+    const plot = forecast().getByRole("img", { name: /Gemini —/ });
+    const labels = Array.from(plot.closest("td")!.querySelectorAll("time"));
+    expect(labels.map((e) => e.dateTime)).toEqual([stamp(hours), stamp(2)]);
+    expect(labels[0]?.parentElement?.textContent).toMatch(/^Week /);
+    expect(labels[1]?.parentElement?.textContent).toMatch(/^5h /);
+    expect(plot.getAttribute("aria-label")).toMatch(/week renews .*5h renews /i);
+    expect(
+      chart()
+        .getAllByRole("meter")
+        .map((el) => el.getAttribute("aria-valuenow"))
+    ).toEqual(["80", "72"]);
+  };
+  check(1);
+  rerender(show(48));
+  check(48);
+  fireEvent.click(forecast().getByRole("button", { name: "7 days" }));
+  check(48);
 });
 
 test("plots both simultaneous renewals per group on one clock and keeps off-scale dates readable", () => {
@@ -657,7 +693,7 @@ test("plots both simultaneous renewals per group on one clock and keeps off-scal
   const chartRows = forecast().getAllByRole("img");
   expect(chartRows).toHaveLength(4);
   for (const mark of chartRows) {
-    expect(mark.getAttribute("aria-label")).toMatch(/5h renews .*week renews /i);
+    expect(mark.getAttribute("aria-label")).toMatch(/week renews .*5h renews /i);
     expect(mark.getAttribute("aria-label")).not.toMatch(/runs out|should last/i);
     expect(times(mark.parentElement!)).toEqual([stamp(2), stamp(2)]);
   }
@@ -763,7 +799,7 @@ test("a paused budget does not label an unrelated five-hour renewal as the end o
     forecast()
       .getByRole("img", { name: /Claude —/ })
       .getAttribute("aria-label")
-  ).toMatch(/5h renews .*week renews /i);
+  ).toMatch(/week renews .*5h renews /i);
 });
 
 test("a saved low warning outlives the fresh reading, including during a budget pause", () => {
@@ -835,7 +871,7 @@ test("the forecast and the recommendation never extend a provider past an earlie
   expect(lane.getAttribute("aria-label")).toMatch(/should last until 5h renewal/);
   expect(lane.getAttribute("aria-label")).not.toMatch(/runs out/);
   expect(paceOf(1).textContent).toContain("5h limit · Renews in 2h");
-  expect(forecast().getByText("2h to renewal").closest("li")?.textContent).toContain("Codex");
+  expect(forecast().getByText("2h to renewal").closest("tr")?.textContent).toContain("Codex");
 });
 
 test("different renewals on the same weekday keep their calendar dates beyond either scale", () => {
@@ -870,7 +906,7 @@ test("different renewals on the same weekday keep their calendar dates beyond ei
       const label = forecast().getByRole("img", { name: new RegExp(name) });
       const date = calendar(at);
       expect(label.getAttribute("aria-label")).toContain(date);
-      const time = label.closest("li")!.querySelector("time");
+      const time = label.closest("td")!.querySelector("time");
       expect(time?.textContent).toBe(date);
       expect(time?.dateTime).toBe(new Date(at).toISOString());
     }
@@ -903,8 +939,35 @@ test("an announced reset and the normal week share the Codex clock without a pac
   expect(forecast().getAllByRole("img", { name: announcementName })).toHaveLength(1);
   expect(selectedRange(weekRange)).toBe("true");
   expect(announcement()?.style.left).toBe("25%");
-  expect(times(track.closest("li")!)).toEqual([stamp(42), stamp(48)]);
+  expect(times(track.closest("td")!)).toEqual([stamp(42), stamp(48)]);
   expect(screen.getAllByRole("link", { name: /@thsottiaux/ })).toHaveLength(1);
+});
+
+test("nearby run-out and renewal marks keep both exact times on each scale", () => {
+  const estimate = timing("codex", 5);
+  const resetAt = now + 5.1 * hour;
+  const measured = { ...estimate, windows: [{ ...estimate.windows[0]!, resetAt }] };
+  render(
+    <ConductorOutlook
+      pools={[{ name: "Codex", rows: [{ ...row, resetAt }] }]}
+      now={now}
+      timings={{ codex: measured }}
+    />
+  );
+
+  for (const [scale, hours] of [
+    [dayRange, 24],
+    [weekRange, 168],
+  ] as const) {
+    fireEvent.click(forecast().getByRole("button", { name: scale }));
+    const track = codexTrack();
+    const end = track.querySelector<HTMLElement>("[data-runout]");
+    const renewalMark = track.querySelector<HTMLElement>("[data-renewal]");
+    expect(track.getAttribute("aria-label")).toMatch(/week renews .*runs out/);
+    expect(Number.parseFloat(end?.style.left ?? "")).toBeCloseTo((5 * 100) / hours);
+    expect(Number.parseFloat(renewalMark?.style.left ?? "")).toBeCloseTo((5.1 * 100) / hours);
+    expect(times(track.closest("td")!)).toEqual([stamp(5.1)]);
+  }
 });
 
 test("a measured run-out, a bonus and a five-hour renewal can share one instant", () => {
@@ -939,7 +1002,7 @@ test("a measured run-out, a bonus and a five-hour renewal can share one instant"
   expect(label).toContain("Announced reset at");
   expect(label).toContain("5h renews");
   expect(label).toContain("runs out");
-  expect(times(track.closest("li")!).sort()).toEqual([stamp(2), stamp(2), stamp(16)]);
+  expect(times(track.closest("td")!).sort()).toEqual([stamp(2), stamp(2), stamp(16)]);
   const marks = Array.from(track.querySelectorAll<HTMLElement>("[style]")).filter(
     (el) => Math.abs(Number.parseFloat(el.style.left) - 100 / 12) < 0.01
   );
@@ -964,8 +1027,8 @@ test("unknown precision stays neutral, off-scale notices retain their date and r
   const track = codexTrack();
   expect(track.getAttribute("aria-label")).toMatch(/Announced reset .*timing unconfirmed/i);
   expect(track.getAttribute("aria-label")).not.toMatch(/Announced reset (by|at) /);
-  expect(times(track.closest("li")!)).toContain(stamp(36));
-  expect(track.closest("li")?.textContent).toMatch(/timing unconfirmed/i);
+  expect(times(track.closest("td")!)).toContain(stamp(36));
+  expect(track.closest("tr")?.textContent).toMatch(/timing unconfirmed/i);
 });
 
 test("only a dated, attributed, upcoming announcement appears, even across a poll", () => {
@@ -1001,7 +1064,7 @@ test("the chart can show only an announcement without suggesting a known balance
   const page = (at: number) => <ConductorOutlook pools={missing} now={at} resetOutlook={view} />;
   const { rerender } = render(page(now));
   expect(announcement()?.style.left).toBe("25%");
-  expect(times(codexTrack().closest("li")!)).toEqual([stamp(42)]);
+  expect(times(codexTrack().closest("td")!)).toEqual([stamp(42)]);
   expect(chart().queryAllByRole("meter")).toHaveLength(0);
   expect(chart().queryByText(/Room on/)).toBeNull();
   expect(screen.getAllByRole("link", { name: /@thsottiaux/ })).toHaveLength(1);
@@ -1031,4 +1094,97 @@ test("an absent or rejected bound stays neutral in the notice and measured compa
       expect(codexTrack().getAttribute("aria-label")).not.toMatch(/Announced reset (by|at) /);
     }
   }
+});
+
+test("one row connects each allowance to its own balance, time plot and renewal dates", () => {
+  const withMissing = comparison.map((p) =>
+    p.name === "Gemini" ? { ...p, rows: [row, { ...short, left: null, issue: "Unavailable" }] } : p
+  );
+  render(<ConductorOutlook pools={withMissing} now={now} plan={plan} />);
+  expect(displayed()).toHaveLength(4);
+  for (const provider of displayed()) {
+    const name = provider.getAttribute("aria-label");
+    expect(within(provider).getByRole("img").getAttribute("aria-label")).toStartWith(name + " —");
+    expect(within(provider).getAllByRole("rowheader")).toHaveLength(1);
+    expect(within(provider).getAllByRole("meter").length).toBeGreaterThan(0);
+  }
+  expect(displayed()[1]?.textContent).not.toMatch(/5h|Not reported/);
+  expect(displayed()[2]?.textContent).toContain("5hUnavailable");
+  expect(displayed()[3]?.textContent).toContain("No renewal time");
+});
+
+test("a dated low reading stays prominent while routine refresh and Fable stay in details", () => {
+  const at = now + 120000;
+  const view = (state: "updating" | "waiting" | "unavailable") => (
+    <ConductorOutlook
+      pools={comparison}
+      plan={plan}
+      now={at}
+      refresh={{ state, earliestAt: at + 60000 }}
+    />
+  );
+  const { rerender } = render(view("waiting"));
+  const claude = () => within(displayed()[0]!);
+  expect(claude().getByText("Almost out at last check")).toBeDefined();
+  expect(
+    claude()
+      .getByText(/Next check possible/)
+      .closest("details")?.open
+  ).toBe(false);
+  expect(
+    claude()
+      .getByText(/Last usable Fable ceiling/)
+      .closest("details")?.open
+  ).toBe(false);
+  expect(claude().queryByText(/Waiting for Claude/)).toBeNull();
+  rerender(view("updating"));
+  expect(claude().getByRole("status", { name: "Checking Claude limits" })).toBeDefined();
+  expect(claude().queryByText(/Updating Claude/)).toBeNull();
+  rerender(view("unavailable"));
+  expect(claude().queryByRole("status")).toBeNull();
+  expect(claude().queryByText(/Claude refresh unavailable/)).toBeNull();
+  expect(claude().getByText("Almost out at last check")).toBeDefined();
+});
+
+const total = () => within(chart().getByRole("region", { name: "Time at current pace" }));
+
+test("the shared clock shows when the measured mix changes and which work can continue", () => {
+  const page = (at: number) => (
+    <ConductorOutlook
+      now={at}
+      pools={pools}
+      plan={plan}
+      timings={{ claude: timing("claude", 2), codex: timing("codex", 8) }}
+    />
+  );
+  const { rerender } = render(page(now));
+  expect(total().getByText("2h together")).toBeDefined();
+  expect(total().getByText(/Claude runs out first/)).toBeDefined();
+  expect(total().getByText(/2 of 4 allowances measured/)).toBeDefined();
+  const inspect = total().getByRole("button", { name: "Capacity changes" });
+  fireEvent.click(inspect);
+  expect(total().getByText("Codex continues for 6h")).toBeDefined();
+  expect(total().getByText(/No estimate for Gemini and Other models/)).toBeDefined();
+  expect(total().queryByText(/10h/)).toBeNull();
+  rerender(page(now + 120000));
+  expect(screen.queryByText("2h together")).toBeNull();
+  expect(screen.queryByText("Codex continues for 6h")).toBeNull();
+});
+
+test("a renewal ends the evidence without claiming the work stops", () => {
+  const t = timing("codex", 8);
+  render(
+    <ConductorOutlook
+      now={now}
+      pools={pools}
+      plan={plan}
+      timings={{
+        codex: { ...t, windows: [{ ...t.windows[0]!, kind: "on-pace", runsOutAt: null }] },
+      }}
+    />
+  );
+  expect(total().getByText("2d on Codex")).toBeDefined();
+  expect(total().getByText(/Codex renews/)).toBeDefined();
+  expect(total().queryByText(/runs out|together/)).toBeNull();
+  expect(total().getByText(/1 of 4 allowances measured/)).toBeDefined();
 });
