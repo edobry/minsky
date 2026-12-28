@@ -175,11 +175,14 @@ class Parent:
             return None
         return readings.copy()
 
+    def _same_paging(self, paging):
+        return self._paging == paging
+
     def _admissible(self, phase, readings):
         paging = readings["swapouts"], readings["pageouts"]
         if self._paging is None:
             self._paging = paging
-        if (self._paging != paging or readings["pressure_level"] != 1 or readings["guest_swap_bytes"]
+        if (not self._same_paging(paging) or readings["pressure_level"] != 1 or readings["guest_swap_bytes"]
                 or not all(readings[k] for k in wire.AUTHORITY_FIELDS)):
             return False
         if phase in ("preflight", "capacity", "load") and not readings["loader_approved"]:
