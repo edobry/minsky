@@ -119,6 +119,7 @@ export function scopedRole(client: WorkerClient): string | undefined {
     case "codex":
       return "worker";
     case "antigravity":
+    case "grok":
       return undefined;
     default:
       throw new ValidationError("Choose a supported project worker.");

@@ -86,7 +86,7 @@ export interface InitDefaultsPlan {
 
 const CLIENT_LABELS: Record<ManagedClient, string> = {
   "claude-code": "Claude Code",
-  cursor: "Cursor",
+  cursor: "Grok Build (Cursor)",
   "claude-desktop": "Claude Desktop",
   vscode: "VS Code",
   windsurf: "Windsurf",

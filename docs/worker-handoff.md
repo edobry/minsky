@@ -19,15 +19,17 @@ capability. It does not change what the assignment or the project permits.
 
 ## Choose the destination
 
-| Target client | Model and effort                                                                   | How the parent delivers the assignment                                                                               |
-| ------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `claude-code` | A dispatch registry id or its full name. The handoff pins the full name.           | Use Claude Code's Agent tool with the returned role and model.                                                       |
-| `codex`       | A visible worker model. If requested, set `reasoningEffort` to an effort it lists. | Use native `spawn_agent` with the returned role, model, effort and `fork_turns: "none"`. Put `prompt` in `message`.  |
-| `antigravity` | A listed Gemini worker id, including its effort suffix.                            | Check `handoff.launch.input` before using the authorized `agy` client. Follow the matching input instructions below. |
+| Target client | Model and effort                                                                               | How the parent delivers the assignment                                                                               |
+| ------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `claude-code` | A dispatch registry id or its full name. The handoff pins the full name.                       | Use Claude Code's Agent tool with the returned role and model.                                                       |
+| `codex`       | A visible worker model. If requested, set `reasoningEffort` to an effort it lists.             | Use native `spawn_agent` with the returned role, model, effort and `fork_turns: "none"`. Put `prompt` in `message`.  |
+| `antigravity` | A listed Gemini worker id, including its effort suffix.                                        | Check `handoff.launch.input` before using the authorized `agy` client. Follow the matching input instructions below. |
+| `grok`        | A listed first-party Grok Build id. If requested, set `reasoningEffort` to an effort it lists. | Check `handoff.launch` and run `buildGrokInput` on the worker host. Follow the Grok Build instructions below.        |
 
 Read `handoff.delivery` before using `handoff.launch`. A value of `native` names a tool for
 the same client. With `handoff-required`, arrange a handoff to the named worker host before
-launch. With `local-cli`, check the local Antigravity executable and its account first.
+launch. With `local-cli`, check the local Antigravity or Grok Build executable and its
+account first.
 These are delivery instructions. The host must still confirm that the tool is available.
 A Codex parent can use the Antigravity CLI for an authorized Gemini assignment. A parent
 without the required native tool needs an approved handoff to that client. An unsupported
@@ -37,7 +39,7 @@ arguments. Check that the account permits the exact use and that overage is off.
 
 The local CLI and local stdio MCP can read the installed model lists. A remote MCP connection
 cannot run model-list commands on the signed-in host. On the worker host, run
-`bun scripts/verify-worker-handoff.ts --catalog codex` or substitute `antigravity`. Supply
+`bun scripts/verify-worker-handoff.ts --catalog codex` or substitute `antigravity` or `grok`. Supply
 the resulting JSON array **as a string** in `workerCatalog`. The parent can also report the
 current picker's entry for the requested model with its `model` and `efforts` fields.
 Leave it out for Claude Code. A reported list is provisional. Confirm against the host again
@@ -189,6 +191,24 @@ owner, mode, link count, size and timestamps must stay the same. Every hook-sour
 change still disqualifies the run. A trusted local OS, executable and parent are
 required. This observes hooks and does not establish account eligibility or isolation
 on its own.
+
+## Send a Grok Build assignment
+
+Grok Build uses `handoff.delivery` `local-cli` and `handoff.launch.input` `prompt-file`.
+Preparation never starts the client. On the worker host, call `buildGrokInput` from
+`src/adapters/shared/commands/session/grok-launch.ts` with the prepared packet and the
+parent's workspace record. That function rechecks the official `grok` binary, sign-in,
+listed model and included allowance. It refuses paid fallback. Keep the returned argv,
+environment and stdin private. Pass the unchanged prompt bytes on stdin. Do not put the
+prompt in process arguments or a shell.
+
+The launch pins `--permission-mode dontAsk`. Official Grok Build docs say that mode
+silently denies any tool without an explicit allow rule. Project work therefore allows
+`Read`, `Grep`, `MCPTool(minsky__*)`, `Edit` and `Bash`. A read-only assignment keeps
+those read and Minsky MCP allows and adds `--deny Edit --deny Bash`. Do not switch to
+`--always-approve` or `bypassPermissions`. Recheck `grok --help` on the host before
+launch. Live Grok worker delivery stays withheld until included usage is confirmed and
+paid fallback is off.
 
 ## Send a project assignment
 

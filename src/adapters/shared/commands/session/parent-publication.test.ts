@@ -93,6 +93,7 @@ test("both MCP schemas carry the scoped author and exact test list", () => {
 
 for (const [targetClient, selected, role] of [
   ["antigravity", model, undefined],
+  ["grok", "grok-4.7", undefined],
   ["codex", "gpt-test", "worker"],
   ["claude-code", "sonnet", "general-purpose"],
 ] as const) {
@@ -110,7 +111,12 @@ for (const [targetClient, selected, role] of [
         workerCatalog:
           targetClient === "claude-code"
             ? undefined
-            : JSON.stringify([{ model: selected, efforts: [] }]),
+            : JSON.stringify([
+                {
+                  model: selected,
+                  efforts: targetClient === "grok" ? ["high"] : [],
+                },
+              ]),
       };
       const saved = JSON.parse(
         JSON.stringify(await command.execute(input as never, { interface: "mcp" }))
@@ -124,9 +130,11 @@ for (const [targetClient, selected, role] of [
       expect(saved.handoff.launch).toMatchObject(
         targetClient === "antigravity"
           ? { tool: "agy", input: "stream-json" }
-          : targetClient === "codex"
-            ? { agent_type: role, fork_turns: "none" }
-            : { subagent_type: role }
+          : targetClient === "grok"
+            ? { tool: "grok", input: "prompt-file" }
+            : targetClient === "codex"
+              ? { agent_type: role, fork_turns: "none" }
+              : { subagent_type: role }
       );
       const first = saved.handoff.batchIdentities?.[0];
       if (!first) throw new Error("Missing first batch identity");

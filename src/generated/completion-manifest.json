@@ -2336,13 +2336,13 @@
             },
             {
               "flags": ["--target-client"],
-              "description": "Prepare a worker for claude-code, codex or antigravity. Pin model. Preparation never launches a worker. Check the returned handoff before launch.",
+              "description": "Prepare a worker for claude-code, codex, antigravity or grok (Grok Build). Pin model. Preparation never launches a worker. Check the returned handoff before launch.",
               "takesValue": true,
-              "values": ["claude-code", "codex", "antigravity"]
+              "values": ["claude-code", "codex", "antigravity", "grok"]
             },
             {
               "flags": ["--reasoning-effort"],
-              "description": "Exact Codex effort from the worker picker. Antigravity effort is part of its model name.",
+              "description": "Exact Codex or Grok effort from the worker picker. Antigravity effort is part of its model name.",
               "takesValue": true
             },
             {
@@ -4690,13 +4690,13 @@
             },
             {
               "flags": ["--target-client"],
-              "description": "Prepare a worker for claude-code, codex or antigravity. Pin model. Preparation never launches a worker. Check the returned handoff before launch.",
+              "description": "Prepare a worker for claude-code, codex, antigravity or grok (Grok Build). Pin model. Preparation never launches a worker. Check the returned handoff before launch.",
               "takesValue": true,
-              "values": ["claude-code", "codex", "antigravity"]
+              "values": ["claude-code", "codex", "antigravity", "grok"]
             },
             {
               "flags": ["--reasoning-effort"],
-              "description": "Exact Codex effort from the worker picker. Antigravity effort is part of its model name.",
+              "description": "Exact Codex or Grok effort from the worker picker. Antigravity effort is part of its model name.",
               "takesValue": true
             },
             {
