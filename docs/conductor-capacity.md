@@ -522,11 +522,17 @@ scale. A full bar means the entire allowance for that window remains.
 Week and 5h are separate limits. Either can stop work. The two model groups
 on Antigravity also have separate limits.
 
-**Forecast across providers** opens with the next 24 hours so that short
-limits are easy to see. Select **7 days** to compare the coming week. The
-clock starts at Now. A diamond marks a weekly
-renewal and a circle marks a five-hour renewal. Dashed lines lead to those
-dates even when there is no measured usage rate. The solid bar shows the
+**Forecast across providers** normally opens with the next 24 hours.
+When a Codex reset has been announced, the chart opens on **7 days** if
+the announcement or a Codex renewal falls later in that week. Once you
+choose a range, the chart keeps it as readings arrive.
+
+A flag on the Codex row marks the announced reset time. A diamond marks
+a regular weekly renewal and a circle marks a five-hour renewal. The
+announcement and the account's own renewal can fall at the same time.
+The flag stays separate from the balance until the account shows a refill.
+The clock starts at Now. Dashed lines lead to renewal dates even when
+there is no measured usage rate. The solid bar shows the
 time supported by recent usage, up to the first constraint. An × marks
 projected exhaustion. A bar ending at renewal means the pace needs to be
 assessed again then. A renewal changes one limit and may leave another

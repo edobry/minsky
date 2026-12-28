@@ -6,7 +6,8 @@ import { CodexResetOutlook } from "./CodexResetOutlook";
 afterEach(cleanup);
 const now = Date.parse("2026-12-25T12:00:00Z");
 const hour = 3_600_000;
-const announcement = resetExample(now);
+// These cases exercise the explicit deadline. Older notices have a separate neutral-label test.
+const announcement = { ...resetExample(now), bound: "by" as const };
 const region = () => screen.getByRole("region", { name: "Codex reset" });
 
 test("separates extra room before the announcement from the pace actually in use", () => {

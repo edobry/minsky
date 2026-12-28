@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { ChevronDown, X } from "lucide-react";
+import { ChevronDown, FlagTriangleRight, X } from "lucide-react";
 import {
   FIVE_HOURS,
   WEEK,
@@ -35,12 +35,14 @@ const heading = "Forecast across providers";
 const track =
   "grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-x-2 sm:grid-cols-[8rem_minmax(0,1fr)] lg:grid-cols-[9rem_minmax(0,1fr)_15rem] xl:grid-cols-[minmax(0,1fr)_8.5rem] lg:gap-x-4";
 
-type EventKind = "week" | "5h" | "out";
+const announcement = "announcement";
+type EventKind = "week" | "5h" | "out" | typeof announcement;
 type Mark = { at: number; kind: EventKind };
 const marker = {
   week: "size-2 rotate-45 border-2 border-primary bg-card",
   "5h": "size-2.5 rounded-full border-2 border-foreground bg-card",
   out: "size-4 rounded-full text-warn-amber bg-card",
+  [announcement]: "size-3.5 text-primary",
 };
 
 function SymbolMark({ kind }: { kind: EventKind }) {
@@ -50,6 +52,7 @@ function SymbolMark({ kind }: { kind: EventKind }) {
       className={cn("inline-flex shrink-0 items-center justify-center", marker[kind])}
     >
       {kind === "out" && <X size={16} strokeWidth={3} />}
+      {kind === announcement && <FlagTriangleRight size={14} fill="currentColor" />}
     </span>
   );
 }
@@ -97,14 +100,8 @@ function Axis({ days }: { days: number }) {
   );
 }
 
-// Renewal times describe individual windows. Neither a renewal nor an unmeasured
-// allowance is a claim that work will continue from now until that mark.
-function Track({ item, now, days }: { item: ComparisonLane; now: number; days: number }) {
-  const { label, name, lane, entry } = item;
-  const end = now + days * DAY;
-  const position = (at: number) => ((at - now) * 100) / (end - now) + "%";
-  const older = entry.rows.some((r) => !issueOf(r, now) && isAged(r, now));
-  const renewals: Mark[] = entry.rows
+function renewalsOf(item: ComparisonLane, now: number) {
+  return item.entry.rows
     .flatMap((r): Mark[] => {
       if (
         issueOf(r, now) ||
@@ -117,9 +114,36 @@ function Track({ item, now, days }: { item: ComparisonLane; now: number; days: n
       return [{ at: r.resetAt, kind: r.durationMinutes === WEEK ? "week" : "5h" }];
     })
     .sort((a, b) => a.at - b.at || Number(a.kind === "week") - Number(b.kind === "week"));
+}
+
+// Choose a scale that shows both Codex dates, without overriding an explicit range.
+function initialDays(items: ComparisonLane[], now: number) {
+  const codex = items.find((item) => item.lane.route === "codex");
+  const notice = codex?.entry.announcement;
+  if (!codex || !notice) return 1;
+  const dates = [notice.at, ...renewalsOf(codex, now).map((m) => m.at)];
+  return dates.some((at) => at > now + DAY && at <= now + 7 * DAY) ? 7 : 1;
+}
+
+// Renewal times describe individual windows. Neither a renewal nor an announcement
+// changes the supported interval at the current pace.
+function Track({ item, now, days }: { item: ComparisonLane; now: number; days: number }) {
+  const { label, name, lane, entry } = item;
+  const end = now + days * DAY;
+  const position = (at: number) => ((at - now) * 100) / (end - now) + "%";
+  const older = entry.rows.some((r) => !issueOf(r, now) && isAged(r, now));
+  const renewals = renewalsOf(item, now);
+  const notice = entry.announcement;
+  const announced = "Announced reset" + (notice?.bound ? " " + notice.bound : " ·");
+  const qualifier = notice?.uncertain ? " · Timing unconfirmed" : "";
+  const marks: Mark[] = [...renewals];
+  if (notice) marks.push({ kind: announcement, at: notice.at });
   const out = lane.kind === "runs-out" ? lane.until : null;
-  const marks: Mark[] = out == null ? renewals : [...renewals, { at: out, kind: "out" }];
+  if (out !== null) marks.push({ at: out, kind: "out" });
+  marks.sort((a, b) => a.at - b.at);
+  const dates = marks.filter((m) => m.kind !== "out");
   const visible = marks.filter((m) => m.at <= end);
+  const ordinary = visible.filter((m) => m.kind !== announcement);
   const empty = older
     ? "Last reading"
     : entry.pending
@@ -132,9 +156,11 @@ function Track({ item, now, days }: { item: ComparisonLane; now: number; days: n
   const beyond = "Beyond " + (days === 1 ? day : week);
   const labelText = marks.length
     ? marks
-        .map(
-          (m) => (m.kind === "out" ? "runs out" : m.kind + " renews") + " " + eventTime(m.at, now)
-        )
+        .map((m) => {
+          const time = eventTime(m.at, now);
+          if (m.kind === announcement) return `${announced} ${time}${qualifier}`;
+          return (m.kind === "out" ? "runs out" : m.kind + " renews") + " " + time;
+        })
         .join(", ")
     : empty;
   const interval = lane.until;
@@ -168,9 +194,29 @@ function Track({ item, now, days }: { item: ComparisonLane; now: number; days: n
           labelText +
           coverage
         }
-        className="relative mx-2 h-14 min-w-0 self-stretch lg:h-auto lg:min-h-14"
+        className={cn(
+          "relative mx-2 min-w-0 self-stretch lg:h-auto",
+          notice ? "h-20 lg:min-h-20" : "h-14 lg:min-h-14"
+        )}
       >
         <Guideline ticks={days === 1 ? 4 : 7} />
+        {notice && notice.at <= end && (
+          <span
+            data-announcement=""
+            aria-hidden
+            className="absolute inset-y-0 w-px bg-primary/60"
+            style={{ left: position(notice.at) }}
+          >
+            <span
+              className={cn(
+                "absolute top-0 flex",
+                notice.at > now + (end - now) / 2 ? "-right-0.5 -scale-x-100" : "-left-0.5"
+              )}
+            >
+              <SymbolMark kind={announcement} />
+            </span>
+          </span>
+        )}
         {renewals.map((m) => (
           <span
             key={m.kind}
@@ -192,7 +238,7 @@ function Track({ item, now, days }: { item: ComparisonLane; now: number; days: n
             style={{ width: position(Math.min(interval, end)) }}
           />
         )}
-        {visible.map((m) => (
+        {ordinary.map((m) => (
           <span
             aria-hidden
             key={m.kind}
@@ -222,19 +268,27 @@ function Track({ item, now, days }: { item: ComparisonLane; now: number; days: n
           muted
         )}
       >
-        {[...renewals]
-          .sort((a, b) => Number(b.kind === "week") - Number(a.kind === "week"))
-          .map((m) => (
-            <span className="inline-flex min-w-0 max-w-full items-center gap-1.5" key={m.kind}>
+        {dates.map((m) => {
+          const bonus = m.kind === announcement;
+          return (
+            <span
+              className={cn(
+                "inline-flex min-w-0 max-w-full items-center gap-1.5",
+                bonus && "font-medium text-primary"
+              )}
+              key={m.kind}
+            >
               <SymbolMark kind={m.kind} />
               <span>
-                {m.kind === "week" ? "Week" : "5h"}{" "}
+                {bonus ? announced : m.kind === "week" ? "Week" : "5h"}{" "}
                 <time title={localTime.format(m.at)} dateTime={new Date(m.at).toISOString()}>
                   {eventTime(m.at, now)}
                 </time>
+                {bonus && qualifier}
               </span>
             </span>
-          ))}
+          );
+        })}
       </span>
     </li>
   );
@@ -251,9 +305,8 @@ export function CapacityForecast({
   open: boolean;
   toggle: () => void;
 }) {
-  // A five-hour limit occupies at most 3% of the week. Keep the first day
-  // readable, even as evidence arrives, until the user chooses the week.
-  const [days, setDays] = useState(1);
+  const [chosenDays, setDays] = useState<number | null>(null);
+  const days = chosenDays ?? initialDays(items, now);
   const id = useId();
   const measured = items.filter((s) => s.lane.until !== null).length;
   return (
