@@ -1041,6 +1041,21 @@ describe("performSetup reports what registration did (mt#5163)", () => {
     expect(result.message).toContain("(added)");
   });
 
+  test("writes the local-daemon shim into .cursor/mcp.json (mt#6884)", async () => {
+    const mockFs = makeMockFs();
+
+    await performSetup({ repoPath: REPO_PATH, client: "cursor" }, mockFs, NO_DB_DEPS);
+
+    const written = JSON.parse(mockFs.readFileSync(CURSOR_CONFIG, "utf-8"));
+    // Updating test expectation: Cursor setup writes mcp shim, not mcp start.
+    expect(written.mcpServers.minsky.args).toEqual([
+      "mcp",
+      "shim",
+      "--url",
+      "http://127.0.0.1:48765/mcp",
+    ]);
+  });
+
   test("its own overwrite default does not replace an entry that is not Minsky's", async () => {
     const mockFs = makeMockFs();
     await mockFs.writeFile(CURSOR_CONFIG, FOREIGN);

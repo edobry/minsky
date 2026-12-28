@@ -75,12 +75,31 @@ export abstract class McpServersJsonRegistrar implements ClientRegistrar {
 /**
  * Registrar for the Cursor editor MCP client.
  * Produces `.cursor/mcp.json` content and path.
+ *
+ * Cursor and Grok Build both read this file. The entry uses the same
+ * local-daemon shim as Claude Code (ADR-038) so setup does not spawn a
+ * full MCP server in every chat.
  */
 export class CursorRegistrar extends McpServersJsonRegistrar {
   readonly name = "cursor";
 
   configPath(projectRoot: string): string {
     return path.join(projectRoot, ".cursor", "mcp.json");
+  }
+
+  override generateConfig(_transport: string, _port?: number, _host?: string): string {
+    return JSON.stringify(
+      {
+        mcpServers: {
+          [MINSKY_ENTRY_NAME]: {
+            command: "minsky",
+            args: ["mcp", "shim", "--url", DEFAULT_LOCAL_DAEMON_MCP_URL],
+          },
+        },
+      },
+      undefined,
+      2
+    );
   }
 }
 
@@ -195,11 +214,9 @@ export class ClaudeCodeRegistrar extends McpServersJsonRegistrar {
    * project (`.minsky/config.yaml`'s `mcp` section), which has no bearing on
    * a shim entry that talks to the machine-wide daemon over HTTP regardless.
    *
-   * Scoped to `ClaudeCodeRegistrar` only — the other seven registrars still
-   * emit the stdio-spawn form via the inherited `generateConfig()` /
-   * TOML-generator methods. Whether cursor/windsurf/etc. should also move to
-   * shim form is a separate decision nobody has made; flipping them here
-   * would be exactly that decision, made as a side effect.
+   * CursorRegistrar now emits the same shim form (mt#6884). The remaining
+   * registrars still emit the stdio-spawn form via the inherited
+   * `generateConfig()` / TOML-generator methods.
    */
   override generateConfig(_transport: string, _port?: number, _host?: string): string {
     return JSON.stringify(
