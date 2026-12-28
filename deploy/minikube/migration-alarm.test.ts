@@ -19,6 +19,7 @@ import {
   MIGRATION_NAMESPACE,
   MIGRATION_STEP,
   MIGRATION_STEP_LABEL,
+  MIGRATION_STEP_NAMESPACE_LABEL,
   needsMigrationPodQuery,
   parseApprovalRequiredMessage,
   resolveFollowedSteps,
@@ -28,6 +29,7 @@ import {
 
 const A = "main@sha1:aaaaaaaaa1111111111111111111111111111111";
 const B = "main@sha1:bbbbbbbbb2222222222222222222222222222222";
+const APPROVAL_REQUIRED_KIND = "approval-required";
 const IMAGE =
   "ghcr.io/edobry/minsky-reviewer:main-20261222-232438-57cccd649953d67deb10af0e31d7ee4f09d4aec8";
 
@@ -101,6 +103,7 @@ function makeMigrationJob(
       ...(opts.deletionTimestamp ? { deletionTimestamp: opts.deletionTimestamp } : {}),
       labels: {
         [MIGRATION_STEP_LABEL]: MIGRATION_STEP,
+        [MIGRATION_STEP_NAMESPACE_LABEL]: FOLLOWED.namespace,
         [MIGRATION_LABEL]: service,
         [FLUX_MIGRATION_LABEL]: fluxLabel,
       },
@@ -181,6 +184,7 @@ function makeMigrationPod(
       },
       ownerReferences,
     },
+    spec: { containers: [{ name: MIGRATION_CONTAINER, image: IMAGE }] },
     status: {
       phase: opts.phase ?? "Failed",
       containerStatuses: [
@@ -235,6 +239,7 @@ describe("migration tag, attempt, and envelope validation", () => {
     for (const valid of ["0", "1", "2", "42", "1000"]) {
       expect(isValidMigrationAttempt(valid)).toBe(true);
     }
+    expect(isValidMigrationAttempt("9007199254740992")).toBe(false);
     for (const invalid of ["", "-1", "01", "00", "1.5", " 1", "1 ", "abc", undefined, 1]) {
       expect(isValidMigrationAttempt(invalid)).toBe(false);
     }
@@ -286,6 +291,20 @@ describe("migration tag, attempt, and envelope validation", () => {
     expect(parseApprovalRequiredMessage(overPayload)).toBeUndefined();
   });
 
+  test("only the producer's compact encoding is unambiguous, even for escaped keys", () => {
+    const code = `"code":"${APPROVAL_REQUIRED_CODE}"`;
+    const tags = '"tags":["0002_second"]';
+    for (const body of [
+      `{${code},"tags":["0001_first"],${tags}}`,
+      `{"code":"different",${code},${tags}}`,
+      `{${code},"ta\\u0067s":["0001_first"],${tags}}`,
+      `{${tags},${code}}`,
+      `{${code}, ${tags}}`,
+    ]) {
+      expect(parseApprovalRequiredMessage(body)).toBeUndefined();
+    }
+  });
+
   test("formats long tag lists without cutting an identifier or hiding omission", () => {
     const many = Array.from(
       { length: 20 },
@@ -305,6 +324,108 @@ describe("migration tag, attempt, and envelope validation", () => {
 });
 
 describe("Flux condition, inventory, Job, and Pod binding", () => {
+  const approval = JSON.stringify({ code: APPROVAL_REQUIRED_CODE, tags: ["0042_add_col"] });
+  const evaluate = (
+    workloads: K8sObject[],
+    pods = [makeMigrationPod("reviewer", { message: approval })],
+    step = makeMigrationKustomization()
+  ) =>
+    evaluateMigrationFailure({
+      step,
+      fetchedRevision: B,
+      workloads,
+      migrationPods: { items: pods },
+      fluxNamespace: FOLLOWED.namespace,
+      commitOfImage: commitOf,
+    }).kind;
+  const completedOps = () => makeMigrationJob("ops", { failed: false, complete: true });
+
+  test("an inventory failure cannot disappear behind a conflicting Flux ownership label", () => {
+    const reviewer = makeMigrationJob("reviewer");
+    expect(evaluate([reviewer, completedOps()])).toBe(APPROVAL_REQUIRED_KIND);
+    const conflicts: Record<string, string>[] = [
+      { [MIGRATION_STEP_LABEL]: "trial" },
+      { [MIGRATION_STEP_NAMESPACE_LABEL]: "wrong-namespace" },
+      { [MIGRATION_STEP_NAMESPACE_LABEL]: "" },
+    ];
+    for (const labels of conflicts) {
+      const ops = makeMigrationJob("ops");
+      const conflicting: K8sObject = {
+        ...ops,
+        metadata: { ...ops.metadata, labels: { ...ops.metadata?.labels, ...labels } },
+      };
+      expect(evaluate([reviewer, conflicting])).toBe("generic");
+    }
+  });
+
+  test("missing, duplicated or contradictory inventory and condition data stays generic", () => {
+    const job = makeMigrationJob("reviewer");
+    const workloads = [job, completedOps()];
+    expect(evaluate([job])).toBe("generic");
+    expect(evaluate([...workloads, completedOps()])).toBe("generic");
+    expect(evaluate([job, makeMigrationJob("ops", { failed: false })])).toBe("generic");
+    const step = makeMigrationKustomization();
+    const entries = step.status?.inventory?.entries ?? [];
+    for (const inventory of [
+      { entries: [...entries, ...entries] },
+      { entries: [...entries, { id: "corrupt" }] },
+      { entries: entries.map((entry) => ({ ...entry, v: "v2" })) },
+    ]) {
+      expect(
+        evaluate(workloads, undefined, makeMigrationKustomization({ status: { inventory } }))
+      ).toBe("generic");
+    }
+    const conditions = step.status?.conditions ?? [];
+    for (const condition of [
+      { type: "Ready", status: "True", observedGeneration: 2 },
+      { type: "Healthy", status: "False", observedGeneration: 1 },
+    ]) {
+      const conflicting = makeMigrationKustomization({
+        status: { conditions: [...conditions, condition] },
+      });
+      expect(evaluate(workloads, undefined, conflicting)).toBe("generic");
+    }
+  });
+
+  test("rejects an unbound or malformed migration container, label or image", () => {
+    const job = makeMigrationJob("reviewer");
+    const ops = completedOps();
+    const pod = makeMigrationPod("reviewer", { message: approval });
+    // The renderer binds both labels to a service. A bare true cannot establish which one.
+    expect(
+      evaluate(
+        [makeMigrationJob("reviewer", { fluxLabel: "true" }), ops],
+        [makeMigrationPod("reviewer", { message: approval, fluxLabel: "true" })]
+      )
+    ).toBe("generic");
+    const migrate = { name: MIGRATION_CONTAINER, image: IMAGE };
+    for (const containers of [
+      [{ name: "other", image: IMAGE }],
+      [migrate, migrate],
+      [{ ...migrate, image: "" }],
+    ]) {
+      const template = { ...job.spec?.template, spec: { containers } };
+      expect(evaluate([{ ...job, spec: { template } }, ops])).toBe("generic");
+    }
+    const different = { ...migrate, image: "different" };
+    expect(evaluate([job, ops], [{ ...pod, spec: { containers: [different] } }])).toBe("generic");
+  });
+
+  test("only exit 1 can signal missing approval and the failed Pod must be unique", () => {
+    const workloads = [makeMigrationJob("reviewer"), completedOps()];
+    const makePod = (exitCode: number) =>
+      makeMigrationPod("reviewer", { message: approval, exitCode });
+    expect(evaluate(workloads, [makePod(1)])).toBe(APPROVAL_REQUIRED_KIND);
+    for (const code of [2, 0, 137, -1]) {
+      expect(evaluate(workloads, [makePod(code)])).toBe("generic");
+    }
+    expect(evaluate(workloads, [makePod(1), makePod(1)])).toBe("generic");
+    const conflict = makeMigrationPod("reviewer", { message: approval, extraOwner: true });
+    expect(evaluate(workloads, [makePod(1), conflict])).toBe("generic");
+    const old = makeMigrationPod("reviewer", { jobUid: "retired" });
+    expect(evaluate(workloads, [old, makePod(1)])).toBe(APPROVAL_REQUIRED_KIND);
+  });
+
   test("accepts current HealthCheckFailed including first reconciliation with lagging outer observedGeneration", () => {
     const firstReconcile = makeMigrationKustomization({
       metadata: { name: MIGRATION_STEP, generation: 1 },
@@ -385,13 +506,11 @@ describe("Flux condition, inventory, Job, and Pod binding", () => {
     const currentJob = makeMigrationJob("ops", {
       uid: "ops-uid-9",
       attempt: "0",
-      fluxLabel: "true",
-      templateFluxLabel: "true",
     });
 
     const found = findCurrentFailedMigrationJobs(
       step,
-      [staleJob, currentJob],
+      [staleJob, currentJob, makeMigrationJob("reviewer", { failed: false, complete: true })],
       "flux-system",
       commitOf
     );
@@ -403,18 +522,24 @@ describe("Flux condition, inventory, Job, and Pod binding", () => {
       deletionTimestamp: "2026-12-27T20:00:00Z",
     });
     expect(
-      findCurrentFailedMigrationJobs(step, [deletingJob], "flux-system", commitOf).ambiguous
+      findCurrentFailedMigrationJobs(step, [deletingJob, completedOps()], "flux-system", commitOf)
+        .ambiguous
     ).toBe(true);
 
     const badAttemptJob = makeMigrationJob("reviewer", { attempt: "-1" });
     expect(
-      findCurrentFailedMigrationJobs(step, [badAttemptJob], "flux-system", commitOf).ambiguous
+      findCurrentFailedMigrationJobs(step, [badAttemptJob, completedOps()], "flux-system", commitOf)
+        .ambiguous
     ).toBe(true);
   });
 
   test("only requests Pod query on a relevant failed migration step with a matching failed inventory Job", () => {
     const fluxBase = [
-      { kind: "GitRepository", metadata: { name: "infra" }, status: { artifact: { revision: B } } },
+      {
+        kind: "GitRepository",
+        metadata: { name: "infra" },
+        status: { artifact: { revision: B }, conditions: [{ type: "Ready", status: "True" }] },
+      },
       {
         kind: "Kustomization",
         metadata: { name: "trial" },
@@ -435,9 +560,20 @@ describe("Flux condition, inventory, Job, and Pod binding", () => {
 
     const withCurrentJob = {
       flux: { items: fluxBase },
-      workloads: { items: [makeMigrationJob("reviewer")] },
+      workloads: { items: [makeMigrationJob("reviewer"), completedOps()] },
     };
     expect(needsMigrationPodQuery(withCurrentJob, FOLLOWED, commitOf)).toBe(true);
+    for (const conditions of [
+      [{ type: "Ready", status: "False" }],
+      [
+        { type: "Ready", status: "True" },
+        { type: "SourceVerified", status: "False" },
+      ],
+    ]) {
+      const source = { ...fluxBase[0], status: { artifact: { revision: B }, conditions } };
+      const flux = { items: [source, ...fluxBase.slice(1)] };
+      expect(needsMigrationPodQuery({ ...withCurrentJob, flux }, FOLLOWED, commitOf)).toBe(false);
+    }
 
     // Stale retained Job alone does NOT trigger a Pod query
     const onlyStaleJob = {
@@ -464,7 +600,7 @@ describe("Flux condition, inventory, Job, and Pod binding", () => {
           fluxBase[3],
         ],
       },
-      workloads: { items: [makeMigrationJob("reviewer")] },
+      workloads: { items: [makeMigrationJob("reviewer"), completedOps()] },
     };
     expect(needsMigrationPodQuery(trialFailed, FOLLOWED, commitOf)).toBe(false);
   });
@@ -481,7 +617,7 @@ describe("Flux condition, inventory, Job, and Pod binding", () => {
     const oldUidResult = evaluateMigrationFailure({
       step,
       fetchedRevision: B,
-      workloads: [job],
+      workloads: [job, completedOps()],
       migrationPods: {
         items: [
           makeMigrationPod("reviewer", { jobUid: "old-uid-1", attempt: "2", message: validMsg }),
@@ -496,7 +632,7 @@ describe("Flux condition, inventory, Job, and Pod binding", () => {
     const wrongAttemptResult = evaluateMigrationFailure({
       step,
       fetchedRevision: B,
-      workloads: [job],
+      workloads: [job, completedOps()],
       migrationPods: {
         items: [
           makeMigrationPod("reviewer", { jobUid: "new-uid-2", attempt: "1", message: validMsg }),
@@ -511,7 +647,7 @@ describe("Flux condition, inventory, Job, and Pod binding", () => {
     const wrongContainerResult = evaluateMigrationFailure({
       step,
       fetchedRevision: B,
-      workloads: [job],
+      workloads: [job, completedOps()],
       migrationPods: {
         items: [
           makeMigrationPod("reviewer", {
@@ -531,7 +667,7 @@ describe("Flux condition, inventory, Job, and Pod binding", () => {
     const ambiguousPodsResult = evaluateMigrationFailure({
       step,
       fetchedRevision: B,
-      workloads: [job],
+      workloads: [job, completedOps()],
       migrationPods: {
         items: [
           makeMigrationPod("reviewer", {
@@ -592,7 +728,7 @@ describe("Flux condition, inventory, Job, and Pod binding", () => {
       fluxNamespace: "flux-system",
       commitOfImage: commitOf,
     });
-    expect(bothApproved.kind).toBe("approval-required");
+    expect(bothApproved.kind).toBe(APPROVAL_REQUIRED_KIND);
     const finding = buildMigrationFailureFinding({
       evaluation: bothApproved,
       attempted: B,

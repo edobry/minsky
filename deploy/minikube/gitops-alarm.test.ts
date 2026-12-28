@@ -847,6 +847,7 @@ describe("a database migration step (mt#6812 regression)", () => {
       uid: opts.uid ?? `${service}-job-uid-1`,
       labels: {
         [LABEL]: "migration",
+        "kustomize.toolkit.fluxcd.io/namespace": "flux-system",
         [MIGRATION_LABEL]: service,
         [FLUX_MIGRATION_LABEL]: service,
       },
@@ -904,6 +905,7 @@ describe("a database migration step (mt#6812 regression)", () => {
         },
       ],
     },
+    spec: { containers: [{ name: "migrate", image: IMAGE }] },
     status: {
       phase: "Failed",
       containerStatuses: [
@@ -918,6 +920,70 @@ describe("a database migration step (mt#6812 regression)", () => {
         },
       ],
     },
+  });
+
+  const migrationReading = (
+    status: Loose,
+    jobs: Loose[] = [],
+    sourceStatus: Loose = {},
+    deployments: Loose[] = [deployment("reviewer"), deployment("ops")]
+  ): Reading => ({
+    flux: {
+      items: [
+        source({ artifact: { revision: B }, ...sourceStatus }),
+        step("trial", { lastAppliedRevision: B, lastAttemptedRevision: B }),
+        migrationStep({ lastAttemptedRevision: B, ...status }),
+        step("services", ready("False", DEP_NOT_READY, MIGRATION_NOT_READY), {
+          dependsOn: [{ name: "migration" }],
+        }),
+        part(SOURCE_CONTROLLER),
+        part(KUSTOMIZE),
+      ],
+    },
+    workloads: { items: [...deployments, trialOf("reviewer"), trialOf("ops"), ...jobs] },
+  });
+
+  const failure = {
+    conditions: [{ type: "Ready", status: "False", reason: UNHEALTHY, observedGeneration: 1 }],
+  };
+
+  test("a migration failure and missing Jobs produce a single alarm even with services waiting", () => {
+    for (const reading of [migrationReading(failure), migrationReading(failure, [], {}, [])]) {
+      const state = looks(FOLLOWING, 0, 8, reading);
+      expect(titles(state)).toEqual([REFUSED]);
+      expect(text(state)).toContain("The database migration failed.");
+      expect(text(state)).not.toContain("Nothing that the step");
+    }
+    const healthy = migrationReading({ lastAppliedRevision: B });
+    expect(text(looks(FOLLOWING, 0, 5, healthy))).toContain(
+      "Nothing that the step migration applied can be found."
+    );
+  });
+
+  test("garbled revisions cannot suppress or contaminate failed or slow migration findings", () => {
+    const jobs = [migrationJobObj("reviewer"), migrationJobObj("ops")];
+    for (const invalid of [42, { toString: "private" }, "private", ["private"]]) {
+      for (const status of [
+        { ...failure, lastAttemptedRevision: invalid },
+        { ...failure, lastAppliedRevision: invalid },
+        { ...ready("Unknown", "Progressing"), lastAppliedRevision: invalid },
+      ]) {
+        const result = judge(migrationReading(status, jobs), FOLLOWING.given);
+        expect(result.findings).toHaveLength(1);
+        expect(result.findings[0]?.text).toContain("unknown");
+        expect(JSON.stringify(result.findings)).not.toContain("private");
+      }
+    }
+  });
+
+  test("a three-step source failure uses the sum of all three timeouts", () => {
+    const reading = migrationReading(
+      { lastAppliedRevision: B },
+      [migrationJobObj("ops")],
+      ready("False", "GitOperationFailed")
+    );
+    const sourceFailure = judge(reading, FOLLOWING.given).findings.find((f) => f.key === "source");
+    expect(sourceFailure?.afterMs).toBe((30 + 24 + 65) * MINUTE);
   });
 
   test("recognizes declared migration step, suppresses raw details, and reports validated approval tags", () => {
@@ -1051,6 +1117,7 @@ describe("a database migration step (mt#6812 regression)", () => {
           deployment("ops"),
           trialOf("reviewer"),
           trialOf("ops"),
+          migrationJobObj("reviewer"),
           migrationJobObj("ops", {
             uid: "ops-first-uid",
             attempt: "0",
@@ -1156,6 +1223,7 @@ describe("a database migration step (mt#6812 regression)", () => {
           deployment("ops"),
           trialOf("reviewer"),
           trialOf("ops"),
+          migrationJobObj("ops"),
           migrationJobObj("reviewer", {
             uid: "rev-hostile-uid",
             attempt: "1",

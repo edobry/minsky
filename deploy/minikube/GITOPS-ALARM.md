@@ -19,7 +19,7 @@ that follows no repository.
   `migration` when `services` declares it in `dependsOn`, failing closed if that step is missing),
   and the Deployments of Flux itself.
 - Everywhere: the Deployments and Jobs that carry the label Flux puts on what it applies
-  (`kustomize.toolkit.fluxcd.io/name`). The services' names are not written into the job.
+  (`kustomize.toolkit.fluxcd.io/name`).
 - Only when the `migration` step fails health checks with a matching failed Job in its current
   inventory: Pods in `local-minsky` carrying `minsky.dev/flux-migration`. Retained Jobs alone do
   not trigger a Pod read. This uses only the existing read-only `kubectl` access, with no new
@@ -27,7 +27,7 @@ that follows no repository.
 
 The time limits are not written into the job either. It reads `timeout` and `interval` of each
 step from the cluster, so it cannot disagree with `flux/follow.yaml` of the repository. The times
-below are for the values that file has today.
+below use the limits for the two-step chain and the proposed three-step chain.
 
 ## When the message arrives
 
@@ -36,16 +36,17 @@ Counted from the moment something breaks, on a Mac that stays awake.
 | What is wrong                                                                  | Message after about                  |
 | ------------------------------------------------------------------------------ | ------------------------------------ |
 | `kubectl` or the cluster does not answer, or answers with something unreadable | 5 minutes                            |
-| `infra`, `trial` or `services` is gone, or a part of Flux is not running       | 5 minutes                            |
+| `infra` or a required step is gone, or a part of Flux is not running           | 5 minutes                            |
 | A new version fails its trial                                                  | 5 minutes after the trial failed     |
 | A database migration fails or waits for approval                               | 5 minutes after the migration failed |
 | A new version names an image that does not exist                               | 33 minutes                           |
 | A new version passes its trial and then does not come up                       | 15 minutes                           |
 | A trial runs and never ends, without Flux saying anything                      | 30 minutes                           |
-| The services stay behind a passed trial, without Flux saying anything          | 65 minutes more                      |
+| Migration stays behind a passed trial, without Flux saying anything            | 24 minutes more                      |
+| Services stay behind their last dependency, without Flux saying anything       | 65 minutes more                      |
 | The newest commit of the repository was not signed on the Mac                  | 10 minutes at most                   |
 | The cluster's list of trusted keys cannot be read                              | 10 minutes at most                   |
-| The repository cannot be fetched, for example with an expired key              | 95 minutes                           |
+| The repository cannot be fetched, for example with an expired key              | 95 or 119 minutes                    |
 | A service was changed by hand and Flux does not put it back                    | 125 minutes                          |
 
 - A refused version is reported when Flux says so. Flux says so 28 minutes after a tag that does
@@ -53,7 +54,7 @@ Counted from the moment something breaks, on a Mac that stays awake.
   five times in a row.
 - A commit that Flux refuses because of its signature is reported the same way: Flux says so at
   its next look at the repository, which is 5 minutes after the push at the latest, and then the
-  job wants to see it five times in a row. It does not wait the 95 minutes, because Flux has given
+  job wants to see it five times in a row. It skips the source-fetch delay because Flux has given
   its reason and nothing will change by itself. Measured in a test cluster where Flux looked every
   30 seconds and the job every 20: the message came 130 seconds after the unsigned push, 46 until
   the job first saw the refusal and 80 for the four looks after it. With the real times that is
@@ -61,7 +62,9 @@ Counted from the moment something breaks, on a Mac that stays awake.
   looks a minute apart. The real times themselves were not run.
 - 30 and 65 minutes are the steps' own limits: a trial ends after 28 minutes at the latest, and
   the Reviewer may take 35 minutes to finish a review before it stops.
-- 95 minutes is both together. Before that no commit could have been taken over anyway.
+- For a source fetch failure, the alarm adds up the timeouts of the steps it follows. Trial and
+  services give 30 + 65 = 95 minutes. With migration in between, the Job has 22 minutes plus two
+  minutes of margin, so the delay is 30 + 24 + 65 = 119 minutes.
 - 125 minutes is Flux's hour plus the 65 minutes: Flux puts a change by hand back at its next run,
   and that may start a rollout.
 
@@ -73,31 +76,33 @@ alarm watches `trial -> migration -> services` and suppresses downstream alerts 
 `migration` is troubled. Legacy two-step clusters where `services` depends directly on `trial` keep
 their existing behavior.
 
-The alarm reports "waits for approval" with validated migration tags only when all of the following
-hold:
+The alarm says "waits for approval" only when every check below agrees.
 
-- `migration` failed health checks (`HealthCheckFailed`) on the source's current attempted revision
-  with a current `Ready` condition `observedGeneration` (including first reconciliation where the
-  outer `status.observedGeneration` lags).
-- The failed Job is in `migration`'s current Flux inventory (`local-minsky_<service>-migrate-flux_batch_Job`
-  for `reviewer` or `ops`), is not deleting, carries `minsky.dev/flux-migration` and
-  `minsky.dev/migration`, and sets `minsky.dev/migration-attempt` as a nonnegative decimal on its
-  Pod template.
-- Every owned failed Pod of that Job (matched by non-deleting namespace and single controller Job
-  UID) matches the service labels and retry annotation, has a terminated non-zero `migrate`
-  container, and agrees on a compact JSON termination message within 4096 bytes of the form
-  `{"code":"minsky.migration.approval-required.v1","tags":[...]}` with unique validated tags
-  (four digits, underscore, lowercase alphanumeric groups separated by single underscores or
-  hyphens). Long tag lists are bounded without cutting an identifier or presenting a partial list
-  as complete.
+- Flux has fetched the revision, and the trial has passed at that revision. The migration step's
+  current `Ready` condition says `HealthCheckFailed` for the same revision. Its own
+  `observedGeneration` must match the step's generation. The outer `status.observedGeneration`
+  can lag on the first failure.
+- Each Job in the current inventory matches exactly one Job in `local-minsky`. Flux's labels
+  must identify the migration step and its namespace. Each Job must be complete or failed,
+  with a distinct UID and no deletion in progress. The Job and Pod template must name the
+  same service (`reviewer` or `ops`) in both `minsky.dev/flux-migration` and
+  `minsky.dev/migration`. The template records a nonnegative integer in
+  `minsky.dev/migration-attempt`.
+- Each failed Job has one failed Pod under its controller UID. The Pod must match the Job's
+  namespace, name in the owner reference, service labels, attempt and image. Its only container,
+  `migrate`, must have exited with code 1. Code 2 allows a retry after a connection failure.
+- The termination message must fit in 4096 bytes. The exact compact JSON format is
+  `{"code":"minsky.migration.approval-required.v1","tags":["0042_add_index"]}`, with one optional
+  final newline. Keys appear once in that order. Tags must be unique and start with four digits
+  and an underscore, followed by lowercase letters or digits in groups separated by single
+  underscores or hyphens. The alarm counts omitted tags and never cuts a name in half.
 
-Every other migration failure — including missing, stale, malformed, oversized, or ambiguous
-evidence, retained Jobs outside current inventory, same-name recreated Jobs whose old Pod has a
-different UID, or a failed Pod read — falls back to a generic migration failure. Raw Flux messages,
-Job conditions, termination text, and error details are never forwarded for the `migration` step,
-including when the step is slow or readings are malformed. Distinct causes on the same revision
-(such as generic failure followed by missing approval, or a different tag set on retry) each send
-one message, and one "follows again" message is sent when everything recovers.
+Missing, stale, malformed or conflicting evidence gives one generic migration failure. A missing
+Job on a failed step does not trigger another message. Retained Jobs outside the inventory and
+Pods with retired owner UIDs cannot supply evidence. Raw Flux errors, Job conditions and
+termination text stay out of migration messages, including when the step is slow. A new set of
+tags or a change between generic failure and missing approval starts a new notification on the
+same revision. One recovery message follows when everything recovers.
 
 **A commit refused because of its signature.** The cluster takes the newest commit of Minsky-Infra
 only if it was signed with a key in its own list, the Secret `trusted-keys`; that key is on the
@@ -114,7 +119,7 @@ missing, the message says that instead.
 A problem is reported once and stays reported until everything has been fine for five minutes.
 Then one message says so. The next refused commit is a new problem and gets its own message.
 
-**A pause says nothing.** While `infra`, `trial` or `services` has `suspend: true`, the job sends
+**A pause says nothing.** While `infra` or any followed step has `suspend: true`, the job sends
 no message, whatever else is wrong, and every limit starts again when the pause ends.
 
 A change by hand is a followed Deployment with a field that somebody other than Flux holds. It
@@ -136,8 +141,7 @@ one copy is a change by hand.
 - **Who signed.** Any key in the cluster's list counts, and so does whoever uses the Mac's key.
 - **A change by hand that Flux puts back within its hour,** a restart by hand, and a service that
   was switched off and on again.
-- **Changes to anything that is not a Deployment.** Flux does not follow the database, Secrets or
-  network rules.
+- **Manual changes outside Deployments.** The field ownership check covers Deployments only.
 - **A service that fails long after its version came up.**
 - **A second look at a reported problem.** One message each. The rest is in
   `kubectl -n flux-system get gitrepositories,kustomizations`.

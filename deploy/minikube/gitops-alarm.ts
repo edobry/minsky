@@ -39,6 +39,8 @@ import {
   FLUX_MIGRATION_LABEL,
   MIGRATION_NAMESPACE,
   MIGRATION_STEP,
+  migrationRevision,
+  migrationSourceReady,
   needsMigrationPodQuery,
   resolveFollowedSteps,
   safeShortRevision,
@@ -364,6 +366,7 @@ export function judge(reading: Reading, given: Given = {}, followed = FOLLOWED):
 
   // A step behind a troubled one is not judged: one cause, one message.
   const troubled = new Set<string>();
+  let migrationFailed = false;
   for (const { name, step, timeout } of limits) {
     const before = list(step.spec?.dependsOn).map((one) => one?.name ?? "");
     const ready = condition(step, "Ready");
@@ -371,12 +374,14 @@ export function judge(reading: Reading, given: Given = {}, followed = FOLLOWED):
     const attempted = step.status?.lastAttemptedRevision;
     if (before.some((one) => troubled.has(one))) {
       troubled.add(name);
+      if (migrationFailed && before.includes(MIGRATION_STEP)) continue;
     } else if (ready?.status === "False" && !WAITS.includes(ready.reason ?? "")) {
       troubled.add(name);
       if (name === MIGRATION_STEP) {
+        migrationFailed = true;
         const evaluation = evaluateMigrationFailure({
           step,
-          fetchedRevision: fetched,
+          fetchedRevision: migrationSourceReady(source) ? fetched : undefined,
           workloads,
           migrationPods: reading.migrationPods,
           fluxNamespace: followed.namespace,
@@ -391,6 +396,8 @@ export function judge(reading: Reading, given: Given = {}, followed = FOLLOWED):
             notFollowingTitle: NOT_FOLLOWING,
           })
         );
+        // Missing Jobs already explain a generic failure. Send one alarm for this step.
+        continue;
       } else {
         const who = refusedVersions(name, workloads);
         const isNew = attempted !== applied;
@@ -415,7 +422,7 @@ export function judge(reading: Reading, given: Given = {}, followed = FOLLOWED):
       if (name === MIGRATION_STEP) {
         findings.push({
           key: `behind:${name}`,
-          mark: `${applied}>${fetched}`,
+          mark: `${migrationRevision(applied)}>${migrationRevision(fetched)}`,
           title: NOT_FOLLOWING,
           afterMs: timeout,
           text: behind

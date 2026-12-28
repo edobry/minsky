@@ -1,5 +1,5 @@
 /**
- * Migration-step evidence matching for the GitOps alarm (mt#6812).
+ * Migration-step evidence matching for the GitOps alarm.
  *
  * Keeps raw migration errors, Job conditions, and Pod termination text out of phone notifications.
  * Only a validated `minsky.migration.approval-required.v1` envelope from the current failed
@@ -20,13 +20,14 @@ export const TERMINATION_MESSAGE_MAX_BYTES = 4096;
 export const HEALTH_CHECK_FAILED = "HealthCheckFailed";
 export const MIGRATION_APPROVAL_TITLE = "Minsky: a database migration waits for your approval";
 
-export const SUPPORTED_MIGRATION_SERVICES = ["reviewer", "ops"] as const;
-export type MigrationServiceName = (typeof SUPPORTED_MIGRATION_SERVICES)[number];
+const SUPPORTED_MIGRATION_SERVICES = ["reviewer", "ops"] as const;
+type MigrationServiceName = (typeof SUPPORTED_MIGRATION_SERVICES)[number];
 
 const MAX_TAG_LIST_CHARS = 240;
 const MIGRATION_TAG_RE = /^\d{4}_[a-z0-9]+(?:[_-][a-z0-9]+)*$/;
 const NONNEGATIVE_DECIMAL_RE = /^(?:0|[1-9]\d*)$/;
-const SAFE_REF_RE = /^[0-9a-zA-Z._-]{1,40}$/;
+const REVISION = /^(?:[^@\s]+@)?sha1:([0-9a-f]{40})$/;
+const COMMIT = /^[0-9a-f]{7,40}$/;
 const BATCH_V1 = "batch/v1";
 
 export type K8sCondition = {
@@ -45,7 +46,7 @@ export type K8sOwnerReference = {
   controller?: boolean;
 };
 
-export type K8sContainerStatus = {
+type K8sContainerStatus = {
   name?: string;
   state?: {
     terminated?: {
@@ -74,6 +75,7 @@ export type K8sObject = {
   };
   spec?: {
     suspend?: boolean;
+    containers?: { name?: string; image?: string }[];
     dependsOn?: { name?: string; namespace?: string }[];
     template?: {
       metadata?: {
@@ -97,21 +99,21 @@ export type K8sObject = {
   };
 };
 
-export type ApprovalRequiredEnvelope = {
+type ApprovalRequiredEnvelope = {
   code: typeof APPROVAL_REQUIRED_CODE;
   tags: string[];
 };
 
-export type CurrentFailedMigrationJob = {
+type CurrentFailedMigrationJob = {
   service: MigrationServiceName;
   name: string;
   uid: string;
   attempt: string;
-  fluxMigrationLabel: string;
+  image: string;
   commit: string;
 };
 
-export type MigrationFailureEvaluation =
+type MigrationFailureEvaluation =
   | {
       kind: "approval-required";
       services: { service: MigrationServiceName; commit: string; tags: string[] }[];
@@ -138,12 +140,14 @@ export function isValidMigrationTag(tag: unknown): tag is string {
 }
 
 export function isValidMigrationAttempt(value: unknown): value is string {
-  return typeof value === "string" && NONNEGATIVE_DECIMAL_RE.test(value);
+  return (
+    typeof value === "string" &&
+    NONNEGATIVE_DECIMAL_RE.test(value) &&
+    Number.isSafeInteger(Number(value))
+  );
 }
 
-export function serviceFromMigrationJobName(
-  name: string | undefined
-): MigrationServiceName | undefined {
+function serviceFromMigrationJobName(name: string | undefined): MigrationServiceName | undefined {
   if (!name) return undefined;
   for (const service of SUPPORTED_MIGRATION_SERVICES) {
     if (name === `${service}-migrate-flux`) return service;
@@ -185,7 +189,9 @@ export function parseApprovalRequiredMessage(raw: unknown): ApprovalRequiredEnve
     seen.add(item);
     tags.push(item);
   }
-  return { code: APPROVAL_REQUIRED_CODE, tags };
+  // A parser alone silently keeps the last of two identical (or escaped) keys.
+  const envelope: ApprovalRequiredEnvelope = { code: APPROVAL_REQUIRED_CODE, tags };
+  return JSON.stringify(envelope) === body ? envelope : undefined;
 }
 
 /** Format validated migration tags without cutting an identifier or hiding omission. */
@@ -211,15 +217,25 @@ export function formatMigrationTags(tags: string[], maxChars = MAX_TAG_LIST_CHAR
   return `${tags.length} pending migrations`;
 }
 
-/** Sanitize a revision short-hash for migration notifications so untrusted text cannot leak. */
-export function safeShortRevision(revision: string | undefined): string {
-  if (!revision) return "nothing yet";
-  const tail = (revision.split(":").at(-1) ?? revision).slice(0, 9);
-  return SAFE_REF_RE.test(tail) ? tail : "unknown";
+/** Keep untrusted prefixes and non-string readings out of both state and notifications. */
+export function migrationRevision(value: unknown): string | undefined {
+  return typeof value === "string" ? REVISION.exec(value)?.[1] : undefined;
 }
 
-function safeCommitRef(commit: string): string {
-  return SAFE_REF_RE.test(commit) ? commit : "unknown";
+export function safeShortRevision(value: unknown): string {
+  if (value === undefined) return "nothing yet";
+  return migrationRevision(value)?.slice(0, 9) ?? "unknown";
+}
+
+export function migrationSourceReady(source: K8sObject): boolean {
+  const conditions = asList(source.status?.conditions);
+  const ready = conditions.filter((c) => c?.type === "Ready");
+  const verified = conditions.filter((c) => c?.type === "SourceVerified");
+  return (
+    ready.length === 1 &&
+    ready[0]?.status === "True" &&
+    (verified.length === 0 || (verified.length === 1 && verified[0]?.status === "True"))
+  );
 }
 
 /**
@@ -258,7 +274,9 @@ export function isCurrentMigrationHealthFailure(
   step: K8sObject,
   fetchedRevision: string | undefined
 ): boolean {
-  if (typeof fetchedRevision !== "string" || fetchedRevision.length === 0) return false;
+  if (!migrationRevision(fetchedRevision) || step.metadata?.deletionTimestamp != null) return false;
+  const applied = step.status?.lastAppliedRevision;
+  if (applied !== undefined && !migrationRevision(applied)) return false;
   if (step.status?.lastAttemptedRevision !== fetchedRevision) return false;
 
   const generation = step.metadata?.generation;
@@ -277,6 +295,8 @@ export function isCurrentMigrationHealthFailure(
     return false;
   }
 
+  const conditions = asList(step.status?.conditions);
+  if (conditions.filter((c) => c?.type === "Ready").length !== 1) return false;
   const ready = findCondition(step, "Ready");
   if (
     ready?.status !== "False" ||
@@ -286,12 +306,13 @@ export function isCurrentMigrationHealthFailure(
     return false;
   }
 
-  const healthy = findCondition(step, "Healthy");
-  if (healthy?.observedGeneration === generation && healthy.status === "True") {
-    return false;
-  }
-
-  return true;
+  const healthy = conditions.filter((c) => c?.type === "Healthy");
+  return (
+    healthy.length === 0 ||
+    (healthy.length === 1 &&
+      healthy[0]?.observedGeneration === generation &&
+      healthy[0].status === "False")
+  );
 }
 
 /** Find failed migration Jobs that belong to the Kustomization's current inventory. */
@@ -302,69 +323,68 @@ export function findCurrentFailedMigrationJobs(
   commitOfImage: (image: string | undefined) => string
 ): { jobs: CurrentFailedMigrationJob[]; ambiguous: boolean } {
   const entries = step.status?.inventory?.entries;
-  if (!Array.isArray(entries) || entries.length === 0) return { jobs: [], ambiguous: false };
+  const ambiguous = { jobs: [], ambiguous: true };
+  if (!Array.isArray(entries) || !entries.length) return ambiguous;
 
-  const inventoryIds = new Set<string>();
-  for (const entry of entries) {
-    if (typeof entry?.id === "string" && (entry.v === undefined || entry.v === "v1")) {
-      inventoryIds.add(entry.id);
-    }
-  }
-  if (inventoryIds.size === 0) return { jobs: [], ambiguous: false };
-
+  // Match inventory first. Filtering on ownership labels would hide a conflicting second failure.
   const jobs: CurrentFailedMigrationJob[] = [];
-  const seenServices = new Set<MigrationServiceName>();
-  let ambiguous = false;
+  const uids = new Set<string>();
+  for (const entry of entries) {
+    if (typeof entry?.id !== "string" || entry.v !== "v1") return ambiguous;
+    const matches = workloads.filter((obj) => {
+      const { namespace, name } = obj.metadata ?? {};
+      return (
+        obj.kind === "Job" &&
+        namespace === MIGRATION_NAMESPACE &&
+        typeof name === "string" &&
+        inventoryJobId(namespace, name) === entry.id
+      );
+    });
+    const [obj] = matches;
+    if (!obj || matches.length !== 1) return ambiguous;
 
-  for (const obj of workloads) {
-    if (obj.kind !== "Job") continue;
-    const labels = obj.metadata?.labels;
-    if (labels?.[MIGRATION_STEP_LABEL] !== MIGRATION_STEP) continue;
-    const stepNs = labels?.[MIGRATION_STEP_NAMESPACE_LABEL];
-    if (stepNs !== undefined && stepNs !== fluxNamespace) continue;
-
-    const ns = obj.metadata?.namespace;
-    const name = obj.metadata?.name;
-    if (!ns || !name || !inventoryIds.has(inventoryJobId(ns, name))) continue;
-
-    const failed = findCondition(obj, "Failed")?.status === "True";
-    if (!failed) continue;
-
-    const complete = findCondition(obj, "Complete")?.status === "True";
+    const { labels, name, uid, deletionTimestamp } = obj.metadata ?? {};
     const service = serviceFromMigrationJobName(name);
-    const uid = obj.metadata?.uid;
-    const fluxLabel = labels?.[FLUX_MIGRATION_LABEL];
-    const templateLabels = obj.spec?.template?.metadata?.labels;
-    const attempt = obj.spec?.template?.metadata?.annotations?.[MIGRATION_ATTEMPT_ANNOTATION];
-
-    const validIdentity =
-      !complete &&
-      ns === MIGRATION_NAMESPACE &&
-      !obj.metadata?.deletionTimestamp &&
-      typeof uid === "string" &&
-      uid.length > 0 &&
-      service !== undefined &&
-      !seenServices.has(service) &&
-      labels?.[MIGRATION_LABEL] === service &&
-      (fluxLabel === service || fluxLabel === "true") &&
-      templateLabels?.[MIGRATION_LABEL] === service &&
-      templateLabels?.[FLUX_MIGRATION_LABEL] === fluxLabel &&
-      isValidMigrationAttempt(attempt);
-
-    if (!validIdentity || !service || !uid || !fluxLabel || !attempt) {
-      ambiguous = true;
-      continue;
+    const template = obj.spec?.template;
+    const templateLabels = template?.metadata?.labels;
+    const attempt = template?.metadata?.annotations?.[MIGRATION_ATTEMPT_ANNOTATION];
+    const containers = asList(template?.spec?.containers);
+    const [container] = containers;
+    if (
+      !service ||
+      !name ||
+      typeof uid !== "string" ||
+      !uid ||
+      uids.has(uid) ||
+      deletionTimestamp != null ||
+      labels?.[MIGRATION_STEP_LABEL] !== MIGRATION_STEP ||
+      labels[MIGRATION_STEP_NAMESPACE_LABEL] !== fluxNamespace ||
+      labels[MIGRATION_LABEL] !== service ||
+      labels[FLUX_MIGRATION_LABEL] !== service ||
+      templateLabels?.[MIGRATION_LABEL] !== service ||
+      templateLabels[FLUX_MIGRATION_LABEL] !== service ||
+      !isValidMigrationAttempt(attempt) ||
+      containers.length !== 1 ||
+      container?.name !== MIGRATION_CONTAINER ||
+      typeof container.image !== "string" ||
+      !container.image
+    ) {
+      return ambiguous;
     }
+    uids.add(uid);
 
-    seenServices.add(service);
-    const containers = asList(obj.spec?.template?.spec?.containers);
-    const migrateContainer =
-      containers.find((c) => c?.name === MIGRATION_CONTAINER) ?? containers[0];
-    const commit = safeCommitRef(commitOfImage(migrateContainer?.image));
-    jobs.push({ service, name, uid, attempt, fluxMigrationLabel: fluxLabel, commit });
+    const outcomes = asList(obj.status?.conditions).filter(
+      (condition) => condition?.type === "Failed" || condition?.type === "Complete"
+    );
+    if (outcomes.length !== 1 || outcomes[0]?.status !== "True") return ambiguous;
+    if (outcomes[0].type === "Complete") continue;
+    const image = container.image;
+    const ref = commitOfImage(image);
+    const commit = COMMIT.test(ref) ? ref : "unknown";
+    jobs.push({ service, name, uid, attempt, image, commit });
   }
 
-  return { jobs, ambiguous };
+  return { jobs, ambiguous: false };
 }
 
 /** Decide whether a look needs a follow-up `kubectl get pods` query for migration evidence. */
@@ -387,7 +407,7 @@ export function needsMigrationPodQuery(
     const obj = named("Kustomization", name);
     return obj ? [{ name, step: obj }] : [];
   });
-  if (!source || steps.length < stepNames.length) return false;
+  if (!source || !migrationSourceReady(source) || steps.length < stepNames.length) return false;
   if ([source, ...steps.map(({ step }) => step)].some((one) => one.spec?.suspend === true)) {
     return false;
   }
@@ -397,7 +417,7 @@ export function needsMigrationPodQuery(
   for (const { name, step } of steps) {
     const before = asList(step.spec?.dependsOn).map((one) => one?.name ?? "");
     if (name === MIGRATION_STEP) {
-      if (before.some((dep) => troubled.has(dep))) return false;
+      if (!before.includes("trial") || before.some((dep) => troubled.has(dep))) return false;
       if (!isCurrentMigrationHealthFailure(step, fetched)) return false;
       const { jobs, ambiguous } = findCurrentFailedMigrationJobs(
         step,
@@ -423,7 +443,7 @@ export function needsMigrationPodQuery(
 function isPodOwnedByJob(pod: K8sObject, job: CurrentFailedMigrationJob): boolean {
   if (pod.kind !== "Pod") return false;
   if (pod.metadata?.namespace !== MIGRATION_NAMESPACE) return false;
-  if (pod.metadata?.deletionTimestamp) return false;
+  if (pod.metadata?.deletionTimestamp != null) return false;
 
   const controllers = asList(pod.metadata?.ownerReferences).filter(
     (ref) => ref?.controller === true
@@ -435,7 +455,7 @@ function isPodOwnedByJob(pod: K8sObject, job: CurrentFailedMigrationJob): boolea
     owner.kind === "Job" &&
     owner.name === job.name &&
     owner.uid === job.uid &&
-    (owner.apiVersion === undefined || owner.apiVersion === BATCH_V1)
+    owner.apiVersion === BATCH_V1
   );
 }
 
@@ -443,46 +463,35 @@ function extractValidatedTagsForJob(
   job: CurrentFailedMigrationJob,
   pods: K8sObject[]
 ): string[] | undefined {
-  const owned = pods.filter((pod) => isPodOwnedByJob(pod, job));
-  if (owned.some((pod) => pod.status?.phase === "Succeeded")) return undefined;
+  // Include conflicting references to this UID in the ambiguity check. Ignore retained Pods
+  // from a previous Job with the same name and a different UID.
+  const owned = pods.filter((pod) =>
+    asList(pod.metadata?.ownerReferences).some((ref) => ref?.uid === job.uid)
+  );
+  const [pod] = owned;
+  if (owned.length !== 1 || !pod || !isPodOwnedByJob(pod, job)) return undefined;
 
-  const failedPods = owned.filter((pod) => pod.status?.phase === "Failed");
-  if (failedPods.length === 0) return undefined;
-
-  let agreedKey: string | undefined;
-  let agreedTags: string[] | undefined;
-
-  for (const pod of failedPods) {
-    const labels = pod.metadata?.labels;
-    const annotations = pod.metadata?.annotations;
-    if (
-      labels?.[MIGRATION_LABEL] !== job.service ||
-      labels?.[FLUX_MIGRATION_LABEL] !== job.fluxMigrationLabel ||
-      annotations?.[MIGRATION_ATTEMPT_ANNOTATION] !== job.attempt
-    ) {
-      return undefined;
-    }
-
-    const migrateStatuses = asList(pod.status?.containerStatuses).filter(
-      (c) => c?.name === MIGRATION_CONTAINER
-    );
-    if (migrateStatuses.length !== 1) return undefined;
-
-    const terminated = migrateStatuses[0]?.state?.terminated;
-    if (!terminated || typeof terminated.exitCode !== "number" || terminated.exitCode === 0) {
-      return undefined;
-    }
-
-    const envelope = parseApprovalRequiredMessage(terminated.message);
-    if (!envelope) return undefined;
-
-    const key = envelope.tags.join(",");
-    if (agreedKey !== undefined && agreedKey !== key) return undefined;
-    agreedKey = key;
-    agreedTags = envelope.tags;
+  const labels = pod.metadata?.labels;
+  const containers = asList(pod.spec?.containers);
+  const statuses = asList(pod.status?.containerStatuses);
+  if (
+    pod.status?.phase !== "Failed" ||
+    labels?.[MIGRATION_LABEL] !== job.service ||
+    labels[FLUX_MIGRATION_LABEL] !== job.service ||
+    pod.metadata?.annotations?.[MIGRATION_ATTEMPT_ANNOTATION] !== job.attempt ||
+    containers.length !== 1 ||
+    containers[0]?.name !== MIGRATION_CONTAINER ||
+    containers[0].image !== job.image ||
+    statuses.length !== 1 ||
+    statuses[0]?.name !== MIGRATION_CONTAINER
+  ) {
+    return undefined;
   }
 
-  return agreedTags;
+  // The Job fails on exit 1. Exit 2 is a retryable connection error.
+  const terminated = statuses[0].state?.terminated;
+  if (terminated?.exitCode !== 1) return undefined;
+  return parseApprovalRequiredMessage(terminated.message)?.tags;
 }
 
 /** Evaluate a failed migration step into either a validated approval-required cause or generic. */
@@ -538,6 +547,7 @@ export function buildMigrationFailureFinding(params: {
 }): { key: string; title: string; afterMs: number; text: string } {
   const { evaluation, attempted, applied, refusedTitle, notFollowingTitle } = params;
   const isNew = attempted !== applied;
+  const revision = migrationRevision(attempted) ?? "unknown";
   const revisionClause = isNew
     ? `Minsky-Infra was tried at commit ${safeShortRevision(attempted)}. The cluster runs ${safeShortRevision(applied)}.`
     : `It fails at commit ${safeShortRevision(applied)} of Minsky-Infra, which was running.`;
@@ -552,7 +562,7 @@ export function buildMigrationFailureFinding(params: {
         `The database migration for ${service} (commit ${commit}) waits for approval before applying: ${formatMigrationTags(tags, perServiceBudget)}.`
     );
     return {
-      key: `refused:${MIGRATION_STEP}:${attempted ?? "unknown"}:approval:${evaluation.causeKey}`,
+      key: `refused:${MIGRATION_STEP}:${revision}:approval:${evaluation.causeKey}`,
       title: MIGRATION_APPROVAL_TITLE,
       afterMs: 0,
       text: [...parts, "The old version keeps running.", revisionClause].join(" "),
@@ -570,7 +580,7 @@ export function buildMigrationFailureFinding(params: {
       : "The database migration failed.";
 
   return {
-    key: `refused:${MIGRATION_STEP}:${attempted ?? "unknown"}:generic`,
+    key: `refused:${MIGRATION_STEP}:${revision}:generic`,
     title: isNew ? refusedTitle : notFollowingTitle,
     afterMs: 0,
     text: [lead, "The old version keeps running.", revisionClause].join(" "),
