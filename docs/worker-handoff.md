@@ -230,6 +230,43 @@ in the `prompt` and `handoff.prepared` fields of a separate input to `buildAgyIn
 Keep the original preparation and reconcile each return separately. Normal review and
 merge rules still apply.
 
+### Leave publication with the parent
+
+Use `intent: "parent-publishes"` on `session_generate_prompt` or `tasks_dispatch`
+for a scoped author on an existing task. Set `type: "implementation"`,
+`workerContext: "project"`, an explicit client and model, and the approved
+subscription route. Supply the exact writable files in `scope`. For example,
+`src/format.ts,src/format.test.ts` names two files. The parent owns validation,
+commits, pushes, PRs and merging. The ordinary implementation role keeps its
+existing responsibilities when you omit the new intent.
+
+By default the author can use the three workspace file tools named in the
+prompt and both memory lookups. The author reads the workspace guide and
+matching rules, edits only the listed files, and returns evidence in a message
+even on interruption. To assign a focused check, supply a comma-separated list
+of relative test files in `workerTestFiles`. This permits only the listed Bun
+checks through `session_exec`. It adds no writable files. Avoid globs, aliases,
+spaces, absolute paths and repeated entries in either list.
+
+Before sending, compare the original assignment with `handoff.prepared.publication`.
+Check `intent`, `files` and `workerTestFiles` for that batch. Verify the exact
+prompt, including the required guide, memory checks, role and any parent instructions.
+A stale client can omit a field. Stop if any part is missing, ambiguous or in conflict.
+Use the Codex worker or Claude general-purpose role only after verifying its
+actual instructions and tools. Antigravity uses project input. Check resolved
+paths, existing changes, active restrictions and effective tool access independently.
+A prepared instruction or a matching digest cannot enforce access. Withhold
+launch if the host cannot enforce the assignment.
+
+For later batches carry the matching `batches[i].publication` with the prompt
+and preparation. Compare each return against the original workspace snapshot,
+the complete observed tool history and the changed files. Include the distinct
+relative file paths and the exact test paths in the completion event as
+`authorEvidence: { files, tests }`. Use empty lists for zero changes or zero
+checks. An interrupted author reports partial changes to the parent. Reconcile
+actual work before deciding how to continue. A generic recovery prompt cannot
+stand in for the scoped assignment.
+
 ## Reconcile the host's evidence
 
 For a restricted reply the parent function above generates the attempt ID and

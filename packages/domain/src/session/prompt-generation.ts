@@ -20,6 +20,13 @@ import { readTextFileSync } from "@minsky/shared/fs";
 import { markPrompt } from "@minsky/shared/prompt-watermark";
 import { detectAgentHarness, type AgentHarness } from "../runtime/harness-detection";
 import { workerReadOnly } from "./worker-preparation";
+import {
+  PARENT_PUBLISHES,
+  publicationForPrompt,
+  renderScopedAuthor,
+  scopedRole,
+  type ParentPublication,
+} from "./parent-publication";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
 import { ValidationError } from "../errors/index";
 import { GENERATE_COMMAND_HINT } from "../rules/rule-bundles";
@@ -43,7 +50,7 @@ export type PromptType = "implementation" | "refactor" | "review" | "cleanup" | 
  * dispatched for a bounded read-only lookup instead wrote code, committed,
  * and edited a shared PR after inheriting a full implementation context).
  */
-export type DispatchIntent = "read-only" | "implementation";
+export type DispatchIntent = "read-only" | "implementation" | typeof PARENT_PUBLISHES;
 
 /**
  * 1:1 mapping from prompt type to compiled agent name (file at
@@ -144,6 +151,8 @@ export interface GeneratePromptParams {
    * actually enforces it — this function only controls prompt TEXT.
    */
   intent?: DispatchIntent;
+  /** Exact relative test paths for a scoped author. No other command is delegated. */
+  workerTestFiles?: string[];
   /**
    * Principal/caller-selected dispatch model id (mt#3043), e.g. "fable".
    * Validated against the dispatch-model registry by the CALLER (the
@@ -164,6 +173,7 @@ export interface GeneratePromptParams {
 }
 
 export interface GeneratePromptResult {
+  publication?: ParentPublication;
   prompt: string;
   /** Harness the prompt was generated for. Always set. */
   harness: AgentHarness;
@@ -714,6 +724,7 @@ function planSkillSection(
 function generateSinglePrompt(
   params: GeneratePromptParams,
   skillSection: string,
+  publication?: ParentPublication,
   batchScope?: string[],
   batchIndex?: number,
   totalBatches?: number
@@ -721,6 +732,20 @@ function generateSinglePrompt(
   const { type, scope, sessionId, taskId, omitOperatingEnvelope, intent } = params;
   const readOnlyIntent = params.workerTarget ? workerReadOnly(params) : intent === "read-only";
   const effectiveScope = batchScope ?? scope;
+
+  if (publication && effectiveScope) {
+    const header = `${SESSION_LINE_PREFIX} \`${sessionId}\`, checked out at ${params.sessionDir}.\n\nTask ${normalizeTaskIdForDisplay(taskId)}`;
+    const batch = batchIndex ? `\n\n**Batch ${batchIndex} of ${totalBatches}**` : "";
+    return markPrompt(
+      renderScopedAuthor(params, publication, {
+        header,
+        batch,
+        scope: renderScopeSection(effectiveScope),
+        notes: params.scopeNotes ? renderScopeNotesSection(params.scopeNotes) : "",
+      }),
+      "session"
+    );
+  }
 
   const sections: string[] = [];
 
@@ -866,7 +891,9 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
   const harness = params.harness ?? detectAgentHarness();
   const workspacePath = params.workspacePath ?? process.cwd();
   const skillLoader = params.skillLoader ?? defaultSkillLoader;
-  const agentType = launchRole(params);
+  const publication = publicationForPrompt(params);
+  const agentType =
+    publication && params.workerTarget ? scopedRole(params.workerTarget) : launchRole(params);
 
   // Legacy dispatch signals the worker start here. A plan may never be launched.
   if (!params.workerTarget) {
@@ -876,14 +903,17 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
   }
 
   const { nameSkills } = params;
-  const skillPlan = planSkillSection(
-    type,
-    harness,
-    workspacePath,
-    skillLoader,
-    nameSkills,
-    params.workerTarget !== undefined
-  );
+  // A scoped author cannot load the implementer role or its publication skills.
+  const skillPlan: SkillSectionPlan = publication
+    ? { rendered: "", skillsEmbedded: [] }
+    : planSkillSection(
+        type,
+        harness,
+        workspacePath,
+        skillLoader,
+        nameSkills,
+        params.workerTarget !== undefined
+      );
   const resolvedParams = { ...params, harness };
 
   const needsBatching = scope && scope.length > SCOPE_WARNING_THRESHOLD;
@@ -901,9 +931,14 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
 
     const batches: GeneratePromptResult[] = chunks.map((chunk, idx) => {
       const batchIndex = idx + 1;
+      const part = publication && {
+        ...publication,
+        files: publication.files.slice(idx * BATCH_SIZE, (idx + 1) * BATCH_SIZE),
+      };
       const prompt = generateSinglePrompt(
         resolvedParams,
         skillPlan.rendered,
+        part,
         chunk,
         batchIndex,
         totalBatches
@@ -913,6 +948,7 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
       }
       return {
         prompt,
+        ...(part && { publication: part }),
         harness,
         agentType,
         skillsEmbedded: skillPlan.skillsEmbedded,
@@ -928,6 +964,7 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
 
     return {
       prompt: firstBatchPrompt,
+      ...(publication && { publication: batches[0]?.publication }),
       harness,
       agentType,
       skillsEmbedded: skillPlan.skillsEmbedded,
@@ -938,10 +975,11 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
     };
   }
 
-  const prompt = generateSinglePrompt(resolvedParams, skillPlan.rendered);
+  const prompt = generateSinglePrompt(resolvedParams, skillPlan.rendered, publication);
 
   return {
     prompt,
+    ...(publication && { publication }),
     harness,
     agentType,
     skillsEmbedded: skillPlan.skillsEmbedded,

@@ -22,6 +22,7 @@ export interface WorkerSelection {
   intent?: DispatchIntent;
   instructions: string;
   scope?: string;
+  workerTestFiles?: string;
   scopeNotes?: string;
   omitOperatingEnvelope?: boolean;
 }
