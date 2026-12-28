@@ -223,7 +223,7 @@ function launchFor(target: WorkerTarget, role: string | undefined, readOnly: boo
 function inputInstructions(launch: ReturnType<typeof launchFor>): string {
   if (launch.tool !== "agy") return "Send only prompt";
   if (launch.input === "argument") {
-    return "Only use approved non-secret synthetic text safe to expose in process arguments. Append launch.promptFlag and the exact prompt as two separate arguments to launch.args without a shell. Close stdin";
+    return "Only use approved non-secret synthetic text safe to expose in process arguments. The parent adapter appends launch.promptFlag and the exact prompt as two separate arguments to launch.args without a shell and closes stdin";
   }
   return 'Write one JSON line with event "user" and message.content set to the exact prompt on stdin. Close stdin and keep all project text out of process arguments';
 }
@@ -259,7 +259,7 @@ export function preparedWorker(
   const hostStep =
     delivery === "handoff-required" ? "Arrange a handoff to the target client first. " : "";
   const safeguards = isolated
-    ? "Verify isolation with no tools, files or inherited context."
+    ? "Verify isolation with no tools, files or inherited context. Use checkRestrictedGemini (docs/worker-handoff.md) before launch to observe hook sources through exit. A saved receipt cannot verify their absence."
     : `Verify scoped rules at launch and check actual tool access.${
         readOnly
           ? " Confirm read-only enforcement before sending. Preparation writes no workspace declaration."
@@ -273,6 +273,7 @@ export function preparedWorker(
         "no-inherited-context",
         "no-tools",
         "no-files",
+        "live-hook-observation",
       ]
     : [
         "workspace-instructions",
@@ -302,7 +303,7 @@ export function preparedWorker(
       ...(generated?.batches && {
         batchIdentities: generated.batches.map((batch) => bind(batch.prompt)),
       }),
-      nextStep: `${hostStep}Check ownership, slot, authorization, current model and subscription on the target host. ${safeguards} Stop on uncertainty. ${inputInstructions(launch)}, then verify the observed launch and return.`,
+      nextStep: `${hostStep}Check ownership, slot, authorization, current model and subscription on the target host. ${safeguards} Stop on uncertainty. ${inputInstructions(launch)}. Verify the observed launch and return.`,
     },
   };
 }
