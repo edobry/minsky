@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { directSummary, type DirectCharge, type SharedActivity } from "./task-sizing-direct";
 import { sizingComparison, sizingReference } from "./task-sizing";
-import { compareForecasts, referenceRange, type Comparison } from "./task-sizing-accuracy";
+import {
+  compareCapacityByVersion,
+  compareForecasts,
+  referenceRange,
+  type Comparison,
+} from "./task-sizing-accuracy";
 import {
   observedUsage,
   workerAttribution,
@@ -426,7 +431,14 @@ function scores(group: Observed[]) {
   return {
     ...coverage(group),
     breadth: compareForecasts(group.flatMap((r) => (r.breadth ? [r.breadth] : []))),
-    workload: compareForecasts(group.flatMap((r) => (r.workload ? [r.workload] : []))),
+    workload: {
+      ...compareForecasts(group.flatMap((r) => (r.workload ? [r.workload] : []))),
+      capacityByVersion: compareCapacityByVersion(
+        group.flatMap(({ details, workload }) =>
+          details.capacity ? [{ version: details.capacity.version, workload }] : []
+        )
+      ),
+    },
   };
 }
 

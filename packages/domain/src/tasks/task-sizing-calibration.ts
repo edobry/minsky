@@ -259,8 +259,12 @@ export const sizingFits = {
   }
 >;
 
+const sonnet56 = "claude-sonnet-5-6";
+const opus56 = "claude-opus-5-6";
+const fable52 = "claude-fable-5-2";
+
 export const workerHistory = {
-  "claude-opus-5-6": {
+  [opus56]: {
     count: 30,
     largeCount: 28,
     p10: 3487178,
@@ -268,7 +272,7 @@ export const workerHistory = {
     p80: 11101022,
     p90: 14462280,
   },
-  "claude-sonnet-5-6": {
+  [sonnet56]: {
     count: 98,
     largeCount: 5,
     p10: 671472,
@@ -276,7 +280,7 @@ export const workerHistory = {
     p80: 1984352,
     p90: 2302374,
   },
-  "claude-fable-5-2": {
+  [fable52]: {
     count: 16,
     largeCount: 15,
     p10: 4817637,
@@ -293,8 +297,16 @@ export const capacityV1 = {
   before: "2026-12-24",
   support: 207,
   byModel: {
-    "claude-sonnet-5-6": { low: 797_024, estimate: 1_681_968, high: 4_146_030 },
-    "claude-opus-5-6": { low: 1_594_049, estimate: 3_363_937, high: 8_292_060 },
-    "claude-fable-5-2": { low: 3_188_097, estimate: 6_727_873, high: 16_584_121 },
+    [sonnet56]: { low: 797_024, estimate: 1_681_968, high: 4_146_030 },
+    [opus56]: { low: 1_594_049, estimate: 3_363_937, high: 8_292_060 },
+    [fable52]: { low: 3_188_097, estimate: 6_727_873, high: 16_584_121 },
   },
 } as const;
+
+// Pin the factors used for the V1 table. The prices in live accounting can
+// change or disappear without changing a replay of this release.
+export const capacityInputFactorsV1 = {
+  [sonnet56]: 1,
+  [opus56]: 2,
+  [fable52]: 4,
+} as const satisfies Record<keyof typeof capacityV1.byModel, number>;

@@ -288,12 +288,16 @@ the model that supplied the outcome. A null model means no score yet or no valid
 match. A shared reader with `local-usage-unavailable` can show the saved estimates
 but cannot establish their accuracy. Missing measurements never count as zero.
 
-- Under `byForecast` or `byVersion`, `workload.capacity.primary` and `.shadow`
-  score identical tasks. Lower `mae` means smaller average absolute errors. Check
-  `missedLarge`, `falseAlarms`, `inRange` and `intervalScore` alongside it.
-- Use `workload.capacity.paired` for a three-way comparison. Its `worker` is the
-  earlier median for the actual model. This comparison requires all three forecasts.
-  `workload.capacity.byModel` shows where the gains and losses occur.
+- Under `byForecast` or `byVersion`, select an entry in `workload.capacityByVersion`.
+  Its `version` identifies the shadow release. The outer version still identifies the
+  primary scorer. `withCapacity` counts that release's saved, eligible estimates.
+  A release can have snapshots and zero observations.
+- In that entry, `primary` and `shadow` score identical tasks. Lower `mae` means
+  smaller average absolute errors. Check `missedLarge`, `falseAlarms`, `inRange`
+  and `intervalScore` alongside it.
+- Use `paired` for a three-way comparison. Its `worker` is the earlier median for the
+  actual model. This comparison requires all three forecasts. `byModel` shows where
+  the gains and losses occur within the same release.
 - Only an identifiable, complete first Claude worker starting after the snapshot can
   supply a score. Unsupported models, Codex, partial responses, and missing or
   incompatible shadow tables add no observations. Existing task and model-median
@@ -308,8 +312,11 @@ is an approximation. The table does not predict subscription percentage points.
 
 To reproduce the release, run the single-date Claude replay below on the corrected
 cases with date `2026-12-24`, without excluding relatives. Compare
-`capacityCalibration` with the stored table. The rolling replay instead refits
-at each origin after removing test families. Never copy a replay result into an
+`capacityCalibration` with the stored table. Both replay modes report the fixed V1 factors
+as `capacityInputFactors` when applicable. They are stored alongside the release
+and do not follow later changes to the accounting price table. Rolling replay
+refits the distribution at each origin after removing test families. Compare
+`days[].capacity` and `overall.capacity` within that replay. Never copy a replay result into an
 earlier event. On the 92 December 24 launches, the frozen table reduced mean
 absolute error from 3,120,015 to 2,205,096. It missed 11 of 39 large jobs. The
 per-model median missed five with nine false alarms, versus none for the shadow.

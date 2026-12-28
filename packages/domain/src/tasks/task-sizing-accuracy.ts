@@ -93,6 +93,35 @@ function capacityScores(rows: Rated[]) {
   };
 }
 
+export function compareCapacity(rows: readonly Comparison[]) {
+  const rated = rows.filter((r): r is Rated => !!r.capacity && !!r.model);
+  return {
+    ...capacityScores(rated),
+    byModel: Array.from(
+      Map.groupBy(rated, (r) => r.model),
+      ([model, group]) => ({
+        model,
+        ...capacityScores(group),
+      })
+    ).sort((a, b) => a.model.localeCompare(b.model)),
+  };
+}
+
+// The primary forecast and shadow can be released independently. Group the
+// saved tables before discarding rows without a comparable measurement.
+export function compareCapacityByVersion(
+  snapshots: readonly { version: string; workload: Comparison | null }[]
+) {
+  return Array.from(
+    Map.groupBy(snapshots, (r) => r.version),
+    ([version, group]) => ({
+      version,
+      withCapacity: group.length,
+      ...compareCapacity(group.flatMap((r) => (r.workload ? [r.workload] : []))),
+    })
+  ).sort((a, b) => a.version.localeCompare(b.version));
+}
+
 export function compareForecasts(rows: readonly Comparison[]) {
   const matched = rows.filter(
     (r): r is Comparison & { worker: ForecastRange; model: string } => !!r.worker && !!r.model
@@ -101,7 +130,6 @@ export function compareForecasts(rows: readonly Comparison[]) {
     primary: summarizeAccuracy(sample),
     worker: summarizeAccuracy(sample.map((r) => ({ ...r, forecast: r.worker }))),
   });
-  const rated = rows.filter((r): r is Rated => !!r.capacity && !!r.model);
   const flags = rows.filter((r) => r.forecast.aboveTrainingUpperThird);
   const hits = flags.filter((r) => r.actual > r.limits.mediumMax).length;
   // Historical releases froze a median point but no baseline interval.
@@ -111,16 +139,6 @@ export function compareForecasts(rows: readonly Comparison[]) {
   return {
     primary: summarizeAccuracy(rows),
     median: { n, mae, exact, large, missedLarge, falseAlarms },
-    capacity: {
-      ...capacityScores(rated),
-      byModel: Array.from(
-        Map.groupBy(rated, (r) => r.model),
-        ([model, group]) => ({
-          model,
-          ...capacityScores(group),
-        })
-      ).sort((a, b) => a.model.localeCompare(b.model)),
-    },
     screen: { flagged: flags.length, hits, falseAlarms: flags.length - hits },
     paired: {
       ...pair(matched),

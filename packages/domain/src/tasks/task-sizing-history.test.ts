@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { WorkerReading } from "./task-sizing-feedback";
 import { sizingComparison } from "./task-sizing";
+import { compareCapacityByVersion } from "./task-sizing-accuracy";
 import { readHistoryTasks } from "./task-sizing-history-store";
 import { buildSizingHistory, measurementTarget, type HistoryRow } from "./task-sizing-history";
 
@@ -312,18 +313,56 @@ describe("prospective scores", () => {
     const current = report([record], [reading]);
     expect(current.summary.coverage.withCapacity).toBe(1);
     expect(current.cases[0]).toMatchObject({ capacity, capacityModel: model });
-    const scored = current.byForecast[0]?.workload.capacity;
+    // Each capacity release can change independently of the primary version.
+    // Require its own cohort even when no worker measurement has arrived.
+    const versions = current.byForecast[0]?.workload.capacityByVersion;
+    expect(versions).toHaveLength(1);
+    const scored = versions?.[0];
     if (!scored) throw new Error("Expected capacity scores on the forecast date");
     expect(scored).toMatchObject({
+      version: capacity.version,
+      withCapacity: 1,
       primary: { n: 1, mae: 200_000 },
       shadow: { n: 1, mae: 481_968, inRange: 1, meanWidth: 3_349_006 },
       paired: { worker: { n: 1, mae: 183_677 }, shadow: { n: 1, mae: 481_968 } },
       byModel: [{ model, shadow: { n: 1, mae: 481_968 } }],
     });
-    expect(current.byVersion[0]?.workload.capacity).toEqual(scored);
+    expect(current.byVersion[0]?.workload.capacityByVersion).toEqual([scored]);
+    // Simulate a second shadow within this same primary-version / date group.
+    // This tests aggregation without teaching the reader to accept future tables.
+    const workload = {
+      actual: 1_200_000,
+      forecast: forecast.workload,
+      median: forecast.workload,
+      limits: sizingComparison.workloadLimits,
+      model,
+      capacity: capacity.byModel[model],
+    };
+    expect(
+      compareCapacityByVersion([
+        { version: "v2", workload: { ...workload, capacity: forecast.workload } },
+        { version: "v1", workload },
+        { version: "v1", workload: null },
+      ])
+    ).toMatchObject([
+      {
+        version: "v1",
+        withCapacity: 2,
+        shadow: { n: 1, mae: 481_968 },
+        byModel: [{ model, shadow: { n: 1, mae: 481_968 } }],
+      },
+      {
+        version: "v2",
+        withCapacity: 1,
+        shadow: { n: 1, mae: 200_000 },
+        byModel: [{ model, shadow: { n: 1, mae: 200_000 } }],
+      },
+    ]);
     const pending = report([record]);
     expect(pending.cases[0]).toMatchObject({ capacity, capacityModel: null });
-    expect(pending.byVersion[0]?.workload.capacity.shadow.n).toBe(0);
+    expect(pending.byVersion[0]?.workload.capacityByVersion).toMatchObject([
+      { version: capacity.version, withCapacity: 1, shadow: { n: 0 }, byModel: [] },
+    ]);
     for (const comparison of [
       null,
       old,
@@ -333,7 +372,7 @@ describe("prospective scores", () => {
     ]) {
       const prior = report([{ ...record, comparison }], [reading]);
       expect(prior.cases[0]?.capacity).toBeNull();
-      expect(prior.byVersion[0]?.workload.capacity.shadow.n).toBe(0);
+      expect(prior.byVersion[0]?.workload.capacityByVersion).toEqual([]);
       expect(prior.byVersion[0]?.workload.primary.n).toBe(1);
     }
   });
@@ -348,12 +387,14 @@ describe("prospective scores", () => {
     ]) {
       const result = report([record], [w, { ...reading, started: born + 2400 }]);
       expect(result.cases[0]?.capacityModel).toBeNull();
-      expect(result.byForecast[0]?.workload.capacity.shadow.n).toBe(0);
+      expect(result.byForecast[0]?.workload.capacityByVersion).toMatchObject([
+        { version: sizingComparison.capacity.version, shadow: { n: 0 } },
+      ]);
     }
     // Tied status and forecast timestamps cannot prove that the forecast came first.
     const tied = report([{ ...record, recorded: born + 1500 }], [reading]);
     expect(tied.byForecast[0]?.workload.primary.n).toBe(1);
-    expect(tied.byForecast[0]?.workload.capacity.shadow.n).toBe(0);
+    expect(tied.byForecast[0]?.workload.capacityByVersion).toEqual([]);
     const late = report([{ ...record, recorded: born + 2100 }], [reading]);
     expect(late.cases[0]?.capacity).toBeNull();
     expect(late.summary.coverage.withCapacity).toBe(0);

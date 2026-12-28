@@ -4,12 +4,8 @@
  * provider access, network, writes or live dispatches. See docs/task-sizing.md.
  */
 import { z } from "zod";
-import { capacityV1 } from "@minsky/domain/tasks/task-sizing-calibration";
-import {
-  MODEL_PRICES,
-  priceFor,
-  REFERENCE_INPUT_RATE,
-} from "@minsky/domain/capacity/transcript-usage-prices";
+import { capacityInputFactorsV1 } from "@minsky/domain/tasks/task-sizing-calibration";
+import { MODEL_PRICES } from "@minsky/domain/capacity/transcript-usage-prices";
 import {
   demandBand,
   demandPrediction,
@@ -23,6 +19,7 @@ import { codexCharge } from "@minsky/domain/tasks/task-sizing-receipts";
 import { isSizingSignal } from "@minsky/domain/tasks/task-sizing-features";
 
 import {
+  compareCapacity,
   compareForecasts,
   referenceRange,
   type Comparison,
@@ -69,7 +66,10 @@ export function readCases(value: unknown, files = false, codex = false) {
           return (
             codexCharge.shape.model.safeParse(r.model).success && Number.isSafeInteger(r.units)
           );
-        return r.model !== undefined && Object.hasOwn(MODEL_PRICES, r.model);
+        return (
+          r.model !== undefined &&
+          (Object.hasOwn(capacityInputFactorsV1, r.model) || Object.hasOwn(MODEL_PRICES, r.model))
+        );
       })
     )
     .min(1)
@@ -78,13 +78,7 @@ export function readCases(value: unknown, files = false, codex = false) {
 type Case = z.infer<typeof input>;
 // Pool weighted demand on a common input-rate scale. Only these exact models
 // are part of the experiment. Do not infer factors for unlisted workers.
-const factors = new Map(
-  Object.keys(capacityV1.byModel).map((name) => {
-    const rate = priceFor(name)?.rates.input;
-    if (!rate) throw new Error("Missing historical input rate");
-    return [name, rate / REFERENCE_INPUT_RATE] as const;
-  })
-);
+const factors = new Map<string, number>(Object.entries(capacityInputFactorsV1));
 
 function capacityCalibration(train: readonly Case[]) {
   const normalized = train.flatMap((r) => {
@@ -205,10 +199,12 @@ export function evaluateSizing(
   // Match after splitting, removing related families and fitting. Missing
   // forecasts must not change the sample used to calibrate either threshold.
   const paired = test.filter((r): r is Case & { previous: number } => r.previous !== undefined);
+  const capacity = capacityCalibration(train);
   const within = test.filter((r) => r.units >= group(r).p10 && r.units <= group(r).p90);
   return {
     calibration,
-    capacityCalibration: capacityCalibration(train),
+    capacityCalibration: capacity,
+    capacityInputFactors: capacity ? capacityInputFactorsV1 : null,
     model,
     tested: test.length,
     learned: compare(learned),
@@ -260,6 +256,7 @@ export function rollingSizing(cases: readonly Case[], since: string, until: stri
       unclosedAtOrigin: cases.filter((r) => r.day < day && r.closed >= day).length,
       removedRelatives: prior.length - train.length,
       ...compareForecasts(observed),
+      capacity: compareCapacity(observed),
     };
   });
   return {
@@ -270,7 +267,8 @@ export function rollingSizing(cases: readonly Case[], since: string, until: stri
     starts: within.length,
     unscored,
     days,
-    overall: compareForecasts(all),
+    capacityInputFactors: all.some((r) => r.capacity) ? capacityInputFactorsV1 : null,
+    overall: { ...compareForecasts(all), capacity: compareCapacity(all) },
   };
 }
 

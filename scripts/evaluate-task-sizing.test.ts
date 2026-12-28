@@ -163,6 +163,20 @@ describe("rolling task sizing", () => {
     }
   });
 
+  test("reports the fixed input factors used by both historical and rolling replays", () => {
+    const sample = [...training, row(86, 4, false, next)];
+    const cases = readCases(sample);
+    const expected = { [sonnet]: 1, [opus]: 2, [fable]: 4 } as const;
+    expect(evaluateSizing(cases, next).capacityInputFactors).toEqual(expected);
+    expect(rollingSizing(cases, next, third).capacityInputFactors).toEqual(expected);
+    const files = sample.map(({ model: _model, ...rest }) => rest);
+    const codex = sample.map((r) => ({ ...r, model: "gpt-6.3-astra" }));
+    for (const rows of [readCases(files, true), readCases(codex, false, true)]) {
+      expect(evaluateSizing(rows, next).capacityInputFactors).toBeNull();
+      expect(rollingSizing(rows, next, third).capacityInputFactors).toBeNull();
+    }
+  });
+
   test("reproduces a rounded candidate table after scaling unrounded pooled quantiles", () => {
     const varied = training.map((r, i) => ({
       ...r,
