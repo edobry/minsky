@@ -22,6 +22,11 @@ function makeClaim(overrides: Partial<PresenceClaim>): PresenceClaim {
   };
 }
 
+const liveWorkspace = {
+  directoryExists: () => true,
+  sessionRecordExists: async () => true,
+};
+
 function makeRepo(claims: PresenceClaim[]): PresenceClaimRepository {
   return {
     upsertClaim: mock(async () => claims[0] ?? makeClaim({})),
@@ -39,7 +44,7 @@ describe("buildSessionPsReport", () => {
     const repo = makeRepo([claim]);
     const lsofRunner = async () => `p100\nfcwd\nn${SESSIONS_DIR}/session-a`;
 
-    const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner);
+    const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner, liveWorkspace);
 
     expect(report).toHaveLength(1);
     expect(report[0]?.sessionId).toBe("session-a");
@@ -54,7 +59,7 @@ describe("buildSessionPsReport", () => {
     const repo = makeRepo([claim]);
     const lsofRunner = async () => ""; // nothing live
 
-    const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner);
+    const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner, liveWorkspace);
 
     expect(report).toHaveLength(1);
     expect(report[0]?.storedNotLive).toHaveLength(1);
@@ -66,7 +71,7 @@ describe("buildSessionPsReport", () => {
     const repo = makeRepo([]); // no stored attachments at all
     const lsofRunner = async () => `p200\nfcwd\nn${SESSIONS_DIR}/session-b`;
 
-    const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner);
+    const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner, liveWorkspace);
 
     expect(report).toHaveLength(1);
     expect(report[0]?.sessionId).toBe("session-b");
@@ -81,7 +86,7 @@ describe("buildSessionPsReport", () => {
     const repo = makeRepo([claim]);
     const lsofRunner = async () => "";
 
-    const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner);
+    const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner, liveWorkspace);
 
     expect(report[0]?.storedNotLive).toEqual([]);
   });
@@ -90,8 +95,54 @@ describe("buildSessionPsReport", () => {
     const repo = makeRepo([]);
     const lsofRunner = async () => "";
 
-    const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner);
+    const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner, liveWorkspace);
 
     expect(report).toEqual([]);
+  });
+
+  test("a live cwd under a missing session record is labeled orphan, not an ordinary live workspace", async () => {
+    const repo = makeRepo([]);
+    const lsofRunner = async () => `p24238\nfcwd\nn${SESSIONS_DIR}/gone-session/infra`;
+
+    const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner, {
+      directoryExists: () => false,
+      sessionRecordExists: async () => false,
+    });
+
+    expect(report).toHaveLength(1);
+    expect(report[0]?.sessionId).toBe("gone-session");
+    expect(report[0]?.orphaned).toBe(true);
+    expect(report[0]?.liveProcesses).toEqual([]);
+    expect(report[0]?.orphanLiveProcesses).toHaveLength(1);
+    expect(report[0]?.orphanLiveProcesses[0]?.pid).toBe(24238);
+  });
+
+  test("a live cwd under a deleted workspace directory is distinguishable from a live workspace", async () => {
+    const repo = makeRepo([]);
+    const lsofRunner = async () => `p7\nfcwd\nn${SESSIONS_DIR}/deleted-dir`;
+
+    const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner, {
+      directoryExists: () => false,
+      sessionRecordExists: async () => true,
+    });
+
+    expect(report[0]?.orphaned).toBe(true);
+    expect(report[0]?.liveProcesses).toEqual([]);
+    expect(report[0]?.orphanLiveProcesses[0]?.pid).toBe(7);
+  });
+
+  test("a live process in an existing workspace with a session record stays live", async () => {
+    const repo = makeRepo([]);
+    const lsofRunner = async () => `p55\nfcwd\nn${SESSIONS_DIR}/live-session`;
+
+    const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner, {
+      directoryExists: () => true,
+      sessionRecordExists: async () => true,
+    });
+
+    expect(report[0]?.orphaned).toBe(false);
+    expect(report[0]?.liveProcesses).toHaveLength(1);
+    expect(report[0]?.liveProcesses[0]?.pid).toBe(55);
+    expect(report[0]?.orphanLiveProcesses).toEqual([]);
   });
 });

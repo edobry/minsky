@@ -9,8 +9,13 @@
  *   is no longer) a live process with that cwd — e.g. a hard-killed harness.
  * - **live-but-not-stored**: a live process with cwd inside a session workspace
  *   that never self-registered — e.g. a shell hand-`cd`'d into the workspace.
+ *
+ * A cwd under the sessions root is not enough to call a workspace live (mt#6882):
+ * a missing session record or a missing workspace directory is an orphan.
  */
 
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { PresenceClaimRepository } from "../presence/index";
 import { listAllSessionAttachments, type SessionAttachment } from "./attachment";
 import {
@@ -29,7 +34,19 @@ export interface SessionPsEntry {
   storedNotLive: SessionAttachment[];
   /** Live processes found via lsof with no matching stored attachment. */
   liveNotStored: LiveSessionProcess[];
+  /** True when the session record or workspace directory is gone. */
+  orphaned: boolean;
+  /** Live cwd matches that belong to an orphaned workspace, not a live one. */
+  orphanLiveProcesses: LiveSessionProcess[];
 }
+
+export interface SessionPsDeps {
+  directoryExists?: (sessionId: string, sessionsDir: string) => boolean;
+  sessionRecordExists?: (sessionId: string) => Promise<boolean>;
+}
+
+const defaultDirectoryExists = (sessionId: string, sessionsDir: string): boolean =>
+  existsSync(join(sessionsDir, sessionId));
 
 /**
  * Build the full `session ps` report: every session with either a stored
@@ -38,7 +55,8 @@ export interface SessionPsEntry {
 export async function buildSessionPsReport(
   repo: PresenceClaimRepository,
   sessionsDir: string,
-  lsofRunner?: LsofRunner
+  lsofRunner?: LsofRunner,
+  deps: SessionPsDeps = {}
 ): Promise<SessionPsEntry[]> {
   const [attachments, liveProcesses] = await Promise.all([
     listAllSessionAttachments(repo),
@@ -60,6 +78,8 @@ export async function buildSessionPsReport(
   }
 
   const allSessionIds = new Set<string>([...bySessionAttachments.keys(), ...bySessionLive.keys()]);
+  const directoryExists = deps.directoryExists ?? defaultDirectoryExists;
+  const sessionRecordExists = deps.sessionRecordExists ?? (async () => true);
 
   const entries: SessionPsEntry[] = [];
 
@@ -77,13 +97,18 @@ export async function buildSessionPsReport(
       (a) => typeof a.pid === "number" && !livePids.has(a.pid)
     );
     const liveNotStored = sessionLive.filter((p) => !storedPids.has(p.pid));
+    const recordExists = await sessionRecordExists(sessionId);
+    const dirExists = directoryExists(sessionId, sessionsDir);
+    const orphaned = !recordExists || !dirExists;
 
     entries.push({
       sessionId,
       attachments: sessionAttachments,
-      liveProcesses: sessionLive,
+      liveProcesses: orphaned ? [] : sessionLive,
       storedNotLive,
-      liveNotStored,
+      liveNotStored: orphaned ? [] : liveNotStored,
+      orphaned,
+      orphanLiveProcesses: orphaned ? sessionLive : [],
     });
   }
 

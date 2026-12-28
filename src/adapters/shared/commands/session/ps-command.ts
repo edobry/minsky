@@ -81,7 +81,23 @@ async function executeSessionPs(
     };
   }
 
-  let report = await buildSessionPsReport(repo, getSessionsDir());
+  const sessionsDir = getSessionsDir();
+  let knownSessionIds: Set<string> | undefined;
+  try {
+    const deps = await getDeps();
+    if (deps.sessionProvider) {
+      const records = await deps.sessionProvider.listSessions();
+      knownSessionIds = new Set(records.map((record) => record.sessionId));
+    }
+  } catch (err) {
+    log.debug("[session.ps] Failed to list session records", {
+      error: getLoggableErrorSummary(err),
+    });
+  }
+  let report = await buildSessionPsReport(repo, sessionsDir, undefined, {
+    sessionRecordExists: async (sessionId) =>
+      knownSessionIds === undefined ? true : knownSessionIds.has(sessionId),
+  });
 
   const sessionIdFilter = params.sessionId as string | undefined;
   const taskFilter = params.task as string | undefined;
