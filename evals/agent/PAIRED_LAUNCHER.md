@@ -109,6 +109,32 @@ first. Only confirmed cutoff permits `retire(blind_id)`. If either step
 lacks proof, keep the attempt incomplete for recovery. Matching request
 counts cannot replace explicit revocation or cleanup.
 
+## Join a native client result
+
+On the operator side, call `paired_native_attempt.run_attempt` with the
+same supervised inputs, the timing limits fixed before the run, and a
+separate `collect(blind_id)` reader. The execution callback must respect
+the deadline and return a `ClientExit` with the blind ID, sandbox ID,
+client process identity and actual exit code. A zero shell exit alone
+cannot establish that the client completed. Keep Codex’s terminal turn
+from stdout separate from its model and effort trace. For Claude, retain the
+final result in its event stream. Require native success as well as exit zero.
+
+After supervision, the reader supplies independently retained evidence
+for that exact attempt. Keep the native events, policy and case pins,
+meter reconciliation, receiver IDs, candidate bytes and outside load
+samples outside the client. A verified Claude or Codex result becomes
+a private candidate. The adapter refuses clients without an identity
+reader. Preserve failed observations too, so a later attempt cannot
+claim their request IDs. Use `paired_evidence.release_batch` once the
+round closes to check for conflicts and release only blind jobs.
+
+Use one monotonic clock for the supervisor and load samples. Record
+two baseline snapshots before the client, then sample through retirement
+and take a final snapshot after cleanup. Uncovered or contaminated
+intervals invalidate timing. A count discrepancy alone leaves usage
+unknown and keeps an otherwise verified submission eligible for grading.
+
 ## Limits
 
 The program has no provider or Docker transport. It never reads a real login,
