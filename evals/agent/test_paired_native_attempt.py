@@ -1,5 +1,9 @@
 """One staged attempt through the operator interface, with invented inputs only."""
 from copy import deepcopy
+from dataclasses import replace
+import io
+import tarfile
+from unittest.mock import patch
 import hashlib
 import unittest
 
@@ -9,24 +13,64 @@ from agent import paired_native_attempt as attempt
 from agent import test_paired_launch_inputs as fixture
 
 
-class AttemptTests(unittest.TestCase):
+def archive(*entries, compressed=False):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz" if compressed else "w:") as output:
+        for name, content in entries:
+            entry = tarfile.TarInfo(name)
+            if content is None:
+                entry.type, entry.linkname = tarfile.SYMTYPE, "outside"
+                output.addfile(entry)
+            else:
+                entry.size = len(content)
+                output.addfile(entry, io.BytesIO(content))
+    return buf.getvalue()
+
+
+def stage_archive(s):
+    # Use a real tiny public archive here. The launch-only tests need only a byte digest.
+    path = "mt5546/public/1/workspace.tar.gz"
+    data = archive(("edit.py", b"old"), ("deleted", b"gone"), compressed=True)
+    (s.root / path).write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    s.record["publicInputs"][path] = digest
+    args = fixture.comparison.example_inputs()
+    args["cases"]["F1"].update(s.plan["cases"]["F1"], baseSha256=digest)
+    s.plan = fixture.comparison.build_plan(**args)
+    s.settings = fixture.settings_for(s.plan)
+    s.settings["cases"]["F1"].update(id="demo", image_files=[], byproducts=[])
+    s.args.update(settings=s.settings, commitment=fixture.comparison.commitment(s.plan),
+                  record_digest=fixture.comparison.hash_json(s.record),
+                  settings_digest=fixture.comparison.hash_json(s.settings))
+
+
+class NativeFixture(unittest.TestCase):
     def setUp(self):
         self.stage = fixture.StagedAttempt()
         self.addCleanup(self.stage.doCleanups)
         self.stage.setUp()
+        stage_archive(self.stage)
+        build = patch("agent.paired_runner.submission_from_trees", return_value=(b"fixture", "0" * 40))
+        self.submission = build.start()
+        self.addCleanup(build.stop)
         self.select("codex", "minsky")
 
-    def select(self, provider, arm):
+    def select(self, provider, arm, expected=None):
         s = self.stage
         s.row = next(r for r in s.plan["schedule"]
-                     if (r["task"], r["provider"], r["arm"]) == ("F1", provider, arm))
+                     if (r["task"], r["provider"], r["arm"]) == ("F1", provider, arm)
+                     and (expected is None or r["modelCandidate"] == expected))
         profile = fixture.observations(s.row, s.plan, s.settings)
         profile.pop("now_ns")
         s.args.update(profile)
         key, model = s.row["blindId"], s.row["modelCandidate"]
         self.key = key
         self.calls, self.args = s.trusted_start()
-        self.exit = attempt.ClientExit(key, "sandbox-a", "client-a", 0)
+        self.args["observe_workspace"] = lambda: attempt.Workspace("sandbox-a", "/sandbox", *s.observe())
+        raw = archive(("./edit.py", b"new"), ("added", b"added"), ("__pycache__/a.pyc", b"generated"))
+        receipt = attempt.Retrieval(key, "sandbox-a", "client-a", self.args["record_digest"],
+                                    hashlib.sha256(raw).hexdigest(), len(raw), 25)
+        self.exit = attempt.ClientExit(key, "sandbox-a", "client-a", 0, receipt)
         if provider == "codex":
             events = [dict(type="turn_context", payload=dict(model=model, effort="low", text="private-text"))]
         else:
@@ -47,7 +91,7 @@ class AttemptTests(unittest.TestCase):
                             events=events, stdout=[{"type": "turn.completed"}] if provider == "codex" else None,
                             isolated=True, fallback=False, seconds=3600,
                             treatment="verified" if arm == "minsky" else "absent",
-                            casePins=deepcopy(s.plan["cases"]["F1"]), patch=b"fixture",
+                            casePins=deepcopy(s.plan["cases"]["F1"]), archive=raw,
                             received=requests[::-1], owned_ids=["worker"], snapshots=stream,
                             accounting=dict(admitted=requests, reasons=[], complete=True,
                                             counts=dict(model=1, nested=1, discovery=1, warmup=1)))
@@ -68,6 +112,8 @@ class AttemptTests(unittest.TestCase):
     def run_one(self):
         return attempt.run_attempt(self.stage.plan, self.key, **self.args)
 
+
+class AttemptTests(NativeFixture):
     def test_supervised_attempt_uses_the_observed_client_and_only_releases_a_blind_handoff(self):
         for provider in ("claude", "codex"):
             for arm in ("stock", "minsky"):
@@ -229,6 +275,7 @@ class AttemptTests(unittest.TestCase):
                                    ("lost_final_clock", 25, None), ("reversed_clock", 25, 24)):
             with self.subTest(phase=phase):
                 self.select("codex", "minsky")
+                self.exit = replace(self.exit, retrieval=replace(self.exit.retrieval, retrieved_ns=early))
                 self.args["clock_ns"] = lambda: late if ("retire", self.key) in self.calls else early
                 result = self.run_one()
                 self.assertIsNotNone(result["handoff"])
@@ -255,3 +302,42 @@ class AttemptTests(unittest.TestCase):
             self.assertFalse(result["timing"]["timing_usable"])
             self.assertIn(cause, result["timing"]["reasons"])
             self.assertIsNotNone(result["handoff"])
+
+    def test_gemini_requires_a_separate_observation_for_each_generation(self):
+        profiles = [(row["modelCandidate"], arm) for row in self.stage.plan["participants"]
+                    if row["provider"] == "gemini" for arm in ("stock", "minsky")]
+        self.assertEqual(len(profiles), 4)
+        for expected, arm in profiles:
+            for problem in ("none", "absent", "self_report", "different_attempt", "unobserved_nested",
+                            "different_conversation", "effort_substitution", "failed_result", "empty"):
+                with self.subTest(model=expected, arm=arm, problem=problem):
+                    self.select("gemini", arm, expected)
+                    model = self.stage.row["modelCandidate"]
+                    conversation = "synthetic-first-case"
+                    actual = dict(blindId=self.key, conversation_id=conversation, models=[model, model])
+                    events = [
+                        dict(event="init", conversation_id=conversation, init=dict(model=model)),
+                        dict(event="step_update", step_update=dict(conversation_id=conversation, step_index=3,
+                                                                  step_type="agent_response", state="DONE")),
+                        dict(event="result", result=dict(conversation_id=conversation, status="SUCCESS")),
+                    ]
+                    self.capture["events"] = events
+                    if problem == "self_report":
+                        events[0]["observation"] = actual
+                    elif problem != "absent":
+                        self.capture["generations"] = actual
+                    if problem == "different_attempt":
+                        actual["blindId"] = self.stage.row["pair"]
+                    elif problem == "different_conversation":
+                        actual["conversation_id"] = "unrelated"
+                    elif problem == "unobserved_nested":
+                        actual["models"].pop()
+                    elif problem == "effort_substitution":
+                        actual["models"][1] = model.removesuffix("-low") + "-high"
+                    elif problem == "failed_result":
+                        events[2]["result"]["status"] = "ERROR"
+                    elif problem == "empty":
+                        events.clear()
+                    outcome = self.run_one()
+                    self.assertEqual(outcome["handoff"] is not None, problem == "none")
+                    self.assertNotIn(conversation, str(outcome))

@@ -111,23 +111,40 @@ counts cannot replace explicit revocation or cleanup.
 
 ## Join a native client result
 
-On the operator side, call `paired_native_attempt.run_attempt` with the
-same supervised inputs, the timing limits fixed before the run, and a
-separate `collect(blind_id)` reader. The execution callback must respect
-the deadline and return a `ClientExit` with the blind ID, sandbox ID,
-client process identity and actual exit code. A zero shell exit alone
-cannot establish that the client completed. Keep Codex’s terminal turn
-from stdout separate from its model and effort trace. For Claude, retain the
-final result in its event stream. Require native success as well as exit zero.
+Stage the public tree and prompt before starting a client. The independent
+owner supplies a `Workspace` with the immutable sandbox identity, root
+`/sandbox`, observed tree and prompt. Pass this observation, the supervised
+inputs, the timing limits fixed before the run and a separate
+`collect(blind_id)` reader to `paired_native_attempt.run_attempt`.
 
-After supervision, the reader supplies independently retained evidence
-for that exact attempt. Keep the native events, policy and case pins,
-meter reconciliation, receiver IDs, candidate bytes and outside load
-samples outside the client. A verified Claude or Codex result becomes
-a private candidate. The adapter refuses clients without an identity
-reader. Preserve failed observations too, so a later attempt cannot
-claim their request IDs. Use `paired_evidence.release_batch` once the
-round closes to check for conflicts and release only blind jobs.
+After the native process exits successfully, stop all remaining writers.
+Keep the sandbox alive while the owner saves one uncompressed tar of the
+workspace outside it. Finish within the original absolute deadline and
+before returning from `execute`. Return a `ClientExit` with the blind ID,
+sandbox and client identities, native exit code and a `Retrieval` bound
+to those identities. Record the staging digest, archive digest, byte
+length and monotonic completion time. On loss or timeout, request
+revocation immediately. A partial export cannot supply a submission.
+
+After supervision, supply the retained archive as `archive` together
+with independent evidence for that attempt. Never accept a patch from
+the client. After verified retirement, the trusted side checks the
+archive against the receipt and derives the patch from the public base.
+The archive limit is 136 MiB and its files may total up to 128 MiB.
+Keep the archive digest separate from the resulting patch digest.
+
+Keep the native events, policy and case pins, meter reconciliation,
+receiver IDs and outside load samples outside the client. For Codex,
+retain the terminal turn from stdout separately from the model and
+effort trace. For Claude, retain the final result in the event stream.
+For Gemini, join the terminal event to independently observed models
+for every generation, including nested calls. All three require the
+actual client exit and a completed native result.
+
+Keep failed observations so a later attempt cannot claim their request
+IDs. A verified candidate stays private. Once the round closes, call
+`paired_evidence.release_batch` to check for conflicts and release
+only blind jobs.
 
 Use one monotonic clock for the supervisor and load samples. Record
 two baseline snapshots before the client, then sample through retirement

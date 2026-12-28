@@ -7,15 +7,50 @@ closed round is checked by paired_evidence.release_batch.
 from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
+import io
+from pathlib import PurePosixPath
+import subprocess
+import tarfile
 
 from agent import accounting
+from agent import blind_submission as submission
+from agent import paired_featurebench_data as public
+from agent import paired_runner as runner
 from agent import paired_comparison as comparison
 from agent import paired_controller as controller
 from agent import paired_evidence as evidence
+from agent.paired_gemini_identity import read_gemini_identity
 from agent.paired_launch_inputs import supervise_trial
 from agent.paired_native_identity import read_native_identity, SUPPORTED_PROVIDERS
 from agent.paired_outside_load import reduce_outside_load
 from agent.paired_timing import assess_timing
+
+
+# Match the public workspace and uncompressed export limits of
+# paired_client_trusted.tree_listing and paired_client_tree.LIMIT.
+TREE_LIMIT = 128 << 20
+ARCHIVE_LIMIT = TREE_LIMIT + (8 << 20)
+
+
+@dataclass(frozen=True)
+class Workspace:
+    """The owner's independent observation after upload and before client start."""
+    sandbox: str
+    root: str
+    tree: str
+    prompt: str
+
+
+@dataclass(frozen=True)
+class Retrieval:
+    """The owner has stopped further writes and saved exactly one archive externally."""
+    blind_id: str
+    sandbox: str
+    client: str
+    staging_sha256: str
+    archive_sha256: str
+    archive_bytes: int
+    retrieved_ns: int
 
 
 @dataclass(frozen=True)
@@ -25,6 +60,7 @@ class ClientExit:
     sandbox: str
     client: str
     code: int
+    retrieval: Retrieval | None = None
 
 
 def _completed(exit_record, key):
@@ -32,6 +68,60 @@ def _completed(exit_record, key):
             and all(type(s) is str and s and s == s.strip()
                     for s in (exit_record.sandbox, exit_record.client))
             and type(exit_record.code) is int and exit_record.code == 0)
+
+
+def _bound(exit_record, sandbox, staging, start, deadline):
+    receipt = exit_record.retrieval
+    return (type(receipt) is Retrieval and receipt.blind_id == exit_record.blind_id
+            and receipt.sandbox == sandbox == exit_record.sandbox and receipt.client == exit_record.client
+            and receipt.staging_sha256 == staging and comparison.is_digest(receipt.archive_sha256)
+            and type(receipt.archive_bytes) is int and 0 < receipt.archive_bytes <= ARCHIVE_LIMIT
+            and type(receipt.retrieved_ns) is int and start <= receipt.retrieved_ns < deadline)
+
+
+def _workspace_files(raw):
+    """Read a plain tar in memory. Never extract a client-supplied path."""
+    tree, names = {}, set()
+    remaining = TREE_LIMIT
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+        for member in archive:
+            if member.isdir() and member.name in (".", "./"):
+                continue
+            name = member.name.removeprefix("./")
+            public.check_name(name)
+            if name in names:
+                raise ValueError("duplicate archive entry")
+            names.add(name)
+            if member.isdir():
+                continue
+            if (member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.issparse()
+                    or not 0 <= member.size <= remaining):
+                raise ValueError("invalid workspace member")
+            remaining -= member.size
+            tree[name] = bool(member.mode & 0o111), archive.extractfile(member).read()
+        if len(raw) - archive.offset < 1024 or any(memoryview(raw)[archive.offset:]):
+            raise ValueError("missing or invalid archive terminator")
+    for name in names:
+        if any(str(parent) in tree for parent in PurePosixPath(name).parents):
+            raise ValueError("workspace file used as a folder")
+    return tree
+
+
+def _candidate(raw, receipt, record, public_root, pins, case):
+    # The trusted side derives the grader input only after the client is gone.
+    if (type(raw) is not bytes or len(raw) != receipt.archive_bytes
+            or hashlib.sha256(raw).hexdigest() != receipt.archive_sha256):
+        return None
+    reviewed = runner.load_base_archive(record, public_root, {"baseArchiveSha256": pins["baseSha256"]})
+    base, _ = public.unpack(reviewed, ())
+    updated = _workspace_files(raw)
+    rules = submission.Rules(**submission.rules_for(case["id"], (), ()))
+    # Apply the same new-generated-file rule as paired_runner.real_submission.
+    tree = {name: entry for name, entry in updated.items()
+            if (not rules.generated(name) or name in base
+                or any(old.startswith(name + "/") for old in base))}
+    patch, _ = runner.submission_from_trees(base, tree)
+    return patch
 
 
 def _finished(provider, capture):
@@ -107,7 +197,7 @@ def _policy(entry, pins, settings):
                 codexSandbox="off" if provider == "codex" else "n/a")
 
 
-def _join(entry, pins, seconds, settings, exit_record, cutoff, capture, limits, interval):
+def _join(entry, pins, seconds, settings, exit_record, cutoff, capture, limits, interval, record, public_root):
     key = entry["blindId"]
     if type(capture) is not dict or capture.get("blindId") != key:
         capture = {}
@@ -122,29 +212,47 @@ def _join(entry, pins, seconds, settings, exit_record, cutoff, capture, limits, 
     if (not cutoff["complete"] or not _completed(exit_record, key)
             or capture.get("client") != exit_record.client or capture.get("sandbox") != exit_record.sandbox
             or capture.get("arm") != entry["arm"] or capture.get("provider") != entry["provider"]
-            or type(capture.get("patch")) is not bytes or not _counts(meter)
-            or type(received) is not list):
+            or "patch" in capture or not _counts(meter) or type(received) is not list
+            or exit_record.retrieval.retrieved_ns > interval[1]):
         return result
 
     policy = _policy(entry, pins, settings)
-    if capture.get("policy") != policy or not _finished(entry["provider"], capture):
+    if capture.get("policy") != policy:
         return result
-    identity = read_native_identity(key, capture["provider"], capture.get("events"))
+    if entry["provider"] == "gemini":
+        # The stream alone only describes the requested model. Confirm each
+        # actual generation, including nested calls, from the external meter.
+        observed = capture.get("generations")
+        identity = read_gemini_identity(key, capture.get("events"), observed=observed)
+        count = meter["counts"]["model"] + meter["counts"]["nested"]
+        if identity["status"] != "observed" or len(observed["models"]) != count:
+            return result
+    else:
+        if not _finished(entry["provider"], capture):
+            return result
+        identity = read_native_identity(key, capture["provider"], capture.get("events"))
     if identity["status"] != "observed":
         return result
-    patch = capture["patch"]
-    digest = hashlib.sha256(patch).hexdigest()
     row = dict(entry, **identity)
     row.update(status="completed", seconds=capture.get("seconds"), isolated=capture.get("isolated"),
                treatment=capture.get("treatment"), casePins=capture.get("casePins"),
                fallback=capture.get("fallback"), revoked=cutoff["revoked"], retired=cutoff["retired"],
                admittedIds=admitted, observedIds=received, admitted=len(admitted), observed=len(received),
-               accountingComplete=meter.get("complete"), accountingReasons=meter.get("reasons"),
-               patchSha256=digest)
+               accountingComplete=meter.get("complete"), accountingReasons=meter.get("reasons"))
     # Use the same rules here and at batch release. Cross-attempt conflicts
     # can only be decided once the entire round has closed.
     if evidence._observed(row, entry, pins, seconds, set()):
         return result
+    try:
+        patch = _candidate(capture.get("archive"), exit_record.retrieval, record, public_root,
+                           pins, settings["cases"][entry["task"]])
+    except (ValueError, OSError, EOFError, tarfile.TarError, subprocess.SubprocessError, controller.Rejected):
+        # A bad retained tree must not lose the meter IDs or the retirement outcome.
+        return result
+    if type(patch) is not bytes:
+        return result
+    digest = hashlib.sha256(patch).hexdigest()
+    row["patchSha256"] = digest
     handoff = controller.validate_handoff(dict(version=1, blindId=key, task=entry["task"],
                                                patchSha256=digest, treeOid=pins["treeOid"],
                                                baseSha256=pins["baseSha256"], graderSha256=pins["graderSha256"]))
@@ -163,10 +271,27 @@ def run_attempt(plan, blind_id, *, execute, collect, limits, **inputs):
         raise ValueError("missing native process or evidence reader")
     proposal = deepcopy(plan)
     entry = next((r for r in proposal["schedule"] if r["blindId"] == blind_id), None)
-    if entry is None or entry["provider"] not in SUPPORTED_PROVIDERS:
+    if entry is None or entry["provider"] not in SUPPORTED_PROVIDERS | {"gemini"}:
         raise ValueError("no verified native identity reader for this attempt")
     settings = deepcopy(inputs["settings"])
     inputs["settings"] = settings
+    record = deepcopy(inputs["record"])
+    inputs["record"] = record
+    staging = inputs["record_digest"]
+    public_root = inputs["public_root"]
+    observe = inputs["observe_workspace"]
+    sandbox = None
+
+    def workspace():
+        nonlocal sandbox
+        view = observe()
+        if (type(view) is not Workspace or view.root != "/sandbox" or type(view.sandbox) is not str
+                or not view.sandbox.strip() or view.sandbox != view.sandbox.strip()):
+            raise ValueError("unverified staged workspace")
+        sandbox = view.sandbox
+        return view.tree, view.prompt
+
+    inputs["observe_workspace"] = workspace
     limits = deepcopy(limits)
     exit_record = None
     clock = inputs["clock_ns"]
@@ -185,7 +310,9 @@ def run_attempt(plan, blind_id, *, execute, collect, limits, **inputs):
         nonlocal exit_record, start
         start = last
         exit_record = execute(key, deadline_ns)
-        return "completed" if _completed(exit_record, key) else "lost"
+        if not _completed(exit_record, key) or not _bound(exit_record, sandbox, staging, start, deadline_ns):
+            return "lost"
+        return "completed"
 
     cutoff = supervise_trial(proposal, blind_id, execute=run, **inputs)
     retired = None
@@ -202,4 +329,4 @@ def run_attempt(plan, blind_id, *, execute, collect, limits, **inputs):
         # and never expose a collector exception containing client data.
         capture = None
     return _join(entry, proposal["cases"][entry["task"]], proposal["seconds"], settings,
-                 exit_record, cutoff, capture, limits, (start, last, retired))
+                 exit_record, cutoff, capture, limits, (start, last, retired), record, public_root)
