@@ -32,8 +32,38 @@ import {
   workerParameters,
 } from "./worker-handoff";
 
+import {
+  checkCheckoutTarget,
+  checkoutForPrompt,
+  checkoutHandoff,
+  prepareAtCheckout,
+  type WorkerCheckoutInspection,
+} from "./worker-checkout";
+
+type PromptDeps = Awaited<ReturnType<LazySessionDeps>> & {
+  inspectWorkerCheckout?: WorkerCheckoutInspection;
+};
+
 const promptCommandParams = {
   ...workerParameters,
+  workerCheckout: {
+    schema: z.string(),
+    description:
+      "A verified project worker in an existing checkout. " +
+      "Omit for local preparation. " +
+      "Pass JSON {expected:{checkout,live,controllerHost,required,shellMarker,fileMarker},observed:{checkout,live,shell,files,tools,steps}}. " +
+      "Supply the assignment and a fresh independent observation. checkout={host,root,repository,revision,runId}, with the full commit and physical absolute root. live={taskId,sessionId,owner,version}. " +
+      "Each of shell and files reports {host,root,read} from its actual tool, reading the other tool's distinct marker. " +
+      "Map tools to exercised, unverified or unavailable. " +
+      "Project receipts require memory_search and memory_get. " +
+      "List assignment needs in required, including workspace, hooks, bun or session_exec as applicable. " +
+      "Optional steps contain {name,host,durationMs}. " +
+      "Use relative file scope. " +
+      "Confirm handoff.checkout matches the current run before sending. " +
+      "Recheck on resume. " +
+      "No launch or permission change.",
+    required: false,
+  },
   model: {
     schema: z.string().optional(),
     description:
@@ -107,7 +137,7 @@ const promptCommandParams = {
 type PromptInput = InferParams<typeof promptCommandParams>;
 
 export function createSessionGeneratePromptCommand(
-  getDeps: LazySessionDeps,
+  getDeps: () => Promise<PromptDeps>,
   getTaskGraphService?: () => TaskGraphService,
   authorPathKind?: AuthorPathKind
 ): CommandDefinition {
@@ -130,6 +160,7 @@ export function createSessionGeneratePromptCommand(
         explicitWorker(params) || params.model !== undefined
           ? await planWorker(params, context?.interface)
           : undefined;
+      checkCheckoutTarget(params.workerCheckout, plan);
       const deps = await getDeps();
       const service = new SessionService(deps);
 
@@ -174,6 +205,13 @@ export function createSessionGeneratePromptCommand(
       // mt#1279: one shared parser for the split + prose rejection + session-dir
       // prefixing, so this command and tasks.dispatch cannot drift.
       const scope = parseScopeFileList(scopeRaw, sessionDir);
+      const checkout = checkoutForPrompt(params.workerCheckout, {
+        repository: session.repoName,
+        sessionId,
+        taskId: qualified,
+        root: sessionDir,
+        scope: scopeRaw,
+      });
 
       const taskId = task.replace(/^mt#/, "").replace(/^#/, "");
 
@@ -191,23 +229,32 @@ export function createSessionGeneratePromptCommand(
         }
       );
 
-      const result = generateSubagentPrompt({
-        sessionDir,
-        sessionId,
-        taskId,
-        type,
-        instructions,
-        scope,
-        scopeNotes,
-        omitOperatingEnvelope,
-        intent,
-        directions,
-        harness: resolveAgentHarness({
-          callerAgentId: typeof params.callerActorId === "string" ? params.callerActorId : null,
-        }),
-        nameSkills: params.callerActorId === CONNECTOR_PROMPT_CALLER_ID,
-        ...(plan && { ...targetPrompt(plan, params, authorPathKind), workspacePath: sessionDir }),
-      });
+      const result = generateSubagentPrompt(
+        prepareAtCheckout(
+          {
+            sessionDir,
+            sessionId,
+            taskId,
+            type,
+            instructions,
+            scope,
+            scopeNotes,
+            omitOperatingEnvelope,
+            intent,
+            directions,
+            harness: resolveAgentHarness({
+              callerAgentId: typeof params.callerActorId === "string" ? params.callerActorId : null,
+            }),
+            nameSkills: params.callerActorId === CONNECTOR_PROMPT_CALLER_ID,
+            ...(plan && {
+              ...targetPrompt(plan, params, authorPathKind),
+              workspacePath: sessionDir,
+            }),
+          },
+          checkout,
+          checkout ? deps.inspectWorkerCheckout : undefined
+        )
+      );
 
       // mt#2865: write the dispatch-intent declaration BEFORE the caller
       // dispatches the subagent (this call returns the prompt text; the
@@ -246,7 +293,7 @@ export function createSessionGeneratePromptCommand(
 
       if (plan) {
         return {
-          ...preparedWorker(plan, params, qualified, sessionId, result),
+          ...checkoutHandoff(preparedWorker(plan, params, qualified, sessionId, result), checkout),
           ...(directions && { directions }),
         };
       }
