@@ -63,7 +63,7 @@ export function isClaudeAppChat(env: Record<string, string | undefined>): boolea
   return Object.keys(env).some((key) => {
     if (!key.startsWith(MOLTEN_GLASS_PREFIX)) return false;
     const value = env[key];
-    return typeof value === "string" && value !== "";
+    return typeof value === "string";
   });
 }
 

@@ -385,6 +385,10 @@ describe("isClaudeAppChat surface detection (mt#6881)", () => {
     expect(isClaudeAppChat({ MOLTEN_GLASS_APP_VERSION: "3.36.17" })).toBe(true);
   });
 
+  test("a set empty MOLTEN_GLASS_* env is still that surface", () => {
+    expect(isClaudeAppChat({ MOLTEN_GLASS_APP_VERSION: "" })).toBe(true);
+  });
+
   test("CURSOR_* alone is not that surface", () => {
     expect(isClaudeAppChat({ CURSOR_TRACE_ID: "abc" })).toBe(false);
   });
