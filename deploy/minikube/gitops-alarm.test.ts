@@ -21,6 +21,7 @@ const at = (minute: number) => START + minute * MINUTE;
 const LABEL = "kustomize.toolkit.fluxcd.io/name";
 /** The part of Flux that applies, and the name under which it owns fields. */
 const KUSTOMIZE = "kustomize-controller";
+const SOURCE_CONTROLLER = "source-controller";
 /** Flux's reason when what it applied does not become healthy. */
 const UNHEALTHY = "HealthCheckFailed";
 /** What Flux says while it waits for what it applied. */
@@ -115,7 +116,7 @@ const cluster = (over: Parts = {}): Reading => ({
       over.source ?? source(),
       over.trial ?? step("trial"),
       over.services ?? step("services"),
-      ...(over.parts ?? [part("source-controller"), part(KUSTOMIZE)]),
+      ...(over.parts ?? [part(SOURCE_CONTROLLER), part(KUSTOMIZE)]),
     ],
   },
   workloads: {
@@ -689,7 +690,7 @@ describe("a check that cannot be made", () => {
   });
 
   test("a part of Flux that is not running is one message", () => {
-    const down = cluster({ parts: [part("source-controller", 0), part(KUSTOMIZE)] });
+    const down = cluster({ parts: [part(SOURCE_CONTROLLER, 0), part(KUSTOMIZE)] });
     const state = looks(FOLLOWING, 0, 300, down);
     expect(titles(state)).toEqual([NOT_FOLLOWING]);
     expect(text(state)).toContain("Flux's part source-controller is not running");
@@ -784,5 +785,514 @@ describe("the Mac job", () => {
 
   test("is installed and removed with the cluster's other jobs", () => {
     expect(JOBS).toContain(gitopsAlarmJob);
+  });
+});
+
+describe("a database migration step (mt#6812 regression)", () => {
+  const MIGRATION_LABEL = "minsky.dev/migration";
+  const FLUX_MIGRATION_LABEL = "minsky.dev/flux-migration";
+  const ATTEMPT_ANNOTATION = "minsky.dev/migration-attempt";
+  const APPROVAL_TITLE = "Minsky: a database migration waits for your approval";
+  const APPROVAL_CODE = "minsky.migration.approval-required.v1";
+  const RECONCILED = "ReconciliationSucceeded";
+  const DEP_NOT_READY = "DependencyNotReady";
+  const MIGRATION_NOT_READY = "migration is not ready";
+  const POD_FAILURE_POLICY = "PodFailurePolicy";
+
+  const migrationStep = (status: Loose = {}, spec: Loose = {}, metadata: Loose = {}) => ({
+    kind: "Kustomization",
+    metadata: { name: "migration", generation: 1, ...metadata },
+    spec: {
+      interval: "1h",
+      timeout: "24m",
+      dependsOn: [{ name: "trial" }],
+      ...spec,
+    },
+    status: {
+      conditions: [
+        {
+          type: "Ready",
+          status: "True",
+          reason: RECONCILED,
+          message: "",
+          observedGeneration: 1,
+        },
+      ],
+      observedGeneration: 1,
+      lastAppliedRevision: A,
+      lastAttemptedRevision: A,
+      inventory: {
+        entries: [
+          { id: "local-minsky_reviewer-migrate-flux_batch_Job", v: "v1" },
+          { id: "local-minsky_ops-migrate-flux_batch_Job", v: "v1" },
+        ],
+      },
+      ...status,
+    },
+  });
+
+  const migrationJobObj = (
+    service: "reviewer" | "ops",
+    opts: {
+      name?: string;
+      uid?: string;
+      attempt?: string;
+      failed?: { reason: string; message: string };
+    } = {}
+  ) => ({
+    kind: "Job",
+    metadata: {
+      name: opts.name ?? `${service}-migrate-flux`,
+      namespace: "local-minsky",
+      uid: opts.uid ?? `${service}-job-uid-1`,
+      labels: {
+        [LABEL]: "migration",
+        [MIGRATION_LABEL]: service,
+        [FLUX_MIGRATION_LABEL]: service,
+      },
+    },
+    spec: {
+      template: {
+        metadata: {
+          labels: {
+            [MIGRATION_LABEL]: service,
+            [FLUX_MIGRATION_LABEL]: service,
+          },
+          annotations: {
+            [ATTEMPT_ANNOTATION]: opts.attempt ?? "1",
+          },
+        },
+        spec: { containers: [{ name: "migrate", image: IMAGE }] },
+      },
+    },
+    status: {
+      conditions: [
+        opts.failed
+          ? { type: "Failed", status: "True", ...opts.failed }
+          : { type: "Complete", status: "True" },
+      ],
+    },
+  });
+
+  const migrationPodObj = (
+    service: "reviewer" | "ops",
+    opts: {
+      jobName?: string;
+      jobUid?: string;
+      attempt?: string;
+      message?: string;
+    } = {}
+  ) => ({
+    kind: "Pod",
+    metadata: {
+      name: `${service}-migrate-flux-pod-1`,
+      namespace: "local-minsky",
+      labels: {
+        [MIGRATION_LABEL]: service,
+        [FLUX_MIGRATION_LABEL]: service,
+      },
+      annotations: {
+        [ATTEMPT_ANNOTATION]: opts.attempt ?? "1",
+      },
+      ownerReferences: [
+        {
+          apiVersion: "batch/v1",
+          kind: "Job",
+          name: opts.jobName ?? `${service}-migrate-flux`,
+          uid: opts.jobUid ?? `${service}-job-uid-1`,
+          controller: true,
+        },
+      ],
+    },
+    status: {
+      phase: "Failed",
+      containerStatuses: [
+        {
+          name: "migrate",
+          state: {
+            terminated: {
+              exitCode: 1,
+              message: opts.message ?? "",
+            },
+          },
+        },
+      ],
+    },
+  });
+
+  test("recognizes declared migration step, suppresses raw details, and reports validated approval tags", () => {
+    const reading: Reading = {
+      flux: {
+        items: [
+          source({ artifact: { revision: B } }),
+          step("trial", { lastAppliedRevision: B, lastAttemptedRevision: B }),
+          migrationStep({
+            conditions: [
+              {
+                type: "Ready",
+                status: "False",
+                reason: UNHEALTHY,
+                message: "RAW_FLUX_SECRET_DETAIL: Job/local-minsky/reviewer-migrate-flux failed",
+                observedGeneration: 1,
+              },
+            ],
+            lastAppliedRevision: A,
+            lastAttemptedRevision: B,
+          }),
+          step("services", ready("False", DEP_NOT_READY, MIGRATION_NOT_READY), {
+            dependsOn: [{ name: "migration" }],
+          }),
+          part(SOURCE_CONTROLLER),
+          part(KUSTOMIZE),
+        ],
+      },
+      workloads: {
+        items: [
+          deployment("reviewer"),
+          deployment("ops"),
+          trialOf("reviewer"),
+          trialOf("ops"),
+          migrationJobObj("reviewer", {
+            name: "reviewer-migrate-stale123",
+            uid: "stale-uid",
+            failed: { reason: "BackoffLimitExceeded", message: "RAW_STALE_JOB_ERROR" },
+          }),
+          migrationJobObj("reviewer", {
+            uid: "rev-uid-2",
+            attempt: "2",
+            failed: { reason: POD_FAILURE_POLICY, message: "RAW_CURRENT_JOB_ERROR" },
+          }),
+          migrationJobObj("ops"),
+        ],
+      },
+      ...({
+        migrationPods: {
+          items: [
+            migrationPodObj("reviewer", {
+              jobUid: "rev-uid-2",
+              attempt: "2",
+              message: JSON.stringify({
+                code: APPROVAL_CODE,
+                tags: ["0042_add_index", "0043_legacy-hyphen-tag"],
+              }),
+            }),
+          ],
+        },
+      } as Record<string, unknown>),
+    };
+
+    const state = looks(FOLLOWING, 0, 5, reading);
+    expect(titles(state)).toEqual([APPROVAL_TITLE]);
+    expect(text(state)).toContain("0042_add_index, 0043_legacy-hyphen-tag");
+    expect(text(state)).not.toContain("RAW_FLUX_SECRET_DETAIL");
+    expect(text(state)).not.toContain("RAW_STALE_JOB_ERROR");
+    expect(text(state)).not.toContain("RAW_CURRENT_JOB_ERROR");
+    expect(text(state)).not.toContain("failed its trial");
+  });
+
+  test("fails closed when services declares a migration dependency whose Kustomization is missing", () => {
+    const missingMigration = cluster({
+      services: step("services", {}, { dependsOn: [{ name: "migration" }] }),
+    });
+    const result = judge(missingMigration, FOLLOWING.given);
+    expect(result.findings.map((f) => f.key)).toEqual(["check"]);
+    expect(result.findings[0]?.text).toContain("migration");
+  });
+
+  test("questions includes a read-only local-minsky Flux migration Pod query", () => {
+    const { migrationPods } = questions(HOME_FOLDER, "local-minsky");
+    expect(migrationPods.slice(0, 5)).toEqual([
+      "kubectl",
+      "--kubeconfig=/private/cluster/kubeconfig",
+      "--context=local-minsky",
+      "--request-timeout=15s",
+      "get",
+    ]);
+    expect(migrationPods).toContain("--namespace=local-minsky");
+    expect(migrationPods).toContain(`--selector=${FLUX_MIGRATION_LABEL}`);
+    expect(migrationPods).toContain("pods");
+    expect(migrationPods.at(-1)).toBe("--output=json");
+  });
+
+  test("supports first reconciliation where Ready observedGeneration is current and outer lags", () => {
+    const firstRun: Reading = {
+      flux: {
+        items: [
+          source({ artifact: { revision: B } }),
+          step("trial", { lastAppliedRevision: B, lastAttemptedRevision: B }),
+          migrationStep(
+            {
+              observedGeneration: undefined,
+              lastAppliedRevision: undefined,
+              lastAttemptedRevision: B,
+              conditions: [
+                {
+                  type: "Ready",
+                  status: "False",
+                  reason: UNHEALTHY,
+                  message: "RAW_FIRST_RECONCILE_DETAIL",
+                  observedGeneration: 1,
+                },
+              ],
+            },
+            {},
+            { generation: 1 }
+          ),
+          step("services", ready("False", DEP_NOT_READY, MIGRATION_NOT_READY), {
+            dependsOn: [{ name: "migration" }],
+          }),
+          part(SOURCE_CONTROLLER),
+          part(KUSTOMIZE),
+        ],
+      },
+      workloads: {
+        items: [
+          deployment("reviewer"),
+          deployment("ops"),
+          trialOf("reviewer"),
+          trialOf("ops"),
+          migrationJobObj("ops", {
+            uid: "ops-first-uid",
+            attempt: "0",
+            failed: { reason: POD_FAILURE_POLICY, message: "RAW_OPS_ERROR" },
+          }),
+        ],
+      },
+      migrationPods: {
+        items: [
+          migrationPodObj("ops", {
+            jobUid: "ops-first-uid",
+            attempt: "0",
+            message: JSON.stringify({
+              code: APPROVAL_CODE,
+              tags: ["0120_ops_schema_change"],
+            }),
+          }),
+        ],
+      },
+    };
+
+    expect(looks(FOLLOWING, 0, 4, firstRun).outbox).toEqual([]);
+    const state = looks(FOLLOWING, 0, 5, firstRun);
+    expect(titles(state)).toEqual([APPROVAL_TITLE]);
+    expect(text(state)).toContain("ops (commit 57cccd649)");
+    expect(text(state)).toContain("0120_ops_schema_change");
+    expect(text(state)).not.toContain("RAW_FIRST_RECONCILE_DETAIL");
+    expect(text(state)).not.toContain("RAW_OPS_ERROR");
+  });
+
+  test("suppresses raw migration details on slow, malformed, and hostile readings", () => {
+    const slowMigration: Reading = {
+      flux: {
+        items: [
+          source({ artifact: { revision: B } }),
+          step("trial", { lastAppliedRevision: B, lastAttemptedRevision: B }),
+          migrationStep({
+            conditions: [
+              {
+                type: "Ready",
+                status: "Unknown",
+                reason: "Progressing",
+                message: "RAW_SLOW_DB_URL_postgres://secret@host/db",
+                observedGeneration: 1,
+              },
+            ],
+            lastAppliedRevision: A,
+            lastAttemptedRevision: B,
+          }),
+          step("services", ready("False", DEP_NOT_READY, MIGRATION_NOT_READY), {
+            dependsOn: [{ name: "migration" }],
+          }),
+          part(SOURCE_CONTROLLER),
+          part(KUSTOMIZE),
+        ],
+      },
+      workloads: {
+        items: [
+          deployment("reviewer"),
+          deployment("ops"),
+          trialOf("reviewer"),
+          trialOf("ops"),
+          migrationJobObj("reviewer"),
+          migrationJobObj("ops"),
+        ],
+      },
+    };
+
+    expect(looks(FOLLOWING, 0, 24, slowMigration).outbox).toEqual([]);
+    const slowState = looks(FOLLOWING, 0, 25, slowMigration);
+    expect(titles(slowState)).toEqual([NOT_FOLLOWING]);
+    expect(text(slowState)).toContain("The step migration has not taken over commit bbbbbbbbb");
+    expect(text(slowState)).not.toContain("RAW_SLOW_DB_URL");
+
+    const hostileAndMalformed: Reading = {
+      flux: {
+        items: [
+          source({ artifact: { revision: B } }),
+          step("trial", { lastAppliedRevision: B, lastAttemptedRevision: B }),
+          migrationStep({
+            conditions: [
+              {
+                type: "Ready",
+                status: "False",
+                reason: UNHEALTHY,
+                message: "HOSTILE_FLUX_PAYLOAD_SECRET",
+                observedGeneration: 1,
+              },
+            ],
+            lastAppliedRevision: A,
+            lastAttemptedRevision: B,
+          }),
+          step("services", ready("False", DEP_NOT_READY, MIGRATION_NOT_READY), {
+            dependsOn: [{ name: "migration" }],
+          }),
+          part(SOURCE_CONTROLLER),
+          part(KUSTOMIZE),
+        ],
+      },
+      workloads: {
+        items: [
+          deployment("reviewer"),
+          deployment("ops"),
+          trialOf("reviewer"),
+          trialOf("ops"),
+          migrationJobObj("reviewer", {
+            uid: "rev-hostile-uid",
+            attempt: "1",
+            failed: { reason: POD_FAILURE_POLICY, message: "HOSTILE_JOB_PAYLOAD_SECRET" },
+          }),
+        ],
+      },
+      migrationPods: "<html>malformed pod response HOSTILE_POD_HTML</html>",
+    };
+
+    const hostileState = looks(FOLLOWING, 0, 5, hostileAndMalformed);
+    expect(titles(hostileState)).toEqual([REFUSED]);
+    expect(text(hostileState)).toContain(
+      "The database migration for reviewer (commit 57cccd649) failed."
+    );
+    expect(text(hostileState)).not.toContain("HOSTILE_FLUX_PAYLOAD_SECRET");
+    expect(text(hostileState)).not.toContain("HOSTILE_JOB_PAYLOAD_SECRET");
+    expect(text(hostileState)).not.toContain("HOSTILE_POD_HTML");
+  });
+
+  test("distinguishes changed causes on the same revision, suppresses duplicates, honors pauses, and sends one recovery", () => {
+    const threeStepReading = (
+      mode: "healthy" | "generic" | "approval-a" | "approval-b" | "paused"
+    ): Reading => {
+      const healthy = mode === "healthy";
+      const rev = healthy ? B : B;
+      const migStatus = healthy
+        ? {
+            conditions: [
+              {
+                type: "Ready",
+                status: "True",
+                reason: RECONCILED,
+                message: "",
+                observedGeneration: 1,
+              },
+            ],
+            observedGeneration: 1,
+            lastAppliedRevision: rev,
+            lastAttemptedRevision: rev,
+          }
+        : {
+            conditions: [
+              {
+                type: "Ready",
+                status: "False",
+                reason: UNHEALTHY,
+                message: "RAW_NEVER_SHOWN",
+                observedGeneration: 1,
+              },
+            ],
+            observedGeneration: 1,
+            lastAppliedRevision: A,
+            lastAttemptedRevision: rev,
+          };
+
+      const attempt = mode === "approval-b" ? "2" : "1";
+      const podMessage =
+        mode === "approval-a"
+          ? JSON.stringify({
+              code: APPROVAL_CODE,
+              tags: ["0042_first_change"],
+            })
+          : mode === "approval-b"
+            ? JSON.stringify({
+                code: APPROVAL_CODE,
+                tags: ["0043_second-change"],
+              })
+            : "FATAL: connection refused";
+
+      return {
+        flux: {
+          items: [
+            source({ artifact: { revision: rev } }),
+            step("trial", { lastAppliedRevision: rev, lastAttemptedRevision: rev }),
+            migrationStep(migStatus, mode === "paused" ? { suspend: true } : {}),
+            step(
+              "services",
+              healthy
+                ? { lastAppliedRevision: rev, lastAttemptedRevision: rev }
+                : ready("False", DEP_NOT_READY, MIGRATION_NOT_READY),
+              { dependsOn: [{ name: "migration" }] }
+            ),
+            part(SOURCE_CONTROLLER),
+            part(KUSTOMIZE),
+          ],
+        },
+        workloads: {
+          items: [
+            deployment("reviewer"),
+            deployment("ops"),
+            trialOf("reviewer"),
+            trialOf("ops"),
+            migrationJobObj("reviewer", {
+              uid: `rev-uid-${attempt}`,
+              attempt,
+              ...(healthy ? {} : { failed: { reason: POD_FAILURE_POLICY, message: "RAW_JOB" } }),
+            }),
+            migrationJobObj("ops"),
+          ],
+        },
+        migrationPods: {
+          items: healthy
+            ? []
+            : [
+                migrationPodObj("reviewer", {
+                  jobUid: `rev-uid-${attempt}`,
+                  attempt,
+                  message: podMessage,
+                }),
+              ],
+        },
+      };
+    };
+
+    // Pause suppresses alerts completely
+    expect(looks(FOLLOWING, 0, 30, threeStepReading("paused")).outbox).toEqual([]);
+
+    // Generic failure -> 1 alert, no duplicates over 10 looks
+    let state = looks(FOLLOWING, 0, 10, threeStepReading("generic"));
+    expect(titles(state)).toEqual([REFUSED]);
+
+    // Cause changes to approval-a on the SAME revision B -> 1 new alert, no duplicates
+    state = looks(state, 10, 10, threeStepReading("approval-a"));
+    expect(titles(state)).toEqual([REFUSED, APPROVAL_TITLE]);
+    expect(state.outbox[1]?.message).toContain("0042_first_change");
+
+    // Cause changes to approval-b on the SAME revision B -> 1 new alert, no duplicates
+    state = looks(state, 20, 10, threeStepReading("approval-b"));
+    expect(titles(state)).toEqual([REFUSED, APPROVAL_TITLE, APPROVAL_TITLE]);
+    expect(state.outbox[2]?.message).toContain("0043_second-change");
+
+    // Recovery after 5 clean looks -> EXACTLY ONE recovery message
+    state = looks(state, 30, 4, threeStepReading("healthy"));
+    expect(titles(state)).toEqual([REFUSED, APPROVAL_TITLE, APPROVAL_TITLE]);
+    state = looks(state, 34, 10, threeStepReading("healthy"));
+    expect(titles(state)).toEqual([REFUSED, APPROVAL_TITLE, APPROVAL_TITLE, AGAIN]);
+    expect(state.told).toEqual([]);
   });
 });
