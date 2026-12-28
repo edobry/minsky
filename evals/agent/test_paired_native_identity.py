@@ -4,7 +4,6 @@ from copy import deepcopy
 import inspect
 import json
 import unittest
-from unittest.mock import patch
 
 from agent import accounting
 from agent import paired_comparison
@@ -82,9 +81,10 @@ class NativeIdentityPositiveTests(unittest.TestCase):
             {"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 10}},
         ]
         snapshot = deepcopy(records)
-        with patch.object(accounting, "codex_observed", wraps=accounting.codex_observed) as spy:
-            result = native_id.read_native_identity(BLIND_ID, "codex", records)
-        self.assertEqual(spy.call_count, 1)
+        result = native_id.read_native_identity(BLIND_ID, "codex", records)
+        actual = accounting.codex_observed(records)
+        self.assertEqual(result["effort"], actual["effort"])
+        self.assertEqual([result["model"]], actual["models"])
         self.assertEqual(
             result,
             {
@@ -109,9 +109,10 @@ class NativeIdentityPositiveTests(unittest.TestCase):
             {"type": "result", "subtype": "success", "is_error": False, "result": SENTINEL},
         ]
         snapshot = deepcopy(records)
-        with patch.object(accounting, "claude_observed", wraps=accounting.claude_observed) as spy:
-            result = native_id.read_native_identity(BLIND_ID, "claude", records)
-        self.assertEqual(spy.call_count, 1)
+        result = native_id.read_native_identity(BLIND_ID, "claude", records)
+        actual = accounting.claude_observed(records)
+        self.assertEqual(result["effort"], actual["effort"])
+        self.assertEqual([result["model"]], actual["message_models"])
         self.assertEqual(
             result,
             {
@@ -188,6 +189,9 @@ class NativeIdentityRefusalTests(unittest.TestCase):
         cases = [
             ("empty", [], "missing_init"),
             ("missing_init", [claude_assistant("claude-sonnet-5-5")], "missing_init"),
+            ("init_after_response", [claude_assistant(), claude_init()], "ambiguous_event"),
+            ("responses_straddle_init", [claude_assistant(), claude_init(), claude_assistant(mid="m2")],
+             "ambiguous_event"),
             ("missing_assistant", [claude_init("claude-sonnet-5-5", "low")], "missing_assistant"),
             ("duplicate_init_same", [claude_init(), claude_init(), claude_assistant()], "duplicate_init"),
             ("duplicate_init_diff", [claude_init("claude-sonnet-5-5", "low"), claude_init("claude-haiku-5-5", "low"), claude_assistant()], "duplicate_init"),
@@ -218,6 +222,16 @@ class NativeIdentityRefusalTests(unittest.TestCase):
                 result = native_id.read_native_identity(BLIND_ID, "claude", records)
                 self.assert_refused(result, reason)
                 self.assertEqual(records, snapshot)
+
+    def test_inconsistent_accounting_observation_cannot_identify_the_client(self):
+        # An extractor disagreeing with an otherwise valid trace is a real refusal.
+        for reader, records in (
+            (native_id._read_codex, [codex_ctx()]),
+            (native_id._read_claude, [claude_init(), claude_assistant()]),
+        ):
+            with self.subTest(client=reader.__name__):
+                result = reader(BLIND_ID, records, observe=lambda events: {"effort": "low"})
+                self.assert_refused(result, "inconsistent_observation")
 
     def test_unsupported_clients_including_gemini(self):
         for client in ("gemini", "agy", "CODEX", "CLAUDE", "", None, 42, SENTINEL):

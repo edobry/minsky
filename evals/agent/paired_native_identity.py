@@ -85,7 +85,7 @@ def _is_codex_marker(record):
     return record.get("type") in CODEX_EVENT_TYPES
 
 
-def _read_codex(blind_id, records):
+def _read_codex(blind_id, records, *, observe):
     turns = []
     for record in records:
         if not _has_valid_tags(record):
@@ -126,14 +126,14 @@ def _read_codex(blind_id, records):
     model = next(iter(models))
     effort = next(iter(efforts))
 
-    observed = accounting.codex_observed(records)
+    observed = observe(records)
     if observed.get("models") != [model] or observed.get("effort") != effort:
         return _refuse(blind_id, "inconsistent_observation")
 
     return _observe(blind_id, "codex", model, effort)
 
 
-def _read_claude(blind_id, records):
+def _read_claude(blind_id, records, *, observe):
     inits = []
     assistants = []
     for record in records:
@@ -144,7 +144,7 @@ def _read_claude(blind_id, records):
         rec_type = record.get("type")
         subtype = record.get("subtype")
         if subtype == "init":
-            if rec_type != "system":
+            if rec_type != "system" or (not inits and assistants):
                 return _refuse(blind_id, "ambiguous_event")
             inits.append(record)
         elif rec_type == "assistant":
@@ -182,7 +182,7 @@ def _read_claude(blind_id, records):
                 if ev_effort != init_effort:
                     return _refuse(blind_id, "mixed_efforts")
 
-    observed = accounting.claude_observed(records)
+    observed = observe(records)
     if (
         observed.get("init_model") != init_model
         or observed.get("message_models") != [init_model]
@@ -208,5 +208,5 @@ def read_native_identity(blind_id, client, records):
     if not isinstance(records, (list, tuple)) or not all(isinstance(r, dict) for r in records):
         return _refuse(blind_id, "malformed_records")
     if client == "codex":
-        return _read_codex(blind_id, records)
-    return _read_claude(blind_id, records)
+        return _read_codex(blind_id, records, observe=accounting.codex_observed)
+    return _read_claude(blind_id, records, observe=accounting.claude_observed)
