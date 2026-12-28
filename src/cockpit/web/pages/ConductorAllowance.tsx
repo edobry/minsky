@@ -1,3 +1,4 @@
+import { useGrokPool, type GrokLoader } from "./conductor-grok";
 import type { PaceHistory } from "../lib/conductor-history";
 import type { ResetView } from "../lib/conductor-reset";
 import { ConductorOutlook, type Timings } from "./ConductorOutlook";
@@ -389,6 +390,7 @@ export function ConductorAllowance({
   snapshots,
   nowMs,
   load,
+  loadGrok,
   refreshMs,
   claudeLoading,
   codexLoading,
@@ -410,6 +412,7 @@ export function ConductorAllowance({
   last?: (Snapshot | null | undefined)[];
   nowMs: number;
   load?: GroupLoader | null;
+  loadGrok?: GrokLoader | null;
   refreshMs?: number;
   claudeNotice?: ReactNode;
   codexNotice?: ReactNode;
@@ -417,6 +420,7 @@ export function ConductorAllowance({
   codexLoading: boolean;
 }) {
   const active = useSyncExternalStore(onVisibility, visible, () => false);
+  const grok = useGrokPool(loadGrok, active, nowMs);
   // Keep a single query across consumers. Don't cancel and restart the provider read
   // during a Strict Mode remount. Stop periodic reads on failure until a new visit.
   const query = useQuery({
@@ -494,7 +498,7 @@ export function ConductorAllowance({
   });
   return (
     <ConductorOutlook
-      pools={[...entries.map((pair) => pair.entry), ...groups]}
+      pools={[...entries.map((pair) => pair.entry), ...groups, ...(grok ? [grok] : [])]}
       plan={plan}
       resetOutlook={resetOutlook}
       paceHistory={paceHistory}
@@ -549,6 +553,15 @@ export function ConductorAllowance({
                 </p>
               )}
             </div>
+            {grok && (
+              <div className="mt-3">
+                <Provider
+                  entry={{ ...grok, name: grok.plan ? `Grok Build · ${grok.plan}` : grok.name }}
+                  balance={allowance(grok.rows, nowMs)}
+                  nowMs={nowMs}
+                />
+              </div>
+            )}
           </details>
         </section>
       )}

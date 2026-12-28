@@ -54,6 +54,7 @@ export type Timings = Partial<Record<RouteTiming["route"], RouteTiming>>;
 const routeByName: Record<string, WorkRoute> = {
   Claude: "claude",
   Codex: "codex",
+  "Grok Build": "grok",
   Gemini: "gemini",
   "Other models": "other",
 };
@@ -199,13 +200,17 @@ export function ConductorOutlook({
     lanes.some((l) => l.route === s.route && l.state === "available")
   );
   const headline = primary
-    ? available.length === 4
-      ? "All four allowances have room"
-      : available.length === 3
-        ? "Three allowances have room"
-        : available.length === 2
-          ? available.map((s) => name(s.route)).join(" and ") + " have room"
-          : name(primary) + (primary === "other" ? " have room" : " has room")
+    ? available.length === 5
+      ? "All five allowances have room"
+      : available.length === 4
+        ? services.length === 4
+          ? "All four allowances have room"
+          : "Four allowances have room"
+        : available.length === 3
+          ? "Three allowances have room"
+          : available.length === 2
+            ? available.map((s) => name(s.route)).join(" and ") + " have room"
+            : name(primary) + (primary === "other" ? " have room" : " has room")
     : services.some((s) => s.pending)
       ? "Checking available capacity"
       : services.every((s) => s.shared.length === 0)
