@@ -116,3 +116,126 @@ Before an exercise, independently review the actual local source and verify
 it in an approved read-only rehearsal under both locks. Verify failure cases
 and the deadline on the intended host. A rehearsal supplies no authority
 for a load, client, grade, model request or service change.
+
+## One measured Seaborn exercise
+
+The ordinary command still requires bounded demand. The separate
+[measured policy](paired_monitored.py) is for one offline F1 grader check
+on known inputs. It cannot start a client. A past import reached a peak
+observed disk increase of 28,374,061,056 bytes. Neither that sample nor
+a quiet engine establishes a memory ceiling. The evidence must record
+that the importer and background helpers remain unbounded.
+
+Only the trusted owner can choose this mode. Preparing or reviewing the
+code does not grant execution. Before connecting either end, the owner
+must independently verify all of the following.
+
+- The reviewed revision includes the submission protection fix. The driver
+  uses F1 controls only. Bind the exact commit, evals tree, input digest,
+  single fresh run, owner, engine, pre-load inventory and original two locks.
+  Check the pinned manifest and configuration, including the 19 ordered
+  layer identities. Keep the generated tag out of the initial binding.
+- Use `subject` with the ownership ledger and independent digests for the
+  lock holder and driver relationship, private journal and original container
+  and volume inventories. Recheck them on both readings of every step.
+- Supply a new `Grant` with distinct execution and host references. The
+  trusted `claim(grant, deadline_ns)` must verify both against their issuers,
+  require explicit acceptance of this measured risk, and durably consume
+  the single execution grant for its exact subject before returning true.
+  A new process must refuse a previously consumed grant. Never derive a
+  receipt from a decision to prepare, a supplied digest or the study data.
+- Use `MonitoredObserver` with those same independent identities and
+  `MonitoredParent` on the trusted side. Supply the required independent
+  `paging(deadline_ns)` reader explicitly. There is no host probe by default.
+  Inject `MonitoredGate` with the same nonsecret `grant` through the
+  exercise's supervisor dependency.
+  Both peers derive the ticket independently. The driver checks the exact
+  subject, original expiry, paging counters and margins even when the
+  challenge echo matches. The ticket alone cannot authorize a run.
+
+### Readings and recovery
+
+The independent reader supplies the ordinary fields plus `monitor`.
+Report false for `engine_bounded`, `auxiliary_bounded` and `demand_covered`.
+Keep every other check in effect. The reader retains the complete original
+series, including refused readings and the separate Mac compression and
+Docker footprint observations. Both readings bracket the backup and journal
+checks within the same 30-second challenge. Each read must obtain a new
+monitor point after the read begins and before the read returns. The second
+read starts after the first point. Both peers check both bodies, including
+interval extremes, the frozen start and ages of both points. The observer
+captures the time immediately before and after each reader call. Validation
+time cannot extend either interval. Both read windows must start at or after
+the parent's reported collection start (`observed_ns`). The 30-second limit
+still starts at the original challenge (`requested_ns`). The monitor must
+already be running at that challenge. The response retains both `windows` with
+those times, the reader timestamp and the instantaneous memory and disk
+values. Both peers reject a lifetime minimum above the corresponding reading
+even if all the values exceed today's floor. A low reading remains relevant
+when a later restore raises the floor. The first monitor is in `early` and
+the last is at the top level. Both share the same verified `recheck` or both supply null.
+Use the host monotonic clock for all nanosecond fields. Sample every two
+seconds from a fixed start. Reject
+a gap or age of five seconds, a failed reading, a lost witness or a reset
+of the series. Keep full production, audit, contingency and one grader
+allowance with no resident-memory credit.
+
+The reader records the worst values since the fixed `since_ns` in each
+projection. Both endpoints retain the longest gap (`max_gap_ns`) across the
+two reads and every subsequent challenge. A later report cannot reduce it.
+When a pageout recheck supplies three consecutive readings, that maximum
+must cover both gaps between their actual timestamps, including any delay
+relative to the scheduled times.
+`max_pressure` must be 1 and `max_swapouts` must equal the
+grant baseline. `max_guest_swap` and `max_node_swap` must both be zero.
+`event_changes` counts changes across all production memory event counters
+since the start, including resets, and must be zero. Discontinuity of
+the source, loss of the evidence or an unobserved interval invalidates the
+series even if both later snapshots are healthy.
+
+| Check | Required margin |
+| --- | --- |
+| Guest memory throughout | More than 24,471,801,856 bytes available and zero swap |
+| Disk on both load readings | At least 79,753,908,736 bytes and the tested restore plus 25 GiB plus 28,374,061,056 bytes |
+| Disk throughout | At least 50 GiB and the tested restore plus 25 GiB |
+
+Stronger existing margins still apply. Permit a single transfer within its
+1,800-second limit. Observe it to exit and verify no delayed writes or
+unrelated work before starting the serial checks. Run the reference twice,
+then grade five controls one at a time with the existing 8 GiB limit.
+
+A pageout increase pauses new work. The observer can report a transition
+only after three fresh flat samples over the retained interval and separate
+owner and Local Production receipts bound to the subject and counter change.
+Retain the last three consecutive `samples` in the signed-off interval,
+including each `scheduled_ns` on the two-second grid from `since_ns`,
+the actual `at_ns` within that slot, `pageouts`, `swapouts`, `pressure`
+and `compressions`. A changed counter or pressure reading invalidates
+the triple. The last reading must still be under five seconds old at use.
+On each endpoint inject a trusted `verify_pageouts(grant, review, deadline_ns)`.
+It must match both approvals against independent issuer records for that grant,
+subject, prior and current counters, interval and exact three readings. Verify
+stable responsiveness and service health. Return true only before the supplied
+absolute deadline and leave the review unchanged. Never issue a decision from
+this callback. The receipt identifiers alone convey no authority.
+Do not reset the original counters. Any missing evidence or other deterioration
+stops new work. An active transfer still needs observation through settlement.
+
+The monitor's recovery flag marks the phase only. For each cleanup or
+handback the observer calls the trusted owner’s
+`recover(grant, phase, asset, deadline_ns)` after the inventory checks.
+It must return independent clearance with the exact `subject`, `asset`,
+`phase`, a fresh 64-hex `receipt` and its own monotonic `expires_ns`.
+The driver's `verify_recovery(grant, clearance, deadline_ns)` must match
+that decision against the independent issuer, including a current host
+reservation. Both callbacks must enforce the supplied absolute deadline.
+This allows a separately authorized cleanup after execution expires
+without reviving work. Missing custody or a lost channel requires
+independent manual reconciliation.
+
+Hold both locks. Verify the owned tag, image, layers, zero users and
+quiescence. Retire that tag once
+without force or pruning. Verify three matching original inventories and
+independent post-cleanup health before releasing ownership. If the holder
+is lost, retain the external reservation for independent reconciliation.
+Recovery cannot clear a failed verdict or authorize another grade.

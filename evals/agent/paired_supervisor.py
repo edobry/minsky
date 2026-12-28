@@ -303,6 +303,9 @@ class Gate:
             raise Refused("stale")
         return observation
 
+    def _same_paging(self, paging):
+        return self._paging == paging
+
     def _admit(self, phase, overlap, decision, readings):
         paging = readings["swapouts"], readings["pageouts"]
         if self._paging is None:
@@ -311,7 +314,7 @@ class Gate:
             raise Refused("invalid")
         if decision != "allow":
             raise Refused(decision)
-        if (paging != self._paging or readings["pressure_level"] != 1
+        if (not self._same_paging(paging) or readings["pressure_level"] != 1
                 or readings["guest_swap_bytes"] or not all(readings[key] for key in AUTHORITY_FIELDS)):
             raise Refused("denied")
         guest_cap = (14 if phase in CLIENT_PHASES else 8) * GIB
