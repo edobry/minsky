@@ -86,6 +86,8 @@ export interface CandidateTargetSite extends SiteObligation {
 }
 
 export interface LaterFinding extends InitialFindingCue {
+  /** Actual review citation when the obligation is tracked at a different site. */
+  readonly citedPath?: string;
   readonly blocking: boolean;
   readonly origin: LaterFindingOrigin;
   readonly evidence: EvidenceStatus;
@@ -116,6 +118,9 @@ export interface CandidateMatch extends CandidateTargetSite {
 }
 
 export interface EvaluatedLaterFinding {
+  /** Retrospective comparison of citations, independent of first-head selection or credit. */
+  readonly citedPath: string;
+  readonly sameFileInitialFindingIds: readonly string[];
   readonly findingId: string;
   readonly siteId: string;
   readonly path: string;
@@ -296,6 +301,10 @@ function validateLaterFinding(finding: unknown, fieldPrefix: string): LaterFindi
   }
   return {
     ...base,
+    citedPath:
+      raw.citedPath === undefined
+        ? base.path
+        : normalizePath(raw.citedPath, `${fieldPrefix}.citedPath`),
     blocking: raw.blocking,
     origin: raw.origin as LaterFindingOrigin,
     evidence: raw.evidence as EvidenceStatus,
@@ -517,6 +526,10 @@ function analyzeCase(
     const evaluatedFindings: EvaluatedLaterFinding[] = round.findings.map((finding) => {
       const key = obligationKey(finding);
       const candidateMatch = byObligation.get(key) ?? null;
+      const citedPath = finding.citedPath ?? finding.path;
+      const sameFileInitialFindingIds = initialFindings
+        .filter((cue) => cue.path === citedPath)
+        .map((cue) => cue.findingId);
       const repeated = initialSites.has(finding.siteId) || priorBlockers.has(key);
       const classification = classifyLaterFinding(finding, candidateMatch, repeated);
       allClassifications.push(classification);
@@ -525,6 +538,8 @@ function analyzeCase(
         findingId: finding.findingId,
         siteId: finding.siteId,
         path: finding.path,
+        citedPath,
+        sameFileInitialFindingIds,
         mechanism: finding.mechanism,
         blocking: finding.blocking,
         origin: finding.origin,

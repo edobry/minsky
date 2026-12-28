@@ -258,6 +258,74 @@ describe("analyzeRelatedFindings", () => {
     expect(report.summary.inspectionCost.pathOnlyControlSites).toBe(1);
   });
 
+  test("reports unrelated same-file findings even outside the first-head inventory", () => {
+    const control: LaterFinding = {
+      findingId: "unrelated",
+      siteId: SITE_FEE,
+      path: INVOICE_PATH,
+      mechanism: MECH_TENANT_SCOPE,
+      blocking: true,
+      origin: ORIGIN_INITIAL,
+      evidence: "supported",
+    };
+    for (const firstHeadSites of [[], [TAX_CHECK]]) {
+      const input = makeSyntheticCase({
+        firstHeadSites,
+        laterRounds: [{ roundId: "control", roundNumber: 2, findings: [control] }],
+      });
+
+      const { cases, summary } = analyzeRelatedFindings([input]);
+
+      const finding = cases[0]?.rounds[0]?.findings[0];
+      expect(finding?.sameFileInitialFindingIds).toEqual(["init-1"]);
+      expect(finding?.candidateMatch).toBeNull();
+      expect(finding?.classification).toBe("uncovered");
+      expect(summary.inspectionCost.evaluatedTargetSites).toBe(firstHeadSites.length);
+      expect(summary.potentiallyAvoidableRounds).toBe(0);
+    }
+  });
+
+  test("compares cited files independently of where the original obligation lives", () => {
+    const billing = makeSyntheticCase();
+    const round = billing.laterRounds[0];
+    const target = round?.findings[0];
+    if (!round || !target) throw new Error("Expected a later finding");
+    const findings = [
+      { ...target, citedPath: CREDIT_PATH },
+      {
+        ...target,
+        findingId: "repeat",
+        siteId: SITE_DISCOUNT,
+        citedPath: `./${INVOICE_PATH}`,
+      },
+    ];
+
+    const { cases, summary } = analyzeRelatedFindings([
+      { ...billing, laterRounds: [{ ...round, findings }] },
+    ]);
+
+    const results = cases[0]?.rounds[0]?.findings;
+    expect(results?.[0]?.sameFileInitialFindingIds).toEqual([]);
+    expect(results?.[0]?.classification).toBe("eligible");
+    expect(results?.[1]?.citedPath).toBe(INVOICE_PATH);
+    expect(results?.[1]?.sameFileInitialFindingIds).toEqual(["init-1"]);
+    expect(results?.[1]?.classification).toBe("repeated");
+    expect(summary.potentiallyAvoidableRounds).toBe(0);
+    expect(summary.inspectionCost.strictCheckMatches).toBe(1);
+  });
+
+  test("rejects an empty cited path instead of substituting the original site", () => {
+    const input = makeSyntheticCase();
+    const round = input.laterRounds[0];
+    const target = round?.findings[0];
+    if (!round || !target) throw new Error("Expected a later finding");
+    const changed = { ...round, findings: [{ ...target, citedPath: "" }] };
+
+    expect(() => analyzeRelatedFindings([{ ...input, laterRounds: [changed] }])).toThrow(
+      ReplayRelatedFindingsValidationError
+    );
+  });
+
   test("keeps candidate matching invariant to later validation labels", () => {
     const supportedCase = makeSyntheticCase({ caseId: "label-supported" });
     const unsupportedLaterCase = makeSyntheticCase({
