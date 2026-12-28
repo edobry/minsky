@@ -79,6 +79,29 @@ test("whole-window samples include timing-only evidence without counting an extr
   expect(text).toContain("Reasoning0");
 });
 
+test("intervals show the mix of posted verdicts and keep exact counts accessible", () => {
+  const rows = historyRows(
+    [
+      first,
+      { ...first, id: "p2", pr: 8, verdict: "request_changes" },
+      { ...first, id: "p3", pr: 9, verdict: "comment" },
+      { ...first, id: "p4", pr: 10, verdict: "approve" },
+    ],
+    [],
+    [],
+    from,
+    until
+  );
+  render(<ReviewerTrends data={history(rows)} period="24h" />);
+  const bar = screen.getByRole("button", {
+    name: /4 posted · 2 approved · 1 changes requested · 1 commented/,
+  });
+  for (const label of ["Approved · 2", "Changes requested · 1", "Commented · 1"]) {
+    expect(bar.contains(screen.getByTitle(label))).toBe(true);
+  }
+  expect(screen.getAllByRole("button", { name: /UTC · .* posted/ })).toHaveLength(2);
+});
+
 test("inspect an hourly UTC interval and both endpoints by keyboard", () => {
   render(<ReviewerTrends data={history()} period="24h" />);
   const last = screen.getByRole("button", { name: /01:00.*02:00 UTC.*0 posted/ });
@@ -109,6 +132,21 @@ test("changing to a shorter period with the same end keeps its intervals keyboar
   const last = screen.getByRole("button", { name: /2026-11-30.*2026-12-01.*0 posted/ });
   expect(last.tabIndex).toBe(0);
   expect(screen.getByText(/2026-11-30.*2026-12-01.*0 posted/)).toBeDefined();
+});
+
+test("an empty chart offers keyboard inspection without asking the reader to click missing bars", () => {
+  const selected: (string | undefined)[] = [];
+  render(
+    <ReviewerTrends data={history([])} period="24h" selectInterval={(at) => selected.push(at)} />
+  );
+  expect(screen.queryByText(/Select a bar/)).toBeNull();
+  const last = screen.getByRole("button", { name: /01:00.*02:00 UTC.*0 posted/ });
+  last.focus();
+  fireEvent.keyDown(last, { key: "Home" });
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: /00:00.*01:00 UTC.*0 posted/ })
+  );
+  expect(selected).toEqual([]);
 });
 
 test("an empty partial window reports missing sources and prices separately from zero", () => {

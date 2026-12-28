@@ -501,12 +501,14 @@ function nestedGuides(
 /**
  * Find what applies to `scope` (absolute or workspace-relative entries). Rule
  * files are read only when there is a scope. Returns `null` when the workspace
- * has no rules folder.
+ * has no rules folder. A caller that opts into standalone guides also checks
+ * ancestor directories in that case, unless generated rules might be missing.
  */
 export function findScopedRules(
   sessionDir: string,
   scope: string[],
-  loader: ScopedRuleLoader = defaultScopedRuleLoader
+  loader: ScopedRuleLoader = defaultScopedRuleLoader,
+  options?: { includeStandaloneGuides: boolean }
 ): ScopedRules | null {
   const unread: string[] = [];
   let names: ScopedRuleFile[] | null;
@@ -517,7 +519,16 @@ export function findScopedRules(
     unread.push(`${RULES_DIR}/`);
     names = [];
   }
-  if (names === null) return null;
+  if (names === null) {
+    if (!options?.includeStandaloneGuides) return null;
+    try {
+      if (loader.rulesAreGenerated?.(sessionDir)) return null;
+    } catch {
+      // intentional-swallow: an unreadable policy cannot establish that no rules are needed.
+      return null;
+    }
+    names = [];
+  }
 
   const files = scope
     .map((entry) => toWorkspacePath(sessionDir, entry))

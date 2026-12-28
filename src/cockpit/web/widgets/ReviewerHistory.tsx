@@ -1,178 +1,22 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { useRef, useState } from "react";
+import { focusInReviewer } from "./reviewer-focus";
 import { ErrorState } from "../components/ErrorState";
 import { LoadingState } from "../components/LoadingState";
 import { PaginationBar } from "../components/PaginationBar";
 import { Button } from "../components/ui/button";
+import { HistoryRow, LatestRecord, columns, recordKey } from "./ReviewerHistoryRow";
 import { SearchForm } from "./ReviewerHistoryFilters";
-import { ReviewerPasses } from "./ReviewerPasses";
-import { TrendsPanel, estimate, quantity, seconds } from "./ReviewerTrends";
+import { TrendsPanel, quantity } from "./ReviewerTrends";
 import {
   PAGE_SIZE,
-  joins,
-  reference,
-  outcomes,
   useReviewerHistory,
   type Filters,
   type HistoryRequest,
   type Period,
-  type RecordRow,
 } from "./reviewer-history-query";
 
 const muted = "text-xs text-subtle dark:text-muted-foreground";
 const action = "h-8 px-3 text-xs";
-function recordedTime(at: string | null) {
-  return at ? <time dateTime={at}>{at.replace("T", " ").replace(/Z$/, " UTC")}</time> : null;
-}
-
-function outcomeFields(row: RecordRow) {
-  const verdict = outcomes[row.outcome];
-  return row.source === "timing" && row.join === "matched"
-    ? { Outcome: "Timing only", "Verdict from post outside this period": verdict }
-    : { Outcome: verdict };
-}
-
-function Details({ row, close, id }: { row: RecordRow; close: () => void; id: string }) {
-  const panel = useRef<HTMLElement>(null);
-  useEffect(() => {
-    panel.current?.focus();
-  }, []);
-  const ref = reference(row);
-  const values = {
-    Source: row.source,
-    ...outcomeFields(row),
-    "Record ID": row.id,
-    "Full SHA": row.sha,
-    Iteration: row.iteration,
-    "Source time": recordedTime(row.at),
-    "Timing recorded": recordedTime(row.timingAt),
-    Join: joins[row.join],
-    Branch: row.branch,
-    "Timing provider": row.provider,
-    "Timing model": row.model,
-    Execution: seconds(row.executionMs),
-    Findings: quantity(row.findings),
-    "Estimated USD": estimate(row.estimatedUsd),
-    "Input tokens": quantity(row.inputTokens),
-    "Output tokens": quantity(row.outputTokens),
-    "Cached tokens": quantity(row.cachedTokens),
-    "Reasoning tokens": quantity(row.reasoningTokens),
-  };
-  return (
-    <section
-      id={id}
-      ref={panel}
-      tabIndex={-1}
-      aria-label={`Record for ${ref}`}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") close();
-      }}
-      className="space-y-3 bg-muted/50 p-3 text-xs focus-visible:outline focus-visible:outline-ring"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Link
-          className="font-medium underline underline-offset-2 [overflow-wrap:anywhere]"
-          to={`/changeset/${encodeURIComponent(ref)}`}
-        >
-          Open {ref}
-        </Link>
-        <Button type="button" variant="outline" className={action} onClick={close}>
-          Close record
-        </Button>
-      </div>
-      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {Object.entries(values).map(([term, value]) => (
-          <div key={term} className="min-w-0">
-            <dt className={muted}>{term}</dt>
-            <dd className="font-mono [overflow-wrap:anywhere]">{value ?? "Unknown"}</dd>
-          </div>
-        ))}
-      </dl>
-      <ReviewerPasses passes={row.passes} />
-    </section>
-  );
-}
-
-const columns =
-  "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_1rem] items-center gap-2 px-3 py-2 text-left text-xs md:grid-cols-[1fr_1.6fr_1.25fr_1.35fr_.8fr_.8fr_1rem]";
-type RowProps = { row: RecordRow; expanded: boolean; toggle: () => void };
-
-function HistoryRow({ row, expanded, toggle }: RowProps) {
-  const opener = useRef<HTMLButtonElement>(null);
-  const id = useId();
-  const label = outcomeFields(row).Outcome;
-  const Icon = expanded ? ChevronDown : ChevronRight;
-  const observed = row.passes?.filter((p) => p.calls > 0 && p.outcome !== "skipped") ?? [];
-  const first = observed[0];
-  const more = observed.length - 1;
-  return (
-    <li>
-      <button
-        ref={opener}
-        type="button"
-        aria-expanded={expanded}
-        aria-controls={expanded ? id : undefined}
-        aria-label={`Inspect ${reference(row)}, ${row.source} ${row.id}, ${row.at}, ${label}`}
-        className={`${columns} w-full hover:bg-accent focus-visible:outline focus-visible:outline-ring`}
-        onClick={toggle}
-      >
-        <span className="tabular-nums">
-          {row.at.slice(11, 19)}
-          <span className={`block ${muted}`}>{row.at.slice(0, 10)}</span>
-        </span>
-        <span className="[overflow-wrap:anywhere]">
-          {reference(row)}
-          <span className={`block font-mono ${muted}`}>{row.sha.slice(0, 8)}</span>
-        </span>
-        <span>
-          {label}
-          <span className={`block ${muted}`}>
-            {row.source} · iteration {row.iteration ?? "—"}
-          </span>
-        </span>
-        <span className="[overflow-wrap:anywhere]">
-          {first ? (
-            <>
-              {first.provider ?? "Unknown"} / {first.model ?? "Unknown"}
-              <span className={`block ${muted}`}>
-                {first.mode ?? "unknown lens"} · observed
-                {more > 0 && ` · +${more} ${more === 1 ? "pass" : "passes"}`}
-              </span>
-            </>
-          ) : (
-            <>
-              {row.model ?? "Unknown"}
-              <span className={`block ${muted}`}>{row.provider ?? "Unknown"} · timing</span>
-            </>
-          )}
-        </span>
-        <span>
-          <span className="md:sr-only">Findings </span>
-          {quantity(row.findings)}
-        </span>
-        <span>
-          <span className="md:sr-only">Execution </span>
-          {seconds(row.executionMs)}
-        </span>
-        <Icon
-          aria-hidden="true"
-          className="col-start-3 row-span-3 row-start-1 size-4 md:col-auto md:row-auto"
-        />
-      </button>
-      {expanded && (
-        <Details
-          id={id}
-          row={row}
-          close={() => {
-            toggle();
-            opener.current?.focus();
-          }}
-        />
-      )}
-    </li>
-  );
-}
 
 interface Props {
   project: string | null;
@@ -196,7 +40,20 @@ function HistoryWindow({ project, request }: Props) {
     pinned
   );
   const top = useRef<HTMLHeadingElement>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
   const history = results.data;
+  // The API orders records newest first. A filtered or stale page cannot
+  // identify the most recent record for this period.
+  const latest =
+    page === 1 && !isFiltered && !base.isError && !results.isError ? history?.rows[0] : undefined;
+  function toggle(key: string, trigger: HTMLButtonElement) {
+    opener.current = trigger;
+    setDetail(detail === key ? undefined : key);
+  }
+  function close() {
+    setDetail(undefined);
+    focusInReviewer(opener.current);
+  }
   const total = history?.total ?? 0;
   const unknown = history?.enrichment?.unclassified ?? 0;
   const outside = filters.postedFrom ? (history?.enrichment?.periodUnclassified ?? 0) - unknown : 0;
@@ -244,12 +101,24 @@ function HistoryWindow({ project, request }: Props) {
       />
       <section
         aria-labelledby="reviewer-history"
-        className="space-y-3 rounded-md border bg-card p-3"
+        className="col-span-full min-w-0 space-y-3 rounded-lg border bg-card p-3 sm:p-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 ref={top} className="scroll-mt-4 font-semibold" id="reviewer-history" tabIndex={-1}>
+          <h2
+            ref={top}
+            className="scroll-mt-4 text-base font-semibold"
+            id="reviewer-history"
+            tabIndex={-1}
+          >
             History
           </h2>
+          {latest && (
+            <LatestRecord
+              row={latest}
+              expanded={detail === recordKey(latest)}
+              toggle={(trigger) => toggle(recordKey(latest), trigger)}
+            />
+          )}
           <p className={muted}>Records · {period} · UTC · filters leave trends unchanged</p>
         </div>
         {filters.postedFrom && (
@@ -295,7 +164,7 @@ function HistoryWindow({ project, request }: Props) {
               className={action}
               variant="outline"
               onClick={() => {
-                top.current?.focus();
+                focusInReviewer(top.current, "start");
                 restart();
               }}
             >
@@ -338,7 +207,7 @@ function HistoryWindow({ project, request }: Props) {
                 ) : (
                   <div>
                     <div
-                      className={`${columns} hidden border-b md:grid ${muted}`}
+                      className={`${columns} hidden border-b lg:grid ${muted}`}
                       aria-hidden="true"
                     >
                       <span>Time · UTC</span>
@@ -350,13 +219,14 @@ function HistoryWindow({ project, request }: Props) {
                     </div>
                     <ul className="divide-y">
                       {history.rows.map((row) => {
-                        const key = JSON.stringify([row.repository, row.source, row.id]);
+                        const key = recordKey(row);
                         return (
                           <HistoryRow
                             key={key}
                             row={row}
                             expanded={key === detail}
-                            toggle={() => setDetail(detail === key ? undefined : key)}
+                            toggle={(trigger) => toggle(key, trigger)}
+                            close={close}
                           />
                         );
                       })}
@@ -366,7 +236,7 @@ function HistoryWindow({ project, request }: Props) {
                       pageCount={Math.ceil(total / PAGE_SIZE)}
                       onPage={(target) => {
                         moveTo(target);
-                        top.current?.focus();
+                        focusInReviewer(top.current, "start");
                       }}
                       spacingClassName="pt-2"
                       textClassName={muted}
