@@ -13,6 +13,7 @@ import { SKILLS_HARNESSES, compiledSkillDirs } from "./skills-harnesses";
 const WORKSPACE = "/ws";
 const SOURCE = "---\nname: plan-work\ndescription: Plans work.\n---\n\nBody text.\n";
 const LOCAL_FOLDER_HEADER = "name: local-folder";
+const UPDATED_RENAME_BODY = "Updated body after rename.";
 
 function workspace(): ReturnType<typeof createMockFs> {
   return createMockFs({
@@ -428,7 +429,7 @@ describe("retired Codex skills in a populated checkout", () => {
     const upperSource = `${upperDir}/SKILL.md`;
     const lowerSource = `${lowerDir}/SKILL.md`;
     const skillBody = SOURCE.replace("plan-work", "local-folder");
-    const editedBody = skillBody.replace("Body text.", "Updated body after rename.");
+    const editedBody = skillBody.replace("Body text.", UPDATED_RENAME_BODY);
 
     await ciFs.writeFile(upperSource, skillBody, "utf-8");
     await compileCi();
@@ -449,7 +450,7 @@ describe("retired Codex skills in a populated checkout", () => {
     expect((await compileCi(true)).stale).toBe(true);
     await compileCi();
     expect(await ciFs.readFile(`${outputs}/localfolder/SKILL.md`, "utf-8")).toContain(
-      "Updated body after rename."
+      UPDATED_RENAME_BODY
     );
     expect((await compileCi(true)).stale).toBe(false);
 
@@ -464,10 +465,11 @@ describe("retired Codex skills in a populated checkout", () => {
     expect((await compileCi(true)).stale).toBe(false);
   });
 
-  it("does not delete an active alias when the fs adapter omits inode identity (mt#1908)", async () => {
+  it("preserves, refreshes, and retires a case alias even when inode identity is absent and archive unlink is denied (mt#1908)", async () => {
     const { fakeFs } = await populated();
-    // Predicate-only lstat (no dev/ino) AND archive migration blocked so the old-cased
-    // recovery snapshot stays a retirement candidate during both --check and compile.
+    // Predicate-only lstat (no dev/ino) AND archive unlink denied: snapshot refresh
+    // must succeed in place without unlinking, active alias must never be deleted,
+    // and removing the edited source must still retire the output.
     const {
       fs: ciFs,
       unlinkCi,
@@ -484,6 +486,7 @@ describe("retired Codex skills in a populated checkout", () => {
     const upperSource = `${upperDir}/SKILL.md`;
     const lowerSource = `${lowerDir}/SKILL.md`;
     const skillBody = SOURCE.replace("plan-work", "local-folder");
+    const editedBody = skillBody.replace("Body text.", UPDATED_RENAME_BODY);
 
     await ciFs.writeFile(upperSource, skillBody, "utf-8");
     await compileCi();
@@ -494,9 +497,25 @@ describe("retired Codex skills in a populated checkout", () => {
 
     expect((await compileCi(true)).stale).toBe(false);
     await compileCi();
+    expect(await ciFs.readFile(`${outputs}/localfolder/SKILL.md`, "utf-8")).toContain(
+      LOCAL_FOLDER_HEADER
+    );
 
-    const activeContent = await ciFs.readFile(`${outputs}/localfolder/SKILL.md`, "utf-8");
-    expect(activeContent).toContain(LOCAL_FOLDER_HEADER);
+    // Edit after rename while archive unlink is denied: snapshot must still refresh in place.
+    await ciFs.writeFile(lowerSource, editedBody, "utf-8");
+    expect((await compileCi(true)).stale).toBe(true);
+    await compileCi();
+    expect(await ciFs.readFile(`${outputs}/localfolder/SKILL.md`, "utf-8")).toContain(
+      UPDATED_RENAME_BODY
+    );
+    expect((await compileCi(true)).stale).toBe(false);
+
+    // Remove the edited source: --check must flag the leftover and compile must retire it.
+    await unlinkCi(lowerSource);
+    removeEmptyDir(lowerDir);
+    expect((await compileCi(true)).stale).toBe(true);
+    await compileCi();
+    await expect(ciFs.readFile(`${outputs}/localfolder/SKILL.md`, "utf-8")).rejects.toThrow();
     expect((await compileCi(true)).stale).toBe(false);
   });
 

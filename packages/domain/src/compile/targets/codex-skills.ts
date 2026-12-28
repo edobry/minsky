@@ -118,8 +118,9 @@ async function saveSnapshot(
       // On case-insensitive filesystems, a case-only source folder rename
       // (`LocalFolder` -> `localfolder`) makes `copy` resolve to the old-cased
       // archive file (`LocalFolder.md`) whose checksum is bound to the old
-      // spelling. Validate against that actual archive entry before refreshing
-      // or migrating the recovery copy so later edits and removals stay tracked.
+      // spelling. Validate and refresh that entry in place under its existing
+      // spelling (never unlinking first) so a failed write or denied archive
+      // unlink cannot lose the recovery copy.
       const aliasFile = findCaseInsensitiveArchiveAlias(archiveFiles, filename);
       if (!aliasFile) return;
       const aliasPath = join(archive, aliasFile);
@@ -130,16 +131,9 @@ async function saveSnapshot(
       if (prevKey !== undefined && aliasKey !== undefined && prevKey !== aliasKey) return;
       const aliasName = basename(aliasFile, ".md");
       if (saved !== snapshot(aliasName, body)) return;
-      if (fs.unlink) {
-        await fs.unlink(aliasPath);
-        await fs.writeFile(copy, next, "utf-8");
-        archiveFiles.delete(aliasFile);
-        archiveFiles.add(filename);
-      } else {
-        const aliasNext = snapshot(aliasName, content);
-        if (saved !== aliasNext) {
-          await fs.writeFile(aliasPath, aliasNext, "utf-8");
-        }
+      const aliasNext = snapshot(aliasName, content);
+      if (saved !== aliasNext) {
+        await fs.writeFile(aliasPath, aliasNext, "utf-8");
       }
       return;
     }
