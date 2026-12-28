@@ -2,10 +2,10 @@ import "reflect-metadata";
 import { z } from "zod";
 import { observeRestrictedWorker, textDigest } from "@minsky/domain/session/worker-receipt";
 import { buildAgyInput } from "../../src/adapters/shared/commands/session/worker-handoff";
-import { openGeminiHookObserver } from "./gemini-hook-observer";
+import { observationFailure, openGeminiHookObserver } from "./gemini-hook-observer";
 
 type Packet = Parameters<typeof buildAgyInput>[0];
-type Profile = ReturnType<typeof openGeminiHookObserver>;
+type Profile = Omit<ReturnType<typeof openGeminiHookObserver>, "observedVersion">;
 
 interface Request {
   preparationId: string;
@@ -141,7 +141,7 @@ function inspect(stdout: string, request: Request) {
 }
 
 /** Parent-only entry. No command on import, receipt replay, model lookup or automatic retry. */
-export function checkRestrictedGemini(
+export async function checkRestrictedGemini(
   input: Packet,
   cwd: string,
   authorize: Authorize,
@@ -149,10 +149,22 @@ export function checkRestrictedGemini(
 ) {
   let profile: Profile;
   let packet: Packet;
-  return observeRestrictedWorker({
+  let failure: ReturnType<typeof observationFailure> | undefined;
+  // Only the observer can supply a discovery failure. No packet, launch or answer
+  // error may impersonate a host observation. Keep the first failure during cleanup.
+  function observe<T>(operation: () => T): T {
+    try {
+      return operation();
+    } catch (error) {
+      failure ??= observationFailure(error);
+      throw error;
+    }
+  }
+  const check = () => observe(() => profile.check());
+  const result = await observeRestrictedWorker({
     open() {
-      profile = host.open(cwd);
-      return profile;
+      profile = observe(() => host.open(cwd));
+      return { check, close: () => observe(() => profile.close()) };
     },
     readPreparation() {
       packet = structuredClone(input);
@@ -190,11 +202,11 @@ export function checkRestrictedGemini(
       )
         throw new Error("Missing authorization for this restricted attempt.");
 
-      profile.check();
+      check();
       const result = await host.launch(profile, args, grant.timeoutMs);
       requireMatch(result.code === 0);
       const { launchId, answer } = inspect(result.stdout, request);
-      profile.check();
+      check();
       const binding = { ...attempt, launchId };
       return {
         launchId,
@@ -230,4 +242,6 @@ export function checkRestrictedGemini(
       };
     },
   });
+  if (result.state === "rejected" && failure) return { ...result, observationFailure: failure };
+  return result;
 }

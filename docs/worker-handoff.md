@@ -158,6 +158,31 @@ A short-lived change can invalidate the run even when the final listing looks
 unchanged. An unrelated entry changing in a monitored directory can also disqualify
 the run. No file names or contents from those events are retained.
 
+The [CLI settings reference](https://antigravity.google/docs/settings/?tab=cli)
+describes one saved file, `~/.gemini/antigravity-cli/settings.json`. The parent
+rebuilds the exact command. It pins the model, plan mode and sandbox and supplies
+an inline `--settings` object for disabled credits and denied tools. Those values
+override individual preferences for that invocation. Other saved keys still matter.
+The fixed environment allows no alternate home or configuration selector.
+
+The observer watches the existing parents of that file and opens the file before
+parsing it. It accepts a missing file or a small set of display preferences, model
+defaults and compatible restrictions. It rejects additional selectors and saved
+permission lists. A link, unreadable file, malformed JSON or a change through exit
+invalidates the observation. Even the CLI rewriting its own settings at startup
+can do that. The [settings schema](https://antigravity.google/schemas/v1/settings.json)
+places hooks in separate files. The observer checks those files and installed
+plugins independently of the saved settings. A clean `--version` check only
+establishes discovery for that check. Each approved attempt needs its own observation.
+
+When the observer prevents acceptance, the parent can report the optional
+`observationFailure` on a rejected result. The only categories are
+`settings-shape`, `settings-unreadable`, `source-identity`, `hook-source`,
+`plugin-source`, `monitor-event` and `unclassified`. A monitor event indicates a
+change in a watched object. It cannot tell you whether a hook ran. A category
+does not authorize a repeat. Leave older refusals with their original evidence.
+Never include settings, source paths or an exception in a supervisor report.
+
 Only the executable itself treats attribute events separately. On this Mac, executing
 the binary sent an attribute event even for `--version`. Its pinned device, inode,
 owner, mode, link count, size and timestamps must stay the same. Every hook-source

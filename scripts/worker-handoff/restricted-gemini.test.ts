@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { selectWorker } from "@minsky/domain/session/worker-preparation";
 import { preparedWorker } from "../../src/adapters/shared/commands/session/worker-handoff";
+import { openChangeMonitor } from "./macos-vnode-watch";
 import { checkRestrictedGemini, type ReviewHost } from "./restricted-gemini";
 
 const model = "gemini-4-neon-medium";
@@ -181,4 +182,40 @@ test("the parent can import the verifier without the test runner's preload", () 
     }
   );
   expect(child.exitCode).toBe(0);
+});
+
+// This requires OS notifications across a scripted run. An in-memory filesystem
+// cannot establish that Darwin actually delivers a vnode event to the verifier.
+test("private offline run withholds restored hook and in-place settings changes", () => {
+  if (process.platform !== "darwin" || process.arch !== "arm64") {
+    expect(openChangeMonitor).toThrow(/Unsupported hook monitor host/);
+    return;
+  }
+  const command = [process.execPath, "--no-env-file", "./gemini-observer-fixture.ts"];
+  const child = Bun.spawnSync(command, {
+    cwd: import.meta.dir,
+    env: {},
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 10_000,
+  });
+  expect(child.stderr.toString()).toBe("");
+  expect(child.exitCode).toBe(0);
+  expect(JSON.parse(child.stdout.toString())).toEqual({
+    clean: "accepted",
+    transient: "rejected",
+    settings: "rejected",
+  });
+});
+
+test("a failed observer contributes only a verified category to the parent", async () => {
+  const refused = await fixture("discovery").invoke();
+  expect(refused).toMatchObject({
+    state: "rejected",
+    mayRetry: false,
+    observationFailure: "unclassified",
+  });
+  expect(JSON.stringify(refused)).not.toContain("No observation");
+  expect(await fixture("grant").invoke()).not.toHaveProperty("observationFailure");
 });

@@ -11,8 +11,13 @@ import {
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { inspectHookSources, type DiscoverySource } from "./gemini-hook-sources";
-import { openChangeMonitor } from "./macos-vnode-watch";
+import {
+  discoveryReason,
+  HookDiscoveryRefused,
+  inspectHookSources,
+  type DiscoverySource,
+} from "./gemini-hook-sources";
+import { HookSourceChanged, openChangeMonitor } from "./macos-vnode-watch";
 
 // This profile is intentionally narrow. Another distribution needs its own discovery check.
 const VERSION = "1.6.4";
@@ -41,7 +46,7 @@ function pathInfo(path: string) {
 }
 
 /** Pin every existing component, including the parent of each absent optional file. */
-function observeFiles() {
+export function observeFiles() {
   const monitor = openChangeMonitor();
   const pinned = new Map<string, { fd: number; stamp: string }>();
   let closed = false;
@@ -74,7 +79,9 @@ function observeFiles() {
     requireKnown(entry !== undefined);
     const stat = fstatSync(entry.fd, { bigint: true });
     requireKnown(stat.isFile() && stat.size <= BigInt(MAX_MANIFEST));
-    return readFileSync(entry.fd, "utf8");
+    // Refuse malformed source bytes. A replacement character could change a selector.
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    return decoder.decode(readFileSync(entry.fd));
   }
 
   return {
@@ -84,6 +91,9 @@ function observeFiles() {
     manifest: (path: string): unknown => JSON.parse(read(path)),
     check() {
       requireKnown(!closed);
+      // Check the kernel first so a timestamp mismatch cannot mask a queued event.
+      // Check it again below to cover changes during the descriptor and path comparisons.
+      monitor.check();
       for (const [path, { fd, stamp }] of pinned) {
         requireKnown(snapshot(fstatSync(fd, { bigint: true })) === stamp);
         requireKnown(snapshot(lstatSync(path, { bigint: true })) === stamp);
@@ -135,6 +145,10 @@ function executable(files: ReturnType<typeof observeFiles>) {
   return wrapper;
 }
 
+export function observationFailure(error: unknown) {
+  return error instanceof HookSourceChanged ? ("monitor-event" as const) : discoveryReason(error);
+}
+
 export function openGeminiHookObserver(cwd: string) {
   const files = observeFiles();
   let stage = "home";
@@ -162,14 +176,14 @@ export function openGeminiHookObserver(cwd: string) {
       stderr: "pipe",
       timeout: VERSION_TIMEOUT,
     });
+    const observedVersion = version.stdout.toString().trim();
     requireKnown(
-      version.exitCode === 0 &&
-        version.stderr.length === 0 &&
-        version.stdout.toString().trim() === VERSION
+      version.exitCode === 0 && version.stderr.length === 0 && observedVersion === VERSION
     );
     stage = "stability";
     files.check();
     return {
+      observedVersion,
       command,
       cwd,
       env,
@@ -179,8 +193,10 @@ export function openGeminiHookObserver(cwd: string) {
       },
       close: files.close,
     };
-  } catch {
+  } catch (error) {
     files.close();
+    if (error instanceof HookSourceChanged) throw new HookSourceChanged("Hook source changed.");
+    if (stage === "discovery") throw new HookDiscoveryRefused(discoveryReason(error));
     throw new Error(`Cannot establish Gemini hook coverage at ${stage}.`);
   }
 }

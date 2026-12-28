@@ -26,8 +26,74 @@ const nativeManifest = z
   })
   .strict();
 
-function requireSource(condition: boolean): void {
-  if (!condition) throw new Error("Restricted review has an unsupported hook source.");
+const refusal = z.enum([
+  "settings-shape",
+  "settings-unreadable",
+  "source-identity",
+  "hook-source",
+  "plugin-source",
+  "unclassified",
+]);
+
+type SourceRefusal = z.infer<typeof refusal>;
+
+export class HookDiscoveryRefused extends Error {
+  constructor(readonly category: SourceRefusal) {
+    super("Restricted review has an unsupported hook source.");
+  }
+}
+
+/** Never project a path, original exception, unknown selector or injected category. */
+export function discoveryReason(error: unknown): SourceRefusal {
+  if (!(error instanceof HookDiscoveryRefused)) return "unclassified";
+  const result = refusal.safeParse(error.category);
+  return result.success ? result.data : "unclassified";
+}
+
+function requireSource(condition: boolean, reason: SourceRefusal = "source-identity"): void {
+  if (!condition) throw new HookDiscoveryRefused(reason);
+}
+
+// The CLI overlays the generated --settings object on saved preferences. Unknown keys,
+// access lists, external providers and customization selectors have no proof of isolation.
+// Allow only this narrow set of display preferences and compatible explicit defaults.
+const savedSettings = z
+  .object({
+    $schema: z.literal("https://antigravity.google/schemas/v1/settings.json").optional(),
+    agentMode: z.literal("plan").optional(),
+    allowNonWorkspaceAccess: z.literal(false).optional(),
+    disableSlashCommands: z.literal(true).optional(),
+    enableTerminalSandbox: z.literal(true).optional(),
+    model: z
+      .string()
+      .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
+      .optional(),
+    modelProvider: z.literal("").optional(),
+    showThinking: z.boolean().optional(),
+    usageIndicators: z.array(z.enum(["context", "quota", "reset"])).optional(),
+    useG1Credits: z.literal(false).optional(),
+    verbosity: z.enum(["low", "medium", "high"]).optional(),
+  })
+  .strict();
+
+function inspectSettings(personal: string, source: DiscoverySource): void {
+  // The already pinned .gemini directory covers a missing profile. The profile covers
+  // creation or atomic replacement, and the file descriptor covers in-place writes.
+  const profile = join(personal, "antigravity-cli");
+  const directory = source.guard(profile);
+  if (directory === "absent") return;
+  requireSource(directory === "directory");
+  const path = join(profile, "settings.json");
+  const kind = source.guard(path);
+  if (kind === "absent") return;
+  requireSource(kind === "file");
+  let settings: unknown;
+  try {
+    settings = source.manifest(path);
+  } catch {
+    throw new HookDiscoveryRefused("settings-unreadable");
+  }
+  requireSource(savedSettings.safeParse(settings).success, "settings-shape");
 }
 
 function ancestors(path: string): string[] {
@@ -49,7 +115,10 @@ function inspectFolder(root: string, source: DiscoverySource): void {
   if (kind === "absent") return;
   requireSource(kind === "directory");
   for (const leaf of ["hooks.json", "plugins.json"]) {
-    requireSource(source.guard(join(root, leaf)) === "absent");
+    requireSource(
+      source.guard(join(root, leaf)) === "absent",
+      leaf === "hooks.json" ? "hook-source" : "plugin-source"
+    );
   }
   const plugins = join(root, "plugins");
   const state = source.guard(plugins);
@@ -70,11 +139,14 @@ function inspectFolder(root: string, source: DiscoverySource): void {
       ".gemini-plugin",
       "plugins.json",
     ]) {
-      requireSource(source.guard(join(folder, leaf)) === "absent");
+      requireSource(
+        source.guard(join(folder, leaf)) === "absent",
+        leaf === "hooks" || leaf === "hooks.json" ? "hook-source" : "plugin-source"
+      );
     }
     const path = join(folder, "plugin.json");
-    requireSource(source.guard(path) === "file");
-    requireSource(nativeManifest.safeParse(source.manifest(path)).success);
+    requireSource(source.guard(path) === "file", "plugin-source");
+    requireSource(nativeManifest.safeParse(source.manifest(path)).success, "plugin-source");
   }
 }
 
@@ -102,5 +174,6 @@ export function inspectHookSources(
   for (const file of ["AGENTS.md", "GEMINI.md"]) {
     requireSource(source.guard(join(personal, file)) === "absent");
   }
+  inspectSettings(personal, source);
   inspectFolder(join(personal, "config"), source);
 }

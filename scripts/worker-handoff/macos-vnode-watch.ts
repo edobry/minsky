@@ -10,6 +10,9 @@ const CHANGE = 0x007f; // DELETE, WRITE, EXTEND, ATTRIB, LINK, RENAME, REVOKE
 const ATTRIBUTE = 0x0008;
 const { i32, u32, ptr: pointer } = FFIType;
 
+/** A positive kernel event, distinct from a failed observation or a metadata mismatch. */
+export class HookSourceChanged extends Error {}
+
 export function openChangeMonitor() {
   if (process.platform !== "darwin" || process.arch !== "arm64") {
     throw new Error("Unsupported hook monitor host.");
@@ -46,7 +49,8 @@ export function openChangeMonitor() {
       0,
       ptr(immediate)
     );
-    if (count !== 0) throw new Error("Hook observation changed or was interrupted.");
+    if (count > 0) throw new HookSourceChanged("Hook observation changed.");
+    if (count !== 0) throw new Error("Hook observation was interrupted.");
     dirty = false;
   }
 

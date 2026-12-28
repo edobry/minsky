@@ -118,3 +118,103 @@ test("the launcher must name the observed executable literally and forward every
     expect(() => verifyGeminiWrapper(changed, binary)).toThrow(/unverified/i);
   }
 });
+
+const cli = `${home}/.gemini/antigravity-cli`;
+const settings = `${cli}/settings.json`;
+
+test("the saved CLI settings and their nearest existing parent are pinned before parsing", () => {
+  const { source, put, watched, scan } = fixture();
+  scan();
+  expect(watched.has(`${home}/.gemini`)).toBe(true);
+  put(cli);
+  scan();
+  expect(watched.has(cli)).toBe(true);
+  put(settings, "file");
+  let reads = 0;
+  source.manifest = (path) => {
+    if (path !== settings) return headers;
+    expect(watched.has(settings)).toBe(true);
+    reads++;
+    return { useG1Credits: false, showThinking: false };
+  };
+  scan();
+  expect(reads).toBe(1);
+});
+
+test("inline overrides do not authorize other discovery or access selectors", () => {
+  for (const saved of [
+    null,
+    [],
+    { hooks: {} },
+    { plugins: [] },
+    { pluginRoot: "/unobserved" },
+    { permissions: { allow: ["command(*)"] } },
+    { useG1Credits: true },
+    { showThinking: "false" },
+    { settings: { root: "/unobserved" } },
+    { modelProvider: "unapproved" },
+  ]) {
+    const { source, put, scan } = fixture();
+    put(settings, "file");
+    source.manifest = (path) => (path === settings ? saved : headers);
+    expect(scan).toThrow(/unsupported hook source/);
+  }
+});
+
+test("unreadable or indirect settings cannot establish a clean observation", () => {
+  for (const [path, kind] of [
+    [cli, "link"],
+    [cli, "file"],
+    [settings, "link"],
+    [settings, "directory"],
+  ] as const) {
+    const { put, scan } = fixture();
+    put(path, kind);
+    expect(scan).toThrow();
+  }
+  const { source, put, scan } = fixture();
+  put(settings, "file");
+  source.manifest = (path) => {
+    if (path === settings) throw new Error("Fixture read failed");
+    return headers;
+  };
+  expect(scan).toThrow();
+});
+
+test("the operator can distinguish refused sources without exposing settings or paths", () => {
+  function expectRefusal(scan: () => void, category: string) {
+    let failure: unknown;
+    try {
+      scan();
+    } catch (error) {
+      // intentional-swallow: assert only the public error category and redaction below.
+      failure = error;
+    }
+    expect(failure).toMatchObject({ category });
+    const visible = `${String(failure)} ${JSON.stringify(failure)}`;
+    for (const secret of [home, config, "fixture-private"]) expect(visible).not.toContain(secret);
+  }
+  const shape = fixture();
+  shape.put(settings, "file");
+  shape.source.manifest = () => ({ unknown: "fixture-private" });
+  expectRefusal(shape.scan, "settings-shape");
+
+  const unreadable = fixture();
+  unreadable.put(settings, "file");
+  unreadable.source.manifest = () => {
+    throw new Error("fixture-private");
+  };
+  expectRefusal(unreadable.scan, "settings-unreadable");
+
+  const identity = fixture();
+  identity.put(cli, "link");
+  expectRefusal(identity.scan, "source-identity");
+
+  const hook = fixture();
+  hook.put(`${config}/hooks.json`, "file");
+  expectRefusal(hook.scan, "hook-source");
+
+  const indirect = fixture();
+  indirect.put(`${plugin}/.gemini-plugin`);
+  expectRefusal(indirect.scan, "plugin-source");
+});
