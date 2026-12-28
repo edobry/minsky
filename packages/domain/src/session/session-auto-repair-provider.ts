@@ -226,7 +226,8 @@ export function createSessionProviderWithAutoRepair(
 }
 
 /**
- * Adapt a session provider for read-only exact-ID workspace inspection.
+ * Resolve the provider only when inspecting a workspace directory. Returning
+ * null for an unavailable provider also prevents a fallback to service creation.
  *
  * When given a `SessionAutoRepairProvider`, delegates `getSession` to
  * `getExactSessionWithoutRepair` so inspection never triggers repair,
@@ -235,7 +236,7 @@ export function createSessionProviderWithAutoRepair(
  * match. Rejects list and write methods so inspection cannot mutate or scan.
  */
 export function createExactSessionLookupProvider(
-  provider: SessionProviderInterface
+  getProvider: () => SessionProviderInterface | undefined
 ): SessionProviderInterface {
   const rejectUnsupported = (operation: string): never => {
     throw new Error(`Read-only exact session lookup provider does not support ${operation}()`);
@@ -243,6 +244,8 @@ export function createExactSessionLookupProvider(
 
   return {
     getSession: async (session: string): Promise<SessionRecord | null> => {
+      const provider = getProvider();
+      if (!provider) return null;
       if (provider instanceof SessionAutoRepairProvider) {
         return provider.getExactSessionWithoutRepair(session);
       }

@@ -7,17 +7,9 @@
  */
 
 import { z } from "zod";
-import {
-  sharedCommandRegistry,
-  CommandCategory,
-  defineCommand,
-  type CommandExecutionContext,
-} from "../../command-registry";
+import { sharedCommandRegistry, CommandCategory, defineCommand } from "../../command-registry";
 import { getWorkspaceInfo } from "@minsky/domain/workspace/info";
-import type { SessionProviderInterface } from "@minsky/domain/session/index";
 import { createExactSessionLookupProvider } from "@minsky/domain/session/session-auto-repair-provider";
-import { log } from "@minsky/shared/logger";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const workspaceInfoParams = {
   cwd: {
@@ -29,24 +21,6 @@ const workspaceInfoParams = {
   },
 };
 
-function resolveSessionProvider(
-  context?: CommandExecutionContext
-): SessionProviderInterface | undefined {
-  const container = context?.container;
-  if (!container?.has("sessionProvider")) {
-    return undefined;
-  }
-
-  try {
-    return createExactSessionLookupProvider(container.get("sessionProvider"));
-  } catch (err) {
-    log.debug("workspace.info: sessionProvider unavailable from execution context", {
-      error: getLoggableErrorSummary(err),
-    });
-    return undefined;
-  }
-}
-
 const workspaceInfoCommand = defineCommand({
   id: "workspace.info",
   category: CommandCategory.WORKSPACE,
@@ -57,11 +31,12 @@ const workspaceInfoCommand = defineCommand({
   parameters: workspaceInfoParams,
   requiresSetup: false,
   execute: async (params, context) => {
-    const sessionProvider = resolveSessionProvider(context);
-    const info = await getWorkspaceInfo(
-      params.cwd,
-      sessionProvider ? { sessionProvider } : undefined
+    // Always inject the read-only adapter. Without it the domain helper tries
+    // to construct a provider when a workspace directory has no ready service.
+    const sessionProvider = createExactSessionLookupProvider(() =>
+      context?.container?.getResolved?.("sessionProvider")
     );
+    const info = await getWorkspaceInfo(params.cwd, { sessionProvider });
     return { success: true, ...info };
   },
 });

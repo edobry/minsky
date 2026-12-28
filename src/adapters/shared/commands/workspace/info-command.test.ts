@@ -17,7 +17,10 @@ import type { WorkspaceInfoDeps } from "@minsky/domain/workspace/info";
 import type { SessionProviderInterface, SessionRecord } from "@minsky/domain/session/index";
 import { SessionAutoRepairProvider } from "@minsky/domain/session/session-auto-repair-provider";
 import type { AppContainerInterface, ServiceKey } from "@minsky/domain/composition/types";
-import { makeDeferredFailurePlaceholder } from "@minsky/domain/composition/container";
+import {
+  makeDeferredFailurePlaceholder,
+  TsyringeContainer,
+} from "@minsky/domain/composition/container";
 import { sharedCommandRegistry } from "../../command-registry";
 import { registerWorkspaceCommands } from "./info-command";
 
@@ -383,6 +386,7 @@ function makeFakeContainer(options?: {
   container: AppContainerInterface;
   initializeSpy: ReturnType<typeof mock>;
   getSpy: ReturnType<typeof mock>;
+  resolvedSpy: ReturnType<typeof mock>;
 } {
   const initializeSpy = mock(async () => {});
   const getSpy = mock((key: ServiceKey) => {
@@ -394,6 +398,11 @@ function makeFakeContainer(options?: {
   });
   const hasProvider = options?.hasSessionProvider ?? options?.sessionProvider !== undefined;
 
+  const resolvedSpy = mock((key: ServiceKey) => {
+    if (key !== "sessionProvider" || !hasProvider) return undefined;
+    if (options?.throwOnGet) throw options.throwOnGet;
+    return options?.sessionProvider;
+  });
   const container: AppContainerInterface = {
     register() {
       return this;
@@ -402,12 +411,13 @@ function makeFakeContainer(options?: {
       return this;
     },
     get: getSpy as AppContainerInterface["get"],
+    getResolved: resolvedSpy as AppContainerInterface["getResolved"],
     has: (key: ServiceKey) => key === "sessionProvider" && hasProvider,
     initialize: initializeSpy,
     close: async () => {},
   };
 
-  return { container, initializeSpy, getSpy };
+  return { container, initializeSpy, getSpy, resolvedSpy };
 }
 
 describe("registered workspace.info taskId resolution (mt#6855)", () => {
@@ -467,6 +477,88 @@ describe("registered workspace.info taskId resolution (mt#6855)", () => {
 
     expect(initializeSpy).toHaveBeenCalledTimes(0);
     expect(guarded.unexpectedCalls).toEqual([]);
+  });
+
+  it("uses only resolved values and only for a workspace directory", async () => {
+    const guarded = makeGuardedBaseProvider([makeSyntheticRecord("task17", { taskId: "17" })]);
+    const { container, getSpy, resolvedSpy } = makeFakeContainer({ sessionProvider: guarded.base });
+    const cmd = getRegisteredCommand();
+    const context = { interface: "cli" as const, container };
+    await cmd.execute({ cwd: "/mock/plain" }, context);
+    expect(resolvedSpy).not.toHaveBeenCalled();
+    expect(getSpy).not.toHaveBeenCalled();
+
+    const cwd = `${SYNTHETIC_SESSIONS_ROOT}/task17`;
+    const found = await cmd.execute({ cwd }, context);
+    expect(found).toMatchObject({ sessionId: "task17", taskId: "mt#17" });
+    expect(resolvedSpy).toHaveBeenCalledTimes(1);
+    expect(getSpy).not.toHaveBeenCalled();
+
+    // A container without a safe read capability must not use retrying get().
+    const legacy = { ...container, getResolved: undefined };
+    const unavailable = await cmd.execute({ cwd }, { interface: "mcp", container: legacy });
+    expect(unavailable).toMatchObject({ success: true, sessionId: "task17" });
+    expect(unavailable).not.toHaveProperty("taskId");
+    expect(getSpy).not.toHaveBeenCalled();
+    expect(guarded.getSessionCalls).toEqual(["task17"]);
+  });
+
+  it("reads an initialized provider in the real container through both adapters", async () => {
+    const guarded = makeGuardedBaseProvider([makeSyntheticRecord("task18", { taskId: "18" })]);
+    const factory = mock(() => new SessionAutoRepairProvider(guarded.base, () => false));
+    const container = new TsyringeContainer();
+    const cmd = getRegisteredCommand();
+    container.register("sessionProvider", factory);
+    try {
+      await container.initialize();
+      for (const caller of ["cli", "mcp"] as const) {
+        const result = await cmd.execute(
+          { cwd: `${SYNTHETIC_SESSIONS_ROOT}/task18/src` },
+          { interface: caller, format: "json", container }
+        );
+        expect(result).toMatchObject({ success: true, sessionId: "task18", taskId: "mt#18" });
+      }
+      expect(factory).toHaveBeenCalledTimes(1);
+      expect(guarded.getSessionCalls).toEqual(["task18", "task18"]);
+      expect(guarded.unexpectedCalls).toEqual([]);
+    } finally {
+      await container.close();
+    }
+  });
+
+  it("leaves deferred factories alone for plain directories and missing workspace rows", async () => {
+    const cmd = getRegisteredCommand();
+    const callsAfterInspection: number[] = [];
+    for (const [caller, cwd] of [
+      ["cli", "/mock/plain"],
+      ["mcp", `${SYNTHETIC_SESSIONS_ROOT}/task1234`],
+    ] as const) {
+      const container = new TsyringeContainer();
+      const factory = mock(() => {
+        throw Object.assign(new Error("synthetic provider unavailable"), { bootDeferrable: true });
+      });
+      container.register("sessionProvider", factory);
+      try {
+        await container.initialize();
+        expect(container.has("sessionProvider")).toBe(true);
+        expect(factory).toHaveBeenCalledTimes(1);
+
+        const result = (await cmd.execute(
+          { cwd },
+          { interface: caller, format: "json", container }
+        )) as Record<string, unknown>;
+        expect(result.success).toBe(true);
+        expect("taskId" in result).toBe(false);
+        callsAfterInspection.push(factory.mock.calls.length);
+
+        // Ordinary service access must still trigger recovery on the same container.
+        container.get("sessionProvider");
+        expect(factory).toHaveBeenCalledTimes(2);
+      } finally {
+        await container.close();
+      }
+    }
+    expect(callsAfterInspection).toEqual([1, 1]);
   });
 
   it("omits taskId key for taskless rows, missing rows, and unavailable dependencies without initializing services", async () => {
@@ -582,7 +674,8 @@ describe("registered workspace.info taskId resolution (mt#6855)", () => {
     const missingUuid = "55555555-5555-4555-8555-555555555555";
     const missingLegacy = "task1234";
     const guarded = makeGuardedBaseProvider([]);
-    const wrapper = new SessionAutoRepairProvider(guarded.base, () => false);
+    const isManaged = mock(() => false);
+    const wrapper = new SessionAutoRepairProvider(guarded.base, isManaged);
     const { container } = makeFakeContainer({ sessionProvider: wrapper });
     const cmd = getRegisteredCommand();
 
@@ -592,6 +685,8 @@ describe("registered workspace.info taskId resolution (mt#6855)", () => {
     )) as Record<string, unknown>;
     expect(legacyRes.sessionId).toBe(missingLegacy);
     expect("taskId" in legacyRes).toBe(false);
+    // Legacy reconstruction can start and stop before any repository write.
+    expect(isManaged).not.toHaveBeenCalled();
 
     const uuidRes = (await cmd.execute(
       { cwd: `${SYNTHETIC_SESSIONS_ROOT}/${missingUuid}` },
@@ -602,10 +697,12 @@ describe("registered workspace.info taskId resolution (mt#6855)", () => {
 
     expect(guarded.unexpectedCalls).toEqual([]);
     expect(guarded.listSessionCalls).toBe(0);
+    expect(isManaged).not.toHaveBeenCalled();
 
     // Ordinary wrapper callers still attempt normal UUID repair (proves inspection did not pollute repair bookkeeping)
     await wrapper.getSession(missingUuid);
     expect(guarded.listSessionCalls).toBe(1);
+    expect(isManaged).toHaveBeenCalledTimes(1);
   });
 
   it("preserves ordinary wrapper alias resolution and managed-path protection", async () => {
