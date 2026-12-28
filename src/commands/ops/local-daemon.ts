@@ -44,6 +44,7 @@ import {
   type OpsLoopHostOptions,
 } from "./loop-host";
 import { createIntervalSweeper } from "../../cockpit/sweepers";
+import { bindHealth, podProbes, type ServeHealth } from "./pod-probes";
 import { createOpsDatabase, type OpsDatabaseAwayReason } from "./database-wait";
 import {
   OpsStalenessExit,
@@ -74,7 +75,7 @@ export function isOpsDaemonHealthBody(body: unknown): body is Record<string, unk
   return service === OPS_SERVICE_NAME && host === OPS_DAEMON_HOST_NAME;
 }
 
-/** Loopback only: the daemon has no client but the tray's health probe and the deployment check. */
+/** Keep the detailed health response on loopback. Kubernetes uses a separate status listener. */
 export const OPS_LOCAL_DAEMON_HOST = "127.0.0.1";
 
 /** How long a shutdown waits for a running tick before it stops the process anyway. */
@@ -208,10 +209,7 @@ export interface OpsLocalDaemonOptions {
   schedule?: OpsLoopHostOptions["schedule"];
   exit?: (code: number) => void;
   now?: () => number;
-  serve?: (settings: { port: number; hostname: string; fetch(req: Request): Response }) => {
-    port: number | undefined;
-    stop(force: boolean): void | Promise<void>;
-  };
+  serve?: ServeHealth;
   shutdownClock?: OpsShutdownClock;
   changedFiles?: OpsStalenessExitOptions["changedFiles"];
   isProcessAlive?: OpsLoopHostOptions["isProcessAlive"];
@@ -260,38 +258,38 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
   let host: OpsLoopHost | null = null;
   let staleness: OpsStalenessExit | null = null;
   const loops = (): OpsLoopHealth[] => host?.health() ?? [];
-  const serve: NonNullable<OpsLocalDaemonOptions["serve"]> =
-    options.serve ?? ((settings) => Bun.serve(settings));
-  let server!: ReturnType<typeof serve>;
+  const env = options.env ?? process.env;
+  const health = () => {
+    if (env.OPS_REQUIRED_STATE_SHA256 !== undefined) {
+      try {
+        options.stateStore?.load();
+      } catch {
+        // intentional-swallow: both HTTP interfaces report missing required state as 503
+        return undefined;
+      }
+    }
+    return buildOpsDaemonHealthBody(
+      loops(),
+      identity,
+      staleness?.isPending() ?? false,
+      now(),
+      staleness?.restartWait() ?? null,
+      options.localSettings,
+      database.awayBecause()
+    );
+  };
+  let server!: ReturnType<ServeHealth>;
   const listen = () => {
-    server = serve({
-      port: options.port,
-      hostname: OPS_LOCAL_DAEMON_HOST,
-      fetch(req) {
-        const url = new URL(req.url);
-        if (req.method === "GET" && url.pathname === "/health") {
-          if ((options.env ?? process.env).OPS_REQUIRED_STATE_SHA256 !== undefined) {
-            try {
-              options.stateStore?.load();
-            } catch {
-              return Response.json({ status: "required_state_unavailable" }, { status: 503 });
-            }
-          }
-          return Response.json(
-            buildOpsDaemonHealthBody(
-              loops(),
-              identity,
-              staleness?.isPending() ?? false,
-              now(),
-              staleness?.restartWait() ?? null,
-              options.localSettings,
-              database.awayBecause()
-            )
-          );
-        }
-        return new Response("Not Found", { status: 404 });
-      },
+    const probes = podProbes(env, () => {
+      const body = health();
+      return body && isOpsDaemonHealthBody(body) ? body.loops : undefined;
     });
+    server = bindHealth(
+      options.serve ?? ((settings) => Bun.serve(settings)),
+      { port: options.port, hostname: OPS_LOCAL_DAEMON_HOST },
+      health,
+      probes
+    );
   };
 
   const work = new OpsWork();

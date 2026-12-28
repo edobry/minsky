@@ -593,6 +593,11 @@ test("a rejected handoff never exposes a listener or schedules work", () => {
 
 test("loss of the required snapshot takes a running daemon out of readiness", async () => {
   let lost = false;
+  let status: ((req: Request) => Response) | undefined;
+  const probe = (path: string) => {
+    if (!status) throw new Error("no pod listener");
+    return status(new Request(`http://192.0.2.44/minsky-ops/${path}`)).status;
+  };
   const snapshot = {
     [LIFECYCLE]: {
       lastStartedAt: new Date(START_MS).toISOString(),
@@ -613,9 +618,16 @@ test("loss of the required snapshot takes a running daemon out of readiness", as
     ],
     container: { close: async () => {} } as unknown as AppContainerInterface,
     env: {
+      OPS_PROBE_POD_IP: "192.0.2.44",
+      OPS_PROBE_SCHEDULE: JSON.stringify([{ name: LIFECYCLE, mode: "dry-run" }]),
       OPS_EXCLUSIVE_STATE: "true",
       OPS_REQUIRED_STATE_SHA256: "0".repeat(64),
       OPS_DISABLE_STALENESS_EXIT: "1",
+    },
+    serve: (settings) => {
+      if (settings.hostname === "127.0.0.1") return Bun.serve(settings);
+      status = settings.fetch;
+      return { port: settings.port, stop() {} };
     },
     readHead: () => null,
     stateStore: {
@@ -632,7 +644,11 @@ test("loss of the required snapshot takes a running daemon out of readiness", as
   });
   try {
     expect((await readHealth(daemon.port)).status).toBe(200);
+    expect(probe("ready")).toBe(200);
+    expect(probe("live")).toBe(200);
     lost = true;
+    expect(probe("ready")).toBe(503);
+    expect(probe("live")).toBe(503);
     expect((await readHealth(daemon.port)).status).toBe(503);
   } finally {
     await daemon.shutdown("test");

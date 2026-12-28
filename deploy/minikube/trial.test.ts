@@ -131,6 +131,18 @@ test.each(["reviewer", "ops"] as const)("the printed trial of %s", (app) => {
   expect(job.spec.template.metadata.labels).toEqual({ [TRIAL_LABEL]: app });
   expect(job.spec.template.spec).toEqual({ ...pod.spec, containers: [container] });
   expect(job.spec.template.spec.restartPolicy).toBe("Never");
+  const live = manifest.spec.template.spec.containers[0];
+  expect(live).toMatchObject({
+    livenessProbe: { httpGet: { path: `/minsky-${app}/live`, port: HEALTH[app].port } },
+    readinessProbe: {
+      httpGet: { path: app === "ops" ? "/minsky-ops/ready" : "/ready", port: HEALTH[app].port },
+    },
+  });
+  // The trial disables the scheduled jobs and skips both the probes and the Ops listener.
+  expect(container).not.toHaveProperty("readinessProbe");
+  expect(container).not.toHaveProperty("livenessProbe");
+  expect(container).not.toHaveProperty("startupProbe");
+  expect(container.env.some(({ name }) => name.startsWith("OPS_PROBE_"))).toBe(false);
   const [real] = pod.spec.containers;
   const { name, port } = HEALTH[app];
   expect(container).toEqual({

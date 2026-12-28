@@ -125,7 +125,13 @@ for (const app of apps)
     expect(container.command.slice(4, 6)).toEqual(["bun", "run"]);
     const vars = new Map<string, string>();
     const keys: string[] = [];
+    const addresses = [];
     for (const entry of container.env) {
+      // Only the Ops listener reads the pod IP from Kubernetes. All other references are Secrets.
+      if (entry.name === "OPS_PROBE_POD_IP") {
+        addresses.push(entry);
+        continue;
+      }
       if (entry.valueFrom) {
         // Without Claude's token the pod starts and reviews with ChatGPT. Nothing else may miss.
         const optional = entry.name === "CLAUDE_CODE_OAUTH_TOKEN" ? { optional: true } : {};
@@ -135,6 +141,11 @@ for (const app of apps)
         keys.push(entry.name);
       } else vars.set(entry.name, entry.value);
     }
+    const address = {
+      name: "OPS_PROBE_POD_IP",
+      valueFrom: { fieldRef: { apiVersion: "v1", fieldPath: "status.podIP" } },
+    };
+    expect(addresses).toEqual(reviewer ? [] : [address]);
     const expected = ["MINSKY_PERSISTENCE_POSTGRES_URL"];
     if (reviewer) {
       expected.push(

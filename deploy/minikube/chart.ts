@@ -20,7 +20,10 @@ const postgresUrl = "MINSKY_PERSISTENCE_POSTGRES_URL";
 const networkApi = "networking.k8s.io/v1";
 const cadenceMs = 900_000;
 /** The jobs that Ops runs here, and how. Every other job is off. */
-const opsJobs = { "package-lifecycle": "dry-run", "table-writes": "live" };
+const opsJobs = [
+  { name: "package-lifecycle", mode: "dry-run", intervalMs: cadenceMs },
+  { name: "table-writes", mode: "live" },
+];
 
 function secret(app: Workload, name: string, key = name, optional?: true) {
   return { name, valueFrom: { secretKeyRef: { name: `${app}-env`, key, optional } } };
@@ -51,7 +54,7 @@ function network(chart: Chart) {
     policyTypes: ["Egress"],
     egress: [{ to: [{ podSelector: db }], ports }],
   });
-  // Local Ops listens on loopback only. It has no Service.
+  // Ops has no Service. Only its status probes bind the pod address.
   for (const [app, port] of Object.entries({ db: dbPort, reviewer: reviewerPort })) {
     new ApiObject(chart, `${app}-service`, {
       apiVersion: "v1",
@@ -85,21 +88,14 @@ function database() {
   };
 }
 
-// Exec keeps probes inside the pod and allows checking identity even on a 200.
-// A failed readiness check must not cause a restart in the middle of a tick.
-function health(app: "reviewer" | "ops", checkSchedule = false) {
+// Verify the independent JSON identity once at startup. Recurring probes use the
+// named HTTP routes, so the kubelet need not launch another Bun for every check.
+function startup(app: "reviewer" | "ops") {
   const port = app === "ops" ? opsPort : reviewerPort;
   const code = [
-    `const r=await fetch("http://127.0.0.1:${port}/health",{redirect:"error"});`,
+    `const r=await fetch("http://127.0.0.1:${port}/health",{redirect:"error",signal:AbortSignal.timeout(2500)});`,
     `const h=await r.json(); if(!r.ok || h.service!=="minsky-${app}") process.exit(1);`,
     app === "ops" ? 'if(h.host!=="minsky-ops-daemon") process.exit(1);' : "",
-    checkSchedule
-      ? `const want=${JSON.stringify(opsJobs)};const active=h.loops.filter(l=>l.enabled);
-      if(active.length!==${Object.keys(opsJobs).length} ||
-         !Object.entries(want).every(([name,mode])=>active.some(l=>l.name===name &&
-           l.mode===mode && l.scheduled &&
-           (name!=="package-lifecycle" || l.intervalMs===${cadenceMs})))) process.exit(1);`
-      : "",
   ].join("\n");
   return { exec: { command: ["bun", "-e", code] }, timeoutSeconds: 3 };
 }
@@ -140,6 +136,7 @@ function application(app: "reviewer" | "ops", target?: Database) {
     : {
         OPS_DRAIN_TIMEOUT_MS: "90000",
         OPS_EXCLUSIVE_STATE: "true",
+        OPS_PROBE_SCHEDULE: JSON.stringify(opsJobs),
         ADOPTION_SWEEPER_EXECUTE: "false",
         TOIL_MINER_ENABLED: "false",
         REMAINDER_EXPIRY_ENABLED: "false",
@@ -176,13 +173,27 @@ function application(app: "reviewer" | "ops", target?: Database) {
       ...Object.entries({ ...common, ...settings }).map(([name, value]) => ({ name, value })),
       ...(reviewer
         ? own.secrets.map(({ name, optional }) => secret(app, name, name, optional))
-        : [secret(app, postgresUrl)]),
+        : [
+            secret(app, postgresUrl),
+            {
+              name: "OPS_PROBE_POD_IP",
+              valueFrom: { fieldRef: { apiVersion: "v1", fieldPath: "status.podIP" } },
+            },
+          ]),
     ],
-    startupProbe: { ...health(app), periodSeconds: 5, failureThreshold: 30 },
+    startupProbe: { ...startup(app), periodSeconds: 5, failureThreshold: 30 },
     readinessProbe: reviewer
       ? { httpGet: { path: "/ready", port: reviewerPort }, periodSeconds: 5, timeoutSeconds: 2 }
-      : { ...health(app, true), periodSeconds: 5 },
-    livenessProbe: { ...health(app), periodSeconds: 20 },
+      : {
+          httpGet: { path: "/minsky-ops/ready", port: opsPort },
+          periodSeconds: 5,
+          timeoutSeconds: 3,
+        },
+    livenessProbe: {
+      httpGet: { path: `/minsky-${app}/live`, port: reviewer ? reviewerPort : opsPort },
+      periodSeconds: 20,
+      timeoutSeconds: 3,
+    },
     ...(reviewer ? { lifecycle: { preStop: { exec: { command: ["sh", "-c", HOLD] } } } } : {}),
   };
 }

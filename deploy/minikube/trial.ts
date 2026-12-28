@@ -92,7 +92,10 @@ export function trialPod(service: ServiceName, manifest: Deployment) {
     ...(rest as Container),
     command: unguarded(rest.command),
     env: [
-      ...rest.env.filter(({ name, valueFrom }) => !(name in settings) && !isOptional(valueFrom)),
+      ...rest.env.filter(
+        ({ name, valueFrom }) =>
+          !(name in settings) && !name.startsWith("OPS_PROBE_") && !isOptional(valueFrom)
+      ),
       ...Object.entries(settings).map(([name, value]) => ({ name, value })),
     ],
   };

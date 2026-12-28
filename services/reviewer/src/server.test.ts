@@ -22,6 +22,7 @@ import type { AlertSink } from "./alert-sink";
 import { foldResponsesStream } from "./openai-responses-client";
 import { buildCheckRunPayload } from "./check-run-publisher";
 import { READY_FOR_REVIEW, recoverPendingReviews } from "./boot-recovery";
+import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
 
 // ---------------------------------------------------------------------------
 // Shared test fixtures
@@ -102,72 +103,6 @@ async function sendWebhook(
     },
     body,
   });
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Capture lines written to process.stdout during a test.
- *
- * Winston's Console transport writes to process.stdout.write directly,
- * bypassing the standard `console` global. We intercept at the stream
- * level so the winston path is captured regardless of which logger API
- * the code under test uses.
- */
-function captureConsoleLogs(): { logs: string[]; restore: () => void } {
-  const logs: string[] = [];
-  const originalWrite = process.stdout.write.bind(process.stdout);
-
-  // process.stdout.write can be called with (string | Buffer, ...) — we only
-  // care about the string form that winston produces.
-  // Node's overloaded WriteStream.write signatures use `Error | undefined` for
-  // the callback err parameter. We must match that exactly (not `Error | null`)
-  // or TS rejects the assignment with TS2322 — see PR #1017 CI fix from mt#1255.
-  process.stdout.write = (
-    chunk: string | Uint8Array,
-    encodingOrCb?: BufferEncoding | ((err?: Error) => void),
-    cb?: (err?: Error) => void
-  ): boolean => {
-    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
-    // Winston emits one JSON object per line followed by "\n".
-    for (const line of text.split("\n")) {
-      const trimmed = line.trim();
-      if (trimmed) logs.push(trimmed);
-    }
-    // Call the real write so other transports / the terminal still work.
-    if (typeof encodingOrCb === "function") {
-      return originalWrite(chunk, encodingOrCb);
-    }
-    if (cb !== undefined) {
-      return originalWrite(chunk, encodingOrCb as BufferEncoding, cb);
-    }
-    if (encodingOrCb !== undefined) {
-      return originalWrite(chunk, encodingOrCb as BufferEncoding);
-    }
-    return originalWrite(chunk);
-  };
-
-  return {
-    logs,
-    restore: () => {
-      process.stdout.write = originalWrite;
-    },
-  };
-}
-
-/** Parse structured log lines and find the first matching event. */
-function findLogEvent(logs: string[], eventName: string): Record<string, unknown> | null {
-  for (const line of logs) {
-    try {
-      const parsed = JSON.parse(line) as Record<string, unknown>;
-      if (parsed["event"] === eventName) return parsed;
-    } catch {
-      // not JSON — skip
-    }
-  }
-  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -900,31 +835,30 @@ describe("drain gate rejects new webhook work (mt#2799 SC#2)", () => {
     }
   });
 
-  test("/health still responds while draining (server stays up through the drain window)", async () => {
-    let releaseReviews: () => void = () => {};
-    const reviewsBlocked = new Promise<void>((res) => {
-      releaseReviews = res;
+  test("/health still responds while draining and only readiness fails", async () => {
+    const started = Promise.withResolvers<void>();
+    const active = Promise.withResolvers<ReviewResult>();
+    const { server, gracefulShutdown } = createApp(BASE_CONFIG, () => {
+      started.resolve();
+      return active.promise;
     });
-    const blockingRunReview: RunReviewFn = async () => {
-      await reviewsBlocked;
-      return STUB_REVIEW_RESULT;
-    };
-
-    const { server, gracefulShutdown } = createApp(BASE_CONFIG, blockingRunReview);
-    const baseUrl = `http://localhost:${server.port}`;
-
+    const base = `http://localhost:${server.port}`;
+    const live = () => fetch(`${base}/minsky-reviewer/live`);
     try {
-      await sendWebhook(baseUrl, buildPRPayload());
-      await new Promise<void>((r) => setTimeout(r, 20));
-
-      const shutdownPromise = gracefulShutdown();
-
-      const healthRes = await fetch(`${baseUrl}/health`);
-      expect(healthRes.status).toBe(200);
-
-      releaseReviews();
-      await shutdownPromise;
+      const response = await live();
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("");
+      expect((await fetch(`${base}/minsky-ops/live`)).ok).toBe(false);
+      await sendWebhook(base, buildPRPayload());
+      await started.promise;
+      const shutdown = gracefulShutdown();
+      expect((await fetch(`${base}/health`)).status).toBe(200);
+      expect((await fetch(`${base}/ready`)).status).toBe(503);
+      expect((await live()).status).toBe(200);
+      active.resolve(STUB_REVIEW_RESULT);
+      await shutdown;
     } finally {
+      active.resolve(STUB_REVIEW_RESULT);
       server.stop(true);
     }
   });

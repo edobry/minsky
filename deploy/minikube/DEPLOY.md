@@ -21,6 +21,14 @@ commit.
 
 ## Deploy
 
+Use Ops and Reviewer images that implement the HTTP probes in the chart you are
+applying. Startup checks each service's identity on loopback. After that, the kubelet
+calls `/minsky-ops/ready` and `/minsky-ops/live` on the Ops pod, and `/ready` and
+`/minsky-reviewer/live` on the Reviewer pod. The trial turns off scheduling and
+removes the probes, so an old image can pass the trial and still fail the rollout.
+To return to an image from before these routes existed, restore its complete pod
+template as well. The automatic rollback uses the saved ReplicaSet template.
+
 ```bash
 cd deploy/minikube
 bun install --frozen-lockfile --ignore-scripts

@@ -1271,18 +1271,18 @@ export function createApp(
     async fetch(request: Request, admit: () => boolean) {
       const url = new URL(request.url);
 
+      // Remain live through drain. Only readiness should reject new work then.
+      if (request.method === "GET" && url.pathname === "/minsky-reviewer/live") {
+        return new Response(null, { status: 200 });
+      }
+
       if (request.method === "GET" && (url.pathname === "/health" || url.pathname === "/ready")) {
         const unavailable = url.pathname === "/ready" && work.closed;
         const restartWait = restartWaitSource();
         return new Response(
           JSON.stringify({
             status: unavailable ? "draining" : "ok",
-            // mt#3148: a bare `status: "ok"` cannot distinguish "this service is
-            // healthy" from "a DIFFERENT application is answering on this host".
-            // mt#3142 is the proof: the Minsky MCP server was deployed onto the
-            // reviewer's host and answered /health 200 for ~1h while every
-            // reviewer route 404'd. This field is the discriminator a healthcheck
-            // can assert on.
+            // Startup verifies identity. A different app once answered /health with 200 (mt#3142).
             service: "minsky-reviewer",
             provider: cfg.provider,
             model: cfg.providerModel,

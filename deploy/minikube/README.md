@@ -14,10 +14,10 @@ Images
 must have distinct local aliases and explicit lowercase tags other than latest. The profile
 label records intent. Only the operator can ensure kubectl targets the right cluster.
 
-The minimum build is an integrated commit containing Reviewer GET /ready with closed
-admission during shutdown, configurable local Ops drain and exclusive SQLite ownership.
-Older images may ignore the environment settings. Check the implementations and their tests
-before building. These source checks reject missing switches but cannot prove behavior.
+Build Ops and Reviewer from the same revision as the chart. Older images lack the HTTP
+probe routes and will fail the new checks. For rollback, restore each saved pod template
+with its matching image. Check the implementations and tests before building. These
+source checks detect missing switches but cannot prove behavior.
 
 ```bash
 set -euo pipefail
@@ -27,6 +27,9 @@ echo "Private run directory $labdir"
 rev=$(git rev-parse HEAD)
 echo "$rev"
 git -C ../.. grep -q '"/ready"' "$rev" -- services/reviewer/src/server.ts
+git -C ../.. grep -q '"/minsky-reviewer/live"' "$rev" -- services/reviewer/src/server.ts
+git -C ../.. grep -q '"/minsky-ops/ready"' "$rev" -- src/commands/ops/pod-probes.ts
+git -C ../.. grep -q '"/minsky-ops/live"' "$rev" -- src/commands/ops/pod-probes.ts
 git -C ../.. grep -qw REVIEWER_STOP_LIMIT_SECONDS "$rev" -- services/reviewer/src ':!*.test.ts'
 git -C ../.. grep -qw OPS_DRAIN_TIMEOUT_MS "$rev" -- src/commands/ops ':!*.test.ts'
 git -C ../.. grep -qw OPS_EXCLUSIVE_STATE "$rev" -- src/commands/ops ':!*.test.ts'
@@ -196,6 +199,24 @@ lab rollout status deployment/ops --timeout=240s
 lab get pods,pvc
 lab exec deployment/ops -- bun -e 'console.log(await (await fetch("http://127.0.0.1:48767/health")).json())'
 ```
+
+## What the probes check
+
+At startup, each app runs a loopback check until the JSON identifies the expected service.
+After that the kubelet [sends HTTP requests](https://kubernetes.io/docs/concepts/workloads/pods/probes/)
+to the pod IP. Readiness runs every five seconds and liveness every twenty. An HTTP probe
+uses the status code, so the application must make the decision before it replies.
+
+- Ops binds only two status routes to the pod IP. `/minsky-ops/ready` checks that the two
+  expected jobs are scheduled in their intended modes and package lifecycle runs every
+  15 minutes. A mismatch returns 503. `/minsky-ops/live` stays up during a schedule mismatch.
+  Both fail if required state becomes unreadable. The detailed `/health` response stays on
+  loopback. There is no Ops Service or additional network permission.
+- Reviewer returns 503 from `/ready` when it closes admission during shutdown. Its
+  `/minsky-reviewer/live` route stays up while it drains work.
+- Postgres has no native HTTP route. The lab keeps `pg_isready`. The migration chart
+  uses SQL to verify a primary, TLS, Postgres 17, the vector extension and valid
+  access rules. A TCP connection alone cannot check these conditions.
 
 ## Verify identity, restart and rollback
 

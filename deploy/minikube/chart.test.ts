@@ -236,6 +236,11 @@ test("Ops preserves due state on the private non-default path and enables its tw
     [dbUrl]: ref("ops", dbUrl),
     OPS_DRAIN_TIMEOUT_MS: "90000",
     OPS_EXCLUSIVE_STATE: "true",
+    OPS_PROBE_POD_IP: { fieldRef: { apiVersion: "v1", fieldPath: "status.podIP" } },
+    OPS_PROBE_SCHEDULE: JSON.stringify([
+      { name: "package-lifecycle", mode: "dry-run", intervalMs: 900000 },
+      { name: "table-writes", mode: "live" },
+    ]),
     ADOPTION_SWEEPER_EXECUTE: "false",
     PACKAGE_LIFECYCLE_ENABLED: "true",
     PACKAGE_LIFECYCLE_EXECUTE: "false",
@@ -250,54 +255,42 @@ test("Ops preserves due state on the private non-default path and enables its tw
   });
 });
 
-test("Ops is ready only with package-lifecycle in dry-run and table-writes live", () => {
-  const probe: string = pod("ops").containers[0].readinessProbe.exec.command[2];
-  const job = (name: string, mode: string, intervalMs: number) => ({
-    ...{ name, mode, intervalMs },
-    enabled: true,
-    scheduled: true,
+test("Ops readiness checks the schedule over HTTP at the original cadence", () => {
+  // The old exec evaluated the JSON itself. Ops now tests the same negative cases in process.
+  const [ops] = pod("ops").containers;
+  expect(ops.readinessProbe).toEqual({
+    httpGet: { path: "/minsky-ops/ready", port: 48767 },
+    periodSeconds: 5,
+    timeoutSeconds: 3,
   });
-  const lifecycle = job("package-lifecycle", "dry-run", 900_000);
-  const writes = job("table-writes", "live", 86_400_000);
-  const off = { ...job("toil-miner", "off", 1), enabled: false, scheduled: false };
-  /** The probe as the pod runs it, against a health body of our own. */
-  const ready = (loops: unknown[]) => {
-    const body = { service: "minsky-ops", host: "minsky-ops-daemon", loops };
-    const fake = `globalThis.fetch=async()=>Response.json(${JSON.stringify(body)});\n`;
-    return (
-      Bun.spawnSync([process.execPath, "-e", fake + probe], { timeout: 10_000 }).exitCode === 0
-    );
-  };
-
-  expect(ready([lifecycle, writes, off])).toBe(true);
-  for (const loops of [
-    [lifecycle],
-    [writes],
-    [lifecycle, lifecycle],
-    [lifecycle, { ...writes, mode: "dry-run" }],
-    [{ ...lifecycle, mode: "live" }, writes],
-    [{ ...lifecycle, intervalMs: 60_000 }, writes],
-    [lifecycle, { ...writes, scheduled: false }],
-    [lifecycle, writes, job("toil-miner", "live", 1)],
-  ])
-    expect(ready(loops)).toBe(false);
+  expect(ops.readinessProbe.exec).toBeUndefined();
 });
+
 for (const [name, port] of [
   ["reviewer", 3000],
   ["ops", 48767],
 ] as const)
-  test(`${name} probes check the local service identity`, () => {
+  test(`${name} validates identity at startup and uses service-specific HTTP liveness`, () => {
     const [c] = pod(name).containers;
     expect(c.workingDir).toBe("/app");
-    for (const probe of [
-      c.startupProbe,
-      c.livenessProbe,
-      ...(name === "ops" ? [c.readinessProbe] : []),
-    ]) {
-      const [bin, flag, code] = probe.exec.command;
-      expect([bin, flag]).toEqual(["bun", "-e"]);
-      expect(code).toContain(`127.0.0.1:${port}/health`);
-      expect(code).toContain(`minsky-${name}`);
-      if (name === "ops") expect(code).toContain("minsky-ops-daemon");
-    }
+    const [bin, flag, code] = c.startupProbe.exec.command;
+    expect([bin, flag]).toEqual(["bun", "-e"]);
+    expect(code).toContain(`127.0.0.1:${port}/health`);
+    expect(code).toContain(`minsky-${name}`);
+    if (name === "ops") expect(code).toContain("minsky-ops-daemon");
+    // A healthy HTTP status alone once allowed the wrong service to pass.
+    const exits = (service: string, host: string) => {
+      const body = JSON.stringify({ service, host });
+      const fake = `globalThis.fetch=async()=>Response.json(${body});\n`;
+      return Bun.spawnSync([process.execPath, "-e", fake + code], { timeout: 10000 }).exitCode;
+    };
+    const daemon = "minsky-ops-daemon";
+    expect(exits(`minsky-${name}`, daemon)).toBe(0);
+    expect(exits("wrong-service", daemon)).toBe(1);
+    if (name === "ops") expect(exits("minsky-ops", "wrong-host")).toBe(1);
+    expect(c.livenessProbe).toEqual({
+      httpGet: { path: `/minsky-${name}/live`, port },
+      periodSeconds: 20,
+      timeoutSeconds: 3,
+    });
   });
