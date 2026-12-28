@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import { ConductorPage, renderPage } from "./conductor-page.fixtures";
 import type { GrokLoader } from "./conductor-grok";
@@ -7,6 +8,7 @@ afterEach(cleanup);
 
 const now = Date.parse("2026-12-28T12:00:00Z");
 const reading = {
+  source: "grok-cli" as const,
   observedAt: now,
   plan: "Premium" as const,
   weekly: { remainingFraction: 0.575, resetsAt: "2027-01-01T12:00:00Z" },
@@ -24,7 +26,10 @@ test("shows the included week in the main Grok row and the limits disclosure", a
   await waitFor(() => expect(grok().textContent).toContain("57.5%"));
   expect(grok().textContent).toContain("Available");
   expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Grok Build has room");
-  expect(screen.getByLabelText("Remaining allowance").textContent).toContain("Premium");
+  const detail = screen.getByLabelText("Remaining allowance");
+  expect(detail.textContent).toContain("Premium");
+  expect(detail.textContent).toContain("Signed-in Grok CLI");
+  expect(detail.querySelector("time")?.dateTime).toBe(new Date(now).toISOString());
 });
 
 test("displays a known balance but withholds advice if billing is uncertain", async () => {
@@ -63,4 +68,32 @@ test("a stale Grok week stays dated and cannot make a route available", async ()
   expect(grok().textContent).toContain("57.5%");
   expect(grok().textContent).not.toContain("Available");
   expect(screen.getByRole("heading", { level: 1 }).textContent).not.toContain("has room");
+});
+
+test.each(["return", "reconnect"])("a failed Grok check recovers on %s", async (event) => {
+  const online = onlineManager.isOnline();
+  let calls = 0;
+  try {
+    onlineManager.setOnline(true);
+    focusManager.setFocused(true);
+    show(async () => {
+      if (++calls === 1) throw new TypeError("offline");
+      return reading;
+    });
+    await waitFor(() => expect(grok().textContent).toContain("grok login"));
+    expect(calls).toBe(1);
+    if (event === "return") {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    } else {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    }
+    await waitFor(() => expect(grok().textContent).toContain("57.5%"));
+    expect(calls).toBe(2);
+    expect(grok().textContent).toContain("Available");
+  } finally {
+    focusManager.setFocused(undefined);
+    onlineManager.setOnline(online);
+  }
 });

@@ -608,6 +608,7 @@ describe("Grok Build quota on the private Conductor page", () => {
       return JSON.stringify({
         status: "ok",
         plan: "Premium",
+        source: "private-marker",
         period: "weekly",
         usedPercent: 40,
         resetsAt: new Date(observedAt + 3_600_000).toISOString(),
@@ -637,6 +638,7 @@ describe("Grok Build quota on the private Conductor page", () => {
       expect(reply.caching).toBe("no-store");
       expect(JSON.parse(reply.body)).toMatchObject({
         plan: "Premium",
+        source: "grok-cli",
         observedAt,
         weekly: { remainingFraction: 0.6 },
         includedOnly: true,

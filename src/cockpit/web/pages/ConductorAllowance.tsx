@@ -97,7 +97,7 @@ function renewal(row: PlanRow, nowMs: number) {
   return today ? "Renews at " + clock.format(row.resetAt) : "Renews " + stamp.format(row.resetAt);
 }
 
-type Entry = { name: string; rows: PlanRow[]; pending?: boolean };
+type Entry = { name: string; rows: PlanRow[]; pending?: boolean; source?: "grok-cli" };
 type Balance = ReturnType<typeof allowance>;
 
 function Evidence({
@@ -326,6 +326,14 @@ function Provider({
                 <span className="inline-block first-letter:uppercase">{window}</span>
                 {warning && !group ? <br /> : " · "}
                 <span className="inline-block">{renewal(lead, nowMs)}</span>
+                {entry.source === "grok-cli" && lead.observedAt != null && (
+                  <p>
+                    Signed-in Grok CLI ·{" "}
+                    <time dateTime={new Date(lead.observedAt).toISOString()}>
+                      {stamp.format(lead.observedAt)}
+                    </time>
+                  </p>
+                )}
                 {incomplete && !stale && !empty && (
                   <p>{issue && issue !== "Not reported" ? issue : "Other limits unconfirmed"}</p>
                 )}
