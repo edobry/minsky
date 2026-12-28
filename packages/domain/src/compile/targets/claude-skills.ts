@@ -122,6 +122,23 @@ function skillOutputPath(
   return join(skillOutputDir(workspacePath, harness), skillName, SKILL_MD_SOURCE);
 }
 
+/** Core frontmatter keys mapped to typed SkillDefinition fields (mt#1908). */
+const KNOWN_SKILL_FRONTMATTER_KEYS: ReadonlySet<string> = new Set([
+  "name",
+  "description",
+  "tags",
+  "user-invocable",
+  "disable-model-invocation",
+  "allowed-tools",
+]);
+
+/** Prototype-chain keys refused when forwarding untyped YAML frontmatter. */
+const UNSAFE_FRONTMATTER_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
 /**
  * Build SKILL.md content from a validated SkillDefinition.
  *
@@ -146,6 +163,19 @@ export function buildSkillMd(skill: SkillDefinition): string {
 
   if (skill.allowedTools !== undefined && skill.allowedTools.length > 0) {
     frontmatterData["allowed-tools"] = skill.allowedTools;
+  }
+
+  if (skill.extraFrontmatter !== undefined) {
+    for (const [key, value] of Object.entries(skill.extraFrontmatter)) {
+      if (
+        value === undefined ||
+        KNOWN_SKILL_FRONTMATTER_KEYS.has(key) ||
+        UNSAFE_FRONTMATTER_KEYS.has(key)
+      ) {
+        continue;
+      }
+      frontmatterData[key] = value;
+    }
   }
 
   // Ensure a blank line between frontmatter closing delimiter and content body.
@@ -307,6 +337,24 @@ function extractSkillDefinitionFromMd(
   }
   if (fm["allowed-tools"] !== undefined) {
     candidate["allowedTools"] = normalizeToStringArray(fm["allowed-tools"]);
+  }
+
+  // Preserve any additional YAML frontmatter keys (e.g. license, version,
+  // metadata, triggers, argument-hint) so vendored and third-party skills
+  // round-trip without attribution or metadata loss (mt#1908).
+  const extraFrontmatter: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fm)) {
+    if (
+      value === undefined ||
+      KNOWN_SKILL_FRONTMATTER_KEYS.has(key) ||
+      UNSAFE_FRONTMATTER_KEYS.has(key)
+    ) {
+      continue;
+    }
+    extraFrontmatter[key] = value;
+  }
+  if (Object.keys(extraFrontmatter).length > 0) {
+    candidate["extraFrontmatter"] = extraFrontmatter;
   }
 
   const parsed = skillDefinitionSchema.safeParse(candidate);
@@ -509,7 +557,10 @@ export function makeSkillsTarget(
         }
 
         const { skill } = extracted;
-        const outputPath = skillOutputPath(workspacePath, skill.name, harness);
+        // Emit under the canonical source directory name (`dirName`), not
+        // `skill.name`, so skills whose folder and upstream frontmatter `name`
+        // differ are never silently renamed or split from `references/` (mt#1908).
+        const outputPath = skillOutputPath(workspacePath, dirName, harness);
         const content = buildSkillMd(skill);
 
         if (options.dryRun) {

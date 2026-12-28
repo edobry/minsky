@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import { createMockFs } from "../../interfaces/mock-fs";
 import { COMPILE_GENERATED_BANNER } from "../../rules/compile/banner-constants";
+import { parseFrontMatter } from "../../text/front-matter";
 import { runMinskyCompile } from "../compile";
 import { createMinskyCompileService } from "../compile-service";
 import type { MinskyCompileFsDeps } from "../types";
@@ -95,6 +96,24 @@ describe("codex-skills target", () => {
 
   it("is registered, so it can be asked for by name", () => {
     expect(createMinskyCompileService().getAvailableTargets()).toContain("codex-skills");
+  });
+
+  it("preserves extra frontmatter and source folder name when folder and name differ (mt#1908)", async () => {
+    const fs = createMockFs({
+      [`${WORKSPACE}/.minsky/skills/composition-patterns/SKILL.md`]:
+        '---\nname: vercel-composition-patterns\ndescription: Patterns.\nlicense: MIT\nmetadata:\n  author: vercel\n  version: "1.0.0"\n---\n\nBody.\n',
+    });
+    const target = makeSkillsTarget(CODEX_SKILLS_HARNESS, neverImport, silent, silent);
+
+    const result = await target.compile({}, WORKSPACE, fs as unknown as MinskyCompileFsDeps);
+    const outPath = `${WORKSPACE}/.agents/skills/composition-patterns/SKILL.md`;
+
+    expect(result.filesWritten).toEqual([outPath]);
+    const written = fs.files.get(outPath) ?? "";
+    const parsed = parseFrontMatter(written, outPath);
+    expect(parsed.data["name"]).toBe("vercel-composition-patterns");
+    expect(parsed.data["license"]).toBe("MIT");
+    expect(parsed.data["metadata"]).toEqual({ author: "vercel", version: "1.0.0" });
   });
 });
 
@@ -214,8 +233,12 @@ describe("retired Codex skills in a populated checkout", () => {
     expect(fakeFs.files.get(recovery)?.endsWith(updated)).toBe(true);
   });
 
-  it("checks the rendered name of an alias and retires an unrelated skill", async () => {
+  // Updating test expectation per mt#1908 (previously mt#6249 expected `${outputs}/new-name/SKILL.md`):
+  // skills whose source folder and frontmatter `name` differ now keep their source folder name in
+  // the output (`${outputs}/alias/SKILL.md`) instead of silently renaming to `new-name`.
+  it("keeps the source folder name of an alias and retires an unrelated skill", async () => {
     const { fakeFs, compile, before } = await populated();
+    const keptFolder = `${outputs}/alias/SKILL.md`;
     const renamed = `${outputs}/new-name/SKILL.md`;
     await fakeFs.writeFile(`${sources}/alias/SKILL.md`, SOURCE.replace("plan-work", "new-name"));
     await compile();
@@ -226,7 +249,8 @@ describe("retired Codex skills in a populated checkout", () => {
     await compile();
 
     expect(fakeFs.files.has(original)).toBe(false);
-    expect(fakeFs.files.get(renamed)).toContain("name: new-name");
+    expect(fakeFs.files.has(renamed)).toBe(false);
+    expect(fakeFs.files.get(keptFolder)).toContain("name: new-name");
     expect((await compile(true)).stale).toBe(false);
   });
 

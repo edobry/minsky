@@ -508,3 +508,126 @@ describe("claude-skills reference files (mt#5923)", () => {
     expect(await target.listOutputFiles({}, WORKSPACE, fs())).toContain(OUTPUT);
   });
 });
+
+describe("skill compiler round-trip and folder identity (mt#1908)", () => {
+  it("preserves arbitrary top-level and nested frontmatter fields from Markdown sources", async () => {
+    const vendoredMd = `---
+name: vercel-composition-patterns
+description: React composition patterns that scale.
+license: MIT
+version: "3.0.7"
+argument-hint: "[craft|shape]"
+preamble-tier: 3
+interactive: true
+triggers:
+  - design plan review
+  - review ux plan
+metadata:
+  author: vercel
+  version: "1.0.0"
+  keywords:
+    - Tailwind v4
+    - shadcn/ui
+---
+
+# React Composition Patterns
+
+Body content here.
+`;
+    const fakeFs = makeFakeFs({ [mdSourcePath("composition-patterns")]: vendoredMd });
+    const target = makeClaudeSkillsTarget(neverImport);
+
+    const result = await target.compile({}, WORKSPACE, fakeFs);
+
+    expect(result.definitionsSkipped).toEqual([]);
+    const outPath = result.filesWritten[0];
+    if (outPath === undefined) throw new Error("expected filesWritten[0] to be defined");
+    const out = await fakeFs.readFile(outPath, "utf-8");
+    const lines = out.split("\n");
+    expect(lines[0]).toBe("---");
+    expect(lines[1]).toBe(COMPILE_GENERATED_BANNER);
+
+    const parsed = parseFrontMatter(out, outPath);
+    expect(parsed.data["name"]).toBe("vercel-composition-patterns");
+    expect(parsed.data["description"]).toBe("React composition patterns that scale.");
+    expect(parsed.data["user-invocable"]).toBe(true);
+    expect(parsed.data["license"]).toBe("MIT");
+    expect(parsed.data["version"]).toBe("3.0.7");
+    expect(parsed.data["argument-hint"]).toBe("[craft|shape]");
+    expect(parsed.data["preamble-tier"]).toBe(3);
+    expect(parsed.data["interactive"]).toBe(true);
+    expect(parsed.data["triggers"]).toEqual(["design plan review", "review ux plan"]);
+    expect(parsed.data["metadata"]).toEqual({
+      author: "vercel",
+      version: "1.0.0",
+      keywords: ["Tailwind v4", "shadcn/ui"],
+    });
+  });
+
+  it("keeps the source folder name when folder and frontmatter name differ, alongside references", async () => {
+    const aliasedMd = `---
+name: vercel-composition-patterns
+description: React composition patterns that scale.
+license: MIT
+---
+
+# Composition Patterns
+`;
+    const fakeFs = makeFakeFs({
+      [mdSourcePath("composition-patterns")]: aliasedMd,
+      [`${WORKSPACE}/.minsky/skills/composition-patterns/references/rules.md`]: "# Rules\n",
+    });
+    const target = makeClaudeSkillsTarget(neverImport);
+
+    const result = await target.compile({}, WORKSPACE, fakeFs);
+    const expectedSkill = `${WORKSPACE}/.claude/skills/composition-patterns/SKILL.md`;
+    const expectedRef = `${WORKSPACE}/.claude/skills/composition-patterns/references/rules.md`;
+    const renamedSkill = `${WORKSPACE}/.claude/skills/vercel-composition-patterns/SKILL.md`;
+
+    expect(result.filesWritten).toEqual([expectedSkill, expectedRef]);
+    expect(await target.listOutputFiles({}, WORKSPACE, fakeFs)).toEqual([
+      expectedSkill,
+      expectedRef,
+    ]);
+    await expect(fakeFs.readFile(renamedSkill, "utf-8")).rejects.toThrow("ENOENT");
+
+    const written = await fakeFs.readFile(expectedSkill, "utf-8");
+    const parsed = parseFrontMatter(written, expectedSkill);
+    expect(parsed.data["name"]).toBe("vercel-composition-patterns");
+    expect(parsed.data["license"]).toBe("MIT");
+  });
+
+  it("keeps the source folder name for TypeScript skills whose name differs from folder", async () => {
+    const aliasedSkill: SkillDefinition = {
+      ...sampleSkill,
+      name: "upstream-name",
+    };
+    const fakeFs = makeSkillFs("local-folder");
+    const importStub = makeImportStub({ [skillSourcePath("local-folder")]: aliasedSkill });
+    const target = makeClaudeSkillsTarget(importStub);
+
+    const result = await target.compile({}, WORKSPACE, fakeFs);
+
+    expect(result.filesWritten).toEqual([`${WORKSPACE}/.claude/skills/local-folder/SKILL.md`]);
+    const written = await fakeFs.readFile(
+      `${WORKSPACE}/.claude/skills/local-folder/SKILL.md`,
+      "utf-8"
+    );
+    expect(parseFrontMatter(written, "local-folder").data["name"]).toBe("upstream-name");
+  });
+
+  it("preserves extraFrontmatter in buildSkillMd without letting it overwrite core keys", () => {
+    const md = buildSkillMd({
+      ...sampleSkill,
+      extraFrontmatter: {
+        license: "Apache-2.0",
+        name: "hijacked-name",
+        "user-invocable": false,
+      },
+    });
+    const parsed = parseFrontMatter(md, "buildSkillMd");
+    expect(parsed.data["name"]).toBe("my-skill");
+    expect(parsed.data["user-invocable"]).toBe(true);
+    expect(parsed.data["license"]).toBe("Apache-2.0");
+  });
+});

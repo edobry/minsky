@@ -27,6 +27,7 @@ export const skillDefinitionSchema = z.object({
   userInvocable: z.boolean().optional().default(true),
   disableModelInvocation: z.boolean().optional().default(false),
   allowedTools: z.array(z.string()).optional(),
+  extraFrontmatter: z.record(z.string(), z.unknown()).optional(),
   content: z.string().min(1),
 });
 
