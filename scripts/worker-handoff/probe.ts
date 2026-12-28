@@ -244,7 +244,7 @@ export async function probeChild(
         reply: "reply" in answer ? answer.reply : undefined,
         instructionsRead: trace.memorySearch,
         files: 0,
-        hook: restricted ? ("absent" as const) : ("unknown" as const),
+        hook: "unknown" as const,
       };
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill();

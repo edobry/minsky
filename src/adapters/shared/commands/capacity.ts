@@ -4,11 +4,9 @@
  * CLI: `minsky observability capacity assess <openai|anthropic>` (provider is positional).
  * MCP: the `capacity.assess` tool, classified `reads`.
  *
- * Reads the caller's own signed-in client state, so it serves only a caller
- * whose local context this process can vouch for: the CLI, or MCP in a process
- * that serves stdio and nothing else. Any process serving HTTP — the ADR-038
- * shared daemon — is refused, because its environment does not describe the
- * connection's account. Dependencies are built when the command executes.
+ * Assess the host's own signed-in clients. Reading that account through a
+ * shared daemon requires the current request's personal daemon credential.
+ * This does not identify the account on a remote caller's machine.
  *
  * @see packages/domain/src/capacity/provider-assessment.ts
  */
@@ -43,7 +41,11 @@ import {
   verifiedClaudeVersion,
   type ClaudeVersionEvidence,
 } from "./claude-version-evidence";
-import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
+import {
+  hasDaemonHostReads,
+  processMcpTransports,
+  type McpServerTransport,
+} from "../../../mcp/transport-locality";
 
 export const CAPACITY_ASSESS_COMMAND_ID = "capacity.assess";
 const CLAUDE_VERSION_TIMEOUT_MS = 2_000;
@@ -135,6 +137,25 @@ export function resolveCallerTrust(
   if (callerInterface === "cli") return { kind: "local", env };
   if (callerInterface === "mcp" && transports.has("stdio")) return { kind: "local", env };
   return { kind: "untrusted" };
+}
+
+/** Explicit opt-in for host capacity and model reads. All other commands
+ * retain the transport-only rule, including writes inside an authorized request.
+ */
+export function resolveHostReadTrust(
+  callerInterface: string | undefined,
+  transports: ReadonlySet<McpServerTransport>,
+  env: Env
+): CallerTrust {
+  if (
+    callerInterface === "mcp" &&
+    transports.size === 1 &&
+    transports.has("http") &&
+    hasDaemonHostReads()
+  ) {
+    return { kind: "local", env };
+  }
+  return resolveCallerTrust(callerInterface, transports, env);
 }
 
 export type VersionCommandRunner = () => Promise<{
@@ -353,12 +374,12 @@ export function registerCapacityCommands(
     description:
       "Assess capacity for one provider from the signed-in local client: sanitized observations, " +
       "fit for the stated estimates, a suggested action and an explanation, or an explicit unknown " +
-      "reason. Advisory only; changes no settings. Local CLI or stdio MCP only.",
+      "reason. Advisory only; changes no settings. Local CLI, stdio MCP or authenticated personal daemon.",
     requiresSetup: false,
     parameters: capacityAssessParams,
     async execute(params, context) {
       const deps = buildDeps();
-      const caller = resolveCallerTrust(context.interface, deps.transports(), deps.env());
+      const caller = resolveHostReadTrust(context.interface, deps.transports(), deps.env());
       const assessment = await assessProviderCapacity(
         {
           provider: params.provider,
