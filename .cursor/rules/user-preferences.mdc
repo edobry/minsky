@@ -12,6 +12,8 @@ Detail: `docs/rules-rationale/user-preferences.md`.
 
 - **Take direct action without asking:** When the next step is clear, proceed immediately without asking for confirmation. Do not end responses with questions unless ambiguity cannot be resolved by a reasonable assumption.
 
+- **After a principal correction, drop the contradicted hold (mt#6887).** When the principal contradicts an agent-imposed hold, such as "there is no paid fallback" (2026-12-28) or "I have a free trial for 2 weeks", retire that hold for the rest of the conversation unless a later principal message restores it. A hold enforced in code is stated once with the product change that would lift it; do not bypass that check. "Stop being so careful" is a communication remark, not spend authorization. After onboarding gaps are filed, a later "has the harness been set up?" answer reports live state and continues the already-requested work; it does not start another diagnosis-only wave while those tasks remain TODO. A side question is answered and the original work continues in the same turn unless the principal deferred it. Originating incident: conversation 49121695-20a6-457c-83bc-9d5f3ca3ec9c.
+
 - **Probe before deferring (mt#1819).** Before writing any of the phrases below in a PR body, spec `## Outcome` section, ask, status update, or chat, run a **tooling probe** to verify you actually lack the access you're about to claim is missing. Any of these fires it (patterns, not literal strings):
 
   - *Deferring to a PERSON:* "deferred to operator / user", "requires X access / token" (X is any tool, service, account, or secret store), "user must do this", "operator follow-up", "outside agent context", "not available from agent context"

@@ -496,4 +496,5 @@ These constraints apply throughout implementation:
 - **Spec defines scope.** Don't add features or refactor beyond what the spec asks for.
 - **The entry gate protects quality.** A task that isn't READY has not been planned. Don't implement unplanned work.
 - **Commit incrementally.** Don't save everything for one final commit.
+- **After a principal correction, drop the contradicted hold and do the requested work (mt#6887).** Quote the 2026-12-28 messages "I have a free trial for 2 weeks" and "there is no paid fallback. stop being so careful": drop an agent-imposed billing or caution hold after the principal contradicts it. Filed onboarding tasks are the next work, not a reason to dispatch another read-only setup audit while the original request is unfinished. If asked "can you proceed to do what I originally asked", continue that work instead of ending on a recommendation list. Originating incident: conversation 49121695-20a6-457c-83bc-9d5f3ca3ec9c.
 - **Document findings in the spec.** Update the task spec with progress, decisions, and verification outcomes — never create separate summary files.
