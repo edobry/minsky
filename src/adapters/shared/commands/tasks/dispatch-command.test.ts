@@ -479,6 +479,7 @@ describe("tasks_dispatch existing-task mode: type default + crash-safety resume 
           () => taskService,
           undefined,
           start,
+          undefined,
           (id, dir, setup) =>
             verifyWorkerSetup(id, dir, setup, {
               managed: () => false,
@@ -534,6 +535,7 @@ describe("tasks_dispatch existing-task mode: type default + crash-safety resume 
       () => taskService,
       undefined,
       throwingDep as never,
+      undefined,
       async () => setup
     );
     const result = await command.execute({
@@ -1079,6 +1081,7 @@ describe("tasks_dispatch title mode (mt#6105)", () => {
         });
         return { sessionId, setup };
       },
+      undefined,
       async (id, _dir, reported) => {
         checked.push(id);
         return reported;

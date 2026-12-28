@@ -168,6 +168,7 @@ export function workflow(state: string, binary: string, project: Project) {
         );
         return start(taskIdToBranchName(taskId), taskId);
       },
+      undefined,
       async (id, path, setup) => {
         ensure(path === workspacePath(id) && isManaged(path, id));
         const checked = await verifyWorkerSetup(id, path, setup, {
@@ -202,6 +203,8 @@ export function workflow(state: string, binary: string, project: Project) {
         reasoningEffort: undefined,
         workerContext: undefined,
         workerCatalog: undefined,
+        workerNewFiles: undefined,
+        workerTestFiles: undefined,
         billingRoute: undefined,
       },
       { interface: "cli" }

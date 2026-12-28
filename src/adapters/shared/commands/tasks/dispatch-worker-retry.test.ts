@@ -5,6 +5,7 @@ import { buildAgyInput, type preparedWorker } from "../session/worker-handoff";
 import type { verifyWorkerSetup } from "../session/local-clove";
 import { createSessionGeneratePromptCommand } from "../session/prompt-command";
 import type { SessionCommandDependencies } from "../session/types";
+import type { AuthorPathKind } from "@minsky/domain/session/parent-publication";
 import { checkWorkerReceipt, prepareIdentity } from "@minsky/domain/session/worker-receipt";
 import { FakePersistenceProvider } from "@minsky/domain/persistence/fake-persistence-provider";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
@@ -92,7 +93,10 @@ test("a busy native launch retries through the original workspace with zero invo
 
 const checkout = "/mock/isolated-copy";
 
-function projectHandlers(verifySetup: typeof verifyWorkerSetup = async () => undefined) {
+function projectHandlers(
+  verifySetup: typeof verifyWorkerSetup = async () => undefined,
+  authorPathKind?: AuthorPathKind
+) {
   const taskService = new FakeTaskService({
     initialTasks: [{ id: taskId, title: "Existing", status: TASK_STATUS.IN_PROGRESS }],
   });
@@ -115,6 +119,7 @@ function projectHandlers(verifySetup: typeof verifyWorkerSetup = async () => und
   const direct = createSessionGeneratePromptCommand(
     async () => createPartialMock<SessionCommandDependencies>({ sessionProvider, taskService }),
     undefined,
+    authorPathKind,
     verifySetup
   );
   const dispatch = createTasksDispatchCommand(
@@ -124,6 +129,7 @@ function projectHandlers(verifySetup: typeof verifyWorkerSetup = async () => und
     () => taskService,
     unexpected,
     unexpected,
+    authorPathKind,
     verifySetup
   );
   return [
@@ -181,6 +187,45 @@ test("both project handoffs report the verified setup when retrying the same cop
       sessionId: workspaceId,
       setup: verified,
     });
+  }
+});
+
+test("both project handoffs check readiness before inspecting files for parent publication", async () => {
+  const file = "src/owned.ts";
+  const paths: string[] = [];
+  let ready = false;
+  const setup = { source: "clove", ready: true, reason: "verified" } as const;
+  const handlers = projectHandlers(
+    async () => (ready ? setup : { ...setup, ready: false, reason: "verification" }),
+    (root, path) => {
+      paths.push(path);
+      return root === checkout && path === file ? "file" : "invalid";
+    }
+  );
+  const request = {
+    ...project,
+    type: "implementation",
+    intent: "parent-publishes",
+    scope: file,
+    workerContext: "project",
+    billingRoute: "subscription",
+  };
+
+  for (const prepare of handlers) {
+    ready = false;
+    paths.length = 0;
+    const refusal = await prepare(request);
+    expect(refusal).toMatchObject({ success: false, setup: { ready: false } });
+    expect(refusal).not.toHaveProperty("handoff");
+    expect(paths).toEqual([]);
+
+    ready = true;
+    expect(await prepare(request)).toMatchObject({
+      status: "prepared",
+      setup,
+      handoff: { prepared: { publication: { intent: request.intent, files: [file] } } },
+    });
+    expect(paths).toContain(file);
   }
 });
 

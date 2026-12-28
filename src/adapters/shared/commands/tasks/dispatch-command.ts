@@ -1,3 +1,4 @@
+import type { AuthorPathKind } from "@minsky/domain/session/parent-publication";
 /**
  * Task Dispatch Command
  *
@@ -169,8 +170,9 @@ const tasksDispatchParams = {
     required: false,
   },
   intent: {
-    schema: z.enum(["read-only", "implementation"]).optional(),
+    schema: z.enum(["read-only", "implementation", "parent-publishes"]).optional(),
     description:
+      'Use "parent-publishes" for an explicit project implementation with an exact file scope. The parent owns checks and publication unless workerTestFiles names focused checks. ' +
       'Dispatch intent (mt#2865). Defaults to "implementation" — no behavior change from before ' +
       'this param existed. "read-only" adds an explicit read-only-bound section to the generated ' +
       "prompt AND writes a TTL-bound declaration to the dispatch-intent store for the dispatched " +
@@ -392,6 +394,7 @@ export function createTasksDispatchCommand(
    */
   getTracker?: () => Promise<SubagentDispatchTracker | null>,
   startSession: DispatchSessionStarter = startDispatchSession,
+  authorPathKind?: AuthorPathKind,
   verifySetup: typeof verifyWorkerSetup = verifyWorkerSetup
 ) {
   const taskDeps = () => ({
@@ -760,7 +763,7 @@ export function createTasksDispatchCommand(
         // without it the generator re-detects from `process.env`, reads
         // `standalone`, and embeds every skill body inline (~150 KB).
         harness,
-        ...(plan && { ...targetPrompt(plan), workspacePath: sessionDir }),
+        ...(plan && { ...targetPrompt(plan, p, authorPathKind), workspacePath: sessionDir }),
       });
 
       // mt#2865: write the dispatch-intent declaration BEFORE returning the

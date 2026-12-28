@@ -127,6 +127,7 @@ describe("session.generate_prompt dispatch-time invocation writer (mt#2796)", ()
     const command = createSessionGeneratePromptCommand(
       buildGetDeps(sessionDB),
       undefined,
+      undefined,
       async () => setup
     );
 
