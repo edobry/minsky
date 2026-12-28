@@ -138,6 +138,35 @@ function isRecoverySnapshotFile(file: string): boolean {
   );
 }
 
+function fileIdentityKey(
+  stat: { dev?: number | bigint; ino?: number | bigint } | undefined
+): string | undefined {
+  if (stat === undefined || stat.dev === undefined || stat.ino === undefined) return undefined;
+  if (Number(stat.dev) === 0 && Number(stat.ino) === 0) return undefined;
+  return `${String(stat.dev)}:${String(stat.ino)}`;
+}
+
+async function activeSkillIdentities(
+  fs: MinskyCompileFsDeps,
+  output: string,
+  expected: ReadonlySet<string>
+): Promise<Set<string>> {
+  const identities = new Set<string>();
+  for (const expectedPath of expected) {
+    if (basename(expectedPath) !== SKILL_MD_SOURCE || dirname(dirname(expectedPath)) !== output) {
+      continue;
+    }
+    const stat = await destination(fs, expectedPath, async () => {
+      if (!(await entry(fs, dirname(expectedPath)))?.isDirectory()) return undefined;
+      return entry(fs, expectedPath);
+    });
+    if (!stat?.isFile()) continue;
+    const key = fileIdentityKey(stat);
+    if (key !== undefined) identities.add(key);
+  }
+  return identities;
+}
+
 async function reconcileSkills(
   root: string,
   fs: MinskyCompileFsDeps,
@@ -177,10 +206,23 @@ async function reconcileSkills(
   if (candidates.length === 0) return [];
   if (!(await accountedForSources(root, fs, renderedBySource))) return [];
 
+  // On case-insensitive filesystems (e.g. macOS APFS), a case-only source
+  // folder rename (`LocalFolder` -> `localfolder`) leaves the old-cased
+  // snapshot in `archive` while the new expected path resolves to the same
+  // underlying `SKILL.md` inode. Compare `(dev, ino)` against active outputs
+  // so we never unlink the active file while still retiring distinct files on
+  // case-sensitive filesystems (mt#1908).
+  const activeIdentities = await activeSkillIdentities(fs, output, expected);
+
   const leftovers: string[] = [];
   for (const file of candidates) {
     const name = basename(file, ".md");
     const path = join(output, name, SKILL_MD_SOURCE);
+    const candidateStat = await destination(fs, path, () => entry(fs, path));
+    const candidateKey = fileIdentityKey(candidateStat);
+    if (candidateKey !== undefined && activeIdentities.has(candidateKey)) {
+      continue;
+    }
     const copy = join(archive, file);
     const saved = await destination(fs, copy, async () => {
       if (!(await entry(fs, copy))?.isFile()) return undefined;

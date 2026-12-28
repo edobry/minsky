@@ -12,6 +12,7 @@ import { SKILLS_HARNESSES, compiledSkillDirs } from "./skills-harnesses";
 
 const WORKSPACE = "/ws";
 const SOURCE = "---\nname: plan-work\ndescription: Plans work.\n---\n\nBody text.\n";
+const LOCAL_FOLDER_HEADER = "name: local-folder";
 
 function workspace(): ReturnType<typeof createMockFs> {
   return createMockFs({
@@ -316,6 +317,115 @@ describe("retired Codex skills in a populated checkout", () => {
     await compile();
     expect(fakeFs.files.has(underscoreOut)).toBe(false);
     expect((await compile(true)).stale).toBe(false);
+  });
+
+  it("does not delete the active skill after a case-only folder rename on a case-insensitive fs (mt#1908)", async () => {
+    const { fakeFs } = await populated();
+    // Simulate a case-insensitive, case-preserving filesystem with stable inodes
+    // per canonical lowercased path (matching macOS APFS semantics).
+    const canonicalByLower = new Map<string, string>();
+    const inodeByLower = new Map<string, number>();
+    let nextIno = 100;
+    const registerPath = (p: string) => {
+      const low = p.toLowerCase();
+      if (!canonicalByLower.has(low)) canonicalByLower.set(low, p);
+      if (!inodeByLower.has(low)) inodeByLower.set(low, nextIno++);
+      return canonicalByLower.get(low) ?? p;
+    };
+    for (const p of fakeFs.files.keys()) registerPath(p);
+
+    const resolveExisting = (p: string) => canonicalByLower.get(p.toLowerCase()) ?? p;
+    const unlinkCi = async (p: string) => {
+      const target = resolveExisting(p);
+      await fakeFs.unlink(target);
+      canonicalByLower.delete(p.toLowerCase());
+    };
+    const ciFs: MinskyCompileFsDeps = {
+      readFile: (p, enc) => fakeFs.readFile(resolveExisting(p), enc),
+      writeFile: async (p, data) => {
+        const target = registerPath(p);
+        await fakeFs.writeFile(target, data);
+      },
+      mkdir: (p, opts) => fakeFs.mkdir(p, opts),
+      readdir: (p) => fakeFs.readdir(resolveExisting(p)),
+      access: (p) => fakeFs.access(resolveExisting(p)),
+      chmod: async () => {},
+      unlink: unlinkCi,
+      lstat: async (p) => {
+        const target = resolveExisting(p);
+        const s = await fakeFs.stat(target);
+        return {
+          isFile: () => s.isFile(),
+          isDirectory: () => s.isDirectory(),
+          dev: 1,
+          ino: inodeByLower.get(p.toLowerCase()) ?? 0,
+        };
+      },
+    };
+    const compileCi = (check = false) =>
+      runMinskyCompile({ workspacePath: WORKSPACE, fsDeps: ciFs, check });
+
+    const upperSource = `${sources}/LocalFolder/SKILL.md`;
+    const lowerSource = `${sources}/localfolder/SKILL.md`;
+    const skillBody = SOURCE.replace("plan-work", "local-folder");
+    await ciFs.writeFile(upperSource, skillBody, "utf-8");
+    await compileCi();
+
+    // Case-only rename of the source folder without changing SKILL.md content.
+    await unlinkCi(upperSource);
+    await ciFs.writeFile(lowerSource, skillBody, "utf-8");
+
+    expect((await compileCi(true)).stale).toBe(false);
+    await compileCi();
+
+    const activeContent = await ciFs.readFile(`${outputs}/localfolder/SKILL.md`, "utf-8");
+    expect(activeContent).toContain(LOCAL_FOLDER_HEADER);
+    expect((await compileCi(true)).stale).toBe(false);
+  });
+
+  it("still retires the old-cased skill after a case-only folder rename on a case-sensitive fs (mt#1908)", async () => {
+    const { fakeFs } = await populated();
+    const inodeByExact = new Map<string, number>();
+    let nextIno = 500;
+    const getIno = (p: string) => {
+      const existing = inodeByExact.get(p);
+      if (existing !== undefined) return existing;
+      const assigned = nextIno++;
+      inodeByExact.set(p, assigned);
+      return assigned;
+    };
+    const csFs: MinskyCompileFsDeps = {
+      ...(fakeFs as unknown as MinskyCompileFsDeps),
+      lstat: async (p) => {
+        const s = await fakeFs.stat(p);
+        return {
+          isFile: () => s.isFile(),
+          isDirectory: () => s.isDirectory(),
+          dev: 1,
+          ino: getIno(p),
+        };
+      },
+    };
+    const compileCs = (check = false) =>
+      runMinskyCompile({ workspacePath: WORKSPACE, fsDeps: csFs, check });
+
+    const upperSource = `${sources}/LocalFolder/SKILL.md`;
+    const lowerSource = `${sources}/localfolder/SKILL.md`;
+    const upperOut = `${outputs}/LocalFolder/SKILL.md`;
+    const lowerOut = `${outputs}/localfolder/SKILL.md`;
+    const skillBody = SOURCE.replace("plan-work", "local-folder");
+
+    await fakeFs.writeFile(upperSource, skillBody);
+    await compileCs();
+    expect(fakeFs.files.has(upperOut)).toBe(true);
+
+    await fakeFs.unlink(upperSource);
+    await fakeFs.writeFile(lowerSource, skillBody);
+
+    await compileCs();
+    expect(fakeFs.files.has(upperOut)).toBe(false);
+    expect(fakeFs.files.get(lowerOut)).toContain(LOCAL_FOLDER_HEADER);
+    expect((await compileCs(true)).stale).toBe(false);
   });
 
   it("does not retire a skill when discovery missed its differently named source", async () => {
