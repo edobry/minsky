@@ -59,6 +59,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import {
   GitBranch,
   GitPullRequest,
+  FileSearch,
   Network,
   Bot,
   MessageCircleQuestion,
@@ -141,6 +142,7 @@ const BROWSE: NavItem[] = [
   { to: "/activity", label: "Activity", icon: Bell },
   // mt#5482 — status of every service while healthy (home shows only anomalies).
   { to: "/services", label: "Services", icon: Server },
+  { to: "/reviewer", label: "Reviewer", icon: FileSearch },
   { to: "/embeddings", label: "Embeddings", icon: Cpu },
   { to: "/memories", label: "Memories", icon: Brain },
   // mt#4024 — the inventory of conversations published as public read-only
