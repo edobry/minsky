@@ -16,8 +16,9 @@
 //     when the caller supplies a map containing that id (mt#3914)
 //
 // The addresses above are the default. The caller may supply another `linkFor`:
-// a Claude app chat drops `minsky://`, so there the shell passes web addresses
-// (mt#5964), and a ref it can give no address stays bare.
+// a Claude app chat or a Grok Build Agents Window chat drops `minsky://`, so
+// there the shell passes web addresses (mt#5964, mt#6881), and a ref it can
+// give no address stays bare.
 //
 // The first two targets are DERIVABLE from the visible label by pure string
 // transform, which is why they were the v1 scope. The short ids are not: ADR-029
@@ -50,9 +51,20 @@ import { entityToMinskyUri, type RoutableEntityType } from "../../src/cockpit/we
 /** The address for one entity, or `undefined` to leave the ref bare. */
 export type LinkFor = (type: RoutableEntityType, id: string) => string | undefined;
 
-/** Whether this chat is in the Claude app, which drops `minsky://` links (mt#5901). */
+const MOLTEN_GLASS_PREFIX = "MOLTEN_GLASS_";
+
+/**
+ * Whether this chat drops `minsky://` links: a Claude app chat (mt#5901), or a
+ * Grok Build Agents Window chat (mt#6881). The hook signal for the latter is a
+ * set `MOLTEN_GLASS_*` variable. `CURSOR_*` alone is not that signal.
+ */
 export function isClaudeAppChat(env: Record<string, string | undefined>): boolean {
-  return env["CLAUDE_CODE_ENTRYPOINT"] === "claude-desktop";
+  if (env["CLAUDE_CODE_ENTRYPOINT"] === "claude-desktop") return true;
+  return Object.keys(env).some((key) => {
+    if (!key.startsWith(MOLTEN_GLASS_PREFIX)) return false;
+    const value = env[key];
+    return typeof value === "string" && value !== "";
+  });
 }
 
 /** Cross-delta state: the only thing a delta cannot determine on its own. */
