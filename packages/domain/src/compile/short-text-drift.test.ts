@@ -13,6 +13,8 @@ import { classifyRuleType, RuleType } from "../rules/rule-classifier";
 import { assembleShortText, SHORT_TEXT_MAX_BYTES, SHORT_TEXT_SOURCE } from "./short-text";
 import { findShortTextDrift, hashRuleBody, SHORT_TEXT_COMPARED } from "./short-text-drift";
 import { parseShortTextScopes, SHORT_TEXT_SCOPES } from "./short-text-scopes";
+import { makeAgentsMdTarget } from "./targets/agents-md";
+import { makeClaudeMdTarget } from "./targets/claude-md";
 import { loadAdaptedRules } from "./targets/rule-loader";
 import type { MinskyCompileFsDeps } from "./types";
 
@@ -81,6 +83,29 @@ describe("Mac Postgres guidance for throwaway benchmarks", () => {
   test.each(["AGENTS.md", "CLAUDE.md"])("reaches %s without a file or memory match", (path) => {
     expectServerPolicy(read(path));
   });
+
+  for (const { platform, make } of [
+    { platform: "codex", make: makeAgentsMdTarget },
+    { platform: "claude", make: makeClaudeMdTarget },
+  ] as const) {
+    test(`the ${platform} target selects its full short guide when enabled`, async () => {
+      // Force short mode for both clients regardless of the workspace's current selection.
+      const target = make(undefined, undefined, async () => true);
+      const result = await target.compile(
+        { dryRun: true },
+        REPO_ROOT,
+        realFs as MinskyCompileFsDeps
+      );
+      const guide = result.content ?? "";
+
+      expect(guide).toBe(assembleShortText(SOURCE, platform));
+      expectServerPolicy(guide);
+      // A preview of 136 changes for 15 approved still needs a new decision.
+      expect(guide).toContain(
+        "changes kind or is ~2× the approved size or more, stop and reconfirm with both counts"
+      );
+    });
+  }
 
   test("ships in the project’s always-loaded database defaults", async () => {
     const rules = await loadAdaptedRules(REPO_ROOT, realFs as MinskyCompileFsDeps);
