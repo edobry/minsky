@@ -367,9 +367,9 @@ class MonitoredGate(wire.Gate):
                                    readings["overhead_bytes"])
             require(readings["production_headroom_bytes"] == HEADROOM and readings["docker_free_bytes"] >= entry)
             expires = _authority(grant, phase, request["asset"], proof, self._used)
-            start = request["requested_ns"]
-            deadline = min(expires, start + wire.WINDOW_NS)
-            self._series.validate(phase, proof, floor, readings, start, self._now(), deadline)
+            require(uint(proof["since_ns"]) <= request["requested_ns"])
+            deadline = min(expires, request["requested_ns"] + wire.WINDOW_NS)
+            self._series.validate(phase, proof, floor, readings, reply["observed_ns"], self._now(), deadline)
             self._end = _cutoff(proof, deadline)
             require(self._now() < self._end)
             if phase in wire.RECOVERY_PHASES:

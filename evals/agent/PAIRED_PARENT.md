@@ -165,7 +165,10 @@ monitor point after the read begins and before the read returns. The second
 read starts after the first point. Both peers check both bodies, including
 interval extremes, the frozen start and ages of both points. The observer
 captures the time immediately before and after each reader call. Validation
-time cannot extend either interval. The response retains both `windows` with
+time cannot extend either interval. Both read windows must start at or after
+the parent's reported collection start (`observed_ns`). The 30-second limit
+still starts at the original challenge (`requested_ns`). The monitor must
+already be running at that challenge. The response retains both `windows` with
 those times, the reader timestamp and the instantaneous memory and disk
 values. Both peers reject a lifetime minimum above the corresponding reading
 even if all the values exceed today's floor. A low reading remains relevant

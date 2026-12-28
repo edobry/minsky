@@ -30,15 +30,13 @@ class TestSeaborn(unittest.TestCase):
         for key, fields in (("monitor", dict(subject="0" * 64)),
                             ("monitor", dict(expires_ns=time.monotonic_ns() + 120 * NS)),
                             ("observation", dict(swapouts=42)), ("observation", dict(pageouts=13))):
-            f = Fixture()
-            f.connect()
+            f = Fixture().connect()
             f.mutate = lambda phase, reply: reply[key].update(fields)
             with self.subTest(fields=fields), self.assertRaises(wire.Refused):
                 f.step("preflight")
 
     def test_pageout_count_alone_cannot_replace_three_stable_samples(self):
-        f = Fixture()
-        f.connect()
+        f = Fixture().connect()
         f.step("preflight")
         f.paging = (1, 11, 13)
         start = time.monotonic_ns()
@@ -57,8 +55,7 @@ class TestSeaborn(unittest.TestCase):
             f.step("cleanup")
 
     def test_healthy_endpoints_do_not_replace_interval_evidence(self):
-        f = Fixture()
-        f.connect()
+        f = Fixture().connect()
         f.check = lambda row: row["monitor"].pop("max_guest_swap", None)
         with self.assertRaises(wire.Refused):
             f.step("preflight")
@@ -71,8 +68,7 @@ class TestSeaborn(unittest.TestCase):
 
     def test_unissued_pageout_receipts_are_not_authority(self):
         with patch.object(time, "monotonic_ns", Clock()) as clock:
-            f = Fixture()
-            f.connect()
+            f = Fixture().connect()
             f.step("preflight")
             clock.transition(f)
             f.recheck["independent"] = "d" * 64
@@ -80,8 +76,7 @@ class TestSeaborn(unittest.TestCase):
                 f.step("capacity")
 
     def test_cached_monitor_cannot_fill_a_second_snapshot(self):
-        f = Fixture()
-        f.connect()
+        f = Fixture().connect()
         readings = []
         def reuse(sample):
             readings.append(sample["monitor"])
@@ -91,8 +86,7 @@ class TestSeaborn(unittest.TestCase):
             f.step("preflight")
 
     def test_driver_rejects_one_monitor_reading_for_two_observations(self):
-        f = Fixture()
-        f.connect()
+        f = Fixture().connect()
         def replay(phase, reply):
             proof = reply["monitor"]
             proof["first_ns"] = proof["at_ns"]
@@ -100,11 +94,21 @@ class TestSeaborn(unittest.TestCase):
         with self.assertRaises(wire.Refused):
             f.step("preflight")
 
+    def test_driver_rejects_windows_before_reported_collection_start(self):
+        for index in (0, 1):
+            with self.subTest(index=index), patch.object(time, "monotonic_ns", Clock()):
+                f = Fixture().connect()
+                def postdate(phase, reply):
+                    reply["observed_ns"] = reply["monitor"]["windows"][index]["end"] + 1
+                f.mutate = postdate
+                with self.assertRaises(wire.Refused):
+                    f.step("preflight")
+                self.assertEqual(f.read_count, 2)
+
     def test_driver_rechecks_the_first_interval_and_the_issued_transition(self):
         for field in ("early", "recheck"):
             with self.subTest(field=field), patch.object(time, "monotonic_ns", Clock()) as clock:
-                f = Fixture()
-                f.connect()
+                f = Fixture().connect()
                 f.step("preflight")
                 clock.transition(f)
                 changes = {"max_node_swap": 1} if field == "early" else {"evidence": "1" * 64}
@@ -115,8 +119,7 @@ class TestSeaborn(unittest.TestCase):
     def test_future_point_cannot_age_into_validity_during_validation(self):
         for which in (1, 2):
             with self.subTest(which=which), patch.object(time, "monotonic_ns", Clock()) as clock:
-                f = Fixture()
-                f.connect()
+                f = Fixture().connect()
                 f.future_point(clock, which)
                 with self.assertRaises(wire.Refused):
                     f.step("preflight")

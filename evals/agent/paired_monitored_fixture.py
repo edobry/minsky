@@ -194,6 +194,7 @@ class Fixture:
         with patch.object(wire, "_private_socket"):
             self.driver = self.gate(7)
         self.driver._exchange = self.exchange
+        return self
 
     def exchange(self, req):
         reply = self.supervisor.answer(req)
