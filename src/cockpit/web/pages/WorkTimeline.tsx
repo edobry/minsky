@@ -1,6 +1,7 @@
 import type { WorkLane, WorkRoute } from "@minsky/shared/work-outlook";
 import { cn } from "../lib/utils";
 import { CapacityForecast } from "./CapacityForecast";
+import type { upcomingReset } from "./CodexResetOutlook";
 import { useState, type ReactNode } from "react";
 import { CircleAlert, CirclePause, CircleCheck } from "lucide-react";
 import { isAged, type PlanRow } from "../lib/conductor";
@@ -32,6 +33,7 @@ export type Comparison = {
   message?: ReactNode;
   stamped?: boolean;
   renewal?: number;
+  announcement?: ReturnType<typeof upcomingReset>;
 };
 
 function Clock({ at, withDate = false }: { at: number; withDate?: boolean }) {
