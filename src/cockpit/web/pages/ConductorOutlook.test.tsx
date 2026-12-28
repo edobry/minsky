@@ -721,7 +721,8 @@ test("a change of scale and a refresh preserve the selected range and only eligi
 });
 
 test("one source link and deadline explain the Codex gap without a second announcement", () => {
-  const notice = resetExample(now);
+  // Only a notice with an explicit deadline supports “Due by”.
+  const notice = { ...resetExample(now), bound: "by" as const };
   render(
     <ConductorOutlook
       pools={comparison}
@@ -992,4 +993,42 @@ test("only a dated, attributed, upcoming announcement appears, even across a pol
   rerender(page(view, view.deadline));
   expect(codexTrack().getAttribute("aria-label")).not.toMatch(announcementName);
   expect(announcement()).toBeNull();
+});
+
+test("the chart can show only an announcement without suggesting a known balance", () => {
+  const missing = pools.map(({ name }) => ({ name, rows: [] }));
+  const view = { ...resetExample(now), deadline: now + 42 * hour };
+  const page = (at: number) => <ConductorOutlook pools={missing} now={at} resetOutlook={view} />;
+  const { rerender } = render(page(now));
+  expect(announcement()?.style.left).toBe("25%");
+  expect(times(codexTrack().closest("li")!)).toEqual([stamp(42)]);
+  expect(chart().queryAllByRole("meter")).toHaveLength(0);
+  expect(chart().queryByText(/Room on/)).toBeNull();
+  expect(screen.getAllByRole("link", { name: /@thsottiaux/ })).toHaveLength(1);
+  rerender(page(view.deadline));
+  expect(chart().queryByRole("group", { name: "Forecast across providers" })).toBeNull();
+});
+
+test("an absent or rejected bound stays neutral in the notice and measured comparison", () => {
+  const page = (view: ResetView, measured: boolean) => (
+    <ConductorOutlook
+      pools={comparison}
+      now={now}
+      plan={plan}
+      resetOutlook={view}
+      timings={measured ? { codex: timing("codex", 1) } : undefined}
+    />
+  );
+  const legacy = resetExample(now);
+  const { rerender } = render(page(legacy, false));
+  for (const view of [legacy, resetSchema.parse({ ...legacy, bound: "unknown" })]) {
+    for (const measured of [false, true]) {
+      rerender(page(view, measured));
+      const source = screen.getByRole("link", { name: /@thsottiaux/ });
+      const evidence = measured ? source : screen.getByRole("region", { name: "Codex reset" });
+      expect(evidence.textContent).toContain("Announced reset");
+      expect(evidence.textContent).not.toMatch(/Due by|Scheduled for/);
+      expect(codexTrack().getAttribute("aria-label")).not.toMatch(/Announced reset (by|at) /);
+    }
+  }
 });

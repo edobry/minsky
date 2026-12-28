@@ -15,7 +15,8 @@ function points(value: number) {
 }
 
 function deadlineLabel(view: ResetView) {
-  return view.bound === "at" ? "Scheduled for" : "Due by";
+  if (view.bound === "at") return "Scheduled for";
+  return view.bound === "by" ? "Due by" : "Announced reset ·";
 }
 
 function timing(view: ResetView, now: number) {
@@ -25,8 +26,10 @@ function timing(view: ResetView, now: number) {
   if (view.status === "expired") return "Reset unconfirmed · notice expired";
   if (view.deadline !== null && view.deadline <= now) return "Reset unconfirmed · deadline passed";
   if (view.deadline === null) return "No stated deadline";
-  if (view.status === "uncertain")
-    return "Announced deadline · " + local.format(view.deadline) + " · Timing unconfirmed";
+  if (view.status === "uncertain") {
+    const label = view.bound === "by" ? "Announced deadline ·" : deadlineLabel(view);
+    return label + " " + local.format(view.deadline) + " · Timing unconfirmed";
+  }
   return deadlineLabel(view) + " " + local.format(view.deadline);
 }
 
