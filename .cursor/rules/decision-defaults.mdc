@@ -15,6 +15,10 @@ Check for Minsky's own answer before a generic (SE) default. Full detail:
 
 - **Datastores**: persistence/pubsub/state → Postgres-via-Supabase; 2nd store: ADR+gap+owner.
   SE: "Redis/MinIO/polyglot." `feedback_postgres_default_datastore`.
+- Run Mac Postgres servers only in Docker, even for private sockets, ad hoc benchmarks,
+  rehearsals and isolated tests. Use `scripts/lib/throwaway-postgres.ts` for disposable
+  fixtures. If Docker fails, stop. Never fall back to a native server when preflight
+  or startup fails. Native `psql` and `pg_dump` clients are fine.
 - **Reliability**: single-node svc, external source of truth → sweeper+ack-immediate+drain, not
   a durable queue. SE: "use a queue." `feedback_reconciliation_over_replication`.
 - **Thresholds**: any window/retry/timeout/budget → observed cadence, not round numbers.
