@@ -153,6 +153,11 @@ export interface GeneratePromptParams {
    * actually enforces it — this function only controls prompt TEXT.
    */
   intent?: DispatchIntent;
+  /**
+   * Principal-quoted authorization for an implementation hold that withholds
+   * commit, push, or pull-request steps (mt#6886). Absent, those holds are refused.
+   */
+  principalHoldQuote?: string;
   /** Exact relative test paths for a scoped author. No other command is delegated. */
   workerTestFiles?: string[];
   workerNewFiles?: string[];
@@ -597,11 +602,44 @@ ${READ_ONLY_DECLARATION} (mt#2865). A structural write-gate DENIES every session
 Execute the instructions above, then report your findings back. Do not continue past them into implementation work, even if the surrounding session context makes further work seem natural — a prior incident (mt#2865) traced a ~70-minute, ~197-tool-call scope violation to exactly that pattern (a bounded read-only dispatch that inherited an active implementation context and kept going). If your directive turns out to genuinely require a write, stop and report that back instead of working around the gate.`;
 }
 
+const IMPLEMENTATION_HOLD_PATTERNS: ReadonlyArray<{ step: string; pattern: RegExp }> = [
+  { step: "commit", pattern: /\b(?:do not|don't|do not ever)\s+commit\b/i },
+  { step: "push", pattern: /\b(?:do not|don't)\s+push\b/i },
+  {
+    step: "pull request",
+    pattern: /\b(?:do not|don't)\s+(?:open|create)\s+(?:a\s+)?pull request\b/i,
+  },
+  { step: "commit", pattern: /\bleave the workspace dirty\b/i },
+];
+
+export function withheldImplementationStep(instructions: string): string | undefined {
+  for (const { step, pattern } of IMPLEMENTATION_HOLD_PATTERNS) {
+    if (pattern.test(instructions)) return step;
+  }
+  return undefined;
+}
+
+function refuseUnauthorizedImplementationHold(params: GeneratePromptParams): void {
+  const skipHoldCheck =
+    params.intent === "read-only" ||
+    params.intent === "parent-publishes" ||
+    params.type === "review" ||
+    params.type === "audit";
+  if (skipHoldCheck) return;
+  const step = withheldImplementationStep(params.instructions);
+  if (!step) return;
+  const quote = params.principalHoldQuote?.trim();
+  if (quote) return;
+  throw new Error(
+    `Implementation dispatch instructions withhold ${step}. Keep commit, push, and pull-request steps unless the call carries a principal-quoted authorization for that hold.`
+  );
+}
+
 function renderToolingNote(): string {
   return `
 ## Important
 
-Run requested tests through mcp__minsky__session_exec when your assignment permits them. Respect any narrower limits in the instructions above, including who runs checks, commits, or opens a pull request.`;
+Run requested tests through mcp__minsky__session_exec when your assignment permits them. Keep the generated commit, push, and pull-request steps. A parent limit may narrow checks; it may not withhold commit or pull-request steps unless the principal asked for that hold.`;
 }
 
 function renderSubagentOperatingEnvelope(
@@ -891,6 +929,7 @@ function launchRole({ type, intent, workerTarget }: GeneratePromptParams): strin
 }
 
 export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePromptResult {
+  refuseUnauthorizedImplementationHold(params);
   const { type, scope } = params;
   const harness = params.harness ?? detectAgentHarness();
   const workspacePath = params.workspacePath ?? process.cwd();

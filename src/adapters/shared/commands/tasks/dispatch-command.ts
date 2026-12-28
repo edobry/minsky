@@ -160,6 +160,12 @@ const tasksDispatchParams = {
       "like 'plus tests' or 'do NOT convert the render sites'.",
     required: false,
   },
+  principalHoldQuote: {
+    schema: z.string().optional(),
+    description:
+      "Principal-quoted authorization for an implementation hold that withholds commit, push, or pull-request steps. Without it, those instruction holds are refused (mt#6886).",
+    required: false,
+  },
   intent: {
     schema: z.enum(["read-only", "implementation", "parent-publishes"]).optional(),
     description:
@@ -716,6 +722,7 @@ export function createTasksDispatchCommand(
         scope,
         scopeNotes: p.scopeNotes,
         intent: p.intent,
+        principalHoldQuote: p.principalHoldQuote,
         model: p.model,
         directions,
         // mt#5413: the caller-resolved harness, not the daemon's environment —

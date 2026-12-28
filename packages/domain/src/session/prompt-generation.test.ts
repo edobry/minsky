@@ -315,3 +315,54 @@ describe("generateSubagentPrompt — waiting for a review (mt#6293)", () => {
     expect(prompt).not.toContain("session_pr_wait-for-review");
   });
 });
+
+describe("generateSubagentPrompt — implementation holds on commit or PR (mt#6886)", () => {
+  const HOLD = "Do not commit, push, or open a pull request. Leave the workspace dirty.";
+
+  test("implementation instructions that withhold commit, push, or a pull request are refused", () => {
+    expect(() =>
+      generateSubagentPrompt({
+        ...BASE_PARAMS,
+        type: "implementation",
+        intent: "implementation",
+        instructions: HOLD,
+      })
+    ).toThrow(/commit|push|pull request/i);
+  });
+
+  test("ordinary coordination notes still include session_commit and pull-request instructions", () => {
+    const { prompt } = generateSubagentPrompt({
+      ...BASE_PARAMS,
+      type: "implementation",
+      instructions: "Keep the change inside prompt-generation.ts and report the files you touched.",
+    });
+    expect(prompt).toContain(COMMIT_SECTION_MARKER);
+    expect(prompt).toContain(CREATE_PR_SECTION_MARKER);
+    expect(prompt).toContain("session_commit");
+    expect(prompt).not.toContain(
+      "Respect any narrower limits in the instructions above, including who runs checks, commits, or opens a pull request."
+    );
+  });
+
+  test("a read-only intent prompt still omits commit and pull-request instructions", () => {
+    const { prompt } = generateSubagentPrompt({
+      ...BASE_PARAMS,
+      type: "implementation",
+      intent: "read-only",
+      instructions: HOLD,
+    });
+    expect(prompt).not.toContain(COMMIT_SECTION_MARKER);
+    expect(prompt).not.toContain(CREATE_PR_SECTION_MARKER);
+  });
+
+  test("a principal-quoted hold is allowed on an implementation prompt", () => {
+    const { prompt } = generateSubagentPrompt({
+      ...BASE_PARAMS,
+      type: "implementation",
+      intent: "implementation",
+      instructions: HOLD,
+      principalHoldQuote: "Do not commit yet; I will review the diff first.",
+    });
+    expect(prompt).toContain(COMMIT_SECTION_MARKER);
+  });
+});
