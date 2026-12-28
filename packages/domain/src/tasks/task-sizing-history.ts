@@ -11,7 +11,7 @@ import {
   type WorkerReading,
   type WorkspaceLink,
 } from "./task-sizing-feedback";
-import { legacySizingV2 } from "./task-sizing-calibration";
+import { capacityV1, legacySizingV2 } from "./task-sizing-calibration";
 import { quantile } from "./task-sizing-model";
 import { taskTimeline } from "./task-sizing-timeline";
 
@@ -119,6 +119,27 @@ const reference = z.object({
       })
       .refine((w) => w.p10 <= w.p50 && w.p50 <= w.p90)
   ),
+});
+// A malformed extra field must not invalidate either of the older forecasts.
+// Retain the exact, version-specific ranges independently of future prices.
+function recordedRange(r: (typeof capacityV1.byModel)[keyof typeof capacityV1.byModel]) {
+  return z.object({
+    low: z.literal(r.low),
+    estimate: z.literal(r.estimate),
+    high: z.literal(r.high),
+  });
+}
+const recordedCapacity = z.object({
+  capacity: z.object({
+    version: z.literal(capacityV1.version),
+    before: z.literal(capacityV1.before),
+    support: z.literal(capacityV1.support),
+    byModel: z.object({
+      "claude-sonnet-5-6": recordedRange(capacityV1.byModel["claude-sonnet-5-6"]),
+      "claude-opus-5-6": recordedRange(capacityV1.byModel["claude-opus-5-6"]),
+      "claude-fable-5-2": recordedRange(capacityV1.byModel["claude-fable-5-2"]),
+    }),
+  }),
 });
 const descriptor = z.object({ version, state: z.string() });
 type Snapshot = z.output<typeof projection>;
@@ -256,6 +277,23 @@ function observe(
       ? ref.byWorker[model]
       : undefined;
   const candidate = prior ? { ...referenceRange(prior), support: prior.count } : null;
+  const saved = recordedCapacity.safeParse(row.comparison);
+  const capacity =
+    !excluded &&
+    saved.success &&
+    recorded !== null &&
+    saved.data.capacity.before <= day(recorded) &&
+    (workEvidence === null || workEvidence.at > recorded)
+      ? saved.data.capacity
+      : null;
+  const rated =
+    capacity &&
+    first?.source === "claude" &&
+    first.weighted != null &&
+    Number.isFinite(first.weighted) &&
+    first.weighted > 0
+      ? Object.entries(capacity.byModel).find(([name]) => name === model)
+      : undefined;
   const breadth: Comparison | null =
     !excluded && snap && ref && opening?.files != null
       ? {
@@ -274,6 +312,7 @@ function observe(
           limits: ref.workloadLimits,
           model: first.model ?? undefined,
           worker: candidate ?? undefined,
+          capacity: rated?.[1],
         }
       : null;
   return {
@@ -296,6 +335,8 @@ function observe(
           }
         : null,
       candidate: excluded ? null : candidate,
+      capacity,
+      capacityModel: rated?.[0] ?? null,
       firstWorker,
       ...(direct && {
         direct: directSummary(direct, row.created, through),
@@ -345,6 +386,8 @@ function coverage(group: Observed[]) {
     workspaces: count((r) => r.workspaces > 0),
     withoutForecast: count((r) => r.recorded === null),
     eligible: count((r) => !r.excluded),
+    withCapacity: count((r) => !!r.capacity),
+    measuredCapacity: count((r) => !!r.capacityModel),
     abstained: count((r) => r.excluded === "abstained"),
     late: count((r) => r.excluded === "afterStart"),
     incompatible: count((r) => r.excluded === "incompatible"),

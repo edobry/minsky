@@ -4,7 +4,12 @@
  * provider access, network, writes or live dispatches. See docs/task-sizing.md.
  */
 import { z } from "zod";
-import { MODEL_PRICES } from "@minsky/domain/capacity/transcript-usage-prices";
+import { capacityV1 } from "@minsky/domain/tasks/task-sizing-calibration";
+import {
+  MODEL_PRICES,
+  priceFor,
+  REFERENCE_INPUT_RATE,
+} from "@minsky/domain/capacity/transcript-usage-prices";
 import {
   demandBand,
   demandPrediction,
@@ -71,6 +76,36 @@ export function readCases(value: unknown, files = false, codex = false) {
     .parse(value);
 }
 type Case = z.infer<typeof input>;
+// Pool weighted demand on a common input-rate scale. Only these exact models
+// are part of the experiment. Do not infer factors for unlisted workers.
+const factors = new Map(
+  Object.keys(capacityV1.byModel).map((name) => {
+    const rate = priceFor(name)?.rates.input;
+    if (!rate) throw new Error("Missing historical input rate");
+    return [name, rate / REFERENCE_INPUT_RATE] as const;
+  })
+);
+
+function capacityCalibration(train: readonly Case[]) {
+  const normalized = train.flatMap((r) => {
+    const factor = r.model && factors.get(r.model);
+    return factor ? [r.units / factor] : [];
+  });
+  if (!normalized.length) return null;
+  const low = quantile(normalized, 0.1);
+  const estimate = quantile(normalized, 0.5);
+  const high = quantile(normalized, 0.9);
+  return {
+    support: normalized.length,
+    byModel: Object.fromEntries(
+      Array.from(factors, ([name, factor]) => {
+        const scale = (value: number) => Math.max(1, Math.round(value * factor));
+        return [name, { low: scale(low), estimate: scale(estimate), high: scale(high) }] as const;
+      })
+    ),
+  };
+}
+
 function groupFor(row: Case, shortMax: number) {
   const features: ReferenceFeatures = {
     verificationLength: row.features.verificationLength,
@@ -173,6 +208,7 @@ export function evaluateSizing(
   const within = test.filter((r) => r.units >= group(r).p10 && r.units <= group(r).p90);
   return {
     calibration,
+    capacityCalibration: capacityCalibration(train),
     model,
     tested: test.length,
     learned: compare(learned),
@@ -246,6 +282,7 @@ function rollingFold(train: Case[], test: Case[]): Comparison[] {
     mediumMax: quantile(values, 2 / 3),
   };
   const median = referenceRange(summarizeDemand(values, limits));
+  const capacity = capacityCalibration(train);
   const prior = new Map(
     Array.from(
       Map.groupBy(train, (r) => r.model),
@@ -267,6 +304,7 @@ function rollingFold(train: Case[], test: Case[]): Comparison[] {
       actual: row.units,
       model: row.model,
       worker: row.model ? prior.get(row.model) : undefined,
+      capacity: row.model && factors.has(row.model) ? capacity?.byModel[row.model] : undefined,
       forecast: {
         ...prediction,
         low: Math.max(1, prediction.low),

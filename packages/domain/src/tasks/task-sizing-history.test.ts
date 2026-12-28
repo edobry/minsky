@@ -307,6 +307,58 @@ describe("history through the first linked merge", () => {
 });
 
 describe("prospective scores", () => {
+  test("evaluates only the original capacity snapshot and the first observed Claude model", () => {
+    const { capacity, ...old } = sizingComparison;
+    const current = report([record], [reading]);
+    expect(current.summary.coverage.withCapacity).toBe(1);
+    expect(current.cases[0]).toMatchObject({ capacity, capacityModel: model });
+    const scored = current.byForecast[0]?.workload.capacity;
+    if (!scored) throw new Error("Expected capacity scores on the forecast date");
+    expect(scored).toMatchObject({
+      primary: { n: 1, mae: 200_000 },
+      shadow: { n: 1, mae: 481_968, inRange: 1, meanWidth: 3_349_006 },
+      paired: { worker: { n: 1, mae: 183_677 }, shadow: { n: 1, mae: 481_968 } },
+      byModel: [{ model, shadow: { n: 1, mae: 481_968 } }],
+    });
+    expect(current.byVersion[0]?.workload.capacity).toEqual(scored);
+    const pending = report([record]);
+    expect(pending.cases[0]).toMatchObject({ capacity, capacityModel: null });
+    expect(pending.byVersion[0]?.workload.capacity.shadow.n).toBe(0);
+    for (const comparison of [
+      null,
+      old,
+      { ...old, capacity: { ...capacity, before: "2026-12-26" } },
+      { ...old, capacity: { ...capacity, version: "future" } },
+      { ...old, capacity: { ...capacity, byModel: { [model]: { estimate: 1 } } } },
+    ]) {
+      const prior = report([{ ...record, comparison }], [reading]);
+      expect(prior.cases[0]?.capacity).toBeNull();
+      expect(prior.byVersion[0]?.workload.capacity.shadow.n).toBe(0);
+      expect(prior.byVersion[0]?.workload.primary.n).toBe(1);
+    }
+  });
+
+  test("withholds the comparison on late, unassignable or unavailable first work", () => {
+    for (const w of [
+      { ...reading, source: "codex" as const },
+      { ...reading, model: "unknown" },
+      { ...reading, state: "resumed" as const },
+      { ...reading, weighted: null },
+      { ...reading, weighted: 0 },
+    ]) {
+      const result = report([record], [w, { ...reading, started: born + 2400 }]);
+      expect(result.cases[0]?.capacityModel).toBeNull();
+      expect(result.byForecast[0]?.workload.capacity.shadow.n).toBe(0);
+    }
+    // Tied status and forecast timestamps cannot prove that the forecast came first.
+    const tied = report([{ ...record, recorded: born + 1500 }], [reading]);
+    expect(tied.byForecast[0]?.workload.primary.n).toBe(1);
+    expect(tied.byForecast[0]?.workload.capacity.shadow.n).toBe(0);
+    const late = report([{ ...record, recorded: born + 2100 }], [reading]);
+    expect(late.cases[0]?.capacity).toBeNull();
+    expect(late.summary.coverage.withCapacity).toBe(0);
+  });
+
   test("pairs frozen alternatives on exactly the observed model, date and version, before any substitutions", () => {
     const result = report([record], [reading]);
     expect(result.byForecast[0]).toMatchObject({

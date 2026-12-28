@@ -285,3 +285,16 @@ export const workerHistory = {
     p90: 12779948,
   },
 } satisfies Record<string, DemandSummary>;
+
+// Immutable release. These are first-worker weighted units from the corrected
+// pre-Dec 24 cohort. Publish a new version rather than changing a recorded table.
+export const capacityV1 = {
+  version: "pooled-input-rate-2026-12-24-v1",
+  before: "2026-12-24",
+  support: 207,
+  byModel: {
+    "claude-sonnet-5-6": { low: 797_024, estimate: 1_681_968, high: 4_146_030 },
+    "claude-opus-5-6": { low: 1_594_049, estimate: 3_363_937, high: 8_292_060 },
+    "claude-fable-5-2": { low: 3_188_097, estimate: 6_727_873, high: 16_584_121 },
+  },
+} as const;
