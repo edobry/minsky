@@ -741,6 +741,37 @@ describe("mt#4707 — ensuring the shared local daemon at setup time", () => {
     expect(result.localDaemon).toEqual({ kind: "started", url: DAEMON_URL });
   });
 
+  test("a disabled retained Claude Code minsky-server shim does not start the daemon", async () => {
+    const mockFs = makeMockFs();
+    const claudeConfig = resolveClaudeJsonPath();
+    await mockFs.writeFile(
+      claudeConfig,
+      JSON.stringify({
+        mcpServers: {
+          minsky: { url: "https://example.invalid/mcp" },
+          "minsky-server": {
+            command: "minsky",
+            args: ["mcp", "shim", "--url", DAEMON_URL],
+            disabled: true,
+          },
+        },
+      })
+    );
+    const { calls, dep } = recordingDaemonDep({ kind: "started", url: DAEMON_URL });
+
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "claude-code" },
+      mockFs,
+      NO_DB_DEPS,
+      NO_PROVISION_DEPS,
+      dep
+    );
+
+    expect(result.registration.outcome).toBe("left-alone");
+    expect(calls).toEqual([]);
+    expect(result.localDaemon).toBeUndefined();
+  });
+
   test("a foreign Cursor minsky entry left alone does not start the daemon", async () => {
     const mockFs = makeMockFs();
     const foreign = JSON.stringify({

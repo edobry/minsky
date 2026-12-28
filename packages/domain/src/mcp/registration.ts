@@ -8,6 +8,7 @@ import { resolveClaudeJsonPath } from "./claude-code-paths";
 import {
   DEFAULT_LOCAL_DAEMON_MCP_URL,
   MINSKY_ENTRY_NAME,
+  isDisabled,
   isPlainObject,
   startsLocalDaemonShim,
   type RegistrationOutcome,
@@ -447,7 +448,7 @@ function configUsesLocalDaemonShim(configFormat: "json" | "toml", text: string):
   const parsed = JSON.parse(body) as Record<string, unknown>;
   const servers = parsed["mcpServers"] ?? parsed["servers"];
   if (!isPlainObject(servers)) return false;
-  return Object.values(servers).some((value) => startsLocalDaemonShim(value));
+  return Object.values(servers).some((value) => !isDisabled(value) && startsLocalDaemonShim(value));
 }
 
 async function planClientRegistration(
