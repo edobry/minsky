@@ -94,7 +94,7 @@ class PairedOutsideLoadTests(unittest.TestCase):
                 "host_load": 0.25,
                 # (250_000_000 + 0) / (1_000_000_000 * 4) = 0.0625
                 "docker_load": 0.0625,
-                "container_ids": ("out-a", "out-b"),
+                "container_ids": ["out-a", "out-b"],
             },
             {
                 "trial_id": TRIAL,
@@ -105,7 +105,7 @@ class PairedOutsideLoadTests(unittest.TestCase):
                 # (1_000_000_000 + 500_000_000) / (2_000_000_000 * 4) = 0.1875
                 "docker_load": 0.1875,
                 # Exclude owned CPU from load but retain all live IDs for the parent.
-                "container_ids": ("out-a", "out-b", "owned-trial"),
+                "container_ids": ["out-a", "out-b", "owned-trial"],
             },
             {
                 "trial_id": TRIAL,
@@ -115,7 +115,7 @@ class PairedOutsideLoadTests(unittest.TestCase):
                 "host_load": 0.125,
                 # (0 + 0) / (1_000_000_000 * 4) = 0.0
                 "docker_load": 0.0,
-                "container_ids": ("out-a", "out-b"),
+                "container_ids": ["out-a", "out-b"],
             },
         )
         self.assertEqual(result.samples, expected)
@@ -124,7 +124,8 @@ class PairedOutsideLoadTests(unittest.TestCase):
             self.assertIs(type(sample["observed_ns"]), int)
             self.assertIs(type(sample["host_load"]), float)
             self.assertIs(type(sample["docker_load"]), float)
-            self.assertIs(type(sample["container_ids"]), tuple)
+            # The launcher validates a list at each endpoint before comparing ownership.
+            self.assertIs(type(sample["container_ids"]), list)
 
     def test_excludes_only_exact_owned_ids_and_allows_empty_outside_load(self):
         # Prefix-matching ID "owned-trial-sidecar" is NOT excluded.
@@ -142,7 +143,7 @@ class PairedOutsideLoadTests(unittest.TestCase):
         self.assertTrue(result.usable)
         self.assertEqual([s["docker_load"] for s in result.samples], [0.25, 0.25, 0.0])
         self.assertEqual([s["container_ids"] for s in result.samples],
-                         [("owned-trial-sidecar",), ("owned-trial", "owned-trial-sidecar"), ("owned-trial-sidecar",)])
+                         [["owned-trial-sidecar"], ["owned-trial", "owned-trial-sidecar"], ["owned-trial-sidecar"]])
 
         # Completely empty outside inventory (only owned container in active).
         empty_outside = [
@@ -155,7 +156,7 @@ class PairedOutsideLoadTests(unittest.TestCase):
         empty_result = reduce_outside_load(TRIAL, ("owned-trial",), empty_outside)
         self.assertTrue(empty_result.usable)
         self.assertEqual([s["docker_load"] for s in empty_result.samples], [0.0, 0.0, 0.0])
-        self.assertEqual([s["container_ids"] for s in empty_result.samples], [(), ("owned-trial",), ()])
+        self.assertEqual([s["container_ids"] for s in empty_result.samples], [[], ["owned-trial"], []])
 
     def test_supports_multiple_intervals_per_phase_and_fractional_cores(self):
         snapshots = [

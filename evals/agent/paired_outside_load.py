@@ -26,7 +26,7 @@ Output sample shape (exact six keys):
     host_load (float): delta(host_busy) / delta(host_total) in [0.0, 1.0].
     docker_load (float): sum(delta(outside_cpu_ns)) / (elapsed_ns * cores)
         in [0.0, 1.0], excluding only exact owned container IDs.
-    container_ids (tuple[str, ...]): All live IDs at the endpoint, sorted.
+    container_ids (list[str]): All live IDs at the endpoint, sorted.
         Retain owned IDs so the caller can verify when they appear and disappear.
 """
 
@@ -309,7 +309,7 @@ def reduce_outside_load(
             "phase": curr.phase,
             "host_load": host_load,
             "docker_load": docker_load,
-            "container_ids": tuple(sorted(curr.containers)),
+            "container_ids": sorted(curr.containers),
         })
 
     if "before" not in seen_phases:
