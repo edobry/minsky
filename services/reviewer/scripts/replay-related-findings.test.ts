@@ -5,6 +5,7 @@ import {
   ReplayRelatedFindingsValidationError,
   type CandidateTargetSite,
   type InitialFindingCue,
+  type LaterFinding,
   type LaterFindingOrigin,
   type RelatedFindingsCase,
 } from "./replay-related-findings";
@@ -23,9 +24,28 @@ const MECH_NULL_GUARD = "missing-null-guard";
 const MECH_TENANT_SCOPE = "missing-tenant-scope";
 const ORIGIN_INITIAL: LaterFindingOrigin = "present-at-first-review";
 
+const TAX_CHECK: CandidateTargetSite = {
+  candidateId: "check-tax",
+  siteId: SITE_TAX,
+  path: INVOICE_PATH,
+  mechanism: MECH_NULL_GUARD,
+};
+const CREDIT_CHECK: CandidateTargetSite = {
+  ...TAX_CHECK,
+  candidateId: "check-credit",
+  path: CREDIT_PATH,
+  siteId: SITE_CREDIT,
+};
+const FEE_CHECK: CandidateTargetSite = {
+  ...TAX_CHECK,
+  candidateId: "check-fee",
+  siteId: SITE_FEE,
+};
+
 function makeSyntheticCase(overrides: Partial<RelatedFindingsCase> = {}): RelatedFindingsCase {
   return {
     caseId: "synthetic-case-01",
+    firstHeadSites: [TAX_CHECK],
     initialFindings: [
       {
         findingId: "init-1",
@@ -67,25 +87,25 @@ describe("generateRelatedCheckCandidates", () => {
     ];
     const targets: CandidateTargetSite[] = [
       {
-        findingId: "target-strict-same-file",
+        candidateId: "target-strict-same-file",
         siteId: SITE_TAX,
         path: INVOICE_PATH,
         mechanism: MECH_NULL_GUARD,
       },
       {
-        findingId: "target-path-control",
+        candidateId: "target-path-control",
         siteId: "src/billing/invoice.ts#formatTotal",
         path: "src\\billing\\invoice.ts",
         mechanism: "rounding-overflow",
       },
       {
-        findingId: "target-strict-other-file",
+        candidateId: "target-strict-other-file",
         siteId: SITE_CREDIT,
         path: CREDIT_PATH,
         mechanism: MECH_NULL_GUARD,
       },
       {
-        findingId: "target-non-match",
+        candidateId: "target-non-match",
         siteId: "src/reporting/export.ts#serializeRow",
         path: "src/reporting/export.ts",
         mechanism: "csv-escaping",
@@ -96,7 +116,7 @@ describe("generateRelatedCheckCandidates", () => {
 
     expect(matches).toHaveLength(4);
     expect(matches[0]).toEqual({
-      findingId: "target-strict-same-file",
+      candidateId: "target-strict-same-file",
       siteId: SITE_TAX,
       path: INVOICE_PATH,
       mechanism: MECH_NULL_GUARD,
@@ -108,7 +128,7 @@ describe("generateRelatedCheckCandidates", () => {
       pathOnlyWithoutMechanism: false,
     });
     expect(matches[1]).toEqual({
-      findingId: "target-path-control",
+      candidateId: "target-path-control",
       siteId: "src/billing/invoice.ts#formatTotal",
       path: INVOICE_PATH,
       mechanism: "rounding-overflow",
@@ -120,7 +140,7 @@ describe("generateRelatedCheckCandidates", () => {
       pathOnlyWithoutMechanism: true,
     });
     expect(matches[2]).toEqual({
-      findingId: "target-strict-other-file",
+      candidateId: "target-strict-other-file",
       siteId: SITE_CREDIT,
       path: CREDIT_PATH,
       mechanism: MECH_NULL_GUARD,
@@ -132,7 +152,7 @@ describe("generateRelatedCheckCandidates", () => {
       pathOnlyWithoutMechanism: false,
     });
     expect(matches[3]).toEqual({
-      findingId: "target-non-match",
+      candidateId: "target-non-match",
       siteId: "src/reporting/export.ts#serializeRow",
       path: "src/reporting/export.ts",
       mechanism: "csv-escaping",
@@ -162,7 +182,7 @@ describe("generateRelatedCheckCandidates", () => {
     ];
     const targets: CandidateTargetSite[] = [
       {
-        findingId: "later-repeat-of-init-2",
+        candidateId: "later-repeat-of-init-2",
         siteId: SITE_COOKIE,
         path: AUTH_PATH,
         mechanism: MECH_TENANT_SCOPE,
@@ -172,7 +192,7 @@ describe("generateRelatedCheckCandidates", () => {
     const matches = generateRelatedCheckCandidates(initialCues, targets);
 
     expect(matches[0]).toEqual({
-      findingId: "later-repeat-of-init-2",
+      candidateId: "later-repeat-of-init-2",
       siteId: SITE_COOKIE,
       path: AUTH_PATH,
       mechanism: MECH_TENANT_SCOPE,
@@ -191,6 +211,14 @@ describe("analyzeRelatedFindings", () => {
     const eligibleCase = makeSyntheticCase();
     const pathControlCase = makeSyntheticCase({
       caseId: "synthetic-path-control",
+      firstHeadSites: [
+        {
+          candidateId: "currency-format",
+          siteId: "src/billing/invoice.ts#formatCurrency",
+          path: INVOICE_PATH,
+          mechanism: "locale-mismatch",
+        },
+      ],
       laterRounds: [
         {
           roundId: "round-2",
@@ -219,7 +247,7 @@ describe("analyzeRelatedFindings", () => {
     expect(report.cases[1]?.rounds[0]?.status).toBe("not-covered");
     expect(report.cases[1]?.rounds[0]?.potentiallyAvoidable).toBe(false);
     expect(report.cases[1]?.rounds[0]?.findings[0]?.classification).toBe("uncovered");
-    expect(report.cases[1]?.rounds[0]?.findings[0]?.candidateMatch.pathOnlyWithoutMechanism).toBe(
+    expect(report.cases[1]?.rounds[0]?.findings[0]?.candidateMatch?.pathOnlyWithoutMechanism).toBe(
       true
     );
 
@@ -269,6 +297,7 @@ describe("analyzeRelatedFindings", () => {
   test("counts two eligible supported blocking defects in one round as a single avoidable round", () => {
     const twoInOneRound = makeSyntheticCase({
       caseId: "two-eligible-one-round",
+      firstHeadSites: [TAX_CHECK, CREDIT_CHECK],
       laterRounds: [
         {
           roundId: "round-2",
@@ -400,6 +429,7 @@ describe("analyzeRelatedFindings", () => {
       }),
       makeSyntheticCase({
         caseId: "mixed-finding-and-mixed-round-case",
+        firstHeadSites: [TAX_CHECK, FEE_CHECK],
         laterRounds: [
           {
             roundId: "r2",
@@ -464,6 +494,7 @@ describe("analyzeRelatedFindings", () => {
   test("ignores non-blocking items when deciding round avoidability and refuses empty blocking rounds", () => {
     const withNonBlocking = makeSyntheticCase({
       caseId: "non-blocking-case",
+      firstHeadSites: [TAX_CHECK, FEE_CHECK],
       laterRounds: [
         {
           roundId: "r2",
@@ -519,6 +550,126 @@ describe("analyzeRelatedFindings", () => {
     expect(report.summary.noBlockingFindingRounds).toBe(1);
     expect(report.summary.findingCounts.eligible).toBe(2);
     expect(report.summary.blockingFindingCounts.eligible).toBe(1);
+  });
+
+  test("charges every initial inspection even when no subsequent finding mentions it", () => {
+    const sites = [TAX_CHECK, CREDIT_CHECK, FEE_CHECK];
+    const absent = makeSyntheticCase({ caseId: "quiet", firstHeadSites: sites, laterRounds: [] });
+    const reported = makeSyntheticCase({ firstHeadSites: sites });
+
+    const { cases, summary } = analyzeRelatedFindings([absent, reported]);
+
+    if (!cases[0] || !cases[1]) throw new Error("Expected both inventory reports");
+    expect(cases[0].inspectionCost).toEqual(cases[1].inspectionCost);
+    expect(cases[0]?.inspectionCost).toEqual({
+      evaluatedTargetSites: 3,
+      strictCandidateSites: 3,
+      pathDiagnosticSites: 2,
+      pathOnlyControlSites: 0,
+      strictCheckMatches: 3,
+      pathDiagnosticCheckMatches: 2,
+      totalCueTargetComparisons: 3,
+    });
+    expect(summary.potentiallyAvoidableRounds).toBe(1);
+    expect(cases[1]?.rounds[0]?.findings[0]?.candidateMatch?.candidateId).toBe("check-tax");
+  });
+
+  test("withholds credit outside the frozen site, path and obligation", () => {
+    for (const firstHeadSites of [
+      [],
+      [FEE_CHECK],
+      [{ ...TAX_CHECK, mechanism: MECH_TENANT_SCOPE }],
+      [{ ...TAX_CHECK, path: CREDIT_PATH }],
+    ]) {
+      const { cases, summary } = analyzeRelatedFindings([makeSyntheticCase({ firstHeadSites })]);
+      expect(cases[0]?.rounds[0]?.findings[0]?.candidateMatch).toBeNull();
+      expect(summary.findingCounts.uncovered).toBe(1);
+      expect(summary.potentiallyAvoidableRounds).toBe(0);
+    }
+  });
+
+  test("charges two separate obligations at one site once per check and once per location", () => {
+    const second = { ...TAX_CHECK, candidateId: "tenant", mechanism: MECH_TENANT_SCOPE };
+    const { summary } = analyzeRelatedFindings([
+      makeSyntheticCase({ firstHeadSites: [second, TAX_CHECK] }),
+    ]);
+
+    expect(summary.inspectionCost.evaluatedTargetSites).toBe(1);
+    expect(summary.inspectionCost.totalCueTargetComparisons).toBe(2);
+    expect(summary.inspectionCost.pathOnlyControlSites).toBe(0);
+    expect(summary.potentiallyAvoidableRounds).toBe(1);
+  });
+
+  test("requires a separate first-head inventory and accepts an explicitly empty search", () => {
+    const { firstHeadSites, ...incomplete } = makeSyntheticCase();
+    expect(firstHeadSites).toEqual([TAX_CHECK]);
+    expect(() => analyzeRelatedFindings([incomplete as RelatedFindingsCase])).toThrow(
+      "cases[0].firstHeadSites"
+    );
+    const empty = analyzeRelatedFindings([{ ...incomplete, firstHeadSites: [] }]);
+    expect(empty.summary.inspectionCost.evaluatedTargetSites).toBe(0);
+    expect(empty.summary.potentiallyAvoidableRounds).toBe(0);
+  });
+
+  test("refuses duplicate candidate ids and duplicate site obligations", () => {
+    for (const extra of [
+      { ...CREDIT_CHECK, candidateId: TAX_CHECK.candidateId },
+      { ...TAX_CHECK, candidateId: "also-tax" },
+    ]) {
+      expect(() =>
+        analyzeRelatedFindings([makeSyntheticCase({ firstHeadSites: [TAX_CHECK, extra] })])
+      ).toThrow(ReplayRelatedFindingsValidationError);
+    }
+  });
+
+  test("a second report of one eligible obligation cannot earn another round", () => {
+    const example = makeSyntheticCase();
+    const first = example.laterRounds[0];
+    const reported = first?.findings[0];
+    if (!first || !reported) throw new Error("Expected the first follow-up blocker");
+    const repeat = {
+      roundId: "later-repeat",
+      roundNumber: 3,
+      findings: [{ ...reported, findingId: "reported-again" }],
+    };
+    // Input order must not decide which earlier submission gets credit.
+    const { cases, summary } = analyzeRelatedFindings([
+      { ...example, laterRounds: [repeat, first] },
+    ]);
+
+    expect(
+      cases[0]?.rounds.map((round) => [round.roundNumber, round.potentiallyAvoidable])
+    ).toEqual([
+      [2, true],
+      [3, false],
+    ]);
+
+    expect(summary.findingCounts.repeated).toBe(1);
+    expect(summary.potentiallyAvoidableRounds).toBe(1);
+    expect(summary.inspectionCost.strictCheckMatches).toBe(1);
+  });
+
+  test("rejects a missing blocker after an eligible one at its exact position", () => {
+    const example = makeSyntheticCase();
+    const round = example.laterRounds[0];
+    const blocker = round?.findings[0];
+    if (!round || !blocker) throw new Error("Expected a blocker before the hole");
+    const findings = new Array<LaterFinding>(2);
+    findings[0] = blocker;
+
+    expect(() =>
+      analyzeRelatedFindings([{ ...example, laterRounds: [{ ...round, findings }] }])
+    ).toThrow("cases[0].laterRounds[0].findings[1]");
+  });
+
+  test("also rejects sparse initial and standalone candidate inputs", () => {
+    const example = makeSyntheticCase();
+    expect(() =>
+      analyzeRelatedFindings([{ ...example, initialFindings: new Array<InitialFindingCue>(1) }])
+    ).toThrow("cases[0].initialFindings[0]");
+    expect(() =>
+      generateRelatedCheckCandidates(example.initialFindings, new Array<CandidateTargetSite>(1))
+    ).toThrow("targetSites[0]");
   });
 
   test("validates malformed inputs with typed validation errors", () => {

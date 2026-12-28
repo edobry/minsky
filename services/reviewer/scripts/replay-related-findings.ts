@@ -15,6 +15,9 @@
  *     initialFindings: [
  *       { findingId: "r1-1", siteId: "src/billing/invoice.ts#applyDiscount", path: "src/billing/invoice.ts", mechanism: "missing-null-guard" },
  *     ],
+ *     firstHeadSites: [
+ *       { candidateId: "check-tax", siteId: "src/billing/invoice.ts#applyTax", path: "src/billing/invoice.ts", mechanism: "missing-null-guard" },
+ *     ],
  *     laterRounds: [
  *       {
  *         roundId: "r2",
@@ -67,21 +70,22 @@ export class ReplayRelatedFindingsValidationError extends Error {
   }
 }
 
-export interface InitialFindingCue {
-  readonly findingId: string;
+/** Within a case, use the same first-revision site id, path and obligation across revisions. */
+interface SiteObligation {
   readonly siteId: string;
   readonly path: string;
   readonly mechanism: string;
 }
 
-export interface CandidateTargetSite {
+export interface InitialFindingCue extends SiteObligation {
   readonly findingId: string;
-  readonly siteId: string;
-  readonly path: string;
-  readonly mechanism: string;
 }
 
-export interface LaterFinding extends CandidateTargetSite {
+export interface CandidateTargetSite extends SiteObligation {
+  readonly candidateId: string;
+}
+
+export interface LaterFinding extends InitialFindingCue {
   readonly blocking: boolean;
   readonly origin: LaterFindingOrigin;
   readonly evidence: EvidenceStatus;
@@ -97,14 +101,12 @@ export interface LaterReviewRound {
 export interface RelatedFindingsCase {
   readonly caseId: string;
   readonly initialFindings: readonly InitialFindingCue[];
+  /** Enumerate before reading later reviews. Include inspections with no eventual match. */
+  readonly firstHeadSites: readonly CandidateTargetSite[];
   readonly laterRounds: readonly LaterReviewRound[];
 }
 
-export interface CandidateMatch {
-  readonly findingId: string;
-  readonly siteId: string;
-  readonly path: string;
-  readonly mechanism: string;
+export interface CandidateMatch extends CandidateTargetSite {
   readonly isOriginalSite: boolean;
   readonly strictMatched: boolean;
   readonly matchedInitialFindingIds: readonly string[];
@@ -121,7 +123,8 @@ export interface EvaluatedLaterFinding {
   readonly blocking: boolean;
   readonly origin: LaterFindingOrigin;
   readonly evidence: EvidenceStatus;
-  readonly candidateMatch: CandidateMatch;
+  /** Null when the exact obligation was outside the first-head inventory. */
+  readonly candidateMatch: CandidateMatch | null;
   readonly classification: FindingClassification;
   readonly countsTowardCoverage: boolean;
 }
@@ -208,6 +211,13 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function requireArray(value: unknown, field: string): readonly unknown[] {
   if (!Array.isArray(value)) fail("INVALID_INPUT", field, `${field} must be an array`);
+  // Array methods skip holes. An unknown blocker could otherwise disappear from every tally.
+  for (let index = 0; index < value.length; index += 1) {
+    if (!Object.hasOwn(value, index)) {
+      const position = `${field}[${index}]`;
+      fail("INVALID_INPUT", position, `${position} is missing`);
+    }
+  }
   return value;
 }
 
@@ -231,14 +241,38 @@ function normalizePath(rawPath: unknown, field: string): string {
   return normalized;
 }
 
-function normalizeCue(cue: unknown, fieldPrefix: string): InitialFindingCue {
-  if (!isPlainRecord(cue)) fail("INVALID_INPUT", fieldPrefix, `${fieldPrefix} must be an object`);
+function siteObligation(row: Record<string, unknown>, field: string): SiteObligation {
   return {
-    findingId: requireNonEmptyString(cue.findingId, `${fieldPrefix}.findingId`),
-    siteId: requireNonEmptyString(cue.siteId, `${fieldPrefix}.siteId`),
-    path: normalizePath(cue.path, `${fieldPrefix}.path`),
-    mechanism: requireNonEmptyString(cue.mechanism, `${fieldPrefix}.mechanism`),
+    siteId: requireNonEmptyString(row.siteId, `${field}.siteId`),
+    path: normalizePath(row.path, `${field}.path`),
+    mechanism: requireNonEmptyString(row.mechanism, `${field}.mechanism`),
   };
+}
+
+function obligationKey(site: SiteObligation): string {
+  return JSON.stringify([site.siteId, site.path, site.mechanism]);
+}
+
+function normalizeCue(cue: unknown, field: string): InitialFindingCue {
+  if (!isPlainRecord(cue)) fail("INVALID_INPUT", field, `${field} must be an object`);
+  return {
+    findingId: requireNonEmptyString(cue.findingId, `${field}.findingId`),
+    ...siteObligation(cue, field),
+  };
+}
+
+function normalizeTargets(input: unknown, field: string): CandidateTargetSite[] {
+  const ids = new Set<string>();
+  const obligations = new Set<string>();
+  return requireArray(input, field).map((row, index) => {
+    const prefix = `${field}[${index}]`;
+    if (!isPlainRecord(row)) fail("INVALID_INPUT", prefix, `${prefix} must be an object`);
+    const candidateId = requireNonEmptyString(row.candidateId, `${prefix}.candidateId`);
+    const site = siteObligation(row, prefix);
+    assertUnique(ids, candidateId, `${prefix}.candidateId`, "candidateId");
+    assertUnique(obligations, obligationKey(site), prefix, "site obligation");
+    return { candidateId, ...site };
+  });
 }
 
 function validateLaterFinding(finding: unknown, fieldPrefix: string): LaterFinding {
@@ -280,9 +314,13 @@ export function generateRelatedCheckCandidates(
   const normalizedCues = requireArray(initialCues, "initialCues").map((cue, index) =>
     normalizeCue(cue, `initialCues[${index}]`)
   );
-  const normalizedTargets = requireArray(targetSites, "targetSites").map((target, index) =>
-    normalizeCue(target, `targetSites[${index}]`)
-  );
+  return matchCandidates(normalizedCues, normalizeTargets(targetSites, "targetSites"));
+}
+
+function matchCandidates(
+  normalizedCues: readonly InitialFindingCue[],
+  normalizedTargets: readonly CandidateTargetSite[]
+): CandidateMatch[] {
   const initialSiteIds = new Set(normalizedCues.map((cue) => cue.siteId));
 
   return normalizedTargets.map((target) => {
@@ -321,14 +359,15 @@ export function generateRelatedCheckCandidates(
 
 function classifyLaterFinding(
   finding: LaterFinding,
-  candidateMatch: CandidateMatch
+  candidateMatch: CandidateMatch | null,
+  repeated: boolean
 ): FindingClassification {
-  if (candidateMatch.isOriginalSite || finding.isRepeatOfInitial === true) return "repeated";
+  if (repeated || finding.isRepeatOfInitial === true) return "repeated";
   if (finding.origin === "introduced-later") return "newly-introduced";
   if (finding.evidence === "unsupported") return "unsupported";
   if (finding.evidence === "mixed") return "mixed";
   if (finding.evidence === "missing" || finding.origin === "unknown") return "missing";
-  return candidateMatch.strictMatched ? "eligible" : "uncovered";
+  return candidateMatch?.strictMatched ? "eligible" : "uncovered";
 }
 
 function tallyFindingCounts(classifications: readonly FindingClassification[]): FindingCounts {
@@ -403,6 +442,14 @@ function analyzeCase(
     return normalized;
   });
 
+  // Freeze costs and available checks before any outcome is read. A later finding id
+  // can never add to this inventory, even if the finding shares an initial mechanism.
+  const targets = normalizeTargets(rawCase.firstHeadSites, `${casePrefix}.firstHeadSites`);
+  const candidateMatches = matchCandidates(initialFindings, targets);
+  const byObligation = new Map(candidateMatches.map((m) => [obligationKey(m), m]));
+  const initialSites = new Set(initialFindings.map((cue) => cue.siteId));
+  const priorBlockers = new Set<string>();
+
   const seenRoundIds = new Set<string>();
   const seenRoundNumbers = new Set<number>();
   const validatedRounds: LaterReviewRound[] = requireArray(
@@ -444,22 +491,9 @@ function analyzeCase(
     return { roundId, roundNumber, findings };
   });
 
-  // Strip validation labels before candidate generation so matching is label-blind.
-  const labelFreeTargets: CandidateTargetSite[] = validatedRounds.flatMap((round) =>
-    round.findings.map(({ findingId, siteId, path, mechanism }) => ({
-      findingId,
-      siteId,
-      path,
-      mechanism,
-    }))
-  );
-  const candidateMatches = generateRelatedCheckCandidates(initialFindings, labelFreeTargets);
-  const matchByFindingId = new Map(candidateMatches.map((m) => [m.findingId, m] as const));
-
   const evaluatedSiteIds = new Set<string>();
   const strictSiteIds = new Set<string>();
   const pathSiteIds = new Set<string>();
-  const pathOnlySiteIds = new Set<string>();
   let strictCheckMatches = 0;
   let pathDiagnosticCheckMatches = 0;
   let totalCueTargetComparisons = 0;
@@ -472,20 +506,19 @@ function analyzeCase(
     pathDiagnosticCheckMatches += match.pathDiagnosticInitialFindingIds.length;
     if (match.strictMatched) strictSiteIds.add(match.siteId);
     if (match.pathDiagnosticMatched) pathSiteIds.add(match.siteId);
-    if (match.pathOnlyWithoutMechanism) pathOnlySiteIds.add(match.siteId);
   }
 
   const allClassifications: FindingClassification[] = [];
   const blockingClassifications: FindingClassification[] = [];
   let potentiallyAvoidableRounds = 0;
 
+  validatedRounds.sort((a, b) => a.roundNumber - b.roundNumber);
   const rounds: RoundAnalysis[] = validatedRounds.map((round) => {
     const evaluatedFindings: EvaluatedLaterFinding[] = round.findings.map((finding) => {
-      const candidateMatch = matchByFindingId.get(finding.findingId);
-      if (!candidateMatch) {
-        fail("INVALID_INPUT", `${casePrefix}.findingId`, `Missing match for ${finding.findingId}`);
-      }
-      const classification = classifyLaterFinding(finding, candidateMatch);
+      const key = obligationKey(finding);
+      const candidateMatch = byObligation.get(key) ?? null;
+      const repeated = initialSites.has(finding.siteId) || priorBlockers.has(key);
+      const classification = classifyLaterFinding(finding, candidateMatch, repeated);
       allClassifications.push(classification);
       if (finding.blocking) blockingClassifications.push(classification);
       return {
@@ -503,6 +536,7 @@ function analyzeCase(
     });
 
     const blockingFindings = evaluatedFindings.filter((item) => item.blocking);
+    for (const blocker of blockingFindings) priorBlockers.add(obligationKey(blocker));
     const eligibleBlockingCount = blockingFindings.filter(
       (item) => item.classification === "eligible"
     ).length;
@@ -542,7 +576,7 @@ function analyzeCase(
         evaluatedTargetSites: evaluatedSiteIds.size,
         strictCandidateSites: strictSiteIds.size,
         pathDiagnosticSites: pathSiteIds.size,
-        pathOnlyControlSites: pathOnlySiteIds.size,
+        pathOnlyControlSites: [...pathSiteIds].filter((id) => !strictSiteIds.has(id)).length,
         strictCheckMatches,
         pathDiagnosticCheckMatches,
         totalCueTargetComparisons,
