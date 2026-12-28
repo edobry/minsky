@@ -3,7 +3,16 @@
  * What `session_update` says and does about a branch that is ahead of its remote (mt#6396).
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { GitService } from "../git";
 import {
@@ -25,41 +34,141 @@ const DRY_RUN_CONFLICT = "Dry run detected conflicts";
 const gitService = new GitService();
 
 const inheritedGit: Record<string, string> = {};
+let initial: string | undefined;
 let root: string;
 let repo: string;
 let origin: string;
 
 beforeAll(() => {
-  // A git hook that runs the tests sets these, and they would redirect every command below.
+  // Parent hooks can redirect the index, and host config can rewrite a local push URL.
   for (const [name, value] of Object.entries(process.env)) {
     if (!name.startsWith("GIT_") || value === undefined) continue;
     inheritedGit[name] = value;
     delete process.env[name];
   }
+  process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
 });
 
 afterAll(() => {
-  Object.assign(process.env, inheritedGit);
+  try {
+    if (initial) rmSync(initial, { recursive: true, force: true });
+  } finally {
+    delete process.env.GIT_CONFIG_GLOBAL;
+    delete process.env.GIT_CONFIG_NOSYSTEM;
+    Object.assign(process.env, inheritedGit);
+  }
 });
 
-/** A workspace on a pushed branch that holds a merge of `main` which is not pushed. */
-beforeEach(() => {
-  root = makeRoot();
-  ({ repo, origin } = makeRepoWithOrigin(root));
-  git(repo, "checkout", "-b", BRANCH);
-  commitFile(repo, "feature.txt", "feature\n", "add the feature");
-  git(repo, "push", "origin", BRANCH);
-  const other = join(root, "other");
-  git(root, "clone", origin, other);
+/** A published topic with a local, unpushed merge of the other checkout's main. */
+function createHistory(dir: string) {
+  const { repo: checkout, origin: remote } = makeRepoWithOrigin(dir);
+  git(checkout, "checkout", "-b", BRANCH);
+  commitFile(checkout, "feature.txt", "feature\n", "add the feature");
+  git(checkout, "push", "origin", BRANCH);
+  const other = join(dir, "other");
+  git(dir, "clone", "--no-hardlinks", remote, other);
   identify(other);
   commitFile(other, "main.txt", "main\n", "change main");
   git(other, "push", "origin", "main");
-  git(repo, "fetch", "origin");
-  git(repo, "merge", "--no-edit", "origin/main");
+  git(checkout, "fetch", "origin");
+  git(checkout, "merge", "--no-edit", "origin/main");
+}
+
+function pathsIn(dir: string) {
+  return {
+    checkout: join(dir, "repo"),
+    remote: join(dir, "origin.git"),
+    other: join(dir, "other"),
+  };
+}
+
+// Both clones store absolute origin paths. Neither may fetch from or publish to the seed.
+function prepareHistory(dir: string) {
+  if (!initial) {
+    const seed = makeRoot();
+    try {
+      createHistory(seed);
+      initial = seed;
+    } catch (error) {
+      rmSync(seed, { recursive: true, force: true });
+      throw error;
+    }
+  }
+  cpSync(initial, dir, { recursive: true });
+  const history = pathsIn(dir);
+  for (const clone of [history.checkout, history.other]) {
+    git(clone, "remote", "set-url", "origin", history.remote);
+  }
+  return history;
+}
+
+beforeEach(() => {
+  root = makeRoot();
+  ({ checkout: repo, remote: origin } = prepareHistory(root));
 });
 
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });
+});
+
+// A push adds objects. It cannot show whether the old files still share a writable inode.
+function expectPrivateTree(dir: string, db: string) {
+  expect(lstatSync(db).isDirectory()).toBe(true);
+  expect(existsSync(join(db, "commondir"))).toBe(false);
+  expect(existsSync(join(db, "objects", "info", "alternates"))).toBe(false);
+  const shared = readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((file) => {
+    const entry = lstatSync(join(dir, file));
+    return !entry.isDirectory() && (!entry.isFile() || entry.nlink !== 1);
+  });
+  expect(shared).toEqual([]);
+}
+
+function expectStartingHistory({ checkout, remote, other }: ReturnType<typeof pathsIn>) {
+  for (const clone of [checkout, other]) {
+    expectPrivateTree(clone, join(clone, ".git"));
+    expect(git(clone, "remote", "get-url", "--all", "origin")).toBe(remote);
+    expect(git(clone, "remote", "get-url", "--push", "--all", "origin")).toBe(remote);
+    expect(git(clone, "status", "--porcelain")).toBe("");
+    expect(git(clone, "config", "--local", "user.name")).toBe("Test");
+  }
+  expectPrivateTree(remote, remote);
+  expect(existsSync(join(remote, "hooks", "pre-receive"))).toBe(false);
+  const tips = git(remote, "rev-parse", BRANCH, "main");
+  expect(git(checkout, "branch", "--show-current")).toBe(BRANCH);
+  expect(git(checkout, "rev-parse", "HEAD^@")).toBe(tips);
+  expect(git(checkout, "rev-parse", `origin/${BRANCH}`, "origin/main")).toBe(tips);
+  expect(git(checkout, "rev-parse", "main")).toBe(git(checkout, "rev-parse", "HEAD^1^"));
+  expect(git(other, "branch", "--show-current")).toBe("main");
+  expect(git(other, "rev-parse", "HEAD")).toBe(git(remote, "rev-parse", "main"));
+}
+
+describe("independent starting histories", () => {
+  it("keeps both checkouts and the remote private across earlier and later cases", () => {
+    const another = () => prepareHistory(mkdtempSync(join(root, "peer-")));
+    const peer = another();
+    const other = join(root, "other");
+    expectStartingHistory({ checkout: repo, remote: origin, other });
+    const peerTips = git(peer.remote, "rev-parse", BRANCH, "main");
+
+    git(repo, "config", "user.name", "Changed");
+    commitFile(repo, "private.txt", "one case\n", "advance the topic");
+    git(repo, "push", "origin", BRANCH);
+    expect(git(origin, "rev-parse", BRANCH)).toBe(git(repo, "rev-parse", "HEAD"));
+
+    const refuse = join(origin, "hooks", "pre-receive");
+    writeFileSync(refuse, "#!/bin/sh\necho private-refusal >&2\nexit 1\n");
+    chmodSync(refuse, 0o755);
+    commitFile(other, "trunk.txt", "one case\n", "advance main");
+    expect(() => git(other, "push", "origin", "main")).toThrow("private-refusal");
+    expect(git(origin, "rev-parse", "main")).toBe(git(other, "rev-parse", "HEAD^"));
+
+    expect(git(peer.remote, "rev-parse", BRANCH, "main")).toBe(peerTips);
+    expectStartingHistory(peer);
+    expectStartingHistory(another());
+    if (!initial) throw new Error("missing initial history");
+    expectStartingHistory(pathsIn(initial));
+  });
 });
 
 function update(extra: Record<string, unknown> = {}, service = gitService) {
