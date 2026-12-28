@@ -206,9 +206,11 @@ function Detail({ row, project, request, stale }: PullProps & { stale: boolean }
           type="button"
           size="sm"
           variant="ghost"
-          className="-ml-2 gap-1.5 px-2 text-xs text-muted-foreground"
-          disabled={query.isFetching}
-          onClick={() => void query.refetch()}
+          className="-ml-2 gap-1.5 px-2 text-xs text-muted-foreground aria-disabled:opacity-50"
+          aria-disabled={query.isFetching}
+          onClick={() => {
+            if (!query.isFetching) void query.refetch();
+          }}
         >
           <RefreshCw className="size-3" aria-hidden="true" /> Refresh details
         </Button>
@@ -334,9 +336,11 @@ export function ReviewerQueue({ project, refreshSignal, fallback, request, nowMs
           variant="ghost"
           aria-label="Refresh queue"
           title="Refresh queue"
-          className="size-8 p-0"
-          disabled={query.isFetching}
-          onClick={() => void refetch()}
+          className="size-8 p-0 aria-disabled:opacity-50"
+          aria-disabled={query.isFetching}
+          onClick={() => {
+            if (!query.isFetching) void refetch();
+          }}
         >
           <RefreshCw className="size-3.5" aria-hidden="true" />
         </Button>

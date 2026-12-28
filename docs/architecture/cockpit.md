@@ -242,9 +242,13 @@ A head-change warning remains visible while the replacement list loads.
 
 If a fresh snapshot changes the commit, removes a PR, moves it past the five-row
 preview or changes its status so it leaves the active filter, its inspector closes.
-Focus lost with a removed row returns to the queue heading unless another control
-has taken focus. A status with no matches stays selected until the reader changes
-the filter. **All** clears it. Reopening a PR loads its details on demand.
+A status with no matches stays selected until the reader changes the filter.
+**All** clears it. Reopening a PR loads its details on demand.
+
+A refresh button keeps focus while the request runs and ignores repeat presses.
+If the focused control disappears, focus returns to the same PR link when that
+commit is still visible. If the row or a focused list filter disappears, focus
+returns to the queue heading. These updates leave focus elsewhere alone.
 
 ## Reviewer history API
 

@@ -637,15 +637,19 @@ test("expiry preserves a filtered PR beyond the preview and its open detail with
   fireEvent.click(await screen.findByRole("button", { name: "Approved 1" }));
   fireEvent.click(screen.getByRole("button", { name: "Details for team/project#7" }));
   await screen.findByText("CI unavailable");
+  const link = screen.getByRole("link", { name: /Seventh proposal/ });
+  screen.getByRole("button", { name: "Close details" }).focus();
   await passTime(TRACKED_CHANGESETS_FRESH_MS);
   await screen.findByText(/Snapshot expired/);
   expect(screen.queryByText("CI unavailable")).toBeNull();
   expect(screen.queryByRole("button", { name: "Approved 1" })).toBeNull();
-  expect(screen.getByRole("link", { name: /Seventh proposal/ })).toBeDefined();
+  expect(screen.getByRole("link", { name: /Seventh proposal/ })).toBe(link);
+  expect(document.activeElement === link).toBe(true);
   expect(screen.queryByRole("link", { name: /Earlier 1/ })).toBeNull();
   pending.resolve(result());
   await screen.findByRole("button", { name: "Approved 1" });
   expect(screen.getByText("CI unavailable")).toBeDefined();
+  expect(document.activeElement === link).toBe(true);
   expect({ lists, details }).toEqual({ lists: 2, details: 1 });
 });
 
@@ -665,12 +669,16 @@ test("a conflicting filtered detail beyond the preview keeps the head change mes
       : pending.promise;
   });
   fireEvent.click(await screen.findByRole("button", { name: "Approved 1" }));
-  fireEvent.click(screen.getByRole("button", { name: "Details for team/project#7" }));
+  const toggle = screen.getByRole("button", { name: "Details for team/project#7" });
+  toggle.focus();
+  fireEvent.click(toggle);
   await screen.findByText(/Head changed or pull request closed/);
-  expect(screen.getByRole("link", { name: /Keep queue evidence scoped/ })).toBeDefined();
+  const opener = screen.getByRole("link", { name: /Keep queue evidence scoped/ });
+  expect(document.activeElement === opener).toBe(true);
   expect(screen.queryByText("Approved")).toBeNull();
   pending.resolve(Response.json({ ...snapshot, rows: earlier }));
   await screen.findByRole("button", { name: "Approved 0" });
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Open pull requests" }));
 });
 
 test("a selected status persists when its final match leaves and returns", async () => {
@@ -699,6 +707,64 @@ test("a selected status persists when its final match leaves and returns", async
   fireEvent.click(screen.getByRole("button", { name: "Refresh queue" }));
   fireEvent.click(await screen.findByRole("button", { name: "All 0" }));
   expect(screen.getByText("No open or draft pull requests.")).toBeDefined();
+});
+
+test("expiry recovers a removed queue filter without moving a reader who has left the list", async () => {
+  let offline = false;
+  await showReviewer(null, [], () =>
+    offline ? new Response(null, { status: 503 }) : Response.json(snapshot)
+  );
+  const retry = screen.getByRole("button", { name: "Refresh queue" });
+  const heading = screen.getByRole("heading", { name: "Open pull requests" });
+  const history = screen.getByRole("button", { name: "History" });
+  (await screen.findByRole("button", { name: "All 1" })).focus();
+  offline = true;
+  // Request a background refresh without moving focus to the refresh button.
+  fireEvent.click(retry);
+  await screen.findByText(/Refresh failed\. Current reviews/);
+  expect(document.activeElement === heading).toBe(true);
+
+  offline = false;
+  fireEvent.click(retry);
+  (await screen.findByRole("button", { name: "All 1" })).focus();
+  history.focus();
+  offline = true;
+  fireEvent.click(retry);
+  await screen.findByText(/Refresh failed\. Current reviews/);
+  expect(document.activeElement === history).toBe(true);
+});
+
+test("queue and detail refreshes keep keyboard focus while suppressing repeat activation", async () => {
+  const nextList = Promise.withResolvers<Response>();
+  const nextDetail = Promise.withResolvers<Response>();
+  const evidence = { at, sha, threads: [], ci: null };
+  let lists = 0;
+  let details = 0;
+  await showReviewer(null, [], (url) => {
+    if (url.includes("repository=")) {
+      return ++details === 1 ? Response.json(evidence) : nextDetail.promise;
+    }
+    return ++lists === 1 ? Response.json(snapshot) : nextList.promise;
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Details for team/project#7" }));
+  await screen.findByText("CI unavailable");
+  const keyboard = userEvent.setup({ document, advanceTimers: passTime });
+  for (const [name, finish] of [
+    ["Refresh details", () => nextDetail.resolve(Response.json(evidence))],
+    ["Refresh queue", () => nextList.resolve(Response.json(snapshot))],
+  ] as const) {
+    const button = screen.getByRole("button", { name });
+    button.focus();
+    await keyboard.keyboard("{Enter}");
+    await passTime(0);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.hasAttribute("disabled")).toBe(false);
+    await keyboard.keyboard("{Enter}");
+    finish();
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("false"));
+    expect(document.activeElement === button).toBe(true);
+  }
+  expect({ lists, details }).toEqual({ lists: 2, details: 2 });
 });
 
 test("a queue refresh that removes the focused preview row returns focus to the queue", async () => {

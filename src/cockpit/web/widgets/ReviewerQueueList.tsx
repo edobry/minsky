@@ -7,7 +7,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { ChevronDown, ChevronRight, ChevronUp, Clock3 } from "lucide-react";
-import { focusInReviewer } from "./reviewer-focus";
+import { focusInReviewer, useQueueFocus } from "./reviewer-focus";
 import { ReviewerChangesetLink } from "./ReviewerChangesetLink";
 import type { ReviewerQueueSnapshot } from "../../routes/reviewer-queue";
 import { cn } from "../lib/utils";
@@ -84,29 +84,8 @@ function QueueItem({ row, stale, grouped, renderDetail }: View & { row: Row; gro
   const [expanded, setExpanded] = useState(false);
   const panel = useId();
   const trigger = useRef<HTMLButtonElement>(null);
-  const item = useRef<HTMLLIElement>(null);
   const ref = reference(row);
 
-  // A fresh list can replace the commit or move this PR out of the preview.
-  // Recover only focus that would otherwise be lost with the removed row.
-  useLayoutEffect(() => {
-    const element = item.current;
-    return () => {
-      if (!element?.contains(document.activeElement)) return;
-      const heading = document.getElementById("open-prs");
-      // Let intentional jumps take focus first. Strict Mode can also clean up
-      // effects without removing the element.
-      queueMicrotask(() => {
-        if (
-          !element.isConnected &&
-          heading?.isConnected &&
-          document.activeElement === document.body
-        ) {
-          focusInReviewer(heading);
-        }
-      });
-    };
-  }, []);
   const since =
     row.elapsedMs == null
       ? `${row.activityFromPR ? "PR updated" : "Last activity"} ${duration(row.quietMs)} ago`
@@ -127,7 +106,7 @@ function QueueItem({ row, stale, grouped, renderDetail }: View & { row: Row; gro
   }
 
   return (
-    <li ref={item} className={cn("min-w-0", expanded && !stale && "bg-primary/5")}>
+    <li data-review-row className={cn("min-w-0", expanded && !stale && "bg-primary/5")}>
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(9rem,32%)_auto] sm:px-4">
         <div className="min-w-0 [overflow-wrap:anywhere]">
           <ReviewerChangesetLink
@@ -227,6 +206,7 @@ export function ReviewerQueueList({
   timestamp,
   renderDetail,
 }: ListProps) {
+  const focusHandlers = useQueueFocus();
   const [filter, setFilter] = useState<string>();
   const [showAll, setShowAll] = useState(false);
   const [target, setTarget] = useState<string>();
@@ -269,7 +249,7 @@ export function ReviewerQueueList({
   }
 
   return (
-    <>
+    <div {...focusHandlers}>
       <div className="space-y-2 px-3 pb-2 sm:px-4">
         <div className={cn("flex flex-wrap items-center justify-between gap-x-3 gap-y-1", muted)}>
           <p>
@@ -341,7 +321,7 @@ export function ReviewerQueueList({
         )}
       </div>
       {filter && !visible.length && !stale && (
-        <p role="status" className="border-t py-3">
+        <p role="status" className="border-t px-3 py-3 sm:px-4">
           No matching pull requests in this snapshot. Select All to clear the filter.
         </p>
       )}
@@ -384,6 +364,6 @@ export function ReviewerQueueList({
           {showAll ? "Show fewer" : `Show all ${filtered.length} pull requests`}
         </button>
       )}
-    </>
+    </div>
   );
 }
