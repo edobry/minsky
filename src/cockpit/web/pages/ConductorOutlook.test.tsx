@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { render, screen, within, cleanup, fireEvent } from "@testing-library/react";
 import { ConductorOutlook, type Pool } from "./ConductorOutlook";
-import type { ResetView } from "../lib/conductor-reset";
+import { resetSchema, type ResetView } from "../lib/conductor-reset";
 import { resetExample } from "../lib/conductor-reset.fixtures";
 import { fixtures } from "../lib/conductor-plan.states.fixtures";
 import type { RouteTiming } from "@minsky/shared/work-outlook";
@@ -721,7 +721,8 @@ test("a change of scale and a refresh preserve the selected range and only eligi
 });
 
 test("one source link and deadline explain the Codex gap without a second announcement", () => {
-  const notice = resetExample(now);
+  // Only a notice with an explicit deadline supports “Due by”.
+  const notice = { ...resetExample(now), bound: "by" as const };
   render(
     <ConductorOutlook
       pools={comparison}
@@ -882,4 +883,152 @@ test("different renewals on the same weekday keep their calendar dates beyond ei
       .getByRole("img", { name: /Other models/ })
       .getAttribute("aria-label")
   ).toContain("Beyond 7 days");
+});
+
+// A public announcement and a renewal of this account are two different events.
+const codexTrack = () => forecast().getByRole("img", { name: /^Codex —/ });
+const announcement = () => codexTrack().querySelector<HTMLElement>("[data-announcement]");
+const announcementName = /Announced reset/;
+const dayRange = "24 hours";
+const weekRange = "7 days";
+const selectedRange = (name: string) =>
+  forecast().getByRole("button", { name }).getAttribute("aria-pressed");
+
+test("an announced reset and the normal week share the Codex clock without a pace estimate", () => {
+  const view = resetSchema.parse({ ...resetExample(now), bound: "by", deadline: now + 42 * hour });
+  render(<ConductorOutlook pools={pools} now={now} plan={plan} resetOutlook={view} />);
+  const track = codexTrack();
+  expect(track.getAttribute("aria-label")).toMatch(/Announced reset by .+week renews /);
+  expect(track.getAttribute("aria-label")).not.toMatch(/runs out|should last/);
+  expect(forecast().getAllByRole("img", { name: announcementName })).toHaveLength(1);
+  expect(selectedRange(weekRange)).toBe("true");
+  expect(announcement()?.style.left).toBe("25%");
+  expect(times(track.closest("li")!)).toEqual([stamp(42), stamp(48)]);
+  expect(screen.getAllByRole("link", { name: /@thsottiaux/ })).toHaveLength(1);
+});
+
+test("a measured run-out, a bonus and a five-hour renewal can share one instant", () => {
+  const reset = resetSchema.parse({ ...resetExample(now), bound: "at" });
+  const soon = { ...row, resetAt: now + 16 * hour };
+  const codex = { name: "Codex", rows: [soon, short] };
+  const estimate = timing("codex", 2);
+  const measured: RouteTiming = {
+    ...estimate,
+    windows: [
+      { ...estimate.windows[0]!, resetAt: soon.resetAt },
+      {
+        ...estimate.windows[0]!,
+        durationMinutes: 300,
+        resetAt: short.resetAt,
+        kind: "on-pace",
+        runsOutAt: null,
+      },
+    ],
+  };
+  render(
+    <ConductorOutlook
+      pools={[codex]}
+      now={now}
+      resetOutlook={reset}
+      timings={{ codex: measured }}
+    />
+  );
+  expect(selectedRange(dayRange)).toBe("true");
+  const track = codexTrack();
+  const label = track.getAttribute("aria-label");
+  expect(label).toContain("Announced reset at");
+  expect(label).toContain("5h renews");
+  expect(label).toContain("runs out");
+  expect(times(track.closest("li")!).sort()).toEqual([stamp(2), stamp(2), stamp(16)]);
+  const marks = Array.from(track.querySelectorAll<HTMLElement>("[style]")).filter(
+    (el) => Math.abs(Number.parseFloat(el.style.left) - 100 / 12) < 0.01
+  );
+  expect(marks).toHaveLength(3);
+  expect(screen.queryByText(/Due by /)).toBeNull();
+});
+
+test("unknown precision stays neutral, off-scale notices retain their date and range choice", () => {
+  const view = resetSchema.parse({
+    ...resetExample(now),
+    status: "uncertain",
+    deadline: now + 36 * hour,
+    bound: "guess",
+  });
+  const page = (at: number) => <ConductorOutlook pools={pools} now={at} resetOutlook={view} />;
+  const { rerender } = render(page(now));
+  expect(announcement()).not.toBeNull();
+  fireEvent.click(forecast().getByRole("button", { name: dayRange }));
+  rerender(page(now + 1_000));
+  expect(selectedRange(dayRange)).toBe("true");
+  expect(announcement()).toBeNull();
+  const track = codexTrack();
+  expect(track.getAttribute("aria-label")).toMatch(/Announced reset .*timing unconfirmed/i);
+  expect(track.getAttribute("aria-label")).not.toMatch(/Announced reset (by|at) /);
+  expect(times(track.closest("li")!)).toContain(stamp(36));
+  expect(track.closest("li")?.textContent).toMatch(/timing unconfirmed/i);
+});
+
+test("only a dated, attributed, upcoming announcement appears, even across a poll", () => {
+  const view = resetExample(now);
+  const page = (reset: ResetView, at = now) => (
+    <ConductorOutlook pools={pools} now={at} resetOutlook={reset} />
+  );
+  const { rerender } = render(page(view));
+  expect(announcement()).not.toBeNull();
+  for (const change of [
+    { status: "none" },
+    { status: "cancelled" },
+    { status: "expired" },
+    { status: "confirmed" },
+    { confirmation: "observed" },
+    { announcedAt: null },
+    { asOf: now + hour },
+    { sourceUrl: "https://example.com" },
+    { deadline: null },
+  ]) {
+    rerender(page(resetSchema.parse({ ...view, ...change })));
+    expect(codexTrack().getAttribute("aria-label")).not.toMatch(announcementName);
+    expect(announcement()).toBeNull();
+  }
+  rerender(page(view, view.deadline));
+  expect(codexTrack().getAttribute("aria-label")).not.toMatch(announcementName);
+  expect(announcement()).toBeNull();
+});
+
+test("the chart can show only an announcement without suggesting a known balance", () => {
+  const missing = pools.map(({ name }) => ({ name, rows: [] }));
+  const view = { ...resetExample(now), deadline: now + 42 * hour };
+  const page = (at: number) => <ConductorOutlook pools={missing} now={at} resetOutlook={view} />;
+  const { rerender } = render(page(now));
+  expect(announcement()?.style.left).toBe("25%");
+  expect(times(codexTrack().closest("li")!)).toEqual([stamp(42)]);
+  expect(chart().queryAllByRole("meter")).toHaveLength(0);
+  expect(chart().queryByText(/Room on/)).toBeNull();
+  expect(screen.getAllByRole("link", { name: /@thsottiaux/ })).toHaveLength(1);
+  rerender(page(view.deadline));
+  expect(chart().queryByRole("group", { name: "Forecast across providers" })).toBeNull();
+});
+
+test("an absent or rejected bound stays neutral in the notice and measured comparison", () => {
+  const page = (view: ResetView, measured: boolean) => (
+    <ConductorOutlook
+      pools={comparison}
+      now={now}
+      plan={plan}
+      resetOutlook={view}
+      timings={measured ? { codex: timing("codex", 1) } : undefined}
+    />
+  );
+  const legacy = resetExample(now);
+  const { rerender } = render(page(legacy, false));
+  for (const view of [legacy, resetSchema.parse({ ...legacy, bound: "unknown" })]) {
+    for (const measured of [false, true]) {
+      rerender(page(view, measured));
+      const source = screen.getByRole("link", { name: /@thsottiaux/ });
+      const evidence = measured ? source : screen.getByRole("region", { name: "Codex reset" });
+      expect(evidence.textContent).toContain("Announced reset");
+      expect(evidence.textContent).not.toMatch(/Due by|Scheduled for/);
+      expect(codexTrack().getAttribute("aria-label")).not.toMatch(/Announced reset (by|at) /);
+    }
+  }
 });

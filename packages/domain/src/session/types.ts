@@ -30,6 +30,9 @@ export interface DatabaseQueryOptions {
   [key: string]: unknown;
 }
 
+/** Shared by short ID minting, lookup and checkout validation (ADR-029). */
+export const SESSION_SHORT_ID_PREFIX = "ws";
+
 export enum SessionStatus {
   CREATED = "CREATED",
   ACTIVE = "ACTIVE",

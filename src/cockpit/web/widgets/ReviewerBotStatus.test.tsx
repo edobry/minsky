@@ -114,6 +114,29 @@ function dbStats(over: Record<string, unknown> = {}) {
   };
 }
 
+test("the Reviewer page keeps the service scope visible during loading and unavailable reads", () => {
+  startFakeClock();
+  const client = createTestQueryClient({ gcTime: Infinity });
+  const key = ["widget", "reviewer-bot-status"];
+  client.setQueryDefaults(key, { enabled: false });
+  const service = () => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ReviewerBotStatus variant="page-body" summary />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(service());
+  expect(screen.getByText("Service · all projects")).toBeDefined();
+  expect(screen.getByRole("status").textContent).toContain("Loading");
+  client.setQueryData(key, { state: "degraded", reason: "Probe unavailable." });
+  view.rerender(service());
+  expect(screen.getByText("Service · all projects")).toBeDefined();
+  expect(screen.getByText("Probe unavailable.")).toBeDefined();
+  expect(screen.queryByText("Healthy")).toBeNull();
+  expect(screen.queryByText("0")).toBeNull();
+});
+
 describe("ReviewerBotStatus webhooks (mt#5483)", () => {
   const A9 = { ...QUIET_ANOMALIES, a9WebhooksNotArriving: true };
 
