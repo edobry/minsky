@@ -10,7 +10,9 @@
  *   timestamps never identify an account. Only that subscription's rows come back.
  * - **Bounded.** One query, a row cap and a statement timeout. The default six-hour look-back
  *   extends for outstanding exhaustion and one preceding plan instant in an allowance
- *   projection. Overflow or malformed rows make the read unknown.
+ *   projection. Limit candidates before aggregation and results before sorting. A caller can
+ *   tighten the server timeout to bound scans for sparse evidence. Overflow or malformed rows
+ *   make the read unknown.
  * - **Backward-safe.** A row counts only if it was observed AND received by the assessment time.
  * - **No identity out.** Rows carry the allowance and the reading, never an account or
  *   subscription identifier.
@@ -84,35 +86,41 @@ function toReading(row: Record<string, unknown>): RecentReading | null {
 function allowanceRows(sql: RecentSql, provider: Provider, nativeId: string, now: number) {
   const since = now - RECENT_WINDOW_MS;
   const plans = PLAN_TYPES_BY_PROVIDER[provider].join(",");
+  // Any cap + 1 qualifying rows prove overflow. Their minimum still covers all those
+  // rows, so the final limit will return the overflow sentinel without an all-time
+  // sort. Below the cap, keep every outstanding hold, however old, and all plan ties.
   return sql`with owned as (
       select s.id, s.provider from public.capacity_accounts a
       join public.capacity_subscriptions s on s.account_id = a.id and s.provider = a.provider
       where a.provider = ${provider} and a.native_id = ${nativeId}::uuid
-    ), span as (
-      select min(h.observed_at_ms) as oldest
+    ), candidates as materialized (
+      select h.observed_at_ms
       from owned s
       join public.capacity_quota_history h on h.subscription_id = s.id and h.provider = s.provider
       where h.observed_at_ms <= ${now} and h.received_at_ms <= ${now}
         and (h.observed_at_ms >= ${since} or (h.used_percent = 100 and h.reset_at_ms > ${now}))
+      limit ${MAX_RECENT_ROWS + 1}
+    ), span as (
+      select min(h.observed_at_ms) as oldest from candidates h
     ), prior_plan as (
       select max(h.observed_at_ms) as at_ms
       from owned s
       join public.capacity_quota_history h on h.subscription_id = s.id and h.provider = s.provider
       where h.observed_at_ms <= (select oldest from span) and h.received_at_ms <= ${now}
         and h.plan_type = any(string_to_array(${plans}, ','))
-    )
-    select h.limit_id as "limitId", h.scope, h.plan_type as "planType",
-      h.observed_at_ms < (select oldest from span) as "planContextOnly",
-      h.duration_minutes::float8 as "durationMinutes", h.observed_at_ms::float8 as "observedAt",
-      h.received_at_ms::float8 as "receivedAt", h.used_percent as "usedPercent",
-      h.reset_at_ms::float8 as "resetAt"
-    from owned s
-    join public.capacity_quota_history h on h.subscription_id = s.id and h.provider = s.provider
-    where h.received_at_ms <= ${now}
-      and (h.observed_at_ms between (select oldest from span) and ${now}
-        or (h.observed_at_ms = (select at_ms from prior_plan) and h.plan_type is not null))
-    order by h.observed_at_ms desc
-    limit ${MAX_RECENT_ROWS + 1}`;
+    ), selected as (
+      select h.limit_id as "limitId", h.scope, h.plan_type as "planType",
+        h.observed_at_ms < (select oldest from span) as "planContextOnly",
+        h.duration_minutes::float8 as "durationMinutes", h.observed_at_ms::float8 as "observedAt",
+        h.received_at_ms::float8 as "receivedAt", h.used_percent as "usedPercent",
+        h.reset_at_ms::float8 as "resetAt"
+      from owned s
+      join public.capacity_quota_history h on h.subscription_id = s.id and h.provider = s.provider
+      where h.received_at_ms <= ${now}
+        and (h.observed_at_ms between (select oldest from span) and ${now}
+          or (h.observed_at_ms = (select at_ms from prior_plan) and h.plan_type is not null))
+      limit ${MAX_RECENT_ROWS + 1}
+    ) select * from selected order by "observedAt" desc`;
 }
 
 /** Stored readings for the account's subscription, or null when they cannot be trusted whole. */
@@ -183,15 +191,24 @@ export async function readWeeklyReadings(
 }
 
 /** Runs `run` over a read-only connection to the configured local history database. */
-export async function withRecentHistory<T>(run: (sql: RecentSql) => Promise<T>): Promise<T> {
+export async function withRecentHistory<T>(
+  run: (sql: RecentSql) => Promise<T>,
+  maxStatementMs = STATEMENT_TIMEOUT_MS
+): Promise<T> {
+  if (
+    !Number.isSafeInteger(maxStatementMs) ||
+    maxStatementMs <= 0 ||
+    maxStatementMs > STATEMENT_TIMEOUT_MS
+  )
+    throw new RangeError("Invalid history deadline");
   const client = postgres({
     ...localHistoryOptions(await configuredUrl()),
     max: 1,
-    connect_timeout: 5,
+    connect_timeout: Math.ceil(maxStatementMs / 1000),
     onnotice: () => {},
     connection: {
       default_transaction_read_only: true,
-      statement_timeout: STATEMENT_TIMEOUT_MS,
+      statement_timeout: maxStatementMs,
     },
   });
   try {
