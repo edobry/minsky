@@ -159,3 +159,13 @@ test("a similarly named command still receives debug and uses the ordinary error
   expect(calls).toEqual([{ args: input, signal: undefined }]);
   expect(Bun.inspect(events, { depth: 12 })).toContain(request.assignmentId);
 });
+
+for (const lazy of [false, true]) {
+  test(`a punctuation collision keeps its ordinary contract (lazy=${lazy})`, async () => {
+    const { run, calls, events } = await mapped("session.prepare_public_review!", lazy);
+    const input = { ...request, debug: true };
+    expect(await run(input)).toBe(reply);
+    expect(calls).toEqual([{ args: input, signal: undefined }]);
+    expect(Bun.inspect(events, { depth: 12 })).toContain(request.assignmentId);
+  });
+}

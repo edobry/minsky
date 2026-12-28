@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import type { AskRepository } from "@minsky/domain/ask/repository";
-import { MapLruStrikeTracker, type StrikeKey } from "@minsky/domain/ask/strike-tracker";
+import {
+  MapLruStrikeTracker,
+  type StrikeKey,
+  type StrikeTracker,
+} from "@minsky/domain/ask/strike-tracker";
 import { CommandMapper } from "../../mcp/command-mapper";
 import type { MinskyMCPServer, ToolDefinition } from "../../mcp/server";
 import { CommandCategory, type SharedCommand } from "../shared/command-registry";
@@ -30,6 +34,8 @@ type Options = {
   instructions?: z.ZodType;
   integrated?: boolean;
   failNotification?: boolean;
+  caller?: () => "a" | "b" | undefined;
+  view?: (value: unknown) => unknown;
 };
 type Registration = Parameters<CommandMapper["addCommand"]>[0];
 
@@ -66,7 +72,20 @@ function fixture(id: string, options: Options = {}) {
         return output;
       }),
   };
-  const tracker = new MapLruStrikeTracker();
+  function observe(tracker: StrikeTracker): StrikeTracker {
+    return {
+      recordSuccess(task, tool) {
+        events(task, tool);
+        tracker.recordSuccess(task, tool);
+      },
+      recordError(key, err) {
+        strikes.push(key);
+        events(key, err);
+        return tracker.recordError(key, err);
+      },
+    };
+  }
+  const callers = { a: observe(new MapLruStrikeTracker()), b: observe(new MapLruStrikeTracker()) };
   const registrations: Registration[] = [];
   const tools: ToolDefinition[] = [];
   const mapper = options.integrated
@@ -83,17 +102,15 @@ function fixture(id: string, options: Options = {}) {
     registry: { getCommandsByCategory: () => [command] },
     executionLog,
     debugContextLog: events,
-    strikeTracker: {
-      recordSuccess(task, tool) {
-        events(task, tool);
-        tracker.recordSuccess(task, tool);
-      },
-      recordError(key, err) {
-        strikes.push(key);
-        events(key, err);
-        return tracker.recordError(key, err);
-      },
+    strikeTracker: observe(new MapLruStrikeTracker()),
+    // These fixtures model one trusted caller unless a test selects another or no binding.
+    publicReviewStrikes: () => {
+      const scope = options.caller ? options.caller() : "a";
+      return scope ? callers[scope] : undefined;
     },
+    commandOverrides: options.view
+      ? { [id]: { modelView: { description: "Alternate view", project: options.view } } }
+      : undefined,
     askRepository: {
       async create(notice: Record<string, unknown>) {
         notices.push(notice);
@@ -239,4 +256,71 @@ test("an ordinary lookalike retains debug, transformation and task attribution",
   });
   await expect(other.run({ ...sample, task: "fixture-task" })).rejects.toBe(error);
   expect(other.strikes[0]?.taskId).toBe("fixture-task");
+});
+
+test("one failure per caller does not trigger a repeated-failure notification", async () => {
+  let caller: "a" | "b" = "a";
+  const { run, strikes, notices, diagnostics } = fixture("session.prepare_public_review", {
+    integrated: true,
+    caller: () => caller,
+    execute: async () => {
+      throw new Error("fixture-first");
+    },
+  });
+  await expect(run(sample)).rejects.toThrow(failure);
+  caller = "b";
+  await expect(run(sample)).rejects.toThrow(failure);
+  expect(strikes).toHaveLength(2);
+  expect(notices).toHaveLength(0);
+  caller = "a";
+  await expect(run(sample)).rejects.toThrow(failure);
+  expect(notices).toHaveLength(1);
+  expectOmitted(diagnostics);
+});
+
+test("another caller's success cannot clear the first caller's strikes", async () => {
+  let caller: "a" | "b" = "a";
+  const { run, notices, diagnostics } = fixture("session_prepare_public_codex_review", {
+    caller: () => caller,
+    execute: async () => {
+      if (caller === "a") throw new Error("fixture-failure");
+      return output;
+    },
+  });
+  await expect(run(sample)).rejects.toThrow(failure);
+  caller = "b";
+  expect(await run(sample)).toBe(output);
+  caller = "a";
+  await expect(run(sample)).rejects.toThrow(failure);
+  expect(notices).toHaveLength(1);
+  expectOmitted(diagnostics);
+});
+
+test("an unbound caller neither increments nor resets a shared counter", async () => {
+  const { run, notices, strikes, diagnostics } = fixture("session_prepare_public_review", {
+    caller: () => undefined,
+  });
+  const spoof = { ...sample, task: "fixture-spoof" };
+  await expect(run(spoof)).rejects.toThrow(invalid);
+  await expect(run(spoof)).rejects.toThrow(invalid);
+  expect(await run(sample)).toBe(output);
+  expect(strikes).toHaveLength(0);
+  expect(notices).toHaveLength(0);
+  expect(Bun.inspect(diagnostics)).not.toContain("unknown");
+  expectOmitted(diagnostics);
+});
+
+test("a configured view leaves a valid five-field packet untouched", async () => {
+  let projections = 0;
+  const { run, calls, diagnostics } = fixture("session.prepare_public_codex_review", {
+    integrated: true,
+    view: () => {
+      projections++;
+      return {};
+    },
+  });
+  expect(await run(sample)).toBe(output);
+  expect(calls).toEqual([{ args: sample, signal: undefined, debug: false }]);
+  expect(projections).toBe(0);
+  expectOmitted(diagnostics);
 });

@@ -492,7 +492,8 @@ export class CommandMapper {
 
     // mt#6139: a boolean sent as text is converted here, for every tool.
     const booleanParams = booleanParamsOf(command);
-    const review = isPublicReviewCommand(normalizedName);
+    // Normalization can erase punctuation from an unrelated command name.
+    const review = isPublicReviewCommand(command.name);
     const readArgs = (args: Record<string, unknown> | undefined): Record<string, unknown> => {
       if (review) {
         // Don't pass a review through the ordinary debug/json allowances or boolean coercion.

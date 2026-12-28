@@ -373,6 +373,12 @@ export interface McpSharedCommandConfig {
    */
   strikeTracker?: StrikeTracker;
   /**
+   * Return a tracker isolated to the current trusted caller, if one is bound.
+   * Public review packets have no task or workspace identity. Never send their
+   * successes or failures to the shared tracker, even under an "unknown" key.
+   */
+  publicReviewStrikes?: () => StrikeTracker | undefined;
+  /**
    * Optional Ask repository for emitting `stuck.unblock` Asks on strike-2.
    * Failures are best-effort — they never block the command error path.
    */
@@ -638,8 +644,11 @@ export function registerSharedCommandsWithMcp(
           const startTime = Date.now();
           // Never use a rejected extra selector as a task or workspace identity.
           const attribution = review ? undefined : args;
+          let strikeTracker: StrikeTracker | undefined;
           let validating = true;
           try {
+            // Capture once before the first await so a later call cannot redirect accounting.
+            strikeTracker = review ? config.publicReviewStrikes?.() : config.strikeTracker;
             if (review) callSignal?.throwIfAborted();
             // The shared handler can also be called without CommandMapper. Enforce
             // the original packet here before redaction, defaults or coercion.
@@ -790,7 +799,7 @@ export function registerSharedCommandsWithMcp(
             // 2-strikes success path: clear strikes for this (taskId, toolName) pair.
             // MCP commands signal errors exclusively by throwing — there is no { ok: false }
             // non-throw contract here, so a non-throwing return always means success.
-            if (config.strikeTracker) {
+            if (strikeTracker) {
               // When args.task is absent, key by sessionId so unrelated sessions
               // hitting the same tool don't share a strike counter. Falling back
               // to "_global" would collapse all task-less commands into one bucket,
@@ -799,7 +808,7 @@ export function registerSharedCommandsWithMcp(
                 typeof attribution?.session === "string" ? attribution.session : undefined;
               const taskId =
                 typeof attribution?.task === "string" ? attribution.task : (sessionId ?? "unknown");
-              config.strikeTracker.recordSuccess(taskId, command.id);
+              strikeTracker.recordSuccess(taskId, command.id);
             }
 
             // mt#4418: the ONE place every MCP result passes through, which is
@@ -839,7 +848,7 @@ export function registerSharedCommandsWithMcp(
 
             // 2-strikes error path (mt#1464): record the strike.
             // On strike-2, emit a stuck.unblock Ask — best-effort, never blocks the throw.
-            if (config.strikeTracker) {
+            if (strikeTracker) {
               // When args.task is absent, key by sessionId so unrelated sessions
               // hitting the same tool don't share a strike counter. Falling back
               // to "_global" would collapse all task-less commands into one bucket,
@@ -849,7 +858,7 @@ export function registerSharedCommandsWithMcp(
               const taskId =
                 typeof attribution?.task === "string" ? attribution.task : (sessionId ?? "unknown");
               const errorSig = normalizeErrorSignature(error);
-              const strikeResult = config.strikeTracker.recordError(
+              const strikeResult = strikeTracker.recordError(
                 { taskId, toolName: command.id, errorSignature: errorSig },
                 error
               );
