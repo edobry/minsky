@@ -1,7 +1,5 @@
 """Test the separate F1 supervisor with synthetic monitors and no external services."""
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-import socket
 import time
 import unittest
 from unittest.mock import patch
@@ -9,7 +7,7 @@ from unittest.mock import patch
 from agent import paired_monitored as mode
 from agent import paired_parent as parent
 from agent import paired_supervisor as wire
-from agent.paired_monitored_fixture import Clock, Fixture, ENTRY, NS, RAM, USED
+from agent.paired_monitored_fixture import Clock, Fixture, ENTRY, NS, RAM, USED, unsafe_readings
 
 
 class TestSeaborn(unittest.TestCase):
@@ -17,14 +15,7 @@ class TestSeaborn(unittest.TestCase):
         f = Fixture()
         f.install()
         phases = f.run.phases() + ("cleanup", "handback")
-        left, right = socket.socketpair()
-        with ThreadPoolExecutor(1) as worker, left, right:
-            with f.gate(left.detach()) as f.driver:
-                for phase in phases:
-                    decision = worker.submit(f.supervisor.serve_one, right)
-                    f.step(phase)
-                    decision.result(timeout=2)
-                    self.assertEqual(f.driver.events[-1]["status"], "accepted")
+        self.assertEqual(f.serve(phases), ["accepted"] * len(phases))
         self.assertEqual(phases.count("reference"), 2)
         self.assertEqual(phases.count("control_grade"), 5)
         self.assertEqual(f.read_count, len(phases) * 2)
@@ -121,6 +112,28 @@ class TestSeaborn(unittest.TestCase):
                 with self.assertRaises(wire.Refused):
                     f.step("capacity")
 
+    def test_future_point_cannot_age_into_validity_during_validation(self):
+        for which in (1, 2):
+            with self.subTest(which=which), patch.object(time, "monotonic_ns", Clock()) as clock:
+                f = Fixture()
+                f.connect()
+                f.future_point(clock, which)
+                with self.assertRaises(wire.Refused):
+                    f.step("preflight")
+
+    def test_minimum_cannot_exclude_a_measured_low_before_a_larger_restore(self):
+        for which in (1, 2):
+            for field in ("disk", "ram"):
+                with self.subTest(which=which, field=field):
+                    f = Fixture()
+                    f.connect()
+                    f.omit_low(which, field)
+                    with self.assertRaises(wire.Refused):
+                        f.step("preflight")
+                    f.restore = 28 * wire.GIB
+                    with self.assertRaises(wire.Refused):
+                        f.step("capacity")
+
     def test_target_and_grant_cannot_drift(self):
         for change in (dict(task="F2"), dict(clients=True), dict(asset=USED), dict(overlap=1),
                        dict(run="1" * 32), dict(commit="1" * 40), dict(pins=USED), dict(tree="2" * 40)):
@@ -167,20 +180,7 @@ class TestSeaborn(unittest.TestCase):
 
     def test_missing_or_contradictory_facts_in_either_read_stop_progress(self):
         for which in (1, 2):
-            for key, changes in (
-                ("guest", dict(available_kib=RAM // 1024)), ("guest", dict(swap_bytes=1)),
-                ("guest", dict(guest_swap_bytes=1)), ("guest", dict(disk_bytes=50 * wire.GIB - 1)),
-                ("checks", dict(demand_covered=True)), ("checks", dict(engine_bounded=True)),
-                ("checks", dict(auxiliary_bounded=True)), ("checks", dict(services_healthy=False)),
-                ("checks", dict(locks_held=False)), ("monitor", dict(min_available=RAM)),
-                ("monitor", dict(since_ns=True)), ("monitor", dict(min_disk=50 * wire.GIB - 1)),
-                ("monitor", dict(at_ns=time.monotonic_ns() - 5 * NS)),
-                ("monitor", dict(healthy=False)), ("monitor", dict(continuous=False)),
-                ("monitor", dict(max_pressure=2)), ("monitor", dict(max_swapouts=12)),
-                ("monitor", dict(max_guest_swap=4096)), ("monitor", dict(max_node_swap=4096)),
-                ("monitor", dict(event_changes=1)), ("monitor", dict(event_changes=False)),
-                ("monitor", dict(max_gap_ns=5 * NS)), ("monitor", dict(subject=USED)),
-                ("monitor", dict(cadence_ns=NS)), ("monitor", dict(evidence=""))):
+            for key, changes in unsafe_readings():
                 with self.subTest(which=which, key=key, changes=changes), self.assertRaises(wire.Refused):
                     f = Fixture()
                     f.connect()

@@ -1,5 +1,7 @@
 """Synthetic owner, journal and driver. No network, engine or account."""
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+import socket
 import time
 from unittest.mock import patch
 
@@ -17,6 +19,23 @@ ENTRY = 79_753_908_736
 RAM = 24_471_801_856
 NS = 1_000_000_000
 USED = "a" * 64
+
+
+def unsafe_readings():
+    return (
+        ("guest", dict(available_kib=RAM // 1024)), ("guest", dict(swap_bytes=1)),
+        ("guest", dict(guest_swap_bytes=1)), ("guest", dict(disk_bytes=50 * wire.GIB - 1)),
+        ("checks", dict(demand_covered=True)), ("checks", dict(engine_bounded=True)),
+        ("checks", dict(auxiliary_bounded=True)), ("checks", dict(services_healthy=False)),
+        ("checks", dict(locks_held=False)), ("monitor", dict(min_available=RAM)),
+        ("monitor", dict(since_ns=True)), ("monitor", dict(min_disk=50 * wire.GIB - 1)),
+        ("monitor", dict(at_ns=time.monotonic_ns() - 5 * NS)),
+        ("monitor", dict(healthy=False)), ("monitor", dict(continuous=False)),
+        ("monitor", dict(max_pressure=2)), ("monitor", dict(max_swapouts=12)),
+        ("monitor", dict(max_guest_swap=4096)), ("monitor", dict(max_node_swap=4096)),
+        ("monitor", dict(event_changes=1)), ("monitor", dict(event_changes=False)),
+        ("monitor", dict(max_gap_ns=5 * NS)), ("monitor", dict(subject=USED)),
+        ("monitor", dict(cadence_ns=NS)), ("monitor", dict(evidence="")))
 
 
 class Clock:
@@ -75,6 +94,24 @@ class Fixture:
         self.restore = RESTORE
         self.mutate = lambda phase, response: None
         self.recheck = None
+
+    def future_point(self, clock, which):
+        def advance(row):
+            if self.read_count == which:
+                # One tick to reader return and another to the old post-validation check.
+                row["monitor"]["at_ns"] = clock.ns + 2_000
+        self.check = advance
+
+    def omit_low(self, which, field):
+        def mismatch(row):
+            row["guest"]["available_kib"] += 2
+            row["monitor"].update(min_disk=54 * wire.GIB, min_available=RAM + 1025)
+            if self.read_count == which:
+                if field == "disk":
+                    row["guest"]["disk_bytes"] = 51 * wire.GIB
+                else:
+                    row["guest"]["available_kib"] -= 2
+        self.check = mismatch
 
     def files(self, phase, deadline):
         status = dict(system="pg", at=400, kept=100, safe=dict(end=100, since=2),
@@ -139,6 +176,18 @@ class Fixture:
         fields = {k: getattr(self.run, k) for k in ("run", "owner", "task", "pins", "commit", "tree")}
         return mode.MonitoredGate(fd, grant=self.grant, clock=time.monotonic_ns, **fields,
                                   verify_recovery=self.verify_recovery, verify_pageouts=self.verify_pageouts)
+
+    def serve(self, phases):
+        left, right = socket.socketpair()
+        statuses = []
+        with ThreadPoolExecutor(1) as worker, left, right:
+            with self.gate(left.detach()) as self.driver:
+                for phase in phases:
+                    decision = worker.submit(self.supervisor.serve_one, right)
+                    self.step(phase)
+                    decision.result(timeout=2)
+                    statuses.append(self.driver.events[-1]["status"])
+        return statuses
 
     def connect(self):
         self.install()

@@ -163,9 +163,14 @@ Docker footprint observations. Both readings bracket the backup and journal
 checks within the same 30-second challenge. Each read must obtain a new
 monitor point after the read begins and before the read returns. The second
 read starts after the first point. Both peers check both bodies, including
-interval extremes, the frozen start and ages of both points. The response
-retains the two read starts, the first monitor in `early` and the last at
-the top level. Both share the same verified `recheck` or both supply null.
+interval extremes, the frozen start and ages of both points. The observer
+captures the time immediately before and after each reader call. Validation
+time cannot extend either interval. The response retains both `windows` with
+those times, the reader timestamp and the instantaneous memory and disk
+values. Both peers reject a lifetime minimum above the corresponding reading
+even if all the values exceed today's floor. A low reading remains relevant
+when a later restore raises the floor. The first monitor is in `early` and
+the last is at the top level. Both share the same verified `recheck` or both supply null.
 Use the host monotonic clock for all nanosecond fields. Sample every two
 seconds from a fixed start. Reject
 a gap or age of five seconds, a failed reading, a lost witness or a reset
