@@ -222,9 +222,9 @@ export async function performSetup(
   // The remaining registrars spawn their own stdio server and must not gain a
   // daemon dependency as a side effect.
   //
-  // Also skipped when registration will leave a foreign `minsky` entry alone:
-  // that config will not talk to the daemon, so starting one would be unused
-  // and the later report would claim a shim that was never written.
+  // Also skipped when the resulting client config has no local-daemon shim:
+  // a foreign `minsky` entry left alone with no retained shim would otherwise
+  // start an unused process. A retained `minsky-server` shim still needs it.
   //
   // The written config is CORRECT either way — this makes it live. So a daemon
   // that cannot be ensured is reported, not fatal; see the `unavailable`
@@ -248,7 +248,7 @@ export async function performSetup(
       fileSystem,
       options.overwrite === true
     );
-    if (planned.outcome !== "left-alone") {
+    if (planned.usesLocalDaemonShim) {
       localDaemon = await setupDeps.ensureLocalDaemon(repoPath);
     }
   }

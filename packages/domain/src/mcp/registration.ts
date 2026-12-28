@@ -8,6 +8,8 @@ import { resolveClaudeJsonPath } from "./claude-code-paths";
 import {
   DEFAULT_LOCAL_DAEMON_MCP_URL,
   MINSKY_ENTRY_NAME,
+  isPlainObject,
+  startsLocalDaemonShim,
   type RegistrationOutcome,
   type ServerEntry,
 } from "./registration-entry";
@@ -436,6 +438,16 @@ interface PlannedRegistration {
   existing: string | undefined;
   edit: SettingsEdit | undefined;
   result: RegistrationResult;
+  usesLocalDaemonShim: boolean;
+}
+
+function configUsesLocalDaemonShim(configFormat: "json" | "toml", text: string): boolean {
+  if (configFormat !== "json") return false;
+  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  const parsed = JSON.parse(body) as Record<string, unknown>;
+  const servers = parsed["mcpServers"] ?? parsed["servers"];
+  if (!isPlainObject(servers)) return false;
+  return Object.values(servers).some((value) => startsLocalDaemonShim(value));
 }
 
 async function planClientRegistration(
@@ -462,6 +474,7 @@ async function planClientRegistration(
       existing: undefined,
       edit: undefined,
       result: result("added", MINSKY_ENTRY_NAME, `added the "${MINSKY_ENTRY_NAME}" entry.`),
+      usesLocalDaemonShim: configUsesLocalDaemonShim(registrar.configFormat, generated),
     };
   }
 
@@ -477,12 +490,14 @@ async function planClientRegistration(
       { cause: error }
     );
   }
+  const resulting = edit.text ?? existing;
   return {
     generated,
     filePath,
     existing,
     edit,
     result: result(edit.plan.outcome, edit.plan.name, edit.plan.detail),
+    usesLocalDaemonShim: configUsesLocalDaemonShim(registrar.configFormat, resulting),
   };
 }
 
@@ -496,7 +511,7 @@ export async function previewClientRegistration(
   client = "cursor",
   fileSystem: FsLike = createRealFs(),
   overwrite = false
-): Promise<RegistrationResult> {
+): Promise<RegistrationResult & { usesLocalDaemonShim: boolean }> {
   const planned = await planClientRegistration(
     projectRoot,
     mcpConfig,
@@ -504,7 +519,7 @@ export async function previewClientRegistration(
     fileSystem,
     overwrite
   );
-  return planned.result;
+  return { ...planned.result, usesLocalDaemonShim: planned.usesLocalDaemonShim };
 }
 
 /**

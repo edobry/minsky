@@ -16,6 +16,7 @@ import { log } from "@minsky/shared/logger";
 import { parse as yamlParse } from "yaml";
 import { createMockFilesystem } from "../../../src/utils/test-utils/filesystem/mock-filesystem";
 import { performSetup } from "./setup";
+import { resolveClaudeJsonPath } from "./mcp/claude-code-paths";
 import { workspaceConfigSchema } from "./configuration/schemas";
 import { mcpConfigSchema } from "./configuration/schemas/mcp";
 import type { FsLike } from "./interfaces/fs-like";
@@ -708,6 +709,36 @@ describe("mt#4707 — ensuring the shared local daemon at setup time", () => {
 
     expect(calls).toEqual([REPO_PATH]);
     expect(result.localDaemon).toEqual({ kind: "already-running", url: DAEMON_URL });
+  });
+
+  test("a retained Claude Code minsky-server shim still starts the daemon", async () => {
+    const mockFs = makeMockFs();
+    const claudeConfig = resolveClaudeJsonPath();
+    await mockFs.writeFile(
+      claudeConfig,
+      JSON.stringify({
+        mcpServers: {
+          minsky: { url: "https://example.invalid/mcp" },
+          "minsky-server": {
+            command: "minsky",
+            args: ["mcp", "shim", "--url", DAEMON_URL],
+          },
+        },
+      })
+    );
+    const { calls, dep } = recordingDaemonDep({ kind: "started", url: DAEMON_URL });
+
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "claude-code" },
+      mockFs,
+      NO_DB_DEPS,
+      NO_PROVISION_DEPS,
+      dep
+    );
+
+    expect(result.registration.outcome).toBe("left-alone");
+    expect(calls).toEqual([REPO_PATH]);
+    expect(result.localDaemon).toEqual({ kind: "started", url: DAEMON_URL });
   });
 
   test("a foreign Cursor minsky entry left alone does not start the daemon", async () => {
