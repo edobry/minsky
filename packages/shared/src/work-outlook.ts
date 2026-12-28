@@ -13,7 +13,7 @@ const ON_PACE = "on-pace";
 const AVAILABLE = "available";
 const SHARED = "shared";
 const MODEL = "model";
-const PREFERENCE = [CODEX, CLAUDE, "gemini", "other"] as const;
+const PREFERENCE = [CODEX, CLAUDE, "gemini", "other", "grok"] as const;
 const MAX_TIME = 8_640_000_000_000_000;
 // The private readers accept at most sixteen distinct limits in one coherent frame.
 const MAX_WINDOWS = 16;
@@ -200,7 +200,9 @@ function laneFor({ route, state, timing }: WorkInput, nowMs: number): WorkLane {
 /** One lane per source. Order of arrival, duplicate inputs and the number of models cannot
  * create headroom. Alternatives assume a compatible assignment and never extend the forecast. */
 export function workOutlook(inputs: readonly WorkInput[], nowMs: number) {
-  const lanes = PREFERENCE.map((route) => {
+  // Older consumers do not request a Grok reading. Keep their coverage denominator intact.
+  const routes = PREFERENCE.filter((r) => r !== "grok" || inputs.some((i) => i.route === r));
+  const lanes = routes.map((route) => {
     const entries = inputs.filter((input) => input.route === route);
     const entry = entries.length === 1 ? entries[0] : undefined;
     return entry && instant(nowMs) ? laneFor(entry, nowMs) : unmeasured(route);

@@ -185,6 +185,7 @@ test("keeps project priorities accessible between forecast and workload when no 
     <QueryClientProvider client={client}>
       <ConductorPage
         now={() => CLAUDE_NOW}
+        loadGrok={null}
         loadAntigravity={null}
         loadClaude={null}
         loadCodex={async () => codexSample()}

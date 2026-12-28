@@ -61,6 +61,35 @@ const displayed = () =>
 const paceOf = (position: number) =>
   within(displayed()[position]!).getByRole("cell", { name: /At current usage/ });
 
+test("an unconfirmed Grok allowance stays outside the available count", () => {
+  render(
+    <ConductorOutlook
+      now={now}
+      pools={[...pools, { name: "Grok Build", rows: [row], eligible: false }]}
+      plan={plan}
+    />
+  );
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Four allowances have room");
+  expect(screen.getByRole("row", { name: "Grok Build" }).textContent).toContain("Not counted");
+});
+
+test("counts Grok once without assigning it a forecast or changing the first choice", () => {
+  render(
+    <ConductorOutlook
+      now={now}
+      pools={[...pools, { name: "Grok Build", rows: [row] }]}
+      plan={plan}
+      timings={{ codex: timing("codex", 8) }}
+    />
+  );
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+    "All five allowances have room"
+  );
+  expect(displayed().map((r) => r.getAttribute("aria-label"))).toContain("Grok Build");
+  expect(chart().getByText(/1 of 5 estimated/)).toBeDefined();
+  expect(recommendation()).toContain("Codex");
+});
+
 test("one clock compares four allowances in fixed order, without adding concurrent hours", () => {
   render(
     <ConductorOutlook

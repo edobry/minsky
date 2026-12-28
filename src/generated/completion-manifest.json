@@ -6964,12 +6964,12 @@
             },
             {
               "name": "plans",
-              "description": "Say which AI plan or metered key each program on this Mac uses, how that is known and how old it is, or why it is unknown. Selecting or recording Antigravity asks agy for live limits. Local CLI, stdio MCP or authenticated personal daemon.",
+              "description": "Say which AI plan or metered key each program on this Mac uses, how that is known and how old it is, or why it is unknown. Selecting or recording Antigravity asks agy for live limits. Select grok for Grok Build weekly usage. Local CLI, stdio MCP or authenticated personal daemon.",
               "arguments": [
                 {
                   "name": "program",
                   "required": false,
-                  "description": "Only this program: antigravity, claude, codex, reviewer, benchmarks, embeddings, summaries. Default: all."
+                  "description": "Choose antigravity, grok, claude, codex, reviewer, benchmarks, embeddings, summaries. Select grok for live Grok Build limits. Defaults to locally recorded programs."
                 }
               ],
               "commandId": "capacity.plans"
