@@ -28,6 +28,12 @@ export interface SkillDefinition {
    * without weakening validation of the core fields above (mt#1908).
    */
   extraFrontmatter?: Record<string, unknown>;
+  /**
+   * Optional core frontmatter keys (`tags`, `disable-model-invocation`,
+   * `allowed-tools`) that were explicitly authored in a Markdown skill source
+   * so default-equivalent values (`false`, `[]`) still round-trip (mt#1908).
+   */
+  explicitFrontmatterKeys?: string[];
   /** The markdown body — the skill instructions. */
   content: string;
 }

@@ -46,14 +46,27 @@ frontmatter plus a markdown body. Minimal example:
 Frontmatter keys (kebab-case) map to the same `SkillDefinition` fields as
 `defineSkill()`:
 
-| Frontmatter key            | SkillDefinition field    | Type                                                          | Default  |
-| -------------------------- | ------------------------ | ------------------------------------------------------------- | -------- |
-| `name`                     | `name`                   | string (lowercase / digits / hyphens, ≤64; matches dir)       | required |
-| `description`              | `description`            | string                                                        | required |
-| `tags`                     | `tags`                   | string[] (a scalar string is normalized to a 1-element array) | omitted  |
-| `user-invocable`           | `userInvocable`          | boolean                                                       | `true`   |
-| `disable-model-invocation` | `disableModelInvocation` | boolean                                                       | `false`  |
-| `allowed-tools`            | `allowedTools`           | string[] (scalar normalized)                                  | omitted  |
+| Frontmatter key            | SkillDefinition field    | Type                                                            | Default  |
+| -------------------------- | ------------------------ | --------------------------------------------------------------- | -------- |
+| `name`                     | `name`                   | string (lowercase / digits / hyphens, ≤64; may differ from dir) | required |
+| `description`              | `description`            | string                                                          | required |
+| `tags`                     | `tags`                   | string[] (a scalar string is normalized to a 1-element array)   | omitted  |
+| `user-invocable`           | `userInvocable`          | boolean                                                         | `true`   |
+| `disable-model-invocation` | `disableModelInvocation` | boolean                                                         | `false`  |
+| `allowed-tools`            | `allowedTools`           | string[] (scalar normalized)                                    | omitted  |
+
+The output folder always keeps the canonical source directory name under
+`.minsky/skills/<dir>/` (for both `SKILL.md` and any `references/*.md` files),
+even when the frontmatter `name` differs from `<dir>` — the compiler preserves
+both without renaming silently.
+
+Additional YAML frontmatter fields in a Markdown source (such as `license`,
+`version`, `metadata`, `argument-hint`, `preamble-tier`, `interactive`, and
+`triggers`) pass through verbatim into compiled `SKILL.md` outputs, and explicit
+core keys (`disable-model-invocation: false`, `tags: []`, `allowed-tools: []`)
+are retained when authored in Markdown. Exceptions: prototype-chain keys
+(`__proto__`, `constructor`, `prototype`) are ignored, `undefined` values are
+omitted, and extra fields cannot overwrite the six validated core keys above.
 
 The markdown body becomes the skill content. Invalid or missing required fields
 cause the skill to be **skipped with a warning** (not a silent drop). A directory

@@ -98,22 +98,67 @@ describe("codex-skills target", () => {
     expect(createMinskyCompileService().getAvailableTargets()).toContain("codex-skills");
   });
 
-  it("preserves extra frontmatter and source folder name when folder and name differ (mt#1908)", async () => {
+  it("preserves full extra and explicit core frontmatter and folder/references colocation (mt#1908)", async () => {
+    const fullVendoredMd = `---
+name: vercel-composition-patterns
+description: React composition patterns that scale.
+disable-model-invocation: false
+tags: []
+allowed-tools: []
+license: MIT
+version: "3.0.7"
+argument-hint: "[craft|shape]"
+preamble-tier: 3
+interactive: true
+triggers:
+  - design plan review
+  - review ux plan
+metadata:
+  author: vercel
+  version: "1.0.0"
+  keywords:
+    - Tailwind v4
+    - shadcn/ui
+---
+
+# Composition Patterns
+`;
     const fs = createMockFs({
-      [`${WORKSPACE}/.minsky/skills/composition-patterns/SKILL.md`]:
-        '---\nname: vercel-composition-patterns\ndescription: Patterns.\nlicense: MIT\nmetadata:\n  author: vercel\n  version: "1.0.0"\n---\n\nBody.\n',
+      [`${WORKSPACE}/.minsky/skills/composition-patterns/SKILL.md`]: fullVendoredMd,
+      [`${WORKSPACE}/.minsky/skills/composition-patterns/references/rules.md`]: "# Rules\n",
     });
     const target = makeSkillsTarget(CODEX_SKILLS_HARNESS, neverImport, silent, silent);
 
     const result = await target.compile({}, WORKSPACE, fs as unknown as MinskyCompileFsDeps);
-    const outPath = `${WORKSPACE}/.agents/skills/composition-patterns/SKILL.md`;
+    const outSkill = `${WORKSPACE}/.agents/skills/composition-patterns/SKILL.md`;
+    const outRef = `${WORKSPACE}/.agents/skills/composition-patterns/references/rules.md`;
+    const renamedSkill = `${WORKSPACE}/.agents/skills/vercel-composition-patterns/SKILL.md`;
 
-    expect(result.filesWritten).toEqual([outPath]);
-    const written = fs.files.get(outPath) ?? "";
-    const parsed = parseFrontMatter(written, outPath);
+    expect(result.filesWritten).toEqual([outSkill, outRef]);
+    expect(
+      await target.listOutputFiles({}, WORKSPACE, fs as unknown as MinskyCompileFsDeps)
+    ).toEqual([outSkill, outRef]);
+    expect(fs.files.has(renamedSkill)).toBe(false);
+
+    const parsed = parseFrontMatter(fs.files.get(outSkill) ?? "", outSkill);
     expect(parsed.data["name"]).toBe("vercel-composition-patterns");
+    expect(parsed.data["description"]).toBe("React composition patterns that scale.");
+    expect(parsed.data["user-invocable"]).toBe(true);
+    expect(parsed.data["disable-model-invocation"]).toBe(false);
+    expect(parsed.data["tags"]).toEqual([]);
+    expect(parsed.data["allowed-tools"]).toEqual([]);
     expect(parsed.data["license"]).toBe("MIT");
-    expect(parsed.data["metadata"]).toEqual({ author: "vercel", version: "1.0.0" });
+    expect(parsed.data["version"]).toBe("3.0.7");
+    expect(parsed.data["argument-hint"]).toBe("[craft|shape]");
+    expect(parsed.data["preamble-tier"]).toBe(3);
+    expect(parsed.data["interactive"]).toBe(true);
+    expect(parsed.data["triggers"]).toEqual(["design plan review", "review ux plan"]);
+    expect(parsed.data["metadata"]).toEqual({
+      author: "vercel",
+      version: "1.0.0",
+      keywords: ["Tailwind v4", "shadcn/ui"],
+    });
+    expect(fs.files.get(outRef)).toContain("# Rules\n");
   });
 });
 
@@ -251,6 +296,25 @@ describe("retired Codex skills in a populated checkout", () => {
     expect(fakeFs.files.has(original)).toBe(false);
     expect(fakeFs.files.has(renamed)).toBe(false);
     expect(fakeFs.files.get(keptFolder)).toContain("name: new-name");
+    expect((await compile(true)).stale).toBe(false);
+  });
+
+  it("retires a removed skill whose source folder uses underscores or mixed case (mt#1908)", async () => {
+    const { fakeFs, compile } = await populated();
+    const underscoreSource = `${sources}/local_folder/SKILL.md`;
+    const underscoreOut = `${outputs}/local_folder/SKILL.md`;
+    await fakeFs.writeFile(underscoreSource, SOURCE.replace("plan-work", "local-folder"));
+    await compile();
+    const compiled = fakeFs.files.get(underscoreOut);
+    if (compiled === undefined) throw new Error(`expected ${underscoreOut} to be written`);
+    expect(compiled).toContain("name: local-folder");
+
+    await fakeFs.unlink(underscoreSource);
+    expect(await compile(true)).toMatchObject({ stale: true, staleFile: underscoreOut });
+    expect(fakeFs.files.get(underscoreOut)).toBe(compiled);
+
+    await compile();
+    expect(fakeFs.files.has(underscoreOut)).toBe(false);
     expect((await compile(true)).stale).toBe(false);
   });
 

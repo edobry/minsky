@@ -125,6 +125,19 @@ async function accountedForSources(
   return true;
 }
 
+/**
+ * Accept any single-segment `<dirName>.md` snapshot matching the skill folder
+ * names `discoverSkillSources` can compile (including underscores or mixed case),
+ * while rejecting empty stems, `.` / `..`, and path separators (mt#1908).
+ */
+function isRecoverySnapshotFile(file: string): boolean {
+  if (!file.endsWith(".md")) return false;
+  const name = file.slice(0, -3);
+  return (
+    name.length > 0 && name !== "." && name !== ".." && !name.includes("/") && !name.includes("\\")
+  );
+}
+
 async function reconcileSkills(
   root: string,
   fs: MinskyCompileFsDeps,
@@ -158,7 +171,7 @@ async function reconcileSkills(
   if (!files) return [];
   const candidates = files.filter(
     (file) =>
-      /^[a-z0-9][a-z0-9-]*\.md$/.test(file) &&
+      isRecoverySnapshotFile(file) &&
       !expected.has(join(output, basename(file, ".md"), SKILL_MD_SOURCE))
   );
   if (candidates.length === 0) return [];

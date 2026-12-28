@@ -10,6 +10,7 @@ import { parseFrontMatter } from "../../text/front-matter";
 
 /** Shared across the skip tests so the fixture error text cannot drift between them. */
 const IMPORT_FAILURE_MESSAGE = "module not found: boom";
+const DISABLE_MODEL_INVOCATION_KEY = "disable-model-invocation";
 import type { MinskyCompileFsDeps } from "../types";
 import type { SkillDefinition } from "../../definitions/types";
 import {
@@ -451,7 +452,7 @@ describe("claudeSkillsTarget.compile (markdown source — mt#2279)", () => {
     if (out === undefined) throw new Error("expected output to be written");
     // userInvocable defaults to true; disableModelInvocation defaults to false (omitted from output)
     expect(out).toContain("user-invocable: true");
-    expect(out).not.toContain("disable-model-invocation");
+    expect(out).not.toContain(DISABLE_MODEL_INVOCATION_KEY);
   });
 
   it("normalizes a scalar `tags` frontmatter value into an array", async () => {
@@ -614,6 +615,30 @@ license: MIT
       "utf-8"
     );
     expect(parseFrontMatter(written, "local-folder").data["name"]).toBe("upstream-name");
+  });
+
+  it("preserves explicit false/empty core Markdown header fields while keeping omitted defaults omitted", async () => {
+    const explicitCoreMd = `---
+name: explicit-core
+description: Preserves explicit default-equivalent core keys.
+disable-model-invocation: false
+tags: []
+allowed-tools: []
+---
+
+# Explicit Core
+`;
+    const fakeFs = makeFakeFs({ [mdSourcePath("explicit-core")]: explicitCoreMd });
+    const target = makeClaudeSkillsTarget(neverImport);
+
+    const result = await target.compile({}, WORKSPACE, fakeFs);
+    const outPath = result.filesWritten[0];
+    if (outPath === undefined) throw new Error("expected filesWritten[0] to be defined");
+    const parsed = parseFrontMatter(await fakeFs.readFile(outPath, "utf-8"), outPath);
+
+    expect(parsed.data[DISABLE_MODEL_INVOCATION_KEY]).toBe(false);
+    expect(parsed.data["tags"]).toEqual([]);
+    expect(parsed.data["allowed-tools"]).toEqual([]);
   });
 
   it("preserves extraFrontmatter in buildSkillMd without letting it overwrite core keys", () => {
