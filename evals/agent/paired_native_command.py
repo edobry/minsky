@@ -7,7 +7,7 @@ Only the owner can start this child. A command is not evidence of execution.
 """
 
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 import re
@@ -17,7 +17,8 @@ from agent import paired_comparison as comparison
 from agent.paired_gemini_identity import SUPPORTED_MODELS
 from agent.paired_launch_inputs import worker_inputs
 from agent.paired_native_attempt import ClientExit, Retrieval, Workspace
-from agent.paired_native_capture import run_retained
+from agent.paired_native_capture import Retained, run_retained
+from agent import paired_native_intervention as activation
 
 
 @dataclass(frozen=True)
@@ -189,9 +190,12 @@ def prepare(plan, blind_id, *, commitment, original_profiles, settings, trial, r
     return Command(blind_id, sandbox, deadline_ns, runtime_digest, worker, editor, argv, stdin)
 
 
-def run_command(plan, blind_id, *, runtime_digest, inspect, execute, read, claim, observe_workspace, **inputs):
+def run_command(plan, blind_id, *, runtime_digest, inspect, execute, read, claim, observe_workspace,
+                controls, controls_digest, intervention, **inputs):
     """Use the existing supervisor to run one command through the external owner.
 
+    controls_digest comes independently from the operator. intervention(key)
+    reads external observations through teardown, never a treatment verdict.
     inspect(key, sandbox, deadline) returns the independently measured Runtime
     and both Project views. execute(command, confirm) must call confirm once,
     after the client exits and all writers stop, before exporting. The owner
@@ -199,10 +203,21 @@ def run_command(plan, blind_id, *, runtime_digest, inspect, execute, read, claim
     callback can still return independent request IDs after an interruption.
     """
     if not comparison.is_digest(runtime_digest) or not all(
-            callable(f) for f in (inspect, execute, read, claim, observe_workspace)):
+            callable(f) for f in (inspect, execute, read, claim, observe_workspace, intervention)):
         raise ValueError("incomplete owner inputs")
     proposal = deepcopy(plan)
     reviewed = {k: deepcopy(inputs[k]) for k in ("original_profiles", "settings", "record", "commitment")}
+    comparison.verify_plan(proposal, reviewed["commitment"], original_profiles=reviewed["original_profiles"])
+    entry = next((row for row in proposal["schedule"] if row["blindId"] == blind_id), None)
+    if entry is None:
+        raise ValueError("missing command entry")
+    review = dict(controls=deepcopy(controls), digest=controls_digest,
+                  scope=activation.scope_digest(entry, inputs["settings_digest"]),
+                  provider=entry["provider"], arm=entry["arm"], runtime_digest=runtime_digest,
+                  tools_digest=proposal["cases"][entry["task"]]["toolsSha256"],
+                  configured=reviewed["settings"]["trusted"]["hooks"].get(entry["provider"]))
+    activation.preflight(**review)
+    exited = None
     source = inputs["clock_ns"]
     last = 0
     viewed = reserved = None
@@ -233,6 +248,7 @@ def run_command(plan, blind_id, *, runtime_digest, inspect, execute, read, claim
         return True
 
     def start(key, deadline):
+        nonlocal exited
         if key != blind_id or reserved is None or type(viewed) is not Workspace:
             raise ValueError("missing claimed workspace")
 
@@ -271,7 +287,27 @@ def run_command(plan, blind_id, *, runtime_digest, inspect, execute, read, claim
                 or type(result.retrieval.retrieved_ns) is not int
                 or not confirmed <= result.retrieval.retrieved_ns <= end):
             raise ValueError("missing or unordered owner export")
+        exited = result
         return result
 
+    def retained(key):
+        saved = read(key)
+        if type(saved) is not Retained or type(saved.evidence) is not dict:
+            return None
+        evidence = saved.evidence.copy()
+        # Never credit a prefilled verdict. Preserve external IDs when the
+        # independent observation fails, even after a valid native exit.
+        if "treatment" in evidence or exited is None or exited.code != 0:
+            evidence.pop("treatment", None)
+        else:
+            try:
+                evidence["treatment"] = activation.resolve(
+                    intervention(key), blind_id=key, sandbox=exited.sandbox, client=exited.client, **review)
+            except Exception:
+                # The private reader may raise on an unavailable or corrupt
+                # report. Do not expose its text or lose the owner's request IDs.
+                evidence["treatment"] = "unverified"
+        return replace(saved, evidence=evidence)
+
     return run_retained(proposal, blind_id, claim=reserve, observe_workspace=observe,
-                        execute=start, read=read, **inputs)
+                        execute=start, read=retained, **inputs)

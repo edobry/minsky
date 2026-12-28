@@ -9,6 +9,8 @@ from agent import paired_comparison as comparison
 from agent import paired_native_command as command
 from agent import paired_native_capture as capture
 from agent import test_paired_native_capture as streams
+from agent import test_paired_native_intervention as interventions
+from agent.paired_native_intervention import scope_digest
 from agent.paired_native_attempt import Workspace
 from agent.test_paired_native_attempt import NativeFixture
 
@@ -124,8 +126,13 @@ class CommandTests(NativeFixture):
             for fault in ("", "wrong-client", "replaced", "no-confirm", "replay", "late", "no-claim", "rewind"):
                 with self.subTest(provider=provider, fault=fault):
                     a = self.inputs(provider, "minsky")
+                    review, observed = self.intervention(a)
                     records = streams.RetainedTests.records(self)
+                    # The original test double supplied a verdict. Feed the independent observations instead.
+                    records["evidence"].pop("treatment")
                     inputs = self.args.copy()
+                    inputs.update(controls=review["controls"], controls_digest=review["digest"],
+                                  intervention=lambda _: observed)
                     del inputs["collect"]
                     del inputs["execute"]
                     if fault == "no-claim":
@@ -194,3 +201,63 @@ class CommandTests(NativeFixture):
                         self.assertEqual(actions[2:4], ["client", "inspect"])
                         self.assertEqual(result["handoff"]["blindId"], self.key)
                         self.assertEqual(result["observation"]["status"], "completed")
+
+    def intervention(self, args):
+        row = self.stage.row
+        return interventions.fixture(
+            row["provider"], row["arm"], key=self.key, runtime=args["runtime_digest"],
+            policy=self.stage.plan["cases"]["F1"]["toolsSha256"],
+            scope=scope_digest(row, self.args["settings_digest"]),
+            configured=self.stage.settings["trusted"]["hooks"][row["provider"]])
+
+    def test_control_pair_before_claim_and_independent_observation_after_retirement(self):
+        for provider in ("claude", "codex", "gemini"):
+            for side in ("stock", "minsky"):
+                for fault in ("", "missing", "client", "unsupported", "asserted", "changed", "unreadable"):
+                    with self.subTest(provider=provider, arm=side, fault=fault):
+                        args = self.inputs(provider, side)
+                        review, actual = self.intervention(args)
+                        records = streams.RetainedTests.records(self)
+                        expected = records["evidence"].pop("treatment")
+                        if fault == "asserted":
+                            records["evidence"]["treatment"] = expected
+                        inputs = self.args.copy()
+                        del inputs["collect"]
+
+                        def execute(child, confirm):
+                            self.calls.append(("child", child.blind_id))
+                            confirm()
+                            return self.exit
+
+                        def witness(key):
+                            self.assertEqual(key, self.key)
+                            self.assertIn(("retire", key), self.calls)
+                            if fault == "unreadable":
+                                raise OSError("invented unavailable witness")
+                            if fault == "client":
+                                return replace(actual, client="different")
+                            return None if fault == "missing" else actual
+
+                        def deliver():
+                            inputs.update(
+                                runtime_digest=args["runtime_digest"], execute=execute,
+                                inspect=lambda *_: (args["runtime"], args["worker"], args["editor"]),
+                                read=lambda _: capture.Retained(**records), intervention=witness,
+                                controls=None if fault == "unsupported" else review["controls"],
+                                controls_digest="0" * 64 if fault == "changed" else review["digest"])
+                            return command.run_command(self.stage.plan, self.key, **inputs)
+
+                        if fault in {"unsupported", "changed"}:
+                            with self.assertRaises(ValueError):
+                                deliver()
+                            self.assertEqual(self.calls, [])
+                            continue
+                        result = deliver()
+                        self.assertEqual([x[0] for x in self.calls], ["claim", "child", "revoke", "retire"])
+                        self.assertEqual(result["observation"]["observedIds"], self.capture["received"])
+                        if fault:
+                            self.assertIsNone(result["handoff"])
+                            self.assertIsNone(result["patch"])
+                        else:
+                            self.assertEqual(result["observation"]["treatment"], expected)
+                            self.assertEqual(result["handoff"]["blindId"], self.key)

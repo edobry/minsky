@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from agent.paired_meter import Meter
+from agent.paired_meter import Decision, DecisionMeter, Meter, Operation
 
 
 class MeterTest(unittest.TestCase):
@@ -183,3 +183,124 @@ os._exit(37)
         with self.assertRaises(ValueError):
             self.meter()
         self.assertEqual(self.path.read_bytes(), original)
+
+
+class DecisionTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "bound.sqlite"
+        self.trial = "f" * 32
+
+    def journal(self):
+        return DecisionMeter(self.path, self.trial)
+
+    def operation(self, digit="1", kind="model"):
+        # The physical protocol assigns nested calls to the child and all other kinds to the parent.
+        actor = "child" if kind == "nested" else "parent"
+        identity = ("a", "b") if actor == "parent" else ("c", "d")
+        return Operation(self.trial, digit * 64, actor, "ws", kind, identity[0] * 64, identity[1] * 64)
+
+    def test_late_operation_on_old_channel_is_denied_after_durable_close(self):
+        before, after = self.operation("1", "nested"), self.operation("2", "nested")
+        writer = self.journal()
+        self.assertEqual(writer.decide(before, lambda _: True), Decision(before, 1, "admit"))
+        self.journal().close_access()
+        denied = writer.decide(after, lambda _: self.fail("closed gate consulted"))
+        self.assertEqual(denied, Decision(after, 2, "deny"))
+        self.journal().complete(before.request)
+        self.assertEqual(self.journal().decisions(), (Decision(before, 1, "admit"), denied))
+        self.assertTrue(self.journal().reconcile([before.request])["complete"])
+        self.assertEqual(self.journal().reconcile([])["admitted"], [before.request])
+        with self.assertRaises(ValueError):
+            writer.complete(after.request)
+
+    def test_closed_first_and_all_kinds_remain_distinguishable_after_reopen(self):
+        meter = self.journal()
+        meter.close_access()
+        operations = tuple(self.operation(str(i), kind) for i, kind in
+                           enumerate(("model", "nested", "discovery", "warmup"), 1))
+        for item in operations:
+            self.assertEqual(self.journal().decide(item, lambda _: True).decision, "deny")
+        self.assertEqual(meter.decisions(), tuple(Decision(op, n, "deny") for n, op in enumerate(operations, 1)))
+        self.assertEqual(meter.reconcile([])["admitted"], [])
+
+    def test_uncertain_or_lost_authority_stops_this_and_all_later_intentions(self):
+        def unreadable(_):
+            raise OSError("synthetic source unavailable")
+
+        for index, (check, expected) in enumerate(((lambda _: False, "deny"), (lambda _: 1, "unknown"),
+                                                   (lambda _: None, "unknown"), (unreadable, "unknown"))):
+            with self.subTest(index=index):
+                self.path = self.path.with_name(f"negative-{index}")
+                first = self.journal().decide(self.operation(), check)
+                self.assertEqual(first.decision, expected)
+                second = self.journal().decide(self.operation("2"), lambda _: True)
+                self.assertEqual(second.decision, "deny")
+                self.assertEqual(self.journal().decisions(), (first, second))
+
+    def test_identity_and_raw_admit_cannot_bypass_bound_route(self):
+        meter = self.journal()
+        with self.assertRaises(ValueError):
+            meter.admit(self.operation().request, "model")
+        with self.assertRaises(ValueError):
+            Meter(self.path, self.trial)
+        with self.assertRaises(ValueError):
+            DecisionMeter(self.path, "e" * 32)
+        with self.assertRaises(ValueError):
+            meter.decisions()
+        other = self.path.with_name("legacy")
+        legacy = Meter(other, self.trial)
+        legacy.admit("old", "warmup")
+        before = other.read_bytes()
+        with self.assertRaises(ValueError):
+            DecisionMeter(other, self.trial)
+        self.assertEqual(other.read_bytes(), before)
+
+    def test_duplicate_id_and_bad_bindings_never_replace_a_decision(self):
+        from dataclasses import replace
+
+        op, meter = self.operation(), self.journal()
+        row = meter.decide(op, lambda _: True)
+        for other in (op, replace(op, actor="child"), replace(op, trial="e" * 32),
+                      replace(op, request="2" * 64, channel="x"), replace(op, request="malformed"),
+                      replace(op, via="tcp"), replace(op, actor="sibling"), replace(op, source=""),
+                      replace(op, kind="unknown")):
+            with self.assertRaises(ValueError):
+                meter.decide(other, lambda _: True)
+        meter.close_access()
+        self.assertEqual(self.journal().decisions(), (row,))
+        self.assertIn("pending_completion", meter.reconcile([op.request])["reasons"])
+
+    def test_no_actor_substitution_even_for_an_unused_identifier(self):
+        from dataclasses import replace
+
+        meter = self.journal()
+        for kind in ("model", "warmup", "discovery", "nested"):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                forged = replace(self.operation("8", kind), actor="parent" if kind == "nested" else "child")
+                meter.decide(forged, lambda _: True)
+        meter.close_access()
+        self.assertEqual(meter.decisions(), ())
+
+    def test_persistent_binding_precedes_decisions_and_cannot_be_replaced(self):
+        meter, pin = self.journal(), "8" * 64
+        with self.assertRaises(ValueError):
+            meter.require_binding(self.trial, pin)
+        meter.bind(self.trial, pin)
+        self.journal().require_binding(self.trial, pin)
+        for trial, digest in ((self.trial, "f" * 64), ("d" * 32, pin)):
+            with self.assertRaises(ValueError):
+                self.journal().bind(trial, digest)
+        meter.decide(self.operation(), lambda _: True)
+        self.journal().close_access()
+        self.journal().require_binding(self.trial, pin)
+
+    def test_retroactive_binding_of_stale_or_closed_decisions_refused(self):
+        meter = self.journal()
+        meter.decide(self.operation(), lambda _: True)
+        with self.assertRaises(ValueError):
+            meter.bind(self.trial, "8" * 64)
+        meter.close_access()
+        with self.assertRaises(ValueError):
+            self.journal().bind(self.trial, "8" * 64)
