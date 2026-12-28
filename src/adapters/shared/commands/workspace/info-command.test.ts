@@ -11,10 +11,13 @@
  * Uses injected mocks for filesystem and session DB so no real I/O occurs.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 import { detectSessionWorkspace, getWorkspaceInfo } from "@minsky/domain/workspace/info";
 import type { WorkspaceInfoDeps } from "@minsky/domain/workspace/info";
-import type { SessionProviderInterface } from "@minsky/domain/session/index";
+import type { SessionProviderInterface, SessionRecord } from "@minsky/domain/session/index";
+import { SessionAutoRepairProvider } from "@minsky/domain/session/session-auto-repair-provider";
+import type { AppContainerInterface, ServiceKey } from "@minsky/domain/composition/types";
+import { makeDeferredFailurePlaceholder } from "@minsky/domain/composition/container";
 import { sharedCommandRegistry } from "../../command-registry";
 import { registerWorkspaceCommands } from "./info-command";
 
@@ -288,5 +291,369 @@ describe("registerWorkspaceCommands", () => {
     expect(result.cwd).toBe("/tmp");
     expect(typeof result.isMainWorkspace).toBe("boolean");
     expect(typeof result.isSessionWorkspace).toBe("boolean");
+    expect("taskId" in result).toBe(false);
+    expect("sessionId" in result).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Registered workspace.info command with execution context & real repair wrapper
+// ---------------------------------------------------------------------------
+
+const SYNTHETIC_CREATED_AT = "2026-01-01T00:00:00.000Z";
+const SYNTHETIC_SESSIONS_ROOT = "/mock/state/minsky/sessions";
+
+function makeSyntheticRecord(
+  sessionId: string,
+  extra?: Partial<Pick<SessionRecord, "taskId" | "shortId">>
+): SessionRecord {
+  return {
+    sessionId,
+    repoName: "synthetic-repo",
+    repoUrl: "https://example.invalid/synthetic/repo.git",
+    createdAt: SYNTHETIC_CREATED_AT,
+    ...extra,
+  };
+}
+
+function makeGuardedBaseProvider(records: SessionRecord[]): {
+  base: SessionProviderInterface;
+  unexpectedCalls: string[];
+  getSessionCalls: string[];
+  listSessionCalls: number;
+} {
+  const state = {
+    unexpectedCalls: [] as string[],
+    getSessionCalls: [] as string[],
+    listSessionCalls: 0,
+  };
+
+  const failUnexpected = (op: string): never => {
+    state.unexpectedCalls.push(op);
+    throw new Error(`Unexpected ${op}() during workspace.info inspection`);
+  };
+
+  const base: SessionProviderInterface = {
+    getSession: async (input: string) => {
+      state.getSessionCalls.push(input);
+      // Mirror DrizzleSessionRepository: exact match first, then shortId / 8+ hex prefix alias.
+      const exact = records.find((r) => r.sessionId === input);
+      if (exact) return exact;
+      const byShortId = records.find((r) => r.shortId === input);
+      if (byShortId) return byShortId;
+      if (/^[0-9a-f]{8,}$/i.test(input)) {
+        const prefixMatches = records.filter((r) => r.sessionId.startsWith(input));
+        if (prefixMatches.length === 1) return prefixMatches[0] ?? null;
+      }
+      return null;
+    },
+    listSessions: async () => {
+      state.listSessionCalls += 1;
+      state.unexpectedCalls.push("listSessions");
+      throw new Error("Unexpected listSessions() during workspace.info inspection");
+    },
+    getSessionByTaskId: async () => failUnexpected("getSessionByTaskId"),
+    addSession: async () => failUnexpected("addSession"),
+    updateSession: async () => failUnexpected("updateSession"),
+    setPreserveWorkspace: async () => failUnexpected("setPreserveWorkspace"),
+    deleteSession: async () => failUnexpected("deleteSession"),
+    getRepoPath: async () => failUnexpected("getRepoPath"),
+    getSessionWorkdir: async () => failUnexpected("getSessionWorkdir"),
+  };
+
+  return {
+    base,
+    get unexpectedCalls() {
+      return state.unexpectedCalls;
+    },
+    get getSessionCalls() {
+      return state.getSessionCalls;
+    },
+    get listSessionCalls() {
+      return state.listSessionCalls;
+    },
+  };
+}
+
+function makeFakeContainer(options?: {
+  sessionProvider?: SessionProviderInterface;
+  hasSessionProvider?: boolean;
+  throwOnGet?: Error;
+}): {
+  container: AppContainerInterface;
+  initializeSpy: ReturnType<typeof mock>;
+  getSpy: ReturnType<typeof mock>;
+} {
+  const initializeSpy = mock(async () => {});
+  const getSpy = mock((key: ServiceKey) => {
+    if (key === "sessionProvider") {
+      if (options?.throwOnGet) throw options.throwOnGet;
+      if (options?.sessionProvider) return options.sessionProvider;
+    }
+    throw new Error(`Service "${String(key)}" is not available.`);
+  });
+  const hasProvider = options?.hasSessionProvider ?? options?.sessionProvider !== undefined;
+
+  const container: AppContainerInterface = {
+    register() {
+      return this;
+    },
+    set() {
+      return this;
+    },
+    get: getSpy as AppContainerInterface["get"],
+    has: (key: ServiceKey) => key === "sessionProvider" && hasProvider,
+    initialize: initializeSpy,
+    close: async () => {},
+  };
+
+  return { container, initializeSpy, getSpy };
+}
+
+describe("registered workspace.info taskId resolution (mt#6855)", () => {
+  const origXdgState = process.env.XDG_STATE_HOME;
+
+  beforeEach(() => {
+    process.env.XDG_STATE_HOME = "/mock/state";
+    sharedCommandRegistry.unregisterCommand("workspace.info");
+    registerWorkspaceCommands();
+  });
+
+  afterEach(() => {
+    sharedCommandRegistry.unregisterCommand("workspace.info");
+    if (origXdgState === undefined) {
+      delete process.env.XDG_STATE_HOME;
+    } else {
+      process.env.XDG_STATE_HOME = origXdgState;
+    }
+  });
+
+  const getRegisteredCommand = () => {
+    const cmd = sharedCommandRegistry.getCommand("workspace.info");
+    if (!cmd) throw new Error("workspace.info command not registered");
+    return cmd;
+  };
+
+  it("returns sessionId and qualified taskId through CLI and MCP execution contexts for short and prequalified task IDs", async () => {
+    const uuidShort = "11111111-1111-4111-8111-111111111111";
+    const uuidQualified = "22222222-2222-4222-8222-222222222222";
+    const guarded = makeGuardedBaseProvider([
+      makeSyntheticRecord(uuidShort, { taskId: "6855" }),
+      makeSyntheticRecord(uuidQualified, { taskId: "mt#9001" }),
+    ]);
+    const wrapper = new SessionAutoRepairProvider(guarded.base, () => false);
+    const { container, initializeSpy } = makeFakeContainer({ sessionProvider: wrapper });
+    const cmd = getRegisteredCommand();
+
+    const cliResult = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/${uuidShort}` },
+      { interface: "cli", format: "json", container }
+    )) as Record<string, unknown>;
+    expect(cliResult.success).toBe(true);
+    expect(cliResult.isSessionWorkspace).toBe(true);
+    expect(cliResult.isMainWorkspace).toBe(false);
+    expect(cliResult.sessionId).toBe(uuidShort);
+    expect(cliResult.taskId).toBe("mt#6855");
+
+    const mcpResult = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/${uuidQualified}/packages/domain` },
+      { interface: "mcp", format: "json", container }
+    )) as Record<string, unknown>;
+    expect(mcpResult.success).toBe(true);
+    expect(mcpResult.isSessionWorkspace).toBe(true);
+    expect(mcpResult.sessionId).toBe(uuidQualified);
+    expect(mcpResult.taskId).toBe("mt#9001");
+    expect(mcpResult.cwd).toBe(`${SYNTHETIC_SESSIONS_ROOT}/${uuidQualified}/packages/domain`);
+
+    expect(initializeSpy).toHaveBeenCalledTimes(0);
+    expect(guarded.unexpectedCalls).toEqual([]);
+  });
+
+  it("omits taskId key for taskless rows, missing rows, and unavailable dependencies without initializing services", async () => {
+    const uuidTaskless = "33333333-3333-4333-8333-333333333333";
+    const uuidMissing = "44444444-4444-4444-8444-444444444444";
+    const guarded = makeGuardedBaseProvider([makeSyntheticRecord(uuidTaskless)]);
+    const wrapper = new SessionAutoRepairProvider(guarded.base, () => false);
+    const { container } = makeFakeContainer({ sessionProvider: wrapper });
+    const cmd = getRegisteredCommand();
+
+    const tasklessRes = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/${uuidTaskless}` },
+      { interface: "mcp", format: "json", container }
+    )) as Record<string, unknown>;
+    expect(tasklessRes.sessionId).toBe(uuidTaskless);
+    expect("taskId" in tasklessRes).toBe(false);
+
+    const missingRes = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/${uuidMissing}` },
+      { interface: "cli", format: "json", container }
+    )) as Record<string, unknown>;
+    expect(missingRes.sessionId).toBe(uuidMissing);
+    expect("taskId" in missingRes).toBe(false);
+    expect(guarded.unexpectedCalls).toEqual([]);
+
+    // Uninitialized container (has("sessionProvider") === false)
+    const uninit = makeFakeContainer({ hasSessionProvider: false });
+    const uninitRes = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/${uuidTaskless}` },
+      { interface: "mcp", format: "json", container: uninit.container }
+    )) as Record<string, unknown>;
+    expect(uninitRes.success).toBe(true);
+    expect(uninitRes.sessionId).toBe(uuidTaskless);
+    expect("taskId" in uninitRes).toBe(false);
+    expect(uninit.getSpy).toHaveBeenCalledTimes(0);
+    expect(uninit.initializeSpy).toHaveBeenCalledTimes(0);
+
+    // Deferred-failure placeholder in container (DB unavailable at boot)
+    const placeholder = makeDeferredFailurePlaceholder(
+      "sessionProvider",
+      "DB down"
+    ) as unknown as SessionProviderInterface;
+    const deferred = makeFakeContainer({ sessionProvider: placeholder });
+    const deferredRes = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/${uuidTaskless}` },
+      { interface: "mcp", format: "json", container: deferred.container }
+    )) as Record<string, unknown>;
+    expect(deferredRes.success).toBe(true);
+    expect(deferredRes.sessionId).toBe(uuidTaskless);
+    expect("taskId" in deferredRes).toBe(false);
+
+    // Container whose get() throws
+    const broken = makeFakeContainer({
+      hasSessionProvider: true,
+      throwOnGet: new Error("container error"),
+    });
+    const brokenRes = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/${uuidTaskless}` },
+      { interface: "cli", format: "json", container: broken.container }
+    )) as Record<string, unknown>;
+    expect(brokenRes.success).toBe(true);
+    expect(brokenRes.sessionId).toBe(uuidTaskless);
+    expect("taskId" in brokenRes).toBe(false);
+  });
+
+  it("rejects short-id and hex-prefix aliases while allowing exact literal rows with those names", async () => {
+    const fullUuid = "abcdef12-3456-4789-8abc-def012345678";
+    const guarded = makeGuardedBaseProvider([
+      makeSyntheticRecord(fullUuid, { shortId: "ws#42", taskId: "mt#777" }),
+      makeSyntheticRecord("ws#99", { taskId: "mt#888" }),
+      makeSyntheticRecord("deadbeef", { taskId: "mt#889" }),
+    ]);
+    const wrapper = new SessionAutoRepairProvider(guarded.base, () => false);
+    const { container } = makeFakeContainer({ sessionProvider: wrapper });
+    const cmd = getRegisteredCommand();
+
+    // Alias miss: directory named "ws#42" resolves to fullUuid !== "ws#42"
+    const shortAliasRes = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/ws#42` },
+      { interface: "mcp", format: "json", container }
+    )) as Record<string, unknown>;
+    expect(shortAliasRes.sessionId).toBe("ws#42");
+    expect("taskId" in shortAliasRes).toBe(false);
+
+    // Prefix alias miss: directory named "abcdef12" resolves to fullUuid !== "abcdef12"
+    const prefixAliasRes = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/abcdef12` },
+      { interface: "mcp", format: "json", container }
+    )) as Record<string, unknown>;
+    expect(prefixAliasRes.sessionId).toBe("abcdef12");
+    expect("taskId" in prefixAliasRes).toBe(false);
+
+    // Literal exact row whose sessionId resembles a short ID
+    const exactShortRes = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/ws#99` },
+      { interface: "mcp", format: "json", container }
+    )) as Record<string, unknown>;
+    expect(exactShortRes.sessionId).toBe("ws#99");
+    expect(exactShortRes.taskId).toBe("mt#888");
+
+    // Literal exact row whose sessionId resembles an 8-char hex prefix
+    const exactHexRes = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/deadbeef` },
+      { interface: "cli", format: "json", container }
+    )) as Record<string, unknown>;
+    expect(exactHexRes.sessionId).toBe("deadbeef");
+    expect(exactHexRes.taskId).toBe("mt#889");
+
+    expect(guarded.unexpectedCalls).toEqual([]);
+  });
+
+  it("never triggers repair, list scans, writes, or repair bookkeeping on missing legacy or UUID directories", async () => {
+    const missingUuid = "55555555-5555-4555-8555-555555555555";
+    const missingLegacy = "task1234";
+    const guarded = makeGuardedBaseProvider([]);
+    const wrapper = new SessionAutoRepairProvider(guarded.base, () => false);
+    const { container } = makeFakeContainer({ sessionProvider: wrapper });
+    const cmd = getRegisteredCommand();
+
+    const legacyRes = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/${missingLegacy}` },
+      { interface: "mcp", format: "json", container }
+    )) as Record<string, unknown>;
+    expect(legacyRes.sessionId).toBe(missingLegacy);
+    expect("taskId" in legacyRes).toBe(false);
+
+    const uuidRes = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/${missingUuid}` },
+      { interface: "cli", format: "json", container }
+    )) as Record<string, unknown>;
+    expect(uuidRes.sessionId).toBe(missingUuid);
+    expect("taskId" in uuidRes).toBe(false);
+
+    expect(guarded.unexpectedCalls).toEqual([]);
+    expect(guarded.listSessionCalls).toBe(0);
+
+    // Ordinary wrapper callers still attempt normal UUID repair (proves inspection did not pollute repair bookkeeping)
+    await wrapper.getSession(missingUuid);
+    expect(guarded.listSessionCalls).toBe(1);
+  });
+
+  it("preserves ordinary wrapper alias resolution and managed-path protection", async () => {
+    const fullUuid = "66666666-6666-4666-8666-666666666666";
+    const missingManagedUuid = "77777777-7777-4777-8777-777777777777";
+    const guarded = makeGuardedBaseProvider([
+      makeSyntheticRecord(fullUuid, { shortId: "ws#77", taskId: "mt#770" }),
+    ]);
+    const managedWrapper = new SessionAutoRepairProvider(guarded.base, () => true);
+
+    // Ordinary caller still resolves short-id alias
+    const resolved = await managedWrapper.getSession("ws#77");
+    expect(resolved?.sessionId).toBe(fullUuid);
+
+    // Managed path protection still prevents list/repair on missing UUID
+    const managedMiss = await managedWrapper.getSession(missingManagedUuid);
+    expect(managedMiss).toBeNull();
+    expect(guarded.listSessionCalls).toBe(0);
+  });
+
+  it("does not carry over container or provider state across calls", async () => {
+    const uuid = "88888888-8888-4888-8888-888888888888";
+    const first = makeGuardedBaseProvider([makeSyntheticRecord(uuid, { taskId: "mt#101" })]);
+    const second = makeGuardedBaseProvider([makeSyntheticRecord(uuid, { taskId: "mt#202" })]);
+    const { container: containerA } = makeFakeContainer({
+      sessionProvider: new SessionAutoRepairProvider(first.base, () => false),
+    });
+    const { container: containerB } = makeFakeContainer({
+      sessionProvider: new SessionAutoRepairProvider(second.base, () => false),
+    });
+    const cmd = getRegisteredCommand();
+
+    const r1 = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/${uuid}` },
+      { interface: "cli", format: "json", container: containerA }
+    )) as Record<string, unknown>;
+    expect(r1.taskId).toBe("mt#101");
+
+    const r2 = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/${uuid}` },
+      { interface: "mcp", format: "json", container: containerB }
+    )) as Record<string, unknown>;
+    expect(r2.taskId).toBe("mt#202");
+
+    const r3 = (await cmd.execute(
+      { cwd: `${SYNTHETIC_SESSIONS_ROOT}/${uuid}` },
+      { interface: "test" }
+    )) as Record<string, unknown>;
+    expect("taskId" in r3).toBe(false);
   });
 });
