@@ -126,8 +126,9 @@ export interface SetupResult {
   preservedLocalConfigKeys: string[];
   /**
    * Outcome of the daemon-ensuring step (mt#4707), or `undefined` when the
-   * step did not apply — a non-`claude-code` client, or a caller that injected
-   * no implementation.
+   * step did not apply — a client that still writes `mcp start`, or a caller
+   * that injected no implementation. Claude Code and Cursor both write the
+   * local-daemon shim, so both run this step.
    */
   localDaemon?: LocalDaemonEnsureOutcome;
   /**
@@ -212,10 +213,10 @@ export async function performSetup(
   // it after the write would make every one of them false, which is the exact
   // defect mt#4337 fixed on the `setup local-http` path.
   //
-  // SCOPED TO `claude-code` (SC3): it is the only registrar that emits the
-  // shim form (`mcp shim --url <daemon>`), so it is the only one whose written
-  // config is inert without a daemon. The other seven spawn their own stdio
-  // server and must not gain a daemon dependency as a side effect.
+  // SCOPED TO clients that emit the shim form (`mcp shim --url <daemon>`):
+  // Claude Code and Cursor. Their written config is inert without a daemon.
+  // The remaining registrars spawn their own stdio server and must not gain a
+  // daemon dependency as a side effect.
   //
   // The written config is CORRECT either way — this makes it live. So a daemon
   // that cannot be ensured is reported, not fatal; see the `unavailable`
@@ -228,7 +229,10 @@ export async function performSetup(
   // module already strips at the seam, arriving through tense rather than
   // through a forwarded string.
   let localDaemon: LocalDaemonEnsureOutcome | undefined;
-  if (client === "claude-code" && setupDeps.ensureLocalDaemon !== undefined) {
+  if (
+    (client === "claude-code" || client === "cursor") &&
+    setupDeps.ensureLocalDaemon !== undefined
+  ) {
     localDaemon = await setupDeps.ensureLocalDaemon(repoPath);
   }
 

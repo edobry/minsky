@@ -600,6 +600,7 @@ describe("mt#4707 — ensuring the shared local daemon at setup time", () => {
    * (PR #3658 R3).
    */
   const DAEMON_URL = "http://127.0.0.1:48765/mcp";
+  const UNAVAILABLE_REASON = "port 48765 is answered by something else";
 
   /**
    * A recording seam. `performSetup` cannot construct the real
@@ -656,11 +657,11 @@ describe("mt#4707 — ensuring the shared local daemon at setup time", () => {
     expect(result.localDaemon).toEqual({ kind: "already-running", url: DAEMON_URL });
   });
 
-  test("SC3: the other registrars do not gain a daemon dependency", async () => {
-    // Every non-claude-code registrar emits the stdio-spawn form and talks to no
-    // daemon. If this ever fires, `setup --client cursor` has started depending
-    // on a process it has no use for.
-    for (const client of ["cursor", "vscode", "windsurf", "codex"]) {
+  test("SC3: registrars that still spawn mcp start do not gain a daemon dependency", async () => {
+    // vscode, windsurf and codex still emit the stdio-spawn form and talk to no
+    // daemon. Cursor now writes the same shim as Claude Code (mt#6884), so it
+    // is covered by the Cursor cases below rather than this list.
+    for (const client of ["vscode", "windsurf", "codex"]) {
       const mockFs = makeMockFs();
       const { calls, dep } = recordingDaemonDep();
 
@@ -675,6 +676,62 @@ describe("mt#4707 — ensuring the shared local daemon at setup time", () => {
       expect(calls).toEqual([]);
       expect(result.localDaemon).toBeUndefined();
     }
+  });
+
+  test("a cursor setup ensures the daemon and reports that it started", async () => {
+    const mockFs = makeMockFs();
+    const { calls, dep } = recordingDaemonDep({ kind: "started", url: DAEMON_URL });
+
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "cursor" },
+      mockFs,
+      NO_DB_DEPS,
+      NO_PROVISION_DEPS,
+      dep
+    );
+
+    expect(calls).toEqual([REPO_PATH]);
+    expect(result.localDaemon).toEqual({ kind: "started", url: DAEMON_URL });
+  });
+
+  test("a cursor setup reports an already-serving daemon without starting another", async () => {
+    const mockFs = makeMockFs();
+    const { calls, dep } = recordingDaemonDep({ kind: "already-running", url: DAEMON_URL });
+
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "cursor" },
+      mockFs,
+      NO_DB_DEPS,
+      NO_PROVISION_DEPS,
+      dep
+    );
+
+    expect(calls).toEqual([REPO_PATH]);
+    expect(result.localDaemon).toEqual({ kind: "already-running", url: DAEMON_URL });
+  });
+
+  test("an unavailable daemon does not fail cursor setup — the shim is still written", async () => {
+    const mockFs = makeMockFs();
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "cursor" },
+      mockFs,
+      NO_DB_DEPS,
+      NO_PROVISION_DEPS,
+      {
+        ensureLocalDaemon: async () => ({
+          kind: "unavailable",
+          reason: UNAVAILABLE_REASON,
+        }),
+      }
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.localDaemon).toEqual({
+      kind: "unavailable",
+      reason: UNAVAILABLE_REASON,
+    });
+    const written = JSON.parse(mockFs.readFileSync(result.harnessConfigPath, "utf-8"));
+    expect(written.mcpServers.minsky.args).toEqual(["mcp", "shim", "--url", DAEMON_URL]);
   });
 
   test("the daemon step runs BEFORE any config is written (mt#4337's invariant)", async () => {
@@ -759,7 +816,7 @@ describe("mt#4707 — ensuring the shared local daemon at setup time", () => {
       {
         ensureLocalDaemon: async () => ({
           kind: "unavailable",
-          reason: "port 48765 is answered by something else",
+          reason: UNAVAILABLE_REASON,
         }),
       }
     );
@@ -770,7 +827,7 @@ describe("mt#4707 — ensuring the shared local daemon at setup time", () => {
     expect(result.success).toBe(true);
     expect(result.localDaemon).toEqual({
       kind: "unavailable",
-      reason: "port 48765 is answered by something else",
+      reason: UNAVAILABLE_REASON,
     });
     expect(mockFs.readFileSync(result.localConfigPath, "utf-8")).toContain("claude-code");
   });
