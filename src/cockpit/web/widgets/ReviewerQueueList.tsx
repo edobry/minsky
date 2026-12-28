@@ -84,7 +84,29 @@ function QueueItem({ row, stale, grouped, renderDetail }: View & { row: Row; gro
   const [expanded, setExpanded] = useState(false);
   const panel = useId();
   const trigger = useRef<HTMLButtonElement>(null);
+  const item = useRef<HTMLLIElement>(null);
   const ref = reference(row);
+
+  // A fresh list can replace the commit or move this PR out of the preview.
+  // Recover only focus that would otherwise be lost with the removed row.
+  useLayoutEffect(() => {
+    const element = item.current;
+    return () => {
+      if (!element?.contains(document.activeElement)) return;
+      const heading = document.getElementById("open-prs");
+      // Let intentional jumps take focus first. Strict Mode can also clean up
+      // effects without removing the element.
+      queueMicrotask(() => {
+        if (
+          !element.isConnected &&
+          heading?.isConnected &&
+          document.activeElement === document.body
+        ) {
+          focusInReviewer(heading);
+        }
+      });
+    };
+  }, []);
   const since =
     row.elapsedMs == null
       ? `${row.activityFromPR ? "PR updated" : "Last activity"} ${duration(row.quietMs)} ago`
@@ -105,7 +127,7 @@ function QueueItem({ row, stale, grouped, renderDetail }: View & { row: Row; gro
   }
 
   return (
-    <li className={cn("min-w-0", expanded && !stale && "bg-primary/5")}>
+    <li ref={item} className={cn("min-w-0", expanded && !stale && "bg-primary/5")}>
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(9rem,32%)_auto] sm:px-4">
         <div className="min-w-0 [overflow-wrap:anywhere]">
           <ReviewerChangesetLink
@@ -205,7 +227,7 @@ export function ReviewerQueueList({
   timestamp,
   renderDetail,
 }: ListProps) {
-  const [selected, setSelected] = useState<string>();
+  const [filter, setFilter] = useState<string>();
   const [showAll, setShowAll] = useState(false);
   const [target, setTarget] = useState<string>();
   const groups = new Map<string, number>();
@@ -220,8 +242,10 @@ export function ReviewerQueueList({
     )
       oldest = row;
   }
-  const filter = selected && groups.has(selected) ? selected : undefined;
-  const filtered = filter && !stale ? rows.filter((row) => status(row) === filter) : rows;
+  // Expiry withdraws status claims, not the last snapshot's membership.
+  // A fresh snapshot with no matches still belongs to the selected filter.
+  if (filter && !groups.has(filter)) groups.set(filter, 0);
+  const filtered = filter ? rows.filter((row) => status(row) === filter) : rows;
   const visible = showAll ? filtered : filtered.slice(0, previewSize);
   const repeated = new Map<string, number>();
   for (const row of filtered) {
@@ -239,7 +263,7 @@ export function ReviewerQueueList({
   }, [target]);
 
   function jumpTo(row: Row) {
-    setSelected(undefined);
+    setFilter(undefined);
     setShowAll(rows.indexOf(row) >= previewSize);
     setTarget(row.changesetId);
   }
@@ -266,7 +290,7 @@ export function ReviewerQueueList({
             </button>
           )}
         </div>
-        {!stale && rows.length > 0 && (
+        {!stale && (rows.length > 0 || filter) && (
           <div role="group" aria-label="Filter open pull requests" className="flex flex-wrap gap-1">
             {[[undefined, rows.length] as const, ...groups].map(([label, count]) => (
               <button
@@ -281,7 +305,7 @@ export function ReviewerQueueList({
                 )}
                 aria-pressed={filter === label}
                 onClick={() => {
-                  setSelected(label);
+                  setFilter(label);
                   setShowAll(false);
                 }}
               >
@@ -312,11 +336,21 @@ export function ReviewerQueueList({
             </div>
           </details>
         )}
-        {!stale && rows.length > 0 && !unavailable.length && !reasons.length && (
+        {!stale && visible.length > 0 && !unavailable.length && !reasons.length && (
           <p className={muted}>Expand a PR to load checks and open threads.</p>
         )}
       </div>
-      {!rows.length && !unavailable.length && !stale && (
+      {filter && !visible.length && !stale && (
+        <p role="status" className="border-t py-3">
+          No matching pull requests in this snapshot. Select All to clear the filter.
+        </p>
+      )}
+      {filter && stale && (
+        <p className="px-3 pb-2 text-xs text-muted-foreground sm:px-4">
+          Showing the last snapshot’s filtered list.
+        </p>
+      )}
+      {!filter && !rows.length && !unavailable.length && !stale && (
         <p className="border-t p-4">No open or draft pull requests.</p>
       )}
       {visible.length > 0 && (

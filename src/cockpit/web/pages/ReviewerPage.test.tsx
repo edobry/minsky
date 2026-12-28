@@ -609,6 +609,129 @@ test("a slow tracked refresh withdraws a visible empty count until fresh data ar
   expect(reads).toBe(2);
 });
 
+test("expiry preserves a filtered PR beyond the preview and its open detail without rereading", async () => {
+  const pending = Promise.withResolvers<Response>();
+  const stamp = () => new Date(Date.now()).toISOString();
+  const others = Array.from({ length: 6 }, (_, i) => ({
+    ...row,
+    pr: i + 1,
+    changesetId: `team/project#${i + 1}`,
+    title: `Earlier ${i + 1}`,
+  }));
+  const later = { ...row, verdict: "approved", title: "Seventh proposal" };
+  const result = () => Response.json({ ...snapshot, at: stamp(), rows: [...others, later] });
+  let lists = 0;
+  let details = 0;
+  await showReviewer(
+    null,
+    [],
+    (url) => {
+      if (url.includes("repository=")) {
+        details++;
+        return Response.json({ at: stamp(), sha, threads: [], ci: null });
+      }
+      return ++lists === 1 ? result() : pending.promise;
+    },
+    { nowMs: Date.now }
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Approved 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Details for team/project#7" }));
+  await screen.findByText("CI unavailable");
+  await passTime(TRACKED_CHANGESETS_FRESH_MS);
+  await screen.findByText(/Snapshot expired/);
+  expect(screen.queryByText("CI unavailable")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Approved 1" })).toBeNull();
+  expect(screen.getByRole("link", { name: /Seventh proposal/ })).toBeDefined();
+  expect(screen.queryByRole("link", { name: /Earlier 1/ })).toBeNull();
+  pending.resolve(result());
+  await screen.findByRole("button", { name: "Approved 1" });
+  expect(screen.getByText("CI unavailable")).toBeDefined();
+  expect({ lists, details }).toEqual({ lists: 2, details: 1 });
+});
+
+test("a conflicting filtered detail beyond the preview keeps the head change message on its PR", async () => {
+  const pending = Promise.withResolvers<Response>();
+  let lists = 0;
+  const earlier = Array.from({ length: 5 }, (_, i) => ({
+    ...row,
+    pr: i + 1,
+    changesetId: `team/project#${i + 1}`,
+    title: `Earlier ${i + 1}`,
+  }));
+  await showReviewer(null, [], (url) => {
+    if (url.includes("repository=")) return new Response(null, { status: 409 });
+    return ++lists === 1
+      ? Response.json({ ...snapshot, rows: [...earlier, { ...row, verdict: "approved" }] })
+      : pending.promise;
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Approved 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Details for team/project#7" }));
+  await screen.findByText(/Head changed or pull request closed/);
+  expect(screen.getByRole("link", { name: /Keep queue evidence scoped/ })).toBeDefined();
+  expect(screen.queryByText("Approved")).toBeNull();
+  pending.resolve(Response.json({ ...snapshot, rows: earlier }));
+  await screen.findByRole("button", { name: "Approved 0" });
+});
+
+test("a selected status persists when its final match leaves and returns", async () => {
+  const approved = {
+    ...row,
+    pr: 9,
+    changesetId: "team/project#9",
+    title: "Approved item",
+    verdict: "approved",
+  };
+  let rows = [row, approved];
+  await showReviewer(null, [], () => Response.json({ ...snapshot, rows }));
+  fireEvent.click(await screen.findByRole("button", { name: "Approved 1" }));
+  rows = [row];
+  fireEvent.click(screen.getByRole("button", { name: "Refresh queue" }));
+  const zero = await screen.findByRole("button", { name: "Approved 0" });
+  expect(zero.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByText(/No matching pull requests in this snapshot/)).toBeDefined();
+  expect(screen.queryByRole("link", { name: /Keep queue evidence scoped/ })).toBeNull();
+  rows = [row, approved];
+  fireEvent.click(screen.getByRole("button", { name: "Refresh queue" }));
+  const match = await screen.findByRole("button", { name: "Approved 1" });
+  expect(match.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("link", { name: /Approved item/ })).toBeDefined();
+  rows = [];
+  fireEvent.click(screen.getByRole("button", { name: "Refresh queue" }));
+  fireEvent.click(await screen.findByRole("button", { name: "All 0" }));
+  expect(screen.getByText("No open or draft pull requests.")).toBeDefined();
+});
+
+test("a queue refresh that removes the focused preview row returns focus to the queue", async () => {
+  let displaced = false;
+  let detailReads = 0;
+  const added = Array.from({ length: 5 }, (_, i) => ({
+    ...row,
+    pr: i + 10,
+    changesetId: `team/project#${i + 10}`,
+    title: `Priority ${i + 1}`,
+  }));
+  await showReviewer(null, [], (url) => {
+    if (url.includes("repository=")) {
+      detailReads++;
+      return Response.json({ at, sha, ci: null, threads: [] });
+    }
+    return Response.json(displaced ? { ...snapshot, rows: [...added, row] } : snapshot);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Details for team/project#7" }));
+  await screen.findByText("CI unavailable");
+  screen.getByRole("button", { name: "Close details" }).focus();
+  displaced = true;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh queue" }));
+  await screen.findByRole("button", { name: /Show all 6 pull requests/ });
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Open pull requests" }));
+  expect(screen.queryByText("CI unavailable")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Show all 6 pull requests/ }));
+  expect(
+    screen.getByRole("button", { name: "Details for team/project#7" }).getAttribute("aria-expanded")
+  ).toBe("false");
+  expect(detailReads).toBe(1);
+});
+
 test("a same-head refresh restores expanded evidence without another detail read", async () => {
   const pending = Promise.withResolvers<Response>();
   const stamp = () => new Date(Date.now()).toISOString();

@@ -235,7 +235,16 @@ current claims and refreshes the active list. A late conflict cannot invalidate 
 CI counts and open, non-outdated bot threads are separate observations. An unread legacy
 commit status makes CI partial.
 An incomplete thread page leaves the count unknown. Expanding a row or refreshing its
-details triggers these reads. List refreshes leave the details alone.
+details triggers these reads. List refreshes do not fetch details. While a snapshot is
+stale, the last filtered list stays in place. Current status and dated details are
+withheld until a fresh snapshot confirms the same PR and commit in the visible list.
+A head-change warning remains visible while the replacement list loads.
+
+If a fresh snapshot changes the commit, removes a PR, moves it past the five-row
+preview or changes its status so it leaves the active filter, its inspector closes.
+Focus lost with a removed row returns to the queue heading unless another control
+has taken focus. A status with no matches stays selected until the reader changes
+the filter. **All** clears it. Reopening a PR loads its details on demand.
 
 ## Reviewer history API
 
