@@ -26,7 +26,7 @@ def agy_init(model="gemini-4-neon-low", conv_id=CONV_ID, *, init_extra=None, **t
     if init_extra:
         init_payload.update(init_extra)
     event = {
-        "type": "init",
+        "event": "init",
         "init": init_payload,
         "account": {"email": SENTINEL},
         "raw": SENTINEL,
@@ -57,7 +57,7 @@ def agy_step(
         payload["state"] = state
     if step_extra:
         payload.update(step_extra)
-    event = {"type": "step_update", "step_update": payload, "user_text": SENTINEL}
+    event = {"event": "step_update", "step_update": payload, "user_text": SENTINEL}
     event.update(top_extra)
     return event
 
@@ -73,7 +73,7 @@ def agy_result(status="SUCCESS", conv_id=CONV_ID, *, result_extra=None, **top_ex
         payload["status"] = status
     if result_extra:
         payload.update(result_extra)
-    event = {"type": "result", "result": payload, "account": SENTINEL}
+    event = {"event": "result", "result": payload, "account": SENTINEL}
     event.update(top_extra)
     return event
 
@@ -101,6 +101,21 @@ def obs(models=("gemini-4-neon-low",), blind_id=BLIND_ID, conv_id=CONV_ID):
 
 
 class GeminiIdentityPositiveTests(unittest.TestCase):
+    def test_documented_stream_json_envelope(self):
+        # The CLI uses event. A factory and reader using type can agree by mistake.
+        model = "gemini-4-neon-low"
+        step = dict(conversation_id=CONV_ID, step_index=3, step_type="agent_response", state="DONE")
+        init = {"event": "init", "conversation_id": CONV_ID, "init": {"model": model}}
+        update = {"event": "step_update", "step_update": step}
+        result = {"event": "result", "result": {"conversation_id": CONV_ID, "status": "SUCCESS"}}
+        rows = [init, update, result]
+        legacy = [dict(type=row["event"], **{k: v for k, v in row.items() if k != "event"}) for row in rows]
+        for stream, status in ((rows, "observed"), (legacy, "unknown"),
+                               ([init, dict(update, type="result"), result], "unknown")):
+            with self.subTest(stream=stream):
+                identity = gemini_id.read_gemini_identity(BLIND_ID, stream, observed=obs())
+                self.assertEqual(identity["status"], status)
+
     def assert_no_leak(self, result):
         serialized = json.dumps(result, sort_keys=True)
         self.assertNotIn(SENTINEL, serialized)
@@ -148,13 +163,14 @@ class GeminiIdentityPositiveTests(unittest.TestCase):
                 self.assertEqual(observed, observed_snap)
                 self.assert_no_leak(result)
 
-    def test_accepts_tuple_records_and_matching_explicit_effort(self):
-        records = (
+    def test_accepts_list_records_and_matching_explicit_effort(self):
+        # Decoded CLI records and observed models are JSON lists, never tuples.
+        records = [
             agy_init("gemini-4-carbon-high", init_extra={"effort": "high"}),
             agy_step("agent_response", "ACTIVE"),
             agy_step("agent_response", "DONE"),
             agy_result("SUCCESS"),
-        )
+        ]
         observed = obs(("gemini-4-carbon-high",))
         result = gemini_id.read_gemini_identity(BLIND_ID, records, observed=observed)
         self.assertEqual(result["status"], "observed")
@@ -204,6 +220,7 @@ class GeminiIdentityObservedRefusalTests(unittest.TestCase):
                 "malformed_observation",
             ),
             ("models_not_list", obs("gemini-4-neon-low"), "malformed_observation"),
+            ("models_tuple", dict(obs(), models=("gemini-4-neon-low",)), "malformed_observation"),
             ("different_blind_id", obs(["gemini-4-neon-low"], blind_id=OTHER_BLIND_ID), "mismatched_blind_id"),
             ("malformed_obs_blind_id", obs(["gemini-4-neon-low"], blind_id="NOTHEX"), "mismatched_blind_id"),
             ("different_conversation", obs(["gemini-4-neon-low"], conv_id=OTHER_CONV_ID), "mismatched_conversation"),
@@ -266,7 +283,7 @@ class GeminiIdentityStreamAndInputRefusalTests(unittest.TestCase):
 
     def test_malformed_record_containers_and_elements(self):
         observed = obs(["gemini-4-neon-low"])
-        for bad_records in (None, SENTINEL, b"bytes", {"type": "init"}, set(), 123):
+        for bad_records in (None, SENTINEL, b"bytes", {"event": "init"}, set(), 123, tuple(valid_stream())):
             with self.subTest(container=type(bad_records).__name__):
                 result = gemini_id.read_gemini_identity(BLIND_ID, bad_records, observed=observed)
                 self.assert_refused(result, "malformed_records")
@@ -326,8 +343,8 @@ class GeminiIdentityStreamAndInputRefusalTests(unittest.TestCase):
             ("event_before_init", [agy_step("thinking", "ACTIVE"), agy_init(), agy_step("agent_response", "DONE"), agy_result()], "event_before_init"),
             ("duplicate_init_same", [agy_init(), agy_init(), agy_step("agent_response", "DONE"), agy_result()], "duplicate_init"),
             ("duplicate_init_diff", [agy_init("gemini-4-neon-low"), agy_init("gemini-4-carbon-low"), agy_step("agent_response", "DONE"), agy_result()], "duplicate_init"),
-            ("init_missing_payload", [{"type": "init", "conversation_id": CONV_ID, "model": "gemini-4-neon-low"}, agy_step("agent_response", "DONE"), agy_result()], "malformed_record"),
-            ("init_non_dict_payload", [{"type": "init", "conversation_id": CONV_ID, "init": SENTINEL}, agy_step("agent_response", "DONE"), agy_result()], "malformed_record"),
+            ("init_missing_payload", [{"event": "init", "conversation_id": CONV_ID, "model": "gemini-4-neon-low"}, agy_step("agent_response", "DONE"), agy_result()], "malformed_record"),
+            ("init_non_dict_payload", [{"event": "init", "conversation_id": CONV_ID, "init": SENTINEL}, agy_step("agent_response", "DONE"), agy_result()], "malformed_record"),
             ("init_missing_model", [agy_init(_OMIT), agy_step("agent_response", "DONE"), agy_result()], "missing_model"),
             ("init_none_model", [agy_init(None), agy_step("agent_response", "DONE"), agy_result()], "missing_model"),
             ("init_empty_model", [agy_init(""), agy_step("agent_response", "DONE"), agy_result()], "missing_model"),
@@ -339,13 +356,16 @@ class GeminiIdentityStreamAndInputRefusalTests(unittest.TestCase):
             ("step_conflicting_top_conv_id", [agy_init(), agy_step("agent_response", "DONE", conversation_id=OTHER_CONV_ID), agy_result()], "mixed_conversations"),
             ("result_mixed_conv_id", [agy_init(), agy_step("agent_response", "DONE"), agy_result("SUCCESS", conv_id=OTHER_CONV_ID)], "mixed_conversations"),
             ("result_missing_conv_id", [agy_init(), agy_step("agent_response", "DONE"), agy_result("SUCCESS", conv_id=_OMIT)], "missing_conversation_id"),
-            ("step_non_dict_payload", [agy_init(), {"type": "step_update", "step_update": SENTINEL}, agy_result()], "malformed_record"),
+            ("hidden_failure", [agy_init(), agy_step(result={"status": "ERROR"}), agy_result()], "malformed_record"),
+            ("extra_step", [agy_init(step_update={}), agy_step(), agy_result()], "malformed_record"),
+            ("extra_init", [agy_init(), agy_step(), agy_result(init={})], "malformed_record"),
+            ("step_non_dict_payload", [agy_init(), {"event": "step_update", "step_update": SENTINEL}, agy_result()], "malformed_record"),
             ("step_missing_step_type", [agy_init(), agy_step(_OMIT, "DONE"), agy_result()], "malformed_record"),
             ("step_missing_state", [agy_init(), agy_step("agent_response", _OMIT), agy_result()], "malformed_record"),
-            ("result_non_dict_payload", [agy_init(), agy_step("agent_response", "DONE"), {"type": "result", "result": SENTINEL}], "malformed_record"),
+            ("result_non_dict_payload", [agy_init(), agy_step("agent_response", "DONE"), {"event": "result", "result": SENTINEL}], "malformed_record"),
             ("result_missing_status", [agy_init(), agy_step("agent_response", "DONE"), agy_result(_OMIT)], "malformed_record"),
-            ("unknown_event_type", [agy_init(), {"type": "heartbeat"}, agy_step("agent_response", "DONE"), agy_result()], "malformed_record"),
-            ("non_string_type", [agy_init(), {"type": ["step_update"]}, agy_step("agent_response", "DONE"), agy_result()], "malformed_record"),
+            ("unknown_event_type", [agy_init(), {"event": "heartbeat"}, agy_step("agent_response", "DONE"), agy_result()], "malformed_record"),
+            ("non_string_type", [agy_init(), {"event": ["step_update"]}, agy_step("agent_response", "DONE"), agy_result()], "malformed_record"),
             ("missing_agent_response_no_steps", [agy_init(), agy_result()], "missing_agent_response"),
             ("active_only_agent_response", [agy_init(), agy_step("agent_response", "ACTIVE"), agy_step("agent_response", "ACTIVE"), agy_result()], "missing_agent_response"),
             ("only_thinking_done", [agy_init(), agy_step("thinking", "DONE"), agy_result()], "missing_agent_response"),

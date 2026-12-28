@@ -24,6 +24,7 @@ SUPPORTED_MODELS = {
     for effort in efforts
 }
 
+EVENTS = frozenset(("init", "step_update", "result"))
 OBSERVED_KEYS = frozenset(("blindId", "conversation_id", "models"))
 UNKNOWN_EFFORT_LABELS = frozenset((accounting.UNVERIFIED, accounting.UNAVAILABLE, "unknown"))
 
@@ -138,7 +139,7 @@ def _check_observed(blind_id, conversation_id, expected_model, observed):
         return "mismatched_conversation"
 
     models = observed["models"]
-    if not isinstance(models, (list, tuple)):
+    if type(models) is not list:
         return "malformed_observation"
     if not models:
         return "missing_observation"
@@ -160,7 +161,7 @@ def _check_observed(blind_id, conversation_id, expected_model, observed):
 def read_gemini_identity(blind_id, records, *, observed=None):
     """Extract minimal observed model and effort for one Gemini (agy) attempt.
 
-    Accepts a lowercase 32-hex blind ID, one ordered sequence (list or tuple)
+    Accepts a lowercase 32-hex blind ID, one ordered list
     of already-decoded Antigravity CLI stream-json event dicts, and the
     independently supplied generation observation dict `observed`.
     Returns either an observed identity dict or an unknown refusal dict with a
@@ -168,7 +169,7 @@ def read_gemini_identity(blind_id, records, *, observed=None):
     """
     if type(blind_id) is not str or not comparison.is_digest(blind_id, 32):
         return _refuse(None, "invalid_blind_id")
-    if not isinstance(records, (list, tuple)) or not all(isinstance(r, dict) for r in records):
+    if type(records) is not list or not all(isinstance(r, dict) for r in records):
         return _refuse(blind_id, "malformed_records")
     if not records:
         return _refuse(blind_id, "missing_init")
@@ -178,10 +179,15 @@ def read_gemini_identity(blind_id, records, *, observed=None):
             return _refuse(blind_id, "malformed_record")
         if _is_wrong_client(record):
             return _refuse(blind_id, "wrong_client")
+        # Antigravity uses event and one matching payload. A sibling result
+        # could otherwise conceal a failed terminal event.
+        event = record.get("event")
+        if type(event) is not str or "type" in record or EVENTS.intersection(record) != {event}:
+            return _refuse(blind_id, "malformed_record")
 
     first = records[0]
-    if first.get("type") != "init":
-        if any(record.get("type") == "init" for record in records[1:]):
+    if first.get("event") != "init":
+        if any(record.get("event") == "init" for record in records[1:]):
             return _refuse(blind_id, "event_before_init")
         return _refuse(blind_id, "missing_init")
 
@@ -210,7 +216,7 @@ def read_gemini_identity(blind_id, records, *, observed=None):
     saw_result = False
 
     for record in records[1:]:
-        rec_type = record.get("type")
+        rec_type = record.get("event")
         if saw_result:
             if rec_type == "result":
                 return _refuse(blind_id, "duplicate_result")
