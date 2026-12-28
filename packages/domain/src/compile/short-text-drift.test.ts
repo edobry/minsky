@@ -58,6 +58,41 @@ describe("findShortTextDrift", () => {
   });
 });
 
+describe("Mac Postgres guidance for throwaway benchmarks", () => {
+  function expectServerPolicy(guide: string): void {
+    // A warning elsewhere about pruning Docker says nothing about choosing a server.
+    const part = guide.split(/\n\s*\n|\n- /).find((p) => p.includes("Mac Postgres servers"));
+    const policy = part?.replace(/\s+/g, " ") ?? "";
+
+    expect(policy).toContain("Run Mac Postgres servers only in Docker");
+    expect(policy).toContain("private sockets");
+    expect(policy).toContain("benchmarks");
+    expect(policy).toContain("rehearsals");
+    expect(policy).toContain("tests");
+    expect(policy).toContain("scripts/lib/throwaway-postgres.ts");
+    expect(policy).toContain("If Docker fails, stop");
+    expect(policy).toContain("Native `psql` and `pg_dump` clients are fine");
+  }
+
+  test.each(["codex", "claude"] as const)("reaches %s in short mode", (platform) => {
+    expectServerPolicy(assembleShortText(SOURCE, platform));
+  });
+
+  test.each(["AGENTS.md", "CLAUDE.md"])("reaches %s without a file or memory match", (path) => {
+    expectServerPolicy(read(path));
+  });
+
+  test("ships in the project’s always-loaded database defaults", async () => {
+    const rules = await loadAdaptedRules(REPO_ROOT, realFs as MinskyCompileFsDeps);
+    // The generic safety rule also ships to other projects. This choice belongs to this repo.
+    const defaults = rules.find((rule) => rule.id === "decision-defaults");
+    if (!defaults) throw new Error("Missing decision defaults");
+
+    expect(classifyRuleType(defaults)).toBe(RuleType.ALWAYS_APPLY);
+    expectServerPolicy(defaults.content);
+  });
+});
+
 describe("the committed short text", () => {
   test("gives native Codex readers the file scope list and names each moved rule", () => {
     const guide = assembleShortText(SOURCE, "codex");
