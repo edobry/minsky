@@ -90,7 +90,12 @@ function brief() {
   return { instructions: "Count items", type: "implementation" } as const;
 }
 
-import { checkWorkerReceipt, prepareIdentity, textDigest } from "./worker-receipt";
+import {
+  checkWorkerReceipt,
+  observeRestrictedWorker,
+  prepareIdentity,
+  textDigest,
+} from "./worker-receipt";
 
 const prep = prepareIdentity({
   taskId: "mt#8897",
@@ -136,8 +141,10 @@ describe("parent evidence for one handoff", () => {
       expect(check({ ...attempt, state }, started).state).toBe("rejected");
     }
     expect(check(started)).toMatchObject({ state: "started", mayRetry: false });
-    expect(check(started, returned).state).toBe("completed");
-    expect(check(started, returned, accepted).state).toBe("accepted");
+    // mt#6782: a serialized "absent" cannot prove what was present during this attempt.
+    for (const result of [check(started, returned), check(started, returned, accepted)]) {
+      expect(result).toMatchObject({ state: "rejected", mayRetry: false });
+    }
     expect(check(started, returned, accepted)).toEqual(check(started, returned, accepted));
   });
 
@@ -173,6 +180,95 @@ describe("parent evidence for one handoff", () => {
       "rejected"
     );
     expect(check(started, returned, accepted, accepted).state).toBe("rejected");
+  });
+});
+
+describe("restricted completion under a live hook observer", () => {
+  function example(change?: string) {
+    const steps: string[] = [];
+    const observe = () =>
+      observeRestrictedWorker({
+        readPreparation: () => prep,
+        open() {
+          steps.push("open");
+          return {
+            check() {
+              steps.push("check");
+              if (change === "preflight" || (change === "lost" && steps.includes("exit"))) {
+                throw new Error("signal lost");
+              }
+            },
+            close() {
+              steps.push("close");
+              if (change === "close") throw new Error("close failed");
+            },
+          };
+        },
+        async run({ attemptId }) {
+          steps.push("start", "exit");
+          const id = change === "attempt" ? "prior" : attemptId;
+          const start = { ...started, attemptId: id };
+          const finish = { ...returned, attemptId: id };
+          if (change === "tool") Object.assign(finish, { tools: ["mcp"] });
+          if (change === "model") start.model = "gemini-other";
+          if (change === "credits") start.creditsDisabled = false;
+          if (change === "context") finish.inheritedContext = true;
+          if (change === "files") finish.files = 1;
+          if (change === "unknown") finish.hook = "unknown";
+          if (change === "observed") finish.hook = "observed";
+          if (change && ["instructionsRead", "memorySearch", "memoryGet"].includes(change)) {
+            Object.assign(finish, { [change]: true });
+          }
+          return {
+            launchId: change === "launch" ? "other" : actor.launchId,
+            answer: change === "reply" ? "28" : "27",
+            receipt: { prepared: prep, attemptId: id, events: [start, finish] },
+          };
+        },
+      });
+    return { steps, observe };
+  }
+
+  test("encloses the attempt and accepts the verified answer once", async () => {
+    const { steps, observe } = example();
+    const result = await observe();
+    expect(steps).toEqual(["open", "check", "start", "exit", "check", "close"]);
+    if (result.state !== "completed") throw new Error("Expected a verified completion");
+    expect(result.answer).toBe("27");
+    expect(result.accept("27").state).toBe("accepted");
+    expect(result.accept("27").state).toBe("rejected");
+    const wrong = await observe();
+    if (wrong.state !== "completed") throw new Error("Expected a verified completion");
+    expect(wrong.accept("28").state).toBe("rejected");
+    expect(wrong.accept("27").state).toBe("rejected");
+  });
+
+  test("never authorizes a retry on lost observation or substituted evidence", async () => {
+    for (const change of [
+      "preflight",
+      "lost",
+      "close",
+      "attempt",
+      "launch",
+      "tool",
+      "reply",
+      "model",
+      "credits",
+      "context",
+      "files",
+      "unknown",
+      "observed",
+      "memoryGet",
+      "memorySearch",
+      "instructionsRead",
+    ]) {
+      const { steps, observe } = example(change);
+      const result = await observe();
+      expect(result).toMatchObject({ state: "rejected", mayRetry: false });
+      expect(result).not.toHaveProperty("answer");
+      expect(steps.at(-1)).toBe("close");
+      if (change === "preflight") expect(steps).not.toContain("start");
+    }
   });
 });
 
