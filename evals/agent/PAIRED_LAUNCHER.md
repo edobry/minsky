@@ -66,6 +66,49 @@ This exception requires a strict subset of verified identifiers from one source.
 It cannot resolve a pending acknowledgement, a mixed-up trial identity or an
 unconfirmed shutdown. See [the measurement rule](../../docs/architecture/adr-050-benchmark-correctness-and-usage.md).
 
+## Check a proposed native attempt
+
+Use `paired_launch_inputs.prepare_trial` on the operator side, before any
+sandbox or client start. Supply the disabled proposal, one blind identifier,
+the independently kept proposal commitment and the four original Claude
+and Codex profiles. Supply the reviewed settings with their separate
+`paired_comparison.hash_json` digest and the approved seconds per attempt.
+The proposal, reviewed settings and observed duration must all agree.
+The old 1,100-second settings cannot stand in for a 3,600-second amendment.
+Preserve the original files.
+
+The runtime observation records `blindId`, `arm`, `provider`, `runtime`,
+`model`, `effort` and `seconds`. Read the configured runtime independently
+of the requested profile. A Gemini model ending in `-low` must also report
+low effort. Do not infer an effort from a missing setting. This preflight
+cannot establish what ran. Retain the actual client identity separately.
+The trusted image must list the client version and hook count for both
+conditions. The stock condition keeps hooks inactive.
+
+Supply separate route approval and observed records and a current
+timestamp. Both records must match the worker image, proposal, isolation
+digest, attempt and subscription restrictions. The returned record has
+`launch=False` and expires at the earlier of the two route expirations.
+It summarizes the checks and grants no access. Keep it private.
+
+Pass the plan and the same blind ID to `stage_trial` with the reviewed
+staging record and its independently retained digest. It checks the public
+archive and prompt bytes with `stage_worker`, then compares the tree and
+prompt returned by `observe_workspace()` with the staged inputs. Keep the
+paths and prompt private. The staged result still has `launch=False`.
+
+For one supervised attempt, `supervise_trial` repeats these checks. The owner
+supplies a separate manifest binding the plan, settings and stage, the approved
+schedule and current route evidence. The owner's `claim(trial)` reserves the
+attempt exactly once. It must return true before any client starts.
+
+The owner runs `execute(blind_id, deadline_ns)` outside the client. Enforce
+the earlier of the approved duration and route expiry. After a successful
+claim, completion, loss, cancellation or timeout triggers `revoke(blind_id)`
+first. Only confirmed cutoff permits `retire(blind_id)`. If either step
+lacks proof, keep the attempt incomplete for recovery. Matching request
+counts cannot replace explicit revocation or cleanup.
+
 ## Limits
 
 The program has no provider or Docker transport. It never reads a real login,

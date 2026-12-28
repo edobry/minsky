@@ -1,5 +1,8 @@
 """Offline preflight validation for one exact paired model route."""
 
+from agent import paired_comparison as comparison
+from agent import paired_controller as controller
+
 EXPECTED_KEYS = frozenset(
     {
         "client",
@@ -130,3 +133,25 @@ def require_route(
 
     expected_hooks = exp["arm"] == "minsky"
     _require_strict_bool(obs["hooks_enabled"], expected_hooks, "observed.hooks_enabled")
+
+
+def require_profile(entry, *, observed, seconds, approved_seconds):
+    """Check independently observed native settings for one verified schedule entry."""
+    row = _require_exact_dict(entry, frozenset(comparison.ENTRY), "schedule entry")
+    for key in comparison.ENTRY:
+        _require_name(row[key], key)
+    if (row["task"] not in controller.ACTIVE_KEYS or row["arm"] not in controller.ARMS
+            or not comparison.is_digest(row["blindId"], 32) or not comparison.is_digest(row["pair"], 32)
+            or row["blindId"] == row["pair"]):
+        raise ValueError("invalid attempt identity")
+    # Apply the same model family, runtime and explicit effort rules as the frozen proposal.
+    provider, runtime, model, effort = comparison._profile(row)
+    duration = _require_strict_int(seconds, "seconds")
+    if duration <= 0 or duration != _require_strict_int(approved_seconds, "approved_seconds"):
+        raise ValueError("unapproved attempt duration")
+    expected = dict(provider=provider, runtime=runtime, model=model, effort=effort,
+                    arm=row["arm"], blindId=row["blindId"], seconds=duration)
+    actual = _require_exact_dict(observed, frozenset(expected), "observed profile")
+    for key, value in expected.items():
+        if type(actual[key]) is not type(value) or actual[key] != value:
+            raise ValueError(f"observed profile differs in {key}")

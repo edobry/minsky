@@ -23,7 +23,8 @@ def fixture(proposal):
             provider=entry['provider'], runtime=entry['runtime'], model=entry['modelCandidate'],
             effort=entry['effort'], casePins=deepcopy(pins), seconds=proposal['seconds'],
             treatment='verified' if entry['arm'] == 'minsky' else 'absent',
-            isolated=True, retired=True, fallback=False, accountingComplete=True,
+            # An honest completion records cutoff separately from teardown and accounting.
+            isolated=True, revoked=True, retired=True, fallback=False, accountingComplete=True,
             admitted=3, observed=3, admittedIds=requests, observedIds=requests[::-1], patchSha256=patch,
         )
         handoffs[key] = dict(version=1, task=entry['task'], blindId=key, baseSha256=pins['baseSha256'],
@@ -68,6 +69,22 @@ class EvidenceTests(unittest.TestCase):
     def release(self, patches, retired=lambda key: True):
         return evidence.release_batch(self.plan, self.expected, self.obs, self.handoffs, patches, retired,
                                       original_profiles=plan.example_originals())
+
+    def test_matching_counts_cannot_replace_revocation_before_release(self):
+        patches = self.collected()
+        del self.obs[self.key]['revoked']
+        seen = []
+        with self.assertRaises(controller.Rejected):
+            self.release(patches, lambda key: seen.append(key) is None)
+        self.assertEqual(seen, [])
+
+    def test_matching_counts_cannot_replace_revocation_at_reconciliation(self):
+        with self.subTest(evidence='missing'):
+            del self.obs[self.key]['revoked']
+            self.assert_held('revocation unverified')
+        with self.subTest(evidence='explicitly false'):
+            self.obs[self.key]['revoked'] = False
+            self.assert_held('revocation unverified')
 
     def test_whole_batch_is_independently_permuted_after_collection(self):
         patches = self.collected()

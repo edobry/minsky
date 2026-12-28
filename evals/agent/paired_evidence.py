@@ -71,7 +71,8 @@ def _observed(record, entry, pins, seconds, conflicts):
     for field, expected in (('isolated', True), ('retired', True), ('fallback', False)):
         if record.get(field) is not expected:
             return f'{field} unverified'
-    if record.get('revoked', True) is not True:
+    # Neither a retired workspace nor equal request counts establish loss of access.
+    if record.get('revoked') is not True:
         return 'revocation unverified'
     if record['blindId'] in conflicts:
         return 'request claimed by multiple attempts'
@@ -83,7 +84,7 @@ def _observed(record, entry, pins, seconds, conflicts):
             return f'{field} invalid request identifiers'
     admitted, observed = record['admittedIds'], record['observedIds']
     if record['admitted'] != record['observed']:
-        if (record.get('revoked') is True and record.get('accountingComplete') is False
+        if (record.get('accountingComplete') is False
                 and count_gap_only(admitted, observed, record.get('accountingReasons'))):
             return None
         return 'unverified request count mismatch'
