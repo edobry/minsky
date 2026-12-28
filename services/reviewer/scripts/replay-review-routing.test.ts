@@ -25,6 +25,109 @@ function makeReview(
 }
 
 describe("evaluateReviewRouting", () => {
+  const request = makeReview("first", "2026-01-10T10:00:00Z", DECISIONS.changesRequested, 3);
+  const approval = makeReview("ok", "2026-01-10T11:00:00Z", DECISIONS.approved);
+  const later = makeReview("late", "2026-01-10T12:00:00Z", DECISIONS.changesRequested, 1);
+
+  test("rejects ambiguous timezone, impossible dates and precision beyond milliseconds", () => {
+    for (const submittedAt of [
+      "2026-01-10T10:00:00",
+      "2026-01-10",
+      "2026-02-29T09:01:12Z",
+      "2026-01-10T24:00:00Z",
+      "2026-01-10T10:00:00.0001Z",
+      "2026-01-10T10:00:00+01:60",
+    ]) {
+      expect(() =>
+        evaluateReviewRouting([
+          { prId: "invalid", reviews: [{ ...request, submittedAt }, approval] },
+        ])
+      ).toThrow(ReviewRoutingValidationError);
+    }
+  });
+
+  test("orders explicit offsets across days using the instant of submission", () => {
+    const earlier = { ...request, submittedAt: "2026-01-09T23:03:00.75-11:00" };
+    const report = evaluateReviewRouting([{ prId: "offset", reviews: [approval, earlier] }]);
+    expect(report.primary.confusion).toEqual({ tp: 0, fp: 1, fn: 0, tn: 0 });
+  });
+
+  test("keeps tied initial decisions out of scoring in either input order", () => {
+    const simultaneous = { ...approval, submittedAt: "2026-01-10T05:00:00.000-05:00" };
+    const score = (reviews: SubmittedBotReview[]) =>
+      evaluateReviewRouting([{ prId: "tie", reviews }]);
+    const report = score([request, simultaneous, later]);
+
+    expect(score([later, simultaneous, request])).toEqual(report);
+    expect(report.accounting.inadequateHistories.ambiguousChronologies).toBe(1);
+    expect(report.accounting.inadequateHistories.total).toBe(1);
+    expect(report.accounting.eligiblePrs).toBe(0);
+    expect(report.accounting.immediateApprovals).toBe(0);
+    expect(report.prRecords[0]).toMatchObject({
+      status: "ambiguous_chronology",
+      firstBlockerCount: null,
+      firstDecision: null,
+      laterChangeRequestsBeforeApproval: null,
+      hasLaterChangeRequestBeforeApproval: null,
+      postApprovalReviewCount: 1,
+    });
+  });
+
+  test("does not order a request tied with the approval, or discard the known first review", () => {
+    const tied = { ...later, submittedAt: approval.submittedAt };
+    const history = [request, tied, approval];
+    const result = evaluateReviewRouting([{ prId: "bound", reviews: history }]);
+    expect(result).toEqual(
+      evaluateReviewRouting([{ prId: "bound", reviews: [...history].reverse() }])
+    );
+    expect(result.prRecords[0]).toMatchObject({
+      status: "ambiguous_chronology",
+      firstDecision: request.decision,
+      firstBlockerCount: 3,
+      postApprovalReviewCount: 0,
+      laterChangeRequestsBeforeApproval: null,
+    });
+  });
+
+  test("retains the approval boundary when only later posts tie", () => {
+    const report = evaluateReviewRouting([
+      { prId: "final", reviews: [request, approval, later, { ...later, reviewId: "also" }] },
+    ]);
+    expect(report.accounting.eligiblePrs).toBe(1);
+    expect(report.accounting.postApprovalReviews).toEqual({ reviewCount: 2, affectedPrs: 1 });
+    expect(report.primary.confusion.fp).toBe(1);
+  });
+
+  test("retains observed activity without scoring incomplete histories as negatives", () => {
+    const report = evaluateReviewRouting([
+      { prId: "missing", reviews: [] },
+      { prId: "pending", reviews: [request, later] },
+      { prId: "partial", observationComplete: false, reviews: [later, approval, request] },
+    ]);
+    expect(report.accounting.inadequateHistories.total).toBe(3);
+    expect(report.accounting.postApprovalReviews).toEqual({ reviewCount: 1, affectedPrs: 1 });
+    expect(report.eligibleBaseline.negativePrCount).toBe(0);
+    expect(report.accounting.eligiblePrs).toBe(0);
+    for (const pr of report.prRecords) {
+      expect(pr.hasLaterChangeRequestBeforeApproval).toBeNull();
+      expect(pr.laterChangeRequestsBeforeApproval).toBeNull();
+    }
+    expect(report.prRecords.map((pr) => pr.observedLaterRequests)).toEqual([0, 1, 0]);
+  });
+
+  test("rejects duplicate identifiers hidden behind padding and sparse review arrays", () => {
+    for (const histories of [
+      [{ prId: "duplicate", reviews: [request, { ...approval, reviewId: " first " }] }],
+      [{ prId: "sparse", reviews: new Array<SubmittedBotReview>(1) }],
+      [
+        { prId: "same", reviews: [request] },
+        { prId: "same ", reviews: [approval] },
+      ],
+    ]) {
+      expect(() => evaluateReviewRouting(histories)).toThrow(ReviewRoutingValidationError);
+    }
+  });
+
   test("triggers at exactly 3 blockers, counts pre-approval follow-ups as positive, and excludes post-approval changes", () => {
     const cohort: PullRequestReviewHistory[] = [
       // Initial CR with exactly 3 blockers, followed by 2 more CRs before first approval -> TP at >=3, volume = 2
@@ -77,6 +180,7 @@ describe("evaluateReviewRouting", () => {
       inadequateHistories: {
         noReviews: 0,
         unobservedOutcomes: 0,
+        ambiguousChronologies: 0,
         total: 0,
       },
       missingBlockerCounts: 0,
@@ -191,6 +295,7 @@ describe("evaluateReviewRouting", () => {
       status: "eligible",
       firstDecision: DECISIONS.changesRequested,
       firstBlockerCount: 3,
+      observedLaterRequests: 1,
       laterChangeRequestsBeforeApproval: 1,
       hasLaterChangeRequestBeforeApproval: true,
       postApprovalReviewCount: 1,
@@ -264,6 +369,7 @@ describe("evaluateReviewRouting", () => {
       inadequateHistories: {
         noReviews: 1,
         unobservedOutcomes: 2,
+        ambiguousChronologies: 0,
         total: 3,
       },
       missingBlockerCounts: 2,

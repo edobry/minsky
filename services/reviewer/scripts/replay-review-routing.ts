@@ -2,11 +2,11 @@
  * Pure offline backtest for routing extra inspection to PRs whose first
  * submitted bot review requests changes with at least N blockers.
  *
- * Scope and interpretation:
- * - Each input record is one PR with its submitted (non-draft) bot reviews.
- * - One submitted bot decision per round ("CHANGES_REQUESTED" or "APPROVED").
- * - The first submitted change request sets the trigger and freezes the initial
- *   blocker count; the first subsequent approval ends the observation interval.
+ * Use one history per PR and one row per submitted bot decision. Supply ISO
+ * timestamps with seconds, up to three fractional digits and Z or ±HH:mm.
+ * A tie at the first submission or a request simultaneous with the first
+ * approval leaves the outcome unscored. Count only strictly later activity.
+ * The initial decision and count are fixed before evaluating follow-ups.
  * - Reports affected PRs (binary positive) and later pre-approval change-request
  *   volume separately, alongside an equal-budget random baseline.
  * - Measures predictive risk and alert coverage only; a later change request is
@@ -33,10 +33,10 @@
 export const DEFAULT_PRIMARY_THRESHOLD = 3;
 export const DEFAULT_SENSITIVITY_THRESHOLDS = [2, 3, 4] as const;
 
-export type BotReviewDecision = "CHANGES_REQUESTED" | "APPROVED";
+const DECISION_CHANGES_REQUESTED = "CHANGES_REQUESTED";
+const DECISION_APPROVED = "APPROVED";
 
-const DECISION_CHANGES_REQUESTED: BotReviewDecision = "CHANGES_REQUESTED";
-const DECISION_APPROVED: BotReviewDecision = "APPROVED";
+export type BotReviewDecision = typeof DECISION_CHANGES_REQUESTED | typeof DECISION_APPROVED;
 
 export type ReviewRoutingValidationErrorCode =
   | "INVALID_INPUT"
@@ -84,22 +84,39 @@ export interface ReplayReviewRoutingOptions {
   readonly thresholds?: readonly number[];
 }
 
-export type PrClassificationStatus =
-  | "eligible"
-  | "immediate_approval"
-  | "no_reviews"
-  | "unobserved_outcome"
-  | "missing_blocker_count";
-
-export interface PrRoutingRecord {
+interface ObservedHistory {
   readonly prId: string;
-  readonly status: PrClassificationStatus;
   readonly firstDecision: BotReviewDecision | null;
   readonly firstBlockerCount: number | null;
-  readonly laterChangeRequestsBeforeApproval: number;
-  readonly hasLaterChangeRequestBeforeApproval: boolean;
+  /** Requests strictly between the first observed submission and first observed approval
+   * (or through the last observed submission if approval is still missing). */
+  readonly observedLaterRequests: number;
+  /** Observed submissions strictly after the first observed approval, including partial histories. */
   readonly postApprovalReviewCount: number;
 }
+
+interface EligibleRecord extends ObservedHistory {
+  readonly status: "eligible";
+  readonly firstDecision: typeof DECISION_CHANGES_REQUESTED;
+  readonly firstBlockerCount: number;
+  readonly laterChangeRequestsBeforeApproval: number;
+  readonly hasLaterChangeRequestBeforeApproval: boolean;
+}
+
+export type PrRoutingRecord =
+  | EligibleRecord
+  | (ObservedHistory & {
+      readonly status: "immediate_approval" | "missing_blocker_count";
+      readonly laterChangeRequestsBeforeApproval: number;
+      readonly hasLaterChangeRequestBeforeApproval: boolean;
+    })
+  | (ObservedHistory & {
+      readonly status: "no_reviews" | "unobserved_outcome" | "ambiguous_chronology";
+      readonly laterChangeRequestsBeforeApproval: null;
+      readonly hasLaterChangeRequestBeforeApproval: null;
+    });
+
+export type PrClassificationStatus = PrRoutingRecord["status"];
 
 export interface CohortAccounting {
   readonly totalPrs: number;
@@ -108,6 +125,7 @@ export interface CohortAccounting {
   readonly inadequateHistories: {
     readonly noReviews: number;
     readonly unobservedOutcomes: number;
+    readonly ambiguousChronologies: number;
     readonly total: number;
   };
   readonly missingBlockerCounts: number;
@@ -237,6 +255,21 @@ function validateOptions(options?: ReplayReviewRoutingOptions): {
   return { primaryThreshold, thresholds: [...thresholds] };
 }
 
+// Date.parse alone accepts local time, normalizes impossible calendar dates and drops
+// fractional precision. All three can move or merge the boundaries being measured.
+const SUBMISSION_TIMESTAMP =
+  /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+
+function parseSubmission(value: string): number {
+  const day = SUBMISSION_TIMESTAMP.exec(value)?.[1];
+  if (!day) return Number.NaN;
+  const midnight = Date.parse(`${day}T00:00:00Z`);
+  if (!Number.isFinite(midnight) || !new Date(midnight).toISOString().startsWith(day)) {
+    return Number.NaN;
+  }
+  return Date.parse(value);
+}
+
 function validateReview(
   prId: string,
   raw: SubmittedBotReview,
@@ -256,14 +289,14 @@ function validateReview(
     );
   }
 
-  if (seenIds.has(raw.reviewId)) {
+  if (seenIds.has(raw.reviewId.trim())) {
     throw new ReviewRoutingValidationError(
       "DUPLICATE_REVIEW_ID",
       "Duplicate review ID within the same PR.",
       { prId, reviewId: raw.reviewId }
     );
   }
-  seenIds.add(raw.reviewId);
+  seenIds.add(raw.reviewId.trim());
 
   if (typeof raw.submittedAt !== "string" || raw.submittedAt.trim().length === 0) {
     throw new ReviewRoutingValidationError(
@@ -272,11 +305,11 @@ function validateReview(
       { prId, reviewId: raw.reviewId }
     );
   }
-  const submittedAtMs = Date.parse(raw.submittedAt);
+  const submittedAtMs = parseSubmission(raw.submittedAt);
   if (!Number.isFinite(submittedAtMs)) {
     throw new ReviewRoutingValidationError(
       "INVALID_TIMESTAMP",
-      "Submitted timestamp could not be parsed.",
+      "Expected a valid ISO timestamp with seconds, at most millisecond precision and an explicit zone.",
       { prId, reviewId: raw.reviewId, submittedAt: raw.submittedAt }
     );
   }
@@ -315,100 +348,64 @@ function validateReview(
 
 function classifyPullRequest(history: PullRequestReviewHistory): PrRoutingRecord {
   const { prId } = history;
-  const observationComplete = history.observationComplete ?? true;
-
   const seenReviewIds = new Set<string>();
-  const sorted = history.reviews
-    .map((review) => validateReview(prId, review, seenReviewIds))
-    .sort((a, b) => a.submittedAtMs - b.submittedAtMs);
+  const sorted = Array.from(history.reviews, (review) =>
+    validateReview(prId, review, seenReviewIds)
+  ).sort((a, b) => a.submittedAtMs - b.submittedAtMs);
 
   const first = sorted[0];
-  if (first === undefined) {
-    return {
-      prId,
-      status: "no_reviews",
-      firstDecision: null,
-      firstBlockerCount: null,
-      laterChangeRequestsBeforeApproval: 0,
-      hasLaterChangeRequestBeforeApproval: false,
-      postApprovalReviewCount: 0,
-    };
-  }
-
-  if (!observationComplete) {
-    return {
-      prId,
-      status: "unobserved_outcome",
-      firstDecision: first.decision,
-      firstBlockerCount: first.blockerCount,
-      laterChangeRequestsBeforeApproval: 0,
-      hasLaterChangeRequestBeforeApproval: false,
-      postApprovalReviewCount: 0,
-    };
-  }
-
-  const firstApprovalIndex = sorted.findIndex((r) => r.decision === DECISION_APPROVED);
-  const postApprovalReviewCount =
-    firstApprovalIndex === -1 ? 0 : sorted.length - firstApprovalIndex - 1;
-
-  if (first.decision === DECISION_APPROVED) {
-    return {
-      prId,
-      status: "immediate_approval",
-      firstDecision: DECISION_APPROVED,
-      firstBlockerCount: first.blockerCount,
-      laterChangeRequestsBeforeApproval: 0,
-      hasLaterChangeRequestBeforeApproval: false,
-      postApprovalReviewCount,
-    };
-  }
-
-  if (firstApprovalIndex === -1) {
-    return {
-      prId,
-      status: "unobserved_outcome",
-      firstDecision: DECISION_CHANGES_REQUESTED,
-      firstBlockerCount: first.blockerCount,
-      laterChangeRequestsBeforeApproval: 0,
-      hasLaterChangeRequestBeforeApproval: false,
-      postApprovalReviewCount: 0,
-    };
-  }
-
-  let laterChangeRequestsBeforeApproval = 0;
-  for (let i = 1; i < firstApprovalIndex; i++) {
-    if (sorted[i]?.decision === DECISION_CHANGES_REQUESTED) {
-      laterChangeRequestsBeforeApproval++;
-    }
-  }
-
-  const hasLaterChangeRequestBeforeApproval = laterChangeRequestsBeforeApproval > 0;
-  if (first.blockerCount === null) {
-    return {
-      prId,
-      status: "missing_blocker_count",
-      firstDecision: DECISION_CHANGES_REQUESTED,
-      firstBlockerCount: null,
-      laterChangeRequestsBeforeApproval,
-      hasLaterChangeRequestBeforeApproval,
-      postApprovalReviewCount,
-    };
-  }
-
-  return {
+  const approvalMs = sorted.find((review) => review.decision === DECISION_APPROVED)?.submittedAtMs;
+  const firstTied = first !== undefined && sorted[1]?.submittedAtMs === first.submittedAtMs;
+  // Submission IDs are opaque. Only strict temporal comparisons establish which side
+  // of an approval a request landed on. Order within either side does not affect counts.
+  const boundaryTied =
+    approvalMs !== undefined &&
+    sorted.some((r) => r.submittedAtMs === approvalMs && r.decision === DECISION_CHANGES_REQUESTED);
+  const observedLaterRequests = sorted.filter(
+    (r) =>
+      first !== undefined &&
+      r.submittedAtMs > first.submittedAtMs &&
+      (approvalMs === undefined || r.submittedAtMs < approvalMs) &&
+      r.decision === DECISION_CHANGES_REQUESTED
+  ).length;
+  const observed = {
     prId,
+    firstDecision: firstTied ? null : (first?.decision ?? null),
+    firstBlockerCount: firstTied ? null : (first?.blockerCount ?? null),
+    observedLaterRequests,
+    postApprovalReviewCount: sorted.filter(
+      (r) => approvalMs !== undefined && r.submittedAtMs > approvalMs
+    ).length,
+  };
+  const incomplete = {
+    ...observed,
+    laterChangeRequestsBeforeApproval: null,
+    hasLaterChangeRequestBeforeApproval: null,
+  };
+  if (!first) return { ...incomplete, status: "no_reviews" };
+  if (firstTied || boundaryTied) return { ...incomplete, status: "ambiguous_chronology" };
+  if (history.observationComplete === false || approvalMs === undefined) {
+    return { ...incomplete, status: "unobserved_outcome" };
+  }
+
+  const complete = {
+    ...observed,
+    laterChangeRequestsBeforeApproval: observedLaterRequests,
+    hasLaterChangeRequestBeforeApproval: observedLaterRequests > 0,
+  };
+  if (first.decision === DECISION_APPROVED) return { ...complete, status: "immediate_approval" };
+  if (first.blockerCount === null) return { ...complete, status: "missing_blocker_count" };
+  return {
+    ...complete,
     status: "eligible",
-    firstDecision: DECISION_CHANGES_REQUESTED,
+    firstDecision: first.decision,
     firstBlockerCount: first.blockerCount,
-    laterChangeRequestsBeforeApproval,
-    hasLaterChangeRequestBeforeApproval,
-    postApprovalReviewCount,
   };
 }
 
 function evaluateThreshold(
   threshold: number,
-  eligibleRecords: readonly PrRoutingRecord[],
+  eligibleRecords: readonly EligibleRecord[],
   baseline: EligibleBaseline
 ): ThresholdEvaluation {
   let tp = 0;
@@ -419,7 +416,7 @@ function evaluateThreshold(
   let laterChangeRequestsInUnflagged = 0;
 
   for (const record of eligibleRecords) {
-    const flagged = (record.firstBlockerCount ?? -1) >= threshold;
+    const flagged = record.firstBlockerCount >= threshold;
     if (flagged) {
       laterChangeRequestsInFlagged += record.laterChangeRequestsBeforeApproval;
       if (record.hasLaterChangeRequestBeforeApproval) {
@@ -487,7 +484,7 @@ function evaluateThreshold(
 }
 
 function buildSubgroups(
-  eligibleRecords: readonly PrRoutingRecord[]
+  eligibleRecords: readonly EligibleRecord[]
 ): readonly BlockerCountSubgroup[] {
   const byCount = new Map<
     number,
@@ -496,9 +493,6 @@ function buildSubgroups(
 
   for (const record of eligibleRecords) {
     const count = record.firstBlockerCount;
-    if (count === null) {
-      continue;
-    }
     const current = byCount.get(count) ?? {
       prCount: 0,
       positivePrCount: 0,
@@ -545,12 +539,12 @@ export function evaluateReviewRouting(
     if (typeof history.prId !== "string" || history.prId.trim().length === 0) {
       throw new ReviewRoutingValidationError("INVALID_PR_ID", "PR ID must be a non-empty string.");
     }
-    if (seenPrIds.has(history.prId)) {
+    if (seenPrIds.has(history.prId.trim())) {
       throw new ReviewRoutingValidationError("DUPLICATE_PR_ID", "Duplicate PR ID in cohort.", {
         prId: history.prId,
       });
     }
-    seenPrIds.add(history.prId);
+    seenPrIds.add(history.prId.trim());
 
     if (
       history.observationComplete !== undefined &&
@@ -571,7 +565,8 @@ export function evaluateReviewRouting(
     prRecords.push(classifyPullRequest(history));
   }
 
-  const eligibleRecords: PrRoutingRecord[] = [];
+  const eligibleRecords: EligibleRecord[] = [];
+  let ambiguousChronologies = 0;
   let immediateApprovals = 0;
   let noReviews = 0;
   let unobservedOutcomes = 0;
@@ -596,6 +591,9 @@ export function evaluateReviewRouting(
         break;
       case "unobserved_outcome":
         unobservedOutcomes++;
+        break;
+      case "ambiguous_chronology":
+        ambiguousChronologies++;
         break;
       case "missing_blocker_count":
         missingBlockerCounts++;
@@ -645,7 +643,8 @@ export function evaluateReviewRouting(
       inadequateHistories: {
         noReviews,
         unobservedOutcomes,
-        total: noReviews + unobservedOutcomes,
+        ambiguousChronologies,
+        total: noReviews + unobservedOutcomes + ambiguousChronologies,
       },
       missingBlockerCounts,
       postApprovalReviews: {
