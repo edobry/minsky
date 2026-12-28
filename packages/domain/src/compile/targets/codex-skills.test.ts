@@ -319,34 +319,73 @@ describe("retired Codex skills in a populated checkout", () => {
     expect((await compile(true)).stale).toBe(false);
   });
 
-  it("does not delete the active skill after a case-only folder rename on a case-insensitive fs (mt#1908)", async () => {
-    const { fakeFs } = await populated();
-    // Simulate a case-insensitive, case-preserving filesystem with stable inodes
-    // per canonical lowercased path (matching macOS APFS semantics).
+  function createCaseInsensitiveFs(
+    fakeFs: ReturnType<typeof createMockFs>,
+    options: { includeInodes: boolean; refuseArchiveUnlink?: boolean }
+  ) {
+    // Simulate a case-insensitive, case-preserving filesystem (matching macOS APFS)
+    // across both directories and files.
     const canonicalByLower = new Map<string, string>();
     const inodeByLower = new Map<string, number>();
     let nextIno = 100;
-    const registerPath = (p: string) => {
-      const low = p.toLowerCase();
-      if (!canonicalByLower.has(low)) canonicalByLower.set(low, p);
+
+    const assignInode = (low: string) => {
       if (!inodeByLower.has(low)) inodeByLower.set(low, nextIno++);
-      return canonicalByLower.get(low) ?? p;
+      return inodeByLower.get(low) ?? 0;
     };
-    for (const p of fakeFs.files.keys()) registerPath(p);
+
+    const registerCanonical = (p: string): string => {
+      const parts = p.split("/").filter(Boolean);
+      let current = "";
+      for (const part of parts) {
+        const candidate = `${current}/${part}`;
+        const low = candidate.toLowerCase();
+        const existing = canonicalByLower.get(low);
+        if (existing) {
+          current = existing;
+        } else {
+          canonicalByLower.set(low, candidate);
+          assignInode(low);
+          current = candidate;
+        }
+      }
+      return current || "/";
+    };
+
+    for (const d of fakeFs.directories) registerCanonical(d);
+    for (const p of fakeFs.files.keys()) registerCanonical(p);
 
     const resolveExisting = (p: string) => canonicalByLower.get(p.toLowerCase()) ?? p;
+
     const unlinkCi = async (p: string) => {
+      if (options.refuseArchiveUnlink && p.includes("/.minsky-skills/")) {
+        throw Object.assign(new Error(`EACCES: permission denied, unlink '${p}'`), {
+          code: "EACCES",
+        });
+      }
       const target = resolveExisting(p);
       await fakeFs.unlink(target);
       canonicalByLower.delete(p.toLowerCase());
+      inodeByLower.delete(p.toLowerCase());
     };
-    const ciFs: MinskyCompileFsDeps = {
+
+    const removeEmptyDir = (dir: string) => {
+      const target = resolveExisting(dir);
+      fakeFs.directories.delete(target);
+      canonicalByLower.delete(dir.toLowerCase());
+      inodeByLower.delete(dir.toLowerCase());
+    };
+
+    const fs: MinskyCompileFsDeps = {
       readFile: (p, enc) => fakeFs.readFile(resolveExisting(p), enc),
       writeFile: async (p, data) => {
-        const target = registerPath(p);
+        const target = registerCanonical(p);
         await fakeFs.writeFile(target, data);
       },
-      mkdir: (p, opts) => fakeFs.mkdir(p, opts),
+      mkdir: async (p, opts) => {
+        const target = registerCanonical(p);
+        await fakeFs.mkdir(target, opts);
+      },
       readdir: (p) => fakeFs.readdir(resolveExisting(p)),
       access: (p) => fakeFs.access(resolveExisting(p)),
       chmod: async () => {},
@@ -354,6 +393,12 @@ describe("retired Codex skills in a populated checkout", () => {
       lstat: async (p) => {
         const target = resolveExisting(p);
         const s = await fakeFs.stat(target);
+        if (!options.includeInodes) {
+          return {
+            isFile: () => s.isFile(),
+            isDirectory: () => s.isDirectory(),
+          };
+        }
         return {
           isFile: () => s.isFile(),
           isDirectory: () => s.isDirectory(),
@@ -362,17 +407,89 @@ describe("retired Codex skills in a populated checkout", () => {
         };
       },
     };
+
+    return { fs, unlinkCi, removeEmptyDir };
+  }
+
+  it("preserves, refreshes, and later retires a skill across a case-only folder rename on a case-insensitive fs (mt#1908)", async () => {
+    const { fakeFs } = await populated();
+    const {
+      fs: ciFs,
+      unlinkCi,
+      removeEmptyDir,
+    } = createCaseInsensitiveFs(fakeFs, {
+      includeInodes: true,
+    });
     const compileCi = (check = false) =>
       runMinskyCompile({ workspacePath: WORKSPACE, fsDeps: ciFs, check });
 
-    const upperSource = `${sources}/LocalFolder/SKILL.md`;
-    const lowerSource = `${sources}/localfolder/SKILL.md`;
+    const upperDir = `${sources}/LocalFolder`;
+    const lowerDir = `${sources}/localfolder`;
+    const upperSource = `${upperDir}/SKILL.md`;
+    const lowerSource = `${lowerDir}/SKILL.md`;
     const skillBody = SOURCE.replace("plan-work", "local-folder");
+    const editedBody = skillBody.replace("Body text.", "Updated body after rename.");
+
     await ciFs.writeFile(upperSource, skillBody, "utf-8");
     await compileCi();
 
     // Case-only rename of the source folder without changing SKILL.md content.
     await unlinkCi(upperSource);
+    removeEmptyDir(upperDir);
+    await ciFs.writeFile(lowerSource, skillBody, "utf-8");
+
+    expect((await compileCi(true)).stale).toBe(false);
+    await compileCi();
+    expect(await ciFs.readFile(`${outputs}/localfolder/SKILL.md`, "utf-8")).toContain(
+      LOCAL_FOLDER_HEADER
+    );
+
+    // Edit the renamed skill, recompile so the recovery snapshot refreshes, then remove the source.
+    await ciFs.writeFile(lowerSource, editedBody, "utf-8");
+    expect((await compileCi(true)).stale).toBe(true);
+    await compileCi();
+    expect(await ciFs.readFile(`${outputs}/localfolder/SKILL.md`, "utf-8")).toContain(
+      "Updated body after rename."
+    );
+    expect((await compileCi(true)).stale).toBe(false);
+
+    await unlinkCi(lowerSource);
+    removeEmptyDir(lowerDir);
+
+    // Because the recovery snapshot refreshed across the rename, --check flags the leftover
+    // and compile retires the edited output cleanly.
+    expect((await compileCi(true)).stale).toBe(true);
+    await compileCi();
+    await expect(ciFs.readFile(`${outputs}/localfolder/SKILL.md`, "utf-8")).rejects.toThrow();
+    expect((await compileCi(true)).stale).toBe(false);
+  });
+
+  it("does not delete an active alias when the fs adapter omits inode identity (mt#1908)", async () => {
+    const { fakeFs } = await populated();
+    // Predicate-only lstat (no dev/ino) AND archive migration blocked so the old-cased
+    // recovery snapshot stays a retirement candidate during both --check and compile.
+    const {
+      fs: ciFs,
+      unlinkCi,
+      removeEmptyDir,
+    } = createCaseInsensitiveFs(fakeFs, {
+      includeInodes: false,
+      refuseArchiveUnlink: true,
+    });
+    const compileCi = (check = false) =>
+      runMinskyCompile({ workspacePath: WORKSPACE, fsDeps: ciFs, check });
+
+    const upperDir = `${sources}/LocalFolder`;
+    const lowerDir = `${sources}/localfolder`;
+    const upperSource = `${upperDir}/SKILL.md`;
+    const lowerSource = `${lowerDir}/SKILL.md`;
+    const skillBody = SOURCE.replace("plan-work", "local-folder");
+
+    await ciFs.writeFile(upperSource, skillBody, "utf-8");
+    await compileCi();
+
+    await unlinkCi(upperSource);
+    removeEmptyDir(upperDir);
     await ciFs.writeFile(lowerSource, skillBody, "utf-8");
 
     expect((await compileCi(true)).stale).toBe(false);
