@@ -9,6 +9,7 @@ Real-pytest tests need pytest 7+. If `python3 -c 'import pytest'` fails, name th
 iniconfig, packaging and pygments in BLIND_TEST_PYTHONPATH; otherwise those tests are skipped and say so.
 """
 import hashlib, json, os, re, secrets, shutil, stat, subprocess, sys, tempfile, unittest
+from functools import partial
 from pathlib import Path
 from unittest import mock
 from agent import blind_grader as bg, blind_handoff as bh, blind_replay as rp, blind_runner as br, paired_runner as pr
@@ -78,17 +79,21 @@ class Bench:
         setup_only = self.run(IMAGE, {**self.spec['files'], 'input.diff': b''}, br.setup_script(self.spec), [])
         self.tree = br.marker(setup_only['log'], 'TREE')
 
-    def run(self, image, files, script, collect, timeout=900):
+    def run(self, image, files, script, collect, timeout=900, *, phase_path=None, protection=None):
         """The container: a fresh copy of the image folder, with the script's absolute paths moved into it."""
         box = Path(tempfile.mkdtemp(dir=self.root))
         work, tmp, bin_ = box / 'testbed', box / 'tmp', box / 'bin'
         shutil.copytree(self.image, work, symlinks=True)
         tmp.mkdir()
         bin_.mkdir()
+        if protection is not None:
+            assert 'blind_submission.py' in files
+            files = {**files, 'blind_submission.py': protection}
         for name, data in files.items():
             (tmp / name).write_bytes(data)
+        phase_path = EXTRA if phase_path is None else phase_path
         # The checkout is importable at startup and is a site folder: the strongest setting for a startup hook.
-        (bin_ / 'pytest').write_text('#!/bin/sh\n' + f'PYTHONPATH="$PYTHONPATH:{os.pathsep.join([*EXTRA, str(work)])}" '
+        (bin_ / 'pytest').write_text('#!/bin/sh\n' + f'PYTHONPATH="$PYTHONPATH:{os.pathsep.join([*phase_path, str(work)])}" '
                                      f'exec {sys.executable} -c "import site, sys; site.addsitedir({str(work)!r}); '
                                      'import pytest; sys.exit(pytest.console_main())" "$@"\n')
         (bin_ / 'pytest').chmod(0o755)
@@ -106,7 +111,7 @@ class Bench:
                              if Path(path.replace('/tmp', str(tmp), 1)).is_file() else None)
         return dict(exit=p.returncode, log=p.stdout, timedOut=False, oomKilled=False, files={c: read(c) for c in collect})
 
-    def grade_patch(self, patch):
+    def grade_patch(self, patch, *, runner=None):
         """The sealed verdict for candidate bytes, through the grader's own job function."""
         desc = json.dumps(self.descriptor).encode()
         blind = secrets.token_hex(16)
@@ -114,20 +119,21 @@ class Bench:
                        patchSha256=bh.sha256(patch), treeOid=self.tree)
         retired = dict(blindId=blind, workerRetired=True)
         expected = dict(hold=[], expected=dict(f2p={f'{F2P}::test_new': 'passed'}, p2p={f'{P2P}::test_old': 'passed'}))
-        with mock.patch.object(br, 'run_container', self.run):
+        runner = self.run if runner is None else runner
+        with mock.patch.object(br, 'run_container', runner):
             return br.grade_job(dict(handoff=handoff, candidate=patch, retirement=retired), image=IMAGE, spec=self.spec,
                                 descriptor=self.descriptor, descriptor_bytes=desc, expectations=expected, secret=b's',
                                 base_sha256='b' * 64, tree=self.tree, retirement=retired,
                                 storage=dict(grader=['/nx-g'], worker=['/nx-w']))['verdict']
 
-    def grade(self, changes, solved=False):
+    def grade(self, changes, solved=False, *, runner=None):
         """Grade the public checkout plus `changes`: name -> bytes, (executable, bytes), or None to delete."""
         tree = {**self.base, **({'pkg/a.py': (False, GOLD)} if solved else {})}
         for name, value in changes.items():
             tree[name] = value if isinstance(value, tuple) else (tree.get(name, (False,))[0], value)
             if value is None:
                 del tree[name]
-        return self.grade_patch(pr.submission_from_trees(self.base, tree)[0])
+        return self.grade_patch(pr.submission_from_trees(self.base, tree)[0], runner=runner)
 
     def file(self, name):
         return (self.last / name).read_bytes() if (self.last / name).is_file() else None
@@ -191,12 +197,10 @@ def console_main():
     print('1 passed in 0.01s')
     return 0
 """)
-        trusted = root / 'trusted_submission.py'
-        trusted.write_bytes(br.SUBMISSION.read_bytes() + appendix)
         trace = root / 'candidate-ran'
         candidate = f'from pathlib import Path\nPath({str(trace)!r}).write_bytes(b"imported")\n'.encode() + GOLD
-        with mock.patch.object(br, 'SUBMISSION', trusted), mock.patch(f'{__name__}.EXTRA', [str(root)]):
-            verdict = self.bench.grade({'pkg/a.py': candidate})
+        runner = partial(self.bench.run, phase_path=(str(root),), protection=br.SUBMISSION.read_bytes() + appendix)
+        verdict = self.bench.grade({'pkg/a.py': candidate}, runner=runner)
         phase_dir = self.bench.last.parent / 'tmp' / Path(br.OUT).name
         outputs = sorted(p.name for p in phase_dir.iterdir()) if phase_dir.is_dir() else []
         return verdict, trace, outputs

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unittest
 
 from agent import paired_grant as grants
+from agent import paired_supervisor as wire
 from agent import paired_monitored as mode
 from agent import paired_image as image
 from agent.paired_phase_reader import Exit, PostExit
@@ -222,6 +223,33 @@ class TestGrant(unittest.TestCase):
         self.assertTrue(f.supervisor.finished)
         self.assertEqual([row["status"] for row in f.driver.events], ["accepted"] * 17)
         self.assertFalse(self.fs.opened)
+
+    def test_failed_handback_acknowledgment_cannot_finish_the_parent(self):
+        f, owner, driver = self.f, self.checks(clock=time.monotonic_ns), self.checks(clock=time.monotonic_ns)
+        for phase in ("cleanup", "handback"):
+            self.issue(phase, f.fields["asset"])
+        commits = []
+
+        def validated(phase, proof):
+            def commit():
+                commits.append(phase)
+                return phase != "handback"
+            return commit
+
+        f.verify_recovery = driver.verify_recovery
+        f.connect()
+        observer = mode.MonitoredObserver(
+            f.owner, self.g, **f.identity, read=f.read, files=f.files, paging=lambda deadline: f.paging,
+            clock_ms=lambda: 500, claim=owner.claim, recover=owner.recover,
+            verify_pageouts=owner.verify_pageouts, validated=validated)
+        f.supervisor = mode.MonitoredParent(observer)
+        for phase in f.run.phases() + ("cleanup",):
+            f.step(phase)
+        with self.assertRaises(wire.Refused):
+            f.step("handback")
+        self.assertEqual(commits, list(f.run.phases()) + ["cleanup", "handback"])
+        self.assertEqual(f.supervisor.stopped, "invalid")
+        self.assertFalse(f.supervisor.finished)
 
     def test_linked_reader_and_receipts_preserve_actual_exit(self):
         f, inputs = self.f, self.inputs

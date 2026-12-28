@@ -323,17 +323,16 @@ class MonitoredParent(parent.Parent):
         # Retain the baseline even when both authorities approved a change.
         return paging == (self._paging[0], self._proof["pageouts"])
 
+    def _record(self, phase, decision):
+        # The parent has checked the request, cancellation and deadline. Confirm
+        # this pair before advancing the cursor or marking handback finished.
+        if decision == "allow" and self._acknowledge is not None:
+            self._acknowledge()
+        super()._record(phase, decision)
+
     def answer(self, challenge):
         self._proof = self._acknowledge = None
-        reply = super().answer(challenge)
-        # Parent checks cancellation, assets, admissibility and deadline after
-        # observing. A denied pair must stay unresolved through later recovery.
-        if reply["decision"] == "allow" and self._acknowledge is not None:
-            try:
-                self._acknowledge()
-            except Exception:
-                self._stop("invalid")
-        return reply | {"monitor": self._proof}
+        return super().answer(challenge) | {"monitor": self._proof}
 
 
 class MonitoredGate(wire.Gate):
