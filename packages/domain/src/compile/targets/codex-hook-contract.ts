@@ -203,7 +203,7 @@ export interface CodexMatcher {
 }
 
 /**
- * Write the Codex matcher: a plain `a|b|c` list.
+ * Write a plain list where possible. Anchor the entire expression for hyphenated names.
  *
  * Codex compares a matcher of only letters, digits, `_` and `|` with the WHOLE tool name; any
  * other character turns it into a regular expression that may match part of a name (0.179.0,
@@ -252,5 +252,11 @@ export function toCodexMatcher(
     throw new Error(`Codex has no tool for any name in the matcher "${claudeMatcher}"`);
   }
   if (editsFiles) codexNames.unshift(CODEX_EDIT_TOOL);
-  return { matcher: codexNames.join("|"), dropped };
+  // Codex can disambiguate colliding MCP names with a twelve-hex suffix. Include
+  // those aliases with the hyphenated command, leaving the trusted underscore entry alone.
+  const prefix = `mcp__${CODEX_MINSKY_SERVER}__session_`;
+  if (codexNames.includes(`${prefix}edit-file`)) codexNames.push(`${prefix}edit_file_[0-9a-f]{12}`);
+  if (codexNames.includes(`${prefix}migrate-backend`)) codexNames.push(`${prefix}migrate_backend`);
+  const matcher = codexNames.join("|");
+  return { matcher: matcher.includes("-") ? `^(?:${matcher})$` : matcher, dropped };
 }

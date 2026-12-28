@@ -226,6 +226,57 @@ export const CODEX_TURNED_ON: readonly TurnedOnEntry[] = [
     timeout: 30,
     statusMessage: "Checking for an unanswered main goal...",
   },
+  // Only the six reviewed refusals run in the Codex dispatcher. Its other checks share
+  // these Claude matchers but depend on different inputs or send advisory text.
+  {
+    event: PRE,
+    script: "dispatch-pretooluse",
+    claudeMatcher: SHELL,
+    timeout: 44,
+    statusMessage: "Running guard dispatcher (PreToolUse)...",
+  },
+  {
+    event: PRE,
+    script: "dispatch-pretooluse",
+    claudeMatcher: TASKS_CREATE,
+    timeout: 70,
+    statusMessage: "Running guard dispatcher (PreToolUse)...",
+  },
+  {
+    event: PRE,
+    script: "dispatch-pretooluse",
+    claudeMatcher:
+      "^(?:Read|Grep|mcp__.+__session_read_file|mcp__.+__session_grep_search|mcp__.+__repo_read_file|mcp__.+__repo_search)$",
+    timeout: 10,
+    statusMessage: "Checking for a read of a key file...",
+  },
+  // The original generated-file entry already covers patch, replace, edit and write.
+  {
+    event: PRE,
+    script: "check-generated-file-edit",
+    claudeMatcher:
+      "^(?:mcp__.+__session_search_replace|mcp__.+__session_edit_file|mcp__.+__session_edit-file|mcp__.+__session_write_file|mcp__.+__session_move_file|mcp__.+__session_rename_file|mcp__.+__session_delete_file|Edit|Write)$",
+    leaveOut: [
+      "mcp__.+__session_search_replace",
+      "mcp__.+__session_edit_file",
+      "mcp__.+__session_write_file",
+      "Edit",
+      "Write",
+    ],
+    timeout: 10,
+    statusMessage: "Checking for generated file edit...",
+    edits: "reads-path",
+  },
+  // This gate can check a known worker's declared intent on a resolved workspace.
+  // It cannot authenticate a caller or constrain a shell.
+  {
+    event: PRE,
+    script: "dispatch-intent-write-gate",
+    claudeMatcher:
+      "^(?:mcp__.+__session_apply_post_merge_state_sync|mcp__.+__session_cleanup|mcp__.+__session_commit|mcp__.+__session_delete|mcp__.+__session_edit-file|mcp__.+__session_migrate|mcp__.+__session_migrate-backend|mcp__.+__session_repair|mcp__.+__session_start|mcp__.+__session_update|mcp__.+__session_pr_approve|mcp__.+__session_pr_check_run_submit|mcp__.+__session_pr_close|mcp__.+__session_pr_create|mcp__.+__session_pr_edit|mcp__.+__session_pr_review_dismiss|mcp__.+__session_pr_review_thread_resolve|mcp__.+__session_write_file|mcp__.+__session_delete_file|mcp__.+__session_create_directory|mcp__.+__session_edit_file|mcp__.+__session_search_replace|mcp__.+__session_move_file|mcp__.+__session_rename_file)$",
+    timeout: 30,
+    statusMessage: "Checking dispatch-intent write gate...",
+  },
   {
     event: POST,
     script: "typecheck-on-edit",

@@ -19,6 +19,7 @@ import {
   BEHAVIORS_EXPORT_DIR,
   BEHAVIORS_SOURCE_DIR,
   BEHAVIOR_FILE_NAME,
+  CODEX_HOOK_LIST,
   allPartsFound,
   behaviorExportFiles,
   loadBehaviors,
@@ -30,6 +31,7 @@ import {
 import { getEnforcement } from "@minsky/domain/rules/enforcement-mapping";
 import { dispatcherTable } from "@minsky/domain/rules/guard-tables";
 import { RULE_BUNDLES, type RuleBundle } from "@minsky/domain/rules/rule-bundles";
+import { preToolRegistrations } from "../../../.minsky/hooks/dispatch-pretooluse";
 import { GUARD_REGISTRY } from "../../../.minsky/hooks/registry";
 import { scanCommandIds } from "../../utils/test-utils/command-source-scan";
 import { projectFiles } from "./project-files";
@@ -40,6 +42,7 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 const HOOK_BEHAVIOR = "edit-canonical-source";
 /** The type the rule-to-check list gives a Claude Code hook. */
 const CLAUDE_HOOK_TYPE = "claude-code-hook" as const;
+const DISPATCHED_GUARD = "dispatched-guard" as const;
 const LIST = "list";
 const STATUS = "status";
 const repo = projectFiles(REPO_ROOT);
@@ -78,7 +81,7 @@ function listedAs(check: CheckPointer): { kind: string; file: string } | null {
     const hook = mechanisms.find((m) => m.type === CLAUDE_HOOK_TYPE && !m.dispatcherGuard);
     return hook ? { kind: check.kind, file: basename(hook.configPath ?? "") } : null;
   }
-  if (check.kind === "dispatched-guard") {
+  if (check.kind === DISPATCHED_GUARD) {
     // The entry names the guard, and the guard's source file carries that name.
     const guard = mechanisms.find((m) => m.type === CLAUDE_HOOK_TYPE && m.dispatcherGuard);
     return guard?.type === CLAUDE_HOOK_TYPE
@@ -103,7 +106,7 @@ describe("the behavior files of this repository", () => {
     const kinds = new Set(behaviors.flatMap((behavior) => behavior.checks.map((c) => c.kind)));
     expect([...kinds].sort()).toEqual([
       "claude-hook",
-      "dispatched-guard",
+      DISPATCHED_GUARD,
       "eslint",
       "pre-commit-step",
     ]);
@@ -229,13 +232,14 @@ describe("the behaviors command", () => {
       .find((candidate) => candidate.name === name)
       ?.checks.map(({ label, claude, codex, preCommit }) => ({ label, claude, codex, preCommit }));
 
-  test("status finds both guards of the dispatcher registered for Claude and not listed for Codex", () => {
-    // The Codex hook list of this repository does not hold the dispatcher.
+  test("status finds the secret and guessed-path checks registered for Claude and listed for Codex", () => {
+    // Both guards used to be "not listed". The generated manifest now includes
+    // their dispatcher and Codex selects both checks. Listing does not prove trust.
     expect(checksOf("never-print-secrets")).toEqual([
       {
         label: "dispatched-guard secret-print-guard",
         claude: "registered",
-        codex: "not listed",
+        codex: "listed",
         preCommit: null,
       },
     ]);
@@ -243,10 +247,55 @@ describe("the behaviors command", () => {
       {
         label: "dispatched-guard guessed-workspace-path-guard",
         claude: "registered",
-        codex: "not listed",
+        codex: "listed",
         preCommit: null,
       },
     ]);
+  });
+
+  test("Codex listings agree with the dispatcher's actual pre-tool selection", () => {
+    // The copied registry also contains withheld advice. Compare the entries
+    // behind each behavior with the client's actual selection.
+    const active = new Set(
+      preToolRegistrations(join(REPO_ROOT, ".codex/hooks")).map(({ name }) => name)
+    );
+    const withheld = GUARD_REGISTRY.filter(
+      (guard) => guard.event === "PreToolUse" && !guard.denyCapable
+    );
+    expect(withheld.length).toBeGreaterThan(0);
+    for (const guard of withheld) expect(active.has(guard.name)).toBe(false);
+    for (const behavior of behaviors) {
+      for (const pointer of behavior.checks) {
+        if (pointer.kind !== DISPATCHED_GUARD) continue;
+        const guard = listedAs(pointer);
+        if (!guard) throw new Error(`Missing guard for ${pointer.entry}`);
+        const check = checksOf(behavior.name)?.find(
+          ({ label }) => label === `${pointer.kind} ${pointer.entry}`
+        );
+        expect(check?.codex).toBe(active.has(stem(guard.file)) ? "listed" : "not listed");
+      }
+    }
+  });
+
+  test("a copied guard is still not listed when its Codex dispatcher entry is absent", () => {
+    const withoutDispatcher = {
+      ...repo,
+      read(path: string) {
+        const content = repo.read(path);
+        return path === CODEX_HOOK_LIST
+          ? (content?.replaceAll("dispatch-pretooluse.ts", "absent.ts") ?? null)
+          : content;
+      },
+    };
+    const checks = behaviors.flatMap((behavior) =>
+      resolveBehavior(behavior, withoutDispatcher).checks.filter(({ label }) =>
+        label.startsWith("dispatched-guard ")
+      )
+    );
+    expect(checks).toHaveLength(2);
+    for (const check of checks) {
+      expect(check).toMatchObject({ claude: "registered", codex: "not listed" });
+    }
   });
 
   test("status finds the pre-commit step registered in the pipeline, and prints it so", () => {

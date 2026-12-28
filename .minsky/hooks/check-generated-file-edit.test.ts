@@ -825,6 +825,11 @@ describe("a generated file that only the session's workspace has", () => {
     ["session_search_replace", { search: "x", replace: "y" }],
     ["session_edit_file", { instructions: "x", content: "x" }],
     ["session_edit-file", { instruction: "x", patternFile: "/tmp/x" }],
+    ["session_edit_file_2b4508df1450", { instructions: "x", content: "x" }],
+    ["session_edit_file_c311f1617ebc", { instructions: "x", content: "x" }],
+    ["session_rename_file", { newName: "renamed.md" }],
+    ["session_move_file", { sourcePath: "only-here.md", targetPath: "renamed.md" }],
+    ["session_move_file", { sourcePath: "source.md", targetPath: "only-here.md" }],
   ];
 
   for (const [tool, rest] of edits) {

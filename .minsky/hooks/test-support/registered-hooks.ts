@@ -115,16 +115,18 @@ async function runHook(
   hook: string,
   input: unknown,
   scratch: string,
-  preloads: string[]
+  preloads: string[],
+  client: "claude" | "codex" = "claude"
 ): Promise<HookRun> {
   const flags = preloads.flatMap((path) => ["--preload", path]);
-  const child = Bun.spawn(["bun", ...flags, join(HOOKS_DIR, hook)], {
+  const dir = client === "codex" ? join(HOOKS_DIR, "..", "..", ".codex", "hooks") : HOOKS_DIR;
+  const child = Bun.spawn(["bun", ...flags, join(dir, hook)], {
     cwd: scratch,
     env: {
       PATH: process.env.PATH,
       HOME: scratch,
       MINSKY_STATE_DIR: join(scratch, "state"),
-      CLAUDE_PROJECT_DIR: scratch,
+      ...(client === "claude" ? { CLAUDE_PROJECT_DIR: scratch } : {}),
     },
     stdin: new Blob([JSON.stringify(input)]),
     stdout: "pipe",
@@ -186,4 +188,27 @@ export async function answersOf(
   if (run.exitCode !== 0) throw new Error(`${hook} could not be started: ${run.stderr}`);
   const runs: HookRun[] = JSON.parse(run.stdout);
   return runs.map((one) => readAnswer(hook, one));
+}
+
+/** Run the compiled script with the fields and null transcript from Codex capture r9.
+ * The tool and arguments are fixtures, not a claim of matching on the installed client.
+ */
+export async function answerOfCodex(
+  hook: string,
+  call: MadeUpCall,
+  scratch: string
+): Promise<HookAnswer> {
+  const input = {
+    session_id: "example-conversation",
+    turn_id: "example-turn",
+    transcript_path: null,
+    permission_mode: "default",
+    cwd: call.cwd ?? scratch,
+    hook_event_name: "PreToolUse",
+    tool_name: call.toolName,
+    tool_input: call.input,
+    tool_use_id: "example-tool-use",
+    ...(call.agentId ? { agent_id: call.agentId, agent_type: "default" } : {}),
+  };
+  return readAnswer(hook, await runHook(hook, input, scratch, [], "codex"));
 }

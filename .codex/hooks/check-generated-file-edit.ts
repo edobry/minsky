@@ -49,7 +49,7 @@ import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import { readInput, writeOutput, readHostCap, deriveBudgets, DEFAULT_HOST_CAP_SEC } from "./types";
 import type { ToolHookInput } from "./types";
 import { recordFireLogEntry, classifyOverride } from "./fire-log";
-import { extractEditedFilePaths } from "./edited-file-paths";
+import { extractEditedFilePaths, workspaceEditToolName } from "./edited-file-paths";
 
 /** This guard's legacy override env var — registered in HOOK_ONLY_ENV_VARS (mirrored here via known-override-env-vars.ts), so classifyOverride() resolves it as authorized_exception. */
 const OVERRIDE_ENV_VAR = "MINSKY_FORCE_EDIT_GENERATED";
@@ -129,7 +129,7 @@ export function extractTargetPath(
 ): string | null {
   const claudeTools = new Set(["Edit", "Write"]);
 
-  if (SESSION_EDIT_TOOLS.has(toolName)) {
+  if (SESSION_EDIT_TOOLS.has(workspaceEditToolName(toolName))) {
     const rawPath = toolInput["path"];
     if (typeof rawPath !== "string" || rawPath.trim() === "") return null;
     const trimmed = rawPath.trim();
@@ -562,7 +562,7 @@ async function main(): Promise<void> {
   };
 
   // Only act on the guarded tools
-  if (!GUARDED_TOOLS.has(input.tool_name)) {
+  if (!GUARDED_TOOLS.has(workspaceEditToolName(input.tool_name))) {
     return recordAndExit("allow");
   }
 
