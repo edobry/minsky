@@ -197,6 +197,7 @@ class Measurement:
     # An ordinary Parent accepts only exact parent.Observed values.
     observed: parent.Observed
     proof: dict
+    acknowledge: object = None
 
 
 class MonitoredObserver(obs.Observer):
@@ -289,14 +290,16 @@ class MonitoredObserver(obs.Observer):
         obs.remaining(min(limit, expires))
         if recovery:
             self._used.add(self._proof["clearance"]["receipt"])
+        acknowledge = None
         if self._validated is not None:
-            # Prepare the acknowledgement only after both readings and any
-            # independent reviews passed. The commit only updates local state.
             commit = self._validated(phase, deepcopy(self._proof))
             require(callable(commit))
-            obs.remaining(min(limit, expires))
-            require(commit() is True)
-        return Measurement(result, self._proof)
+
+            def acknowledge():
+                obs.remaining(min(limit, expires))
+                require(commit() is True)
+
+        return Measurement(result, self._proof, acknowledge)
 
 
 class MonitoredParent(parent.Parent):
@@ -313,7 +316,7 @@ class MonitoredParent(parent.Parent):
     def _check_observation(self, req, sample):
         if type(sample) is not Measurement:
             return None
-        self._proof = sample.proof
+        self._proof, self._acknowledge = sample.proof, sample.acknowledge
         return super()._check_observation(req, sample.observed)
 
     def _same_paging(self, paging):
@@ -321,8 +324,15 @@ class MonitoredParent(parent.Parent):
         return paging == (self._paging[0], self._proof["pageouts"])
 
     def answer(self, challenge):
-        self._proof = None
+        self._proof = self._acknowledge = None
         reply = super().answer(challenge)
+        # Parent checks cancellation, assets, admissibility and deadline after
+        # observing. A denied pair must stay unresolved through later recovery.
+        if reply["decision"] == "allow" and self._acknowledge is not None:
+            try:
+                self._acknowledge()
+            except Exception:
+                self._stop("invalid")
         return reply | {"monitor": self._proof}
 
 

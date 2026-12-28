@@ -149,6 +149,9 @@ class BenchCase(unittest.TestCase):
 
 
 class ProtectionFailure(BenchCase):
+    # Only this case runs real pytest. Without it, a missing report would
+    # measure an import failure instead of capture. Keep the other cases public.
+    @needs_pytest
     def test_passing_submission_cannot_hide_a_marker_in_pytest_capture(self):
         # Keep captured output off the terminal, including for successful tests.
         self.bench.descriptor['commandsForReview'] = [

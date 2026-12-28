@@ -43,7 +43,7 @@ class Inputs:
     def reader(self):
         return PhaseReader(self.fixture.owner, self.fixture.grant, **self.source)
 
-    def observed(self, *, delayed=None):
+    def monitored(self, *, delayed=None):
         # MonitoredObserver brackets each injected sample on this same clock.
         self.source["clock_ns"] = lambda: max(self.ns, monotonic_ns())
         self.source["monitor"] = lambda p, d: self.row["monitor"] | {"at_ns": monotonic_ns()}
@@ -64,30 +64,81 @@ class Inputs:
         observer = mode.MonitoredObserver(f.owner, f.grant, **f.identity, **ports,
                                           claim=f.claim, recover=f.recover,
                                           verify_pageouts=f.verify_pageouts)
-        observer("preflight", monotonic_ns(), self.deadline)
         return reader, observer
 
+    def challenge(self, phase, sequence, *, asset=None):
+        f = self.fixture
+        fields = {k: getattr(f.run, k) for k in ("owner", "run", "task", "commit", "tree", "pins")}
+        return dict(fields, mode=mode.MODE, ticket=mode.ticket(f.grant), phase=phase,
+                    sequence=sequence, nonce=format(sequence, "032x"), requested_ns=monotonic_ns(),
+                    asset=asset, overlap=f.run.overlap if phase in wire.ASSET_PHASES else 0)
+
     def started(self):
-        reader, _ = self.observed()
+        reader, observer = self.monitored()
+        reply = mode.MonitoredParent(observer).answer(self.challenge("preflight", 1))
+        if reply["decision"] != "allow":
+            raise AssertionError("the initial observation was refused")
         self.exit = replace(self.exit, at_ns=monotonic_ns())
         self.calls.clear()
         return reader
 
 
 class TestPhaseReader(unittest.TestCase):
+    def test_parent_asset_refusal_survives_later_accepted_handback(self):
+        # mt#6056: the observed plan is valid but the load challenge names another asset.
+        i = Inputs()
+        reader, observer = i.monitored()
+        parent = mode.MonitoredParent(observer)
+        asset = i.fixture.fields["asset"]
+        self.assertEqual(parent.answer(i.challenge("preflight", 1))["decision"], "allow")
+        self.assertEqual(parent.answer(i.challenge("capacity", 2))["decision"], "allow")
+        refused = parent.answer(i.challenge("load", 3, asset="0" * 64))
+        self.assertIsNotNone(refused["monitor"])
+        self.assertEqual(refused["decision"], "denied")
+        returned = parent.answer(i.challenge("handback", 4, asset=asset))
+        self.assertEqual(returned["decision"], "allow")
+        self.assertEqual(parent.stopped, "denied")
+        i.exit = replace(i.exit, at_ns=monotonic_ns())
+        with self.assertRaises(ValueError):
+            reader.post_exit(i.deadline)
+
+    def test_observation_alone_does_not_accept_a_phase(self):
+        i = Inputs()
+        reader, observer = i.monitored()
+        observer("preflight", monotonic_ns(), i.deadline)
+        i.exit = replace(i.exit, at_ns=monotonic_ns())
+        with self.assertRaises(ValueError):
+            reader.post_exit(i.deadline)
+
+    def test_cancellation_after_both_readings_keeps_the_pair_pending(self):
+        i = Inputs()
+        reader, observer = i.monitored()
+        parent = mode.MonitoredParent(observer, cancelled=lambda: len(i.calls) == 2)
+        reply = parent.answer(i.challenge("preflight", 1))
+        self.assertEqual(reply["decision"], "cancelled")
+        self.assertIsNotNone(reply["monitor"])
+        self.assertEqual(len(i.calls), 2)
+        i.exit = replace(i.exit, at_ns=monotonic_ns())
+        with self.assertRaises(ValueError):
+            reader.post_exit(i.deadline)
+
     def test_refused_interval_cannot_become_the_post_exit_baseline(self):
         # mt#6056: a refused second challenge used to seed all three return reads.
         for fault in ("unreviewed_pageouts", "discontinuity"):
             with self.subTest(fault=fault):
                 i = Inputs()
-                reader, observer = i.observed()
+                reader, observer = i.monitored()
+                parent = mode.MonitoredParent(observer)
+                request = i.challenge("preflight", 1)
+                self.assertEqual(parent.answer(request)["decision"], "allow")
                 if fault == "unreviewed_pageouts":
                     i.fixture.paging = (1, 11, 13)
                 else:
                     i.mutate = lambda row: row["monitor"].update(continuous=False)
                 with self.assertRaises(ValueError):
                     observer("capacity", monotonic_ns(), i.deadline)
-                self.assertEqual(i.calls, [("preflight", i.deadline)] * 2 + [("capacity", i.deadline)] * 2)
+                end = request["requested_ns"] + wire.WINDOW_NS
+                self.assertEqual(i.calls, [("preflight", end)] * 2 + [("capacity", i.deadline)] * 2)
                 i.mutate = lambda row: None
                 i.exit = replace(i.exit, at_ns=monotonic_ns())
                 with self.assertRaises(ValueError):
@@ -120,11 +171,14 @@ class TestPhaseReader(unittest.TestCase):
 
     def test_late_commit_cannot_erase_a_gap_after_successful_recovery(self):
         i = Inputs()
-        delayed = {"phase": "capacity"}
-        reader, observer = i.observed(delayed=delayed)
-        with self.assertRaisesRegex(ValueError, "expired before commit"):
-            observer("capacity", monotonic_ns(), i.deadline)
-        observer("handback", monotonic_ns(), i.deadline)
+        delayed = {"phase": "load"}
+        reader, observer = i.monitored(delayed=delayed)
+        parent = mode.MonitoredParent(observer)
+        asset = i.fixture.fields["asset"]
+        self.assertEqual(parent.answer(i.challenge("preflight", 1))["decision"], "allow")
+        self.assertEqual(parent.answer(i.challenge("capacity", 2))["decision"], "allow")
+        self.assertEqual(parent.answer(i.challenge("load", 3, asset=asset))["decision"], "denied")
+        self.assertEqual(parent.answer(i.challenge("handback", 4, asset=asset))["decision"], "allow")
         with self.assertRaises(ValueError):
             delayed["commit"]()
         i.exit = replace(i.exit, at_ns=monotonic_ns())
