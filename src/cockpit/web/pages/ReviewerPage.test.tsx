@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useNavigate } from "react-router-dom";
+import { usePeek, restorePeekOpenerFocus } from "../lib/peek";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ProjectProvider, useProject } from "../lib/project-context";
 import { MINSKY_PROJECT, projectsStubResponse, TEST_PROJECTS } from "../lib/test-support/projects";
@@ -18,6 +19,15 @@ afterEach(() => {
   cleanup();
   stopFakeClock();
 });
+
+function PeekRoute() {
+  const { panes } = usePeek();
+  const navigate = useNavigate();
+  const open = panes[0];
+  return open ? (
+    <button onClick={() => navigate(-1)}>{`Back from ${open.type} ${open.id}`}</button>
+  ) : null;
+}
 
 function SelectProject() {
   const { setSelectedSlug } = useProject();
@@ -37,6 +47,7 @@ async function showReviewer(
     cached?: unknown;
     nowMs?: () => number;
     switchProject?: boolean;
+    watchPeek?: boolean;
     history?: HistoryRequest;
   } = {}
 ) {
@@ -79,11 +90,16 @@ async function showReviewer(
         <MemoryRouter>
           <ProjectProvider>
             {options.switchProject && <SelectProject />}
-            <ReviewerPage
-              request={request}
-              nowMs={options.nowMs ?? (() => Date.parse(at))}
-              historyRequest={options.history ?? (async () => new Response(null, { status: 404 }))}
-            />
+            {options.watchPeek && <PeekRoute />}
+            <main>
+              <ReviewerPage
+                request={request}
+                nowMs={options.nowMs ?? (() => Date.parse(at))}
+                historyRequest={
+                  options.history ?? (async () => new Response(null, { status: 404 }))
+                }
+              />
+            </main>
           </ProjectProvider>
         </MemoryRouter>
       </QueryClientProvider>
@@ -194,6 +210,138 @@ const row = {
 };
 const snapshot = { at, unavailable: [], rows: [row] };
 
+test("queue state counts open the matching PRs without rereading the queue or loading CI", async () => {
+  const requests: string[] = [];
+  const rows = Array.from({ length: 7 }, (_, i) => ({
+    ...row,
+    pr: i + 1,
+    changesetId: `team/project#${i + 1}`,
+    title: `Proposal ${i + 1}`,
+    ...(i === 6 ? { state: "running", verdict: null, elapsedMs: 60_000, passes: null } : {}),
+  }));
+  await showReviewer(null, [], (url) => {
+    requests.push(url);
+    return Response.json({ ...snapshot, rows });
+  });
+  const running = await screen.findByRole("button", { name: "Running 1" });
+  expect(screen.getByRole("button", { name: "Changes requested 6" })).toBeDefined();
+  expect(screen.queryByRole("link", { name: /Proposal 7/ })).toBeNull();
+  fireEvent.click(running);
+  expect(running.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("link", { name: /Proposal 7/ }).getAttribute("href")).toBe(
+    "/changeset/team%2Fproject%237"
+  );
+  expect(screen.queryByRole("link", { name: /Proposal 1/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Longest without activity/ }));
+  expect(document.activeElement).toBe(screen.getByRole("link", { name: /Proposal 1/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Show all 7/ }));
+  expect(screen.getAllByRole("button", { name: /Details for/ })).toHaveLength(7);
+  expect(requests).toEqual(["/api/reviewer/queue"]);
+});
+
+test("distinguish the current commit from an earlier review and report only observed locations", async () => {
+  const older = {
+    ...row,
+    pr: 8,
+    changesetId: "team/project#8",
+    state: "stale",
+    reason: "Review covers another commit",
+    reviewed: "e".repeat(40),
+    verdict: null,
+    findings: null,
+    passes: null,
+  };
+  await showReviewer(null, [], (url) =>
+    Response.json(
+      url.includes("repository=")
+        ? { at, sha, threads: [], ci: null }
+        : { ...snapshot, rows: [{ ...row, moreFindings: true }, older] }
+    )
+  );
+  const first = await screen.findByRole("button", { name: "Details for team/project#7" });
+  expect(first.closest("li")?.textContent).toContain("1+ findings");
+  const second = screen.getByRole("button", { name: "Details for team/project#8" });
+  expect(second.closest("li")?.textContent).not.toMatch(/findings/i);
+  fireEvent.click(first);
+  expect(screen.getByText("Reviewed latest commit")).toBeDefined();
+  fireEvent.click(second);
+  const prior = screen.getByRole("region", { name: "Details for team/project#8" });
+  expect(prior.textContent).toContain("Reviewed a different commit");
+  expect(prior.textContent).toContain(older.reviewed);
+  expect(prior.textContent).toContain(sha);
+  expect(prior.textContent).not.toContain("Approved");
+});
+
+test("a later active review and an old approval never count as current approvals", async () => {
+  const old = { ...row, state: "stale", verdict: null, reviewed: "e".repeat(40), passes: null };
+  const active = {
+    ...row,
+    pr: 9,
+    changesetId: "team/project#9",
+    state: "running",
+    verdict: "approved",
+  };
+  await showReviewer(null, [], () => Response.json({ ...snapshot, rows: [old, active] }));
+  await screen.findByRole("button", { name: "Stale 1" });
+  expect(screen.queryByRole("button", { name: /Approved/ })).toBeNull();
+  expect(screen.getByText("Standing review · Approved")).toBeDefined();
+  expect(screen.getByText(/openai.*example.*verification/)).toBeDefined();
+});
+
+test("keyboard users can dismiss expanded evidence immediately from its toggle", async () => {
+  await showReviewer(null, [], (url) =>
+    Response.json(url.includes("repository=") ? { at, sha, threads: [], ci: null } : snapshot)
+  );
+  const opener = await screen.findByRole("button", { name: "Details for team/project#7" });
+  const user = userEvent.setup({ document, advanceTimers: passTime });
+  opener.focus();
+  await user.keyboard("{Enter}");
+  expect(opener.getAttribute("aria-expanded")).toBe("true");
+  await user.keyboard("{Escape}");
+  expect(opener.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(opener);
+});
+
+test("finding evidence describes observed signals, and Escape returns to the PR details control", async () => {
+  const findings = [
+    null,
+    "bypassed",
+    "unknown",
+    "future",
+    "dismissed-as-FP",
+    "fixed-by-code-change",
+    "resolved-without-code-change",
+  ].map((disposition, i) => ({
+    ...row.findings[0],
+    file: `src/file${i}.ts`,
+    disposition,
+  }));
+  await showReviewer(null, [], (url) =>
+    Response.json(
+      url.includes("repository=")
+        ? { at, sha, threads: null, ci: null }
+        : { ...snapshot, rows: [{ ...row, findings }] }
+    )
+  );
+  const opener = await screen.findByRole("button", { name: "Details for team/project#7" });
+  fireEvent.click(opener);
+  await screen.findByText("CI unavailable");
+  const panel = screen.getByRole("region", { name: "Details for team/project#7" });
+  expect(panel.textContent).toContain("Unevaluated");
+  expect(panel.textContent).toContain("Downgraded by Reviewer");
+  expect(panel.textContent).toContain("Dismissed · unverified");
+  expect(panel.textContent).toContain("Cited file changed");
+  expect(panel.textContent).toContain("No change recorded for cited file");
+  expect(panel.textContent).toContain("finding and approving commits");
+  expect(panel.textContent).not.toMatch(/fixed-by|future|false positive/i);
+  for (const name of ["src/file2.ts", "src/file3.ts"]) {
+    expect(screen.getByText(new RegExp(name)).closest("li")?.textContent).toContain("Unknown");
+  }
+  fireEvent.keyDown(panel, { key: "Escape" });
+  expect(opener.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(opener);
+});
+
 test("jump to trends and history and change periods without refreshing or collapsing the queue", async () => {
   const queue: string[] = [];
   const periods: (string | number | undefined)[] = [];
@@ -235,6 +383,20 @@ test("jump to trends and history and change periods without refreshing or collap
   expect(expand.getAttribute("aria-expanded")).toBe("true");
 });
 
+test("section jumps respect the heading inset inside the scrolling content pane", async () => {
+  await showReviewer(null, [], () => Response.json(snapshot));
+  const jump = await screen.findByRole("button", { name: "History" });
+  const history = screen.getByRole("heading", { name: "History" });
+  const pane = screen.getByRole("main");
+  // Both rectangles start at 0 in the component DOM. Leave the inset
+  // above the heading even when it is already at the top of the pane.
+  pane.scrollTop = 120;
+  history.style.scrollMarginTop = "16px";
+  fireEvent.click(jump);
+  expect(document.activeElement).toBe(history);
+  expect(pane.scrollTop).toBe(104);
+});
+
 test("a late queue response leaves focus where the reader moved after a jump", async () => {
   const pending = Promise.withResolvers<Response>();
   await showReviewer(null, [], () => pending.promise);
@@ -247,6 +409,25 @@ test("a late queue response leaves focus where the reader moved after a jump", a
   pending.resolve(Response.json(snapshot));
   await screen.findByRole("link", { name: /Keep queue evidence scoped/ });
   expect(document.activeElement).toBe(retry);
+});
+
+test("a queue filter reveals the shared reason only for the selected status", async () => {
+  const rows = ["unknown", "unknown", "failed", "failed"].map((state, i) => ({
+    ...row,
+    pr: 7 + i,
+    changesetId: "team/project#" + (7 + i),
+    state,
+    reason: state === "failed" ? "Review submission failed" : "Review activity unavailable",
+    verdict: null,
+  }));
+  await showReviewer(null, [], () => Response.json({ ...snapshot, rows }));
+  fireEvent.click(await screen.findByRole("button", { name: "Unknown 2" }));
+  const reason = screen.getByText("2 PRs · Review activity unavailable");
+  expect(reason.closest("details")?.open).toBe(true);
+  expect(screen.queryByText(/Review submission failed/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Failed 2" }));
+  expect(screen.getByText("2 PRs · Review submission failed").closest("details")?.open).toBe(true);
+  expect(screen.queryByText(/Review activity unavailable/)).toBeNull();
 });
 
 test("groups common failures, shows individual retry counts and links a confirmed notice", async () => {
@@ -693,4 +874,36 @@ test("head change closes old detail and makes no automatic follow-up detail requ
   await screen.findByText("Stale");
   expect(screen.queryByText("CI unavailable")).toBeNull();
   expect(requests).toBe(1);
+});
+
+test("a scoped review stays in place when opening its exact change and going back", async () => {
+  const requests: string[] = [];
+  await showReviewer(
+    null,
+    [],
+    (url) => {
+      requests.push(url);
+      return Response.json(snapshot);
+    },
+    { switchProject: true, watchPeek: true }
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Select project" }));
+  await screen.findByText("Changes requested");
+  expect(screen.getByLabelText("Queue and history scope").textContent).toContain(
+    MINSKY_PROJECT.displayName ?? MINSKY_PROJECT.slug
+  );
+  expect(screen.getByText("Service · all projects")).toBeDefined();
+  const link = screen.getByRole("link", { name: /Keep queue evidence scoped/ });
+  const calls = [...requests];
+  fireEvent.click(link);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Back from changeset team/project#7" })
+  );
+  expect(screen.queryByRole("button", { name: /Back from changeset/ })).toBeNull();
+  expect(restorePeekOpenerFocus()).toBe(true);
+  expect(document.activeElement).toBe(link);
+  expect(requests).toEqual(calls);
+  fireEvent.click(screen.getByRole("button", { name: "Open PRs" }));
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Open pull requests" }));
+  fireEvent.click(screen.getByRole("button", { name: "All projects" }));
 });

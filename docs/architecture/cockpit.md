@@ -150,7 +150,7 @@ not.
 | `/proposals`               | Proposals           | EngProd toil-miner curation gate: filed `engprod-proposal` tasks grouped by mining run, with evidence + Accept (tag swap to `engprod-accepted`) / Reject (CLOSED) — task row + ledger verdict, atomically — see `src/cockpit/routes/engprod-proposals.ts`)                                                                  |
 | `/activity`                | Activity            | Event stream                                                                                                                                                                                                                                                                                                                |
 | `/services`                | Services            | Shows all five service cards even when healthy, regardless of the project filter. The Home status line links to these cards except for Reviewer. The reviewer card links to `/reviewer`.                                                                                                                                    |
-| `/reviewer`                | Reviewer            | Home and Services link here. The service summary covers all projects. The selected project’s queue includes open and draft PRs with or without workspaces. Expand a row to compare current and reviewed commits and inspect findings, checks and threads. Jump to Trends or History below.                                  |
+| `/reviewer`                | Reviewer            | Open Reviewer from Browse in the sidebar or phone drawer, Home or Services. The service summary covers all projects. The queue and history follow the selected project. Use the status counts to filter open and draft PRs, then expand a row to compare commits, findings and checks.                                      |
 | `/conductor`               | Conductor           | The page reads Claude and Codex usage from the host every 30 seconds while visible and on return. Balances show their observation age. Planning uses only current readings. Explicit imports override one provider in the current tab. See [Conductor](../conductor-capacity.md) for source and freshness details.          |
 | `/embeddings`              | Embeddings          | Provider health + index coverage                                                                                                                                                                                                                                                                                            |
 | `/memories`                | Memories            | Memory subsystem — browse, search, detail, health, plus curation worklists and a growth panel. Two page VIEWS swap the table out entirely: `?mem_view=families` and `?mem_view=duplicates`. Filter state lives in `mem_f_*` URL params so a view is shareable                                                               |
@@ -216,7 +216,16 @@ The queue spends at most the first half of that window waiting for optional pass
 If the base read finishes later, it skips the lookup. If the lookup stalls, the response
 keeps the base rows and marks pass evidence unavailable. The list slot stays occupied
 until the outstanding read settles.
-The oldest-work control scrolls to the PR and places keyboard focus on its link.
+The first five matching PRs appear in queue order. The status counts cover the full
+snapshot, including PRs behind **Show all**. **Longest without activity** clears the
+filter and focuses the PR link. Opening a title brings up the changeset alongside the
+queue. Back returns focus to that link. Escape closes expanded evidence and returns
+focus to its control.
+
+Finding labels describe observed events. A file comparison checks the exact path
+between the finding and approving commits. A rename or a revert can hide a change.
+**Downgraded by Reviewer** means the bot reduced the severity in the same review.
+These observations cannot establish a fix or a false positive.
 
 To load details, supply `repository=owner/repo`, `pr` and the full `sha` together. The route
 checks the open head and returns 409 if the PR closed or the commit changed. If that
@@ -231,8 +240,10 @@ details triggers these reads. List refreshes leave the details alone.
 ## Reviewer history API
 
 On `/reviewer`, choose 24h, 7d or 30d in **Trends** to change the period for both sections.
-The current queue stays open. **Search** sends History filters to the server across the selected
-project and period. Trends keeps the full period totals. Open a record for its source, full commit
+The current queue stays open. **Latest record** opens the first record on the unfiltered
+first page. **Model filters** exposes timing labels and, when available, observed provider,
+model and lens. **Search** applies the fields to the selected project and period.
+Trends keeps the full period totals. Open a record for its source, full commit
 and link to the PR in that repository. Only a timing record uniquely matched to a post outside
 the period shows that post’s verdict in the inspector. It does not count toward posted totals.
 Unmatched or ambiguous timings show an unknown outcome. Skips are labeled separately.
