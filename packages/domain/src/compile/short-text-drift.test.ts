@@ -13,6 +13,8 @@ import { classifyRuleType, RuleType } from "../rules/rule-classifier";
 import { assembleShortText, SHORT_TEXT_MAX_BYTES, SHORT_TEXT_SOURCE } from "./short-text";
 import { findShortTextDrift, hashRuleBody, SHORT_TEXT_COMPARED } from "./short-text-drift";
 import { parseShortTextScopes, SHORT_TEXT_SCOPES } from "./short-text-scopes";
+import { makeAgentsMdTarget } from "./targets/agents-md";
+import { makeClaudeMdTarget } from "./targets/claude-md";
 import { loadAdaptedRules } from "./targets/rule-loader";
 import type { MinskyCompileFsDeps } from "./types";
 
@@ -55,6 +57,64 @@ describe("findShortTextDrift", () => {
 
     expect(problem).toContain('"gone" is listed');
     expect(problem).toContain("short, hand-written version of the always-loaded rules");
+  });
+});
+
+describe("Mac Postgres guidance for throwaway benchmarks", () => {
+  function expectServerPolicy(guide: string): void {
+    // A warning elsewhere about pruning Docker says nothing about choosing a server.
+    const part = guide.split(/\n\s*\n|\n- /).find((p) => p.includes("Mac Postgres servers"));
+    const policy = part?.replace(/\s+/g, " ") ?? "";
+
+    expect(policy).toContain("Run Mac Postgres servers only in Docker");
+    expect(policy).toContain("private sockets");
+    expect(policy).toContain("benchmarks");
+    expect(policy).toContain("rehearsals");
+    expect(policy).toContain("tests");
+    expect(policy).toContain("scripts/lib/throwaway-postgres.ts");
+    expect(policy).toContain("If Docker fails, stop");
+    expect(policy).toContain("Native `psql` and `pg_dump` clients are fine");
+  }
+
+  test.each(["codex", "claude"] as const)("reaches %s in short mode", (platform) => {
+    expectServerPolicy(assembleShortText(SOURCE, platform));
+  });
+
+  test.each(["AGENTS.md", "CLAUDE.md"])("reaches %s without a file or memory match", (path) => {
+    expectServerPolicy(read(path));
+  });
+
+  for (const { platform, make } of [
+    { platform: "codex", make: makeAgentsMdTarget },
+    { platform: "claude", make: makeClaudeMdTarget },
+  ] as const) {
+    test(`the ${platform} target selects its full short guide when enabled`, async () => {
+      // Force short mode for both clients regardless of the workspace's current selection.
+      const target = make(undefined, undefined, async () => true);
+      const result = await target.compile(
+        { dryRun: true },
+        REPO_ROOT,
+        realFs as MinskyCompileFsDeps
+      );
+      const guide = result.content ?? "";
+
+      expect(guide).toBe(assembleShortText(SOURCE, platform));
+      expectServerPolicy(guide);
+      // A preview of 136 changes for 15 approved still needs a new decision.
+      expect(guide).toContain(
+        "changes kind or is ~2× the approved size or more, stop and reconfirm with both counts"
+      );
+    });
+  }
+
+  test("ships in the project’s always-loaded database defaults", async () => {
+    const rules = await loadAdaptedRules(REPO_ROOT, realFs as MinskyCompileFsDeps);
+    // The generic safety rule also ships to other projects. This choice belongs to this repo.
+    const defaults = rules.find((rule) => rule.id === "decision-defaults");
+    if (!defaults) throw new Error("Missing decision defaults");
+
+    expect(classifyRuleType(defaults)).toBe(RuleType.ALWAYS_APPLY);
+    expectServerPolicy(defaults.content);
   });
 });
 

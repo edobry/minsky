@@ -549,3 +549,132 @@ test("a still-binding Claude exhaustion with a later positive counter never offe
   expect(details.textContent).toContain("Fable weekly (raw cap)");
   expect(screen.queryAllByText(/Fable shares Claude’s limits/)).toHaveLength(0);
 });
+
+// The two limits describe the same work. A row contributes only up to the first
+// exhaustion or renewal, and a second group cannot borrow the first one's history.
+const hour = 3600000;
+const at = (h: number) => NOW + h * hour;
+const quota = (fraction: number, end: number) => ({
+  remainingFraction: fraction,
+  resetsAt: new Date(at(end)).toISOString(),
+});
+const geminiWeek = {
+  durationMinutes: 10080,
+  resetAt: at(80),
+  remainingFraction: 0.25,
+  kind: "runs-out",
+  runsOutAt: at(5),
+  from: at(-1),
+  pointsPerHour: 5,
+};
+const geminiShort = {
+  durationMinutes: 300,
+  resetAt: at(3),
+  remainingFraction: 0.2,
+  kind: "runs-out",
+  runsOutAt: at(1),
+  from: at(-1),
+  pointsPerHour: 20,
+};
+const measured = { observedAt: NOW, models: "Gemini" as const, windows: [geminiShort, geminiWeek] };
+function groupReply(timing: unknown) {
+  return {
+    observedAt: NOW,
+    groups: [
+      {
+        models: "Gemini" as const,
+        weekly: quota(0.25, 80),
+        fiveHour: quota(0.2, 3),
+        availability: "headroom" as const,
+        expired: [],
+        timing,
+      },
+      {
+        models: "Claude and GPT" as const,
+        weekly: quota(0.16, 45),
+        fiveHour: quota(0.4, 4),
+        availability: "headroom" as const,
+        expired: [],
+        timing: {
+          observedAt: NOW,
+          models: "Claude and GPT",
+          windows: [
+            {
+              ...geminiWeek,
+              remainingFraction: 0.16,
+              resetAt: at(45),
+              pointsPerHour: 8,
+              runsOutAt: at(2),
+            },
+            {
+              ...geminiShort,
+              remainingFraction: 0.4,
+              resetAt: at(4),
+              pointsPerHour: 5,
+              kind: "on-pace",
+              runsOutAt: null,
+            },
+          ],
+        },
+      },
+    ],
+  };
+}
+const capacity = () => within(screen.getByRole("figure", { name: "Capacity across providers" }));
+function groupsPage(timing: unknown) {
+  const client = createTestQueryClient();
+  const view = (clock: number) => (
+    <QueryClientProvider client={client}>
+      <ConductorAllowance
+        snapshots={[]}
+        nowMs={clock}
+        claudeLoading={false}
+        codexLoading={false}
+        load={async () => groupReply(timing)}
+      />
+    </QueryClientProvider>
+  );
+  const { rerender, unmount } = render(view(NOW));
+  return { unmount, later: () => rerender(view(at(2))) };
+}
+
+test("Antigravity contributes its two independent pace intervals until the earlier limit", async () => {
+  const { later } = groupsPage(measured);
+  await capacity().findByText("1h together");
+  expect(capacity().getByText("Gemini runs out first")).toBeDefined();
+  const gemini = capacity().getByRole("row", { name: /Gemini/ });
+  expect(gemini.textContent).toContain("5h limit runs out");
+  expect(gemini.textContent).toContain("20 pts/h");
+  expect(capacity().getByRole("row", { name: /Other models/ }).textContent).toContain(
+    "Week runs out"
+  );
+  later();
+  expect(capacity().queryByText("1h together")).toBeNull();
+  expect(gemini.textContent).not.toContain("20 pts/h");
+});
+test("bad or missing group evidence keeps the balance and the other group's duration", async () => {
+  for (const bad of [
+    undefined,
+    { ...measured, models: "Claude and GPT" },
+    { ...measured, observedAt: NOW - 5000 },
+    { ...measured, windows: [geminiWeek] },
+    { ...measured, windows: [geminiWeek, geminiWeek] },
+    ...[
+      { kind: "unknown", reason: "no-use", pointsPerHour: null, from: null, runsOutAt: null },
+      { resetAt: at(2) },
+      { remainingFraction: 0.9 },
+      { from: at(-0.25) },
+      { from: at(-1.1) },
+      { runsOutAt: NOW },
+      { runsOutAt: at(4) },
+      { pointsPerHour: 0 },
+      { pointsPerHour: -1 },
+    ].map((patch) => ({ ...measured, windows: [geminiWeek, { ...geminiShort, ...patch }] })),
+  ]) {
+    const { unmount } = groupsPage(bad);
+    await capacity().findByRole("meter", { name: /Gemini · Weekly/ });
+    expect(capacity().getByText("2h on Other models")).toBeDefined();
+    expect(capacity().queryByText(/1h together/)).toBeNull();
+    unmount();
+  }
+});

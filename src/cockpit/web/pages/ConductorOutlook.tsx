@@ -1,3 +1,8 @@
+import { groupProjection } from "../lib/conductor-group-timing";
+import { addWindow, codexSeries, emptySeries } from "../lib/conductor-series";
+import { claudeSeries } from "../lib/conductor-budget-series";
+import type { PaceHistory } from "../lib/conductor-history";
+import { conditionalProjection } from "../lib/conductor-projection";
 import type { ReactNode } from "react";
 import type { ResetView } from "../lib/conductor-reset";
 import { CodexResetOutlook, resetImpact, upcomingReset } from "./CodexResetOutlook";
@@ -27,6 +32,7 @@ export type Pool = {
   eligible?: boolean;
   notice?: ReactNode;
   stamped?: boolean;
+  groupTiming?: unknown;
 };
 const claude = "Claude";
 
@@ -67,6 +73,7 @@ function matches(shared: RouteTiming["windows"], rows: PlanRow[]) {
 }
 export function ConductorOutlook({
   resetOutlook,
+  paceHistory,
   timings,
   pools,
   plan,
@@ -76,6 +83,7 @@ export function ConductorOutlook({
 }: {
   pools: Pool[];
   resetOutlook?: ResetView;
+  paceHistory?: PaceHistory;
   timings?: Timings;
   plan?: PlanReading | null;
   now: number;
@@ -161,7 +169,17 @@ export function ConductorOutlook({
     }
     return [{ route, state, timing }];
   });
-  const { primary, alternatives, lanes } = workOutlook(inputs, now);
+  const { primary, alternatives, lanes: ranked } = workOutlook(inputs, now);
+  const groups = new Map(
+    ranked.map((lane) => {
+      const service = services.find((s) => s.route === lane.route);
+      return [
+        lane.route,
+        service ? groupProjection(lane, service.shared, service.groupTiming, now) : undefined,
+      ] as const;
+    })
+  );
+  const lanes = ranked.map((l) => groups.get(l.route)?.lane ?? l);
   const claudeEmpty = lanes.some((lane) => lane.route === "claude" && lane.state === "empty");
   const roomOnClaude = !claudeEmpty && a?.room;
   const constrained = claudeEmpty
@@ -214,21 +232,53 @@ export function ConductorOutlook({
         " for compatible work."
       : null;
   const codex = lanes.find((lane) => lane.route === "codex");
+  const hasCodexBalance = services.some((s) => s.route === "codex" && s.shared.length > 0);
   const comparison = codex && resetOutlook ? resetImpact(resetOutlook, codex, now) : null;
   const entries = services.map((service) => {
     const { route } = service;
+    const lane = lanes.find((l) => l.route === route);
+    const group = groups.get(route);
+    const history = service.shared
+      .filter(
+        (row): row is PlanRow & { durationMinutes: number } =>
+          row.durationMinutes === WEEK || row.durationMinutes === FIVE_HOURS
+      )
+      .map((row) => {
+        const series =
+          route === "codex"
+            ? codexSeries(row, paceHistory, resetOutlook, now)
+            : route === "claude" && read
+              ? claudeSeries(row, read, now)
+              : (group?.history.find((s) => s.duration === row.durationMinutes) ??
+                emptySeries(row.durationMinutes));
+        if (lane) addWindow(series, row, lane, now);
+        return series;
+      });
     const claudeRefresh = route === "claude" ? refresh : null;
     const budgetUnknown = route === "claude" && roomOnClaude && !confirmed;
     const exhaustion = rebound.includes(service);
     const note = route === "claude" && !exhaustion ? fable : null;
     const impact = route === "codex" ? comparison : null;
-    const message =
-      impact ||
-      service.notice ||
+    const details =
+      group?.note ||
       note ||
-      exhaustion ||
-      budgetUnknown ||
-      (claudeRefresh && claudeRefresh.state !== "current") ? (
+      (claudeRefresh?.state === "waiting" &&
+        claudeRefresh.earliestAt != null &&
+        claudeRefresh.earliestAt > now) ? (
+        <>
+          {group?.note && <p>{group.note}</p>}
+          {note && <p>{pausedFable ? "The pause includes Fable" : note}.</p>}
+          {claudeRefresh?.state === "waiting" &&
+            claudeRefresh.earliestAt !== null &&
+            claudeRefresh.earliestAt > now && (
+              <p>Next check possible after {date.format(claudeRefresh.earliestAt)}.</p>
+            )}
+        </>
+      ) : null;
+    // Only a confirmed halt, access failure or other actionable issue warrants a warning.
+    // The visit guard can decline a single attempt even when scheduled checks are healthy.
+    const message =
+      impact || service.notice || exhaustion || budgetUnknown ? (
         <>
           {impact}
           {service.notice}
@@ -238,31 +288,27 @@ export function ConductorOutlook({
             </span>
           )}
           {budgetUnknown && <span className="block">Claude’s budget is unconfirmed.</span>}
-          {note && (
-            <span className="block">{pausedFable ? "The pause includes Fable" : note}.</span>
-          )}
-          {claudeRefresh?.state === "updating" && <span className="block">Updating Claude…</span>}
-          {claudeRefresh?.state === "waiting" && (
-            <span className="block">
-              Waiting for Claude
-              {claudeRefresh.earliestAt !== null && claudeRefresh.earliestAt > now
-                ? " · Next check possible after " + date.format(claudeRefresh.earliestAt)
-                : ""}
-            </span>
-          )}
-          {claudeRefresh?.state === "unavailable" && (
-            <span className="block">Claude refresh unavailable</span>
-          )}
         </>
       ) : null;
     return {
       route,
       rows: service.shared,
+      history,
       renewal: renewals[route],
+      projection:
+        route === "codex" && codex
+          ? conditionalProjection(resetOutlook, codex, service.shared, timings?.codex, now)
+          : undefined,
       announcement: route === "codex" ? upcomingReset(resetOutlook, now) : undefined,
       pending: service.pending,
       stamped: service.stamped,
       message,
+      reset:
+        route === "codex" && hasCodexBalance && resetOutlook
+          ? { view: resetOutlook, compared: !!comparison }
+          : undefined,
+      details,
+      checking: claudeRefresh?.state === "updating",
     };
   });
   return (
@@ -282,7 +328,7 @@ export function ConductorOutlook({
           </p>
         )}
         <WorkTimeline entries={entries} lanes={lanes} now={now} />
-        {resetOutlook && (
+        {!hasCodexBalance && resetOutlook && (
           <CodexResetOutlook view={resetOutlook} now={now} compared={!!comparison} />
         )}
       </section>

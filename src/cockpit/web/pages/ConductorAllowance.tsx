@@ -1,3 +1,4 @@
+import type { PaceHistory } from "../lib/conductor-history";
 import type { ResetView } from "../lib/conductor-reset";
 import { ConductorOutlook, type Timings } from "./ConductorOutlook";
 import type { PlanReading } from "../lib/conductor-plan";
@@ -21,7 +22,9 @@ import {
 } from "../lib/conductor-allowance";
 import { cn } from "../lib/utils";
 
-type Groups = Array<AntigravityPlan["groups"][number] & { expired: ("weekly" | "fiveHour")[] }>;
+type Groups = Array<
+  AntigravityPlan["groups"][number] & { expired: ("weekly" | "fiveHour")[]; timing?: unknown }
+>;
 type Reading = { observedAt: number; groups: Groups };
 export type GroupLoader = (signal: AbortSignal) => Promise<Reading>;
 
@@ -48,6 +51,7 @@ const quotaResponse = z.object({
         models: z.enum(["Gemini", "Claude and GPT"]),
         expired: z.array(z.enum(["weekly", "fiveHour"])),
         availability: z.enum(["headroom", "exhausted", "unknown"]),
+        timing: z.unknown().optional(),
         weekly: windowSchema,
         fiveHour: windowSchema,
       })
@@ -391,6 +395,7 @@ export function ConductorAllowance({
   claudeNotice,
   codexNotice,
   resetOutlook,
+  paceHistory,
   timings,
   plan,
   refresh,
@@ -398,6 +403,7 @@ export function ConductorAllowance({
 }: {
   snapshots: Snapshot[];
   resetOutlook?: ResetView;
+  paceHistory?: PaceHistory;
   timings?: Timings;
   plan?: PlanReading | null;
   refresh?: Refresh;
@@ -469,6 +475,12 @@ export function ConductorAllowance({
               priorGroups ? { ...r, expiresAt: 0 } : r
             )
           : [],
+      groupTiming:
+        !priorGroups &&
+        group &&
+        observed?.groups.filter((g) => g.models === group.models).length === 1
+          ? group.timing
+          : undefined,
       eligible:
         group?.availability === "headroom" &&
         !!group.weekly?.resetsAt &&
@@ -485,6 +497,7 @@ export function ConductorAllowance({
       pools={[...entries.map((pair) => pair.entry), ...groups]}
       plan={plan}
       resetOutlook={resetOutlook}
+      paceHistory={paceHistory}
       timings={timings}
       now={nowMs}
       refresh={refresh}
