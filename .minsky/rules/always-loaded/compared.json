@@ -2,7 +2,7 @@
   "build-and-test": "sha256:d834850d3260ae01643717b8847d7982aa3ba485cca0a3f6753953e76032a4a5",
   "bun_over_node": "sha256:2e5e11aec16b8fbdf0823f36e9f02abca24d2e48e9fa335778c4b94cc1a72cdc",
   "claim-confidence": "sha256:46514792f0b051d210f447e5de61b8910da5e68097aaf8c580109c3f6c1e069c",
-  "cockpit-deeplinks": "sha256:52247753943307eaac5858fe064d20479ab3bc10dab1e2b7e1af653bdead5284",
+  "cockpit-deeplinks": "sha256:8f32df11ffa7e16ffccfbde2b549208413bb996e7dcdbaf972b938bacdcf0973",
   "code-style": "sha256:7ebf78687455d9c2ae56a60cc7a78262f1e18ff557fee59df4c7dd1ee8f6d532",
   "communication-contract": "sha256:827c10cf2375efac167f952f0a3b7d69df107e6f33d070d946c2a5fa3637f81c",
   "compact-instructions": "sha256:8388e147569fa87665bfadce428fbe54375cda59015633d1556f4623b6334a44",

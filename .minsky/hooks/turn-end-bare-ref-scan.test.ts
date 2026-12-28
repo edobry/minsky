@@ -281,3 +281,53 @@ describe("Claude app chats (mt#5919)", () => {
     expect((await stop(BARE, terminal, map))?.additionalContext).toBeUndefined();
   });
 });
+
+describe("Grok Build Agents Window chats (mt#6881)", () => {
+  const ORIGIN = "https://node.tail0000.ts.net:9443";
+  const UUID = "91f94362-ec2b-431d-a922-be63cd778343";
+  const grok = { MOLTEN_GLASS_APP_VERSION: "3.36.17" };
+  const cursorOnly = { CURSOR_TRACE_ID: "abc" };
+  const BARE = "Waiting on ask#15026.";
+
+  const stop = (message: string, env: Record<string, string>) =>
+    run(
+      {
+        session_id: "mt6881",
+        transcript_path: "/nonexistent/mt6881.jsonl",
+        last_assistant_message: message,
+      } as Parameters<typeof run>[0],
+      { transcriptLines: [] } as unknown as Parameters<typeof run>[1],
+      {
+        env,
+        loadLinkBases: async () => ({ cockpitUrl: ORIGIN }),
+        readShortIdMap: () => undefined,
+      }
+    );
+
+  it("treats a returned https entity link as linked", async () => {
+    const outcome = await stop(`[ask#15026](${ORIGIN}/ask/${UUID})`, grok);
+    expect(outcome?.additionalContext).toBeUndefined();
+  });
+
+  it("treats a minsky:// link as the refused form", async () => {
+    const text =
+      (await stop(`Waiting on [ask#15026](minsky://ask/${UUID}).`, grok))?.additionalContext ?? "";
+    expect(text).toContain("ask#15026");
+    expect(text).toContain("web `link`");
+    expect(text).toContain("this chat does not open minsky:// links");
+    expect(text).not.toContain("the Claude app does not open minsky:// links");
+  });
+
+  it("asks for the web link on a bare short id", async () => {
+    const text = (await stop(BARE, grok))?.additionalContext ?? "";
+    expect(text).toContain("ask#15026");
+    expect(text).toContain("web `link`");
+    expect(text).not.toContain("minsky://");
+  });
+
+  it("CURSOR_* alone keeps the minsky:// wording", async () => {
+    const text = (await stop(BARE, cursorOnly))?.additionalContext ?? "";
+    expect(text).toContain("[ask#N](minsky://ask/<uuid>)");
+    expect(text).not.toContain("web `link`");
+  });
+});

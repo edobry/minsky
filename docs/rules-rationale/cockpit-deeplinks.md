@@ -53,6 +53,24 @@ link has to be in the message itself.
 To re-check after a Claude app update: tap a `minsky://` link in a chat on the phone. If it opens the
 Cockpit, this exception can go.
 
+## Grok Build Agents Window chats use web links
+
+Observed 2026-12-28 in a Grok Build Agents Window chat: a `[label](minsky://task/<id>)` link renders
+blue and then does nothing on click. Molten `openExternal` in the installed app hands a URL to the OS
+only when the protocol is `https:`, `mailto:`, or `cursor:`, or `http:` on a localhost-style host.
+`minsky:` is not in that list, so the click never reaches the macOS `minsky:` handler.
+
+An agent can tell it is in that window from a signal it can actually see: a `MOLTEN_GLASS_*`
+environment variable is set, or the system prompt says it operates in Grok Build. `MOLTEN_GLASS_*` is
+the hook signal. `CURSOR_*` is also set there and is not sufficient alone. If the classic editor
+shares the Grok Build prompt, covering it is acceptable: https links open there too. The Grok Build
+Terminal UI stays on `minsky://`.
+
+The link is the same `link` field the Claude app exception uses. Terminal sessions keep `minsky://`.
+
+To re-check after a Grok Build update: click a `minsky://` link in an Agents Window chat. If it opens
+the Cockpit, this exception can go.
+
 ## Additional examples
 
 - `Routed the decision to ask [38b1c0de](minsky://ask/38b1c0de-0000-0000-0000-000000000000).`
