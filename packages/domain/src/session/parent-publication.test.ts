@@ -150,6 +150,7 @@ describe("scoped author in a parent-led implementation", () => {
       const { prompt } = generateSubagentPrompt({ ...base, scopedRuleLoader: loader });
       expect(prompt).toContain("Read AGENTS.md");
       expect(prompt).not.toMatch(/unavailable|stop before editing/i);
+      expect(prompt).toContain("- src/CLAUDE.md");
     }
     const broken = () => {
       throw new Error("Cannot inspect the rules directory");
@@ -161,6 +162,30 @@ describe("scoped author in a parent-led implementation", () => {
       const { prompt } = generateSubagentPrompt({ ...base, scopedRuleLoader: loader });
       expect(prompt).toMatch(/stop (?:before|and report)/i);
     }
+  });
+
+  test("nested guides apply to edits and checks without a rules folder", () => {
+    const base = input("antigravity", ["app/ui/a.ts", "app/ui/b.ts"]);
+    const checked = new Set<string>();
+    const scopedRuleLoader = {
+      ...base.scopedRuleLoader,
+      listRuleFiles: () => null,
+      fileExists: (_dir: string, path: string) => {
+        checked.add(path);
+        if (path === "checks/CLAUDE.md") throw new Error("Unreadable guide");
+        return path === "app/CLAUDE.md" || path === "checks/ui/CLAUDE.md";
+      },
+    };
+    const { prompt } = generateSubagentPrompt({
+      ...base,
+      scopedRuleLoader,
+      workerTestFiles: ["checks/ui/b.test.ts"],
+    });
+    expect(prompt.split("- app/CLAUDE.md")).toHaveLength(2);
+    expect(prompt).toContain("- checks/ui/CLAUDE.md");
+    expect(prompt).toContain("Stop and report to the parent: checks/CLAUDE.md");
+    expect(checked.has("app/ui/CLAUDE.md")).toBe(true);
+    expect(checked.has("CLAUDE.md")).toBe(false);
   });
 
   test("instructions cannot reassign publication or checkpoints to an author", () => {

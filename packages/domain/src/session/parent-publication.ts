@@ -257,16 +257,11 @@ export function publicationForPrompt(params: GeneratePromptParams): ParentPublic
 
 function guidance(params: GeneratePromptParams, files: string[]): string {
   const loader = params.scopedRuleLoader ?? defaultScopedRuleLoader;
-  const rules = findScopedRules(params.sessionDir, files, loader);
+  const rules = findScopedRules(params.sessionDir, files, loader, {
+    includeStandaloneGuides: true,
+  });
   if (!rules) {
-    const unavailable =
-      "Scoped guidance is unavailable. Stop before editing and report this to the parent.";
-    try {
-      return loader.rulesAreGenerated?.(params.sessionDir) ? unavailable : "";
-    } catch {
-      // intentional-swallow: an unreadable generation policy stops the author.
-      return unavailable;
-    }
+    return "Scoped guidance is unavailable. Stop before editing and report this to the parent.";
   }
   const paths = [...rules.rules, ...rules.claudeMdFiles];
   const lines = [
