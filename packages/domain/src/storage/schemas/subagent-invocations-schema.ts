@@ -27,8 +27,9 @@ import {
  */
 
 /**
- * Outcome enum — 8 values (6 workspace-derived classes per mt#1005, plus `pending` and
- * `no-workspace`).
+ * The six workspace results are distinct from three lifecycle observations.
+ * `stopped-unclassified` means the provider reported an end for a workspace
+ * worker without enough evidence to classify its work.
  *
  * `pending` (mt#1770) is the DISPATCH-TIME placeholder, not a classification. Before it, a row
  * was seeded `crashed-no-output` as a "pessimistic default" — but that value reads as an
@@ -46,7 +47,7 @@ import {
  * `pending` long after its dispatch means the row was never closed, which is a DIFFERENT and
  * separately-tracked problem (mt#2292, the writer half) from a subagent that crashed.
  *
- * `no-workspace` (mt#3894) is the OTHER non-workspace-derived value, and it is the opposite of
+ * `no-workspace` (mt#3894) is the opposite of
  * `pending` in the one way that matters: it records a PERMANENT absence, not a transient one.
  * Each of the six mt#1005 classes is a predicate over a workspace — commits, a dirty tree, a
  * `handoff.md`, a PR — but a raw harness `Agent` dispatch has no workspace at all
@@ -70,13 +71,13 @@ export const SUBAGENT_INVOCATION_OUTCOME_VALUES = [
   "rate-limited",
   "pending",
   "no-workspace",
+  "stopped-unclassified",
 ] as const;
 
 export type SubagentInvocationOutcome = (typeof SUBAGENT_INVOCATION_OUTCOME_VALUES)[number];
 
 /**
- * The outcome classes the WORKSPACE classifier may produce — everything except `pending`
- * (mt#1770) and `no-workspace` (mt#3894).
+ * Only the six workspace-derived classes are valid classifier results.
  *
  * `pending` is written only at dispatch, by the dispatcher. A classifier runs at SubagentStop,
  * by which point an outcome HAS been observed; returning `pending` there would re-introduce
@@ -91,12 +92,12 @@ export type SubagentInvocationOutcome = (typeof SUBAGENT_INVOCATION_OUTCOME_VALU
  */
 export type TerminalSubagentInvocationOutcome = Exclude<
   SubagentInvocationOutcome,
-  "pending" | "no-workspace"
+  "pending" | "no-workspace" | "stopped-unclassified"
 >;
 
 /**
  * What the SubagentStop hook may record as an OBSERVED outcome (mt#3894): the workspace-derived
- * classes above, plus `no-workspace` for a subagent that had no workspace to derive them from.
+ * classes above, a worker without a workspace, or a stop without workspace evidence.
  * Still excludes `pending`, which only the dispatcher writes.
  */
 export type ObservedSubagentInvocationOutcome = Exclude<SubagentInvocationOutcome, "pending">;
@@ -210,6 +211,16 @@ export const subagentInvocationsTable = pgTable(
      */
     parentToolUseId: text("parent_tool_use_id"),
 
+    // Legacy rows have no runtime evidence. A worker can run more than once in
+    // the same conversation, so the native agent ID alone cannot identify a run.
+    runtimeProvider: text("runtime_provider"),
+    runtimeAttemptId: text("runtime_attempt_id"),
+    runtimeState: text("runtime_state", {
+      enum: ["prepared", "running", "waiting", "stopped", "failed", "cancelled"],
+    }),
+    runtimeObservedAt: timestamp("runtime_observed_at", { withTimezone: true }),
+    preparedAt: timestamp("prepared_at", { withTimezone: true }),
+
     // -------------------------------------------------------------------------
     // Dispatch params
     // -------------------------------------------------------------------------
@@ -255,12 +266,7 @@ export const subagentInvocationsTable = pgTable(
     // Outcome
     // -------------------------------------------------------------------------
 
-    /**
-     * Outcome classification using the 6-class enum.
-     * Exactly the 8 values defined in SUBAGENT_INVOCATION_OUTCOME_VALUES — 6 workspace-derived
-     * classes, the dispatch-time `pending` placeholder (mt#1770), and `no-workspace` for a
-     * subagent that had no workspace to derive a class from (mt#3894).
-     */
+    /** Workspace result or explicit lack of classification. See the outcome enum above. */
     outcome: subagentInvocationOutcomeEnum("outcome").notNull(),
 
     /** Brief summary of any error that occurred, if applicable. */
@@ -336,6 +342,13 @@ export const subagentInvocationsTable = pgTable(
 
     // Retry-chain lookups (mt#2831): find the resumed row for a given original
     index("idx_subagent_invocations_resumed_from").on(table.resumedFromInvocationId),
+
+    // Repeated delivery through a hook and a reconciliation pass must converge.
+    // Postgres leaves unbound preparations and rows from before tracking distinct.
+    uniqueIndex("idx_subagent_invocations_runtime_attempt").on(
+      table.runtimeProvider,
+      table.runtimeAttemptId
+    ),
 
     // mt#2292: the dispatch-side natural key for rows written on the raw
     // harness `Agent` spawn path, and the Stop-side lookup target once the
