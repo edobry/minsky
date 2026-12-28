@@ -59,6 +59,7 @@ class Clock:
                          flat=3, steady=True, start_ns=start, end_ns=self(), samples=readings,
                          independent="5" * 64, evidence="4" * 64)
         f.issued.append(deepcopy(f.recheck))
+        f.gap = max(f.gap, *(b["at_ns"] - a["at_ns"] for a, b in zip(readings, readings[1:])))
 
 
 class Fixture:
@@ -81,6 +82,7 @@ class Fixture:
         self.verified = 0
         self.check = lambda sample: None
         self.at = time.monotonic_ns() - NS
+        self.gap = NS
         self.read_count = 0
         tag = "mt5653-" + "1" * 16 + ":probe"
         expected = ((tag,), (), "amd64", self.layers, ())
@@ -142,7 +144,7 @@ class Fixture:
                       checks=checks, caps=obs.CAPS, held=obs.LOCKS, resources={}, guest=guest,
                       inventory=deepcopy(self.before if before else self.after))
         record["monitor"] = dict(subject=self.grant.subject, since_ns=self.at, at_ns=record["at_ns"],
-                                 cadence_ns=2 * NS, max_gap_ns=2 * NS, continuous=True, healthy=True,
+                                 cadence_ns=2 * NS, max_gap_ns=self.gap, continuous=True, healthy=True,
                                  min_available=RAM + 1, min_disk=50 * wire.GIB, settled=True,
                                  max_pressure=1, max_guest_swap=0, max_node_swap=0, event_changes=0,
                                  max_swapouts=self.paging[1], pageouts=self.paging[2],
@@ -151,6 +153,33 @@ class Fixture:
                                  restored=3 if phase == "handback" else 0)
         self.check(record)
         return record
+
+    def postdate(self, index):
+        def postdate(phase, reply):
+            reply["observed_ns"] = reply["monitor"]["windows"][index]["end"] + 1
+        self.mutate = postdate
+
+    def repeat_monitor(self):
+        readings = []
+        def reuse(sample):
+            readings.append(sample["monitor"])
+            sample["monitor"] = readings[0].copy()
+        self.check = reuse
+
+    def repeat_reply(self):
+        def replay(phase, reply):
+            proof = reply["monitor"]
+            proof["first_ns"] = proof["at_ns"]
+        self.mutate = replay
+
+    def understate(self, driver):
+        def change(phase, reply):
+            reply["monitor"]["early"]["max_gap_ns"] = 2 * NS
+            reply["monitor"]["max_gap_ns"] = 2 * NS
+        if driver:
+            self.mutate = change
+        else:
+            self.check = lambda row: row["monitor"].update(max_gap_ns=2 * NS)
 
     def gaps(self, driver, seconds):
         self.at -= 6 * NS

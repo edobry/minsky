@@ -183,6 +183,9 @@ allowance with no resident-memory credit.
 The reader records the worst values since the fixed `since_ns` in each
 projection. Both endpoints retain the longest gap (`max_gap_ns`) across the
 two reads and every subsequent challenge. A later report cannot reduce it.
+When a pageout recheck supplies three consecutive readings, that maximum
+must cover both gaps between their actual timestamps, including any delay
+relative to the scheduled times.
 `max_pressure` must be 1 and `max_swapouts` must equal the
 grant baseline. `max_guest_swap` and `max_node_swap` must both be zero.
 `event_changes` counts changes across all production memory event counters

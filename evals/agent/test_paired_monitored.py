@@ -77,20 +77,13 @@ class TestSeaborn(unittest.TestCase):
 
     def test_cached_monitor_cannot_fill_a_second_snapshot(self):
         f = Fixture().connect()
-        readings = []
-        def reuse(sample):
-            readings.append(sample["monitor"])
-            sample["monitor"] = readings[0].copy()
-        f.check = reuse
+        f.repeat_monitor()
         with self.assertRaises(wire.Refused):
             f.step("preflight")
 
     def test_driver_rejects_one_monitor_reading_for_two_observations(self):
         f = Fixture().connect()
-        def replay(phase, reply):
-            proof = reply["monitor"]
-            proof["first_ns"] = proof["at_ns"]
-        f.mutate = replay
+        f.repeat_reply()
         with self.assertRaises(wire.Refused):
             f.step("preflight")
 
@@ -98,9 +91,7 @@ class TestSeaborn(unittest.TestCase):
         for index in (0, 1):
             with self.subTest(index=index), patch.object(time, "monotonic_ns", Clock()):
                 f = Fixture().connect()
-                def postdate(phase, reply):
-                    reply["observed_ns"] = reply["monitor"]["windows"][index]["end"] + 1
-                f.mutate = postdate
+                f.postdate(index)
                 with self.assertRaises(wire.Refused):
                     f.step("preflight")
                 self.assertEqual(f.read_count, 2)
@@ -119,6 +110,16 @@ class TestSeaborn(unittest.TestCase):
         f.gaps(False, [2, 2, 3, 3])
         f.step("preflight")
         f.step("capacity")
+
+    def test_recheck_maximum_covers_the_actual_jitter_on_both_sides(self):
+        for driver in (False, True):
+            with self.subTest(driver=driver), patch.object(time, "monotonic_ns", Clock()) as clock:
+                f = Fixture().connect()
+                f.step("preflight")
+                clock.transition(f)
+                f.understate(driver)
+                with self.assertRaises(wire.Refused):
+                    f.step("capacity")
 
     def test_driver_rechecks_the_first_interval_and_the_issued_transition(self):
         for field in ("early", "recheck"):

@@ -100,18 +100,19 @@ def _review(data, grant, previous, last_at):
     require(max(origin, last_at) <= start < end <= until)
     rows = review["samples"]
     require(type(rows) is list and len(rows) == uint(review["flat"]) == 3)
-    prior = compressed = None
+    prior = prior_at = compressed = None
     for row in rows:
         require(type(row) is dict and row.keys() == {"scheduled_ns", "at_ns", "pageouts", "swapouts",
                                                     "pressure", "compressions"})
         slot, at = uint(row["scheduled_ns"]), uint(row["at_ns"])
         require(start <= slot <= at <= end and at < slot + 2 * NS)
         require((slot - origin) % (2 * NS) == 0 and (prior is None or slot == prior + 2 * NS))
+        require(prior_at is None or at - prior_at <= data["max_gap_ns"])
         require(uint(row["pressure"]) == 1 and uint(row["swapouts"]) == grant.swapouts)
         require(uint(row["pageouts"]) == current)
         value = uint(row["compressions"])
         require(compressed is None or value == compressed)
-        prior, compressed = slot, value
+        prior, prior_at, compressed = slot, at, value
     require(until - rows[-1]["at_ns"] < 5 * NS)
 
 
@@ -168,9 +169,8 @@ class _Series:
             require(phase == "preflight" and pageouts == self.grant.pageouts)
             self.since = uint(proof["since_ns"])
             require(0 < self.since <= start)
-        early = proof["early"]
+        early, windows = proof["early"], proof["windows"]
         require(type(early) is dict and early.keys() == MONITOR - {"recheck"})
-        windows = proof["windows"]
         require(type(windows) is list and len(windows) == 2)
         require(uint(proof["first_ns"]) == early["at_ns"] < uint(proof["at_ns"]))
         extremes, previous_end = self.extremes, start
