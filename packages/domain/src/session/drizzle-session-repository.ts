@@ -35,7 +35,12 @@ import { log } from "@minsky/shared/logger";
 import { first } from "@minsky/shared/array-safety";
 import { getMinskyStateDir } from "@minsky/shared/paths";
 
-import type { SessionProviderInterface, SessionRecord, SessionListOptions } from "./types";
+import {
+  SESSION_SHORT_ID_PREFIX,
+  type SessionProviderInterface,
+  type SessionRecord,
+  type SessionListOptions,
+} from "./types";
 import { validateQualifiedTaskId } from "../tasks/task-id-utils";
 import { getLoggableErrorSummary } from "../errors/index";
 import {
@@ -53,9 +58,6 @@ import {
   resolveEntityIdPrefix,
   idPrefixResolutionError,
 } from "../utils/id-prefix-resolver";
-
-/** Short-id prefix for sessions/workspaces (mt#2967, ADR-029) — "ws" (workspace). */
-const SESSION_SHORT_ID_PREFIX = "ws";
 
 // Re-export the interface for use by extracted modules that historically
 // imported it from `session-db-adapter` (now deleted).

@@ -12,7 +12,13 @@ import {
 } from "./session-context-resolver";
 import { getCurrentSessionContext } from "../workspace";
 import type { SessionProviderInterface, Session } from "./";
-import { deriveSessionLiveness, SessionStatus, type SessionRecord } from "./types";
+import {
+  deriveSessionLiveness,
+  SESSION_SHORT_ID_PREFIX,
+  SessionStatus,
+  type SessionRecord,
+} from "./types";
+import { formatShortId } from "../utils/short-id";
 import { classifyEntityIdInput } from "../utils/id-prefix-resolver";
 import { isManagedPath } from "../utils/managed-workspace-path";
 import { releaseCloveWorkspace, type confirmCloveRelease } from "./clove/storage";
@@ -392,6 +398,16 @@ export async function deleteSessionImpl(
   return { deleted };
 }
 
+function matchesWorkspaceAlias(input: string, record: SessionRecord): boolean {
+  const alias = classifyEntityIdInput(input);
+  if (alias.kind === "prefix") return record.sessionId.startsWith(alias.normalized);
+  return (
+    alias.kind === "short_id" &&
+    alias.prefix === SESSION_SHORT_ID_PREFIX &&
+    record.shortId === formatShortId(alias.prefix, alias.n)
+  );
+}
+
 /**
  * Gets session directory based on parameters
  * Using proper dependency injection for better testability
@@ -436,13 +452,10 @@ You must provide either a session ID or task ID to get the session directory.
     throw new ResourceNotFoundError(`Session "${params.sessionId}" not found`);
   }
 
-  if (session.sessionId !== params.sessionId) {
+  if (session.sessionId !== params.sessionId && !matchesWorkspaceAlias(params.sessionId, session)) {
     // A repair can reconstruct a different legacy directory for the same task.
-    // Only an alias may legitimately resolve to a different workspace ID.
-    const { kind } = classifyEntityIdInput(params.sessionId);
-    if (kind !== "short_id" && kind !== "prefix") {
-      return deps.sessionDB.getSessionWorkdir(params.sessionId);
-    }
+    // Recheck the original ID unless the selected record confirms the alias.
+    return deps.sessionDB.getSessionWorkdir(params.sessionId);
   }
   // getRepoPath still validates the checkout through the provider's backing store.
   return deps.sessionDB.getRepoPath(session);

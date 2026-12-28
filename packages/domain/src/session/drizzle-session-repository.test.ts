@@ -282,7 +282,11 @@ describe("workspace read counts", () => {
 
   // Record executed queries at Drizzle's driver boundary. Only the rows are
   // synthetic. The repository builds the SQL and maps the result as usual.
-  function workspaceDb(rows = [row], resumePath: string | Error = mounted) {
+  function workspaceDb(
+    rows = [row],
+    resumePath: string | Error = mounted,
+    failFetch?: { id: string; error: Error }
+  ) {
     const reads: unknown[] = [];
     const columns = Object.keys(getTableColumns(postgresSessions));
     const db = drizzle(async (sql, params) => {
@@ -300,6 +304,7 @@ describe("workspace read counts", () => {
           rows: rows.filter(({ shortId }) => shortId === value).map(({ sessionId }) => [sessionId]),
         };
       }
+      if (failFetch && value === failFetch.id) throw failFetch.error;
       const matched = rows.filter(({ sessionId }) => value === undefined || sessionId === value);
       return {
         rows: matched.map((record: Record<string, unknown>) =>
@@ -351,6 +356,14 @@ describe("workspace read counts", () => {
     expect(reads).toEqual([prefix, `${prefix}%`, row.sessionId]);
   });
 
+  test("a unique hex prefix surfaces the failure fetching the canonical row", async () => {
+    const failure = new Error("canonical workspace fetch failed");
+    const { repo, reads } = workspaceDb([row], mounted, { id: row.sessionId, error: failure });
+
+    await expect(repo.getSession(prefix)).rejects.toMatchObject({ cause: failure });
+    expect(reads).toEqual([prefix, `${prefix}%`, row.sessionId]);
+  });
+
   test("a short id that no session is named after resolves to the session carrying it", async () => {
     const { repo, reads } = workspaceDb();
     const session = await repo.getSession(row.shortId);
@@ -359,7 +372,7 @@ describe("workspace read counts", () => {
     expect(reads).toEqual([row.shortId, row.shortId, row.sessionId]);
   });
 
-  test.each([row.shortId, prefix])(
+  test.each([row.shortId, "WS#007", prefix, prefix.toUpperCase()])(
     "validates the canonical checkout once for %s",
     async (input) => {
       const { sessionDB, reads, resume } = workspaceDb();
@@ -399,18 +412,27 @@ describe("workspace read counts", () => {
     expect(reads).toEqual([missing]);
   });
 
-  test("a reconstructed legacy name cannot silently select a different workspace", async () => {
-    const original = "task123";
-    const replacement = new FakeSessionProvider({ repoPath: mounted });
-    replacement.getSession = async () => ({ ...row, sessionId: "task#123" });
+  test.each([
+    ["task123", "task#123", row.shortId],
+    ["task#123", "task123", "task#123"],
+    ["ws#8", row.sessionId, row.shortId],
+    ["aabbccdd", row.sessionId, row.shortId],
+  ])("a reconstructed record cannot silently redirect %s", async (original, sessionId, shortId) => {
     const verify = mock(async (id: string) => {
       throw new Error(`Missing original workspace ${id}`);
     });
-    replacement.getSessionWorkdir = verify;
+    class ReconstructedProvider extends FakeSessionProvider {
+      override async getSession() {
+        return { ...row, sessionId, shortId };
+      }
 
-    await expect(
-      getSessionDirImpl({ sessionId: original }, { sessionDB: replacement })
-    ).rejects.toThrow(`Missing original workspace ${original}`);
+      override getSessionWorkdir = verify;
+    }
+    const sessionDB = new ReconstructedProvider({ repoPath: mounted });
+
+    await expect(getSessionDirImpl({ sessionId: original }, { sessionDB })).rejects.toThrow(
+      `Missing original workspace ${original}`
+    );
     expect(verify).toHaveBeenCalledWith(original);
   });
 
