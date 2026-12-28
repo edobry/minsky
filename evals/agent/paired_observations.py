@@ -179,8 +179,11 @@ class Approval:
 class Observer:
     """Bracket the trusted record reads with two independently timed local observations."""
 
+    approval_type = Approval
+    fields = PROJECTION
+
     def __init__(self, ownership, approval, *, read, files, paging=mac, clock_ms=None):
-        require(type(approval) is Approval)
+        require(type(approval) is self.approval_type)
         self.ownership = ownership
         self.approval = approval
         self._read = read
@@ -195,7 +198,7 @@ class Observer:
         earliest = time.monotonic_ns()
         sample = self._read(phase, deadline)
         latest = time.monotonic_ns()
-        require(type(sample) is dict and sample.keys() == PROJECTION)
+        require(type(sample) is dict and sample.keys() == self.fields)
         require(earliest <= uint(sample["at_ns"]) <= latest < deadline)
         require(sample["phase"] == phase)
         for key, expected in (("binding", self.ownership.run), ("approval", self.approval)):
@@ -203,18 +206,31 @@ class Observer:
             require(type(value) is type(expected) and image._encoded(vars(value)) == image._encoded(vars(expected)))
         require(sample["held"] == LOCKS and sample["caps"] == CAPS)
         require(all(type(n) is int for n in sample["caps"]))
-        checks = sample["checks"]
+        self._checks(phase, sample["checks"])
+        return sample
+
+    def _checks(self, phase, checks):
         require(type(checks) is dict and checks.keys() == CHECKS)
         require(all(value is True for key, value in checks.items() if key != "loader_approved"))
         require(type(checks["loader_approved"]) is bool)
         if phase in ("preflight", "capacity", "load"):
             require(checks["loader_approved"])
-        return sample
+
+    def _project(self, phase, first, last, size):
+        grant = self.approval
+        overlap = self.ownership.run.overlap if phase in wire.ASSET_PHASES else 0
+        return budget.project(
+            phase, [first["guest"], last["guest"]], expected_node=grant.node, restore_bytes=size,
+            overlap_bytes=overlap, growth_bytes=grant.growth_bytes, overhead_bytes=grant.overhead_bytes,
+            helper_extra_bytes=grant.helper_extra_bytes, engine_bytes=grant.engine_bytes,
+            demand_covered=last["checks"]["demand_covered"],
+        )
 
     def _host(self, deadline):
         actual = self._paging(deadline)
         require(type(actual) is tuple and all(type(n) is int for n in actual))
         require(actual == (1, self.approval.swapouts, self.approval.pageouts))
+        return actual[2]
 
     def __call__(self, phase, start, deadline):
         require(phase in wire.PHASES and uint(start) <= time.monotonic_ns() < uint(deadline))
@@ -222,30 +238,24 @@ class Observer:
         self._host(deadline)
         first = self._sample(phase, deadline)
         # Do not let a reader mutate its first snapshot while collecting the second.
-        seal = image.digest({k: first[k] for k in PROJECTION - {"binding", "approval"}})
+        seal = image.digest({k: first[k] for k in self.fields - {"binding", "approval"}})
         status, report, journal = self._files(phase, deadline)
         last = self._sample(phase, deadline)
-        self._host(deadline)
+        pageouts = self._host(deadline)
         require(first["at_ns"] < last["at_ns"])
-        require(seal == image.digest({k: first[k] for k in PROJECTION - {"binding", "approval"}}))
+        require(seal == image.digest({k: first[k] for k in self.fields - {"binding", "approval"}}))
         for key in ("checks", "inventory", "resources"):
             require(image._encoded(first[key]) == image._encoded(last[key]))
         grant = self.approval
         size = backup(status, report, system=grant.system, minimum_end=self._safe, now_ms=self._now())
         self._safe = status["kept"]
-        overlap = self.ownership.run.overlap if phase in wire.ASSET_PHASES else 0
-        projection = budget.project(
-            phase, [first["guest"], last["guest"]], expected_node=grant.node, restore_bytes=size,
-            overlap_bytes=overlap, growth_bytes=grant.growth_bytes, overhead_bytes=grant.overhead_bytes,
-            helper_extra_bytes=grant.helper_extra_bytes, engine_bytes=grant.engine_bytes,
-            demand_covered=last["checks"]["demand_covered"],
-        )
+        projection = self._project(phase, first, last, size)
         events = first["guest"]["events"]
         require(self._events is None or self._events == events)
         self._events = events.copy()
         asset = self.ownership.check(phase, journal, last["inventory"], last["resources"])
         readings = {key: last["checks"][key] for key in wire.BOOLEAN_FIELDS}
-        readings.update(projection, pressure_level=1, swapouts=grant.swapouts, pageouts=grant.pageouts,
+        readings.update(projection, pressure_level=1, swapouts=grant.swapouts, pageouts=pageouts,
                         restore_bytes=size, growth_bytes=grant.growth_bytes, overhead_bytes=grant.overhead_bytes)
         remaining(deadline)
         return parent.Observed(readings, asset)

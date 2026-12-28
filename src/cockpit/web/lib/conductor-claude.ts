@@ -1,3 +1,4 @@
+import { readPaceHistory, type PaceHistory } from "./conductor-history";
 import { resetSchema, type ResetView } from "./conductor-reset";
 import { parseRouteTiming, type RouteTiming } from "@minsky/shared/work-outlook";
 import { z } from "zod";
@@ -25,6 +26,7 @@ export type ReadingResult = {
   refresh?: Refresh;
   outlook?: RouteTiming;
   resetOutlook?: ResetView;
+  paceHistory?: PaceHistory;
 } & (
   | { status: "ok"; text: string; checksStopped?: true; notice?: BoostNotice }
   | { status: "unavailable"; reason: ReadingReason }
@@ -142,7 +144,14 @@ async function fetchReading(
         const resetOutlook = resetSchema.safeParse(
           (body as Record<string, unknown>).resetOutlook
         ).data;
-        return { status: "ok", text, ...timing, ...(resetOutlook && { resetOutlook }) };
+        const paceHistory = readPaceHistory((body as Record<string, unknown>).paceHistory);
+        return {
+          status: "ok",
+          text,
+          ...timing,
+          ...(resetOutlook && { resetOutlook }),
+          ...(paceHistory && { paceHistory }),
+        };
       }
       const boost = parseNotice(notice);
       return {
