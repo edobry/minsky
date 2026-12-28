@@ -69,7 +69,7 @@ import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
 import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
-import { createAntigravityReader } from "./conductor-antigravity-reading";
+import { antigravityGeneration, createAntigravityReader } from "./conductor-antigravity-reading";
 import { readAntigravityUsage } from "../adapters/shared/commands/capacity-plans";
 import { liveCodexReading } from "./conductor-codex-reading";
 import {
@@ -707,7 +707,9 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // behind the mutation auth above, never on a public deployment.
     if (!opts.isPublicDeployment) {
       const readAntigravity = createAntigravityReader(
-        opts.overrideConductorUsage ?? readAntigravityUsage
+        opts.overrideConductorUsage ?? readAntigravityUsage,
+        Date.now,
+        opts.overrideConductorUsage ? undefined : antigravityGeneration
       );
       app.post(ANTIGRAVITY_READING_PATH, async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
