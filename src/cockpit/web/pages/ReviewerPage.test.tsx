@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
-import { MemoryRouter, useNavigate } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { usePeek, restorePeekOpenerFocus } from "../lib/peek";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ProjectProvider, useProject } from "../lib/project-context";
@@ -1095,4 +1095,218 @@ test("a scoped review stays in place when opening its exact change and going bac
   fireEvent.click(screen.getByRole("button", { name: "Open PRs" }));
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Open pull requests" }));
   fireEvent.click(screen.getByRole("button", { name: "All projects" }));
+});
+
+const REVIEWER_ROUTE = "/reviewer";
+const SERVICES_ROUTE = "/services";
+
+function ServicesStub() {
+  const navigate = useNavigate();
+  return (
+    <div>
+      <h1>Services</h1>
+      <Link to={REVIEWER_ROUTE}>Open Reviewer</Link>
+      <Link to={REVIEWER_ROUTE} replace>
+        Replace with Reviewer
+      </Link>
+      <button type="button" onClick={() => navigate(-1)}>
+        Browser back
+      </button>
+    </div>
+  );
+}
+
+async function showRoutedReviewer(
+  initialEntry: string,
+  queue: (url: string) => Response | Promise<Response> = () => Response.json(snapshot),
+  history: HistoryRequest = async () => new Response(null, { status: 404 })
+) {
+  const projectsUrl = "/api/projects";
+  const request = async (url: string) => {
+    if (url === projectsUrl) return projectsStubResponse();
+    if (url.startsWith("/api/reviewer/queue")) return queue(url);
+    if (url.startsWith("/api/changesets")) return Response.json({ changesets: [] });
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  const response = await request(projectsUrl);
+  const { projects } = (await response.json()) as { projects: typeof TEST_PROJECTS };
+  client.setQueryDefaults(["projects"], { enabled: false });
+  client.setQueryData(["projects"], projects);
+  client.setQueryDefaults(["widget"], { enabled: false });
+  client.setQueryData(["widget", "reviewer-bot-status"], {
+    state: "ok",
+    payload: {
+      health: {
+        ok: true,
+        statusCode: 200,
+        lastProbeAt: at,
+        inflightCount: 0,
+        provider: "openai",
+        model: "example",
+      },
+      db: null,
+      anomalies: { a1ServiceUnreachable: false },
+    },
+  });
+  render(
+    <StrictMode>
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[initialEntry]}>
+          <ProjectProvider>
+            <SelectProject />
+            <PeekRoute />
+            <main>
+              <Routes>
+                <Route path={SERVICES_ROUTE} element={<ServicesStub />} />
+                <Route
+                  path={REVIEWER_ROUTE}
+                  element={
+                    <ReviewerPage
+                      request={request}
+                      nowMs={() => Date.parse(at)}
+                      historyRequest={history}
+                    />
+                  }
+                />
+              </Routes>
+            </main>
+          </ProjectProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </StrictMode>
+  );
+}
+
+// Regression mt#6858: entering Reviewer from a scrolled sibling route inside the shared <main>
+// must start at the top without stealing focus, moving the outer window, or changing the project.
+test("fresh route entry from scrolled Services resets the shared main pane to the top", async () => {
+  const storageKey = "cockpit.project.v1";
+  const previous = localStorage.getItem(storageKey);
+  try {
+    localStorage.setItem(storageKey, MINSKY_PROJECT.slug);
+    await showRoutedReviewer(SERVICES_ROUTE);
+    const pane = screen.getByRole("main");
+    pane.scrollTop = 466;
+    fireEvent.click(screen.getByRole("link", { name: "Open Reviewer" }));
+    const heading = await screen.findByRole("heading", { name: "Reviewer" });
+    expect(pane.scrollTop).toBe(0);
+    expect(window.scrollY).toBe(0);
+    expect(document.activeElement).not.toBe(heading);
+    expect(screen.getByLabelText("Queue and history scope").textContent).toContain(
+      MINSKY_PROJECT.displayName ?? MINSKY_PROJECT.slug
+    );
+
+    // Replace transitions from a deep scrolled route (e.g. mobile drawer) also start at 0.
+    fireEvent.click(screen.getByRole("link", { name: "Service details" }));
+    await screen.findByRole("heading", { name: "Services" });
+    pane.scrollTop = 2085;
+    fireEvent.click(screen.getByRole("link", { name: "Replace with Reviewer" }));
+    await screen.findByRole("heading", { name: "Reviewer" });
+    expect(pane.scrollTop).toBe(0);
+    expect(window.scrollY).toBe(0);
+  } finally {
+    if (previous === null) localStorage.removeItem(storageKey);
+    else localStorage.setItem(storageKey, previous);
+  }
+});
+
+// Regression mt#6858: preserve restored scroll offsets on POP remount, same-page peek and Back,
+// filters, data refresh, project selection, and section jumps.
+test("preserves scroll position across POP remount, peek and Back, filters, refresh, project switch and jumps", async () => {
+  const storageKey = "cockpit.project.v1";
+  const previous = localStorage.getItem(storageKey);
+  let queueReads = 0;
+  const historyPeriods: (string | number | undefined)[] = [];
+  try {
+    localStorage.removeItem(storageKey);
+    await showRoutedReviewer(
+      SERVICES_ROUTE,
+      () => {
+        queueReads++;
+        return Response.json(snapshot);
+      },
+      async (_path, params) => {
+        historyPeriods.push(params.period);
+        return new Response(null, { status: 404 });
+      }
+    );
+    const pane = screen.getByRole("main");
+    pane.scrollTop = 466;
+    fireEvent.click(screen.getByRole("link", { name: "Open Reviewer" }));
+    await screen.findByRole("heading", { name: "Reviewer" });
+    expect(pane.scrollTop).toBe(0);
+
+    await screen.findByText("Changes requested");
+    pane.scrollTop = 1800;
+
+    // Queue filter change keeps current scroll offset.
+    fireEvent.click(screen.getByRole("button", { name: "Changes requested 1" }));
+    expect(pane.scrollTop).toBe(1800);
+
+    // History period filter change keeps current scroll offset.
+    fireEvent.click(screen.getByRole("button", { name: "24h" }));
+    await waitFor(() => expect(historyPeriods.at(-1)).toBe("24h"));
+    expect(pane.scrollTop).toBe(1800);
+
+    // Manual queue refresh keeps current scroll offset.
+    const readsBeforeRefresh = queueReads;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh queue" }));
+    await waitFor(() => expect(queueReads).toBe(readsBeforeRefresh + 1));
+    expect(pane.scrollTop).toBe(1800);
+
+    // Project selection keeps current scroll offset.
+    fireEvent.click(screen.getByRole("button", { name: "Select project" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Queue and history scope").textContent).toContain(
+        MINSKY_PROJECT.displayName ?? MINSKY_PROJECT.slug
+      )
+    );
+    expect(pane.scrollTop).toBe(1800);
+
+    // Same-page PR peek and Back keep scroll offset, project and opener focus;
+    // opening a second peek after Back (POP -> PUSH while mounted) must not reset to top.
+    const prLink = await screen.findByRole("link", { name: /Keep queue evidence scoped/ });
+    fireEvent.click(prLink);
+    const backFromPeek = await screen.findByRole("button", {
+      name: "Back from changeset team/project#7",
+    });
+    expect(pane.scrollTop).toBe(1800);
+    fireEvent.click(backFromPeek);
+    expect(screen.queryByRole("button", { name: /Back from changeset/ })).toBeNull();
+    expect(pane.scrollTop).toBe(1800);
+    expect(restorePeekOpenerFocus()).toBe(true);
+    expect(document.activeElement).toBe(prLink);
+    expect(screen.getByLabelText("Queue and history scope").textContent).toContain(
+      MINSKY_PROJECT.displayName ?? MINSKY_PROJECT.slug
+    );
+
+    fireEvent.click(prLink);
+    const secondBack = await screen.findByRole("button", {
+      name: "Back from changeset team/project#7",
+    });
+    expect(pane.scrollTop).toBe(1800);
+    fireEvent.click(secondBack);
+    expect(pane.scrollTop).toBe(1800);
+
+    // Explicit section jump still aligns the target heading inside the pane.
+    const historyHeading = screen.getByRole("heading", { name: "History" });
+    historyHeading.style.scrollMarginTop = "16px";
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    expect(document.activeElement).toBe(historyHeading);
+    expect(pane.scrollTop).toBe(1784);
+
+    // Browser Back (POP) that remounts ReviewerPage preserves the restored main scroll offset.
+    fireEvent.click(screen.getByRole("link", { name: "Service details" }));
+    await screen.findByRole("heading", { name: "Services" });
+    pane.scrollTop = 1800;
+    fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+    await screen.findByRole("heading", { name: "Reviewer" });
+    expect(pane.scrollTop).toBe(1800);
+  } finally {
+    if (previous === null) localStorage.removeItem(storageKey);
+    else localStorage.setItem(storageKey, previous);
+  }
 });
