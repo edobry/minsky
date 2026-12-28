@@ -14,6 +14,11 @@ function points(value: number) {
   return value > 0 && value < 0.1 ? "<0.1" : amount.format(value);
 }
 
+function deadlineLabel(view: ResetView) {
+  if (view.bound === "at") return "Scheduled for";
+  return view.bound === "by" ? "Due by" : "Announced reset ·";
+}
+
 function timing(view: ResetView, now: number) {
   if (view.confirmation === "observed") return "Reset confirmed on this account";
   if (view.status === "cancelled") return "Announcement cancelled";
@@ -21,9 +26,11 @@ function timing(view: ResetView, now: number) {
   if (view.status === "expired") return "Reset unconfirmed · notice expired";
   if (view.deadline !== null && view.deadline <= now) return "Reset unconfirmed · deadline passed";
   if (view.deadline === null) return "No stated deadline";
-  if (view.status === "uncertain")
-    return "Announced deadline · " + local.format(view.deadline) + " · Timing unconfirmed";
-  return "Due by " + local.format(view.deadline);
+  if (view.status === "uncertain") {
+    const label = view.bound === "by" ? "Announced deadline ·" : deadlineLabel(view);
+    return label + " " + local.format(view.deadline) + " · Timing unconfirmed";
+  }
+  return deadlineLabel(view) + " " + local.format(view.deadline);
 }
 
 function hasAnnouncement(
@@ -37,6 +44,24 @@ function hasAnnouncement(
     view.announcedAt <= view.asOf &&
     !!view.sourceUrl
   );
+}
+
+// The public date can be known even when the account has no recent pace measurement.
+export function upcomingReset(view: ResetView | undefined, now: number) {
+  if (
+    !view ||
+    !hasAnnouncement(view, now) ||
+    (view.status !== "scheduled" && view.status !== "uncertain") ||
+    view.confirmation === "observed" ||
+    view.deadline === null ||
+    view.deadline <= now
+  )
+    return undefined;
+  return {
+    at: view.deadline,
+    bound: view.bound,
+    uncertain: view.status === "uncertain" || view.confirmation === "unknown",
+  };
 }
 
 // Keep the comparison with the binding limit, even when the notice is below the first screen.
@@ -72,7 +97,9 @@ export function resetImpact(view: ResetView, lane: WorkLane, now: number) {
         target="_blank"
         rel="noopener noreferrer"
       >
-        <time dateTime={new Date(deadline).toISOString()}>Due by {local.format(deadline)}</time>
+        <time dateTime={new Date(deadline).toISOString()}>
+          {deadlineLabel(view)} {local.format(deadline)}
+        </time>
         <span>· @thsottiaux</span>
       </a>
     </span>

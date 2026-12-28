@@ -8,7 +8,7 @@ import {
   type WorkerModel,
 } from "@minsky/domain/session/worker-preparation";
 import { processMcpTransports } from "../../../../mcp/transport-locality";
-import { createVersionRunner, resolveCallerTrust } from "../capacity";
+import { createVersionRunner, resolveHostReadTrust } from "../capacity";
 
 // Same probe budget as capacity.plans. The current Codex listing includes ~860 KiB of instructions.
 const PROBE_MS = 10_000;
@@ -54,11 +54,11 @@ export async function localWorkerModels(
   callerInterface: string | undefined
 ): Promise<WorkerModel[]> {
   if (
-    resolveCallerTrust(callerInterface, processMcpTransports.transports(), process.env).kind !==
+    resolveHostReadTrust(callerInterface, processMcpTransports.transports(), process.env).kind !==
     "local"
   ) {
     throw new ValidationError(
-      "This connection cannot read the local model list. Supply workerCatalog from the current picker for an existing workspace, or use the local CLI."
+      "This connection cannot read the local model list. Supply workerCatalog from the current picker for an existing workspace or connect through the authenticated personal MCP daemon."
     );
   }
   const command = modelCommand(client, process.env.PATH, (program, path) =>

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { ResetView } from "../lib/conductor-reset";
-import { CodexResetOutlook, resetImpact } from "./CodexResetOutlook";
+import { CodexResetOutlook, resetImpact, upcomingReset } from "./CodexResetOutlook";
 import {
   workOutlook,
   type RouteTiming,
@@ -259,6 +259,7 @@ export function ConductorOutlook({
       route,
       rows: service.shared,
       renewal: renewals[route],
+      announcement: route === "codex" ? upcomingReset(resetOutlook, now) : undefined,
       pending: service.pending,
       stamped: service.stamped,
       message,
