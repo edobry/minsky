@@ -119,6 +119,25 @@ describe("between real processes", () => {
     expect(then?.waitedMs).toBeGreaterThan(0);
   });
 
+  test("a waiting merge excludes other processes until the waiter exits", async () => {
+    const dir = folder();
+    const first = await take(dir, 1);
+    const merge = new Holder(dir, 1, "waiting-merge");
+    expect(await merge.next()).toEqual({ event: "waiting" });
+    first.release();
+
+    const probe = () =>
+      takeMachineSlotSync({ dir, defaultLimit: 1, lint: "ordinary", waitUntil: 0 });
+    const before = probe();
+    before.release();
+    expect(before.without).toBe("wait-limit");
+    merge.process.kill("SIGKILL");
+    await merge.process.exited;
+    const after = probe();
+    after.release();
+    expect(after.held).toBe(true);
+  });
+
   test.each(["sync", "async"])("a killed %s holder leaves its place free", async (mode) => {
     const dir = folder();
     const holder = new Holder(dir, 1, mode);

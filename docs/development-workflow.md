@@ -564,12 +564,22 @@ this pool. Merge checks have their own limit because every merge waits for them.
 `lint:fix` share one ESLint place across local workspaces. Type checks keep their
 own places. To set the number of lint jobs, use the same limit-file convention
 at `~/.local/state/minsky/machine-slots/lint/limit` (zero disables the limit).
-CI, staged-file hooks, merge checks and direct ESLint invocations are outside this pool.
+A local merge that needs to lint the whole repository shares this limit. Once
+the merge is waiting, it gets the next free place ahead of ordinary waiters.
+Running checks finish normally. The merge gives up priority when it gets a
+place, so other places remain usable. An unavailable priority file causes a
+warning and leaves the ordinary limit in force. The merge still checks a fresh
+tree with its own ESLint command. Its log records the wait separately.
+
+Scoped merge checks, checks against the base branch alone, the separate push
+checker, CI, staged-file hooks and direct ESLint invocations are outside this pool.
 
 After 300 seconds waiting, or if the place files cannot be used, lint runs anyway.
-The scripts report this on stderr. Validation returns `waitedForPlaceMs` and, when
-applicable, `ranWithoutPlace`. A client with a shorter deadline may stop waiting
-before lint finishes.
+The lint script reports this on stderr and the merge check records it in its log.
+Validation returns `waitedForPlaceMs` and, when applicable, `ranWithoutPlace` or
+`priorityUnavailable`. A client with a shorter deadline may stop waiting before
+lint finishes. The [merge check](merge-check.md) includes this wait in its own
+deadline. An incomplete check cannot approve a merge.
 
 #### Reusing clean results locally
 

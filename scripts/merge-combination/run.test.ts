@@ -15,8 +15,9 @@ import {
 } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, relative } from "path";
+import { takeMachineSlotSync } from "../../src/utils/machine-slots";
 import type { Exec } from "./install";
-import { checkCombinedTree } from "./run";
+import { checkCombinedTree, mergeLint } from "./run";
 
 const COMMITS = { mergeBase: "common0", base: "base000", head: "head000" };
 const CHANGED = "src/count.ts";
@@ -166,14 +167,71 @@ const exec: Exec = async (command, cwd) => {
   throw new Error(`the test does not know: ${line}`);
 };
 
-const check = () =>
-  checkCombinedTree(
-    join(folder, "combined"),
-    { findings: [] },
-    join(folder, "base"),
-    COMMITS,
-    exec
-  );
+const places = () => ({ dir: join(folder, "places"), defaultLimit: 1 });
+
+function check(run: Exec = exec) {
+  const root = join(folder, "combined");
+  return checkCombinedTree(root, { findings: [] }, join(folder, "base"), COMMITS, run, places);
+}
+
+test.each(["base", "pull request", "neither"])(
+  "only full lint takes a place, rules changed on %s",
+  async (side) => {
+    if (side === "base") changedByBase.push("eslint.config.js");
+    if (side === "pull request") changedByPullRequest.push("eslint-rules/example.js");
+    combined.lint[OTHER] = ["keep me"];
+    const observed: { full: boolean; free: boolean }[] = [];
+    const result = await check(async (command, cwd) => {
+      if (command[0] === "node_modules/.bin/eslint") {
+        const probe = takeMachineSlotSync({ ...places(), waitUntil: 0 });
+        observed.push({ full: command.includes("--concurrency"), free: probe.held });
+        probe.release();
+      }
+      return exec(command, cwd);
+    });
+    expect(result.failures).toMatchObject([
+      { check: "lint", what: OTHER, details: ["line 7: keep me (custom/new-rule)"] },
+    ]);
+    expect(observed).toEqual([
+      { full: side !== "neither", free: side === "neither" },
+      { full: false, free: true },
+    ]);
+  }
+);
+
+test("a full lint that dies without JSON still blocks the merge and releases its place", async () => {
+  changedByBase.push("eslint.config.js");
+  broken = "node_modules/.bin/eslint";
+  expect((await check()).problem).toContain("lint ended with exit code 134");
+  const probe = takeMachineSlotSync({ ...places(), waitUntil: 0 });
+  probe.release();
+  expect(probe.held).toBe(true);
+});
+
+test("merge lint skips empty selections, takes priority for full runs and keeps warnings", async () => {
+  const seen: string[][] = [];
+  const run: Exec = async (args) => {
+    seen.push(args);
+    const messages = [{ line: 3, ruleId: "example", message: "a warning", severity: 1 }];
+    return ok(JSON.stringify([{ filePath: join(folder, OTHER), messages }]));
+  };
+  expect(await mergeLint(run, folder, [], places)).toEqual({ findings: [] });
+  expect(seen).toHaveLength(0);
+  const holder = takeMachineSlotSync({ ...places(), waitUntil: 0 });
+  const pending = mergeLint(run, folder, undefined, places);
+  holder.release();
+  // Before yielding to the queued merge, an ordinary caller tries the now-free place.
+  const probe = takeMachineSlotSync({ ...places(), lint: "ordinary", waitUntil: 0 });
+  probe.release();
+  const result = await pending;
+  expect(holder.held).toBe(true);
+  expect(probe.without).toBe("wait-limit");
+  expect(result.findings).toMatchObject([
+    { check: "lint", file: OTHER, details: [{ text: "line 3: a warning (example)" }] },
+  ]);
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toContain("--concurrency");
+});
 
 test("nothing fails: passes, and does not look at the base", async () => {
   expect(await check()).toEqual({ notes: [] });
