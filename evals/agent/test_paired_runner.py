@@ -1,7 +1,6 @@
 import contextlib, hashlib, os, shutil, tempfile, threading, unittest
 from pathlib import Path
-from unittest.mock import patch
-from agent import paired_controller as pc, paired_featurebench as fb, paired_runner as pr
+from agent import paired_controller as pc, paired_runner as pr
 from agent.paired_featurebench_data import Artifact
 
 PATCH = b'diff --git a/x b/x\n'
@@ -217,15 +216,15 @@ class RealAdapters(unittest.TestCase):
 
     def test_real_opener_passes_the_frozen_prompt_check(self):
         f = Fakes()
-        f.opener = pr.real_adapters()['opener']
         prompt = Path(PUBLIC, 'instruction.md').read_text()
         artifact = Artifact(run={}, task={}, prompt=prompt,
                             base={'src.py': (False, b'x = 1\n')}, dirs=[], inputs={}, steps=[])
-        with tempfile.TemporaryDirectory() as workroot, \
-                patch.object(fb, 'load_case', return_value=artifact), \
-                patch.object(fb.runtime, 'admit'):
+        admitted = []
+        f.opener = pr.real_adapters(loader=lambda manifest, case_id: artifact, admit=admitted.append)['opener']
+        with tempfile.TemporaryDirectory() as workroot:
             result = run(f, entry(1, 'stock'), workroot)
 
+        self.assertEqual(admitted, [artifact])
         self.assertEqual(result['status'], 'completed', result)
         self.assertEqual([call['prompt'] for call in f.client_calls], [prompt])
         self.assertFalse(f.client_calls[0]['dev'])

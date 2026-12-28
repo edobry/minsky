@@ -77,7 +77,9 @@ controller applies it too, but only to leave out generated files and to keep a r
   code before starting either test phase. A nonzero exit stops both phases and puts the job on hold, even if the script
   already printed a record. The host requires exactly one application record followed by one success marker before
   the test checks. An extra record in either phase's output, duplicate fields, a malformed path list, or missing or
-  reordered evidence puts the job on hold. Only whole lines count as markers. A mention inside a diagnostic is harmless.
+  reordered evidence puts the job on hold. The pytest reporter checks captured stdout and stderr during collection and
+  test execution, including passing tests. It records only the presence of a submission marker. Only whole lines count
+  as markers. A mention inside a diagnostic is harmless.
 - The patch must do exactly what it says. Its own headers name each file, mode and full content id, and these must match
   the result over the whole submission. The comparison uses ids rather than patch text, because compressed content and
   shortened ids differ between git installations. It starts from the bytes on disk, because two of the images differ
@@ -113,9 +115,12 @@ controller applies it too, but only to leave out generated files and to keep a r
 ## Tests
     cd evals && python3 -m unittest agent.test_blind_submission
 
-This runs the real grading script on a small local repo without Docker. The tampering checks need a real pytest. If your
-Python has none, name the folders that hold pytest and its dependencies in `BLIND_TEST_PYTHONPATH`. Otherwise those
-tests are reported as skipped.
+This runs the real grading script on a small local repo without Docker. The capture regression requires pytest.
+If your Python has none, name the folders that hold pytest and its dependencies in `BLIND_TEST_PYTHONPATH`.
+The captured-output check runs real passing tests with terminal capture display disabled.
+
+Acceptance requires a separately authorized `paired_exercise --controls-only` replay on the final revision.
+Compare all six case verdicts with the table in PR #4232. The local tests alone cannot establish that result.
 
 `paired_exercise` checks the same rule on the real images. For each case it grades two candidates made outside the
 container, the way the controller makes them. The reference solution with extra files and tampered protected files must

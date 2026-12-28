@@ -59,12 +59,14 @@ class PhaseReader:
         self._guest, self._monitor, self._records = guest, monitor, records
         self._paging, self._exit = paging, exit_reader
         self._ms, self._ns = clock_ms, clock_ns
-        self._last = self._events = None
+        self._raw = self._validated = self._events = None
+        self._pending = []
         self._minimum_end = grant.minimum_end
         self._closed = False
 
     def inputs(self):
-        return dict(read=self.read, files=self.files, paging=self._paging, clock_ms=self._ms)
+        return dict(read=self.read, files=self.files, paging=self._paging, clock_ms=self._ms,
+                    validated=self._prepare_validation)
 
     def _now(self, deadline):
         now = uint(self._ns())
@@ -106,7 +108,34 @@ class PhaseReader:
 
     def read(self, phase, deadline_ns):
         require(not self._closed)
-        return self._read(phase, deadline_ns)
+        # Retain incomplete and refused intervals, even if a later recovery
+        # challenge succeeds. Only the observer can confirm a complete pair.
+        self._pending.append(None)
+        row = self._read(phase, deadline_ns)
+        self._pending[-1] = (phase, row["at_ns"], self._raw)
+        return row
+
+    def _prepare_validation(self, phase, proof):
+        """Bind the observer's checked proof before its final deadline check."""
+        require(not self._closed and len(self._pending) >= 2)
+        early, late = self._pending[-2:]
+        require(early is not None and late is not None and late[2] is self._raw)
+        first, last = proof["windows"]
+        checked = ((phase, first["read"], proof["early"] | {"recheck": proof["recheck"]}),
+                   (phase, last["read"], {k: proof[k] for k in mode.MONITOR}))
+        require(image._encoded((early, late)) == image._encoded(checked))
+
+        def commit():
+            # No further source calls. A stale, repeated or abandoned commit
+            # cannot promote another pair or erase an earlier failure.
+            require(not self._closed and len(self._pending) >= 2)
+            require(self._pending[-2] is early and self._pending[-1] is late)
+            require(self._raw is late[2])
+            self._validated = late[2]
+            del self._pending[-2:]
+            return True
+
+        return commit
 
     def _read(self, phase, deadline):
         start = self._begin(phase, deadline)
@@ -137,23 +166,24 @@ class PhaseReader:
         require(start <= at <= uint(point["at_ns"]) <= end)
         require(point["subject"] == self._grant.subject and uint(point["since_ns"]) <= start)
         require(point["recovery"] is (phase in wire.RECOVERY_PHASES))
-        if self._last is not None:
-            require(point["since_ns"] == self._last["since_ns"] and self._last["at_ns"] < at)
-        self._last = deepcopy(point)
+        if self._raw is not None:
+            require(point["since_ns"] == self._raw["since_ns"] and self._raw["at_ns"] < at)
+        self._raw = deepcopy(point)
         self._events = guest["events"].copy()
         return dict(held, phase=phase, at_ns=at, checks=checks, inventory=inventory,
                     resources=resources, guest=guest, monitor=point)
 
     def post_exit(self, deadline_ns):
         """One terminal comparison. A failed check stays unresolved, even on a zero exit."""
-        require(not self._closed and self._last is not None)
+        require(not self._closed)
         self._closed = True
+        last = self._validated
+        require(last is not None and not self._pending)
         self._now(deadline_ns)
         result = self._exit(deadline_ns)
         require(type(result) is Exit and result.ticket == self._ticket)
         require(result.subject == self._grant.subject and type(result.code) is int)
         require(wire._hex(result.evidence, 64))
-        last = self._last
         require(last["at_ns"] < uint(result.at_ns) <= self._now(deadline_ns))
 
         # No new pageout decision here. A changed counter needs independent review.

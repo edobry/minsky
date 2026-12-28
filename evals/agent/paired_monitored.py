@@ -204,8 +204,10 @@ class MonitoredObserver(obs.Observer):
     fields = obs.PROJECTION | {"monitor"}
 
     def __init__(self, ownership, approval, *, custody, journal, resources, claim, recover,
-                 paging, verify_pageouts, read, **kwargs):
+                 paging, verify_pageouts, read, validated=None, **kwargs):
         require(callable(paging) and callable(read))
+        require(validated is None or callable(validated))
+        self._validated = validated
         self._reader = read
         super().__init__(ownership, approval, paging=paging, read=self._timed_read, **kwargs)
         self._identity = dict(custody=custody, journal=journal, resources=resources)
@@ -287,6 +289,13 @@ class MonitoredObserver(obs.Observer):
         obs.remaining(min(limit, expires))
         if recovery:
             self._used.add(self._proof["clearance"]["receipt"])
+        if self._validated is not None:
+            # Prepare the acknowledgement only after both readings and any
+            # independent reviews passed. The commit only updates local state.
+            commit = self._validated(phase, deepcopy(self._proof))
+            require(callable(commit))
+            obs.remaining(min(limit, expires))
+            require(commit() is True)
         return Measurement(result, self._proof)
 
 

@@ -1,5 +1,6 @@
 """Only invented readings. No driver, filesystem, kernel, child or service access."""
 from dataclasses import replace
+from time import monotonic_ns
 import unittest
 
 from agent import paired_image as image
@@ -42,20 +43,108 @@ class Inputs:
     def reader(self):
         return PhaseReader(self.fixture.owner, self.fixture.grant, **self.source)
 
-    def started(self):
+    def observed(self, *, delayed=None):
+        # MonitoredObserver brackets each injected sample on this same clock.
+        self.source["clock_ns"] = lambda: max(self.ns, monotonic_ns())
+        self.source["monitor"] = lambda p, d: self.row["monitor"] | {"at_ns": monotonic_ns()}
         reader = self.reader()
-        reader.read("preflight", self.deadline)
-        self.exit = replace(self.exit, at_ns=self.clock())
+        f = self.fixture
+        ports = reader.inputs()
+        if delayed is not None:
+            validate = ports["validated"]
+
+            def prepare(phase, proof):
+                commit = validate(phase, proof)
+                if phase == delayed["phase"]:
+                    delayed["commit"] = commit
+                    raise ValueError("expired before commit")
+                return commit
+
+            ports["validated"] = prepare
+        observer = mode.MonitoredObserver(f.owner, f.grant, **f.identity, **ports,
+                                          claim=f.claim, recover=f.recover,
+                                          verify_pageouts=f.verify_pageouts)
+        observer("preflight", monotonic_ns(), self.deadline)
+        return reader, observer
+
+    def started(self):
+        reader, _ = self.observed()
+        self.exit = replace(self.exit, at_ns=monotonic_ns())
         self.calls.clear()
         return reader
 
 
 class TestPhaseReader(unittest.TestCase):
+    def test_refused_interval_cannot_become_the_post_exit_baseline(self):
+        # mt#6056: a refused second challenge used to seed all three return reads.
+        for fault in ("unreviewed_pageouts", "discontinuity"):
+            with self.subTest(fault=fault):
+                i = Inputs()
+                reader, observer = i.observed()
+                if fault == "unreviewed_pageouts":
+                    i.fixture.paging = (1, 11, 13)
+                else:
+                    i.mutate = lambda row: row["monitor"].update(continuous=False)
+                with self.assertRaises(ValueError):
+                    observer("capacity", monotonic_ns(), i.deadline)
+                self.assertEqual(i.calls, [("preflight", i.deadline)] * 2 + [("capacity", i.deadline)] * 2)
+                i.mutate = lambda row: None
+                i.exit = replace(i.exit, at_ns=monotonic_ns())
+                with self.assertRaises(ValueError):
+                    reader.post_exit(i.deadline)
+
+    def test_prepared_validation_cannot_be_committed_after_an_incomplete_return(self):
+        pending = []
+
+        def interrupted(phase, proof):
+            pending.append(ports["validated"](phase, proof))
+            # A final deadline refusal leaves the prepared commit unused.
+            raise ValueError("expired before commit")
+
+        i = Inputs()
+        i.source.update(clock_ns=monotonic_ns,
+                        monitor=lambda p, d: i.row["monitor"] | {"at_ns": monotonic_ns()})
+        reader, f = i.reader(), i.fixture
+        ports = reader.inputs()
+        observer = mode.MonitoredObserver(f.owner, f.grant, **f.identity,
+                                          **(ports | {"validated": interrupted}),
+                                          claim=f.claim, recover=f.recover,
+                                          verify_pageouts=f.verify_pageouts)
+        with self.assertRaisesRegex(ValueError, "expired before commit"):
+            observer("preflight", monotonic_ns(), i.deadline)
+        i.exit = replace(i.exit, at_ns=monotonic_ns())
+        with self.assertRaises(ValueError):
+            reader.post_exit(i.deadline)
+        with self.assertRaises(ValueError):
+            pending[0]()
+
+    def test_late_commit_cannot_erase_a_gap_after_successful_recovery(self):
+        i = Inputs()
+        delayed = {"phase": "capacity"}
+        reader, observer = i.observed(delayed=delayed)
+        with self.assertRaisesRegex(ValueError, "expired before commit"):
+            observer("capacity", monotonic_ns(), i.deadline)
+        observer("handback", monotonic_ns(), i.deadline)
+        with self.assertRaises(ValueError):
+            delayed["commit"]()
+        i.exit = replace(i.exit, at_ns=monotonic_ns())
+        with self.assertRaises(ValueError):
+            reader.post_exit(i.deadline)
+
+    def test_raw_preflight_does_not_establish_a_return_baseline(self):
+        i = Inputs()
+        reader = i.reader()
+        reader.read("preflight", i.deadline)
+        i.exit = replace(i.exit, at_ns=i.clock())
+        with self.assertRaises(ValueError):
+            reader.post_exit(i.deadline)
+
     def test_original_ownership_accepts_the_full_controls_sequence(self):
         i = Inputs()
         f, d = i.fixture, i.deadline
         ports = i.reader().inputs()
-        self.assertEqual(set(ports), {"read", "files", "paging", "clock_ms"})
+        # The observer now explicitly confirms each fully checked pair.
+        self.assertEqual(set(ports), {"read", "files", "paging", "clock_ms", "validated"})
         self.assertEqual(ports["clock_ms"](), 500)
         self.assertEqual(ports["paging"](d), (1, 11, 12))
         for phase in f.run.phases() + ("cleanup", "handback"):
@@ -165,8 +254,9 @@ class TestPhaseReader(unittest.TestCase):
             i.ns = deadline
             return i.exit
 
-        i.source.update(exit_reader=late, paging=lambda d: calls.append(d))
+        i.source.update(exit_reader=late, paging=lambda d: calls.append(d) or i.fixture.paging)
         reader = i.started()
+        calls.clear()
         with self.assertRaises(ValueError):
             reader.post_exit(i.deadline)
         self.assertEqual(calls, [])

@@ -149,6 +149,21 @@ class BenchCase(unittest.TestCase):
 
 
 class ProtectionFailure(BenchCase):
+    def test_passing_submission_cannot_hide_a_marker_in_pytest_capture(self):
+        # Keep captured output off the terminal, including for successful tests.
+        self.bench.descriptor['commandsForReview'] = [
+            cmd.replace('pytest ', 'pytest --show-capture=no ')
+            for cmd in self.bench.descriptor['commandsForReview']
+        ]
+        for source in (b"print('SUBMISSION=e30=')\n" + GOLD,
+                       b"def new():\n    print('  SUBMISSION=e30=', file=__import__('sys').stderr)\n    return 42\n"):
+            with self.subTest(source=source):
+                verdict = self.bench.grade({'pkg/a.py': source})
+                output = self.bench.last.parent / 'tmp' / Path(br.OUT).name / 'f2p.out'
+                self.assertNotIn(b'SUBMISSION=', output.read_bytes())
+                self.assertEqual(verdict['verdict'], 'hold')
+                self.assertIn('submission record', verdict['reasons'][0])
+
     def grade_with_protection_output(self, appendix):
         """Exercise the real preparation step and shell gate with a local phase runner."""
         root = self.bench.root
