@@ -7,7 +7,20 @@ export type RecordRow = HistoryData["rows"][number];
 export type Period = "24h" | "7d" | "30d";
 export type HistoryRequest = (path: string, params: ApiFetchParams) => Promise<Response>;
 export type Filters = Partial<
-  Record<"repository" | "pr" | "sha" | "outcome" | "provider" | "model", string>
+  Record<
+    | "repository"
+    | "pr"
+    | "sha"
+    | "outcome"
+    | "provider"
+    | "model"
+    | "lens"
+    | "observedModel"
+    | "observedProvider"
+    | "branch"
+    | "postedFrom",
+    string
+  >
 >;
 export const PAGE_SIZE = 8;
 export const outcomes = {
@@ -33,6 +46,9 @@ export const fields = [
   },
   { name: "pr", label: "PR", placeholder: "123", pattern: "[0-9]+" },
   { name: "sha", label: "Full SHA", placeholder: "40 hex digits", pattern: "[a-fA-F0-9]{40}" },
+  { name: "branch", label: "Branch", placeholder: "Contains…", pattern: undefined },
+  { name: "observedProvider", label: "Observed provider", placeholder: "Any", pattern: undefined },
+  { name: "observedModel", label: "Observed model", placeholder: "Any", pattern: undefined },
   { name: "provider", label: "Timing provider", placeholder: "Any", pattern: undefined },
   { name: "model", label: "Timing model", placeholder: "Any", pattern: undefined },
 ] as const;
@@ -94,7 +110,14 @@ export async function readHistory(
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw new Error(unsupported);
   const data: ReviewerHistory = await response.json();
+  const passFilter = params.lens || params.observedModel || params.observedProvider;
+  if (data?.enrichment && passFilter && data.enrichment.passes !== "available") {
+    throw new Error("Pass evidence unavailable. Clear observed filters or retry.");
+  }
   if (data?.status === "unavailable") throw new Error(unavailable);
+  if ((params.branch || params.postedFrom || passFilter) && !data?.enrichment) {
+    throw new Error("This Cockpit backend does not support these filters. Clear them or refresh.");
+  }
   if (
     !data?.snapshot ||
     !data.totals ||
@@ -154,25 +177,42 @@ export function useReviewerHistory(
   period: Period,
   filters: Filters,
   page: number,
-  request: HistoryRequest = apiFetch
+  request: HistoryRequest = apiFetch,
+  restart?: { until: string; revision: number }
 ) {
-  const scope = { project: project ?? "all", period, limit: PAGE_SIZE };
-  const base = useRead(request, scope, true);
+  const scope = { project: project ?? "all", period, limit: PAGE_SIZE, passes: "1" };
+  // A restart reruns both queries, even when their source revisions are unchanged.
+  const revision = restart?.revision.toString();
+  const base = useRead(
+    request,
+    restart ? { ...scope, until: restart.until } : scope,
+    true,
+    revision
+  );
   const isFiltered = Object.keys(filters).length > 0;
-  const selection = { ...scope, ...filters, until: base.data?.until };
+  // A drill-down from the full chart must describe the exact overview the user saw.
+  // A narrower search is a separate population, with its own paging snapshot.
+  const fromChart = filters.postedFrom && Object.keys(filters).length === 1;
+  const selection = {
+    ...scope,
+    ...filters,
+    until: base.data?.until,
+    ...(fromChart ? { overview: base.data?.snapshot } : {}),
+  };
   // A refresh can change the evidence at the same until. Discard cached searches
   // from the previous base snapshot without sending that token for a different filter.
   const filtered = useRead(
     request,
     selection,
     isFiltered && !!base.data && !base.isFetching,
-    base.data?.snapshot
+    restart ? `restart-${revision}-${base.data?.snapshot}` : base.data?.snapshot
   );
   const first = isFiltered ? filtered : base;
   const paged = useRead(
     request,
     { ...selection, offset: (page - 1) * PAGE_SIZE, snapshot: first.data?.snapshot },
-    page > 1 && !!first.data && !first.isFetching && !base.isFetching
+    page > 1 && !!first.data && !first.isFetching && !base.isFetching,
+    revision
   );
   return { base, results: page === 1 ? first : paged, isFiltered };
 }

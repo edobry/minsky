@@ -243,6 +243,37 @@ describe("AsksPage resolved view (mt#4092)", () => {
     expect(askUrls.every((u) => !u.includes("state="))).toBe(true);
   });
 
+  for (const [answer, payload] of [
+    ["North", { option: "north" }],
+    ["The written reply.", { message: "The written reply." }],
+  ] as const) {
+    test(`resolved context is paired with the recorded answer: ${answer}`, async () => {
+      const note = "Only for the preview.";
+      const closed = terminalAsk({
+        id: "paired-answer",
+        title: "Which way?",
+        options:
+          "option" in payload
+            ? [
+                { label: "North", value: "north" },
+                { label: "South", value: "south" },
+              ]
+            : [],
+        response: { responder: "operator", payload, note },
+      });
+      renderAsksPageWithViews([], [closed]);
+      await screen.findByText("No pending asks");
+      switchTo("Resolved");
+      fireEvent.click(
+        await screen.findByRole("button", { name: `Expand question: ${closed.title}` })
+      );
+      const response = screen.getByRole("group", { name: "Recorded answer" });
+      expect(response.textContent).toContain(answer);
+      expect(response.textContent).toContain(note);
+      expect(response.textContent).not.toContain("South");
+    });
+  }
+
   test("a resolved row offers no actions — there is nothing left to decide", async () => {
     renderAsksPageWithViews(
       [],
@@ -947,6 +978,55 @@ describe("AsksPage choose, then send (mt#5804)", () => {
     await settleRequests();
 
     expect(sent).toEqual([]);
+  });
+
+  test("changing just the referenced document sets the previous note aside", async () => {
+    const item = { ...askWithLongOptions(), contextRefs: [{ kind: "document", ref: "old.pdf" }] };
+    const { refresh, sent } = renderInbox([item], ok);
+    await shown();
+    fireEvent.click(radio(0));
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    const field = { name: "Note for the requester" };
+    fireEvent.change(screen.getByRole("textbox", field), {
+      target: { value: "First document only." },
+    });
+    await refresh([{ ...item, contextRefs: [{ kind: "document", ref: "new.pdf" }] }]);
+    expect(screen.queryByRole("textbox", field)).toBeNull();
+    fireEvent.click(radio(0));
+    fireEvent.click(sendButton());
+    await settleRequests();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.body).not.toHaveProperty("note");
+  });
+
+  test("adds context to the chosen answer only, even across row expansion", async () => {
+    const { sent } = renderInbox([askWithLongOptions()], ok);
+    await shown();
+    expect(screen.queryByRole("button", { name: "Add note" })).toBeNull();
+    fireEvent.click(radio(1));
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    const note = "This works for the preview.\nCheck again before release.";
+    const field = () =>
+      screen.getByRole("textbox", { name: "Note for the requester" }) as HTMLTextAreaElement;
+    fireEvent.change(field(), { target: { value: note } });
+    fireEvent.click(screen.getByRole("button", { name: /^Expand question:/ }));
+    expect(field().value).toBe(note);
+    fireEvent.click(radio(2));
+    expect(screen.queryByRole("textbox", { name: "Note for the requester" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    fireEvent.change(field(), { target: { value: "  Keep a copy.  " } });
+    fireEvent.click(radio(1));
+    expect(field().value).toBe(note);
+    fireEvent.click(radio(2));
+    expect(field().value).toBe("  Keep a copy.  ");
+    expect(sent).toHaveLength(0);
+    fireEvent.click(sendButton());
+    await settleRequests();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.body).toMatchObject({
+      payload: { chosen: "c", option: "c" },
+      note: "Keep a copy.",
+    });
   });
 
   test("send goes out once, with the chosen option, and a second tap adds nothing", async () => {

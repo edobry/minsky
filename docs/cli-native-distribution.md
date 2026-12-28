@@ -1,6 +1,7 @@
 # Native CLI distribution
 
 Build the optional native CLI from a source checkout with Bun 1.5.0 or newer.
+For the JavaScript services used by the tray, see [Mac service builds](mac-service-builds.md).
 
 ```sh
 bun run build:aot --verify

@@ -1,14 +1,7 @@
 import type { WorkLane } from "@minsky/shared/work-outlook";
-import { duration } from "./WorkTimeline";
+import { localDateTime as local, timeLeft } from "../lib/conductor-allowance";
 import type { ResetView } from "../lib/conductor-reset";
 
-const local = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
 const pace = {
   hold: "On hold",
   reduced: "Slower",
@@ -21,6 +14,11 @@ function points(value: number) {
   return value > 0 && value < 0.1 ? "<0.1" : amount.format(value);
 }
 
+function deadlineLabel(view: ResetView) {
+  if (view.bound === "at") return "Scheduled for";
+  return view.bound === "by" ? "Due by" : "Announced reset ·";
+}
+
 function timing(view: ResetView, now: number) {
   if (view.confirmation === "observed") return "Reset confirmed on this account";
   if (view.status === "cancelled") return "Announcement cancelled";
@@ -28,9 +26,11 @@ function timing(view: ResetView, now: number) {
   if (view.status === "expired") return "Reset unconfirmed · notice expired";
   if (view.deadline !== null && view.deadline <= now) return "Reset unconfirmed · deadline passed";
   if (view.deadline === null) return "No stated deadline";
-  if (view.status === "uncertain")
-    return "Announced deadline · " + local.format(view.deadline) + " · Timing unconfirmed";
-  return "Due by " + local.format(view.deadline);
+  if (view.status === "uncertain") {
+    const label = view.bound === "by" ? "Announced deadline ·" : deadlineLabel(view);
+    return label + " " + local.format(view.deadline) + " · Timing unconfirmed";
+  }
+  return deadlineLabel(view) + " " + local.format(view.deadline);
 }
 
 function hasAnnouncement(
@@ -44,6 +44,24 @@ function hasAnnouncement(
     view.announcedAt <= view.asOf &&
     !!view.sourceUrl
   );
+}
+
+// The public date can be known even when the account has no recent pace measurement.
+export function upcomingReset(view: ResetView | undefined, now: number) {
+  if (
+    !view ||
+    !hasAnnouncement(view, now) ||
+    (view.status !== "scheduled" && view.status !== "uncertain") ||
+    view.confirmation === "observed" ||
+    view.deadline === null ||
+    view.deadline <= now
+  )
+    return undefined;
+  return {
+    at: view.deadline,
+    bound: view.bound,
+    uncertain: view.status === "uncertain" || view.confirmation === "unknown",
+  };
 }
 
 // Keep the comparison with the binding limit, even when the notice is below the first screen.
@@ -70,7 +88,7 @@ export function resetImpact(view: ResetView, lane: WorkLane, now: number) {
         <span className="font-medium">Should last through the announced reset.</span>
       ) : (
         <strong className="text-warn-amber">
-          Runs out {duration(deadline - lane.until)} before the announced reset.
+          Runs out {timeLeft(deadline - lane.until)} before the announced reset.
         </strong>
       )}
       <a
@@ -79,7 +97,9 @@ export function resetImpact(view: ResetView, lane: WorkLane, now: number) {
         target="_blank"
         rel="noopener noreferrer"
       >
-        <time dateTime={new Date(deadline).toISOString()}>Due by {local.format(deadline)}</time>
+        <time dateTime={new Date(deadline).toISOString()}>
+          {deadlineLabel(view)} {local.format(deadline)}
+        </time>
         <span>· @thsottiaux</span>
       </a>
     </span>
@@ -90,10 +110,13 @@ export function CodexResetOutlook({
   view,
   now,
   lane,
+  compared = false,
 }: {
   view: ResetView;
   now: number;
   lane?: WorkLane;
+  /** The attributed announcement is already next to the measured Codex run-out. */
+  compared?: boolean;
 }) {
   if (!hasAnnouncement(view, now)) return null;
   const { expiresAt, usablePoints, deadline } = view;
@@ -120,24 +143,23 @@ export function CodexResetOutlook({
   const issued = applied && view.appliedAt != null ? local.format(view.appliedAt) : null;
   const minutes = active && applied === "reduced" && issued ? view.appliedMinutesPerHour : null;
   return (
-    <section
-      aria-label="Codex reset"
-      className="mt-4 rounded-xl border bg-card px-3 py-3 text-sm sm:px-5"
-    >
+    <section aria-label="Codex reset" className="border-b py-4 text-sm">
       <div className="grid gap-3 lg:grid-cols-[1.5fr_1fr] lg:gap-6">
         <div className="space-y-1">
           <div className="flex items-baseline gap-2">
-            <h2 className="font-semibold">Codex reset</h2>
-            <a
-              className="text-xs text-muted-foreground underline underline-offset-2"
-              href={view.sourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              @thsottiaux
-            </a>
+            <h2 className="font-semibold">{compared ? "Codex pace" : "Codex reset"}</h2>
+            {!compared && (
+              <a
+                className="text-xs text-muted-foreground underline underline-offset-2"
+                href={view.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                @thsottiaux
+              </a>
+            )}
           </div>
-          <p className="font-medium tabular-nums">{timing(view, now)}</p>{" "}
+          {!compared && <p className="font-medium tabular-nums">{timing(view, now)}</p>}
           {view.confirmation !== "observed" &&
             (view.status === "scheduled" || view.status === "uncertain") &&
             deadline !== null &&
@@ -148,7 +170,7 @@ export function CodexResetOutlook({
           {current && (
             <p className="mt-2">
               {view.confirmation !== "pending" || usablePoints === null || expiresAt === null ? (
-                "Extra room unknown"
+                "No estimate for extra work"
               ) : (
                 <>
                   <strong>

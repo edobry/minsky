@@ -77,6 +77,29 @@ afterEach(() => {
 });
 
 describe("doc-task-id check during a merge (mt#5381)", () => {
+  // Each parent's diff exceeds the 10 MiB command buffer, including a
+  // single line long enough to cross many pipe reads.
+  const largeGuide = `# Guide\n${"x".repeat(11 * 1024 * 1024)}\n`;
+
+  test("an oversized staged merge passes when only main added a citation", async () => {
+    write("docs/z.md", largeGuide);
+    git("add", "docs/z.md");
+    expect(await runDocTaskIdCheck(repo)).toEqual({
+      success: true,
+      exitCode: 0,
+      message: "Doc task-ID check passed",
+    });
+  });
+
+  test("an oversized merge blocks a citation at the end of the staged patch", async () => {
+    write("docs/z.md", `${largeGuide}Resolved per mt#22.`);
+    git("add", "docs/z.md");
+    expect(await runDocTaskIdCheck(repo)).toMatchObject({
+      success: false,
+      message: "Doc task-ID check failed: 1 added line(s) cite a task ID",
+    });
+  });
+
   test("AT2: a task-ID line the merged-in parent already has does not block", async () => {
     expect(git("rev-parse", "-q", "--verify", "MERGE_HEAD").trim().length).toBeGreaterThan(0);
     // The HEAD-only diff DOES see main's line as added — the precondition of the defect.
@@ -93,6 +116,17 @@ describe("doc-task-id check during a merge (mt#5381)", () => {
     const result = await runDocTaskIdCheck(repo);
     expect(result.success).toBe(false);
     expect(result.message).toContain("1 added line(s)");
+  });
+
+  test("a citation in a Git-quoted documentation path still blocks", async () => {
+    git("config", "core.quotePath", "true");
+    write("docs/café.md", "See mt#22.\n");
+    git("add", "docs/café.md");
+    expect(git("diff", "--cached", "--", "docs/café.md")).toContain('+++ "b/docs/caf');
+    expect(await runDocTaskIdCheck(repo)).toMatchObject({
+      success: false,
+      message: "Doc task-ID check failed: 1 added line(s) cite a task ID",
+    });
   });
 
   test("a non-merge commit still blocks a new task-ID line", async () => {

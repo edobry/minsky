@@ -13,7 +13,19 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { readWebBundleIdentity } from "./health";
+import { cockpitCommit, readWebBundleIdentity } from "./health";
+
+describe("Cockpit backend identity", () => {
+  test("a release reports its embedded build even when the project checkout differs", () => {
+    const commit = "c".repeat(40);
+    expect(cockpitCommit(() => "0123456", commit)).toBe(commit);
+  });
+
+  test("source and ordinary bundles keep their existing Git identity", () => {
+    expect(cockpitCommit(() => "0123456", null)).toBe("0123456");
+    expect(cockpitCommit(() => "0123456")).toBe("0123456");
+  });
+});
 
 /** A reader whose contents can change between calls, like the real file's can. */
 function mutableReader(initial: string): { read: (p: string) => string; set: (s: string) => void } {

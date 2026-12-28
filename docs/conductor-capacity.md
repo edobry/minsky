@@ -215,7 +215,7 @@ minsky observability capacity assess anthropic --model fable \
   --reset-demand '{"scopedPoints":2,"sharedPoints":1}'
 ```
 
-MCP: `capacity_assess` with `resetEvidence` and `resetDemand`, stdio only. The `resets` field
+Use `capacity_assess` with `resetEvidence` and `resetDemand` over MCP. The `resets` field
 (present for a scoped model or when either argument is given) in a sanitized sample, with
 50% share, 68.7% shared and 92% Fable used:
 
@@ -377,9 +377,18 @@ at 1h.
 
 ## Limitations
 
-- Callers must be local: the CLI, or MCP over a stdio server the client spawned itself. A
-  process serving MCP over HTTP, including the shared local daemon, answers
-  `untrusted-caller`, because its environment does not describe the connected client's account.
+- Use the named MCP tools `capacity_assess`, `capacity_plans`, `capacity_pace` and
+  `capacity_recommend` to read this Mac's capacity. The personal daemon checks its own
+  bearer credential on each HTTP request. This also covers the installed worker model
+  catalog. The account comes from the provider signed in on the Mac and can differ
+  from the account on a connecting device.
+- A client can reach the personal daemon over the trusted tailnet. A network address,
+  forwarding header, tool argument or earlier request cannot supply the credential.
+  Hosted OAuth and unauthenticated HTTP requests receive no host access. An unsupported
+  caller gets `untrusted-caller` from the capacity tools. Check the connection to the
+  personal daemon if this happens. Local CLI and standalone stdio reads still work.
+- Reading capacity grants no permission to record a pace plan, promote an account,
+  collect a reset or change a worker's task permissions.
 - Freshness uses a provisional 90-second horizon for every source.
 - Claude Code's version comes from the `claude` on `PATH`, which may differ from the running
   client. Only accepted versions are read (2.1.353 or later, below 3.0.0); others
@@ -500,19 +509,40 @@ also exercise account changes, contradictory windows and malformed units.
 
 ## Reading allowances in Cockpit
 
-The headline names an allowance that can support work and, when recent usage
-supports an estimate, how long it could last. Other options may take compatible
-work. Their hours overlap and switching changes the rate, so the page does not
-add time or percentages across services. Conductor advises on capacity without
-moving jobs.
+Start with the headline. It names the options with confirmed room or says
+how many there are. When several can take work, Conductor recommends one for
+compatible jobs. It gives preference to the longest supported interval among
+measured options. It does not switch jobs. Switching can change the pace, and
+two subscriptions can be in use at once. Adding their percentages or their
+estimated hours would overstate what is available.
 
-The comparison keeps Claude, Codex, Antigravity Gemini and Antigravity Other
-models in a fixed order. Each row pairs the weekly and five-hour percentages
-left with their local renewal times. A time bar in that row shows how long
-the current pace could last. The bars share a scale starting now. A circle
-marks projected exhaustion and a diamond marks renewal, when the estimate
-needs reassessment. Without a supported duration the row keeps the known
-balances and omits the time bar. On a phone the time bar sits under the balances.
+**Capacity left** compares Claude, Codex, Gemini on Antigravity and Other
+models on Antigravity in that order. Each pair of bars uses the same 0–100%
+scale. A full bar means the entire allowance for that window remains.
+Week and 5h are separate limits. Either can stop work. The two model groups
+on Antigravity also have separate limits.
+
+**Forecast across providers** normally opens with the next 24 hours.
+When a Codex reset has been announced, the chart opens on **7 days** if
+the announcement or a Codex renewal falls later in that week. Once you
+choose a range, the chart keeps it as readings arrive.
+
+A flag on the Codex row marks the announced reset time. A diamond marks
+a regular weekly renewal and a circle marks a five-hour renewal. The
+announcement and the account's own renewal can fall at the same time.
+The flag stays separate from the balance until the account shows a refill.
+The clock starts at Now. Dashed lines lead to renewal dates even when
+there is no measured usage rate. The solid bar shows the
+time supported by recent usage, up to the first constraint. An × marks
+projected exhaustion. A bar ending at renewal means the pace needs to be
+assessed again then. A renewal changes one limit and may leave another
+restriction in place. Times are local. The list uses calendar dates for events a day or more away
+and includes the year when it changes. Times outside the selected range stay
+in the list.
+
+On a wide display the two graphs share provider rows. On a phone the
+forecast follows the four balances. Collapse the forecast to keep just the
+balances and the explanation of any imminent shortfall.
 
 Claude and Codex can supply an optional `outlook` beside the existing
 reading. The page checks the provider, observations and renewals against
@@ -526,8 +556,8 @@ confirmed stop can exclude a provider even when its counters are positive.
 Low balances appear in amber and empty ones in red. Older readings are dated.
 Open **Limits, renewals and last readings** for the observation times.
 
-Claude’s shared limits apply across models. The Fable figure accounts for
-both weekly limits. The shared week and five-hour balance each show their own renewal. A zero
+Claude’s shared limits apply across models. Fable is part of Claude. Its
+ceiling accounts for both weekly limits and a Claude pause includes Fable. The shared week and five-hour balance each show their own renewal. A zero
 balance in either window pauses use. The raw Fable cap appears in the
 expanded readings.
 
@@ -549,12 +579,19 @@ Codex week after reserving ordinary use. It expires at the displayed cutoff.
 **In use** shows the last confirmed pace and **Recommended** shows the target.
 Open the notice for the announcement time, recent use and total target rate. One weekly point is 1% of the weekly allowance.
 
-**Claude usage forecast** starts open. When projected usage falls below
-the budget, the summary shows how much could remain at renewal based on the
-gap to that budget. The graph shows the corresponding share used.
-**Estimate a workload** uses automatic
-readings only. You can vary run counts and expected costs without changing
-a balance. When neither Claude nor Codex reports limits, the calculator is hidden.
+**Claude budget and usage history** holds the detailed weekly plan. Claude
+reports a budget and a series of readings that support this additional view.
+When projected usage falls below the budget, the summary shows how much
+could remain at renewal. The history graph uses the share already spent to
+compare it with the budget. Any decision needed from you stays visible when
+the history is closed.
+
+**Estimate a workload** opens the calculator for one provider at a time.
+Choose Claude or Codex when both have readings. Changing the run count or
+estimated costs leaves live balances unchanged. The comparisons below it
+show how fast the allowances would need to be spent to run out, usage
+relative to elapsed time and, when supported, a Fable reset scenario.
+The calculator is hidden when neither provider reports limits.
 
 ## Keeping Claude and Codex limits current
 
@@ -647,7 +684,7 @@ The plan view shows what was decided, the pace, and when the allowance runs out.
 requested every 30 seconds while visible. Open **Forecast assumptions and history** for the underlying
 decision, budget, usage rate, reset assumptions and earlier plans.
 
-The separate [Area priorities](conductor-pace.md#area-priorities) panel below the forecast
+The separate [Area priorities](conductor-pace.md#area-priorities) panel before the calculator
 stores a project's order and compares hypothetical schedules. It does not change the account plan.
 
 - **Failures.** Unlike the Claude reading, a plan read that fails is not kept.
@@ -724,9 +761,9 @@ MINSKY_ANTIGRAVITY_PLAN=pro minsky observability capacity plans
 ```
 
 The optional program is `claude`, `codex`, `reviewer`, `benchmarks`, `embeddings`, `summaries`
-or `antigravity`. The command line prints text. MCP returns the same answer as rows. Like
-`capacity.assess`, the command accepts only local CLI and stdio MCP calls. It refuses a process
-that serves HTTP before opening files or starting a child process.
+or `antigravity`. The command line prints text. MCP returns the same answer as rows.
+The `capacity_plans` tool checks the same host read permission as `capacity_assess` before
+opening files or starting a child process.
 
 Selecting `antigravity` runs `agy usage --json` with agy's own sign-in. This can contact Google.
 The response reports limits but leaves the plan name unknown. To record Google AI Pro for the

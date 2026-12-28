@@ -17,7 +17,8 @@ minsky observability capacity pace-plan '<plan as JSON>'            # preview, w
 minsky observability capacity pace-plan '<plan as JSON>' --execute  # records it
 ```
 
-Over MCP the tool is `capacity_pace-plan` with the same `plan` and `execute`.
+Over standalone stdio MCP the tool is `capacity_pace-plan` with the same `plan` and `execute`.
+The personal daemon's capacity read permission does not authorize this operation.
 
 Without `--execute` the command prints the plan as it would be stored and the plan it would
 replace, and writes nothing. With it, the plan is added to the history and becomes the plan in
@@ -117,7 +118,8 @@ also need to coordinate simultaneous requests for the last place.
 minsky observability capacity pace --json
 ```
 
-Over MCP the tool is `capacity_pace`. The Cockpit serves the same payload at
+Use `capacity_pace` over standalone stdio MCP or the authenticated personal MCP daemon.
+It reads the provider signed in on the Mac. The Cockpit serves the same payload at
 `POST /api/conductor/pace` (body `{}`, `Content-Type: application/json`), under the same rule as the
 Conductor readings: a direct local request or the verified owner over Tailscale, never cached. It
 answers 200 with the read, 503 when the read cannot be put together, 403 when the request is

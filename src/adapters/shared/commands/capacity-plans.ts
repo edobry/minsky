@@ -4,7 +4,7 @@
  * CLI: `minsky observability capacity plans [program]`. MCP: the `capacity.plans` tool, `reads`.
  *
  * Reads local sign-ins. Explicitly selecting or recording Antigravity also asks agy for limits.
- * Like `capacity.assess`, this refuses HTTP before opening files or running a subprocess.
+ * Read host state only through a verified host route, as for `capacity.assess`.
  *
  * @see packages/domain/src/capacity/sign-ins.ts
  * @see packages/domain/src/capacity/plan-use.ts
@@ -16,7 +16,7 @@ import { readSignIns, type SignIns } from "@minsky/domain/capacity/sign-ins";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
 import { CommandCategory, sharedCommandRegistry } from "../command-registry";
 import type { SharedCommandRegistry } from "../command-registry";
-import { createVersionRunner, resolveCallerTrust, type VersionCommandRunner } from "./capacity";
+import { createVersionRunner, resolveHostReadTrust, type VersionCommandRunner } from "./capacity";
 
 export const CAPACITY_PLANS_COMMAND_ID = "capacity.plans";
 
@@ -90,19 +90,18 @@ export function registerCapacityPlansCommand(
     description:
       "Say which AI plan or metered key each program on this Mac uses, how that is known and how " +
       "old it is, or why it is unknown. Selecting or recording Antigravity asks agy for live " +
-      "limits. Local CLI or stdio MCP only.",
+      "limits. Local CLI, stdio MCP or authenticated personal daemon.",
     requiresSetup: false,
     parameters: params,
     async execute({ program }, context) {
       const deps = buildDeps();
       const env = deps.env();
-      if (resolveCallerTrust(context.interface, deps.transports(), env).kind !== "local") {
+      if (resolveHostReadTrust(context.interface, deps.transports(), env).kind !== "local") {
         return {
           kind: "unknown" as const,
           reason: "untrusted-caller" as const,
           explanation:
-            "This reads the sign-ins on this Mac, so it is only served to a local CLI or a local " +
-            "stdio MCP caller; this caller is not one.",
+            "Reading this Mac's sign-ins requires local stdio MCP, the authenticated personal daemon or a local CLI.",
         };
       }
       const recorded = env.MINSKY_ANTIGRAVITY_PLAN === "pro";

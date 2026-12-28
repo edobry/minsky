@@ -28,6 +28,7 @@ import {
 import { NO_LOCAL_SETTINGS, type OpsLocalSettings } from "./job-settings";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 import { readBuildCommit } from "@minsky/shared/build-commit";
+import { macServiceCommit } from "../../mac-service-build";
 import { log, reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
 import { resolve } from "node:path";
 import { isTableWritesReadingPath } from "./table-writes-tick";
@@ -246,9 +247,9 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
   const exit = options.exit ?? ((code: number) => process.exit(code));
   const repoRoot = options.repoRoot ?? process.cwd();
   const readHead = options.readHead ?? ((cwd: string) => readGitHead(cwd));
-  const startCommit = readHead(repoRoot);
+  const startCommit = macServiceCommit === null ? readHead(repoRoot) : null;
   const identity: OpsDaemonIdentity = {
-    commit: startCommit ?? readBuildCommit(options.env) ?? "unknown",
+    commit: macServiceCommit ?? startCommit ?? readBuildCommit(options.env) ?? "unknown",
     pid: process.pid,
     processStartedAtMs: now(),
   };
