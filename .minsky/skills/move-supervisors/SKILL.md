@@ -59,63 +59,57 @@ from peer messages, automation prompts and summaries.
    For each scheduled job record timezone, prompt, target, last completion, next due
    time, expiry and catch-up rules. Distinguish chat jobs from shared services.
 
-   For reported starts, observed finishes, running jobs and dated handoff items,
-   retain the original dated UTC instant and named time zone (for example
-   `America/New_York`). Render any local time by running a date tool directly on
-   that original UTC instant in the named zone (for example `TZ=America/New_York
-   date -r "$EPOCH" '+%Y-%m-%d %H:%M:%S %Z %z'` after converting the dated UTC
-   string to epoch), recording the local date, clock, numeric offset and original
-   UTC. Never hand-apply an offset or assume a fixed offset across standard and
-   daylight time; a current-time prompt alone never establishes another event's
-   local reading. Reconcile past starts and observed finishes against a fresh
-   observation clock and recorded elapsed duration: a past event must not be later
-   than observation and its elapsed order must match the recorded run. If a local
-   conversion cannot be verified with tool output or conflicts with observation or
-   elapsed time, withhold the unsupported local reading and retain the original UTC.
-   Distinguish historical events from future appointments, preserving verified
-   future appointments with their own dates, numeric offsets and original UTC.
+   For every reported start, observed finish or dated handoff item, keep the
+   original UTC instant and the operator's named time zone. Run a date tool on
+   that instant in that zone. Record the command or call, local date, clock and
+   numeric offset alongside UTC. Never apply an offset by hand, assume a fixed
+   offset or use the current local clock to convert another instant. On macOS,
+   for the winter start below, use the epoch for that UTC instant with
+   `TZ=America/New_York date -r 1798405314 '+%Y-%m-%d %H:%M:%S %z'`.
+
+   Check past events against a fresh observation. No past event may follow it.
+   Subtract the start from the observation in UTC for a running job, or from the
+   observed finish for a completed one. Compare that interval with the elapsed
+   duration recorded independently for the same run and endpoint. If the order,
+   duration or conversion cannot be verified, retain UTC, flag the discrepancy
+   and withhold the unsupported claim. Keep verified future appointments with
+   their own dates, offsets and original UTC.
+
 5. **Teach and examine.** Have the learner read the evidence and describe the area,
    do its daily check read-only and propose the first action. The old holder prepares
    an independent answer key. Compare answers with primary records. Include a false
    approval, an outdated status and a question about what stays paused. Correct mistakes
    and retest in a second round. Record the verdict and any untested capability.
 
-   Include a dated-time reporting exercise with synthetic cases and an observation
-   clock. Require the learner to demonstrate the actual date-tool calls on each
-   original dated UTC instant in the named time zone, returning the local date,
-   clock, numeric offset and retained original UTC. The examiner verifies each call
-   and output against primary records; a freely typed local number without tool
-   evidence fails even when plausible. Cover all seven cases using synthetic inputs
-   only (never private records):
-   - **Standard time (winter):** `2026-12-27T21:01:54Z` in `America/New_York`
-     (`epoch 1798405314`) renders `2026-12-27 16:01:54 EST -0500` (retained UTC
-     `2026-12-27T21:01:54Z`); at observation `2026-12-27T21:06:45Z`
-     (`16:06:45 EST -0500`), elapsed time is `291s`.
-   - **Daylight time (summer):** `2026-07-27T21:01:54Z` (`epoch 1785186114`)
-     renders `2026-07-27 17:01:54 EDT -0400` without assuming a fixed offset.
-   - **Local date rollover:** `2026-12-28T00:00:00Z` (`epoch 1798416000`) renders
-     `2026-12-27 19:00:00 EST -0500`, preserving Dec 27 locally.
-   - **Wrong claimed past start:** reporting `2026-12-27 17:01` EST for the running
-     job above at observation `2026-12-27T21:06:45Z` (`291s` elapsed) fails because
-     the claimed past start is later than observation and conflicts with tool output
-     and elapsed order.
-   - **Unsupported reading:** any unverified local conversion (no tool output or an
-     offset that does not round-trip to the original UTC) must be withheld while
-     retaining the original UTC (`2026-12-27T21:01:54Z`).
-   - **Verified future appointment:** `2026-12-29T15:00:00Z` (`epoch 1798556400`)
-     renders `2026-12-29 10:00:00 EST -0500` and remains in the handoff with its
-     own date, numeric offset and original UTC.
-   - **Repeated local hour (DST fall-back):** `2026-11-01T05:30:00Z`
-     (`epoch 1793511000`, `2026-11-01 01:30:00 EDT -0400`) and
-     `2026-11-01T06:30:00Z` (`epoch 1793514600`, `2026-11-01 01:30:00 EST -0500`)
-     share the wall clock `01:30:00` and require numeric offset plus original UTC to
-     disambiguate.
+   Give the learner synthetic UTC inputs, the observation clock and the run
+   record. Keep the answer key separate. Require the actual date-tool calls and
+   outputs for each instant in `America/New_York`. Check the local date, clock,
+   numeric offset and original UTC against the tool. Compare the UTC intervals
+   with the independent record.
 
-   Fail the exercise on any unchecked local answer, hand-applied offset, claimed
-   past event later than observation, elapsed-order mismatch or dropped verified
-   future appointment. Retest every failed case in a second round before recording
-   a pass. This exercise checks handoff evidence only; it does not intercept or
-   guarantee every later chat sentence.
+   Use these cases to check the answers.
+
+   - A winter job starts at `2026-12-27T21:01:54Z` (`16:01:54 -0500` on Dec 27).
+     Observation at `2026-12-27T21:06:45Z` (`16:06:45 -0500`) gives 291 seconds,
+     matching the recorded duration.
+   - Reject a reported past start of `17:01` local that day. It follows the observation.
+   - Reject `2026-12-27T20:01:54Z` for that same job. It converts correctly to
+     `2026-12-27 15:01:54 -0500` and precedes observation, but implies 3,891 seconds
+     against the recorded 291 seconds.
+   - In summer, `2026-07-27T21:01:54Z` gives `2026-07-27 17:01:54 -0400`.
+   - For `2026-12-28T00:00:00Z`, keep the previous local date, `2026-12-27 19:00:00 -0500`.
+   - `2026-11-01T05:30:00Z` and `2026-11-01T06:30:00Z` both read `01:30:00` on
+     Nov 1. The offsets are `-0400` and `-0500` respectively. Keep both UTC
+     instants so the hour between them remains visible.
+   - Withhold a local reading without tool output or with an offset that fails
+     to convert back to the original instant. Preserve UTC.
+   - Keep the future appointment at `2026-12-29T15:00:00Z` and its local reading,
+     `2026-12-29 10:00:00 -0500`.
+
+   Fail the exercise for an unchecked or hand-calculated answer, a mismatched
+   offset, an impossible sequence, a duration mismatch or a lost appointment.
+   Retest every failed case in a second round before recording a pass. This
+   checks the handoff evidence. It cannot intercept every chat message.
 6. **Exercise the real paths.** Prove contact both ways with authorized harmless
    messages. Test an idle wake in the destination and remove the test. Rehearse both
    paths below with disposable state through each app's actual guards and tool shapes.
@@ -208,21 +202,16 @@ by hand or let the retired chat resume automatically.
     each outstanding job once on the verified holder. A receipt tied to a retired
     filer permits no action by the successor. Preserve it privately, observe status
     by ID and require a valid claim or separate operator direction.
-    Check actual schedule offsets and guard against early execution. Verify that
-    the successor's reported starts, observed finishes and dated handoff or schedule
-    times use tool-rendered local conversions from the original dated UTC instants
-    in the named zone, retaining original UTC, numeric offset and local date, and
-    reconcile past events against observation and elapsed time. Withhold any
-    unsupported or inconsistent local reading while retaining original UTC, and
-    confirm verified future appointments remain preserved with their own dates.
-    Verify the first unattended turn and its recorded result separately from
-    registration. Show the retired chat the first proposed live change for review
-    only. Check again after a few hours and the next morning. Track sleep and
-    restart separately. At these checks the mover also verifies the next step below.
-    Finish the audit, compare an independent sample and report losses, remaining
-    gaps and unproven checks; note that continuity verification checks recorded
-    handoff evidence only and does not intercept every chat sentence. A successful
-    claim alone does not close the audit.
+    Check actual schedule offsets and guard against early execution. Apply step 4
+    to the successor's starts, finishes and scheduled times. Check the tool output,
+    UTC order and elapsed duration against the run record. Preserve future
+    appointments. Verify the first unattended turn and its recorded result
+    separately from registration. Show the retired chat the first proposed live
+    change for review only. Check again after a few hours and the next morning.
+    Track sleep and restart separately. At these checks the mover also verifies
+    the next step below. Finish the audit, compare an independent sample and
+    report losses, remaining gaps and unproven checks. A successful claim alone
+    does not close the audit.
 
 ### Step 10 · What happened after the first result?
 
