@@ -58,11 +58,23 @@ const route = z.enum([
 ]);
 type WorkerRoute = z.infer<typeof route>;
 
+const publicationOperation = z.enum(["session_commit", "session_pr_create"]);
+// The host resolves the same selector that each publishing command would use.
+// A non-writing inspection may read a marker there. Never publish as a probe.
+const publicationDestination = checkout.extend({
+  operation: publicationOperation,
+  binding,
+  taskId: identifier,
+  sessionId: identifier,
+  read: identifier,
+});
+
 const evidence = z.object({
   expected: z.object({
     checkout,
     live,
     binding,
+    writeMarker: identifier.optional(),
     replaceMarker: identifier.optional(),
     shellMarker: identifier,
     fileMarker: identifier,
@@ -74,7 +86,8 @@ const evidence = z.object({
     live,
     shell: observation,
     files: observation,
-    routes: z.partialRecord(route, observation.extend({ binding })),
+    routes: z.partialRecord(route, observation.extend({ binding, before: identifier.optional() })),
+    publication: z.partialRecord(publicationOperation, publicationDestination).optional(),
     tools: z.partialRecord(capability, toolState),
     steps: z.array(step).optional(),
   }),
@@ -85,7 +98,7 @@ const evidence = z.object({
 function checkedRoutes({ expected, observed }: z.infer<typeof evidence>): WorkerRoute[] {
   const markers = {
     session_read_file: expected.shellMarker,
-    session_write_file: expected.fileMarker,
+    session_write_file: expected.writeMarker,
     session_search_replace: expected.replaceMarker,
     session_exec: expected.fileMarker,
   };
@@ -98,13 +111,34 @@ function checkedRoutes({ expected, observed }: z.infer<typeof evidence>): Worker
     same(`${name} binding`, endpoint.binding, expected.binding);
     const marker = markers[name];
     if (!marker) throw new ValidationError(`Missing worker ${name} marker.`);
-    if (
-      name === "session_search_replace" &&
-      (marker === expected.shellMarker || marker === expected.fileMarker)
-    ) {
-      throw new ValidationError("Use a distinct session_search_replace marker.");
+    if (name === "session_write_file" || name === "session_search_replace") {
+      const previous = name === "session_write_file" ? expected.fileMarker : expected.writeMarker;
+      if (!previous || !endpoint.before) {
+        throw new ValidationError(`Missing worker ${name} before value.`);
+      }
+      same(`${name} before value`, endpoint.before, previous);
     }
     same(`${name} marker`, endpoint.read, marker);
+    verified.push(name);
+  }
+  return verified;
+}
+
+function checkedPublication({ expected, observed }: z.infer<typeof evidence>) {
+  const verified: z.infer<typeof publicationOperation>[] = [];
+  for (const name of publicationOperation.options) {
+    const destination = observed.publication?.[name];
+    if (!destination) continue;
+    same(`${name} operation`, destination.operation, name);
+    same(`${name} binding`, destination.binding, expected.binding);
+    for (const key of ["host", "root", "revision", "repository", "runId"] as const) {
+      same(`${name} ${key}`, destination[key], observed.checkout[key]);
+    }
+    for (const key of ["taskId", "sessionId"] as const) {
+      same(`${name} ${key}`, destination[key], observed.live[key]);
+    }
+    if (!expected.replaceMarker) throw new ValidationError(`Missing worker ${name} marker.`);
+    same(`${name} marker`, destination.read, expected.replaceMarker);
     verified.push(name);
   }
   return verified;
@@ -195,8 +229,16 @@ export function checkWorkerCheckout(controller: CheckoutController, input: unkno
     same(`${tool} host`, observed[tool].host, actual.host);
     same(`${tool} root`, observed[tool].root, actual.root);
   }
-  if (expected.shellMarker === expected.fileMarker) {
-    throw new ValidationError("Use distinct file and shell markers to check both directions.");
+  const markers = [
+    expected.shellMarker,
+    expected.fileMarker,
+    expected.writeMarker,
+    expected.replaceMarker,
+  ].filter((marker) => marker !== undefined);
+  if (new Set(markers).size !== markers.length) {
+    throw new ValidationError(
+      "Use distinct markers for the shell, file probe, writer and replacement."
+    );
   }
   same("files marker", observed.files.read, expected.shellMarker);
   same("shell marker", observed.shell.read, expected.fileMarker);
@@ -209,6 +251,7 @@ export function checkWorkerCheckout(controller: CheckoutController, input: unkno
     scope: checkScope(controller, actual.root),
     binding: expected.binding,
     routes: checkedRoutes(parsed.data),
+    publicationRoutes: checkedPublication(parsed.data),
     requiresExec: expected.required.includes("session_exec"),
     tools: observed.tools,
     steps: (observed.steps ?? []).map((operation) => ({

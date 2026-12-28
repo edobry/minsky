@@ -73,13 +73,15 @@ function controllerRules(root: string, loader: ScopedRuleLoader): ScopedRuleLoad
 // shell can be in the right place while a separately registered MCP tool is not.
 function toolsForBrief(params: GeneratePromptParams, checkout: CheckedWorkerCheckout) {
   const tools = ["session_read_file"] as const;
-  const files = workerReadOnly(params)
+  const readOnly = workerReadOnly(params);
+  const files = readOnly
     ? tools
     : ([...tools, "session_search_replace", "session_write_file"] as const);
-  const shell =
-    params.intent === PARENT_PUBLISHES
-      ? Boolean(params.workerTestFiles?.length)
-      : checkout.requiresExec || (params.type !== "audit" && params.type !== "review");
+  const parentPublishes = params.intent === PARENT_PUBLISHES;
+  const implementation = params.type !== "audit" && params.type !== "review";
+  const shell = parentPublishes
+    ? Boolean(params.workerTestFiles?.length)
+    : checkout.requiresExec || implementation;
   for (const file of files) {
     if (!checkout.routes.includes(file))
       throw new ValidationError(`Verify worker endpoint ${file}.`);
@@ -88,6 +90,15 @@ function toolsForBrief(params: GeneratePromptParams, checkout: CheckedWorkerChec
     requireWorkerTools(checkout.tools, ["session_exec"]);
     if (!checkout.routes.includes("session_exec")) {
       throw new ValidationError("Verify worker endpoint session_exec.");
+    }
+  }
+  // The intermediate brief commits, and the last one opens the PR. Check both
+  // before preparing even the first batch. A parent-published author uses neither.
+  if (implementation && !readOnly && !parentPublishes) {
+    for (const name of ["session_commit", "session_pr_create"] as const) {
+      if (!checkout.publicationRoutes.includes(name)) {
+        throw new ValidationError(`Verify the worker destination for ${name} before handoff.`);
+      }
     }
   }
   return { files, shell };
@@ -167,6 +178,7 @@ function checkoutLine(checkout: CheckedWorkerCheckout) {
     tools,
     binding,
     routes,
+    publicationRoutes,
     requiresExec,
   } = checkout;
   return `Worker checkout record ${textDigest(
@@ -181,6 +193,7 @@ function checkoutLine(checkout: CheckedWorkerCheckout) {
       tools,
       binding,
       routes,
+      publicationRoutes,
       requiresExec,
     })
   )}`;

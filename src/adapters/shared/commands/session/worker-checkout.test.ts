@@ -31,7 +31,9 @@ const checkout = { ...location, runId: "assigned-worker", repository, revision }
 const live = { taskId, sessionId, owner: "sample-owner", version: "fresh" };
 const binding = "minsky-worker";
 const replaceMarker = "after replacement";
+const writeMarker = "named writer";
 const expected = {
+  writeMarker,
   binding,
   replaceMarker,
   controllerHost,
@@ -44,8 +46,8 @@ const expected = {
 const bound = { ...location, binding };
 const routes = {
   session_read_file: { ...bound, read: expected.shellMarker },
-  session_write_file: { ...bound, read: expected.fileMarker },
-  session_search_replace: { ...bound, read: replaceMarker },
+  session_write_file: { ...bound, before: expected.fileMarker, read: writeMarker },
+  session_search_replace: { ...bound, before: writeMarker, read: replaceMarker },
   session_exec: { ...bound, read: expected.fileMarker },
 };
 const observed = {
@@ -230,6 +232,9 @@ describe("rendering verified worker files", () => {
     expect(() => checkoutHandoff(packet, { ...selected, binding: "another-service" })).toThrow(
       /checkout/i
     );
+    expect(() =>
+      checkoutHandoff(packet, { ...selected, publicationRoutes: ["session_commit"] })
+    ).toThrow(/checkout/i);
   });
 });
 

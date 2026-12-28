@@ -51,13 +51,17 @@ const promptCommandParams = {
     description:
       "A verified project worker in an existing checkout. " +
       "Omit for local preparation. " +
-      "Pass JSON {expected:{checkout,live,binding,controllerHost,required,shellMarker,fileMarker,replaceMarker},observed:{checkout,live,shell,files,routes,tools,steps}}. " +
+      "Pass JSON {expected:{checkout,live,binding,controllerHost,required,shellMarker,fileMarker,writeMarker,replaceMarker},observed:{checkout,live,shell,files,routes,publication,tools,steps}}. " +
       "Supply the assignment and a fresh independent observation. checkout={host,root,repository,revision,runId}, with the full commit and physical absolute root. live={taskId,sessionId,owner,version}. " +
       "Each of shell and files reports {host,root,read} from its actual tool, reading the other tool's distinct marker. " +
       "Use a nonsecret label for the worker MCP connection in binding. " +
       "In routes supply {binding,host,root,read} per prescribed tool. " +
-      "session_read_file reads shellMarker. For edits the worker shell reads back fileMarker after session_write_file and a distinct replaceMarker after session_search_replace. " +
-      "session_exec must read fileMarker independently when the brief prescribes commands. " +
+      "session_read_file reads shellMarker. When commands are required, session_exec reads fileMarker before edits. " +
+      "For session_write_file and session_search_replace record before and read in the worker shell. " +
+      "The writer changes fileMarker to writeMarker, then replacement changes writeMarker to replaceMarker. Use distinct markers. " +
+      "If the worker publishes, resolve session_commit and session_pr_create separately without publishing. " +
+      "For each name supply observed.publication[name]={operation,binding,host,root,repository,revision,runId,taskId,sessionId,read}. " +
+      "Use that operation's destination to read replaceMarker. Stop if inspection is unavailable. " +
       "Map tools to exercised, unverified or unavailable. " +
       "Project receipts require memory_search and memory_get. " +
       "List assignment needs in required, including workspace, hooks, bun or session_exec as applicable. " +

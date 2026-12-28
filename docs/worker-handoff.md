@@ -214,22 +214,34 @@ cannot detect a replay of both the assignment and its observations.
    `observed.tools` record each as `exercised`, `unavailable` or `unverified`.
    Project preparation checks workspace instructions, hooks, `memory_search` and
    `memory_get`. Check Bun and `session_exec` for scoped tests.
-4. Exchange fresh distinct values using permitted disposable probe files outside the
-   work being edited. Record `{host, root, read}` in `observed.files` for the value
-   `expected.shellMarker` written by the shell, and in `observed.shell` for the value
-   `expected.fileMarker` written by the file probe. The host can prepare probe files
-   before a read-only handoff. A read-only worker receives no write permission.
-5. Exercise the exact operations the brief will prescribe on that connection. For each
-   name below put `{binding, host, root, read}` under `observed.routes[name]`. Resolve the
-   host and root through that operation. A provider terminal and a remote MCP tool
-   can address different machines.
+4. Use disposable files outside the work being edited. Choose fresh, distinct marker values
+   for each attempt. Have the shell put `expected.shellMarker` in one file. Read it with the
+   file probe. Have the file probe put `expected.fileMarker` in a second file. Read it with
+   the worker shell. Record `{host, root, read}` for each read in `observed.files` and
+   `observed.shell` respectively. The host can prepare the files for a read-only worker.
+5. Exercise each prescribed operation on the selected connection in the order below.
+   Record its own `{binding, host, root, read}` in `observed.routes[name]`. For each edit
+   also record `before`. Use independent worker shell reads immediately before and after
+   each edit. An unchanged file fails the check.
 
-| Operation                | Value to record as `read`                                                                                                |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `session_read_file`      | Read `shellMarker` through the worker's file reader.                                                                     |
-| `session_write_file`     | For edits, independently read back `fileMarker` in the worker shell after the named writer runs.                         |
-| `session_exec`           | Read `fileMarker` through this command tool before replacement. Required for an ordinary implementation or scoped tests. |
-| `session_search_replace` | For edits, replace the marker through this tool. Read the distinct `expected.replaceMarker` back in the worker shell.    |
+| Operation                | What to observe                                                                                                        |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `session_read_file`      | Read `shellMarker` from the first file through this reader.                                                            |
+| `session_exec`           | When the brief prescribes commands, read `fileMarker` from the second file through this command tool.                  |
+| `session_write_file`     | For edits, check `before` is `fileMarker`. Use this writer on the second file. Check `read` is `expected.writeMarker`. |
+| `session_search_replace` | For edits, check `before` is `writeMarker`. Replace it through this tool. Check `read` is `expected.replaceMarker`.    |
+
+When the worker commits and opens a PR, inspect both destinations before sending the first
+batch. Resolve `session_commit` by workspace ID and `session_pr_create` by task through
+each command's own workspace resolver on the selected connection. Use a non-writing
+inspection to read the final `replaceMarker` from the second file at each destination.
+Never commit, push or open a PR as a probe. If the host cannot inspect either destination,
+stop before sending the brief.
+
+In `observed.publication[name]` record `operation` (the command name), `binding`,
+`host`, `root`, `repository`, `revision`, `runId`, `taskId`, `sessionId` and the value
+of `read` for that operation. A passing file or shell check cannot supply this information.
+The comparison uses observations the host provides. It adds no live inspector.
 
 For a read-only audit without commands, supply just the reader route. For a scoped
 author the host must also inspect the exact writable and test files and load effective

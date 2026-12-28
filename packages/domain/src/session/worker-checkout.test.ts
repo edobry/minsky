@@ -26,7 +26,9 @@ const checkout = {
 };
 const binding = "minsky-worker";
 const replaceMarker = "after replacement";
+const writeMarker = "named writer";
 const expected = {
+  writeMarker,
   binding,
   replaceMarker,
   checkout,
@@ -38,8 +40,8 @@ const expected = {
 const bound = { ...location, binding };
 const routes = {
   session_read_file: { ...bound, read: expected.shellMarker },
-  session_write_file: { ...bound, read: expected.fileMarker },
-  session_search_replace: { ...bound, read: replaceMarker },
+  session_write_file: { ...bound, before: expected.fileMarker, read: writeMarker },
+  session_search_replace: { ...bound, before: writeMarker, read: replaceMarker },
   session_exec: { ...bound, read: expected.fileMarker },
 };
 const observed = {
@@ -75,6 +77,30 @@ describe("preparing a worker checkout", () => {
       })
     ).toThrow(/distinct/i);
     expect(check()).toMatchObject({ binding });
+  });
+
+  test("each edit must show a fresh change from the previous marker", () => {
+    for (const marker of [expected.shellMarker, expected.fileMarker, replaceMarker]) {
+      expect(() =>
+        checkWorkerCheckout(controller, {
+          expected: { ...expected, writeMarker: marker },
+          observed: {
+            ...observed,
+            routes: {
+              ...routes,
+              session_write_file: { ...routes.session_write_file, read: marker },
+            },
+          },
+        })
+      ).toThrow(/distinct/i);
+    }
+    for (const name of ["session_write_file", "session_search_replace"] as const) {
+      for (const before of ["already present", routes[name].read, undefined]) {
+        const stale = { ...routes, [name]: { ...routes[name], before } };
+        expect(() => check({ routes: stale })).toThrow(new RegExp(name));
+      }
+    }
+    expect(check().routes).toContain("session_write_file");
   });
 
   test("an earlier commit on the same branch cannot satisfy the request", () => {
