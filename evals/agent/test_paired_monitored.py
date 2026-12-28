@@ -72,6 +72,55 @@ class TestSeaborn(unittest.TestCase):
         with self.assertRaises(wire.Refused):
             f.step("preflight")
 
+    def test_no_implicit_host_reader(self):
+        f = Fixture()
+        with self.assertRaises((TypeError, ValueError)):
+            mode.MonitoredObserver(f.owner, f.grant, **f.identity, read=f.read, files=f.files,
+                                   claim=f.claim, recover=f.recover, verify_pageouts=f.verify_pageouts)
+
+    def test_unissued_pageout_receipts_are_not_authority(self):
+        with patch.object(time, "monotonic_ns", Clock()) as clock:
+            f = Fixture()
+            f.connect()
+            f.step("preflight")
+            clock.transition(f)
+            f.recheck["independent"] = "d" * 64
+            with self.assertRaises(wire.Refused):
+                f.step("capacity")
+
+    def test_cached_monitor_cannot_fill_a_second_snapshot(self):
+        f = Fixture()
+        f.connect()
+        readings = []
+        def reuse(sample):
+            readings.append(sample["monitor"])
+            sample["monitor"] = readings[0].copy()
+        f.check = reuse
+        with self.assertRaises(wire.Refused):
+            f.step("preflight")
+
+    def test_driver_rejects_one_monitor_reading_for_two_observations(self):
+        f = Fixture()
+        f.connect()
+        def replay(phase, reply):
+            proof = reply["monitor"]
+            proof["first_ns"] = proof["at_ns"]
+        f.mutate = replay
+        with self.assertRaises(wire.Refused):
+            f.step("preflight")
+
+    def test_driver_rechecks_the_first_interval_and_the_issued_transition(self):
+        for field in ("early", "recheck"):
+            with self.subTest(field=field), patch.object(time, "monotonic_ns", Clock()) as clock:
+                f = Fixture()
+                f.connect()
+                f.step("preflight")
+                clock.transition(f)
+                changes = {"max_node_swap": 1} if field == "early" else {"evidence": "1" * 64}
+                f.mutate = lambda phase, reply: reply["monitor"][field].update(changes)
+                with self.assertRaises(wire.Refused):
+                    f.step("capacity")
+
     def test_target_and_grant_cannot_drift(self):
         for change in (dict(task="F2"), dict(clients=True), dict(asset=USED), dict(overlap=1),
                        dict(run="1" * 32), dict(commit="1" * 40), dict(pins=USED), dict(tree="2" * 40)):
@@ -209,6 +258,7 @@ class TestSeaborn(unittest.TestCase):
                         f.step("capacity")
                 else:
                     f.step("capacity")
+                    self.assertEqual(f.verified, 2)
                     self.assertEqual(f.driver.events[-1]["pageout_review"], f.recheck)
                     self.assertEqual(f.driver.events[0]["pageouts"], 12)
                     f.recheck = None

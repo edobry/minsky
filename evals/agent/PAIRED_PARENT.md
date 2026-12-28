@@ -145,8 +145,10 @@ must independently verify all of the following.
   A new process must refuse a previously consumed grant. Never derive a
   receipt from a decision to prepare, a supplied digest or the study data.
 - Use `MonitoredObserver` with those same independent identities and
-  `MonitoredParent` on the trusted side. Inject `MonitoredGate` with the
-  same nonsecret `grant` through the exercise's supervisor dependency.
+  `MonitoredParent` on the trusted side. Supply the required independent
+  `paging(deadline_ns)` reader explicitly. There is no host probe by default.
+  Inject `MonitoredGate` with the same nonsecret `grant` through the
+  exercise's supervisor dependency.
   Both peers derive the ticket independently. The driver checks the exact
   subject, original expiry, paging counters and margins even when the
   challenge echo matches. The ticket alone cannot authorize a run.
@@ -158,8 +160,14 @@ Report false for `engine_bounded`, `auxiliary_bounded` and `demand_covered`.
 Keep every other check in effect. The reader retains the complete original
 series, including refused readings and the separate Mac compression and
 Docker footprint observations. Both readings bracket the backup and journal
-checks within the same 30-second challenge. Use the host monotonic clock for
-all nanosecond fields. Sample every two seconds from a fixed start. Reject
+checks within the same 30-second challenge. Each read must obtain a new
+monitor point after the read begins and before the read returns. The second
+read starts after the first point. Both peers check both bodies, including
+interval extremes, the frozen start and ages of both points. The response
+retains the two read starts, the first monitor in `early` and the last at
+the top level. Both share the same verified `recheck` or both supply null.
+Use the host monotonic clock for all nanosecond fields. Sample every two
+seconds from a fixed start. Reject
 a gap or age of five seconds, a failed reading, a lost witness or a reset
 of the series. Keep full production, audit, contingency and one grader
 allowance with no resident-memory credit.
@@ -191,7 +199,12 @@ including each `scheduled_ns` on the two-second grid from `since_ns`,
 the actual `at_ns` within that slot, `pageouts`, `swapouts`, `pressure`
 and `compressions`. A changed counter or pressure reading invalidates
 the triple. The last reading must still be under five seconds old at use.
-Require stable responsiveness and service health.
+On each endpoint inject a trusted `verify_pageouts(grant, review, deadline_ns)`.
+It must match both approvals against independent issuer records for that grant,
+subject, prior and current counters, interval and exact three readings. Verify
+stable responsiveness and service health. Return true only before the supplied
+absolute deadline and leave the review unchanged. Never issue a decision from
+this callback. The receipt identifiers alone convey no authority.
 Do not reset the original counters. Any missing evidence or other deterioration
 stops new work. An active transfer still needs observation through settlement.
 

@@ -39,6 +39,7 @@ class Clock:
         f.recheck = dict(subject=f.grant.subject, prior=12, current=13, owner=True, isolated=True,
                          flat=3, steady=True, start_ns=start, end_ns=self(), samples=readings,
                          independent="5" * 64, evidence="4" * 64)
+        f.issued.append(deepcopy(f.recheck))
 
 
 class Fixture:
@@ -57,6 +58,8 @@ class Fixture:
         self.claims = set()
         self.trusted = True
         self.clearances = []
+        self.issued = []
+        self.verified = 0
         self.check = lambda sample: None
         self.at = time.monotonic_ns() - NS
         self.read_count = 0
@@ -115,7 +118,7 @@ class Fixture:
     def install(self):
         reader = mode.MonitoredObserver(self.owner, self.grant, **self.identity, read=self.read, files=self.files,
                                         paging=lambda deadline: self.paging, clock_ms=lambda: 500,
-                                        claim=self.claim, recover=self.recover)
+                                        claim=self.claim, recover=self.recover, verify_pageouts=self.verify_pageouts)
         self.supervisor = mode.MonitoredParent(reader)
 
     def recover(self, grant, phase, asset, deadline):
@@ -124,13 +127,18 @@ class Fixture:
         self.clearances.append(deepcopy(record))
         return record
 
+    def verify_pageouts(self, grant, review, deadline):
+        self.verified += 1
+        return (grant == self.grant and time.monotonic_ns() < deadline
+                and any(image._encoded(review) == image._encoded(r) for r in self.issued))
+
     def verify_recovery(self, grant, record, deadline):
         return self.trusted and grant == self.grant and record in self.clearances
 
     def gate(self, fd):
         fields = {k: getattr(self.run, k) for k in ("run", "owner", "task", "pins", "commit", "tree")}
         return mode.MonitoredGate(fd, grant=self.grant, clock=time.monotonic_ns, **fields,
-                                  verify_recovery=self.verify_recovery)
+                                  verify_recovery=self.verify_recovery, verify_pageouts=self.verify_pageouts)
 
     def connect(self):
         self.install()
