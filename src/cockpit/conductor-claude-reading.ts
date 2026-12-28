@@ -102,6 +102,7 @@ import {
 } from "../adapters/shared/commands/capacity";
 import { log } from "../utils/logger";
 import {
+  clientIsRunning,
   createVisitRefresh,
   reportRefreshFailure,
   requestVisitRefresh,
@@ -509,6 +510,7 @@ const cachedClaudeVersion = createCachedVersionReader({
 
 /** Fixed inputs; no request field reaches the assessment. */
 export async function liveClaudeAssessment(): Promise<VisitAssessment> {
+  let reservation: string | undefined;
   let policy: ReturnType<typeof refreshPolicyOf> = null;
   let liveFetchedAt: number | null = null;
   const assessment = await assessProviderCapacity(
@@ -525,7 +527,9 @@ export async function liveClaudeAssessment(): Promise<VisitAssessment> {
       },
       // The Ops enrollment is read to verify `automaticChecks`; diagnostics are not read.
       refreshPolicy: async () => {
-        policy = refreshPolicyOf(readMarkerOutcome("claude-refresh.json"), {
+        const marker = readMarkerOutcome("claude-refresh.json");
+        reservation = marker.kind === "ok" ? marker.raw : undefined;
+        policy = refreshPolicyOf(marker, {
           ops: readMarkerOutcome("ops.json"),
         });
         return policy;
@@ -534,7 +538,12 @@ export async function liveClaudeAssessment(): Promise<VisitAssessment> {
       resetLedger: createFileResetLedger(defaultCapacityStateDir()),
     }
   );
-  return visitTiming(assessment, policy, liveFetchedAt);
+  return visitTiming(
+    assessment,
+    policy,
+    liveFetchedAt,
+    reservation ? { raw: reservation, alive: clientIsRunning } : undefined
+  );
 }
 
 export function createConductorClaudeReadingHandler(deps: ConductorClaudeReadingDeps) {

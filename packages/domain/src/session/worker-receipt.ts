@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parentPublication, withinPublication, type ParentPublication } from "./parent-publication";
 import { WORKER_CLIENTS, type WorkerTarget } from "./worker-preparation";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -21,6 +22,7 @@ const identity = z
     parentClient: id,
     target,
     readOnly: z.boolean(),
+    publication: parentPublication.optional(),
     promptDigest: digest,
   })
   .strict();
@@ -41,6 +43,7 @@ export function prepareIdentity(input: {
   target: WorkerTarget;
   prompt: string;
   readOnly: boolean;
+  publication?: ParentPublication;
 }) {
   const { prompt, ...rest } = input;
   const row = identity.parse({ ...rest, promptDigest: textDigest(prompt) });
@@ -81,6 +84,13 @@ const event = z.discriminatedUnion("state", [
       memorySearch: z.boolean().optional(),
       memoryGet: z.boolean().optional(),
       readOnlyEnforced: z.boolean().optional(),
+      authorEvidence: z
+        .object({
+          files: z.array(z.string()),
+          tests: z.array(z.string()),
+        })
+        .strict()
+        .optional(),
     })
     .strict(),
   z.object({ ...actor, state: z.literal("accepted"), answerDigest: digest }).strict(),
@@ -104,12 +114,24 @@ function rejected(reason: string) {
  * No completion here writes to a live invocation or grants a worker a slot.
  */
 export function checkWorkerReceipt(input: unknown) {
+  return checkReceipt(input);
+}
+
+interface ObservedAttempt {
+  preparationId: string;
+  attemptId: string;
+  launchId: string;
+  answerDigest: string;
+}
+
+function checkReceipt(input: unknown, observed?: ObservedAttempt) {
   const parsed = packet.safeParse(input);
   if (!parsed.success) return rejected("Missing, malformed or conflicting evidence.");
   const { prepared, attemptId, events } = parsed.data;
   const { preparationId: expected, ...binding } = prepared;
   if (
     preparationId(binding) !== expected ||
+    (binding.publication && (binding.readOnly || binding.target.workerContext !== "project")) ||
     events.some((e) => e.preparationId !== expected || e.attemptId !== attemptId)
   ) {
     return rejected("The preparation or attempt changed.");
@@ -140,16 +162,39 @@ export function checkWorkerReceipt(input: unknown) {
   ) {
     return rejected("Expected a complete reply for this launch.");
   }
+  if (prepared.publication) {
+    if (!withinPublication(prepared.publication, finish)) {
+      return rejected(
+        "Check the author's file changes, tools and tests against the original assignment."
+      );
+    }
+  } else if (finish.authorEvidence) {
+    return rejected("Unexpected scoped author evidence.");
+  }
   if (route.workerContext === "synthetic") {
     if (
+      route.client !== "antigravity" ||
+      route.provider !== "google" ||
       !prepared.readOnly ||
       !finish.isolated ||
       finish.inheritedContext ||
+      finish.instructionsRead ||
+      finish.memorySearch ||
+      finish.memoryGet ||
       finish.tools.length ||
-      finish.files ||
-      finish.hook !== "absent"
+      finish.files
     ) {
       return rejected("The restricted worker was not isolated.");
+    }
+    if (
+      finish.hook !== "absent" ||
+      !observed ||
+      observed.preparationId !== expected ||
+      observed.attemptId !== attemptId ||
+      observed.launchId !== start.launchId ||
+      observed.answerDigest !== finish.answerDigest
+    ) {
+      return rejected("Restricted completion requires live observation of the hook sources.");
     }
   } else {
     if (route.client === "codex" && finish.inheritedContext) {
@@ -177,4 +222,77 @@ export function checkWorkerReceipt(input: unknown) {
     return rejected("The parent did not accept this worker's exact reply.");
   }
   return { state: "accepted", mayRetry: false, hook: finish.hook } as const;
+}
+
+/** Trusted host ports. No port is provided by the worker or deserialized from a receipt. */
+export interface RestrictedWorkerHost {
+  open(): { check(): void; close(): void };
+  readPreparation(): unknown;
+  run(attempt: { preparationId: string; attemptId: string }): Promise<{
+    launchId: string;
+    answer: string;
+    receipt: unknown;
+  }>;
+}
+
+/**
+ * Keep the authority to confirm a restricted reply inside this invocation. A saved packet can
+ * still describe a start, but cannot recreate the observer or settle an old attempt.
+ */
+export async function observeRestrictedWorker(host: RestrictedWorkerHost) {
+  try {
+    const observation = host.open();
+    try {
+      const result = packet.shape.prepared.safeParse(host.readPreparation());
+      if (!result.success) return rejected("Invalid worker preparation.");
+      const { preparationId: expected, ...binding } = result.data;
+      if (
+        preparationId(binding) !== expected ||
+        binding.publication ||
+        !binding.readOnly ||
+        binding.target.client !== "antigravity" ||
+        binding.target.provider !== "google" ||
+        binding.target.workerContext !== "synthetic"
+      ) {
+        return rejected("Expected a restricted Gemini preparation.");
+      }
+      const request = Object.freeze({ preparationId: expected, attemptId: crypto.randomUUID() });
+      observation.check();
+      const { launchId, answer, receipt } = await host.run(request);
+      const evidence = { ...request, launchId, answerDigest: textDigest(answer) };
+      const candidate = packet.safeParse(receipt);
+      if (
+        !answer.trim() ||
+        !candidate.success ||
+        candidate.data.prepared.preparationId !== expected ||
+        checkReceipt(candidate.data, evidence).state !== "completed"
+      ) {
+        return rejected("Missing or conflicting restricted worker evidence.");
+      }
+      observation.check();
+      let used = false;
+      return {
+        state: "completed",
+        mayRetry: false,
+        answer,
+        accept(selected: string) {
+          if (used) return rejected("The observed reply has already been settled.");
+          used = true;
+          if (selected !== answer) return rejected("The selected reply changed.");
+          return checkReceipt(
+            {
+              ...candidate.data,
+              events: [...candidate.data.events, { state: "accepted", ...evidence }],
+            },
+            evidence
+          );
+        },
+      } as const;
+    } finally {
+      observation.close();
+    }
+  } catch {
+    // intentional-swallow: process and filesystem failures can include local paths or private data.
+    return rejected("Restricted worker observation failed. Reconcile before any further use.");
+  }
 }
