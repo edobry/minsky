@@ -152,6 +152,19 @@ class Fixture:
         self.check(record)
         return record
 
+    def gaps(self, driver, seconds):
+        self.at -= 6 * NS
+        gaps = iter(seconds)
+        def stamp(monitor):
+            monitor["max_gap_ns"] = next(gaps) * NS
+        def change(phase, reply):
+            stamp(reply["monitor"]["early"])
+            stamp(reply["monitor"])
+        if driver:
+            self.mutate = change
+        else:
+            self.check = lambda row: stamp(row["monitor"])
+
     def install(self):
         reader = mode.MonitoredObserver(self.owner, self.grant, **self.identity, read=self.read, files=self.files,
                                         paging=lambda deadline: self.paging, clock_ms=lambda: 500,

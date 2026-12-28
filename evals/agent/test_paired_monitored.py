@@ -105,6 +105,21 @@ class TestSeaborn(unittest.TestCase):
                     f.step("preflight")
                 self.assertEqual(f.read_count, 2)
 
+    def test_max_gap_cannot_shrink_within_or_between_challenges(self):
+        for driver in (False, True):
+            for between in (False, True):
+                with self.subTest(driver=driver, between=between):
+                    f = Fixture().connect()
+                    f.gaps(driver, [3, 3, 2, 2] if between else [3, 2])
+                    if between:
+                        f.step("preflight")
+                    with self.assertRaises(wire.Refused):
+                        f.step("capacity" if between else "preflight")
+        f = Fixture().connect()
+        f.gaps(False, [2, 2, 3, 3])
+        f.step("preflight")
+        f.step("capacity")
+
     def test_driver_rechecks_the_first_interval_and_the_issued_transition(self):
         for field in ("early", "recheck"):
             with self.subTest(field=field), patch.object(time, "monotonic_ns", Clock()) as clock:
@@ -128,8 +143,7 @@ class TestSeaborn(unittest.TestCase):
         for which in (1, 2):
             for field in ("disk", "ram"):
                 with self.subTest(which=which, field=field):
-                    f = Fixture()
-                    f.connect()
+                    f = Fixture().connect()
                     f.omit_low(which, field)
                     with self.assertRaises(wire.Refused):
                         f.step("preflight")
@@ -169,14 +183,12 @@ class TestSeaborn(unittest.TestCase):
             f.connect()
 
     def test_no_reuse_or_unsigned_fallback(self):
-        f = Fixture()
-        f.connect()
+        f = Fixture().connect()
         f.step("preflight")
         f.connect()
         with self.assertRaises(wire.Refused):
             f.step("preflight")
-        f = Fixture()
-        f.connect()
+        f = Fixture().connect()
         f.mutate = lambda phase, reply: reply.pop("monitor")
         with self.assertRaises(wire.Refused):
             f.step("preflight")
@@ -185,16 +197,14 @@ class TestSeaborn(unittest.TestCase):
         for which in (1, 2):
             for key, changes in unsafe_readings():
                 with self.subTest(which=which, key=key, changes=changes), self.assertRaises(wire.Refused):
-                    f = Fixture()
-                    f.connect()
+                    f = Fixture().connect()
                     f.check = lambda row: row[key].update(changes) if f.read_count == which else None
                     f.step("preflight")
 
     def test_transient_violation_during_load_stops_a_healthy_post_load_snapshot(self):
         for field in ("max_guest_swap", "max_node_swap", "max_pressure", "max_swapouts", "event_changes"):
             with self.subTest(field=field):
-                f = Fixture()
-                f.connect()
+                f = Fixture().connect()
                 for phase in ("preflight", "capacity", "load"):
                     f.step(phase)
                 f.check = lambda row: row["monitor"].update({field: 17})
@@ -211,8 +221,7 @@ class TestSeaborn(unittest.TestCase):
                                     ("cleanup", "monitor", dict(recovery=False)),
                                     ("handback", "monitor", dict(restored=2))):
             with self.subTest(phase=phase), self.assertRaises(wire.Refused):
-                f = Fixture()
-                f.connect()
+                f = Fixture().connect()
                 f.check = lambda row: row[key].update(changes) if row["phase"] == phase else None
                 for current in f.run.phases() + ("cleanup", "handback"):
                     f.step(current)
@@ -225,16 +234,14 @@ class TestSeaborn(unittest.TestCase):
             f.step("load")
 
     def test_host_and_guest_faults_latch(self):
-        f = Fixture()
-        f.connect()
+        f = Fixture().connect()
         f.step("preflight")
         f.at += 1
         with self.assertRaises(wire.Refused):
             f.step("capacity")
 
         for paging in ((2, 11,12),(1, 12,12),(1, 11,13),(1, 11,11),(1, 11,12)):
-            f = Fixture()
-            f.connect()
+            f = Fixture().connect()
             f.step("preflight")
             f.paging = paging
             if paging == (1, 11,12):
@@ -251,8 +258,7 @@ class TestSeaborn(unittest.TestCase):
                         dict(flat=2), dict(evidence=""), dict(flat=True), dict(start_ns=0), dict(samples=[]),
                         dict(end_ns=0), dict(steady=False), dict(independent=""), dict(subject=USED), {}):
             with self.subTest(invalid=invalid), patch.object(time, "monotonic_ns", Clock()) as clock:
-                f = Fixture()
-                f.connect()
+                f = Fixture().connect()
                 f.step("preflight")
                 clock.transition(f)
                 f.recheck.update(invalid)
@@ -271,8 +277,7 @@ class TestSeaborn(unittest.TestCase):
     def test_pageout_readings_cannot_be_bunched_repeated_or_stale(self):
         for bad in ("pressure", "pageouts", "swapouts", "compressions", "scheduled_ns", "at_ns", "short", "stale"):
             with self.subTest(bad=bad), patch.object(time, "monotonic_ns", Clock()) as clock:
-                f = Fixture()
-                f.connect()
+                f = Fixture().connect()
                 f.step("preflight")
                 clock.transition(f)
                 rows = f.recheck["samples"]
@@ -287,8 +292,7 @@ class TestSeaborn(unittest.TestCase):
 
     def test_bound_recovery_can_outlast_work_but_cannot_resume_it(self):
         with patch.object(time, "monotonic_ns", Clock()) as clock:
-            f = Fixture()
-            f.connect()
+            f = Fixture().connect()
             for phase in f.run.phases()[:4]:
                 f.step(phase)
             clock.ns = f.grant.expires_ns
@@ -303,8 +307,7 @@ class TestSeaborn(unittest.TestCase):
     def test_missing_mismatched_or_expired_clearance_cannot_authorize_cleanup(self):
         for bad in ("asset", "phase", "subject", "expires_ns", "receipt", "verify", "expired_at_use"):
             with self.subTest(bad=bad):
-                f = Fixture()
-                f.connect()
+                f = Fixture().connect()
                 for phase in f.run.phases():
                     f.step(phase)
                 if bad == "verify":
@@ -323,8 +326,7 @@ class TestSeaborn(unittest.TestCase):
                         f.step("cleanup")
 
     def test_reservation_does_not_reach_an_ordinary_endpoint(self):
-        f = Fixture()
-        f.connect()
+        f = Fixture().connect()
         with patch.object(wire, "_private_socket"):
             ordinary = wire.Gate(7, **{k: getattr(f.run, k) for k in
                                        ("owner", "run", "task", "commit", "tree", "pins")})
@@ -332,8 +334,7 @@ class TestSeaborn(unittest.TestCase):
         with self.assertRaises(wire.Refused):
             ordinary.check("preflight")
         self.assertFalse(f.claims)
-        f = Fixture()
-        f.connect()
+        f = Fixture().connect()
         strict = parent.Parent(f.run, lambda *args: self.fail("unexpected observation"))
         f.driver._exchange = strict.answer
         with self.assertRaises(wire.Refused):
@@ -356,14 +357,12 @@ class TestSeaborn(unittest.TestCase):
         for field, value in (("guest_available_bytes", RAM), ("production_headroom_bytes", 1),
                              ("pressure_level", 2), ("guest_swap_bytes", 1)):
             with self.subTest(field=field), self.assertRaises(wire.Refused):
-                f = Fixture()
-                f.connect()
+                f = Fixture().connect()
                 f.mutate = lambda phase, reply: reply["observation"].update({field: value})
                 f.step("preflight")
 
     def test_preparation_scope_cannot_open_recovery_or_mask_failure(self):
-        f = Fixture()
-        f.connect()
+        f = Fixture().connect()
         f.step("preflight")
         f.step("capacity")
         f.step("load")

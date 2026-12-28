@@ -142,25 +142,25 @@ class _Series:
         require(callable(verify))
         self.grant, self.verify = grant, verify
         self.previous, self.last_at, self.since = grant.pageouts, 0, None
-        self.minimum = (wire.MAX_INTEGER, wire.MAX_INTEGER)
+        self.extremes = (wire.MAX_INTEGER, wire.MAX_INTEGER, 0)
 
-    def check(self, phase, data, floor, now, pageouts, minimum):
+    def check(self, phase, data, floor, now, pageouts, extremes):
         require(type(data) is dict and data.keys() == MONITOR)
         require(data["subject"] == self.grant.subject and wire._hex(data["evidence"], 64))
         at = uint(data["at_ns"])
         require(uint(data["since_ns"]) == self.since and self.last_at < at <= now < at + 5 * NS)
-        require(uint(data["cadence_ns"]) == 2 * NS and uint(data["max_gap_ns"]) < 5 * NS)
+        require(uint(data["cadence_ns"]) == 2 * NS and extremes[2] <= uint(data["max_gap_ns"]) < 5 * NS)
         require(data["continuous"] is True and data["healthy"] is True and data["settled"] is True)
         require(data["recovery"] is (phase in wire.RECOVERY_PHASES))
         count = uint(data["restored"])
         require(count >= 3 if phase == "handback" else count == 0)
         require(uint(data["pageouts"]) == pageouts)
         ram, disk = uint(data["min_available"]), uint(data["min_disk"])
-        require(RAM < ram <= minimum[0] and floor <= disk <= minimum[1])
+        require(RAM < ram <= extremes[0] and floor <= disk <= extremes[1])
         require(uint(data["max_pressure"]) == 1 and uint(data["max_swapouts"]) == self.grant.swapouts)
         require(all(uint(data[k]) == 0 for k in ("max_guest_swap", "max_node_swap", "event_changes")))
         _review(data, self.grant, self.previous, self.last_at)
-        return ram, disk
+        return ram, disk, data["max_gap_ns"]
 
     def validate(self, phase, proof, floor, readings, start, now, deadline):
         pageouts = readings["pageouts"]
@@ -173,14 +173,14 @@ class _Series:
         windows = proof["windows"]
         require(type(windows) is list and len(windows) == 2)
         require(uint(proof["first_ns"]) == early["at_ns"] < uint(proof["at_ns"]))
-        minimum, previous_end = self.minimum, start
+        extremes, previous_end = self.extremes, start
         for data, window in zip((early | {"recheck": proof["recheck"]}, {k: proof[k] for k in MONITOR}), windows):
             require(type(window) is dict and window.keys() == {"begin", "read", "end", "ram", "disk"})
             require(previous_end <= uint(window["begin"]) <= uint(window["read"]) <= uint(data["at_ns"])
                     <= uint(window["end"]) <= now)
             previous_end = window["end"]
-            minimum = self.check(phase, data, floor, now, pageouts, minimum)
-            require(minimum[0] <= uint(window["ram"]) and minimum[1] <= uint(window["disk"]))
+            extremes = self.check(phase, data, floor, now, pageouts, extremes)
+            require(extremes[0] <= uint(window["ram"]) and extremes[1] <= uint(window["disk"]))
         require(early["at_ns"] < windows[1]["read"])
         require(min(w["ram"] for w in windows) == readings["guest_available_bytes"])
         require(min(w["disk"] for w in windows) == readings["docker_free_bytes"])
@@ -189,7 +189,7 @@ class _Series:
             limit = _cutoff(proof, deadline)
             require(now < limit and self.verify(self.grant, review, limit) is True)
             require(image._encoded(review) == image._encoded(proof["recheck"]))
-        self.minimum, self.previous, self.last_at = minimum, pageouts, proof["at_ns"]
+        self.extremes, self.previous, self.last_at = extremes, pageouts, proof["at_ns"]
 
 
 @dataclass(frozen=True)

@@ -181,7 +181,9 @@ of the series. Keep full production, audit, contingency and one grader
 allowance with no resident-memory credit.
 
 The reader records the worst values since the fixed `since_ns` in each
-projection. `max_pressure` must be 1 and `max_swapouts` must equal the
+projection. Both endpoints retain the longest gap (`max_gap_ns`) across the
+two reads and every subsequent challenge. A later report cannot reduce it.
+`max_pressure` must be 1 and `max_swapouts` must equal the
 grant baseline. `max_guest_swap` and `max_node_swap` must both be zero.
 `event_changes` counts changes across all production memory event counters
 since the start, including resets, and must be zero. Discontinuity of
