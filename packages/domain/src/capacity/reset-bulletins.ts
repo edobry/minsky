@@ -55,7 +55,8 @@ const capture = z
 type Capture = z.infer<typeof capture>;
 
 function time(row: Capture) {
-  return row.lastRecheckAt ?? row.capturedAt;
+  // A removal can be newer than both the capture and its last recheck.
+  return Math.max(row.lastRecheckAt ?? row.capturedAt, row.unreachableAt ?? 0);
 }
 
 function currentBody(row: Capture) {
@@ -95,7 +96,7 @@ function recent(input: Report, now: number, book: ResetBulletin) {
     const author = z.object({ authorHandle: z.string().min(1) }).safeParse(item);
     if (author.success && author.data.authorHandle !== AUTHOR) continue;
     const r = capture.safeParse(item);
-    if (!r.success || time(r.data) > now || (r.data.unreachableAt ?? 0) > now) {
+    if (!r.success || time(r.data) > now) {
       invalid = true;
       continue;
     }
@@ -113,7 +114,18 @@ function recent(input: Report, now: number, book: ResetBulletin) {
     if (group.some((a, index) => group.some((b, j) => j < index && incompatible(a, b)))) {
       rejected.set(post, group);
       invalid = true;
-    } else rows.push(group.reduce(latestCapture));
+      continue;
+    }
+    // Pick the latest version first. An earlier version can then report a
+    // removal that postdates that version's proof. Compare the whole group
+    // so an intervening revision cannot make the result depend on page order.
+    const latest = group.reduce(latestCapture);
+    const selected = group.reduce((best, row) => {
+      if (row.unreachableAt === null || time(row) < time(best)) return best;
+      if (best.unreachableAt === null || time(row) > time(best)) return row;
+      return latestCapture(best, row);
+    }, latest);
+    rows.push(selected);
   }
   rows.sort(
     (a, b) => a.sourceTimestamp - b.sourceTimestamp || a.sourceId.localeCompare(b.sourceId)
@@ -269,8 +281,7 @@ function notePageConflict(
     );
     // Carry the highest cutoff forward even if another post crowds out an older entry.
     const at = Math.max(
-      row.lastRecheckAt ?? prior?.at ?? now,
-      row.unreachableAt ?? 0,
+      row.lastRecheckAt === null && row.unreachableAt === null ? (prior?.at ?? now) : time(row),
       ...history.filter((x) => x.post === post).map((x) => x.at)
     );
     book.pageConflicts = retainEvidence([...history, { post, fingerprint, at }], activePost);
@@ -286,8 +297,14 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost
   const versions = book.versions ?? [];
   const last = versions.find((x) => x.post === row.sourceId);
   const removed = row.unreachableAt !== null;
-  if (last && (row.sourceTimestamp !== last.publishedAt || row.version < last.version))
+  if (last && row.sourceTimestamp !== last.publishedAt) return false;
+  if (last && row.version < last.version) {
+    // A removal dates the post even if it arrived on an older capture.
+    // Keep the newer body and require proof strictly after the removal.
+    if (row.unreachableAt !== null && row.unreachableAt >= (last.recheck?.at ?? last.capturedAt))
+      notePageConflict(book, row.sourceId, [row], activePost, now);
     return false;
+  }
   const sameVersion = last?.version === row.version;
   if (
     sameVersion &&
@@ -307,7 +324,7 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost
   }
   if (last) {
     if (sameVersion) {
-      const undated = conflict && row.lastRecheckAt === null;
+      const undated = conflict && !removed && row.lastRecheckAt === null;
       const fingerprint = copyFingerprint(row);
       if (conflict && resolved(book, row.sourceId, fingerprint)) return false;
       // A cached copy is evidence of the same conflict. Only its first discovery
@@ -383,7 +400,10 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost
     [...versions.filter((r) => r.post !== row.sourceId), tracked],
     activePost
   );
-  if (currentBody(row)) rememberResolution(book, row, activePost);
+  // The version flag rejects a cached copy. Keep the removal time as well so
+  // a different version checked before the removal cannot clear the dispute.
+  if (removed) notePageConflict(book, row.sourceId, [row], activePost, now);
+  else if (currentBody(row)) rememberResolution(book, row, activePost);
   if (book.undatedConflicts) {
     // Retire the pending fingerprints on a verified match, replacement or eviction.
     book.undatedConflicts = book.undatedConflicts.filter((x) =>

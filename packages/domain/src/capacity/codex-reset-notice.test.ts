@@ -163,7 +163,12 @@ describe("changes between schedule checks", () => {
     return resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(state)));
   }
 
-  function checkBoth(previous: ResetNoticeState, verifiedAt: number, now: number) {
+  function checkBoth(
+    previous: ResetNoticeState,
+    verifiedAt: number,
+    now: number,
+    capture: typeof original | typeof revision = original
+  ) {
     const next = {
       ...start(now),
       corroboration: "agreed" as const,
@@ -174,7 +179,7 @@ describe("changes between schedule checks", () => {
       next,
       previous,
       ok(now, initial),
-      page({ ...original, ...rechecked(verifiedAt) }),
+      page({ ...capture, ...rechecked(verifiedAt) }),
       { comparison: "same-post" },
       now,
       now
@@ -435,6 +440,129 @@ describe("changes between schedule checks", () => {
     const fresh = { ...saved, ...rechecked(discovered + 1) };
     expect(evidenceOnly(cached, fresh, discovered + 2 * MINUTE).notice?.status).toBe("cancelled");
   });
+
+  // mt#6727: the capture and its recheck can both predate a later removal.
+  test.each(["old capture", "old recheck", noSavedCapture])(
+    "a removal during a dispute survives a restart and an intervening match (%s)",
+    (kind) => {
+      const before = agreed(original);
+      if (kind === noSavedCapture) delete before.bulletin?.versions;
+      const held = restart(evidenceOnly(before, disputedPage));
+      const removedAt = seen + 2 * MINUTE;
+      const removed = {
+        ...original,
+        ...(kind === "old capture" ? {} : rechecked(seen - 1)),
+        unreachableAt: iso(removedAt),
+      };
+      const gone = restart(evidenceOnly(held, removed, removedAt + MINUTE));
+      const poll = removedAt + 2 * MINUTE;
+      const stale = checkBoth(gone, seen + MINUTE, poll);
+      expect(currentResetOffer(stale, poll)?.verifiedUntil).toBeNull();
+      expect(events(stale)).toEqual(events(held));
+      expect(stale.bulletin?.versions?.find((v) => v.post === first.id)?.removed).toBe(true);
+      expect(checkBoth(stale, removedAt, poll + MINUTE).bulletin?.withheld).toBe(first.id);
+    }
+  );
+
+  function disputedReply() {
+    const saved = cancellation("reply");
+    const copies = [saved, { ...saved, textFull: conflictingText }];
+    const held = restart(evidenceOnly(agreed(saved), copies));
+    const removedAt = seen + 2 * MINUTE;
+    const removed = { ...saved, unreachableAt: iso(removedAt) };
+    const replacement = {
+      ...saved,
+      id: original.id,
+      previousVersionId: saved.id,
+      version: 2,
+      changed: true,
+      capturedAt: iso(seen + MINUTE),
+    };
+    return { saved, held, removedAt, removed, replacement };
+  }
+
+  test.each(["same version", "new version"])(
+    "a removal blocks an earlier cancellation but permits a later revision (%s)",
+    (kind) => {
+      const { saved, held, removedAt, removed, replacement } = disputedReply();
+      const gone = restart(evidenceOnly(held, removed, removedAt + MINUTE));
+      const old = kind === "same version" ? { ...saved, ...rechecked(seen + MINUTE) } : replacement;
+      const stale = restart(evidenceOnly(gone, old, removedAt + 2 * MINUTE));
+      expect(stale.notice?.status).toBe("scheduled");
+      expect(stale.bulletin?.withheld).toBeUndefined();
+      const tied = { ...replacement, ...rechecked(removedAt) };
+      const waiting = restart(evidenceOnly(stale, tied, removedAt + 3 * MINUTE));
+      expect(waiting.notice?.status).toBe("scheduled");
+      // Use the removal time, even when its first delivery was late.
+      const later = { ...replacement, ...rechecked(removedAt + 1) };
+      expect(evidenceOnly(waiting, later, removedAt + 4 * MINUTE).notice?.status).toBe("cancelled");
+    }
+  );
+
+  test.each(["removal first", "removal last"])(
+    "a newer removal outranks a stale reply revision on the same page (%s)",
+    (order) => {
+      const { held, removedAt, removed, replacement } = disputedReply();
+      const mixed = order === "removal first" ? [removed, replacement] : [replacement, removed];
+      const arrived = removedAt + MINUTE;
+      const stale = restart(evidenceOnly(held, mixed, arrived));
+      expect(stale.notice?.status).toBe("scheduled");
+      expect(stale.bulletin?.withheld).toBeUndefined();
+      const tied = { ...replacement, ...rechecked(removedAt) };
+      const waiting = restart(evidenceOnly(stale, tied, arrived + MINUTE));
+      expect(waiting.notice?.status).toBe("scheduled");
+      // A cached removal must not suppress a genuinely later verification.
+      const fresh = { ...replacement, ...rechecked(removedAt + 1) };
+      const latest = evidenceOnly(waiting, [removed, replacement, fresh], arrived + 2 * MINUTE);
+      expect(latest.notice?.status).toBe("cancelled");
+    }
+  );
+
+  test("a later removal on an earlier capture holds the saved revision without replacing it", () => {
+    const current = { ...revision, capturedAt: iso(checked) };
+    const prior = { ...original, capturedAt: iso(checked - MINUTE) };
+    const held = restart(
+      evidenceOnly(agreed(current), [current, { ...current, textFull: conflictingText }])
+    );
+    const removedAt = seen + 2 * MINUTE;
+    const removed = { ...prior, unreachableAt: iso(removedAt) };
+    const gone = restart(evidenceOnly(held, removed, removedAt + MINUTE));
+    expect(gone.bulletin?.versions?.find((v) => v.post === first.id)).toMatchObject({
+      version: current.version,
+      captureId: current.id,
+    });
+    const poll = removedAt + 2 * MINUTE;
+    const stale = checkBoth(gone, seen + MINUTE, poll, current);
+    expect(currentResetOffer(stale, poll)?.verifiedUntil).toBeNull();
+    const tied = checkBoth(stale, removedAt, poll + MINUTE, current);
+    expect(tied.bulletin?.withheld).toBe(first.id);
+    const fresh = checkBoth(tied, removedAt + 1, poll + 2 * MINUTE, current);
+    expect(fresh.bulletin?.withheld).toBeUndefined();
+    // A different, older report must not undo a later trusted verification.
+    const old = { ...prior, unreachableAt: iso(removedAt - 1) };
+    const replay = evidenceOnly(fresh, old, poll + 3 * MINUTE, poll + 2 * MINUTE);
+    expect(replay.bulletin?.withheld).toBeUndefined();
+  });
+
+  test.each(["alone", "beside the saved version"])(
+    "a removal reported %s on an earlier version blocks a stale cancellation",
+    (order) => {
+      const { removedAt, removed, replacement } = disputedReply();
+      const current = { ...replacement, capturedAt: iso(POSTED + MINUTE + 1) };
+      const held = restart(
+        evidenceOnly(agreed(current), [current, { ...current, textFull: conflictingText }])
+      );
+      expect(held.notice?.status).toBe("scheduled");
+      const earlier = { ...current, ...rechecked(seen + MINUTE) };
+      const page = order === "alone" ? removed : [earlier, removed];
+      const gone = restart(evidenceOnly(held, page, removedAt + MINUTE));
+      const stale = restart(evidenceOnly(gone, earlier, removedAt + 2 * MINUTE));
+      expect(stale.notice?.status).toBe("scheduled");
+      expect(stale.bulletin?.withheld).toBeUndefined();
+      const later = { ...current, ...rechecked(removedAt + 1) };
+      expect(evidenceOnly(stale, later, removedAt + 3 * MINUTE).notice?.status).toBe("cancelled");
+    }
+  );
 
   test("a disputed linked reply holds only its own cancellation pending verification", () => {
     const saved = cancellation("reply");
