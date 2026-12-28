@@ -104,7 +104,8 @@ class PairedOutsideLoadTests(unittest.TestCase):
                 "host_load": 0.8,
                 # (1_000_000_000 + 500_000_000) / (2_000_000_000 * 4) = 0.1875
                 "docker_load": 0.1875,
-                "container_ids": ("out-a", "out-b"),
+                # Exclude owned CPU from load but retain all live IDs for the parent.
+                "container_ids": ("out-a", "out-b", "owned-trial"),
             },
             {
                 "trial_id": TRIAL,
@@ -141,7 +142,7 @@ class PairedOutsideLoadTests(unittest.TestCase):
         self.assertTrue(result.usable)
         self.assertEqual([s["docker_load"] for s in result.samples], [0.25, 0.25, 0.0])
         self.assertEqual([s["container_ids"] for s in result.samples],
-                         [("owned-trial-sidecar",)] * 3)
+                         [("owned-trial-sidecar",), ("owned-trial", "owned-trial-sidecar"), ("owned-trial-sidecar",)])
 
         # Completely empty outside inventory (only owned container in active).
         empty_outside = [
@@ -154,7 +155,7 @@ class PairedOutsideLoadTests(unittest.TestCase):
         empty_result = reduce_outside_load(TRIAL, ("owned-trial",), empty_outside)
         self.assertTrue(empty_result.usable)
         self.assertEqual([s["docker_load"] for s in empty_result.samples], [0.0, 0.0, 0.0])
-        self.assertEqual([s["container_ids"] for s in empty_result.samples], [(), (), ()])
+        self.assertEqual([s["container_ids"] for s in empty_result.samples], [(), ("owned-trial",), ()])
 
     def test_supports_multiple_intervals_per_phase_and_fractional_cores(self):
         snapshots = [
@@ -332,6 +333,8 @@ class PairedOutsideLoadTests(unittest.TestCase):
         inf_cores = valid_stream()
         inf_cores[0]["docker_cpu_cores"] = math.inf
 
+        oversized = valid_stream()
+        oversized[0]["docker_cpu_cores"] = 10**400
         zero_cores = valid_stream()
         zero_cores[0]["docker_cpu_cores"] = 0
 
@@ -368,6 +371,7 @@ class PairedOutsideLoadTests(unittest.TestCase):
             ("bool docker_cpu_cores", TRIAL, ["owned-trial"], bool_cores, "invalid_capacity"),
             ("nan docker_cpu_cores", TRIAL, ["owned-trial"], nan_cores, "invalid_capacity"),
             ("inf docker_cpu_cores", TRIAL, ["owned-trial"], inf_cores, "invalid_capacity"),
+            ("oversized docker_cpu_cores", TRIAL, ["owned-trial"], oversized, "invalid_capacity"),
             ("zero docker_cpu_cores", TRIAL, ["owned-trial"], zero_cores, "invalid_capacity"),
             ("bool container cpu", TRIAL, ["owned-trial"], bool_container_cpu, "invalid_counter"),
         ):

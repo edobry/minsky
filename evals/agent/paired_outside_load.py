@@ -15,7 +15,7 @@ Input snapshot shape (every key required, no extra keys):
     host_total (int): Cumulative host total CPU counter in the same unit as
         host_busy (non-negative int, strictly increasing across intervals).
     docker_cpu_cores (int | float): Verified Docker CPU capacity in cores
-        (finite number > 0, constant across the stream).
+        (positive, at most sys.float_info.max and constant across the stream).
     containers (dict[str, int]): Full mapping of live container IDs to
         cumulative CPU usage in nanoseconds (non-negative int per container).
 
@@ -26,13 +26,13 @@ Output sample shape (exact six keys):
     host_load (float): delta(host_busy) / delta(host_total) in [0.0, 1.0].
     docker_load (float): sum(delta(outside_cpu_ns)) / (elapsed_ns * cores)
         in [0.0, 1.0], excluding only exact owned container IDs.
-    container_ids (tuple[str, ...]): Deterministic sorted tuple of all outside
-        (non-owned) live container IDs, including idle outside containers.
+    container_ids (tuple[str, ...]): All live IDs at the endpoint, sorted.
+        Retain owned IDs so the caller can verify when they appear and disappear.
 """
 
 from dataclasses import dataclass
 from fractions import Fraction
-import math
+import sys
 
 PHASES = ("before", "active", "after")
 _PHASE_INDEX = {phase: idx for idx, phase in enumerate(PHASES)}
@@ -122,7 +122,8 @@ def _is_nonneg_int(value: object) -> bool:
 
 
 def _is_positive_finite_number(value: object) -> bool:
-    return type(value) in (int, float) and math.isfinite(value) and value > 0
+    # Comparing to a finite bound avoids converting an untrusted integer to float.
+    return type(value) in (int, float) and 0 < value <= sys.float_info.max
 
 
 def _validate_owned_ids(
@@ -177,7 +178,7 @@ def _validate_snapshot(
 
     cores = raw["docker_cpu_cores"]
     if not _is_positive_finite_number(cores):
-        return _refuse("invalid_capacity", f"snapshot {index} docker_cpu_cores must be finite and > 0")
+        return _refuse("invalid_capacity", f"snapshot {index} docker_cpu_cores must be positive and within float range")
 
     raw_containers = raw["containers"]
     if type(raw_containers) is not dict:
@@ -218,7 +219,7 @@ def reduce_outside_load(
     """Reduce ordered cumulative CPU snapshots into per-interval load samples.
 
     The first snapshot anchors measurement. Each subsequent snapshot produces
-    one interval sample bound to the endpoint phase, timestamp, and full outside
+    one interval sample bound to the endpoint phase, timestamp, and full
     container inventory. Any contract violation or outside inventory change
     returns a refusal with a categorical reason and no samples.
     """
@@ -308,7 +309,7 @@ def reduce_outside_load(
             "phase": curr.phase,
             "host_load": host_load,
             "docker_load": docker_load,
-            "container_ids": curr.outside_ids,
+            "container_ids": tuple(sorted(curr.containers)),
         })
 
     if "before" not in seen_phases:
