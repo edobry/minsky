@@ -37,10 +37,10 @@ export const TAILSCALE_SHA256 = {
 const LOCAL_PROXY = "127.0.0.1:1055";
 const MINSKY_SERVICE = "minsky-cockpit";
 
-// Together these stay well below the 600 seconds that Claude Code gives a
-// SessionStart hook, with room for the installs that run before.
+// Together with the installs that run before, these stay below the 600 seconds
+// that Claude Code gives a SessionStart hook. The test adds them up.
 const DOWNLOAD_LIMIT_MS = 90_000;
-const COMMAND_LIMIT_MS = 30_000;
+const COMMAND_LIMIT_MS = 10_000;
 const DAEMON_LIMIT_MS = 15_000;
 const JOIN_LIMIT_SECONDS = 60;
 const MINSKY_LIMIT_MS = 45_000;
@@ -242,6 +242,13 @@ function joinWithKey(
   }
   if (result.exitCode === 0) return;
 
+  // Before the key: "certificate has expired or is not yet valid" says nothing about it.
+  if (/x509|certificate/i.test(result.stderr)) {
+    throw new StepFailure(
+      "join",
+      "This machine did not accept the certificate of Tailscale's control service; the key is not the cause"
+    );
+  }
   if (/invalid key|not valid|expired|revoked/i.test(result.stderr)) {
     throw new StepFailure(
       "join",

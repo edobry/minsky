@@ -49,14 +49,15 @@ curl --proxy http://127.0.0.1:1055 "$MINSKY_CLOUD_COCKPIT_URL/api/health"
 
 ## When a step fails
 
-| The message says                      | Look at                                                        |
-| ------------------------------------- | -------------------------------------------------------------- |
-| Tailscale could not be downloaded     | `*.tailscale.com` in the allowed domains                       |
-| the wrong checksum                    | version and checksums in `claude-tailnet.ts`, changed together |
-| Tailscale refused the key             | the end date of the key, and whether it was revoked            |
-| could not join the Tailnet            | the allowed domains, then the state of Tailscale               |
-| `MINSKY_CLOUD_COCKPIT_URL` is missing | the variable; it needs `https://`                              |
-| private Minsky did not answer         | whether the Mac is on, and the access of the tag               |
+| The message says                      | Look at                                                                               |
+| ------------------------------------- | ------------------------------------------------------------------------------------- |
+| Tailscale could not be downloaded     | `*.tailscale.com` in the allowed domains                                              |
+| the wrong checksum                    | version and checksums in `claude-tailnet.ts`, changed together                        |
+| did not accept the certificate        | the clock of the machine, and the certificate authority of its web proxy; not the key |
+| Tailscale refused the key             | the end date of the key, and whether it was revoked                                   |
+| could not join the Tailnet            | the allowed domains, then the state of Tailscale                                      |
+| `MINSKY_CLOUD_COCKPIT_URL` is missing | the variable; it needs `https://`                                                     |
+| private Minsky did not answer         | whether the Mac is on, and the access of the tag                                      |
 
 Not handled yet: a connection that is lost in the middle of a session, and sessions with
 several repositories, where Claude does not run this repository's hooks.

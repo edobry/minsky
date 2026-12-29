@@ -109,18 +109,24 @@ catches fixture names reaching the real log.
 2. If `source` is `compact`: hands the chat its goal, limits and the person's own words
    (`compaction-note-context.ts`, page `docs/architecture/hooks/compaction-note-context.md`).
    For every other `source` the module is not loaded
-3. Guard: exits if `CLAUDE_CODE_REMOTE` is not `"true"` (local sessions stop here)
+3. Guard: goes on with step 8 if `CLAUDE_CODE_REMOTE` is not `"true"` (local sessions skip 4 to 7)
 4. If `node_modules/` or `node_modules/winston/` is missing, runs `bun install`
 5. If `gitleaks` is not in PATH, downloads v8.21.2 linux_x64 binary from GitHub releases to `/usr/local/bin/gitleaks`
 6. Joins the private Tailnet and asks Minsky for an answer
    (`scripts/cloud-workspace/claude-tailnet.ts`, page `docs/claude-cloud-environment.md`)
-7. Tells the worker the result of step 6 and every failed install of steps 4 and 5
+7. Tells the worker the result of step 6 and every failed install of steps 4 and 5, after the text of
+   step 2 and in the room that it leaves of Claude Code's 10,000 characters
+8. Writes the text, if there is one, and ends the program explicitly with exit code 0. It does not
+   wait for a database lookup that step 2 gave up. The Tailnet daemon of step 6 goes on
 
 ### Edge cases
 
 - Hardcodes gitleaks version `8.21.2` and architecture `linux_x64`
 - Assumes `/usr/local/bin/` is writable (container environment)
-- Stdin that cannot be read: nothing is recorded and no text is handed over; steps 3 to 7 still run
+- Stdin that cannot be read: nothing is recorded and no text is handed over; steps 3 to 8 still run
+- The limits of steps 4 to 6 together stay below the 600 seconds that Claude Code gives the hook
+- Steps 4 to 7 break off with an error: the worker gets one fixed line about it, after the text of
+  step 2
 - A failure while the compaction text is put together: the chat gets no text, and the log of
   compactions gets a line with the reason
 

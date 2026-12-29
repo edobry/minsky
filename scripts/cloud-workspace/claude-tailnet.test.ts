@@ -5,6 +5,7 @@ import {
   type CloudBootstrapDeps,
   startContext,
 } from "../../.minsky/hooks/session-start";
+import { TEXT_LIMIT } from "../../packages/domain/src/compact-note/after-compaction";
 import {
   type CommandResult,
   joinTailnet,
@@ -43,6 +44,8 @@ function machine(options: {
   installed?: boolean;
   arch?: string;
   faults?: Faults;
+  /** Every command takes all the time it is given. */
+  slow?: boolean;
 }) {
   const faults = options.faults ?? {};
   const files = new Map<string, string>();
@@ -67,7 +70,8 @@ function machine(options: {
     sleep: async (ms) => {
       clock += ms;
     },
-    run: (command, { env }) => {
+    run: (command, { env, timeoutMs }) => {
+      if (options.slow) clock += timeoutMs;
       commands.push(command);
       environments.push(env);
       const line = command.join(" ");
@@ -142,6 +146,37 @@ function expectKeyNowhere(m: ReturnType<typeof machine>, result: TailnetResult):
   expect(JSON.stringify([...m.files])).not.toContain(KEY);
 }
 
+const failures: [string, Faults, string, string][] = [
+  ["a blocked host", { download: failed(56, "CONNECT 403") }, "download", "*.tailscale.com"],
+  ["a download that takes too long", { download: expired }, "download", "time limit"],
+  ["a wrong checksum", { checksum: "0".repeat(64) }, "checksum", "checksum"],
+  ["an archive that does not open", { unpack: failed(2) }, "checksum", "unpack"],
+  ["a daemon that does not answer", { daemonSilent: true }, "daemon", "daemon"],
+  [
+    "a certificate that is not accepted",
+    { join: failed(1, "x509: certificate has expired or is not yet valid") },
+    "join",
+    "certificate",
+  ],
+  [
+    "a refused key",
+    { join: failed(1, `invalid key: API key ${KEY} does not exist`) },
+    "join",
+    "refused the key",
+  ],
+  ["a join that takes too long", { join: expired }, "join", "time limit"],
+  ["another join error", { join: failed(3, `odd error ${KEY}`) }, "join", "exit code 3"],
+  ["a key file that cannot be written", { writeThrows: true }, "join", "key file"],
+  ["a silent Minsky", { minsky: [failed(28)] }, "minsky", "did not answer"],
+  [
+    "a reply from something else",
+    { minsky: [ok(JSON.stringify({ service: "other" }))] },
+    "minsky",
+    "did not answer",
+  ],
+  ["a reply that is not JSON", { minsky: [ok("minsky-cockpit")] }, "minsky", "did not answer"],
+];
+
 describe("joinTailnet", () => {
   test("a fresh machine installs, starts, joins and hears from Minsky", async () => {
     const m = machine({});
@@ -202,30 +237,6 @@ describe("joinTailnet", () => {
     }
   });
 
-  const failures: [string, Faults, string, string][] = [
-    ["a blocked host", { download: failed(56, "CONNECT 403") }, "download", "*.tailscale.com"],
-    ["a download that takes too long", { download: expired }, "download", "time limit"],
-    ["a wrong checksum", { checksum: "0".repeat(64) }, "checksum", "checksum"],
-    ["an archive that does not open", { unpack: failed(2) }, "checksum", "unpack"],
-    ["a daemon that does not answer", { daemonSilent: true }, "daemon", "daemon"],
-    [
-      "a refused key",
-      { join: failed(1, `invalid key: API key ${KEY} does not exist`) },
-      "join",
-      "refused the key",
-    ],
-    ["a join that takes too long", { join: expired }, "join", "time limit"],
-    ["another join error", { join: failed(3, `odd error ${KEY}`) }, "join", "exit code 3"],
-    ["a key file that cannot be written", { writeThrows: true }, "join", "key file"],
-    ["a silent Minsky", { minsky: [failed(28)] }, "minsky", "did not answer"],
-    [
-      "a reply from something else",
-      { minsky: [ok(JSON.stringify({ service: "other" }))] },
-      "minsky",
-      "did not answer",
-    ],
-    ["a reply that is not JSON", { minsky: [ok("minsky-cockpit")] }, "minsky", "did not answer"],
-  ];
   for (const [name, faults, step, words] of failures) {
     test(`${name} is reported as the first failed step`, async () => {
       const m = machine({ faults });
@@ -237,6 +248,16 @@ describe("joinTailnet", () => {
       expectKeyNowhere(m, result);
     });
   }
+
+  test("certificate trouble never tells the operator to replace the key", async () => {
+    for (const stderr of [
+      "tls: failed to verify certificate: x509: certificate signed by unknown authority",
+      "x509: certificate has expired or is not yet valid",
+    ]) {
+      const m = machine({ faults: { join: failed(1, stderr) } });
+      expect((await joinTailnet(m.deps)).message).not.toContain("refused the key");
+    }
+  });
 
   test("nothing from a wrong archive is unpacked or kept", async () => {
     const m = machine({ faults: { checksum: "0".repeat(64) } });
@@ -283,9 +304,11 @@ describe("the start hook in the cloud", () => {
   }) {
     const present = new Set(options.present ?? []);
     const commands: string[] = [];
+    const limits: number[] = [];
     const deps: CloudBootstrapDeps = {
       exists: (path) => present.has(path),
-      exec: (command) => {
+      exec: (command, timeoutMs) => {
+        limits.push(timeoutMs);
         const line = command.join(" ");
         commands.push(line);
         if (line === "which gitleaks") return present.has("gitleaks") ? ok() : failed(1);
@@ -297,7 +320,7 @@ describe("the start hook in the cloud", () => {
       },
       joinTailnet: options.tailnet ?? (async () => ready),
     };
-    return { deps, commands };
+    return { deps, commands, limits };
   }
 
   test("a prepared machine installs nothing and passes the Tailnet result on", async () => {
@@ -358,5 +381,68 @@ describe("the start hook in the cloud", () => {
     const remote = { CLAUDE_CODE_REMOTE: "true" };
     expect(await startContext(remote, async () => "NOTE", bootstrap)).toBe("NOTE\n\nCLOUD");
     expect(calls).toBe(1);
+  });
+
+  test("the longest start stays within the 600 seconds Claude Code gives a start hook", async () => {
+    const installs = cloud({});
+    await bootstrapCloudMachine(installs.deps);
+    expect(installs.limits).toHaveLength(6); // bun, which, curl, tar, mv, rm
+
+    const silent = machine({ slow: true, faults: { minsky: [failed(28)] } });
+    expect((await joinTailnet(silent.deps)).failedStep).toBe("minsky");
+
+    // The rest of the 600 is for the compaction text, which has a five-second lookup, and for
+    // starting the programs themselves.
+    const seconds = (installs.limits.reduce((sum, ms) => sum + ms, 0) + silent.deps.now()) / 1000;
+    expect(seconds).toBeLessThan(560);
+  });
+
+  test("a bootstrap that breaks costs the chat neither its text nor the start", async () => {
+    const broken = async (): Promise<string> => {
+      throw new Error("secret detail");
+    };
+    const remote = { CLAUDE_CODE_REMOTE: "true" };
+    const text = await startContext(remote, async () => "NOTE", broken);
+    expect(text).toStartWith("NOTE\n\n");
+    expect(text).toContain("could not be prepared");
+    expect(text).not.toContain("secret detail");
+  });
+
+  test("both texts together stay within what Claude Code passes on, the compaction text whole", async () => {
+    const remote = { CLAUDE_CODE_REMOTE: "true" };
+    const longest = "n".repeat(TEXT_LIMIT);
+    const text = await startContext(
+      remote,
+      async () => longest,
+      async () => "c".repeat(5000)
+    );
+    expect(text?.length).toBeLessThanOrEqual(10_000);
+    expect(text).toStartWith(`${longest}\n\nc`);
+    expect(
+      await startContext(
+        remote,
+        async () => null,
+        async () => "c".repeat(20_000)
+      )
+    ).toHaveLength(10_000);
+  });
+
+  test("no real cloud message has to be cut beside the longest compaction text", async () => {
+    const remote = { CLAUDE_CODE_REMOTE: "true" };
+    const longest = "n".repeat(TEXT_LIMIT);
+    const all: Faults[] = [{}, ...failures.map(([, faults]) => faults), { minsky: [expired] }];
+    for (const faults of all) {
+      const deps = cloud({ tailnet: () => joinTailnet(machine({ faults }).deps) }).deps;
+      const exec: CloudBootstrapDeps["exec"] = (command) => (command[0] === "rm" ? ok() : expired); // both installs reach their time limit
+      const message = await bootstrapCloudMachine({ ...deps, exec });
+      expect(message.split("\n")).toHaveLength(3);
+      const text = await startContext(
+        remote,
+        async () => longest,
+        async () => message
+      );
+      expect(text).toBe(`${longest}\n\n${message}`);
+      expect(text?.length).toBeLessThanOrEqual(10_000);
+    }
   });
 });

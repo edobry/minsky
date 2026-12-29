@@ -106,10 +106,12 @@ const realCloudDeps: CloudBootstrapDeps = {
     (await import("../../scripts/cloud-workspace/claude-tailnet")).joinTailnet(),
 };
 
-// With the Tailnet's own limits these stay below the 600 seconds that Claude
-// Code gives this hook.
+// Together with the Tailnet's own limits these stay below the 600 seconds that
+// Claude Code gives this hook, with room for the lookup after a compaction.
+// `claude-tailnet.test.ts` adds them up.
 const BUN_INSTALL_LIMIT_MS = 180_000;
-const GITLEAKS_STEP_LIMIT_MS = 30_000;
+const GITLEAKS_DOWNLOAD_LIMIT_MS = 30_000;
+const LOCAL_COMMAND_LIMIT_MS = 10_000;
 
 function outcome(result: ExecResult): string {
   return result.timedOut ? "it reached its time limit" : `exit code ${result.exitCode}`;
@@ -117,23 +119,23 @@ function outcome(result: ExecResult): string {
 
 /** Install Gitleaks for secret scanning (the pre-commit hook needs it). */
 function gitleaksFailure(deps: CloudBootstrapDeps): string | null {
-  if (deps.exec(["which", "gitleaks"], GITLEAKS_STEP_LIMIT_MS).exitCode === 0) return null;
+  if (deps.exec(["which", "gitleaks"], LOCAL_COMMAND_LIMIT_MS).exitCode === 0) return null;
   const GITLEAKS_VERSION = "8.21.2";
   const url = `https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz`;
   const archive = "/tmp/gitleaks.tar.gz";
-  const steps: [string, string[]][] = [
-    ["download", ["curl", "-fsSL", "-o", archive, url]],
-    ["unpack", ["tar", "xzf", archive, "-C", "/tmp", "gitleaks"]],
-    ["install", ["mv", "/tmp/gitleaks", "/usr/local/bin/gitleaks"]],
+  const steps: [string, string[], number][] = [
+    ["download", ["curl", "-fsSL", "-o", archive, url], GITLEAKS_DOWNLOAD_LIMIT_MS],
+    ["unpack", ["tar", "xzf", archive, "-C", "/tmp", "gitleaks"], LOCAL_COMMAND_LIMIT_MS],
+    ["install", ["mv", "/tmp/gitleaks", "/usr/local/bin/gitleaks"], LOCAL_COMMAND_LIMIT_MS],
   ];
   let failure: string | null = null;
-  for (const [step, command] of steps) {
-    const result = deps.exec(command, GITLEAKS_STEP_LIMIT_MS);
+  for (const [step, command, limit] of steps) {
+    const result = deps.exec(command, limit);
     if (result.exitCode === 0) continue;
     failure = `Gitleaks could not be installed (${step}, ${outcome(result)}). The commit hook needs it.`;
     break;
   }
-  deps.exec(["rm", "-f", archive], GITLEAKS_STEP_LIMIT_MS);
+  deps.exec(["rm", "-f", archive], LOCAL_COMMAND_LIMIT_MS);
   return failure;
 }
 
@@ -168,19 +170,43 @@ export async function bootstrapCloudMachine(
   return lines.join("\n");
 }
 
-/** All text for the chat's start. A hook may print one JSON object, so it is joined here. */
+/**
+ * What Claude Code passes on of one hook's text, in characters. Of a longer text
+ * it passes on only the start (code.claude.com/docs/en/hooks).
+ */
+const HOOK_TEXT_LIMIT = 10_000;
+const BETWEEN = "\n\n";
+
+/**
+ * All text for the chat's start. A hook may print one JSON object, so it is
+ * joined here. The compaction text comes first and is never cut: it may use most
+ * of the limit (`TEXT_LIMIT` in `after-compaction.ts`), and the cloud text gets
+ * the room that is left. A bootstrap that breaks costs neither.
+ */
 export async function startContext(
   env: Record<string, string | undefined>,
   compaction: () => Promise<string | null>,
   bootstrap: () => Promise<string>
 ): Promise<string | null> {
-  const parts = [await compaction()];
+  const note = await compaction();
   // Only in remote (web) sessions
-  if (env["CLAUDE_CODE_REMOTE"] === "true") parts.push(await bootstrap());
-  return parts.filter(Boolean).join("\n\n") || null;
+  if (env["CLAUDE_CODE_REMOTE"] !== "true") return note;
+
+  let cloud: string;
+  try {
+    cloud = await bootstrap();
+  } catch {
+    // The error is not passed on: it may quote the environment.
+    cloud =
+      "This cloud machine could not be prepared: the start hook broke off with an error, " +
+      "so live Minsky is not available.";
+  }
+  if (!note) return cloud.slice(0, HOOK_TEXT_LIMIT) || null;
+  const room = Math.max(0, HOOK_TEXT_LIMIT - note.length - BETWEEN.length);
+  return [note, cloud.slice(0, room)].filter(Boolean).join(BETWEEN);
 }
 
-if (import.meta.main) {
+async function main(): Promise<void> {
   const input = await readStartInput();
   recordConversationMapping(input);
   const additionalContext = await startContext(
@@ -192,7 +218,25 @@ if (import.meta.main) {
       return bootstrapCloudMachine();
     }
   );
-  if (additionalContext !== null) {
-    writeOutput({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } });
+  if (additionalContext === null) return;
+  // Resolved once the text has left this process, because the exit below drops what has not.
+  await new Promise<void>((written) => {
+    writeOutput(
+      { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } },
+      { writeImpl: (text) => process.stdout.write(text, () => written()) }
+    );
+  });
+}
+
+if (import.meta.main) {
+  try {
+    await main();
+  } catch {
+    // intentional-swallow: a start hook that fails must still leave the chat a normal start.
+  } finally {
+    // Not left to the runtime, which waits for everything that is still open. A database
+    // lookup that was given up after its five seconds may stay open much longer, and the
+    // chat would wait with it. The Tailnet daemon has a session of its own and goes on.
+    process.exit(0);
   }
 }
