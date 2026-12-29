@@ -21,6 +21,7 @@ const created = (title = "Check the workspace") =>
   `\u001b(B\u000f\u001b[0m\u001b[?1016l\u001b[?25h\u001b7\u001b[r\u001b8`;
 
 const CONTRADICTORY_EXIT = "contradictory_exit";
+const SESSION_MISMATCH = "session_mismatch";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 
@@ -67,9 +68,11 @@ describe("a start", () => {
     }
   });
 
-  test("ignores a session named in the title", () => {
+  test("ignores a session or a refusal quoted in the title", () => {
     const { evidence } = readStart(
-      created(`Continue ${OTHER} View: https://claude.ai/code/${OTHER}`)
+      created(
+        `${OTHER} View: https://claude.ai/code/${OTHER} Error: --cloud requires an interactive terminal`
+      )
     );
     expect(evidence).toMatchObject({ outcome: "created", sessionId: SESSION });
   });
@@ -120,6 +123,17 @@ describe("a start", () => {
     expect(evidence).toMatchObject({ outcome: "unconfirmed", issues: ["conflicting_session"] });
   });
 
+  test("does not call a refused start created, even with a session and exit 0", () => {
+    const refusal = "Error: --cloud requires an interactive terminal.\r\n";
+    for (const output of [created() + refusal, refusal + created()]) {
+      expect(readStart(output).evidence).toMatchObject({
+        outcome: "unconfirmed",
+        sessionId: SESSION,
+        issues: ["contradictory_reply"],
+      });
+    }
+  });
+
   test("the first finish decides", () => {
     const reader = createClaudeStartReader();
     reader.push(bytes(created()));
@@ -133,7 +147,13 @@ describe("a follow-up", () => {
   const accepted = { ok: true, session_id: SESSION, url: `${LINK}?from=cli&m=0` };
   const refused = (error: string) => ({ ok: false, session_id: SESSION, error });
   const read = (reply: unknown, end: ClaudeProcessEnd = EXITED) =>
-    readClaudeFollowUp(SESSION, typeof reply === "string" ? reply : JSON.stringify(reply), end);
+    readClaudeFollowUp(
+      SESSION,
+      reply instanceof Uint8Array
+        ? reply
+        : bytes(typeof reply === "string" ? reply : JSON.stringify(reply)),
+      end
+    );
 
   test("is accepted for the same session, which says nothing about the turn", () => {
     expect(read(accepted)).toEqual({
@@ -156,8 +176,27 @@ describe("a follow-up", () => {
   });
 
   test.each([
-    ["another session", { ...accepted, session_id: OTHER }, EXITED, "session_mismatch"],
-    ["a refusal for another session", { ok: false, session_id: OTHER }, FAILED, "session_mismatch"],
+    ["another session", { ...accepted, session_id: OTHER }, EXITED, SESSION_MISMATCH],
+    [
+      "a link to another session",
+      { ...accepted, url: `https://claude.ai/code/${OTHER}` },
+      EXITED,
+      SESSION_MISMATCH,
+    ],
+    [
+      "a link that only starts like this session's",
+      { ...accepted, url: `${LINK}x` },
+      EXITED,
+      SESSION_MISMATCH,
+    ],
+    ["no link", { ok: true, session_id: SESSION }, EXITED, "malformed_reply"],
+    [
+      "a character cut off at the end",
+      new Uint8Array([...bytes(JSON.stringify(accepted)), 0xc3]),
+      EXITED,
+      "malformed_reply",
+    ],
+    ["a refusal for another session", { ok: false, session_id: OTHER }, FAILED, SESSION_MISMATCH],
     ["cut-off JSON", JSON.stringify(accepted).slice(0, 30), EXITED, "malformed_reply"],
     ["no reply", "", EXITED, "malformed_reply"],
     ["a list", [accepted], EXITED, "malformed_reply"],

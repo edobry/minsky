@@ -96,7 +96,7 @@ function buildCommand(request: ClaudeCloudRequest): ClaudeCommand | undefined {
 /** Feeds the output to `push` and returns how the process ended. */
 async function drain(
   child: ClaudeProcess,
-  push: (chunk: Uint8Array) => void
+  push: (chunk: Uint8Array) => unknown
 ): Promise<ClaudeProcessEnd> {
   // Handled before reading, so an early rejection is never left unhandled.
   const exited = child.exited.then(
@@ -141,12 +141,9 @@ export async function runClaudeCloudRequest(
   }
 
   if (request.kind === "follow-up") {
-    const decoder = new TextDecoder();
-    let reply = "";
-    const end = await drain(child, (chunk) => {
-      reply += decoder.decode(chunk, { stream: true });
-    });
-    return toResult(readClaudeFollowUp(request.sessionId, reply, end));
+    const chunks: Uint8Array[] = [];
+    const end = await drain(child, (chunk) => chunks.push(chunk));
+    return toResult(readClaudeFollowUp(request.sessionId, Buffer.concat(chunks), end));
   }
 
   const reader = createClaudeStartReader((sessionId) => {

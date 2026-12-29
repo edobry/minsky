@@ -27,6 +27,7 @@ export type ClaudeCloudIssue =
   | "conflicting_session"
   | "session_mismatch"
   | "malformed_reply"
+  | "contradictory_reply"
   | "contradictory_exit"
   | "stream_interrupted";
 
@@ -53,6 +54,7 @@ const SESSION_ID = /^session_[A-Za-z0-9]{10,64}$/;
 // The title line above these can quote any text, so an id counts only on these two lines.
 const SESSION_LINE =
   /^(?:View: https:\/\/claude\.ai\/code\/|Resume with: claude --teleport )(session_[A-Za-z0-9]+)(?:\?\S*)?$/;
+const TITLE = "Created cloud session: ";
 const TERMINAL_REFUSAL = "Error: --cloud requires an interactive terminal";
 
 export function isClaudeSessionId(value: unknown): value is string {
@@ -88,7 +90,8 @@ export function createClaudeStartReader(
   let evidence: ClaudeCloudEvidence | undefined;
 
   function readLine(line: string): void {
-    if (line.startsWith(TERMINAL_REFUSAL)) terminalRefused = true;
+    // Terminal codes can come first on the line. The title can quote the refusal.
+    if (line.includes(TERMINAL_REFUSAL) && !line.includes(TITLE)) terminalRefused = true;
     const found = SESSION_LINE.exec(line)?.[1];
     if (!isClaudeSessionId(found) || found === sessionId) return;
     if (sessionId !== undefined) {
@@ -110,6 +113,7 @@ export function createClaudeStartReader(
       return { outcome: "unconfirmed", exitCode, issues: [...issues, "missing_session"] };
     }
     if (conflicting) issues.push("conflicting_session");
+    if (terminalRefused) issues.push("contradictory_reply");
     if (end.kind === "exited" && exitCode !== 0) issues.push("contradictory_exit");
     return forSession(sessionId, exitCode, issues.length === 0 ? "created" : "unconfirmed", issues);
   }
@@ -130,13 +134,14 @@ export function createClaudeStartReader(
   };
 }
 
-function parseReply(reply: string): Record<string, unknown> | undefined {
+function parseReply(reply: Uint8Array): Record<string, unknown> | undefined {
   try {
-    const value: unknown = JSON.parse(reply);
+    // Strict, so that a character cut off at the end is a damaged reply and not a shorter one.
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(reply));
     if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
     return value as Record<string, unknown>;
   } catch {
-    // intentional-swallow: the parser message quotes the reply; the caller gets a typed issue
+    // intentional-swallow: the error can quote the reply; the caller gets a typed issue
     return undefined;
   }
 }
@@ -147,10 +152,10 @@ function refusalReason(error: unknown): ClaudeCloudIssue {
   return error.includes("is archived") ? "session_archived" : "provider_refused";
 }
 
-/** Reads the one JSON reply printed after a message is sent to `sessionId`. */
+/** Reads the whole JSON reply printed after a message is sent to `sessionId`. */
 export function readClaudeFollowUp(
   sessionId: string,
-  reply: string,
+  reply: Uint8Array,
   end: ClaudeProcessEnd
 ): ClaudeCloudEvidence {
   const exitCode = end.kind === "exited" ? end.exitCode : null;
@@ -163,7 +168,10 @@ export function readClaudeFollowUp(
   if (!parsed || typeof ok !== "boolean") return unconfirmed("malformed_reply");
   if (parsed["session_id"] !== sessionId) return unconfirmed("session_mismatch");
   if (exitCode === null || ok !== (exitCode === 0)) return unconfirmed("contradictory_exit");
-  return ok
-    ? forSession(sessionId, exitCode, "accepted", [])
-    : forSession(sessionId, exitCode, "rejected", [refusalReason(parsed["error"])]);
+  if (!ok) return forSession(sessionId, exitCode, "rejected", [refusalReason(parsed["error"])]);
+  const { url } = parsed;
+  if (typeof url !== "string") return unconfirmed("malformed_reply");
+  // The program adds a query to the link.
+  if (url.split("?")[0] !== claudeSessionUrl(sessionId)) return unconfirmed("session_mismatch");
+  return forSession(sessionId, exitCode, "accepted", []);
 }

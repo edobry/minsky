@@ -28,7 +28,11 @@ const CREATED =
   `Created cloud session: ${PROVIDER_TEXT}\r\n` +
   `View: https://claude.ai/code/${SESSION}?from=cli&m=0\r\n` +
   `Resume with: claude --teleport ${SESSION}\r\n`;
-const ACCEPTED = JSON.stringify({ ok: true, session_id: SESSION, url: PROVIDER_TEXT });
+const ACCEPTED = JSON.stringify({
+  ok: true,
+  session_id: SESSION,
+  url: `https://claude.ai/code/${SESSION}?from=${PROVIDER_TEXT}`,
+});
 
 async function* chunks(...texts: string[]) {
   for (const text of texts) yield new TextEncoder().encode(text);
@@ -99,6 +103,20 @@ describe("runClaudeCloudRequest", () => {
       },
     ]);
     expect(result).toMatchObject({ launchId: "launch-b", outcome: "accepted", sessionId: SESSION });
+  });
+
+  test("a follow-up reply that ends inside a character is unconfirmed", async () => {
+    const cut = new Uint8Array([...new TextEncoder().encode(ACCEPTED), 0xc3]);
+    const { deps } = fakeDeps(() => ({
+      output: (async function* () {
+        yield cut;
+      })(),
+      exited: Promise.resolve(0),
+    }));
+    expect(await runClaudeCloudRequest(followUp, deps)).toMatchObject({
+      outcome: "unconfirmed",
+      issues: ["malformed_reply"],
+    });
   });
 
   test("reports the session before the program ends", async () => {
