@@ -43,6 +43,7 @@ const PURPOSE = "protected-delivery";
 const DATABASE = "fixture";
 const TIMEOUT_SECONDS = 5;
 const MAX_BODY_BYTES = 4096;
+const FIXTURE_OUTPUT_BYTES = 2048;
 const original = example();
 const { binding } = original;
 const inserted = { state: "inserted", receipt: { turnId: TURN, itemId: ITEM } } as const;
@@ -164,6 +165,15 @@ async function verifyRecipient(archive: Archive) {
   const stop = installDelivery({
     archive,
     nowMs: () => NOW,
+    outputLimits: () => ({
+      generation,
+      projectId: binding.projectId,
+      recipient: binding.recipient,
+      revision: binding.revision,
+      expiresAtMs: binding.expiresAtMs,
+      deliveryBytes: FIXTURE_OUTPUT_BYTES,
+      readBytes: FIXTURE_OUTPUT_BYTES,
+    }),
     sender: port(FROM),
     recipient: port(TO),
     authority: {
@@ -292,7 +302,7 @@ if (appServer) args.shift();
 const command = `bun scripts/verify-authenticated-delivery.ts${appServer ? " --app-server" : ""} --execute`;
 if (args.length === 0) {
   const plan = appServer
-    ? `One disposable database. Two serial cases on bundled App Server ${SERVER_VERSION}. Use fresh homes, scripted loopback inputs, read, revoke, compact, restart and verify. Remove fixtures.`
+    ? `One disposable database. Two serial cases on bundled App Server ${SERVER_VERSION}. Use fresh homes, scripted loopback inputs, refuse oversized delivery, then read, revoke, compact, restart and verify. Remove fixtures.`
     : "Create one labelled loopback database, test two synthetic rows, two revocations under row locks and remove it.";
   console.log(JSON.stringify({ mode: "preview", plan, image: IMAGE, command }));
 } else if (args.length === 1 && args[0] === "--execute") {

@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { authorize, withinLimit, type Authority, type Call, type Permit } from "./authority";
+import { currentOutputLimits, type OutputLimits } from "./output-limits";
 import { confirmItem, deliveryInput, identifyReceipt, READ_TOOL } from "./receipts";
 import {
+  COUNTER,
   identifier,
   label,
   type Archive,
@@ -20,7 +22,11 @@ type Outcome =
   | typeof PENDING
   | typeof INSERTED
   | typeof UNAVAILABLE
-  | { state: "original"; binding: Binding; body: string };
+  | { state: "original"; text: string };
+
+function readOutput(binding: Binding, body: string): string {
+  return JSON.stringify({ state: "original", binding, body });
+}
 
 const actions = {
   [SEND_TOOL]: "send",
@@ -91,19 +97,29 @@ interface Host {
   sender: AppServer;
   recipient: AppServer;
   nowMs(): number;
+  /** Synchronous, independent evidence for this receiver. Withdraw on any policy change. */
+  outputLimits(): unknown;
 }
 
 interface Admission {
   permit: Permit;
+  limits: OutputLimits | undefined;
   guard: EvidenceGuard;
 }
 
-async function deliver(host: Host, { permit, guard }: Admission): Promise<Outcome> {
+async function deliver(host: Host, { permit, guard, limits }: Admission): Promise<Outcome> {
   const { fresh } = guard;
   const { original, binding } = permit;
-  if (!original) return UNAVAILABLE;
+  if (!original || !limits) return UNAVAILABLE;
   // Check the projection before making a durable reservation. Only the insert winner sends.
   const input = deliveryInput(original);
+  if (!withinLimit(input.toolOutput.output, limits.deliveryBytes)) return UNAVAILABLE;
+  // A reference is useful only if the independently entitled original also fits.
+  if (
+    original.presentation.kind === COUNTER &&
+    !withinLimit(readOutput(binding, original.body), limits.readBytes)
+  )
+    return UNAVAILABLE;
   if (!fresh()) return UNAVAILABLE;
   const won = await host.archive.reserve(original);
   if (!fresh()) return UNAVAILABLE;
@@ -153,7 +169,9 @@ async function perform(host: Host, call: Call, admission: Admission): Promise<Ou
   const { body } = stored.original;
   if (!withinLimit(body, host.authority.maxOriginalBytes)) return UNAVAILABLE;
   // A separately authorized read is independent of insertion and display history.
-  return { state: "original", binding, body };
+  const text = readOutput(binding, body);
+  if (!admission.limits || !withinLimit(text, admission.limits.readBytes)) return UNAVAILABLE;
+  return { state: "original", text };
 }
 
 /** The only caller ingress is the callback on the enrolled port. There is no MCP send endpoint. */
@@ -168,6 +186,9 @@ export function installDelivery(host: Host): () => void {
     throw new Error("Invalid delivery enrollment");
   }
   let open = true;
+  // Share the high-water mark across both ends and across replacement grants.
+  // A backward wall-clock step must never revive an expired disclosure.
+  let observedAt = 0;
 
   function listen(port: AppServer, threadId: string) {
     let active: string | undefined;
@@ -198,12 +219,28 @@ export function installDelivery(host: Host): () => void {
         callId,
         requestId: params.arguments.requestId,
       };
-      const permit = authorize(authority, call, host.nowMs());
-      if (!permit) return undefined;
+      const current = () => {
+        const now = host.nowMs();
+        if (!Number.isSafeInteger(now) || now <= 0 || now < observedAt) return undefined;
+        observedAt = now;
+        const permit = authorize(authority, call, now);
+        if (!permit) return undefined;
+        // Reconciliation discloses no message and must survive a withdrawn output allowance.
+        if (call.action === "reconcile") return { permit, limits: undefined };
+        const limits = currentOutputLimits(
+          host.outputLimits(),
+          permit.binding,
+          authority.generation,
+          now
+        );
+        return limits && { permit, limits };
+      };
+      const access = current();
+      if (!access) return undefined;
       const guard = authority.policies.guard(
-        () => connected() && isDeepStrictEqual(permit, authorize(authority, call, host.nowMs()))
+        () => connected() && isDeepStrictEqual(access, current())
       );
-      return { call, permit, guard };
+      return { call, ...access, guard };
     }
 
     return port.onRequest(async (packet, reply) => {
@@ -219,9 +256,10 @@ export function installDelivery(host: Host): () => void {
         // intentional-swallow: authority and storage errors must not disclose private inputs.
         result = UNAVAILABLE;
       }
+      const text = result.state === "original" ? result.text : JSON.stringify(result);
       reply({
         success: result.state !== UNAVAILABLE.state,
-        contentItems: [{ type: "inputText", text: JSON.stringify(result) }],
+        contentItems: [{ type: "inputText", text }],
       });
     });
   }

@@ -30,6 +30,34 @@ const NEXT = { input: [{ type: "text", text: "Synthetic check", text_elements: [
 const COMPACT_SAMPLE_COUNT = 12;
 const TILES = 7;
 const MAX_BODY_BYTES = 4096;
+// A synthetic allowance for this pair of controlled routes, never a product default.
+const OUTPUT_BYTES = 2048;
+const UNAVAILABLE = "unavailable";
+const TOOL_OUTPUT = "function_call_output";
+
+function exactOutput(input: unknown[], expected: string, key: "call_id" | "name", value: string) {
+  const matches = input.filter(
+    (item) =>
+      !!item &&
+      typeof item === "object" &&
+      "type" in item &&
+      item.type === TOOL_OUTPUT &&
+      (key === "call_id"
+        ? "call_id" in item && item.call_id === value
+        : "name" in item && item.name === value)
+  );
+  assert.equal(matches.length, 1);
+  const item = matches[0];
+  assert(item && typeof item === "object" && "output" in item);
+  const { output } = item;
+  if (Array.isArray(output)) {
+    assert.equal(output.length, 1);
+    assert.equal(output[0]?.type, "input_text");
+    assert.equal(output[0]?.text, expected);
+  } else {
+    assert.equal(output, expected);
+  }
+}
 
 function probeOriginal(from: string, to: string, compact: boolean): Original {
   const base = example();
@@ -60,11 +88,15 @@ function listen(
   const to = binding.recipient.holder;
   const policies = new DeliveryPolicies(new Map());
   const generation = crypto.randomUUID();
+  let starts = 0;
   function port(c: Client, threadId: string): AppServer {
     return {
       threadId,
       active: c.active,
-      call: c.call,
+      call(method, params) {
+        if (method === "turn/start") starts++;
+        return c.call(method, params);
+      },
       onRequest: (handle) =>
         c.onRequest((input, reply) =>
           handle(input, (result) => {
@@ -79,6 +111,15 @@ function listen(
     sender: port(sender, from),
     recipient: port(recipient, to),
     nowMs: () => NOW,
+    outputLimits: () => ({
+      generation,
+      projectId: PROJECT,
+      recipient: binding.recipient,
+      revision: binding.revision,
+      expiresAtMs: binding.expiresAtMs,
+      deliveryBytes: OUTPUT_BYTES,
+      readBytes: OUTPUT_BYTES,
+    }),
     authority: {
       projectId: PROJECT,
       generation,
@@ -135,9 +176,12 @@ function listen(
     assert.equal(events.length, count + 1);
     const result = events.at(-1);
     assert(result);
+    const input = provider.sent.at(-1);
+    assert(input);
+    exactOutput(input, JSON.stringify(result), "call_id", callId);
     return result;
   }
-  return { invoke, detach };
+  return { invoke, detach, starts: () => starts };
 }
 
 async function untilPaused(ready: Promise<void>, running: Promise<string>) {
@@ -169,6 +213,7 @@ async function withClients<T>(
 
 async function exercise(a: Provider, b: Provider, route: Path, connect: () => Promise<Archive>) {
   const events: Result[] = [];
+  let refusedBytes = 0;
   const compact = route === "v2";
   const original = await withClients(a, b, async (sender, recipient) => {
     const from = await sender.initialize();
@@ -177,12 +222,28 @@ async function exercise(a: Provider, b: Provider, route: Path, connect: () => Pr
     const { binding, body } = original;
     const archive = await connect();
     const second = await connect();
-    const { invoke, detach } = listen(original, sender, recipient, archive, events);
+    const tooLarge = {
+      ...probeOriginal(from, to, false),
+      body: `Synthetic hold. ${"\u0001".repeat(OUTPUT_BYTES / 2)}`,
+    };
+    refusedBytes = Buffer.byteLength(deliveryInput(tooLarge).toolOutput.output);
+    assert(Buffer.byteLength(tooLarge.body) < MAX_BODY_BYTES && refusedBytes > OUTPUT_BYTES);
+    const refusal = listen(tooLarge, sender, recipient, archive, events);
+    try {
+      assert.equal((await refusal.invoke(sender, a, "send")).state, UNAVAILABLE);
+      assert.equal(refusal.starts(), 0);
+      assert.equal(await second.read(tooLarge.binding), undefined);
+    } finally {
+      refusal.detach();
+    }
+    const { invoke, detach, starts } = listen(original, sender, recipient, archive, events);
     try {
       const paused = b.pause();
       const busy = recipient.advance(to, NEXT);
+      let firstIndex: number;
       try {
         await untilPaused(paused, busy);
+        firstIndex = b.sent.length;
         assert.equal((await invoke(sender, a, "send")).state, "pending");
         const record = await second.read(binding);
         assert.deepEqual(record?.original, original);
@@ -192,20 +253,26 @@ async function exercise(a: Provider, b: Provider, route: Path, connect: () => Pr
         b.resume();
       }
       const turnId = await busy;
+      assert.equal(starts(), 1);
+      const expected = deliveryInput(original).toolOutput;
       assert.equal((await invoke(sender, a, "reconcile")).state, "inserted");
       const saved = await second.read(binding);
       assert(saved?.evidence.state === "inserted");
       assert.equal(saved.evidence.receipt.turnId, turnId);
       assert.equal((await invoke(recipient, b, "read")).body, body);
-      assert.equal((await invoke(recipient, b, "denied")).state, "unavailable");
+      const first = b.sent[firstIndex];
+      assert(first);
+      exactOutput(first, expected.output, "name", expected.name);
+      assert.equal((await invoke(recipient, b, "denied")).state, UNAVAILABLE);
       await recipient.advance(to);
+      const during = b.sent.at(-1);
+      assert(during);
+      exactOutput(during, expected.output, "name", expected.name);
       await recipient.advance(to, NEXT);
       const input = b.sent.at(-1);
       assert(input);
-      const expected = deliveryInput(original).toolOutput.output;
-      const wire = JSON.stringify(input);
-      assert(wire.includes(JSON.stringify(expected).slice(1, -1)));
-      if (compact) assert(!wire.includes("Display sample 1."));
+      exactOutput(input, expected.output, "name", expected.name);
+      if (compact) assert(!JSON.stringify(input).includes("Display sample 1."));
       return original;
     } finally {
       detach();
@@ -224,9 +291,26 @@ async function exercise(a: Provider, b: Provider, route: Path, connect: () => Pr
     }
   });
   const states = events.map((e) => e.state);
-  assert.deepEqual(states, ["pending", "inserted", "original", "unavailable", "original"]);
+  assert.deepEqual(states, [
+    UNAVAILABLE,
+    "pending",
+    "inserted",
+    "original",
+    UNAVAILABLE,
+    "original",
+  ]);
   assert(!a.failed() && !b.failed());
-  return { route, compact, requests: a.sent.length + b.sent.length, states };
+  return {
+    route,
+    compact,
+    requests: a.sent.length + b.sent.length,
+    states,
+    outputLimit: OUTPUT_BYTES,
+    refusedBytes,
+    deliveryBytes: Buffer.byteLength(deliveryInput(original).toolOutput.output),
+    readBytes: Buffer.byteLength(JSON.stringify(events.at(-1))),
+    exact: ["first", "compaction", "after", "history", "read", "reopened read"],
+  };
 }
 
 /** Both generations use the same in-memory fixture key and distinct database connections. */
