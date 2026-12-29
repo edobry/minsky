@@ -81,8 +81,9 @@ since, it compares files:
 
 With no file in both, the push goes on. Otherwise it is refused with `Branch-freshness CAS check
 failed`, and the message names up to ten of the files. It is also refused when git cannot answer.
-Without a marker (the hook did not run, was overridden, or ran out of time) and when the fetch fails,
-the check is skipped, unless an earlier call was refused.
+An ordinary call can skip the check when the marker is missing, the fetch fails or the base
+cannot be resolved. A prior refusal or an all-files commit over a completed local integration
+requires a successful comparison. A failed refresh or missing base stops that push.
 
 **What to do after a refusal:** run `session_update`. It merges main and pushes. The commit is
 already made and stays in the workspace. Calling `session_commit` again does not help: a refusal
@@ -317,9 +318,16 @@ For this case the hook requires all of the following before accepting an earlier
   The fetch and push URLs agree. The remote advertises the same two tips as the tracking refs.
 - Both tips are ancestors of the checked-out commit. A new upstream change requires a fresh
   integration before this path can be used, even when that change seems unrelated.
-- The pending paths and their staging state remain stable. The hook refuses conflicts and a file
-  with changes on both sides of the index, since staging everything could overwrite its staged version.
-- The hook records and reads back the exact base for the commit tool's push-time check.
+- The two snapshots agree on paths, staging state, staged object IDs and modes, and the bytes
+  and modes of pending regular files, including new files. The hook compares contents in memory.
+  It refuses links, unreadable files, conflicts and changes on both sides of the index.
+- The hook records and reads back the exact base. It marks the push check as required and
+  retains the base in the existing `.git/.minsky-freshness-refused` file until comparison succeeds.
+  For an integration this file records a required check before the first push. An existing entry
+  for a different base stops this path. The check survives cleanup of the per-call marker.
+
+The snapshots cover the proof interval. They do not lock the directory. Keep other writers
+out of the workspace until the commit returns and verify the resulting revision.
 
 The hook keeps the earlier refusal for partial, amended and empty commits on this path and for
 PR creation and metadata changes. If verification fails, keep the edits local and investigate

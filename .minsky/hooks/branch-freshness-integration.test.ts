@@ -41,6 +41,7 @@ function fixture() {
     fetchTimeout: 1000,
     // The exhausted-budget test overrides this deadline. Other cases use no elapsed-time assumption.
     deadline: Number.MAX_SAFE_INTEGER,
+    identifyFile: (file: string) => `stable:${file}`,
     remember: (ref: string, sha: string) => {
       marker.push([ref, sha]);
       return true;
@@ -55,6 +56,8 @@ function fixture() {
           return success(`refs/remotes/${MAIN}\nrefs/remotes/${DESTINATION}`);
         }
         return success(REFS);
+      case "diff-index":
+        return success(`:000000 100644 ${HEAD} ${TIP} A\0staged\0`);
       case "status":
         return success(PENDING);
       case "remote":
@@ -148,6 +151,28 @@ describe("an earlier local integration with pending corrections", () => {
       expect(marker).toEqual([]);
     });
   }
+
+  test("a different staged object alone invalidates the proof", () => {
+    const { request, read, marker, ancestry } = fixture();
+    const result = verifyIntegration(request, (cmd) => {
+      const original = read(cmd);
+      return ancestry.length && cmd.includes("diff-index")
+        ? success(original.stdout.replace(TIP, BASE))
+        : original;
+    });
+    expect(result.verified).toBe(false);
+    expect(marker).toEqual([]);
+  });
+
+  test("an unreadable file or index never yields an integration marker", () => {
+    const { request, read, marker } = fixture();
+    expect(verifyIntegration({ ...request, identifyFile: () => null }, read).verified).toBe(false);
+    expect(
+      verifyIntegration(request, (cmd) => (cmd.includes("diff-index") ? failure : read(cmd)))
+        .verified
+    ).toBe(false);
+    expect(marker).toEqual([]);
+  });
 
   test("a ref moving during the proof cannot replace the verified marker", () => {
     const { request, read, marker, ancestry } = fixture();

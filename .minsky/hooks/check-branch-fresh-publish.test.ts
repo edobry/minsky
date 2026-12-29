@@ -8,10 +8,17 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { attemptCleanTreeAutoMerge, formatLocalMergeNote } from "./check-branch-fresh";
-import { readFreshnessMarker } from "../../packages/domain/src/session/freshness-marker";
-import { commitInFixture, FILE_ONLY } from "./test-support/branch-freshness-commit";
+import {
+  checkFreshnessCas,
+  readFreshnessMarker,
+} from "../../packages/domain/src/session/freshness-marker";
+import {
+  invokeFreshnessHook,
+  commitInFixture,
+  gitIn,
+  proofWithChange,
+} from "./test-support/branch-freshness-commit";
 
-const HOOK = join(import.meta.dir, "check-branch-fresh.ts");
 const COMMIT = "mcp__minsky__session_commit";
 const PR_CREATE = "mcp__minsky__session_pr_create";
 const PR_EDIT = "mcp__minsky__session_pr_edit";
@@ -35,28 +42,6 @@ let dir: string;
 let origin: string;
 let other: string;
 
-/** The caller's environment without git's own variables, which a commit hook sets. */
-function cleanEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries(process.env)) {
-    if (value !== undefined && !name.startsWith("GIT_")) env[name] = value;
-  }
-  delete env["MINSKY_SKIP_FRESHNESS"];
-  return { ...env, ...FILE_ONLY };
-}
-
-function gitIn(cwd: string, ...args: string[]): string {
-  const run = Bun.spawnSync(["git", ...args], {
-    cwd,
-    timeout: TIMEOUT,
-    env: cleanEnv(),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (run.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${run.stderr.toString()}`);
-  return run.stdout.toString().trim();
-}
-
 const git = (...args: string[]): string => gitIn(dir, ...args);
 const localHead = (): string => git("rev-parse", "HEAD");
 const remoteHead = (): string => gitIn(origin, "rev-parse", BRANCH);
@@ -76,35 +61,10 @@ function moveMain(count: number, name = SHARED, firstLine = 18): void {
   git("fetch", "--quiet", "origin");
 }
 
-function runHook(
-  tool: string,
-  options: Record<string, unknown> = {}
-): { decision?: string; text: string } {
-  const stdin = JSON.stringify({
-    session_id: "chat",
-    cwd: root,
-    tool_name: tool,
-    tool_input: { sessionId: WORKSPACE, ...options },
-  });
-  const run = Bun.spawnSync([process.execPath, HOOK], {
-    timeout: TIMEOUT,
-    // bun-types gives spawnSync no way to take bytes; bun does.
-    stdin: new TextEncoder().encode(stdin) as unknown as "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    env: {
-      ...cleanEnv(),
-      MINSKY_STATE_DIR: root,
-      CLAUDE_PROJECT_DIR: join(import.meta.dir, "../.."),
-    },
-  });
-  expect(run.exitCode).toBe(0);
-  const stdout = run.stdout.toString();
-  const output = stdout ? JSON.parse(stdout).hookSpecificOutput : {};
-  return {
-    decision: output.permissionDecision,
-    text: output.permissionDecisionReason ?? output.additionalContext ?? "",
-  };
+async function runHook(tool: string, options?: Record<string, unknown>) {
+  const { exitCode, result } = await invokeFreshnessHook(root, tool, options);
+  expect(exitCode).toBe(0);
+  return result;
 }
 
 beforeAll(() => {
@@ -148,12 +108,12 @@ describe("AT1: the message about an automatic merge", () => {
     for (const [tool, publishing] of PUBLISHED_BY) {
       test(
         `${tool}, upstream ${upstream ? "set" : "not set"}: says local, and names what publishes`,
-        () => {
+        async () => {
           if (upstream) git("branch", "--quiet", "--set-upstream-to", `origin/${BRANCH}`);
           moveMain(3);
           const before = remoteHead();
 
-          const run = runHook(tool);
+          const run = await runHook(tool);
 
           expect(run.decision).toBeUndefined();
           expect(localHead()).not.toBe(before);
@@ -173,12 +133,12 @@ describe("AT1: the message about an automatic merge", () => {
 describe("AT2: the next call", () => {
   test(
     "says the local merge is not pushed, not that it merged again",
-    () => {
+    async () => {
       moveMain(3);
-      runHook(PR_EDIT);
+      await runHook(PR_EDIT);
       const merged = localHead();
 
-      const second = runHook(PR_EDIT);
+      const second = await runHook(PR_EDIT);
 
       expect(second.decision).toBeUndefined();
       expect(second.text).not.toContain(AUTO_MERGED);
@@ -190,24 +150,24 @@ describe("AT2: the next call", () => {
 
   test(
     "is silent once the merge is pushed",
-    () => {
+    async () => {
       moveMain(3);
-      runHook(PR_EDIT);
+      await runHook(PR_EDIT);
       git("push", "--quiet", "origin", BRANCH);
 
-      expect(runHook(PR_EDIT).text).toBe("");
+      expect((await runHook(PR_EDIT)).text).toBe("");
     },
     TIMEOUT
   );
 
   test(
     "says so also when only an unpushed commit shared a file with main",
-    () => {
+    async () => {
       commitIn(dir, OTHER, withLine(1, "not pushed"));
       moveMain(1, OTHER);
-      runHook(COMMIT);
+      await runHook(COMMIT);
 
-      const second = runHook(COMMIT);
+      const second = await runHook(COMMIT);
 
       expect(second.text).not.toContain(AUTO_MERGED);
       expect(second.text).toContain(STILL_LOCAL);
@@ -217,24 +177,24 @@ describe("AT2: the next call", () => {
 
   test(
     "counts only the commits it merges now when main moved again",
-    () => {
+    async () => {
       moveMain(2);
-      runHook(PR_EDIT);
+      await runHook(PR_EDIT);
       moveMain(1, SHARED, 10);
 
-      expect(runHook(PR_EDIT).text).toContain("auto-merged 1 commit(s)");
+      expect((await runHook(PR_EDIT)).text).toContain("auto-merged 1 commit(s)");
     },
     TIMEOUT
   );
 
   test(
     "with an edit in the working tree, holds the call back and names the push",
-    () => {
+    async () => {
       moveMain(3);
-      runHook(PR_EDIT);
+      await runHook(PR_EDIT);
       writeFileSync(join(dir, SHARED), withLine(5, "edited after the merge"));
 
-      const run = runHook(COMMIT);
+      const run = await runHook(COMMIT);
 
       expect(run.decision).toBe("deny");
       expect(run.text).toContain("git_push");
@@ -252,7 +212,16 @@ describe("an explicit all-files commit after local integration", () => {
     .replace("line 1\n", "from the branch\n")
     .replace("line 18\n", "from main 0\n");
 
-  for (const state of ["integrated", "missing", "advanced"] as const) {
+  for (const state of [
+    "integrated",
+    "missing",
+    "advanced",
+    "failed refresh",
+    "unresolved",
+    "tracked bytes",
+    "staged bytes",
+    "new bytes",
+  ] as const) {
     test(
       `checks the ${state} base`,
       async () => {
@@ -268,7 +237,17 @@ describe("an explicit all-files commit after local integration", () => {
         writeFileSync(join(dir, added), "new correction\n");
         const pending = git("status", "--porcelain");
 
-        const run = runHook(COMMIT, options);
+        if (state.endsWith("bytes")) {
+          const target = state === "new bytes" ? added : state === "staged bytes" ? OTHER : SHARED;
+          const proof = await proofWithChange(dir, BRANCH, SHARED, () => {
+            writeFileSync(join(dir, target), "changed during verification\n");
+            if (target === OTHER) git("add", "--", OTHER);
+          });
+          expect(git("status", "--porcelain")).toBe(pending);
+          expect(proof).toEqual({ changed: true, recorded: false, verified: false });
+          return;
+        }
+        const run = await runHook(COMMIT, options);
 
         expect(localHead()).toBe(before);
         expect(remoteHead()).toBe(published);
@@ -284,8 +263,22 @@ describe("an explicit all-files commit after local integration", () => {
           sha: git("rev-parse", "origin/main"),
           toolName: COMMIT,
         });
-        if (state === "advanced") {
-          moveMain(1, SHARED, 10);
+        if (state === "unresolved") {
+          const result = await checkFreshnessCas(dir, {
+            fetchOrigin: async () => true,
+            resolveRefSha: async () => null,
+            findSharedFiles: async () => {
+              throw new Error("expected no comparison");
+            },
+          });
+          expect(result.ok).toBe(false);
+          expect(result.bypass).toBeUndefined();
+          return;
+        }
+        if (state === "advanced" || state === "failed refresh") {
+          if (state === "advanced") moveMain(1, SHARED, 10);
+          else
+            git("config", "remote.origin.fetch", "+refs/heads/absent:refs/remotes/origin/absent");
           expect(await commitInFixture(root, dir, options.message)).toEqual({ refused: true });
           expect(remoteHead()).toBe(published);
           expect(git("rev-parse", "HEAD^")).toBe(before);
@@ -313,19 +306,19 @@ describe("an explicit all-files commit after local integration", () => {
 describe("AT3: a remote that refuses the push", () => {
   test(
     "nothing the hook says reports the merge as published",
-    () => {
+    async () => {
       const refuse = join(origin, "hooks", "pre-receive");
       moveMain(3);
       writeFileSync(refuse, "#!/bin/sh\nexit 1\n");
       chmodSync(refuse, 0o755);
       const before = remoteHead();
 
-      const run = runHook(PR_EDIT);
+      const run = await runHook(PR_EDIT);
 
       expect(remoteHead()).toBe(before);
       expect(run.text).toContain(NOT_PUSHED);
       expect(() => git("push", "origin", BRANCH)).toThrow();
-      expect(runHook(PR_EDIT).text).toContain(STILL_LOCAL);
+      expect((await runHook(PR_EDIT)).text).toContain(STILL_LOCAL);
     },
     TIMEOUT
   );
@@ -336,12 +329,12 @@ describe("a failed fetch", () => {
 
   test(
     "does not send the next call straight to a push",
-    () => {
+    async () => {
       moveMain(3);
-      runHook(PR_EDIT);
+      await runHook(PR_EDIT);
       git("remote", "set-url", "origin", join(root, "no-such-remote.git"));
 
-      const run = runHook(PR_EDIT);
+      const run = await runHook(PR_EDIT);
 
       expect(run.text).toContain(STILL_LOCAL);
       expect(run.text).toContain(MAY_BE_GONE);
@@ -352,13 +345,13 @@ describe("a failed fetch", () => {
 
   test(
     "says so in a denial too",
-    () => {
+    async () => {
       moveMain(3);
-      runHook(PR_EDIT);
+      await runHook(PR_EDIT);
       writeFileSync(join(dir, SHARED), withLine(5, "edited after the merge"));
       git("remote", "set-url", "origin", join(root, "no-such-remote.git"));
 
-      const run = runHook(COMMIT);
+      const run = await runHook(COMMIT);
 
       expect(run.decision).toBe("deny");
       expect(run.text).toContain(MAY_BE_GONE);

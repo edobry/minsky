@@ -81,7 +81,7 @@ const GUARD_NAME = "check-branch-fresh";
 // node:fs / node:path / errors — no transitive dependency surface that
 // would slow hook startup.
 import {
-  readFreshnessMarker,
+  retainRequiredComparison,
   writeFreshnessMarker,
 } from "../../packages/domain/src/session/freshness-marker";
 // mt#6382: what a push sends is decided by the commit tool's own function. It imports only git
@@ -1032,16 +1032,12 @@ export function resolveCallWorkspace(input: ToolHookInput): CallWorkspace {
 
 function retainIntegratedBase(repoDir: string, mainRef: string, sha: string): boolean {
   if (detectMergeInProgress(repoDir)) return false;
-  const toolName = "mcp__minsky__session_commit";
-  const ts = new Date().toISOString();
-  if (!writeFreshnessMarker(repoDir, { mainRef, sha, ts, toolName }).ok) return false;
-  const marker = readFreshnessMarker(repoDir);
-  return (
-    marker?.mainRef === mainRef &&
-    marker.sha === sha &&
-    marker.ts === ts &&
-    marker.toolName === toolName
-  );
+  return retainRequiredComparison(repoDir, {
+    mainRef,
+    sha,
+    ts: new Date().toISOString(),
+    toolName: "mcp__minsky__session_commit",
+  });
 }
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,6 @@
 // A completed integration is evidence about history, never permission to merge over edits.
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { relative, resolve } from "node:path";
 import { execWithPath, type ToolHookInput } from "./types";
 import type { BranchFreshnessResult } from "./branch-freshness-context";
 
@@ -28,6 +30,7 @@ interface ProofRequest {
   deadline: number;
   gitTimeout: number;
   fetchTimeout: number;
+  identifyFile?: FileIdentity;
   remember: (ref: string, sha: string) => boolean;
 }
 
@@ -48,20 +51,71 @@ function reader(request: ProofRequest, exec: typeof execWithPath): GitRead {
   };
 }
 
-// With rename detection off, each NUL-delimited path has one status. Refuse conflicts and edits
-// on both sides of the index: staging everything would discard the separately staged version.
-function pendingFiles(git: GitRead): string | null {
+type FileIdentity = (path: string) => string | null;
+
+const CHUNK_BYTES = 64 * 1024;
+
+/** Compare raw bytes in memory. Never follow a link, run a filter or write a Git object. */
+function workingFileIdentity(repoDir: string, path: string, deadline: number): string | null {
+  try {
+    const root = realpathSync(repoDir);
+    const file = resolve(root, path);
+    if (relative(root, file) !== path || realpathSync(file) !== file) return null;
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) return null;
+      const hash = new Bun.CryptoHasher("sha256");
+      const chunk = new Uint8Array(CHUNK_BYTES);
+      let size = 0;
+      while (Date.now() < deadline) {
+        const count = readSync(fd, chunk, 0, chunk.length, null);
+        if (count === 0) {
+          return size === stat.size ? `${stat.mode}:${hash.digest("hex")}` : null;
+        }
+        hash.update(chunk.subarray(0, count));
+        size += count;
+      }
+      return null;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // intentional-swallow: unreadable, missing or changing files cannot authorize a commit.
+    return null;
+  }
+}
+
+// Porcelain records paths and staging state, not content. Include the staged
+// object IDs and modes and the bytes of every pending regular file.
+function pendingFiles(git: GitRead, identify: FileIdentity): string | null {
   const status = git("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all");
-  if (!status?.endsWith("\0")) return null;
+  if (!status?.endsWith("\0") || status.includes("\ufffd")) return null;
+  const index = git(
+    "diff-index",
+    "--cached",
+    "--raw",
+    "--no-abbrev",
+    "--no-renames",
+    "-z",
+    "HEAD",
+    "--"
+  );
+  if (index === null) return null;
   const paths = new Set<string>();
+  const files: string[] = [];
   for (const row of status.slice(0, -1).split("\0")) {
     if (!/^(?:\?\?|[AMDT] | [MDT]) /.test(row)) return null;
     // A staged deletion plus an untracked replacement is two rows for the same path.
     const path = row.slice(3);
-    if (!path || paths.has(path)) return null;
+    if (!path || paths.has(path) || path.split("/").includes("..")) return null;
     paths.add(path);
+    if (row.startsWith("D ") || row.startsWith(" D")) continue;
+    const identity = identify(path);
+    if (identity === null) return null;
+    files.push(identity);
   }
-  return status;
+  return JSON.stringify([status, index, files]);
 }
 
 function oneOrigin(git: GitRead): boolean {
@@ -80,14 +134,19 @@ interface Snapshot {
   pending: string;
 }
 
-function snapshot(git: GitRead, branch: string, mainRef: string): Snapshot | null {
+function snapshot(
+  git: GitRead,
+  branch: string,
+  mainRef: string,
+  identify: FileIdentity
+): Snapshot | null {
   if (
     git("rev-parse", "--git-dir") !== ".git" ||
     git("symbolic-ref", "HEAD") !== `refs/heads/${branch}` ||
     !oneOrigin(git)
   )
     return null;
-  const pending = pendingFiles(git);
+  const pending = pendingFiles(git, identify);
   if (!pending) return null;
   const branchRef = `origin/${branch}`;
   // Require the same refs the overlap check and the push-time marker will resolve.
@@ -145,7 +204,10 @@ export function verifyIntegration(
     return refuse("The refresh or file comparison was incomplete.");
   }
   const git = reader(request, exec);
-  const pins = snapshot(git, currentBranch, mainRef);
+  const identify =
+    request.identifyFile ??
+    ((path: string) => workingFileIdentity(request.repoDir, path, request.deadline));
+  const pins = snapshot(git, currentBranch, mainRef, identify);
   if (!pins || !advertised(git, currentBranch, mainRef, pins)) {
     return refuse("The pending files or the current destination could not be verified.");
   }
@@ -154,7 +216,7 @@ export function verifyIntegration(
       return refuse("Could not confirm both remote tips in the local history.");
     }
   }
-  const after = snapshot(git, currentBranch, mainRef);
+  const after = snapshot(git, currentBranch, mainRef, identify);
   if (
     !after ||
     after.head !== pins.head ||
