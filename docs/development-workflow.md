@@ -574,16 +574,23 @@ before lint finishes.
 #### Reusing clean results locally
 
 `bun run lint`, `bun run lint:strict` and full-workspace validation use the
-checkout's own ESLint config and store clean results in `.cache/minsky-eslint/`.
+checkout's own ESLint config and store results in `.cache/minsky-eslint/`.
 ESLint still discovers the files on each run. A hit requires the same path, text,
 rule and config sources, environment registry, installed tool dependencies,
 runtime and applicable Prettier and EditorConfig settings. Timestamps do not
 decide a hit.
 
-ESLint always rechecks imports, so removing a target or changing a package
-declaration can still produce an error in an unchanged file. Files containing
-`eslint` (including inline settings and disable comments) and files with findings
-also run again.
+ESLint always rechecks active import rules, so removing a target or changing a
+package declaration can still produce an error in an unchanged file. A visible
+warning or error, an inline rule setting or an unrecognized directive also
+requires a fresh check.
+
+For a file that mentions `eslint`, the cache uses the comments ESLint parsed.
+If there are no directives or only supported disable and enable comments, a
+local check with verified formatting can reuse the full result. The snapshot
+keeps suppressed messages, locations, justifications, fixes and suggestions
+together. These can contain source text. The file is private to the local
+user, ignored by Git and excluded from the root Docker build context.
 
 During those checks, ESLint can reuse a clean `prettier/prettier` result on its
 own. All other rules still run. A formatter finding, even a suppressed one, must

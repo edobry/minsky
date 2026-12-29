@@ -1,15 +1,22 @@
 import { z } from "zod";
+import { directSummary, type DirectCharge, type SharedActivity } from "./task-sizing-direct";
 import { sizingComparison, sizingReference } from "./task-sizing";
-import { compareForecasts, referenceRange, type Comparison } from "./task-sizing-accuracy";
+import {
+  compareCapacityByVersion,
+  compareForecasts,
+  referenceRange,
+  type Comparison,
+} from "./task-sizing-accuracy";
 import {
   observedUsage,
+  workerAttribution,
   type FeedbackTask,
   type Launch,
   type Opening,
   type WorkerReading,
   type WorkspaceLink,
 } from "./task-sizing-feedback";
-import { legacySizingV2 } from "./task-sizing-calibration";
+import { capacityV1, legacySizingV2 } from "./task-sizing-calibration";
 import { quantile } from "./task-sizing-model";
 import { taskTimeline } from "./task-sizing-timeline";
 
@@ -37,6 +44,7 @@ export interface HistoryRow {
     openedAt: number | null;
   } | null;
   workspaces: WorkspaceLink[];
+  directAuthors?: FeedbackTask["directAuthors"];
   launches: Launch[];
   events: { at: number; status?: string; createdPr?: number; mergedPr?: number }[];
   receipts: {
@@ -56,15 +64,20 @@ interface Evidence extends HistoryWindow {
   rows: HistoryRow[];
   measuredAt: number;
   workers: WorkerReading[];
+  direct?: DirectCharge[];
+  shared?: SharedActivity[];
   issues: string[];
   truncated: boolean;
 }
 
-export function measurementTarget(row: HistoryRow): FeedbackTask {
+export function measurementTarget(row: HistoryRow, measuredAt: number): FeedbackTask {
   return {
     taskId: row.taskId,
     status: row.status,
     ready: row.recorded ?? row.created,
+    created: row.created,
+    ...(row.directAuthors && { directAuthors: row.directAuthors }),
+    through: Math.min(row.merge?.at ?? measuredAt, measuredAt),
     forecast: row.forecast,
     launches: row.launches.filter((l) => l.started >= row.created),
     workspaces: row.workspaces.filter((w) => w.started >= row.created),
@@ -112,6 +125,27 @@ const reference = z.object({
       .refine((w) => w.p10 <= w.p50 && w.p50 <= w.p90)
   ),
 });
+// A malformed extra field must not invalidate either of the older forecasts.
+// Retain the exact, version-specific ranges independently of future prices.
+function recordedRange(r: (typeof capacityV1.byModel)[keyof typeof capacityV1.byModel]) {
+  return z.object({
+    low: z.literal(r.low),
+    estimate: z.literal(r.estimate),
+    high: z.literal(r.high),
+  });
+}
+const recordedCapacity = z.object({
+  capacity: z.object({
+    version: z.literal(capacityV1.version),
+    before: z.literal(capacityV1.before),
+    support: z.literal(capacityV1.support),
+    byModel: z.object({
+      "claude-sonnet-5-6": recordedRange(capacityV1.byModel["claude-sonnet-5-6"]),
+      "claude-opus-5-6": recordedRange(capacityV1.byModel["claude-opus-5-6"]),
+      "claude-fable-5-2": recordedRange(capacityV1.byModel["claude-fable-5-2"]),
+    }),
+  }),
+});
 const descriptor = z.object({ version, state: z.string() });
 type Snapshot = z.output<typeof projection>;
 
@@ -126,14 +160,14 @@ function provider(rows: WorkerReading[], source: WorkerReading["source"]) {
       complete.length && complete.every((r) => r.weighted !== null)
         ? complete.reduce((n, r) => n + (r.weighted ?? 0), 0)
         : null,
-    readings: readings.map(({ source: kind, model, started, ended, state, tokens, weighted }) => ({
-      attribution: kind === "codex" ? "workspace-inference" : "invocation",
-      model,
-      started,
-      ended: ended ?? null,
-      state,
-      tokens,
-      weighted,
+    readings: readings.map((r) => ({
+      attribution: workerAttribution(r),
+      model: r.model,
+      started: r.started,
+      ended: r.ended ?? null,
+      state: r.state,
+      tokens: r.tokens,
+      weighted: r.weighted,
     })),
   };
 }
@@ -179,7 +213,13 @@ function pairing(row: HistoryRow, snap: Snapshot) {
   return null;
 }
 
-function observe(row: HistoryRow, workers: WorkerReading[], measuredAt: number) {
+function observe(
+  row: HistoryRow,
+  workers: WorkerReading[],
+  measuredAt: number,
+  direct?: DirectCharge[],
+  shared: SharedActivity[] = []
+) {
   const timeline = taskTimeline(row, measuredAt);
   const through = timeline.mergedAt ?? measuredAt;
   const readings = inWindow(workers, row.created, through);
@@ -201,11 +241,19 @@ function observe(row: HistoryRow, workers: WorkerReading[], measuredAt: number) 
   const usage = observedUsage(
     readings,
     opening?.openedAt != null ? { at: opening.openedAt } : undefined,
-    measurementTarget(row)
+    measurementTarget(row, measuredAt)
   );
   const first = usage.first;
   const firstWorker = first
-    ? { model: first.model, attribution: usage.attribution, source: first.source }
+    ? {
+        model: first.model,
+        attribution: usage.attribution,
+        source: first.source,
+        started: first.started,
+        ended: first.ended,
+        tokens: first.tokens,
+        weighted: first.weighted,
+      }
     : null;
   const descriptorResult = descriptor.safeParse(row.forecast);
   const label = descriptorResult.success ? descriptorResult.data : null;
@@ -234,6 +282,23 @@ function observe(row: HistoryRow, workers: WorkerReading[], measuredAt: number) 
       ? ref.byWorker[model]
       : undefined;
   const candidate = prior ? { ...referenceRange(prior), support: prior.count } : null;
+  const saved = recordedCapacity.safeParse(row.comparison);
+  const capacity =
+    !excluded &&
+    saved.success &&
+    recorded !== null &&
+    saved.data.capacity.before <= day(recorded) &&
+    (workEvidence === null || workEvidence.at > recorded)
+      ? saved.data.capacity
+      : null;
+  const rated =
+    capacity &&
+    first?.source === "claude" &&
+    first.weighted != null &&
+    Number.isFinite(first.weighted) &&
+    first.weighted > 0
+      ? Object.entries(capacity.byModel).find(([name]) => name === model)
+      : undefined;
   const breadth: Comparison | null =
     !excluded && snap && ref && opening?.files != null
       ? {
@@ -252,6 +317,7 @@ function observe(row: HistoryRow, workers: WorkerReading[], measuredAt: number) 
           limits: ref.workloadLimits,
           model: first.model ?? undefined,
           worker: candidate ?? undefined,
+          capacity: rated?.[1],
         }
       : null;
   return {
@@ -274,7 +340,17 @@ function observe(row: HistoryRow, workers: WorkerReading[], measuredAt: number) 
           }
         : null,
       candidate: excluded ? null : candidate,
+      capacity,
+      capacityModel: rated?.[0] ?? null,
       firstWorker,
+      ...(direct && {
+        direct: directSummary(direct, row.created, through),
+        sharedActivity: [
+          ...new Set(
+            shared.filter((t) => t.at >= row.created && t.at <= through).map((t) => t.source)
+          ),
+        ].sort(),
+      }),
       unmeasuredReason: usage.reason,
       providers: { claude: provider(readings, "claude"), codex: provider(readings, "codex") },
     },
@@ -315,6 +391,8 @@ function coverage(group: Observed[]) {
     workspaces: count((r) => r.workspaces > 0),
     withoutForecast: count((r) => r.recorded === null),
     eligible: count((r) => !r.excluded),
+    withCapacity: count((r) => !!r.capacity),
+    measuredCapacity: count((r) => !!r.capacityModel),
     abstained: count((r) => r.excluded === "abstained"),
     late: count((r) => r.excluded === "afterStart"),
     incompatible: count((r) => r.excluded === "incompatible"),
@@ -331,6 +409,21 @@ function coverage(group: Observed[]) {
     codex: count((r) => r.providers.codex.measured > 0),
     claude: count((r) => r.providers.claude.measured > 0),
     withoutUsage: count((r) => !r.providers.codex.measured && !r.providers.claude.measured),
+    ...(cases.some((r) => r.direct !== undefined) && {
+      directOnly: count(
+        (r) => !r.providers.codex.measured && !r.providers.claude.measured && !!r.direct?.length
+      ),
+      sharedOnly: count(
+        (r) =>
+          !r.providers.codex.measured &&
+          !r.providers.claude.measured &&
+          !r.direct?.length &&
+          !!r.sharedActivity?.length
+      ),
+      withoutAnyUsage: count(
+        (r) => !r.providers.codex.measured && !r.providers.claude.measured && !r.direct?.length
+      ),
+    }),
   };
 }
 
@@ -338,14 +431,31 @@ function scores(group: Observed[]) {
   return {
     ...coverage(group),
     breadth: compareForecasts(group.flatMap((r) => (r.breadth ? [r.breadth] : []))),
-    workload: compareForecasts(group.flatMap((r) => (r.workload ? [r.workload] : []))),
+    workload: {
+      ...compareForecasts(group.flatMap((r) => (r.workload ? [r.workload] : []))),
+      capacityByVersion: compareCapacityByVersion(
+        group.flatMap(({ details, workload }) =>
+          details.capacity ? [{ version: details.capacity.version, workload }] : []
+        )
+      ),
+    },
   };
 }
 
 export function buildSizingHistory(evidence: Evidence) {
   const { since, until, rows, measuredAt, issues } = evidence;
   const workers = Map.groupBy(evidence.workers, (w) => w.taskId);
-  const all = rows.map((row) => observe(row, workers.get(row.taskId) ?? [], measuredAt));
+  const shared = Map.groupBy(evidence.shared ?? [], (r) => r.taskId);
+  const direct = evidence.direct && Map.groupBy(evidence.direct, (r) => r.taskId);
+  const all = rows.map((row) =>
+    observe(
+      row,
+      workers.get(row.taskId) ?? [],
+      measuredAt,
+      direct && (direct.get(row.taskId) ?? []),
+      shared.get(row.taskId)
+    )
+  );
   const covered = coverage(all);
   const byCreationDay = Array.from(
     Map.groupBy(all, (r) => day(r.details.created)),

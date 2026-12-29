@@ -4,6 +4,7 @@ node_modules
 dist
 dist-native
 coverage
+.cache/minsky-eslint
 **/*.log
 .vscode
 .husky

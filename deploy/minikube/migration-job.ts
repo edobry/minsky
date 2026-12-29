@@ -65,7 +65,7 @@ export function migrationJob(service: ServiceName, manifest: Deployment) {
     apiVersion: "batch/v1",
     kind: "Job",
     // Named after the version, because a finished Job cannot be changed. Two images of one commit
-    // share the name: `deploy.ts` removes the old Job first, another tool has to replace it.
+    // share this printed name. Manual deployments give each attempt a separate name.
     metadata: { name: `${service}-migrate-${versionOf(image)}`, labels: labelsOf(service) },
     spec: {
       // A second try for a lost pod or a database that did not answer (exit code 2). Exit code 1

@@ -1,4 +1,5 @@
 import { Activity } from "lucide-react";
+import { checkGrok, type GrokLoader } from "./conductor-grok";
 import { checkGroups, ConductorAllowance, type GroupLoader } from "./ConductorAllowance";
 import { ConductorBrief, NumberField } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
@@ -33,6 +34,7 @@ import {
   type Snapshot,
 } from "../lib/conductor";
 import { cn } from "../lib/utils";
+import { clockOptions } from "../lib/conductor-allowance";
 
 type Plan = ReturnType<typeof project>;
 type Line = Plan["rows"][number];
@@ -44,8 +46,7 @@ const stamp = (ms: number) =>
   new Date(ms).toLocaleString(undefined, {
     month: "short",
     day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
+    ...clockOptions,
     second: "2-digit",
   });
 const smallest = 0.00000001;
@@ -591,6 +592,7 @@ export function ConductorPage({
   loadClaude = (signal, visit) => fetchClaudeReading(fetch, signal, undefined, visit),
   loadCodex = (signal) => fetchCodexReading(fetch, signal),
   loadAntigravity = checkGroups,
+  loadGrok = checkGrok,
   loadPlan = (signal) => fetchPaceRead(fetch, signal),
   refreshMs,
   priorityProject,
@@ -600,6 +602,7 @@ export function ConductorPage({
   loadClaude?: Loader;
   loadCodex?: Loader;
   loadAntigravity?: GroupLoader | null;
+  loadGrok?: GrokLoader | null;
   loadPlan?: PlanLoader;
   refreshMs?: number;
 }) {
@@ -643,7 +646,7 @@ export function ConductorPage({
           <Activity aria-hidden size={16} className="text-primary" />
           Conductor
         </span>
-        {(loadClaude || loadCodex || loadPlan || loadAntigravity) && (
+        {(loadClaude || loadCodex || loadPlan || loadAntigravity || loadGrok) && (
           <ReadingActivity checkedAt={Math.max(claude.at, codex.at)} />
         )}
       </div>
@@ -651,11 +654,13 @@ export function ConductorPage({
         snapshots={snapshots}
         last={[claude.last, codex.last]}
         resetOutlook={codex.resetOutlook}
+        paceHistory={codex.paceHistory}
         timings={{ claude: claude.outlook, codex: codex.outlook }}
         plan={plan.reading}
         refresh={claude.refresh}
         nowMs={time}
         load={loadAntigravity}
+        loadGrok={loadGrok}
         refreshMs={refreshMs ?? REREAD_MS}
         claudeNotice={
           (visibleStamp && (
@@ -672,16 +677,7 @@ export function ConductorPage({
         claudeLoading={claude.loading}
         codexLoading={codex.loading}
       />
-      {loadPlan && (
-        <details open className="border-y py-3">
-          <summary className="cursor-pointer text-base font-semibold hover:text-primary">
-            Claude usage forecast
-          </summary>
-          <div className="mt-4">
-            <ConductorPlan reading={plan.reading} loading={plan.loading} nowMs={time} />
-          </div>
-        </details>
-      )}
+      {loadPlan && <ConductorPlan reading={plan.reading} loading={plan.loading} nowMs={time} />}
       {priorityProject && (
         <ConductorPriorities
           project={priorityProject}
@@ -689,9 +685,7 @@ export function ConductorPage({
         />
       )}
       {!snapshots.length && !loading && (
-        <p className={small}>
-          <span>No automatic readings available</span> for Claude or Codex.
-        </p>
+        <p className={small}>Workload estimates need a Claude or Codex reading.</p>
       )}
       {loading && !snapshots.length && (
         <LoadingState
@@ -700,13 +694,56 @@ export function ConductorPage({
         />
       )}
       {snapshots.length > 0 && (
-        <details className="mt-4">
-          <summary className="cursor-pointer py-3 text-sm text-muted-foreground">
+        <details className="border-b">
+          <summary className="cursor-pointer py-3 text-sm font-medium hover:text-primary">
             Estimate a workload
           </summary>
-          <details className="py-3">
+          <p className={cn(small, "mb-4 mt-3")}>
+            This calculation uses {snapshot?.source} limits only. Changing a run count or cost
+            leaves the live allowances unchanged.
+          </p>
+          {snapshots.length > 1 && (
+            <div className="mt-2 flex flex-wrap gap-2">
+              {snapshots.map((item) => (
+                <Button
+                  key={item.source}
+                  size="sm"
+                  variant="outline"
+                  className={cn(
+                    "transition-none",
+                    snapshot === item && "border-primary bg-primary/10 text-primary"
+                  )}
+                  aria-pressed={item === snapshot}
+                  onClick={() => setPicked(item.source)}
+                >
+                  Plan with {item.source}
+                </Button>
+              ))}
+            </div>
+          )}
+          {snapshots.map((item) => (
+            <div hidden={item !== snapshot} key={item.source}>
+              <Planner
+                snapshot={item}
+                saved={plans[item.source]}
+                onEdit={(draft) => setPlans((previous) => ({ ...previous, [item.source]: draft }))}
+                time={time}
+              />
+            </div>
+          ))}
+
+          <details className="border-t py-3">
             <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-              Capacity details and scenarios
+              Compare upcoming renewals and spending rates
+            </summary>
+            <ConductorWindows snapshots={snapshots} nowMs={time} />
+          </details>
+          <details className="border-t py-3">
+            <summary className="cursor-pointer text-sm font-medium hover:text-primary">
+              Compare usage with elapsed time
+              {snapshots.some((item) => item.rows.some((row) => row.scope === "model:fable"))
+                ? " and model a Fable reset"
+                : ""}
             </summary>
             {snapshots
               .filter((item) => item !== visibleStamp)
@@ -719,48 +756,6 @@ export function ConductorPage({
                 />
               ))}
             <ConductorBrief snapshots={snapshots} nowMs={time} />
-          </details>
-          <details className="border-y py-3">
-            <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-              Which limits renew in the next few hours?
-            </summary>
-            <ConductorWindows snapshots={snapshots} nowMs={time} />
-          </details>
-          <details className="border-b py-3">
-            <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-              How many research runs fit alongside final review?
-            </summary>
-            {snapshots.length > 1 && (
-              <div className="mt-6 flex flex-wrap gap-2">
-                {snapshots.map((item) => (
-                  <Button
-                    key={item.source}
-                    size="sm"
-                    variant="outline"
-                    className={cn(
-                      "transition-none",
-                      snapshot === item && "border-primary bg-primary/10 text-primary"
-                    )}
-                    aria-pressed={item === snapshot}
-                    onClick={() => setPicked(item.source)}
-                  >
-                    Plan with {item.source}
-                  </Button>
-                ))}
-              </div>
-            )}
-            {snapshots.map((item) => (
-              <div hidden={item !== snapshot} key={item.source}>
-                <Planner
-                  snapshot={item}
-                  saved={plans[item.source]}
-                  onEdit={(draft) =>
-                    setPlans((previous) => ({ ...previous, [item.source]: draft }))
-                  }
-                  time={time}
-                />
-              </div>
-            ))}
           </details>
         </details>
       )}
@@ -782,8 +777,7 @@ function BoostLine({ notice, nowMs }: { notice: BoostNotice; nowMs: number }) {
   const end = new Date(notice.endsAt).toLocaleString(undefined, {
     month: "short",
     day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
+    ...clockOptions,
     timeZoneName: "short",
   });
   return (

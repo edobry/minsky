@@ -368,6 +368,30 @@ possible effect. The calibration report states `promotional.status` (`applied` w
 count, or `unavailable` when the local history could not be read). Reset grants are not isolated
 here; a usage drop after a redemption is handled by the reset-offer evidence checks.
 
+### What the evaluator reads
+
+The hourly Mac job finishes reading quota rows before it opens a read-only SQLite
+transaction for all bindings and their marks. Creating the Postgres cursor alone does
+not start the query. Reading the marks first could include a newly published reading
+without the mark the sampler committed just before publishing it. A correction that
+arrives before the SQLite snapshot applies to the rows already read. Later quota rows
+and changes wait for the next report.
+
+Each binding has its own sequence starting at one. A new store or a file that holds only pace
+plans has no promotion history. If just one promotion table is missing, a sequence skips a
+change, or a mark has no matching boost, the evaluator reports isolation as `unavailable`.
+It keeps the readings in the private report and does not claim zero exclusions.
+
+`projectPromotions` matches marks to each account's current boost before removing account
+and offer identifiers. Version 1 keeps the provider, effective intervals, receipt deadlines
+and distinct marked observation keys. The reader checks the allowed keys and a checksum over
+these fields, including the version. A missing snapshot fails validation even when no boost
+was expected. A complete snapshot with two empty lists is valid.
+
+The Mac currently builds and consumes this snapshot in memory. A future handoff must pair
+it with the corresponding quota history and verify the publisher and freshness separately.
+The checksum detects damage within a snapshot. It cannot detect an older, intact snapshot.
+
 ## Contract for surplus guidance
 
 Advice that targets pre-renewal surplus reads `promotions` from `capacity recommend` (or

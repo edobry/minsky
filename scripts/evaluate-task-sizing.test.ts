@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { evaluateSizing, readCases, rollingSizing } from "./evaluate-task-sizing";
 
+const sonnet = "claude-sonnet-5-6";
+const opus = "claude-opus-5-6";
+const fable = "claude-fable-5-2";
 const first = "2026-01-01";
 const next = "2026-01-02";
+const third = "2026-01-03";
 function row(units: number, verificationLength: number, api = false, day = first) {
   return {
     day,
@@ -25,7 +29,7 @@ function row(units: number, verificationLength: number, api = false, day = first
       parent: false,
       dependencies: 0,
     },
-    model: "claude-sonnet-5-6",
+    model: sonnet,
   };
 }
 
@@ -100,7 +104,7 @@ describe("chronological first-worker evaluation", () => {
   });
 
   test("declines unrecognized or missing predictors and omits unmatched worker comparisons", () => {
-    const incoming = { ...row(10, 4, true, next), model: "claude-opus-5-6" };
+    const incoming = { ...row(10, 4, true, next), model: opus };
     const result = evaluateSizing(readCases([...training, incoming]), next);
     expect(result.conditional).toBeNull();
     expect(result.conditionalCoverage).toBe(0);
@@ -116,7 +120,7 @@ describe("chronological first-worker evaluation", () => {
     const fileRows = [...training, row(25, 9, true, next)].map(({ model: _worker, ...r }) => r);
     const [sample] = fileRows;
     if (!sample) throw new Error("Missing file example");
-    const after = { ...sample, day: next, closed: "2026-01-03" };
+    const after = { ...sample, day: next, closed: third };
     const report = evaluateSizing(readCases([...fileRows, after], true), next, false, after.closed);
     expect(report.tested).toBe(1);
     expect(report.conditional).toBeNull();
@@ -134,7 +138,62 @@ describe("chronological first-worker evaluation", () => {
 });
 
 describe("rolling task sizing", () => {
-  const third = "2026-01-03";
+  test("pools normalized earlier usage, preserving coverage for a new candidate", () => {
+    const held = { ...row(70, 3, true, next), family: 888 };
+    const sample = [
+      ...training,
+      { ...row(4000, 7), family: held.family },
+      { ...row(8000, 8), closed: next },
+      held,
+      { ...row(12, 5, true, next), model: opus },
+    ];
+    const result = rollingSizing(readCases(sample), next, third);
+    const scored = result.days[0]?.capacity;
+    if (!scored) throw new Error("Expected the first replay date");
+    expect(scored).toMatchObject({
+      primary: { n: 2 },
+      shadow: { n: 2, mae: 46.5, missedLarge: 1, falseAlarms: 1 },
+      paired: { primary: { n: 1 }, shadow: { n: 1, mae: 35 }, worker: { n: 1, mae: 35 } },
+    });
+    expect(result.overall.capacity).toEqual(scored);
+    const files = sample.map(({ model: _model, ...rest }) => rest);
+    const codex = sample.map((r) => ({ ...r, model: "gpt-6.3-astra" }));
+    for (const cases of [readCases(files, true), readCases(codex, false, true)]) {
+      expect(rollingSizing(cases, next, third).overall.capacity.shadow.n).toBe(0);
+    }
+  });
+
+  test("reports the fixed input factors used by both historical and rolling replays", () => {
+    const sample = [...training, row(86, 4, false, next)];
+    const cases = readCases(sample);
+    const expected = { [sonnet]: 1, [opus]: 2, [fable]: 4 } as const;
+    expect(evaluateSizing(cases, next).capacityInputFactors).toEqual(expected);
+    expect(rollingSizing(cases, next, third).capacityInputFactors).toEqual(expected);
+    const files = sample.map(({ model: _model, ...rest }) => rest);
+    const codex = sample.map((r) => ({ ...r, model: "gpt-6.3-astra" }));
+    for (const rows of [readCases(files, true), readCases(codex, false, true)]) {
+      expect(evaluateSizing(rows, next).capacityInputFactors).toBeNull();
+      expect(rollingSizing(rows, next, third).capacityInputFactors).toBeNull();
+    }
+  });
+
+  test("reproduces a rounded candidate table after scaling unrounded pooled quantiles", () => {
+    const varied = training.map((r, i) => ({
+      ...r,
+      model: [sonnet, opus, fable][i % 3],
+      units: r.units * 2 ** (i % 3),
+    }));
+    const cases = readCases([...varied, row(100, 4, false, next)]);
+    expect(evaluateSizing(cases, next).capacityCalibration).toEqual({
+      support: 6,
+      byModel: {
+        [sonnet]: { low: 15, estimate: 35, high: 55 },
+        [opus]: { low: 30, estimate: 70, high: 110 },
+        [fable]: { low: 60, estimate: 140, high: 220 },
+      },
+    });
+  });
+
   const until = "2026-01-04";
 
   test("fits each origin on earlier outcomes with no test relatives and retains uncovered starts", () => {
@@ -142,7 +201,7 @@ describe("rolling task sizing", () => {
     const relative = { ...row(3000, 10), family: 70 };
     const future = row(4000, 5, true, third);
     const known = row(70, 3, true, next);
-    const unknown = { ...row(12, 3, true, next), model: "claude-opus-5-6" };
+    const unknown = { ...row(12, 3, true, next), model: opus };
     const cases = readCases([...training, delayed, relative, known, unknown, future]);
     const report = rollingSizing(cases, next, until);
     const firstDay = report.days[0];
@@ -174,4 +233,19 @@ describe("rolling task sizing", () => {
     expect(report.overall.primary.n).toBe(0);
     expect(() => rollingSizing(readCases(training), third, first)).toThrow("Invalid date range");
   });
+});
+
+test("Codex replay accepts only Codex workers in whole raw tokens", () => {
+  const sample = row(42, 6);
+  const codex = {
+    ...sample,
+    features: { ...sample.features, signals: [] },
+    model: "gpt-6.3-astra",
+  };
+  expect(readCases([codex], false, true)).toEqual([codex]);
+  expect(() => readCases([codex])).toThrow();
+  expect(() => readCases([{ ...codex, units: 0.5 }], false, true)).toThrow();
+  expect(() => readCases([codex, ...training], false, true)).toThrow();
+  expect(() => readCases([codex], true, true)).toThrow();
+  expect(() => readCases([{ ...codex, model: "private transcript" }], false, true)).toThrow();
 });

@@ -53,6 +53,8 @@ describe("Session CLI Commands", () => {
         branch: "main",
         createdAt: new Date().toISOString(),
       });
+    fakeSessionProvider.getRepoPath = (record) =>
+      Promise.resolve(join(testData.tempDir, "sessions", String(record.sessionId)));
     fakeSessionProvider.getSessionWorkdir = (sessionId: string) =>
       Promise.resolve(join(testData.tempDir, "sessions", sessionId));
     fakeSessionProvider.listSessions = () =>
@@ -99,6 +101,7 @@ describe("Session CLI Commands", () => {
       mockFs.ensureDirectoryExists(sessionPath);
 
       const mockSessionProviderWithTask = new FakeSessionProvider({
+        repoPath: sessionPath,
         initialSessions: [
           {
             sessionId: "task-123",
@@ -132,6 +135,7 @@ describe("Session CLI Commands", () => {
       const _dirIsolation = withDirectoryIsolation();
 
       const mockSessionProviderCurrent = new FakeSessionProvider({
+        repoPath: sessionPath,
         initialSessions: [
           {
             sessionId: "current-session",

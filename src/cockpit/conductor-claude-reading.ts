@@ -102,6 +102,7 @@ import {
 } from "../adapters/shared/commands/capacity";
 import { log } from "../utils/logger";
 import {
+  clientIsRunning,
   createVisitRefresh,
   reportRefreshFailure,
   requestVisitRefresh,
@@ -125,6 +126,7 @@ export const CONDUCTOR_CLAUDE_READING_PATH = "/api/conductor/claude-reading";
 
 export const CONDUCTOR_CODEX_READING_PATH = "/api/conductor/codex-reading";
 /** The pace plan and forecast (mt#6285); `conductor-pace.ts` serves it under this same rule. */
+export const GROK_READING_PATH = "/api/conductor/grok-reading";
 export const ANTIGRAVITY_READING_PATH = "/api/conductor/antigravity-reading";
 export const CONDUCTOR_PACE_PATH = "/api/conductor/pace";
 export const CONDUCTOR_PRIORITIES_PATH = "/api/conductor/area-priorities";
@@ -132,6 +134,7 @@ type ConductorPath =
   | typeof CONDUCTOR_PRIORITIES_PATH
   | typeof CONDUCTOR_CLAUDE_READING_PATH
   | typeof CONDUCTOR_CODEX_READING_PATH
+  | typeof GROK_READING_PATH
   | typeof ANTIGRAVITY_READING_PATH
   | typeof CONDUCTOR_PACE_PATH;
 
@@ -509,6 +512,7 @@ const cachedClaudeVersion = createCachedVersionReader({
 
 /** Fixed inputs; no request field reaches the assessment. */
 export async function liveClaudeAssessment(): Promise<VisitAssessment> {
+  let reservation: string | undefined;
   let policy: ReturnType<typeof refreshPolicyOf> = null;
   let liveFetchedAt: number | null = null;
   const assessment = await assessProviderCapacity(
@@ -525,7 +529,9 @@ export async function liveClaudeAssessment(): Promise<VisitAssessment> {
       },
       // The Ops enrollment is read to verify `automaticChecks`; diagnostics are not read.
       refreshPolicy: async () => {
-        policy = refreshPolicyOf(readMarkerOutcome("claude-refresh.json"), {
+        const marker = readMarkerOutcome("claude-refresh.json");
+        reservation = marker.kind === "ok" ? marker.raw : undefined;
+        policy = refreshPolicyOf(marker, {
           ops: readMarkerOutcome("ops.json"),
         });
         return policy;
@@ -534,7 +540,12 @@ export async function liveClaudeAssessment(): Promise<VisitAssessment> {
       resetLedger: createFileResetLedger(defaultCapacityStateDir()),
     }
   );
-  return visitTiming(assessment, policy, liveFetchedAt);
+  return visitTiming(
+    assessment,
+    policy,
+    liveFetchedAt,
+    reservation ? { raw: reservation, alive: clientIsRunning } : undefined
+  );
 }
 
 export function createConductorClaudeReadingHandler(deps: ConductorClaudeReadingDeps) {

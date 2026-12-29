@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { WorkerReading } from "./task-sizing-feedback";
 import { sizingComparison } from "./task-sizing";
+import { compareCapacityByVersion } from "./task-sizing-accuracy";
 import { readHistoryTasks } from "./task-sizing-history-store";
-import { buildSizingHistory, type HistoryRow } from "./task-sizing-history";
+import { buildSizingHistory, measurementTarget, type HistoryRow } from "./task-sizing-history";
 
 const born = Date.parse("2026-12-24T23:59:59Z");
 const measuredAt = born + 10_000;
@@ -307,6 +308,98 @@ describe("history through the first linked merge", () => {
 });
 
 describe("prospective scores", () => {
+  test("evaluates only the original capacity snapshot and the first observed Claude model", () => {
+    const { capacity, ...old } = sizingComparison;
+    const current = report([record], [reading]);
+    expect(current.summary.coverage.withCapacity).toBe(1);
+    expect(current.cases[0]).toMatchObject({ capacity, capacityModel: model });
+    // Each capacity release can change independently of the primary version.
+    // Require its own cohort even when no worker measurement has arrived.
+    const versions = current.byForecast[0]?.workload.capacityByVersion;
+    expect(versions).toHaveLength(1);
+    const scored = versions?.[0];
+    if (!scored) throw new Error("Expected capacity scores on the forecast date");
+    expect(scored).toMatchObject({
+      version: capacity.version,
+      withCapacity: 1,
+      primary: { n: 1, mae: 200_000 },
+      shadow: { n: 1, mae: 481_968, inRange: 1, meanWidth: 3_349_006 },
+      paired: { worker: { n: 1, mae: 183_677 }, shadow: { n: 1, mae: 481_968 } },
+      byModel: [{ model, shadow: { n: 1, mae: 481_968 } }],
+    });
+    expect(current.byVersion[0]?.workload.capacityByVersion).toEqual([scored]);
+    // Simulate a second shadow within this same primary-version / date group.
+    // This tests aggregation without teaching the reader to accept future tables.
+    const workload = {
+      actual: 1_200_000,
+      forecast: forecast.workload,
+      median: forecast.workload,
+      limits: sizingComparison.workloadLimits,
+      model,
+      capacity: capacity.byModel[model],
+    };
+    expect(
+      compareCapacityByVersion([
+        { version: "v2", workload: { ...workload, capacity: forecast.workload } },
+        { version: "v1", workload },
+        { version: "v1", workload: null },
+      ])
+    ).toMatchObject([
+      {
+        version: "v1",
+        withCapacity: 2,
+        shadow: { n: 1, mae: 481_968 },
+        byModel: [{ model, shadow: { n: 1, mae: 481_968 } }],
+      },
+      {
+        version: "v2",
+        withCapacity: 1,
+        shadow: { n: 1, mae: 200_000 },
+        byModel: [{ model, shadow: { n: 1, mae: 200_000 } }],
+      },
+    ]);
+    const pending = report([record]);
+    expect(pending.cases[0]).toMatchObject({ capacity, capacityModel: null });
+    expect(pending.byVersion[0]?.workload.capacityByVersion).toMatchObject([
+      { version: capacity.version, withCapacity: 1, shadow: { n: 0 }, byModel: [] },
+    ]);
+    for (const comparison of [
+      null,
+      old,
+      { ...old, capacity: { ...capacity, before: "2026-12-26" } },
+      { ...old, capacity: { ...capacity, version: "future" } },
+      { ...old, capacity: { ...capacity, byModel: { [model]: { estimate: 1 } } } },
+    ]) {
+      const prior = report([{ ...record, comparison }], [reading]);
+      expect(prior.cases[0]?.capacity).toBeNull();
+      expect(prior.byVersion[0]?.workload.capacityByVersion).toEqual([]);
+      expect(prior.byVersion[0]?.workload.primary.n).toBe(1);
+    }
+  });
+
+  test("withholds the comparison on late, unassignable or unavailable first work", () => {
+    for (const w of [
+      { ...reading, source: "codex" as const },
+      { ...reading, model: "unknown" },
+      { ...reading, state: "resumed" as const },
+      { ...reading, weighted: null },
+      { ...reading, weighted: 0 },
+    ]) {
+      const result = report([record], [w, { ...reading, started: born + 2400 }]);
+      expect(result.cases[0]?.capacityModel).toBeNull();
+      expect(result.byForecast[0]?.workload.capacityByVersion).toMatchObject([
+        { version: sizingComparison.capacity.version, shadow: { n: 0 } },
+      ]);
+    }
+    // Tied status and forecast timestamps cannot prove that the forecast came first.
+    const tied = report([{ ...record, recorded: born + 1500 }], [reading]);
+    expect(tied.byForecast[0]?.workload.primary.n).toBe(1);
+    expect(tied.byForecast[0]?.workload.capacityByVersion).toEqual([]);
+    const late = report([{ ...record, recorded: born + 2100 }], [reading]);
+    expect(late.cases[0]?.capacity).toBeNull();
+    expect(late.summary.coverage.withCapacity).toBe(0);
+  });
+
   test("pairs frozen alternatives on exactly the observed model, date and version, before any substitutions", () => {
     const result = report([record], [reading]);
     expect(result.byForecast[0]).toMatchObject({
@@ -480,4 +573,71 @@ describe("lifecycle evidence boundaries", () => {
       [6, 1],
     ]);
   });
+});
+
+test("separates direct responses from comparable workers and excludes charges outside the lifecycle", () => {
+  const direct = {
+    source: "claude" as const,
+    origin: "creator" as const,
+    at: born + 2200,
+    taskId,
+    model,
+    tokens: 17,
+  };
+  const out = buildSizingHistory({
+    rows: [record],
+    truncated: false,
+    issues: [],
+    workers: [],
+    measuredAt,
+    direct: [direct, { ...direct, at: born - 1 }, { ...direct, at: born + 7001 }],
+  });
+  expect(out.summary.coverage).toMatchObject({
+    directOnly: 1,
+    withoutUsage: 1,
+    withoutAnyUsage: 0,
+  });
+  expect(out.cases[0]).toMatchObject({
+    firstWorker: null,
+    direct: [{ source: "claude", model, origin: "creator", responses: 1, tokens: 17 }],
+  });
+  expect(out.summary.providers.claude.measuredWorkers).toBe(0);
+  expect(out.byForecast[0]?.workload.primary.n).toBe(0);
+});
+
+test("shared work is visible but does not reduce the count without a token measurement", () => {
+  const shared = { taskId, source: "claude" as const, at: born + 2200 };
+  const out = buildSizingHistory({
+    rows: [record],
+    truncated: false,
+    issues: [],
+    workers: [],
+    measuredAt,
+    direct: [],
+    shared: [shared, { ...shared, at: born + 7001 }],
+  });
+  expect(out.cases[0]?.sharedActivity).toEqual(["claude"]);
+  expect(out.summary.coverage).toMatchObject({ sharedOnly: 1, withoutAnyUsage: 1, directOnly: 0 });
+});
+
+test("first-worker exports its own completion and units, independent of later retries", () => {
+  const retry = { ...reading, tokens: 50, weighted: 75, started: born + 4000, ended: born + 6000 };
+  expect(report([record], [retry, reading]).cases[0]?.firstWorker).toMatchObject({
+    started: reading.started,
+    ended: reading.ended,
+    tokens: reading.tokens,
+    weighted: reading.weighted,
+  });
+});
+test("the diagnostic can use an early receipt when a worker is still running at observation", () => {
+  expect(measurementTarget(record, measuredAt)).toMatchObject({
+    created: born,
+    through: measuredAt,
+  });
+  expect(
+    measurementTarget(
+      { ...record, merge: { number: 99, at: born + 3500, source: "webhook", openedAt: opened.at } },
+      measuredAt
+    ).through
+  ).toBe(born + 3500);
 });

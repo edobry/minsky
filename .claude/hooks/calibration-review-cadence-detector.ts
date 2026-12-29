@@ -644,8 +644,8 @@ export function resolveAskStates(
 
 /**
  * `[label](minsky://ask/<uuid>)` per cockpit-deeplinks.mdc, so the id is openable from the
- * line. A Claude app chat refuses that scheme (mt#5919), so there the full id is given
- * bare, for the agent to look up the web link.
+ * line. A Claude app chat, a Grok Build Agents Window chat, or an Antigravity chat refuses that
+ * scheme (mt#5919, mt#6881, mt#6920), so there the full id is given bare, for the agent to look up the web link.
  */
 function askDeeplink(askId: string, shortId: string | undefined, claudeApp: boolean): string {
   const label = shortId ?? askId.slice(0, 8);

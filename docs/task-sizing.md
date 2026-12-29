@@ -152,20 +152,33 @@ the original prediction still faces the eventual outcome. A miss can reflect sco
 
 ### Who used the tokens
 
-A Claude reading requires an implementer invocation, a matching parent and agent, an end
-time and a readable transcript. The reader deduplicates streaming message snapshots within
+Claude readings need a matching parent and worker, a confirmed end and a readable
+transcript. When a launch has no task ID, the reader can recover the assignment from
+Minsky's workspace and spawn records. It checks the native agent file, parent tool ID,
+assignment, a write to that workspace and handback. A read or arbitrary shell command cannot qualify a child on its own. The result carries `spawn`
+attribution. A conflicting named task prevents this recovery. The reader deduplicates streaming message snapshots within
 the invocation window and applies the original reference rates. A missing first attempt
 cannot be replaced with a later successful one.
 
 Codex attribution is an inference. An implementer child must belong to the workspace
 creator and reference the workspace and task in its own tool inputs. A matching task
 title, a prompt or a conversation that created several workspaces is insufficient.
+A generic Codex worker also needs a matching pending implementation launch and
+an implementation action. These cases carry `dispatch-workspace` attribution.
+If two children claim one launch across active and archived files, the inferred
+assignments stay ambiguous. A second turn makes a finished worker `resumed` and
+excludes its combined total from first-attempt measurements.
+Identical copies of a child count once. If copies disagree or one cannot be read,
+the reader withholds that child's total and individual responses. It keeps the
+earliest observed start for the task so a retry cannot replace a disputed attempt.
 The [usage reader](../packages/domain/src/tasks/task-sizing-usage.ts) checks the owning
 thread, distinct response IDs, a finished turn, one model and agreement with the cumulative
 token counter. This avoids [recounting inherited history](https://github.com/ccusage/ccusage/issues/897).
-A second explicit task reference disqualifies the child, even outside this cohort.
-This can exclude a worker that only cited another task. Unrecorded side work can still
-escape the check.
+If other tasks appear in the inputs, a completed Minsky write must identify the
+single matching workspace in the child's native execution records. A conflicting
+workspace operation, including a literal write outside the cohort with no completion
+event, rules out a whole-worker count. An unrelated task cited in a spec can still appear. Unrecorded side work
+can escape the check.
 Keep this evidence apart from a direct Claude invocation. Work done directly in a
 supervisor chat can have a PR and remain unmetered.
 
@@ -260,6 +273,97 @@ events may have expired before collection. Even a complete read cannot recover t
 Missing events can make a task look unreviewed or without PRs. Keep dated extracts of
 the aggregate output to distinguish later evidence from model changes.
 
+### Compare the Claude capacity forecast
+
+Each estimated READY event includes `sizingComparison.capacity`. It freezes three
+candidate ranges before anyone assigns the work. No model call, extra job or routing
+change is involved. Each estimate represents **one first implementation worker** in
+Sonnet-input-equivalent units. It cannot rank two tasks for the same model or tell
+you which model would do a better job.
+
+In the history report, look at `summary.coverage.withCapacity` for the number of
+eligible snapshots. `measuredCapacity` counts those with a comparable outcome.
+With details, `capacity.byModel` shows the frozen ranges and `capacityModel` names
+the model that supplied the outcome. A null model means no score yet or no valid
+match. A shared reader with `local-usage-unavailable` can show the saved estimates
+but cannot establish their accuracy. Missing measurements never count as zero.
+
+- Under `byForecast` or `byVersion`, select an entry in `workload.capacityByVersion`.
+  Its `version` identifies the shadow release. The outer version still identifies the
+  primary scorer. `withCapacity` counts that release's saved, eligible estimates.
+  A release can have snapshots and zero observations.
+- In that entry, `primary` and `shadow` score identical tasks. Lower `mae` means
+  smaller average absolute errors. Check `missedLarge`, `falseAlarms`, `inRange`
+  and `intervalScore` alongside it.
+- Use `paired` for a three-way comparison. Its `worker` is the earlier median for the
+  actual model. This comparison requires all three forecasts. `byModel` shows where
+  the gains and losses occur within the same release.
+- Only an identifiable, complete first Claude worker starting after the snapshot can
+  supply a score. Unsupported models, Codex, partial responses, and missing or
+  incompatible shadow tables add no observations. Existing task and model-median
+  comparisons keep their own eligibility rules.
+
+Version `pooled-input-rate-2026-12-24-v1` uses 207 corrected observations closed
+before December 24 UTC. Divide each weighted amount by its model's input rate
+relative to Sonnet 5.6, pool the results, take the 10th, 50th and 90th percentiles
+and multiply by each candidate factor before rounding. The fixed factors are 1
+for Sonnet 5.6, 2 for Opus 5.6 and 4 for Fable 5.2. Cache pricing differs, so this
+is an approximation. The table does not predict subscription percentage points.
+
+To reproduce the release, run the single-date Claude replay below on the corrected
+cases with date `2026-12-24`, without excluding relatives. Compare
+`capacityCalibration` with the stored table. Both replay modes report the fixed V1 factors
+as `capacityInputFactors` when applicable. They are stored alongside the release
+and do not follow later changes to the accounting price table. Rolling replay
+refits the distribution at each origin after removing test families. Compare
+`days[].capacity` and `overall.capacity` within that replay. Never copy a replay result into an
+earlier event. On the 92 December 24 launches, the frozen table reduced mean
+absolute error from 3,120,015 to 2,205,096. It missed 11 of 39 large jobs. The
+per-model median missed five with nine false alarms, versus none for the shadow.
+These are retrospective results on historical assignments.
+
+### Investigate gaps in usage
+
+The regular read reconstructs workers from the records currently available. Rerunning
+it also recovers old tasks when a missing link arrives. A diagnostic read can look
+for individual responses in local creator, PR author and worker files as well.
+
+```bash
+minsky tasks sizing-feedback --history --direct --since 2026-12-23 --until 2026-12-24 --details --json
+```
+
+This can scan large local conversations. The reader streams creator files up to 512 MiB.
+Use the local CLI. The shared service never reads these files. A missing direct section
+means the diagnostic was not run. Check `summary.issues` and `summary.truncated` first.
+
+- `withoutUsage` retains its original meaning, tasks without a complete worker.
+  A complete worker is still only one component of the task's cost.
+- `directOnly` counts tasks in that group with individual, attributable responses.
+  Per-task `direct` lists raw tokens and response counts by harness, model and source.
+  `creator` is the workspace creator. Where the creation link is missing, the reader
+  can locate a conversation via a PR creation event and a unique `pr-author` link
+  to that workspace. It still requires an addressed response. The link alone cannot
+  establish a worker measurement or a start time. `worker` denotes evidence from an attempt
+  without a complete in-window measurement. Keep these subtotals separate.
+- `withoutAnyUsage` counts tasks with neither measurement. Its `sharedOnly` subset
+  has evidence of activity mixed with other or unresolved operations. See
+  `sharedActivity` for the provider. No fraction of that response is allocated.
+  A shared copy also invalidates a matching individual response ID, in either order.
+
+Claude snapshots are matched by message ID, including individual actions of children
+that handled several tasks. The Codex reader checks active and archived files, including
+creators whose conversations started before the task window. It pairs a response with
+a task using a literal tool address or resolved Minsky arguments inside a matching
+call and return in the same thread and turn. A response can contain context from
+earlier work, so treat these counts as evidence of usage, never a total or an estimate
+of incremental cost. Other machines, unlinked creators, missing files and asynchronous
+calls can leave gaps. A missing measurement never establishes zero use.
+
+For first-worker backtests require `firstWorker` and a comparable target. Its
+`started`, `ended`, `tokens` and `weighted` fields describe one worker. Do not use
+the provider subtotal or substitute a later worker for an unknown first attempt.
+Diagnostic counts never enter forecast error or model selection.
+
 ## Calibration and checks
 
 Version `minsky-2026-12-24-v2` uses separate log-linear ridge fits to 13 numeric features.
@@ -341,6 +445,11 @@ Dates are UTC calendar dates. For usage include the exact recorded `model` and o
 a prior pre-assignment forecast in `previous`. For breadth omit the model and supply a
 positive integer file count. Keep raw observations outside the repository.
 
+The default usage target is the first Claude worker's `weighted` amount. With
+`--codex`, use only the first Codex worker's raw `tokens`, including cached input
+once. Keep the two datasets and their errors separate. The Codex replay fits a
+historical comparison on raw tokens. It does not change the live estimate.
+
 Use the date the measurement could first be read for `closed`. For example, a PR
 opened Monday with its opening delivery first received Wednesday cannot train
 Tuesday's fit. Use Wednesday, even if the body names Monday. For usage, use the
@@ -375,6 +484,7 @@ thresholds, counts, worker summaries and a new version together in
 ```sh
 bun scripts/evaluate-task-sizing.ts "$FILE_CASES" 2026-12-18 --rolling --files --until=2026-12-27
 bun scripts/evaluate-task-sizing.ts "$USAGE_CASES" 2026-12-23 --rolling --until=2026-12-27
+bun scripts/evaluate-task-sizing.ts "$CODEX_CASES" 2026-12-23 --rolling --codex --until=2026-12-27
 ```
 
 Each UTC day is a new [forecast origin](https://otexts.com/fpptr/tscv.html). The

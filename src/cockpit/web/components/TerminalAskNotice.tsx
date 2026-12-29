@@ -19,6 +19,7 @@ import { useEntityIndex } from "../lib/use-entity-index";
 // browser bundle. See packages/shared/src/ask-closure.ts.
 import { isAutomatedClosureResponder } from "@minsky/shared/ask-closure";
 import { describeRecordedAnswer } from "../lib/ask-response";
+import { RecordedNote } from "./AskAnswerNote";
 import { defaultAnswerLabels } from "../lib/ask-groups";
 import type { AskItem, AskState } from "../widgets/AskDetail";
 
@@ -145,6 +146,7 @@ export function TerminalAskNotice({ ask }: { ask: AskItem }) {
             {respondedAt ? ` on ${respondedAt}` : ""}:
           </p>
           <RecordedAnswer ask={ask} />
+          <RecordedNote note={ask.response.note} />
         </>
       ) : null}
     </div>
