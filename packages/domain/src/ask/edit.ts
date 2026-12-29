@@ -193,7 +193,11 @@ export const BLOCKING_WAIT_KEY = "blockingWaitDigest";
  */
 export const REPLACED_RECEIPTS_METADATA_KEY = "replacedBlockingWaits";
 
+/** Only the Cockpit's conditional claim can record the ordinary Ask notification. */
+export const OPERATOR_NOTIFICATION_KEY = "operatorNotificationClaimedAt";
+
 export const RESERVED_PROVENANCE_METADATA_KEYS = [
+  OPERATOR_NOTIFICATION_KEY,
   BLOCKING_WAIT_KEY,
   REPLACED_RECEIPTS_METADATA_KEY,
   EDIT_HISTORY_METADATA_KEY,

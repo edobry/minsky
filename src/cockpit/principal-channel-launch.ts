@@ -48,6 +48,7 @@ import {
   META_WATCHDOG_STALL_MULTIPLIER,
   type SweepLivenessSnapshot,
 } from "./sweepers";
+import { startLocalAskNotifications } from "./ask-notifications";
 import { createDrivenSessionDriver, createTopicDriverRegistry } from "./principal-channel-driver";
 import {
   startPrincipalChannelPoller,
@@ -1054,7 +1055,7 @@ async function startResolvedChannel(args: {
   // stale set suppress a message the new poller has not actually answered.
   channelDedupe = createDegradedDedupe();
 
-  return startPrincipalChannelPoller({
+  const poller = startPrincipalChannelPoller({
     token,
     chatId,
     degradedDedupe: channelDedupe,
@@ -1080,6 +1081,23 @@ async function startResolvedChannel(args: {
     }),
     recordEvent: opts.recordEvent,
   });
+
+  // Attach only after this local channel has opted in and resolved its recipient.
+  // A notification scheduling failure must leave the inbound poller usable.
+  try {
+    const stopNotifications = startLocalAskNotifications({ token, chatId }, cachedChannelDb);
+    return {
+      stop() {
+        stopNotifications();
+        poller.stop();
+      },
+    };
+  } catch (error) {
+    log.warn("cockpit: could not start Ask notifications", {
+      error: getLoggableErrorSummary(error),
+    });
+    return poller;
+  }
 }
 
 /**

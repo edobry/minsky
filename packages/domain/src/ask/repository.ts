@@ -27,6 +27,7 @@ import {
   sanitizeMetadata,
   BLOCKING_WAIT_KEY,
   CANCELLATION_METADATA_KEY,
+  OPERATOR_NOTIFICATION_KEY,
   REPLACED_RECEIPTS_METADATA_KEY,
 } from "./edit";
 import { sameReceiptScope, type ReceiptScope } from "./receipt-digest";
@@ -237,14 +238,14 @@ export function toInsert(input: CreateAskInput): AskInsert {
 // ---------------------------------------------------------------------------
 
 /** Input for creating a new Ask. `id` and `createdAt` are auto-assigned. All Asks start in "detected". */
-// The blocking receipt is owned by the conditional claim. A stale metadata
-// snapshot from before that claim must never put the receipt back. The same holds
-// for the list of receipts that an edit replaced: only the write of a receipt changes it.
-const RECEIPT_METADATA_KEYS = [BLOCKING_WAIT_KEY, REPLACED_RECEIPTS_METADATA_KEY] as const;
-function replaceEditableMetadata(metadata: Record<string, unknown>) {
+// An edit based on an earlier read cannot roll back a receipt or a delivery claim.
+// Receipt replacement owns the first two keys, but must still keep the delivery claim.
+const CLAIM_KEYS = [OPERATOR_NOTIFICATION_KEY];
+const PROTECTED_KEYS = [BLOCKING_WAIT_KEY, REPLACED_RECEIPTS_METADATA_KEY, ...CLAIM_KEYS];
+function replaceEditableMetadata(metadata: Record<string, unknown>, keys = PROTECTED_KEYS) {
   const editable = { ...metadata };
-  for (const key of RECEIPT_METADATA_KEYS) delete editable[key];
-  const keptFromRow = RECEIPT_METADATA_KEYS.map(
+  for (const key of keys) delete editable[key];
+  const keptFromRow = keys.map(
     (key) => sql`CASE
     WHEN ${asksTable.metadata} ? ${key}::text
     THEN jsonb_build_object(${key}::text, ${asksTable.metadata} -> ${key}::text)
@@ -254,12 +255,13 @@ function replaceEditableMetadata(metadata: Record<string, unknown>) {
 }
 
 /** The in-memory form of {@link replaceEditableMetadata}. */
-function keepReceiptMetadata(
+function keepProtectedMetadata(
   metadata: Record<string, unknown>,
-  row: Record<string, unknown>
+  row: Record<string, unknown>,
+  keys = PROTECTED_KEYS
 ): Record<string, unknown> {
   const kept = { ...metadata };
-  for (const key of RECEIPT_METADATA_KEYS) {
+  for (const key of keys) {
     delete kept[key];
     if (key in row) kept[key] = row[key];
   }
@@ -1395,7 +1397,7 @@ export class DrizzleAskRepository implements AskRepository {
     // are one statement and no concurrent edit can be lost. COALESCE covers a
     // NULL metadata column, where `||` would otherwise yield NULL and erase the
     // record we are trying to write.
-    if ((RECEIPT_METADATA_KEYS as readonly string[]).includes(key)) return false;
+    if (PROTECTED_KEYS.includes(key)) return false;
     const merged = sanitizeForPostgresDeep({ [key]: value }).value;
     const rows = await this.db
       .update(asksTable)
@@ -1671,8 +1673,6 @@ export class DrizzleAskRepository implements AskRepository {
       scope.options ?? null,
       scope.contextRefs ?? null,
     ]);
-    const editable = { ...fields.metadata };
-    delete editable[BLOCKING_WAIT_KEY];
     const [row] = await this.db
       .update(asksTable)
       .set({
@@ -1688,7 +1688,7 @@ export class DrizzleAskRepository implements AskRepository {
         metadata: sql`${
           fields.metadata === undefined
             ? sql`COALESCE(${asksTable.metadata}, '{}'::jsonb)`
-            : sql`${JSON.stringify(editable)}::jsonb`
+            : replaceEditableMetadata(fields.metadata, CLAIM_KEYS)
         } || jsonb_build_object(${BLOCKING_WAIT_KEY}::text, ${receipt.next}::text)`,
       })
       .where(
@@ -2116,7 +2116,7 @@ export class FakeAskRepository implements AskRepository {
     // Mirrors the Drizzle `where`: non-terminal rows only, and a miss is a
     // `false` return rather than a throw.
     if (!existing || isTerminal(existing.state)) return false;
-    if ((RECEIPT_METADATA_KEYS as readonly string[]).includes(key)) return false;
+    if (PROTECTED_KEYS.includes(key)) return false;
 
     // Reads and writes in one synchronous step, which is this fake's equivalent
     // of the jsonb `||` the Drizzle implementation uses — the merge cannot
@@ -2273,7 +2273,7 @@ export class FakeAskRepository implements AskRepository {
       touched = true;
     }
     if (fields.metadata !== undefined) {
-      updated.metadata = keepReceiptMetadata(fields.metadata, existing.metadata);
+      updated.metadata = keepProtectedMetadata(fields.metadata, existing.metadata);
       touched = true;
     }
     if (!touched) {
@@ -2303,7 +2303,14 @@ export class FakeAskRepository implements AskRepository {
       ...(fields.question !== undefined ? { question: fields.question } : {}),
       ...(fields.options !== undefined ? { options: fields.options } : {}),
       ...(fields.contextRefs !== undefined ? { contextRefs: fields.contextRefs } : {}),
-      metadata: { ...(fields.metadata ?? existing.metadata), [BLOCKING_WAIT_KEY]: receipt.next },
+      metadata: {
+        ...keepProtectedMetadata(
+          fields.metadata ?? existing.metadata,
+          existing.metadata,
+          CLAIM_KEYS
+        ),
+        [BLOCKING_WAIT_KEY]: receipt.next,
+      },
     };
     this.store.set(id, updated);
     return { ...updated };
@@ -2334,7 +2341,7 @@ export class FakeAskRepository implements AskRepository {
       touched = true;
     }
     if (fields.metadata !== undefined) {
-      updated.metadata = keepReceiptMetadata(fields.metadata, existing.metadata);
+      updated.metadata = keepProtectedMetadata(fields.metadata, existing.metadata);
       touched = true;
     }
     if (!touched) {
