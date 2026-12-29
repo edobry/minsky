@@ -308,6 +308,8 @@ export class DriverTransportFailure extends Error {
  * `attachParser`, in ./claude-transport.ts).
  */
 export interface DriverTransport {
+  /** Wait for an authenticated resume before disclosing local history. */
+  readyForReplay?(proc: ProcessLike): Promise<boolean>;
   /** Stable id for this transport (mt#4935 will select by it). */
   readonly id: string;
   /** Fresh spawn. Returns `{ ok: false, reason }` without spawning anything

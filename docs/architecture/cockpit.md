@@ -1707,7 +1707,13 @@ through the post-split supervisor and diffs its WebSocket event sequence and
 persisted-row-equivalent observer calls against a pre-split capture — the
 split's behaviour-preservation evidence.
 
-**Drive authentication.** The local `POST /api/driven-session` route defaults to
+**Drive authentication.** This section supersedes the blanket refusal of
+non-Claude subscriptions in [ADR-047 § Consequences](adr-047-driver-transport-interface.md).
+Codex can use its own ChatGPT subscription over ACP. The restriction on
+Claude subscriptions remains in force. Only the genuine Claude Code binary
+can use a Claude subscription.
+
+The local `POST /api/driven-session` route defaults to
 Claude Code and subscription access. In Cockpit, use the arrow next to New
 conversation in the navigation rail or on Agents to start with Codex, or search
 for Codex in the command palette. In Task detail, choose Codex · ChatGPT in
@@ -1738,8 +1744,12 @@ The drive record stores `harness_kind`, `transport_id`, `auth_mode` and
 `harness_conversation_id` (migration 0117). A resume uses the saved selection.
 The Codex adapter checks the running client's authentication before opening the
 conversation and before sending a prompt. Subscription access requires a verifiable
-file-backed ChatGPT account. Resume checks the original conversation's account
-against that sign-in. If verification fails, check `codex login status` and the
+file-backed ChatGPT account. The adapter reports a login email and mode, but
+no direct workspace ID. Cockpit requires agreement with the verified email
+and account claim in the native sign-in. It checks that sign-in and config file
+metadata stay unchanged from before launch. On resume it also requires the
+original conversation's owner to match that account.
+If verification fails, check `codex login status` and the
 account that owns the conversation. A rejected subscription never retries on an API key.
 
 For explicit OpenAI API access the adapter starts Codex with a process-local
@@ -1769,9 +1779,10 @@ hot-reload daemon restart: if a turn is active, the restart is deferred for
 a bounded grace period (`TURN_ACTIVE_GRACE`, 60s, polled every
 `TURN_ACTIVE_POLL_INTERVAL`, 5s) and then proceeds regardless — never
 indefinitely, since a driven session can sit idle between turns for
-hours-days. The resume machinery (advisory lock, `claude --resume`,
-interruption-notice injection) recovers the interrupted turn when a restart
-does land mid-stream. The query fails OPEN on any error/timeout so a broken
+hours-days. When a restart interrupts a drive, the host acquires the
+resume lock and uses the saved transport. Claude Code uses `claude --resume`.
+ACP uses `session/resume`. The host can send an interruption notice once
+the conversation resumes. The query fails OPEN on any error/timeout so a broken
 or slow signal endpoint never blocks the watcher's restart.
 
 The WS channel (`src/cockpit/driven-session-ws.ts`) attaches to the
@@ -1779,10 +1790,18 @@ daemon's underlying `http.Server` `"upgrade"` event via the `ws` package
 (`{ noServer: true }` + `wss.handleUpgrade`) — WS upgrades bypass Express's
 request pipeline entirely, so this is a separate attach point wired from
 `src/commands/cockpit/start-command.ts` rather than mounted on the Express
-app. It replays the session's buffered event log on connect, streams new
-events live, and forwards client frames to the child's stdin as stream-json
-user-message turns (multi-turn — the child process stays alive across
-turns). Every upgrade is validated against the SAME bearer
+app. It replays buffered events on connect, streams new events live and
+forwards user turns through the selected transport. Claude Code takes
+stream-json messages on stdin. ACP accepts `session/prompt` requests.
+
+A reopened Codex drive waits for authenticated `session/resume` before
+replaying local history. Cockpit locates the active rollout by the saved
+conversation ID and verifies the ID in the file. It projects and scrubs the
+turns before sending a separate history frame to an open socket. Older
+segments are not combined with the active file. Claude Code replay and
+external attach still use the Claude transcript source.
+
+Every upgrade is validated against the SAME bearer
 token/cookie and Host allowlist the mutation-auth middleware enforces
 (`isValidCockpitAuth`/`isHostAllowed`, shared, not reinvented) — an
 unauthenticated or disallowed-Host upgrade never completes the handshake.

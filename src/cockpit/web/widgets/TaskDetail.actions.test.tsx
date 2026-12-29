@@ -15,6 +15,7 @@ import { describe, test, expect, afterEach } from "bun:test";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { DriveRequestContext } from "../hooks/useStartDrivenSession";
 import { TaskActions, type TaskAction } from "./TaskDetail";
 
 function Destination() {
@@ -22,14 +23,23 @@ function Destination() {
   return pathname.startsWith("/driven/") ? <output>{pathname + search}</output> : null;
 }
 
-function renderActions(actions: TaskAction[]) {
+function renderActions(actions: TaskAction[], launches?: unknown[]) {
   const client = new QueryClient();
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <Destination />
-        <TaskActions taskId="mt#9999" actions={actions} />
-      </MemoryRouter>
+      <DriveRequestContext.Provider
+        value={async (url, init) => {
+          if (!launches || url !== "/api/driven-session" || init.method !== "POST")
+            throw Error("Unexpected task launch");
+          launches.push(JSON.parse(String(init.body)));
+          return Response.json({ sessionId: "demo", cwd: "/workspace" });
+        }}
+      >
+        <MemoryRouter>
+          <Destination />
+          <TaskActions taskId="mt#9999" actions={actions} />
+        </MemoryRouter>
+      </DriveRequestContext.Provider>
     </QueryClientProvider>
   );
 }
@@ -145,30 +155,29 @@ describe("TaskActions (mt#2986)", () => {
     const picker = screen.getByRole("combobox", {
       name: /Model for start session/i,
     });
+    const start = screen.getByRole("button", { name: /Start a session for mt#9999/ });
+    expect(start.title).toContain("bypassPermissions");
     fireEvent.keyDown(picker, { key: "Enter" });
     fireEvent.click(screen.getByRole("option", { name: "Fable 5.2" }));
     expect(picker.textContent).toContain("Fable 5.2");
   });
 
   test("planning with Codex keeps the task and composer draft without a Claude model", async () => {
-    const originalFetch = globalThis.fetch;
-    let body: unknown;
-    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
-      body = JSON.parse(String(init?.body));
-      return Response.json({ sessionId: "demo", cwd: "/workspace" });
-    }) as unknown as typeof globalThis.fetch;
-    try {
-      renderActions([{ kind: "plan" }]);
-      fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
-      fireEvent.click(screen.getByRole("option", { name: "Codex · ChatGPT" }));
-      fireEvent.click(screen.getByRole("button", { name: /Plan mt#9999/ }));
-      await waitFor(() =>
-        expect(screen.getByText("/driven/demo?compose=%2Fplan-task%20mt%239999")).toBeDefined()
-      );
-      expect(body).toEqual({ taskId: "mt#9999", harnessKind: "codex", authMode: "subscription" });
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
+    const launches: unknown[] = [];
+    renderActions([{ kind: "plan" }], launches);
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    fireEvent.click(screen.getByRole("option", { name: "Codex · ChatGPT" }));
+    const plan = screen.getByRole("button", { name: /Plan mt#9999/ });
+    expect(plan.title).toContain("Codex");
+    expect(plan.title).toContain("Asks");
+    expect(plan.title).not.toContain("bypassPermissions");
+    fireEvent.click(plan);
+    await waitFor(() =>
+      expect(screen.getByText("/driven/demo?compose=%2Fplan-task%20mt%239999")).toBeDefined()
+    );
+    expect(launches).toEqual([
+      { taskId: "mt#9999", harnessKind: "codex", authMode: "subscription" },
+    ]);
   });
 
   test("non-launch actions render no model picker", () => {

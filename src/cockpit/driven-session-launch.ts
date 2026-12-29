@@ -1405,6 +1405,13 @@ export async function orchestrateDrivenSessionResume(
   });
 
   if (!lockOutcome.acquired) return { outcome: "locked" };
+  if (row.harnessKind === HARNESS_KIND_CODEX && lockOutcome.result.status === "unrecoverable") {
+    return {
+      outcome: "unrecoverable",
+      reason: lockOutcome.result.unrecoverableReason ?? "Codex resume failed",
+      harnessSessionId,
+    };
+  }
   return { outcome: "resumed", record: lockOutcome.result };
 }
 

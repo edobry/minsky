@@ -1,4 +1,5 @@
-import { constants, type Stats } from "node:fs";
+import { matchesCodexLogin } from "@minsky/domain/capacity/sign-ins";
+import { constants, lstatSync, type Stats } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -68,11 +69,31 @@ async function matchesConfig(root: string, uid: number, account: string) {
   }
 }
 
+/** Snapshot before spawning. Even a replacement under the same login must invalidate setup. */
+export function signInStamp(root: string): string | null {
+  try {
+    const file = lstatSync(join(root, "auth.json"), { bigint: true });
+    const config = lstatSync(join(root, "config.toml"), { bigint: true, throwIfNoEntry: false });
+    if (!file.isFile() || (config && !config.isFile())) return null;
+    return [file, config]
+      .map((s) => (s ? [s.dev, s.ino, s.ctimeNs, s.mtimeNs].join(":") : "absent"))
+      .join("/");
+  } catch {
+    // intentional-swallow: unknown ownership is never enough to start a drive.
+    return null;
+  }
+}
+
 // Only the native account key leaves this function. Never log parser errors or file contents.
-export async function localAccount() {
+export async function localAccount(binding?: {
+  root: string;
+  stamp: string | null;
+  email: string;
+}) {
   const uid = process.getuid?.();
-  const root = process.env.CODEX_HOME ?? join(homedir(), ".codex");
+  const root = binding?.root ?? process.env.CODEX_HOME ?? join(homedir(), ".codex");
   if (uid === undefined || !isAbsolute(root)) return null;
+  if (binding && (!binding.stamp || binding.stamp !== signInStamp(root))) return null;
   try {
     const dir = await lstat(root);
     if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o022) !== 0) return null;
@@ -86,8 +107,15 @@ export async function localAccount() {
       const bytes = Buffer.alloc(info.size + 1);
       const { bytesRead } = await file.read(bytes);
       if (bytesRead !== info.size) return null;
-      const key = signedInAccount(JSON.parse(bytes.toString("utf8", 0, bytesRead)));
-      return key && (await matchesConfig(root, uid, key)) ? key : null;
+      const content: unknown = JSON.parse(bytes.toString("utf8", 0, bytesRead));
+      const key = signedInAccount(content);
+      if (!key || !(await matchesConfig(root, uid, key))) return null;
+      if (
+        binding &&
+        (!matchesCodexLogin(content, key, binding.email) || binding.stamp !== signInStamp(root))
+      )
+        return null;
+      return key;
     } finally {
       await file.close();
     }

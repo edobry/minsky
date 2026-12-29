@@ -30,7 +30,7 @@ const FAKE_DB = {
   __marker: "fake-db",
 } as unknown as import("drizzle-orm/postgres-js").PostgresJsDatabase;
 
-const BASE_ROW: DrivenSessionRow = {
+const BASE_ROW = {
   localId: "local-1",
   harnessSessionId: "harness-1",
   harnessKind: "claude-code",
@@ -49,7 +49,7 @@ const BASE_ROW: DrivenSessionRow = {
   driverGeneration: 0,
   startedAt: new Date("2026-07-22T18:00:00.000Z"),
   updatedAt: new Date("2026-07-22T18:05:00.000Z"),
-};
+} satisfies DrivenSessionRow;
 
 test("resume refuses a persisted Codex drive paired with Claude transport", () => {
   const { record } = resumeDrivenSession({
@@ -156,3 +156,21 @@ test.each([
     }
   }
 );
+
+test("a missing Bun executable on persisted Codex resume returns an actionable failure", async () => {
+  const registry = new DrivenSessionRegistry();
+  const result = await orchestrateDrivenSessionResume(BASE_ROW.localId, {
+    getDb: async () => FAKE_DB,
+    getPersisted: async () => ({ ...BASE_ROW, harnessKind: "codex", transportId: "acp" }),
+    registry,
+    withResumeLock: async (_db, _id, fn) => ({ acquired: true, result: await fn() }),
+    spawnFn: () => {
+      throw Object.assign(new Error("missing executable"), { code: "ENOENT" });
+    },
+  });
+  expect(result.outcome).toBe("unrecoverable");
+  if (result.outcome !== "unrecoverable") throw Error("expected launch refusal");
+  expect(result.reason).toMatch(/Bun.*Cockpit.*PATH/);
+  expect(result.harnessSessionId).toBe(BASE_ROW.harnessSessionId);
+  expect(registry.get(BASE_ROW.localId)?.status).toBe("unrecoverable");
+});

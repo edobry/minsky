@@ -23,7 +23,9 @@ import { describe, test, expect, afterAll, afterEach } from "bun:test";
 import { clock, pass, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import { EventEmitter } from "events";
 import { PassThrough } from "stream";
-import { mkdtempSync, rmSync } from "fs";
+import { localAccount, signInStamp } from "../commands/ops/codex-identity";
+import { codexAuth, loginClaims, OTHER_LOGIN } from "@minsky/domain/capacity/sign-in-fixtures";
+import { mkdtempSync, rmSync, writeFileSync, renameSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { AcpTransport, AcpSubscriptionAuthRefusedError } from "./acp-transport";
@@ -81,7 +83,10 @@ function readFrames(
         writeFrame(proc, {
           jsonrpc: "2.0",
           id: frame.id,
-          result: auth === "api-key" ? { type: "gateway", name: "minsky-openai" } : { type: auth },
+          result:
+            auth === "api-key"
+              ? { type: "gateway", name: "minsky-openai" }
+              : { type: auth, email: OWNER_LOGIN },
         });
         continue;
       }
@@ -326,6 +331,7 @@ function makeFakeAskRepository(resolution: { optionValue: string } | { policyClo
   return { repo: repo as AskRepository, created };
 }
 
+const OWNER_LOGIN = "owner@example.invalid";
 const AUTH_STATUS = "authentication/status";
 const TEST_CWD = mkdtempSync(join(tmpdir(), "acp-transport-"));
 const BYPASS_PERMISSIONS = "bypassPermissions" as const;
@@ -942,7 +948,7 @@ describe("Codex subscription dispatch", () => {
             frame.method === "initialize"
               ? { protocolVersion: 1 }
               : frame.method === AUTH_STATUS
-                ? { type: "chat-gpt" }
+                ? { type: "chat-gpt", email: OWNER_LOGIN }
                 : frame.method === "session/new"
                   ? { sessionId: "new" }
                   : frame.method === "session/prompt"
@@ -1030,4 +1036,74 @@ test("a changed subscription cannot receive a later prompt", async () => {
   await waitFor(() => events.some((event) => event.kind === "processError"));
   expect(sent).toEqual(["initialize", "session/new"]);
   expect(proc.killed).toBe(true);
+});
+
+test.each(["new", "resume"])(
+  "refuses %s if the live Codex login differs from the local owner",
+  async (operation) => {
+    const { calls, spawnFn } = makeFakeSpawnFn();
+    const transport = new AcpTransport({
+      spawnFn,
+      readCodexAccount: async (_prior, email) => (email === OWNER_LOGIN ? "owner" : null),
+    });
+    const options = {
+      cwd: TEST_CWD,
+      permissionMode: BYPASS_PERMISSIONS,
+      harnessKind: "codex",
+      authMode: "subscription" as const,
+    };
+    if (operation === "new") transport.spawn(options);
+    else
+      transport.spawnResume({
+        ...options,
+        harnessSessionId: "prior",
+        localId: "drive",
+        driverGeneration: 1,
+      });
+    const { proc } = first(calls);
+    const methods: string[] = [];
+    const events: DriverTransportEvent[] = [];
+    readFrames(
+      proc,
+      (frame) => {
+        methods.push(frame.method ?? "");
+        const result =
+          frame.method === AUTH_STATUS
+            ? { type: "chat-gpt", email: "other@example.invalid" }
+            : { protocolVersion: 1 };
+        writeFrame(proc, { jsonrpc: "2.0", id: frame.id, result });
+      },
+      "manual"
+    );
+    transport.attach(proc, TEST_CWD, (event) => events.push(event));
+    await waitFor(() => proc.killed || methods.length > 2);
+    expect(methods).toEqual(["initialize", AUTH_STATUS]);
+    expect(proc.killed).toBe(true);
+    expect(JSON.stringify(events)).not.toContain("@example.invalid");
+  }
+);
+
+test("only a stable sign-in file can bind a drive, even for the same email", async () => {
+  const home = mkdtempSync(join(TEST_CWD, "drive-identity-"));
+  const account = "f04eed14-32e2-40f8-b0da-ef409f7d1255";
+  const file = join(home, "auth.json");
+  const input = codexAuth();
+  writeFileSync(file, JSON.stringify(input), { mode: 0o600 });
+  const stamp = signInStamp(home);
+  expect(stamp).not.toBeNull();
+  const binding = { root: home, stamp, email: loginClaims().email };
+  expect(await localAccount(binding)).toBe(input.tokens.account_id);
+  expect(await localAccount({ ...binding, email: OTHER_LOGIN })).toBeNull();
+  const claims = {
+    "https://api.openai.com/auth": { chatgpt_account_id: account, chatgpt_plan_type: "pro" },
+  };
+  const other = codexAuth("pro", claims);
+  writeFileSync(
+    `${file}.new`,
+    JSON.stringify({ ...other, tokens: { ...other.tokens, account_id: account } }),
+    { mode: 0o600 }
+  );
+  renameSync(`${file}.new`, file);
+  expect(await localAccount(binding)).toBeNull();
+  expect(await localAccount({ ...binding, stamp: signInStamp(home) })).toBe(account);
 });

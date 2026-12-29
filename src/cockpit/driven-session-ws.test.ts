@@ -13,7 +13,7 @@
  */
 import { describe, test, expect, afterEach, afterAll } from "bun:test";
 /* eslint-disable custom/no-real-fs-in-tests -- mt#3397: the host preflights its spawn cwd against the REAL filesystem, so a cwd fixture has to be a real directory — there is no fs to inject through the code path under test. A per-run mkdtemp dir keeps the "fixed mock path" race the rule guards against from applying. */
-import { mkdtempSync, rmSync } from "fs";
+import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from "fs";
 import { createServer } from "http";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -106,7 +106,8 @@ const notFoundResume: typeof orchestrateDrivenSessionResume = async () => ({
 async function startTestServer(
   registry: DrivenSessionRegistry,
   spawnFn: SpawnFn,
-  orchestrateResume: typeof orchestrateDrivenSessionResume = notFoundResume
+  orchestrateResume: typeof orchestrateDrivenSessionResume = notFoundResume,
+  codexSessionsRoot?: string
 ): Promise<TestServer> {
   const app = createCockpitServer({
     overrideToken: TEST_TOKEN,
@@ -123,6 +124,7 @@ async function startTestServer(
     allowedHosts: buildAllowedHosts(),
     registry,
     orchestrateResume,
+    codexSessionsRoot,
   });
 
   const close = () =>
@@ -400,6 +402,110 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
   // mt#3397 — the host now emits a REAL minsky_unrecoverable event when a spawn
   // races a workspace deletion, so the replayed log can already contain one.
   // The synthetic frame must not double it up.
+  test("reopening a saved Codex drive sends its real rollout as history after verified resume", async () => {
+    const root = join(SCRATCH_CWD, "codex-replay");
+    const dir = join(root, "2026", "12", "22");
+    mkdirSync(dir, { recursive: true });
+    const id = "019ad561-e8e7-7000-8ca8-7bd5262872cc";
+    const timestamp = "2026-12-22T11:00:00Z";
+    const lines = [
+      { timestamp, type: "session_meta", payload: { id, source: "cli" } },
+      {
+        timestamp,
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "Saved question" }],
+        },
+      },
+      {
+        timestamp,
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          phase: "final_answer",
+          content: [{ type: "output_text", text: "Saved response" }],
+        },
+      },
+    ];
+    writeFileSync(
+      join(dir, `rollout-2026-12-22T11-00-00-${id}.jsonl`),
+      `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`
+    );
+    const registry = new DrivenSessionRegistry();
+    const { spawnFn } = makeFakeSpawnFn();
+    const restored = buildReconnectingDrivenSessionRecord({
+      localId: "restore-codex",
+      harnessSessionId: id,
+      harnessKind: "codex",
+      transportId: "acp",
+      authMode: "subscription",
+      cwd: root,
+      permissionMode: "default",
+      taskId: null,
+      minskySessionId: null,
+      status: "reconnecting",
+      unrecoverableReason: null,
+      driverGeneration: 1,
+      startedAt: timestamp,
+    });
+    const gates: ReturnType<typeof Promise.withResolvers<boolean>>[] = [];
+    const record = {
+      ...restored,
+      status: "running" as const,
+      needsHistoryReplay: true,
+      transport: Object.assign(Object.create(restored.transport), {
+        readyForReplay: () => {
+          const gate = Promise.withResolvers<boolean>();
+          gates.push(gate);
+          return gate.promise;
+        },
+      }),
+    };
+    const s = await startTestServer(
+      registry,
+      spawnFn,
+      async () => ({ outcome: "resumed", record }),
+      root
+    );
+    closeList.push(s.close);
+    async function connect() {
+      const prior = gates.length;
+      const ws = new WebSocket(s.wsUrl("/api/driven-session/restore-codex/ws"), {
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      socketList.push(ws);
+      const messages = collectMessages(ws);
+      expect(await waitForWsOutcome(ws)).toBe("opened");
+      await waitUntil(() => gates.length > prior);
+      const gate = gates[prior];
+      if (!gate) throw Error("missing resume gate");
+      return { ws, messages, gate };
+    }
+    const failed = await connect();
+    failed.gate.resolve(false);
+    const closed = await connect();
+    closed.ws.close();
+    await waitUntil(() => closed.ws.readyState === WebSocket.CLOSED);
+    closed.gate.resolve(true);
+    const pending = await connect();
+    const { messages, gate } = await connect();
+    const hasHistory = (m: Record<string, unknown>) => m.type === "minsky_history";
+    expect(messages.some(hasHistory)).toBe(false);
+    gate.resolve(true);
+    await waitUntil(() => messages.some((m) => m.type === "minsky_history"));
+    const history = messages.find((m) => m.type === "minsky_history");
+    expect(failed.messages.some(hasHistory)).toBe(false);
+    expect(pending.messages.some(hasHistory)).toBe(false);
+    expect(closed.messages.some(hasHistory)).toBe(false);
+    pending.gate.resolve(false);
+    expect(history?.blocks).toHaveLength(2);
+    expect(JSON.stringify(history)).toContain("Saved question");
+    expect(JSON.stringify(history)).toContain("Saved response");
+  });
+
   test("does not duplicate the unrecoverable frame when the replayed log already carries one", async () => {
     const registry = new DrivenSessionRegistry();
     const reason = "deleted cwd — the workspace directory /tmp/gone no longer exists";

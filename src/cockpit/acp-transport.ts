@@ -87,10 +87,11 @@ import {
   API_PROVIDER,
   codexAdapterArgs,
   codexRuntime,
+  MISSING_CODEX_RUNTIME,
   createApiLauncher,
 } from "./codex-drive-launch";
 import { driveEnvironment } from "./drive-auth";
-import { codexAuthCheck, readDriveAccount, type ReadCodexAccount } from "./codex-drive-auth";
+import { codexAuthCheck, type ReadCodexAccount } from "./codex-drive-auth";
 import { DriverTransportFailure } from "./driver-transport";
 import type {
   DriverTransport,
@@ -342,7 +343,7 @@ async function defaultCreateAskRepository(): Promise<AskRepository | null> {
 
 export class AcpTransport implements DriverTransport {
   readonly id = TRANSPORT_ID_ACP;
-  private readonly readCodexAccount: ReadCodexAccount;
+  private readonly readCodexAccount?: ReadCodexAccount;
   private readonly spawnFn: SpawnFn;
   private readonly agentCommands: Readonly<Record<string, AcpAgentCommand>>;
   private readonly getOpenAiApiKey: () => string | null;
@@ -353,7 +354,7 @@ export class AcpTransport implements DriverTransport {
   private readonly procState = new WeakMap<ProcessLike, AcpProcState>();
 
   constructor(opts: AcpTransportOptions = {}) {
-    this.readCodexAccount = opts.readCodexAccount ?? readDriveAccount;
+    this.readCodexAccount = opts.readCodexAccount;
     this.spawnFn = opts.spawnFn ?? prodSpawnFn;
     this.agentCommands = opts.agentCommands ?? DEFAULT_ACP_AGENT_COMMANDS;
     this.getOpenAiApiKey = opts.getOpenAiApiKey ?? readConfiguredOpenAiApiKey;
@@ -459,20 +460,30 @@ export class AcpTransport implements DriverTransport {
         `(harnessKind=${harnessKind}, cwd=${opts.cwd}, resume=${resume.isResume})`
     );
 
-    const proc = this.spawnFn(agentCommand.command, [...agentCommand.args], {
-      cwd: opts.cwd,
-      env,
-    });
+    const verifyAuth =
+      harnessKind === HARNESS_KIND_CODEX
+        ? codexAuthCheck(mode, resume.sessionId, env, this.readCodexAccount)
+        : undefined;
+    let proc: ProcessLike;
+    try {
+      proc = this.spawnFn(agentCommand.command, [...agentCommand.args], { cwd: opts.cwd, env });
+    } catch (err) {
+      if (
+        harnessKind === HARNESS_KIND_CODEX &&
+        err instanceof Error &&
+        "code" in err &&
+        err.code === "ENOENT"
+      )
+        return { ok: false, reason: MISSING_CODEX_RUNTIME };
+      throw err;
+    }
 
     const sessionIdDeferred = deferSessionId();
     // A persisted id alone does not authorize sending a turn before resume completes.
 
     this.procState.set(proc, {
       connection: this.buildConnection(proc),
-      verifyAuth:
-        harnessKind === HARNESS_KIND_CODEX
-          ? codexAuthCheck(mode, resume.sessionId, this.readCodexAccount)
-          : undefined,
+      verifyAuth,
       harnessKind,
       cwd: opts.cwd,
       taskId: resume.taskId,
@@ -527,6 +538,18 @@ export class AcpTransport implements DriverTransport {
   // session/update notifications into onEvent, handle permission requests.
   // -------------------------------------------------------------------------
 
+  async readyForReplay(proc: ProcessLike): Promise<boolean> {
+    const state = this.procState.get(proc);
+    if (!state) return false;
+    try {
+      await state.sessionIdDeferred.promise;
+      return !state.closed && !state.setupFailure;
+    } catch {
+      // intentional-swallow: the setup failure already reaches the socket through processError.
+      return false;
+    }
+  }
+
   attach(proc: ProcessLike, _cwd: string, onEvent: (event: DriverTransportEvent) => void): void {
     const state = this.procState.get(proc);
     if (!state) {
@@ -550,9 +573,12 @@ export class AcpTransport implements DriverTransport {
     proc.on("error", (err: Error) => {
       this.clearClosedGraceTimer(state);
       const isEnoent = (err as NodeJS.ErrnoException).code === "ENOENT";
-      const crashError = isEnoent
-        ? `Failed to start ACP agent (${state.harnessKind}): not found — is it on PATH? (${err.message})`
-        : `Failed to start ACP agent (${state.harnessKind}): ${err.message}`;
+      const crashError =
+        isEnoent && state.harnessKind === HARNESS_KIND_CODEX
+          ? MISSING_CODEX_RUNTIME
+          : isEnoent
+            ? `Failed to start ACP agent (${state.harnessKind}): not found — is it on PATH? (${err.message})`
+            : `Failed to start ACP agent (${state.harnessKind}): ${err.message}`;
       onEvent({ kind: "processError", crashError });
       this.failSetup(state, proc, crashError, err);
     });

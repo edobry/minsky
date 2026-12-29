@@ -13,9 +13,8 @@
  *   - a RECONNECTING record rehydrated after a daemon restart (mt#3038) — the
  *     log died with the previous process.
  *
- * In both cases the history is not lost; it is on disk, in the same
- * `~/.claude/projects/**` transcript the observe rung already tails. This module
- * reads it.
+ * In both cases the history is not lost; it is on disk, in the Claude transcript or Codex rollout.
+ * Only the projected, scrubbed Codex turns reach the browser.
  *
  * ## This is a third consumer, not a second reader
  *
@@ -41,6 +40,9 @@
  * @see ./live-tail-poller.ts — the sibling consumer, and the `:live:` id
  *   convention this mirrors
  */
+import { readCodexConversation } from "@minsky/domain/transcripts/codex-rollout";
+import { scrubValueDeep } from "@minsky/domain/transcripts/credential-scrubber";
+import { HARNESS_KIND_CODEX } from "@minsky/domain/storage/schemas/driven-session-defaults";
 import { JsonlTailer } from "@minsky/domain/transcripts/jsonl-tailer";
 import { turnLineToBlock } from "@minsky/domain/transcripts/session-context-snapshot";
 import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
@@ -93,6 +95,7 @@ export interface ReplayTailerLike {
 export interface BuildDrivenReplayBlocksOptions {
   /** Override the cap (tests use a small one; production takes the default). */
   maxBlocks?: number;
+  harnessKind?: string;
   /** Override the tailer (tests inject a deterministic one; no real fs). */
   tailer?: ReplayTailerLike;
 }
@@ -122,9 +125,18 @@ export async function buildDrivenReplayBlocks(
   let lines: unknown[];
   try {
     const result = await tailer.readNew(jsonlPath);
-    lines = result.lines;
+    if (opts.harnessKind === HARNESS_KIND_CODEX) {
+      const conversation = readCodexConversation([{ records: result.lines }]);
+      if (conversation.conversationId !== conversationId) return [];
+      lines = conversation.lines.map((line) => scrubValueDeep(line).value);
+    } else lines = result.lines;
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message =
+      opts.harnessKind === HARNESS_KIND_CODEX
+        ? "Codex rollout unavailable"
+        : err instanceof Error
+          ? err.message
+          : String(err);
     log.warn(
       `[driven-session] replay: could not read transcript for ${conversationId} (${jsonlPath}): ${message}`
     );

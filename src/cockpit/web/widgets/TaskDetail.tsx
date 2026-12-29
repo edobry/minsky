@@ -394,7 +394,11 @@ function LaunchActionButton({
         disabled={start.isPending}
         className="h-7 px-2.5 text-xs"
         aria-label={ariaLabel}
-        title={title}
+        title={
+          modelId === CODEX_SUBSCRIPTION.harnessKind
+            ? "Start Codex in this task's workspace. Codex permission requests go to Asks."
+            : title
+        }
       >
         <Play className="h-3.5 w-3.5 mr-1" />
         {start.isPending ? "Starting…" : label}

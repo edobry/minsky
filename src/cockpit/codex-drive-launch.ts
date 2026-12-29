@@ -35,12 +35,11 @@ function installedAdapter(): string | null {
   );
 }
 
+export const MISSING_CODEX_RUNTIME =
+  "Codex drives require Bun on the Cockpit service PATH. Check the service environment and retry.";
 export function codexRuntime(find: () => string | null = () => Bun.which("bun")): string {
   const runtime = find();
-  if (!runtime)
-    throw new Error(
-      "Codex drives require Bun on the Cockpit service PATH. Check the service environment and retry."
-    );
+  if (!runtime) throw new Error(MISSING_CODEX_RUNTIME);
   return runtime;
 }
 

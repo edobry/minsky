@@ -17,6 +17,7 @@
  * (../../auth.ts cookie bootstrap), exactly like every other mutation the
  * SPA makes (e.g. widgets/Credentials.tsx).
  */
+import { createContext, useContext } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 
@@ -63,11 +64,15 @@ function isStartDrivenSessionResponse(
   return typeof v["sessionId"] === "string" && typeof v["cwd"] === "string";
 }
 
+type DriveRequest = (url: string, init: RequestInit) => Promise<Response>;
+export const DriveRequestContext = createContext<DriveRequest>((url, init) => fetch(url, init));
+
 async function postDrivenSession(
-  input: StartDrivenSessionInput
+  input: StartDrivenSessionInput,
+  request: DriveRequest
 ): Promise<StartDrivenSessionResponse> {
   const { composePrefill: _composePrefill, ...requestBody } = input;
-  const res = await fetch("/api/driven-session", {
+  const res = await request("/api/driven-session", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(requestBody),
@@ -84,11 +89,12 @@ async function postDrivenSession(
 }
 
 export function useStartDrivenSession() {
+  const request = useContext(DriveRequestContext);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   return useMutation<StartDrivenSessionResponse, Error, StartDrivenSessionInput>({
-    mutationFn: postDrivenSession,
+    mutationFn: (input) => postDrivenSession(input, request),
     onSuccess: (session, input) => {
       void queryClient.invalidateQueries({ queryKey: ["agents"] });
       const composeQuery = input.composePrefill

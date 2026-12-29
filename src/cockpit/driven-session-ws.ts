@@ -37,6 +37,11 @@
  * @see ./driven-session-host.ts — the registry + spawn/parse/input logic this attaches to
  * @see ./auth.ts — mt#2538 auth primitives consumed here
  */
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { HARNESS_KIND_CODEX } from "@minsky/domain/storage/schemas/driven-session-defaults";
+import { DEFAULT_DEADLINE_MS, nodeLocalFs } from "@minsky/domain/capacity/live";
+import { findCodexRollout } from "@minsky/domain/capacity/local-sources";
 import type { IncomingMessage, Server } from "http";
 import type { Duplex } from "stream";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -65,6 +70,8 @@ export interface AttachDrivenSessionWebSocketOptions {
   trustedHttpsOrigins?: ReadonlySet<string>;
   /** Override the registry (tests use a hermetic instance; production uses the shared singleton). */
   registry?: DrivenSessionRegistry;
+  /** Isolate fixture rollouts from the service account's Codex home. */
+  codexSessionsRoot?: string;
   /** Override the restart-recovery orchestration (tests avoid a real Postgres round-trip). */
   orchestrateResume?: typeof orchestrateDrivenSessionResume;
 }
@@ -138,7 +145,7 @@ export function attachDrivenSessionWebSocket(
           return;
         }
         wss.handleUpgrade(req, socket, head, (ws) => {
-          wireDrivenSessionSocket(ws, resolution.record);
+          wireDrivenSessionSocket(ws, resolution.record, opts.codexSessionsRoot);
         });
       }
     );
@@ -253,11 +260,30 @@ function rawDataToString(data: unknown): string {
  * failure is logged — "this conversation has no transcript" and "we could not
  * find it" render identically, so they must be distinguishable in the log.
  */
-async function sendReplayHistory(ws: WebSocket, conversationId: string): Promise<void> {
+async function sendReplayHistory(
+  ws: WebSocket,
+  record: DrivenSessionRecord,
+  codexSessionsRoot?: string
+): Promise<void> {
+  const { harnessSessionId: conversationId, harnessKind } = record;
+  if (!conversationId) return;
   try {
-    const { locateConversationTranscript } = await import("./driven-session-launch");
-    const located = await locateConversationTranscript(conversationId);
-    if (!located) {
+    let path: string | undefined;
+    if (harnessKind === HARNESS_KIND_CODEX) {
+      if (!(await record.transport.readyForReplay?.(record.proc))) return;
+      const root =
+        codexSessionsRoot ?? join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "sessions");
+      path = await findCodexRollout(
+        root,
+        conversationId,
+        nodeLocalFs,
+        AbortSignal.timeout(DEFAULT_DEADLINE_MS)
+      );
+    } else {
+      const { locateConversationTranscript } = await import("./driven-session-launch");
+      path = (await locateConversationTranscript(conversationId))?.jsonlPath;
+    }
+    if (!path) {
       log.info(
         `[driven-session] replay: no on-disk transcript found for ${conversationId}; opening without history`
       );
@@ -265,7 +291,7 @@ async function sendReplayHistory(ws: WebSocket, conversationId: string): Promise
     }
 
     const { buildDrivenReplayBlocks } = await import("./driven-session-replay");
-    const blocks = await buildDrivenReplayBlocks(located.jsonlPath, conversationId);
+    const blocks = await buildDrivenReplayBlocks(path, conversationId, { harnessKind });
     if (blocks.length === 0) return;
 
     // The socket can close during the read (an operator navigating away from a
@@ -294,7 +320,11 @@ async function sendReplayHistory(ws: WebSocket, conversationId: string): Promise
  *     posture on the outbound side).
  *   - `{"type": "stop"}` — graceful stop (closes stdin / SIGTERM fallback).
  */
-function wireDrivenSessionSocket(ws: WebSocket, record: DrivenSessionRecord): void {
+function wireDrivenSessionSocket(
+  ws: WebSocket,
+  record: DrivenSessionRecord,
+  codexSessionsRoot?: string
+): void {
   // mt#3453 — on-disk history, for the two cases where the in-process event log
   // cannot supply it: an ATTACHED conversation Minsky never spawned (mt#3095),
   // and a record rehydrated after a daemon restart (mt#3038). Both open with an
@@ -318,7 +348,7 @@ function wireDrivenSessionSocket(ws: WebSocket, record: DrivenSessionRecord): vo
   // into a separate slot rather than appending it, so ordering does not corrupt
   // the block list. See `foldDrivenSessionEvent`'s `minsky_history` case.
   if (record.needsHistoryReplay && record.harnessSessionId) {
-    void sendReplayHistory(ws, record.harnessSessionId);
+    void sendReplayHistory(ws, record, codexSessionsRoot);
   }
 
   for (const event of record.eventLog) {

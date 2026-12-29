@@ -271,3 +271,37 @@ describe("locateConversationTranscript equivalence (mt#3453)", () => {
     expect(outcome).toEqual({ outcome: "no-transcript" });
   });
 });
+
+test("Codex replay projects only matching public conversation records", async () => {
+  const timestamp = "2026-08-01T01:00:00Z";
+  const header = { type: "session_meta", timestamp, payload: { id: CONVERSATION, source: "cli" } };
+  const item = (role: string, text: string) => ({
+    timestamp,
+    type: "response_item",
+    payload: {
+      type: "message",
+      phase: "final_answer",
+      role,
+      content: [{ type: role === "assistant" ? "output_text" : "input_text", text }],
+    },
+  });
+  const tailer = fakeTailer([
+    header,
+    item("user", "A question"),
+    item("assistant", "A response"),
+    item("developer", "Hidden instruction"),
+    { type: "response_item", payload: { type: "reasoning", text: "Private reasoning" } },
+  ]);
+  const blocks = await buildDrivenReplayBlocks(PATH, CONVERSATION, {
+    harnessKind: "codex",
+    tailer,
+  });
+  expect(blocks).toHaveLength(2);
+  expect(JSON.stringify(blocks)).toContain("A question");
+  expect(JSON.stringify(blocks)).toContain("A response");
+  expect(JSON.stringify(blocks)).not.toContain("Hidden instruction");
+  expect(JSON.stringify(blocks)).not.toContain("Private reasoning");
+  expect(
+    await buildDrivenReplayBlocks(PATH, "different", { harnessKind: "codex", tailer })
+  ).toEqual([]);
+});
