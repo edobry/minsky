@@ -516,9 +516,9 @@ measured options. It does not switch jobs. Switching can change the pace, and
 two subscriptions can be in use at once. Adding their percentages or their
 estimated hours would overstate what is available.
 
-**Capacity left** compares Claude, Codex, Gemini on Antigravity and Other
-models on Antigravity in that order. Each pair of bars uses the same 0–100%
-scale. A full bar means the entire allowance for that window remains.
+**Capacity left** compares Claude, Codex, Gemini on Antigravity, Other
+models on Antigravity and Grok Build in that order. All bars use the same
+0–100% scale. A full bar means the entire allowance for that window remains.
 Week and 5h are separate limits. Either can stop work. The two model groups
 on Antigravity also have separate limits.
 
@@ -594,6 +594,25 @@ Other models includes Claude on Antigravity. If a request fails, the page says
 Antigravity needs both renewal times for an allowance to count. A full balance
 can still appear when its renewal time is unknown. A passed renewal needs a
 newer reading.
+
+Grok Build shows one weekly allowance. On the X subscription, Grok Bot,
+the editor, the terminal client and the Grok apps [share this pool](https://docs.grok.com/build/agents-window/models-and-pricing).
+Expand **Limits, renewals and last readings** to see the plan, the signed-in
+Grok CLI source and the observation time. A renewal marks when to check
+again. The row needs a new reading to show a refill.
+
+The private page runs `grok usage --json` on the host when you open
+Conductor. This can contact Grok without starting a model turn. After a
+successful read, the visible tab checks again every 90 seconds. A failed
+read stops the timer. Returning to the tab or reconnecting checks again.
+For a missing reading, check that the unified 2.x CLI is installed and
+signed in with `grok login` on the host.
+
+**Not counted** beside a positive Grok balance can mean the CLI did not
+confirm that pay-as-you-go is disabled. Check [additional usage credits](https://docs.grok.com/build/agents-window/help/account-and-billing/overages)
+before assigning work. Zero spending so far does not establish a spending
+cap. The balance alone cannot authorize a worker or predict how long it
+can run.
 
 When a global **Codex reset** is announced, the notice distinguishes the public
 deadline from a refill observed on this account.
@@ -789,13 +808,20 @@ and how old it is. Ask it instead of guessing from file names.
 minsky observability capacity plans
 minsky observability capacity plans reviewer
 minsky observability capacity plans antigravity
+minsky observability capacity plans grok
 MINSKY_ANTIGRAVITY_PLAN=pro minsky observability capacity plans
 ```
 
-The optional program is `claude`, `codex`, `reviewer`, `benchmarks`, `embeddings`, `summaries`
-or `antigravity`. The command line prints text. MCP returns the same answer as rows.
+The optional program is `claude`, `codex`, `reviewer`, `benchmarks`, `embeddings`, `summaries`,
+`antigravity` or `grok`. The command line prints text. MCP returns the same answer as rows.
 The `capacity_plans` tool checks the same host read permission as `capacity_assess` before
 opening files or starting a child process.
+
+Selecting `grok` reads the same weekly allowance as private Conductor.
+The unfiltered command does not start Grok. A successful check returns the
+plan, fraction remaining and renewal, with `basis` set to `own-sign-in`.
+A zero balance is `exhausted`. An expired, missing or invalid reading is
+`unknown`. Only an explicit disabled payment mode sets `includedOnly` to true.
 
 Selecting `antigravity` runs `agy usage --json` with agy's own sign-in. This can contact Google.
 The response reports limits but leaves the plan name unknown. To record Google AI Pro for the
