@@ -14,6 +14,7 @@ import { describe, it, expect, afterEach, mock } from "bun:test";
 import { supabaseProvider } from "./providers/supabase";
 import { githubProvider } from "./providers/github";
 import { anthropicProvider } from "./providers/anthropic";
+import { tailscaleProvider } from "./providers/tailscale";
 import { getCredentialProvider } from "./providers";
 import { createModelListProvider } from "./providers/model-list-provider";
 import { openaiSpec } from "./providers/openai";
@@ -235,5 +236,53 @@ describe("anthropicProvider", () => {
     const headers = captured.headers ?? {};
     expect(headers["x-api-key"]).toBe("sk-ant-x");
     expect(headers["anthropic-version"]).toBeDefined();
+  });
+});
+
+describe("tailscaleProvider", () => {
+  const SECRET = "tskey-client-kMadeUpCNTRL-InventedForThisTestOnly";
+  let stub: { restore: () => void } | null = null;
+  afterEach(() => {
+    stub?.restore();
+    stub = null;
+  });
+
+  it("is registered for tailscale.oauthClientSecret", () => {
+    expect(getCredentialProvider("tailscale")).toBe(tailscaleProvider);
+    expect(tailscaleProvider.configPath).toBe("tailscale.oauthClientSecret");
+  });
+
+  it("accepts a client secret that gives an access token, and shows neither", async () => {
+    const urls: string[] = [];
+    stub = installFetchStub((url) => {
+      urls.push(url);
+      return jsonResponse({ access_token: "tskey-api-made-up", scope: "auth_keys" });
+    });
+
+    const result = await tailscaleProvider.validate(SECRET);
+
+    expect(result.ok).toBe(true);
+    expect(result.scopeGap).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain("tskey");
+    // The secret travels in the body: an address ends up in logs along the way.
+    expect(urls).toEqual(["https://api.tailscale.com/api/v2/oauth/token"]);
+  });
+
+  it("reports a client without the auth_keys scope", async () => {
+    stub = installFetchStub(() => jsonResponse({ access_token: "made-up", scope: "devices:read" }));
+
+    expect(await tailscaleProvider.test(SECRET)).toMatchObject({ ok: true, scopeGap: true });
+  });
+
+  it("refuses an invalid secret and a reply without a token", async () => {
+    stub = installFetchStub(() => statusResponse(401));
+    expect(await tailscaleProvider.validate(SECRET)).toMatchObject({
+      ok: false,
+      unauthorized: true,
+    });
+    stub.restore();
+
+    stub = installFetchStub(() => jsonResponse({}));
+    expect((await tailscaleProvider.validate(SECRET)).ok).toBe(false);
   });
 });
