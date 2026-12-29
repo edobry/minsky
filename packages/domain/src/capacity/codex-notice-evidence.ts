@@ -3,6 +3,7 @@ import {
   continuesCodexPage,
   parseCodexPage,
   type CodexChange,
+  type CodexObservation,
   type CodexObservations,
   type CodexPage,
 } from "./codex-observation";
@@ -72,6 +73,14 @@ function unavailable(reason: Reason): Evidence {
   return { state: "unavailable", reason, changes: [] };
 }
 
+function observationIssue(row: CodexObservation, owner: string): Reason | null {
+  // Both a loss and a verified change have no binding. Preserve the distinction after recovery.
+  if (row.kind === "unavailable" && row.binding === null && row.reason === "account")
+    return "account";
+  if (row.binding !== owner) return "changed";
+  return row.kind === "unavailable" ? row.reason : null;
+}
+
 async function readPage(read: Inputs["read"], index?: number) {
   const value = await read(index);
   return value === null ? null : parseCodexPage(value);
@@ -117,21 +126,23 @@ export async function readCodexNoticeEvidence(input: Inputs): Promise<Evidence> 
     if ((await input.owner()) !== owner) return unavailable("changed");
     const last = head.records.at(-1);
     if (!last) return unavailable("missing");
-    if (last.kind === "unavailable" && last.binding === null && last.reason === "account")
-      return unavailable("account");
-    if (last.binding !== owner) return unavailable("changed");
-    if (last.kind === "unavailable") return unavailable(last.reason);
+    const reason = observationIssue(last, owner);
+    if (reason) return unavailable(reason);
     const now = input.now();
     if (!Number.isSafeInteger(now) || now < last.checkedAt) return unavailable("clock");
     if (after) {
       for (const row of history.records.slice(after.offset - 1)) {
-        if (row.binding !== owner) return unavailable("changed");
-        if (row.kind === "unavailable" && row.reason !== "client") return unavailable(row.reason);
+        const issue = observationIssue(row, owner);
+        if (issue && issue !== "client") return unavailable(issue);
       }
     }
     const view = codexObservationView(history, owner, now);
     if (!view.current) return unavailable("stale");
-    const position = { page: head.index, offset: head.records.length, observedAt: last.observedAt };
+    const position = {
+      page: head.index,
+      offset: head.records.length,
+      observedAt: view.current.observedAt,
+    };
     if (!after) return { state: "baseline", position, changes: [] };
     const changes = view.changes
       .filter((change) => change.to > after.observedAt)

@@ -331,6 +331,22 @@ describe("Codex notice evidence", () => {
     }
   });
 
+  test("keeps the original sign-in gap when the same owner returns", async () => {
+    for (const reason of ["account", "changed"] as const) {
+      for (const rotate of [false, true]) {
+        const h = history();
+        const after = await h.baseline();
+        const gap = start + minute;
+        await h.append({ kind: "unavailable", reason, checkedAt: gap, binding: null });
+        expect(await h.read(gap, after)).toEqual(denied(reason));
+        if (rotate) await h.seal();
+        const recovered = gap + minute;
+        await h.append(sample(recovered, later));
+        expect(await h.read(recovered, after)).toEqual(denied(reason));
+      }
+    }
+  });
+
   test("rejects an impossible comparison carried into the very first page", async () => {
     const h = history();
     await h.baseline();
