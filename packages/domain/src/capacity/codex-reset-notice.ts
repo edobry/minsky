@@ -3,6 +3,7 @@
  * post are one source. Even a public execution report says nothing about a local allowance.
  */
 import { z } from "zod";
+import { civil, nextResetDay, projectResetDay, resetDaySchema } from "./reset-day";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -78,6 +79,8 @@ export const resetNoticeStateSchema = z.strictObject({
   cursor: epoch.nullable(),
   notice: notice.nullable(),
   archive: z.array(archived).max(HISTORY_LIMIT),
+  resetDay: resetDaySchema.optional(),
+  resetDayDisputed: z.literal(true).optional(),
 });
 
 export type ResetNoticeState = z.infer<typeof resetNoticeStateSchema>;
@@ -118,26 +121,6 @@ function validPost(item: Post | null, generated: number) {
     item.source.type === "observed" ||
     (id.safeParse(item.id).success && validSource({ id: item.id, sourceUrl: item.source.url }))
   );
-}
-
-const pacific = new Intl.DateTimeFormat("en-US", {
-  timeZone: "America/Los_Angeles",
-  year: "numeric",
-  month: "numeric",
-  day: "numeric",
-  hour: "numeric",
-  minute: "numeric",
-  hourCycle: "h23",
-});
-
-/** Calendar fields encoded on the UTC scale solely for local date arithmetic. */
-function civil(ms: number) {
-  const parts = pacific.formatToParts(ms);
-  const part = (name: string) => Number(parts.find(({ type }) => type === name)?.value);
-  return {
-    day: Date.UTC(part("year"), part("month") - 1, part("day")),
-    minute: part("hour") * 60 + part("minute"),
-  };
 }
 
 const clauses = (text: string) => text.trim().split(/[.!](?:\s+|$)/);
@@ -396,6 +379,7 @@ export function updateResetNotice(
     ...(previous?.beaconCursor !== undefined ? { beaconCursor: previous.beaconCursor } : {}),
     notice: previous?.notice ?? null,
     archive: previous?.archive ?? [],
+    ...(previous?.resetDay && { resetDay: previous.resetDay }),
   };
   if (input.kind === "error") return failed(state, input);
   const parsed = envelope.safeParse(input.payload);
@@ -425,7 +409,19 @@ export function updateResetNotice(
     const observed = pending?.source.type === "observed" || latest?.source.type === "observed";
     uncertain(state, observed ? "observed" : data.active_watch ? "hint" : "no-schedule");
   }
-  if (!previous || generated !== previous.cursor) return state;
+  const day = nextResetDay(
+    previous?.resetDay,
+    pending,
+    latest,
+    state.archive,
+    now,
+    state.notice?.status === "scheduled" ? state.notice.id : undefined
+  );
+  if (!previous || generated !== previous.cursor) {
+    if (day === "conflict") state.resetDayDisputed = true;
+    else if (day) state.resetDay = day;
+    return state;
+  }
 
   // Only a newer generation can add evidence. The reducer reuses unchanged references,
   // so a different notice or archive at the same cursor means conflicting reports.
@@ -436,8 +432,41 @@ export function updateResetNotice(
   };
   delete replay.corroboration;
   delete replay.corroboratedUntil;
-  if (state.notice !== previous.notice || state.archive !== previous.archive) {
+  if (
+    state.notice !== previous.notice ||
+    state.archive !== previous.archive ||
+    day !== previous.resetDay
+  ) {
+    // A later forecast can overwrite reason while adjudicating another post.
+    if (day !== previous.resetDay) replay.resetDayDisputed = true;
     uncertain(replay, state.reason === "elapsed" ? "elapsed" : "conflict");
   }
   return replay;
+}
+
+/** A stale source cannot renew a day, and an unrelated timed dispute cannot hide it. */
+export function currentResetDay(state: ResetNoticeState | null, now: number) {
+  if (
+    !state?.resetDay ||
+    state.cursor === null ||
+    !Number.isSafeInteger(now) ||
+    now < state.checkedAt ||
+    state.cursor > state.checkedAt ||
+    state.resetDay.announcedAt > state.cursor ||
+    state.resetDay.changedAt > state.checkedAt ||
+    state.failures !== 0 ||
+    state.health === "error" ||
+    state.health === "stale" ||
+    state.resetDayDisputed ||
+    now - state.cursor >= RESET_NOTICE_FRESH_MS
+  )
+    return;
+  const day = state.resetDay;
+  const linked = state.archive.some(
+    (row) =>
+      row.id === day.id &&
+      row.announcedAt === day.announcedAt &&
+      row.firstSeenAt === day.firstSeenAt
+  );
+  if (linked) return projectResetDay(day, now);
 }

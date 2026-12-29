@@ -4,6 +4,7 @@
  * account id and every reading are made up.
  */
 import { describe, expect, test } from "bun:test";
+import { updateResetNotice } from "@minsky/domain/capacity/codex-reset-notice";
 import { bothClients, setup } from "./capacity-recommend-fixtures";
 import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
 import type { CapacitySnapshot } from "@minsky/domain/capacity/collector";
@@ -187,6 +188,85 @@ describe("the supervisor's read-only Codex announcement", () => {
   };
   const context = { interface: "cli" as const };
   const input = { demand: DEMAND };
+  function dateOnly() {
+    const when = NOW - HOUR;
+    const id = "17";
+    return updateResetNotice(
+      null,
+      {
+        kind: "ok",
+        payload: {
+          meta: { api_version: "v1", generated_at: new Date(NOW - 1).toISOString() },
+          data: {
+            latest_reset: null,
+            scheduled_reset: {
+              id,
+              reset_type: "regular",
+              status: "scheduled",
+              scheduled_for: null,
+              announced_at: new Date(when).toISOString(),
+              text: "@reader We will reset again tomorrow",
+              source: {
+                type: "x_post",
+                author: "thsottiaux",
+                url: "https://x.com/thsottiaux/status/17",
+              },
+            },
+          },
+        },
+      },
+      NOW
+    );
+  }
+  test("a day-only public advisory survives missing private advice without changing the plan", async () => {
+    const id = "17";
+    const when = NOW - HOUR;
+    const state = dateOnly();
+    const base = await setup(bothClients()).command.execute(input, context);
+    const { command } = setup({
+      ...bothClients(),
+      resetAdvice: async () => undefined,
+      resetNotice: async () => state,
+    });
+    const answer = await command.execute(input, context);
+    expect(answer).toEqual({
+      ...(base as object),
+      resetDay: expect.objectContaining({
+        id,
+        date: "2026-12-22",
+        deadline: null,
+        status: "announced",
+        announcedAt: when,
+      }),
+    });
+    expect(JSON.stringify(answer)).not.toContain("@reader");
+    const broken = setup({
+      ...bothClients(),
+      resetNotice: async () => {
+        throw new Error("private location");
+      },
+    });
+    expect(await broken.command.execute(input, context)).toEqual(base);
+  });
+  test("the public day can expire while checking the private decision", async () => {
+    let clock = NOW;
+    let reads = 0;
+    const { command } = setup({
+      ...bothClients(),
+      now: () => clock,
+      resetNotice: async () => {
+        reads++;
+        return dateOnly();
+      },
+      resetAdvice: async () => {
+        clock += 5 * 60_000;
+        return undefined;
+      },
+    });
+    expect(await command.execute(input, context)).not.toHaveProperty("resetDay");
+    expect(clock).toBeGreaterThan(NOW);
+    expect(reads).toBe(1);
+  });
   test("adds the signed-in account's current decision without changing the ordinary recommendation", async () => {
     const base = await setup(bothClients()).command.execute(input, context);
     let calls = 0;

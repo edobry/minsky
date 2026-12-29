@@ -18,12 +18,32 @@ connection, provider credentials or model calls. It cannot use a saved credit or
 a plan. It sends a fixed anonymous GET to each tracker. As with any web request the
 tracker receives the host's network address. It receives no account or usage fields.
 
+## When the author gives a day without an hour
+
+The local `capacity.recommend` result and the public preview can include `resetDay` even
+when there is no usable timed offer. Check its source link and publication time. Conductor
+interprets “today” and “tomorrow” on the Pacific calendar at publication. A Monday evening
+reply in California can already have a Tuesday UTC timestamp. In that case “tomorrow”
+means Tuesday in California.
+
+The day has no deadline. A time from an earlier announcement or the end of a day on
+[Codex Resets](https://codex-resets.com/) can inform a separate planning estimate. It
+cannot tell you when a particular allowance will refill. A public day never increases the
+balance, grants work or confirms that a reset has happened. An older timed announcement
+can remain in the record while the service reports the newer day.
+
+Use the event ID to recognize repeats. The first local observation can precede recognition
+of the day if a previous reader kept the post as a hint. A withdrawal means the feed
+stopped listing that commitment. Supersession means a timed revision replaced it.
+A missing or stale public read cannot establish either. Check delivery and the
+coordinator’s response separately.
+
 ## How Conductor checks sources
 
 - [Codex Resets](https://codex-resets.com/llms.txt) documents the
   [v1 public API](https://codex-resets.com/api/openapi.json). The status response
   includes the source post, generation time and separate fields for the latest reset
-  and the next schedule. Conductor ignores the watch prediction. It accepts only a
+  and the next schedule. Conductor ignores the watch prediction. For a timed offer it requires a
   regular reset with an attributed post, a narrow Pacific time expression and a
   matching scheduled instant. It resolves tomorrow relative to publication in Los Angeles.
   Missing, contradictory and ambiguous local times remain unresolved.
@@ -54,8 +74,9 @@ Replaying a cached primary reading cannot renew agreement.
 Ops checks the due time each minute. Most reads are five minutes apart. While both
 trackers agree on a future announcement, the service aims to refresh one minute and
 fifteen seconds before the earliest expiry. That allows a scheduling tick and the full
-child budget. It never extends the evidence or requests a new copy more than once per
-minute. Network requests run together with an eight-second
+child budget. A day without an hour uses the same lead time before the primary
+reading expires, independently of the forecast. The check never extends the evidence
+or requests a new copy more than once per minute. Network requests run together with an eight-second
 budget each, a 64 KiB response limit and no redirects. The child has fifteen seconds.
 A failed request increases the wait up to an hour. One overdue check suffices after sleep.
 

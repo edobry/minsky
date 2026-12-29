@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
+import {
+  currentResetDay,
+  resetNoticeStateSchema,
+  type ResetNoticeState,
+} from "@minsky/domain/capacity/codex-reset-notice";
 import type { ResetTransportResult } from "./codex-reset-io";
 import { runResetCheck, type ResetCheckIo } from "./check-codex-reset";
 
@@ -88,6 +92,68 @@ function example() {
 }
 
 describe("public reset check", () => {
+  test("a newer day stays visible through a timed dispute and a restart before expiry", async () => {
+    const { io, advance, writes } = example();
+    // The installed record already had a dispute when the new reply was first seen.
+    const older = await runResetCheck({
+      ...io,
+      beacon: async (at) => ({
+        kind: "ok",
+        payload: { ...forecast(at), publicationState: "unknown" },
+      }),
+    });
+    expect(older.state.reason).toBe("tracker-dispute");
+    const seen = Date.parse("2026-12-29T01:02:26.223Z");
+    const id = "2137714741552595054";
+    const tick = 60_000;
+    const reader: ResetCheckIo = {
+      ...io,
+      read: async () => resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(writes.at(-1)))),
+      fetch: async (at) => ({
+        kind: "ok",
+        payload: {
+          meta: { api_version: "v1", generated_at: new Date(at - 1_000).toISOString() },
+          data: {
+            scheduled_reset: {
+              id,
+              status: "scheduled",
+              reset_type: "regular",
+              announced_at: "2026-12-29T00:58:05.000Z",
+              scheduled_for: "2026-12-30T08:00:00Z",
+              text: "@reader We will reset again tomorrow",
+              source: {
+                type: "x_post",
+                author: "thsottiaux",
+                url: `https://x.com/thsottiaux/status/${id}`,
+              },
+            },
+            latest_reset: null,
+          },
+        },
+      }),
+      beacon: async (at) => ({
+        kind: "ok",
+        payload: { ...forecast(at), publicationState: "unknown" },
+      }),
+    };
+    advance(seen);
+    const first = await runResetCheck(reader);
+    if (!older.state.notice) throw new Error("Expected the earlier timed post");
+    expect(first.state.notice?.id).toBe(older.state.notice.id);
+    expect(first.state.reason).toBe("tracker-dispute");
+    const day = currentResetDay(first.state, seen);
+    if (!day) throw new Error("Expected a visible day despite the older dispute");
+    expect(day).toMatchObject({ id, date: "2026-12-29", deadline: null });
+    expect(JSON.stringify(writes)).not.toContain("@reader");
+    advance(seen + 3 * tick);
+    expect((await runResetCheck(reader)).checked).toBe(false);
+    advance(seen + 4 * tick);
+    const next = await runResetCheck(reader);
+    expect(next.checked).toBe(true);
+    expect(currentResetDay(next.state, seen + 5 * tick)).toEqual(day);
+    expect(writes).toHaveLength(3);
+  });
+
   test("a restart preserves the due time and a missed check catches up once", async () => {
     const { io, calls, writes, advance } = example();
     const first = await runResetCheck(io);

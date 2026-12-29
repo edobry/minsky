@@ -3,6 +3,7 @@
 import { z } from "zod";
 import {
   RESET_NOTICE_FRESH_MS,
+  currentResetDay,
   retryResetRead,
   updateResetNotice,
   type ResetNoticeState,
@@ -179,6 +180,11 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
     ...reading,
     ...(beacon ? crossCheck(reading, beacon, previous) : { corroboration: "unavailable" as const }),
   };
+  // A dated reply depends on primary freshness alone. Leave room for a
+  // complete Ops tick, including while an unrelated timed post is disputed.
+  if (state.cursor !== null && currentResetDay(state, received)?.status === "announced") {
+    state.nextCheckAt = refreshBefore(state, state.cursor + RESET_NOTICE_FRESH_MS);
+  }
   if (beacon?.kind === "error") {
     const failures = backoff?.failures ?? 0;
     state.beaconBackoff = {
@@ -221,6 +227,7 @@ async function main() {
         reason: state.reason,
         status: state.notice?.status ?? null,
         deadline: state.notice?.deadline ?? null,
+        resetDay: currentResetDay(state, Date.now()),
       })
     );
   }
