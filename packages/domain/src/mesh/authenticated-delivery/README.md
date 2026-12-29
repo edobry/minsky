@@ -19,7 +19,8 @@ additional access. A new owner needs a new decision about an old message.
    every worker process and its readable files, environment, tools and inherited handles.
    A missing table or key must prevent delivery. Never create either on demand.
 3. Own grant issuance and ownership transitions in that same protected controller.
-   `Authority.current(requestId)` must synchronously supply the authoritative policy,
+   Set `Authority.policies` to one `DeliveryPolicies` instance shared by all callers for this
+   authority. Give it a map of request ids to independently verified policies,
    including the complete register, independent positive tenure counters keyed by area,
    and at most one grant per operation for this request. Persist counters across restarts
    and advance them atomically on every transfer. Reacquisition can repeat both holder
@@ -33,6 +34,13 @@ additional access. A new owner needs a new decision about an old message.
    A policy change advances the revision and invalidates the old binding. A cached
    register in a worker-writable directory cannot meet this contract. Never derive
    a grant from the message or its receipt.
+   Call `await policies.replace(next)` with the whole new map, even for a single revocation.
+   Check that the call returns true. A concurrent replacement can supersede it. This method
+   invalidates in-flight grants immediately and waits for evidence writes before admitting the
+   next owners. The writer checks again after loading and sealing the row. It aborts a stale
+   update inside the transaction, including after a row lock wait. The last in-transaction
+   check orders the write against expiry. A change during final commit waits for the result.
+   Do not mutate a second copy of the register and rely on polling to invalidate a grant.
 4. Set `maxOriginalBytes` from the recipient's permitted UTF-8 body budget, accounting for
    the extra JSON envelope on the wire. Pass the current clock and both ports to
    `installDelivery`. Its return value closes admission and unregisters both handlers.
@@ -43,8 +51,12 @@ additional access. A new owner needs a new decision about an old message.
 
 The sender tool accepts just a request id. The controller has already chosen a unique
 request and attempt, project, sender and recipient tenures, scope, expiry, revision and
-exact content. The send and reconciliation grants also name the caller's active turn.
-Only the recipient can use the independent read grant. Permissions to manage work,
+exact content. Each grant names the intended callback in `callback: {turnId, callId}`.
+Bind both ids from independent host evidence before permitting that call. Never approve
+an id by copying it out of the request under examination. When a reference precedes a
+read turn, the host can provide the recipient's independent read right with `callback: null`.
+That right permits a compact notice but cannot return any text. Replace it with a grant
+bound to the intended read when the recipient has a verified turn and call. Permissions to manage work,
 release a hold, claim an answer or approve a change remain separate.
 
 Reservation commits before transmission. A competing insert cannot send. An accepted
@@ -87,8 +99,27 @@ The probe creates one disposable database, verifies its server marker, and opens
 connections. It races reservations and evidence updates, checks project isolation, closes both
 connections, and reads the original with a fresh connection and the same in-memory key. It then
 changes only the recipient's tenure and checks that the same read grant fails. The result is JSON.
-The probe uses synthetic rows and a replayed callback. It tests neither the deployed schema nor
+The probe holds a real row lock on the second connection, waits until it blocks the writer
+and withdraws permission before releasing the lock. It checks rollback of both provisional
+acceptance and final insertion. The probe uses synthetic rows and a replayed callback. It tests neither the deployed schema nor
 the isolation of a running Desktop client.
+
+## Verify the protected App Server calls
+
+Preview with `bun scripts/verify-authenticated-delivery.ts --app-server`. With the same
+Docker prerequisites, use `bun scripts/verify-authenticated-delivery.ts --app-server --execute`.
+This requires the bundled macOS Codex CLI 0.180.0-alpha.5.1 in the ChatGPT app. The fixture
+checks its version before starting each server. It creates new homes and a scripted loopback
+provider. The model name is a fixture label. No account, deployed database, existing Desktop
+conversation or real model is needed.
+
+Each case pauses a receiving turn, admits a message through an independently approved sender
+callback and checks the exact turn and item. It tests read, withdrawal, compaction, closing
+both servers, reopening the same two conversations and exact recovery with a fresh grant and
+connection. The cases cover a short counter with v2 compaction and a full hold with local
+compaction. Verify the two reported state sequences. The database key stays in memory. These
+checks do not demonstrate key recovery after process loss or protection from other local
+clients of the disposable database.
 
 ## Limits and rollback
 

@@ -43,17 +43,22 @@ export function deliveryInput(original: Original) {
   };
 }
 
-// Reject incomplete history as a whole. A deferred item could hide a second insertion.
-const itemShape = z.looseObject({
-  id: label,
-  type: label,
+// An incomplete response can conceal a duplicate, even if another item matches exactly.
+// Accept omitted flags or literal false. Never discard a positive or malformed marker.
+const completeness = {
+  truncated: z.literal(false).optional(),
+  outputTruncated: z.literal(false).optional(),
   outputDeferred: z.literal(false).optional(),
-});
+};
+const itemShape = z.looseObject({ ...completeness, id: label, type: label });
 const historyShape = z.object({
+  ...completeness,
   thread: z.object({
+    ...completeness,
     id: label,
     turns: z.array(
       z.object({
+        ...completeness,
         id: label,
         status: label,
         itemsView: z.literal("full"),
@@ -111,9 +116,8 @@ export function identifyReceipt(
 }
 
 const itemResult = z.object({
-  data: z.tuple([
-    z.object({ turnId: label, outputDeferred: z.literal(false).optional(), item: itemShape }),
-  ]),
+  ...completeness,
+  data: z.tuple([z.object({ ...completeness, turnId: label, item: itemShape })]),
 });
 
 /** Cross-check with thread/items/read on the same protected receiver connection. */

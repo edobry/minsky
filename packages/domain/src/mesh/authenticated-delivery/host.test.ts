@@ -7,6 +7,7 @@ import {
   SEND_TOOL,
   RECONCILE_TOOL,
 } from "./host";
+import { DeliveryPolicies } from "./authority";
 import { deliveryInput, READ_TOOL } from "./receipts";
 import {
   ATTEMPT,
@@ -33,9 +34,10 @@ const CONFIRM = "thread/items/read";
 const INSERTED = { state: "inserted" };
 const PENDING = { state: "pending" };
 const DENIAL = { state: "unavailable" };
-const FIRST = { action: "send", turnId: TURN, original };
-const LOOKUP = { action: "read", binding };
-const VERIFY = { action: "reconcile", binding, turnId: TURN };
+const callback = (callId = CALL) => ({ turnId: TURN, callId });
+const FIRST = { action: "send", callback: callback(), original };
+const LOOKUP = { action: "read", callback: callback(), binding };
+const VERIFY = { action: "reconcile", binding, callback: callback("check-1") };
 
 function packet(tool: string, threadId: string, callId = CALL) {
   return {
@@ -71,6 +73,9 @@ function channel(threadId: string, rpc: AppServer["call"]) {
   };
   return {
     port,
+    activate(turnId: string) {
+      active = turnId;
+    },
     end: () => {
       active = undefined;
     },
@@ -109,11 +114,13 @@ function setup() {
       tenures: { rules: 1, "tests-ci": 7 },
       grants: [FIRST, LOOKUP, VERIFY] as unknown[],
     },
-    onRead: (): void => undefined,
+    onRead: (): void | Promise<void> => undefined,
     onStart: (): void => undefined,
     history: { thread: { id: TO, turns: [turn] } } as unknown,
     item: { data: [{ turnId: TURN, item }] } as unknown,
   };
+  const policies = new DeliveryPolicies(new Map([[REQUEST, state.view]]));
+  const publish = () => policies.replace(new Map([[REQUEST, state.view]]));
   const archive: Archive = {
     async reserve(input) {
       if (state.failWrite) throw new Error("private database error");
@@ -123,14 +130,16 @@ function setup() {
       return true;
     },
     async read() {
-      state.onRead();
+      await state.onRead();
       return state.record;
     },
-    async advance(before, evidence) {
-      if (before !== state.record || state.failWrite) return false;
-      state.record = { ...before, evidence };
-      state.writes++;
-      return true;
+    async advance(before, evidence, guard) {
+      return guard.commit(async (fresh) => {
+        if (!fresh() || before !== state.record || state.failWrite) return false;
+        state.record = { ...before, evidence };
+        state.writes++;
+        return true;
+      });
     },
   };
   const source = channel(FROM, async () => {
@@ -161,7 +170,7 @@ function setup() {
         sender: FROM,
         recipient: TO,
         maxOriginalBytes: 4096,
-        current: () => state.view,
+        policies,
       },
       sender: source.port,
       recipient: destination.port,
@@ -169,15 +178,46 @@ function setup() {
       archive,
     });
   const close = attach(GENERATION);
-  return { source, destination, state, close, attach };
+  return { source, destination, state, close, attach, publish };
 }
 
 describe("host-controlled calls", () => {
+  // A turn can contain several callbacks. Only the independently authorized one may run.
+  test("refuses a different callback for each operation, including a later read turn", async () => {
+    const { state, source, destination } = setup();
+    const other = "different-call";
+    const unauthorized = [
+      await source.receive(packet(SEND_TOOL, FROM, other)),
+      await source.receive(packet(RECONCILE_TOOL, FROM, "different-check")),
+      await destination.receive(packet(READ_TOOL, TO, other)),
+    ];
+    expect(unauthorized).toEqual([DENIAL, DENIAL, DENIAL]);
+    expect(state.writes).toBe(0);
+    expect(await source.receive(send)).toEqual(PENDING);
+    expect(await source.receive(reconcile)).toEqual(INSERTED);
+    expect(await destination.receive(packet(READ_TOOL, TO, "not-the-reader"))).toEqual(DENIAL);
+    expect((await destination.receive(read)).body).toBe(original.body);
+    expect(state.sent).toBe(1);
+  });
+
+  test("requires new permission in a later active turn even with the same call id", async () => {
+    const { source, destination } = setup();
+    expect(await source.receive(send)).toEqual(PENDING);
+    expect((await destination.receive(read)).body).toBe(original.body);
+    const later = "turn-b";
+    destination.activate(later);
+    expect(
+      await destination.receive({ ...read, params: { ...read.params, turnId: later } })
+    ).toEqual(DENIAL);
+  });
+
   test("confirms insertion exactly once and reads after restart with no display history", async () => {
-    const { state, source, destination, close, attach } = setup();
+    const { state, source, destination, close, attach, publish } = setup();
     expect(await source.receive(send)).toEqual(PENDING);
     expect(state.record?.evidence).toEqual({ state: "accepted", turnId: TURN });
     expect(await source.receive(reconcile)).toEqual(INSERTED);
+    state.view.grants = [{ ...VERIFY, callback: callback("again") }];
+    await publish();
     expect(await source.receive(packet(RECONCILE_TOOL, FROM, "again"))).toEqual(INSERTED);
     expect(state.writes).toBe(3);
     close();
@@ -185,6 +225,7 @@ describe("host-controlled calls", () => {
     state.item = undefined;
     state.view.generation = ATTEMPT;
     state.view.grants = [LOOKUP];
+    await publish();
     attach(ATTEMPT);
     expect(await destination.receive(read)).toEqual({
       state: "original",
@@ -197,16 +238,18 @@ describe("host-controlled calls", () => {
   });
 
   test("does not repeat an ambiguous delivery, even when callers race or the host restarts", async () => {
-    const { state, source, close, attach } = setup();
+    const { state, source, close, attach, publish } = setup();
     state.loseAck = true;
     const results = await Promise.all([
       source.receive(send),
       source.receive(packet(SEND_TOOL, FROM, "second")),
     ]);
-    expect(results).toEqual([PENDING, PENDING]);
+    // The second racing call previously got pending. Only the first callback has a grant.
+    expect(results).toEqual([PENDING, DENIAL]);
     expect(state.record?.evidence).toEqual({ state: "reserved" });
     close();
     state.view.generation = ATTEMPT;
+    await publish();
     attach(ATTEMPT);
     expect(await source.receive(send)).toEqual(PENDING);
     expect(await source.receive(reconcile)).toEqual(INSERTED);
@@ -215,18 +258,22 @@ describe("host-controlled calls", () => {
   });
 
   test("treats read permission as separate from holding a receipt, even for the actual receiver", async () => {
-    const { state, source, destination } = setup();
+    const { state, source, destination, publish } = setup();
     await source.receive(send);
     expect(await source.receive(reconcile)).toEqual(INSERTED);
     state.view.grants = [FIRST, VERIFY];
+    await publish();
     expect(await destination.receive(read)).toEqual(DENIAL);
     expect(await source.receive(read)).toEqual(DENIAL);
-    state.view.grants = [{ ...LOOKUP, binding: { ...binding, scope: "other" } }];
+    state.view.grants = [
+      { ...LOOKUP, callback: callback("fresh"), binding: { ...binding, scope: "other" } },
+    ];
+    await publish();
     expect(await destination.receive(packet(READ_TOOL, TO, "fresh"))).toEqual(DENIAL);
   });
 
   test("rejects a copied worker call, a different tool, injected claims and a replay", async () => {
-    const { state, source, destination } = setup();
+    const { state, source, destination, publish } = setup();
     for (const bad of [
       { ...send, method: "tools/call" },
       { ...send, params: { ...send.params, namespace: "spoof" } },
@@ -238,6 +285,8 @@ describe("host-controlled calls", () => {
       expect(await source.receive(bad)).toEqual(DENIAL);
     expect(await destination.receive(send)).toEqual(DENIAL);
     expect(state.sent).toBe(0);
+    state.view.grants = [{ ...FIRST, callback: callback("first-valid") }];
+    await publish();
     const valid = packet(SEND_TOOL, FROM, "first-valid");
     expect(await source.receive(valid)).toEqual(PENDING);
     expect(await source.receive(valid)).toEqual(DENIAL);
@@ -245,10 +294,12 @@ describe("host-controlled calls", () => {
   });
 
   test("does not transmit after an unreadable reservation or a changed stored body", async () => {
-    const { source, state } = setup();
+    const { source, state, publish } = setup();
     state.failWrite = true;
     expect(await source.receive(send)).toEqual(DENIAL);
     state.failWrite = false;
+    state.view.grants = [{ ...FIRST, callback: callback("new") }];
+    await publish();
     state.onRead = () => {
       state.record = {
         original: { ...original, body: "conflict" },
@@ -260,12 +311,14 @@ describe("host-controlled calls", () => {
   });
 
   test("does not promote partial history or a failed receipt write", async () => {
-    const { state, source } = setup();
+    const { state, source, publish } = setup();
     await source.receive(send);
     const exact = state.item;
     state.item = { data: [] };
     expect(await source.receive(reconcile)).toEqual(PENDING);
     state.item = exact;
+    state.view.grants = [{ ...VERIFY, callback: callback("other") }];
+    await publish();
     state.failWrite = true;
     expect(await source.receive(packet(RECONCILE_TOOL, FROM, "other"))).toEqual(PENDING);
     expect(state.record?.evidence).toEqual({ state: "accepted", turnId: TURN });
@@ -273,19 +326,21 @@ describe("host-controlled calls", () => {
   });
 
   test("a transfer back to the same recipient during a read revokes the old request", async () => {
-    const { state, source, destination } = setup();
+    const { state, source, destination, publish } = setup();
     expect(await source.receive(send)).toEqual(PENDING);
-    state.onRead = () => {
+    state.onRead = async () => {
       state.view.tenures["tests-ci"] += 2;
+      await publish();
     };
     expect(await destination.receive(read)).toEqual(DENIAL);
     expect(state.sent).toBe(1);
   });
 
   test("a sender's earlier authorization cannot survive its own transfer before send", async () => {
-    const { state, source } = setup();
-    state.onRead = () => {
+    const { state, source, publish } = setup();
+    state.onRead = async () => {
       state.view.tenures.rules += 2;
+      await publish();
     };
     expect(await source.receive(send)).toEqual(DENIAL);
     expect(state.sent).toBe(0);
@@ -293,22 +348,25 @@ describe("host-controlled calls", () => {
   });
 
   test("checks a new controller generation before the external effect", async () => {
-    const { state, source } = setup();
-    state.onRead = () => {
+    const { state, source, publish } = setup();
+    state.onRead = async () => {
       state.view.generation = ATTEMPT;
+      await publish();
     };
     expect(await source.receive(send)).toEqual(DENIAL);
     expect(state.sent).toBe(0);
   });
 
   test("rechecks the turn and the exact grants after durable reads", async () => {
-    const { state, source, destination } = setup();
+    const { state, source, destination, publish } = setup();
     await source.receive(send);
-    state.onRead = () => {
+    state.onRead = async () => {
       state.view.grants = [];
+      await publish();
     };
     expect(await destination.receive(read)).toEqual(DENIAL);
-    state.view.grants = [LOOKUP];
+    state.view.grants = [{ ...LOOKUP, callback: callback("after") }];
+    await publish();
     state.onRead = destination.end;
     expect(await destination.receive(packet(READ_TOOL, TO, "after"))).toEqual(DENIAL);
     expect(state.sent).toBe(1);
@@ -325,11 +383,12 @@ describe("host-controlled calls", () => {
   });
 
   test("never commits a misleading counter with extra instructions", async () => {
-    const { state, source } = setup();
+    const { state, source, publish } = setup();
     state.view.grants = [
       { ...FIRST, original: { ...original, presentation: { kind: COUNTER, samples: [1, 1] } } },
       LOOKUP,
     ];
+    await publish();
     expect(await source.receive(send)).toEqual(DENIAL);
     expect(state.writes).toBe(0);
     expect(state.sent).toBe(0);

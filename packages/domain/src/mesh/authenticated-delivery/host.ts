@@ -2,7 +2,14 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { authorize, withinLimit, type Authority, type Call, type Permit } from "./authority";
 import { confirmItem, deliveryInput, identifyReceipt, READ_TOOL } from "./receipts";
-import { identifier, label, type Archive, type Binding, type RecordState } from "./types";
+import {
+  identifier,
+  label,
+  type Archive,
+  type Binding,
+  type EvidenceGuard,
+  type RecordState,
+} from "./types";
 
 export const SEND_TOOL = "minsky_deliver_message";
 export const RECONCILE_TOOL = "minsky_check_insertion";
@@ -88,10 +95,11 @@ interface Host {
 
 interface Admission {
   permit: Permit;
-  fresh(): boolean;
+  guard: EvidenceGuard;
 }
 
-async function deliver(host: Host, { permit, fresh }: Admission): Promise<Outcome> {
+async function deliver(host: Host, { permit, guard }: Admission): Promise<Outcome> {
+  const { fresh } = guard;
   const { original, binding } = permit;
   if (!original) return UNAVAILABLE;
   // Check the projection before making a durable reservation. Only the insert winner sends.
@@ -107,7 +115,7 @@ async function deliver(host: Host, { permit, fresh }: Admission): Promise<Outcom
   try {
     const result = accepted.safeParse(await host.recipient.call("turn/start", input));
     if (result.success && fresh()) {
-      await host.archive.advance(stored, { state: "accepted", turnId: result.data.turn.id });
+      await host.archive.advance(stored, { state: "accepted", turnId: result.data.turn.id }, guard);
     }
   } catch {
     // intentional-swallow: ambiguous admission stays reserved. Only reconciliation may advance it.
@@ -115,7 +123,8 @@ async function deliver(host: Host, { permit, fresh }: Admission): Promise<Outcom
   return PENDING;
 }
 
-async function reconcile(host: Host, stored: RecordState, fresh: () => boolean): Promise<Outcome> {
+async function reconcile(host: Host, stored: RecordState, guard: EvidenceGuard): Promise<Outcome> {
+  const { fresh } = guard;
   if (stored.evidence.state === "inserted") return INSERTED;
   const { original, evidence } = stored;
   const threadId = original.binding.recipient.holder;
@@ -129,7 +138,7 @@ async function reconcile(host: Host, stored: RecordState, fresh: () => boolean):
     itemIds: [receipt.itemId],
   });
   if (!confirmItem(original, receipt, row) || !fresh()) return PENDING;
-  const changed = await host.archive.advance(stored, { state: "inserted", receipt });
+  const changed = await host.archive.advance(stored, { state: "inserted", receipt }, guard);
   return changed ? INSERTED : PENDING;
 }
 
@@ -137,10 +146,10 @@ async function perform(host: Host, call: Call, admission: Admission): Promise<Ou
   if (call.action === "send") return deliver(host, admission);
   const { binding } = admission.permit;
   const stored = await host.archive.read(binding);
-  if (!stored || !isDeepStrictEqual(stored.original.binding, binding) || !admission.fresh()) {
+  if (!stored || !isDeepStrictEqual(stored.original.binding, binding) || !admission.guard.fresh()) {
     return UNAVAILABLE;
   }
-  if (call.action === "reconcile") return reconcile(host, stored, admission.fresh);
+  if (call.action === "reconcile") return reconcile(host, stored, admission.guard);
   const { body } = stored.original;
   if (!withinLimit(body, host.authority.maxOriginalBytes)) return UNAVAILABLE;
   // A separately authorized read is independent of insertion and display history.
@@ -186,13 +195,15 @@ export function installDelivery(host: Host): () => void {
         action: actions[tool],
         threadId,
         turnId,
+        callId,
         requestId: params.arguments.requestId,
       };
       const permit = authorize(authority, call, host.nowMs());
       if (!permit) return undefined;
-      const fresh = () =>
-        connected() && isDeepStrictEqual(permit, authorize(authority, call, host.nowMs()));
-      return { call, permit, fresh };
+      const guard = authority.policies.guard(
+        () => connected() && isDeepStrictEqual(permit, authorize(authority, call, host.nowMs()))
+      );
+      return { call, permit, guard };
     }
 
     return port.onRequest(async (packet, reply) => {
@@ -202,7 +213,7 @@ export function installDelivery(host: Host): () => void {
         if (admission) {
           const outcome = await perform(host, admission.call, admission);
           // There must be no await between this last check and writing the private response.
-          if (admission.fresh()) result = outcome;
+          if (admission.guard.fresh()) result = outcome;
         }
       } catch {
         // intentional-swallow: authority and storage errors must not disclose private inputs.

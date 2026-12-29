@@ -10,12 +10,19 @@ import {
   COUNTER,
   type Original,
   type Binding,
+  type EvidenceGuard,
 } from "./types";
 
+const callback = z.strictObject({ turnId: label, callId: label });
 const grantSchema = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("send"), turnId: label, original: originalSchema }),
-  z.strictObject({ action: z.literal("read"), binding: bindingSchema }),
-  z.strictObject({ action: z.literal("reconcile"), turnId: label, binding: bindingSchema }),
+  z.strictObject({ action: z.literal("send"), callback, original: originalSchema }),
+  // The host may promise a lookup before the recipient has a turn. Null cannot release text.
+  z.strictObject({
+    action: z.literal("read"),
+    callback: callback.nullable(),
+    binding: bindingSchema,
+  }),
+  z.strictObject({ action: z.literal("reconcile"), callback, binding: bindingSchema }),
 ]);
 const policySchema = z.strictObject({
   projectId: identifier,
@@ -33,9 +40,63 @@ export type Call = {
   action: Policy["grants"][number]["action"];
   threadId: string;
   turnId: string;
+  callId: string;
   requestId: string;
 };
 export type Permit = { binding: Binding; original?: Original };
+
+/**
+ * One exclusive controller owns the entire grant set for this pair. Invalidate old callbacks
+ * immediately. Publish a successor only after every admitted transaction has settled, including
+ * the interval between its last authorization check and the database confirming the commit.
+ * The controller must also fence the former process before beginning another generation.
+ */
+export class DeliveryPolicies {
+  #views: ReadonlyMap<string, unknown> | undefined;
+  #epoch = Symbol();
+  readonly #commits = new Set<Promise<void>>();
+
+  constructor(snapshots: ReadonlyMap<string, unknown>) {
+    this.#views = structuredClone(snapshots);
+  }
+
+  current(requestId: string): unknown {
+    return structuredClone(this.#views?.get(requestId));
+  }
+
+  async replace(snapshots: ReadonlyMap<string, unknown>): Promise<boolean> {
+    const epoch = Symbol();
+    this.#epoch = epoch;
+    this.#views = undefined;
+    const next = structuredClone(snapshots);
+    if (this.#commits.size) await Promise.all(this.#commits);
+    if (epoch !== this.#epoch) return false;
+    this.#views = next;
+    return true;
+  }
+
+  guard(authorized: () => boolean): EvidenceGuard {
+    const epoch = this.#epoch;
+    const enabled = this.#views !== undefined;
+    const fresh = () => enabled && epoch === this.#epoch && authorized();
+    let used = false;
+    return {
+      fresh,
+      commit: async (write) => {
+        if (used || !fresh()) return false;
+        used = true;
+        const settled = Promise.withResolvers<void>();
+        this.#commits.add(settled.promise);
+        try {
+          return await write(fresh);
+        } finally {
+          this.#commits.delete(settled.promise);
+          settled.resolve();
+        }
+      },
+    };
+  }
+}
 
 /**
  * Only the protected writer supplies this synchronous view for one request. Invalidation
@@ -48,7 +109,7 @@ export interface Authority {
   readonly sender: string;
   readonly recipient: string;
   readonly maxOriginalBytes: number;
-  current(requestId: string): unknown;
+  readonly policies: DeliveryPolicies;
 }
 
 function held(policy: Policy, binding: Binding, nowMs: number) {
@@ -85,7 +146,7 @@ export function withinLimit(body: string, limit: number) {
 
 /** Called again just before each protected effect, including the synchronous read reply. */
 export function authorize(host: Authority, call: Call, nowMs: number): Permit | undefined {
-  const result = policySchema.safeParse(host.current(call.requestId));
+  const result = policySchema.safeParse(host.policies.current(call.requestId));
   if (!result.success || !Number.isSafeInteger(nowMs)) return undefined;
   const { projectId, generation, revision, grants } = result.data;
   if (
@@ -96,7 +157,12 @@ export function authorize(host: Authority, call: Call, nowMs: number): Permit | 
   )
     return undefined;
   const grant = grants.find((candidate) => candidate.action === call.action);
-  if (!grant || (grant.action !== "read" && grant.turnId !== call.turnId)) return undefined;
+  if (
+    !grant?.callback ||
+    grant.callback.turnId !== call.turnId ||
+    grant.callback.callId !== call.callId
+  )
+    return undefined;
   const binding = grant.action === "send" ? grant.original.binding : grant.binding;
   if (
     binding.projectId !== projectId ||

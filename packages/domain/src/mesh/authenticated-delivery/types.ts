@@ -53,9 +53,15 @@ export type Evidence = { state: "reserved" } | Update;
 
 export type RecordState = { original: Original; evidence: Evidence };
 
+/** Keep the policy held until the write settles. Recheck before the store votes to commit. */
+export interface EvidenceGuard {
+  fresh(): boolean;
+  commit(write: (fresh: () => boolean) => Promise<boolean>): Promise<boolean>;
+}
+
 /** Each transition compares the complete prior state. A missing or uncertain result never sends. */
 export interface Archive {
   reserve(original: Original): Promise<boolean>;
   read(binding: Binding): Promise<RecordState | undefined>;
-  advance(previous: RecordState, next: Update): Promise<boolean>;
+  advance(previous: RecordState, next: Update, guard: EvidenceGuard): Promise<boolean>;
 }

@@ -17,7 +17,7 @@ export type SealedRow = Address & { original: string; evidence: string | null };
 export interface Rows {
   insert(row: SealedRow): Promise<boolean>;
   find(address: Address): Promise<SealedRow | undefined>;
-  replaceEvidence(before: SealedRow, value: string): Promise<boolean>;
+  replaceEvidence(before: SealedRow, value: string, fresh: () => boolean): Promise<boolean>;
 }
 
 const ALGORITHM = "AES-GCM";
@@ -117,7 +117,7 @@ export function createArchive(rows: Rows, web: Crypto, key: CryptoKey): Archive 
     async read(binding) {
       return (await load(binding))?.state;
     },
-    async advance(previous: RecordState, input: Update) {
+    async advance(previous: RecordState, input: Update, guard) {
       const next = updateSchema.parse(input);
       const prior = await load(previous.original.binding);
       if (
@@ -128,7 +128,8 @@ export function createArchive(rows: Rows, web: Crypto, key: CryptoKey): Archive 
         return false;
       const { row } = prior;
       const value = await seal(next, context(row, row.original));
-      return rows.replaceEvidence(row, value);
+      // A policy can expire or be replaced during decryption or sealing.
+      return guard.commit((fresh) => rows.replaceEvidence(row, value, fresh));
     },
   };
 }

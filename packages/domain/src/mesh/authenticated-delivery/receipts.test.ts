@@ -91,6 +91,35 @@ describe("insertion evidence", () => {
     expect(check(malformed)).toBe(false);
   });
 
+  // An exact prefix and a positive truncation marker cannot establish a complete receipt.
+  test("refuses explicit truncation at every enclosing response level", () => {
+    const row = { turnId: TURN, item };
+    const complete = history(turn);
+    const truncated = { truncated: true };
+    const histories = [
+      history({ ...turn, items: [{ ...item, ...truncated }] }),
+      history({ ...turn, ...truncated }),
+      { thread: { ...complete.thread, ...truncated } },
+      { ...complete, ...truncated },
+      history({
+        ...turn,
+        items: [item, { ...item, id: "partial", output: "", outputTruncated: true }],
+      }),
+    ];
+    const results = [
+      { data: [{ ...row, item: { ...item, ...truncated } }] },
+      { data: [{ ...row, ...truncated }] },
+      { data: [row], ...truncated },
+      { data: [{ ...row, outputTruncated: true }] },
+      { data: [{ ...row, truncated: "false" }] },
+    ];
+    expect({
+      history: histories.map((input) => identify(input)),
+      items: results.map((input) => confirmItem(original, receipt, input)),
+    }).toEqual({ history: histories.map(() => undefined), items: results.map(() => false) });
+    expect(confirmItem(original, receipt, { truncated: false, data: [row] })).toBe(true);
+  });
+
   test("requires exact, independently hydrated content for the same turn and item", () => {
     const row = { turnId: TURN, item };
     const check = (...data: unknown[]) => confirmItem(original, receipt, { data });

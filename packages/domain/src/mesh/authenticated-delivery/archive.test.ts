@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { updateInTransaction } from "./postgres";
+import { DeliveryPolicies } from "./authority";
 import { createArchive, type Rows, type SealedRow } from "./archive";
 import { example, ATTEMPT, PROJECT, REQUEST, ITEM, TURN, TEXT } from "./test-fixtures";
 import type { RecordState } from "./types";
@@ -9,6 +11,11 @@ const inserted = { state: "inserted", receipt: { turnId: TURN, itemId: ITEM } } 
 const original = example();
 const { binding } = original;
 const reserved: RecordState = { original, evidence: { state: "reserved" } };
+
+// Storage controls use an isolated, always-current writer unless testing revocation.
+function permission() {
+  return new DeliveryPolicies(new Map([[REQUEST, binding]])).guard(() => true);
+}
 
 function fixture() {
   let stored: SealedRow | undefined;
@@ -68,11 +75,11 @@ describe("protected originals", () => {
     if (!firstLine) throw new Error("Missing fixture text");
     expect(JSON.stringify(first)).not.toContain(firstLine);
     expect(await archive.read(binding)).toEqual(reserved);
-    expect(await archive.advance(reserved, accepted)).toBe(true);
+    expect(await archive.advance(reserved, accepted, permission())).toBe(true);
     const reopened = await open(db.rows);
     const ack = { original, evidence: accepted };
     expect(await reopened.read(binding)).toEqual(ack);
-    expect(await reopened.advance(ack, inserted)).toBe(true);
+    expect(await reopened.advance(ack, inserted, permission())).toBe(true);
     expect(db.inspect().original).toBe(first.original);
     expect(db.inspect().evidence).not.toContain(ITEM);
     const restarted = await open(db.rows);
@@ -102,25 +109,78 @@ describe("protected originals", () => {
     expect(db.changes()).toBe(1);
   });
 
+  test("rechecks authority after the prior evidence load, before publishing either transition", async () => {
+    const observed: boolean[] = [];
+    for (const next of [accepted, inserted]) {
+      const db = fixture();
+      let current = true;
+      const archive = await open({
+        ...db.rows,
+        async find(address) {
+          const row = await db.rows.find(address);
+          // Simulate a tenure change while the store opens the encrypted reservation.
+          current = false;
+          return row;
+        },
+      });
+      await archive.reserve(original);
+      const fresh = () => current;
+      const guard = {
+        fresh,
+        commit: async (write: (valid: () => boolean) => Promise<boolean>) =>
+          fresh() && write(fresh),
+      };
+      observed.push(await archive.advance(reserved, next, guard), db.inspect().evidence === null);
+    }
+    expect(observed).toEqual([false, true, false, true]);
+  });
+
+  test("requires rollback if the grant expires during the database update", async () => {
+    let now = binding.expiresAtMs - 1;
+    const fresh = () => now < binding.expiresAtMs;
+    let writes = 0;
+    const update = async () => {
+      writes++;
+      now = binding.expiresAtMs;
+      return true;
+    };
+    // A false result after UPDATE would still commit. Only an exception aborts the transaction.
+    await expect(updateInTransaction(fresh, update)).rejects.toThrow(
+      "Delivery authorization changed"
+    );
+    expect(await updateInTransaction(fresh, update)).toBe(false);
+    expect(writes).toBe(1);
+  });
+
   test("protects the evidence transition against conflicting or repeated approvals", async () => {
     const db = fixture();
     const archive = await open(db.rows);
     await archive.reserve(original);
     expect(
-      await archive.advance({ ...reserved, original: { ...original, body: "edited" } }, accepted)
+      await archive.advance(
+        { ...reserved, original: { ...original, body: "edited" } },
+        accepted,
+        permission()
+      )
     ).toBe(false);
-    expect(await archive.advance(reserved, accepted)).toBe(true);
-    expect(await archive.advance(reserved, inserted)).toBe(false);
+    expect(await archive.advance(reserved, accepted, permission())).toBe(true);
+    expect(await archive.advance(reserved, inserted, permission())).toBe(false);
     const previous = { original, evidence: accepted };
     expect(
-      await archive.advance(previous, { ...inserted, receipt: { turnId: "foreign", itemId: ITEM } })
+      await archive.advance(
+        previous,
+        { ...inserted, receipt: { turnId: "foreign", itemId: ITEM } },
+        permission()
+      )
     ).toBe(false);
     const updated = await Promise.all([
-      archive.advance(previous, inserted),
-      archive.advance(previous, inserted),
+      archive.advance(previous, inserted, permission()),
+      archive.advance(previous, inserted, permission()),
     ]);
     expect(updated.sort()).toEqual([false, true]);
-    expect(await archive.advance({ original, evidence: inserted }, accepted)).toBe(false);
+    expect(await archive.advance({ original, evidence: inserted }, accepted, permission())).toBe(
+      false
+    );
     expect(db.changes()).toBe(3);
   });
 
@@ -128,7 +188,7 @@ describe("protected originals", () => {
     const db = fixture();
     const archive = await open(db.rows);
     await archive.reserve(original);
-    expect(await archive.advance(reserved, inserted)).toBe(true);
+    expect(await archive.advance(reserved, inserted, permission())).toBe(true);
     expect(await archive.read(binding)).toEqual({ original, evidence: inserted });
     expect(await archive.reserve(original)).toBe(false);
     expect(db.changes()).toBe(2);
@@ -138,7 +198,7 @@ describe("protected originals", () => {
     const db = fixture();
     const archive = await open(db.rows);
     await archive.reserve(original);
-    await archive.advance(reserved, inserted);
+    await archive.advance(reserved, inserted, permission());
     const wrongKey = await open(db.rows, 2);
     await expect(wrongKey.read(binding)).rejects.toThrow(UNREADABLE);
     const prior = db.inspect();

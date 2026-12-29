@@ -24,7 +24,14 @@ import {
   example,
   register,
 } from "@minsky/domain/mesh/authenticated-delivery/test-fixtures";
-import type { Archive } from "@minsky/domain/mesh/authenticated-delivery/types";
+import { SERVER_VERSION } from "./lib/delivery-app-server";
+import { verifyAppServers } from "./lib/delivery-scenarios";
+import { DeliveryPolicies } from "@minsky/domain/mesh/authenticated-delivery/authority";
+import type {
+  Archive,
+  RecordState,
+  Update,
+} from "@minsky/domain/mesh/authenticated-delivery/types";
 import {
   IMAGE,
   newHandle,
@@ -40,7 +47,55 @@ const original = example();
 const { binding } = original;
 const inserted = { state: "inserted", receipt: { turnId: TURN, itemId: ITEM } } as const;
 
-async function race(a: Archive, b: Archive) {
+const policies = () => new DeliveryPolicies(new Map([[REQUEST, binding]]));
+const writer = () => policies().guard(() => true);
+
+// Confirm that an actual UPDATE blocked on a different connection rolls back on revocation.
+async function raceRevocation(
+  connection: postgres.Sql,
+  blocker: postgres.Sql,
+  archive: Archive,
+  before: RecordState,
+  next: Update
+) {
+  const [backend] = await connection<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+  assert(backend);
+  const authority = policies();
+  const guard = authority.guard(() => true);
+  let pending: Promise<boolean> | undefined;
+  let changing: Promise<boolean> | undefined;
+  try {
+    await blocker.begin(async (tx) => {
+      const locked = await tx.unsafe(
+        "SELECT request_id FROM public.peer_message_originals WHERE project_id = $1 AND request_id = $2 FOR UPDATE",
+        [binding.projectId, binding.requestId]
+      );
+      assert.equal(locked.length, 1);
+      pending = archive.advance(before, next, guard);
+      const limit = AbortSignal.timeout(TIMEOUT_SECONDS * 1000);
+      // Wait for this exact connection to block on this transaction before switching policy.
+      for (;;) {
+        const [row] = await tx.unsafe<{ blocked: boolean }[]>(
+          "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS blocked",
+          [backend.pid]
+        );
+        if (row?.blocked === true) break;
+        if (limit.aborted) throw new Error("No evidence lock observed");
+        await Bun.sleep(20);
+      }
+      changing = authority.replace(new Map());
+      assert.equal(guard.fresh(), false);
+      // Release the row before awaiting the change. The writer holds the policy until rollback.
+    });
+    assert.equal(await pending, false);
+    assert.equal(await changing, true);
+    assert.deepEqual(await archive.read(binding), before);
+  } finally {
+    await Promise.allSettled([pending, changing]);
+  }
+}
+
+async function race(a: Archive, b: Archive, first: postgres.Sql, second: postgres.Sql) {
   const wins = await Promise.all([a.reserve(original), b.reserve(original)]);
   assert.equal(wins.filter(Boolean).length, 1);
   assert.equal(await b.reserve({ ...original, body: "Conflicting content" }), false);
@@ -50,13 +105,18 @@ async function race(a: Archive, b: Archive) {
   assert(before);
   assert.deepEqual(before, { original, evidence: { state: "reserved" } });
   const accepted = { state: "accepted", turnId: TURN } as const;
-  const updated = await Promise.all([a.advance(before, accepted), b.advance(before, accepted)]);
+  await raceRevocation(first, second, a, before, accepted);
+  const updated = await Promise.all([
+    a.advance(before, accepted, writer()),
+    b.advance(before, accepted, writer()),
+  ]);
   assert.equal(updated.filter(Boolean).length, 1);
   const current = await a.read(binding);
   assert(current);
   assert.deepEqual(current.evidence, accepted);
-  assert.equal(await b.advance(current, inserted), true);
-  assert.equal(await a.advance(current, inserted), false);
+  await raceRevocation(first, second, a, current, inserted);
+  assert.equal(await b.advance(current, inserted, writer()), true);
+  assert.equal(await a.advance(current, inserted, writer()), false);
 
   const other = { ...original, binding: { ...binding, projectId: FROM }, body: "Another project" };
   assert.equal(await b.read(other.binding), undefined);
@@ -71,6 +131,21 @@ async function verifyRecipient(archive: Archive) {
   const generation = crypto.randomUUID();
   const tenures = { rules: binding.sender.tenure, "tests-ci": binding.recipient.tenure };
   let receive: OnCall | undefined;
+  const view = (callId: string) =>
+    new Map([
+      [
+        REQUEST,
+        {
+          projectId: binding.projectId,
+          generation,
+          revision: binding.revision,
+          register: JSON.stringify(register()),
+          tenures,
+          grants: [{ action: "read", binding, callback: { turnId: TURN, callId } }],
+        },
+      ],
+    ]);
+  const grants = new DeliveryPolicies(view("1"));
   function port(threadId: string): AppServer {
     return {
       threadId,
@@ -97,17 +172,7 @@ async function verifyRecipient(archive: Archive) {
       projectId: binding.projectId,
       generation,
       maxOriginalBytes: MAX_BODY_BYTES,
-      current: (id) =>
-        id === REQUEST
-          ? {
-              projectId: binding.projectId,
-              generation,
-              revision: binding.revision,
-              register: JSON.stringify(register()),
-              tenures,
-              grants: [{ action: "read", binding }],
-            }
-          : undefined,
+      policies: grants,
     },
   });
   async function read(id: number) {
@@ -137,6 +202,8 @@ async function verifyRecipient(archive: Archive) {
     const valid = { success: true, result: { state: "original", binding, body: original.body } };
     assert.deepEqual(await read(1), valid);
     tenures["tests-ci"]++;
+    // Approve the new call independently, so stale tenure alone must deny it.
+    assert(await grants.replace(view("2")));
     assert.deepEqual(await read(2), { success: false, result: { state: "unavailable" } });
   } finally {
     stop();
@@ -144,7 +211,7 @@ async function verifyRecipient(archive: Archive) {
 }
 
 let stage = "starting disposable database";
-async function run() {
+async function run(appServer: boolean) {
   const handle = newHandle(PURPOSE);
   const { port } = await startThrowawayPostgres(handle, PURPOSE, DATABASE);
   const clients: postgres.Sql[] = [];
@@ -183,8 +250,17 @@ async function run() {
       "decrypt",
     ]);
     const open = (sql: postgres.Sql) => postgresArchive(sql, crypto, key);
+    if (appServer) {
+      const freshArchive = async () => open(await connect());
+      stage = "busy turn and v2 compaction";
+      const counter = await verifyAppServers("v2", freshArchive);
+      stage = "busy turn and local compaction";
+      const hold = await verifyAppServers("unsupported", freshArchive);
+      stage = "cleaning up";
+      return { server: SERVER_VERSION, cases: [counter, hold] };
+    }
     stage = "checking concurrent reservations and evidence";
-    await race(open(first), open(second));
+    await race(open(first), open(second), first, second);
     const rows = await first`SELECT original, evidence FROM public.peer_message_originals`;
     assert.equal(rows.length, 2);
     assert(!JSON.stringify(rows).includes("Hold orders"));
@@ -193,6 +269,14 @@ async function run() {
     await disconnect();
     await verifyRecipient(open(await connect()));
     stage = "cleaning up";
+    return {
+      reservationWinners: 1,
+      evidenceWinners: 1,
+      staleUpdatesRolledBack: 2,
+      projectIsolation: true,
+      freshConnectionRead: true,
+      staleTenureDenied: true,
+    };
   } finally {
     try {
       await disconnect();
@@ -203,29 +287,18 @@ async function run() {
 }
 
 const args = Bun.argv.slice(2);
-const command = "bun scripts/verify-authenticated-delivery.ts --execute";
+const appServer = args[0] === "--app-server";
+if (appServer) args.shift();
+const command = `bun scripts/verify-authenticated-delivery.ts${appServer ? " --app-server" : ""} --execute`;
 if (args.length === 0) {
-  console.log(
-    JSON.stringify({
-      mode: "preview",
-      plan: "Create one labelled loopback database, test two synthetic rows and remove it.",
-      image: IMAGE,
-      command,
-    })
-  );
+  const plan = appServer
+    ? `One disposable database. Two serial cases on bundled App Server ${SERVER_VERSION}. Use fresh homes, scripted loopback inputs, read, revoke, compact, restart and verify. Remove fixtures.`
+    : "Create one labelled loopback database, test two synthetic rows, two revocations under row locks and remove it.";
+  console.log(JSON.stringify({ mode: "preview", plan, image: IMAGE, command }));
 } else if (args.length === 1 && args[0] === "--execute") {
   try {
-    await run();
-    console.log(
-      JSON.stringify({
-        result: "passed",
-        reservationWinners: 1,
-        evidenceWinners: 1,
-        projectIsolation: true,
-        freshConnectionRead: true,
-        staleTenureDenied: true,
-      })
-    );
+    const outcome = await run(appServer);
+    console.log(JSON.stringify({ result: "passed", ...outcome }));
   } catch {
     // The exception could include a private row, database arguments or the assertion value.
     console.error(JSON.stringify({ result: "failed", purpose: PURPOSE, stage }));

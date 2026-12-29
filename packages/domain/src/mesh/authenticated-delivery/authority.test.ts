@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { authorize, type Call, type Authority } from "./authority";
+import { DeliveryPolicies, authorize, type Call, type Authority } from "./authority";
 import {
   ATTEMPT,
   FROM,
@@ -18,12 +18,13 @@ import { COUNTER } from "./types";
 
 const original = example();
 const { binding } = original;
-const SEND: Call = { action: "send", threadId: FROM, turnId: TURN, requestId: REQUEST };
+const callback = { turnId: TURN, callId: "callback" };
+const SEND: Call = { action: "send", threadId: FROM, ...callback, requestId: REQUEST };
 const read: Call = { ...SEND, action: "read", threadId: TO };
 const check: Call = { ...SEND, action: "reconcile" };
-const sendGrant = { action: "send", turnId: TURN, original };
-const readGrant = { action: "read", binding };
-const reconcileGrant = { action: "reconcile", binding, turnId: TURN };
+const sendGrant = { action: "send", callback, original };
+const readGrant = { action: "read", callback, binding };
+const reconcileGrant = { action: "reconcile", binding, callback };
 const grants = [sendGrant, readGrant, reconcileGrant];
 
 function view() {
@@ -43,7 +44,7 @@ function control(current: unknown = view()): Authority {
     sender: FROM,
     recipient: TO,
     maxOriginalBytes: new TextEncoder().encode(original.body).length,
-    current: () => current,
+    policies: new DeliveryPolicies(new Map([[REQUEST, current]])),
   };
 }
 
@@ -58,6 +59,17 @@ describe("independent delivery grants", () => {
     expect(authorize(control({ ...view(), grants: [readGrant] }), SEND, NOW)).toBeUndefined();
     expect(authorize(control(), { ...read, threadId: FROM }, NOW)).toBeUndefined();
     expect(authorize(control(), { ...check, turnId: "another" }, NOW)).toBeUndefined();
+  });
+
+  test("requires an independently bound callback for every operation", () => {
+    for (const call of [SEND, read, check]) {
+      expect(authorize(control(), call, NOW)).toBeDefined();
+      expect(authorize(control(), { ...call, callId: "unrelated" }, NOW)).toBeUndefined();
+      expect(authorize(control(), { ...call, turnId: "later" }, NOW)).toBeUndefined();
+    }
+    const rightOnly = { ...readGrant, callback: null };
+    const policy = control({ ...view(), grants: [rightOnly] });
+    expect(authorize(policy, read, NOW)).toBeUndefined();
   });
 
   test("refuses unknown, ambiguous, stale and pending ownership in either direction", () => {
@@ -163,5 +175,52 @@ describe("independent delivery grants", () => {
     expect(permit([{ ...readGrant, binding: { ...binding, scope: "wrong" } }])).toBeUndefined();
     // Authority alone cannot attest the counter body. The encoder checks it before reservation.
     expect(permit([readGrant])?.binding).toEqual(binding);
+    expect(permit([{ ...readGrant, callback: null }])?.binding).toEqual(binding);
+  });
+});
+
+describe("delivery policy replacement", () => {
+  test("withdraws access immediately and waits for an outstanding commit before activating a successor", async () => {
+    const originalView = new Map([[REQUEST, view()]]);
+    const policies = new DeliveryPolicies(originalView);
+    const first = policies.guard(() => true);
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const write = first.commit(async (fresh) => {
+      entered.resolve();
+      await finish.promise;
+      return fresh();
+    });
+    await entered.promise;
+    const next = { ...view(), generation: TO };
+    const changing = policies.replace(new Map([[REQUEST, next]]));
+    expect(first.fresh()).toBe(false);
+    expect(policies.current(REQUEST)).toBeUndefined();
+    expect(policies.guard(() => true).fresh()).toBe(false);
+    finish.resolve();
+    expect(await write).toBe(false);
+    expect(await changing).toBe(true);
+    expect(policies.current(REQUEST)).toEqual(next);
+    expect(first.fresh()).toBe(false);
+  });
+
+  test("a later identical policy cannot revive an old callback or reuse a committed guard", async () => {
+    const input = view();
+    const views = new Map([[REQUEST, input]]);
+    const policies = new DeliveryPolicies(views);
+    const first = policies.guard(() => true);
+    input.generation = TO;
+    expect(policies.current(REQUEST)).toEqual(view());
+    await policies.replace(new Map([[REQUEST, view()]]));
+    let writes = 0;
+    const save = async () => {
+      writes++;
+      return true;
+    };
+    expect(await first.commit(save)).toBe(false);
+    const current = policies.guard(() => true);
+    expect(await current.commit(save)).toBe(true);
+    expect(await current.commit(save)).toBe(false);
+    expect(writes).toBe(1);
   });
 });
