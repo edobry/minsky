@@ -298,8 +298,8 @@ export function conductorLoops(
       envPrefix: "CAPACITY_CODEX_PACE",
       fixedSchedule: true,
       needsDatabase: false,
-      // Same cadence as the sampler. The child checks its local notice before
-      // consulting either quota source. It never calls the public trackers.
+      // The signed account read is independent of recent conversations and public notices.
+      // Only an active announcement needs the separate passive and host checks.
       defaultIntervalMs: MINUTE,
       tick: createConductorTick(
         () =>

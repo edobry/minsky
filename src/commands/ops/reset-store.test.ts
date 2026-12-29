@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readPrivateReset, writePrivateReset, type ResetCacheIo } from "./reset-store";
 
 const ROOT = "/private-data";
+const WRITE_ERROR = "Cannot write Codex reset cache";
 const sample = { now: 20 };
 function parse(input: unknown) {
   if (typeof input !== "object" || !input || !("now" in input) || input.now !== 20)
@@ -50,6 +51,20 @@ function memory() {
 }
 
 describe("fixed private reset destinations", () => {
+  test("keeps the observation head separate from validated historical pages", async () => {
+    const { io, published } = memory();
+    await writePrivateReset("observations", sample, parse, io);
+    await writePrivateReset({ page: 2 }, sample, parse, io);
+    expect(published).toEqual([
+      `${ROOT}/codex-observations.json`,
+      `${ROOT}/codex-observations-2.json`,
+    ]);
+    for (const page of [-1, 0.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(writePrivateReset({ page }, sample, parse, io)).rejects.toThrow(WRITE_ERROR);
+    }
+    expect(published).toHaveLength(2);
+  });
+
   test("separates public notice cursors and signed-in decisions, both validated", async () => {
     const { io, published } = memory();
     for (const purpose of ["notice", "pace"] as const) {
@@ -60,16 +75,12 @@ describe("fixed private reset destinations", () => {
   });
   test("malformed data or a linked target cannot publish a decision", async () => {
     const { io, target, published } = memory();
-    await expect(writePrivateReset("pace", { now: 10 }, parse, io)).rejects.toThrow(
-      "Cannot write Codex reset cache"
-    );
+    await expect(writePrivateReset("pace", { now: 10 }, parse, io)).rejects.toThrow(WRITE_ERROR);
     target.nlink = 2;
     await expect(readPrivateReset("pace", parse, io)).rejects.toThrow(
       "Cannot read Codex reset cache"
     );
-    await expect(writePrivateReset("pace", sample, parse, io)).rejects.toThrow(
-      "Cannot write Codex reset cache"
-    );
+    await expect(writePrivateReset("pace", sample, parse, io)).rejects.toThrow(WRITE_ERROR);
     expect(published).toEqual([]);
   });
 });
