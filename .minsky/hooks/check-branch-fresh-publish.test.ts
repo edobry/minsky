@@ -8,6 +8,8 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { attemptCleanTreeAutoMerge, formatLocalMergeNote } from "./check-branch-fresh";
+import { readFreshnessMarker } from "../../packages/domain/src/session/freshness-marker";
+import { commitInFixture, FILE_ONLY } from "./test-support/branch-freshness-commit";
 
 const HOOK = join(import.meta.dir, "check-branch-fresh.ts");
 const COMMIT = "mcp__minsky__session_commit";
@@ -40,20 +42,13 @@ function cleanEnv(): Record<string, string> {
     if (value !== undefined && !name.startsWith("GIT_")) env[name] = value;
   }
   delete env["MINSKY_SKIP_FRESHNESS"];
-  return {
-    ...env,
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_CONFIG_SYSTEM: "/dev/null",
-    GIT_AUTHOR_NAME: "Test",
-    GIT_AUTHOR_EMAIL: "test@example.com",
-    GIT_COMMITTER_NAME: "Test",
-    GIT_COMMITTER_EMAIL: "test@example.com",
-  };
+  return { ...env, ...FILE_ONLY };
 }
 
 function gitIn(cwd: string, ...args: string[]): string {
   const run = Bun.spawnSync(["git", ...args], {
     cwd,
+    timeout: TIMEOUT,
     env: cleanEnv(),
     stdout: "pipe",
     stderr: "pipe",
@@ -81,14 +76,18 @@ function moveMain(count: number, name = SHARED, firstLine = 18): void {
   git("fetch", "--quiet", "origin");
 }
 
-function runHook(tool: string): { decision?: string; text: string } {
+function runHook(
+  tool: string,
+  options: Record<string, unknown> = {}
+): { decision?: string; text: string } {
   const stdin = JSON.stringify({
     session_id: "chat",
     cwd: root,
     tool_name: tool,
-    tool_input: { sessionId: WORKSPACE },
+    tool_input: { sessionId: WORKSPACE, ...options },
   });
   const run = Bun.spawnSync([process.execPath, HOOK], {
+    timeout: TIMEOUT,
     // bun-types gives spawnSync no way to take bytes; bun does.
     stdin: new TextEncoder().encode(stdin) as unknown as "ignore",
     stdout: "pipe",
@@ -243,6 +242,72 @@ describe("AT2: the next call", () => {
     },
     TIMEOUT
   );
+});
+
+// mt#6913: measure publication at the receiver, independent of the tool receipt.
+describe("an explicit all-files commit after local integration", () => {
+  const options = { all: true, message: "fix(hooks): include all reviewed files" };
+  const added = "added.txt";
+  const corrected = withLine(5, "correction")
+    .replace("line 1\n", "from the branch\n")
+    .replace("line 18\n", "from main 0\n");
+
+  for (const state of ["integrated", "missing", "advanced"] as const) {
+    test(
+      `checks the ${state} base`,
+      async () => {
+        gitIn(origin, "symbolic-ref", "HEAD", "refs/heads/main");
+        gitIn(origin, "config", "core.logAllRefUpdates", "true");
+        moveMain(1);
+        const published = remoteHead();
+        if (state !== "missing") git("merge", "--no-edit", "origin/main");
+        const before = localHead();
+        writeFileSync(join(dir, SHARED), corrected);
+        writeFileSync(join(dir, OTHER), "staged correction\n");
+        git("add", "--", OTHER);
+        writeFileSync(join(dir, added), "new correction\n");
+        const pending = git("status", "--porcelain");
+
+        const run = runHook(COMMIT, options);
+
+        expect(localHead()).toBe(before);
+        expect(remoteHead()).toBe(published);
+        expect(git("status", "--porcelain")).toBe(pending);
+        if (state === "missing") {
+          expect(run.decision).toBe("deny");
+          return;
+        }
+        expect(run.decision).toBeUndefined();
+        expect(run.text).toContain(STILL_LOCAL);
+        expect(readFreshnessMarker(dir)).toMatchObject({
+          mainRef: "origin/main",
+          sha: git("rev-parse", "origin/main"),
+          toolName: COMMIT,
+        });
+        if (state === "advanced") {
+          moveMain(1, SHARED, 10);
+          expect(await commitInFixture(root, dir, options.message)).toEqual({ refused: true });
+          expect(remoteHead()).toBe(published);
+          expect(git("rev-parse", "HEAD^")).toBe(before);
+          expect(git("show", `HEAD:${added}`)).toBe("new correction");
+          return;
+        }
+
+        expect(await commitInFixture(root, dir, options.message)).toEqual({
+          commitHash: git("rev-parse", "--short", "HEAD"),
+          pushed: true,
+          unconfirmed: false,
+        });
+        expect(gitIn(origin, "reflog", "show", "--format=%H", BRANCH)).toBe(localHead());
+        expect(remoteHead()).toBe(localHead());
+        expect(gitIn(origin, "rev-parse", `${BRANCH}^`)).toBe(before);
+        expect(gitIn(origin, "show", `${BRANCH}:${SHARED}`)).toBe(corrected.trim());
+        expect(gitIn(origin, "show", `${BRANCH}:${OTHER}`)).toBe("staged correction");
+        expect(gitIn(origin, "show", `${BRANCH}:${added}`)).toBe("new correction");
+      },
+      TIMEOUT
+    );
+  }
 });
 
 describe("AT3: a remote that refuses the push", () => {

@@ -4,12 +4,12 @@
 > examples for this hook/guard. The compiled rule corpus carries only a terse index entry; this
 > file is the durable detail.
 
-A PreToolUse hook on `mcp__minsky__session_commit`, `mcp__minsky__session_pr_create`, and
-`mcp__minsky__session_pr_edit` blocks the call when `origin/main` has commits not reachable
-from the session's branch that touch files the branch changes. It is the structural guard against the "branch-behind-main
-during reviewer iteration" pattern, which recurred across several tasks.
+A PreToolUse hook checks `mcp__minsky__session_commit`, `mcp__minsky__session_pr_create` and
+`mcp__minsky__session_pr_edit`. It compares the published branch with the default branch. If
+both changed the same file, the workspace must account for the incoming change before proceeding.
 
-**Hook file:** `.minsky/hooks/check-branch-fresh.ts`, compiled to `.claude/hooks/`.
+Minsky compiles `.minsky/hooks/check-branch-fresh.ts` into `.claude/hooks/` and `.codex/hooks/`.
+Whether a client runs its copy depends on its registration and trust settings.
 
 **How it works:**
 
@@ -20,7 +20,8 @@ during reviewer iteration" pattern, which recurred across several tasks.
 4. If main IS ahead, asks the question that actually matters: do those commits
    touch anything this branch touches? The branch side is what is pushed, what is committed and
    not pushed, and the working tree (see "Diff-overlap predicate"). No shared file → **allow**,
-   with a non-silent line saying the branch is behind but disjoint. A shared file → block.
+   with a non-silent line saying the branch is behind but disjoint. For shared files, check for an
+   existing integration or try a clean-tree merge as described below. Otherwise block.
 5. Block message leads with the reason — the overlapping files (capped at 10), or the failed
    probe on the fail-closed path — then the diverging commit subjects and the remedy.
 
@@ -128,10 +129,10 @@ resulting block is resolved by a plain `session_update` with zero actual conflic
   fetch that worked, a deleted remote branch has no `origin/<branch>` left (`--prune`), and the hook
   allows silently before any of these lines.
 
-- **The next call** finds that the local branch already contains main and does not merge again. It
-  says `local merge of origin/main not yet pushed` and names the same publishing call. It is allowed
-  when no file is shared or the tree is clean. With edits in the working tree and a shared file it is
-  held back with the "PUSH" remedy below. Once the merge is pushed, the line is gone.
+- **The next call** can find main in the local branch while the remote branch still lacks it.
+  The hook reports `local merge of origin/main not yet pushed`. A clean tree or disjoint files
+  suffice under the existing checks. For pending edits to shared files, see the all-files commit
+  below. The message disappears once the remote branch includes the merge.
 - **A merge that added no commit** (git answered "Already up to date", or HEAD could not be read) is
   not reported as a new merge: the line is the "not yet pushed" one. A new merge whose commits could
   not be counted is named without a number.
@@ -302,15 +303,42 @@ none" (exit 1, nothing on stderr) is an answer; every other failure fails the co
 - `session_commit` compares again only when main has moved since the marker. A call that this hook
   allows is not checked a second time against the commits main already had.
 
-### Two states, two remedies
+### Publishing review fixes with an integrated base
+
+A workspace update with `noPush` can integrate main locally and leave pending review fixes.
+Review the staged, unstaged and new files together. When every change belongs to this commit,
+use the ordinary `session_commit` with the workspace ID, a message and `all: true`. This stages
+all files, including new files and deletions. The hook never starts a merge over pending edits.
+
+For this case the hook requires all of the following before accepting an earlier integration.
+
+- The named workspace passed the fetch and both overlap checks. A real shared path was found.
+- The local branch, the default branch and the remote destination are unambiguous.
+  The fetch and push URLs agree. The remote advertises the same two tips as the tracking refs.
+- Both tips are ancestors of the checked-out commit. A new upstream change requires a fresh
+  integration before this path can be used, even when that change seems unrelated.
+- The pending paths and their staging state remain stable. The hook refuses conflicts and a file
+  with changes on both sides of the index, since staging everything could overwrite its staged version.
+- The hook records and reads back the exact base for the commit tool's push-time check.
+
+The hook keeps the earlier refusal for partial, amended and empty commits on this path and for
+PR creation and metadata changes. If verification fails, keep the edits local and investigate
+the named condition. A separate push would publish the merge without those fixes.
+
+The commit tool still runs its usual checks. A later overlapping change on main can leave a
+commit local without publishing it. The existing limits described under “When main moves during
+the commit” still apply. Check the push receipt and compare the remote head with the corrected
+commit. Reconcile an unconfirmed result before attempting another operation.
+
+### When the published branch is behind
 
 When `origin/main` is ahead of `origin/<branch>` there are two situations, and the block message
 distinguishes them:
 
-| State                                  | What happened                   | Remedy           |
-| -------------------------------------- | ------------------------------- | ---------------- |
-| (a) local branch already contains main | someone merged and never pushed | **`git_push`**   |
-| (b) local branch does not contain main | main genuinely advanced         | `session_update` |
+| State                                  | What happened            | Remedy                                                                 |
+| -------------------------------------- | ------------------------ | ---------------------------------------------------------------------- |
+| (a) local branch already contains main | the integration is local | Verify an all-files commit as above, or publish a clean reviewed merge |
+| (b) local branch does not contain main | main genuinely advanced  | `session_update`                                                       |
 
 `session_update` publishes (a) too: when it finds nothing to merge and the branch holds commits
 that `origin/<branch>` lacks, it pushes them and says so in `remoteState`. With `noPush`, with
