@@ -18,7 +18,7 @@ const request: InterchatSubmission = {
   area: "alpha",
   scope: "fiction",
   body: "Ab\r\ne\u0301",
-  sourceRef: "fixture-12",
+  sourceRef: "event:abcdefab-a123-4abc-babc-000000000012",
   expiresAtMs: now + 50,
 };
 const grant: InterchatGrant = {
@@ -125,7 +125,7 @@ it.each([grant, chat])(
     for (const change of [
       { body: request.body.normalize() },
       { body: request.body.replace("\r\n", "\n") },
-      { sourceRef: "fixture-13" },
+      { sourceRef: "event:abcdefab-a123-4abc-babc-000000000013" },
       { expiresAtMs: now + 1 },
     ]) {
       expect(await later.submit({ ...request, ...change })).toEqual({ state: "conflict" });
@@ -213,5 +213,44 @@ it("withholds a suspended read after a grant change or expiry", async () => {
     Object.assign(proof, change);
     release.resolve();
     expect(await pending).toEqual(unavailable);
+  }
+});
+
+it("rejects free text and credential-bearing source references before repository access", async () => {
+  const { port, writes, reads } = fixture();
+  const caller = port(grant);
+  const invalid = [
+    "Bearer invented-value",
+    "https://example.invalid/?token=invented",
+    requestId,
+    "arbitrary label",
+    `unknown:${requestId}`,
+    `conductor:${requestId}?extra=x`,
+    `event:${requestId}/suffix`,
+    `event:${requestId}:`,
+    `event:${requestId}\n`,
+    `event:${requestId} `,
+    "event:abcdefab-a123-1abc-babc-000000000001",
+    "conductor:not-a-uuid",
+    "conductor:ABCDEFAB-A123-4ABC-BABC-000000000001",
+    "conductor:abcdefab-a123-4abc-eabc-000000000001",
+  ];
+  const results = await Promise.all(
+    invalid.map((sourceRef) => caller.submit({ ...request, sourceRef }))
+  );
+  expect(writes).toHaveLength(0);
+  expect(results).toEqual(invalid.map(() => unavailable));
+  expect(reads).toHaveLength(0);
+});
+
+it("preserves opaque source references without granting authority from the prefix", async () => {
+  for (const [proof, sourceRef] of [
+    [grant, `conductor:${requestId}`],
+    [chat, "event:abcdefab-a123-4abc-babc-000000000001"],
+  ] as const) {
+    const { port, writes, rows } = fixture();
+    expect(await port(proof).submit({ ...request, sourceRef })).toEqual(waiting);
+    expect(writes).toEqual([{ ...request, sourceRef }]);
+    expect([...rows.values()].map((entry) => entry.issuer)).toEqual([proof]);
   }
 });

@@ -20,7 +20,7 @@ const request: InterchatSubmission = {
   requestId,
   area: grant.area,
   scope: grant.scope,
-  sourceRef: "fixture-7",
+  sourceRef: `conductor:${requestId}`,
   body: "  Delivery e\u0301\r\ncheck  ",
   expiresAtMs: grant.expiresAtMs,
 };

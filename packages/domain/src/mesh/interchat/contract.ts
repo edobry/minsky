@@ -13,6 +13,16 @@ const label = z
       value.isWellFormed() && value === value.trim() && !/[\r\n\0\u2028\u2029]/u.test(value)
   );
 const area = label.regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u);
+// A reference identifies an opaque event. Only the host establishes who sent it.
+const sourceId = z.uuidv4().lowercase();
+const sourceRef = label.refine((value) => {
+  const [kind, key, extra] = value.split(":", 3);
+  return (
+    (kind === "conductor" || kind === "event") &&
+    extra === undefined &&
+    sourceId.safeParse(key).success
+  );
+});
 const instant = z.int().positive();
 const endpoint = z.strictObject({
   area,
@@ -32,7 +42,7 @@ export const lookup = z.strictObject({ requestId: id });
 export const submission = lookup.extend({
   area,
   scope: label,
-  sourceRef: label,
+  sourceRef,
   body: z.string().refine((value) => value.isWellFormed() && value.trim().length > 0),
   expiresAtMs: instant,
 });
