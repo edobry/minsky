@@ -389,14 +389,17 @@ def shim_path(root, d, env, minsky, profile, sandbox=True, wait=120):
 
 
 def ask_arguments(tool):
-    """Arguments for one made-up ask: a decision with two options, as the server's form check wants it,
-    and a made-up text for any other required text field of the tool's schema."""
+    """Arguments for one made-up ask: a decision with two options and the two distinct reasons the server
+    asks of a decision (its schema does not mark them required), as its form check wants it, and a made-up
+    text for any other required text field of the tool's schema."""
     schema = tool.get('inputSchema') or {}
     known = schema.get('properties') or {}
     made = dict(kind=ASK_KIND, title='Comparison run check: where does an ask go',
                 question='A check of the comparison run, filed without a model. Nobody needs to answer it.',
-                options=[dict(label='Leave it open'), dict(label='Close it')])
-    args = {k: v for k, v in made.items() if k in known or k != 'options'}
+                options=[dict(label='Leave it open'), dict(label='Close it')],
+                whyOperator='The check needs an ask that is routed to a person.',
+                whyNow='The dry run reads where this ask went before it says that a session may start.')
+    args = {k: v for k, v in made.items() if k in known or k not in ('options', 'whyOperator', 'whyNow')}
     for k in schema.get('required') or []:
         if k not in args and known.get(k, {}).get('type', 'string') == 'string':
             args[k] = 'A check of the comparison run.'
