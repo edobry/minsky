@@ -1,6 +1,6 @@
 # The local shared MCP daemon
 
-How Claude Code reaches Minsky's MCP tools, and how to move between the two topologies.
+How Claude Code and Cursor reach Minsky's MCP tools, and how to move between the two topologies.
 
 Architecture and the decisions behind it: `docs/architecture/adr-038-local-shared-mcp-daemon-architecture.md`.
 This page is the operator-facing reference.
@@ -21,6 +21,31 @@ after:   command: minsky   args: [mcp, shim, --url, http://127.0.0.1:48765/mcp]
 
 The entry stays `type: "stdio"`. Only what gets spawned changes, which is why the migration is an
 `args` swap rather than a transport change (ADR-038 §Question 7).
+
+## Cursor and Grok Build
+
+`minsky setup --client cursor` and `minsky mcp register --client cursor` write `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "minsky": {
+      "command": "minsky",
+      "args": ["mcp", "shim", "--url", "http://127.0.0.1:48765/mcp"]
+    }
+  }
+}
+```
+
+Cursor and Grok Build both read that file. The shim needs the same daemon Claude Code uses.
+
+- `minsky setup --client cursor` tries to start the daemon if nothing is serving, and warns if it
+  cannot. The config is still written.
+- `minsky mcp register --client cursor` writes the shim and does not start the daemon. Start one
+  first with `minsky mcp start --http --local-daemon`, or check with `minsky mcp status`.
+
+Without a daemon, Cursor tool calls retry for about 15 seconds and then fail. The previous
+`mcp start` entry spawned its own server and did not need this daemon.
 
 ### Why a shim rather than pointing Claude Code straight at the HTTP URL
 

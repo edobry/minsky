@@ -10,7 +10,7 @@
  * Compiles to: .claude/skills/<name>/SKILL.md (Agent Skills format)
  */
 export interface SkillDefinition {
-  /** Skill name. Lowercase letters, numbers, hyphens. Max 64 chars. Must match directory name. */
+  /** Skill name in frontmatter. Lowercase letters, numbers, hyphens. Max 64 chars. */
   name: string;
   /** What this skill does and when to use it. Max 1024 chars. */
   description: string;
@@ -22,6 +22,18 @@ export interface SkillDefinition {
   disableModelInvocation?: boolean;
   /** Tools pre-approved when this skill is active. */
   allowedTools?: string[];
+  /**
+   * Additional YAML frontmatter fields preserved verbatim from Markdown skill
+   * sources (e.g. `license`, `version`, `metadata`, `triggers`, `argument-hint`)
+   * without weakening validation of the core fields above (mt#1908).
+   */
+  extraFrontmatter?: Record<string, unknown>;
+  /**
+   * Optional core frontmatter keys (`tags`, `disable-model-invocation`,
+   * `allowed-tools`) that were explicitly authored in a Markdown skill source
+   * so default-equivalent values (`false`, `[]`) still round-trip (mt#1908).
+   */
+  explicitFrontmatterKeys?: string[];
   /** The markdown body — the skill instructions. */
   content: string;
 }

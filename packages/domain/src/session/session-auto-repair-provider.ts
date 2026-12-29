@@ -37,6 +37,23 @@ export class SessionAutoRepairProvider implements SessionProviderInterface {
     return this.baseProvider.listSessions(options);
   }
 
+  /**
+   * Read-only exact-ID lookup that bypasses auto-repair, task-ID inference,
+   * list scans, writes, and `autoRepairAttempted` bookkeeping.
+   *
+   * Intended only for workspace inspection (`workspace.info`), where a
+   * directory component is a literal workspace ID: a short-id or hex-prefix
+   * alias resolving to a different `sessionId` is treated as a miss, while an
+   * exact row whose `sessionId` matches the literal string is returned.
+   */
+  async getExactSessionWithoutRepair(session: string): Promise<SessionRecord | null> {
+    const record =
+      this.baseProvider instanceof SessionAutoRepairProvider
+        ? await this.baseProvider.getExactSessionWithoutRepair(session)
+        : await this.baseProvider.getSession(session);
+    return record?.sessionId === session ? record : null;
+  }
+
   async getSession(session: string): Promise<SessionRecord | null> {
     // First try the base provider
     let sessionRecord = await this.baseProvider.getSession(session);
@@ -206,4 +223,41 @@ export function createSessionProviderWithAutoRepair(
   baseProvider: SessionProviderInterface
 ): SessionProviderInterface {
   return new SessionAutoRepairProvider(baseProvider);
+}
+
+/**
+ * Resolve the provider only when inspecting a workspace directory. Returning
+ * null for an unavailable provider also prevents a fallback to service creation.
+ *
+ * When given a `SessionAutoRepairProvider`, delegates `getSession` to
+ * `getExactSessionWithoutRepair` so inspection never triggers repair,
+ * task-ID inference, list scans, writes, or repair bookkeeping. For any
+ * other provider, enforces the same exact `record.sessionId === session`
+ * match. Rejects list and write methods so inspection cannot mutate or scan.
+ */
+export function createExactSessionLookupProvider(
+  getProvider: () => SessionProviderInterface | undefined
+): SessionProviderInterface {
+  const rejectUnsupported = (operation: string): never => {
+    throw new Error(`Read-only exact session lookup provider does not support ${operation}()`);
+  };
+
+  return {
+    getSession: async (session: string): Promise<SessionRecord | null> => {
+      const provider = getProvider();
+      if (!provider) return null;
+      if (provider instanceof SessionAutoRepairProvider) {
+        return provider.getExactSessionWithoutRepair(session);
+      }
+      const record = await provider.getSession(session);
+      return record?.sessionId === session ? record : null;
+    },
+    listSessions: async () => rejectUnsupported("listSessions"),
+    getSessionByTaskId: async () => rejectUnsupported("getSessionByTaskId"),
+    addSession: async () => rejectUnsupported("addSession"),
+    updateSession: async () => rejectUnsupported("updateSession"),
+    deleteSession: async () => rejectUnsupported("deleteSession"),
+    getRepoPath: async () => rejectUnsupported("getRepoPath"),
+    getSessionWorkdir: async () => rejectUnsupported("getSessionWorkdir"),
+  };
 }

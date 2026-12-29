@@ -147,7 +147,12 @@ export interface MinskyCompileFsDeps {
   /** Report a refused recovery or retirement alongside regular output refusals. */
   reportDestinationSkip?(path: string, reason: string): void;
   /** Codex only retires files under real directories, never through symbolic links. */
-  lstat?(path: string): Promise<{ isFile(): boolean; isDirectory(): boolean }>;
+  lstat?(path: string): Promise<{
+    isFile(): boolean;
+    isDirectory(): boolean;
+    dev?: number | bigint;
+    ino?: number | bigint;
+  }>;
 }
 
 /**

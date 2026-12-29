@@ -54,6 +54,7 @@ function open(props: ComponentProps<typeof ConductorPage>) {
   render(
     <QueryClientProvider client={client}>
       <ConductorPage
+        loadGrok={null}
         loadAntigravity={null}
         loadCodex={null}
         loadPlan={null}
