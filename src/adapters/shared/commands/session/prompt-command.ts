@@ -1,3 +1,4 @@
+import type { AuthorPathKind } from "@minsky/domain/session/parent-publication";
 /**
  * Session Generate Prompt Command
  *
@@ -78,8 +79,9 @@ const promptCommandParams = {
     required: false,
   },
   intent: {
-    schema: z.enum(["read-only", "implementation"]),
+    schema: z.enum(["read-only", "implementation", "parent-publishes"]),
     description:
+      'Use "parent-publishes" for an explicit project implementation with an exact file scope. The parent owns checks and publication unless workerTestFiles names focused checks. ' +
       'Dispatch intent (mt#2865). Defaults to "implementation" — no behavior change from before ' +
       'this param existed. "read-only" adds an explicit read-only-bound section to the generated ' +
       "prompt AND writes a TTL-bound declaration to the dispatch-intent store for this session — " +
@@ -106,7 +108,8 @@ type PromptInput = InferParams<typeof promptCommandParams>;
 
 export function createSessionGeneratePromptCommand(
   getDeps: LazySessionDeps,
-  getTaskGraphService?: () => TaskGraphService
+  getTaskGraphService?: () => TaskGraphService,
+  authorPathKind?: AuthorPathKind
 ): CommandDefinition {
   return {
     id: "session.generate_prompt",
@@ -203,7 +206,7 @@ export function createSessionGeneratePromptCommand(
           callerAgentId: typeof params.callerActorId === "string" ? params.callerActorId : null,
         }),
         nameSkills: params.callerActorId === CONNECTOR_PROMPT_CALLER_ID,
-        ...(plan && { ...targetPrompt(plan), workspacePath: sessionDir }),
+        ...(plan && { ...targetPrompt(plan, params, authorPathKind), workspacePath: sessionDir }),
       });
 
       // mt#2865: write the dispatch-intent declaration BEFORE the caller

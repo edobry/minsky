@@ -234,6 +234,30 @@ describe("Rail — collapse (AT3/AT4: persistence)", () => {
   });
 });
 
+test("Reviewer stays reachable and current across the sidebar, icon rail and phone drawer", async () => {
+  renderRail();
+  const link = () => screen.getByRole("link", { name: "Reviewer" });
+  expect(link().getAttribute("href")).toBe("/reviewer");
+  expect(link().textContent).toContain("Reviewer");
+  expect(link().hasAttribute("aria-current")).toBe(false);
+  fireEvent.click(link());
+  expect(link().getAttribute("aria-current")).toBe("page");
+
+  fireEvent.click(toggle());
+  expect(link().textContent).toBe("");
+  expect(link().getAttribute("title")).toBe("Reviewer");
+  expect(link().getAttribute("aria-current")).toBe("page");
+  fireEvent.click(screen.getByRole("link", { name: "Services" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+  const drawer = await screen.findByRole("dialog");
+  const mobile = within(drawer).getByRole("link", { name: "Reviewer" });
+  expect(mobile.textContent).toContain("Reviewer");
+  expect(mobile.getAttribute("href")).toBe("/reviewer");
+  fireEvent.click(mobile);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(link().getAttribute("aria-current")).toBe("page");
+});
+
 describe("Rail — collapse (AT5: the mobile drawer is unaffected)", () => {
   test("the drawer renders the expanded nav even while the desktop rail is collapsed", async () => {
     renderRail();

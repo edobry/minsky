@@ -179,6 +179,22 @@ async function checkChild(result: PreparedResult, transport: ReturnType<typeof c
     attemptId,
     events: [...events, { ...binding, state: "accepted", answerDigest: textDigest("27") }],
   });
+  if (isolated) {
+    // A real local subprocess proves delivery, but never runs agy or observes its hooks.
+    if (
+      child.reply !== "27" ||
+      child.files !== 0 ||
+      child.tools.length !== 0 ||
+      child.hook !== "unknown" ||
+      completed.state !== "rejected" ||
+      !completed.reason.includes("hook") ||
+      accepted.state !== "rejected" ||
+      accepted.reason !== completed.reason
+    ) {
+      throw new Error("Expected delivery with no claim of verified Gemini hooks");
+    }
+    return "unobserved";
+  }
   if (transport?.channel === "project-read-only") {
     // An argument list and a child that made no writes cannot prove enforcement.
     if (
@@ -208,6 +224,7 @@ async function exercise(
   let prepared = 0;
   let unsupported = 0;
   let withheld = 0;
+  let unobserved = 0;
   const restricted = profile === "public-synthetic";
   const readOnly = profile !== "project";
   // Exercise every launch plan. Only start another scripted process when the
@@ -270,7 +287,9 @@ async function exercise(
         const entry = "task" in fields ? "direct" : "dispatch";
         const key = `${entry}/${answer.handoff.prepared.promptDigest}`;
         if (!checked.has(key)) {
-          if ((await checkChild(answer, transport)) === "withheld") withheld++;
+          const disposition = await checkChild(answer, transport);
+          if (disposition === "withheld") withheld++;
+          if (disposition === "unobserved") unobserved++;
           checked.add(key);
         }
       }
@@ -280,16 +299,21 @@ async function exercise(
   return {
     choices: rows.length,
     prepared,
-    scriptedChildrenAccepted: checked.size - withheld,
+    scriptedChildrenAccepted: checked.size - withheld - unobserved,
+    scriptedChildrenAwaitingHookEvidence: unobserved,
     scriptedChildrenAwaitingEnforcement: withheld,
     unsupported,
-    hook: restricted ? "absent" : "unknown",
+    hook: "unknown",
   };
 }
 
-async function matrix() {
-  const codex = await localWorkerModels("codex", "cli");
-  const antigravity = await localWorkerModels("antigravity", "cli");
+async function matrix(offline: boolean) {
+  const codex = offline
+    ? [{ model: "gpt-test-native", efforts: ["persistent"] }]
+    : await localWorkerModels("codex", "cli");
+  const antigravity = offline
+    ? [{ model: "gemini-test-medium", efforts: [] }]
+    : await localWorkerModels("antigravity", "cli");
   const prior = process.env.MINSKY_STATE_DIR;
   const folder = mkdtempSync(join(tmpdir(), "handoff-check-"));
   process.env.MINSKY_STATE_DIR = folder;
@@ -303,6 +327,7 @@ async function matrix() {
       antigravity: await exercise("antigravity", antigravity, "public-synthetic"),
       antigravityProject: await exercise("antigravity", antigravity),
       antigravityReadOnly: await exercise("antigravity", antigravity, "project-read-only"),
+      catalog: offline ? "fixture" : "installed",
       modelsLaunched: 0,
     };
   } finally {
@@ -322,11 +347,12 @@ async function main() {
   if (mode === "--catalog" && (client === "codex" || client === "antigravity")) {
     return localWorkerModels(client, "cli");
   }
-  if (mode === "--matrix") return matrix();
+  if (mode === "--offline-matrix") return matrix(true);
+  if (mode === "--matrix") return matrix(false);
   process.exitCode = 1;
   return {
     error:
-      "Choose --catalog codex, --catalog antigravity, --matrix, or --receipt with JSON on stdin.",
+      "Choose --catalog codex, --catalog antigravity, --matrix, --offline-matrix, or --receipt with JSON on stdin.",
   };
 }
 

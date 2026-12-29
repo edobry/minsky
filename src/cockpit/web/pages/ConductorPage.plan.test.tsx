@@ -17,6 +17,7 @@ function show(loadPlan: () => Promise<PlanReading>, now = fixtures.behind.now) {
   return render(
     <QueryClientProvider client={createTestQueryClient()}>
       <ConductorPage
+        loadGrok={null}
         loadAntigravity={null}
         loadClaude={async () => ({
           status: "ok",
@@ -250,6 +251,7 @@ test("shows weekly Codex alone with the forecast expanded", async () => {
   render(
     <QueryClientProvider client={createTestQueryClient()}>
       <ConductorPage
+        loadGrok={null}
         loadAntigravity={null}
         now={() => CLAUDE_NOW}
         loadClaude={null}
@@ -273,6 +275,7 @@ test("marks the last Codex balance stale separately from missing Claude data", a
   render(
     <QueryClientProvider client={createTestQueryClient()}>
       <ConductorPage
+        loadGrok={null}
         loadAntigravity={null}
         now={() => CLAUDE_NOW}
         loadClaude={null}
