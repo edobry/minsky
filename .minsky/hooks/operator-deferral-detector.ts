@@ -1730,7 +1730,7 @@ export function buildReminder(matches: DeferralMatch[]): string {
   }
   // No override advertisement (mt#4002). `guard-feedback-authoring.mdc` bans it
   // from advisory text — the agent is the wrong reader for an exit, and the
-  // overrides are catalogued in `CLAUDE.md §Hook Files` for the operator. It
+  // overrides are catalogued in `hook-files.mdc §Hook Files` for the operator. It
   // survived here because this guard renders nothing at runtime, so the check
   // that enforces the authoring standard had no text to look at.
   return lines.join("\n");

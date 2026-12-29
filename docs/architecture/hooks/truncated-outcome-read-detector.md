@@ -103,8 +103,8 @@ near-unique and would satisfy the sweep's distinct-phrase gate by construction, 
 
 ## Cross-references
 
-`terminal-command-best-practices.mdc` (the rule this enforces) · `CLAUDE.md §Sequence Dependent
-Tool Calls` (the field-reading requirement) · `chained-verification-commands-detector.md` (sibling,
+`terminal-command-best-practices.mdc` (the rule this enforces) · `sequence-dependent-tool-calls.mdc`
+(the field-reading requirement) · `chained-verification-commands-detector.md` (sibling,
 same matcher class) · the `pushed` / `pushUnconfirmed` fields on commit/push results, which exist
 and are returned but do not by themselves get read · the bridge memory for this family.
 

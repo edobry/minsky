@@ -1,7 +1,7 @@
 /**
  * Truncated-outcome-read detector (mt#4096).
  *
- * `CLAUDE.md §Sequence Dependent Tool Calls` requires reading a push's confirmation fields —
+ * `sequence-dependent-tool-calls.mdc` requires reading a push's confirmation fields —
  * `pushed`, `pushUnconfirmed`, `pushConfirmedVia` — before reporting it done. Those fields are
  * returned (`src/adapters/shared/commands/session/workflow-commands.ts:427-428`). This detector
  * exists because a shell habit can discard them before anyone reads them.
@@ -190,7 +190,8 @@ function buildWarning(result: TruncatedOutcomeScanResult): string {
   return (
     `This pipes \`${result.mutatingCommand}\` through \`${result.filter}\`, which discards the ` +
     `outcome fields by position. \`pushed\`, \`pushUnconfirmed\` and \`pushConfirmedVia\` are what ` +
-    `CLAUDE.md §Sequence Dependent Tool Calls requires you to read before reporting the result — ` +
+    `the \`sequence-dependent-tool-calls\` rule (\`rules_get sequence-dependent-tool-calls\`, or ` +
+    `.minsky/rules/sequence-dependent-tool-calls.mdc) requires you to read before reporting the result — ` +
     `and a truncated run looks exactly like one you read, so their absence produces no error to ` +
     `notice. Re-run with \`--json\` and read the field (\`| jq -r '.pushed, .pushUnconfirmed'\`), ` +
     `or read the untruncated output. (mt#4096)`
