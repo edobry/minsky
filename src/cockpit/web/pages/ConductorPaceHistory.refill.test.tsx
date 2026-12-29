@@ -150,6 +150,74 @@ test("unrelated or unsupported events cannot hide the verified interval or inven
   expect(short.balances).toHaveLength(0);
 });
 
+// Same fictional period change as service-pace-sources.test.ts, without binding information.
+test("the service observation sequence restores the earlier point only after corroboration", async () => {
+  const from = Date.UTC(2026, 11, 29, 6, 59);
+  const to = Date.UTC(2026, 11, 29, 7);
+  const confirmedAt = Date.UTC(2026, 11, 29, 7, 1);
+  const previousResetAt = Date.UTC(2026, 11, 29, 8);
+  const resetAt = Date.UTC(2027, 0, 5, 7);
+  const durationMinutes = current.durationMinutes;
+  const points = [
+    { at: from, durationMinutes, resetAt: previousResetAt, usedPercent: 98 },
+    { at: to, durationMinutes, resetAt, usedPercent: 0 },
+    { at: confirmedAt, durationMinutes, resetAt, usedPercent: 0 },
+  ];
+  for (const asOf of [to, confirmedAt]) {
+    const verified = asOf === confirmedAt;
+    const event = {
+      kind: "refill",
+      durationMinutes,
+      previousResetAt,
+      resetAt,
+      from,
+      to,
+      confirmedAt,
+    };
+    const { paceHistory } = await get({
+      from,
+      asOf,
+      truncated: false,
+      balances: points.filter((p) => p.at <= asOf),
+      events: verified ? [event] : [],
+    });
+    const row = { ...shown, observedAt: asOf, expiresAt: asOf + 60000, resetAt, left: 100 };
+    const series = codexSeries(row, paceHistory, undefined, asOf);
+    expect(series.balances.map((b) => b.at)).toEqual(verified ? [from, to, confirmedAt] : [to]);
+    expect(series.events.map((e) => e.at)).toEqual(verified ? [to, confirmedAt] : []);
+    expect(series.current).toBeUndefined();
+  }
+});
+
+test("a malformed refill clock cannot turn into a legacy observation or confirmation", async () => {
+  const scheduled = { kind: "renewal", at: before, durationMinutes: current.durationMinutes };
+  for (const clock of [{ to: "unknown" }, { from: null }, { confirmedAt: -1 }]) {
+    const { paceHistory } = await get({
+      ...transition,
+      events: [{ ...replacement, ...clock }, scheduled],
+    });
+    const series = codexSeries(shown, paceHistory, undefined, present);
+    expect(series.events.map((e) => e.title)).toEqual(["Weekly renewal scheduled"]);
+    expect(series.balances.map((p) => p.at)).toEqual([replacement.to, present]);
+    expect(series.rates.map((r) => r.value)).toEqual([4.8]);
+    expect(series.current?.value).toBe(4.8);
+  }
+
+  // Earlier producers supplied either observation independently. Preserve those markers.
+  const legacy = { kind: "refill", durationMinutes: current.durationMinutes };
+  const { paceHistory } = await get({
+    ...transition,
+    events: [
+      { ...legacy, to: replacement.to },
+      { ...legacy, confirmedAt: replacement.confirmedAt },
+    ],
+  });
+  expect(codexSeries(shown, paceHistory, undefined, present).events.map((e) => e.title)).toEqual([
+    "Refill first observed",
+    "Refill confirmed",
+  ]);
+});
+
 test("incomplete, ambiguous or unrelated links cannot reinstate an earlier allowance", async () => {
   for (const events of [
     [],

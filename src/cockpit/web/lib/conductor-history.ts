@@ -2,6 +2,9 @@ import { z } from "zod";
 import { FIVE_HOURS, WEEK } from "./conductor-allowance";
 
 const instant = z.int().positive().max(8_640_000_000_000_000);
+// Missing clocks are valid on legacy events. A supplied but invalid clock
+// marks the event as unusable without hiding its competing period IDs.
+const refillClock = instant.nullish().catch(null);
 const period = z.union([z.literal(WEEK), z.literal(FIVE_HOURS)]);
 const pace = z.enum(["hold", "normal", "reduced", "elevated", "push"]);
 const window = { durationMinutes: period, resetAt: instant };
@@ -36,11 +39,9 @@ const event = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("refill"),
     durationMinutes: period,
-    // Keep conflicting period IDs visible to the ambiguity check even when
-    // one of their clocks is malformed. Missing dates never prove a link.
-    from: instant.optional().catch(undefined),
-    to: instant.optional().catch(undefined),
-    confirmedAt: instant.optional().catch(undefined),
+    from: refillClock,
+    to: refillClock,
+    confirmedAt: refillClock,
     previousResetAt: instant.optional().catch(undefined),
     resetAt: instant.optional().catch(undefined),
   }),
@@ -109,9 +110,9 @@ export function linkedPeriods(
     const { previousResetAt: prior, from, to, confirmedAt } = link;
     if (
       prior === undefined ||
-      from === undefined ||
-      to === undefined ||
-      confirmedAt === undefined ||
+      from == null ||
+      to == null ||
+      confirmedAt == null ||
       outgoing.get(prior) !== link ||
       prior >= reset ||
       from < history.from ||

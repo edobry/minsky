@@ -179,6 +179,7 @@ function addRecordedEvents(s: Series, history: PaceHistory, now: number) {
         });
       continue;
     }
+    if (e.from === null || e.to === null || e.confirmedAt === null) continue;
     if (valid(e.to) && (e.from === undefined || e.from <= e.to)) {
       const range = valid(e.from) ? `Seen between ${stamp(e.from)} and ${stamp(e.to)}. ` : "";
       s.events.push({
