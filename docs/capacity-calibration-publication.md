@@ -27,11 +27,19 @@ even if neither revision changed.
     them. Verify these paths with a fixed observation time and row count.
 - The Mac must retain the corresponding marks **before** appending a quota sample.
   Refuse the append if retention fails. Serialize private history edits, marks and
-  snapshot capture. Fence the prior publication by advancing the promotion
-  revision before making any change visible, including corrections and
-  withdrawals. A crash between stores must leave the fence closed. Recover by
-  verifying the private history against the durable change record before allowing
-  another publication. A revision must identify exactly one projection.
+  snapshot capture. Before editing, lock the token and atomically reserve the
+  next promotion revision with a durable `pending` state. No publisher may
+  publish against a pending revision, even if its token matches. Only the
+  private history owner may complete the reservation. Require a durable private
+  commit record tying that revision to the intended change and a digest of the
+  committed history. Verify the record against the actual committed bytes and
+  regenerate the projection from them. Under the token lock, compare the same
+  pending revision and record `ready`, the revision and the regenerated
+  projection checksum together. Keep the private commit record on the Mac.
+  A crash or uncertain commit leaves publication closed. Recovery must verify
+  the same proof before marking the reservation ready. A restarted publisher
+  cannot use the previous private file or its own candidate as that proof.
+  After a restore, reconcile both histories under a fresh revision first.
 - Capture the token before reading the matching private history. Project all
   bindings with `projectPromotions`. Never give an old projection a fresh token.
   Send only the token and the portable projection. Its checksum detects damage.
@@ -41,14 +49,16 @@ even if neither revision changed.
 
 Use `publishProjection` to validate the entire candidate before replacing the
 projection. Implement `commit` as one short transaction. Lock the current token
-row first, then read the stored publication and latest aggregate under the lock.
+row first, then read the confirmation, stored publication and latest aggregate
+under the lock. Require a ready confirmation for the exact promotion revision
+and the independently confirmed checksum on every write, including repeats.
 Invoke the decision and apply only its single requested write. Serialize the first insertion with
 that same lock. Return success only after commit. Roll back on any error.
 Identical repeats leave the row untouched. A conflicting checksum at the same
 promotion revision requires investigation.
 
 For `publishCalibration`, use a read-only repeatable-read transaction. Read the
-token and projection and stream the existing inclusive annual quota range in
+token, ready confirmation and matching projection together. Stream the existing inclusive annual quota range in
 that snapshot. Keep the cursor open through the callback, including the extra
 row that detects overflow. Order batches by observation time, receipt time with nulls last, then a unique
 immutable quota row key as the final tie-break. Keep that key inside PostgreSQL.
@@ -59,7 +69,7 @@ at that write. A stale computation loses even if it finishes last. For an equal
 input token, compare the entire stored report with the candidate. Identical
 results require no write. A difference signals a conflict, so keep the original.
 
-Readers must compare the aggregate token and checksum with the current input
+Readers must compare the aggregate token and checksum with the current ready input
 and the expected hourly cutoff. Show unavailable for missing, malformed or
 outdated evidence. Retain the prior aggregate only as historical. A validated
 empty projection is the only evidence of zero exclusions by construction.
@@ -67,9 +77,10 @@ A valid nonempty projection can also match zero rows.
 
 ## Access and cutover evidence
 
-Allow the Mac publisher to read the token, submit projections and advance only
-its promotion revision through a guarded operation. Require the expected prior
-revision and increment by one under the token lock.
+Allow the Mac publisher to read the token and submit projections. Keep the
+private owner's reserve and confirm operations separate from both publishers.
+Require the expected prior revision and increment by one under the token lock
+when reserving. Confirmation may only complete that reserved revision.
 Give quota writers only their own write path with mandatory revision updates.
 Allow the scheduler to advance the cutoff. Give calibration read access to the
 snapshot and permission to submit only a conditional aggregate. Keep direct

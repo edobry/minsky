@@ -30,8 +30,18 @@ export interface PublishedCalibration {
   readonly report: Awaited<ReturnType<typeof buildCalibrationReport>>;
 }
 
+const confirmedPromotion = z.strictObject({
+  status: z.literal("ready"),
+  promotionRevision: tokenSchema.shape.promotionRevision,
+  checksum: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
 interface CalibrationState {
   readonly current: Token;
+  /** Independently stored proof from the private history owner. Never use the candidate. */
+  readonly promotion:
+    | { status: "pending"; promotionRevision: number }
+    | z.infer<typeof confirmedPromotion>;
   /** Only null means the publisher has never written a projection. */
   readonly publication: unknown;
 }
@@ -58,6 +68,13 @@ export interface CalibrationBoundary {
   commit(
     decide: (state: CalibrationState & { latest?: PublishedCalibration }) => CalibrationWrite
   ): Promise<CalibrationWrite["status"]>;
+}
+
+function confirmedChecksum(state: CalibrationState) {
+  const receipt = confirmedPromotion.safeParse(state.promotion).data;
+  if (receipt && receipt.promotionRevision === state.current.promotionRevision) {
+    return receipt.checksum;
+  }
 }
 
 function parsePublication(value: unknown): Publication | undefined {
@@ -108,9 +125,13 @@ function checkPrior(
 export async function publishProjection(db: CalibrationBoundary, input: unknown) {
   const next = parsePublication(input);
   if (!next) return UNAVAILABLE;
-  return db.commit(({ current, publication, latest }) => {
+  return db.commit((state) => {
+    const { current, publication, latest } = state;
     if (!tokenSchema.safeParse(current).success) return { status: UNAVAILABLE };
     if (!isDeepStrictEqual(current, next.token)) return { status: STALE };
+    const checksum = confirmedChecksum(state);
+    if (!checksum) return { status: UNAVAILABLE };
+    if (checksum !== next.projection.checksum) return { status: CONFLICT };
     const prior = parsePublication(publication);
     if (!prior && publication !== null) return { status: UNAVAILABLE };
     const refusal = checkPrior(prior, latest);
@@ -133,14 +154,16 @@ function matchingPublication(state: CalibrationState, cutoffMs: number) {
     publication.token.cutoffMs === cutoffMs &&
     isDeepStrictEqual(publication.token, state.current)
   ) {
-    return publication;
+    const checksum = confirmedChecksum(state);
+    if (!checksum) return undefined;
+    return checksum === publication.projection.checksum ? publication : CONFLICT;
   }
 }
 
 export async function publishCalibration(db: CalibrationBoundary, cutoffMs: number) {
   const aggregate = await db.read(async (view) => {
     const publication = matchingPublication(view, cutoffMs);
-    if (!publication) return undefined;
+    if (!publication || publication === CONFLICT) return publication;
     const { token, projection } = publication;
     const report = await buildCalibrationReport(view.batches, cutoffMs, {
       readProjection: async () => projection,
@@ -149,11 +172,13 @@ export async function publishCalibration(db: CalibrationBoundary, cutoffMs: numb
     return { token, checksum: projection.checksum, report };
   });
   if (!aggregate) return UNAVAILABLE;
+  if (aggregate === CONFLICT) return CONFLICT;
 
   return db.commit((state) => {
     const current = matchingPublication(state, cutoffMs);
     if (
       !current ||
+      current === CONFLICT ||
       !isDeepStrictEqual(current.token, aggregate.token) ||
       current.projection.checksum !== aggregate.checksum
     ) {

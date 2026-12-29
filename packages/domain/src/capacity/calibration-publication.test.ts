@@ -76,8 +76,13 @@ async function* batches(input = rows) {
   yield* input;
 }
 
+function ready(promotionRevision: number, evidence: typeof projection) {
+  return { status: "ready" as const, promotionRevision, checksum: evidence.checksum };
+}
+
 class MemoryBoundary implements CalibrationBoundary {
   current = token;
+  promotion: CalibrationSnapshot["promotion"] = ready(token.promotionRevision, projection);
   input = rows;
   publication: unknown = null;
   latest?: PublishedCalibration;
@@ -92,6 +97,7 @@ class MemoryBoundary implements CalibrationBoundary {
   async read<T>(consume: (view: CalibrationSnapshot) => Promise<T>) {
     return consume({
       current: this.current,
+      promotion: this.promotion,
       publication: this.publication,
       batches: batches(this.input),
     });
@@ -100,6 +106,7 @@ class MemoryBoundary implements CalibrationBoundary {
   async commit(decide: Parameters<CalibrationBoundary["commit"]>[0]) {
     const write: CalibrationWrite = decide({
       current: this.current,
+      promotion: this.promotion,
       publication: this.publication,
       latest: this.latest,
     });
@@ -129,12 +136,60 @@ function pauseWriter(db: MemoryBoundary) {
 }
 
 describe("calibration publication", () => {
+  test("a restarted publisher cannot bless old history during an interrupted edit", async () => {
+    const db = new MemoryBoundary();
+    await publishProjection(db, publication);
+    await publishCalibration(db, cutoffMs);
+    const prior = db.snapshotAggregate();
+    const next = token.promotionRevision + 1;
+    db.current = { ...token, promotionRevision: next };
+    db.promotion = { status: "pending", promotionRevision: next };
+    // Crash after reserving the revision but before committing the private withdrawal.
+    const relabeled = { token: db.current, projection };
+    expect(await publishProjection(db, relabeled)).toBe("unavailable");
+    expect(await publishProjection(db, { token: db.current, projection: empty })).toBe(
+      "unavailable"
+    );
+    expect(await publishCalibration(db, cutoffMs)).toBe("unavailable");
+    expect(db.publication).toEqual(publication);
+    expect(db.snapshotAggregate()).toEqual(prior);
+    expect(db.writes).toBe(2);
+
+    db.promotion = ready(next, empty);
+    expect(await publishProjection(db, relabeled)).toBe("conflict");
+    expect(await publishProjection(db, { token: db.current, projection: empty })).toBe("published");
+    expect(await publishCalibration(db, cutoffMs)).toBe("published");
+  });
+
+  test("an unconfirmed revision blocks both a matching read and an in-flight report", async () => {
+    const db = new MemoryBoundary();
+    await publishProjection(db, publication);
+    const writer = pauseWriter(db);
+    const report = publishCalibration(writer.boundary, cutoffMs);
+    await writer.entered;
+    db.promotion = { status: "pending", promotionRevision: token.promotionRevision };
+    writer.release();
+    expect(await report).toBe("stale");
+    expect(await publishCalibration(db, cutoffMs)).toBe("unavailable");
+    expect(db.latest).toBeUndefined();
+  });
+
+  test("a receipt from another revision cannot authorize the same checksum", async () => {
+    const db = new MemoryBoundary();
+    db.promotion = ready(token.promotionRevision - 1, projection);
+    expect(await publishProjection(db, publication)).toBe("unavailable");
+    db.publication = publication;
+    expect(await publishCalibration(db, cutoffMs)).toBe("unavailable");
+    expect(db.writes).toBe(0);
+  });
+
   for (const [name, evidence, isolated] of [
     ["active", projection, 1],
     ["withdrawn", empty, 0],
   ] as const) {
     test(`a verified ${name} offer reproduces the complete hourly aggregate`, async () => {
       const db = new MemoryBoundary();
+      db.promotion = ready(token.promotionRevision, evidence);
       const expected = await buildCalibrationReport(batches(), cutoffMs, {
         readProjection: async () => evidence,
       });
@@ -262,6 +317,7 @@ describe("calibration publication", () => {
     const old = publishCalibration(writer.boundary, cutoffMs);
     await Promise.all([producer.entered, writer.entered]);
     db.current = { ...token, promotionRevision: token.promotionRevision + 1 };
+    db.promotion = ready(db.current.promotionRevision, empty);
     const corrected = { token: db.current, projection: empty };
     expect(await publishProjection(db, corrected)).toBe("published");
     expect(await publishCalibration(db, cutoffMs)).toBe("published");
@@ -292,6 +348,7 @@ describe("calibration publication", () => {
     await publishCalibration(db, cutoffMs);
     const before = db.snapshotAggregate();
     db.current = { ...token, promotionRevision: token.promotionRevision + 1 };
+    db.promotion = ready(db.current.promotionRevision, empty);
     db.fail = true;
     const replacement = { token: db.current, projection: empty };
     await expect(publishProjection(db, replacement)).rejects.toThrow("aborted");
@@ -321,6 +378,7 @@ describe("calibration publication", () => {
     const before = db.snapshotAggregate();
     expect(before).toBeDefined();
     db.current = { ...token, promotionRevision: token.promotionRevision + 1 };
+    db.promotion = ready(db.current.promotionRevision, empty);
     const replacement = { token: db.current, projection: empty };
     expect(await publishProjection(db, replacement)).toBe("published");
     db.fail = true;
