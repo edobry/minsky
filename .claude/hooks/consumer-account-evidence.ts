@@ -305,7 +305,7 @@ export function extractConsumerAccountDeferral(prBody: string): string | null {
  *
  * **No per-surface `MINSKY_SKIP_*` override, deliberately (SC4).** Each of the four
  * siblings has one, and copying that would mint a 100th `MINSKY_*` name into exactly the
- * population ADR-028 D3 exists to shrink — CLAUDE.md §Hook Files says outright not to.
+ * population ADR-028 D3 exists to shrink — `hook-files.mdc §Hook Files` says outright not to.
  * Nothing here needs escaping either: this surface is log-only, so there is no decision
  * to bypass; it appends a record and pushes a WARN string. If a calibration window shows
  * it noisy enough to want silencing, that is a tune with evidence behind it, not a hatch

@@ -22,8 +22,8 @@
 // Failure mode: any error skips injection silently — the user prompt always goes through.
 //
 // **Temporary harness shim.** Retires when mt#1588 (MCP middleware enrichment)
-// graduates to production. Per the Temporary mechanism budget in CLAUDE.md
-// `Work Completion §Temporary mechanism budget`:
+// graduates to production. Per the Temporary mechanism budget in
+// `work-completion.mdc §Temporary mechanism budget`:
 //   - Tracking task: mt#1588
 //   - Escalation: mt#1588 still TODO 5 days after this lands, OR 3+ hook fires
 //     in 24h without an underlying user-quality investigation.
