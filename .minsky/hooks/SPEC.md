@@ -97,8 +97,10 @@ catches fixture names reaching the real log.
 - **Input**: `session_id`, `source` and `transcript_path` from stdin, read once
 - **Env vars**: `CLAUDE_CODE_REMOTE`, `CLAUDE_PROJECT_DIR`; for the compaction text also
   `MINSKY_STATE_DIR`, `CLAUDE_CONFIG_DIR` and `MINSKY_HOOK_OVERRIDE` (the name
-  `compaction-note-context`, or `all`, switches the text off)
-- **Output**: None, except after a compaction: then `hookSpecificOutput.additionalContext`
+  `compaction-note-context`, or `all`, switches the text off); on a cloud machine also
+  `TS_AUTHKEY` and `MINSKY_CLOUD_COCKPIT_URL`
+- **Output**: `hookSpecificOutput.additionalContext` after a compaction and on a cloud machine,
+  joined into one object; otherwise none
 - **Exit code**: 0
 
 ### Behavior
@@ -106,16 +108,19 @@ catches fixture names reaching the real log.
 1. Records the `<harness pid> -> conversation id` mapping, on every `source`
 2. If `source` is `compact`: hands the chat its goal, limits and the person's own words
    (`compaction-note-context.ts`, page `docs/architecture/hooks/compaction-note-context.md`).
-   Every other `source` gets no text, and the module is not loaded
+   For every other `source` the module is not loaded
 3. Guard: exits if `CLAUDE_CODE_REMOTE` is not `"true"` (local sessions stop here)
 4. If `node_modules/` or `node_modules/winston/` is missing, runs `bun install`
 5. If `gitleaks` is not in PATH, downloads v8.21.2 linux_x64 binary from GitHub releases to `/usr/local/bin/gitleaks`
+6. Joins the private Tailnet and asks Minsky for an answer
+   (`scripts/cloud-workspace/claude-tailnet.ts`, page `docs/claude-cloud-environment.md`)
+7. Tells the worker the result of step 6 and every failed install of steps 4 and 5
 
 ### Edge cases
 
 - Hardcodes gitleaks version `8.21.2` and architecture `linux_x64`
 - Assumes `/usr/local/bin/` is writable (container environment)
-- Stdin that cannot be read: nothing is recorded and no text is handed over; steps 3 to 5 still run
+- Stdin that cannot be read: nothing is recorded and no text is handed over; steps 3 to 7 still run
 - A failure while the compaction text is put together: the chat gets no text, and the log of
   compactions gets a line with the reason
 
