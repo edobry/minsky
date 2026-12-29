@@ -662,3 +662,163 @@ test("a renewed status grant can inspect a lost advisory after the reading ages 
   expect(await deliverRecipient(reopened, duty, status)).toEqual({ state: "unavailable" });
   expect(lookups).toHaveLength(1);
 });
+
+function succession(prior: ReturnType<typeof prepare>["duties"][number], i: number) {
+  if (!prior.appointment) throw new Error("missing prior");
+  const successor = target(i + 7);
+  successor.appointment.recipient.area = prior.appointment.recipient.area;
+  successor.appointment.recipient.tenure = 2;
+  successor.appointment.recipient.since = new Date(now - 1).toISOString();
+  return {
+    prior,
+    intent: { ...intent, reference: uuid(701), at: now },
+    evidenceId: uuid(702 + i),
+    successor,
+    resolution: "never-submitted" as const,
+  };
+}
+
+test("a single new release can replace two independent areas across journal restarts", () => {
+  const { copy, duties } = prepare(3);
+  const [a, b, remaining] = duties;
+  if (!a || !b || !remaining) throw new Error("missing originals");
+  const one = succession(a, 0);
+  const two = succession(b, 1);
+  let serial = 710;
+  const allocate = () => uuid(serial++);
+  using first = Database.deserialize(copy);
+  const initial = recipientJournal(first, allocate, { transfer: () => one }).release(one.intent);
+  expect(initial).toHaveLength(1);
+  using second = Database.deserialize(first.serialize());
+  const journal = recipientJournal(second, allocate, { transfer: () => two });
+  const replacements = journal.release(two.intent);
+  expect(replacements.map((d) => d.requestId)).toEqual([uuid(710), uuid(711)]);
+  expect(replacements.map((d) => d.conversation)).toEqual([
+    one.successor.conversation,
+    two.successor.conversation,
+  ]);
+  expect(journal.release(intent)).toEqual([...replacements, remaining]);
+  expect(journal.release(two.intent)).toEqual(replacements);
+  const conflicting = { ...one, successor: two.successor };
+  expect(() =>
+    recipientJournal(second, allocate, { transfer: () => conflicting }).release(one.intent)
+  ).toThrow();
+  using third = Database.deserialize(second.serialize());
+  const saved = recipientJournal(third, allocate);
+  expect(saved.history(hold)).toEqual([one, two]);
+  expect(saved.release(one.intent)).toEqual(replacements);
+  expect(serial).toBe(712);
+});
+
+test("only independently settled prior delivery permits a fresh successor request", async () => {
+  const { copy, duties } = prepare(1);
+  const prior = duties[0];
+  if (!prior?.appointment) throw new Error("missing prior");
+  using db = Database.deserialize(copy);
+  const { host, sends } = fixture();
+  const result = await deliverRecipient(db, prior, { ...host, now: () => now - 6 });
+  if (result.state !== "recorded" || !result.attempt?.receipt) throw new Error("no receipt");
+  const { attemptId, receipt } = result.attempt;
+  const pin = { requestId: prior.requestId, attemptId, appointment: prior.appointment };
+  const decision = { ...pin, receipt, intent, at: now - 5, outcome: "applied" as const };
+  const startProof = {
+    ...pin,
+    kind: "started" as const,
+    operation: hold.operation,
+    at: now - 4,
+    workId: uuid(721),
+    evidenceId: uuid(722),
+  };
+  const returned = { ...startProof, at: now - 3, kind: "returned" as const, evidenceId: uuid(723) };
+  const settlement = { decision, holds: [hold], work: [startProof, returned] };
+  const proof = { ...succession(prior, 0), resolution: "settled-delivered" as const, settlement };
+  for (const invalid of [
+    { ...settlement, work: [startProof] },
+    { ...settlement, decision: { ...decision, attemptId: uuid(900) } },
+    { ...settlement, decision: { ...decision, receipt: { ...receipt, itemId: "wrong" } } },
+    { ...settlement, work: [startProof, { ...returned, workId: uuid(900) }] },
+  ]) {
+    expect(() =>
+      recipientJournal(db, () => uuid(725), {
+        transfer: () => ({ ...proof, settlement: invalid }),
+      }).release(proof.intent)
+    ).toThrow();
+  }
+  expect(recipientJournal(db, () => uuid(730)).release(intent)).toEqual([prior]);
+  const writer = recipientJournal(db, () => uuid(725), { transfer: () => proof });
+  const [replacement] = writer.release(proof.intent);
+  if (!replacement) throw new Error("missing successor");
+  using restored = Database.deserialize(db.serialize());
+  const saved = recipientJournal(restored, () => uuid(726));
+  expect(saved.history(hold)).toEqual([proof]);
+  expect(saved.release(intent)).toEqual([replacement]);
+  expect(await deliverRecipient(restored, prior, host)).toEqual({ state: "unavailable" });
+  expect(await deliverRecipient(restored, replacement, host)).toEqual(delivered(replacement));
+  expect(sends.map((s) => s.requestId)).toEqual([prior.requestId, uuid(725)]);
+});
+
+test("conflicting successors roll back the complete release before a corrected batch and replay", () => {
+  const { copy, duties } = prepare(2);
+  const [a, b] = duties;
+  if (!a || !b) throw new Error("missing two transfer areas");
+  using db = Database.deserialize(copy);
+  let serial = 800;
+  const allocate = () => uuid(serial++);
+  const one = succession(a, 0);
+  const two = succession(b, 1);
+  const colliding = structuredClone(two);
+  colliding.successor.conversation = one.successor.conversation;
+  colliding.successor.appointment.recipient.holder = one.successor.conversation;
+  const invalid = recipientJournal(db, allocate, { transfer: () => [one, colliding] });
+  expect(() => invalid.release(one.intent)).toThrow();
+  expect(invalid.history(hold)).toEqual([]);
+  expect(invalid.release(intent)).toEqual(duties);
+  using restored = Database.deserialize(db.serialize());
+  const good = recipientJournal(restored, allocate, { transfer: () => [one, two] });
+  const issued = good.release(one.intent);
+  expect(issued.map((d) => d.conversation)).toEqual([
+    one.successor.conversation,
+    two.successor.conversation,
+  ]);
+  const counter = serial;
+  const replay = recipientJournal(restored, allocate, { transfer: () => [two, one, two] });
+  expect(replay.release(one.intent)).toEqual(issued);
+  expect(serial).toBe(counter);
+  expect(good.history(hold)).toEqual([one, two]);
+  expect(() => good.release({ ...one.intent, expiresAt: one.intent.expiresAt + 1 })).toThrow();
+});
+
+test("a confirmed hold requires independent proof of a different restriction before succession", async () => {
+  const { copy, duties } = prepare(1);
+  const prior = duties[0];
+  if (!prior?.appointment) throw new Error("missing held recipient");
+  using db = Database.deserialize(copy);
+  const { host, sends } = fixture();
+  const outcome = await deliverRecipient(db, prior, { ...host, now: () => now - 6 });
+  if (outcome.state !== "recorded" || !outcome.attempt?.receipt) throw new Error("no receipt");
+  const retainedHold = { ...hold, reference: uuid(880), reason: "maintenance", at: now - 9 };
+  const decision = {
+    requestId: prior.requestId,
+    appointment: prior.appointment,
+    attemptId: outcome.attempt.attemptId,
+    receipt: outcome.attempt.receipt,
+    at: now - 4,
+    intent,
+    outcome: "held" as const,
+    retainedHold,
+  };
+  const proof = {
+    ...succession(prior, 0),
+    resolution: "settled-delivered" as const,
+    settlement: { decision, holds: [hold, retainedHold], work: [] },
+  };
+  const missing = { ...proof, settlement: { ...proof.settlement, holds: [hold] } };
+  expect(() =>
+    recipientJournal(db, () => uuid(885), { transfer: () => missing }).release(proof.intent)
+  ).toThrow();
+  const journal = recipientJournal(db, () => uuid(886), { transfer: () => proof });
+  expect(journal.release(proof.intent).map((row) => row.requestId)).toEqual([uuid(886)]);
+  using restored = Database.deserialize(db.serialize());
+  expect(recipientJournal(restored, () => uuid(887)).history(hold)).toEqual([proof]);
+  expect(sends.map((s) => s.requestId)).toEqual([prior.requestId]);
+});

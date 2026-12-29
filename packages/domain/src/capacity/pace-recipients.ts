@@ -2,7 +2,26 @@
  * Changes in the set of active conversations never shrink a saved release. */
 import { isDeepStrictEqual as equal } from "node:util";
 import type { AllowanceRef } from "./provider-assessment";
-import type { InterchatAppointment, InterchatResult } from "../mesh/interchat/contract";
+import { z } from "zod";
+import {
+  appointment,
+  type InterchatAppointment,
+  type InterchatResult,
+} from "../mesh/interchat/contract";
+
+const receipt = z.strictObject({ turnId: z.string().min(1), itemId: z.string().min(1) });
+export const confirmedDelivery = z.strictObject({
+  state: z.literal("recorded"),
+  requestId: z.uuidv4().lowercase(),
+  delivery: z.literal("inserted"),
+  attempt: appointment.extend({
+    attemptId: z.uuid().lowercase(),
+    currentness: z.literal("current"),
+    receipt,
+  }),
+  acknowledgment: receipt,
+  replyRef: z.uuid().lowercase().optional(),
+});
 
 export interface ScopedHold {
   readonly reference: string;
@@ -199,6 +218,39 @@ function reconcile(duty: RecipientDuty, input: Reconciliation) {
     holds: remaining,
     ...work,
   };
+}
+
+/** A protected settlement describes the predecessor at the time it acted.
+ * The stored receipt can verify that decision, never authorize the new holder. */
+export function settledRecipient(
+  prior: RecipientDuty<Release>,
+  confirmed: unknown,
+  settlement: {
+    readonly decision: AddressedDecision;
+    readonly holds: readonly ScopedHold[];
+    readonly work: readonly WorkEvidence[];
+  },
+  successorSince: number,
+  authorizedAt: number
+) {
+  const { decision, holds, work } = settlement;
+  const pin = prior.appointment;
+  if (
+    !pin ||
+    decision.at < Date.parse(pin.recipient.since) ||
+    decision.at >= successorSince ||
+    work.length !== (decision.outcome === "held" ? 0 : 2)
+  )
+    return false;
+  const delivery = confirmedDelivery.parse(confirmed);
+  const evidence = { requestId: prior.requestId, delivery, decision, work };
+  return reconcile(prior, {
+    now: authorizedAt,
+    duties: [prior],
+    current: [pin],
+    evidence: [evidence],
+    holds: holds.map((hold) => ({ conversation: prior.conversation, hold })),
+  }).resolved;
 }
 
 export function reconcileRecipients(input: Reconciliation) {

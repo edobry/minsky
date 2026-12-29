@@ -4,7 +4,6 @@ import type { Database } from "bun:sqlite";
 import { isDeepStrictEqual as equal } from "node:util";
 import { z } from "zod";
 import {
-  appointment,
   grant,
   submission,
   type InterchatGrant,
@@ -13,7 +12,7 @@ import {
 } from "../mesh/interchat/contract";
 import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES } from "./reset-use";
 import { storedGuidance } from "./pace-recipient-journal";
-import type { RecipientDuty } from "./pace-recipients";
+import { confirmedDelivery, type RecipientDuty } from "./pace-recipients";
 
 interface Binding {
   /** Protected intent recorded by the issuer, never populated from a message body. */
@@ -29,19 +28,6 @@ export interface RecipientHost {
 }
 
 const unavailable = { state: "unavailable" } as const;
-const receipt = z.strictObject({ turnId: z.string().min(1), itemId: z.string().min(1) });
-const confirmed = z.strictObject({
-  state: z.literal("recorded"),
-  requestId: z.uuidv4().lowercase(),
-  delivery: z.literal("inserted"),
-  attempt: appointment.extend({
-    attemptId: z.uuid().lowercase(),
-    currentness: z.literal("current"),
-    receipt,
-  }),
-  acknowledgment: receipt,
-  replyRef: z.uuid().lowercase().optional(),
-});
 // Only established public labels belong in the direction. The protected writer
 // retains the account, decision evidence, reason and recipient identity.
 function direction(intent: RecipientDuty["intent"]) {
@@ -228,7 +214,7 @@ export async function deliverRecipient(
     const { proof, completion, prior, request, port } = entry;
     if (!equal(authorized(host, row)?.proof, proof)) return unavailable;
     if (prior) {
-      const cached = confirmed.parse(JSON.parse(prior));
+      const cached = confirmedDelivery.parse(JSON.parse(prior));
       return matches(cached, row) ? cached : unavailable;
     }
     // Reservation can outlive the instruction even when the service grant remains current.
@@ -246,7 +232,7 @@ export async function deliverRecipient(
       ? await port.submit(request)
       : await port.status({ requestId: row.requestId });
     if (!matches(result, row) || !equal(authorized(host, row)?.proof, proof)) return unavailable;
-    const complete = confirmed.safeParse(result);
+    const complete = confirmedDelivery.safeParse(result);
     if (complete.success) {
       db.query("INSERT INTO kept(name,value) VALUES(?,?) ON CONFLICT(name) DO NOTHING").run(
         completion,

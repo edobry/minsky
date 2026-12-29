@@ -6,6 +6,8 @@ import { z } from "zod";
 import { appointment } from "../mesh/interchat/contract";
 import {
   classifyGuidance,
+  confirmedDelivery,
+  settledRecipient,
   type Audience,
   type Guidance,
   type RecipientDuty,
@@ -49,13 +51,42 @@ const releaseSchema = z
   .refine((r) => r.hold.reference !== r.reference && r.hold.at < r.at && r.at < r.expiresAt);
 const late = z.strictObject({ evidenceId: id, hold: holdSchema, target });
 const dutySchema = z.strictObject({ ...target.shape, intent: releaseSchema, requestId: id });
-const change = z.strictObject({
+const witness = z.strictObject({
+  requestId: id,
+  attemptId: z.uuid().lowercase(),
+  appointment,
+  at: instant,
+});
+const settlement = z.strictObject({
+  decision: witness.extend({
+    receipt: confirmedDelivery.shape.acknowledgment,
+    intent: releaseSchema,
+    outcome: z.enum(["applied", "held"]),
+    retainedHold: holdSchema.optional(),
+  }),
+  holds: z.array(holdSchema),
+  work: z.array(
+    witness.extend({
+      kind: z.enum(["started", "returned"]),
+      operation: label,
+      workId: label,
+      evidenceId: label,
+    })
+  ),
+});
+const transfer = z.strictObject({
   evidenceId: id,
   prior: dutySchema,
   intent: releaseSchema,
   successor: target,
-  resolution: z.enum(["never-submitted", "settled-no-effect"]),
 });
+const change = z.discriminatedUnion("resolution", [
+  transfer.extend({ resolution: z.enum(["never-submitted", "settled-no-effect"]) }),
+  transfer.extend({ resolution: z.literal("settled-delivered"), settlement }),
+]);
+type TransferEvidence =
+  | z.input<typeof change>
+  | (z.input<typeof transfer> & { resolution: "uncertain" });
 const issued = z.strictObject({
   intent: releaseSchema,
   requests: z.array(id).nonempty(),
@@ -66,11 +97,7 @@ const issued = z.strictObject({
 /** Only a protected reader may supply a parked recipient or attest an old request's final outcome. */
 interface ReleaseAuthority {
   additions?(intent: Release): readonly z.input<typeof late>[];
-  transfer?(intent: Release):
-    | (Omit<z.input<typeof change>, "resolution"> & {
-        resolution: z.infer<typeof change>["resolution"] | "uncertain";
-      })
-    | null;
+  transfer?(intent: Release): TransferEvidence | readonly TransferEvidence[] | null;
 }
 
 type Target = Pick<RecipientDuty, "conversation" | "appointment">;
@@ -311,13 +338,39 @@ export function recipientJournal(
         );
       });
       const previous = group.transfers.length;
-      if (!root && !group.transfers.some((t) => equal(t.proof.intent, intent))) {
-        const proof = change.parse(authority.transfer?.(structuredClone(intent)));
+      const supplied =
+        !root && authority.transfer ? authority.transfer(structuredClone(intent)) : null;
+      const proofs = z
+        .array(change)
+        .parse(supplied == null ? [] : Array.isArray(supplied) ? supplied : [supplied]);
+      const existing = group.transfers.filter((t) => t.proof.intent.reference === intent.reference);
+      if (!root) {
+        const decision = `pace:decision:${intent.reference}`;
+        if (existing.length) {
+          if (
+            get.get(decision)?.value !== key ||
+            existing.some((t) => !equal(t.proof.intent, intent))
+          )
+            throw new Error(invalid);
+        } else {
+          if (!proofs.length) throw new Error(invalid);
+          put.run(decision, key);
+        }
+      }
+      for (const proof of proofs) {
         if (!equal(proof.intent, intent)) throw new Error(invalid);
+        const recorded = group.transfers.find(
+          (t) => t.proof.prior.requestId === proof.prior.requestId
+        );
+        if (recorded) {
+          if (!equal(proof, recorded.proof)) throw new Error(invalid);
+          continue;
+        }
         const from = proof.prior.appointment?.recipient;
         const to = proof.successor.appointment?.recipient;
         const priorId = proof.prior.requestId;
         const sent = get.get(`pace:submission:${priorId}`);
+        const confirmed = get.get(`pace:confirmed:${priorId}`);
         const candidates = [
           ...active,
           ...group.transfers.map((t) => ({
@@ -339,11 +392,22 @@ export function recipientJournal(
           Date.parse(to.since) <= Date.parse(from.since) ||
           Date.parse(to.since) > intent.at ||
           intent.at <= proof.prior.intent.at ||
-          get.get(`pace:confirmed:${priorId}`) ||
-          !!sent !== (proof.resolution === "settled-no-effect")
+          !!sent !== (proof.resolution !== "never-submitted") ||
+          !!confirmed !== (proof.resolution === "settled-delivered")
         )
           throw new Error(invalid);
-        put.run(`pace:decision:${intent.reference}`, key);
+        if (
+          proof.resolution === "settled-delivered" &&
+          (!confirmed ||
+            !settledRecipient(
+              proof.prior,
+              JSON.parse(confirmed.value),
+              proof.settlement,
+              Date.parse(to.since),
+              intent.at
+            ))
+        )
+          throw new Error(invalid);
         put.run(`pace:attestation:${proof.evidenceId}`, key);
         put.run(`pace:retired:${priorId}`, proof.evidenceId);
         group.transfers.push({ proof, requestId: id.parse(requestId()) });
