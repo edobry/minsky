@@ -25,8 +25,13 @@ STUB = textwrap.dedent('''
     tools = [dict(name=n, description='Made-up description of ' + n, inputSchema=dict(type='object', properties=p))
              for n, p in [('tasks.create', dict(title={}, spec={})), ('tasks.status.set', dict(taskId={}, status={})),
                           ('session.start', dict(task={})), ('tasks.get', dict(taskId={})),
-                          ('asks.create', dict(kind={}, title={}, question={}))]]
+                          ('asks.create', dict(kind={}, title={}, question={}, whyOperator={}, whyNow={}))]]
     caps = {}
+    def refused(name, a):
+        if name == 'session.start' and '--refuse-start' in sys.argv: return 'made-up refusal'
+        # As the real server: a decision needs two distinct reasons, which its schema does not mark required.
+        why = [(a.get(k) or '').strip() for k in ('whyOperator', 'whyNow')]
+        if name == 'asks.create' and (not all(why) or why[0] == why[1]): return 'Before filing, give two distinct reasons.'
     def call(name, a):
         if name == 'asks.create':
             # '--strip' stands in for the shim: the server is never told that the client has a dialog.
@@ -54,8 +59,8 @@ STUB = textwrap.dedent('''
             caps.update(m['params'].get('capabilities') or {})
             r = dict(protocolVersion='2025-03-26', capabilities={}, serverInfo=dict(name='stub', version='0'))
         elif m['method'] == 'tools/list': r = dict(tools=tools)
-        elif m['params']['name'] == 'session.start' and '--refuse-start' in sys.argv:
-            r = dict(isError=True, content=[dict(type='text', text='made-up refusal')])
+        elif refused(m['params']['name'], m['params']['arguments']):
+            r = dict(isError=True, content=[dict(type='text', text=refused(m['params']['name'], m['params']['arguments']))])
         else: r = dict(content=[dict(type='text', text=json.dumps(call(m['params']['name'], m['params']['arguments'])))])
         print(json.dumps(dict(jsonrpc='2.0', id=m['id'], result=r)), flush=True)
 ''')
