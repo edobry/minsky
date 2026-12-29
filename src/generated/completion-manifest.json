@@ -6142,6 +6142,16 @@
                   "takesValue": true
                 },
                 {
+                  "flags": ["--why-operator"],
+                  "description": "For direction.decide and authorization.approve, say what only the operator can decide or authorize. Handle ordinary work such as filing a task, scheduling disposable checks and cleaning up your own fixtures within existing limits. Explain any material downside. Incidents are exempt.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--why-now"],
+                  "description": "For the same decisions, state what current work changes or waits for this answer. Check the source first. Leave future questions and missing evidence with the owner.",
+                  "takesValue": true
+                },
+                {
                   "flags": ["--downside-if-wrong"],
                   "description": "Required for a permission question (kind authorization.approve, or direction.decide whose options are only yes and no): one sentence on what goes wrong if the answer is yes and that turns out to be a mistake, for example 'the old key stops working at once and every client is locked out until the new one is entered'. Say it in the question too: it is shown to the person who decides. 'None', 'reversible' or 'can be undone' is refused: when nothing can go wrong, do not ask. Do the step and report it in one line.",
                   "takesValue": true
