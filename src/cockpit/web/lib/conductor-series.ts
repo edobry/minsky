@@ -2,7 +2,7 @@ import type { WorkLane } from "@minsky/shared/work-outlook";
 import type { PlanRow } from "./conductor";
 import { isAged } from "./conductor";
 import { WEEK, issueOf, localDateTime } from "./conductor-allowance";
-import type { PaceHistory } from "./conductor-history";
+import { linkedPeriods, type PaceHistory } from "./conductor-history";
 import type { ResetView } from "./conductor-reset";
 
 export const paceNames = {
@@ -279,12 +279,23 @@ export function codexSeries(
   const s = emptySeries(row.durationMinutes);
   if (history && history.asOf <= now) {
     const { asOf, from } = history;
-    const valid = (t: number, reset: number) =>
-      t >= from &&
-      t <= asOf &&
-      t < reset &&
-      reset - t <= s.duration * 60000 &&
-      (reset <= now || reset === row.resetAt);
+    const periods = linkedPeriods(history, s.duration, row.resetAt, row.observedAt);
+    // An unrelated period can have an old renewal inside a verified gap.
+    // Only accept ordinary expired history preceding the linked transitions.
+    let endedBy = now;
+    for (const { end } of periods.values()) {
+      if (end !== undefined) endedBy = Math.min(endedBy, end);
+    }
+    const valid = (t: number, reset: number) => {
+      const bounds = periods.get(reset);
+      return (
+        t >= (bounds?.start ?? from) &&
+        t <= (bounds?.end ?? asOf) &&
+        t < reset &&
+        reset - t <= s.duration * 60000 &&
+        (bounds !== undefined || reset <= endedBy || reset === row.resetAt)
+      );
+    };
     for (const r of history.rates ?? []) {
       if (
         r.durationMinutes !== s.duration ||
@@ -293,7 +304,16 @@ export function codexSeries(
         !valid(r.to, r.resetAt)
       )
         continue;
-      s.rates.push({ from: r.from, to: r.to, value: r.pointsPerHour });
+      const rate = { from: r.from, to: r.to, value: r.pointsPerHour };
+      s.rates.push(rate);
+      if (
+        !s.current &&
+        r.resetAt === row.resetAt &&
+        r.to === row.observedAt &&
+        !isAged(row, now) &&
+        !issueOf(row, now)
+      )
+        s.current = rate;
     }
     for (const b of history.balances ?? []) {
       if (b.durationMinutes !== s.duration || !valid(b.at, b.resetAt)) continue;
@@ -309,8 +329,6 @@ export function codexSeries(
     addRecordedEvents(s, history, now);
   }
   if (s.duration === WEEK && view) addNotice(s, view, now);
-  const fresh = !isAged(row, now) && !issueOf(row, now);
-  if (fresh) s.current = s.rates.find((r) => r.to === row.observedAt);
   return s;
 }
 
