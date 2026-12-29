@@ -8,11 +8,15 @@ import { SessionStatus } from "@minsky/domain/session/types";
 import { createSessionListCommand } from "../adapters/shared/commands/session/basic-commands";
 import type { SessionCommandDependencies } from "../adapters/shared/commands/session/types";
 import { createPartialMock } from "../utils/test-utils/mocking";
-import { createProofServer, identityCommand } from "./test-support/workspace-rename-proof";
+import {
+  createListProofServer,
+  createProofServer,
+  identityCommand,
+  NEW_LIST,
+  OLD_LIST,
+} from "./test-support/workspace-rename-proof";
 import { toClaudeDesktopName } from "./tool-name";
 
-const OLD_LIST = "session.list";
-const NEW_LIST = "workspace.list";
 const ID = "9ec64ad1-04de-4cfe-bb64-cf1cd8fa1b23";
 const TASK = "mt#17";
 const PROJECT = "3253e91e-5e34-4b7a-923e-1236c5e4e2b3";
@@ -93,11 +97,9 @@ function payload(response: unknown): unknown {
   return JSON.parse(result.content[0].text);
 }
 
-function listServer() {
-  const { server, register } = createProofServer();
+function listServer(listing?: typeof OLD_LIST | typeof NEW_LIST) {
   const fixture = listFixture();
-  register({ ...fixture.operation, id: NEW_LIST }, [OLD_LIST]);
-  return { ...fixture, server, register };
+  return { ...fixture, ...createListProofServer(fixture.operation, listing) };
 }
 
 describe("Workspace list compatibility", () => {
@@ -122,12 +124,23 @@ describe("Workspace list compatibility", () => {
   });
 
   test("an old client works across upgrade and rollback without retrying a failed call", async () => {
+    // Old clients can refresh their allowlist before every call, even during rollback.
+    async function rediscover(client: Client) {
+      const { tools } = await client.listTools();
+      const [entry] = tools;
+      expect(tools).toHaveLength(1);
+      if (!entry || ![OLD_LIST, toClaudeDesktopName(OLD_LIST)].includes(entry.name)) {
+        throw new Error("Legacy list missing from discovery");
+      }
+      return client.callTool({ name: entry.name, arguments: { task: TASK } });
+    }
+
     async function legacy() {
       const { server, register } = createProofServer();
       const { operation, calls } = listFixture();
       register(operation);
       return connected(server, async (client) => {
-        const result = await client.callTool({ name: "session_list", arguments: { task: TASK } });
+        const result = await rediscover(client);
         await expect(
           client.callTool({ name: "workspace_list", arguments: { task: TASK } })
         ).rejects.toThrow("not found");
@@ -139,45 +152,37 @@ describe("Workspace list compatibility", () => {
     const baseline = await legacy();
     const { server, calls } = listServer();
     await connected(server, async (client) => {
-      expect(await client.callTool({ name: "session_list", arguments: { task: TASK } })).toEqual(
-        baseline
-      );
+      expect(await rediscover(client)).toEqual(baseline);
       expect(calls).toHaveLength(1);
     });
     expect(await legacy()).toEqual(baseline);
   });
 
   test("one object backs four keys and only one spelling is listed to each client", async () => {
+    // The inventory runs all eight forced client modes in its own process.
+    // Here a client uses the actual configured mode to refresh and call.
     const previous = process.env.MINSKY_MCP_TOOL_NAMES;
-    try {
-      for (const [mode, name, advertised] of [
-        ["underscore", "codex", "workspace_list"],
-        ["dotted", "test-client", NEW_LIST],
-        ["auto", "claude-desktop", "workspace_list"],
-        ["auto", "test-client", NEW_LIST],
-      ] as const) {
-        process.env.MINSKY_MCP_TOOL_NAMES = mode;
-        const { server, calls } = listServer();
-        const tools = server.getTools();
-        const target = tools.get(NEW_LIST);
-        if (!target) throw new Error(`Missing canonical tool ${NEW_LIST}`);
-        expect(target.name).toBe(NEW_LIST);
-        for (const key of [OLD_LIST, "session_list", NEW_LIST, "workspace_list"]) {
-          expect(tools.get(key)).toBe(target);
-        }
-        await connected(
-          server,
-          async (client) => {
-            const result = await client.listTools();
-            expect(result.tools.map((tool) => tool.name)).toEqual([advertised]);
-            expect(calls).toHaveLength(0);
-          },
-          name
-        );
+    for (const listing of [OLD_LIST, NEW_LIST] as const) {
+      const { server, calls } = listServer(listing);
+      const tools = server.getTools();
+      const target = tools.get(NEW_LIST);
+      if (!target) throw new Error(`Missing canonical tool ${NEW_LIST}`);
+      expect(target.name).toBe(listing);
+      for (const key of [OLD_LIST, "session_list", NEW_LIST, "workspace_list"]) {
+        expect(tools.get(key)).toBe(target);
       }
-    } finally {
-      if (previous === undefined) delete process.env.MINSKY_MCP_TOOL_NAMES;
-      else process.env.MINSKY_MCP_TOOL_NAMES = previous;
+      await connected(server, async (client) => {
+        const result = await client.listTools();
+        expect(process.env.MINSKY_MCP_TOOL_NAMES === previous).toBe(true);
+        expect(result.tools).toHaveLength(1);
+        const [entry] = result.tools;
+        if (!entry) throw new Error("Missing advertised list");
+        expect([listing, toClaudeDesktopName(listing)]).toContain(entry.name);
+        expect(calls).toHaveLength(0);
+        const reply = await client.callTool({ name: entry.name, arguments: { task: TASK } });
+        expect(payload(reply)).toMatchObject({ success: true, sessions: [{ sessionId: ID }] });
+        expect(calls).toHaveLength(1);
+      });
     }
   });
 
@@ -250,6 +255,8 @@ function readerFixture() {
     [
       { sessionId: ID, shortId: "ws#4", taskId: TASK },
       { sessionId: SECOND_ID, shortId: "ws#5", taskId: "mt#18" },
+      // The shared prefix exercises ambiguity even when the other ID is exact.
+      { sessionId: "1b92c132-55b7-4f17-a0ab-49d40bde9c88", shortId: "ws#7", taskId: "mt#20" },
       { sessionId: "legacy-clone", shortId: "ws#6", taskId: "mt#19" },
     ],
     (id) => calls.push(id)
@@ -284,15 +291,18 @@ describe("Declared workspace selectors", () => {
   });
 
   test("task, legacy IDs and equal pairs target one record, including a literal name", async () => {
+    const WORKSPACE_LOOKUP = "workspace.lookup";
     const { server, calls } = readerFixture();
     await connected(server, async (client) => {
       for (const [name, args, target] of [
         ["session.lookup", { task: TASK }, ID],
         ["session_lookup", { sessionId: ID }, ID],
-        ["workspace.lookup", { workspaceId: ID, sessionId: ID, task: TASK }, ID],
+        [WORKSPACE_LOOKUP, { workspaceId: ID, sessionId: ID, task: TASK }, ID],
         ["workspace_lookup", { workspaceId: "ws#5" }, SECOND_ID],
+        ["session_lookup", { workspaceId: "ws#4", sessionId: ID }, ID],
+        [WORKSPACE_LOOKUP, { workspaceId: ID, sessionId: ID.slice(0, 8), task: TASK }, ID],
         ["session_lookup", { workspaceId: ID.slice(0, 8) }, ID],
-        ["workspace.lookup", { sessionId: "legacy-clone" }, "legacy-clone"],
+        [WORKSPACE_LOOKUP, { sessionId: "legacy-clone" }, "legacy-clone"],
       ] as const) {
         const result = await client.callTool({ name, arguments: args });
         expect(payload(result)).toMatchObject({
@@ -300,7 +310,7 @@ describe("Declared workspace selectors", () => {
           session: { sessionId: target, workspaceId: target },
         });
       }
-      expect(calls).toEqual([ID, ID, ID, SECOND_ID, ID, "legacy-clone"]);
+      expect(calls).toEqual([ID, ID, ID, SECOND_ID, ID, ID, ID, "legacy-clone"]);
     });
   });
 
@@ -317,6 +327,9 @@ describe("Declared workspace selectors", () => {
         [{ sessionId: null }, "Invalid value for parameter 'sessionId'"],
         [{ task: "" }, INVALID_SELECTOR],
         [{ sessionId: ID, workspaceId: SECOND_ID }, "Conflicting workspace IDs"],
+        [{ sessionId: SECOND_ID, workspaceId: SECOND_ID.slice(0, 8) }, UNKNOWN_WORKSPACE],
+        [{ workspaceId: SECOND_ID, sessionId: SECOND_ID.slice(0, 8) }, UNKNOWN_WORKSPACE],
+        [{ workspaceId: ID, sessionId: "missing" }, UNKNOWN_WORKSPACE],
         [{ task: TASK, workspaceId: SECOND_ID }, "Conflicting task and workspace"],
         [{ task: TASK, workspaceId: "missing" }, UNKNOWN_WORKSPACE],
         [{ workspaceId: ID.slice(0, 7) }, UNKNOWN_WORKSPACE],

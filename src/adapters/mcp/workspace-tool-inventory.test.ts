@@ -1,12 +1,8 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { registerAllTools } from "../../commands/mcp/start-command";
-import { CommandMapper } from "../../mcp/command-mapper";
-import { CONNECTOR_CLIENT_NAME } from "../../mcp/connector-caller";
-import { createTestServer } from "../../mcp/test-support/create-test-server";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { z } from "zod";
 import { toClaudeDesktopName } from "../../mcp/tool-name";
 import { sharedCommandRegistry } from "../shared/command-registry";
-import { registerAllSharedCommands } from "../shared/commands/index";
 
 const WORKSPACE_SELECTOR_FIELDS = "repo sessionId task";
 
@@ -100,23 +96,40 @@ const native = [
 ];
 const hidden = "session.inspect";
 
-type Listed = {
-  name: string;
-  inputSchema: { properties?: Record<string, unknown>; required?: string[] };
-};
+const listedTool = z.object({
+  name: z.string(),
+  inputSchema: z.object({
+    properties: z.record(z.string(), z.unknown()).optional(),
+    required: z.array(z.string()).optional(),
+  }),
+});
+type Listed = z.infer<typeof listedTool>;
 
-async function list(server: ReturnType<typeof createTestServer>, name: string) {
-  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name, version: "1.0.0" });
-  try {
-    await server.connectTransport(serverSide);
-    await client.connect(clientSide);
-    const { tools } = await client.listTools();
-    return tools;
-  } finally {
-    await client.close();
-  }
-}
+const snapshot = z.object({
+  listings: z.array(
+    z.object({
+      mode: z.string(),
+      client: z.string(),
+      listing: z.string(),
+      target: z.string(),
+      keys: z.array(z.string()),
+      advertised: z.array(z.string()),
+      calls: z.number(),
+    })
+  ),
+  definitions: z.array(
+    z.object({ name: z.string(), registered: z.boolean(), sameAlias: z.boolean() })
+  ),
+  commands: z.array(
+    z.object({
+      id: z.string(),
+      parameters: z.record(z.string(), z.object({ mcpHidden: z.boolean() })),
+    })
+  ),
+  keys: z.array(z.string()),
+  local: z.array(listedTool),
+  connector: z.array(listedTool),
+});
 
 function schemaKeys(tool: Listed): string {
   const { properties = {}, required = [] } = tool.inputSchema;
@@ -127,63 +140,76 @@ function schemaKeys(tool: Listed): string {
     .join(" ");
 }
 
-function workspaceTools(tools: Listed[]) {
-  return tools.filter(({ name }) => /^session[._]/.test(name));
-}
-
-let previous: ReturnType<typeof sharedCommandRegistry.getAllCommands> = [];
-let local: Listed[];
-let connector: Listed[];
+let previous: ReturnType<typeof sharedCommandRegistry.getAllCommands>;
+let report: z.infer<typeof snapshot>;
 let canonical: string[];
 
-// Like tool-list-texts.test.ts, include modules that register when imported.
-// Only tools/list runs. This file never calls a real workspace handler.
+// The real startup path uses a singleton. Only the child initializes it.
+// Keep assertions here so the test report includes each individual check.
 beforeAll(async () => {
   previous = sharedCommandRegistry.getAllCommands();
-  sharedCommandRegistry.clear();
-  await registerAllSharedCommands();
-  for (const command of previous) {
-    if (!sharedCommandRegistry.getCommand(command.id)) {
-      sharedCommandRegistry.registerCommand(command);
-    }
-  }
-
-  const server = createTestServer({
-    transportType: "stdio",
-    projectContext: { repositoryPath: "/mock/project" },
+  const previousMode = process.env.MINSKY_MCP_TOOL_NAMES;
+  const fixture = join(import.meta.dir, "../../mcp/test-support/workspace-rename-proof.ts");
+  const child = Bun.spawn([process.execPath, fixture], {
+    env: { NODE_ENV: "test" },
+    stdout: "pipe",
+    stderr: "inherit",
+    stdin: "ignore",
+    timeout: 10_000,
   });
-  try {
-    await registerAllTools(new CommandMapper(server));
-    const map = server.getTools();
-    canonical = [...new Set(map.values())]
-      .map((tool) => tool.name)
-      .filter((name) => name.startsWith("session."))
-      .sort();
-    for (const name of canonical) {
-      const definition = map.get(name);
-      expect(definition).toBeDefined();
-      if (!definition) throw new Error(`Missing canonical tool ${name}`);
-      expect(map.get(toClaudeDesktopName(name))).toBe(definition);
-    }
-    expect(map.has(hidden)).toBe(false);
-    expect(map.has(toClaudeDesktopName(hidden))).toBe(false);
-    expect(map.has("workspace.info")).toBe(true);
-    local = await list(server, "claude-code");
-    connector = await list(server, CONNECTOR_CLIENT_NAME);
-  } finally {
-    await server.close();
+  const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+  expect(code).toBe(0);
+  expect(process.env.MINSKY_MCP_TOOL_NAMES === previousMode).toBe(true);
+  report = snapshot.parse(JSON.parse(output));
+  canonical = report.definitions.map(({ name }) => name).sort();
+  for (const definition of report.definitions) {
+    expect(definition.registered).toBe(true);
+    expect(definition.sameAlias).toBe(true);
   }
-});
-
-afterAll(() => {
-  sharedCommandRegistry.clear();
-  for (const command of previous) sharedCommandRegistry.registerCommand(command);
+  expect(report.keys).not.toContain(hidden);
+  expect(report.keys).not.toContain(toClaudeDesktopName(hidden));
+  expect(report.keys).toContain("workspace.info");
 });
 
 describe("Workspace tool inventory before enabling aliases", () => {
+  test("building the inventory leaves the caller's registry unchanged", () => {
+    const current = sharedCommandRegistry.getAllCommands();
+    expect(current).toHaveLength(previous.length);
+    for (const [index, command] of previous.entries()) {
+      expect(current[index]).toBe(command);
+    }
+  });
+
+  test("forced discovery modes keep four keys on one object without invoking the operation", () => {
+    const oldName = "session.list";
+    const newName = "workspace.list";
+    expect(report.listings).toHaveLength(8);
+    for (const [mode, client, listing, advertised] of [
+      ["underscore", "codex", oldName, "session_list"],
+      ["underscore", "codex", newName, "workspace_list"],
+      ["dotted", "test-client", oldName, oldName],
+      ["dotted", "test-client", newName, newName],
+      ["auto", "claude-desktop", oldName, "session_list"],
+      ["auto", "claude-desktop", newName, "workspace_list"],
+      ["auto", "test-client", oldName, oldName],
+      ["auto", "test-client", newName, newName],
+    ] as const) {
+      const entry = report.listings.find(
+        (item) => item.mode === mode && item.client === client && item.listing === listing
+      );
+      if (!entry) throw new Error(`Missing catalog for ${mode} ${client} ${listing}`);
+      expect(entry.target).toBe(listing);
+      for (const key of [oldName, "session_list", newName, "workspace_list"]) {
+        expect(entry.keys).toContain(key);
+      }
+      expect(entry.keys).toHaveLength(4);
+      expect(entry.advertised).toEqual([advertised]);
+      expect(entry.calls).toBe(0);
+    }
+  });
+
   test("the shared inventory and MCP differ in both directions", () => {
-    const shared = sharedCommandRegistry
-      .getAllCommands()
+    const shared = report.commands
       .map((command) => command.id)
       .filter((id) => id.startsWith("session."))
       .sort();
@@ -197,8 +223,7 @@ describe("Workspace tool inventory before enabling aliases", () => {
     const expected = Object.fromEntries(
       Object.entries(advertised).map(([id, keys]) => [toClaudeDesktopName(id), keys])
     );
-    for (const tools of [local, connector]) {
-      const listed = workspaceTools(tools);
+    for (const listed of [report.local, report.connector]) {
       expect(listed).toHaveLength(canonical.length);
       expect(listed.map((tool) => toClaudeDesktopName(tool.name)).sort()).toEqual(
         Object.keys(expected).sort()
@@ -213,7 +238,7 @@ describe("Workspace tool inventory before enabling aliases", () => {
   });
 
   test("server-injected caller IDs and the CLI output switch stay out of discovery", () => {
-    const shared = sharedCommandRegistry.getAllCommands();
+    const shared = report.commands;
     const commands = shared.filter((entry) => canonical.includes(entry.id));
     const hiddenKeys = commands.flatMap((command) =>
       Object.entries(command.parameters)
@@ -227,7 +252,7 @@ describe("Workspace tool inventory before enabling aliases", () => {
         .filter(([key, def]) => key !== "json" && !def.mcpHidden)
         .map(([key]) => key)
         .sort();
-      const visible = workspaceTools(local).find(
+      const visible = report.local.find(
         (tool) => toClaudeDesktopName(tool.name) === toClaudeDesktopName(command.id)
       );
       expect(Object.keys(visible?.inputSchema.properties ?? {}).sort()).toEqual(keys);
