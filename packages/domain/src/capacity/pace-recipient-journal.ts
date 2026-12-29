@@ -47,10 +47,31 @@ const releaseSchema = z
     expiresAt: instant,
   })
   .refine((r) => r.hold.reference !== r.reference && r.hold.at < r.at && r.at < r.expiresAt);
+const late = z.strictObject({ evidenceId: id, hold: holdSchema, target });
+const dutySchema = z.strictObject({ ...target.shape, intent: releaseSchema, requestId: id });
+const change = z.strictObject({
+  evidenceId: id,
+  prior: dutySchema,
+  intent: releaseSchema,
+  successor: target,
+  resolution: z.enum(["never-submitted", "settled-no-effect"]),
+});
 const issued = z.strictObject({
   intent: releaseSchema,
   requests: z.array(id).nonempty(),
+  additions: z.array(late.extend({ requestId: id })).default([]),
+  transfers: z.array(z.strictObject({ proof: change, requestId: id })).default([]),
 });
+
+/** Only a protected reader may supply a parked recipient or attest an old request's final outcome. */
+interface ReleaseAuthority {
+  additions?(intent: Release): readonly z.input<typeof late>[];
+  transfer?(intent: Release):
+    | (Omit<z.input<typeof change>, "resolution"> & {
+        resolution: z.infer<typeof change>["resolution"] | "uncertain";
+      })
+    | null;
+}
 
 type Target = Pick<RecipientDuty, "conversation" | "appointment">;
 const invalid = "Inconsistent Conductor recipient record";
@@ -157,7 +178,7 @@ function updateAudience(input: Audience, prior: Entry[], allocate: () => string)
 }
 
 /** Read the current audience again when consuming a previously returned duty. */
-export function guidanceDeadline(db: Database, duty: GuidanceDuty) {
+export function storedGuidance(db: Database, duty: GuidanceDuty) {
   const { intent, appointment: pin, conversation, requestId } = duty;
   const key = guidanceKey(intent.reference);
   const get = db.query<{ value: string }, [string]>("SELECT value FROM kept WHERE name=?");
@@ -172,12 +193,18 @@ export function guidanceDeadline(db: Database, duty: GuidanceDuty) {
     !row ||
     row.conversation !== conversation ||
     !equal(pin, row.appointment) ||
-    row.disposition !== "advise" ||
-    !row.validUntil ||
+    row.disposition === "transfer" ||
     get.get(requestKey(requestId))?.value !== JSON.stringify([intent.reference, conversation, pin])
   )
     return null;
-  return Math.min(row.validUntil, intent.expiresAt, intent.window.resetAt);
+  // The durable identity still permits an authorized status lookup after expiry.
+  // Only an eligible audience carries a deadline for a first submission.
+  return {
+    deadline:
+      row.disposition === "advise" && row.validUntil
+        ? Math.min(row.validUntil, intent.expiresAt, intent.window.resetAt)
+        : null,
+  };
 }
 
 export interface GuidanceDuty extends Target {
@@ -185,7 +212,11 @@ export interface GuidanceDuty extends Target {
   readonly intent: Guidance;
 }
 
-export function recipientJournal(db: Database, requestId: () => string) {
+export function recipientJournal(
+  db: Database,
+  requestId: () => string,
+  authority: ReleaseAuthority = {}
+) {
   const get = db.query<{ value: string }, [string]>("SELECT value FROM kept WHERE name=?");
   const put = db.query("INSERT INTO kept(name,value) VALUES(?,?)");
 
@@ -199,9 +230,17 @@ export function recipientJournal(db: Database, requestId: () => string) {
     }).immediate();
   }
 
+  function history(origin: ScopedHold) {
+    const row = get.get(releaseKey(origin.reference));
+    if (!row) return [];
+    const group = issued.parse(JSON.parse(row.value));
+    if (!equal(group.intent.hold, origin)) throw new Error(invalid);
+    return group.transfers.map((t) => t.proof);
+  }
+
   function release(input: Release): RecipientDuty<Release>[] {
     const intent = releaseSchema.parse(input);
-    const duties: RecipientDuty<Release>[] = [];
+    let duties: RecipientDuty<Release>[] = [];
     db.transaction(() => {
       const original = get.get(originalKey(intent.hold.reference));
       if (!original) throw new Error(invalid);
@@ -209,32 +248,121 @@ export function recipientJournal(db: Database, requestId: () => string) {
       if (!equal(origin, intent.hold)) throw new Error(invalid);
       const key = releaseKey(origin.reference);
       const row = get.get(key);
-      const previous = row ? issued.parse(JSON.parse(row.value)) : null;
-      if (
-        previous &&
-        (!equal(previous.intent, intent) || previous.requests.length !== targets.length)
-      )
+      const group = issued.parse(
+        row
+          ? JSON.parse(row.value)
+          : {
+              intent,
+              requests: targets.map(() => id.parse(requestId())),
+            }
+      );
+      const primary = group.intent;
+      if (!equal(primary.hold, origin) || group.requests.length !== targets.length)
         throw new Error(invalid);
-      const requests = previous?.requests ?? targets.map(() => id.parse(requestId()));
-      if (new Set(requests).size !== targets.length) throw new Error(invalid);
-      for (const [index, saved] of targets.entries()) {
-        const request = requests[index];
-        if (!request) throw new Error(invalid);
+      function link(duty: RecipientDuty<Release>, created: boolean) {
         const pin = JSON.stringify([
-          intent.reference,
+          duty.intent.reference,
           origin.reference,
-          saved.conversation,
-          saved.appointment,
+          duty.conversation,
+          duty.appointment,
         ]);
-        const link = requestKey(request);
-        if (!previous) put.run(link, pin);
-        else if (get.get(link)?.value !== pin) throw new Error(invalid);
-        duties.push({ ...saved, requestId: request, intent });
+        const name = requestKey(duty.requestId);
+        if (created) put.run(name, pin);
+        else if (get.get(name)?.value !== pin) throw new Error(invalid);
+        return duty;
       }
-      if (!previous) {
+      const active = targets.map((saved, i) =>
+        link({ ...saved, requestId: id.parse(group.requests[i]), intent: primary }, !row)
+      );
+      if (!row) put.run(`pace:decision:${primary.reference}`, key);
+      if (get.get(`pace:decision:${primary.reference}`)?.value !== key) throw new Error(invalid);
+      const root = equal(intent, primary);
+      const savedAdditions = group.additions.length;
+      for (const raw of root ? (authority.additions?.(structuredClone(intent)) ?? []) : []) {
+        const addition = late.parse(raw);
+        const prior = group.additions.find((r) => r.evidenceId === addition.evidenceId);
+        if (prior && !equal(prior, { ...addition, requestId: prior.requestId }))
+          throw new Error(invalid);
+        if (prior) continue;
+        const all = [
+          ...targets,
+          ...group.additions.map((a) => a.target),
+          ...group.transfers.map((t) => t.proof.successor),
+        ];
+        if (
+          !equal(addition.hold, origin) ||
+          all.some(
+            (t) =>
+              t.conversation === addition.target.conversation ||
+              (t.appointment &&
+                t.appointment.recipient.area === addition.target.appointment?.recipient.area)
+          )
+        )
+          throw new Error(invalid);
+        put.run(`pace:attestation:${addition.evidenceId}`, key);
+        group.additions.push({ ...addition, requestId: id.parse(requestId()) });
+      }
+      group.additions.forEach((item, index) => {
+        active.push(
+          link(
+            { ...item.target, intent: primary, requestId: item.requestId },
+            index >= savedAdditions
+          )
+        );
+      });
+      const previous = group.transfers.length;
+      if (!root && !group.transfers.some((t) => equal(t.proof.intent, intent))) {
+        const proof = change.parse(authority.transfer?.(structuredClone(intent)));
+        if (!equal(proof.intent, intent)) throw new Error(invalid);
+        const from = proof.prior.appointment?.recipient;
+        const to = proof.successor.appointment?.recipient;
+        const priorId = proof.prior.requestId;
+        const sent = get.get(`pace:submission:${priorId}`);
+        const candidates = [
+          ...active,
+          ...group.transfers.map((t) => ({
+            ...t.proof.successor,
+            intent: t.proof.intent,
+            requestId: t.requestId,
+          })),
+        ];
+        if (
+          !candidates.some((duty) => equal(duty, proof.prior)) ||
+          get.get(`pace:retired:${priorId}`)
+        )
+          throw new Error(invalid);
+        if (
+          !from ||
+          !to ||
+          from.area !== to.area ||
+          to.tenure <= from.tenure ||
+          Date.parse(to.since) <= Date.parse(from.since) ||
+          Date.parse(to.since) > intent.at ||
+          intent.at <= proof.prior.intent.at ||
+          get.get(`pace:confirmed:${priorId}`) ||
+          !!sent !== (proof.resolution === "settled-no-effect")
+        )
+          throw new Error(invalid);
         put.run(`pace:decision:${intent.reference}`, key);
-        put.run(key, JSON.stringify({ intent, requests }));
+        put.run(`pace:attestation:${proof.evidenceId}`, key);
+        put.run(`pace:retired:${priorId}`, proof.evidenceId);
+        group.transfers.push({ proof, requestId: id.parse(requestId()) });
       }
+      for (const [index, item] of group.transfers.entries()) {
+        const { prior, successor, intent: replacement } = item.proof;
+        const at = active.findIndex((d) => equal(d, prior));
+        if (at < 0 || active.some((d, i) => i !== at && successor.conversation === d.conversation))
+          throw new Error(invalid);
+        active[at] = link(
+          { ...successor, intent: replacement, requestId: item.requestId },
+          index >= previous
+        );
+      }
+      const value = JSON.stringify(group);
+      if (!row) put.run(key, value);
+      else if (row.value !== value)
+        db.query("UPDATE kept SET value=? WHERE name=?").run(value, key);
+      duties = root ? active : active.filter((d) => equal(d.intent, intent));
     }).immediate();
     return duties;
   }
@@ -273,5 +401,5 @@ export function recipientJournal(db: Database, requestId: () => string) {
     }).immediate();
     return { duties, entries };
   }
-  return { hold, release, guidance };
+  return { hold, release, guidance, history };
 }

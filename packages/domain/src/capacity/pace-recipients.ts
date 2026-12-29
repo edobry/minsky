@@ -35,6 +35,7 @@ interface AddressedDecision {
   readonly intent: Release | Guidance;
   readonly at: number;
   readonly outcome: "applied" | "held";
+  readonly retainedHold?: ScopedHold;
 }
 
 interface WorkEvidence
@@ -160,39 +161,61 @@ function reconcile(duty: RecipientDuty, input: Reconciliation) {
   const held = input.holds.filter((h) => h.conversation === conversation).map((h) => h.hold);
   const exact =
     intent.kind === "release" ? held.filter((h) => h.reference === intent.hold.reference) : [];
-  const released =
+  const matchesHold =
     intent.kind === "release" &&
-    accepted &&
-    decision.outcome === "applied" &&
     exact.length === 1 &&
     equal(exact[0], intent.hold) &&
     intent.at > intent.hold.at &&
     intent.reference !== intent.hold.reference;
+  const applied = accepted && decision.outcome === "applied";
+  const released = matchesHold && applied;
+  const remaining =
+    released && intent.kind === "release" ? held.filter((h) => !equal(h, intent.hold)) : held;
+  const reason = decision?.retainedHold;
+  const matching = reason ? remaining.filter((h) => h.reference === reason.reference) : [];
+  const stayed =
+    accepted &&
+    decision.outcome === "held" &&
+    !!reason &&
+    (intent.kind === "guidance" || (matchesHold && reason.reference !== intent.hold.reference)) &&
+    matching.length === 1 &&
+    equal(matching[0], reason) &&
+    Number.isSafeInteger(reason.at) &&
+    reason.at > 0 &&
+    reason.at <= decision.at;
+  const decided = applied || stayed;
+  const actionDue = released || (intent.kind === "guidance" && applied);
+  const work = workFor(evidence, actionDue && !remaining.length ? decision : undefined, now);
   return {
     requestId,
     inserted: receipt !== null,
     acknowledged: receipt?.acknowledged ?? false,
-    decided: accepted,
+    decided,
     released,
-    resolved: released || (intent.kind === "guidance" && accepted),
-    holds:
-      released && intent.kind === "release" ? held.filter((h) => !equal(h, intent.hold)) : held,
-    ...workFor(
-      evidence,
-      released ||
-        (intent.kind === "guidance" && accepted && decision.outcome === "applied" && !held.length)
-        ? decision
-        : undefined,
-      now
-    ),
+    held: stayed,
+    pendingRelease: intent.kind === "release" && !released && !stayed,
+    actionDue,
+    resolved: stayed || work.returned,
+    holds: remaining,
+    ...work,
   };
 }
 
 export function reconcileRecipients(input: Reconciliation) {
   const recipients = input.duties.map((duty) => reconcile(duty, input));
+  const ids = (matches: (row: (typeof recipients)[number]) => boolean) =>
+    recipients.filter(matches).map((r) => r.requestId);
   return {
     recipients,
-    unresolved: recipients.filter((r) => !r.resolved).map((r) => r.requestId),
+    unresolved: ids((r) => !r.resolved),
+    gaps: {
+      delivery: ids((r) => !r.inserted),
+      acknowledgment: ids((r) => r.inserted && !r.acknowledged),
+      decision: ids((r) => r.acknowledged && !r.decided),
+      release: ids((r) => r.pendingRelease),
+      action: ids((r) => r.actionDue && !r.worked),
+      return: ids((r) => r.worked && !r.returned),
+    },
   };
 }
 
@@ -230,6 +253,7 @@ export interface Audience {
   readonly candidates: readonly GuidanceCandidate[];
   readonly evidence: {
     readonly window: RecipientWindow;
+    readonly changeReference: string;
     readonly observedAt: number;
     readonly expiresAt: number;
     readonly confirmed: boolean;
@@ -260,6 +284,8 @@ function verified({ intent, evidence, now }: Audience) {
     ].every(positive) &&
     intent.at <= now &&
     now < intent.expiresAt &&
+    evidence.changeReference === intent.reference &&
+    intent.at <= evidence.observedAt &&
     evidence.observedAt <= now &&
     now < evidence.expiresAt &&
     now < window.resetAt

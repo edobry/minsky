@@ -76,6 +76,29 @@ function fixture() {
   const pending = new Set<string>();
   const off = new Set<string>();
   let switched = false;
+  // The synthetic receiver records model input and distinct acknowledgment events.
+  // Re-reading transport status is not a receiver turn.
+  const history = "Earlier material for one synthetic recipient.";
+  const turns: Array<{ changedBytes: number; historyBytes: number }> = [];
+  const replies = new Set<string>();
+  const observe = () => ({
+    changes: sends.length,
+    acknowledgments: replies.size,
+    turns: turns.length,
+    changedBytes: turns.reduce((n, t) => n + t.changedBytes, 0),
+    repeatedBytes: turns.reduce((n, t) => n + t.historyBytes, 0),
+  });
+  function receiver(duty: RecipientDuty, input: InterchatSubmission) {
+    turns.push({
+      changedBytes: Buffer.byteLength(input.body),
+      historyBytes: Buffer.byteLength(history),
+    });
+    const outcome = delivered(duty);
+    if (outcome.state === "recorded" && outcome.acknowledgment) {
+      replies.add(outcome.acknowledgment.turnId);
+    }
+    return outcome;
+  }
   const host: RecipientHost = {
     now: () => now,
     bind(duty) {
@@ -98,8 +121,9 @@ function fixture() {
         port: {
           async submit(input) {
             sends.push(input);
+            const result = receiver(duty, input);
             if (pending.has(input.requestId)) throw new Error("lost response");
-            return delivered(duty);
+            return result;
           },
           async status({ requestId }) {
             lookups.push(requestId);
@@ -115,6 +139,8 @@ function fixture() {
     lookups,
     pending,
     off,
+    observe,
+    history,
     transfer: () => {
       switched = true;
     },
@@ -158,13 +184,16 @@ test("six saved holds reconcile to two, one and zero gaps across restarts with f
       evidence.push({ requestId: duty.requestId, delivery, decision });
     }
     copy = db.serialize();
-    return reconcileRecipients({
+    const outcome = reconcileRecipients({
       now,
       duties,
       evidence,
       current: prepared.targets.map((t) => t.appointment),
       holds: prepared.targets.map(({ conversation }) => ({ conversation, hold })),
-    }).unresolved;
+    });
+    // This fixture supplies the release decision only. No worker has returned.
+    expect(outcome.unresolved).toEqual(duties.map((d) => d.requestId));
+    return outcome.gaps.release;
   }
   expect(await run()).toEqual([uuid(104), uuid(105)]);
   expect(sends).toHaveLength(6);
@@ -199,11 +228,19 @@ test("an unauthorized target, a changed appointment and an altered request canno
 
 test("25 recipients and overlapping callers produce 25 requests, then a quiet replay", async () => {
   const { copy, duties } = prepare(25);
-  const { host, sends, lookups } = fixture();
+  const { host, sends, lookups, observe, history } = fixture();
   using db = Database.deserialize(copy);
   const run = () => Promise.all(duties.map((d) => deliverRecipient(db, d, host)));
   await Promise.all([run(), run()]);
   const count = lookups.length;
+  const changed = observe();
+  expect(changed).toEqual({
+    changes: 25,
+    acknowledgments: 25,
+    turns: 25,
+    changedBytes: sends.reduce((n, s) => n + Buffer.byteLength(s.body), 0),
+    repeatedBytes: 25 * Buffer.byteLength(history),
+  });
   const baseline = db.query("SELECT total_changes() AS n").get();
   const result = await run();
   expect(sends).toHaveLength(25);
@@ -213,6 +250,10 @@ test("25 recipients and overlapping callers produce 25 requests, then a quiet re
   expect(JSON.stringify(sends)).not.toContain(uuid(10));
   expect(result.every((r) => r.state === "recorded" && r.delivery === "inserted")).toBe(true);
   expect(lookups.length).toBe(count);
+  expect(observe()).toEqual(changed);
+  expect(sends[0]?.body).toContain(hold.operation);
+  expect(sends[0]?.body).toContain(hold.scope);
+  expect(sends[0]?.body).toContain(hold.reference);
   expect(db.query("SELECT total_changes() AS n").get()).toEqual(baseline);
 });
 
@@ -315,6 +356,7 @@ function guidanceFixture() {
     window,
     confirmed: true,
     eligibility: "included" as const,
+    changeReference: change.reference,
     observedAt: now - 50,
     expiresAt: now + 200,
   };
@@ -356,6 +398,10 @@ test("fresh guidance uses a private reference, expires with its evidence, and ca
   expect(sends[0]?.expiresAtMs).toBe(audience.evidence.expiresAt);
   expect(sends[0]?.scope).toBe(audience.intent.scope);
   expect(sends[0]?.body).not.toContain("release");
+  expect(sends[0]?.body).toContain("Claude");
+  expect(sends[0]?.body).toContain("weekly");
+  expect(sends[0]?.body).toContain(d.intent.scope);
+  expect(sends[0]?.body).toContain(d.intent.operation);
   expect(JSON.stringify(sends)).not.toContain(candidate.window.subject);
   expect(JSON.stringify(sends)).not.toContain(candidate.conversation);
   if (delivered.state !== "recorded" || !delivered.attempt?.receipt)
@@ -373,6 +419,7 @@ test("fresh guidance uses a private reference, expires with its evidence, and ca
     intent: d.intent,
     at: now,
     outcome: "held" as const,
+    retainedHold: hold,
     appointment: candidate.appointment,
     attemptId: delivered.attempt.attemptId,
     receipt: delivered.attempt.receipt,
@@ -421,4 +468,197 @@ test("no stale duty may follow a new holder, missing recipient, restriction or e
     });
     expect(sends).toHaveLength(0);
   }
+});
+
+test("a current status-only grant reconciles the original sender after expiry without another submit", async () => {
+  const { copy, duties } = prepare(1);
+  const d = duties[0];
+  if (!d) throw new Error("missing request");
+  const { host, pending, sends, lookups, observe } = fixture();
+  const original = host.bind(d);
+  if (!original) throw new Error("missing binding");
+  using db = Database.deserialize(copy);
+  pending.add(d.requestId);
+  expect(await deliverRecipient(db, d, host)).toEqual({ state: "unavailable" });
+  const changed = observe();
+  pending.clear();
+  using restored = Database.deserialize(db.serialize());
+  const grant = {
+    ...original.grant,
+    generation: "two",
+    revision: "renewed",
+    actions: ["status" as const],
+    expiresAtMs: intent.expiresAt + 100,
+  };
+  const check = (proof: typeof original.grant) =>
+    deliverRecipient(restored, d, {
+      now: () => intent.expiresAt + 1,
+      bind: () => ({ ...original, grant: proof }),
+    });
+  for (const invalid of [
+    { ...grant, projectId: uuid(903) },
+    { ...grant, principal: { kind: "service" as const, serviceId: "elsewhere" } },
+    { ...grant, area: "another" },
+    { ...grant, scope: "another" },
+    original.grant,
+  ])
+    expect(await check(invalid)).toEqual({ state: "unavailable" });
+  expect(lookups).toEqual([]);
+  expect(await check(grant)).toEqual(delivered(d));
+  expect(await check(grant)).toEqual(delivered(d));
+  expect(lookups).toEqual([d.requestId]);
+  expect(sends).toHaveLength(1);
+  expect(observe()).toEqual(changed);
+});
+
+test("a saved successor can act only on its new release, and a lost attempt cannot be treated as unsent", async () => {
+  const { copy, duties } = prepare(1);
+  const prior = duties[0];
+  if (!prior?.appointment || prior.intent.kind !== "release") throw new Error("missing release");
+  const old = { ...prior, intent: prior.intent };
+  const next = { ...intent, at: now, reference: uuid(301) };
+  const successor = target(9);
+  successor.appointment.recipient.area = prior.appointment.recipient.area;
+  successor.appointment.recipient.tenure = 2;
+  successor.appointment.recipient.since = new Date(now - 1).toISOString();
+  const approval = {
+    prior: old,
+    intent: next,
+    successor,
+    resolution: "never-submitted" as const,
+    evidenceId: uuid(302),
+  };
+  const { host, sends } = fixture();
+  using db = Database.deserialize(copy);
+  const [current] = recipientJournal(db, () => uuid(303), { transfer: () => approval }).release(
+    next
+  );
+  if (!current) throw new Error("missing successor");
+  expect(await deliverRecipient(db, prior, host)).toEqual({ state: "unavailable" });
+  expect(await deliverRecipient(db, current, host)).toEqual(delivered(current));
+  expect(sends.map((s) => s.requestId)).toEqual([current.requestId]);
+  using other = Database.deserialize(copy);
+  // This sender lost contact before the receiver admitted the request.
+  const original = host.bind(prior);
+  if (!original) throw new Error("no prior binding");
+  const uncertain = {
+    ...host,
+    bind: () => ({
+      ...original,
+      port: {
+        ...original.port,
+        submit: async () => {
+          throw new Error("no response");
+        },
+      },
+    }),
+  };
+  expect(await deliverRecipient(other, prior, uncertain)).toEqual({ state: "unavailable" });
+  expect(() =>
+    recipientJournal(other, () => uuid(304), { transfer: () => approval }).release(next)
+  ).toThrow();
+  expect(recipientJournal(other, () => uuid(305)).release(intent)).toEqual([prior]);
+  const resolved = { ...approval, resolution: "settled-no-effect" as const, evidenceId: uuid(306) };
+  const bound = recipientJournal(other, () => uuid(307), { transfer: () => resolved });
+  expect(bound.release(next).map((d) => d.requestId)).toEqual([uuid(307)]);
+  expect(bound.history(hold)).toEqual([resolved]);
+  expect(sends).toHaveLength(1);
+});
+
+test("a private label is never copied to an unapproved direction", async () => {
+  const { host, sends } = fixture();
+  using db = new Database(":memory:");
+  noticeOutbox(db);
+  const journal = recipientJournal(db, () => uuid(801));
+  const hidden = { ...hold, operation: "synthetic-private-description" };
+  journal.hold(hidden, [target(0)]);
+  const [duty] = journal.release({ ...intent, hold: hidden });
+  if (!duty) throw new Error("missing duty");
+  expect(await deliverRecipient(db, duty, host)).toEqual({ state: "unavailable" });
+  expect(sends).toEqual([]);
+});
+
+test("recipient directions identify the approved provider and allowance without copying an arbitrary limit", async () => {
+  for (const [program, scope, label] of [
+    ["codex", "none", "Codex"],
+    ["antigravity", "gemini", "Gemini"],
+    ["antigravity", "3p", "Other"],
+    ["grok", "all", "Grok Build"],
+    ["claude", "shared", "Claude"],
+  ] as const) {
+    for (const limitId of [program, "synthetic-private-limit"]) {
+      using db = new Database(":memory:");
+      noticeOutbox(db);
+      const { candidate, audience, host, sends } = guidanceFixture();
+      const window = { ...candidate.window, limitId, program, scope };
+      const [d] = recipientJournal(db, () => uuid(999)).guidance({
+        ...audience,
+        intent: { ...audience.intent, window },
+        evidence: { ...audience.evidence, window },
+        candidates: [{ ...candidate, window }],
+      }).duties;
+      if (!d) throw new Error("missing duty");
+      await deliverRecipient(db, d, host);
+      if (limitId === program) {
+        expect(sends[0]?.body).toContain(label);
+        expect(sends[0]?.body).toContain("weekly");
+      } else expect(sends).toEqual([]);
+    }
+  }
+});
+
+test("a renewed status grant can inspect a lost advisory after the reading ages out of the roster", async () => {
+  using db = new Database(":memory:");
+  noticeOutbox(db);
+  const { host, audience, lookups, sends, candidate } = guidanceFixture();
+  const journal = recipientJournal(db, () => uuid(954));
+  const [duty] = journal.guidance(audience).duties;
+  if (!duty) throw new Error("missing duty");
+  const binding = host.bind(duty);
+  if (!binding) throw new Error("missing protected host");
+  const first = {
+    ...host,
+    bind: () => ({
+      ...binding,
+      port: {
+        ...binding.port,
+        async submit(request: InterchatSubmission) {
+          await binding.port.submit(request);
+          throw new Error("result lost");
+        },
+      },
+    }),
+  };
+  expect(await deliverRecipient(db, duty, first)).toEqual({ state: "unavailable" });
+  using reopened = Database.deserialize(db.serialize());
+  const later = binding.grant.expiresAtMs + 50;
+  const refreshed = recipientJournal(reopened, () => uuid(955)).guidance({
+    ...audience,
+    now: later,
+  });
+  expect(refreshed.entries[0]?.disposition).toBe("unverified");
+  const status: RecipientHost = {
+    now: () => later,
+    bind: () => ({
+      ...binding,
+      grant: {
+        ...binding.grant,
+        actions: ["status"],
+        generation: "renewed",
+        expiresAtMs: later + 50,
+      },
+    }),
+  };
+  expect(await deliverRecipient(reopened, duty, status)).toEqual(delivered(duty));
+  expect(lookups).toEqual([duty.requestId]);
+  expect(sends).toHaveLength(1);
+  const successor = { ...candidate, appointment: structuredClone(candidate.appointment) };
+  successor.appointment.recipient.tenure++;
+  recipientJournal(reopened, () => uuid(956)).guidance({
+    ...audience,
+    now: later,
+    candidates: [successor],
+  });
+  expect(await deliverRecipient(reopened, duty, status)).toEqual({ state: "unavailable" });
+  expect(lookups).toHaveLength(1);
 });

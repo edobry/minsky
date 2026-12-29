@@ -124,6 +124,7 @@ const audience = {
   intent: guidance,
   evidence: {
     window,
+    changeReference: guidance.reference,
     observedAt: guidance.at,
     confirmed: true,
     expiresAt: guidance.at + 500,
@@ -229,6 +230,7 @@ test("late Desktop arrivals can be UUIDv7 while request IDs remain UUIDv4", () =
     recipientJournal(db, () => late.conversation).guidance({
       ...audience,
       intent: { ...guidance, reference: id(906) },
+      evidence: { ...audience.evidence, changeReference: id(906) },
       candidates: [late],
     })
   ).toThrow();
@@ -265,7 +267,95 @@ test("two transfers and a restart cannot leave the original area open to a third
   const later = journal.guidance({
     ...audience,
     intent: fresh,
+    evidence: { ...audience.evidence, changeReference: fresh.reference },
     candidates: [{ ...third, revision: 4 }],
   });
   expect(later.duties.map((d) => d.conversation)).toEqual([third.conversation]);
+});
+
+test("a verified late hold adds one release after restart without shrinking the original roster", () => {
+  let serial = 500;
+  using db = new Database(":memory:");
+  noticeOutbox(db);
+  const initial = recipientJournal(db, () => id(serial++));
+  initial.hold(origin, original);
+  const first = initial.release(release);
+  const additional = { evidenceId: id(630), hold: origin, target: target(6) };
+  using copy = Database.deserialize(db.serialize());
+  const journal = recipientJournal(copy, () => id(serial++), { additions: () => [additional] });
+  const all = journal.release(release);
+  expect(all).toHaveLength(7);
+  expect(all.slice(0, 6)).toEqual(first);
+  expect(all[6]).toMatchObject({ ...target(6), requestId: id(506) });
+  const count = copy.query(countChangesSql).get();
+  expect(journal.release(release)).toEqual(all);
+  expect(copy.query(countChangesSql).get()).toEqual(count);
+  for (const bad of [
+    { ...additional, hold: { ...origin, scope: "other" } },
+    { ...additional, target: target(7) },
+    {
+      ...additional,
+      evidenceId: id(631),
+      target: {
+        ...target(8),
+        appointment: {
+          ...target(8).appointment,
+          recipient: {
+            ...target(8).appointment.recipient,
+            area: target(0).appointment.recipient.area,
+          },
+        },
+      },
+    },
+  ]) {
+    expect(() =>
+      recipientJournal(copy, () => id(serial++), { additions: () => [bad] }).release(release)
+    ).toThrow();
+  }
+  using reopened = Database.deserialize(copy.serialize());
+  expect(recipientJournal(reopened, () => id(serial++)).release(release)).toEqual(all);
+  expect(serial).toBe(507);
+});
+
+test("a verified successor needs a fresh release and separate settlement of the exact original", () => {
+  let serial = 600;
+  using db = new Database(":memory:");
+  noticeOutbox(db);
+  const first = recipientJournal(db, () => id(serial++));
+  first.hold(origin, [target(0), target(1)]);
+  const [prior, other] = first.release(release);
+  if (!prior || !prior.appointment) throw new Error("missing prior");
+  const next = { ...release, reference: id(701), at: release.at + 5_000 };
+  const successor = target(7);
+  successor.appointment.recipient.area = prior.appointment.recipient.area;
+  successor.appointment.recipient.tenure = 2;
+  successor.appointment.recipient.since = new Date(release.at + 1_000).toISOString();
+  const proof = {
+    prior,
+    intent: next,
+    successor,
+    evidenceId: id(702),
+    resolution: "never-submitted" as const,
+  };
+  expect(() => first.release(next)).toThrow();
+  for (const invalid of [
+    { ...proof, resolution: "uncertain" as const },
+    { ...proof, prior: { ...prior, requestId: id(900) } },
+    { ...proof, successor: target(8) },
+    { ...proof, intent: release },
+  ]) {
+    expect(() =>
+      recipientJournal(db, () => id(serial++), { transfer: () => invalid }).release(next)
+    ).toThrow();
+  }
+  const authorized = recipientJournal(db, () => id(serial++), { transfer: () => proof });
+  const replacement = authorized.release(next);
+  expect(replacement).toEqual([{ ...successor, requestId: id(602), intent: next }]);
+  using copy = Database.deserialize(db.serialize());
+  const reopened = recipientJournal(copy, () => id(serial++));
+  if (!replacement[0] || !other) throw new Error("missing expected release recipient");
+  expect(reopened.release(release)).toEqual([replacement[0], other]);
+  expect(reopened.release(next)).toEqual(replacement);
+  expect(reopened.history(origin)).toEqual([proof]);
+  expect(serial).toBe(603);
 });

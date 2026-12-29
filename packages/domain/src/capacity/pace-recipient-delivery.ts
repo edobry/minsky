@@ -11,7 +11,8 @@ import {
   type InterchatPort,
   type InterchatResult,
 } from "../mesh/interchat/contract";
-import { guidanceDeadline } from "./pace-recipient-journal";
+import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES } from "./reset-use";
+import { storedGuidance } from "./pace-recipient-journal";
 import type { RecipientDuty } from "./pace-recipients";
 
 interface Binding {
@@ -41,11 +42,53 @@ const confirmed = z.strictObject({
   acknowledgment: receipt,
   replyRef: z.uuid().lowercase().optional(),
 });
-const releaseText =
-  "Conductor recorded a scoped release. Check the original hold and any other restrictions before acting.";
-
-const guidanceText =
-  "Conductor updated pacing guidance. Check the current allowance and restrictions before acting.";
+// Only established public labels belong in the direction. The protected writer
+// retains the account, decision evidence, reason and recipient identity.
+function direction(intent: RecipientDuty["intent"]) {
+  const { scope, operation } = intent.kind === "release" ? intent.hold : intent;
+  if (intent.kind === "release") {
+    if (!["mac", "host"].includes(scope) || !["pickup", "service-pickup"].includes(operation))
+      return null;
+    return `Conductor released hold ${intent.hold.reference} for ${operation} in ${scope}. Check other holds and obtain admission before starting.`;
+  }
+  if (
+    !["worker-policy", "subscription"].includes(scope) ||
+    !["advice", "worker-advice"].includes(operation)
+  )
+    return null;
+  const { program, scope: group, durationMinutes, limitId } = intent.window;
+  // A provider can report two distinct limits at the same duration and scope.
+  if (
+    !limitId ||
+    ![
+      "codex",
+      "claude",
+      "antigravity",
+      "grok",
+      "weekly",
+      "shared",
+      "fable",
+      "gemini",
+      "other",
+    ].includes(limitId)
+  )
+    return null;
+  const provider = {
+    codex: "Codex",
+    claude: "Claude",
+    antigravity: "Antigravity",
+    grok: "Grok Build",
+  }[program];
+  if (!provider || ![SHARED_SCOPE, FABLE_SCOPE, "none", "shared", "gemini", "3p"].includes(group))
+    return null;
+  const display = group === "3p" ? "Other" : group === "gemini" ? "Gemini" : group;
+  const allowance =
+    group === "none" || group === SHARED_SCOPE ? provider : `${provider} ${display}`;
+  const period = durationMinutes === WEEK_MINUTES ? "weekly" : `${durationMinutes}-minute`;
+  const label =
+    limitId === program || limitId === group || limitId === period ? "" : ` (${limitId})`;
+  return `Conductor ${operation} for ${scope}. Check the ${allowance} ${period} allowance${label} before delegating eligible work. Existing holds and spending limits apply.`;
+}
 
 function authorized(host: RecipientHost, duty: RecipientDuty) {
   const binding = host.bind(structuredClone(duty));
@@ -73,7 +116,7 @@ function saved(db: Database, key: string) {
 
 function backed(db: Database, duty: RecipientDuty) {
   const { intent, conversation, appointment: pin, requestId } = duty;
-  if (intent.kind === "guidance") return guidanceDeadline(db, { ...duty, intent }) !== null;
+  if (intent.kind === "guidance") return storedGuidance(db, { ...duty, intent }) !== null;
   const link = saved(db, `pace:recipient:${requestId}`);
   const key = `pace:release:${intent.hold.reference}`;
   const record = saved(db, key);
@@ -84,10 +127,29 @@ function backed(db: Database, duty: RecipientDuty) {
     !equal(JSON.parse(link), [intent.reference, intent.hold.reference, conversation, pin])
   )
     return false;
+  if (saved(db, `pace:retired:${requestId}`)) return false;
+  const entry = z.object({ requestId: z.string() });
   const group = z
-    .object({ intent: z.unknown(), requests: z.array(z.string()) })
+    .object({
+      intent: z.unknown(),
+      requests: z.array(z.string()),
+      additions: z.array(entry).default([]),
+      transfers: z
+        .array(entry.extend({ proof: z.object({ intent: z.unknown(), successor: z.unknown() }) }))
+        .default([]),
+    })
     .parse(JSON.parse(record));
-  return equal(group.intent, intent) && group.requests.includes(requestId);
+  if (equal(group.intent, intent)) {
+    return (
+      group.requests.includes(requestId) || group.additions.some((a) => a.requestId === requestId)
+    );
+  }
+  return group.transfers.some(
+    (item) =>
+      item.requestId === requestId &&
+      equal(item.proof.intent, intent) &&
+      equal(item.proof.successor, { conversation, appointment: pin })
+  );
 }
 
 function begin(db: Database, duty: RecipientDuty, host: RecipientHost) {
@@ -99,14 +161,26 @@ function begin(db: Database, duty: RecipientDuty, host: RecipientHost) {
   const observed = saved(db, key);
   const completion = `pace:confirmed:${requestId}`;
   if (observed) {
-    if (!equal(grant.parse(JSON.parse(observed)), proof)) return null;
+    // The current host has independently pinned this same duty. Preserve the
+    // first submission proof and use the fresh grant solely for passive status.
+    const original = grant.parse(JSON.parse(observed));
+    if (
+      original.projectId !== proof.projectId ||
+      !equal(original.principal, proof.principal) ||
+      original.area !== proof.area ||
+      original.scope !== proof.scope
+    )
+      return null;
     const prior = saved(db, completion);
     return { port, proof, completion, prior, request: null };
   }
   const expiresAtMs =
-    intent.kind === "release" ? intent.expiresAt : guidanceDeadline(db, { ...duty, intent });
-  const body = intent.kind === "release" ? releaseText : guidanceText;
+    intent.kind === "release"
+      ? intent.expiresAt
+      : storedGuidance(db, { ...duty, intent })?.deadline;
+  const body = direction(intent);
   if (
+    !body ||
     !expiresAtMs ||
     !proof.actions.includes("submit") ||
     proof.expiresAtMs < expiresAtMs ||
@@ -162,7 +236,7 @@ export async function deliverRecipient(
     if (
       request &&
       row.intent.kind === "guidance" &&
-      guidanceDeadline(db, { ...row, intent: row.intent }) !== request.expiresAtMs
+      storedGuidance(db, { ...row, intent: row.intent })?.deadline !== request.expiresAtMs
     )
       return unavailable;
     const at = host.now();

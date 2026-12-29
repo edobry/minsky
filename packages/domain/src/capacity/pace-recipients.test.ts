@@ -96,7 +96,11 @@ test("four matching releases leave two of the six original holds open even after
       [original, unrelated].map((hold) => ({ conversation, hold }))
     ),
   });
-  expect(result.unresolved).toEqual([duty(4).requestId, duty(5).requestId]);
+  // The release audience can be accounted for before work returns. Count those gaps separately.
+  expect(result.unresolved).toEqual(duties.map((d) => d.requestId));
+  expect(result.gaps.action).toEqual(four.map((i) => duty(i).requestId));
+  expect(result.gaps.delivery).toEqual([duty(4).requestId, duty(5).requestId]);
+  expect(result.gaps.release).toEqual([duty(4).requestId, duty(5).requestId]);
   expect(result.recipients.map((r) => r.released)).toEqual([true, true, true, true, false, false]);
   expect(result.recipients[0]?.holds).toEqual([unrelated]);
   expect(result.recipients[4]?.holds).toEqual([original, unrelated]);
@@ -247,6 +251,7 @@ test("a renewal applies only to a verified matching allowance and does not lift 
   };
   const evidence = {
     window: weekly,
+    changeReference: intent.reference,
     observedAt: now - 10_000,
     expiresAt: now + 60_000,
     confirmed: true,
@@ -332,6 +337,7 @@ test("each verified provider window advances separately and a paid or late route
     };
     const evidence = {
       window,
+      changeReference: intent.reference,
       observedAt: now - 10_000,
       expiresAt: now + 60_000,
       confirmed: true,
@@ -391,6 +397,7 @@ test("neither an unnamed allowance nor a future owner can receive a previously a
     const period = { ...window, limitId };
     const evidence = {
       window: period,
+      changeReference: uuid(991),
       observedAt: now - 1,
       expiresAt: now + 100,
       confirmed: true,
@@ -424,4 +431,113 @@ test("neither an unnamed allowance nor a future owner can receive a previously a
   expect(eligibility("shared", now)).toBe("advise");
   expect(eligibility(" ", now)).toBe("unverified");
   expect(eligibility("shared", now + 1)).toBe("unaddressed");
+});
+
+test("a matching release still needs independently observed action and return or a justified hold", () => {
+  const d = duty(0);
+  const p = proof(0);
+  const decision = p.decision;
+  if (!decision) throw new Error("missing decision");
+  const other = { ...original, reference: uuid(12), reason: "maintenance" };
+  const read = (entry: RecipientEvidence, extra: (typeof original)[] = []) =>
+    reconcileRecipients({
+      now,
+      duties: [d],
+      current: [appointment(0)],
+      evidence: [entry],
+      holds: [original, ...extra].map((hold) => ({ conversation: d.conversation, hold })),
+    });
+  const missing = read(p);
+  expect(missing.unresolved).toEqual([d.requestId]);
+  expect(missing.gaps).toEqual({
+    delivery: [],
+    acknowledgment: [],
+    decision: [],
+    release: [],
+    action: [d.requestId],
+    return: [],
+  });
+  const startProof = {
+    kind: "started" as const,
+    operation: original.operation,
+    workId: uuid(801),
+    evidenceId: uuid(802),
+    requestId: d.requestId,
+    appointment: decision.appointment,
+    attemptId: decision.attemptId,
+    at: now - 100,
+  };
+  const started = read({ ...p, work: [startProof] });
+  expect(started.gaps.return).toEqual([d.requestId]);
+  expect(started.unresolved).toEqual([d.requestId]);
+  expect(
+    read({
+      ...p,
+      work: [startProof, { ...startProof, kind: "returned", evidenceId: uuid(803), at: now }],
+    }).unresolved
+  ).toEqual([]);
+  const stay = { ...decision, outcome: "held" as const, retainedHold: other };
+  expect(read({ ...p, decision: stay }).unresolved).toEqual([d.requestId]);
+  expect(read({ ...p, decision: { ...stay, retainedHold: original } }).unresolved).toEqual([
+    d.requestId,
+  ]);
+  const held = read({ ...p, decision: stay }, [other]);
+  expect(held.unresolved).toEqual([]);
+  expect(held.recipients[0]).toMatchObject({
+    held: true,
+    worked: false,
+    returned: false,
+    released: false,
+    holds: [original, other],
+  });
+});
+
+test("an unexpired observation still has to confirm this change at or after its occurrence", () => {
+  const window = {
+    program: "codex" as const,
+    limitId: "codex",
+    subject: uuid(980),
+    scope: "none",
+    durationMinutes: 10_080,
+    resetAt: now + 3_600_000,
+  };
+  const intent = {
+    kind: "guidance" as const,
+    operation: "worker-advice",
+    scope: "subscription",
+    window,
+    reference: uuid(981),
+    decisionRevision: 4,
+    at: start,
+    expiresAt: now + 60_000,
+  };
+  const pin = appointment(0);
+  const read = (observedAt: number, changeReference: string) =>
+    classifyGuidance({
+      now,
+      intent,
+      candidates: [
+        {
+          active: true,
+          conversation: pin.recipient.holder,
+          appointment: pin,
+          window,
+          revision: 4,
+          workload: "eligible",
+          cost: "included",
+          holds: [],
+        },
+      ],
+      evidence: {
+        observedAt,
+        changeReference,
+        window,
+        expiresAt: intent.expiresAt,
+        confirmed: true,
+        eligibility: "included",
+      },
+    })[0]?.disposition;
+  expect(read(start - 1, intent.reference)).toBe("unverified");
+  expect(read(start, uuid(982))).toBe("unverified");
+  expect(read(start, intent.reference)).toBe("advise");
 });
