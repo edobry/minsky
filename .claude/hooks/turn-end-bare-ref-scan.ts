@@ -148,8 +148,8 @@ export function formatBareRefAdvisory(
     "call resolves it. If it genuinely cannot be resolved, leave the ref bare " +
     "and say so. The obligation is per MESSAGE; the closing message is where " +
     "the operator acts.";
-  // mt#5919 / mt#6881: a Claude app chat and a Grok Build Agents Window chat
-  // refuse minsky://, so there the remedy is the web link.
+  // mt#5919 / mt#6881 / mt#6920: Claude app, Grok Build Agents Window, and
+  // Antigravity chats refuse minsky://, so there the remedy is the web link.
   const appAction =
     "Link them — and any ref you name while doing so — before ending the turn, to the " +
     "web `link` a Minsky tool returned: [ask#N](<link>). One refs_status call covers " +
