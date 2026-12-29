@@ -259,6 +259,10 @@ export default freshImportChecks([
       // The Harbor benchmark harness is a Python project; its one Bun report script
       // (evals/pilot/summary.ts) is not part of Minsky's TypeScript build.
       "evals/**",
+      // Scripts stored with one reviewer measurement (see the README there). They are a stored record
+      // and are not linted or formatted, so that `eslint --fix` cannot rewrite it, but they are
+      // typechecked: services/reviewer/tsconfig.json includes eval/**/*.ts.
+      "services/reviewer/eval/corpus/history-2026-12/**",
       // Generated Slidev talk-deck build snapshot (committed for Railway serving;
       // regenerate via `cd services/site && bun run build:talks`)
       "services/site/public/talks/**",

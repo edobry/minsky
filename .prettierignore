@@ -140,6 +140,9 @@ target/
 # The Harbor benchmark harness (Python, run through uv). Its JSON, CSV and
 # Markdown reports are written by the harness itself; Prettier would fight it.
 evals/
+# A stored record of one reviewer measurement: raw model output and the scripts that read it,
+# kept as they came (see the README there).
+services/reviewer/eval/corpus/history-2026-12/
 # Skill reference files are copied verbatim into .claude/skills/ (mt#5923).
 .minsky/skills/**/references/*.md
 # The short always-loaded text is copied into the compiled output byte for byte.
