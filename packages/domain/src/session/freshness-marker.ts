@@ -53,7 +53,7 @@ import { join } from "node:path";
  */
 export const FRESHNESS_MARKER_FILENAME = ".minsky-freshness-sha";
 
-/** Beside the marker: the marker of a refused push. Kept until a later check passes. */
+/** A comparison still owed after a refusal or a pending local integration. Cleared only on success. */
 export const REFUSED_MARKER_FILENAME = ".minsky-freshness-refused";
 
 export interface FreshnessMarkerPayload {
@@ -65,6 +65,8 @@ export interface FreshnessMarkerPayload {
   toolName: string;
   /** ISO timestamp of capture. */
   ts: string;
+  /** Require a successful push-time comparison even before the first refusal. */
+  requireComparison?: true;
 }
 
 /**
@@ -177,7 +179,39 @@ export function readFreshnessMarker(
     sha: fields["sha"],
     toolName: fields["toolName"],
     ts: fields["ts"],
+    ...(fields["requireComparison"] === true ? { requireComparison: true } : {}),
   };
+}
+
+/**
+ * An all-files commit over an integrated base owes a successful comparison. Keep
+ * the baseline in the same durable slot that already enforces comparison after
+ * a refusal. This records an obligation, not a refusal. Older commit processes
+ * also check this slot, and a failed attempt cannot lose it when cleaning up
+ * the per-call marker. Never replace an existing obligation with a newer base.
+ */
+export function retainRequiredComparison(workdir: string, pin: FreshnessMarkerPayload): boolean {
+  const marker = { ...pin, requireComparison: true } as const;
+  const path = markerPath(workdir, REFUSED_MARKER_FILENAME);
+  try {
+    if (!existsSync(path)) {
+      writeFileSync(path, JSON.stringify(marker), { encoding: "utf8", flag: "wx" });
+    }
+  } catch {
+    // intentional-swallow: an unreadable, concurrent or failed reservation must deny the commit.
+    return false;
+  }
+  const owed = readFreshnessMarker(workdir, REFUSED_MARKER_FILENAME);
+  if (owed?.mainRef !== pin.mainRef || owed.sha !== pin.sha) return false;
+  if (!writeFreshnessMarker(workdir, marker).ok) return false;
+  const saved = readFreshnessMarker(workdir);
+  return (
+    saved?.requireComparison === true &&
+    saved.mainRef === pin.mainRef &&
+    saved.sha === pin.sha &&
+    saved.ts === pin.ts &&
+    saved.toolName === pin.toolName
+  );
 }
 
 /**
@@ -274,7 +308,7 @@ export interface FreshnessCasResult {
  * workspace that would tell an override it saw in ITS environment from the other
  * two cases, so over MCP such an override does not end a refusal.
  *
- * Bypass conditions without a recorded refusal (all return ok=true):
+ * Bypass conditions without an outstanding comparison (all return ok=true):
  *   - no-marker:        no hook fired (or override active).
  *   - fetch-failed:     network/auth error refreshing remote refs; we'd be
  *                       comparing against possibly-stale local copies, which
@@ -300,18 +334,19 @@ export async function checkFreshnessCas(
   if (!from) {
     return { ok: true, bypass: "no-marker" };
   }
+  const required = refused !== null || marker?.requireComparison === true;
   const { mainRef, sha: since } = from;
 
   let currentSha: string | null = null;
   let sharedFiles: string[] = [];
   let undetermined: string | undefined;
   if (!(await deps.fetchOrigin(workdir))) {
-    if (!refused) return { ok: true, bypass: "fetch-failed", capturedSha: since, mainRef };
+    if (!required) return { ok: true, bypass: "fetch-failed", capturedSha: since, mainRef };
     undetermined = "git fetch failed";
   } else {
     currentSha = await deps.resolveRefSha(workdir, mainRef);
     if (currentSha === null) {
-      if (!refused) return { ok: true, bypass: "ref-unresolvable", capturedSha: since, mainRef };
+      if (!required) return { ok: true, bypass: "ref-unresolvable", capturedSha: since, mainRef };
       undetermined = `${mainRef} does not exist here`;
     } else if (currentSha !== since) {
       try {
