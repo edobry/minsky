@@ -1,4 +1,5 @@
 import { Activity } from "lucide-react";
+import { checkGrok, type GrokLoader } from "./conductor-grok";
 import { checkGroups, ConductorAllowance, type GroupLoader } from "./ConductorAllowance";
 import { ConductorBrief, NumberField } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
@@ -591,6 +592,7 @@ export function ConductorPage({
   loadClaude = (signal, visit) => fetchClaudeReading(fetch, signal, undefined, visit),
   loadCodex = (signal) => fetchCodexReading(fetch, signal),
   loadAntigravity = checkGroups,
+  loadGrok = checkGrok,
   loadPlan = (signal) => fetchPaceRead(fetch, signal),
   refreshMs,
   priorityProject,
@@ -600,6 +602,7 @@ export function ConductorPage({
   loadClaude?: Loader;
   loadCodex?: Loader;
   loadAntigravity?: GroupLoader | null;
+  loadGrok?: GrokLoader | null;
   loadPlan?: PlanLoader;
   refreshMs?: number;
 }) {
@@ -643,7 +646,7 @@ export function ConductorPage({
           <Activity aria-hidden size={16} className="text-primary" />
           Conductor
         </span>
-        {(loadClaude || loadCodex || loadPlan || loadAntigravity) && (
+        {(loadClaude || loadCodex || loadPlan || loadAntigravity || loadGrok) && (
           <ReadingActivity checkedAt={Math.max(claude.at, codex.at)} />
         )}
       </div>
@@ -651,11 +654,13 @@ export function ConductorPage({
         snapshots={snapshots}
         last={[claude.last, codex.last]}
         resetOutlook={codex.resetOutlook}
+        paceHistory={codex.paceHistory}
         timings={{ claude: claude.outlook, codex: codex.outlook }}
         plan={plan.reading}
         refresh={claude.refresh}
         nowMs={time}
         load={loadAntigravity}
+        loadGrok={loadGrok}
         refreshMs={refreshMs ?? REREAD_MS}
         claudeNotice={
           (visibleStamp && (

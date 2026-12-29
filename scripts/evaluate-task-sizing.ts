@@ -4,6 +4,7 @@
  * provider access, network, writes or live dispatches. See docs/task-sizing.md.
  */
 import { z } from "zod";
+import { capacityInputFactorsV1 } from "@minsky/domain/tasks/task-sizing-calibration";
 import { MODEL_PRICES } from "@minsky/domain/capacity/transcript-usage-prices";
 import {
   demandBand,
@@ -18,6 +19,7 @@ import { codexCharge } from "@minsky/domain/tasks/task-sizing-receipts";
 import { isSizingSignal } from "@minsky/domain/tasks/task-sizing-features";
 
 import {
+  compareCapacity,
   compareForecasts,
   referenceRange,
   type Comparison,
@@ -64,13 +66,40 @@ export function readCases(value: unknown, files = false, codex = false) {
           return (
             codexCharge.shape.model.safeParse(r.model).success && Number.isSafeInteger(r.units)
           );
-        return r.model !== undefined && Object.hasOwn(MODEL_PRICES, r.model);
+        return (
+          r.model !== undefined &&
+          (Object.hasOwn(capacityInputFactorsV1, r.model) || Object.hasOwn(MODEL_PRICES, r.model))
+        );
       })
     )
     .min(1)
     .parse(value);
 }
 type Case = z.infer<typeof input>;
+// Pool weighted demand on a common input-rate scale. Only these exact models
+// are part of the experiment. Do not infer factors for unlisted workers.
+const factors = new Map<string, number>(Object.entries(capacityInputFactorsV1));
+
+function capacityCalibration(train: readonly Case[]) {
+  const normalized = train.flatMap((r) => {
+    const factor = r.model && factors.get(r.model);
+    return factor ? [r.units / factor] : [];
+  });
+  if (!normalized.length) return null;
+  const low = quantile(normalized, 0.1);
+  const estimate = quantile(normalized, 0.5);
+  const high = quantile(normalized, 0.9);
+  return {
+    support: normalized.length,
+    byModel: Object.fromEntries(
+      Array.from(factors, ([name, factor]) => {
+        const scale = (value: number) => Math.max(1, Math.round(value * factor));
+        return [name, { low: scale(low), estimate: scale(estimate), high: scale(high) }] as const;
+      })
+    ),
+  };
+}
+
 function groupFor(row: Case, shortMax: number) {
   const features: ReferenceFeatures = {
     verificationLength: row.features.verificationLength,
@@ -170,9 +199,12 @@ export function evaluateSizing(
   // Match after splitting, removing related families and fitting. Missing
   // forecasts must not change the sample used to calibrate either threshold.
   const paired = test.filter((r): r is Case & { previous: number } => r.previous !== undefined);
+  const capacity = capacityCalibration(train);
   const within = test.filter((r) => r.units >= group(r).p10 && r.units <= group(r).p90);
   return {
     calibration,
+    capacityCalibration: capacity,
+    capacityInputFactors: capacity ? capacityInputFactorsV1 : null,
     model,
     tested: test.length,
     learned: compare(learned),
@@ -224,6 +256,7 @@ export function rollingSizing(cases: readonly Case[], since: string, until: stri
       unclosedAtOrigin: cases.filter((r) => r.day < day && r.closed >= day).length,
       removedRelatives: prior.length - train.length,
       ...compareForecasts(observed),
+      capacity: compareCapacity(observed),
     };
   });
   return {
@@ -234,7 +267,8 @@ export function rollingSizing(cases: readonly Case[], since: string, until: stri
     starts: within.length,
     unscored,
     days,
-    overall: compareForecasts(all),
+    capacityInputFactors: all.some((r) => r.capacity) ? capacityInputFactorsV1 : null,
+    overall: { ...compareForecasts(all), capacity: compareCapacity(all) },
   };
 }
 
@@ -246,6 +280,7 @@ function rollingFold(train: Case[], test: Case[]): Comparison[] {
     mediumMax: quantile(values, 2 / 3),
   };
   const median = referenceRange(summarizeDemand(values, limits));
+  const capacity = capacityCalibration(train);
   const prior = new Map(
     Array.from(
       Map.groupBy(train, (r) => r.model),
@@ -267,6 +302,7 @@ function rollingFold(train: Case[], test: Case[]): Comparison[] {
       actual: row.units,
       model: row.model,
       worker: row.model ? prior.get(row.model) : undefined,
+      capacity: row.model && factors.has(row.model) ? capacity?.byModel[row.model] : undefined,
       forecast: {
         ...prediction,
         low: Math.max(1, prediction.low),

@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { Link, useNavigationType } from "react-router-dom";
 import { focusInReviewer } from "../widgets/reviewer-focus";
 import { ReviewerQueue } from "../widgets/ReviewerQueue";
 import { ReviewerHistory } from "../widgets/ReviewerHistory";
@@ -111,6 +111,15 @@ export function ReviewerPage({
 }: { request?: TrackedRequest; historyRequest?: HistoryRequest; nowMs?: () => number } = {}) {
   const { projects, selectedSlug, queryParam } = useProject();
   const { page, jump } = useSectionJump();
+  const navigationType = useNavigationType();
+  const entryNavigationType = useRef(navigationType);
+  // Reset the shared content pane only on a fresh route mount (PUSH/REPLACE);
+  // leave browser Back/Forward (POP) restoration and same-page updates intact.
+  useLayoutEffect(() => {
+    if (entryNavigationType.current === "POP") return;
+    const pane = page.current?.closest("main");
+    if (pane) pane.scrollTop = 0;
+  }, [page]);
   const tracked = useTrackedChangesets(selectedSlug, queryParam, request);
   return (
     <div

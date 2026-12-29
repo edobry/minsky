@@ -2,6 +2,8 @@ import { fableUsable, isAged, readingIssue, type PlanRow } from "./conductor";
 
 export const WEEK = 10080;
 export const FIVE_HOURS = 300;
+// The timestamp sets horizontal position only. Keep each window in the same row across columns.
+export const windowOrder = [WEEK, FIVE_HOURS] as const;
 // The same near-limit boundary as capacity/claude-refresh. That collector imports host code.
 export const NEAR_EMPTY = 100 - 95;
 const shared = "all";

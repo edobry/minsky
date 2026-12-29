@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parentPublication, withinPublication, type ParentPublication } from "./parent-publication";
 import { WORKER_CLIENTS, type WorkerTarget } from "./worker-preparation";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -21,6 +22,7 @@ const identity = z
     parentClient: id,
     target,
     readOnly: z.boolean(),
+    publication: parentPublication.optional(),
     promptDigest: digest,
   })
   .strict();
@@ -41,6 +43,7 @@ export function prepareIdentity(input: {
   target: WorkerTarget;
   prompt: string;
   readOnly: boolean;
+  publication?: ParentPublication;
 }) {
   const { prompt, ...rest } = input;
   const row = identity.parse({ ...rest, promptDigest: textDigest(prompt) });
@@ -81,6 +84,13 @@ const event = z.discriminatedUnion("state", [
       memorySearch: z.boolean().optional(),
       memoryGet: z.boolean().optional(),
       readOnlyEnforced: z.boolean().optional(),
+      authorEvidence: z
+        .object({
+          files: z.array(z.string()),
+          tests: z.array(z.string()),
+        })
+        .strict()
+        .optional(),
     })
     .strict(),
   z.object({ ...actor, state: z.literal("accepted"), answerDigest: digest }).strict(),
@@ -121,6 +131,7 @@ function checkReceipt(input: unknown, observed?: ObservedAttempt) {
   const { preparationId: expected, ...binding } = prepared;
   if (
     preparationId(binding) !== expected ||
+    (binding.publication && (binding.readOnly || binding.target.workerContext !== "project")) ||
     events.some((e) => e.preparationId !== expected || e.attemptId !== attemptId)
   ) {
     return rejected("The preparation or attempt changed.");
@@ -150,6 +161,15 @@ function checkReceipt(input: unknown, observed?: ObservedAttempt) {
     finish.answerDigest === textDigest("")
   ) {
     return rejected("Expected a complete reply for this launch.");
+  }
+  if (prepared.publication) {
+    if (!withinPublication(prepared.publication, finish)) {
+      return rejected(
+        "Check the author's file changes, tools and tests against the original assignment."
+      );
+    }
+  } else if (finish.authorEvidence) {
+    return rejected("Unexpected scoped author evidence.");
   }
   if (route.workerContext === "synthetic") {
     if (
@@ -228,6 +248,7 @@ export async function observeRestrictedWorker(host: RestrictedWorkerHost) {
       const { preparationId: expected, ...binding } = result.data;
       if (
         preparationId(binding) !== expected ||
+        binding.publication ||
         !binding.readOnly ||
         binding.target.client !== "antigravity" ||
         binding.target.provider !== "google" ||

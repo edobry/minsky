@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 
-import { countsAreEmpty, linkifyDelta, linkifyLine } from "./entity-linkify";
+import { countsAreEmpty, isClaudeAppChat, linkifyDelta, linkifyLine } from "./entity-linkify";
 import {
   cachedLinkBases,
   folderLinkBases,
@@ -353,6 +353,48 @@ describe("link targets by surface (mt#5964)", () => {
       linkFor
     );
     expect(display).toBe(`[mt#5](${ORIGIN}/tasks/mt%235)\n`);
+  });
+
+  // mt#6881: a Grok Build Agents Window chat drops minsky:// the same way.
+  // MOLTEN_GLASS_* is the hook signal; CURSOR_* alone is not.
+  const GROK = { MOLTEN_GLASS_APP_VERSION: "3.36.17" };
+  const CURSOR_ONLY = { CURSOR_TRACE_ID: "abc" };
+
+  test("Grok Build Agents Window env writes the web address, with CLAUDE_CODE_ENTRYPOINT unset", async () => {
+    expect(await show("mt#680\n", GROK)).toBe(`[mt#680](${ORIGIN}/tasks/mt%23680)\n`);
+  });
+
+  test("CURSOR_* alone keeps minsky:// and loads no configuration", async () => {
+    let loads = 0;
+    const linkFor = await linkTargetFor("mt#680\n", CURSOR_ONLY, async () => {
+      loads += 1;
+      return { cockpitUrl: ORIGIN };
+    });
+    const out = linkifyDelta("mt#680\n", { inFence: false }, { linkFor }).text;
+    expect(out).toBe("[mt#680](minsky://task/mt%23680)\n");
+    expect(loads).toBe(0);
+  });
+});
+
+describe("isClaudeAppChat surface detection (mt#6881)", () => {
+  test("a Claude app chat is still detected from CLAUDE_CODE_ENTRYPOINT", () => {
+    expect(isClaudeAppChat({ CLAUDE_CODE_ENTRYPOINT: "claude-desktop" })).toBe(true);
+  });
+
+  test("a MOLTEN_GLASS_* env is treated like a Claude app chat", () => {
+    expect(isClaudeAppChat({ MOLTEN_GLASS_APP_VERSION: "3.36.17" })).toBe(true);
+  });
+
+  test("a set empty MOLTEN_GLASS_* env is still that surface", () => {
+    expect(isClaudeAppChat({ MOLTEN_GLASS_APP_VERSION: "" })).toBe(true);
+  });
+
+  test("CURSOR_* alone is not that surface", () => {
+    expect(isClaudeAppChat({ CURSOR_TRACE_ID: "abc" })).toBe(false);
+  });
+
+  test("a terminal entrypoint keeps minsky://", () => {
+    expect(isClaudeAppChat({ CLAUDE_CODE_ENTRYPOINT: "cli" })).toBe(false);
   });
 });
 

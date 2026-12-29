@@ -10,6 +10,8 @@
  * @see packages/domain/src/capacity/plan-use.ts
  */
 import { z } from "zod";
+import { GROK, grokPlan } from "@minsky/domain/capacity/grok";
+import { readGrokUsage } from "./grok-usage";
 import { ANTIGRAVITY, antigravityPlan } from "@minsky/domain/capacity/antigravity";
 import { PLAN_PROGRAMS, planUse, planUseText } from "@minsky/domain/capacity/plan-use";
 import { readSignIns, type SignIns } from "@minsky/domain/capacity/sign-ins";
@@ -26,6 +28,7 @@ export interface PlansCommandDeps {
   readonly now: () => number;
   readonly signIns: () => Promise<SignIns>;
   readonly agyUsage: VersionCommandRunner;
+  readonly grokUsage?: () => Promise<string | null>;
 }
 
 // The same bounded pipe reader as the Claude version check, with room for agy's JSON envelope.
@@ -69,12 +72,13 @@ const liveDeps = (): PlansCommandDeps => ({
   now: () => Date.now(),
   signIns: () => readSignIns(),
   agyUsage: runUsage,
+  grokUsage: readGrokUsage,
 });
 
 const params = {
   program: {
     schema: z.enum(PLAN_PROGRAMS),
-    description: `Only this program: ${PLAN_PROGRAMS.join(", ")}. Default: all.`,
+    description: `Choose ${PLAN_PROGRAMS.join(", ")}. Select grok for live Grok Build limits. Defaults to locally recorded programs.`,
     required: false,
   },
 } as const;
@@ -90,7 +94,7 @@ export function registerCapacityPlansCommand(
     description:
       "Say which AI plan or metered key each program on this Mac uses, how that is known and how " +
       "old it is, or why it is unknown. Selecting or recording Antigravity asks agy for live " +
-      "limits. Local CLI, stdio MCP or authenticated personal daemon.",
+      "limits. Select grok for Grok Build weekly usage. Local CLI, stdio MCP or authenticated personal daemon.",
     requiresSetup: false,
     parameters: params,
     async execute({ program }, context) {
@@ -103,6 +107,15 @@ export function registerCapacityPlansCommand(
           explanation:
             "Reading this Mac's sign-ins requires local stdio MCP, the authenticated personal daemon or a local CLI.",
         };
+      }
+      if (program === GROK) {
+        const raw = await deps.grokUsage?.().catch(() => {
+          // intentional-swallow: local CLI errors may include private configuration.
+          return null;
+        });
+        const now = deps.now();
+        const programs = planUse(null, { now, program, grok: grokPlan(raw ?? null, now) });
+        return { kind: "plans" as const, programs, message: planUseText(programs) };
       }
       const recorded = env.MINSKY_ANTIGRAVITY_PLAN === "pro";
       const includeUsage = program === ANTIGRAVITY || (program === undefined && recorded);
