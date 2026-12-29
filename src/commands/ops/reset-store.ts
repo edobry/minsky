@@ -51,7 +51,7 @@ export interface ResetCacheIo {
   nonce(): string;
 }
 
-function localCache(): ResetCacheIo {
+export function localCache(): ResetCacheIo {
   return {
     dir: join(homedir(), ".local/state/minsky/conductor"),
     uid: process.getuid?.(),

@@ -3,14 +3,16 @@
 import { readLocalResetHistory } from "../src/commands/ops/codex-reset-history";
 import { parseReviewEvidence } from "@minsky/domain/capacity/reset-budget";
 import { readCodexLimits, readCodexPlan } from "@minsky/domain/capacity/codex-client";
-import { parseCodexPage } from "@minsky/domain/capacity/codex-observation";
-import { collectCodexQuota } from "@minsky/domain/capacity/codex-quota";
+import { parseCodexPage, type CodexDirect } from "@minsky/domain/capacity/codex-observation";
+import { collectCodexQuota, type CodexClient } from "@minsky/domain/capacity/codex-quota";
 import { liveAccountDeps } from "@minsky/domain/capacity/live-account";
 import { matchResetInterval } from "@minsky/domain/capacity/reset-interval";
 import { parseResetJournal, parseSupervisorPace } from "@minsky/domain/capacity/reset-journal";
 import { localAccount } from "../src/commands/ops/codex-identity";
 import { parseSupervisorReceipt, parseReportBook } from "@minsky/domain/capacity/reset-receipts";
 import {
+  localCache,
+  type ResetCacheIo,
   readPrivateReset,
   writePrivateReset,
   RESET_CACHE_LIMIT,
@@ -19,12 +21,37 @@ import { readResetCache } from "./codex-reset-io";
 import { runPrivateAssessment, type ResetInputs } from "./reset-assessment";
 import { readResetHost } from "./reset-host";
 
-const localRead: ResetInputs["direct"] = async (key) => {
+type PrivateSource = Pick<ResetInputs, "owner" | "now" | "host" | "passive"> & {
+  client: CodexClient;
+  cache: ResetCacheIo;
+  readPlan: NonNullable<ResetInputs["readPlan"]>;
+};
+
+function liveSource(): PrivateSource {
   const { readCodexMeta, deadlineMs } = liveAccountDeps();
-  const client = { read: readCodexLimits, readMeta: readCodexMeta, deadlineMs };
-  const snapshot = await collectCodexQuota(client, null, Date.now);
-  if (snapshot.kind !== "collected" || !snapshot.proof.matches(key) || snapshot.accountRef !== key)
-    return null;
+  return {
+    now: Date.now,
+    cache: localCache(),
+    owner: localAccount,
+    client: { read: readCodexLimits, readMeta: readCodexMeta, deadlineMs },
+    readPlan: () => readCodexPlan(AbortSignal.timeout(deadlineMs)),
+    passive: (key, interval) => readLocalResetHistory(key, Date.now, interval),
+    host: () => readResetHost(),
+  };
+}
+
+async function localRead(
+  key: string,
+  client: CodexClient,
+  now: ResetInputs["now"]
+): Promise<CodexDirect> {
+  const snapshot = await collectCodexQuota(client, null, now);
+  if (snapshot.kind !== "collected") {
+    if (snapshot.reason === "identity-conflict") return { kind: "unavailable", reason: "changed" };
+    return { kind: "unavailable", reason: snapshot.reason === "malformed" ? "invalid" : "client" };
+  }
+  if (!snapshot.proof.matches(key) || snapshot.accountRef !== key)
+    return { kind: "unavailable", reason: "changed" };
   return {
     direct: snapshot.readings,
     matched: true,
@@ -32,34 +59,40 @@ const localRead: ResetInputs["direct"] = async (key) => {
     plan: snapshot.livePlan?.observed ?? snapshot.readings[0]?.planType ?? null,
     availableResetCredits: snapshot.availableResetCredits,
   };
-};
+}
 
-export function privateInputs(): ResetInputs {
+export function privateInputs(source: PrivateSource = liveSource()): ResetInputs {
+  const { cache, now, owner, client, readPlan, passive, host } = source;
   return {
-    now: Date.now,
-    owner: localAccount,
-    source: () => readResetCache(),
-    previous: () => readPrivateReset("pace", parseResetJournal),
-    review: () => readPrivateReset("review", parseReviewEvidence),
-    supervisor: () => readPrivateReset("applied", parseSupervisorPace),
-    direct: localRead,
-    readPlan: () => readCodexPlan(AbortSignal.timeout(liveAccountDeps().deadlineMs)),
+    now,
+    owner,
+    source: () => readResetCache(cache),
+    previous: () => readPrivateReset("pace", parseResetJournal, cache),
+    review: () => readPrivateReset("review", parseReviewEvidence, cache),
+    supervisor: () => readPrivateReset("applied", parseSupervisorPace, cache),
+    direct: (key) => localRead(key, client, now),
+    readPlan,
     observations: {
       limit: RESET_CACHE_LIMIT,
       read: (page) =>
-        readPrivateReset(page === undefined ? "observations" : { page }, parseCodexPage),
+        readPrivateReset(page === undefined ? "observations" : { page }, parseCodexPage, cache),
       write: (record, page) =>
-        writePrivateReset(page === undefined ? "observations" : { page }, record, parseCodexPage),
+        writePrivateReset(
+          page === undefined ? "observations" : { page },
+          record,
+          parseCodexPage,
+          cache
+        ),
     },
-    passive: (key, interval) => readLocalResetHistory(key, Date.now, interval),
+    passive,
     match: matchResetInterval,
-    host: () => readResetHost(),
-    save: (record) => writePrivateReset("pace", record, parseResetJournal),
+    host,
+    save: (record) => writePrivateReset("pace", record, parseResetJournal, cache),
     reports: {
       limit: RESET_CACHE_LIMIT,
-      book: () => readPrivateReset("reports", parseReportBook),
-      receipt: () => readPrivateReset("receipt", parseSupervisorReceipt),
-      save: (book) => writePrivateReset("reports", book, parseReportBook),
+      book: () => readPrivateReset("reports", parseReportBook, cache),
+      receipt: () => readPrivateReset("receipt", parseSupervisorReceipt, cache),
+      save: (book) => writePrivateReset("reports", book, parseReportBook, cache),
     },
   };
 }

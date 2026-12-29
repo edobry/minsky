@@ -31,7 +31,20 @@ const unavailable = z.strictObject({
   reason: z.enum(["account", "changed", "client", "invalid", "conflict", "stale"]),
 });
 const entry = z.discriminatedUnion("kind", [observed, unavailable]);
+// Facts carried across page boundaries are comparisons only, never a current balance.
+const reference = z.discriminatedUnion("field", [
+  z.strictObject({ field: z.literal("plan"), at: stamp, value: tier }),
+  z.strictObject({ field: z.literal("credits"), at: stamp, value: count }),
+  z.strictObject({
+    field: z.literal("period"),
+    at: stamp,
+    value: stamp,
+    durationMinutes: z.int().positive().max(WEEK_MINUTES),
+  }),
+]);
+type Reference = z.infer<typeof reference>;
 const page = z.strictObject({
+  references: z.array(reference),
   index: count,
   prior: observed.nullable(),
   records: z.array(entry).min(1),
@@ -51,20 +64,24 @@ export function parseCodexPage(raw: unknown): CodexPage {
   return result.data;
 }
 
-type Direct = Omit<ResetMeter, "passive">;
+export type CodexDirect =
+  | Omit<ResetMeter, "passive">
+  | { kind: "unavailable"; reason: "changed" | "invalid" | "client" }
+  | null;
 
 export function codexObservation(
   owner: string,
-  data: Direct | null,
+  data: CodexDirect,
   checkedAt: number
 ): CodexObservation {
   const failed = (reason: z.infer<typeof unavailable>["reason"]): CodexObservation => ({
     kind: "unavailable",
-    binding: owner,
+    binding: reason === "changed" ? null : owner,
     checkedAt,
     reason,
   });
   if (!data) return failed("client");
+  if ("kind" in data) return failed(data.reason);
   if (!data.matched) return failed("changed");
   const plan = tier.safeParse(data.plan).data ?? null;
   if (plan && data.localPlan && plan !== data.localPlan) return failed("conflict");
@@ -89,8 +106,37 @@ export function codexObservation(
   };
 }
 
+function fieldKey(ref: Reference) {
+  return ref.field === "period" ? ref.durationMinutes : ref.field;
+}
+
+function knownFields(record: z.infer<typeof observed>): Reference[] {
+  const at = record.observedAt;
+  const entries: Reference[] = record.windows.map(({ durationMinutes, resetAt }) => ({
+    field: "period",
+    at,
+    durationMinutes,
+    value: resetAt,
+  }));
+  if (record.plan !== null) entries.push({ field: "plan", at, value: record.plan });
+  if (record.availableResetCredits !== null)
+    entries.push({ field: "credits", at, value: record.availableResetCredits });
+  return entries;
+}
+
 /** Validate the same window bounds on the live path and on every private read. */
 function coherent(value: CodexPage): boolean {
+  const keys = new Set(value.prior ? knownFields(value.prior).map(fieldKey) : []);
+  for (const ref of value.references) {
+    const key = fieldKey(ref);
+    if (!value.prior || keys.has(key) || ref.at >= value.prior.observedAt) return false;
+    if (
+      ref.field === "period" &&
+      (ref.value <= ref.at || ref.value - ref.at > ref.durationMinutes * 60_000)
+    )
+      return false;
+    keys.add(key);
+  }
   let last = 0;
   let observedAt = 0;
   for (const record of [value.prior, ...value.records]) {
@@ -112,16 +158,6 @@ function coherent(value: CodexPage): boolean {
   return true;
 }
 
-type Reading = z.infer<typeof observed>;
-
-/** A failed read is not a new balance. An identity discontinuity ends the comparison. */
-function advance(previous: Reading | null, sample: CodexObservation): Reading | null {
-  if (sample.kind === "observed") return sample;
-  if (sample.reason === "changed" || !sample.binding || previous?.binding !== sample.binding)
-    return null;
-  return previous;
-}
-
 const size = (value: CodexPage) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 
 /** The enrolled tick is the sole writer. Archive before replacing the head. After interruption
@@ -131,11 +167,11 @@ export async function recordCodexObservation(
   previous: CodexPage | null,
   sample: CodexObservation
 ) {
-  const current = previous ?? { index: 0, prior: null, records: [] };
+  const current = previous ?? { index: 0, prior: null, references: [], records: [] };
   const last = current.records.at(-1);
   if (last && sample.checkedAt < last.checkedAt) throw new Error("Codex clock moved backwards");
   if (last && Bun.deepEquals(sample, last)) return;
-  const prior = current.records.reduce<Reading | null>(advance, current.prior);
+  const { previous: prior, references } = comparePage(current);
   let record = sample;
   if (sample.kind === "observed" && prior && sample.observedAt <= prior.observedAt) {
     record = {
@@ -152,7 +188,7 @@ export async function recordCodexObservation(
     await store.write(next);
     return;
   }
-  const fresh = { index: current.index + 1, prior, records: [record] };
+  const fresh = { index: current.index + 1, prior, references, records: [record] };
   if (!previous || size(fresh) > store.limit) throw new Error("Oversized Codex observation");
   if (!sealed) await store.write(current, current.index);
   else if (!Bun.deepEquals(sealed, current))
@@ -168,45 +204,64 @@ export interface CodexChange {
   periods: { durationMinutes: number; previousResetAt: number; resetAt: number }[];
 }
 
-function difference(before: Reading, after: Reading): CodexChange | null {
-  const planChanged = !!before.plan && !!after.plan && before.plan !== after.plan;
-  const resetCountChanged =
-    before.availableResetCredits !== null &&
-    after.availableResetCredits !== null &&
-    before.availableResetCredits !== after.availableResetCredits;
-  const periods = after.windows.flatMap(({ durationMinutes, resetAt }) => {
-    const old = before.windows.find((w) => w.durationMinutes === durationMinutes);
-    return old && old.resetAt !== resetAt
-      ? [{ durationMinutes, previousResetAt: old.resetAt, resetAt }]
-      : [];
-  });
-  if (!planChanged && !resetCountChanged && !periods.length) return null;
-  return { from: before.observedAt, to: after.observedAt, planChanged, resetCountChanged, periods };
+/** Group changes only when their preceding observations were simultaneous. */
+function comparePage(history: CodexPage) {
+  const changes: CodexChange[] = [];
+  const refs = new Map<string | number, Reference>();
+  let previous = history.prior;
+  for (const ref of history.references) refs.set(fieldKey(ref), ref);
+  if (previous) for (const ref of knownFields(previous)) refs.set(fieldKey(ref), ref);
+  for (const record of history.records) {
+    if (
+      record.binding !== previous?.binding ||
+      (record.kind === "unavailable" && record.reason === "changed")
+    ) {
+      refs.clear();
+      previous = null;
+      changes.length = 0;
+    }
+    if (record.kind !== "observed") continue;
+    const at = record.observedAt;
+    const changed = new Map<number, CodexChange>();
+    for (const ref of knownFields(record)) {
+      const key = fieldKey(ref);
+      const old = refs.get(key);
+      refs.set(key, ref);
+      if (!old || old.value === ref.value) continue;
+      const delta: CodexChange = changed.get(old.at) ?? {
+        from: old.at,
+        to: at,
+        planChanged: false,
+        resetCountChanged: false,
+        periods: [],
+      };
+      if (ref.field === "plan") delta.planChanged = true;
+      if (ref.field === "credits") delta.resetCountChanged = true;
+      if (ref.field === "period" && old.field === "period")
+        delta.periods.push({
+          durationMinutes: ref.durationMinutes,
+          previousResetAt: old.value,
+          resetAt: ref.value,
+        });
+      changed.set(old.at, delta);
+    }
+    changes.push(...[...changed.values()].sort((a, b) => a.from - b.from));
+    previous = record;
+  }
+  // The preceding sample already holds every field that was known at its time.
+  const latest = previous?.observedAt;
+  const references = [...refs.values()].filter((ref) => ref.at !== latest);
+  return { references, previous, changes };
 }
 
 /** Private, read-only view. Period boundaries changed between samples. Nothing here
  * establishes a cause, an exact time, independent corroboration or a right to start work. */
 export function codexObservationView(history: CodexPage | null, owner: string, now: number) {
-  const changes: CodexChange[] = [];
-  const missing = { current: null, ageMs: null, changes };
+  const missing = { current: null, ageMs: null, changes: [] as CodexChange[] };
   const last = history?.records.at(-1);
   if (!history || !last || last.binding !== owner) return { ...missing, reason: "account" };
   if (!Number.isSafeInteger(now) || now < last.checkedAt) return { ...missing, reason: "clock" };
-  let previous = history.prior?.binding === owner ? history.prior : null;
-  for (const record of history.records) {
-    if (
-      record.binding !== owner ||
-      (record.kind === "unavailable" && record.reason === "changed")
-    ) {
-      previous = null;
-      changes.length = 0;
-      continue;
-    }
-    if (record.kind !== "observed") continue;
-    const change = previous && difference(previous, record);
-    if (change) changes.push(change);
-    previous = record;
-  }
+  const { previous, changes } = comparePage(history);
   const ageMs = previous ? now - previous.observedAt : null;
   if (last.kind === "unavailable") return { ...missing, ageMs, reason: last.reason };
   if (ageMs === null || ageMs >= CODEX_FRESH_MS || last.windows.some((w) => w.resetAt <= now))

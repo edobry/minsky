@@ -1,3 +1,6 @@
+import { FakeResetCache } from "../src/commands/ops/fake-reset-cache";
+import { codexObservationView } from "@minsky/domain/capacity/codex-observation";
+import { privateInputs } from "./assess-codex-reset";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { conductorLoops } from "../src/commands/ops/conductor";
 import { OPS_LOCAL_DAEMON_PORT } from "../src/commands/ops/local-daemon";
@@ -241,6 +244,86 @@ describe("enrolled private reset assessment", () => {
     expect(historyReads).toBe(1);
     expect(writes[0]?.frames).toEqual([]);
     expect(writes[0]?.decision.starts).toBe(0);
+  });
+
+  test("the packaged account adapter retains only signed subscription evidence on restart", async () => {
+    const cache = new FakeResetCache();
+    const alternate = "00000000-0000-4000-8000-000000000000";
+    const owner = async () => account;
+    const unused = async (): Promise<never> => {
+      throw new Error("Unexpected request outside the direct allowance");
+    };
+    let reads = 0;
+    const tick = async (step: number, mode: "old" | "new" | "wrong" | "invalid") => {
+      const at = now + step * minute;
+      const replaced = mode === "new";
+      const io = privateInputs({
+        cache,
+        owner,
+        now: () => at,
+        client: {
+          deadlineMs: 5000,
+          readMeta: unused,
+          read: async () => {
+            reads++;
+            if (mode === "invalid") return { detail: "private diagnostic" };
+            return {
+              accountId: mode === "wrong" ? alternate : account,
+              ordinaryUsageAllowed: true,
+              rateLimits: {
+                limitId: "codex",
+                planType: replaced ? "promax" : "pro",
+                primary: {
+                  windowDurationMins: 10080,
+                  resetsAt: (periodEnd + (replaced ? 60 * minute : 0)) / 1000,
+                  usedPercent: replaced ? 0 : 91,
+                },
+                secondary: null,
+              },
+              rateLimitResetCredits: { availableCount: 0 },
+            };
+          },
+        },
+        readPlan: unused,
+        passive: unused,
+        host: unused,
+      });
+      // Never reach a real client if the adapter ignores the supplied dependencies.
+      expect(io.owner).toBe(owner);
+      await enrolledTick(io);
+      const history = await io.observations.read();
+      expect(history?.records).toHaveLength(step + 1);
+      return { history, view: codexObservationView(history, resetBinding(account), at) };
+    };
+    await tick(0, "old");
+    await tick(1, "new");
+    const repeat = await tick(2, "new");
+    expect(repeat.view.current).toMatchObject({
+      plan: "promax",
+      availableResetCredits: 0,
+      windows: [{ durationMinutes: 10080, usedPercent: 0 }],
+    });
+    expect(repeat.view.changes).toHaveLength(1);
+    expect(repeat.view.changes[0]).toMatchObject({
+      planChanged: true,
+      from: now,
+      to: now + minute,
+    });
+    const conflict = await tick(3, "wrong");
+    expect(conflict.history?.records.at(-1)).toMatchObject({
+      kind: "unavailable",
+      reason: "changed",
+    });
+    expect((await tick(4, "old")).view.changes).toEqual([]);
+    const invalid = await tick(5, "invalid");
+    expect(invalid.view.reason).toBe("invalid");
+    expect(reads).toBe(6);
+    const path = `${cache.dir}/codex-observations.json`;
+    const stored = cache.files.get(path);
+    expect(stored).toBeDefined();
+    for (const text of [account, alternate, "private diagnostic"])
+      expect(stored).not.toContain(text);
+    expect(cache.lstat(path).mode & 0o777).toBe(0o600);
   });
 
   function correctionReplay(duration: number, receiptAt: number, editAt = Infinity) {
@@ -848,7 +931,7 @@ describe("enrolled private reset assessment", () => {
       passive: async () => history,
       direct: async (key) => {
         const live = await io.direct(key);
-        return live ? { ...live, direct: windows } : null;
+        return live && !("kind" in live) ? { ...live, direct: windows } : live;
       },
       review: async () => ({
         binding: resetBinding(account),
@@ -1016,12 +1099,11 @@ describe("enrolled private reset assessment", () => {
         passive: async () => [...samples, ...shortHistory],
         direct: async (key) => {
           const live = await io.direct(key);
-          return live
-            ? {
-                ...live,
-                direct: [...live.direct, { ...row, durationMinutes: 300, usedPercent: 82 }],
-              }
-            : null;
+          if (!live || "kind" in live) return live;
+          return {
+            ...live,
+            direct: [...live.direct, { ...row, durationMinutes: 300, usedPercent: 82 }],
+          };
         },
         review: async () => ({ ...offer, windows: [...offer.windows, short] }),
       });

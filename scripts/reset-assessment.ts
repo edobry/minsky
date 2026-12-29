@@ -9,6 +9,7 @@ import {
 import {
   codexObservation,
   recordCodexObservation,
+  type CodexDirect,
   type CodexObservation,
   type CodexObservations,
 } from "@minsky/domain/capacity/codex-observation";
@@ -22,7 +23,6 @@ import {
 import { parseResetJournal, withSupervisorPace } from "@minsky/domain/capacity/reset-journal";
 import { buildResetMeter, currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { RECENT_WINDOW_MS } from "@minsky/domain/capacity/recent-history";
-import type { ResetMeter } from "@minsky/domain/capacity/reset-meters";
 import { resetBinding } from "../src/commands/ops/reset-store";
 
 export interface ResetInputs {
@@ -35,7 +35,7 @@ export interface ResetInputs {
   review?(): Promise<unknown>;
   supervisor?(): Promise<unknown>;
   readPlan?(): Promise<string | null>;
-  direct(key: string): Promise<Omit<ResetMeter, "passive"> | null>;
+  direct(key: string): Promise<CodexDirect>;
   passive(
     key: string,
     interval?: ReturnType<typeof reviewInterval>
@@ -82,7 +82,10 @@ export async function assessAnnouncedReset(io: ResetInputs) {
         io.readPlan?.(),
       ])
     : ([null, null, null, null] as const);
-  const direct = quota && plan !== undefined ? { ...quota, localPlan: plan } : quota;
+  const direct =
+    quota && !("kind" in quota)
+      ? { ...quota, localPlan: plan === undefined ? quota.localPlan : plan }
+      : null;
   let instruction: unknown = null;
   if (observe && io.supervisor) {
     try {
@@ -194,7 +197,8 @@ function singleRead(read: ResetInputs["direct"]): ResetInputs["direct"] {
   let pending: { account: string; value: ReturnType<typeof read> } | undefined;
   return async (account) => {
     pending ??= { account, value: read(account) };
-    return pending.account === account ? pending.value : null;
+    if (pending.account !== account) return { kind: "unavailable", reason: "changed" };
+    return pending.value;
   };
 }
 

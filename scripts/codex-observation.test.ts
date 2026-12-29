@@ -294,4 +294,70 @@ describe("Codex subscription observations", () => {
     });
     expect(view(start - minute).current).toBeNull();
   });
+
+  test("compares each field to its own last evidence through missing values and rotation", async () => {
+    for (const limit of [1500, 64 * 1024]) {
+      const { tick, current, direct } = harness(limit);
+      for (let i = 0; i < 10; i++) {
+        const at = start + i * minute;
+        const plan = i < 2 ? "pro" : i === 9 ? "promax" : null;
+        const windows = [quota(at)];
+        if (i === 0 || i === 9) windows.push(quota(at, start + (10 + i) * minute, 300));
+        expect(
+          await tick(at, {
+            direct: async () => ({
+              ...direct(at),
+              plan,
+              localPlan: plan,
+              direct: windows,
+              availableResetCredits: i < 3 ? 0 : i === 9 ? 1 : null,
+            }),
+          })
+        ).toBe(0);
+        if (i === 8) {
+          const view = codexObservationView(current(), resetBinding(owner), at);
+          expect(view.current).toMatchObject({ plan: null, availableResetCredits: null });
+          expect(view.current?.windows).toHaveLength(1);
+          expect(view.changes).toEqual([]);
+        }
+      }
+      const to = start + 9 * minute;
+      const view = codexObservationView(current(), resetBinding(owner), to);
+      if (limit === 1500) expect(current().index).toBeGreaterThan(0);
+      expect(view.changes).toEqual([
+        {
+          from: start,
+          to,
+          planChanged: false,
+          resetCountChanged: false,
+          periods: [
+            {
+              durationMinutes: 300,
+              previousResetAt: start + 10 * minute,
+              resetAt: start + 19 * minute,
+            },
+          ],
+        },
+        { from: start + minute, to, planChanged: true, resetCountChanged: false, periods: [] },
+        { from: start + 2 * minute, to, planChanged: false, resetCountChanged: true, periods: [] },
+      ]);
+    }
+  });
+
+  test("a carried field cannot contradict or replace a known value on the preceding page", async () => {
+    const { tick, current } = harness(1500);
+    for (let n = 0; n < 7; n++) expect(await tick(start + n * minute)).toBe(0);
+    const page = current();
+    const prior = page.prior;
+    if (!prior) throw new Error("Expected a rotated page");
+    for (const field of [
+      { field: "plan", at: prior.observedAt, value: "promax" },
+      { field: "credits", at: prior.observedAt - minute, value: 1 },
+      { field: "period", at: prior.observedAt, durationMinutes: WEEK_MINUTES, value: other },
+    ]) {
+      expect(() => parseCodexPage({ ...page, references: [field] })).toThrow(
+        "Invalid Codex observations"
+      );
+    }
+  });
 });
