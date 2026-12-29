@@ -250,12 +250,12 @@ interface AcpProcState {
 // Production defaults for the two seams a real spawn needs beyond SpawnFn
 // ---------------------------------------------------------------------------
 
-const prodSpawnFn: SpawnFn = (command, args, opts) => {
-  const launcher = opts.env?.OPENAI_API_KEY ? createApiLauncher() : null;
+export const spawnAcpAgent: SpawnFn = (command, args, opts) => {
+  const launcher = opts.env?.OPENAI_API_KEY ? createApiLauncher(args) : null;
   try {
     const child = nodeSpawn(command, args, {
       cwd: opts.cwd,
-      env: launcher ? { ...opts.env, CODEX_PATH: launcher.path } : opts.env,
+      env: launcher ? { ...opts.env, ...launcher.env } : opts.env,
       stdio: ["pipe", "pipe", "pipe"],
     });
     // The adapter can restart the app server. Retain its executable until the adapter closes.
@@ -355,7 +355,7 @@ export class AcpTransport implements DriverTransport {
 
   constructor(opts: AcpTransportOptions = {}) {
     this.readCodexAccount = opts.readCodexAccount;
-    this.spawnFn = opts.spawnFn ?? prodSpawnFn;
+    this.spawnFn = opts.spawnFn ?? spawnAcpAgent;
     this.agentCommands = opts.agentCommands ?? DEFAULT_ACP_AGENT_COMMANDS;
     this.getOpenAiApiKey = opts.getOpenAiApiKey ?? readConfiguredOpenAiApiKey;
     this.getAnthropicApiKey = opts.getAnthropicApiKey ?? readConfiguredAnthropicApiKey;

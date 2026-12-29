@@ -15,7 +15,7 @@ import { describe, test, expect, afterEach } from "bun:test";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { DriveRequestContext } from "../hooks/useStartDrivenSession";
+import { interceptDrivePosts } from "../test-utils/drive-post";
 import { TaskActions, type TaskAction } from "./TaskDetail";
 
 function Destination() {
@@ -23,23 +23,14 @@ function Destination() {
   return pathname.startsWith("/driven/") ? <output>{pathname + search}</output> : null;
 }
 
-function renderActions(actions: TaskAction[], launches?: unknown[]) {
+function renderActions(actions: TaskAction[]) {
   const client = new QueryClient();
   return render(
     <QueryClientProvider client={client}>
-      <DriveRequestContext.Provider
-        value={async (url, init) => {
-          if (!launches || url !== "/api/driven-session" || init.method !== "POST")
-            throw Error("Unexpected task launch");
-          launches.push(JSON.parse(String(init.body)));
-          return Response.json({ sessionId: "demo", cwd: "/workspace" });
-        }}
-      >
-        <MemoryRouter>
-          <Destination />
-          <TaskActions taskId="mt#9999" actions={actions} />
-        </MemoryRouter>
-      </DriveRequestContext.Provider>
+      <MemoryRouter>
+        <Destination />
+        <TaskActions taskId="mt#9999" actions={actions} />
+      </MemoryRouter>
     </QueryClientProvider>
   );
 }
@@ -163,8 +154,8 @@ describe("TaskActions (mt#2986)", () => {
   });
 
   test("planning with Codex keeps the task and composer draft without a Claude model", async () => {
-    const launches: unknown[] = [];
-    renderActions([{ kind: "plan" }], launches);
+    using capture = interceptDrivePosts();
+    renderActions([{ kind: "plan" }]);
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
     fireEvent.click(screen.getByRole("option", { name: "Codex · ChatGPT" }));
     const plan = screen.getByRole("button", { name: /Plan mt#9999/ });
@@ -175,7 +166,7 @@ describe("TaskActions (mt#2986)", () => {
     await waitFor(() =>
       expect(screen.getByText("/driven/demo?compose=%2Fplan-task%20mt%239999")).toBeDefined()
     );
-    expect(launches).toEqual([
+    expect(capture.posts).toEqual([
       { taskId: "mt#9999", harnessKind: "codex", authMode: "subscription" },
     ]);
   });

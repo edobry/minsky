@@ -1,4 +1,5 @@
-import { DriveRequestContext } from "../hooks/useStartDrivenSession";
+import { interceptDrivePosts } from "../test-utils/drive-post";
+import { stubProjectsRoute, TEST_PROJECTS } from "../lib/test-support/projects";
 import { ProjectProvider } from "../lib/project-context";
 import { describe, test, expect, afterEach, beforeEach } from "bun:test";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
@@ -8,45 +9,56 @@ import { createTestQueryClient } from "../test-utils/query-client";
 import { AgentsPage } from "./AgentsPage";
 
 describe("Agents page launch", () => {
-  let launches: unknown[];
-  beforeEach(() => {
-    launches = [];
+  let original: typeof globalThis.fetch;
+  beforeEach(async () => {
+    original = globalThis.fetch;
+    stubProjectsRoute();
+
     const client = createTestQueryClient({ gcTime: 0, disableMutationRetry: true });
-    client.setDefaultOptions({ queries: { enabled: false } });
+    client.setQueryDefaults(["agents"], { enabled: false });
+    client.setQueryDefaults(["asks"], { enabled: false });
     render(
       <QueryClientProvider client={client}>
-        <DriveRequestContext.Provider
-          value={async (url, init) => {
-            if (url !== "/api/driven-session" || init.method !== "POST")
-              throw Error("Unexpected drive request");
-            launches.push(JSON.parse(String(init.body)));
-            return Response.json({ sessionId: "demo", cwd: "/repo" });
-          }}
-        >
-          <MemoryRouter>
-            <ProjectProvider>
-              <Routes>
-                <Route path="/" element={<AgentsPage />} />
-                <Route path="/driven/demo" element={<div>Drive destination</div>} />
-              </Routes>
-            </ProjectProvider>
-          </MemoryRouter>
-        </DriveRequestContext.Provider>
+        <MemoryRouter>
+          <ProjectProvider>
+            <Routes>
+              <Route path="/" element={<AgentsPage />} />
+              <Route path="/driven/demo" element={<div>Drive destination</div>} />
+            </Routes>
+          </ProjectProvider>
+        </MemoryRouter>
       </QueryClientProvider>
+    );
+    await waitFor(() =>
+      expect(client.getQueryData<typeof TEST_PROJECTS>(["projects"])).toEqual(TEST_PROJECTS)
     );
   });
   afterEach(() => {
     cleanup();
+    globalThis.fetch = original;
   });
   test("the existing click starts the default drive", async () => {
+    using capture = interceptDrivePosts();
     fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
     await waitFor(() => expect(screen.getByText("Drive destination")).toBeDefined());
-    expect(launches).toEqual([{}]);
+    expect(capture.posts).toEqual([{}]);
   });
   test("Codex uses the same destination with an explicit subscription", async () => {
+    using capture = interceptDrivePosts();
     fireEvent.click(screen.getByRole("button", { name: "Choose subscription" }));
     fireEvent.click(screen.getByRole("button", { name: "Codex" }));
     await waitFor(() => expect(screen.getByText("Drive destination")).toBeDefined());
-    expect(launches).toEqual([{ harnessKind: "codex", authMode: "subscription" }]);
+    expect(capture.posts).toEqual([{ harnessKind: "codex", authMode: "subscription" }]);
   });
+});
+
+test("the scoped drive interceptor passes unrelated requests through and restores fetch", async () => {
+  const original = globalThis.fetch;
+  {
+    using capture = interceptDrivePosts();
+    const response = await fetch("data:text/plain,unrelated");
+    expect(await response.text()).toBe("unrelated");
+    expect(capture.posts).toEqual([]);
+  }
+  expect(globalThis.fetch).toBe(original);
 });

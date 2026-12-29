@@ -51,7 +51,19 @@ export function codexAdapterArgs(resolve = installedAdapter): string[] {
 /** codex-acp accepts only an executable in CODEX_PATH. Give its own app server a
  * process-scoped provider before it reads the account. No login or saved config changes.
  * The provider and its URL are fixed. Never embed request data or credentials. */
-export function createApiLauncher() {
+export function createApiLauncher(args: readonly string[] = codexAdapterArgs()) {
+  // Installed launches already selected their entry. On a package-runner launch,
+  // capture the *running* entry before adapter initialization, then drop the preload.
+  const installed = args[0] === "--no-env-file" ? args[1] : null;
+  const preload = `
+import {realpathSync} from "node:fs";
+delete process.env.BUN_OPTIONS;
+const entry=realpathSync(Bun.main);
+if(!entry.endsWith("/node_modules/${ADAPTER}/dist/index.js"))throw new Error("Cannot verify the Codex adapter. Check the Cockpit service PATH.");
+process.env.MINSKY_CODEX_ACP_ENTRY=entry;
+`;
+  if (!installed && args[0] !== "x")
+    throw new Error("Missing Codex adapter entry. Check the Cockpit service PATH.");
   const directory = mkdtempSync(join(tmpdir(), "minsky-drive-"));
   const path = join(directory, "codex");
   let closed = false;
@@ -62,11 +74,11 @@ export function createApiLauncher() {
   }
 
   try {
-    const adapter = installedAdapter();
     const program = `#!/usr/bin/env bun
-import { realpathSync } from "node:fs";
 import { dirname } from "node:path";
-const adapter = ${JSON.stringify(adapter)} ?? realpathSync(Bun.which("codex-acp"));
+const adapter = ${JSON.stringify(installed)} ?? process.env.MINSKY_CODEX_ACP_ENTRY;
+delete process.env.MINSKY_CODEX_ACP_ENTRY;
+if(!adapter)throw new Error("No selected Codex adapter. Check the Cockpit service PATH.");
 const cli = Bun.resolveSync("@openai/codex/bin/codex.js", dirname(adapter));
 process.execve(process.execPath, [
   process.execPath, "--no-env-file", cli, "app-server",
@@ -75,7 +87,14 @@ process.execve(process.execPath, [
 ], process.env);
 `;
     writeFileSync(path, program, { mode: 0o700, flag: "wx" });
-    return { path, close };
+    const env = installed
+      ? { CODEX_PATH: path }
+      : {
+          CODEX_PATH: path,
+          MINSKY_CODEX_ACP_ENTRY: "",
+          BUN_OPTIONS: `--no-env-file --preload=data:text/javascript;base64,${btoa(preload)}`,
+        };
+    return { path, close, env };
   } catch (error) {
     close();
     throw error;
