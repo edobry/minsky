@@ -13,6 +13,7 @@ const first = Date.parse("2026-12-29T01:02:26.223Z");
 const preciseReply = "Reset tomorrow by 4pm PST";
 const preciseInstant = "2026-12-30T00:00:00Z";
 const reply = "@reader We will reset again tomorrow";
+const correctionText = "We will reset today";
 const id = "2137714741552595054";
 const url = (post: string) => `https://x.com/thsottiaux/status/${post}`;
 const iso = (at: number) => new Date(at).toISOString();
@@ -173,6 +174,81 @@ describe("announced Codex day", () => {
     expect(timed.notice?.deadline).toBe(Date.parse(preciseInstant));
   });
 
+  test("a fresh withdrawal after Pacific midnight still reconciles the earlier day", () => {
+    const after = Date.parse("2026-12-30T08:01:00Z");
+    const prior = read(null);
+    const expiredDay = read(prior, post(), after);
+    expect(notices.currentResetDay(expiredDay, after)).toBeUndefined();
+    const removed = read(expiredDay, null, after + minute);
+    const again = read(removed, null, after + 2 * minute);
+    expect(notices.currentResetDay(again, after + 2 * minute)).toMatchObject({
+      status: "withdrawn",
+      date: "2026-12-29",
+      changedAt: after + minute,
+      deadline: null,
+      eventId: `reset-day:${id}:${after + minute}`,
+    });
+    expect(notices.currentResetDay(again, after + 7 * minute)).toBeUndefined();
+  });
+
+  test("a supersession stays available on fresh evidence after the day rolls over", () => {
+    const after = Date.parse("2026-12-30T08:01:00Z");
+    const precise = { ...post(preciseReply), scheduled_for: preciseInstant };
+    const revised = read(read(null), precise, first + minute);
+    const reopened = resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(revised)));
+    const later = read(reopened, precise, after);
+    expect(notices.currentResetDay(later, after)).toMatchObject({
+      status: "superseded",
+      eventId: `reset-day:${id}:${first + minute}`,
+    });
+    expect(notices.currentResetDay(later, after - 1)).toBeUndefined();
+  });
+
+  test("recover material revisions for delivery without inventing a receipt", () => {
+    const firstRead = read(null);
+    const unchanged = read(firstRead, post(), first + minute);
+    const correction = read(unchanged, post(correctionText), first + 2 * minute);
+    const gone = read(correction, null, first + 3 * minute);
+    const saved = resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(gone)));
+    const restarted = read(saved, null, first + 4 * minute);
+    const events = notices.resetDayEvents(restarted, first + 4 * minute);
+    expect(events.map((event) => [event.eventId, event.status, event.eligible])).toEqual([
+      [`reset-day:${id}:${first}`, "announced", false],
+      [`reset-day:${id}:${first + 2 * minute}`, "announced", false],
+      [`reset-day:${id}:${first + 3 * minute}`, "withdrawn", true],
+    ]);
+    expect(events.at(-1)).toMatchObject({
+      date: "2026-12-28",
+      firstSeenAt: first,
+      sourceUrl: url(id),
+      deadline: null,
+    });
+    expect(JSON.stringify(events)).not.toMatch(/reader|receipt|acknowledged|refill|@/);
+    const stale = notices.resetDayEvents(restarted, first + 10 * minute);
+    expect(stale.every((e) => !e.eligible)).toBe(true);
+    expect(stale.map((e) => e.eventId)).toEqual(events.map((e) => e.eventId));
+    const failure = updateResetNotice(
+      restarted,
+      { kind: "error", reason: "network" },
+      first + 5 * minute
+    );
+    expect(notices.resetDayEvents(failure, first + 5 * minute)).toEqual(stale);
+  });
+
+  test("a contradictory generation cannot create a new delivery event", () => {
+    const prior = read(null);
+    const conflict = read(prior, post(correctionText), first + minute, first - 1);
+    const events = notices.resetDayEvents(conflict, first + minute);
+    expect(events).toEqual([
+      expect.objectContaining({
+        status: "announced",
+        eventId: `reset-day:${id}:${first}`,
+        eligible: false,
+      }),
+    ]);
+    expect(notices.resetDayEvents(null, first)).toEqual([]);
+  });
+
   test("a replay or failed fetch cannot silently change or renew evidence", () => {
     const seen = read(null);
     if (!seen.resetDay) throw new Error("Expected a day before replay");
@@ -187,7 +263,7 @@ describe("announced Codex day", () => {
     expect(recovered.resetDay).toEqual(seen.resetDay);
   });
   test("incompatible reports of the same post withhold the day until a newer coherent read", () => {
-    const contradiction = post("We will reset today");
+    const contradiction = post(correctionText);
     const seen = read(null);
     const bad = read(seen, post(), first + minute, first + minute - 1, contradiction);
     expect(notices.currentResetDay(bad, first + minute)).toBeUndefined();

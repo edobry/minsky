@@ -3,7 +3,13 @@
  * post are one source. Even a public execution report says nothing about a local allowance.
  */
 import { z } from "zod";
-import { civil, nextResetDay, projectResetDay, resetDaySchema } from "./reset-day";
+import {
+  civil,
+  nextResetDay,
+  projectResetDay,
+  resetDayRevision,
+  resetDaySchema,
+} from "./reset-day";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -80,6 +86,10 @@ export const resetNoticeStateSchema = z.strictObject({
   notice: notice.nullable(),
   archive: z.array(archived).max(HISTORY_LIMIT),
   resetDay: resetDaySchema.optional(),
+  previousDays: z
+    .array(resetDaySchema)
+    .max(HISTORY_LIMIT - 1)
+    .optional(),
   resetDayDisputed: z.literal(true).optional(),
 });
 
@@ -380,6 +390,7 @@ export function updateResetNotice(
     notice: previous?.notice ?? null,
     archive: previous?.archive ?? [],
     ...(previous?.resetDay && { resetDay: previous.resetDay }),
+    ...(previous?.previousDays && { previousDays: previous.previousDays }),
   };
   if (input.kind === "error") return failed(state, input);
   const parsed = envelope.safeParse(input.payload);
@@ -419,7 +430,15 @@ export function updateResetNotice(
   );
   if (!previous || generated !== previous.cursor) {
     if (day === "conflict") state.resetDayDisputed = true;
-    else if (day) state.resetDay = day;
+    else if (day && day !== previous?.resetDay) {
+      const last = previous?.resetDay;
+      if (last) {
+        // A repeated clock cannot give two different facts the same event identity.
+        if (day.changedAt <= last.changedAt) return { ...state, resetDayDisputed: true };
+        state.previousDays = [...(previous.previousDays ?? []), last].slice(1 - HISTORY_LIMIT);
+      }
+      state.resetDay = day;
+    }
     return state;
   }
 
@@ -469,4 +488,21 @@ export function currentResetDay(state: ResetNoticeState | null, now: number) {
       row.firstSeenAt === day.firstSeenAt
   );
   if (linked) return projectResetDay(day, now);
+}
+
+/** Recover an observation after a missed notice tick, not a new message per poll.
+ * Historical keys permit passive reconciliation only. The authenticated sender
+ * owns reservation, receipt and the independent response, never this public feed. */
+export function resetDayEvents(state: ResetNoticeState | null, now: number) {
+  if (!state?.resetDay) return [];
+  const eligible = currentResetDay(state, now) !== undefined;
+  // Validity of an observation is not a prediction of the next renewal.
+  const evidenceUntil =
+    eligible && state.cursor !== null ? state.cursor + RESET_NOTICE_FRESH_MS : null;
+  const history = (state.previousDays ?? []).map((day) => ({
+    ...resetDayRevision(day),
+    eligible: false,
+    evidenceUntil: null,
+  }));
+  return [...history, { ...resetDayRevision(state.resetDay), eligible, evidenceUntil }];
 }

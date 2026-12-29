@@ -103,9 +103,14 @@ import { localAccount } from "../../../commands/ops/codex-identity";
 import { readPrivateReset, resetBinding } from "../../../commands/ops/reset-store";
 import {
   currentResetDay,
+  resetDayEvents,
   resetNoticeStateSchema,
   type ResetNoticeState,
 } from "@minsky/domain/capacity/codex-reset-notice";
+import {
+  coordinatorProgress,
+  type CoordinatorEvidence,
+} from "@minsky/domain/capacity/conductor-receipt";
 import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { parseResetJournal, supervisorOutlook } from "@minsky/domain/capacity/reset-journal";
 import { readLocalResetHistory } from "../../../commands/ops/codex-reset-history";
@@ -183,6 +188,7 @@ export interface RecommendCommandDeps {
   readonly resetOffers?: ResetOfferLookup;
   /** Fetch the local public notice without requiring a matching account decision. */
   readonly resetNotice?: () => Promise<ResetNoticeState | null>;
+  readonly coordinatorEvidence?: CoordinatorEvidence;
   /** Read only the account-bound assessment written by the local Conductor service. */
   readonly resetAdvice?: (
     account: string,
@@ -952,9 +958,12 @@ async function adviseFromLocal(
     // Read last, after the optional running-work inspection. A decision can expire during it.
     const notice = await readCodexNotice(deps);
     const resetOutlook = await readCodexAdvice(deps, openai);
-    const resetDay = currentResetDay(notice, deps.now());
+    const event = resetDayEvents(notice, deps.now()).find((item) => item.eligible);
+    const coordinator =
+      event && (await coordinatorProgress(event, deps.coordinatorEvidence, deps.now));
+    const resetDay = event && currentResetDay(notice, deps.now());
     return {
-      ...(resetDay && { resetDay }),
+      ...(resetDay && { resetDay: { ...resetDay, coordinator } }),
       ...(resetOutlook === undefined ? {} : { resetOutlook }),
       ...(blocks === undefined ? r : { ...r, promotions: blocks }),
       ...(resetOffers === undefined ? {} : { resetOffers }),

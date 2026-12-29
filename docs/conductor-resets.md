@@ -35,8 +35,21 @@ can remain in the record while the service reports the newer day.
 Use the event ID to recognize repeats. The first local observation can precede recognition
 of the day if a previous reader kept the post as a hint. A withdrawal means the feed
 stopped listing that commitment. Supersession means a timed revision replaced it.
-A missing or stale public read cannot establish either. Check delivery and the
-coordinator’s response separately.
+A missing or stale public read cannot establish either. A fresh withdrawal or replacement
+remains visible after the earlier day passes.
+
+The enrolled public check saves material changes in the same bounded history as the
+notice. A repeated report keeps its event ID. An older revision can identify a message
+already in flight. Only the current, coherent revision can qualify for a new message.
+The evidence expiry says when to read the source again. It says nothing about the
+hour of the reset.
+
+The local recommendation reports the coordinator’s delivery status separately. A
+pending status means no verified attempt is available here. A lost response or a
+changed appointment leaves delivery unconfirmed. An insertion in the current chat,
+its acknowledgment and a separate decision to hold or reassess are different facts.
+The public check has no messaging credentials. Reading the recommendation never
+submits a message, approves work or starts a worker.
 
 ## How Conductor checks sources
 

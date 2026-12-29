@@ -237,6 +237,7 @@ describe("the supervisor's read-only Codex announcement", () => {
         deadline: null,
         status: "announced",
         announcedAt: when,
+        coordinator: { delivery: "pending", acknowledged: false, decision: null },
       }),
     });
     expect(JSON.stringify(answer)).not.toContain("@reader");
@@ -248,6 +249,25 @@ describe("the supervisor's read-only Codex announcement", () => {
     });
     expect(await broken.command.execute(input, context)).toEqual(base);
   });
+  test("a lookup failure cannot make a public date a delivered message", async () => {
+    const { command } = setup({
+      ...bothClients(),
+      resetNotice: async () => dateOnly(),
+      coordinatorEvidence: {
+        async reference() {
+          throw new Error("private directory");
+        },
+        port: { status: async () => ({ state: "unavailable" as const }) },
+        decision: async () => null,
+      },
+    });
+    const answer = await command.execute(input, context);
+    expect(answer).toMatchObject({
+      resetDay: { coordinator: { delivery: "unconfirmed", acknowledged: false, decision: null } },
+    });
+    expect(JSON.stringify(answer)).not.toContain("private directory");
+  });
+
   test("the public day can expire while checking the private decision", async () => {
     let clock = NOW;
     let reads = 0;

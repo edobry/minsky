@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   currentResetDay,
+  resetDayEvents,
   resetNoticeStateSchema,
   type ResetNoticeState,
 } from "@minsky/domain/capacity/codex-reset-notice";
@@ -152,6 +153,42 @@ describe("public reset check", () => {
     expect(next.checked).toBe(true);
     expect(currentResetDay(next.state, seen + 5 * tick)).toEqual(day);
     expect(writes).toHaveLength(3);
+
+    // The unattended notices tick reads this cache without any recommendation call.
+    const reopen = () => resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(writes.at(-1))));
+    const recovered = resetDayEvents(reopen(), seen + 5 * tick);
+    expect(recovered).toEqual([
+      expect.objectContaining({
+        eventId: day.eventId,
+        eligible: true,
+        evidenceUntil: seen + 9 * tick - 1_000,
+        deadline: null,
+      }),
+    ]);
+    advance(seen + 8 * tick);
+    const withdrawn = await runResetCheck({
+      ...reader,
+      fetch: async (at) => ({
+        kind: "ok",
+        payload: {
+          meta: { api_version: "v1", generated_at: new Date(at).toISOString() },
+          data: { scheduled_reset: null, latest_reset: null },
+        },
+      }),
+    });
+    expect(withdrawn.checked).toBe(true);
+    const changes = resetDayEvents(reopen(), seen + 8 * tick);
+    expect(changes).toEqual([
+      expect.objectContaining({ eventId: day.eventId, eligible: false, evidenceUntil: null }),
+      expect.objectContaining({
+        status: "withdrawn",
+        changedAt: seen + 8 * tick,
+        eligible: true,
+        evidenceUntil: seen + 13 * tick,
+      }),
+    ]);
+    expect(changes[1]?.eventId).not.toBe(day.eventId);
+    expect(resetDayEvents(reopen(), seen + 13 * tick).every((event) => !event.eligible)).toBe(true);
   });
 
   test("a restart preserves the due time and a missed check catches up once", async () => {

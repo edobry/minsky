@@ -126,7 +126,13 @@ export function nextResetDay(
 }
 
 export function projectResetDay(day: Day, now: number) {
-  if (day.changedAt > now || now > 8.64e15 - DAY_MS || day.date < calendarDate(now, false)) return;
+  if (day.changedAt > now || now > 8.64e15 - DAY_MS) return;
+  // A later withdrawal or replacement still matters to recipients of the original day.
+  if (day.status === "announced" && day.date < calendarDate(now, false)) return;
+  return resetDayRevision(day);
+}
+
+export function resetDayRevision(day: Day) {
   return {
     ...day,
     sourceUrl: `https://x.com/thsottiaux/status/${day.id}`,
