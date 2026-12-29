@@ -520,6 +520,29 @@ describe("tasks_dispatch existing-task mode: type default + crash-safety resume 
     }
   );
 
+  test("a failed resume identifies a missing directory without disclosing provider text", async () => {
+    const taskId = "mt#9102";
+    const { taskService, sessionProvider, sessionRecord } = makeResumeFixtures(
+      taskId,
+      TASK_STATUS.IN_PROGRESS,
+      {}
+    );
+    sessionProvider.getRepoPath = async () => {
+      throw Object.assign(new Error("private provider path"), { code: "ENOENT" });
+    };
+    const cmd = makeCommandWithFixtures(taskService, sessionProvider);
+    const result = await cmd.execute({ taskId, instructions: "work", ...validPremise } as never);
+    expect(result).toMatchObject({
+      success: false,
+      sessionId: sessionRecord?.sessionId,
+      taskId,
+      reason: "workspace-directory",
+      detail: "Workspace directory was not found.",
+    });
+    expect(JSON.stringify(result)).not.toContain("private provider path");
+    expect(result).not.toHaveProperty("prompt");
+  });
+
   test("checks the managed checkout again before resuming a stranded dispatch", async () => {
     const taskId = "mt#9102";
     const { taskService, sessionProvider, sessionRecord } = makeResumeFixtures(

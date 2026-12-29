@@ -66,7 +66,11 @@ implementer. The failure modes this guard responds to:
      device before translating the physical path to the logical workspace.
      A mount directory name alone cannot supply an ID. Ordinary workspace paths
      still support the `SESSION_DIR_RE` pattern in `check-guessed-session-path.ts`.
-   - A call without it from anywhere else is judged by `tool_input.task`.
+   - A call from anywhere else is judged by `tool_input.task`. If mount
+     verification fails, the exact logical path under the configured workspace
+     directory can still identify a UUID for a read-only denial. That check
+     preserves the task restriction too. It grants no workspace access and
+     never accepts a physical mount name as proof.
 3. Reads the shared dispatch-intent store (`~/.local/state/minsky/dispatch-intents.json` by
    default; `MINSKY_STATE_DIR`/`XDG_STATE_HOME` overrides — same state-dir resolution as the
    sibling grant stores).

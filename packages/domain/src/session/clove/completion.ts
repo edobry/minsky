@@ -14,10 +14,11 @@ import { commitId, workspaceId, type CloveVolume } from "./volume";
 import type { WorkspaceIdentity } from "./workspace";
 
 const EMPTY_HOME = "/var/empty";
-const READY = "ready";
+export const READY = "ready";
+export const NEEDS_INSTALL = "needs-install";
 export const NEEDS_VERIFICATION = "needs-verification";
 const finished = z.strictObject({
-  state: z.enum([READY, NEEDS_VERIFICATION]),
+  state: z.enum([READY, NEEDS_VERIFICATION, NEEDS_INSTALL]),
   revision: z.number().int().positive().safe(),
   id: workspaceId,
   generation: workspaceId,
@@ -149,9 +150,9 @@ async function workspaceHead(expected: Target, git: ReturnType<typeof readGit>) 
   return head;
 }
 
-/** Verify an update against the worker's current HEAD, even with local files to stash.
- * Both finished states carry the installation baseline. An active claim accepts no retry. */
-export async function confirmUpdateTarget(
+/** Check the live target separately from the last installed commit. A conflict can finish
+ * while the index is unmerged, but only this allocation can store its checkpoint. */
+export async function confirmUpdateRecord(
   repo: string,
   input: WorkspaceIdentity,
   raw: string,
@@ -168,6 +169,24 @@ export async function confirmUpdateTarget(
     throw new Error("Unexpected workspace update target");
   }
   return installed;
+}
+
+/** Never start over an unresolved merge, even after its files have been staged. */
+export async function confirmUpdateTarget(
+  repo: string,
+  input: WorkspaceIdentity,
+  raw: string,
+  owner: Owner,
+  git = readGit(repo)
+) {
+  const record = await confirmUpdateRecord(repo, input, raw, owner, git);
+  if (
+    (await git("rev-parse", "--revs-only", "MERGE_HEAD")) ||
+    (await git("ls-files", "--unmerged", "-z"))
+  ) {
+    throw new Error("Resolve and commit the pending merge before retrying the update");
+  }
+  return record;
 }
 
 /** Writes require the exact head. Reuse permits the worker's own edits and source-only commits. */

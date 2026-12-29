@@ -137,6 +137,10 @@ describe("local Clove setup", () => {
     const input = { ...REQUEST, commit: "b".repeat(40) };
     const target = async (change?: string, retry = false) => {
       const git = async (verb: string, ...args: string[]) => {
+        if (verb === "rev-parse" && args.includes("MERGE_HEAD"))
+          return change === "merge" ? MAIN : "";
+        if (verb === "ls-files" && args.includes("--unmerged"))
+          return change === "index" ? "unmerged" : "";
         if (verb === "rev-parse") return change === "head" ? MAIN : input.commit;
         if (verb === "symbolic-ref") return `refs/heads/${change === "branch" ? "other" : NAME}\n`;
         if (verb === "remote") {
@@ -151,6 +155,7 @@ describe("local Clove setup", () => {
         ...(change === "record" && { branchName: "other" }),
         ...(change === "owner" && { backingId: "obsolete" }),
         ...(change === "active" && { state: "updating" }),
+        ...(change === "incomplete" && { state: "needs-install" }),
       };
       return confirmUpdateTarget(SOURCE, input, JSON.stringify(raw), owner, git);
     };
@@ -163,6 +168,17 @@ describe("local Clove setup", () => {
       const checkpoint = await target(undefined, true);
       expect(checkpoint).toEqual({ ...ready, state: NEEDS_VERIFICATION });
       expect(() => readCompletion(JSON.stringify(checkpoint), owner)).toThrow();
+    });
+
+    test("keeps a failed install available for repair but ineligible for dispatch", async () => {
+      const checkpoint = await target("incomplete");
+      expect(checkpoint).toEqual({ ...ready, state: "needs-install" });
+      expect(() => readCompletion(JSON.stringify(checkpoint), owner)).toThrow();
+    });
+
+    // mt#6583: a conflict can be recorded immediately, but a retry must wait for resolution.
+    test.each(["merge", "index"])("refuses a new claim with an unresolved %s", async (change) => {
+      await expect(target(change, true)).rejects.toThrow(/merge/i);
     });
 
     test.each(["branch", "head", "fetch", "push", "record", "owner", "active"])(

@@ -248,7 +248,7 @@ export function workflow(state: string, binary: string, project: Project) {
           begin: completion.beginCloveUpdate,
           compare: compareLiveCloveInputs,
         },
-        refreshDependencies: (cwd, service, before, _defaults, env, compare) =>
+        refreshDependencies: (cwd, service, before, _defaults, env, compare, repair) =>
           refreshDependenciesIfLockfileChanged(
             cwd,
             service,
@@ -260,7 +260,8 @@ export function workflow(state: string, binary: string, project: Project) {
               cli: () => {},
             },
             env,
-            compare
+            compare,
+            repair
           ),
       }
     );

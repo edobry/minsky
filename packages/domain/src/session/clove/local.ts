@@ -25,9 +25,12 @@ import {
 import { checkWorkerDependencies } from "./local-install";
 import {
   confirmRevision,
+  confirmUpdateRecord,
   confirmUpdateTarget,
   firstCompletion,
+  NEEDS_INSTALL,
   NEEDS_VERIFICATION,
+  READY,
   readCompletion,
 } from "./completion";
 import type { WorkspaceIdentity } from "./workspace";
@@ -446,22 +449,36 @@ function completionOperations(fixture?: Fixture) {
    */
   async function beginCloveUpdate(input: WorkspaceIdentity) {
     const { id, logicalPath } = input;
-    const { pending, wasReady } = await withPreparedCopy(fixture, id, logicalPath, async (copy) => {
-      const { path, previous } = await updateTarget(input, copy);
-      const updating = { ...previous, state: "updating", revision: previous.revision + 1 };
-      replaceOwner(path, previous, updating);
-      return { pending: updating, wasReady: previous.state !== NEEDS_VERIFICATION };
-    });
+    const { pending, priorState } = await withPreparedCopy(
+      fixture,
+      id,
+      logicalPath,
+      async (copy) => {
+        const { path, previous } = await updateTarget(input, copy);
+        const updating = { ...previous, state: "updating", revision: previous.revision + 1 };
+        replaceOwner(path, previous, updating);
+        return { pending: updating, priorState: previous.state };
+      }
+    );
+    const needsInstall = priorState === NEEDS_INSTALL;
     return {
-      wasReady,
+      wasReady: priorState === READY,
+      ...(needsInstall && { needsInstall }),
       installedCommit: pending.commit,
-      async finishUnready(commit: string) {
+      async finishUnready(
+        commit: string,
+        outcome: "verified" | "preserve" | "incomplete" = "verified"
+      ) {
         await withPreparedCopy(fixture, id, logicalPath, async ({ volume, verify, receipt }) => {
-          // Only this exact claim can record that a verified installation now has local edits.
-          const checkpoint = await confirmUpdateTarget(
+          // The current HEAD proves where the operation ended. Only a proven installation
+          // can advance the baseline. A second failure cannot erase an outstanding repair.
+          const incomplete = outcome === "incomplete" || (outcome === "preserve" && needsInstall);
+          const state = incomplete ? NEEDS_INSTALL : NEEDS_VERIFICATION;
+          const installed = outcome === "verified" ? commit : pending.commit;
+          const checkpoint = await confirmUpdateRecord(
             (await verify()).repo,
             { ...input, commit },
-            JSON.stringify({ ...pending, state: NEEDS_VERIFICATION, commit }),
+            JSON.stringify({ ...pending, state, commit: installed }),
             volume
           );
           replaceOwner(await receipt(), pending, checkpoint);
@@ -470,7 +487,7 @@ function completionOperations(fixture?: Fixture) {
       async complete(commit: string) {
         await withPreparedCopy(fixture, id, logicalPath, async ({ volume, verify, receipt }) => {
           const ready = readCompletion(
-            JSON.stringify({ ...pending, state: "ready", commit }),
+            JSON.stringify({ ...pending, state: READY, commit }),
             volume
           );
           await confirmRevision((await verify()).repo, ready);

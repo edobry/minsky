@@ -116,6 +116,8 @@ import {
 } from "@minsky/domain/detectors/dispatch-intent-gate";
 import { MCP_COMMAND_EFFECTS } from "@minsky/shared/tool-effect";
 import { SESSION_DIR_RE } from "./check-guessed-session-path";
+import { resolve } from "node:path";
+import { workspaceId } from "@minsky/domain/utils/managed-workspace-path";
 import { getSessionsDir } from "@minsky/shared/paths";
 import {
   mapWorkspacePath,
@@ -272,6 +274,14 @@ export function decideFromPayload(
     return { decision: "allow", reason: "not a subagent context" };
   }
   const { sessionId, task } = resolveCallTarget(input, map);
+  // A managed copy can lose mount proof while a write restriction is still active.
+  // Use its logical UUID only to deny a write, never for identity or in place of a named task.
+  const prefix = `${getSessionsDir()}/`;
+  const cwd = input.cwd?.replace(/\/+$/, "");
+  if (!sessionId && cwd?.startsWith(prefix) && resolve(cwd) === cwd) {
+    const id = workspaceId.safeParse(cwd.slice(prefix.length).split("/")[0]);
+    if (id.success) return decideDispatchIntentGate(id.data, declarations, nowMs, task);
+  }
   return decideDispatchIntentGate(sessionId, declarations, nowMs, task);
 }
 

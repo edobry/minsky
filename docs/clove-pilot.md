@@ -42,6 +42,8 @@ inspection. Never remove the record to make the workspace appear ready.
 When preparing a project worker, both direct prompt generation and task
 dispatch check the copy again. If the check fails, neither returns a prompt.
 A synthetic assignment carries no project access and does not need this check.
+If a fresh start reported a setup failure, the synthetic handoff includes that
+outcome so the worker's project workspace can be repaired before project use.
 The same task, workspace and ownership checks still apply.
 
 ## What changes when main advances
@@ -69,8 +71,23 @@ the commit has not changed. If the merged install was verified and the stash
 was restored, a failed recheck leaves the workspace unavailable for dispatch.
 Preserve the edit, restore the installed inputs and run `minsky session update`
 on the same workspace. Minsky checks the install again even when main has
-no new commits. An interrupted operation still needs an ownership and stash
-check before recovery. Never edit the completion record to force a retry.
+no new commits.
+
+If an update reports a merge conflict, resolve the files and complete the
+merge before retrying. Check that your stashed edits returned. The next
+update compares against the last verified install, even if the conflict
+resolution changed a manifest. A failed comparison keeps that baseline.
+A failed root or nested install requires a fresh install even if the branch
+returns to the previous commit. If verification rejects a damaged dependency
+tree, repair it in this workspace before retrying. For a compile failure,
+fix the failing source and retry the update.
+
+A failed push still reports the publication error. Minsky restores local
+edits and checks the local install and generated files independently of that
+error. Check the remote branch before deciding whether a push is necessary.
+An interrupted operation, a failed restore or an uncertain owner still needs
+an ownership and stash check before recovery. Never edit the completion
+record to force a retry.
 
 ## Check start, dispatch and update offline
 

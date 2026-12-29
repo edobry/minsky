@@ -6,6 +6,7 @@ import type { verifyWorkerSetup } from "../session/local-clove";
 import { createSessionGeneratePromptCommand } from "../session/prompt-command";
 import type { SessionCommandDependencies } from "../session/types";
 import type { AuthorPathKind } from "@minsky/domain/session/parent-publication";
+import { selectWorker } from "@minsky/domain/session/worker-preparation";
 import { checkWorkerReceipt, prepareIdentity } from "@minsky/domain/session/worker-receipt";
 import { FakePersistenceProvider } from "@minsky/domain/persistence/fake-persistence-provider";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
@@ -227,6 +228,62 @@ test("both project handoffs check readiness before inspecting files for parent p
     });
     expect(paths).toContain(file);
   }
+});
+
+test("synthetic preparation reports a failed setup without granting project access", async () => {
+  const taskService = new FakeTaskService({
+    initialTasks: [{ id: taskId, title: "Existing", status: TASK_STATUS.READY }],
+  });
+  const sessionProvider = new FakeSessionProvider();
+  const setup = { source: "clove", ready: false, reason: "verification" } as const;
+  const unexpected = (): never => {
+    throw new Error("Unexpected project dependency read");
+  };
+  const dispatch = createTasksDispatchCommand(
+    () => new FakePersistenceProvider(),
+    async () => sessionProvider,
+    unexpected,
+    () => taskService,
+    undefined,
+    async ({ taskId: requested, clove }) => {
+      if (!clove) throw new Error("The original pilot request was lost");
+      await taskService.setTaskStatus(requested, TASK_STATUS.IN_PROGRESS);
+      await sessionProvider.addSession({
+        taskId: requested,
+        sessionId: workspaceId,
+        createdAt: "2026-01-01T12:00:00Z",
+        status: SessionStatus.CREATED,
+        repoName: "fixture",
+        repoUrl: "https://example.com/fixture",
+      });
+      return { sessionId: workspaceId, setup };
+    },
+    undefined,
+    unexpected,
+    // Only a trusted local picker can allocate on a fresh task. No client is run here.
+    async (request) => ({
+      target: selectWorker(request, [{ model, efforts: [] }]),
+      parentClient: "claude-code",
+      catalogSource: "local",
+    })
+  );
+  const result = await dispatch.execute(
+    {
+      taskId,
+      ...premise,
+      instructions,
+      callerActorId: "com.anthropic.claude-code:conv:3568db31-b8f0-4615-95b7-3ce92f04bfdb",
+      targetClient: "antigravity",
+      model,
+      type: "review",
+      cloveBinary: "/opt/clove",
+      workerContext: "synthetic",
+      intent: "read-only",
+    } as never,
+    { interface: "cli" }
+  );
+  expect(result).toMatchObject({ status: "prepared", prompt: instructions, setup });
+  expect(result).not.toHaveProperty("sessionDir");
 });
 
 test("synthetic handoffs never touch the project's dependency tree", async () => {

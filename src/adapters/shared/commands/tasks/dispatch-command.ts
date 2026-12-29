@@ -395,7 +395,8 @@ export function createTasksDispatchCommand(
   getTracker?: () => Promise<SubagentDispatchTracker | null>,
   startSession: DispatchSessionStarter = startDispatchSession,
   authorPathKind?: AuthorPathKind,
-  verifySetup: typeof verifyWorkerSetup = verifyWorkerSetup
+  verifySetup: typeof verifyWorkerSetup = verifyWorkerSetup,
+  preparePlan: typeof planWorker = planWorker
 ) {
   const taskDeps = () => ({
     persistenceProvider: getPersistenceProvider(),
@@ -455,7 +456,7 @@ export function createTasksDispatchCommand(
       // are deterministic regardless of environment/harness capability.
       validateDispatchMode(p);
       const isExistingTaskMode = Boolean(p.taskId);
-      const plan = explicitWorker(p) ? await planWorker(p, context?.interface) : undefined;
+      const plan = explicitWorker(p) ? await preparePlan(p, context?.interface) : undefined;
       const { generateSubagentPrompt, parseScopeFileList } = await import(
         "@minsky/domain/session/prompt-generation"
       );
@@ -696,6 +697,7 @@ export function createTasksDispatchCommand(
         if (plan.target.workerContext === "synthetic") {
           return {
             ...preparedWorker(plan, p, taskId, sessionId),
+            ...(setup && { setup }),
             premise,
             statusWalk,
             mode: "existing",
@@ -719,6 +721,20 @@ export function createTasksDispatchCommand(
       let sessionDir: string;
       try {
         sessionDir = await resolveSessionDirectory(sessionId, sessionProvider);
+      } catch (error) {
+        if (!resumedSessionId && !setup) throw error;
+        if (setup) setup = { ...setup, ready: false, reason: "verification" };
+        // A provider can include a private mount path or credentials in the original error.
+        const code = error instanceof Error && "code" in error ? error.code : undefined;
+        const detail =
+          code === "ENOENT"
+            ? "Workspace directory was not found."
+            : code === "EACCES" || code === "EPERM"
+              ? "Workspace directory access was denied."
+              : "Could not resolve the workspace directory. Check the workspace record and path.";
+        return { ...unavailable("workspace-directory"), detail };
+      }
+      try {
         const verified = await verifySetup(sessionId, sessionDir, setup);
         if (setup?.source === "clove" && verified?.source !== "clove") {
           setup = { ...setup, ready: false, reason: "verification" };
