@@ -282,12 +282,15 @@ describe("Claude app chats (mt#5919)", () => {
   });
 });
 
+const BARE_ASK_MSG = "Waiting on ask#15026.";
+const MINSKY_ASK_REMEDY = "[ask#N](minsky://ask/<uuid>)";
+const REFUSED_LINK_REASON = "this chat does not open minsky:// links";
+
 describe("Grok Build Agents Window chats (mt#6881)", () => {
   const ORIGIN = "https://node.tail0000.ts.net:9443";
   const UUID = "91f94362-ec2b-431d-a922-be63cd778343";
   const grok = { MOLTEN_GLASS_APP_VERSION: "3.36.17" };
   const cursorOnly = { CURSOR_TRACE_ID: "abc" };
-  const BARE = "Waiting on ask#15026.";
 
   const stop = (message: string, env: Record<string, string>) =>
     run(
@@ -314,20 +317,77 @@ describe("Grok Build Agents Window chats (mt#6881)", () => {
       (await stop(`Waiting on [ask#15026](minsky://ask/${UUID}).`, grok))?.additionalContext ?? "";
     expect(text).toContain("ask#15026");
     expect(text).toContain("web `link`");
-    expect(text).toContain("this chat does not open minsky:// links");
+    expect(text).toContain(REFUSED_LINK_REASON);
     expect(text).not.toContain("the Claude app does not open minsky:// links");
   });
 
   it("asks for the web link on a bare short id", async () => {
-    const text = (await stop(BARE, grok))?.additionalContext ?? "";
+    const text = (await stop(BARE_ASK_MSG, grok))?.additionalContext ?? "";
     expect(text).toContain("ask#15026");
     expect(text).toContain("web `link`");
     expect(text).not.toContain("minsky://");
   });
 
   it("CURSOR_* alone keeps the minsky:// wording", async () => {
-    const text = (await stop(BARE, cursorOnly))?.additionalContext ?? "";
-    expect(text).toContain("[ask#N](minsky://ask/<uuid>)");
+    const text = (await stop(BARE_ASK_MSG, cursorOnly))?.additionalContext ?? "";
+    expect(text).toContain(MINSKY_ASK_REMEDY);
+    expect(text).not.toContain("web `link`");
+  });
+});
+
+describe("Antigravity chats (mt#6920)", () => {
+  const ORIGIN = "https://cockpit.example.test";
+  const UUID = "00000000-0000-0000-0000-000000000001";
+  const antigravity = { ANTIGRAVITY_AGENT: "1" };
+  const antigravityEmpty = { ANTIGRAVITY_AGENT: "" };
+  const planOnly = { MINSKY_ANTIGRAVITY_PLAN: "pro" };
+
+  const stop = (message: string, env: Record<string, string>) =>
+    run(
+      {
+        session_id: "mt6920",
+        transcript_path: "/nonexistent/mt6920.jsonl",
+        last_assistant_message: message,
+      } as Parameters<typeof run>[0],
+      { transcriptLines: [] } as unknown as Parameters<typeof run>[1],
+      {
+        env,
+        loadLinkBases: async () => ({ cockpitUrl: ORIGIN }),
+        readShortIdMap: () => undefined,
+      }
+    );
+
+  it("treats a returned https entity link as linked", async () => {
+    const outcome = await stop(`[ask#15026](${ORIGIN}/ask/${UUID})`, antigravity);
+    expect(outcome?.additionalContext).toBeUndefined();
+  });
+
+  it("treats a minsky:// link as the refused form", async () => {
+    const text =
+      (await stop(`Waiting on [ask#15026](minsky://ask/${UUID}).`, antigravity))
+        ?.additionalContext ?? "";
+    expect(text).toContain("ask#15026");
+    expect(text).toContain("web `link`");
+    expect(text).toContain(REFUSED_LINK_REASON);
+  });
+
+  it("treats a set empty ANTIGRAVITY_* env as the same surface", async () => {
+    const text =
+      (await stop(`Waiting on [ask#15026](minsky://ask/${UUID}).`, antigravityEmpty))
+        ?.additionalContext ?? "";
+    expect(text).toContain(REFUSED_LINK_REASON);
+  });
+
+  it("asks for the web link on a bare short id", async () => {
+    const text = (await stop(BARE_ASK_MSG, antigravity))?.additionalContext ?? "";
+    expect(text).toContain("ask#15026");
+    expect(text).toContain("web `link`");
+    expect(text).not.toContain("minsky://");
+  });
+
+  it("MINSKY_ANTIGRAVITY_PLAN alone keeps the minsky:// wording", async () => {
+    const text = (await stop(BARE_ASK_MSG, planOnly))?.additionalContext ?? "";
+    expect(text).toContain(MINSKY_ASK_REMEDY);
     expect(text).not.toContain("web `link`");
   });
 });
