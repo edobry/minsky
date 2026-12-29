@@ -43,6 +43,8 @@ import type {
   RosterHolder,
 } from "@minsky/domain/conversation-run-state/claude-code-session-roster";
 import type { ConversationId } from "@minsky/domain/ids";
+import { HARNESS_KIND_CODEX } from "@minsky/domain/storage/schemas/driven-session-defaults";
+import { CODEX_HARNESS } from "@minsky/domain/transcripts/transcript-source";
 import type { AdoptionReason } from "@minsky/domain/storage/schemas/driven-sessions-schema";
 import {
   killIfIdentityMatches,
@@ -242,14 +244,7 @@ export async function resolveTaskWorkspace(
   };
 }
 
-/**
- * The harness that owns the conversation id space every driven session runs in.
- *
- * A literal today because the daemon spawns exactly one binary — see
- * `driven-session-host.ts`, which builds a `claude` command line. Recorded as a
- * COLUMN rather than assumed, so a second harness does not silently inherit the
- * first one's id space (mt#4323).
- */
+/** Transcript source shared by Claude Code's local binary and API-only ACP adapter. */
 export const DRIVEN_SESSION_HARNESS = "claude_code";
 
 /**
@@ -375,7 +370,8 @@ export function createDrivenInitObserver(
         await recordAdoption(db, {
           localId: record.localId,
           harnessSessionId,
-          harness: DRIVEN_SESSION_HARNESS,
+          harness:
+            record.harnessKind === HARNESS_KIND_CODEX ? CODEX_HARNESS : DRIVEN_SESSION_HARNESS,
           driverGeneration: record.driverGeneration,
           adoptionReason: deps.adoptionReason,
         });

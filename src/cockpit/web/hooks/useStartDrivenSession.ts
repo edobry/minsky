@@ -21,6 +21,10 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 
 export interface StartDrivenSessionInput {
+  /** Omitted fields retain the daemon's Claude Code subscription default. */
+  harnessKind?: "claude-code" | "codex" | "claude-code-acp";
+  transportId?: "claude-stream-json" | "acp";
+  authMode?: "subscription" | "api-key";
   /** Task-bound launch — mutually exclusive with cwd (server-enforced). */
   taskId?: string;
   /** Explicit-directory launch. Omit BOTH fields for a scratch session. */

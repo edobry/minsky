@@ -1707,27 +1707,45 @@ through the post-split supervisor and diffs its WebSocket event sequence and
 persisted-row-equivalent observer calls against a pre-split capture — the
 split's behaviour-preservation evidence.
 
-**Harness-agnostic drive record (ADR-047 §Consequences).**
-`driven_sessions` (`packages/domain/src/storage/schemas/driven-sessions-schema.ts`,
-migration `0117`) carries four plain-`text` columns — not Postgres `ENUM`s,
-matching this table's own documented convention, since the value set is
-expected to grow as non-Claude harnesses land: `harness_kind` (`"claude-code"`
-today), `transport_id` (`DriverTransport.id`, `"claude-stream-json"` today —
-`selectDriverTransport()` in `driven-session-host.ts` dispatches on it, via a
-small factory registry rather than a single hard-coded default), `harness_conversation_id` (the harness's own conversation id — for
-Claude Code the same value as the pre-existing `harness_session_id`
-compatibility column, which stays until the ADR-022 stage-2 rename), and
-`auth_mode` (`"subscription"` or `"api-key"`, `DriverAuthMode` in
-`driver-transport.ts`). The 0117 migration backfills every existing row —
-three columns via a constant DB-level default applied at `ADD COLUMN` time,
-`harness_conversation_id` via an explicit `UPDATE` from `harness_session_id`.
-`POST /api/driven-session` accepts all four, defaulting to today's values;
-`ClaudeStreamJsonTransport` honours `auth_mode: "api-key"` by setting
-`ANTHROPIC_API_KEY` in the spawned child's env from the configured
-`ai.providers.anthropic.apiKey` credential (never the operator's own
-subscription login), and the route refuses `"api-key"` with no credential
-configured or `"subscription"` for any harness other than `"claude-code"`
-(the seam, per ADR-047) before spawning anything.
+**Drive authentication.** The local `POST /api/driven-session` route defaults to
+Claude Code and subscription access. In Cockpit, use the arrow next to New
+conversation in the navigation rail or on Agents to start with Codex, or search
+for Codex in the command palette. In Task detail, choose Codex · ChatGPT in
+the model menu. This choice applies to the new drive only. The usual click and
+keyboard shortcut still use Claude Code.
+
+For Codex through the local API, send
+`{"harnessKind":"codex","authMode":"subscription"}`. Omit the Claude dispatch
+model so Codex can use its own model settings. The host chooses the transport
+for that harness and rejects an incompatible explicit choice.
+
+| Harness           | Transport            | Subscription            | Explicit `api-key`       |
+| ----------------- | -------------------- | ----------------------- | ------------------------ |
+| `claude-code`     | `claude-stream-json` | Local Claude Code login | Configured Anthropic key |
+| `codex`           | `acp`                | Local ChatGPT login     | Configured OpenAI key    |
+| `claude-code-acp` | `acp`                | Refused under ADR-047   | Configured Anthropic key |
+
+The Cockpit service needs Bun on its PATH for Codex drives, including when
+running from a native Minsky binary. Minsky uses the local
+`@agentclientprotocol/codex-acp` package, or an installed copy on PATH when
+the local package is absent. If neither is present, the Bun package runner
+requests the tested adapter version and may need registry access. The adapter
+uses its bundled Codex client. On launch and resume, Codex supplies the model
+and effort. The Codex option in Task detail selects the subscription and
+does not pin a model.
+
+The drive record stores `harness_kind`, `transport_id`, `auth_mode` and
+`harness_conversation_id` (migration 0117). A resume uses the saved selection.
+The Codex adapter checks the running client's authentication before opening the
+conversation and before sending a prompt. Subscription access requires a verifiable
+file-backed ChatGPT account. Resume checks the original conversation's account
+against that sign-in. If verification fails, check `codex login status` and the
+account that owns the conversation. A rejected subscription never retries on an API key.
+
+For explicit OpenAI API access the adapter starts Codex with a process-local
+[provider configuration](https://developers.openai.com/codex/config-reference/)
+that reads the key from the child environment. The user's stored sign-in stays
+unchanged. The adapter still sends permission requests through the normal ask path.
 
 Endpoints (`src/cockpit/routes/driven-sessions.ts`, mounted only when
 `!isPublicDeployment`):

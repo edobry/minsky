@@ -55,7 +55,6 @@ import {
   DEFAULT_AUTH_MODE,
   DEFAULT_HARNESS_KIND,
   DEFAULT_PERMISSION_MODE,
-  DEFAULT_TRANSPORT_ID,
   type DriverAuthMode,
   type DrivenSessionRecord,
   type DrivenSessionRegistry,
@@ -75,6 +74,9 @@ import {
   type OrchestrateDrivenSessionAttachDeps,
 } from "../driven-session-launch";
 import { isDispatchModelId, resolveDispatchModelArg } from "@minsky/domain/ai/dispatch-models";
+import { driveTransport, driveSelectionError } from "../drive-auth";
+import { HARNESS_KIND_CODEX } from "@minsky/domain/storage/schemas/driven-session-defaults";
+import { readConfiguredOpenAiApiKey } from "@minsky/domain/credentials/openai-api-key";
 import { readConfiguredAnthropicApiKey } from "@minsky/domain/credentials/anthropic-api-key";
 import { looksLikeConversationId } from "../conversation-id-space";
 import { respondIfDatabaseUnavailable } from "../db-unavailable-response";
@@ -142,6 +144,7 @@ export interface DrivenSessionRoutesOptions {
    * `auth_mode: "api-key"` refusal check below.
    */
   getConfiguredAnthropicApiKey?: () => string | null;
+  getConfiguredOpenAiApiKey?: () => string | null;
 }
 
 function isDriverAuthMode(value: unknown): value is DriverAuthMode {
@@ -271,7 +274,7 @@ export function mountDrivenSessionRoutes(
       res.status(400).json({ error: "transportId must be a non-empty string when provided" });
       return;
     }
-    const transportId = (transportIdRaw as string | undefined) ?? DEFAULT_TRANSPORT_ID;
+    const transportId = (transportIdRaw as string | undefined) ?? driveTransport(harnessKind);
 
     const harnessConversationIdRaw = body["harnessConversationId"];
     if (
@@ -291,41 +294,33 @@ export function mountDrivenSessionRoutes(
       return;
     }
     const authMode: DriverAuthMode = authModeRaw ?? DEFAULT_AUTH_MODE;
-    // Hoisted (not just declared inside the "api-key" refusal check below) so
-    // the SAME resolved reader — production default or test-injected fake —
-    // is threaded into `startDrivenSession` further down. Without this, the
-    // transport's own independent default (`readConfiguredAnthropicApiKey`)
-    // would disagree with this route's `getConfiguredAnthropicApiKey` test
-    // seam, and PR #3595 R1 finding 4's fail-closed transport would refuse a
-    // spawn this route had just confirmed was configured.
-    const getApiKey = opts.getConfiguredAnthropicApiKey ?? readConfiguredAnthropicApiKey;
-
-    // Refusal 1 (AT4): "subscription" is the user's own Claude Code login —
-    // verified only for harness_kind "claude-code" (the seam: mt#2237/mt#2750).
-    // A non-Claude harness's own subscription path is unverified, so this
-    // refuses rather than silently spawning under an auth posture nobody has
-    // checked works.
-    if (authMode === "subscription" && harnessKind !== DEFAULT_HARNESS_KIND) {
+    // These selectors have no binding in the drive protocol. Never silently run a different
+    // provider or the current local login when the caller requested another account.
+    if (
+      ["provider", "providerId", "account", "accountId"].some((field) => Object.hasOwn(body, field))
+    ) {
       res.status(400).json({
         error:
-          `auth_mode "subscription" is only supported for harness_kind "${DEFAULT_HARNESS_KIND}" ` +
-          `today — ${harnessKind}'s own subscription path is unverified (see mt#2237/mt#2750).`,
+          "Choose a harnessKind and authMode. Drives cannot switch the local provider account.",
       });
       return;
     }
-
-    // Refusal 2 (AT3): "api-key" requires a configured Anthropic credential.
-    // Checked here — before anything spawns — so the response names the
-    // missing credential rather than degrading silently inside the transport.
-    if (authMode === "api-key") {
-      if (!getApiKey()) {
-        res.status(400).json({
-          error:
-            'auth_mode "api-key" requires ai.providers.anthropic.apiKey to be configured — ' +
-            "no credential found",
-        });
-        return;
-      }
+    const invalid = driveSelectionError(harnessKind, transportId, authMode, model);
+    if (invalid) {
+      res.status(400).json({ error: invalid });
+      return;
+    }
+    const openAi = harnessKind === HARNESS_KIND_CODEX;
+    const readKey = openAi
+      ? (opts.getConfiguredOpenAiApiKey ?? readConfiguredOpenAiApiKey)
+      : (opts.getConfiguredAnthropicApiKey ?? readConfiguredAnthropicApiKey);
+    const key = authMode === "api-key" ? readKey() : null;
+    if (authMode === "api-key" && !key?.trim()) {
+      const provider = openAi ? "openai" : "anthropic";
+      res.status(400).json({
+        error: `auth_mode "api-key" requires ai.providers.${provider}.apiKey to be configured — no credential found`,
+      });
+      return;
     }
 
     try {
@@ -389,11 +384,8 @@ export function mountDrivenSessionRoutes(
         transportId,
         harnessConversationId,
         authMode,
-        // See the `getApiKey` declaration above — the SAME resolved reader
-        // the route's own refusal check just used, so the transport's
-        // independent fail-closed check (PR #3595 R1 finding 4) can never
-        // disagree with the route about whether a credential is configured.
-        getAnthropicApiKey: getApiKey,
+        getAnthropicApiKey: () => (openAi ? null : key),
+        getOpenAiApiKey: () => (openAi ? key : null),
         onHarnessSessionLinked,
         onResultSummary,
         onStateChange,

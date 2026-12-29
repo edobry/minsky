@@ -20,6 +20,7 @@ import { EntityRef } from "../components/EntityRef";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { useStartDrivenSession } from "../hooks/useStartDrivenSession";
 import { TaskStatusBadge } from "../components/TaskStatusBadge";
+import { CODEX_SUBSCRIPTION } from "../lib/new-conversation";
 import { cn } from "../lib/utils";
 import {
   DISPATCH_MODELS,
@@ -366,7 +367,7 @@ function LaunchActionButton({
         <SelectTrigger
           className="h-7"
           aria-label={`Model for ${label.toLowerCase()}`}
-          title="Model the session runs on"
+          title="Choose a Claude Code model or use Codex with ChatGPT"
         >
           <SelectValue />
         </SelectTrigger>
@@ -376,11 +377,20 @@ function LaunchActionButton({
               {modelVersionLabel(m.modelId) ?? m.label}
             </SelectItem>
           ))}
+          <SelectItem value={CODEX_SUBSCRIPTION.harnessKind}>Codex · ChatGPT</SelectItem>
         </SelectContent>
       </Select>
       <Button
         size="sm"
-        onClick={() => start.mutate({ taskId, composePrefill, model: modelId })}
+        onClick={() =>
+          start.mutate({
+            taskId,
+            composePrefill,
+            ...(modelId === CODEX_SUBSCRIPTION.harnessKind
+              ? CODEX_SUBSCRIPTION
+              : { model: modelId }),
+          })
+        }
         disabled={start.isPending}
         className="h-7 px-2.5 text-xs"
         aria-label={ariaLabel}

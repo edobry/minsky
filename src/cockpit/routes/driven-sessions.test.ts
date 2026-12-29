@@ -99,6 +99,7 @@ async function makeHarness(opts?: {
     import("@minsky/domain/project/scope-resolver").ScopeResolverDb | null
   >;
   /** mt#4935 test seam — overrides the `auth_mode: "api-key"` credential check. */
+  getConfiguredOpenAiApiKey?: () => string | null;
   getConfiguredAnthropicApiKey?: () => string | null;
 }): Promise<Harness> {
   const registry = new DrivenSessionRegistry();
@@ -114,6 +115,7 @@ async function makeHarness(opts?: {
     scratchCwd: opts?.scratchCwd,
     attachDrivenSession: opts?.attachDrivenSession,
     getProjectScopeDb: opts?.getProjectScopeDb,
+    getConfiguredOpenAiApiKey: opts?.getConfiguredOpenAiApiKey,
     getConfiguredAnthropicApiKey: opts?.getConfiguredAnthropicApiKey,
     onHarnessSessionLinked: (record) => linked.push(record),
   });
@@ -141,6 +143,7 @@ async function post(url: string, body: unknown): Promise<{ status: number; body:
   return { status: res.status, body: await res.json() };
 }
 
+const CLAUDE_TRANSPORT = "claude-stream-json";
 const TASK_ID = "mt#9999";
 const WORKSPACE_ID = "bbbbbbbb-0000-0000-0000-000000000002";
 // mt#3397 — the host preflights the spawn cwd, so every directory a route
@@ -252,7 +255,7 @@ describe("POST /api/driven-session — harness-agnostic fields (mt#4935)", () =>
     });
     const res = await post(h.url, {
       harnessKind: "claude-code",
-      transportId: "claude-stream-json",
+      transportId: CLAUDE_TRANSPORT,
       harnessConversationId: "known-conversation-id",
       authMode: "api-key",
     });
@@ -302,24 +305,67 @@ describe("POST /api/driven-session — harness-agnostic fields (mt#4935)", () =>
   });
 
   // AT4
-  test('AT4: harness_kind "codex" with (default) auth_mode "subscription" is refused with the seam named', async () => {
-    const h = await makeHarness({ scratchCwd: SCRATCH_CWD });
+  // Codex now uses its own subscription. The former blanket 400 still applies to Claude ACP.
+  test("Codex subscription selects its local ACP adapter without asking for any API key", async () => {
+    const noKey = () => {
+      throw new Error("unexpected key lookup");
+    };
+    const h = await makeHarness({
+      scratchCwd: SCRATCH_CWD,
+      getConfiguredOpenAiApiKey: noKey,
+      getConfiguredAnthropicApiKey: noKey,
+    });
     const res = await post(h.url, { harnessKind: "codex" });
-    expect(res.status).toBe(400);
-    expect(res.body.error).toContain("codex");
-    expect(res.body.error).toContain("mt#2237");
-    expect(res.body.error).toContain("mt#2750");
-    expect(h.calls.length).toBe(0);
+    expect(res.status).toBe(201);
+    expect(res.body.harnessKind).toBe("codex");
+    expect(res.body.authMode).toBe("subscription");
+    expect(first(h.calls).args.join(" ")).toContain("/codex-acp/dist/index.js");
+    expect(first(h.calls).options.env?.CODEX_API_KEY).toBeUndefined();
+    expect(first(h.calls).options.env?.OPENAI_API_KEY).toBeUndefined();
   });
 
-  test('a non-"claude-code" harnessKind with auth_mode "api-key" is NOT refused by the subscription check', async () => {
+  test.each([
+    { harnessKind: "claude-code-acp" },
+    { harnessKind: "codex", transportId: CLAUDE_TRANSPORT },
+    { harnessKind: "claude-code", transportId: "acp" },
+    { harnessKind: "codex", model: "sonnet" },
+    { harnessKind: "gemini-cli" },
+    { harnessKind: "constructor" },
+    { harnessKind: "codex", provider: "anthropic" },
+    { harnessKind: "codex", accountId: "another-account" },
+  ])("refuses an unsupported pairing before workspace or spawn %j", async (selection) => {
+    const h = await makeHarness({ scratchCwd: SCRATCH_CWD });
+    const res = await post(h.url, selection);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBeTruthy();
+    expect(h.calls).toHaveLength(0);
+  });
+
+  test("Codex API requires a configured OpenAI key even with an Anthropic key", async () => {
     const h = await makeHarness({
       scratchCwd: SCRATCH_CWD,
       getConfiguredAnthropicApiKey: () => CONFIGURED_ANTHROPIC_API_KEY,
+      getConfiguredOpenAiApiKey: () => null,
+    });
+    const res = await post(h.url, { harnessKind: "codex", authMode: "api-key" });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("ai.providers.openai.apiKey");
+    expect(h.calls).toHaveLength(0);
+  });
+
+  test("explicit Codex API dispatch uses only the configured OpenAI key", async () => {
+    const h = await makeHarness({
+      scratchCwd: SCRATCH_CWD,
+      getConfiguredAnthropicApiKey: () => null,
+      getConfiguredOpenAiApiKey: () => "fixture-key",
     });
     const res = await post(h.url, { harnessKind: "codex", authMode: "api-key" });
     expect(res.status).toBe(201);
-    expect(h.calls.length).toBe(1);
+    expect(h.calls).toHaveLength(1);
+    // The process-local provider reads one variable. Never populate a second login channel.
+    expect(first(h.calls).options.env?.OPENAI_API_KEY).toBe("fixture-key");
+    expect(first(h.calls).options.env?.CODEX_API_KEY).toBeUndefined();
+    expect(first(h.calls).options.env?.ANTHROPIC_API_KEY).toBeUndefined();
   });
 });
 
@@ -794,7 +840,7 @@ describe("GET /api/driven-session after boot reconciliation retires a row (mt#42
     localId: "placeholder",
     harnessSessionId: "harness-x",
     harnessKind: "claude-code",
-    transportId: "claude-stream-json",
+    transportId: CLAUDE_TRANSPORT,
     harnessConversationId: "harness-x",
     authMode: "subscription",
     cwd: TEST_DIR_ROOT,

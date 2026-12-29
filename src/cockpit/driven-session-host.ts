@@ -47,6 +47,7 @@ import {
   TRANSPORT_ID_ACP,
 } from "./driver-transport";
 import { ClaudeStreamJsonTransport } from "./claude-transport";
+import { driveTransport, driveSelectionError } from "./drive-auth";
 import { AcpTransport } from "./acp-transport";
 
 export * from "./driver-transport";
@@ -479,6 +480,9 @@ type SelectDriverTransportResult =
   | { ok: false; reason: string };
 
 function selectDriverTransport(overrides: {
+  harnessKind: string;
+  authMode: DriverAuthMode;
+  model?: string | null;
   transportId?: string;
   command?: string;
   spawnFn?: SpawnFn;
@@ -486,6 +490,13 @@ function selectDriverTransport(overrides: {
   getOpenAiApiKey?: () => string | null;
 }): SelectDriverTransportResult {
   const transportId = overrides.transportId ?? DEFAULT_TRANSPORT_ID;
+  const reason = driveSelectionError(
+    overrides.harnessKind,
+    transportId,
+    overrides.authMode,
+    overrides.model
+  );
+  if (reason) return { ok: false, reason };
   const factory = DRIVER_TRANSPORT_FACTORIES[transportId];
   if (!factory) {
     return { ok: false, reason: `Unknown transport_id "${transportId}"` };
@@ -766,9 +777,12 @@ export function startDrivenSession(opts: StartDrivenSessionOptions): StartDriven
   const startedAt = new Date().toISOString();
   const installOpts = { replacePrevious: opts.replacePrevious ?? false };
   const harnessKind = opts.harnessKind ?? DEFAULT_HARNESS_KIND;
-  const requestedTransportId = opts.transportId ?? DEFAULT_TRANSPORT_ID;
+  const requestedTransportId = opts.transportId ?? driveTransport(harnessKind);
   const authMode = opts.authMode ?? DEFAULT_AUTH_MODE;
   const selected = selectDriverTransport({
+    harnessKind,
+    authMode,
+    model: opts.model,
     transportId: requestedTransportId,
     command: opts.command,
     spawnFn: opts.spawnFn,
@@ -994,6 +1008,9 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
   const requestedTransportId = previous.transportId ?? DEFAULT_TRANSPORT_ID;
   const authMode = previous.authMode ?? DEFAULT_AUTH_MODE;
   const selected = selectDriverTransport({
+    harnessKind,
+    authMode,
+    model: previous.model,
     transportId: requestedTransportId,
     command: opts.command,
     spawnFn: opts.spawnFn,

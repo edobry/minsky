@@ -38,6 +38,7 @@ import { chunkToString } from "./claude-transport-parsing";
 
 class FakeAcpAgentProcess extends EventEmitter implements ProcessLike {
   readonly pid: number | undefined = 909090;
+  killed = false;
   /** What AcpTransport reads from (the agent's stdout). */
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
@@ -45,6 +46,7 @@ class FakeAcpAgentProcess extends EventEmitter implements ProcessLike {
    * to see the client's outbound frames and drive scripted responses. */
   readonly stdin = new PassThrough();
   kill(): boolean {
+    this.killed = true;
     return true;
   }
 }
@@ -60,7 +62,11 @@ interface JsonRpcFrame {
 
 /** ndjson line splitter for the client's outbound frames (same convention
  * `@agentclientprotocol/sdk`'s `ndJsonStream` speaks). */
-function readFrames(proc: FakeAcpAgentProcess, onFrame: (frame: JsonRpcFrame) => void): void {
+function readFrames(
+  proc: FakeAcpAgentProcess,
+  onFrame: (frame: JsonRpcFrame) => void,
+  auth = "api-key"
+): void {
   let buffer = "";
   proc.stdin.on("data", (chunk: unknown) => {
     buffer += chunkToString(chunk);
@@ -68,8 +74,18 @@ function readFrames(proc: FakeAcpAgentProcess, onFrame: (frame: JsonRpcFrame) =>
     while (idx >= 0) {
       const line = buffer.slice(0, idx);
       buffer = buffer.slice(idx + 1);
-      if (line.trim().length > 0) onFrame(JSON.parse(line) as JsonRpcFrame);
       idx = buffer.indexOf("\n");
+      if (line.trim().length === 0) continue;
+      const frame = JSON.parse(line) as JsonRpcFrame;
+      if (frame.method === AUTH_STATUS && auth !== "manual") {
+        writeFrame(proc, {
+          jsonrpc: "2.0",
+          id: frame.id,
+          result: auth === "api-key" ? { type: "gateway", name: "minsky-openai" } : { type: auth },
+        });
+        continue;
+      }
+      onFrame(frame);
     }
   });
 }
@@ -204,7 +220,7 @@ function scriptFakeAgentSessionNewError(proc: FakeAcpAgentProcess): void {
       writeFrame(proc, {
         jsonrpc: "2.0",
         id: frame.id,
-        error: { code: -32603, message: "Internal error" },
+        error: { code: -32603, message: "private-provider-diagnostic" },
       });
       return;
     }
@@ -310,6 +326,7 @@ function makeFakeAskRepository(resolution: { optionValue: string } | { policyClo
   return { repo: repo as AskRepository, created };
 }
 
+const AUTH_STATUS = "authentication/status";
 const TEST_CWD = mkdtempSync(join(tmpdir(), "acp-transport-"));
 const BYPASS_PERMISSIONS = "bypassPermissions" as const;
 const HARNESS_SESSION_DISCOVERED = "harnessSessionDiscovered" as const;
@@ -319,7 +336,8 @@ afterAll(() => {
 });
 
 describe("AcpTransport — seam refusal (mt#2237/mt#2750, AT4)", () => {
-  test('refuses authMode "subscription" — the transport has no subscription posture', () => {
+  // The old all-ACP refusal remains binding for the Claude adapter only.
+  test("refuses Claude ACP subscription before spawning", () => {
     const { spawnFn } = makeFakeSpawnFn();
     const transport = new AcpTransport({ spawnFn, getOpenAiApiKey: () => "sk-fake" });
     expect(() =>
@@ -327,16 +345,21 @@ describe("AcpTransport — seam refusal (mt#2237/mt#2750, AT4)", () => {
         cwd: TEST_CWD,
         permissionMode: BYPASS_PERMISSIONS,
         authMode: "subscription",
+        harnessKind: "claude-code-acp",
       })
     ).toThrow(AcpSubscriptionAuthRefusedError);
   });
 
-  test("refuses when authMode is omitted (same as subscription)", () => {
+  test("refuses Claude ACP when authMode is omitted (same as subscription)", () => {
     const { spawnFn } = makeFakeSpawnFn();
     const transport = new AcpTransport({ spawnFn, getOpenAiApiKey: () => "sk-fake" });
-    expect(() => transport.spawn({ cwd: TEST_CWD, permissionMode: BYPASS_PERMISSIONS })).toThrow(
-      AcpSubscriptionAuthRefusedError
-    );
+    expect(() =>
+      transport.spawn({
+        cwd: TEST_CWD,
+        permissionMode: BYPASS_PERMISSIONS,
+        harnessKind: "claude-code-acp",
+      })
+    ).toThrow(AcpSubscriptionAuthRefusedError);
   });
 
   test("refuses an unknown harnessKind", () => {
@@ -530,6 +553,9 @@ describe("AcpTransport — pre-turn failures never escape as an unhandledRejecti
       transport.attach(spawnResult.proc, TEST_CWD, (event) => events.push(event));
 
       await waitFor(() => events.some((e) => e.kind === "processError"));
+      expect(JSON.stringify(events)).not.toContain("private-provider-diagnostic");
+      expect(JSON.stringify(events)).toContain("Codex");
+      expect(proc.killed).toBe(true);
       // Settle: an escaping rejection surfaces as `unhandledRejection` on a
       // LATER microtask/macrotask checkpoint, not synchronously with the
       // reject call — this window matches the `## Diagnosis` reproduction's
@@ -860,3 +886,148 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void
     await new Promise((r) => setTimeout(r, 10));
   }
 }
+
+describe("Codex subscription dispatch", () => {
+  test.each(["new", "resume"])(
+    "waits for the signed-in adapter before %s and prompt",
+    async (operation) => {
+      const { calls, spawnFn } = makeFakeSpawnFn();
+      const checked: (string | null)[] = [];
+      const transport = new AcpTransport({
+        spawnFn,
+        readCodexAccount: async (id) => {
+          checked.push(id);
+          return "account";
+        },
+        getOpenAiApiKey: () => {
+          throw new Error("unexpected API key lookup");
+        },
+      });
+      const options = {
+        cwd: TEST_CWD,
+        permissionMode: BYPASS_PERMISSIONS,
+        authMode: "subscription" as const,
+        harnessKind: "codex",
+        env: {
+          CODEX_API_KEY: "ambient",
+          OPENAI_API_KEY: "ambient",
+          ANTHROPIC_API_KEY: "ambient",
+          DEFAULT_AUTH_REQUEST: "ambient",
+          MODEL_PROVIDER: "ambient",
+          CODEX_CONFIG: "ambient",
+          CODEX_PATH: "ambient",
+          OPENAI_BASE_URL: "ambient",
+          PATH: "preserved",
+        },
+      };
+      if (operation === "resume") {
+        transport.spawnResume({
+          ...options,
+          harnessSessionId: "prior",
+          localId: "drive",
+          driverGeneration: 1,
+        });
+      } else {
+        transport.spawn(options);
+      }
+      const { proc, options: spawned } = first(calls);
+      expect(spawned.env?.PATH).toBe("preserved");
+      expect(Object.values(spawned.env ?? {})).not.toContain("ambient");
+      const methods: string[] = [];
+      readFrames(
+        proc,
+        (frame) => {
+          methods.push(frame.method ?? "");
+          const result =
+            frame.method === "initialize"
+              ? { protocolVersion: 1 }
+              : frame.method === AUTH_STATUS
+                ? { type: "chat-gpt" }
+                : frame.method === "session/new"
+                  ? { sessionId: "new" }
+                  : frame.method === "session/prompt"
+                    ? { stopReason: "end_turn" }
+                    : {};
+          writeFrame(proc, { jsonrpc: "2.0", id: frame.id, result });
+        },
+        "manual"
+      );
+      const events: DriverTransportEvent[] = [];
+      transport.attach(proc, TEST_CWD, (event) => events.push(event));
+      expect(transport.sendUserTurn(proc, "queued")).toBe(true);
+      await waitFor(() => events.some((event) => event.kind === "turnResult"));
+      expect(methods).toEqual([
+        "initialize",
+        AUTH_STATUS,
+        `session/${operation}`,
+        AUTH_STATUS,
+        "session/prompt",
+      ]);
+      expect(checked[0]).toBe(operation === "resume" ? "prior" : null);
+    }
+  );
+
+  test.each(["api-key", "gateway", "unauthenticated", "wrong-account"])(
+    "blocks %s and queued input on resume",
+    async (failure) => {
+      const { calls, spawnFn } = makeFakeSpawnFn();
+      const transport = new AcpTransport({
+        spawnFn,
+        readCodexAccount: async () => (failure === "wrong-account" ? null : "account"),
+      });
+      transport.spawnResume({
+        cwd: TEST_CWD,
+        permissionMode: BYPASS_PERMISSIONS,
+        authMode: "subscription",
+        harnessKind: "codex",
+        harnessSessionId: "prior",
+        localId: "drive",
+        driverGeneration: 1,
+      });
+      const { proc } = first(calls);
+      const seen: string[] = [];
+      readFrames(
+        proc,
+        (frame) => {
+          seen.push(frame.method ?? "");
+          writeFrame(proc, { jsonrpc: "2.0", id: frame.id, result: { protocolVersion: 1 } });
+        },
+        failure === "wrong-account" ? "chat-gpt" : failure
+      );
+      const events: DriverTransportEvent[] = [];
+      transport.attach(proc, TEST_CWD, (event) => events.push(event));
+      transport.sendUserTurn(proc, "must stay local");
+      await waitFor(() => events.some((event) => event.kind === "processError"));
+      expect(seen).toEqual(["initialize"]);
+      expect(proc.killed).toBe(true);
+      expect(transport.sendUserTurn(proc, "again")).toBe(false);
+      expect(JSON.stringify(events)).toContain("ChatGPT");
+    }
+  );
+});
+
+test("a changed subscription cannot receive a later prompt", async () => {
+  const { calls, spawnFn } = makeFakeSpawnFn();
+  let account = "first";
+  const transport = new AcpTransport({ spawnFn, readCodexAccount: async () => account });
+  transport.spawn({ cwd: TEST_CWD, permissionMode: BYPASS_PERMISSIONS, harnessKind: "codex" });
+  const { proc } = first(calls);
+  const sent: string[] = [];
+  readFrames(
+    proc,
+    (frame) => {
+      sent.push(frame.method ?? "");
+      const result = frame.method === "initialize" ? { protocolVersion: 1 } : { sessionId: "new" };
+      writeFrame(proc, { jsonrpc: "2.0", id: frame.id, result });
+    },
+    "chat-gpt"
+  );
+  const events: DriverTransportEvent[] = [];
+  transport.attach(proc, TEST_CWD, (event) => events.push(event));
+  await waitFor(() => events.some((event) => event.kind === HARNESS_SESSION_DISCOVERED));
+  account = "second";
+  transport.sendUserTurn(proc, "do not deliver");
+  await waitFor(() => events.some((event) => event.kind === "processError"));
+  expect(sent).toEqual(["initialize", "session/new"]);
+  expect(proc.killed).toBe(true);
+});
