@@ -5,7 +5,7 @@ import {
   SubmitAdoptionSweepArgsSchema,
   type ReviewToolCall,
 } from "./output-tools";
-import { reconcileEventWithBlockingCount } from "./compose-review";
+import { reconcileEventWithBlockingCount, type ComposeReviewResult } from "./compose-review";
 import { SYNTHESIZED_FINDING_FILE } from "./empty-findings-recovery";
 
 export const PROVENANCE_MARKER_START = "<!-- minsky-review-provenance:";
@@ -53,7 +53,10 @@ export const ReviewProvenanceSchema = z.object({
 
 export type ReviewProvenance = z.infer<typeof ReviewProvenanceSchema>;
 
-export function extractProvenance(toolCalls: ReadonlyArray<ReviewToolCall>): ReviewProvenance {
+export function extractProvenance(
+  toolCalls: ReadonlyArray<ReviewToolCall>,
+  composedEvent?: ComposeReviewResult["event"]
+): ReviewProvenance {
   const specVerification: ReviewProvenance["specVerification"] = [];
   let docImpact: ReviewProvenance["docImpact"] = null;
   let blocking = 0;
@@ -112,17 +115,12 @@ export function extractProvenance(toolCalls: ReadonlyArray<ReviewToolCall>): Rev
     }
   }
 
-  // Chunk-review / label reconciliation (mt#2655): reconcile the recorded
-  // conclusion event against the finding severities using the SAME
-  // deterministic rule composeReviewBody applies to the posted review body.
-  // Both functions are fed the identical toolCalls array by the caller, so
-  // reconciling here independently (rather than trusting the raw
-  // conclude_review event) keeps the embedded provenance blob from
-  // disagreeing with the review body's terminal event and findings labels
-  // (#1821 R1: body said "1 blocking + 4 non-blocking", provenance said
-  // "0/0" — an event/label/provenance disagreement of exactly this shape).
+  // The composer has already applied its promotion policy. Keep its verdict
+  // in the stored conclusion, before any transport-only self-review override.
+  // Standalone callers still reconcile raw calls with the normal defaults.
   if (conclusion !== null) {
-    const { event } = reconcileEventWithBlockingCount(conclusion.event, blocking);
+    const event =
+      composedEvent ?? reconcileEventWithBlockingCount(conclusion.event, blocking).event;
     conclusion = { ...conclusion, event };
   }
 

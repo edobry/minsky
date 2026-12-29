@@ -539,31 +539,120 @@ export function matchPathsForFileRef(fileRef: string, paths: readonly string[]):
   return paths.filter((p) => p === fileRef || p.endsWith(`/${fileRef}`));
 }
 
-/**
- * Whether an absence claim naming `subjects` is disproven by `resolvedPaths`.
- *
- * ## Why ANY, when the section class requires ALL
- *
- * The section class demotes only when EVERY quoted heading is non-duplicated, because there each
- * additional subject is another chance for the claim to be TRUE. Here the polarity is reversed and
- * so is the quantifier: the claim is that something is missing, and locating it ONCE disproves the
- * claim entirely.
- *
- * This is not a loosening — it is what makes the check work on its own originating incident, and
- * getting it backwards would have produced a check that cannot fire there. PR #2909's finding
- * quotes TWO subjects: the bare `hook-observers.mdc` (which resolves) and the constructed
- * `docs/architecture/hook-observers.mdc` (which does not, because it was never a real path). Under
- * an ALL rule the constructed path preserves BLOCKING and the false finding survives. A path the
- * reviewer built wrongly failing to resolve is the ERROR being corrected, not a second piece of
- * evidence for absence.
- *
- * Exported for unit testing.
- */
+/** Resolving a sibling, the citing document, or a different directory proves nothing. */
 export function isAbsenceClaimDisproven(
   subjects: readonly string[],
   resolvedPaths: ReadonlyMap<string, readonly string[]>
 ): boolean {
-  return subjects.some((subject) => (resolvedPaths.get(subject)?.length ?? 0) > 0);
+  const [only] = subjects;
+  if (subjects.length !== 1 || !only) return false;
+  return matchPathsForFileRef(only, resolvedPaths.get(only) ?? []).length > 0;
+}
+
+const neutralAbsenceTitle = /^(?:broken reference|missing file|missing reference|file not found)$/i;
+
+function isExplicitRepoFile(path: string): boolean {
+  return (
+    path.includes("/") &&
+    path.split("/").every((part) => part !== "" && part !== "." && part !== "..")
+  );
+}
+
+// Require the *whole* assertion. A quote near a failed lookup could refer to
+// a section, an entry, or the source of a broken link instead of its target.
+function exactMissingPath(finding: SubmitFindingArgs, subject: string): boolean {
+  if (!isExplicitRepoFile(subject)) return false;
+  const title = finding.summary.trim();
+  if (!neutralAbsenceTitle.test(title)) return false;
+  const assertion =
+    /^(?:the file )?`([^`]+)` (?:is not present|does not exist) in the repo(?:sitory)?(?:; this is a broken reference)?\.?$/i;
+  return assertion.exec(finding.details.trim())?.[1] === subject;
+}
+
+// Determine the absent object from the entire assertion, never the presence of
+// an absence phrase somewhere near a filename. A second concern must survive.
+function bareFileAbsent(finding: SubmitFindingArgs, bare: string): boolean {
+  const title = finding.summary.trim();
+  const namedTitle = /^(?:no|missing) `?([\w.-]+)`?(?: file)?$/i.exec(title);
+  if (!neutralAbsenceTitle.test(title) && namedTitle?.[1]?.toLowerCase() !== bare.toLowerCase()) {
+    return false;
+  }
+  const text = finding.details.trim();
+  const absent =
+    /^(?:The file )?`([^`]+)` (?:does not exist|is not present) in the repo(?:sitory)?\.?$/i.exec(
+      text
+    );
+  if (absent) return absent[1] === bare;
+  const named =
+    /^There is no `([^`]+)` file in the repo(?:sitory)?(, so the package is unlicensed)?\.?$/i.exec(
+      text
+    );
+  // A license absence can include the direct inference about the package's license.
+  return named?.[1] === bare && (!named[2] || /^licen[sc]e(?:\.\w+)?$/i.test(bare));
+}
+
+// An index diagnostic can include attributed quotes of the requirement and
+// of the citing header. Every other sentence must describe the same failed
+// lookup. A different path, another objection or free prose keeps the finding.
+function indexLookupOnly(finding: SubmitFindingArgs, bare: string, path: string): boolean {
+  const title = /^Index entry missing in (\S+)(?: as required by the spec)?$/i.exec(
+    finding.summary.trim()
+  );
+  if (title?.[1] !== bare) return false;
+  const diagnostic = finding.details
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/^The spec(?:ification)?(?:'s success criteria)? requires? “[^”]+” /i, "")
+    .replace(
+      /^(?:This|The) (?:new )?(?:doc )?file's header claims an index entry exists — “[^”]+” /i,
+      ""
+    );
+  const lookup =
+    /^(?:However, )?there is no `([^`]+)` file in the repo \(`read_file: not_found`\), and the `([^`]+\/)` directory listing contains no `([^`]+)` either\.(?: Evidence: - `([^`]+)` — not found \(read attempt failed with `not_found`\)\.)?$/i.exec(
+      diagnostic
+    );
+  if (!lookup || lookup[1] !== path || lookup[3] !== bare || (lookup[4] && lookup[4] !== path)) {
+    return false;
+  }
+  // The old diagnostic checked both the guessed parent and the citing
+  // document's own subdirectory. An unrelated listing proves neither.
+  const parent = path.slice(0, path.lastIndexOf("/") + 1);
+  const citing = finding.file.slice(0, finding.file.lastIndexOf("/") + 1);
+  const listed = lookup[2];
+  return (
+    isExplicitRepoFile(path) &&
+    (listed === parent ||
+      (listed === citing && citing.startsWith(parent) && isExplicitRepoFile(finding.file)))
+  );
+}
+
+function disprovenFileClaim(
+  finding: SubmitFindingArgs,
+  subjects: readonly string[],
+  resolved: ReadonlyMap<string, readonly string[]>
+): boolean {
+  const [only] = subjects;
+  if (subjects.length === 1 && only) {
+    return (
+      (only.includes("/") ? exactMissingPath(finding, only) : bareFileAbsent(finding, only)) &&
+      isAbsenceClaimDisproven(subjects, resolved)
+    );
+  }
+
+  // PR #2909: the reviewer tried a constructed path, then inferred a bare
+  // name was absent. Preserve that diagnostic case only. It never qualifies
+  // for a verdict correction about an exact path.
+  const bare = subjects.find((s) => !s.includes("/"));
+  const path = subjects.find((s) => s.includes("/"));
+  return (
+    subjects.length === 2 &&
+    !!bare &&
+    !!path &&
+    path.endsWith(`/${bare}`) &&
+    indexLookupOnly(finding, bare, path) &&
+    resolved.get(path)?.length === 0 &&
+    isAbsenceClaimDisproven([bare], resolved)
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -706,7 +795,7 @@ export function applyStructuralClaimVerification(
     }
 
     if (claim.claimClass === "missing-subject") {
-      if (!isAbsenceClaimDisproven(claim.subjects, resolvedPaths)) {
+      if (!disprovenFileClaim(tc.args, claim.subjects, resolvedPaths)) {
         // Either the subjects genuinely resolve to nothing (the claim may be TRUE — preserve it,
         // this pass never invents an absence) or the resolver could not run. Fail safe.
         corrected.push(tc);
@@ -906,13 +995,84 @@ type StructuralClaimEvent =
       downgrades: StructuralClaimDowngradeAuditEntry[];
     };
 
+/** Internal evidence from the verifier, separate from the model's text and tool schema. */
+export interface StructuralReviewEvidence {
+  originalBlockingCount: number;
+  correction?: {
+    path: string;
+    verifiedCalls: readonly ReviewToolCall[];
+    conclusion: ReviewToolCall;
+  };
+}
+
+// The output tools require a documentation assessment even when there is no
+// impact. Its free text can still raise another objection, so accept only
+// a complete, neutral statement and no affected documents.
+const neutralDocumentation = new Set([
+  "no documented behavior changed",
+  "no documentation update needed",
+  "no documentation changes required",
+  "pure internal refactor — no user-facing or documented behavior changed",
+]);
+
+function hasRoutineDocumentation(calls: readonly ReviewToolCall[]): boolean {
+  if (calls.length !== 3) return false;
+  return calls.some(
+    (call) =>
+      call.name === "submit_documentation_impact" &&
+      call.args.kind === "no-update-needed" &&
+      !call.args.affectedDocs?.length &&
+      neutralDocumentation.has(call.args.evidence.trim().toLowerCase().replace(/\.$/, ""))
+  );
+}
+
+function structuralEvidence(
+  input: readonly ReviewToolCall[],
+  result: StructuralClaimVerificationResult
+): StructuralReviewEvidence {
+  const blockers = input.filter(
+    (call) => call.name === "submit_finding" && call.args.severity === "BLOCKING"
+  );
+  const counts = { originalBlockingCount: blockers.length };
+  const [original] = blockers;
+  const [audit] = result.downgrades;
+  // An additional call can carry a separate objection. Never infer shared
+  // intent from a falling count, a model-supplied tag, or a matching basename.
+  if (
+    (input.length !== 2 && !hasRoutineDocumentation(input)) ||
+    original?.name !== "submit_finding" ||
+    audit?.claimClass !== "missing-subject"
+  ) {
+    return counts;
+  }
+  const [target] = audit.subjects;
+  const finding = result.toolCalls.find((call) => call.name === "submit_finding");
+  const conclusion = result.toolCalls.find((call) => call.name === "conclude_review");
+  if (
+    audit.subjects.length !== 1 ||
+    !target ||
+    !target.resolvedPaths.includes(target.subject) ||
+    !exactMissingPath(original.args, target.subject) ||
+    finding?.args.severity !== "NON-BLOCKING" ||
+    conclusion?.args.event !== "REQUEST_CHANGES" ||
+    conclusion.args.summary.trim() !== original.args.details.trim()
+  ) {
+    return counts;
+  }
+  return {
+    ...counts,
+    correction: { path: target.subject, verifiedCalls: [...result.toolCalls], conclusion },
+  };
+}
+
 /** Report the disabled gate separately. Only a completed pass emits a verification event. */
 export async function runStructuralClaimVerification(
   enabled: boolean,
   toolCalls: readonly ReviewToolCall[],
   emit: (entry: StructuralClaimEvent) => void,
   fileFetcher: FileContentFetcher,
-  pathResolver?: PathResolver
+  pathResolver?: PathResolver,
+  record?: (result: StructuralReviewEvidence) => void
 ): Promise<readonly ReviewToolCall[]> {
   if (!enabled) {
     emit({ event: "reviewer.structural_claim_verification_disabled" });
@@ -924,6 +1084,7 @@ export async function runStructuralClaimVerification(
     fileFetcher,
     pathResolver
   );
+  record?.(structuralEvidence(toolCalls, result));
   emit({
     event: "reviewer.structural_claim_verification",
     candidateCount: result.candidateCount,
