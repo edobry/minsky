@@ -387,6 +387,7 @@ describe("capacity.pace", () => {
       kind: UNKNOWN,
       reason: "untrusted-caller",
       assembledAt: NOW,
+      next: expect.stringContaining("personal"),
     });
     expect(t.byBinding.size).toBe(0);
     expect(t.asked).toEqual([NATIVE]);
@@ -396,7 +397,10 @@ describe("capacity.pace", () => {
     const t = setup({ transports: ["http"] });
     const expected = { kind: UNKNOWN, reason: "untrusted-caller", assembledAt: NOW };
     expect(await t.read("mcp")).toEqual(expected);
-    expect(await t.record(planInput(), true, "mcp")).toEqual(expected);
+    expect(await t.record(planInput(), true, "mcp")).toEqual({
+      ...expected,
+      next: expect.stringContaining("personal"),
+    });
     expect(t.byBinding.size).toBe(0);
     expect(t.asked).toEqual([]);
   });

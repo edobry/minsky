@@ -9,6 +9,7 @@
  *
  * Local file only: no network, no provider read, no shared database.
  */
+import { isDeepStrictEqual } from "node:util";
 import type { Database } from "bun:sqlite";
 import { pacePlanSchema, type PacePlan, type StoredPacePlan } from "./pace-plan";
 import { hasTable, privateSqliteFile } from "./private-sqlite-file";
@@ -17,11 +18,26 @@ import { PROMOTION_STORE_FILE_NAME } from "./promotion-store";
 const MAX_PLANS_PER_BINDING = 1_000;
 const BINDING_PATTERN = /^[0-9a-f]{16}$/;
 
+export interface PacePlanGuard {
+  readonly previous: StoredPacePlan | null;
+  /** Recheck the independent decision after asynchronous filesystem preparation. */
+  readonly revalidate: () => Promise<boolean>;
+  /** Recheck the request at the synchronous write, after opening the store. */
+  readonly authorized: () => boolean;
+}
+
 export interface PacePlanStore {
   /** This account's plans, oldest first. Empty when no store exists. */
   history(binding: string): Promise<readonly StoredPacePlan[]>;
   /** Appends a plan; it replaces the one before as the plan in force. */
   record(binding: string, now: number, plan: PacePlan): Promise<StoredPacePlan>;
+  /** An older store without a conditional append cannot confirm a personal request. */
+  recordIfUnchanged?(
+    binding: string,
+    now: number,
+    plan: PacePlan,
+    guard: PacePlanGuard
+  ): Promise<StoredPacePlan | null>;
 }
 
 const PLANS_TABLE = "pace_plans_v1";
@@ -61,8 +77,53 @@ const readPlans = (db: Database, binding: string): StoredPacePlan[] =>
     .map(toStored);
 
 /** SQLite-backed store under an owner-only state directory. Throws when unusable. */
-export function createFilePacePlanStore(stateDir: string): PacePlanStore {
+export function createFilePacePlanStore(stateDir: string): Required<PacePlanStore> {
   const file = privateSqliteFile(stateDir, PROMOTION_STORE_FILE_NAME, SCHEMA);
+  async function append(
+    binding: string,
+    now: number,
+    plan: PacePlan,
+    guard?: PacePlanGuard
+  ): Promise<StoredPacePlan | null> {
+    checkBinding(binding);
+    const parsed = pacePlanSchema.parse(plan);
+    if (guard && !guard.authorized()) return null;
+    await file.prepare();
+    await file.exists();
+    if (guard && (!guard.authorized() || !(await guard.revalidate()) || !guard.authorized())) {
+      return null;
+    }
+    const db = file.open();
+    try {
+      let stored: StoredPacePlan | null = null;
+      db.transaction((): void => {
+        if (guard) {
+          // Read under the same write lock as the append. Another caller may have
+          // changed the plan while the command was verifying the operator decision.
+          const current = readPlans(db, binding).at(-1) ?? null;
+          if (!isDeepStrictEqual(current, guard.previous) || !guard.authorized()) return;
+        }
+        const last = db
+          .query<
+            { seq: number; plans: number },
+            [string]
+          >("SELECT coalesce(max(seq), 0) AS seq, count(*) AS plans FROM pace_plans_v1 WHERE binding = ?")
+          .get(binding);
+        if ((last?.plans ?? 0) >= MAX_PLANS_PER_BINDING) {
+          throw new Error("pace plan history limit reached");
+        }
+        const seq = (last?.seq ?? 0) + 1;
+        db.query(
+          "INSERT INTO pace_plans_v1 (binding, seq, recorded_at, plan) VALUES (?, ?, ?, ?)"
+        ).run(binding, seq, now, JSON.stringify(parsed));
+        stored = { seq, recordedAt: now, plan: parsed };
+      }).immediate();
+      return stored;
+    } finally {
+      db.close(false);
+    }
+  }
+
   return {
     async history(binding) {
       checkBinding(binding);
@@ -78,34 +139,10 @@ export function createFilePacePlanStore(stateDir: string): PacePlanStore {
     },
 
     async record(binding, now, plan) {
-      checkBinding(binding);
-      const parsed = pacePlanSchema.parse(plan);
-      await file.prepare();
-      await file.exists();
-      const db = file.open();
-      try {
-        let stored: StoredPacePlan | undefined;
-        db.transaction((): void => {
-          const last = db
-            .query<
-              { seq: number; plans: number },
-              [string]
-            >("SELECT coalesce(max(seq), 0) AS seq, count(*) AS plans FROM pace_plans_v1 WHERE binding = ?")
-            .get(binding);
-          if ((last?.plans ?? 0) >= MAX_PLANS_PER_BINDING) {
-            throw new Error("pace plan history limit reached");
-          }
-          const seq = (last?.seq ?? 0) + 1;
-          db.query(
-            "INSERT INTO pace_plans_v1 (binding, seq, recorded_at, plan) VALUES (?, ?, ?, ?)"
-          ).run(binding, seq, now, JSON.stringify(parsed));
-          stored = { seq, recordedAt: now, plan: parsed };
-        }).immediate();
-        if (stored === undefined) throw new Error("pace plan transaction produced no result");
-        return stored;
-      } finally {
-        db.close(false);
-      }
+      const stored = await append(binding, now, plan);
+      if (stored === null) throw new Error("pace plan transaction produced no result");
+      return stored;
     },
+    recordIfUnchanged: (binding, now, plan, guard) => append(binding, now, plan, guard),
   };
 }

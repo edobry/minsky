@@ -74,6 +74,53 @@ describe("file pace plan store", () => {
     ]);
   });
 
+  test("two previews of the same prior plan allow just one replacement", async () => {
+    const dir = tempDir();
+    const store = createFilePacePlanStore(dir);
+    const other = createFilePacePlanStore(dir);
+    const previous = await store.record(A, NOW, plan(FAST));
+    const check = { previous, authorized: () => true, revalidate: async () => true };
+    const next = plan("Worker share");
+    const [one, two] = await Promise.all([
+      store.recordIfUnchanged(A, NOW + 1, next, check),
+      other.recordIfUnchanged(A, NOW + 1, next, check),
+    ]);
+    const expected = { seq: 2, plan: next, recordedAt: NOW + 1 };
+    expect([one, two].filter((item) => item !== null)).toEqual([expected]);
+    expect(await other.recordIfUnchanged(A, NOW + 2, next, check)).toBeNull();
+    expect(await store.history(A)).toEqual([previous, expected]);
+    expect(await store.history(B)).toEqual([]);
+  });
+
+  test("revalidates the decision before append and keeps the previous plan on refusal", async () => {
+    const store = createFilePacePlanStore(tempDir());
+    const previous = await store.record(A, NOW, plan(FAST));
+    const refused = await store.recordIfUnchanged(A, NOW + 1, plan("Unconfirmed"), {
+      previous,
+      authorized: () => true,
+      revalidate: async () => false,
+    });
+    expect(refused).toBeNull();
+    expect(await store.history(A)).toEqual([previous]);
+  });
+
+  test("a revoked operation or a different prior plan leaves the entire history intact", async () => {
+    const store = createFilePacePlanStore(tempDir());
+    const previous = await store.record(A, NOW, plan(FAST));
+    const next = plan("Revised share");
+    const attempt = (prior: typeof previous | null, authorized = true) =>
+      store.recordIfUnchanged(A, NOW + 1, next, {
+        previous: prior,
+        authorized: () => authorized,
+        revalidate: async () => true,
+      });
+    expect(await attempt(previous, false)).toBeNull();
+    expect(await attempt(null)).toBeNull();
+    expect(await attempt({ ...previous, plan: next })).toBeNull();
+    expect(await attempt({ ...previous, recordedAt: NOW - 1 })).toBeNull();
+    expect(await store.history(A)).toEqual([previous]);
+  });
+
   test("reading a file the promotion history made changes nothing in it", async () => {
     const dir = tempDir();
     // The promotion store creates the file with its own tables and no plan table.

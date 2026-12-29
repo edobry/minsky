@@ -7020,8 +7020,13 @@
             },
             {
               "name": "pace-plan",
-              "description": "Record the pace plan the principal chose for the Claude week: strategy, daily share, stop line, reserve, course, priority and who works or rests. Previews by default; --execute records. A new plan replaces the one before, which stays in the history. Advisory: starts, stops and spends nothing. Local only.",
+              "description": "Record the pace plan the principal chose for the Claude week: strategy, daily share, stop line, reserve, course, priority and who works or rests. Previews by default; --execute records. A new plan replaces the one before, which stays in the history. Advisory: starts, stops and spends nothing. Personal MCP requires the current operator choice and preview confirmation.",
               "options": [
+                {
+                  "flags": ["--confirmation"],
+                  "description": "On the personal daemon repeat the confirmation returned by this plan's preview.",
+                  "takesValue": true
+                },
                 {
                   "flags": ["--execute"],
                   "description": "Record the plan. Without it the command only previews (dry run)."
