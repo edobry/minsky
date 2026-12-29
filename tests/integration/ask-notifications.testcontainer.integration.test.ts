@@ -1,6 +1,6 @@
 /** The conditional claim and concurrent edits need a real row, including its jsonb metadata. */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { BLOCKING_WAIT_KEY } from "@minsky/domain/ask/edit";
@@ -16,7 +16,9 @@ import {
   startThrowawayPostgres,
 } from "../../scripts/lib/throwaway-postgres";
 
-const since = new Date("2026-11-23T10:00:00Z");
+const since = new Date("2025-11-23T10:00:00Z");
+// A marker between Postgres microseconds 123 and 124 of this millisecond.
+const sinceNs = BigInt(since.getTime()) * 1_000_000n + 123_500n;
 const input = {
   kind: "direction.decide",
   classifierVersion: "v1",
@@ -61,40 +63,63 @@ if (process.env.RUN_INTEGRATION_TESTS === "1" && process.env.RUN_TESTCONTAINER_T
     });
 
     test("only new pending operator decisions qualify, one at a time", async () => {
-      await db
-        .insert(asksTable)
-        .values([
-          pending({ createdAt: new Date(since.getTime() - 1) }),
-          pending({ routingTarget: "policy" }),
-          pending({ routingTarget: null }),
-          pending({ state: "detected" }),
-          pending({ state: "classified" }),
-          pending({ state: "responded" }),
-          pending({ state: "closed" }),
-          pending({ state: "expired" }),
-          pending({ state: "cancelled" }),
-          pending({ respondedAt: since }),
-          pending({ response: { responder: "operator", payload: "yes" } }),
-          pending({ closedAt: since }),
-          pending({ severity: "incident" }),
-          pending({ principalPagedAt: since }),
-          pending({ kind: "coordination.notify" }),
-          pending({ kind: "quality.review" }),
-          pending({ kind: "capability.escalate" }),
-        ]);
-      expect(await claimNextAskNotification(db, since)).toBeNull();
+      await db.insert(asksTable).values([
+        pending({ createdAt: new Date(since.getTime() - 1) }),
+        {
+          ...pending({}),
+          createdAt: sql`${since.toISOString()}::timestamptz + interval '123 microseconds'`,
+        },
+        pending({ routingTarget: "policy" }),
+        pending({ routingTarget: null }),
+        pending({ state: "detected" }),
+        pending({ state: "classified" }),
+        pending({ state: "responded" }),
+        pending({ state: "closed" }),
+        pending({ state: "expired" }),
+        pending({ state: "cancelled" }),
+        pending({ respondedAt: since }),
+        pending({ response: { responder: "operator", payload: "yes" } }),
+        pending({ closedAt: since }),
+        pending({ severity: "incident" }),
+        pending({ principalPagedAt: since }),
+        pending({ kind: "coordination.notify" }),
+        // The recipient decides whether these are machine work. A missing
+        // receipt on an operator handoff no longer disqualifies the Ask.
+        pending({ kind: "quality.review", routingTarget: "reviewer" }),
+        pending({ kind: "capability.escalate", routingTarget: "subagent" }),
+      ]);
+      expect(await claimNextAskNotification(db, sinceNs)).toBeNull();
 
       const rows = await db
         .insert(asksTable)
         .values([
-          pending({ shortId: "317", state: "routed" }),
+          {
+            ...pending({ shortId: "317", state: "routed" }),
+            createdAt: sql`${since.toISOString()}::timestamptz + interval '124 microseconds'`,
+          },
           pending({ shortId: "318", createdAt: new Date(since.getTime() + 2) }),
+          pending({
+            shortId: "319",
+            kind: "quality.review",
+            state: "routed",
+            createdAt: new Date(since.getTime() + 3),
+          }),
+          pending({
+            shortId: "320",
+            kind: "capability.escalate",
+            createdAt: new Date(since.getTime() + 4),
+          }),
         ])
         .returning();
-      if (!rows[0] || !rows[1]) throw new Error("Expected both pending fixtures");
-      expect(await claimNextAskNotification(db, since)).toEqual({ id: rows[0].id, shortId: "317" });
-      expect(await claimNextAskNotification(db, since)).toEqual({ id: rows[1].id, shortId: "318" });
-      expect(await claimNextAskNotification(db, since)).toBeNull();
+      // Assert claim order by creation time, independent of INSERT RETURNING order.
+      const expected = ["317", "318", "319", "320"];
+      expect(rows).toHaveLength(expected.length);
+      for (const shortId of expected) {
+        const row = rows.find((item) => item.shortId === shortId);
+        if (!row) throw new Error(`Missing pending fixture ${shortId}`);
+        expect(await claimNextAskNotification(db, sinceNs)).toEqual({ id: row.id, shortId });
+      }
+      expect(await claimNextAskNotification(db, sinceNs)).toBeNull();
     });
 
     test("competing daemons, stale edits and a window opening cannot repeat a claim", async () => {
@@ -103,7 +128,7 @@ if (process.env.RUN_INTEGRATION_TESTS === "1" && process.env.RUN_TESTCONTAINER_T
         state: "suspended",
         routingTarget: "operator",
       });
-      const from = new Date(ask.createdAt);
+      const from = BigInt(Date.parse(ask.createdAt)) * 1_000_000n;
       const claims = await Promise.all([
         claimNextAskNotification(db, from),
         claimNextAskNotification(db, from),
@@ -134,10 +159,10 @@ if (process.env.RUN_INTEGRATION_TESTS === "1" && process.env.RUN_TESTCONTAINER_T
           .update(asksTable)
           .set({ state: "responded", respondedAt: since })
           .where(eq(asksTable.id, ask.id));
-        lateClaim = claimNextAskNotification(db, since);
+        lateClaim = claimNextAskNotification(db, sinceNs);
       });
       expect(await lateClaim).toBeNull();
-      expect(await claimNextAskNotification(db, since)).toBeNull();
+      expect(await claimNextAskNotification(db, sinceNs)).toBeNull();
     });
   });
 }

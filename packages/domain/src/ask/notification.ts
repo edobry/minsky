@@ -1,18 +1,20 @@
-import { and, asc, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { asksTable } from "../storage/schemas/ask-schema";
-import { BLOCKING_WAIT_KEY, OPERATOR_NOTIFICATION_KEY } from "./edit";
+import { OPERATOR_NOTIFICATION_KEY } from "./edit";
 import type { Ask } from "./types";
 
 export type AskNotification = Pick<Ask, "id" | "shortId">;
 
 type NotificationDb = Pick<PostgresJsDatabase, "select" | "update">;
 
-/** Ordinary reviews and model handoffs are machine work unless they reached a person. */
-function needsAnswer(row: { kind: string; metadata: Record<string, unknown> }): boolean {
-  if (row.kind !== "quality.review" && row.kind !== "capability.escalate") return true;
-  const receipt = row.metadata[BLOCKING_WAIT_KEY];
-  return Boolean(row.metadata.escalationFailure) || (typeof receipt === "string" && receipt !== "");
+// Postgres stores microseconds. Round the filesystem instant up to the first
+// eligible microsecond, keeping the sub-millisecond digits out of JS Date.
+function firstEligibleTimestamp(activatedAtNs: bigint): string {
+  const micros = (activatedAtNs + 999n) / 1_000n;
+  const milliseconds = new Date(Number(micros / 1_000n)).toISOString();
+  const remainder = String(micros % 1_000n).padStart(3, "0");
+  return milliseconds.replace("Z", `${remainder}Z`);
 }
 
 /**
@@ -22,10 +24,12 @@ function needsAnswer(row: { kind: string; metadata: Record<string, unknown> }): 
  */
 export async function claimNextAskNotification(
   db: NotificationDb,
-  since: Date
+  activatedAtNs: bigint
 ): Promise<AskNotification | null> {
   const pending = and(
-    gte(asksTable.createdAt, since),
+    sql`${asksTable.createdAt} >= ${firstEligibleTimestamp(activatedAtNs)}::timestamptz`,
+    // An explicit operator route can override the default reviewer or subagent.
+    // Only the informational kind never needs an answer.
     eq(asksTable.routingTarget, "operator"),
     inArray(asksTable.state, ["routed", "suspended"]),
     ne(asksTable.kind, "coordination.notify"),
@@ -36,21 +40,16 @@ export async function claimNextAskNotification(
     isNull(asksTable.closedAt),
     sql`NOT (${asksTable.metadata} ? ${OPERATOR_NOTIFICATION_KEY}::text)`
   );
-  const candidates = await db
-    .select({
-      id: asksTable.id,
-      kind: asksTable.kind,
-      metadata: asksTable.metadata,
-      version: sql<string>`xmin::text`,
-    })
+  const [next] = await db
+    .select({ id: asksTable.id, version: sql<string>`xmin::text` })
     .from(asksTable)
     .where(pending)
-    .orderBy(asc(asksTable.createdAt), asc(asksTable.id));
-  const next = candidates.find(needsAnswer);
+    .orderBy(asc(asksTable.createdAt), asc(asksTable.id))
+    .limit(1);
   if (!next) return null;
 
-  // xmin identifies the row version we judged. If anything changed (including
-  // the receipt), let the next check read it afresh instead of sending stale work.
+  // xmin identifies the row version we judged. If anything changed, let the
+  // next check read it afresh instead of sending stale work.
   const [claimed] = await db
     .update(asksTable)
     .set({

@@ -11,7 +11,8 @@ import { startAskNotifications, type AskNotificationDeps } from "./ask-notificat
 
 const first = { id: "de51b44c-ee19-4538-a348-b92aa8da4fda", shortId: "317" };
 const second = { id: "e02598ac-55b5-4a0f-bf30-a90247c40506", shortId: "318" };
-const since = new Date("2026-12-08T00:00:00Z");
+// The previous Date fixture lost sub-millisecond precision before the claim.
+const sinceNs = BigInt(Date.parse("2026-12-08T00:00:00Z")) * 1_000_000n + 123_456n;
 const channel = { chatId: "12345", token: "test-channel" };
 const base = "https://cockpit.example.test";
 
@@ -19,7 +20,7 @@ function fixture(overrides: Partial<AskNotificationDeps> = {}) {
   const sent: unknown[] = [];
   const failures: unknown[] = [];
   const waiting: AskNotification[] = [];
-  const boundaries: Date[] = [];
+  const boundaries: bigint[] = [];
   let active: IntervalSweeperOptions | undefined;
   const deps: AskNotificationDeps = {
     schedule(options) {
@@ -28,7 +29,7 @@ function fixture(overrides: Partial<AskNotificationDeps> = {}) {
         active = undefined;
       };
     },
-    activatedAt: () => since,
+    activatedAtNs: () => sinceNs,
     async claim(start) {
       boundaries.push(start);
       return waiting.shift() ?? null;
@@ -68,7 +69,7 @@ describe("Cockpit Ask notifications", () => {
     await f.tick();
     stop();
     expect(f.running()).toBe(false);
-    expect(f.boundaries).toEqual([since, since, since, since]);
+    expect(f.boundaries).toEqual([sinceNs, sinceNs, sinceNs, sinceNs]);
     expect(f.sent).toEqual(
       [first, second].map(({ id, shortId }) => ({
         chat_id: channel.chatId,
@@ -153,9 +154,9 @@ describe("Cockpit Ask notifications", () => {
   test("a failed read does not count as an empty inbox or consume an alert", async () => {
     let available = false;
     const f = fixture({
-      activatedAt() {
+      activatedAtNs() {
         if (!available) throw new Error("private path");
-        return since;
+        return sinceNs;
       },
     });
     f.waiting.push(first);

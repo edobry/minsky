@@ -42,8 +42,8 @@ function persistenceCause(error: PersistenceUnavailableError): NonNullable<Failu
 
 export interface AskNotificationDeps {
   schedule: typeof createIntervalSweeper;
-  activatedAt(): Date;
-  claim(since: Date): Promise<AskNotification | null>;
+  activatedAtNs(): bigint;
+  claim(sinceNs: bigint): Promise<AskNotification | null>;
   links(): Promise<EntityLinkBases>;
   fetchFn: FetchFn;
   report(failure: Failure): void;
@@ -54,11 +54,11 @@ export interface AskNotificationDeps {
  * append without writing preserves its timestamp, including on concurrent starts.
  * Use the same lower bound after a restart so pending work survives downtime.
  */
-export function askNotificationsActivatedAt(dir: string): Date {
+export function askNotificationsActivatedAtNs(dir: string): bigint {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const fd = openSync(join(dir, "ask-notifications.started"), "a", 0o600);
   try {
-    return fstatSync(fd).mtime;
+    return fstatSync(fd, { bigint: true }).mtimeNs;
   } finally {
     closeSync(fd);
   }
@@ -75,7 +75,7 @@ export function startAskNotifications(channel: Channel, deps: AskNotificationDep
   // The inbound channel also supports groups. Personal decisions belong only in a private chat.
   if (!/^[1-9]\d*$/.test(channel.chatId)) return () => {};
 
-  let since: Date | undefined;
+  let sinceNs: bigint | undefined;
   const shutdown = new AbortController();
   const stop = deps.schedule({
     name: "ask notifications",
@@ -83,11 +83,11 @@ export function startAskNotifications(channel: Channel, deps: AskNotificationDep
     async tick(signal) {
       const failure: Failure = { stage: "activation" };
       try {
-        since ??= deps.activatedAt();
+        sinceNs ??= deps.activatedAtNs();
         const bases = await deps.links();
         if (signal.aborted || shutdown.signal.aborted) return { ok: false };
         failure.stage = "claim";
-        const ask = await deps.claim(since);
+        const ask = await deps.claim(sinceNs);
         if (!ask) return { ok: true };
 
         // No plain-text or topic retry. A lost acknowledgement may follow actual delivery.
@@ -132,12 +132,12 @@ export function startLocalAskNotifications(
   if (process.env.NODE_ENV === "test") return () => {};
   return startAskNotifications(channel, {
     schedule: createIntervalSweeper,
-    activatedAt: () => askNotificationsActivatedAt(getStateDir()),
-    async claim(since) {
+    activatedAtNs: () => askNotificationsActivatedAtNs(getStateDir()),
+    async claim(sinceNs) {
       const db = await getDb();
       if (!db)
         throw new PersistenceUnavailableError(await describeServerPersistenceUnavailability());
-      return claimNextAskNotification(db, since);
+      return claimNextAskNotification(db, sinceNs);
     },
     links: loadEntityLinkBases,
     fetchFn: fetch,
