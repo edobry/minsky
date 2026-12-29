@@ -71,6 +71,23 @@ The link is the same `link` field the Claude app exception uses. Terminal sessio
 To re-check after a Grok Build update: click a `minsky://` link in an Agents Window chat. If it opens
 the Cockpit, this exception can go.
 
+## Antigravity chats use web links
+
+Observed 2026-12-28 in Antigravity 2.43.1: `[label](minsky://task/<id>)` and
+`[label](minsky://changeset/<n>)` render as inert non-clickable inline chips showing the raw
+markdown text instead of clickable links.
+
+An agent can tell it is in Antigravity from a signal it can actually see: an `ANTIGRAVITY_*`
+environment variable is set (such as `ANTIGRAVITY_AGENT`), or the system prompt identifies it as
+Antigravity. `ANTIGRAVITY_*` is the hook signal; `MINSKY_ANTIGRAVITY_PLAN` alone is not that signal.
+
+The link is the same `link` field the Claude app and Grok Build exceptions use. Terminal sessions
+keep `minsky://`.
+
+To re-check after an Antigravity update: emit a `[label](minsky://task/<id>)` link in an
+Antigravity chat and click it. If it renders as a clickable link and opens the Cockpit, this
+exception can go.
+
 ## Additional examples
 
 - `Routed the decision to ask [38b1c0de](minsky://ask/38b1c0de-0000-0000-0000-000000000000).`

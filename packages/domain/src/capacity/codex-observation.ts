@@ -196,6 +196,19 @@ export async function recordCodexObservation(
   await store.write(fresh);
 }
 
+/** A sealed page and its successor must agree on the exact comparison basis. */
+export function continuesCodexPage(previous: CodexPage, next: CodexPage): boolean {
+  if (next.index !== previous.index + 1) return false;
+  const last = previous.records.at(-1);
+  const first = next.records[0];
+  if (!last || !first || last.checkedAt > first.checkedAt) return false;
+  const carried = comparePage(previous);
+  return (
+    Bun.deepEquals(next.prior, carried.previous) &&
+    Bun.deepEquals(next.references, carried.references)
+  );
+}
+
 export interface CodexChange {
   from: number;
   to: number;

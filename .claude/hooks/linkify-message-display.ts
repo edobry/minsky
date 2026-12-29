@@ -41,7 +41,7 @@
 // Consequences for everything below: no DB, no network, no transcript read. The
 // IO per delta is a few small state files.
 //
-// ## Claude app chats and Grok Build Agents Window chats (mt#5964, mt#6881)
+// ## Claude app, Grok Build Agents Window, and Antigravity chats (mt#5964, mt#6881, mt#6920)
 //
 // Those surfaces drop `minsky://` links, so there the hook writes the web
 // address the Minsky tools return as `link` (`mcp.entityLinks`). Reading that
@@ -582,8 +582,8 @@ const MAY_HOLD_REF = /\b(?:mt|ask|mem|ws)#\d|\bPR #\d/;
 
 /**
  * Where this delta's refs should point: `undefined` keeps the transform's
- * `minsky://` default, and in a Claude app chat or a Grok Build Agents Window
- * chat it is the configured web address (none configured leaves every ref bare).
+ * `minsky://` default, and in a Claude app, Grok Build Agents Window, or
+ * Antigravity chat it is the configured web address (none configured leaves every ref bare).
  */
 export async function linkTargetFor(
   delta: string,
