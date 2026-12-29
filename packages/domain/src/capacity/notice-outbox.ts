@@ -27,6 +27,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 import { codexProgress, type CodexNoticeProgress } from "./codex-notice-progress";
 import { ensurePrivateDir, ensurePrivateFile } from "./live";
 import type { NoticeDecision, NoticeKind } from "./plan-notices";
@@ -47,16 +48,25 @@ const NEVER_HELD_BACK: NoticeKind = "capacity-back";
 const DAY_MS = 86_400_000;
 const BUSY_TIMEOUT_MS = 2_000;
 
-export type NoticeOutcome =
-  | "baseline"
-  | "sending"
-  | "sent"
-  /** Handed over, but whether it arrived is unknown. Never sent again. */
-  | "unconfirmed"
-  /** Another message already said it. */
-  | "covered"
-  | "too-old"
-  | "over-cap";
+const outcome = z.enum([
+  "baseline",
+  "sending",
+  "sent",
+  // Handed over, but whether it arrived is unknown. Never sent again.
+  "unconfirmed",
+  // Another message already said it.
+  "covered",
+  "too-old",
+  "over-cap",
+]);
+export type NoticeOutcome = z.infer<typeof outcome>;
+const storedOutcome = outcome.nullable();
+
+function readOutcome(raw: unknown) {
+  const result = storedOutcome.safeParse(raw);
+  if (!result.success) throw new Error("Unreadable notice outcome");
+  return result.data;
+}
 
 export interface StoredNotice {
   readonly key: string;
@@ -142,7 +152,7 @@ interface Row {
   triggered_at: number;
   decided_at: number;
   sent_at: number | null;
-  outcome: NoticeOutcome | null;
+  outcome: unknown;
 }
 const COLUMNS = "key, kind, text, ring, triggered_at, decided_at, sent_at, outcome";
 
@@ -154,14 +164,14 @@ const toNotice = (row: Row): StoredNotice => ({
   triggeredAt: row.triggered_at,
   decidedAt: row.decided_at,
   sentAt: row.sent_at,
-  outcome: row.outcome,
+  outcome: readOutcome(row.outcome),
 });
 
 /** The outbox over an open database. Every write is one immediate (write-locked) transaction. */
 export function noticeOutbox(db: Database): NoticeOutbox {
   db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
   db.exec(SCHEMA);
-  const { current, ...codex } = codexProgress(db);
+  const { current, ...codex } = codexProgress(db, readOutcome);
 
   const keep = (name: string, value: string) => {
     db.query(
@@ -224,9 +234,13 @@ export function noticeOutbox(db: Database): NoticeOutbox {
         // Left behind by a process that ended while sending.
         db.run("UPDATE notice SET outcome = 'unconfirmed' WHERE outcome = 'sending'");
         db.run("DELETE FROM notice WHERE outcome IS NULL AND true_until <= ?", [now]);
-        db.run("UPDATE notice SET outcome = 'too-old' WHERE outcome IS NULL AND triggered_at < ?", [
-          dayAgo,
-        ]);
+        // Only a sender with current evidence may settle a Codex notice, even by suppression.
+        const eligible = Number(current(now));
+        db.run(
+          `UPDATE notice SET outcome = 'too-old' WHERE outcome IS NULL AND triggered_at < ?
+           AND (kind <> 'codex-change' OR ?)`,
+          [dayAgo, eligible]
+        );
         const delivered = db
           .query<
             { kind: StoredNotice["kind"] },
@@ -237,15 +251,16 @@ export function noticeOutbox(db: Database): NoticeOutbox {
         const saidStopped = delivered.some((d) => d.kind === "stopped");
         db.run(
           `UPDATE notice SET outcome = 'over-cap'
-           WHERE outcome IS NULL AND kind <> ?3 AND (?1 OR (?2 AND kind = 'stopped'))`,
-          [Number(full), Number(saidStopped), NEVER_HELD_BACK]
+           WHERE outcome IS NULL AND kind <> ?3 AND (?1 OR (?2 AND kind = 'stopped'))
+             AND (kind <> 'codex-change' OR ?4)`,
+          [Number(full), Number(saidStopped), NEVER_HELD_BACK, eligible]
         );
         const next = db
           .query<Row, [number]>(
             `SELECT ${COLUMNS} FROM notice WHERE outcome IS NULL AND (kind <> 'codex-change' OR ?)
              ORDER BY ring DESC, decided_at, rowid LIMIT 1`
           )
-          .get(Number(current(now)));
+          .get(eligible);
         if (next === null) return;
         db.run("UPDATE notice SET outcome = 'sending', sent_at = ? WHERE key = ?", [now, next.key]);
         claimed = toNotice({ ...next, outcome: "sending", sent_at: now });

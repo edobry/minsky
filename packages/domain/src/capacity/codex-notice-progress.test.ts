@@ -186,12 +186,21 @@ describe("private Codex notice progress", () => {
     await box.codex.record(h.source);
     await h.sample(at, replacement);
     await box.codex.record(h.source);
+    const records = () => ({
+      kept: db.query("SELECT * FROM kept WHERE name <> 'codex-revocation'").all(),
+      references: db.query("SELECT * FROM codex_reference").all(),
+      notices: db.query("SELECT * FROM notice").all(),
+    });
+    const snapshot = records();
     const before = writes(db);
     const changed = { ...h.source, owner: async () => "b".repeat(64) };
     expect(await box.codex.record(changed)).toEqual({ state: "unavailable", reason: "changed" });
     expect(box.claim(at)).toBeNull();
     expect(box.codex.reserve(id(1), at, expires)).toEqual({ action: "waiting" });
-    expect(writes(db)).toBe(before);
+    // A changed owner must revoke other handles. Only that separate record may change.
+    expect(records()).toEqual(snapshot);
+    expect(db.query("SELECT name FROM kept WHERE name = 'codex-revocation'").all()).toHaveLength(1);
+    expect(writes(db)).toBe(before + 1);
     await box.codex.record(h.source);
     expect(box.codex.reserve(id(1), at, at)).toEqual({ action: "waiting" });
     expect(box.codex.reserve(id(1), at - 1, expires)).toEqual({ action: "waiting" });
@@ -296,6 +305,153 @@ describe("private Codex notice progress", () => {
         .map((n) => n.text)
         .join(" ")
     ).not.toMatch(/promax|97%|refilled/i);
+  });
+
+  test("a failed scan on a second connection revokes older senders and in-flight scans", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-revocation-"));
+    try {
+      const a = await openNoticeOutbox(dir);
+      const b = await openNoticeOutbox(dir);
+      const c = await openNoticeOutbox(dir);
+      try {
+        const h = history();
+        await h.sample(start);
+        await a.codex.record(h.source);
+        await h.sample(at, replacement);
+        expect(await a.codex.record(h.source)).toEqual({ state: "current", recorded: 1 });
+        const before = a.codex.since(0);
+        const gate = Promise.withResolvers<void>();
+        const slow = c.codex.record({
+          ...h.source,
+          owner: async () => {
+            await gate.promise;
+            return owner;
+          },
+        });
+        const changed = b.codex.record({ ...h.source, owner: async () => "b".repeat(64) });
+        const failure = await changed;
+        gate.resolve();
+        const late = await slow;
+        expect(failure).toEqual({ state: "unavailable", reason: "changed" });
+        expect(a.claim(at)).toBeNull();
+        expect(a.codex.reserve(id(1), at, expires)).toEqual({ action: "waiting" });
+        expect(late).toEqual({ state: "unavailable", reason: "concurrent" });
+        expect(c.claim(at)).toBeNull();
+        expect(b.codex.since(0)).toEqual(before);
+        expect(await b.codex.record(h.source)).toEqual({ state: "current", recorded: 0 });
+        expect(a.claim(at)).toBeNull();
+        expect(b.codex.reserve(id(1), at, expires)).toMatchObject({ action: "submit" });
+        await a.codex.record({ ...h.source, owner: async () => null });
+        expect(b.claim(at)).toBeNull();
+        expect(b.codex.reserve(id(1), at, expires)).toEqual({ action: "status", requestId: id(1) });
+      } finally {
+        c.close();
+        b.close();
+        a.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an older failed scan cannot revoke a replacement position", async () => {
+    using db = new Database(":memory:");
+    const a = noticeOutbox(db);
+    const b = noticeOutbox(db);
+    const h = history();
+    await h.sample(start);
+    await a.codex.record(h.source);
+    const gate = Promise.withResolvers<void>();
+    const late = a.codex.record({
+      ...h.source,
+      owner: async () => {
+        await gate.promise;
+        return null;
+      },
+    });
+    await h.sample(at, replacement);
+    const next = await b.codex.record(h.source);
+    gate.resolve();
+    const failure = await late;
+    expect(next).toEqual({ state: "current", recorded: 1 });
+    expect(failure).toEqual({ state: "unavailable", reason: "concurrent" });
+    expect(b.codex.reserve(id(1), at, expires)).toMatchObject({ action: "submit" });
+    expect(b.claim(at)?.kind).toBe("codex-change");
+  });
+
+  test("a rejected batch cannot leave a prior sender authorized", async () => {
+    using db = new Database(":memory:");
+    const prior = noticeOutbox(db);
+    const other = noticeOutbox(db);
+    const h = history();
+    await h.sample(start);
+    await prior.codex.record(h.source);
+    await h.sample(at, replacement);
+    await prior.codex.record(h.source);
+    await h.sample(later, week);
+    expect(await other.codex.record({ ...h.source, requestId: () => id(1) })).toEqual({
+      state: "unavailable",
+      reason: "storage",
+    });
+    expect(prior.codex.reserve(id(1), later, expires)).toEqual({ action: "waiting" });
+    expect(prior.claim(later)).toBeNull();
+    expect(prior.codex.since(0)).toHaveLength(1);
+    expect(await other.codex.record(h.source)).toEqual({ state: "current", recorded: 1 });
+    expect(other.codex.since(0).map((r) => r.requestId)).toEqual([id(1), id(2)]);
+  });
+
+  test("an unknown personal outcome cannot escape through either recipient", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    await h.sample(start);
+    await box.codex.record(h.source);
+    await h.sample(at, replacement);
+    await box.codex.record(h.source);
+    db.run("UPDATE notice SET outcome = 'unexpected-private-text'");
+    expect(() => box.codex.since(0)).toThrow("Unreadable Codex notice references");
+    expect(box.codex.reserve(id(1), at, expires)).toEqual({ action: "unavailable" });
+    expect(() => box.since(0)).toThrow("Unreadable notice outcome");
+  });
+
+  test("a Claude-only sender cannot spend the budget of an unverified Codex change", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    await h.sample(start);
+    await box.codex.record(h.source);
+    await h.sample(at, replacement);
+    await box.codex.record(h.source);
+    const day = 24 * 60 * minute;
+    for (let i = 0; i < MAX_MESSAGES_PER_DAY; i++) {
+      db.run(
+        "INSERT INTO notice(key, kind, text, ring, triggered_at, decided_at, sent_at, outcome) VALUES (?, 'renewed', 'Claude', 0, ?2, ?2, ?2, 'sent')",
+        [`older/${i}`, at - day + minute]
+      );
+    }
+    const other = noticeOutbox(db);
+    expect(other.claim(at)).toBeNull();
+    expect(other.codex.since(0)[0]?.personal).toBeNull();
+    expect(await other.codex.record(h.source)).toEqual({ state: "current", recorded: 0 });
+    expect(other.claim(later)?.kind).toBe("codex-change");
+  });
+
+  test("only a fresh eligible scan can expire a stale personal message", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    await h.sample(start);
+    await box.codex.record(h.source);
+    await h.sample(at, replacement);
+    await box.codex.record(h.source);
+    const tomorrow = at + 24 * 60 * minute + 1;
+    const sender = noticeOutbox(db);
+    expect(sender.claim(tomorrow)).toBeNull();
+    expect(sender.codex.since(0)[0]?.personal).toBeNull();
+    await h.sample(tomorrow, replacement);
+    expect(await sender.codex.record(h.source)).toEqual({ state: "current", recorded: 0 });
+    expect(sender.claim(tomorrow)).toBeNull();
+    expect(sender.codex.since(0)[0]?.personal).toBe("too-old");
   });
 
   test("a malformed private record cannot become a submission or leak diagnostics", async () => {
