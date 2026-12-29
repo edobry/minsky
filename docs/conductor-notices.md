@@ -53,6 +53,27 @@ A reset that [looks used](conductor-recommend.md#noticing-a-used-reset) is not n
 that, the child asks the database only for the steps in which a week fell, and only while a week is
 at 95%, so a reset that stays recorded for months does not make the check larger.
 
+### Checking the pace without issuing an instruction
+
+Each minute the same check compares the stored Codex windows and the Claude observations in
+the private notice file. A deferred Claude database read does not delay Codex. Reading an
+older observation again cannot extend its lifetime. A missing or unverified source stays
+uncovered. The comparison does not add Telegram messages or change which workers may run.
+
+On the enrolled Mac, run `bun --no-env-file scripts/read-codex-reset-report.ts --pace` to
+read the latest comparison for the signed-in Codex account. Each window has its own
+observation time, coverage, remaining points and ordinary hourly rate. A missing short
+window contributes no time or points. A missing announcement is shown separately.
+
+To check a work deadline, replace `--pace` with `--pace-until`, followed by the deadline and
+the weekly reset time from that comparison. Give both times in UTC with milliseconds and
+a trailing `Z`. For example, for a deadline of 7 pm EST on December 29 and a fictional
+weekly renewal on January 4, the arguments are
+`--pace-until 2026-12-30T00:00:00.000Z 2027-01-04T20:00:00.000Z`.
+The report divides the weekly points left by the hours to the work deadline. It withholds
+the preview if the period has changed, the deadline has passed or the reading is unusable.
+This is a one-off comparison. It neither predicts a refill nor records a decision.
+
 ## Why a message comes only once
 
 - Each event has a key made of times from the stored data, such as the new renewal time. A restart, a
