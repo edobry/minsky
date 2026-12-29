@@ -549,4 +549,22 @@ describe("web entity links (mt#5919)", () => {
       }).flagged
     ).toEqual([]);
   });
+
+  // mt#6920: Antigravity chats use the same refused-form check.
+  it("in an Antigravity chat a minsky:// link is the refused form", () => {
+    const result = scanMessage(`Waiting on [ask#15026](minsky://ask/${UUID}).`, {
+      claudeApp: true,
+      linkBases: BASES,
+    });
+    expect(result.flagged.map((f) => f.kind)).toEqual(["refused-link"]);
+  });
+
+  it("in an Antigravity chat a returned https entity link counts as linked", () => {
+    expect(
+      scanMessage(`Waiting on [ask#15026](${ORIGIN}/ask/${UUID}).`, {
+        claudeApp: true,
+        linkBases: BASES,
+      }).flagged
+    ).toEqual([]);
+  });
 });

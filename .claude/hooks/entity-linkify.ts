@@ -52,16 +52,19 @@ import { entityToMinskyUri, type RoutableEntityType } from "../../src/cockpit/we
 export type LinkFor = (type: RoutableEntityType, id: string) => string | undefined;
 
 const MOLTEN_GLASS_PREFIX = "MOLTEN_GLASS_";
+const ANTIGRAVITY_PREFIX = "ANTIGRAVITY_";
 
 /**
- * Whether this chat drops `minsky://` links: a Claude app chat (mt#5901), or a
- * Grok Build Agents Window chat (mt#6881). The hook signal for the latter is a
- * set `MOLTEN_GLASS_*` variable. `CURSOR_*` alone is not that signal.
+ * Whether this chat drops or refuses `minsky://` links: a Claude app chat
+ * (mt#5901), a Grok Build Agents Window chat (mt#6881), or an Antigravity chat
+ * (mt#6920). Hook signals: `CLAUDE_CODE_ENTRYPOINT=claude-desktop`, any set
+ * `MOLTEN_GLASS_*` variable (not `CURSOR_*` alone), or any set `ANTIGRAVITY_*`
+ * variable (not `MINSKY_ANTIGRAVITY_PLAN` alone).
  */
 export function isClaudeAppChat(env: Record<string, string | undefined>): boolean {
   if (env["CLAUDE_CODE_ENTRYPOINT"] === "claude-desktop") return true;
   return Object.keys(env).some((key) => {
-    if (!key.startsWith(MOLTEN_GLASS_PREFIX)) return false;
+    if (!key.startsWith(MOLTEN_GLASS_PREFIX) && !key.startsWith(ANTIGRAVITY_PREFIX)) return false;
     const value = env[key];
     return typeof value === "string";
   });
