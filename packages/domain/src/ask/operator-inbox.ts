@@ -5,7 +5,7 @@ import type { AskRepository } from "./repository";
 import type { Ask } from "./types";
 
 /** An address alone does not turn a notification into a question. */
-export function needsOperatorAnswer(ask: Ask): boolean {
+function needsOperatorAnswer(ask: Ask): boolean {
   if (ask.routingTarget !== "operator" || (ask.state !== "routed" && ask.state !== "suspended")) {
     return false;
   }

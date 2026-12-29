@@ -134,6 +134,35 @@ describe("filing a decision for a person", () => {
     { ...routine, downsideIfWrong: "Filing would announce the release date to a customer." },
     { ...routine, whyOperator: "This changes the scope of the planned release." },
     {
+      ...disposable,
+      question: "Should I run the disposable check? It will make the other job miss its deadline.",
+      downsideIfWrong: undefined,
+    },
+    {
+      ...disposable,
+      question: "Should I run a disposable check even though it will interrupt the other run?",
+      downsideIfWrong: undefined,
+    },
+    {
+      ...routine,
+      question: "Should I file this task? Doing so commits the team to a delivery date.",
+    },
+    {
+      ...routine,
+      options: routine.options.map((option) => ({
+        ...option,
+        description: "Our customer contract would start its acceptance period.",
+      })),
+    },
+    { ...disposable, title: "Will another job miss its deadline?" },
+    { ...disposable, whyOperator: "You decide which delivery can miss its deadline." },
+    { ...disposable, whyNow: "The job will miss the promised delivery window." },
+    {
+      ...cleanup,
+      question:
+        "Should I remove the disposable fixture I created? It is the sole copy of the measurements.",
+    },
+    {
       ...routine,
       options: [
         { label: "File and implement the import task", value: "build" },
@@ -237,6 +266,22 @@ describe("filing a decision for a person", () => {
     expect(other.id).not.toBe(first.id);
     const revised = await send({ ...input, question: "Which label should the receipt show?" });
     expect(revised.id).not.toBe(first.id);
+  });
+
+  test.each([
+    "com.openai.codex:proc:shared-runner",
+    "unknown:hash:4321",
+    "com.openai.codex:inst:desktop",
+    "com.openai.codex:run:several",
+    "com.openai.codex:conv:outer/task:inner",
+    "unrecognized",
+  ])("a shared or unverified caller cannot establish a duplicate (%s)", async (callerActorId) => {
+    const { send } = command();
+    const input = { ...DECISION, ...NEED, callerActorId };
+    const first = await send(input);
+    const second = await send(input);
+    expect(second.id).not.toBe(first.id);
+    expect(await repo.listByParentTask(DECISION.parentTaskId)).toHaveLength(2);
   });
 
   test("an old closure, another project and a new independent wait never supply an answer", async () => {

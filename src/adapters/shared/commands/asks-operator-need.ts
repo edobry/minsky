@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { conversationIdFromAgentId } from "@minsky/domain/agent-identity/format";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import { sameReceiptScope } from "@minsky/domain/ask/receipt-digest";
 import { ValidationError } from "@minsky/domain/errors/index";
@@ -8,7 +9,12 @@ import {
   readOperatorNeed,
 } from "@minsky/shared/ask-operator-need";
 import type { CreateAskParams } from "./asks";
-import { ASK_REASON_PLACEHOLDER, isEmptyDownside, reservedSubjects } from "./asks-downside-check";
+import {
+  ASK_REASON_PLACEHOLDER,
+  ASK_POSSIBLE_HARM,
+  isEmptyDownside,
+  reservedSubjects,
+} from "./asks-downside-check";
 
 const WHY_OPERATOR =
   "For direction.decide and authorization.approve, say what only the operator can decide or authorize. Handle ordinary work such as filing a task, scheduling disposable checks and cleaning up your own fixtures within existing limits. Explain any material downside. Incidents are exempt.";
@@ -42,14 +48,13 @@ type Filing = Partial<OperatorNeed> & {
 const FILE_TASK =
   /^(?:file|create|open|track|log)(?: and link)? (?:[\w-]+ ){0,6}(?:tasks?|tickets?)(?: only)?$/i;
 const KEEP_NOTE =
-  /^(?:keep|leave|retain) (?:only )?(?:the )?(?:research |existing )?(?:notes?|research|write-up)(?: only| as is)?$/i;
+  /^(?:keep|leave|retain) (?:(?:only|just) )?(?:the )?(?:research |existing )?(?:notes?|research|write-up)(?: only| as is)?$/i;
 const WAIT =
   /^(?:no|not now|do nothing|wait|hold off|cancel|decline|leave it|skip it|defer|wait until later)$/i;
 const RUN_CHECK =
   /^(?:start|run|try|repeat|rerun|launch) (?:the |a |one )?(?:disposable|throwaway|scratch|temporary) (?:[\w-]+ ){0,3}(?:checks?|tests?|trials?|probes?|experiments?|benchmarks?)(?: now)?$/i;
 const OWN_FIXTURE =
   /\b(?:remove|clean up|delete) (?:my (?:disposable|temporary|throwaway) (?:test )?fixture|the (?:disposable|temporary|throwaway) (?:test )?fixture I (?:created|made))\b/gi;
-const RUN_FROM_QUESTION = /^(?:may i|should i|can i|shall i) (.+?)(?: or wait)?\??$/i;
 // Only a complete statement about a brief slowdown is routine. Even a
 // second clause about missing a deadline makes the cost worth considering.
 const CONTENTION =
@@ -60,6 +65,28 @@ const USER_LIMIT =
   /\b(?:quota reset|limits?|one[- ]use|on hold|paused|prohibited|forbidden|refused|denied|protection exception)\b/i;
 const TARGET_AT_RISK =
   /\b(?:uncertain|unknown|unsure|ownership|another owner|someone else's|shared (?:data|fixture)|irreversible|cannot be undone|permanent)\b/i;
+
+// The entire question must describe the routine operation. Additional
+// consequences can appear outside the optional downside field.
+function ordinaryAction(label: string): "file" | "check" | "cleanup" | undefined {
+  if (/\b(?:and|or|instead|plus|also)\b/i.test(label.replace(/^file and link /i, "file "))) return;
+  if (FILE_TASK.test(label)) return "file";
+  if (RUN_CHECK.test(label)) return "check";
+  if (label.replace(/ for this (?:check|test|run)$/i, "").replace(OWN_FIXTURE, "") === "") {
+    return "cleanup";
+  }
+}
+
+function routineQuestion(question: string | undefined) {
+  const [action, alternative, ...extra] = (question ?? "")
+    .trim()
+    .replace(/^(?:may i|should i|can i|shall i|do you want me to) /i, "")
+    .replace(/\?$/, "")
+    .split(/,? or /i);
+  if (!action || extra.length) return;
+  if (alternative !== undefined && !WAIT.test(alternative) && !KEEP_NOTE.test(alternative)) return;
+  return ordinaryAction(action);
+}
 
 function ordinaryOperation(params: Filing, need: OperatorNeed): boolean {
   const options = params.options ?? [];
@@ -80,16 +107,19 @@ function ordinaryOperation(params: Filing, need: OperatorNeed): boolean {
     !/^i can recreate it\.?$/i.test(downside)
   )
     return false;
+  const questionAction = routineQuestion(params.question);
+  if (!questionAction) return false;
   const proposed = /^(?:yes|approve|run it|go ahead|do it)$/i.test(action)
-    ? RUN_FROM_QUESTION.exec(params.question?.trim() ?? "")?.[1]
-    : action;
+    ? questionAction
+    : ordinaryAction(action);
+  if (proposed !== questionAction || (!wait && proposed !== "file")) return false;
+  // Even a short explanation on one option may carry a consequence of its own.
   if (
-    !proposed ||
-    /\b(?:and|or|instead|plus|also)\b/i.test(proposed.replace(/^file and link /i, "file "))
+    options.some(
+      ({ description, label }) => description?.trim() && description.trim() !== label.trim()
+    )
   )
     return false;
-  const cleanup = proposed.replace(OWN_FIXTURE, "") === "";
-  if (!FILE_TASK.test(proposed) && !(wait && (RUN_CHECK.test(proposed) || cleanup))) return false;
 
   // Never take general deletion, account, payment or other authority from a
   // routine label. Omit only the exact owned fixture when checking for harm.
@@ -101,8 +131,10 @@ function ordinaryOperation(params: Filing, need: OperatorNeed): boolean {
     downside,
     ...options.flatMap(({ label, description }) => [label, description]),
   ].join("\n");
-  const remainder = cleanup ? all.replace(OWN_FIXTURE, "") : all;
+  const remainder = proposed === "cleanup" ? all.replace(OWN_FIXTURE, "") : all;
+  const reasons = [params.title, need.whyOperator, need.whyNow].join("\n");
   return (
+    !ASK_POSSIBLE_HARM.test(reasons) &&
     !USER_LIMIT.test(remainder) &&
     !TARGET_AT_RISK.test(remainder) &&
     reservedSubjects(remainder).length === 0
@@ -148,7 +180,9 @@ export async function checkOpenDecision(
   need: OperatorNeed | undefined
 ): Promise<void> {
   if (!need || params.kind !== "direction.decide" || params.blocking || params.waiterId) return;
-  if (!params.callerActorId || !params.parentTaskId) return;
+  // Only the server-provided conversation identifies a single requester.
+  // A process, instance or fallback hash can stand for several conversations.
+  if (!conversationIdFromAgentId(params.callerActorId) || !params.parentTaskId) return;
   const current = await repo.findOpenByTaskIds([params.parentTaskId]);
   const existing = current.find((ask) => {
     if (ask.routingTarget !== "operator" || ask.severity === "incident") return false;
