@@ -429,7 +429,30 @@ export interface PaceSeries {
   readonly points: readonly (readonly [at: number, percent: number])[];
 }
 
+/** What a confirmed temporary offer does to one level's forecast, and until when. */
+export interface ForecastOffer {
+  readonly level: LevelId;
+  /** From here on, use costs its ordinary price again. */
+  readonly endsAt: number;
+  /**
+   * `measured-pace`: the offer holds for the whole forecast, so the pace needs no change.
+   * `proven-discount`: the pace rises by the proven factor when the offer ends.
+   * `conditional-range`: the effect is not proven, so every time and every unused amount is the
+   * range over `factorBounds`; no factor is chosen.
+   * `unknown`: offers overlap, and the level has no forecast.
+   */
+  readonly basis: "measured-pace" | "proven-discount" | "conditional-range" | "unknown";
+  /** The factor proven for all use this level counts. */
+  readonly factor: Known<number>;
+  readonly factorBounds: { readonly least: number; readonly most: number };
+  /** Codes for what the offer's terms leave open, such as `factor-unproven`. */
+  readonly uncertain: readonly string[];
+  readonly changesForecast: boolean;
+}
+
 export interface PaceRead {
+  /** Absent when no confirmed offer applies to a measured subscription allowance. */
+  readonly forecastOffers?: readonly ForecastOffer[];
   readonly kind: "pace";
   /** The one "put together at" time. */
   readonly assembledAt: number;

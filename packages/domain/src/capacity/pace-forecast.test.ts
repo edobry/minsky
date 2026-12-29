@@ -23,6 +23,7 @@ import {
   planLine,
 } from "./pace-plan";
 import { known, unknown, type PaceMeasure, type When } from "./pace-read-types";
+import type { MeterOffer } from "./promotions";
 
 const NOW = Date.parse("2026-03-10T12:00:00Z");
 const hours = (n: number): number => NOW + n * HOUR_MS;
@@ -89,6 +90,103 @@ describe("paceRange", () => {
     const missing: PaceMeasure = { known: false, reason: "readings-too-old", windowMs: HOUR_MS };
     expect(paceRange([measured(3), missing, measured(5)])).toEqual({ value: { slow: 3, fast: 5 } });
     expect(paceRange([missing])).toEqual({ reason: "readings-too-old" });
+  });
+});
+
+describe("paceRange with an offer the meter includes", () => {
+  const discount = { startsAt: hours(-48), endsAt: hours(4), factor: 2 };
+  const base = { endsAt: discount.endsAt, mostFactor: 2, changesForecast: true };
+  const proven: MeterOffer = { ...base, proven: discount, hypothetical: [], uncertain: [] };
+  const unproven: MeterOffer = {
+    ...base,
+    proven: null,
+    hypothetical: [discount],
+    uncertain: ["factor-unproven"],
+  };
+  const stopAt95 = (offers: readonly MeterOffer[], renewsInHours = 72) =>
+    reach(NOW, level(85, renewsInHours).value, 95, paceRange([measured(1)], offers));
+
+  test("a proven factor gives one time and an unproven one the range that holds it", () => {
+    expect(stopAt95([proven])).toMatchObject({ earliest: hours(7), latest: hours(7) });
+    expect(stopAt95([unproven])).toEqual({
+      state: "at",
+      earliest: hours(7),
+      latest: hours(10),
+      open: false,
+    });
+    // Reached before the renewal only if use costs more after the offer.
+    expect(stopAt95([unproven], 8)).toMatchObject({ earliest: hours(7), open: true });
+  });
+
+  test("a factor between the bounds stays inside the range, also across the offer's start", () => {
+    const startsAt = NOW - HOUR_MS / 2;
+    const under = (factor: number) => ({ ...discount, startsAt, factor });
+    const range = stopAt95([{ ...unproven, hypothetical: [under(2)] }]);
+    if (range.state !== "at") throw new Error("expected a time");
+    for (const factor of [1.1, 1.25, 1.5, 1.9]) {
+      const one = stopAt95([{ ...proven, proven: under(factor) }]);
+      if (one.state !== "at") throw new Error("expected a time");
+      expect(one.earliest).toBeGreaterThanOrEqual(range.earliest);
+      expect(one.latest).toBeLessThanOrEqual(range.latest);
+    }
+  });
+
+  test("an offer that outlasts the forecast leaves the pace; two that end in it give no pace", () => {
+    const lasting = { ...unproven, changesForecast: false };
+    expect(paceRange([measured(1)], [lasting])).toEqual(pace(1));
+    expect(paceRange([measured(1)], [proven, unproven])).toEqual({ reason: "offers-overlap" });
+  });
+
+  test("whether a level fills is known when every case agrees, and unknown when they differ", () => {
+    const offered = paceRange([measured(1)], [unproven]);
+    // From 85 the level fills after 9.5 hours at the greatest factor and after 15 at none.
+    const fills = (renewsInHours: number) =>
+      allowanceForecast("shared-week", NOW, level(85, renewsInHours), offered).fillsBeforeRenewal;
+    expect(fills(9)).toEqual(known("no"));
+    expect(fills(12)).toEqual(unknown("offer-effect-unproven"));
+    expect(fills(16)).toEqual(known("yes"));
+  });
+
+  test("an uncertain factor cannot choose between two different reset triggers", () => {
+    const { moment } = measuredWithReset({
+      now: NOW,
+      shared: level(87),
+      fable: level(85),
+      sharedPace: pace(1),
+      fablePace: paceRange([measured(1)], [unproven]),
+      lines: { todayLimit: unknown("no-plan"), stopLine: known(95) },
+      reset: { value: { clears: "fable", expiresAt: hours(240), share: 0.5 } },
+      due: { state: "later" },
+    });
+    // Either Fable at seven hours or the shared allowance at eight.
+    expect(moment.when).toEqual({
+      state: "at",
+      earliest: hours(7),
+      latest: hours(8),
+      open: false,
+    });
+    expect(moment.rule).toEqual(unknown("offer-effect-unproven"));
+  });
+
+  test("the reset is timed over the same range", () => {
+    const offered = paceRange([measured(1)], [unproven]);
+    const { moment } = measuredWithReset({
+      now: NOW,
+      shared: level(40),
+      fable: level(85),
+      sharedPace: offered,
+      fablePace: offered,
+      lines: { todayLimit: unknown("no-plan"), stopLine: known(90) },
+      reset: { value: { clears: "fable", expiresAt: hours(240), share: 0.5 } },
+      due: { state: "later" },
+    });
+    // Fable has 10 points to the rule level.
+    expect(moment.when).toEqual({
+      state: "at",
+      earliest: hours(7),
+      latest: hours(10),
+      open: false,
+    });
   });
 });
 

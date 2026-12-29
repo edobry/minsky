@@ -10,6 +10,7 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   accountBindingFor,
+  claudeMeterOffers,
   evaluatePromotions,
   foldPromotions,
   isolationWindows,
@@ -459,6 +460,77 @@ describe("uplift exclusion", () => {
     ]);
     const view = evaluatePromotions(foldPromotions(events), { now: NOW, nextRenewalAt: null });
     expect(view.boosts.map((b) => b.usableFactor)).toEqual([2, 2]);
+  });
+});
+
+describe("claudeMeterOffers", () => {
+  const HOUR = 3_600_000;
+  const SHARED = "all";
+  const FABLE = "model:fable";
+  const span = { now: NOW, from: NOW - HOUR, renewsAt: BOOST_END + HOUR };
+  const covering = {
+    models: ["all"],
+    surfaces: ["cli", "desktop-app", "web-app", "mobile-app"],
+    meterBasis: "includes-boost",
+  };
+  const offers = (
+    terms: Record<string, unknown> = {},
+    { scope = SHARED, over = {}, given = span, shown = true } = {}
+  ) => {
+    const record = { ...proven("p", { ...covering, ...terms }), ...over };
+    const steps = [{ now: NOW, raw: { action: "record", record } as unknown }];
+    const events = replay(shown ? [...steps, confirm("p", NOW)] : steps);
+    return claudeMeterOffers(foldPromotions(events), scope, given);
+  };
+
+  test("terms that cover all subscription use prove the factor for both weekly levels", () => {
+    for (const scope of [SHARED, FABLE]) {
+      expect(offers({}, { scope })).toMatchObject([
+        { proven: { endsAt: BOOST_END, factor: 2 }, uncertain: [], changesForecast: true },
+      ]);
+    }
+    expect(offers({ models: ["fable"] }, { scope: FABLE })[0]?.proven).not.toBeNull();
+  });
+
+  test("every term left open is named, and none of them leaves a proven factor", () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ provenFactor: null }, "factor-unproven"],
+      [{ pools: null }, "pools-unknown"],
+      [{ pools: [FABLE] }, "pools-unproven"],
+      [{ models: null }, "models-unknown"],
+      [{ models: ["fable"] }, "models-unproven"],
+      [{ surfaces: null }, "surfaces-unknown"],
+      [{ surfaces: ["cli"] }, "surfaces-unproven"],
+      [{ peakExceptions: "unknown" }, "peak-exceptions-unknown"],
+      [{ meterBasis: "unknown" }, "meter-basis-unknown"],
+    ];
+    for (const [terms, code] of cases) {
+      expect(offers(terms)).toMatchObject([{ proven: null, mostFactor: 2, uncertain: [code] }]);
+    }
+  });
+
+  test("an offer that is not on the account, in the meter or on the level is left out", () => {
+    expect(offers({}, { shown: false })).toEqual([]);
+    expect(offers({ meterBasis: "pre-boost" })).toEqual([]);
+    expect(offers({ models: ["opus"] }, { scope: FABLE })).toEqual([]);
+    expect(offers({ pools: ["model:opus"] }, { scope: FABLE })).toEqual([]);
+    expect(offers({}, { over: { provider: "openai" } })).toEqual([]);
+  });
+
+  test("the end is excluded: a measurement that begins there takes no offer", () => {
+    const now = BOOST_END + HOUR;
+    const after = (from: number) => offers({}, { given: { now, from, renewsAt: now + WEEK } });
+    expect(after(BOOST_END - 1)).toHaveLength(1);
+    expect(after(BOOST_END)).toEqual([]);
+  });
+
+  test("an unknown start matters only to a measurement from before the offer was seen", () => {
+    const over = { start: { exact: null, notBefore: null, notAfter: null } };
+    expect(offers({}, { over })).toMatchObject([
+      { uncertain: ["start-unknown"], hypothetical: [{ startsAt: NOW }, { startsAt: -Infinity }] },
+    ]);
+    const given = { ...span, now: NOW + 2 * HOUR, from: NOW + HOUR };
+    expect(offers({}, { over, given })).toMatchObject([{ uncertain: [], proven: { factor: 2 } }]);
   });
 });
 

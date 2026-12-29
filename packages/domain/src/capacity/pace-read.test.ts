@@ -11,6 +11,7 @@ import {
   unknown,
   type LevelBlock,
   type PaceEvent,
+  type PaceReadResult,
   type ResetMoment,
 } from "./pace-read-types";
 import { LAST_READING_MAX_AGE_MS } from "./planning-balance";
@@ -169,6 +170,268 @@ const resetConfirmed = (confirmedAt: number, endsAt = hours(720)): PromotionEven
 
 /** A confirmed Fable reset with one use left. */
 const fableReset = resetConfirmed(hours(-20));
+
+describe("measured Claude subscription use across a promotion", () => {
+  const start = Date.parse("2026-12-21T19:00:00Z");
+  const end = Date.parse("2027-01-04T00:00:00Z");
+  const beforeExpiry = end - 4 * HOUR_MS;
+  const terms = {
+    kind: "usage-boost",
+    maxFactor: 2,
+    provenFactor: 2,
+    pools: [SHARED],
+    models: ["all"],
+    surfaces: ["cli", "desktop-app", "web-app", "mobile-app"],
+    peakExceptions: "none",
+    meterBasis: "includes-boost",
+  };
+  const offer = (over = {}, source = "public-announcement"): PromotionEvent[] =>
+    [
+      {
+        action: "record",
+        record: {
+          id: "winter",
+          provider: "anthropic",
+          plan: "ultra",
+          source,
+          observedAt: start,
+          timezone: "UTC",
+          start: { exact: start, notBefore: null, notAfter: null },
+          endsAt: end,
+          terms: { ...terms, ...over },
+        },
+      },
+      { action: "confirm", id: "winter", confirmedAt: start, availability: "shown" },
+    ].map((raw, i) => ({
+      seq: i + 1,
+      appliedAt: start,
+      change: promotionChangeSchema.parse(raw),
+    }));
+
+  function forecast(
+    now: number,
+    levels = [84, 84.5, 85],
+    promotionEvents = offer(),
+    renewsAt = now + DAY_HOURS * HOUR_MS,
+    fableLevels: readonly number[] = []
+  ) {
+    const chosenAt = now - HOUR_MS;
+    const halfHourly = (scope: string, percents: readonly number[]) =>
+      percents.map((used, i) => reading(scope, used, chosenAt + (i * HOUR_MS) / 2, renewsAt));
+    const weekly = [...halfHourly(SHARED, levels), ...halfHourly(FABLE, fableLevels)];
+    return read({
+      now,
+      weekly,
+      recent: weekly,
+      plans: [
+        stored(1, chosenAt, {
+          chosenAt,
+          course: [],
+          stopLinePercent: 95,
+          reservePoints: 5,
+        }),
+      ],
+      promotionEvents,
+    });
+  }
+
+  /** Seen on the account, in a meter that includes it, with no factor, model or surface stated. */
+  const unproven = offer({ provenFactor: null, models: null, surfaces: null }, "operator-observed");
+  const EFFECT_UNPROVEN = "offer-effect-unproven";
+  const from = (n: number): number => beforeExpiry + n * HOUR_MS;
+
+  test("a holiday week with only a reserve has room without a worker list or hourly target", () => {
+    const chosenAt = beforeExpiry - HOUR_MS;
+    const decision = {
+      name: "Keep the last five points",
+      why: "Share this week",
+      setBy: "the principal",
+      chosenAt,
+      strategy: "other",
+      reservePoints: 5,
+      stopLinePercent: 95,
+      validUntil: beforeExpiry + DAY_HOURS * HOUR_MS,
+    };
+    const current = (used: number, over = {}, at = beforeExpiry) => {
+      const weekly = [reading(SHARED, used, at, decision.validUntil)];
+      return read({
+        now: beforeExpiry,
+        weekly,
+        recent: weekly,
+        plans: [
+          { seq: 1, recordedAt: chosenAt, plan: pacePlanSchema.parse({ ...decision, ...over }) },
+        ],
+        promotionEvents: unproven,
+      });
+    };
+    const fresh = current(0);
+    expect(fresh.roster).toEqual({ state: "none", reason: "not-in-plan" });
+    expect(fresh.plan).toMatchObject({
+      state: "active",
+      reservePoints: known(5),
+      stopLinePercent: known(95),
+      pacePerHourNow: { known: false },
+    });
+    expect(fresh.verdict).toEqual({ value: "no-pace-target", usedPercent: 0 });
+    expect(current(94).verdict).toEqual({ value: "no-pace-target", usedPercent: 94 });
+    expect(current(95).verdict).toMatchObject({ value: "stopped-for-today", line: "stop-line" });
+    expect(current(0, { stopLinePercent: 99 }).verdict.value).toBe("unknown");
+    expect(current(0, { dailySharePoints: 1 }).verdict.value).toBe("unknown");
+    expect(current(0, { startsAt: beforeExpiry + 1 }).verdict.value).toBe("unknown");
+    expect(current(0, {}, beforeExpiry - 3 * HOUR_MS).verdict.value).toBe("unknown");
+  });
+
+  test("an API-only offer cannot affect the personal plan or its measured stop", () => {
+    const api: PaceReadResult = forecast(beforeExpiry, undefined, offer({ surfaces: ["api"] }));
+    if (api.kind !== "pace") throw new Error("Missing private pace read");
+    const ordinary = forecast(beforeExpiry, undefined, []);
+    expect(api.forecastOffers).toBeUndefined();
+    expect(api.forecast).toEqual(ordinary.forecast);
+    expect(api.behindPlan).toEqual(ordinary.behindPlan);
+    expect(api.endsFirst).toEqual(ordinary.endsFirst);
+  });
+
+  test("a changed or withdrawn offer cannot reuse its earlier confirmation", () => {
+    const ordinary = forecast(beforeExpiry, undefined, []);
+    const changed = offer({ provenFactor: null })[0];
+    if (!changed) throw new Error("Missing revision");
+    for (const change of [
+      changed.change,
+      promotionChangeSchema.parse({ action: "withdraw", id: "winter" }),
+      promotionChangeSchema.parse({ action: "unconfirm", id: "winter" }),
+    ]) {
+      const events = [...offer(), { seq: 3, appliedAt: beforeExpiry, change }];
+      const revised = forecast(beforeExpiry, undefined, events);
+      expect(revised.forecastOffers).toBeUndefined();
+      expect(revised.forecast).toEqual(ordinary.forecast);
+    }
+  });
+
+  test("an unproven factor gives the range from no change to its maximum, and says why", () => {
+    const result = forecast(beforeExpiry, undefined, unproven);
+    // Ten points: 10 hours if nothing changes at the end, 4 + 3 hours if use then doubles.
+    expect(result.forecast.measured.withoutReset.newWorkStops).toEqual({
+      state: "at",
+      earliest: from(7),
+      latest: from(10),
+      open: false,
+    });
+    expect(result.forecastOffers).toEqual([
+      {
+        level: SHARED_WEEK,
+        endsAt: end,
+        basis: "conditional-range",
+        factor: unknown(EFFECT_UNPROVEN),
+        factorBounds: { least: 1, most: 2 },
+        uncertain: ["factor-unproven", "models-unknown", "surfaces-unknown"],
+        changesForecast: true,
+      },
+    ]);
+    // The meter and the plan's stop stay as they were read.
+    expect(result.forecast.inputs).toMatchObject({
+      usedPercent: known(85),
+      stopLinePercent: known(95),
+      paces: [{ perHour: 1 }, { perHour: 1 }],
+    });
+  });
+
+  test("a line reached before the offer ends has one time, whatever the factor", () => {
+    const result = forecast(beforeExpiry, [92, 92.5, 93], unproven);
+    expect(result.forecast.measured.withoutReset.newWorkStops).toEqual({
+      state: "at",
+      earliest: from(2),
+      latest: from(2),
+      open: false,
+    });
+  });
+
+  test("a week that renews before the offer ends is forecast as without one", () => {
+    const renewsAt = from(3);
+    const covered = forecast(beforeExpiry, undefined, unproven, renewsAt);
+    const ordinary = forecast(beforeExpiry, undefined, [], renewsAt);
+    expect(covered.forecast).toEqual(ordinary.forecast);
+    expect(covered.behindPlan).toEqual(known({ leastPoints: 12, mostPoints: 12 }));
+    expect(covered.forecastOffers).toMatchObject([
+      { endsAt: end, basis: "measured-pace", changesForecast: false },
+    ]);
+    expect(ordinary).not.toHaveProperty("forecastOffers");
+  });
+
+  test("the unused allowance counts the hours after the offer at their own cost", () => {
+    const renewsAt = from(6);
+    // Four hours at 1 and two at 2 use 8 of the 15 points left; at an unchanged pace, 6.
+    expect(forecast(beforeExpiry, undefined, offer(), renewsAt).behindPlan).toEqual(
+      known({ leastPoints: 7, mostPoints: 7 })
+    );
+    expect(forecast(beforeExpiry, undefined, unproven, renewsAt).behindPlan).toEqual(
+      known({ leastPoints: 7, mostPoints: 9 })
+    );
+  });
+
+  test("whether the week fills is unknown when it depends on the factor", () => {
+    const result = forecast(beforeExpiry, undefined, unproven, from(12));
+    expect(result.forecast.allowances[0]).toMatchObject({
+      fillsBeforeRenewal: unknown(EFFECT_UNPROVEN),
+      fillsAt: { state: "at", earliest: from(9.5), latest: from(12), open: true },
+    });
+  });
+
+  test("Fable's week follows the same terms, and the first level to end may stay unknown", () => {
+    const fable = [85, 85.5, 86];
+    const proven = forecast(beforeExpiry, undefined, offer(), undefined, fable);
+    expect(levelOf(proven, FABLE_WEEK)).toMatchObject({
+      emptyAt: { state: "at", earliest: from(9), latest: from(9) },
+    });
+    expect(proven.forecastOffers).toMatchObject([
+      { level: SHARED_WEEK, basis: "proven-discount", factor: known(2) },
+      { level: FABLE_WEEK, basis: "proven-discount", factor: known(2) },
+    ]);
+    expect(proven.endsFirst).toEqual(known(FABLE_WEEK));
+    const open = forecast(beforeExpiry, undefined, unproven, undefined, fable);
+    expect(levelOf(open, FABLE_WEEK)).toMatchObject({
+      emptyAt: { state: "at", earliest: from(9), latest: from(14) },
+    });
+    // The shared week ends first if only its use doubles, which these terms do not rule out.
+    expect(open.endsFirst).toEqual(unknown(EFFECT_UNPROVEN));
+    // No five-hour reading: that window stays unknown and takes no offer.
+    expect(levelOf(open, "five-hour")).toMatchObject({ state: "unknown", reason: "no-readings" });
+  });
+
+  test("four hours at one point per hour, then three at two, reach the 95% stop", () => {
+    const result = forecast(beforeExpiry);
+    const stop = beforeExpiry + 7 * HOUR_MS;
+    expect(result.forecast.measured.withoutReset.newWorkStops).toEqual({
+      state: "at",
+      earliest: stop,
+      latest: stop,
+      open: false,
+    });
+    expect(result.forecast.inputs).toMatchObject({
+      usedPercent: known(85),
+      stopLinePercent: known(95),
+      paces: [{ perHour: 1 }, { perHour: 1 }],
+    });
+    expect(result.reset.state).toBe("none");
+  });
+
+  test("a measurement spanning the start keeps the discounted pace until expiry", () => {
+    const now = start + HOUR_MS / 2;
+    const result = forecast(now, [83.5, 84.5, 85]);
+    expect(result.forecast.measured.withoutReset.newWorkStops).toMatchObject({
+      state: "at",
+      earliest: now + 10 * HOUR_MS,
+    });
+  });
+
+  test("a measurement spanning expiry projects only the ordinary rate afterward", () => {
+    const now = end + HOUR_MS / 2;
+    const result = forecast(now, [83.5, 84, 85]);
+    expect(result.forecast.measured.withoutReset.newWorkStops).toMatchObject({
+      state: "at",
+      earliest: now + 5 * HOUR_MS,
+    });
+  });
+});
 
 describe("buildPaceRead with a plan and readings", () => {
   const payload = read();
