@@ -10,7 +10,7 @@ import {
   type ScanFinding,
   shortIdsNeedingResolution,
 } from "./bare-entity-ref-scan";
-import { linkifyLine, type ShortIdMap } from "./entity-linkify";
+import { isClaudeAppChat, linkifyLine, type ShortIdMap } from "./entity-linkify";
 
 const kinds = (r: ReturnType<typeof scanMessage>) => r.flagged.map((f) => f.kind);
 const refs = (r: ReturnType<typeof scanMessage>) => r.flagged.map((f) => f.ref);
@@ -550,10 +550,18 @@ describe("web entity links (mt#5919)", () => {
     ).toEqual([]);
   });
 
-  // mt#6920: Antigravity chats use the same refused-form check.
+  // mt#6920: Antigravity chats use the same refused-form check, driven from ANTIGRAVITY_* env detection.
   it("in an Antigravity chat a minsky:// link is the refused form", () => {
     const result = scanMessage(`Waiting on [ask#15026](minsky://ask/${UUID}).`, {
-      claudeApp: true,
+      claudeApp: isClaudeAppChat({ ANTIGRAVITY_AGENT: "1" }),
+      linkBases: BASES,
+    });
+    expect(result.flagged.map((f) => f.kind)).toEqual(["refused-link"]);
+  });
+
+  it("in an Antigravity chat with a set empty ANTIGRAVITY_* env a minsky:// link is refused", () => {
+    const result = scanMessage(`Waiting on [ask#15026](minsky://ask/${UUID}).`, {
+      claudeApp: isClaudeAppChat({ ANTIGRAVITY_AGENT: "" }),
       linkBases: BASES,
     });
     expect(result.flagged.map((f) => f.kind)).toEqual(["refused-link"]);
@@ -562,7 +570,7 @@ describe("web entity links (mt#5919)", () => {
   it("in an Antigravity chat a returned https entity link counts as linked", () => {
     expect(
       scanMessage(`Waiting on [ask#15026](${ORIGIN}/ask/${UUID}).`, {
-        claudeApp: true,
+        claudeApp: isClaudeAppChat({ ANTIGRAVITY_AGENT: "1" }),
         linkBases: BASES,
       }).flagged
     ).toEqual([]);
