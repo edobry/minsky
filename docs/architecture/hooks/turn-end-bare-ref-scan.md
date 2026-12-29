@@ -20,19 +20,19 @@ floor looks like. This guard is that floor's advisory enforcement, calibration-f
 Posture is per finding class, not per guard. The two bare classes are split so the flagged set
 tracks the COMPLEMENT of what the display linkifier repairs:
 
-| Class                                             | Posture     |
-| ------------------------------------------------- | ----------- |
-| `bare-short-id` — bare `ask#N` / `mem#N` / `ws#N` | LIVE        |
-| `malformed-target`                                | LIVE        |
-| `raw-uuid-label`                                  | LIVE        |
-| `refused-link` — `minsky://` in a Claude app chat | LIVE        |
-| `bare-ref` — bare `mt#N` / `PR #N`                | RECORD-ONLY |
-| `author-linked-short-id`                          | RECORD-ONLY |
+| Class                                                                                       | Posture     |
+| ------------------------------------------------------------------------------------------- | ----------- |
+| `bare-short-id` — bare `ask#N` / `mem#N` / `ws#N`                                           | LIVE        |
+| `malformed-target`                                                                          | LIVE        |
+| `raw-uuid-label`                                                                            | LIVE        |
+| `refused-link` — `minsky://` in a Claude app, Grok Build Agents Window, or Antigravity chat | LIVE        |
+| `bare-ref` — bare `mt#N` / `PR #N`                                                          | RECORD-ONLY |
+| `author-linked-short-id`                                                                    | RECORD-ONLY |
 
 `bare-ref` is record-only because the display linkifier repairs those refs
 at display time; 13 of 13 injected warnings for the class were measured false.
 `author-linked-short-id` is record-only for a different reason — see below. `refused-link` exists
-because the Claude app opens nothing for a `minsky://` link, so there it does not count as a link.
+because Claude app, Grok Build Agents Window, and Antigravity chats do not open `minsky://` links, so there it does not count as a link.
 
 Both halves of that posture are operator decisions, not maintainer ones: the operator enabled the
 short-id class, and retired the task/PR warnings while keeping the two malformed classes live.
@@ -154,7 +154,7 @@ records but stays silent, and the last advisory before that silence says so.
 
 **Covers:** a closing message carrying a bare short id the display map cannot resolve; a
 `minsky://` target that is malformed; a raw UUID used as the human-readable label; any `minsky://`
-link in a Claude app chat.
+link in a Claude app, Grok Build Agents Window, or Antigravity chat.
 
 **Does NOT cover:** a link that is present, well-formed, and points at the WRONG entity — nothing
 downstream repairs that either, and no matcher can decide it. Whether the floor was met across the

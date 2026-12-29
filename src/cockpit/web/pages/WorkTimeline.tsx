@@ -34,11 +34,12 @@ import {
 export const serviceNames: Record<WorkRoute, string> = {
   claude: "Claude",
   codex: "Codex",
+  grok: "Grok Build",
   gemini: "Antigravity · Gemini",
   other: "Antigravity · Other models",
 };
 const muted = "text-xs text-muted-foreground";
-const order: WorkRoute[] = ["claude", "codex", "gemini", "other"];
+const order: WorkRoute[] = ["claude", "codex", "gemini", "other", "grok"];
 const EMPTY = "Out of quota";
 
 export type Comparison = {
