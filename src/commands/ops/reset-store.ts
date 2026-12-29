@@ -18,6 +18,7 @@ import { join } from "node:path";
 
 export const RESET_CACHE_LIMIT = 64 * 1024;
 const MARKERS = {
+  observations: "codex-observations.json",
   reports: "codex-reset-reports.json",
   receipt: "codex-reset-receipt.json",
   review: "codex-reset-review.json",
@@ -25,7 +26,7 @@ const MARKERS = {
   pace: "codex-reset-pace.json",
   applied: "codex-reset-applied.json",
 } as const;
-type Purpose = keyof typeof MARKERS;
+type Purpose = keyof typeof MARKERS | { page: number };
 const PRIVATE_MODE = 0o600;
 const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const CREATE_FLAGS =
@@ -50,7 +51,7 @@ export interface ResetCacheIo {
   nonce(): string;
 }
 
-function localCache(): ResetCacheIo {
+export function localCache(): ResetCacheIo {
   return {
     dir: join(homedir(), ".local/state/minsky/conductor"),
     uid: process.getuid?.(),
@@ -78,6 +79,11 @@ function cachePath(io: ResetCacheIo, purpose: Purpose): string {
     io.realpath(io.dir) !== io.dir
   ) {
     throw new Error("Unsafe cache directory");
+  }
+  if (typeof purpose === "object") {
+    const { page } = purpose;
+    if (!Number.isSafeInteger(page) || page < 0) throw new Error("Invalid observation page");
+    return join(io.dir, `codex-observations-${page}.json`);
   }
   if (!Object.hasOwn(MARKERS, purpose)) throw new Error("Unknown marker");
   return join(io.dir, MARKERS[purpose]);
