@@ -196,8 +196,7 @@ function isOverrideActive(env: NodeJS.ProcessEnv = process.env): boolean {
 
 const SUBAGENT_DENIAL_MESSAGE =
   "Subagents cannot bypass-merge PRs via `gh api PUT /merge`. " +
-  "Merge handling is the main agent's responsibility per the `task-lifecycle-verification` rule " +
-  "(`rules_get task-lifecycle-verification`, or .minsky/rules/task-lifecycle-verification.mdc). " +
+  "Merge handling is the main agent's responsibility. " +
   "Report the PR URL + bot status to the parent and exit.";
 
 const MAIN_AGENT_DENIAL_MESSAGE =

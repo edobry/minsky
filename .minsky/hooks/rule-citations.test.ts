@@ -8,12 +8,22 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  buildConsumeBeforeMintReminder,
+  buildReminder,
+} from "./constructed-identifier-batch-detector";
+import { buildReadyChainWalkReminder } from "./drive-ready-to-implementation";
+import { renderWorstCase } from "./truncated-outcome-read-detector";
 
 const HOOKS_DIR = import.meta.dir;
 const RULES_DIR = join(HOOKS_DIR, "..", "rules");
 
-/** `CLAUDE.md §…`; the nested `src/cockpit/CLAUDE.md` keeps its sections. */
-const SECTION_CITATION = /(?<!src\/cockpit\/)CLAUDE\.md[ `"]{0,3}(?:§|##)/;
+/**
+ * `CLAUDE.md §…`, `CLAUDE.md ## …` or a quoted or backticked heading after the
+ * file name. The nested `src/cockpit/CLAUDE.md` keeps its sections.
+ */
+const SECTION_CITATION =
+  /(?<!src\/cockpit\/)CLAUDE\.md(?:`?\s*(?:§|##)|`?\s+["`]\s*(?:§|##|[A-Z]))/g;
 
 /** The forms in which a hook source names a rule. */
 const RULE_CITATIONS = [
@@ -25,22 +35,45 @@ const RULE_CITATIONS = [
   /\b([a-z0-9][a-z0-9-]*)\.mdc(?=`? §)/g,
 ];
 
-/** Source files whose citations were reworded, with the rules each one must name. */
-const EXPECTED: Record<string, string[]> = {
-  "block-subagent-bypass-merge.ts": ["hook-files", "task-lifecycle-verification"],
-  "bridge-memory-retirement.ts": ["work-completion"],
-  "build-claim-injection-detector.ts": ["hook-files"],
-  "canary-dispositions.ts": ["code-style"],
-  "constructed-identifier-batch-detector.ts": ["sequence-dependent-tool-calls"],
-  "consumer-account-evidence.ts": ["hook-files"],
-  "drive-ready-to-implementation.ts": ["key-workflows"],
-  "duplicate-check-candidate-read.ts": ["hook-observers"],
-  "inject-ask-responses.ts": ["hook-files"],
-  "memory-search.ts": ["work-completion"],
-  "operator-deferral-detector.ts": ["hook-files"],
-  "require-deploy-verification-before-merge.ts": ["terminal-command-best-practices"],
-  "stamp-ask-conversation.ts": ["hook-files"],
-  "truncated-outcome-read-detector.ts": ["sequence-dependent-tool-calls"],
+const SEQUENCE_RULE = "sequence-dependent-tool-calls";
+
+/** Emitted messages, rendered, so that a comment cannot stand in for the message. */
+const EMITTED: Array<{ message: string; render: () => string; rule: string }> = [
+  {
+    message: "truncated outcome read",
+    render: renderWorstCase,
+    rule: SEQUENCE_RULE,
+  },
+  {
+    message: "batched mint and consume",
+    render: () => buildReminder([]),
+    rule: SEQUENCE_RULE,
+  },
+  {
+    message: "consume before mint",
+    render: () => buildConsumeBeforeMintReminder([]),
+    rule: SEQUENCE_RULE,
+  },
+  {
+    message: "ready chain walk",
+    render: () => buildReadyChainWalkReminder("mt#1"),
+    rule: "key-workflows",
+  },
+];
+
+/** Sources whose comments were reworded, with the rule each one must name. */
+const COMMENTS: Record<string, string> = {
+  "block-subagent-bypass-merge.ts": "hook-files",
+  "bridge-memory-retirement.ts": "work-completion",
+  "build-claim-injection-detector.ts": "hook-observers",
+  "canary-dispositions.ts": "code-style",
+  "consumer-account-evidence.ts": "hook-files",
+  "duplicate-check-candidate-read.ts": "hook-observers",
+  "inject-ask-responses.ts": "hook-files",
+  "memory-search.ts": "work-completion",
+  "operator-deferral-detector.ts": "hook-observers",
+  "require-deploy-verification-before-merge.ts": "terminal-command-best-practices",
+  "stamp-ask-conversation.ts": "hook-files",
 };
 
 /**
@@ -52,6 +85,13 @@ function flatten(source: string): string {
     .replace(/["`]\s*\+\s*\n\s*["`]/g, "")
     .replace(/\n\s*(?:\/\/|\*)[ \t]*/g, " ")
     .replace(/\\/g, "");
+}
+
+function sectionCitations(source: string): string[] {
+  const text = flatten(source);
+  return Array.from(text.matchAll(SECTION_CITATION), (match) =>
+    text.slice(match.index, match.index + 60)
+  );
 }
 
 function citedRules(source: string): string[] {
@@ -70,11 +110,27 @@ const sources = new Map<string, string>(
 );
 
 describe("rule citations in hook sources", () => {
+  test.each([
+    ["a section sign", "per CLAUDE.md §Hook Files)."],
+    ["a quoted heading", '(CLAUDE.md "Secret handling in shell commands")'],
+    ["a heading wrapped in a comment", "in CLAUDE.md\n// `Work Completion §Temporary`:"],
+    ["a heading split by concatenation", '"per CLAUDE.md " +\n  "`## Verification surfaces`. "'],
+    ["a section sign on the next line", " * in `CLAUDE.md`\n * §Hook Files"],
+  ])("the section check catches %s", (_form, source) => {
+    expect(sectionCitations(source)).toHaveLength(1);
+  });
+
+  test.each([
+    ["the nested file", "see `src/cockpit/CLAUDE.md §Pages`"],
+    ["a mention of the file", "the compiled `CLAUDE.md` The gate reads `AGENTS.md`"],
+    ["a list of outputs", '["CLAUDE.md", "AGENTS.md"]'],
+  ])("the section check passes %s", (_form, source) => {
+    expect(sectionCitations(source)).toEqual([]);
+  });
+
   test("no hook source cites a CLAUDE.md section", () => {
     const offenders = [...sources].flatMap(([file, source]) =>
-      source
-        .split("\n")
-        .flatMap((line, i) => (SECTION_CITATION.test(line) ? [`${file}:${i + 1}`] : []))
+      sectionCitations(source).map((snippet) => `${file}: ${snippet}`)
     );
 
     expect(offenders).toEqual([]);
@@ -90,11 +146,14 @@ describe("rule citations in hook sources", () => {
     expect(missing).toEqual([]);
   });
 
-  test("each reworded source names the rule that holds its text", () => {
-    const unnamed = Object.entries(EXPECTED).flatMap(([file, rules]) => {
-      const cited = citedRules(sources.get(file) ?? "");
-      return rules.filter((name) => !cited.includes(name)).map((name) => `${file}: ${name}`);
-    });
+  test.each(EMITTED)("the $message message names its rule", ({ render, rule }) => {
+    expect(citedRules(render())).toContain(rule);
+  });
+
+  test("each reworded comment names the rule that holds its text", () => {
+    const unnamed = Object.entries(COMMENTS)
+      .filter(([file, rule]) => !citedRules(sources.get(file) ?? "").includes(rule))
+      .map(([file, rule]) => `${file}: ${rule}`);
 
     expect(unnamed).toEqual([]);
   });

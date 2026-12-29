@@ -253,7 +253,7 @@ export async function run(
  * Worst-case rendering for the registry's `attentionCost` probe (mt#4002).
  *
  * Posed on the `outcome` arm deliberately: with the same command interpolated, its body is the
- * longer of the two — measured 508 vs 352 chars on 2026-08-16 — so adding the enumeration arm
+ * longer of the two, so adding the enumeration arm
  * does not move this guard's ceiling. The command string is the only unbounded axis, which is why
  * `guard-feedback-shape.test.ts` classifies this probe a saturated SAMPLE rather than a proved
  * ceiling; that was already true before the second arm.

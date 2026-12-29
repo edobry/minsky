@@ -158,8 +158,8 @@ fields are the costlier warning of the two.
 
 ### Attention cost
 
-The `outcome` branch renders longer than the `enumeration` branch — 508 vs 352 chars with the
-same command interpolated, as measured — so `renderWorstCase()` stays posed on `outcome`
-and the guard's declared ceiling is unmoved. The command string remains the one unbounded axis,
+The `outcome` branch renders longer than the `enumeration` branch with the same command
+interpolated, so `renderWorstCase()` stays posed on `outcome`. `guard-feedback-shape.test.ts`
+enforces the guard's declared ceiling. The command string remains the one unbounded axis,
 which is why `guard-feedback-shape.test.ts` classifies this probe a saturated SAMPLE rather than
 a proved ceiling.
