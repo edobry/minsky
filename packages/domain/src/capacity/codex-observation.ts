@@ -259,6 +259,9 @@ function comparePage(history: CodexPage) {
 export function codexObservationView(history: CodexPage | null, owner: string, now: number) {
   const missing = { current: null, ageMs: null, changes: [] as CodexChange[] };
   const last = history?.records.at(-1);
+  // A verified account conflict deliberately has no owner. Expose only its category.
+  if (last?.kind === "unavailable" && last.binding === null && last.reason === "changed")
+    return { ...missing, reason: "changed" };
   if (!history || !last || last.binding !== owner) return { ...missing, reason: "account" };
   if (!Number.isSafeInteger(now) || now < last.checkedAt) return { ...missing, reason: "clock" };
   const { previous, changes } = comparePage(history);

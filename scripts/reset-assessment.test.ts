@@ -312,6 +312,13 @@ describe("enrolled private reset assessment", () => {
     const conflict = await tick(3, "wrong");
     expect(conflict.history?.records.at(-1)).toMatchObject({
       kind: "unavailable",
+      binding: null,
+      reason: "changed",
+    });
+    expect(conflict.view).toEqual({
+      current: null,
+      ageMs: null,
+      changes: [],
       reason: "changed",
     });
     expect((await tick(4, "old")).view.changes).toEqual([]);
