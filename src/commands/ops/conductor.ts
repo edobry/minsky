@@ -2,6 +2,7 @@
 import { enrollment, readMarker, refreshOptedIn } from "./conductor-marker";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { macServiceCommit } from "../../mac-service-build";
 import { z } from "zod";
 import type { EventEmitter } from "node:events";
 
@@ -169,6 +170,13 @@ type SpawnJob = (
   }
 ) => Child;
 
+/** A promoted bundle has its own helpers. Never fall through to the operator's working tree. */
+export function capacityHelper(moduleDir: string, script: string, packaged: boolean): string {
+  return packaged
+    ? join(moduleDir, "ops", script.replace(/\.ts$/, ".js"))
+    : resolve(moduleDir, "../../../scripts", script);
+}
+
 export function conductorLoops(
   settings: OpsDaemonSettings,
   read: () => string | null = readMarker,
@@ -180,7 +188,8 @@ export function conductorLoops(
   // test does, must inject the sending too.
   deliver: () => Promise<void> = read === readMarker
     ? sendWaitingNotices
-    : () => Promise.reject(new Error("no notice delivery injected"))
+    : () => Promise.reject(new Error("no notice delivery injected")),
+  release: string | null = macServiceCommit
 ): HostedLoopDefinition[] {
   if (settings.port !== OPS_LOCAL_DAEMON_PORT || settings.statePath !== null) return [];
   const raw = read();
@@ -209,10 +218,12 @@ export function conductorLoops(
     if (database === null) throw new Error("invalid capacity database configuration");
     return { ...options.env, ...database };
   };
+  const packaged = release !== null;
   const command = (name: string) => [
     bun,
     "--no-env-file",
-    resolve(import.meta.dir, "../../../scripts", name),
+    ...(packaged ? ["--no-install"] : []),
+    capacityHelper(import.meta.dir, name, packaged),
   ];
   const loops: HostedLoopDefinition[] = [
     {
@@ -287,8 +298,8 @@ export function conductorLoops(
       envPrefix: "CAPACITY_CODEX_PACE",
       fixedSchedule: true,
       needsDatabase: false,
-      // Same cadence as the sampler. The child checks its local notice before
-      // consulting either quota source. It never calls the public trackers.
+      // The signed account read is independent of recent conversations and public notices.
+      // Only an active announcement needs the separate passive and host checks.
       defaultIntervalMs: MINUTE,
       tick: createConductorTick(
         () =>

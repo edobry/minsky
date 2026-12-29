@@ -6,7 +6,8 @@ import { CodexResetOutlook } from "./CodexResetOutlook";
 afterEach(cleanup);
 const now = Date.parse("2026-12-25T12:00:00Z");
 const hour = 3_600_000;
-const announcement = resetExample(now);
+// These cases exercise the explicit deadline. Older notices have a separate neutral-label test.
+const announcement = { ...resetExample(now), bound: "by" as const };
 const region = () => screen.getByRole("region", { name: "Codex reset" });
 
 test("separates extra room before the announcement from the pace actually in use", () => {
@@ -110,7 +111,8 @@ test("the announcement and recommendation remain visible without an approved wor
     />
   );
   expect(region().textContent).toContain("Due by");
-  expect(region().textContent).toContain("Extra room unknown");
+  // The weekly balance is still known. Only the spare amount for extra work is unknown.
+  expect(region().textContent).toContain("No estimate for extra work");
   expect(region().textContent).toContain("In use Unconfirmed");
   expect(region().textContent).toContain("Recommended Faster");
   expect(region().textContent).toContain("Total target · 4 weekly points per hour");
@@ -168,7 +170,7 @@ test("an uncertain notice keeps its explicit announced time without authorizing 
 
 test("unknown account confirmation cannot advertise positive extra room", () => {
   render(<CodexResetOutlook view={{ ...announcement, confirmation: "unknown" }} now={now} />);
-  expect(region().textContent).toContain("Extra room unknown");
+  expect(region().textContent).toContain("No estimate for extra work");
   expect(region().textContent).not.toContain("9% of the Codex week");
 });
 test("an expired budget keeps the last applied pace separate from expired advice", () => {

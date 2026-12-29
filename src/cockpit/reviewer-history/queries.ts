@@ -1,7 +1,7 @@
 import type { QueryRowsFn } from "../widgets/reviewer-bot-status";
 
 // One extra row detects overflow. Do not publish totals over a clipped population.
-const maxRows = 10_000;
+export const maxRows = 10_000;
 const bound = `LIMIT ${maxRows + 1}`;
 const scope = `($3::text IS NULL OR owner || '/' || repo = $3)
  AND ($4::text IS NULL OR owner || '/' || repo = $4)
@@ -22,11 +22,11 @@ const records = `WITH candidates AS (
 SELECT ${identity}, iteration_index AS iteration, id, created_at AS at,
  'timing' AS source, total_wall_clock_ms AS ms, provider, model, input_tokens AS input,
  output_tokens AS output, cached_tokens AS cached, reasoning_tokens AS reasoning,
- cost_usd AS cost, NULL::text AS verdict
+ cost_usd AS cost, NULL::text AS verdict, NULL::text AS branch
 FROM review_timing JOIN candidates USING (${key})
 UNION ALL
 SELECT ${identity}, iteration_index AS iteration, id, created_at AS at,
- 'post', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, verdict
+ 'post', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, verdict, head_ref
 FROM reviewer_convergence_metrics JOIN candidates USING (${key})
 ${bound}`;
 

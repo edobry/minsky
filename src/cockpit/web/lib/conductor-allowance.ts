@@ -2,10 +2,31 @@ import { fableUsable, isAged, readingIssue, type PlanRow } from "./conductor";
 
 export const WEEK = 10080;
 export const FIVE_HOURS = 300;
+// The timestamp sets horizontal position only. Keep each window in the same row across columns.
+export const windowOrder = [WEEK, FIVE_HOURS] as const;
 // The same near-limit boundary as capacity/claude-refresh. That collector imports host code.
 export const NEAR_EMPTY = 100 - 95;
 const shared = "all";
 const fable = "model:fable";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+// A live estimate must never round up to another minute of usable time.
+export function timeLeft(ms: number) {
+  const minutes = Math.floor(ms / MINUTE);
+  if (minutes < 1) return "<1 min";
+  if (ms < HOUR) return `${minutes} min`;
+  const hours = Math.floor(ms / HOUR);
+  if (hours >= 24) return `${Math.floor(hours / 24)}d${hours % 24 ? ` ${hours % 24}h` : ""}`;
+  return `${hours}h${minutes % 60 ? ` ${minutes % 60}m` : ""}`;
+}
+export const clockOptions = { hour: "numeric", minute: "2-digit", hourCycle: "h23" } as const;
+export const localTime = new Intl.DateTimeFormat(undefined, { weekday: "short", ...clockOptions });
+export const localDateTime = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  ...clockOptions,
+});
 
 export function percent(left: number) {
   if (left > 0 && left < 0.01) return "<0.01%";
@@ -65,7 +86,7 @@ export function allowance(rows: PlanRow[], nowMs: number) {
     if (fableRows.some((row) => valid.includes(row) && row.left === 0 && !isAged(row, nowMs))) {
       note = "Fable is paused until renewal";
     } else if (!("unknown" in weeklyAmount) && weekly.some((row) => isAged(row, nowMs))) {
-      note = `Last usable Fable ceiling · ${percent(weeklyAmount.usable)} of its week as of ${new Date(weekly[0]?.observedAt ?? nowMs).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
+      note = `Last usable Fable ceiling · ${percent(weeklyAmount.usable)} of its week as of ${localDateTime.format(weekly[0]?.observedAt ?? nowMs)}`;
     } else if (
       "unknown" in weeklyAmount ||
       fableRows.some((row) => !valid.includes(row) || isAged(row, nowMs))

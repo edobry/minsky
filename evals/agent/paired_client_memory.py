@@ -71,6 +71,11 @@ class MemoryTrial:
 
 @dataclass(frozen=True, repr=False)
 class _Reads:
+    # Pass the registry with the bound page. The container bundle has no memory pilot or store.
+    tools = READ_TOOLS
+    search_name = SEARCH
+    schemas = staticmethod(schemas)
+
     query: str
     limit: int
     ranked: tuple[tuple[RankedHit, str], ...]

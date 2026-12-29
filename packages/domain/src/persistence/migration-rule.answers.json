@@ -127,7 +127,8 @@
     "0124_capacity_native_identity": "adds changes-limit",
     "0125_capacity_plan_evidence": "adds changes-limit",
     "0126_colorful_stature": "adds",
-    "0127_breezy_baron_zemo": "changes-limit"
+    "0127_breezy_baron_zemo": "changes-limit",
+    "0128_good_fallen_one": "adds"
   },
   "reviewer": {
     "0000_certain_sabra": "adds unknown",
@@ -142,6 +143,7 @@
     "0009_first_jamie_braddock": "adds",
     "0010_minor_sally_floyd": "adds",
     "0011_dear_black_cat": "adds",
-    "0012_slippery_ogun": "adds"
+    "0012_slippery_ogun": "adds",
+    "0013_lucky_phantom_reporter": "adds unknown"
   }
 }

@@ -15,7 +15,7 @@ PASS = dict(verdict=dict(verdict="pass"), digest="d")
 FAIL = dict(verdict=dict(verdict="fail"), digest="d")
 HOLD = dict(verdict=dict(verdict="hold"), digest="d")
 RECORDS = {k: dict(task=k, ready=True, launch=False, baseRevision='9' * 40, stagedTreeDigest='7' * 40, baselineTreeOid='6' * 40,
-                   workerImageDigest='sha256:' + 'f' * 64, publicInputs={'in.md': INPUT, 'instruction.md': PROMPT_PIN,
+                   workerImageDigest='sha256:' + 'f' * 64, trustedImageDigest='sha256:' + 'e' * 64, protectedFilesDigest='d' * 64, publicInputs={'in.md': INPUT, 'instruction.md': PROMPT_PIN,
                                                                                 'workspace.tar.gz': ARCHIVE_PIN}) for k in pc.ACTIVE_KEYS}
 RETIRED = lambda root, ws: pr.verify_retired(root, ws, holders=lambda r: [], naming=lambda r: [])
 TREE = '7' * 40
@@ -561,6 +561,44 @@ class RecordIdentityAndPaths(unittest.TestCase):
 
 
 class ExercisePreflight(unittest.TestCase):
+    def test_every_reference_and_blind_control_requires_its_own_decision(self):
+        from agent import paired_exercise as ex
+        from agent.paired_supervisor import Refused
+        image = dict(id='sha256:' + 'a' * 64, repo='repo@sha256:' + 'b' * 64, manifest='sha256:' + 'b' * 64)
+        desc = dict(task='F1', baseArchiveSha256=ARCHIVE_PIN, graderImage=image['repo'], phases={}, required={})
+        phases = ['prepare', 'reference', 'reference', 'control_grade', 'control_grade', 'control_grade']
+        calls, decisions = [], []
+
+        def prepare(*args):
+            calls.append('prepare')
+            return dict(tree=TREE, reference=b'r', defective=b'd')
+
+        def execute(*args):
+            calls.append('reference')
+            return dict(markers=dict(TREE=TREE, APPLY_RC='0', CANONICAL_RC='0', GOLD_TESTS_RC='0'),
+                        reasons=[], observed={})
+
+        class Grader:
+            def grade_candidate(self, *args, **kw):
+                calls.append('control_grade')
+                return dict(sealed={})
+
+        def check(phase):
+            decisions.append(phase)
+            if len(decisions) == stop:
+                raise Refused('cancelled')
+
+        for stop in range(1, len(phases) + 1):
+            with self.subTest(stop=stop):
+                calls.clear()
+                decisions.clear()
+                with self.assertRaises(Refused):
+                    ex.controls(image, {}, desc, ex.json.dumps(desc).encode(), b's', Path('/unused'), 'F1', 'v',
+                                TREE, b'archive', inspect=lambda i: i, prepare=prepare, execute=execute,
+                                check=check, grader_factory=lambda *args: Grader())
+                self.assertEqual(decisions, phases[:stop])
+                self.assertEqual(calls, phases[:stop - 1])
+
     def test_wrong_image_is_refused_before_any_control_is_prepared(self):
         import json
         from unittest import mock
@@ -570,10 +608,10 @@ class ExercisePreflight(unittest.TestCase):
         prepare, run = mock.Mock(), mock.Mock()
         with self.assertRaises(bh.HandoffError):
             ex.controls(image, {}, desc, json.dumps(desc).encode(), b's', Path('/nonexistent'), 'F1', 'v',
-                        TREE, b'archive', inspect=lambda i: 'sha256:' + 'c' * 64, prepare=prepare, execute=run)
+                        TREE, b'archive', inspect=lambda i: 'sha256:' + 'c' * 64, prepare=prepare, execute=run, check=self.fail)
         with self.assertRaises(bh.HandoffError):
             ex.controls(image, {}, desc, json.dumps(desc).encode(), b's', Path('/nonexistent'), 'F1', 'v',
-                        TREE, b'wrong archive', inspect=lambda i: image['id'], prepare=prepare, execute=run)
+                        TREE, b'wrong archive', inspect=lambda i: image['id'], prepare=prepare, execute=run, check=self.fail)
         prepare.assert_not_called()
         run.assert_not_called()
 
@@ -596,9 +634,12 @@ class F6ControlSplit(unittest.TestCase):
             def grade_candidate(self, handoff, candidate, **kw):
                 return dict(blindId=handoff['blindId'], sealed=dict(verdict=verdict))
         with mock.patch.object(ex, 'make_grader', return_value=G()):
-            return ex.negative_control(dict(id='i'), {}, dict(baseArchiveSha256='b' * 64), b'{}', {}, TREE, b's',
+            checks = []
+            result = ex.negative_control(dict(id='i'), {}, dict(baseArchiveSha256='b' * 64), b'{}', {}, TREE, b's',
                                        Path('/o'), 'F6', b'a', 'deletion',
-                                       prepare=lambda image, spec, variant: dict(defective=b'p'))
+                                       prepare=lambda image, spec, variant: dict(defective=b'p'), check=checks.append)
+        self.assertEqual(checks, ['prepare', 'control_grade'])
+        return result
 
     def test_only_an_evidence_hold_satisfies_the_negative_control(self):
         ok = self.run_negative(dict(verdict='hold', reasons=['evidence: f2p: report unusable']))
@@ -609,10 +650,22 @@ class F6ControlSplit(unittest.TestCase):
 
     def test_tasks_without_a_negative_variant_have_none(self):
         from agent import paired_exercise as ex
-        self.assertIsNone(ex.negative_control(None, None, None, b'', None, TREE, b's', Path('/o'), 'F1', b'', None))
+        self.assertIsNone(ex.negative_control(None, None, None, b'', None, TREE, b's', Path('/o'), 'F1', b'', None, check=self.fail))
 
 
 class WholeSubmissionControls(unittest.TestCase):
+    def test_refusal_stops_before_building_candidates(self):
+        from agent import paired_exercise as ex
+        from agent.paired_supervisor import Refused
+
+        def cancel(phase):
+            self.assertEqual(phase, 'prepare')
+            raise Refused('cancelled')
+
+        with self.assertRaises(Refused):
+            ex.whole_submission_controls({}, {'tests': []}, {}, b'', {}, TREE, b'', Path('/unused'), 'F1',
+                                         b'', b'', check=cancel, builder=self.fail)
+
     def run_controls(self, verdicts):
         from unittest import mock
         from agent import blind_replay as brp, paired_exercise as ex
@@ -625,8 +678,10 @@ class WholeSubmissionControls(unittest.TestCase):
                 return dict(blindId=handoff['blindId'], sealed=dict(verdict=verdicts[candidate]))
         with mock.patch.object(ex, 'make_grader', return_value=G()), \
                 mock.patch.object(brp, 'whole_submissions', return_value=jobs):
+            checks = []
             out = ex.whole_submission_controls(dict(id='i'), dict(tests=['t.py']), dict(baseArchiveSha256='b' * 64), b'{}', {},
-                                               TREE, b's', Path('/o'), 'F1', b'a', b'p')
+                                               TREE, b's', Path('/o'), 'F1', b'a', b'p', check=checks.append)
+        self.assertEqual(checks, ['prepare', 'control_grade', 'control_grade'])
         self.assertEqual(seen, [(hashlib.sha256(x).hexdigest(), x) for x in (b'r', b'u')])
         return {k: v['ok'] for k, v in out.items()}
 

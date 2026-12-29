@@ -69,11 +69,14 @@ import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
 import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
+import { createGrokReader } from "./conductor-grok-reading";
+import { readGrokUsage } from "../adapters/shared/commands/grok-usage";
 import { createAntigravityReader } from "./conductor-antigravity-reading";
 import { readAntigravityUsage } from "../adapters/shared/commands/capacity-plans";
 import { liveCodexReading } from "./conductor-codex-reading";
 import {
   evaluateConductorAccess,
+  GROK_READING_PATH,
   ANTIGRAVITY_READING_PATH,
   CONDUCTOR_CODEX_READING_PATH,
   CONDUCTOR_CLAUDE_READING_PATH,
@@ -523,6 +526,8 @@ export interface CockpitServerOptions {
   /** Test-only, together with a synthetic assessment. */
   overrideConductorRefresh?: () => Promise<void>;
   overrideConductorCodex?: typeof liveCodexReading;
+  overrideGrokUsage?: typeof readGrokUsage;
+  overrideGrokNow?: () => number;
   overrideConductorUsage?: typeof readAntigravityUsage;
   /**
    * Test-only: replaces the read behind `POST /api/conductor/pace` (mt#6285), so tests exercise
@@ -694,6 +699,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
           // Every Conductor handler verifies the owner again before reading or saving.
           return [
             CONDUCTOR_CLAUDE_READING_PATH,
+            GROK_READING_PATH,
             ANTIGRAVITY_READING_PATH,
             CONDUCTOR_CODEX_READING_PATH,
             CONDUCTOR_PACE_PATH,
@@ -716,6 +722,23 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
           return;
         }
         const reading = await readAntigravity();
+        if (!reading) {
+          res.status(503).json({ status: "unavailable" });
+          return;
+        }
+        res.json(reading);
+      });
+      const readGrok = createGrokReader(
+        opts.overrideGrokUsage ?? readGrokUsage,
+        opts.overrideGrokNow
+      );
+      app.post(GROK_READING_PATH, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        if (!evaluateConductorAccess(req, { identityPolicy }, GROK_READING_PATH).allowed) {
+          res.status(403).json({ status: "denied" });
+          return;
+        }
+        const reading = await readGrok();
         if (!reading) {
           res.status(503).json({ status: "unavailable" });
           return;
@@ -1003,6 +1026,18 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
 
   if (!opts.dev) {
     const embedded = opts.overrideWebDistDir === undefined && getNativeAssetRoot() !== undefined;
+
+    // Vite copies the icon beside the index. Keep a missing icon out of the SPA fallback.
+    const icon = path.join(webDistDir, "favicon.svg");
+    app.get("/favicon.svg", (_req, res) => {
+      if (!fs.existsSync(icon)) {
+        res.status(404).json({ error: "Icon not found" });
+      } else if (embedded) {
+        res.type("image/svg+xml").send(fs.readFileSync(icon));
+      } else {
+        res.sendFile(icon);
+      }
+    });
 
     /** GET /assets/* — served from web/dist/assets */
     mountWebFiles(app, webDistDir, "assets", embedded);

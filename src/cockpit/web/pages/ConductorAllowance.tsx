@@ -1,3 +1,5 @@
+import { useGrokPool, type GrokLoader } from "./conductor-grok";
+import type { PaceHistory } from "../lib/conductor-history";
 import type { ResetView } from "../lib/conductor-reset";
 import { ConductorOutlook, type Timings } from "./ConductorOutlook";
 import type { PlanReading } from "../lib/conductor-plan";
@@ -9,6 +11,8 @@ import { ChevronDown, TriangleAlert, CirclePause } from "lucide-react";
 import type { AntigravityPlan } from "@minsky/domain/capacity/antigravity";
 import { isAged, provisionalHorizon, type PlanRow, type Snapshot } from "../lib/conductor";
 import {
+  localDateTime as stamp,
+  clockOptions,
   NEAR_EMPTY,
   allowance,
   FIVE_HOURS,
@@ -19,19 +23,15 @@ import {
 } from "../lib/conductor-allowance";
 import { cn } from "../lib/utils";
 
-type Groups = Array<AntigravityPlan["groups"][number] & { expired: ("weekly" | "fiveHour")[] }>;
+type Groups = Array<
+  AntigravityPlan["groups"][number] & { expired: ("weekly" | "fiveHour")[]; timing?: unknown }
+>;
 type Reading = { observedAt: number; groups: Groups };
 export type GroupLoader = (signal: AbortSignal) => Promise<Reading>;
 
 const unavailable = "Limits unavailable";
 const muted = "text-xs text-muted-foreground";
-const stamp = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-});
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const clock = new Intl.DateTimeFormat(undefined, clockOptions);
 const visible = () => !document.hidden;
 function onVisibility(change: () => void) {
   document.addEventListener("visibilitychange", change);
@@ -52,6 +52,7 @@ const quotaResponse = z.object({
         models: z.enum(["Gemini", "Claude and GPT"]),
         expired: z.array(z.enum(["weekly", "fiveHour"])),
         availability: z.enum(["headroom", "exhausted", "unknown"]),
+        timing: z.unknown().optional(),
         weekly: windowSchema,
         fiveHour: windowSchema,
       })
@@ -96,7 +97,7 @@ function renewal(row: PlanRow, nowMs: number) {
   return today ? "Renews at " + clock.format(row.resetAt) : "Renews " + stamp.format(row.resetAt);
 }
 
-type Entry = { name: string; rows: PlanRow[]; pending?: boolean };
+type Entry = { name: string; rows: PlanRow[]; pending?: boolean; source?: "grok-cli" };
 type Balance = ReturnType<typeof allowance>;
 
 function Evidence({
@@ -325,6 +326,14 @@ function Provider({
                 <span className="inline-block first-letter:uppercase">{window}</span>
                 {warning && !group ? <br /> : " · "}
                 <span className="inline-block">{renewal(lead, nowMs)}</span>
+                {entry.source === "grok-cli" && lead.observedAt != null && (
+                  <p>
+                    Signed-in Grok CLI ·{" "}
+                    <time dateTime={new Date(lead.observedAt).toISOString()}>
+                      {stamp.format(lead.observedAt)}
+                    </time>
+                  </p>
+                )}
                 {incomplete && !stale && !empty && (
                   <p>{issue && issue !== "Not reported" ? issue : "Other limits unconfirmed"}</p>
                 )}
@@ -389,12 +398,14 @@ export function ConductorAllowance({
   snapshots,
   nowMs,
   load,
+  loadGrok,
   refreshMs,
   claudeLoading,
   codexLoading,
   claudeNotice,
   codexNotice,
   resetOutlook,
+  paceHistory,
   timings,
   plan,
   refresh,
@@ -402,12 +413,14 @@ export function ConductorAllowance({
 }: {
   snapshots: Snapshot[];
   resetOutlook?: ResetView;
+  paceHistory?: PaceHistory;
   timings?: Timings;
   plan?: PlanReading | null;
   refresh?: Refresh;
   last?: (Snapshot | null | undefined)[];
   nowMs: number;
   load?: GroupLoader | null;
+  loadGrok?: GrokLoader | null;
   refreshMs?: number;
   claudeNotice?: ReactNode;
   codexNotice?: ReactNode;
@@ -415,6 +428,7 @@ export function ConductorAllowance({
   codexLoading: boolean;
 }) {
   const active = useSyncExternalStore(onVisibility, visible, () => false);
+  const grok = useGrokPool(loadGrok, active, nowMs);
   // Keep a single query across consumers. Don't cancel and restart the provider read
   // during a Strict Mode remount. Stop periodic reads on failure until a new visit.
   const query = useQuery({
@@ -473,6 +487,12 @@ export function ConductorAllowance({
               priorGroups ? { ...r, expiresAt: 0 } : r
             )
           : [],
+      groupTiming:
+        !priorGroups &&
+        group &&
+        observed?.groups.filter((g) => g.models === group.models).length === 1
+          ? group.timing
+          : undefined,
       eligible:
         group?.availability === "headroom" &&
         !!group.weekly?.resetsAt &&
@@ -486,17 +506,18 @@ export function ConductorAllowance({
   });
   return (
     <ConductorOutlook
-      pools={[...entries.map((pair) => pair.entry), ...groups]}
+      pools={[...entries.map((pair) => pair.entry), ...groups, ...(grok ? [grok] : [])]}
       plan={plan}
       resetOutlook={resetOutlook}
+      paceHistory={paceHistory}
       timings={timings}
       now={nowMs}
       refresh={refresh}
     >
       {(rebounded) => (
-        <section aria-label="Remaining allowance" className="mb-3">
+        <section aria-label="Remaining allowance" className="border-b">
           <details>
-            <summary className="cursor-pointer py-3 text-sm font-medium text-muted-foreground hover:text-foreground">
+            <summary className="cursor-pointer py-3 text-sm font-medium hover:text-primary">
               Limits, renewals and last readings
             </summary>
             <div className="grid gap-3 lg:grid-cols-2">
@@ -540,6 +561,15 @@ export function ConductorAllowance({
                 </p>
               )}
             </div>
+            {grok && (
+              <div className="mt-3">
+                <Provider
+                  entry={{ ...grok, name: grok.plan ? `Grok Build · ${grok.plan}` : grok.name }}
+                  balance={allowance(grok.rows, nowMs)}
+                  nowMs={nowMs}
+                />
+              </div>
+            )}
           </details>
         </section>
       )}

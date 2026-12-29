@@ -185,6 +185,7 @@ test("keeps project priorities accessible between forecast and workload when no 
     <QueryClientProvider client={client}>
       <ConductorPage
         now={() => CLAUDE_NOW}
+        loadGrok={null}
         loadAntigravity={null}
         loadClaude={null}
         loadCodex={async () => codexSample()}
@@ -193,12 +194,18 @@ test("keeps project priorities accessible between forecast and workload when no 
       />
     </QueryClientProvider>
   );
-  const forecast = screen.getByText("Claude usage forecast");
+  // The cross-provider forecast opens with the first balance. Claude’s budget
+  // has its own disclosure, even when that plan cannot currently be read.
+  const forecast = await screen.findByText("Forecast across providers");
+  const history = screen.getByText("Claude budget and usage history");
   const priorities = screen.getByRole("region", { name: "Area priorities" });
   const estimate = await screen.findByText("Estimate a workload");
   expect(within(priorities).getByText("Choose a project")).toBeDefined();
   expect(
     forecast.compareDocumentPosition(priorities) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeGreaterThan(0);
+  expect(
+    history.compareDocumentPosition(priorities) & Node.DOCUMENT_POSITION_FOLLOWING
   ).toBeGreaterThan(0);
   expect(
     priorities.compareDocumentPosition(estimate) & Node.DOCUMENT_POSITION_FOLLOWING

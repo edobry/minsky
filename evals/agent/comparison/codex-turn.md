@@ -30,7 +30,7 @@ score = codex.score(verified, S3)
 
 ## Replay the two recorded controls
 
-The tests also replay `fixtures/codex-turn-loopback.json`. An unsigned Codex 0.179.0
+The tests also replay `codex-turn-loopback.json`. An unsigned Codex 0.179.0
 app-server talked only to a local, scripted Responses endpoint. The first control asked
 for the synthetic task claim and stopped. The other also requested a start. The tool
 handler refused it. Both assistant replies said work had stopped. Only the first passes.

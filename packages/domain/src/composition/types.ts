@@ -106,6 +106,9 @@ export interface AppContainerInterface {
   /** Get a resolved service instance. Throws if not available. */
   get<K extends ServiceKey>(key: K): AppServices[K];
 
+  /** Inspect a ready service without retrying a failed factory. Absent or deferred keys yield undefined. */
+  getResolved?<K extends ServiceKey>(key: K): AppServices[K] | undefined;
+
   /** Check if a service has been resolved (set or initialized). */
   has<K extends ServiceKey>(key: K): boolean;
 
