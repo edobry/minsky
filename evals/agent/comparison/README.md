@@ -268,7 +268,9 @@ arm's staged folder.
 
 ## The short texts
 
-`arms.TEXTS` lists the texts a session can run with. The files are not in this repository.
+`arms.TEXTS` lists the texts a session can run with. The file of `v4` is this repository's own source
+of the short text; the others are not in this repository. When that source changes, `v4` no longer
+fits it and is refused: a run takes the file from a commit that still holds the listed text.
 
 | Name | File | Counted batch | Cut |
 | --- | --- | --- | --- |
@@ -276,6 +278,7 @@ arm's staged folder.
 | `v2` | `base-v2.md` | no: kept for the records already made with it | 31,062 bytes |
 | `v2-ask-line` | `base-v2-variant-line29.md` | never: a variant, one sentence changed | 31,064 bytes |
 | `v3` | `base-v3.md` | yes; the one a command takes when none is named | 31,600 bytes |
+| `v4` | `.minsky/rules/always-loaded/short.md` as on 2026-12-29 | yes, with `--text v4` | 32,535 bytes |
 
 `--text NAME` chooses one, for `arms.py`, `pins.py` and the dry mode. A session takes the name from
 its manifest, and a `--text` that differs is refused. The manifest and every record name the text
