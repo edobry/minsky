@@ -65,6 +65,7 @@ function example() {
     now: () => now,
     source: async () => active,
     owner: async () => account,
+    observations: { limit: 64 * 1024, read: async () => null, write: async () => {} },
     previous: async () => null,
     direct: async (key) => {
       calls.push("quota");
@@ -164,6 +165,84 @@ function allowanceReceipt(oldDeadline: number, receivedAt: number, monthlyFeeUsd
 }
 
 describe("enrolled private reset assessment", () => {
+  test("an idle subscription is observed without a conversation or a recent announcement", async () => {
+    // An expired public deadline used to suppress the independent account read.
+    const { io, writes } = example();
+    const at = deadline + RECENT_WINDOW_MS + minute;
+    const resetAt = at + 10080 * minute;
+    const seen: unknown[] = [];
+    let reads = 0;
+    await enrolledTick({
+      ...io,
+      now: () => at,
+      source: async () => ({ ...active, health: "conflict", reason: "tracker-dispute" }),
+      direct: async (key) => {
+        reads++;
+        return {
+          matched: key === account,
+          plan: "promax",
+          localPlan: "promax",
+          availableResetCredits: 0,
+          direct: [{ ...row, observedAt: at, receivedAt: at, usedPercent: 0, resetAt }],
+        };
+      },
+      passive: async () => {
+        throw new Error("No conversation history");
+      },
+      observations: {
+        limit: 64 * 1024,
+        read: async () => null,
+        write: async (page) => {
+          seen.push(page);
+        },
+      },
+    });
+    expect(reads).toBe(1);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      records: [
+        {
+          kind: "observed",
+          binding: resetBinding(account),
+          source: "codex-app-server",
+          observedAt: at,
+          plan: "promax",
+          availableResetCredits: 0,
+          windows: [{ durationMinutes: 10080, resetAt, usedPercent: 0 }],
+        },
+      ],
+    });
+    expect(JSON.stringify(seen)).not.toContain(account);
+    expect(writes).toHaveLength(0);
+  });
+
+  test("only announcement advice checks the second plan source and passive history", async () => {
+    const { io, writes, calls } = example();
+    let planReads = 0;
+    let historyReads = 0;
+    const inputs: ResetInputs = {
+      ...io,
+      readPlan: async () => {
+        planReads++;
+        return "pro";
+      },
+      passive: async (key) => {
+        historyReads++;
+        return io.passive(key);
+      },
+    };
+    await enrolledTick({ ...inputs, source: async () => null });
+    expect(calls).toEqual(["quota"]);
+    expect(planReads).toBe(0);
+    expect(historyReads).toBe(0);
+    await enrolledTick(inputs);
+    expect(calls).toEqual(["quota", "quota"]);
+    expect(planReads).toBe(1);
+    expect(historyReads).toBe(1);
+    expect(writes[0]?.frames).toEqual([]);
+    expect(writes[0]?.decision.starts).toBe(0);
+  });
+
   function correctionReplay(duration: number, receiptAt: number, editAt = Infinity) {
     const { io, writes } = example();
     const future = deadline + 3 * minute;
