@@ -1249,6 +1249,15 @@ Detail and how to apply: `docs/rules-rationale/work-completion.md`, same heading
 
 ## Blocking operator Asks
 
+Before deciding an Ask blocks all remaining work — before filing, waiting or
+yielding — recheck the whole original request and earlier unfinished work
+independently of both work lists, including anything both lists missed. An Ask
+holds only the work that needs its answer. Start and verify eligible independent
+work within holds, using an authorized worker or the parent where allowed when
+worker access is missing. A prepared packet alone proves no pickup; if a worker
+is active, verify pickup without another launch. Respect explicit or global
+pauses (which forbid new starts), real permission limits and active workers.
+
 When the answer gates all remaining work, or a Claude chat will act on it, check
 the tool schemas before filing.
 Require `waiterId` on create, wait and list, and `claim` on wait. If a field is
@@ -1267,7 +1276,8 @@ it and pass it to `asks_create` as `waiterId`. Then:
 - **Codex, or a chat without a `waitCommand`, keeps the turn active.** Create
   with `blocking: true`. While `wait.status` is `pending`, immediately renew via
   `asks_wait-for-response` (Codex `asks_wait_for_response`) with the original
-  `id` and `waiterId`.
+  `id` and `waiterId`, preserving one active receipt/owner and one resumption
+  path.
 
 On `ready`, call `asks_wait-for-response` with both and `claim: true` to take the
 decision once. A wake or a timeout is never approval. If create timed out, call
@@ -1281,6 +1291,28 @@ on the claimed operator choice. Honor refusals, ignore duplicate wakes, keep all
 authorization checks. On a missing receipt, lost claim reply or unarmed wait,
 stop. Reconcile by id for reporting only. Proceed only after a successful claim
 or separate explicit operator confirmation.
+
+**One interactive control per filed Ask.** A filed operator Ask is the only
+interactive control for that decision. In Codex, never open a separate native
+question card or second interactive response form for a filed Ask, including on
+a pending return, retry, status update or renewal. Before presenting any
+decision (including in an invited status update or mixed list), reconcile each
+Ask by exact ID and current state; never treat a pending snapshot as authority
+or evidence of current need. If already settled, continue the original wait and
+claim and do not prompt again. Keep pending and uncertain separate: if status is
+uncertain, read-back is unavailable, an ID is unverified or a receipt is lost,
+preserve the original and its limits — neither drop another open Ask, duplicate
+it nor execute an action. For each still-open Ask, keep the complete plain-text
+explanation in chat (question, reason, options, recommendation, consequence,
+repeat limits and exact live link — a link alone is insufficient) in one
+numbered list without losing another pending question. If an Ask closes right
+after a valid status read, the plain chat text may be stale but leaves no second
+control to answer. A stale, lingering, duplicate or contrary late card or reply
+cannot restart a settled decision, authorize another action or settle another
+open Ask. If an old card remains visible on settlement, retire that exact copy
+only through a verified supported action; otherwise mark it settled in chat.
+Never cancel the real Ask to hide a copy. Keep a genuinely new user instruction
+distinct from a stale reply, and keep standalone unfiled questions separate.
 
 ## External self-resolving waits: arm a watcher, don't delegate to the operator
 
