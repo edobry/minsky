@@ -266,6 +266,144 @@ describe("Conductor Claude reading through the assembled server", () => {
   });
 });
 
+describe("Claude refresh on a private page visit", () => {
+  const visit = { "X-Minsky-Conductor-Refresh": "visit" };
+  const local = { Authorization: `Bearer ${TOKEN}`, ...visit };
+  const due = 301_000;
+  const checked = (at: number, extra: Record<string, unknown> = {}) => ({
+    ...assessment(),
+    assessedAt: at,
+    visitDueAt: due,
+    automaticChecks: "enabled",
+    freshness: { nextCheck: { kind: "waiting" } },
+    ...extra,
+  });
+  const updating = { state: "updating", earliestAt: null };
+  const unavailable = { state: "unavailable", earliestAt: null };
+  const waiting = { state: "waiting", earliestAt: due };
+
+  test("only a due visit can start a check, shared across authorized listeners", async () => {
+    let launches = 0;
+    const done = Promise.withResolvers<void>();
+    const options = {
+      overrideConductorAssess: async () => checked(due),
+      overrideConductorRefresh: () => {
+        launches++;
+        return done.promise;
+      },
+    };
+    const s = await start(options);
+    const pub = await start({ ...options, isPublicDeployment: true });
+    const denied: [number, string, Record<string, string>][] = [
+      [s.port, post, localHeaders(s.port, visit)],
+      [s.port, post, localHeaders(s.port, { ...local, Origin: ORIGIN })],
+      [s.identityPort, post, serveHeaders({ ...visit, [LOGIN]: OTHER_LOGIN })],
+      [s.identityPort, `${post}?refresh=1`, serveHeaders(visit)],
+      [pub.port, post, localHeaders(pub.port, local)],
+    ];
+    const checkDenials = async () => {
+      for (const [port, path, headers] of denied) {
+        const reply = await send(port, "POST", path, headers);
+        expect(reply.status).toBeGreaterThanOrEqual(400);
+        expect(reply.body).not.toContain("updating");
+      }
+    };
+    await checkDenials();
+    for (const headers of [serveHeaders(), serveHeaders({ "X-Minsky-Conductor-Refresh": "1" })]) {
+      const reply = await send(s.identityPort, "POST", post, headers);
+      expect(JSON.parse(reply.body).refresh).toEqual(waiting);
+    }
+    expect(launches).toBe(0);
+    try {
+      for (const [port, headers] of [
+        [s.identityPort, serveHeaders(visit)],
+        [s.port, localHeaders(s.port, local)],
+        [s.identityPort, serveHeaders()],
+      ] as const) {
+        const reply = await send(port, "POST", post, headers);
+        expect(reply.status).toBe(200);
+        expect(reply.caching).toBe("no-store");
+        expect(JSON.parse(reply.body)).toMatchObject({
+          refresh: updating,
+          reading: { observations: [{ observedAt: 1_000 }] },
+        });
+        expect(reply.body).not.toContain("private-binding");
+      }
+      await checkDenials();
+      expect(launches).toBe(1);
+    } finally {
+      done.resolve();
+    }
+    await done.promise;
+    const later = await send(s.identityPort, "POST", post, serveHeaders());
+    expect(JSON.parse(later.body).refresh).toEqual(waiting);
+    expect(launches).toBe(1);
+  });
+
+  test("the next poll displays the actual new source time after a completed visit", async () => {
+    const written = due + 5_000;
+    const nextAllowed = written + 300_000;
+    const original = assessment();
+    if (original.kind !== "assessment") throw new Error("Expected Claude fixture");
+    let reading = checked(due);
+    let starts = 0;
+    const s = await start({
+      overrideConductorAssess: async () => reading,
+      overrideConductorRefresh: async () => {
+        starts++;
+        reading = checked(written + 1_000, {
+          visitDueAt: nextAllowed,
+          observations: original.observations.map((o) => ({
+            ...o,
+            observedAt: written,
+            receivedAt: written + 1,
+            expiresAt: written + original.horizon.ms,
+          })),
+        });
+      },
+    });
+    const first = await send(s.identityPort, "POST", post, serveHeaders(visit));
+    expect(JSON.parse(first.body)).toMatchObject({
+      refresh: updating,
+      reading: { observations: [{ observedAt: 1_000 }] },
+    });
+    const next = await send(s.identityPort, "POST", post, serveHeaders());
+    expect(JSON.parse(next.body)).toMatchObject({
+      refresh: { state: "current", earliestAt: nextAllowed },
+      reading: { observations: [{ observedAt: written }] },
+    });
+    expect(starts).toBe(1);
+  });
+
+  test("freshness, spacing, enrollment and unverified evidence gate even marked requests", async () => {
+    let launches = 0;
+    let snapshot = checked(due);
+    const s = await start({
+      overrideConductorAssess: async () => snapshot,
+      overrideConductorRefresh: async () => {
+        launches++;
+      },
+    });
+    const next = async () =>
+      JSON.parse((await send(s.identityPort, "POST", post, serveHeaders(visit))).body).refresh;
+    snapshot = checked(1_500);
+    expect(await next()).toEqual({ state: "current", earliestAt: due });
+    snapshot = checked(due - 1);
+    expect(await next()).toEqual(waiting);
+    for (const state of [
+      { automaticChecks: "stopped" },
+      { automaticChecks: "unknown" },
+      { visitDueAt: undefined },
+      { freshness: { nextCheck: { kind: "unavailable", reason: "account-mismatch" } } },
+      { collection: { status: "cached", failure: "timeout" } },
+    ]) {
+      snapshot = checked(due, state);
+      expect(await next()).toEqual(unavailable);
+    }
+    expect(launches).toBe(0);
+  });
+});
+
 describe("Conductor Codex reading through the assembled server", () => {
   const path = "/api/conductor/codex-reading";
   const auth = { Authorization: `Bearer ${TOKEN}` };
@@ -455,5 +593,69 @@ describe("Antigravity quota on the private Conductor page", () => {
         ],
       });
     }
+  });
+});
+
+describe("Grok Build quota on the private Conductor page", () => {
+  const path = "/api/conductor/grok-reading";
+  const observedAt = Date.parse("2026-06-10T12:00:00Z");
+  const auth = { Authorization: `Bearer ${TOKEN}` };
+
+  test("checks both listeners before starting the CLI and returns only the projected quota", async () => {
+    let calls = 0;
+    const overrideGrokUsage = async () => {
+      calls++;
+      return JSON.stringify({
+        status: "ok",
+        plan: "Premium",
+        source: "private-marker",
+        period: "weekly",
+        usedPercent: 40,
+        resetsAt: new Date(observedAt + 3_600_000).toISOString(),
+        payAsYouGo: { mode: "disabled" },
+        partialFailure: null,
+        user: "private-marker",
+      });
+    };
+    const s = await start({ overrideGrokUsage, overrideGrokNow: () => observedAt });
+    const pub = await start({ overrideGrokUsage, isPublicDeployment: true });
+    for (const [port, url, headers] of [
+      [s.port, path, localHeaders(s.port)],
+      [s.port, path, localHeaders(s.port, { ...auth, Origin: "http://localhost:9" })],
+      [s.identityPort, path, serveHeaders({ [LOGIN]: OTHER_LOGIN })],
+      [s.identityPort, `${path}?other=1`, serveHeaders()],
+      [pub.port, path, localHeaders(pub.port, auth)],
+    ] as const) {
+      expect((await send(port, "POST", url, headers)).status).toBeGreaterThanOrEqual(400);
+    }
+    expect(calls).toBe(0);
+    for (const [port, headers] of [
+      [s.port, localHeaders(s.port, auth)],
+      [s.identityPort, serveHeaders()],
+    ] as const) {
+      const reply = await send(port, "POST", path, headers);
+      expect(reply.status).toBe(200);
+      expect(reply.caching).toBe("no-store");
+      expect(JSON.parse(reply.body)).toMatchObject({
+        plan: "Premium",
+        source: "grok-cli",
+        observedAt,
+        weekly: { remainingFraction: 0.6 },
+        includedOnly: true,
+      });
+      expect(reply.body).not.toContain("private-marker");
+    }
+    expect(calls).toBe(2);
+  });
+
+  test("does not disclose local diagnostic text or treat a failure as a zero balance", async () => {
+    const s = await start({
+      overrideGrokUsage: async () => {
+        throw new Error("private-marker");
+      },
+    });
+    const reply = await send(s.port, "POST", path, localHeaders(s.port, auth));
+    expect(reply.status).toBe(503);
+    expect(JSON.parse(reply.body)).toEqual({ status: "unavailable" });
   });
 });

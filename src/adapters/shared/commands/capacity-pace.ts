@@ -5,9 +5,9 @@
  * `minsky observability capacity pace` (the read). MCP: `capacity.pace-plan` (mutates) and
  * `capacity.pace` (reads). The Cockpit serves the same read at `POST /api/conductor/pace`.
  *
- * Both commands serve only a caller whose local context this process can vouch for (the CLI, or
- * MCP in a stdio-only process), like `capacity.assess`. The account is the one signed in to Claude
- * Code on this machine: the caller passes no account token and none is returned. The only write is
+ * The personal daemon also permits authenticated reads. Recording a plan stays
+ * local to the CLI or standalone stdio. The account is the one signed in to Claude
+ * Code on this machine. No account token crosses the command. The only write is
  * the private local plan history, and only with `execute`. The read asks no provider anything: it
  * uses the recorded plans, the promotion history and the readings the sampler already stored.
  *
@@ -45,7 +45,7 @@ import { withRecentHistory } from "@minsky/domain/capacity/recent-history";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
 import { buildEntityLink } from "../entity-link-build";
 import { loadEntityLinkBases } from "../entity-links";
-import { resolveCallerTrust } from "./capacity";
+import { resolveCallerTrust, resolveHostReadTrust } from "./capacity";
 
 export const CAPACITY_PACE_PLAN_COMMAND_ID = "capacity.pace-plan";
 export const CAPACITY_PACE_COMMAND_ID = "capacity.pace";
@@ -220,7 +220,9 @@ export async function readPace(
   callerInterface: string | undefined
 ): Promise<PaceReadResult> {
   const now = deps.now();
-  if (!isLocal(deps, callerInterface)) return unknownRead("untrusted-caller", now);
+  if (resolveHostReadTrust(callerInterface, deps.transports(), deps.env()).kind !== "local") {
+    return unknownRead("untrusted-caller", now);
+  }
   return assemblePace(deps.source, now);
 }
 
@@ -288,7 +290,7 @@ export function registerCapacityPaceCommands(
       "One read of where the Claude week stands: the pace plan in force, the shared week, Fable " +
       "and five-hour levels with their age, the measured pace, today's share, the recorded " +
       "reset and a forecast of when each line is reached, as ranges. Unknown values carry " +
-      "their reason. Reads stored readings only; asks no provider. Changes nothing. Local only.",
+      "their reason. Reads stored readings only; asks no provider. Changes nothing. Includes authenticated personal daemon access.",
     requiresSetup: false,
     parameters: readParams,
     async execute(_params, context) {

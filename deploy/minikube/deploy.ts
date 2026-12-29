@@ -8,10 +8,13 @@
  *
  * 1. A trial pod downloads the image and starts it beside the running version (`trial.ts`).
  *    If it does not come up, the command ends here and nothing has changed.
- * 2. The manifest from `service.ts` replaces the live one. Kubernetes stops the old pod first
+ * 2. A Job applies the version's pending database changes (`migration-job.ts`). If it fails, for
+ *    example because a change lacks the operator's yes, the command ends here and the running
+ *    version goes on.
+ * 3. The manifest from `service.ts` replaces the live one. Kubernetes stops the old pod first
  *    (`Recreate`), because two Reviewers must not hold the same sign-in. The old Reviewer
  *    records new requests for its successor and finishes its running reviews.
- * 3. If the new version does not answer within {@link START_MS}, the old one is put back.
+ * 4. If the new version does not answer within {@link START_MS}, the old one is put back.
  *
  * It can be cut off and repeated at any point: what a swap replaced is written down before
  * it. It exits with 0 only when the image runs.
@@ -19,6 +22,8 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { MIGRATION_LABEL, migrationJob } from "./migration-job";
+import { ReleaseAttempt, type Receipt } from "./release-attempt";
 import {
   NAMESPACE,
   renderService,
@@ -27,7 +32,7 @@ import {
   type PodSpec,
   type ServiceName,
 } from "./service";
-import { HEALTH, trialPod, trialPolicies } from "./trial";
+import { databasePolicies, HEALTH, trialPod } from "./trial";
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -35,8 +40,8 @@ const POLL_MS = 2 * SECOND;
 /** How long a started version may take until it answers. Usually 5 to 20 seconds. */
 export const START_MS = 3 * MINUTE;
 /**
- * For the download of an image, 800 to 900 MB, for the migrations before a start, and for the
- * claude program with its 350 MB, which gives up after five and a half minutes.
+ * For the download of an image, 800 to 900 MB, and for the claude program with its 350 MB,
+ * which gives up after five and a half minutes.
  */
 const PREPARE_MS = 20 * MINUTE;
 
@@ -56,6 +61,10 @@ export interface Swap {
   before: string;
   revision: string;
 }
+function isDeleting({ metadata }: Deployment): boolean {
+  return "deletionTimestamp" in metadata && metadata.deletionTimestamp != null;
+}
+
 interface ReplicaSet {
   metadata: {
     annotations?: Record<string, string>;
@@ -71,6 +80,7 @@ interface ReplicaSet {
 }
 
 export interface World {
+  attemptId(): string;
   shell(argv: string[], input?: string): Promise<Result>;
   /** The swap of this service that an earlier run did not finish. */
   unfinished(): Swap | undefined;
@@ -89,13 +99,16 @@ interface ContainerStatus {
   restartCount?: number;
   state?: { waiting?: { reason?: string; message?: string }; running?: object };
 }
-interface Pod {
+interface Pod extends Receipt {
   status?: {
     phase?: string;
     conditions?: { type: string; status: string }[];
     initContainerStatuses?: ContainerStatus[];
     containerStatuses?: ContainerStatus[];
   };
+}
+interface Job extends Receipt {
+  status?: { conditions?: { type: string; status: string; reason?: string }[] };
 }
 /** Reasons that waiting does not cure: the image, or a setting or Secret that is missing. */
 const CANNOT_START = /^(ErrImage|ImagePull|InvalidImage|CreateContainer(Config)?Error)/;
@@ -175,25 +188,48 @@ export class Deploy {
   }
 
   private async sayLastLines(pod: string): Promise<void> {
-    const logs = this.kubectl("logs", pod, "--all-containers", "--tail=30");
+    // A refused database change says in some 25 lines why, and how to get the operator's yes.
+    const logs = this.kubectl("logs", pod, "--all-containers", "--tail=40");
     const { out, err } = await this.world.shell(logs);
     this.world.say(`Its last lines:\n${out || err}`);
   }
 
+  private attempt(phase: "trial" | "migrate") {
+    const attempt = new ReleaseAttempt(
+      this.target.service,
+      phase,
+      this.world.attemptId(),
+      NAMESPACE,
+      (args, body) => this.world.shell(this.kubectl(...args), body),
+      (line) => this.world.say(line)
+    );
+    this.world.say(`${phase === "trial" ? "Trial Pod" : "Migration Job"} ${attempt.name}`);
+    return attempt;
+  }
+
   /** Start the new version beside the running one. Returns what is wrong with it, or nothing. */
   private async trial(manifest: Deployment): Promise<string | undefined> {
+    const attempt = this.attempt("trial");
     const pod = trialPod(this.target.service, manifest);
-    const { name } = pod.metadata;
-    const removePod = this.kubectl("delete", "pod", name, "--ignore-not-found", "--wait=true");
-    const policies = JSON.stringify(trialPolicies(this.target.service));
-    await this.run(removePod);
-    await this.run(this.kubectl("apply", "-f", "-"), policies);
+    const { name } = attempt;
+    const labels = { ...pod.metadata.labels, ...attempt.labels };
     try {
-      await this.run(this.kubectl("create", "-f", "-"), JSON.stringify(pod));
+      for (const rule of databasePolicies(name, labels).items) await attempt.create(rule);
+      const owns = await attempt.create({
+        ...pod,
+        metadata: { name, labels },
+        spec: { ...pod.spec, activeDeadlineSeconds: (PREPARE_MS + START_MS) / SECOND },
+      });
+      const readTrial = async () => {
+        const current = await this.read<Pod>("pod", name);
+        if (!current || !owns(current))
+          throw new Error(`Cannot confirm trial identity for ${name}`);
+        return current;
+      };
       let deadline = this.world.now() + PREPARE_MS;
       let started = false;
       while (this.world.now() < deadline) {
-        const { status } = (await this.read<Pod>("pod", name)) ?? {};
+        const { status } = await readTrial();
         const state = status?.containerStatuses?.[0]?.state;
         const { reason = "", message = "" } = state?.waiting ?? {};
         if (CANNOT_START.test(reason)) return `it cannot start (${reason}: ${message})`;
@@ -203,14 +239,61 @@ export class Deploy {
           deadline = this.world.now() + START_MS;
         }
         if (ended) break;
-        if (started && (await this.answers(name))) return undefined;
+        if (started && (await this.answers(name))) {
+          await readTrial();
+          return undefined;
+        }
         await this.world.sleep(POLL_MS);
       }
       await this.sayLastLines(name);
       return started ? "it does not come up" : "it did not start";
     } finally {
-      await this.world.shell(removePod);
-      await this.world.shell(this.kubectl("delete", "-f", "-", "--ignore-not-found"), policies);
+      await attempt.cleanup();
+    }
+  }
+
+  /**
+   * Apply the new version's database changes while the old one runs. Returns what went wrong, or
+   * nothing. Each retry starts its own Job. The database still serializes migrations.
+   */
+  private async migrate(manifest: Deployment): Promise<string | undefined> {
+    const { service } = this.target;
+    const job = migrationJob(service, manifest);
+    const attempt = this.attempt("migrate");
+    const { name } = attempt;
+    const labels = { ...job.metadata.labels, ...attempt.labels };
+    const own = `--selector=${MIGRATION_LABEL}=${service},${attempt.selector}`;
+    try {
+      for (const rule of databasePolicies(name, labels).items) await attempt.create(rule);
+      job.metadata = { name, labels };
+      job.spec.template.metadata.labels = labels;
+      const owns = await attempt.create(job);
+      const deadline = this.world.now() + job.spec.activeDeadlineSeconds * SECOND + MINUTE;
+      for (; this.world.now() < deadline; await this.world.sleep(POLL_MS)) {
+        // Asked again when the cluster does not answer: the Job goes on meanwhile.
+        const live = await this.read<Job>("job", job.metadata.name).catch(() => undefined);
+        if (live && !owns(live))
+          throw new Error(
+            `Cannot confirm Job identity for ${name}. Check the database before retrying.`
+          );
+        const over = live?.status?.conditions?.find(
+          ({ type, status }) => status === "True" && (type === "Complete" || type === "Failed")
+        );
+        if (over?.type === "Complete") return undefined;
+        if (over) {
+          await this.sayLastLines(own);
+          return `the Job for its database changes failed (${over.reason})`;
+        }
+        const pods = await this.read<{ items: Pod[] }>("pods", own).catch(() => undefined);
+        const { reason = "", message = "" } =
+          pods?.items[0]?.status?.containerStatuses?.[0]?.state?.waiting ?? {};
+        if (CANNOT_START.test(reason))
+          return `the Job for its database changes cannot start (${reason}: ${message})`;
+      }
+      await this.sayLastLines(own);
+      return "the Job for its database changes did not end with a confirmed result. Check the schema";
+    } finally {
+      await attempt.cleanup();
     }
   }
 
@@ -243,7 +326,7 @@ export class Deploy {
       ]);
       if (states.some(({ restartCount = 0 }) => restartCount >= RESTARTS)) return false;
       if (states.some(({ state }) => CANNOT_START.test(state?.waiting?.reason ?? ""))) return false;
-      // Its init containers apply migrations. The time to start begins when they are done.
+      // Its init container fetches claude. The time to start begins when that is done.
       const done = items.some(({ status: pod }) =>
         pod?.conditions?.some((c) => c.type === "Initialized" && c.status === "True")
       );
@@ -332,6 +415,7 @@ export class Deploy {
     }
     const before = pending ? pending.before : running;
     let active = pending;
+    let expectedNote = pending;
     // Zero asks kubectl to choose a previous version, possibly an untested one.
     const rollbackRevision = (revision: string | undefined) => {
       if (!revision || !/^[1-9]\d*$/.test(revision) || !Number.isSafeInteger(Number(revision)))
@@ -346,28 +430,44 @@ export class Deploy {
         world.say(`Not deployed: ${fault}. ${running} stays in use, nothing was changed.`);
         return false;
       }
-      const current = await this.read<Deployment>("deployment", service);
-      const uid = current?.metadata.uid;
-      const generation = current?.metadata.generation;
-      const resourceVersion = current?.metadata.resourceVersion;
-      if (
-        !current ||
-        typeof uid !== "string" ||
-        !uid ||
-        uid !== live.metadata.uid ||
-        !generation ||
-        generation !== live.metadata.generation ||
-        current.status?.observedGeneration !== generation ||
-        !Bun.deepEquals(current.spec, live.spec) ||
-        typeof resourceVersion !== "string" ||
-        !resourceVersion
-      )
-        throw new Error(`Cannot confirm the current generation of ${service} after the trial`);
-      const selected = rollbackRevision(current.metadata.annotations?.[REVISION]);
-      const back = pending ? rollbackRevision(pending.revision) : selected;
-      if (pending && !pending.rollout) throw new Error("Cannot verify a legacy rollback revision");
-      // Check history access before risking a swap, including the first one.
-      await this.verifyPredecessor(uid, back, before);
+      world.say(`The trial start worked after ${seconds(began)} s.`);
+      // A migration can commit even if the swap is refused. Check both boundaries.
+      const verifySwap = async () => {
+        const current = await this.read<Deployment>("deployment", service);
+        if (current && isDeleting(current))
+          throw new Error(`Cannot deploy ${service} while its Deployment is being deleted`);
+        const uid = current?.metadata.uid;
+        const generation = current?.metadata.generation;
+        const resourceVersion = current?.metadata.resourceVersion;
+        if (
+          !current ||
+          typeof uid !== "string" ||
+          !uid ||
+          uid !== live.metadata.uid ||
+          !generation ||
+          generation !== live.metadata.generation ||
+          current.status?.observedGeneration !== generation ||
+          !Bun.deepEquals(current.spec, live.spec) ||
+          typeof resourceVersion !== "string" ||
+          !resourceVersion
+        )
+          throw new Error(`Cannot confirm the current generation of ${service} after the trial`);
+        const selected = rollbackRevision(current.metadata.annotations?.[REVISION]);
+        const back = pending ? rollbackRevision(pending.revision) : selected;
+        if (pending && !pending.rollout)
+          throw new Error("Cannot verify a legacy rollback revision");
+        await this.verifyPredecessor(uid, back, before);
+        return { uid, generation, resourceVersion, selected, back };
+      };
+      await verifySwap();
+      const migrating = world.now();
+      const refused = await this.migrate(manifest);
+      if (refused) {
+        world.say(`Not deployed: ${refused}. ${running} stays in use.`);
+        return false;
+      }
+      world.say(`The database is ready for it after ${seconds(migrating)} s.`);
+      const { uid, generation, resourceVersion, selected, back } = await verifySwap();
       active = {
         before,
         revision: back,
@@ -376,14 +476,38 @@ export class Deploy {
       };
       // Bind replace to the object just checked. Until it succeeds either image can be live.
       manifest.metadata.resourceVersion = resourceVersion;
-      world.say(`The trial start worked after ${seconds(began)} s. Swapping now.`);
-      world.remember(pending ? { ...active, replacing: { image: running, generation } } : active);
+      world.say(`Swapping now.`);
+      expectedNote = pending ? { ...active, replacing: { image: running, generation } } : active;
+      world.remember(expectedNote);
       await this.run(this.kubectl("replace", "-f", "-"), JSON.stringify(manifest));
     }
     const swapped = world.now();
     const grace = live.spec.template.spec.terminationGracePeriodSeconds ?? 30;
     const answer = await this.arrives(grace);
     if (answer) {
+      // Health is answered by service name. An independent replacement can answer too.
+      // For a legacy note the only identity we can pin is the one at retry start.
+      const healthy = await this.read<Deployment>("deployment", service);
+      const generation = healthy?.metadata.generation;
+      if (
+        !active ||
+        !healthy ||
+        isDeleting(healthy) ||
+        !Bun.deepEquals(world.unfinished(), expectedNote) ||
+        differences(healthy.spec, next.spec).length > 0 ||
+        !live.metadata.uid ||
+        healthy.metadata.uid !== live.metadata.uid ||
+        !generation ||
+        (!active.rollout && generation !== live.metadata.generation) ||
+        healthy.status?.observedGeneration !== generation ||
+        healthy.status.updatedReplicas !== 1 ||
+        healthy.status.readyReplicas !== 1 ||
+        imageOf(healthy.spec.template.spec) !== image ||
+        !stillPending(active, healthy)
+      )
+        throw new Error(
+          `Cannot confirm the healthy rollout of ${service}. Keeping the note and images.`
+        );
       world.remember(undefined);
       world.say(
         `${service} runs ${image} (commit ${answer.commit ?? "unknown"}) after ` +
@@ -447,6 +571,7 @@ if (import.meta.main) {
   const target = { home: resolve(home), profile, image, service: serviceName(values.service) };
   const note = `${target.home}/deploy-${target.service}.json`;
   const world: World = {
+    attemptId: () => crypto.randomUUID(),
     unfinished: () =>
       existsSync(note) ? (JSON.parse(readFileSync(note, "utf8")) as Swap) : undefined,
     remember: (swap) => (swap ? writeFileSync(note, JSON.stringify(swap)) : rmSync(note)),

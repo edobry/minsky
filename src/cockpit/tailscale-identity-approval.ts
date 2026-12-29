@@ -4,7 +4,8 @@
  *
  * ## What it grants
  *
- * Ask resolution (`POST /api/asks/<id>/resolve`) and the read-only POSTs
+ * Ask resolution (`POST /api/asks/<id>/resolve`), the single-project preference
+ * read and save (`POST /api/conductor/area-priorities`), and the read-only POSTs
  * `/api/conductor/claude-reading`, `/api/conductor/codex-reading`,
  * `/api/conductor/antigravity-reading` and `/api/conductor/pace` (host quota
  * and forecast, via `evaluateTailscaleOwnerForPath`) apply only to a request that

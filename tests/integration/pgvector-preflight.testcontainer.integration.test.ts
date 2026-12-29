@@ -30,7 +30,7 @@
  *       tests/integration/pgvector-preflight.testcontainer.integration.test.ts
  */
 import { describe, test, expect, afterAll } from "bun:test";
-import { GenericContainer, type StartedTestContainer, type WaitStrategy } from "testcontainers";
+import { startPostgresContainer, type StartedPostgres } from "./postgres-container";
 import postgres from "postgres";
 import { runPostgresSchemaMigrations } from "../../packages/domain/src/persistence/postgres-migration-operations";
 import {
@@ -46,27 +46,7 @@ const PLAIN_IMAGE = "postgres:16-alpine";
 /** A Postgres that DOES — what it prints now. */
 const PGVECTOR_IMAGE = "pgvector/pgvector:pg16";
 
-/**
- * No-op wait strategy — every built-in testcontainers strategy hangs under Bun
- * (docker-socket/child_process polling incompatibility). Readiness is the SQL
- * probe below. Copied from the sibling harnesses deliberately rather than
- * shared: coupling the suites through a shared export makes either one's
- * bring-up changes break the other.
- */
-function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
-  let storedTimeoutMs: number | undefined;
-  const strategy: WaitStrategy = {
-    async waitUntilReady(): Promise<void> {},
-    getStartupTimeout: () => storedTimeoutMs ?? defaultTimeoutMs,
-    withStartupTimeout(ms: number) {
-      storedTimeoutMs = ms;
-      return strategy;
-    },
-  } as unknown as WaitStrategy;
-  return strategy;
-}
-
-const containers: StartedTestContainer[] = [];
+const containers: StartedPostgres[] = [];
 const openClients: ReturnType<typeof postgres>[] = [];
 const urlByImage = new Map<string, Promise<string>>();
 
@@ -75,8 +55,7 @@ afterAll(async () => {
   await Promise.all(
     containers.splice(0).map((c) =>
       c.stop().catch(() => {
-        // intentional-swallow: a container that failed to stop cannot fail the
-        // run — the tests already have their verdict, and Docker reaps it anyway.
+        // intentional-swallow: leave the exit cleanup armed for this fixture.
       })
     )
   );
@@ -93,11 +72,10 @@ async function ensureContainer(image: string): Promise<string> {
 }
 
 async function bringUpContainer(image: string): Promise<string> {
-  const started = await new GenericContainer(image)
-    .withEnvironment({ POSTGRES_PASSWORD: "test", POSTGRES_USER: "test", POSTGRES_DB: "test" })
-    .withExposedPorts(5432)
-    .withWaitStrategy(makeNoOpWaitStrategy(120_000))
-    .start();
+  const started = await startPostgresContainer({
+    image,
+    environment: { POSTGRES_PASSWORD: "test", POSTGRES_USER: "test", POSTGRES_DB: "test" },
+  });
   containers.push(started);
 
   const url = `postgres://test:test@${started.getHost()}:${started.getMappedPort(5432)}/test`;

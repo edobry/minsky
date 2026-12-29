@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { localDateTime } from "../lib/conductor-allowance";
 import {
   basis,
   compareReset,
@@ -21,13 +22,6 @@ const number = (n: number) => n.toLocaleString(undefined, { maximumFractionDigit
 const percent = (n: number) => number(n) + "%";
 const grid =
   "grid grid-cols-[1fr_auto] lg:grid-cols-[10rem_1fr_7rem_8rem] items-center gap-x-4 gap-y-1";
-const date = (ms: number) =>
-  new Date(ms).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
 
 // A whole or decimal number from zero to `max`. What is typed stays in the field
 // while it is incomplete, and the last valid value stays in use. A value set from
@@ -35,6 +29,7 @@ const date = (ms: number) =>
 export function NumberField({
   id,
   value,
+  min = 0,
   max,
   step,
   className,
@@ -42,6 +37,7 @@ export function NumberField({
 }: {
   id: string;
   value: number;
+  min?: number;
   max: number;
   step: number;
   className?: string;
@@ -49,13 +45,13 @@ export function NumberField({
 }) {
   const [typed, setTyped] = useState<{ text: string; value: number } | null>(null);
   const draft = typed?.value === value ? typed.text : null;
-  const valid = (n: number) => n >= 0 && n <= max && (step !== 1 || Number.isInteger(n));
+  const valid = (n: number) => n >= min && n <= max && (step !== 1 || Number.isInteger(n));
   return (
     <input
       id={id}
       type="number"
       inputMode={step === 1 ? "numeric" : "decimal"}
-      min={0}
+      min={min}
       max={max}
       step={step}
       aria-invalid={draft !== null && !(draft !== "" && valid(Number(draft)))}
@@ -129,7 +125,7 @@ function Allowance({ row, time, note }: { row: PlanRow; time: number; note: stri
             : issue
               ? "Last schedule"
               : "In " + formatDurationShort(row.resetAt - time)}
-        {row.resetAt != null && <div className={small}>{date(row.resetAt)}</div>}
+        {row.resetAt != null && <div className={small}>{localDateTime.format(row.resetAt)}</div>}
       </div>
       {note && <div className={cn(small, "col-span-full")}>{note}</div>}
     </div>

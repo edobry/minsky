@@ -1,13 +1,13 @@
 /**
  * Tests for the peer-message projection (mt#4874).
  *
- * Every fixture is a REAL `origin` object read off `~/.claude/projects/**` on
+ * Each of the original three fixtures is a REAL `origin` object read off `~/.claude/projects/**` on
  * 2026-09-01 — key-for-key, with only the `body` text elided. The object is an
  * undocumented harness internal (Claude Code's messaging docs describe the
  * channel as "Plain text only" and document no envelope), so an invented fixture
  * would test our belief about the harness rather than the harness.
  *
- * The three shapes below are not a selection — they are the COMPLETE set, found
+ * These were all three shapes seen that September, found
  * by enumerating field combinations across every peer line in the corpus:
  *
  *   4x  agent sender, `senderTaskId` only
@@ -175,5 +175,54 @@ describe("readPeerMessageOrigin — fail-open on individual fields", () => {
       origin: { kind: "peer", from: "uds:/tmp/x.sock", hopChain: [1, 2] },
     });
     expect(noneUsable?.hopChain).toBeNull();
+  });
+});
+
+describe("readPeerMessageOrigin — reported chat addresses", () => {
+  const from = "local_f7418ef6-77fb-41d4-9420-327db55af81d";
+  const origin = { kind: "peer", from, name: "Worker", body: "Compare the two results" };
+
+  test("a Desktop address identifies the chat transport without asserting a verified process", () => {
+    expect(readPeerMessageOrigin({ type: "user", origin })).toMatchObject({
+      from,
+      fromKind: "session",
+      peerPid: null,
+      msgId: null,
+    });
+  });
+
+  test("a queued delivery reads the structured sender and body inside its attachment", () => {
+    const row = {
+      type: "attachment",
+      attachment: { type: "queued_command", origin, prompt: "other text" },
+    };
+    expect(readPeerMessageOrigin(row)).toMatchObject({ fromKind: "session", body: origin.body });
+  });
+
+  test.each(["local_broken", "uds:", "remote:worker", "path/to/worker", "???"])(
+    "an unrecognized sender %s remains visible with its kind unknown",
+    (address) => {
+      expect(readPeerMessageOrigin({ origin: { ...origin, from: address } })).toMatchObject({
+        from: address,
+        fromKind: "unknown",
+      });
+    }
+  );
+
+  test("a chat-like name does not turn a named worker into another conversation", () => {
+    expect(
+      readPeerMessageOrigin({ origin: { ...origin, from: "build-worker", name: from } })?.fromKind
+    ).toBe("agent");
+  });
+
+  test("a notice, queued operator or queued peer without an address is not a readable receipt", () => {
+    for (const attachment of [
+      { type: "task_reminder", origin },
+      { type: "queued_command", origin: { ...origin, kind: "human" } },
+      { type: "queued_command", origin: { kind: "peer", name: from } },
+      { type: "queued_command", prompt: "<agent-message>text</agent-message>" },
+    ]) {
+      expect(readPeerMessageOrigin({ type: "attachment", attachment })).toBeNull();
+    }
   });
 });

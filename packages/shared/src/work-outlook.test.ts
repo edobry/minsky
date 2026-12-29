@@ -360,3 +360,30 @@ describe("private timing reply", () => {
       expect(parseRouteTiming(candidate)).toBeNull();
   });
 });
+
+test("adds one Grok lane only when requested, last among untimed choices", () => {
+  const result = workOutlook(
+    [
+      { route: "grok", state: "available" },
+      { route: "gemini", state: "available" },
+    ],
+    now
+  );
+  expect(result.primary).toBe("gemini");
+  expect(result.alternatives).toEqual(["grok"]);
+  expect(result.lanes.find((lane) => lane.route === "grok")).toMatchObject({
+    state: "available",
+    kind: "unknown",
+    until: null,
+  });
+  expect(workOutlook([{ route: "grok", state: "unknown" }], now).primary).toBeNull();
+  expect(
+    workOutlook(
+      [
+        { route: "grok", state: "available" },
+        { route: "grok", state: "empty" },
+      ],
+      now
+    ).primary
+  ).toBeNull();
+});

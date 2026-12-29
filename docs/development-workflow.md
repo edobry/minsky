@@ -267,6 +267,38 @@ bun run secrets:scan      # Check for secrets
 bun run test:watch        # Watch unit tests
 ```
 
+### Checking a native TypeScript upgrade
+
+Run this diagnostic when evaluating a new native TypeScript compiler. Use the first command
+for the installed binary or the second for a trusted candidate.
+
+```bash
+bun scripts/verify-incremental-typecheck.ts
+bun scripts/verify-incremental-typecheck.ts --compiler /path/to/native/tsc
+```
+
+The probe uses disposable projects and reserves a slot when local limits apply. Each starts clean,
+introduces a type error and repairs it. At every step the probe compares the exit code and
+complete compiler output from a fresh check, a separate empty cache and a reused cache.
+
+On 27 December 2026 UTC, both upstream reports were open. TypeScript labeled the
+[change in module resolution](https://github.com/microsoft/TypeScript/issues/65954) a bug
+and the [augmentation through a re-export](https://github.com/microsoft/TypeScript/issues/64386)
+“Needs Investigation”. Native TypeScript 7.1.2 missed the assignment error in both cases
+and when a package exchanged two export targets. It caught the errors in the direct
+import, direct augmentation and global declaration controls.
+
+| Exit | Meaning                                                                                        |
+| ---- | ---------------------------------------------------------------------------------------------- |
+| 0    | All cases agreed, including the expected errors and repairs.                                   |
+| 1    | A cached check disagreed with the fresh check. Keep incremental checking off.                  |
+| 2    | The probe could not establish a valid comparison. Check the compiler, fixture and diagnostics. |
+
+A zero exit is a reason to repeat the broader project and diagnostic comparisons on the
+candidate, including dependency and configuration changes, then measure the cost on real
+edits. It does not enable reuse. The probe is separate from normal edit, commit and CI
+checks. A prior clean run can still hide an error when an import changes meaning.
+
 ### Commit Workflow
 
 ```bash
@@ -542,18 +574,33 @@ before lint finishes.
 #### Reusing clean results locally
 
 `bun run lint`, `bun run lint:strict` and full-workspace validation use the
-checkout's own ESLint config and store clean results in `.cache/minsky-eslint/`.
+checkout's own ESLint config and store results in `.cache/minsky-eslint/`.
 ESLint still discovers the files on each run. A hit requires the same path, text,
 rule and config sources, environment registry, installed tool dependencies,
 runtime and applicable Prettier and EditorConfig settings. Timestamps do not
 decide a hit.
 
-Files covered by import resolution checks always run again, including when an
-import target has disappeared or a package declaration changed. Files containing
-`eslint` (including inline rule settings and disable comments) and files with
-findings also run again. Each successful run replaces the snapshot atomically.
-A concurrent write may cost a cache hit. An unreadable or damaged cache costs a
-fresh check.
+ESLint always rechecks active import rules, so removing a target or changing a
+package declaration can still produce an error in an unchanged file. A visible
+warning or error, an inline rule setting or an unrecognized directive also
+requires a fresh check.
+
+For a file that mentions `eslint`, the cache uses the comments ESLint parsed.
+If there are no directives or only supported disable and enable comments, a
+local check with verified formatting can reuse the full result. The snapshot
+keeps suppressed messages, locations, justifications, fixes and suggestions
+together. These can contain source text. The file is private to the local
+user, ignored by Git and excluded from the root Docker build context.
+
+During those checks, ESLint can reuse a clean `prettier/prettier` result on its
+own. All other rules still run. A formatter finding, even a suppressed one, must
+be recomputed with its location and fix. Explicit formatter rule options,
+executable Prettier configs and external formatter plugins require a fresh check.
+This cache is separate from the one used by `format:check`.
+
+A successful run replaces the snapshot atomically after checking the shared
+inputs and directory settings again. A concurrent write may cost a cache hit.
+An unreadable or damaged cache costs a fresh check.
 
 Run `bun run lint --no-cache` to bypass reuse. Delete `.cache/minsky-eslint/`
 to start cold. Local commands reject the native `--cache` flag because it can

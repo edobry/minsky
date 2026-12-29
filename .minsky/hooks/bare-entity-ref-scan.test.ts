@@ -531,4 +531,22 @@ describe("web entity links (mt#5919)", () => {
     const text = "See [the other chat](session://local_abc123) and [this one](#local_def456).";
     expect(scanMessage(text, { linkBases: BASES })).toMatchObject({ flagged: [], logged: [] });
   });
+
+  // mt#6881: the same refused-form check as a Claude app chat.
+  it("in a Grok Build Agents Window chat a minsky:// link is the refused form", () => {
+    const result = scanMessage(`Waiting on [ask#15026](minsky://ask/${UUID}).`, {
+      claudeApp: true,
+      linkBases: BASES,
+    });
+    expect(result.flagged.map((f) => f.kind)).toEqual(["refused-link"]);
+  });
+
+  it("in a Grok Build Agents Window chat a returned https entity link counts as linked", () => {
+    expect(
+      scanMessage(`Waiting on [ask#15026](${ORIGIN}/ask/${UUID}).`, {
+        claudeApp: true,
+        linkBases: BASES,
+      }).flagged
+    ).toEqual([]);
+  });
 });

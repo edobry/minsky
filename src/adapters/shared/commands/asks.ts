@@ -60,6 +60,7 @@ import {
   closeAskAsResolved,
 } from "@minsky/domain/ask/close-as-resolved";
 import { editAskContent, type EditAskContentParams } from "@minsky/domain/ask/edit";
+import type { SynchronizeCodex } from "@minsky/domain/ask/stored-codex-reply";
 import type { Ask, AskKind, AskState, AskOption, ContextRef } from "@minsky/domain/ask/types";
 import * as editing from "./asks-edit";
 import type { EditReceiptFields } from "./asks-edit";
@@ -120,11 +121,10 @@ import { makeProductionGithubReviewClient } from "./asks-github-client";
 import {
   TYPED_WORDS_HELP,
   describeAgentAnswer,
-  machineTypedAnswerDeps,
   refuseStrayTypedParams,
   resolveAnswerSource,
   respondAsCaller,
-  respondWithTypedWords,
+  respondFromTranscript,
   typedWordsParams,
   type RespondToAskResult,
 } from "./asks-respond";
@@ -1648,7 +1648,9 @@ export function formatAskWaitMessage(result: AskWaitForResponseResult): string {
         `response after ${secs}s / ${result.pollCount} poll(s)`
       : `✓ Ask resolved (${result.state}) by ${result.response.responder} ` +
         `after ${secs}s / ${result.pollCount} poll(s)`;
-    return [headline, "", payloadStr].join("\n");
+    const note = result.response.note;
+    const context = note ? ["", "Note from the operator", note] : [];
+    return [headline, "", payloadStr, ...context].join("\n");
   }
   if (result.terminal) {
     return (
@@ -1984,12 +1986,15 @@ export { PACKAGING_REMINDER };
  *
  * @param container Optional DI container — when provided, commands resolve
  *   the persistence provider from it to build the AskRepository.
+ * @param synchronizeCodex Only the server's active capture service may supply this.
+ *   Leave it unset when capture is off. Stored text alone cannot prove freshness.
  */
 export function registerAsksCommands(
   container?: AppContainerInterface,
   workflow?: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep"> & {
     answerSinks?: AnsweredAskSinks;
-  }
+  },
+  synchronizeCodex?: SynchronizeCodex
 ): void {
   const answerSinks = workflow?.answerSinks ?? createAnsweredAskSinks(async () => container);
   sharedCommandRegistry.registerCommand(
@@ -2181,7 +2186,7 @@ export function registerAsksCommands(
 
         const typed = refuseStrayTypedParams(params);
         const answered = typed
-          ? respondWithTypedWords(
+          ? respondFromTranscript(
               repo,
               {
                 id,
@@ -2191,7 +2196,8 @@ export function registerAsksCommands(
                 note: params.message,
                 recordedBy: source.responder,
               },
-              machineTypedAnswerDeps()
+              await getAskDb(container),
+              synchronizeCodex
             )
           : respondAsCaller(repo, { id, message: params.message as string, ...source });
 

@@ -12,6 +12,7 @@ import {
 import { TasksListCommand } from "./crud-commands";
 
 const id = "mt#111";
+const privateUnavailable = "local-usage-unavailable";
 const task: FeedbackTask = {
   taskId: id,
   ready: 10,
@@ -47,6 +48,7 @@ function commands(read: FeedbackReader) {
   return {
     list: (showSizing: boolean) => list.execute({ showSizing }, ctx),
     details: (details: boolean) => feedback.execute({ details }, ctx),
+    history: (args: Record<string, unknown>) => feedback.execute(args, ctx),
   };
 }
 
@@ -98,7 +100,7 @@ test("one resolved project is required and only local callers can read private u
   const shared = feedbackFrom(() => provider, { transports: () => new Set(["http"]), collect });
   const onlyLocal = feedbackFrom(() => provider, { transports: () => new Set(["stdio"]), collect });
   expect(await shared({ scope, caller: "mcp" })).toMatchObject({
-    summary: { issues: ["local-usage-unavailable"] },
+    summary: { issues: [privateUnavailable] },
   });
   expect(
     await onlyLocal({ scope: { kind: "all", source: "all-projects" }, caller: "cli" })
@@ -110,4 +112,63 @@ test("one resolved project is required and only local callers can read private u
   await onlyLocal({ scope, caller: "mcp" });
   await onlyLocal({ scope, caller: "cli" });
   expect(meters).toBe(2);
+});
+
+test("history is opt-in, bounded by creation dates and private worker records stay local", async () => {
+  let reads = 0,
+    meters = 0;
+  const provider = {
+    capabilities: { sql: true },
+    getDatabaseConnection: async () => ({
+      execute: async () => {
+        reads++;
+        return [];
+      },
+    }),
+  } as unknown as PersistenceProvider;
+  const read = feedbackFrom(() => provider, {
+    transports: () => new Set(["http"]),
+    collect: async () => {
+      meters++;
+      return { workers: [], issues: [] };
+    },
+  });
+  const c = commands(async (params) => read({ ...params, scope, caller: "mcp" }));
+  const since = "2026-12-01";
+  expect(await c.history({ since })).toMatchObject({
+    summary: { state: "unavailable", reason: "history-required" },
+  });
+  expect(reads).toBe(0);
+  const result = await c.history({ history: true, since });
+  expect(result).toMatchObject({
+    summary: { window: { since }, issues: [privateUnavailable] },
+    byForecast: [],
+  });
+  expect(result).not.toHaveProperty("cases");
+  expect(await c.history({ history: true, details: true })).toHaveProperty("cases", []);
+  expect(meters).toBe(0);
+  expect(reads).toBe(2);
+});
+
+test("direct response scans require history and stay off on shared transports", async () => {
+  let scans = 0;
+  const store = {
+    capabilities: { sql: true },
+    getDatabaseConnection: async () => ({ execute: async () => [] }),
+  } as unknown as PersistenceProvider;
+  const shared = feedbackFrom(() => store, {
+    transports: () => new Set(["http"]),
+    collect: async () => {
+      scans++;
+      return { workers: [], issues: [] };
+    },
+  });
+  const c = commands((params) => shared({ ...params, scope, caller: "mcp" }));
+  expect(await c.history({ direct: true })).toMatchObject({
+    summary: { state: "unavailable", reason: "history-required" },
+  });
+  expect(await c.history({ history: true, direct: true })).toMatchObject({
+    summary: { issues: [privateUnavailable] },
+  });
+  expect(scans).toBe(0);
 });

@@ -1,15 +1,27 @@
+import { groupProjection } from "../lib/conductor-group-timing";
+import { addWindow, codexSeries, emptySeries } from "../lib/conductor-series";
+import { claudeSeries } from "../lib/conductor-budget-series";
+import type { PaceHistory } from "../lib/conductor-history";
+import { conditionalProjection } from "../lib/conductor-projection";
 import type { ReactNode } from "react";
 import type { ResetView } from "../lib/conductor-reset";
-import { CodexResetOutlook, resetImpact } from "./CodexResetOutlook";
+import { CodexResetOutlook, resetImpact, upcomingReset } from "./CodexResetOutlook";
 import {
   workOutlook,
   type RouteTiming,
   type WorkRoute,
   type WorkInput,
 } from "@minsky/shared/work-outlook";
-import { WorkTimeline, serviceNames, duration } from "./WorkTimeline";
+import { WorkTimeline, serviceNames } from "./WorkTimeline";
 import { isAged, type PlanRow } from "../lib/conductor";
-import { allowance, FIVE_HOURS, WEEK, issueOf, NEAR_EMPTY } from "../lib/conductor-allowance";
+import {
+  localDateTime as date,
+  allowance,
+  FIVE_HOURS,
+  WEEK,
+  issueOf,
+  NEAR_EMPTY,
+} from "../lib/conductor-allowance";
 import type { PlanReading } from "../lib/conductor-plan";
 import type { Refresh } from "../lib/conductor-claude";
 
@@ -20,14 +32,8 @@ export type Pool = {
   eligible?: boolean;
   notice?: ReactNode;
   stamped?: boolean;
+  groupTiming?: unknown;
 };
-const date = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
 const claude = "Claude";
 
 function summarize(pool: Pool, now: number) {
@@ -48,6 +54,7 @@ export type Timings = Partial<Record<RouteTiming["route"], RouteTiming>>;
 const routeByName: Record<string, WorkRoute> = {
   Claude: "claude",
   Codex: "codex",
+  "Grok Build": "grok",
   Gemini: "gemini",
   "Other models": "other",
 };
@@ -67,6 +74,7 @@ function matches(shared: RouteTiming["windows"], rows: PlanRow[]) {
 }
 export function ConductorOutlook({
   resetOutlook,
+  paceHistory,
   timings,
   pools,
   plan,
@@ -76,6 +84,7 @@ export function ConductorOutlook({
 }: {
   pools: Pool[];
   resetOutlook?: ResetView;
+  paceHistory?: PaceHistory;
   timings?: Timings;
   plan?: PlanReading | null;
   now: number;
@@ -144,101 +153,137 @@ export function ConductorOutlook({
         : null;
     // Show the limit keeping this route out of the recommendation. An earlier healthy
     // renewal cannot free a depleted or scarce week.
-    const restricted = state === "empty" || state === "low";
+    // A separate budget pause must not let a healthy window obscure a scarce week.
+    const restricted = state === "empty" || service.low;
     const windows = service.shared.filter((r) => {
       if (isAged(r, now) || issueOf(r, now)) return false;
       if (state === "empty") return r.left === 0;
       return !restricted || (r.left !== null && r.left <= NEAR_EMPTY);
     });
     const resets = windows.flatMap((r) => (r.resetAt && r.resetAt > now ? [r.resetAt] : []));
-    if (resets.length && (!restricted || resets.length === windows.length)) {
+    if (
+      (state !== "held" || restricted) &&
+      resets.length &&
+      (!restricted || resets.length === windows.length)
+    ) {
       renewals[route] = restricted ? Math.max(...resets) : Math.min(...resets);
     }
     return [{ route, state, timing }];
   });
-  const { primary, alternatives, lanes } = workOutlook(inputs, now);
+  const { primary, alternatives, lanes: ranked } = workOutlook(inputs, now);
+  const groups = new Map(
+    ranked.map((lane) => {
+      const service = services.find((s) => s.route === lane.route);
+      return [
+        lane.route,
+        service ? groupProjection(lane, service.shared, service.groupTiming, now) : undefined,
+      ] as const;
+    })
+  );
+  const lanes = ranked.map((l) => groups.get(l.route)?.lane ?? l);
   const claudeEmpty = lanes.some((lane) => lane.route === "claude" && lane.state === "empty");
   const roomOnClaude = !claudeEmpty && a?.room;
   const constrained = claudeEmpty
     ? "Claude is out of quota."
     : a?.low
       ? "Claude is nearly out."
-      : stop && (primary || !roomOnClaude)
-        ? "The Claude budget calls for a pause."
-        : caution;
-  const lead = lanes.find((l) => l.route === primary);
-  const name =
-    primary === "gemini"
-      ? "Gemini on Antigravity"
-      : primary === "other"
+      : caution ||
+        (stop && (primary || !roomOnClaude) ? "The Claude budget calls for a pause." : "");
+  const name = (route: WorkRoute) =>
+    route === "gemini"
+      ? "Gemini"
+      : route === "other"
         ? "Other models on Antigravity"
-        : primary
-          ? serviceNames[primary]
-          : "";
-  const headline =
-    lead?.until != null ? (
-      lead.kind === "on-pace" ? (
-        `Work can continue on ${name} until renewal in ${duration(lead.until - now)}`
-      ) : (
-        <>
-          Work can continue for about{" "}
-          <span className="text-primary whitespace-nowrap">{duration(lead.until - now)}</span> on{" "}
-          {name}
-        </>
-      )
-    ) : primary === "codex" && confirmed && (stop || claudeEmpty || a?.low) ? (
-      "Work can continue on Codex"
-    ) : primary ? (
-      primary === "other" ? (
-        "Antigravity has room for other models"
-      ) : (
-        `${name} has room`
-      )
-    ) : services.some((s) => s.pending) ? (
-      "Checking available capacity"
-    ) : services.every((s) => s.shared.length === 0) ? (
-      "Capacity is unknown"
-    ) : roomOnClaude && stop ? (
-      "Claude’s budget calls for a pause"
-    ) : roomOnClaude && !confirmed ? (
-      "Claude has quota, budget unconfirmed"
-    ) : (
-      "No confirmed spare capacity"
-    );
+        : serviceNames[route];
+  // Stable order even if another provider becomes the best measured option.
+  const available = services.filter((s) =>
+    lanes.some((l) => l.route === s.route && l.state === "available")
+  );
+  const headline = primary
+    ? available.length === 5
+      ? "All five allowances have room"
+      : available.length === 4
+        ? services.length === 4
+          ? "All four allowances have room"
+          : "Four allowances have room"
+        : available.length === 3
+          ? "Three allowances have room"
+          : available.length === 2
+            ? available.map((s) => name(s.route)).join(" and ") + " have room"
+            : name(primary) + (primary === "other" ? " have room" : " has room")
+    : services.some((s) => s.pending)
+      ? "Checking available capacity"
+      : services.every((s) => s.shared.length === 0)
+        ? "Capacity is unknown"
+        : roomOnClaude && stop
+          ? "Claude’s budget calls for a pause"
+          : roomOnClaude && !confirmed
+            ? "Claude has quota, budget unconfirmed"
+            : "No confirmed spare capacity";
   const fable = a && allowance(a.rows, now).note;
+  const pausedFable =
+    stop &&
+    a?.rows.some((r) => r.scope === "model:fable") &&
+    a.shared.every((r) => !isAged(r, now) && !issueOf(r, now)) &&
+    !claudeEmpty;
   // A later counter can rise in the same period without lifting confirmed exhaustion.
   const rebound = services.filter(
     (s) => !s.empty && lanes.some((lane) => lane.route === s.route && lane.state === "empty")
   );
-  const also = alternatives.map((route) =>
-    route === "gemini"
-      ? "Gemini"
-      : route === "other"
-        ? "other Antigravity models"
-        : serviceNames[route]
-  );
-  const advice = also.length
-    ? new Intl.ListFormat(undefined, { type: "conjunction" })
-        .format(also)
-        .replace(/^other /, "Other ") + " can take compatible work."
-    : primary && !lead?.until
-      ? "No reliable run-out time yet."
+  const advice =
+    primary && alternatives.length
+      ? "Conductor recommends " +
+        (primary === "other" ? "other models on Antigravity" : name(primary)) +
+        " for compatible work."
       : null;
+  const codex = lanes.find((lane) => lane.route === "codex");
+  const hasCodexBalance = services.some((s) => s.route === "codex" && s.shared.length > 0);
+  const comparison = codex && resetOutlook ? resetImpact(resetOutlook, codex, now) : null;
   const entries = services.map((service) => {
     const { route } = service;
+    const lane = lanes.find((l) => l.route === route);
+    const group = groups.get(route);
+    const history = service.shared
+      .filter(
+        (row): row is PlanRow & { durationMinutes: number } =>
+          row.durationMinutes === WEEK || row.durationMinutes === FIVE_HOURS
+      )
+      .map((row) => {
+        const series =
+          route === "codex"
+            ? codexSeries(row, paceHistory, resetOutlook, now)
+            : route === "claude" && read
+              ? claudeSeries(row, read, now)
+              : (group?.history.find((s) => s.duration === row.durationMinutes) ??
+                emptySeries(row.durationMinutes));
+        if (lane) addWindow(series, row, lane, now);
+        return series;
+      });
     const claudeRefresh = route === "claude" ? refresh : null;
     const budgetUnknown = route === "claude" && roomOnClaude && !confirmed;
     const exhaustion = rebound.includes(service);
     const note = route === "claude" && !exhaustion ? fable : null;
-    const codex = route === "codex" ? lanes.find((lane) => lane.route === route) : null;
-    const impact = codex && resetOutlook ? resetImpact(resetOutlook, codex, now) : null;
-    const message =
-      impact ||
-      service.notice ||
+    const impact = route === "codex" ? comparison : null;
+    const details =
+      group?.note ||
       note ||
-      exhaustion ||
-      budgetUnknown ||
-      (claudeRefresh && claudeRefresh.state !== "current") ? (
+      (claudeRefresh?.state === "waiting" &&
+        claudeRefresh.earliestAt != null &&
+        claudeRefresh.earliestAt > now) ? (
+        <>
+          {group?.note && <p>{group.note}</p>}
+          {note && <p>{pausedFable ? "The pause includes Fable" : note}.</p>}
+          {claudeRefresh?.state === "waiting" &&
+            claudeRefresh.earliestAt !== null &&
+            claudeRefresh.earliestAt > now && (
+              <p>Next check possible after {date.format(claudeRefresh.earliestAt)}.</p>
+            )}
+        </>
+      ) : null;
+    // Only a confirmed halt, access failure or other actionable issue warrants a warning.
+    // The visit guard can decline a single attempt even when scheduled checks are healthy.
+    const message =
+      impact || service.notice || exhaustion || budgetUnknown ? (
         <>
           {impact}
           {service.notice}
@@ -248,28 +293,27 @@ export function ConductorOutlook({
             </span>
           )}
           {budgetUnknown && <span className="block">Claude’s budget is unconfirmed.</span>}
-          {note && <span className="block">{note}.</span>}
-          {claudeRefresh?.state === "updating" && <span className="block">Updating Claude…</span>}
-          {claudeRefresh?.state === "waiting" && (
-            <span className="block">
-              Waiting for Claude
-              {claudeRefresh.earliestAt !== null && claudeRefresh.earliestAt > now
-                ? " · Next check possible after " + date.format(claudeRefresh.earliestAt)
-                : ""}
-            </span>
-          )}
-          {claudeRefresh?.state === "unavailable" && (
-            <span className="block">Claude refresh unavailable</span>
-          )}
         </>
       ) : null;
     return {
       route,
       rows: service.shared,
+      history,
       renewal: renewals[route],
+      projection:
+        route === "codex" && codex
+          ? conditionalProjection(resetOutlook, codex, service.shared, timings?.codex, now)
+          : undefined,
+      announcement: route === "codex" ? upcomingReset(resetOutlook, now) : undefined,
       pending: service.pending,
       stamped: service.stamped,
       message,
+      reset:
+        route === "codex" && hasCodexBalance && resetOutlook
+          ? { view: resetOutlook, compared: !!comparison }
+          : undefined,
+      details,
+      checking: claudeRefresh?.state === "updating",
     };
   });
   return (
@@ -285,11 +329,13 @@ export function ConductorOutlook({
                 {constrained}{" "}
               </strong>
             )}
-            {advice}
+            {advice && <span>{advice}</span>}
           </p>
         )}
         <WorkTimeline entries={entries} lanes={lanes} now={now} />
-        {resetOutlook && <CodexResetOutlook view={resetOutlook} now={now} />}
+        {!hasCodexBalance && resetOutlook && (
+          <CodexResetOutlook view={resetOutlook} now={now} compared={!!comparison} />
+        )}
       </section>
       {children?.(new Set(rebound.map((s) => s.name)))}
     </>

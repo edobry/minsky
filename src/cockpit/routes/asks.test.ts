@@ -183,6 +183,56 @@ describe("saved answer notifications", () => {
     });
   }
 
+  test("context reaches the saved answer, the requester and the one claimed response", async () => {
+    const { repo, ask, post, wakes, events } = await fixture();
+    const note = "After the demo.\nKeep the old link.";
+    const response = await post(
+      ask.id,
+      JSON.stringify({ payload, note: `  ${note}  `, responder: "fake" })
+    );
+    expect(response.status).toBe(200);
+
+    const saved = await repo.getById(ask.id);
+    expect(saved?.response).toEqual({
+      payload,
+      note,
+      responder: "operator",
+      answeredVia: "cockpit-local",
+      attentionCost: { transport: "inbox", resolvedIn: "inbox" },
+    });
+    expect(wakes.map((wake) => wake.reviewBody)).toEqual([JSON.stringify({ payload, note })]);
+    expect(JSON.stringify(events)).not.toContain("After the demo");
+    expect(
+      await waitForBlockingAsk(ask.id, receipt, { repo, callerActorId: owner, claim: true })
+    ).toMatchObject({ status: "answered", response: { payload, note }, approved: false });
+  });
+
+  test("a note is optional context and can never stand in for an answer", async () => {
+    const { repo, ask, post, wakes, events } = await fixture();
+    for (const invalid of [
+      { note: "Approve" },
+      { payload: {}, note: "Approve" },
+      { payload: { message: "  " }, note: "Approve" },
+      { payload, note: { approved: true } },
+      { payload, note: ["not a string"] },
+    ]) {
+      const rejected = await post(ask.id, JSON.stringify(invalid));
+      expect(rejected.status).toBe(400);
+    }
+    expect((await repo.getById(ask.id))?.state).toBe("suspended");
+    expect(wakes).toHaveLength(0);
+    expect(events).toHaveLength(0);
+
+    const declined = { approved: false };
+    expect((await post(ask.id, JSON.stringify({ payload: declined, note: "  \n " }))).status).toBe(
+      200
+    );
+    const saved = await repo.getById(ask.id);
+    expect(saved?.response).not.toHaveProperty("note");
+    expect(saved?.response?.payload).toEqual(declined);
+    expect(wakes[0]?.reviewBody).toBe(JSON.stringify(declined));
+  });
+
   describe("when both notifications stall", () => {
     let release: () => void;
 

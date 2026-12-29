@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { calibrateQuota } from "./calibration";
 import { evaluateBursts } from "./burst-calibration";
+import { projectedIsolator } from "./promotion-projection";
 import { quotaSchema, type QuotaObservation } from "./history-store";
 
 const resolvedQuotaSchema = quotaSchema.safeExtend({ subscriptionId: z.uuid().nullish() });
@@ -22,10 +23,22 @@ export type PromotionalIsolation =
   | { readonly isolate: (row: QuotaObservation) => boolean }
   | "unavailable";
 
+/** Missing evidence cannot be interpreted as a successful read with no exclusions. */
+async function loadPromotionalIsolation(
+  readProjection: () => Promise<unknown>
+): Promise<PromotionalIsolation> {
+  try {
+    return { isolate: projectedIsolator(await readProjection()) };
+  } catch {
+    // intentional-swallow: errors may carry private paths. The report records the failure.
+    return "unavailable";
+  }
+}
+
 export async function buildCalibrationReport(
   batches: AsyncIterable<readonly unknown[]>,
   cutoffMs: number,
-  promotional?: PromotionalIsolation
+  source?: PromotionalIsolation | { readProjection: () => Promise<unknown> }
 ) {
   const { fromMs } = calibrationRange(cutoffMs);
   const rows: QuotaObservation[] = [];
@@ -41,6 +54,12 @@ export async function buildCalibrationReport(
       rows.push(observation);
     }
   }
+  // The sampler commits marks before publishing quota. A lazy cursor has no snapshot
+  // until iteration starts. Finish that read first so no visible row outruns its mark.
+  const promotional =
+    typeof source === "object" && "readProjection" in source
+      ? await loadPromotionalIsolation(source.readProjection)
+      : source;
   const isolate = typeof promotional === "object" ? promotional.isolate : null;
   const kept = isolate === null ? rows : rows.filter((row) => !isolate(row));
   const { report } = calibrateQuota(kept, cutoffMs);

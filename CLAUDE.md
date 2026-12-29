@@ -148,7 +148,7 @@ Full detail + RFC reconciliation: `docs/rules-rationale/claim-confidence.md`.
 
 When you reference a Minsky entity — a **task**, **ask**, **session**, **memory**, or **changeset
 (PR)** — in your live terminal output, wrap the reference as a clickable markdown deeplink so a
-click opens that entity in the cockpit (**in a Claude app chat use a web link instead**, §Claude app chats):
+click opens that entity in the cockpit (**in a Claude app chat or a Grok Build Agents Window chat use a web link instead**, §Claude app chats and Grok Build Agents Window chats):
 
 ```
 [<clean label>](minsky://<type>/<id>)
@@ -193,20 +193,24 @@ links it by itself; the terminal only if its hook has it cached, so prefer the l
 
 - **Label = the clean human-readable ref, kept verbatim.** For a task that is the bare `mt#2370` (with the `#`, unencoded — only the URI gets `%23`). For a UUID entity use a short readable label (a name, or a short id prefix) so the principal is not reading a raw UUID; the target still carries the **full** id.
 - **Keep the label free of markdown-link metacharacters.** No `]`, `(`, or `)` in the label — those break the `[label](url)` syntax. A clean entity ref (`mt#2370`, a short id, a short name) never contains them. The id in the target is percent-encoded by the codec, so the URL side is always safe to close at the first `)`.
-- **No host or port in the link.** Never `http://localhost:<port>/…`. The custom `minsky://` scheme is port-independent and keeps the stored transcript clean across cockpit restarts. This governs terminals and the cockpit; the one host-carrying form is the `link` a tool returns (below), for Claude app chats and surfaces that reject the scheme.
+- **No host or port in the link.** Never `http://localhost:<port>/…`. The custom `minsky://` scheme is port-independent and keeps the stored transcript clean across cockpit restarts. This governs terminals and the cockpit; the one host-carrying form is the `link` a tool returns (below), for Claude app chats, Grok Build Agents Window chats, and surfaces that reject the scheme.
 - **Always emit; degrade gracefully.** Terminals without OSC-8 support show the plain label text — which is why the label must be a readable ref, not the URL.
 - **In a Claude Code terminal, task and PR refs linkify themselves (mt#2565) — write the clean bare ref.** A hook turns every bare `mt#NNNN` and `PR #N` into a deeplink as the message is displayed; a ref you linked by hand is left alone, and refs inside code or blockquotes are never touched. The hook is **Claude Code only**: hand-link when the output is bound elsewhere. **For `ask#N` / `mem#N` / `ws#N` write the linked form when you hold the UUID**: the hook links these from a cached list, and an id missing from it stays bare. Detail: `docs/rules-rationale/cockpit-deeplinks.md §The one-link-per-entity ration is provisional`.
 
 - **Where no hook links it for you, link the first mention of an entity in EVERY message where it appears (mt#3286)**, not once per conversation; one link per entity per message is plenty. A turn's **closing or action message additionally links every pending-decision entity**, even when an earlier message in the same turn already linked it: the closing message is where the operator acts.
 - **PR / changeset references use the `changeset` type.** Hand-linked, that is `[PR #<n>](minsky://changeset/<n>)`. The label should be the human-readable form (`PR #1234`); the id in the URI is the plain PR number (`1234`). Bare `#1234` without the `PR` prefix stays plain text.
 
-## Claude app chats: web links only (mt#5901)
+## Claude app chats and Grok Build Agents Window chats: web links only (mt#5901, mt#6881)
 
-The Claude app refuses `minsky://`: a tap in the Android app shows "Unsupported link" and opens nothing. Your surface is the Claude app when your system prompt says you run inside the Claude desktop app or its Code tab, or `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`; the principal may read the same chat on a phone. There, link every entity to the `link` a Minsky tool returned (one `refs_status` call covers a whole message), under the same clean label, and never write `minsky://`. Hand-link task and PR refs too: the display hook's links miss some messages. Terminal sessions keep `minsky://`.
+The Claude app refuses `minsky://`: a tap in the Android app shows "Unsupported link" and opens nothing. Your surface is the Claude app when your system prompt says you run inside the Claude desktop app or its Code tab, or `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`; the principal may read the same chat on a phone.
+
+A Grok Build Agents Window chat also drops `minsky://`: a click renders the link and then does nothing. Your surface is that window when a `MOLTEN_GLASS_*` environment variable is set, or your system prompt says you operate in Grok Build. Do not treat `CURSOR_*` alone as that signal.
+
+There, link every entity to the `link` a Minsky tool returned (one `refs_status` call covers a whole message), under the same clean label, and never write `minsky://`. Hand-link task and PR refs too: the display hook's links miss some messages. Terminal sessions keep `minsky://`.
 
 ## The https bridge form for https-only surfaces (mt#4604)
 
-Surfaces such as Notion, GitHub-rendered bodies, Slack, and email accept only http(s) targets and strip a `minsky://` link. On such a surface use the ready `link` that `refs_status`, `tasks_get` / `tasks_list`, `asks_get` / `asks_list` and the changeset reads return (set when `mcp.entityLinks` is configured), under the same clean label. Do not compose a host by hand. Without a `link`, leave the ref bare: a row with none means no origin is configured. A returned link is the cockpit page or the bridge form `/r/<type>/<id>`. Outside these and Claude app chats, `minsky://` stays canonical.
+Surfaces such as Notion, GitHub-rendered bodies, Slack, and email accept only http(s) targets and strip a `minsky://` link. On such a surface use the ready `link` that `refs_status`, `tasks_get` / `tasks_list`, `asks_get` / `asks_list` and the changeset reads return (set when `mcp.entityLinks` is configured), under the same clean label. Do not compose a host by hand. Without a `link`, leave the ref bare: a row with none means no origin is configured. A returned link is the cockpit page or the bridge form `/r/<type>/<id>`. Outside these, Claude app chats, and Grok Build Agents Window chats, `minsky://` stays canonical.
 
 ## Terminal caveats
 
@@ -405,6 +409,10 @@ Check for Minsky's own answer before a generic (SE) default. Full detail:
 
 - **Datastores**: persistence/pubsub/state → Postgres-via-Supabase; 2nd store: ADR+gap+owner.
   SE: "Redis/MinIO/polyglot." `feedback_postgres_default_datastore`.
+- Run Mac Postgres servers only in Docker, even for private sockets, ad hoc benchmarks,
+  rehearsals and isolated tests. Use `scripts/lib/throwaway-postgres.ts` for disposable
+  fixtures. If Docker fails, stop. Never fall back to a native server when preflight
+  or startup fails. Native `psql` and `pg_dump` clients are fine.
 - **Reliability**: single-node svc, external source of truth → sweeper+ack-immediate+drain, not
   a durable queue. SE: "use a queue." `feedback_reconciliation_over_replication`.
 - **Thresholds**: any window/retry/timeout/budget → observed cadence, not round numbers.
@@ -501,6 +509,7 @@ evidence, deploy, growth, branch-freshness, spec-read, bypass-merge and out-of-b
 pointer) and with Claude's own in the start checkout; else, and with Codex's own tools, read them by
 path.
 
+- **Standing goal** (`standing-goal`) — after confirmed delivery, pauses one unrelated start in the same chat. No pause on an uncertain read. See `docs/standing-goals.md`.
 - **Parallel-work** (`parallel-work-guard`) — PR/dup overlap. `MINSKY_FORCE_PARALLEL`/`_DUPLICATE_OK`.
 - **Bypass-merge** (`bypass-merge-guard`) — `gh api PUT .../merge`. `MINSKY_FORCE_BYPASS`.
 - **Out-of-band merge** (`out-of-band-merge-guard`) — unconfirmed OOB. `MINSKY_ACK_OOB_MERGE`.

@@ -16,6 +16,8 @@ export interface Launch {
   started: number;
   ended: number | null;
   workspace: string | null;
+  /** Only for a child found via a workspace spawn, verified against its own metadata. */
+  spawnTool?: string | null;
 }
 
 export interface Opening {
@@ -34,20 +36,27 @@ export interface FeedbackTask {
   taskId: string;
   status: string;
   ready: number;
+  created?: number;
   forecast: unknown;
   pulls: Opening[];
   workspaces: WorkspaceLink[];
+  /** The opening PR can identify an archive to search, never an implementation assignment. */
+  directAuthors?: { id: string; owner: string }[];
   launches: Launch[];
   priorWork?: boolean;
+  /** Historical stop when deciding whether a whole worker can count. */
+  through?: number;
   incomplete?: boolean;
 }
 
 export interface WorkerReading {
+  attribution?: "spawn" | "dispatch-workspace" | "execution";
   taskId: string;
   source: "codex" | "claude";
   started: number;
+  ended?: number | null;
   model: string | null;
-  state: "complete" | "incomplete" | "ambiguous" | "missing";
+  state: "complete" | "incomplete" | "ambiguous" | "resumed" | "missing";
   tokens: number | null;
   cached: number | null;
   weighted: number | null;
@@ -113,8 +122,16 @@ function observedPr(pr: Opening | undefined) {
   };
 }
 
+export function workerAttribution(worker: WorkerReading) {
+  return worker.attribution ?? (worker.source === "codex" ? "workspace-inference" : "invocation");
+}
+
 /** Unknown attempts block substitution, including a later worker that only did review fixes. */
-function observedUsage(readings: WorkerReading[], pr: Opening | undefined, task: FeedbackTask) {
+export function observedUsage(
+  readings: WorkerReading[],
+  pr: Pick<Opening, "at"> | undefined,
+  task: FeedbackTask
+) {
   const ordered = readings.toSorted((a, b) => a.started - b.started);
   const first = ordered[0];
   const tied = first && ordered[1]?.started === first.started;
@@ -146,7 +163,7 @@ function observedUsage(readings: WorkerReading[], pr: Opening | undefined, task:
   return {
     first: usable ? first : null,
     dispatches: task.launches.length,
-    attribution: usable ? (first.source === "codex" ? "workspace-inference" : "invocation") : null,
+    attribution: usable ? workerAttribution(first) : null,
     observedWeighted:
       measured.length && measured.every((w) => w.weighted !== null)
         ? measured.reduce((sum, w) => sum + (w.weighted ?? 0), 0)

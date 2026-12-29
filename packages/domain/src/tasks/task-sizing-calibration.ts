@@ -2,14 +2,23 @@ import type { DemandModel, DemandSummary } from "./task-sizing-model";
 
 // Aggregate parameters only. Reproduce with scripts/evaluate-task-sizing.ts.
 // Publish both fits under a new version whenever inputs or coefficients change.
-export const SIZING_VERSION = "minsky-2026-12-24-v2";
+// The first READY forecasts omitted the reference. Retain v2 indefinitely
+// for those events, even when a later fit replaces the active constants.
+export const legacySizingV2 = {
+  version: "minsky-2026-12-24-v2",
+  before: "2026-12-24",
+  medians: { breadth: 9, workload: 1_819_312 },
+  breadthLimits: { smallMax: 6, mediumMax: 13 },
+  workloadLimits: { smallMax: 1376191.5000000002, mediumMax: 3408378.499999999 },
+} as const;
+export const SIZING_VERSION = legacySizingV2.version;
 // Median targets of the same pre-cutoff observations as each fit, rounded to whole units.
-export const sizingMedians = { breadth: 9, workload: 1_819_312 } as const;
+export const sizingMedians = legacySizingV2.medians;
 export const sizingFits = {
   breadth: {
-    before: "2026-12-24",
+    before: legacySizingV2.before,
     support: 423,
-    boundaries: { smallMax: 6, mediumMax: 13 },
+    boundaries: legacySizingV2.breadthLimits,
     model: {
       intercept: 2.149032564691999,
       terms: [
@@ -124,9 +133,9 @@ export const sizingFits = {
     },
   },
   workload: {
-    before: "2026-12-24",
+    before: legacySizingV2.before,
     support: 144,
-    boundaries: { smallMax: 1376191.5000000002, mediumMax: 3408378.499999999 },
+    boundaries: legacySizingV2.workloadLimits,
     model: {
       intercept: 14.654099238666143,
       terms: [
@@ -250,8 +259,12 @@ export const sizingFits = {
   }
 >;
 
+const sonnet56 = "claude-sonnet-5-6";
+const opus56 = "claude-opus-5-6";
+const fable52 = "claude-fable-5-2";
+
 export const workerHistory = {
-  "claude-opus-5-6": {
+  [opus56]: {
     count: 30,
     largeCount: 28,
     p10: 3487178,
@@ -259,7 +272,7 @@ export const workerHistory = {
     p80: 11101022,
     p90: 14462280,
   },
-  "claude-sonnet-5-6": {
+  [sonnet56]: {
     count: 98,
     largeCount: 5,
     p10: 671472,
@@ -267,7 +280,7 @@ export const workerHistory = {
     p80: 1984352,
     p90: 2302374,
   },
-  "claude-fable-5-2": {
+  [fable52]: {
     count: 16,
     largeCount: 15,
     p10: 4817637,
@@ -276,3 +289,24 @@ export const workerHistory = {
     p90: 12779948,
   },
 } satisfies Record<string, DemandSummary>;
+
+// Immutable release. These are first-worker weighted units from the corrected
+// pre-Dec 24 cohort. Publish a new version rather than changing a recorded table.
+export const capacityV1 = {
+  version: "pooled-input-rate-2026-12-24-v1",
+  before: "2026-12-24",
+  support: 207,
+  byModel: {
+    [sonnet56]: { low: 797_024, estimate: 1_681_968, high: 4_146_030 },
+    [opus56]: { low: 1_594_049, estimate: 3_363_937, high: 8_292_060 },
+    [fable52]: { low: 3_188_097, estimate: 6_727_873, high: 16_584_121 },
+  },
+} as const;
+
+// Pin the factors used for the V1 table. The prices in live accounting can
+// change or disappear without changing a replay of this release.
+export const capacityInputFactorsV1 = {
+  [sonnet56]: 1,
+  [opus56]: 2,
+  [fable52]: 4,
+} as const satisfies Record<keyof typeof capacityV1.byModel, number>;

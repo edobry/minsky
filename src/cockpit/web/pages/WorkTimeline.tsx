@@ -1,47 +1,45 @@
+import { PaceChart, type Inspect } from "./PaceChart";
+import type { ResetView } from "../lib/conductor-reset";
+import { CodexResetOutlook } from "./CodexResetOutlook";
+import { rateLabel, type Series } from "../lib/conductor-series";
+import type { Projection } from "../lib/conductor-projection";
+import { CombinedTime } from "./CombinedTime";
 import type { WorkLane, WorkRoute } from "@minsky/shared/work-outlook";
 import { cn } from "../lib/utils";
-import type { ReactNode } from "react";
-import { CircleAlert, CirclePause, RefreshCw } from "lucide-react";
+import {
+  Axis,
+  CapacityForecast,
+  ForecastKey,
+  Track,
+  forecastGrid,
+  heading,
+  initialDays,
+  rowsOf,
+} from "./CapacityForecast";
+import type { upcomingReset } from "./CodexResetOutlook";
+import { useId, useState, type ReactNode } from "react";
+import { CircleAlert, CirclePause, CircleCheck } from "lucide-react";
 import { isAged, type PlanRow } from "../lib/conductor";
-import { FIVE_HOURS, WEEK, NEAR_EMPTY, issueOf, percent } from "../lib/conductor-allowance";
+import {
+  localDateTime as dated,
+  FIVE_HOURS,
+  WEEK,
+  NEAR_EMPTY,
+  issueOf,
+  percent,
+  localTime,
+  timeLeft,
+} from "../lib/conductor-allowance";
 
 export const serviceNames: Record<WorkRoute, string> = {
   claude: "Claude",
   codex: "Codex",
+  grok: "Grok Build",
   gemini: "Antigravity · Gemini",
   other: "Antigravity · Other models",
 };
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
 const muted = "text-xs text-muted-foreground";
-const order: WorkRoute[] = ["claude", "codex", "gemini", "other"];
-export function duration(ms: number) {
-  const minutes = Math.floor(ms / MINUTE);
-  if (minutes < 1) return "<1 min";
-  if (ms < HOUR) return minutes + " min";
-  const hours = Math.floor(ms / HOUR);
-  if (hours >= 24)
-    return Math.floor(hours / 24) + "d" + (hours % 24 ? " " + (hours % 24) + "h" : "");
-  return hours + "h" + (minutes % 60 ? " " + (minutes % 60) + "m" : "");
-}
-const localTime = new Intl.DateTimeFormat(undefined, {
-  weekday: "short",
-  hour: "numeric",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-
-const dated = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-const columns =
-  "grid grid-cols-[1.12fr_1fr_1fr] gap-x-3 lg:grid-cols-[1.1fr_1fr_1fr_2fr] lg:gap-x-6";
-const overline = "text-xs font-medium text-muted-foreground";
+const order: WorkRoute[] = ["claude", "codex", "gemini", "other", "grok"];
 const EMPTY = "Out of quota";
 
 export type Comparison = {
@@ -49,8 +47,14 @@ export type Comparison = {
   rows: PlanRow[];
   pending?: boolean;
   message?: ReactNode;
+  checking?: boolean;
+  details?: ReactNode;
   stamped?: boolean;
   renewal?: number;
+  projection?: Projection;
+  reset?: { view: ResetView; compared: boolean };
+  history?: Series[];
+  announcement?: ReturnType<typeof upcomingReset>;
 };
 
 function Clock({ at, withDate = false }: { at: number; withDate?: boolean }) {
@@ -61,68 +65,113 @@ function Clock({ at, withDate = false }: { at: number; withDate?: boolean }) {
   );
 }
 
-function Balance({ row, now, pending }: { row?: PlanRow; now: number; pending?: boolean }) {
-  const issue = row && issueOf(row, now);
-  if (!row || issue || row.left === null) {
+export type ComparisonLane = { entry: Comparison; lane: WorkLane; label: string; name: string };
+const barColumns =
+  "grid grid-cols-[auto_minmax(0,1fr)] gap-x-1.5 items-center text-xs leading-4 sm:grid-cols-[2.25rem_minmax(0,1fr)_4.25rem] sm:gap-x-2";
+
+function Balance({
+  pace,
+  row,
+  now,
+  first,
+  name,
+  open,
+}: {
+  pace?: Series;
+  row: PlanRow;
+  now: number;
+  first: boolean;
+  name: string;
+  open: boolean;
+}) {
+  const weekly = row.durationMinutes === WEEK;
+  const position = cn(
+    barColumns,
+    "col-start-1 min-h-8 py-1 tabular-nums lg:col-start-2",
+    first ? "row-start-2" : "row-start-4",
+    !open && "col-span-full"
+  );
+  const issue = issueOf(row, now);
+  const caption = weekly ? "Weekly" : "5 hours";
+  const label = <span className={cn(muted, "font-medium")}>{weekly ? "Week" : "5h"}</span>;
+  if (issue || row.left === null) {
     return (
-      <td className={cn(muted, "self-center")}>
-        {issue ?? (pending && !row ? "Checking…" : !row ? "Not reported" : "Unknown")}
+      <td className={cn(position, muted)}>
+        {label}
+        <span className="col-span-full break-words sm:col-span-2">{issue ?? "Unknown"}</span>
       </td>
     );
   }
   const value = row.left;
   const previous = isAged(row, now);
-  const color = previous
-    ? "text-muted-foreground"
-    : value === 0
+  const color =
+    value === 0 && !previous
       ? "text-warn-red"
       : value <= NEAR_EMPTY
         ? "text-warn-amber"
-        : "text-primary";
+        : previous
+          ? "text-muted-foreground"
+          : weekly
+            ? "text-primary"
+            : "text-foreground";
   return (
-    <td className="min-w-0 tabular-nums">
-      <div
-        className={cn(
-          "flex flex-wrap items-baseline gap-x-1 font-semibold leading-tight",
-          color,
-          previous ? "text-sm" : "text-lg"
-        )}
-      >
-        <span>
-          {previous ? "Last " : ""}
+    <td className="contents">
+      <div className={cn(position, color)}>
+        {label}
+        <div
+          role="meter"
+          aria-label={name + " · " + caption}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={value}
+          aria-valuetext={(previous ? "Last reading, " : "") + percent(value) + " left"}
+          className="relative col-span-full row-start-2 h-1 overflow-hidden rounded-sm bg-foreground/10 sm:col-span-1 sm:col-start-2 sm:row-start-1 sm:h-1.5"
+        >
+          <div
+            className={cn(
+              "h-full rounded-sm bg-current",
+              value > 0 && "min-w-px",
+              previous && "opacity-70"
+            )}
+            style={{ width: value + "%" }}
+          />
+        </div>
+        <span className="text-right font-semibold sm:text-sm">
+          {previous ? <span className="sr-only">Last </span> : null}
           {percent(value)}
         </span>
-      </div>
-      <div
-        aria-hidden="true"
-        className={cn("my-1 h-1.5 overflow-hidden rounded-sm bg-foreground/10", color)}
-      >
-        <div
-          style={{ width: value + "%" }}
-          className={cn(
-            "h-full rounded-sm bg-current",
-            value > 0 && "min-w-px",
-            previous && "opacity-60"
-          )}
-        />
-      </div>
-      <div className={cn(muted, "leading-4")}>
         {row.resetAt != null ? (
-          <>
-            <RefreshCw aria-hidden size={10} className="mr-1 inline align-baseline opacity-75" />
-            <span className="sr-only">Renews </span>
-            <Clock at={row.resetAt} />
-          </>
+          <span className="sr-only">
+            Renews <Clock at={row.resetAt} />
+          </span>
         ) : (
-          <>{value === 100 && !previous ? "Full · " : ""}No renewal time</>
+          <span className={cn(muted, "col-span-full")}>
+            {value === 100 && !previous ? "Full · " : ""}No renewal time
+          </span>
         )}
       </div>
+      {pace && (pace.current || pace.target != null) && (
+        <span
+          className={cn(
+            "col-span-full flex flex-wrap items-baseline gap-x-3 pb-1 text-xs leading-4 tabular-nums text-muted-foreground lg:col-start-2",
+            first ? "row-start-3" : "row-start-5"
+          )}
+        >
+          <span className="sr-only">{caption} pace in percentage points per hour</span>
+          {pace.current && (
+            <span>
+              {rateLabel(pace.current.value)} · last {timeLeft(pace.current.to - pace.current.from)}
+            </span>
+          )}
+          {pace.target != null && <span>Target {rateLabel(pace.target)}</span>}
+        </span>
+      )}
     </td>
   );
 }
 
 function State({ lane }: { lane: WorkLane }) {
-  const style = "mt-1 flex items-center gap-1 text-xs font-medium";
+  const style = "inline-flex items-center gap-1 text-xs font-medium";
   if (lane.state === "empty")
     return (
       <span className={cn(style, "text-warn-red")}>
@@ -144,20 +193,17 @@ function State({ lane }: { lane: WorkLane }) {
         Almost out
       </span>
     );
+  if (lane.state === "available")
+    return (
+      <span className={cn(style, "text-primary")}>
+        <CircleCheck aria-hidden size={13} />
+        Available
+      </span>
+    );
   return null;
 }
 
-function Pace({
-  lane,
-  entry,
-  now,
-  span,
-}: {
-  lane: WorkLane;
-  entry: Comparison;
-  now: number;
-  span: number;
-}) {
+function Pace({ lane, entry, now }: { lane: WorkLane; entry: Comparison; now: number }) {
   const renewal = lane.resetAt ?? entry.renewal;
   const ag = lane.route === "gemini" || lane.route === "other";
   const datedBalance = entry.rows.some((r) => !issueOf(r, now) && isAged(r, now));
@@ -169,7 +215,7 @@ function Pace({
   const windowMinutes =
     lane.durationMinutes ?? entry.rows.find((row) => row.resetAt === renewal)?.durationMinutes;
   const constraint = windowMinutes === FIVE_HOURS ? "5h limit" : "Week";
-  const durationText = until !== null ? duration(until - now) : "";
+  const durationText = until !== null ? timeLeft(until - now) : "";
   const note = paused
     ? "Paused by budget"
     : empty
@@ -179,73 +225,40 @@ function Pace({
         : lane.state === "unknown" && (!ag || !reportsAll)
           ? "Unconfirmed"
           : "No time estimate";
-  const signal =
-    lane.state === "low" ? "text-warn-amber" : runsOut ? "text-foreground" : "text-primary";
-  const reset = renewal != null && renewal > now ? "Renews in " + duration(renewal - now) : null;
+
+  const reset = renewal != null && renewal > now ? "Renews in " + timeLeft(renewal - now) : null;
+  // Exact dates for all fresh windows share one plot. Only call attention to
+  // the limiting window here. An unknown rate is not a zero length forecast.
+  if (until === null) {
+    const restricted = lane.state === "low" || empty || paused;
+    return (
+      <>
+        <span className="sr-only">{note}</span>
+        {reset && (
+          <span className={restricted ? "block font-medium" : "sr-only"}>
+            {constraint} · {reset}
+          </span>
+        )}
+      </>
+    );
+  }
   return (
-    <div
-      className={cn(
-        "col-span-full min-w-0 lg:col-span-1 lg:self-center",
-        until !== null ? "mt-2 lg:mt-0" : "sr-only lg:not-sr-only"
-      )}
-    >
-      {until === null ? (
-        <div className={cn(muted, "leading-5")}>
-          <span className={cn("block", paused || empty ? "sr-only" : "text-sm")}>{note}</span>
-          {reset && (
-            <span>
-              {constraint} · {reset}
-            </span>
-          )}
-        </div>
-      ) : (
-        <>
-          <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-xs tabular-nums">
-            <span className={cn("font-medium", signal)}>
-              {runsOut ? (
-                <>
-                  {constraint} runs out{" "}
-                  <strong>
-                    <Clock at={until} />
-                  </strong>
-                </>
-              ) : (
-                <>
-                  {constraint} · Renews in {durationText}
-                </>
-              )}
-            </span>
-            <span className={muted}>
-              {runsOut ? <>{durationText} at this pace</> : "Should last until renewal"}
-            </span>
-          </div>
-          <div aria-hidden="true" className={cn("relative mx-1.5 mt-1.5 h-1.5", signal)}>
-            <div className="absolute inset-x-0 top-1/2 border-t border-dashed border-foreground/20" />
-            {[0, 1, 2, 3, 4].map((i) => (
-              <span
-                key={i}
-                style={{ left: i * 25 + "%" }}
-                className="absolute inset-y-0 border-l border-foreground/25"
-              />
-            ))}
-            <div
-              className="absolute top-1/2 h-0.5 -translate-y-1/2 bg-current"
-              style={{ width: ((until - now) * 100) / span + "%" }}
-            >
-              <span
-                className={cn(
-                  "absolute right-0 top-1/2 size-2 -translate-y-1/2 translate-x-1/2 bg-current",
-                  runsOut ? "rounded-full" : "rotate-45"
-                )}
-              />
-            </div>
-          </div>
-        </>
-      )}
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+      <span className={cn("font-semibold", runsOut ? "text-warn-amber" : "text-foreground")}>
+        {runsOut ? (
+          <>
+            {constraint} runs out <Clock at={until} />
+          </>
+        ) : (
+          <>
+            {constraint} · Renews in {durationText}
+          </>
+        )}
+      </span>
+      <span>{runsOut ? <>{durationText} at this pace</> : "Should last until renewal"}</span>
     </div>
   );
 }
-
 function observation(rows: PlanRow[], now: number) {
   const stamps = rows.flatMap((r) =>
     r.observedAt != null && !issueOf(r, now) ? [r.observedAt] : []
@@ -254,6 +267,149 @@ function observation(rows: PlanRow[], now: number) {
   const earliest = Math.min(...stamps);
   const aged = rows.some((r) => !issueOf(r, now) && isAged(r, now));
   return { earliest, aged, mixed: earliest !== Math.max(...stamps) };
+}
+
+function BalanceRow({
+  inspect,
+  item,
+  now,
+  days,
+  open,
+}: {
+  inspect: (request: Inspect) => void;
+  item: ComparisonLane;
+  now: number;
+  days: number;
+  open: boolean;
+}) {
+  const { entry, lane, label, name } = item;
+  const { route, rows, pending, message } = entry;
+  const seen = observation(rows, now);
+  const ag = route === "gemini" || route === "other";
+  const incompleteRenewals =
+    ag &&
+    lane.state === "unknown" &&
+    rows.length === 2 &&
+    rows.every((row) => !issueOf(row, now) && !isAged(row, now)) &&
+    rows.some((row) => row.resetAt == null);
+  const windows = rowsOf(item);
+  const previousLow = rows.find(
+    (r) => isAged(r, now) && !issueOf(r, now) && r.left !== null && r.left <= NEAR_EMPTY
+  );
+  const showNote =
+    !!entry.reset ||
+    entry.history?.some((series) => !!series.applied) ||
+    !!message ||
+    lane.until !== null ||
+    incompleteRenewals ||
+    seen?.aged ||
+    lane.state === "held" ||
+    lane.state === "low" ||
+    lane.state === "empty";
+  return (
+    <tr aria-label={label} className={cn(forecastGrid, "py-2")}>
+      <th
+        scope="row"
+        className={cn(
+          "col-span-full row-start-1 flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-sm font-semibold leading-5 lg:col-span-1 lg:col-start-1 lg:row-start-2 lg:flex-col lg:items-start lg:text-base",
+          windows.length === 2 && "lg:row-span-3"
+        )}
+      >
+        <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+          {name}
+          {ag && <span className={cn(muted, "font-normal")}>Antigravity</span>}
+          {route === "other" && <span className="sr-only">Includes Claude</span>}
+          {entry.checking && (
+            <span
+              role="status"
+              aria-label="Checking Claude limits"
+              className="inline-block size-2 rounded-full bg-primary motion-safe:animate-pulse"
+            />
+          )}
+        </span>
+        {previousLow && lane.state === "unknown" ? (
+          <span className="text-xs font-medium text-warn-amber">
+            {previousLow.left === 0 ? "Out at last check" : "Almost out at last check"}
+          </span>
+        ) : (
+          <State lane={lane} />
+        )}
+        {!incompleteRenewals &&
+          lane.state === "unknown" &&
+          !pending &&
+          rows.some((r) => !issueOf(r, now) && !isAged(r, now)) && (
+            <span className="text-xs font-medium text-warn-amber">Not counted</span>
+          )}
+      </th>
+      {windows.length === 0 ? (
+        <td
+          colSpan={2}
+          className={cn(
+            muted,
+            "col-start-1 row-start-2 py-2 leading-5 lg:col-start-2",
+            !open && "col-span-full"
+          )}
+        >
+          {message ?? (pending ? "Checking…" : "No reading available")}
+        </td>
+      ) : (
+        windows.map((row, i) => (
+          <Balance
+            key={row.durationMinutes}
+            row={row}
+            now={now}
+            first={i === 0}
+            name={label}
+            pace={entry.history?.find((series) => series.duration === row.durationMinutes)}
+            open={open}
+          />
+        ))
+      )}
+      {open && <Track onInspect={inspect} item={item} now={now} days={days} />}
+      {windows.length > 0 && (
+        <td
+          className={cn(
+            "col-span-full row-start-7 text-xs leading-5 text-muted-foreground lg:col-start-2",
+            open && entry.announcement && "[&_[data-comparison-time]]:sr-only",
+            showNote || entry.details ? "mt-0.5" : "sr-only"
+          )}
+          aria-label={"At current usage · " + label}
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+            <Pace lane={lane} entry={entry} now={now} />
+            {incompleteRenewals && (
+              <span className="font-medium text-warn-amber">
+                Excluded from advice until both renewal times are known.
+              </span>
+            )}
+            {seen?.aged && (!entry.stamped || seen.mixed) && (
+              <span>
+                {seen.mixed ? "Oldest reading" : "Last reading"}{" "}
+                <Clock at={seen.earliest} withDate />
+              </span>
+            )}
+            {entry.details && (
+              <details className="ml-auto text-xs">
+                <summary className="cursor-pointer py-1 font-medium hover:text-foreground focus-visible:outline-primary">
+                  {name} details
+                </summary>
+                {entry.details}
+              </details>
+            )}
+          </div>
+          {message}
+          {entry.reset && (
+            <CodexResetOutlook
+              view={entry.reset.view}
+              now={now}
+              compared={entry.reset.compared}
+              adjacent={!!entry.announcement && open}
+            />
+          )}
+        </td>
+      )}
+    </tr>
+  );
 }
 
 export function WorkTimeline({
@@ -265,159 +421,92 @@ export function WorkTimeline({
   entries: Comparison[];
   now: number;
 }) {
+  const [open, setOpen] = useState(true);
+  const [inspect, chooseEvent] = useState<Inspect>();
   const ordered = order.flatMap((route) => {
     const entry = entries.find((e) => e.route === route);
     const lane = lanes.find((l) => l.route === route);
-    return entry && lane ? [{ lane, entry }] : [];
+    const label = serviceNames[route];
+    const name = route === "gemini" ? "Gemini" : route === "other" ? "Other models" : label;
+    return entry && lane ? [{ entry, lane, label, name }] : [];
   });
   const count = (state: WorkLane["state"]) =>
     ordered.filter(({ lane }) => lane.state === state).length;
   const anyReadings = ordered.some(({ entry }) => entry.rows.length > 0);
-  const available = count("available");
   const missing = count("unknown");
-  const measured = ordered.flatMap(({ lane }) => (lane.until === null ? [] : [lane.until - now]));
-  const longest = Math.max(...measured, MINUTE);
-  const unit = longest < HOUR ? MINUTE : longest > 2 * DAY ? DAY : HOUR;
-  const span = Math.ceil(longest / (4 * unit)) * 4 * unit;
-
+  const id = useId();
+  const [choice, choose] = useState<number | null>(null);
+  const days = choice ?? initialDays(ordered, now);
+  const views = ordered.flatMap((item) =>
+    rowsOf(item).flatMap((row) => {
+      const series = item.entry.history?.find((h) => h.duration === row.durationMinutes);
+      if (!series) return [];
+      return [{ name: item.name, series, key: item.lane.route + "-" + series.duration }];
+    })
+  );
+  const history = views.some(
+    ({ series }) =>
+      series.balances.length ||
+      series.rates.length ||
+      series.events.some((e) => e.kind !== "renewal" && e.kind !== "estimate")
+  );
+  const showForecast = anyReadings || ordered.some(({ entry }) => entry.announcement);
+  const expanded = showForecast && open;
   return (
     <figure
-      aria-label="Time at current usage"
-      className="mt-3 overflow-hidden rounded-xl border bg-card"
+      aria-label="Capacity across providers"
+      className="mt-4 rounded-xl border bg-card px-2.5 sm:px-5"
     >
       {anyReadings && (
-        <figcaption className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-3 sm:px-5">
-          <span className="text-sm font-semibold">
-            Room on {available} of {ordered.length} allowances
+        <figcaption className="sr-only">
+          <span>Capacity left</span>
+          <span>
+            Room on {count("available")} of {ordered.length} allowances
           </span>
-          <span className={muted}>{missing > 0 && <span>{missing} unconfirmed</span>}</span>
+          {missing > 0 && <span> · {missing} unconfirmed</span>}
         </figcaption>
       )}
-      <table aria-label="Remaining capacity" className="block w-full text-left">
-        <thead className={anyReadings ? "block" : "sr-only"}>
-          <tr
-            className={cn(columns, "items-center border-y bg-foreground/[0.035] px-3 py-2 sm:px-5")}
-          >
-            <th scope="col" className={overline}>
-              Quota left
-            </th>
-            <th scope="col" className={overline}>
-              Weekly
-            </th>
-            <th scope="col" className={overline}>
-              5 hours
-            </th>
-            <th scope="col" className={cn(overline, "sr-only lg:not-sr-only")}>
-              At current usage{" "}
-              <span className="ml-1 font-normal">
-                · {measured.length} of {ordered.length} estimated
-              </span>
-            </th>
-          </tr>
-        </thead>
-        <tbody className="block divide-y divide-border px-3 sm:px-5">
-          {ordered.map(({ lane, entry }) => {
-            const { route, rows, pending, message } = entry;
-            const seen = observation(rows, now);
-            const ag = route === "gemini" || route === "other";
-            const incompleteRenewals =
-              ag &&
-              lane.state === "unknown" &&
-              rows.length === 2 &&
-              rows.every((row) => !issueOf(row, now) && !isAged(row, now)) &&
-              rows.some((row) => row.resetAt == null);
-            const name =
-              route === "gemini"
-                ? "Gemini"
-                : route === "other"
-                  ? "Other models"
-                  : serviceNames[route];
-            return (
-              <tr
-                key={route}
-                aria-label={serviceNames[route]}
-                className={cn(columns, "items-start py-2.5 sm:py-3")}
-              >
-                <th scope="row" className="min-w-0 text-sm font-semibold leading-5">
-                  {ag && <span className={cn(muted, "block font-normal")}>Antigravity</span>}
-                  {name}
-                  {route === "other" && (
-                    <span className={cn(muted, "block font-normal")}>Includes Claude</span>
-                  )}
-                  <State lane={lane} />
-                  {!incompleteRenewals &&
-                    lane.state === "unknown" &&
-                    !pending &&
-                    rows.some((r) => !issueOf(r, now) && !isAged(r, now)) && (
-                      <span className="mt-0.5 block text-xs font-medium text-warn-amber">
-                        Not counted
-                      </span>
-                    )}
-                </th>
-                {rows.length === 0 ? (
-                  <td
-                    colSpan={3}
-                    className={cn(muted, "col-span-2 self-center leading-5 lg:col-span-3")}
-                  >
-                    {message ?? (pending ? "Checking…" : "No reading available")}
-                  </td>
-                ) : (
-                  <>
-                    {[WEEK, FIVE_HOURS].map((d) => (
-                      <Balance
-                        key={d}
-                        now={now}
-                        pending={pending}
-                        row={rows.find((r) => r.durationMinutes === d)}
-                      />
-                    ))}
-                    <td
-                      className="contents"
-                      aria-label={"At current usage · " + serviceNames[lane.route]}
-                    >
-                      <Pace lane={lane} entry={entry} now={now} span={span} />
-                      {incompleteRenewals && (
-                        <span className="col-span-full mt-1.5 text-xs font-medium text-warn-amber">
-                          Not counted without both renewal times.
-                        </span>
-                      )}
-                      {seen?.aged && (!entry.stamped || seen.mixed) && (
-                        <div className={cn(muted, "col-span-full mt-2")}>
-                          {seen.mixed ? "Oldest reading" : "Last reading"}{" "}
-                          <Clock at={seen.earliest} withDate />
-                        </div>
-                      )}
-                      {message && (
-                        <div className="col-span-full mt-1.5 text-xs leading-4 text-muted-foreground">
-                          {message}
-                        </div>
-                      )}
-                    </td>
-                  </>
-                )}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      {anyReadings && (
-        <div
-          className={cn(
-            muted,
-            "flex flex-wrap items-baseline justify-between gap-x-2 border-t px-3 py-2 sm:px-5"
-          )}
-        >
-          <span>
-            <RefreshCw aria-hidden size={11} className="mr-1 inline" />
-            Renewals in local time
-          </span>
-          {measured.length > 0 ? (
-            <span>Time bars · now to +{duration(span)}</span>
-          ) : (
-            <span>Time estimates need recent usage.</span>
-          )}
-        </div>
-      )}
+      <div role={expanded ? "group" : undefined} aria-label={expanded ? heading : undefined}>
+        {showForecast && (
+          <CapacityForecast
+            items={ordered}
+            days={days}
+            setDays={choose}
+            id={id}
+            open={open}
+            toggle={() => setOpen(!open)}
+          />
+        )}
+        {expanded && <CombinedTime items={ordered} now={now} days={days} grid={forecastGrid} />}
+        {expanded && <Axis days={days} />}
+        <table id={id} aria-label="Remaining capacity" className="block w-full text-left">
+          <thead className="sr-only">
+            <tr>
+              <th scope="col">Allowance</th>
+              <th scope="col">Weekly</th>
+              <th scope="col">5 hours</th>
+              {expanded && <th scope="col">Timeline and renewals</th>}
+              <th scope="col">At current usage</th>
+            </tr>
+          </thead>
+          <tbody className="block divide-y divide-border">
+            {ordered.map((item) => (
+              <BalanceRow
+                inspect={chooseEvent}
+                item={item}
+                now={now}
+                key={item.lane.route}
+                days={days}
+                open={expanded}
+              />
+            ))}
+          </tbody>
+        </table>
+        {expanded && <ForecastKey items={ordered} />}
+        {expanded && (history || !!inspect) && (
+          <PaceChart views={views} now={now} days={days} inspect={inspect} onSelect={chooseEvent} />
+        )}
+      </div>
     </figure>
   );
 }

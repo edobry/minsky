@@ -97,6 +97,18 @@ on ordinary prose like "Calling maintainers,". Trailing punctuation on the
 `Calling` pattern is optional, so "Calling read_file\n" without a period
 matches.
 
+**Which commit a notice belongs to.** On pull requests to `edobry/minsky` targeting
+`main`, both the empty-output notice and the sanitizer error notice carry the
+examined commit in the POST's `commit_id` and in a first-line
+`minsky-reviewed-head` marker. If the SHA is missing or invalid the worker
+sends no notice. A rejected POST is never retried without the pin.
+
+The sweeper and boot recovery read that marker first, even if GitHub moves
+the review to a newer commit with the same diff. The notice counts for the
+original commit only. Neither notice includes the substantive review heading,
+so neither contributes findings to the next review. A substantive self-review
+comment still includes that heading.
+
 **Error-path return shape.** On the sanitize=errored path, the worker
 follows the empty-output precedent: `submitReview` is wrapped in
 `try/catch` (so a secondary posting failure doesn't mask the primary CoT

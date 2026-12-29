@@ -81,10 +81,11 @@ const ASK = {
 // Fixture server, one per check so request counts cannot mix
 // ---------------------------------------------------------------------------
 
-type Sent = { path: string; body: { payload?: { chosen?: string } } };
+type Sent = { path: string; body: { payload?: { chosen?: string }; note?: string } };
 
 function serve(dist: string, resolveStatus: number) {
   const sent: Sent[] = [];
+  let accepted: Sent["body"] | undefined;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -94,6 +95,7 @@ function serve(dist: string, resolveStatus: number) {
         sent.push({ path: pathname, body: (await request.json().catch(() => ({}))) as never });
         // Slow enough that a second tap on send lands while the first is out.
         await sleep(SETTLE_MS * 2);
+        if (resolveStatus === 200) accepted = sent.at(-1)?.body;
         return resolveStatus === 200
           ? Response.json({ ok: true })
           : Response.json({ error: "Invented failure: store unavailable" }, { status: 503 });
@@ -103,8 +105,16 @@ function serve(dist: string, resolveStatus: number) {
           return Response.json({ gated: false, authenticated: true, enrollmentOpen: false });
         }
         if (pathname === "/api/projects") return Response.json({ projects: [] });
-        if (pathname === "/api/asks") return Response.json({ asks: [ASK], total: 1 });
-        if (pathname === `/api/asks/${ASK_ID}`) return Response.json({ ask: ASK });
+        if (pathname === "/api/asks") {
+          const asks = accepted ? [] : [ASK];
+          return Response.json({ asks, total: asks.length });
+        }
+        if (pathname === `/api/asks/${ASK_ID}`) {
+          const ask = accepted
+            ? { ...ASK, state: "closed", response: { responder: "operator", ...accepted } }
+            : ASK;
+          return Response.json({ ask });
+        }
         if (pathname.startsWith("/api/entity-thread/")) {
           return Response.json({
             localId: `entity-thread:ask:${ASK_ID}`,
@@ -185,12 +195,13 @@ async function launchChrome(binary: string) {
 // ---------------------------------------------------------------------------
 
 type Method = "mouse" | "touch" | "keyboard";
-type Target = "option1" | "option2" | "send" | "cancel";
+type Target = "option1" | "option2" | "send" | "cancel" | "addNote";
 
 /** In-page expression for each control. Options are matched on their label text. */
 const FIND: Record<Target, string> = {
   option1: `[...document.querySelectorAll('input[type="radio"]')][0]`,
   option2: `[...document.querySelectorAll('input[type="radio"]')][1]`,
+  addNote: `[...document.querySelectorAll("main button")].find((b) => b.textContent === "Add note")`,
   send: `[...document.querySelectorAll("main button")].find((b) => b.textContent.startsWith("Send: "))`,
   cancel: `[...document.querySelectorAll("main button")].find((b) => b.textContent === "Cancel")`,
 };
@@ -415,6 +426,59 @@ async function journey(ws: WebSocket, sent: Sent[], method: Method): Promise<str
   return "0 after a tap, 0 after backing out, 1 after send (option b)";
 }
 
+const NOTE_LINES = ["Keep a backup for the audit.", "Confirm with the growers first."];
+const NOTE = NOTE_LINES.join("\n");
+
+async function addNote(ws: WebSocket, method: Method): Promise<void> {
+  await press(ws, "addNote", method);
+  expect(
+    (await evaluate(ws, "document.activeElement?.tagName")) === "TEXTAREA",
+    "note lacks focus"
+  );
+  await cdp(ws, "Input.insertText", { text: NOTE_LINES[0] });
+  await key(ws, "Enter");
+  await cdp(ws, "Input.insertText", { text: NOTE_LINES[1] });
+  expect((await evaluate(ws, "document.activeElement.value")) === NOTE, "multiline note lost");
+  expect((await read(ws)).pastEdge.length === 0, "note pushed content off screen");
+}
+
+async function noteJourney(ws: WebSocket, sent: Sent[], method: Method): Promise<string> {
+  await press(ws, "option2", method);
+  await addNote(ws, method);
+  expect(sent.length === 0, "typed note sent an answer");
+  await press(ws, "send", method);
+  const completed = await pollUntil(
+    ws,
+    "String(document.querySelector('main input[type=\"radio\"]') === null)",
+    (v) => v === "true",
+    10_000
+  );
+  expect(completed && sent.length === 1, "note and choice did not settle together");
+  const answer = sent[0]?.body;
+  expect(
+    answer?.payload?.chosen === "b" && answer.note === NOTE,
+    "note replaced or lost the choice"
+  );
+  await cdp(ws, "Page.navigate", {
+    url: `${await evaluate(ws, "location.origin")}/ask/${ASK_ID}`,
+  });
+  const restored = await pollUntil(
+    ws,
+    `String([...document.querySelectorAll('main p')].some((p) => p.textContent === ${JSON.stringify(NOTE)}))`,
+    (v) => v === "true",
+    10_000
+  );
+  expect(restored, "recorded note missing after reopening");
+  expect(
+    (await evaluate(
+      ws,
+      `String(sessionStorage.getItem('minsky:ask-answer-note:${ASK_ID}') === null)`
+    )) === "true",
+    "sent draft remains"
+  );
+  return "one choice and its note, both sent once and reopened";
+}
+
 async function failure(ws: WebSocket, sent: Sent[], method: Method): Promise<string> {
   await press(ws, "option2", method);
   await press(ws, "send", method);
@@ -440,6 +504,10 @@ async function shoot(ws: WebSocket, dir: string, prefix: string): Promise<void> 
   await evaluate(ws, `String(document.activeElement?.blur())`);
   await sleep(SETTLE_MS);
   await screenshot(ws, join(dir, `${prefix}-one-chosen.png`));
+  await addNote(ws, "mouse");
+  await evaluate(ws, `String(${FIND.cancel}.scrollIntoView({ block: "nearest" }))`);
+  await sleep(SETTLE_MS);
+  await screenshot(ws, join(dir, `${prefix}-with-note.png`));
   await press(ws, "send", "mouse");
   await pollUntil(
     ws,
@@ -491,6 +559,7 @@ try {
       for (const method of ["mouse", "touch", "keyboard"] as const) {
         for (const [kind, status, work] of [
           ["send", 200, journey],
+          ["note", 200, noteJourney],
           ["failure", 503, failure],
         ] as const) {
           checks.push({

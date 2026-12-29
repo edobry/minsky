@@ -54,6 +54,7 @@ function open(props: ComponentProps<typeof ConductorPage>) {
   render(
     <QueryClientProvider client={client}>
       <ConductorPage
+        loadGrok={null}
         loadAntigravity={null}
         loadCodex={null}
         loadPlan={null}
@@ -73,9 +74,10 @@ afterEach(() => {
 
 const gone = () => waitFor(() => expect(screen.queryByText(ANY_NOTICE)).toBeNull());
 
+// Keep both local offsets and the zone abbreviation on the shared 24-hour clock.
 test.each([
-  ["America/New_York", /until Jan 3(,| at) 7:00\sPM EST\. Conductor/],
-  ["America/Los_Angeles", /until Jan 3(,| at) 4:00\sPM PST\. Conductor/],
+  ["America/New_York", /until Jan 3(,| at) 19:00 EST\. Conductor/],
+  ["America/Los_Angeles", /until Jan 3(,| at) 16:00 PST\. Conductor/],
 ])("a dated boost gives its end in the viewer's own zone: %s", async (zone, end) => {
   process.env.TZ = zone;
   open({ loadClaude: answering(DATED) });
@@ -124,7 +126,8 @@ test("only the host supplies a notice even when the reading embeds a different o
   cleanup();
 
   open({ loadClaude: null });
-  expect(screen.getByText("No automatic readings available")).toBeDefined();
+  // The empty state explains why estimates are unavailable even if Antigravity has data.
+  expect(screen.getByText("Workload estimates need a Claude or Codex reading.")).toBeDefined();
   expect(screen.queryByText(ANY_NOTICE)).toBeNull();
 });
 

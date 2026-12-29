@@ -20,6 +20,8 @@ import answers from "./migration-rule.answers.json";
 const RECOMMENDED: readonly StatementKind[] = ["adds", "changes-limit"];
 const WEAKENS = "weakens-protection";
 const UNIQUE_U = "CREATE UNIQUE INDEX u ON t (a);";
+const EXAMPLE_TABLE = "public.example";
+const MIXED_SQL = "CREATE TABLE example (id integer); DO $$ BEGIN PERFORM 1; END $$;";
 const NO_INDEXES: TreeFacts = { named: new Map(), tables: [], readable: true };
 const ROOT = join(import.meta.dir, "../../../..");
 const TREES = {
@@ -40,6 +42,71 @@ describe("the rule that is in force", () => {
     expect(judgeMigration(facts).needsApproval).toBe(true);
     expect(judgeMigration(facts, RECOMMENDED).needsApproval).toBe(false);
   });
+});
+
+test("first callers share one parser initialization and a later read reuses it", () => {
+  // A fresh process keeps this check independent of the order of the migration tests.
+  // Observe each request for the parser at the start of initialization. Return no override
+  // so the reader still resolves and loads the installed package and its real WASM.
+  const probe = `
+    let starts = 0;
+    Bun.plugin({
+      name: "count-parser-starts",
+      setup(build) {
+        build.onResolve({ filter: /^libpg-query$/ }, () => { starts++; });
+      },
+    });
+    const { readTreeFacts, describeMigrationFile } =
+      await import("./packages/domain/src/persistence/migration-rule");
+    const before = starts;
+    const sql = ${JSON.stringify(MIXED_SQL)};
+    const [empty, tree, facts] = await Promise.all([
+      readTreeFacts([]),
+      readTreeFacts([sql]),
+      describeMigrationFile(sql, { named: new Map(), tables: [], readable: true }),
+    ]);
+    const first = starts;
+    const again = await readTreeFacts([sql]);
+    console.log(JSON.stringify({
+      before, first, after: starts, empty: empty.readable, tables: tree.tables,
+      kinds: facts.map(fact => fact.kind), again: again.tables,
+    }));
+  `;
+  const result = Bun.spawnSync({
+    cmd: [process.execPath, "--no-env-file", "--no-install", "-e", probe],
+    cwd: ROOT,
+    env: { HOME: "/nonexistent" },
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 15000,
+    killSignal: "SIGKILL",
+  });
+  expect(result.success).toBe(true);
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout.toString())).toEqual({
+    before: 0,
+    first: 1,
+    after: 1,
+    empty: true,
+    tables: [EXAMPLE_TABLE],
+    kinds: ["adds", "unknown"],
+    again: [EXAMPLE_TABLE],
+  });
+});
+
+test("concurrent tree and file reads keep unknown statements subject to approval", async () => {
+  const sql = MIXED_SQL;
+  const [empty, tree, facts] = await Promise.all([
+    readTreeFacts([]),
+    readTreeFacts([sql]),
+    describeMigrationFile(sql, NO_INDEXES),
+  ]);
+
+  expect(empty.readable).toBe(true);
+  expect(tree.tables).toEqual([EXAMPLE_TABLE]);
+  expect(facts.map((fact) => fact.kind)).toEqual(["adds", "unknown"]);
+  expect(judgeMigration(facts).reasons).toEqual(facts);
+  expect(judgeMigration(facts, RECOMMENDED).reasons).toEqual(facts.slice(1));
 });
 
 describe("facts per statement", () => {
