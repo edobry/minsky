@@ -364,6 +364,13 @@ describe("link targets by surface (mt#5964)", () => {
     expect(await show("mt#680\n", GROK)).toBe(`[mt#680](${ORIGIN}/tasks/mt%23680)\n`);
   });
 
+  // mt#6920: Antigravity chats render minsky:// as inert non-clickable chips.
+  const ANTIGRAVITY = { ANTIGRAVITY_AGENT: "1" };
+
+  test("Antigravity env writes the web address, with CLAUDE_CODE_ENTRYPOINT unset", async () => {
+    expect(await show("mt#6920\n", ANTIGRAVITY)).toBe(`[mt#6920](${ORIGIN}/tasks/mt%236920)\n`);
+  });
+
   test("CURSOR_* alone keeps minsky:// and loads no configuration", async () => {
     let loads = 0;
     const linkFor = await linkTargetFor("mt#680\n", CURSOR_ONLY, async () => {
@@ -387,6 +394,18 @@ describe("isClaudeAppChat surface detection (mt#6881)", () => {
 
   test("a set empty MOLTEN_GLASS_* env is still that surface", () => {
     expect(isClaudeAppChat({ MOLTEN_GLASS_APP_VERSION: "" })).toBe(true);
+  });
+
+  test("an ANTIGRAVITY_* env is treated like a Claude app chat (mt#6920)", () => {
+    expect(isClaudeAppChat({ ANTIGRAVITY_AGENT: "1" })).toBe(true);
+  });
+
+  test("a set empty ANTIGRAVITY_* env is still that surface (mt#6920)", () => {
+    expect(isClaudeAppChat({ ANTIGRAVITY_AGENT: "" })).toBe(true);
+  });
+
+  test("MINSKY_ANTIGRAVITY_PLAN alone is not that surface (mt#6920)", () => {
+    expect(isClaudeAppChat({ MINSKY_ANTIGRAVITY_PLAN: "pro" })).toBe(false);
   });
 
   test("CURSOR_* alone is not that surface", () => {
