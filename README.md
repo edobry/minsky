@@ -128,6 +128,14 @@ minsky init
 minsky setup
 ```
 
+For Claude Code and Cursor, `minsky setup` writes a shim entry that talks to the
+shared local MCP daemon at `http://127.0.0.1:48765/mcp`. Setup tries to start that
+daemon if it is not already running, and warns if it cannot. Check it with
+`minsky mcp status`, or start it with `minsky mcp start --http --local-daemon`.
+`minsky mcp register --client cursor` writes the same Cursor shim and does not
+start the daemon; start it yourself before opening a chat. See
+[The local shared MCP daemon](docs/local-mcp-daemon.md).
+
 #### What to commit
 
 `minsky init` and `minsky setup` both end by listing which files are whose:

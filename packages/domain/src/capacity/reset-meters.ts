@@ -5,9 +5,9 @@ import type { RecentReading } from "./recent-history";
 import { WEEK_MINUTES, SAME_RENEWAL_MS } from "./reset-use";
 
 const MINUTE = HOUR_MS / 60;
-const FRESH = 2 * MINUTE;
-// An ordinary sample can start an hour before a direct reading that is itself up to FRESH old.
-export const ORDINARY_EVIDENCE_MS = HOUR_MS + FRESH;
+export const CODEX_FRESH_MS = 2 * MINUTE;
+// An ordinary sample can start an hour before a direct reading that is itself up to CODEX_FRESH_MS old.
+export const ORDINARY_EVIDENCE_MS = HOUR_MS + CODEX_FRESH_MS;
 const WEEKLY = "codex";
 
 export interface ResetMeter {
@@ -31,7 +31,7 @@ function valid(row: RecentReading, now: number) {
     row.observedAt > 0 &&
     row.observedAt <= row.receivedAt &&
     row.receivedAt <= now &&
-    now - row.observedAt < FRESH &&
+    now - row.observedAt < CODEX_FRESH_MS &&
     row.resetAt !== null &&
     Number.isSafeInteger(row.resetAt) &&
     row.resetAt > now &&
@@ -43,7 +43,7 @@ function valid(row: RecentReading, now: number) {
   );
 }
 
-function batch(rows: readonly RecentReading[], now: number) {
+export function codexWindows(rows: readonly RecentReading[], now: number) {
   const windows = new Map<number, RecentReading>();
   if (!rows.length || rows.length > 16) return null;
   for (const row of rows) {
@@ -74,8 +74,8 @@ export function matchResetMeters(meter: ResetMeter, now: number) {
     credits < 0
   )
     return null;
-  const direct = batch(meter.direct, now);
-  const passive = batch(meter.passive, now);
+  const direct = codexWindows(meter.direct, now);
+  const passive = codexWindows(meter.passive, now);
   if (!direct || !passive || direct.size !== passive.size) return null;
   for (const [duration, row] of direct) {
     const mirror = passive.get(duration);
@@ -231,7 +231,7 @@ export function codexRunout(
   if (!history?.length || !displayed.length || !Number.isSafeInteger(assessedAt)) return null;
   const last = history.reduce((stamp, r) => Math.max(stamp, r.observedAt), 0);
   const latest = history.filter((r) => r.observedAt === last);
-  const current = batch(latest, assessedAt);
+  const current = codexWindows(latest, assessedAt);
   if (
     !current ||
     current.size !== displayed.length ||

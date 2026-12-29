@@ -215,7 +215,7 @@ minsky observability capacity assess anthropic --model fable \
   --reset-demand '{"scopedPoints":2,"sharedPoints":1}'
 ```
 
-MCP: `capacity_assess` with `resetEvidence` and `resetDemand`, stdio only. The `resets` field
+Use `capacity_assess` with `resetEvidence` and `resetDemand` over MCP. The `resets` field
 (present for a scoped model or when either argument is given) in a sanitized sample, with
 50% share, 68.7% shared and 92% Fable used:
 
@@ -377,9 +377,18 @@ at 1h.
 
 ## Limitations
 
-- Callers must be local: the CLI, or MCP over a stdio server the client spawned itself. A
-  process serving MCP over HTTP, including the shared local daemon, answers
-  `untrusted-caller`, because its environment does not describe the connected client's account.
+- Use the named MCP tools `capacity_assess`, `capacity_plans`, `capacity_pace` and
+  `capacity_recommend` to read this Mac's capacity. The personal daemon checks its own
+  bearer credential on each HTTP request. This also covers the installed worker model
+  catalog. The account comes from the provider signed in on the Mac and can differ
+  from the account on a connecting device.
+- A client can reach the personal daemon over the trusted tailnet. A network address,
+  forwarding header, tool argument or earlier request cannot supply the credential.
+  Hosted OAuth and unauthenticated HTTP requests receive no host access. An unsupported
+  caller gets `untrusted-caller` from the capacity tools. Check the connection to the
+  personal daemon if this happens. Local CLI and standalone stdio reads still work.
+- Reading capacity grants no permission to record a pace plan, promote an account,
+  collect a reset or change a worker's task permissions.
 - Freshness uses a provisional 90-second horizon for every source.
 - Claude Code's version comes from the `claude` on `PATH`, which may differ from the running
   client. Only accepted versions are read (2.1.353 or later, below 3.0.0); others
@@ -507,17 +516,23 @@ measured options. It does not switch jobs. Switching can change the pace, and
 two subscriptions can be in use at once. Adding their percentages or their
 estimated hours would overstate what is available.
 
-**Capacity left** compares Claude, Codex, Gemini on Antigravity and Other
-models on Antigravity in that order. Each pair of bars uses the same 0–100%
-scale. A full bar means the entire allowance for that window remains.
+**Capacity left** compares Claude, Codex, Gemini on Antigravity, Other
+models on Antigravity and Grok Build in that order. All bars use the same
+0–100% scale. A full bar means the entire allowance for that window remains.
 Week and 5h are separate limits. Either can stop work. The two model groups
 on Antigravity also have separate limits.
 
-**Forecast across providers** opens with the next 24 hours so that short
-limits are easy to see. Select **7 days** to compare the coming week. The
-clock starts at Now. A diamond marks a weekly
-renewal and a circle marks a five-hour renewal. Dashed lines lead to those
-dates even when there is no measured usage rate. The solid bar shows the
+**Forecast across providers** normally opens with the next 24 hours.
+When a Codex reset has been announced, the chart opens on **7 days** if
+the announcement or a Codex renewal falls later in that week. Once you
+choose a range, the chart keeps it as readings arrive.
+
+A flag on the Codex row marks the announced reset time. A diamond marks
+a regular weekly renewal and a circle marks a five-hour renewal. The
+announcement and the account's own renewal can fall at the same time.
+The flag stays separate from the balance until the account shows a refill.
+The clock starts at Now. Dashed lines lead to renewal dates even when
+there is no measured usage rate. The solid bar shows the
 time supported by recent usage, up to the first constraint. An × marks
 projected exhaustion. A bar ending at renewal means the pace needs to be
 assessed again then. A renewal changes one limit and may leave another
@@ -525,14 +540,40 @@ restriction in place. Times are local. The list uses calendar dates for events a
 and includes the year when it changes. Times outside the selected range stay
 in the list.
 
-On a wide display the two graphs share provider rows. On a phone the
-forecast follows the four balances. Collapse the forecast to keep just the
-balances and the explanation of any imminent shortfall.
+Each provider's balances, timeline and renewal dates share one row on the
+phone and desktop. Week comes first and 5h follows whenever the provider
+reports it. If a balance is available without a renewal time, the balance
+stays visible. Collapse the forecast to keep the balances and shortfalls.
+
+The step chart counts allowances with a time estimate. **Together** lasts
+until the first of them runs out or needs a new reading at renewal. Select the
+chart to see which allowances have time left after that change and which
+lack estimates. The chart assumes each keeps its own recent workload. For
+example, if two allowances last two and eight hours, they support two hours
+together, followed by six hours on the second one. It assumes no job moves.
+
+When the service supplies a matching projection, **If Codex resets** shows
+what would change if a full Codex week replaced the current week at the
+announced time. The dashed forecast uses the same recent pace. It keeps
+any interruption before the announcement, and a five-hour limit can still
+stop work. The regular weekly renewal belongs to the ordinary forecast
+only. Actual readings supersede this scenario.
+
+**Pace and decisions** shows recorded history on the left of Now. Choose an
+allowance and switch between **Pace**, in percentage points of that allowance
+per hour, and **Balance**, the percentage left. Gaps can mean there is too
+little evidence. Dated markers include changes to targets, budget choices,
+recommendations, issued instructions, planned resets and observed refills.
+Select a marker to inspect the evidence. If it contains several changes,
+select it again to cycle through them, or open **All changes** for the list.
+The first observation, confirmation and announced deadline can all differ.
+An instruction alone cannot establish the actual pace.
 
 Claude and Codex can supply an optional `outlook` beside the existing
-reading. The page checks the provider, observations and renewals against
-the shared limits before using it. Antigravity can report renewals without
-an observed rate. A balance alone cannot establish a duration.
+reading. The page matches the provider, observations and renewals to the
+reported limits. Antigravity can supply a separate rate for each window
+of each model group. Both windows need matching estimates to contribute
+time together. Older servers can report renewals without an observed rate.
 
 The count includes only options with confirmed room. They need a current
 weekly reading and more than 5% left in each reported window. A missing Codex
@@ -553,6 +594,25 @@ Other models includes Claude on Antigravity. If a request fails, the page says
 Antigravity needs both renewal times for an allowance to count. A full balance
 can still appear when its renewal time is unknown. A passed renewal needs a
 newer reading.
+
+Grok Build shows one weekly allowance. On the X subscription, Grok Bot,
+the editor, the terminal client and the Grok apps [share this pool](https://docs.grok.com/build/agents-window/models-and-pricing).
+Expand **Limits, renewals and last readings** to see the plan, the signed-in
+Grok CLI source and the observation time. A renewal marks when to check
+again. The row needs a new reading to show a refill.
+
+The private page runs `grok usage --json` on the host when you open
+Conductor. This can contact Grok without starting a model turn. After a
+successful read, the visible tab checks again every 90 seconds. A failed
+read stops the timer. Returning to the tab or reconnecting checks again.
+For a missing reading, check that the unified 2.x CLI is installed and
+signed in with `grok login` on the host.
+
+**Not counted** beside a positive Grok balance can mean the CLI did not
+confirm that pay-as-you-go is disabled. Check [additional usage credits](https://docs.grok.com/build/agents-window/help/account-and-billing/overages)
+before assigning work. Zero spending so far does not establish a spending
+cap. The balance alone cannot authorize a worker or predict how long it
+can run.
 
 When a global **Codex reset** is announced, the notice distinguishes the public
 deadline from a refill observed on this account.
@@ -595,6 +655,12 @@ The initial visible Claude request and a return to the page
 send `X-Minsky-Conductor-Refresh: visit`. The host decides whether a new
 observation is due and allowed. Interval reads stay passive. The earliest
 possible check is not a scheduled update.
+
+A dot beside Claude identifies a check in progress. During a check, the
+collector protects against a crash by recording the attempt as incomplete.
+Cockpit recognises a recent live attempt on the same verified enrollment.
+That display preserves the collector's crash protection. A stopped check
+still shows a warning and the time of the last saved reading.
 
 - **Age is a stated condition, not a lock.** The research-runs planner, the
   renewal comparison, and the Fable reset comparison use
@@ -742,13 +808,20 @@ and how old it is. Ask it instead of guessing from file names.
 minsky observability capacity plans
 minsky observability capacity plans reviewer
 minsky observability capacity plans antigravity
+minsky observability capacity plans grok
 MINSKY_ANTIGRAVITY_PLAN=pro minsky observability capacity plans
 ```
 
-The optional program is `claude`, `codex`, `reviewer`, `benchmarks`, `embeddings`, `summaries`
-or `antigravity`. The command line prints text. MCP returns the same answer as rows. Like
-`capacity.assess`, the command accepts only local CLI and stdio MCP calls. It refuses a process
-that serves HTTP before opening files or starting a child process.
+The optional program is `claude`, `codex`, `reviewer`, `benchmarks`, `embeddings`, `summaries`,
+`antigravity` or `grok`. The command line prints text. MCP returns the same answer as rows.
+The `capacity_plans` tool checks the same host read permission as `capacity_assess` before
+opening files or starting a child process.
+
+Selecting `grok` reads the same weekly allowance as private Conductor.
+The unfiltered command does not start Grok. A successful check returns the
+plan, fraction remaining and renewal, with `basis` set to `own-sign-in`.
+A zero balance is `exhausted`. An expired, missing or invalid reading is
+`unknown`. Only an explicit disabled payment mode sets `includedOnly` to true.
 
 Selecting `antigravity` runs `agy usage --json` with agy's own sign-in. This can contact Google.
 The response reports limits but leaves the plan name unknown. To record Google AI Pro for the

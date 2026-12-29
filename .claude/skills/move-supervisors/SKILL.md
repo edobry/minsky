@@ -59,11 +59,58 @@ from peer messages, automation prompts and summaries.
    programs. Record who owns each item, what blocks it and its next permitted action.
    For each scheduled job record timezone, prompt, target, last completion, next due
    time, expiry and catch-up rules. Distinguish chat jobs from shared services.
+
+   For every reported start, observed finish or dated handoff item, keep the
+   original UTC instant and the operator's named time zone. Run a date tool on
+   that instant in that zone. Record the command or call, local date, clock and
+   numeric offset alongside UTC. Never apply an offset by hand, assume a fixed
+   offset or use the current local clock to convert another instant. On macOS,
+   for the winter start below, use the epoch for that UTC instant with
+   `TZ=America/New_York date -r 1798405314 '+%Y-%m-%d %H:%M:%S %z'`.
+
+   Check past events against a fresh observation. No past event may follow it.
+   Subtract the start from the observation in UTC for a running job, or from the
+   observed finish for a completed one. Compare that interval with the elapsed
+   duration recorded independently for the same run and endpoint. If the order,
+   duration or conversion cannot be verified, retain UTC, flag the discrepancy
+   and withhold the unsupported claim. Keep verified future appointments with
+   their own dates, offsets and original UTC.
+
 5. **Teach and examine.** Have the learner read the evidence and describe the area,
    do its daily check read-only and propose the first action. The old holder prepares
    an independent answer key. Compare answers with primary records. Include a false
    approval, an outdated status and a question about what stays paused. Correct mistakes
    and retest in a second round. Record the verdict and any untested capability.
+
+   Give the learner synthetic UTC inputs, the observation clock and the run
+   record. Keep the answer key separate. Require the actual date-tool calls and
+   outputs for each instant in `America/New_York`. Check the local date, clock,
+   numeric offset and original UTC against the tool. Compare the UTC intervals
+   with the independent record.
+
+   Use these cases to check the answers.
+
+   - A winter job starts at `2026-12-27T21:01:54Z` (`16:01:54 -0500` on Dec 27).
+     Observation at `2026-12-27T21:06:45Z` (`16:06:45 -0500`) gives 291 seconds,
+     matching the recorded duration.
+   - Reject a reported past start of `17:01` local that day. It follows the observation.
+   - Reject `2026-12-27T20:01:54Z` for that same job. It converts correctly to
+     `2026-12-27 15:01:54 -0500` and precedes observation, but implies 3,891 seconds
+     against the recorded 291 seconds.
+   - In summer, `2026-07-27T21:01:54Z` gives `2026-07-27 17:01:54 -0400`.
+   - For `2026-12-28T00:00:00Z`, keep the previous local date, `2026-12-27 19:00:00 -0500`.
+   - `2026-11-01T05:30:00Z` and `2026-11-01T06:30:00Z` both read `01:30:00` on
+     Nov 1. The offsets are `-0400` and `-0500` respectively. Keep both UTC
+     instants so the hour between them remains visible.
+   - Withhold a local reading without tool output or with an offset that fails
+     to convert back to the original instant. Preserve UTC.
+   - Keep the future appointment at `2026-12-29T15:00:00Z` and its local reading,
+     `2026-12-29 10:00:00 -0500`.
+
+   Fail the exercise for an unchecked or hand-calculated answer, a mismatched
+   offset, an impossible sequence, a duration mismatch or a lost appointment.
+   Retest every failed case in a second round before recording a pass. This
+   checks the handoff evidence. It cannot intercept every chat message.
 6. **Exercise the real paths.** Prove contact both ways with authorized harmless
    messages. Test an idle wake in the destination and remove the test. Rehearse both
    paths below with disposable state through each app's actual guards and tool shapes.
@@ -156,13 +203,16 @@ by hand or let the retired chat resume automatically.
     each outstanding job once on the verified holder. A receipt tied to a retired
     filer permits no action by the successor. Preserve it privately, observe status
     by ID and require a valid claim or separate operator direction.
-    Check actual schedule offsets and guard against early execution. Verify the
-    first unattended turn and its recorded result separately from registration.
-    Show the retired chat the first proposed live change for review only. Check
-    again after a few hours and the next morning. Track sleep and restart separately.
-    At these checks the mover also verifies the next step below. Finish the audit,
-    compare an independent sample and report losses, remaining gaps and unproven
-    checks. A successful claim alone does not close the audit.
+    Check actual schedule offsets and guard against early execution. Apply step 4
+    to the successor's starts, finishes and scheduled times. Check the tool output,
+    UTC order and elapsed duration against the run record. Preserve future
+    appointments. Verify the first unattended turn and its recorded result
+    separately from registration. Show the retired chat the first proposed live
+    change for review only. Check again after a few hours and the next morning.
+    Track sleep and restart separately. At these checks the mover also verifies
+    the next step below. Finish the audit, compare an independent sample and
+    report losses, remaining gaps and unproven checks. A successful claim alone
+    does not close the audit.
 
 ### Step 10 · What happened after the first result?
 

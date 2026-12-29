@@ -16,6 +16,7 @@ import type {
   SignInPlan,
   SignIns,
 } from "./sign-ins";
+import { GROK, grokPlan, type GrokPlan } from "./grok";
 import type { Provider } from "./types";
 import {
   ANTIGRAVITY,
@@ -25,6 +26,7 @@ import {
 
 export const PLAN_PROGRAMS = [
   ANTIGRAVITY,
+  GROK,
   "claude",
   "codex",
   "reviewer",
@@ -169,7 +171,7 @@ const OTHER_CLAUDE_SIGN_INS: Readonly<Partial<Record<ReportedSignIn, string>>> =
 const EXPECTED = "Expected from the code, not confirmed by the running program.";
 const NOT_LISTED = "The running reviewer did not list this route when it started.";
 
-export type PlanUseRow = SignInRow | AntigravityPlan;
+export type PlanUseRow = SignInRow | AntigravityPlan | GrokPlan;
 
 interface SignInRow {
   readonly program: PlanProgram;
@@ -187,6 +189,7 @@ interface SignInRow {
 }
 
 export interface PlanUseOptions {
+  readonly grok?: GrokPlan | undefined;
   readonly antigravity?: AntigravityPlan | undefined;
   readonly now: number;
   readonly program?: PlanProgram | undefined;
@@ -304,6 +307,7 @@ function rowOf(program: Program, signIns: SignIns, options: PlanUseOptions): Sig
 }
 
 export function planUse(signIns: SignIns | null, options: PlanUseOptions): PlanUseRow[] {
+  if (options.program === GROK) return [options.grok ?? grokPlan(null, options.now)];
   if (options.program === ANTIGRAVITY) {
     return [options.antigravity ?? antigravityPlan(null, false, options.now)];
   }

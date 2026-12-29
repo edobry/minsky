@@ -10,7 +10,8 @@ import type { PacePlanStore } from "@minsky/domain/capacity/pace-plan-store";
 import type { LinkFor } from "@minsky/domain/capacity/pace-read-blocks";
 import { promotionChangeSchema, type PromotionEvent } from "@minsky/domain/capacity/promotions";
 import type { RecentReading } from "@minsky/domain/capacity/recent-history";
-import type { McpServerTransport } from "../../../mcp/transport-locality";
+import { EventEmitter } from "node:events";
+import { withDaemonHostReads, type McpServerTransport } from "../../../mcp/transport-locality";
 import { CommandCategory, createSharedCommandRegistry } from "../command-registry";
 import {
   CAPACITY_PACE_COMMAND_ID,
@@ -368,6 +369,27 @@ describe("capacity.pace", () => {
     expect(await t.read()).toEqual(expected);
     expect(await t.record(planInput(), true)).toEqual(expected);
     expect(t.asked).toEqual([]);
+  });
+
+  test("a personal daemon read can inspect pace but cannot record a plan", async () => {
+    const t = setup({ transports: ["http"] });
+    const response = new EventEmitter();
+    const reads = Promise.withResolvers<unknown>();
+    const writes = Promise.withResolvers<unknown>();
+
+    withDaemonHostReads(response, () => {
+      reads.resolve(t.read("mcp"));
+      writes.resolve(t.record(planInput(), true, "mcp"));
+    });
+
+    expect(await reads.promise).toMatchObject({ kind: "pace", plan: { state: "none" } });
+    expect(await writes.promise).toEqual({
+      kind: UNKNOWN,
+      reason: "untrusted-caller",
+      assembledAt: NOW,
+    });
+    expect(t.byBinding.size).toBe(0);
+    expect(t.asked).toEqual([NATIVE]);
   });
 
   test("a caller this process cannot vouch for gets nothing, and nothing is written", async () => {
