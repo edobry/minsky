@@ -4,10 +4,12 @@
 
 // SessionStart hook: record this conversation's identity, after a compaction
 // hand the chat its goal and limits again, then bootstrap the remote session
-// environment (the last only in remote/web sessions).
+// environment and join it to the private Tailnet (the last two only in
+// remote/web sessions).
 
 import { existsSync } from "fs";
-import { execSync, readInput, writeOutput } from "./types";
+import { type TailnetResult } from "../../scripts/cloud-workspace/claude-tailnet";
+import { type ExecResult, execSync, readInput, writeOutput } from "./types";
 import {
   resolveHarnessPid,
   writeConversationMapping,
@@ -75,48 +77,125 @@ function recordConversationMapping(input: StartInput | null): void {
  * Never throws and never blocks: a start with nothing added is the fallback.
  * Off: `MINSKY_HOOK_OVERRIDE=compaction-note-context` (or `all`), read here.
  */
-async function addCompactionContext(input: StartInput | null): Promise<void> {
-  if (input?.source !== "compact") return;
+async function compactionContext(input: StartInput | null): Promise<string | null> {
+  if (input?.source !== "compact") return null;
   const off = (process.env["MINSKY_HOOK_OVERRIDE"] ?? "")
     .split(",")
     .map((name) => name.trim().toLowerCase());
-  if (off.includes("compaction-note-context") || off.includes("all")) return;
+  if (off.includes("compaction-note-context") || off.includes("all")) return null;
   try {
     // Loaded only here: every other start has no use for the note's code.
     const { compactionNoteContext } = await import("./compaction-note-context");
     const output = await compactionNoteContext(input);
-    if (output) writeOutput(output);
+    return output?.hookSpecificOutput?.additionalContext ?? null;
   } catch {
     // intentional-swallow: the module logs its own failures. One that it could
     // not log (it did not load) must still leave the chat a normal start.
+    return null;
   }
 }
 
-const input = await readStartInput();
-recordConversationMapping(input);
-await addCompactionContext(input);
-
-// Only run in remote (web) sessions
-if (process.env.CLAUDE_CODE_REMOTE !== "true") {
-  process.exit(0);
+export interface CloudBootstrapDeps {
+  exists(path: string): boolean;
+  exec(command: string[], timeoutMs: number): ExecResult;
+  joinTailnet(): Promise<TailnetResult>;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-process.chdir(process.env.CLAUDE_PROJECT_DIR!);
+const realCloudDeps: CloudBootstrapDeps = {
+  exists: existsSync,
+  exec: (command, timeout) => execSync(command, { timeout }),
+  // Loaded only here: a local start has no use for the Tailnet code.
+  joinTailnet: async () =>
+    (await import("../../scripts/cloud-workspace/claude-tailnet")).joinTailnet(),
+};
 
-// Install Node dependencies if node_modules is missing or incomplete
-// Uses bun install (not bun install --frozen-lockfile) to leverage cached container state
-if (!existsSync("node_modules") || !existsSync("node_modules/winston")) {
-  execSync(["bun", "install"]);
+// With the Tailnet's own limits these stay below the 600 seconds that Claude
+// Code gives this hook.
+const BUN_INSTALL_LIMIT_MS = 180_000;
+const GITLEAKS_STEP_LIMIT_MS = 30_000;
+
+function outcome(result: ExecResult): string {
+  return result.timedOut ? "it reached its time limit" : `exit code ${result.exitCode}`;
 }
 
-// Install gitleaks for secret scanning (required by pre-commit hook)
-const whichResult = execSync(["which", "gitleaks"]);
-if (whichResult.exitCode !== 0) {
+/** Install Gitleaks for secret scanning (the pre-commit hook needs it). */
+function gitleaksFailure(deps: CloudBootstrapDeps): string | null {
+  if (deps.exec(["which", "gitleaks"], GITLEAKS_STEP_LIMIT_MS).exitCode === 0) return null;
   const GITLEAKS_VERSION = "8.21.2";
   const url = `https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz`;
-  execSync(["curl", "-sSL", "-o", "/tmp/gitleaks.tar.gz", url]);
-  execSync(["tar", "xzf", "/tmp/gitleaks.tar.gz", "-C", "/tmp", "gitleaks"]);
-  execSync(["mv", "/tmp/gitleaks", "/usr/local/bin/gitleaks"]);
-  execSync(["rm", "-f", "/tmp/gitleaks.tar.gz"]);
+  const archive = "/tmp/gitleaks.tar.gz";
+  const steps: [string, string[]][] = [
+    ["download", ["curl", "-fsSL", "-o", archive, url]],
+    ["unpack", ["tar", "xzf", archive, "-C", "/tmp", "gitleaks"]],
+    ["install", ["mv", "/tmp/gitleaks", "/usr/local/bin/gitleaks"]],
+  ];
+  let failure: string | null = null;
+  for (const [step, command] of steps) {
+    const result = deps.exec(command, GITLEAKS_STEP_LIMIT_MS);
+    if (result.exitCode === 0) continue;
+    failure = `Gitleaks could not be installed (${step}, ${outcome(result)}). The commit hook needs it.`;
+    break;
+  }
+  deps.exec(["rm", "-f", archive], GITLEAKS_STEP_LIMIT_MS);
+  return failure;
+}
+
+/**
+ * Prepare a cloud machine and say what the worker has to know: every step that
+ * failed, and whether live Minsky can be reached. Command output is not
+ * repeated, because it may quote the environment. Never throws.
+ */
+export async function bootstrapCloudMachine(
+  deps: CloudBootstrapDeps = realCloudDeps
+): Promise<string> {
+  const lines: string[] = [];
+
+  // Install Node dependencies if node_modules is missing or incomplete
+  // Uses bun install (not bun install --frozen-lockfile) to leverage cached container state
+  if (!deps.exists("node_modules") || !deps.exists("node_modules/winston")) {
+    const result = deps.exec(["bun", "install"], BUN_INSTALL_LIMIT_MS);
+    if (result.exitCode !== 0) {
+      lines.push(`\`bun install\` failed (${outcome(result)}). Tests and commit hooks need it.`);
+    }
+  }
+
+  const gitleaks = gitleaksFailure(deps);
+  if (gitleaks !== null) lines.push(gitleaks);
+
+  try {
+    lines.push((await deps.joinTailnet()).message);
+  } catch {
+    // The error is not passed on: this step works with a key.
+    lines.push("The Tailnet step broke off with an error, so live Minsky is not available.");
+  }
+  return lines.join("\n");
+}
+
+/** All text for the chat's start. A hook may print one JSON object, so it is joined here. */
+export async function startContext(
+  env: Record<string, string | undefined>,
+  compaction: () => Promise<string | null>,
+  bootstrap: () => Promise<string>
+): Promise<string | null> {
+  const parts = [await compaction()];
+  // Only in remote (web) sessions
+  if (env["CLAUDE_CODE_REMOTE"] === "true") parts.push(await bootstrap());
+  return parts.filter(Boolean).join("\n\n") || null;
+}
+
+if (import.meta.main) {
+  const input = await readStartInput();
+  recordConversationMapping(input);
+  const additionalContext = await startContext(
+    process.env,
+    () => compactionContext(input),
+    async () => {
+      const projectDir = process.env["CLAUDE_PROJECT_DIR"];
+      if (projectDir) process.chdir(projectDir);
+      return bootstrapCloudMachine();
+    }
+  );
+  if (additionalContext !== null) {
+    writeOutput({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } });
+  }
 }
