@@ -1,0 +1,398 @@
+/* eslint-disable custom/no-real-fs-in-tests -- Verify a private outbox upgrade and its separate
+   read-only wait client after an actual close and reopen. */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Database } from "bun:sqlite";
+import { describe, expect, test } from "bun:test";
+import {
+  parseCodexPage,
+  recordCodexObservation,
+  type CodexObservation,
+  type CodexObservations,
+} from "./codex-observation";
+import {
+  MAX_MESSAGES_PER_DAY,
+  noticeOutbox,
+  openNoticeOutbox,
+  readNoticesForWait,
+} from "./notice-outbox";
+import { WEEK_MINUTES } from "./reset-use";
+
+const minute = 60_000;
+const start = Date.UTC(2026, 11, 28);
+const week = start + 3 * 24 * 60 * minute;
+const replacement = week + 24 * 60 * minute;
+const owner = "a".repeat(64);
+const id = (n: number) => `731dc76b-bc60-41c8-b468-${String(n).padStart(12, "0")}`;
+type Sample = Extract<CodexObservation, { kind: "observed" }>;
+
+function history() {
+  const pages = new Map<number | undefined, string>();
+  const store: CodexObservations = {
+    limit: 64 * 1024,
+    async read(index) {
+      const text = pages.get(index);
+      return text ? parseCodexPage(JSON.parse(text)) : null;
+    },
+    async write(page, index) {
+      pages.set(index, JSON.stringify(parseCodexPage(page)));
+    },
+  };
+  let now = start;
+  let serial = 0;
+  return {
+    source: {
+      owner: async () => owner,
+      read: store.read,
+      maxPages: 3,
+      now: () => now,
+      requestId: () => id(++serial),
+    },
+    async sample(at: number, resetAt = week, extra: Partial<Sample> = {}) {
+      now = at;
+      await recordCodexObservation(store, await store.read(), {
+        kind: "observed",
+        binding: owner,
+        source: "codex-app-server",
+        checkedAt: at,
+        observedAt: at,
+        plan: "promax",
+        availableResetCredits: 16,
+        windows: [{ durationMinutes: WEEK_MINUTES, usedPercent: 97, resetAt }],
+        ...extra,
+      });
+    },
+    async seal() {
+      const page = await store.read();
+      if (!page) throw new Error("missing page");
+      await store.write(page, page.index);
+    },
+  };
+}
+
+function writes(db: Database) {
+  const row = db.query<{ n: number }, []>("SELECT total_changes() AS n").get();
+  if (!row) throw new Error("no change count");
+  return row.n;
+}
+
+const at = start + minute;
+const later = start + 2 * minute;
+const expires = later + minute;
+
+describe("private Codex notice progress", () => {
+  test("a restart keeps the same facts, personal outcome and lookup-only request", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    await h.sample(start);
+    expect(await box.codex.record(h.source)).toEqual({ state: "baseline", recorded: 0 });
+    expect(box.since(0)).toEqual([]);
+    await h.sample(at, replacement);
+    await h.seal();
+    await h.sample(later, replacement);
+    expect(await box.codex.record(h.source)).toEqual({ state: "current", recorded: 1 });
+    const before = writes(db);
+    expect(await box.codex.record(h.source)).toEqual({ state: "current", recorded: 0 });
+    expect(writes(db)).toBe(before);
+    const key = `codex:${start}:${at}`;
+    const record = {
+      requestId: id(1),
+      change: {
+        key,
+        from: start,
+        to: at,
+        planChanged: false,
+        resetCountChanged: false,
+        periods: [
+          {
+            durationMinutes: WEEK_MINUTES,
+            previousResetAt: week,
+            resetAt: replacement,
+            timing: "before-end" as const,
+          },
+        ],
+      },
+      personal: null,
+      lookupOnly: false,
+    };
+    expect(box.codex.since(start)).toEqual([record]);
+    const claimed = box.claim(later);
+    expect(claimed).toMatchObject({ key, kind: "codex-change", triggeredAt: at });
+    expect(claimed?.text).not.toMatch(/promax|97|refilled|16 credits|aaaaaa/i);
+    box.settle(key, "sent");
+    expect(box.codex.reserve(id(1), later, expires)).toEqual({
+      action: "submit",
+      requestId: id(1),
+      change: record.change,
+      expiresAtMs: expires,
+    });
+    using copy = Database.deserialize(db.serialize());
+    const reopened = noticeOutbox(copy);
+    expect(reopened.codex.since(start)).toEqual([
+      { ...record, personal: "sent", lookupOnly: true },
+    ]);
+    expect(reopened.codex.reserve(id(1), later, expires)).toEqual({
+      action: "status",
+      requestId: id(1),
+    });
+    expect(await reopened.codex.record(h.source)).toEqual({ state: "current", recorded: 0 });
+    expect(reopened.claim(later)).toBeNull();
+    expect(reopened.codex.reserve(id(1), later, expires)).toEqual({
+      action: "status",
+      requestId: id(1),
+    });
+  });
+
+  test("a failed position write rolls back both recipients and leaves the same change readable", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    await h.sample(start);
+    await box.codex.record(h.source);
+    db.exec(`CREATE TRIGGER interrupt BEFORE UPDATE ON kept
+      BEGIN SELECT RAISE(ABORT, 'private error'); END`);
+    await h.sample(at, replacement);
+    expect(await box.codex.record(h.source)).toEqual({ state: "unavailable", reason: "storage" });
+    expect(box.since(0)).toEqual([]);
+    expect(box.codex.since(0)).toEqual([]);
+    db.exec("DROP TRIGGER interrupt");
+    expect(await box.codex.record(h.source)).toEqual({ state: "current", recorded: 1 });
+    expect(box.since(0)).toHaveLength(1);
+    expect(box.codex.since(0)).toHaveLength(1);
+  });
+
+  test("two readers cannot commit the same range twice", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const other = noticeOutbox(db);
+    const h = history();
+    await h.sample(start);
+    await box.codex.record(h.source);
+    await h.sample(at, replacement);
+    const results = await Promise.all([box.codex.record(h.source), other.codex.record(h.source)]);
+    expect(results).toContainEqual({ state: "current", recorded: 1 });
+    expect(results).toContainEqual({ state: "unavailable", reason: "concurrent" });
+    expect(box.since(0)).toHaveLength(1);
+    expect(other.codex.since(0)).toHaveLength(1);
+  });
+
+  test("a failed or stale scan grants nothing and recovery keeps the original ID", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    await h.sample(start);
+    await box.codex.record(h.source);
+    await h.sample(at, replacement);
+    await box.codex.record(h.source);
+    const before = writes(db);
+    const changed = { ...h.source, owner: async () => "b".repeat(64) };
+    expect(await box.codex.record(changed)).toEqual({ state: "unavailable", reason: "changed" });
+    expect(box.claim(at)).toBeNull();
+    expect(box.codex.reserve(id(1), at, expires)).toEqual({ action: "waiting" });
+    expect(writes(db)).toBe(before);
+    await box.codex.record(h.source);
+    expect(box.codex.reserve(id(1), at, at)).toEqual({ action: "waiting" });
+    expect(box.codex.reserve(id(1), at - 1, expires)).toEqual({ action: "waiting" });
+    expect(box.codex.reserve(id(1), expires, expires + minute)).toEqual({ action: "waiting" });
+    expect(box.claim(expires)).toBeNull();
+    await h.sample(expires, replacement);
+    await box.codex.record(h.source);
+    expect(box.codex.reserve(id(1), expires, expires + minute)).toMatchObject({ action: "submit" });
+    expect(box.codex.reserve(id(1), expires, expires + minute)).toEqual({
+      action: "status",
+      requestId: id(1),
+    });
+    expect(box.claim(expires)?.kind).toBe("codex-change");
+  });
+
+  test("the same times in a replacement history cannot release another account's notices", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    const other = history();
+    const binding = "b".repeat(64);
+    await h.sample(start);
+    await box.codex.record(h.source);
+    await h.sample(at, replacement);
+    await box.codex.record(h.source);
+    await other.sample(start, week, { binding });
+    await other.sample(at, replacement, { binding });
+    const copy = noticeOutbox(db);
+    expect(await copy.codex.record({ ...other.source, owner: async () => binding })).toEqual({
+      state: "unavailable",
+      reason: "changed",
+    });
+    expect(copy.codex.reserve(id(1), at, expires)).toEqual({ action: "waiting" });
+    expect(copy.claim(at)).toBeNull();
+    expect(
+      db
+        .query("SELECT value FROM kept")
+        .all()
+        .some((x) => JSON.stringify(x).includes(owner))
+    ).toBeFalse();
+  });
+
+  test("a missing saved position is not permission to baseline over unresolved notices", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    await h.sample(start);
+    await box.codex.record(h.source);
+    await h.sample(at, replacement);
+    await box.codex.record(h.source);
+    db.run("DELETE FROM kept WHERE name = 'codex-position'");
+    const before = writes(db);
+    expect(await noticeOutbox(db).codex.record(h.source)).toEqual({
+      state: "unavailable",
+      reason: "storage",
+    });
+    expect(writes(db)).toBe(before);
+    expect(box.claim(at)).toBeNull();
+    expect(box.since(0)).toHaveLength(1);
+  });
+
+  test("returning to an earlier clock while committing cannot create a new position", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    await h.sample(start);
+    await box.codex.record(h.source);
+    await h.sample(at, replacement);
+    let calls = 0;
+    expect(await box.codex.record({ ...h.source, now: () => (calls++ ? at : at + 1) })).toEqual({
+      state: "unavailable",
+      reason: "clock",
+    });
+    expect(box.since(0)).toEqual([]);
+    expect(await box.codex.record(h.source)).toEqual({ state: "current", recorded: 1 });
+  });
+
+  test("invalid or reused request IDs roll back a whole batch, preserving each kind of evidence", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    await h.sample(start);
+    await box.codex.record(h.source);
+    await h.sample(at, replacement, { plan: "pro", availableResetCredits: 15 });
+    await h.sample(later, week, { plan: "pro", availableResetCredits: 15 });
+    for (const bad of [id(1), id(1).toUpperCase(), "private material"]) {
+      expect(await box.codex.record({ ...h.source, requestId: () => bad })).toEqual({
+        state: "unavailable",
+        reason: "storage",
+      });
+      expect(box.codex.since(0)).toEqual([]);
+      expect(box.since(0)).toEqual([]);
+    }
+    expect(await box.codex.record(h.source)).toEqual({ state: "current", recorded: 2 });
+    const all = box.codex.since(start);
+    expect(all.map((e) => e.requestId)).toEqual([id(1), id(2)]);
+    expect(all[0]?.change).toMatchObject({ planChanged: true, resetCountChanged: true });
+    expect(box.codex.since(later)[0]?.change.periods[0]?.timing).toBe("correction");
+    expect(
+      box
+        .since(0)
+        .map((n) => n.text)
+        .join(" ")
+    ).not.toMatch(/promax|97%|refilled/i);
+  });
+
+  test("a malformed private record cannot become a submission or leak diagnostics", async () => {
+    using db = new Database(":memory:");
+    const h = history();
+    const box = noticeOutbox(db);
+    await h.sample(start);
+    await box.codex.record(h.source);
+    await h.sample(at, replacement);
+    await box.codex.record(h.source);
+    db.run("UPDATE codex_reference SET facts = json_set(facts, '$.private', 'sensitive')");
+    expect(() => box.codex.since(0)).toThrow("Unreadable Codex notice references");
+    expect(box.codex.reserve(id(1), at, expires)).toEqual({ action: "unavailable" });
+    db.run("UPDATE kept SET value = 'sensitive' WHERE name = 'codex-position'");
+    expect(box.claim(at)).toBeNull();
+    expect(await box.codex.record(h.source)).toEqual({ state: "unavailable", reason: "storage" });
+  });
+
+  test("a Claude outbox retains its wait events, levels and cap through disk reopen", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-progress-"));
+    try {
+      const old = await openNoticeOutbox(dir);
+      const levels = { at: start, renewsAt: week, shared: 0.6, fable: 0.2 };
+      old.noteLevels(levels);
+      old.noteDatabaseRead(start);
+      old.record({ notices: [], judged: ["renewed"], incomplete: false }, start);
+      const events = Array.from({ length: MAX_MESSAGES_PER_DAY }, (_, i) => ({
+        key: `renewed/${i}`,
+        text: "Claude",
+        kind: "renewed" as const,
+        ring: false,
+        triggeredAt: start,
+        covers: null,
+        trueUntil: null,
+      }));
+      old.record({ notices: events, judged: ["renewed"], incomplete: false }, start);
+      for (const row of events) {
+        expect(old.claim(start)?.key).toBe(row.key);
+        old.settle(row.key, "sent");
+      }
+      old.close();
+      const before = readNoticesForWait(dir);
+      expect(before?.levels).toEqual(levels);
+      expect(before?.notices).toHaveLength(MAX_MESSAGES_PER_DAY);
+      const box = await openNoticeOutbox(dir);
+      const h = history();
+      await h.sample(start);
+      await box.codex.record(h.source);
+      await h.sample(at, replacement);
+      await box.codex.record(h.source);
+      expect(box.claim(at)).toBeNull();
+      expect(box.codex.since(0)[0]?.personal).toBe("over-cap");
+      box.close();
+      const restored = await openNoticeOutbox(dir);
+      expect(restored.databaseReadAt()).toBe(start);
+      expect(restored.codex.reserve(id(1), at, expires)).toEqual({ action: "waiting" });
+      await restored.codex.record(h.source);
+      expect(restored.codex.reserve(id(1), at, expires)).toMatchObject({ action: "submit" });
+      restored.close();
+      expect(readNoticesForWait(dir)).toEqual(before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("one new change costs the same writes and statements after a long history", async () => {
+    async function run(prior: number) {
+      using db = new Database(":memory:");
+      let statements = 0;
+      const measured = new Proxy(db, {
+        get(target, key) {
+          const method = Reflect.get(target, key, target);
+          if (typeof method !== "function") return method;
+          return (...args: unknown[]) => {
+            if (key === "query" || key === "run" || key === "exec") statements++;
+            return Reflect.apply(method, target, args);
+          };
+        },
+      });
+      const box = noticeOutbox(measured);
+      const h = history();
+      await h.sample(start);
+      await box.codex.record(h.source);
+      for (let i = 1; i <= prior; i++)
+        await h.sample(start + i * minute, i % 2 ? replacement : week);
+      statements = 0;
+      expect(await box.codex.record(h.source)).toEqual({ state: "current", recorded: prior });
+      const batchCalls = statements;
+      const before = writes(db);
+      await h.sample(start + (prior + 1) * minute, prior % 2 ? week : replacement);
+      statements = 0;
+      expect(await box.codex.record(h.source)).toEqual({ state: "current", recorded: 1 });
+      expect(writes(db)).toBe(before + 3);
+      expect(statements).toBeGreaterThan(0);
+      expect(statements).toBe(batchCalls);
+      return statements;
+    }
+    expect(await run(90)).toBe(await run(1));
+  });
+});

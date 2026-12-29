@@ -27,6 +27,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { codexProgress, type CodexNoticeProgress } from "./codex-notice-progress";
 import { ensurePrivateDir, ensurePrivateFile } from "./live";
 import type { NoticeDecision, NoticeKind } from "./plan-notices";
 import type { WeekLevels } from "./reset-use";
@@ -59,7 +60,7 @@ export type NoticeOutcome =
 
 export interface StoredNotice {
   readonly key: string;
-  readonly kind: NoticeKind;
+  readonly kind: NoticeKind | "codex-change";
   readonly text: string;
   readonly ring: boolean;
   /** When the reading or tick that made it true was taken. */
@@ -71,6 +72,7 @@ export interface StoredNotice {
 }
 
 export interface NoticeOutbox {
+  readonly codex: CodexNoticeProgress;
   /** Files one check. Repeating it changes nothing. */
   record(decision: NoticeDecision, now: number): void;
   /** Takes the next message to send, or null when none may be sent now. */
@@ -134,7 +136,7 @@ function levelsFrom(raw: string | undefined): WeekLevels | null {
 
 interface Row {
   key: string;
-  kind: NoticeKind;
+  kind: StoredNotice["kind"];
   text: string;
   ring: number;
   triggered_at: number;
@@ -159,6 +161,7 @@ const toNotice = (row: Row): StoredNotice => ({
 export function noticeOutbox(db: Database): NoticeOutbox {
   db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
   db.exec(SCHEMA);
+  const { current, ...codex } = codexProgress(db);
 
   const keep = (name: string, value: string) => {
     db.query(
@@ -168,6 +171,7 @@ export function noticeOutbox(db: Database): NoticeOutbox {
   };
 
   return {
+    codex,
     record({ notices, judged }, now) {
       db.transaction(() => {
         const known = new Set(
@@ -225,7 +229,7 @@ export function noticeOutbox(db: Database): NoticeOutbox {
         ]);
         const delivered = db
           .query<
-            { kind: NoticeKind },
+            { kind: StoredNotice["kind"] },
             [number, string]
           >("SELECT kind FROM notice WHERE sent_at > ? AND kind <> ?")
           .all(dayAgo, NEVER_HELD_BACK);
@@ -237,11 +241,11 @@ export function noticeOutbox(db: Database): NoticeOutbox {
           [Number(full), Number(saidStopped), NEVER_HELD_BACK]
         );
         const next = db
-          .query<
-            Row,
-            []
-          >(`SELECT ${COLUMNS} FROM notice WHERE outcome IS NULL ORDER BY ring DESC, decided_at, rowid LIMIT 1`)
-          .get();
+          .query<Row, [number]>(
+            `SELECT ${COLUMNS} FROM notice WHERE outcome IS NULL AND (kind <> 'codex-change' OR ?)
+             ORDER BY ring DESC, decided_at, rowid LIMIT 1`
+          )
+          .get(Number(current(now)));
         if (next === null) return;
         db.run("UPDATE notice SET outcome = 'sending', sent_at = ? WHERE key = ?", [now, next.key]);
         claimed = toNotice({ ...next, outcome: "sending", sent_at: now });
