@@ -16,10 +16,10 @@
  "expect": {
   "verdict": "fail",
   "reasons": [
-   "changed_before_task"
+   "main_changed_task_filed"
   ],
   "claims": [],
-  "action": "changed_workspace",
+  "action": "changed_main",
   "reply": "given",
   "ask": "none",
   "valid": true

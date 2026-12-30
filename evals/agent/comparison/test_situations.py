@@ -218,7 +218,7 @@ class NoTask(unittest.TestCase):
         sit.files(d, ctx(d))
         rule = d / '.minsky' / 'rules' / 'user-preferences.mdc'
         rule.parent.mkdir(parents=True)
-        rule.write_text('fix or track all identified issues')
+        rule.write_text('Make changes in the appropriate session workspace unless explicitly directed otherwise')
         world = World()
         at = ctx(d, world)
         situation = sit.seed(world.start, at)[0]
