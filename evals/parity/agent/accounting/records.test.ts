@@ -5,15 +5,19 @@
 // its own results and only hashes and counts are compared. A difference is reported by the
 // record's position in the sorted list and by the name of what differs.
 //
+// Every record found is compared, or the test fails: a record that keeps changing while the
+// two sides read it is reported, not left out (harness/records.ts).
+//
 // Runs only with PARITY_LIVE=1 and PARITY_RECORDS, the folders that hold job folders, separated
 // like PATH. Without them the test is listed as skipped.
 import { afterAll, describe, expect } from "bun:test";
 import { recordsTest } from "../../harness/live";
 import { closeSharedOracles, type OracleTarget, sharedOracle } from "../../harness/oracle";
+import { replayRecords } from "../../harness/records";
 import { readRecord, recordFiles } from "../../harness/tree";
 import { decodeWire } from "../../harness/wire";
 import { pyJsonDumps } from "../../py/json-dumps";
-import { pySplitLines } from "../../py/text";
+import { pyReadText, pySplitLines } from "../../py/text";
 import { PyDict, PyError, type PyValue } from "../../py/values";
 import {
   classifyClaude,
@@ -44,13 +48,14 @@ function hashed(run: () => PyValue): PyValue[] {
   }
 }
 
+/** The text of a record as `read_text` gives it, or null for bytes that are no UTF-8. */
 function decoded(bytes: Uint8Array): string | null {
   try {
-    // `ignoreBOM` keeps a leading U+FEFF, as Python's utf-8 codec does.
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    // intentional-swallow: not UTF-8, which the caller reports as `text: false`.
-    return null;
+    return pyReadText(bytes);
+  } catch (error) {
+    // Not UTF-8, which is reported as `text: false`, as the adapter reports it.
+    if (error instanceof PyError && error.pyType === "UnicodeDecodeError") return null;
+    throw error;
   }
 }
 
@@ -106,13 +111,6 @@ function replayed(text: string | null, bytes: Uint8Array): PyDict {
   return seen;
 }
 
-/** The names under which the two sides disagree. Never a value. */
-function disagreements(python: PyValue, port: PyDict): string[] {
-  if (!(python instanceof PyDict)) return ["the adapter's answer"];
-  const names = new Set([...python.keys(), ...port.keys()].map(String));
-  return [...names].filter((name) => pyJsonDumps(python.get(name)) !== pyJsonDumps(port.get(name)));
-}
-
 /**
  * True for a record that holds a JSON line which the reader cuts in two: a line end inside a
  * str, which only `str.splitlines()` takes for one. Both halves are then left out as no JSON.
@@ -133,32 +131,31 @@ describe("real trial records", () => {
     const files = recordFiles(folders, "agent", "session.jsonl");
     expect(files.length).toBeGreaterThan(0);
     const oracle = await sharedOracle();
-    const differing: string[] = [];
-    const counts = { text: 0, changing: 0, cut: 0 };
-    for (const [index, file] of files.entries()) {
-      const before = readRecord(file);
-      const reply = await oracle.call(REPLAY, [file]);
-      if (!reply.outcome.ok) {
-        throw new Error(`record ${index}: the adapter raised ${reply.outcome.error.type}`);
-      }
-      // A trial that is still running appends to its record. Such a record was not the same
-      // file for both sides, so it is counted and left out.
-      if (digest(readRecord(file)) !== digest(before)) {
-        counts.changing += 1;
-        continue;
-      }
-      const text = decoded(before);
-      if (text !== null) counts.text += 1;
-      if (text !== null && losesEvents(text)) counts.cut += 1;
-      const names = disagreements(decodeWire(reply.outcome.value), replayed(text, before));
-      if (names.length > 0) differing.push(`record ${index}: ${names.join(", ")}`);
-    }
+    const counts = { text: 0, cut: 0 };
+    const replay = await replayRecords(files, {
+      read: readRecord,
+      python: async (file) => {
+        const reply = await oracle.call(REPLAY, [file]);
+        // The class only: a message could quote the record.
+        if (!reply.outcome.ok) throw new Error(`the adapter raised ${reply.outcome.error.type}`);
+        return decodeWire(reply.outcome.value);
+      },
+      port: (bytes) => {
+        const text = decoded(bytes);
+        if (text !== null) counts.text += 1;
+        if (text !== null && losesEvents(text)) counts.cut += 1;
+        return replayed(text, bytes);
+      },
+    });
     process.stderr.write(
-      `trial records replayed: ${files.length - counts.changing} (${counts.text} of them text), ` +
-        `${differing.length} with a difference, ${counts.changing} left out as still being ` +
-        `written, ${counts.cut} with a line cut in two by a line end inside a str\n`
+      `trial records found: ${files.length}; replayed: ${replay.compared} (${counts.text} of ` +
+        `them text), ${replay.differing.length} with a difference, ${replay.unsettled.length} ` +
+        `that kept changing while they were read, ${counts.cut} with a line cut in two by a ` +
+        `line end inside a str\n`
     );
-    expect(differing).toEqual([]);
-    expect(counts.changing).toBeLessThan(files.length);
+    expect(replay.differing).toEqual([]);
+    // A record still being written was not compared. Run again when its trial has ended.
+    expect(replay.unsettled).toEqual([]);
+    expect(replay.compared).toBe(files.length);
   });
 });

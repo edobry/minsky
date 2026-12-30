@@ -10,10 +10,12 @@
  *     - the Python source is still the file the answers were recorded from
  *     - for a function of the benchmark: the recorded cases enter it, and every Python line of
  *       the functions they enter was reached, or is named in `unreached` with the reason
- *     - each port in `mutants`, which is wrong on purpose, disagrees with a recorded case
+ *     - each port in `mutants`, which is wrong on purpose, disagrees with a recorded case, and
+ *       with a hand-picked one where the check has examples
  *
  *   with PARITY_LIVE=1 (needs uv; without it these are listed as skipped)
  *     - live Python still returns the recorded answers and leaves the same arguments behind
+ *       (the message of an exception counts only with `messages`)
  *     - the port agrees with live Python on freshly generated inputs
  *     - each port in `mutants` disagrees with live Python on some fresh input
  *
@@ -34,6 +36,7 @@ import {
   type Adapter,
   assertParity,
   assertStillAnswered,
+  type CompareOptions,
   describeMismatches,
   ParityMismatch,
   type Port,
@@ -41,11 +44,12 @@ import {
   replayGolden,
   sampleInputs,
 } from "./differential";
-import { hasGolden, neverEntered, readGolden, writeGolden } from "./golden";
+import { type Golden, hasGolden, neverEntered, readGolden, writeGolden } from "./golden";
 import { liveTest } from "./live";
 import {
   closeSharedOracles,
   liveRequested,
+  type Oracle,
   type OracleTarget,
   recordRequested,
   sharedOracle,
@@ -84,6 +88,23 @@ export interface ParitySpec {
   adapter?: Adapter;
 }
 
+/** What a check compares: exception messages count only when it says so. */
+function compared(spec: Pick<ParitySpec, "messages">): CompareOptions {
+  return { messages: spec.messages === true };
+}
+
+/**
+ * Asks Python for the recorded answers of a check again. A check that compares exception
+ * classes only accepts a message Python words differently now; one with `messages` does not.
+ */
+export async function assertRecordingStands(
+  spec: Pick<ParitySpec, "messages">,
+  golden: Golden,
+  oracle: Pick<Oracle, "callWire">
+): Promise<void> {
+  await assertStillAnswered(golden, oracle, "now", compared(spec));
+}
+
 /** A stable 31-bit number from a name, so that each function gets its own input sequence. */
 function seedOf(name: string): number {
   let hash = 7;
@@ -91,7 +112,17 @@ function seedOf(name: string): number {
   return hash;
 }
 
-async function record(spec: Required<Pick<ParitySpec, "recorded" | "seed">> & ParitySpec) {
+type Sized = Required<Pick<ParitySpec, "recorded" | "seed">> & ParitySpec;
+
+/** How the inputs of a recording were chosen. Written into it, and compared with it on replay. */
+function chosenInputs(spec: Sized): string {
+  return (
+    `${spec.examples?.length ?? 0} hand-picked, then ${spec.recorded} generated ` +
+    `(fast-check, seed ${spec.seed})`
+  );
+}
+
+async function record(spec: Sized) {
   const { kwargs } = spec;
   const cases = [
     ...(spec.examples ?? []).map((args) => ({ args })),
@@ -101,9 +132,7 @@ async function record(spec: Required<Pick<ParitySpec, "recorded" | "seed">> & Pa
     name: spec.name,
     target: spec.target,
     source: spec.source,
-    inputs:
-      `${spec.examples?.length ?? 0} hand-picked, then ${spec.recorded} generated ` +
-      `(fast-check, seed ${spec.seed})`,
+    inputs: chosenInputs(spec),
     cases,
     adapter: spec.adapter,
   };
@@ -113,7 +142,7 @@ async function record(spec: Required<Pick<ParitySpec, "recorded" | "seed">> & Pa
     await sharedOracle(),
     await sharedOracle(SECOND_HASH_SEED),
     (golden) => writeGolden(spec.name, golden),
-    { messages: spec.messages === true }
+    compared(spec)
   );
 }
 
@@ -145,6 +174,8 @@ export function parity(input: ParitySpec): void {
       }
       expect(result.cases).toBeGreaterThan(0);
       expect(result.drift).toBeNull();
+      // A check whose examples, count or seed changed since has to be recorded again.
+      expect(result.golden.header.inputs).toBe(chosenInputs(spec));
       // Lines are measured for a file of the benchmark and never for Python's own code.
       expect(result.golden.header.source?.path ?? null).toBe(spec.source);
       expect(result.golden.header.coverage === null).toBe(spec.source === null);
@@ -162,14 +193,20 @@ export function parity(input: ParitySpec): void {
       });
     }
 
+    // The hand-picked examples come first in a recording.
+    const picked = spec.examples?.length ?? 0;
     for (const [flaw, mutant] of Object.entries(spec.mutants ?? {})) {
       test(`a port that ${flaw} is caught by the recorded cases`, () => {
-        expect(replayGolden(spec.name, mutant, { messages }).mismatches.length).toBeGreaterThan(0);
+        const { mismatches } = replayGolden(spec.name, mutant, { messages });
+        expect(mismatches.length).toBeGreaterThan(0);
+        // A flaw that only generated cases catch is caught by luck. Where a check has examples,
+        // one of them has to be aimed at each flaw.
+        if (picked > 0) expect(mismatches.filter((it) => it.index < picked)).not.toEqual([]);
       });
     }
 
     liveTest("live Python still returns the recorded answers", async () => {
-      await assertStillAnswered(readGolden(spec.name), await sharedOracle(), "now");
+      await assertRecordingStands(spec, readGolden(spec.name), await sharedOracle());
     });
 
     liveTest(`the port agrees with live Python on ${spec.live} fresh inputs`, async () => {

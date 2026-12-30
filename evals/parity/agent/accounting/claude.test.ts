@@ -34,6 +34,7 @@ import {
   STRAY_LINE_RESULT,
 } from "./findings";
 import {
+  ADDRESS_LIKE,
   claudeEvents,
   claudeUsageFields,
   codexUsageFields,
@@ -315,13 +316,40 @@ parity({
     [TRACES[9] ?? null, new Uint8Array([1])],
     [TRACES[9] ?? null, null],
     [TRACES[5] ?? null, 5n],
+    // Ints in `exclude`, however large, are not the address of a message without an id.
+    [TRACES[9] ?? null, [ADDRESS_LIKE]],
+    [TRACES[9] ?? null, [256n, 2n ** 40n, 4.0e9]],
+    [TRACES[9] ?? null, new PyTuple([ADDRESS_LIKE])],
+    [TRACES[9] ?? null, new PySet([ADDRESS_LIKE])],
+    [TRACES[9] ?? null, new PyDict([[ADDRESS_LIKE, 1n]])],
   ],
   mutants: {
     "counts a repeated message id again": (values) =>
       usageOfMessages([distinctIds(values[0] ?? null), ...values.slice(1)], {}),
     "counts the messages it was told to leave out": ([events]) => messagesUsage(events ?? null),
+    "takes a large int in `exclude` for the address of a message without an id": (values) => {
+      const [events, exclude] = values;
+      if (!Array.isArray(events) || !holdsLargeInt(exclude ?? null)) {
+        return usageOfMessages(values, {});
+      }
+      return usageOfMessages([events.filter((event) => !hasNoId(event)), exclude ?? null], {});
+    },
   },
 });
+
+function hasNoId(event: PyValue): boolean {
+  if (!(event instanceof PyDict) || event.get("type") !== "assistant") return false;
+  const inner = event.get("message");
+  return inner instanceof PyDict && !pyTruthy(inner.get("id"));
+}
+
+/** True for a list, tuple, set or dict that holds an int too large to be a byte. */
+function holdsLargeInt(container: PyValue): boolean {
+  if (typeof container === "string" || container instanceof Uint8Array) return false;
+  if (container === null || typeof container !== "object") return false;
+  const members = container instanceof PyDict ? container.keys() : pyIter(container);
+  return members.some((member) => typeof member === "bigint" && member > 255n);
+}
 
 parity({
   name: "accounting.claude_usage",

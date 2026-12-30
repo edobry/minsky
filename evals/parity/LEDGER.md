@@ -258,8 +258,9 @@ with input it has not met yet.
   blocks.
 - **Shown by.** The tests under "L-020"; the recording `accounting._messages_usage`, examples
   `REPEATED_MESSAGE` and `REPEATED_MESSAGE_WITHOUT_ID`.
-- **State.** `reproduced`. The port tells such messages apart by object too, and stands for the
-  address with an int no input equals.
+- **State.** `reproduced`. The port tells such messages apart by object too. Asked whether
+  `exclude` holds the address, it answers as Python does for a number no value handed in can
+  be: never for a list, tuple, set or dict, and with Python's error for anything else.
 
 ### L-021
 
@@ -293,10 +294,13 @@ with input it has not met yet.
 - **What the Python does.** Decodes a trace line that is bytes; refuses an int of more than 4300
   digits in a JSON line, which `_parse_lines` then leaves out as no JSON; raises `RecursionError`
   on a line nested deeper than the interpreter allows; keeps NaN apart by object as a model
-  name, message id or effort; reads a set of lines in an order it does not promise; reads a file
-  name that is not UTF-8; and can be handed, as `exclude`, the very address of a message.
-- **Why it is a finding.** The port reproduces none of these. Each is refused with an ordinary
-  error, which never equals a Python answer, so a comparison that meets one fails loudly.
+  name, message id or effort; reads a set of lines in an order it does not promise; and reads a
+  file name that is not UTF-8. Inside one process it can also be handed, as `exclude`, the very
+  address of a message, which it then leaves out.
+- **Why it is a finding.** The port reproduces none of these. Each but the last is refused with
+  an ordinary error, which never equals a Python answer, so a comparison that meets one fails
+  loudly. The last cannot be refused, because the port cannot tell such a number from any
+  other: it counts the message.
 - **Shown by.** `docs/architecture/evals/accounting.md`, "What is covered and what is not". The
   generators of the checks produce none of these inputs.
 - **State.** `not reproduced`.

@@ -1,4 +1,4 @@
-{"schema":2,"target":{"module":"parity.expressions","fn":"relative_path"},"source":{"path":"parity/expressions.py","sha256":"5364fb3ca73f61abac3a3811ff5d65a2767fa52b0870810eccc15c680f06b039"},"python":"3.13.18","inputs":"19 hand-picked, then 100 generated (fast-check, seed 568734284)","coverage":{"coveredFunctions":["relative_path"],"uncoveredLines":[],"unenteredFunctions":{"joined_path":[17,19],"reversed_list":[12,14],"sorted_paths":[27,29]}}}
+{"schema":2,"target":{"module":"parity.expressions","fn":"relative_path"},"source":{"path":"parity/expressions.py","sha256":"adec4f77dca118d5d0cc0b1cc64fe14042de61fa1d14282ab0efb6999d5c4082"},"python":"3.13.18","inputs":"19 hand-picked, then 100 generated (fast-check, seed 568734284)","coverage":{"coveredFunctions":["relative_path"],"uncoveredLines":[],"unenteredFunctions":{"joined_path":[19,21],"read_text":[40,45],"reversed_list":[14,16],"sorted_paths":[29,31],"text_of":[34,37]}}}
 {"args":["/root/sub/a.txt","/root"],"outcome":{"ok":true,"value":"sub/a.txt"}}
 {"args":["/root/sub/a.txt","/root/"],"outcome":{"ok":true,"value":"sub/a.txt"}}
 {"args":["/root/sub/a.txt","/root/sub/a.txt"],"outcome":{"ok":true,"value":"."}}

@@ -1,10 +1,12 @@
 /**
- * `str(value)`, `text.splitlines()` and `text.encode()` as Python gives them.
+ * `str(value)`, `text.splitlines()`, `text.encode()` and the text of a file as Python gives
+ * them.
  *
  * Not reproduced, and refused with a plain Error instead of a guess:
  *   - `str()` of bytes, a list, a tuple, a dict or a set, which Python writes with its `repr`
  *     rules for quotes and unprintable characters;
- *   - `str()` of an int of more than 4300 digits, for which Python raises ValueError.
+ *   - `str()` of an int of more than 4300 digits, for which Python raises ValueError;
+ *   - the text of anything but bytes.
  */
 import { pyFloatRepr } from "./float";
 import { PyError, pyTypeName, type PyValue } from "./values";
@@ -88,4 +90,24 @@ export function pyEncodeUtf8(text: PyValue): Uint8Array {
     throw new PyError("UnicodeEncodeError", "'utf-8' codec can't encode: surrogates not allowed");
   }
   return new TextEncoder().encode(text);
+}
+
+/**
+ * `Path(file).read_text(encoding="utf-8")` of a file that holds `data`: the text the bytes
+ * decode to, with `\r\n` and a lone `\r` turned into `\n`, as Python's text mode does. A leading
+ * U+FEFF stays, where JavaScript's decoder drops it unless told not to. Bytes that are no UTF-8
+ * raise UnicodeDecodeError.
+ */
+export function pyReadText(data: PyValue): string {
+  if (!(data instanceof Uint8Array)) {
+    throw new Error(`the text of a ${pyTypeName(data)} is not reproduced`);
+  }
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "invalid data";
+    throw new PyError("UnicodeDecodeError", `'utf-8' codec can't decode bytes: ${reason}`);
+  }
+  return text.replace(/\r\n?/g, "\n");
 }

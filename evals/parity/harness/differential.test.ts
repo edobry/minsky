@@ -5,6 +5,7 @@ import type { PyValue } from "../py/values";
 import {
   type Answer,
   assertParity,
+  assertStillAnswered,
   collectGolden,
   compareCase,
   ParityMismatch,
@@ -14,11 +15,21 @@ import {
 } from "./differential";
 import { type Golden, summarizeCoverage } from "./golden";
 import { type CoverageReport, OracleFault } from "./oracle";
+import { assertRecordingStands } from "./suite";
 import { encodeWire, type Wire } from "./wire";
 
 const TARGET = { module: "accounting", fn: "target", sysPath: ["agent"] };
 const SOURCE = "agent/accounting.py";
 const ADAPTER = { file: "parity/accounting_adapter.py", enters: "tree_digest" };
+const WITH_MESSAGES = { messages: true };
+const CLASSES_ONLY = { messages: false };
+
+function raising(type: string, message: string): Answer {
+  return { outcome: { ok: false, error: { type, message } }, argsAfter: ["a"], kwargsAfter: {} };
+}
+
+const INT_FIRST = "'<' not supported between instances of 'int' and 'str'";
+const STR_FIRST = "'<' not supported between instances of 'str' and 'int'";
 
 function returning(value: PyValue, argsAfter: Wire[] = ["a"]): Answer {
   return { outcome: { ok: true, value: encodeWire(value) }, argsAfter, kwargsAfter: {} };
@@ -59,9 +70,15 @@ async function rejection(attempt: Promise<unknown>): Promise<unknown> {
 describe("taking a recording", () => {
   test("it is kept when a second Python process gives the same answers", async () => {
     const kept: Golden[] = [];
-    await recordChecked(request(null), standIn(returning(1n)), standIn(returning(1n)), (golden) => {
-      kept.push(golden);
-    });
+    await recordChecked(
+      request(null),
+      standIn(returning(1n)),
+      standIn(returning(1n)),
+      (golden) => {
+        kept.push(golden);
+      },
+      WITH_MESSAGES
+    );
     expect(kept.length).toBe(1);
     expect(kept[0]?.header.coverage).toBeNull();
   });
@@ -74,7 +91,8 @@ describe("taking a recording", () => {
       standIn(returning(2n)),
       (golden) => {
         kept.push(golden);
-      }
+      },
+      WITH_MESSAGES
     );
     expect(await rejection(attempt)).toBeInstanceOf(ParityMismatch);
     expect(kept).toEqual([]);
@@ -88,7 +106,8 @@ describe("taking a recording", () => {
       standIn(returning(null, [[]])),
       (golden) => {
         kept.push(golden);
-      }
+      },
+      WITH_MESSAGES
     );
     const thrown = await rejection(attempt);
     expect(thrown).toBeInstanceOf(ParityMismatch);
@@ -165,6 +184,54 @@ describe("taking a recording", () => {
   test("an adapter without a source file to call into is refused", async () => {
     const attempt = collectGolden(standIn(returning(1n)), { ...request(null), adapter: ADAPTER });
     expect(String(await rejection(attempt))).toContain("an adapter needs the file it calls into");
+  });
+});
+
+describe("asking for recorded answers again", () => {
+  async function recorded(answer: Answer): Promise<Golden> {
+    return collectGolden(standIn(answer), request(null));
+  }
+
+  test("a check of exception classes accepts a message Python words differently now", async () => {
+    const golden = await recorded(raising("TypeError", INT_FIRST));
+    const now = standIn(raising("TypeError", STR_FIRST));
+    await assertStillAnswered(golden, now, "now", CLASSES_ONLY);
+    await assertRecordingStands({}, golden, now);
+    await assertRecordingStands({ messages: false }, golden, now);
+  });
+
+  test("a check that compares messages does not", async () => {
+    const golden = await recorded(raising("TypeError", INT_FIRST));
+    const now = standIn(raising("TypeError", STR_FIRST));
+    const direct = await rejection(assertStillAnswered(golden, now, "now", WITH_MESSAGES));
+    expect(direct).toBeInstanceOf(ParityMismatch);
+    const throughSuite = await rejection(assertRecordingStands({ messages: true }, golden, now));
+    expect(throughSuite).toBeInstanceOf(ParityMismatch);
+  });
+
+  test("another exception class is a changed answer either way", async () => {
+    const golden = await recorded(raising("TypeError", INT_FIRST));
+    const now = standIn(raising("ValueError", INT_FIRST));
+    expect(await rejection(assertRecordingStands({}, golden, now))).toBeInstanceOf(ParityMismatch);
+    expect(await rejection(assertRecordingStands({ messages: true }, golden, now))).toBeInstanceOf(
+      ParityMismatch
+    );
+  });
+
+  test("a recording is kept across a reworded message only when classes are all it compares", async () => {
+    const kept: Golden[] = [];
+    const keep = (golden: Golden): void => {
+      kept.push(golden);
+    };
+    const first = standIn(raising("TypeError", INT_FIRST));
+    const second = standIn(raising("TypeError", STR_FIRST));
+    const refused = await rejection(
+      recordChecked(request(null), first, second, keep, WITH_MESSAGES)
+    );
+    expect(refused).toBeInstanceOf(ParityMismatch);
+    expect(kept).toEqual([]);
+    await recordChecked(request(null), first, second, keep, CLASSES_ONLY);
+    expect(kept.length).toBe(1);
   });
 });
 

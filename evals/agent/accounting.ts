@@ -314,12 +314,26 @@ export function messageIds(events: PyValue): PySet {
   return messageIdsOf(pyIter(events));
 }
 
+/** An int that is no byte: what `id(message)` is to a str or to bytes asked whether they hold it. */
+const NO_BYTE = 256n;
+
 /**
- * Stands for `id(message)`, the address Python counts a message without an id by. It is an int
- * no input equals, so asking whether `exclude` holds it raises what Python raises and is
- * otherwise false.
+ * `id(message) in exclude`, for a message without an id. The address of a message is an int that
+ * no value handed in equals, so a list, tuple, set or dict does not hold it, whatever it holds.
+ * Anything else answers as it does to any int that is no byte: a str and None raise TypeError,
+ * bytes raise ValueError.
  */
-const SOME_ADDRESS = (1n << 200n) + 1n;
+function holdsAddress(exclude: PyValue): boolean {
+  if (
+    Array.isArray(exclude) ||
+    exclude instanceof PyTuple ||
+    exclude instanceof PySet ||
+    exclude instanceof PyDict
+  ) {
+    return false;
+  }
+  return pyContains(exclude, NO_BYTE);
+}
 
 function messagesUsageOf(events: readonly PyValue[], exclude: PyValue): [PyDict, number] {
   const seen = new PySet();
@@ -334,7 +348,7 @@ function messagesUsageOf(events: readonly PyValue[], exclude: PyValue): [PyDict,
       if (seen.has(named) || pyContains(exclude, named)) continue;
       seen.add(named);
     } else {
-      if (unnamed.has(message) || pyContains(exclude, SOME_ADDRESS)) continue;
+      if (unnamed.has(message) || holdsAddress(exclude)) continue;
       unnamed.add(message);
     }
     for (const [key, count] of claudeNorm(pyGetItem(message, USAGE)).entries()) {

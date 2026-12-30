@@ -6,6 +6,8 @@ written as the benchmark writes it, with nothing added: the compatibility helper
 `parity/py/` are checked against them.
 """
 
+import io
+import tempfile
 from pathlib import Path
 
 
@@ -27,3 +29,17 @@ def relative_path(path, root):
 def sorted_paths(names):
     """The order `sorted` puts paths in."""
     return [str(path) for path in sorted(Path(name) for name in names)]
+
+
+def text_of(data):
+    """The text `Path.read_text(encoding='utf-8')` gives for a file that holds `data`, without
+    the file: bytes decoded as Python's text mode decodes them."""
+    return io.TextIOWrapper(io.BytesIO(data), encoding='utf-8').read()
+
+
+def read_text(data):
+    """`Path(file).read_text(encoding='utf-8')` of a file that holds `data`."""
+    with tempfile.TemporaryDirectory() as folder:
+        file = Path(folder) / 'file'
+        file.write_bytes(data)
+        return file.read_text(encoding='utf-8')

@@ -300,14 +300,15 @@ export async function collectGolden(
 
 /**
  * Asks an oracle about every recorded case again and throws on the first answer that changed:
- * the result, what the call left in its arguments, and the message of an exception unless
- * `options` leaves messages out.
+ * the result, what the call left in its arguments, and the message of an exception when
+ * `options` asks for messages. The caller has to say which: a check that compares exception
+ * classes only must not fail because Python worded a message differently.
  */
 export async function assertStillAnswered(
   golden: Golden,
   oracle: Pick<Oracle, "callWire">,
   when: string,
-  options: CompareOptions = { messages: true }
+  options: CompareOptions
 ): Promise<void> {
   for (const [index, entry] of golden.cases.entries()) {
     const reply = await oracle.callWire(golden.header.target, entry.args, entry.kwargs ?? {});
@@ -329,8 +330,8 @@ export async function assertStillAnswered(
  * with another hash seed, gives the same answers. A function whose answer depends on Python's
  * string hashing fails here, before anything is kept.
  *
- * The message of an exception is part of the answer unless `options` leaves messages out, which
- * a check that compares exception classes only does. Python words some messages by the order a
+ * The message of an exception is part of the answer when `options` asks for messages, which a
+ * check that compares exception classes only does not. Python words some messages by the order a
  * set happens to be in: sorting `{1, 'a'}` fails with "'<' not supported between instances of
  * 'str' and 'int'" under one seed and "... of 'int' and 'str'" under another. Such a message is
  * recorded as the first process gave it, and nothing compares the port against it.
@@ -340,7 +341,7 @@ export async function recordChecked(
   first: RecordingOracle,
   second: Pick<Oracle, "callWire">,
   keep: (golden: Golden) => void,
-  options: CompareOptions = { messages: true }
+  options: CompareOptions
 ): Promise<Golden> {
   const golden = await collectGolden(first, request);
   await assertStillAnswered(golden, second, "under a second hash seed", options);

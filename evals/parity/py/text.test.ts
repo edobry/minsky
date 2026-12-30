@@ -4,11 +4,14 @@
 //   - `splitlines` ends a line at ten characters, U+2028 and U+2029 among them, takes `\r\n` as
 //     one end, and adds no empty last line
 //   - `encode` refuses half a surrogate pair, where JavaScript's encoder writes U+FFFD
+//   - the text of a file: `\r\n` and a lone `\r` come back as `\n`, a leading U+FEFF stays, and
+//     bytes that are no UTF-8 (cut short, overlong, half a surrogate pair) raise
+//     UnicodeDecodeError
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { args, pyAny, pyScalar, pyStr } from "../harness/arbitraries";
+import { args, pyAny, pyBytes, pyScalar, pyStr } from "../harness/arbitraries";
 import { parity } from "../harness/suite";
-import { pyEncodeUtf8, pySplitLines, pyStr as pyStrOf } from "./text";
+import { pyEncodeUtf8, pyReadText, pySplitLines, pyStr as pyStrOf } from "./text";
 import { PyError, type PyValue } from "./values";
 
 const BUILTINS = "builtins";
@@ -119,6 +122,69 @@ parity({
       typeof text === "string" ? new TextEncoder().encode(text) : pyEncodeUtf8(text ?? null),
   },
 });
+
+function utf8(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+const BOM = [0xef, 0xbb, 0xbf];
+
+/** What a small file holds: lines with ends of every kind as UTF-8, or bytes that are no text. */
+function fileBytes(): fc.Arbitrary<PyValue> {
+  const text = lined().map((value) => utf8(typeof value === "string" ? value : ""));
+  return fc.oneof<{ weight: number; arbitrary: fc.Arbitrary<PyValue> }[]>(
+    { weight: 6, arbitrary: text },
+    // A file that starts with U+FEFF, as some editors write one.
+    { weight: 1, arbitrary: text.map((rest): PyValue => Uint8Array.from([...BOM, ...rest])) },
+    { weight: 2, arbitrary: pyBytes() },
+    {
+      weight: 1,
+      arbitrary: fc
+        .tuple(text, pyBytes())
+        .map(([start, rest]): PyValue => Uint8Array.from([...start, ...rest])),
+    }
+  );
+}
+
+// The same check twice: `read_text` reads a real file, and `text_of` decodes the same bytes
+// without one, which is how a trial record is read (parity/accounting_adapter.py). Both have to
+// agree with one port, so they agree with each other on these inputs.
+for (const [name, fn] of [
+  ["pathlib.read_text", "read_text"],
+  ["io.text_of", "text_of"],
+] as const) {
+  parity({
+    name,
+    target: { module: "parity.expressions", fn },
+    source: "parity/expressions.py",
+    port: ([data]) => pyReadText(data ?? null),
+    inputs: args(fileBytes()),
+    examples: [
+      [new Uint8Array()],
+      [utf8("a\r\nb\rc\n")],
+      [utf8("\r\r\n\n\r")],
+      [utf8("a\r")],
+      [utf8("\ufeffa")],
+      [utf8("a\u0085b\u2028c\u2029d\u000be")],
+      [utf8("a\u0000b")],
+      [utf8("é日本😀")],
+      [new Uint8Array([0xff])],
+      [new Uint8Array([0x61, 0xc3])],
+      [new Uint8Array([0xc0, 0x80])],
+      [new Uint8Array([0xed, 0xa0, 0x80])],
+      [new Uint8Array([0xf4, 0x90, 0x80, 0x80])],
+      [new Uint8Array([0x80, 0x0d, 0x0a])],
+    ],
+    mutants: {
+      "leaves \\r\\n and \\r as they are": ([data]) => {
+        const text = pyReadText(data ?? null);
+        if (!(data instanceof Uint8Array)) return text;
+        return new TextDecoder("utf-8", { ignoreBOM: true }).decode(data);
+      },
+      "drops a leading U+FEFF": ([data]) => pyReadText(data ?? null).replace(/^\ufeff/, ""),
+    },
+  });
+}
 
 describe("what the text helpers refuse", () => {
   test("str() of a value Python writes with its repr rules", () => {

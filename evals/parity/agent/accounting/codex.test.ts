@@ -7,15 +7,19 @@
 //     None as unverified
 //   - a payload that is a str still answers `'rate_limits' in payload`, and then fails
 //   - the cost is rounded to nine digits by Python's rule: an exact tie goes to the even digit
+import { expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { args } from "../../harness/arbitraries";
 import type { Port } from "../../harness/differential";
+import { recordedAnswer } from "../../harness/golden";
 import type { OracleTarget } from "../../harness/oracle";
 import { parity } from "../../harness/suite";
 import { pyIter } from "../../py/access";
+import { pyAdd, pyMul, pySub, pyTrueDiv } from "../../py/arith";
 import { PyDict, PyTuple, type PyValue } from "../../py/values";
 import {
   classifyCodex,
+  CODEX_RATE_CARDS,
   codexApiEquivalent,
   codexObserved,
   codexPaidCredits,
@@ -36,6 +40,7 @@ import {
 const SOURCE = "agent/accounting.py";
 const LUNA = "gpt-6-luna";
 const TURN_COMPLETED = "turn.completed";
+const CACHED_INPUT = "cached_input_tokens";
 const EVENT_MSG = "event_msg";
 const TOKEN_COUNT = "token_count";
 const TURN_CONTEXT = "turn_context";
@@ -303,6 +308,42 @@ function model(): fc.Arbitrary<PyValue> {
 
 const cost: Port = ([name, counts]) => codexApiEquivalent(name ?? null, counts ?? null);
 
+/** The cost of a usage before it is rounded, by the formula of `codex_api_equivalent`. */
+function unrounded(usage: PyDict): PyValue {
+  const card = CODEX_RATE_CARDS.get(LUNA);
+  if (!(card instanceof PyDict)) throw new Error("no rate card to compute with");
+  const cached = usage.get(CACHED_INPUT);
+  const written = usage.get("cache_write_input_tokens", 0n);
+  const uncached = pySub(pySub(usage.get("input_tokens"), cached), written);
+  const input = pyAdd(pyMul(uncached, card.get("input")), pyMul(cached, card.get("cached")));
+  const withWritten = pyAdd(input, pyMul(written, card.get("cache_write")));
+  const total = pyAdd(withWritten, pyMul(usage.get("output_tokens"), card.get("output")));
+  return pyTrueDiv(total, 1e6);
+}
+
+/**
+ * The port, except that an exact tie at the ninth digit goes away from zero. Only an odd number
+ * of 1024ths of a dollar is such a tie: nothing else is both half a unit of the ninth digit and
+ * a value a float holds exactly. Everything else is left to the port.
+ */
+const costWithTiesAway: Port = (values, kwargs) => {
+  const answer = cost(values, kwargs);
+  const [name, counts] = values;
+  if (name !== LUNA || !(counts instanceof PyDict) || !(answer instanceof PyTuple)) return answer;
+  const [rounded, provenance] = answer.items;
+  if (typeof rounded !== "number" || !Number.isFinite(rounded)) return answer;
+  const usd = unrounded(counts);
+  if (typeof usd !== "number") return answer;
+  const units = Math.abs(usd) * 1024;
+  if (!Number.isInteger(units) || units % 2 !== 1) return answer;
+  // `usd * 1e9` is exact for these values, and ends in .5.
+  const away = (Math.floor(Math.abs(usd) * 1e9) + 1) / 1e9;
+  return new PyTuple([Math.sign(usd) * away, provenance ?? null]);
+};
+
+/** 1/1024 of a dollar: 0.0009765625, ten digits ending in 5, which a float holds exactly. */
+const ONE_1024TH: PyValue[] = [LUNA, usageOf(0.5, 0n, 0.5, 1953n)];
+
 function usageOf(input: PyValue, cached: PyValue, written: PyValue, output: PyValue): PyDict {
   return dict({
     input_tokens: input,
@@ -326,8 +367,8 @@ parity({
   recorded: 200,
   examples: [
     [LUNA, usageOf(1_000_000n, 0n, 0n, 0n)],
-    // 1/1024 of a dollar: ten digits ending in 5, held exactly. Python rounds it to ...562.
-    [LUNA, usageOf(0.5, 0n, 0.5, 1953n)],
+    // Python rounds this tie to ...562, the even digit.
+    ONE_1024TH,
     [LUNA, usageOf(1.5, 0n, 1.5, 5859n)],
     [LUNA, usageOf(123_456n, 100_000n, 2_000n, 7_891n)],
     [LUNA, usageOf(10n, 20n, 0n, 0n)],
@@ -353,23 +394,28 @@ parity({
     [[LUNA], usageOf(1n, 0n, 0n, 0n)],
   ],
   mutants: {
-    "rounds a tie away from zero": ([name, counts]) => {
-      const answer = codexApiEquivalent(name ?? null, counts ?? null);
-      const [usd, provenance] = answer.items;
-      if (typeof usd !== "number" || !Number.isFinite(usd)) return answer;
-      return new PyTuple([Math.round(usd * 1e9) / 1e9, provenance ?? null]);
-    },
+    "rounds a tie away from zero": costWithTiesAway,
     "charges cached input at the full rate too": ([name, counts]) => {
-      if (!(counts instanceof PyDict) || typeof counts.get("cached_input_tokens") !== "bigint") {
+      if (!(counts instanceof PyDict) || typeof counts.get(CACHED_INPUT) !== "bigint") {
         return cost([name ?? null, counts ?? null], {});
       }
       const uncached = new PyDict([
         ...counts.entries().filter(([key]) => key !== "input_tokens"),
-        ["input_tokens", sumOf(counts.get("input_tokens"), counts.get("cached_input_tokens"))],
+        ["input_tokens", sumOf(counts.get("input_tokens"), counts.get(CACHED_INPUT))],
       ]);
       return cost([name ?? null, uncached], {});
     },
   },
+});
+
+test("the hand-picked tie is one that a port rounding ties away from zero gets wrong", () => {
+  const even = new PyTuple([0.000976562, "list-price-cited"]);
+  // Python's own recorded answer: the tie goes to the even digit.
+  expect(recordedAnswer("accounting.codex_api_equivalent", ONE_1024TH)).toEqual({
+    returned: even,
+  });
+  expect(cost(ONE_1024TH, {})).toEqual(even);
+  expect(costWithTiesAway(ONE_1024TH, {})).toEqual(new PyTuple([0.000976563, "list-price-cited"]));
 });
 
 function sumOf(a: PyValue, b: PyValue): PyValue {

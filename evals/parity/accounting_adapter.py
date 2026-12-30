@@ -8,12 +8,13 @@ Called through the oracle with `sysPath: ["agent"]`, as parity/probe.py is.
 """
 
 import json
-import os
 import tempfile
 import types
 from pathlib import Path
 
 import accounting as acct
+
+from parity import expressions, trees
 
 
 def constants():
@@ -22,26 +23,18 @@ def constants():
             if not name.startswith('_') and not callable(value) and not isinstance(value, types.ModuleType)}
 
 
-def build_tree(folder, tree):
-    """Writes `tree` into `folder`. A key is a path inside it. Its value is a str or bytes for a
-    file with that content, None for a folder, and a one-item list for a link to the path named."""
-    for name, content in tree.items():
-        path = os.path.join(folder, name)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        if content is None:
-            os.makedirs(path, exist_ok=True)
-        elif isinstance(content, list):
-            os.symlink(content[0], path)
-        else:
-            with open(path, 'wb') as out:
-                out.write(content.encode() if isinstance(content, str) else content)
-
-
 def tree_digest(tree, root, relpaths):
     """`acct.tree_digest` over `tree`, built in a fresh folder. `root` is added to the folder's
-    path as text, so the caller chooses how the root is spelled: '', '/', '/sub', '/missing'."""
+    path as text, so the caller chooses how the root is spelled: '', '/', '/sub', '/missing'.
+
+    A tree, a root or a name that could lead out of that folder is refused before anything is
+    built: parity/trees.py says which, and raises TreeRefused, which is no answer of the benchmark.
+    """
+    word = trees.ask_refusal(tree, root, relpaths)
+    if word is not None:
+        raise trees.TreeRefused(word)
     with tempfile.TemporaryDirectory() as folder:
-        build_tree(folder, tree)
+        trees.build_tree(folder, tree)
         return acct.tree_digest(folder + root, relpaths)
 
 
@@ -61,15 +54,18 @@ def replay_record(path):
     """What the benchmark makes of one trial record, as hashes and counts and nothing else.
 
     A record holds a real session, so none of its content leaves this function: the caller reads
-    the same file, runs the port over it and compares hashes. `bytes` is the hash of the file as
-    read here, which tells a record that changed between the two readings from one the two sides
-    read differently. The file is read as agent/client.py reads it, `read_text().splitlines()`,
-    with the encoding named so that the answer does not depend on the locale.
+    the same file, runs the port over it and compares hashes.
+
+    The file is read once. `bytes` is the hash of what was read, and everything else is made of
+    those same bytes, so the caller can tell whether it read the same file: a trial that is
+    still running appends to its record. The lines are the ones agent/client.py gets with
+    `read_text().splitlines()`: `expressions.text_of` decodes as `read_text` does, with the
+    encoding named so that the answer does not depend on the locale.
     """
-    record = Path(path)
-    seen = {'bytes': acct.digest(record.read_bytes())}
+    data = Path(path).read_bytes()
+    seen = {'bytes': acct.digest(data)}
     try:
-        lines = record.read_text(encoding='utf-8').splitlines()
+        lines = expressions.text_of(data).splitlines()
     except UnicodeDecodeError:
         return {**seen, 'text': False}
     events = acct._parse_lines(lines)

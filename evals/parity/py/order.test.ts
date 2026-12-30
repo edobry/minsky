@@ -76,6 +76,9 @@ parity({
       [1n, 2n, 0n],
       [1n, 2n],
     ],
+    // The first items decide, whatever the lengths.
+    [[1n, 2n], [3n]],
+    [[3n], [1n, 2n]],
     [[], [null]],
     [[null], [null]],
     [[null], [null, 1n]],

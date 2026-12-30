@@ -71,11 +71,12 @@ Python like any ported function:
 | `pyGet`, `pyGetItem`, `pyContains`, `pyDictMethod` (`access.ts`)                             | `x.get(key, default)`, `x[key]`, `key in x` and the dict methods, with the error a value of the wrong type raises |
 | `pyIter`, `pyReversed` (`access.ts`)                                                         | `list(x)` and `reversed(x)`: what a `for` loop goes through                                                       |
 | `compareStr`, `compareNumbers`, `pyLessThan`, `pySorted` (`order.ts`)                        | `a < b`, for any two values, and `sorted(items)`                                                                  |
-| `pyStr`, `pyEncodeUtf8`, `pySplitLines` (`text.ts`)                                          | `str(x)` of a scalar, `text.encode()` and `text.splitlines()`                                                     |
+| `pyStr`, `pyEncodeUtf8`, `pySplitLines`, `pyReadText` (`text.ts`)                            | `str(x)` of a scalar, `text.encode()`, `text.splitlines()` and `path.read_text(encoding='utf-8')` of bytes        |
 | `posixPath`, `posixRelativeTo`, `comparePosixPaths` (`posix-path.ts`)                        | `Path(a) / b`, `path.relative_to(root)` and the order of two paths                                                |
 | `pathIsDir`, `pathIsFile`, `pathExists`, `pathEntriesBelow`, `pathReadBytes` (`posix-fs.ts`) | `is_dir()`, `is_file()`, `exists()`, `rglob('*')` and `read_bytes()`                                              |
 | `pyJsonDumps` (`json-dumps.ts`)                                                              | `json.dumps` with `sort_keys`, `ensure_ascii`, `indent`, `separators`, `allow_nan`                                |
 | `pyJsonLoads` (`json-loads.ts`)                                                              | `json.loads` of a str, with Python's error messages and positions                                                 |
+| `PyDict.has`, `PyDict.get` (`values.ts`)                                                     | `k in d` and `d.get(k, default)`, where `1`, `1.0` and `True` are one key                                         |
 | `PySet.has`, `PySet.delete` (`values.ts`)                                                    | `x in s` and `s.discard(x)`, where a set is looked up as the frozenset it equals                                  |
 | `pyErrorBases`, `pyIsInstance` (`values.ts`)                                                 | The base classes of an exception class; whether `except <class>` catches an error                                 |
 
@@ -117,6 +118,14 @@ what they make of it; only hashes and counts are compared, and a difference is r
 record's position in the sorted list and the name of what differs. Nothing of a record is printed
 or written. Without `PARITY_RECORDS` this test is listed as skipped.
 
+A record is a regular file of that name directly in a folder called `agent`. A folder may be
+given with a trailing slash, relative to the working folder, or be the `agent` folder itself. A
+link is not followed and is no record. Every record found is compared, or the test fails: each
+side reads a record in one read and hashes the bytes it read, and when the two hashes differ,
+because a trial that is still running appended to the record in between, both read it again. A
+record that has not settled after three reads fails the test and is named by its position. Run
+the replay again when its trial has ended.
+
 ```bash
 PARITY_RECORD=1 PARITY_LIVE=1 bun test --preload ./tests/setup.ts --timeout=15000 ./evals/parity/py/json.test.ts
 ```
@@ -125,6 +134,33 @@ This takes the recorded answers of one test file again, from live Python, and th
 check of that file. Record again when the inputs of a check change or when the Python source
 changes. One check does not run while recording: the one that looks at all recordings of a
 Python file together (below). Run the tests once more without `PARITY_RECORD` for it.
+
+### Two lists of inputs
+
+The recorded answers and the live comparison do not use the same inputs, on purpose.
+
+- **Recorded:** the hand-picked examples of a check, then 100 generated cases (a check can name
+  another number; the larger checks record 200), generated from the seed of the check's name.
+- **Live:** 2,000 generated cases from the next seed, so that a live run asks Python about
+  inputs no recording holds.
+
+What makes the short list enough is checked on every pull request, not assumed from its
+length: a recording has to enter the function it is about, reach every line of it that an input
+could reach (or name the line with the reason), and catch every port that is wrong on purpose.
+Where a check has hand-picked examples, each such port has to be caught by one of them, so that
+no flaw is caught only by the luck of what was generated. A recording that fails one of these
+fails CI, and gets more examples. A recording is also refused when the check's examples, count
+or seed changed after it was made.
+
+Recording all 2,000 live cases was weighed and not done. A recorded case takes about 770 bytes
+(3,041 cases in 2.3 MB for the first ported module), so 2,000 cases in each of its 23
+recordings would add about 35 MB for that one module and the same again at every re-recording. Compressed files would be
+smaller, but a recorded answer could then no longer be read and reviewed line by line.
+
+What this leaves out: an input that only the live comparison generated is compared only while
+the Python exists and somebody runs the live tier. A disagreement found there is added to the
+check's examples, which puts it into the recording. Once a Python module is deleted, its
+recordings are the only reference left.
 
 Properties of the recorded files worth knowing:
 
@@ -156,7 +192,11 @@ Properties of the recorded files worth knowing:
 - A function that needs more than values goes through an adapter: a Python function under
   `evals/parity/` that builds what the wire cannot carry and then calls the benchmark. The check
   of a function that reads files hands both sides the description of a tree, and each builds it
-  in a temporary folder of its own. The recording names the adapter's file and hash beside the
+  in a temporary folder of its own. Both sides hold a description to the same limits, so that
+  nothing is written or read outside that folder: names are plain relative paths, a link points
+  inside the tree, nothing lies below a file or a link, and neither the root nor a name asked
+  for climbs out (`evals/parity/trees.py`, `evals/parity/harness/tree.ts`). The two sets of
+  limits are compared with each other like a port with its original. The recording names the adapter's file and hash beside the
   source's, and has to enter the benchmark function the check is about.
 - A test can read one recorded answer (`recordedAnswer`). The tests of the ledger's findings do:
   what they say Python does is Python's own recorded answer, not the port's.

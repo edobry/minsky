@@ -1,7 +1,9 @@
-{"schema":2,"target":{"module":"operator","fn":"lt"},"source":null,"python":"3.13.18","inputs":"24 hand-picked, then 100 generated (fast-check, seed 615981471)","coverage":null}
+{"schema":2,"target":{"module":"operator","fn":"lt"},"source":null,"python":"3.13.18","inputs":"26 hand-picked, then 100 generated (fast-check, seed 615981471)","coverage":null}
 {"args":[[{"i":"1"},{"i":"2"}],[{"i":"1"},{"i":"3"}]],"outcome":{"ok":true,"value":true}}
 {"args":[[{"i":"1"},{"i":"2"}],[{"i":"1"},{"i":"2"},{"i":"0"}]],"outcome":{"ok":true,"value":true}}
 {"args":[[{"i":"1"},{"i":"2"},{"i":"0"}],[{"i":"1"},{"i":"2"}]],"outcome":{"ok":true,"value":false}}
+{"args":[[{"i":"1"},{"i":"2"}],[{"i":"3"}]],"outcome":{"ok":true,"value":true}}
+{"args":[[{"i":"3"}],[{"i":"1"},{"i":"2"}]],"outcome":{"ok":true,"value":false}}
 {"args":[[],[null]],"outcome":{"ok":true,"value":true}}
 {"args":[[null],[null]],"outcome":{"ok":true,"value":false}}
 {"args":[[null],[null,{"i":"1"}]],"outcome":{"ok":true,"value":true}}

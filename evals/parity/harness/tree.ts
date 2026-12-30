@@ -2,8 +2,12 @@
  * Files on disk for the checks of code that reads the disk. Test files do not touch the file
  * system themselves; they call the functions here.
  *
- * `withTree` builds what `build_tree` in `parity/accounting_adapter.py` builds from the same
- * description, so that Python and the port each read a tree of their own with the same content.
+ * `withTree` builds what `build_tree` in `parity/trees.py` builds from the same description, so
+ * that Python and the port each read a tree of their own with the same content. Both sides hold
+ * a description to the same limits, which keep every write and every read inside the temporary
+ * folder: `askRefusal` here is `ask_refusal` there, and the two are compared like a port with
+ * its original. The limits are listed at the top of `parity/trees.py`.
+ *
  * `recordFiles` and `readRecord` find and read trial records where they lie, and write nothing.
  */
 import {
@@ -16,41 +20,161 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pyEncodeUtf8 } from "../py/text";
-import { PyDict, type PyValue } from "../py/values";
+import { PyDict, PySet, PyTuple, type PyValue } from "../py/values";
 
-function describedLink(content: PyValue): string | null {
-  if (!Array.isArray(content)) return null;
-  const [target] = content;
-  if (content.length !== 1 || typeof target !== "string") {
-    throw new Error("a link is described by a list holding the one path it points to");
+const FOLDER = "folder";
+const FILE = "file";
+const LINK = "link";
+const SLASH = "/";
+const UP = "..";
+
+type Kind = typeof FOLDER | typeof FILE | typeof LINK;
+
+/** A description the checks may not use. It is no answer of the benchmark. */
+export class TreeRefused extends Error {
+  constructor(readonly word: string) {
+    super(`this tree, root or name is refused (${word}): it could lead out of its folder`);
+    this.name = "TreeRefused";
   }
-  return target;
+}
+
+function plain(parts: string[]): boolean {
+  return parts.every((part) => part !== "" && part !== "." && part !== UP);
+}
+
+function isText(value: PyValue): value is string {
+  return typeof value === "string" && !value.includes("\0") && value.isWellFormed();
+}
+
+/** The parts of a name in a tree, or null when it is no plain relative path. */
+function nameParts(name: PyValue): string[] | null {
+  if (!isText(name)) return null;
+  const parts = name.split(SLASH);
+  return plain(parts) ? parts : null;
+}
+
+/** Whether a link that lies `depth` folders deep may point at `target`. */
+function targetStays(target: PyValue, depth: number): boolean {
+  if (!isText(target) || target === "") return false;
+  const parts = target.split(SLASH);
+  let climbs = 0;
+  while (climbs < parts.length && parts[climbs] === UP) climbs += 1;
+  return climbs <= depth && plain(parts.slice(climbs));
+}
+
+/** What a name holds, or the word for what is wrong with it. */
+function kindOf(held: PyValue, depth: number): string {
+  if (held === null) return FOLDER;
+  if (held instanceof Uint8Array) return FILE;
+  if (typeof held === "string") return held.isWellFormed() ? FILE : "content";
+  if (Array.isArray(held) && held.length === 1) {
+    return targetStays(held[0] ?? null, depth) ? LINK : "target";
+  }
+  return "kind";
+}
+
+function isKind(word: string): word is Kind {
+  return word === FOLDER || word === FILE || word === LINK;
+}
+
+/** What every name of a tree holds, or the word for what is wrong with the tree. */
+function kindsOf(tree: PyValue): Map<string, Kind> | string {
+  if (!(tree instanceof PyDict)) return "tree";
+  const kinds = new Map<string, Kind>();
+  for (const [name, held] of tree.entries()) {
+    const parts = nameParts(name);
+    if (parts === null) return "name";
+    const kind = kindOf(held, parts.length - 1);
+    if (!isKind(kind)) return kind;
+    kinds.set(parts.join(SLASH), kind);
+  }
+  for (const name of kinds.keys()) {
+    const parts = name.split(SLASH);
+    for (let end = 1; end < parts.length; end += 1) {
+      const above = kinds.get(parts.slice(0, end).join(SLASH));
+      if (above === FILE || above === LINK) return "below";
+    }
+  }
+  return kinds;
+}
+
+interface Place {
+  stack: string[];
+  throughLink: boolean;
+}
+
+/** Where the parts of `text` lead from a place in the tree, or null when they lead out. */
+function walk(kinds: Map<string, Kind>, text: string, from: Place): Place | null {
+  const stack = [...from.stack];
+  let { throughLink } = from;
+  for (const part of text.split(SLASH)) {
+    if (part === "" || part === ".") continue;
+    if (part === UP) {
+      if (throughLink || stack.length === 0) return null;
+      stack.pop();
+      continue;
+    }
+    stack.push(part);
+    throughLink = throughLink || kinds.get(stack.join(SLASH)) === LINK;
+  }
+  return { stack, throughLink };
+}
+
+/** The names a Python loop over `relpaths` goes through; none for a value no such loop reads. */
+function asked(relpaths: PyValue): readonly PyValue[] {
+  if (typeof relpaths === "string") return Array.from(relpaths);
+  if (Array.isArray(relpaths)) return relpaths;
+  if (relpaths instanceof PyTuple) return relpaths.items;
+  if (relpaths instanceof PySet) return relpaths.values();
+  if (relpaths instanceof PyDict) return relpaths.keys();
+  return [];
+}
+
+/** The word for what is wrong with a described tree, or null when it may be built. */
+export function refusal(tree: PyValue): string | null {
+  const kinds = kindsOf(tree);
+  return typeof kinds === "string" ? kinds : null;
 }
 
 /**
- * Writes a described tree into a folder. A key is a path inside it. Its value is a str or bytes
- * for a file with that content, null for a folder, and a one-item list for a link to the path
- * named.
+ * The word for what is wrong with a tree, a root or the names asked under it, or null. Only
+ * what could lead out of the folder is refused. A name that is no str is left to the function
+ * under test, which raises for it before it reads anything.
  */
-function buildTree(folder: string, tree: PyValue): void {
-  if (!(tree instanceof PyDict)) throw new Error("a tree is described by a dict");
-  for (const [name, content] of tree.entries()) {
-    if (typeof name !== "string") throw new Error("a path in a described tree is a str");
-    const path = join(folder, name);
+export function askRefusal(tree: PyValue, root: PyValue, relpaths: PyValue): string | null {
+  const kinds = kindsOf(tree);
+  if (typeof kinds === "string") return kinds;
+  if (typeof root !== "string" || (root !== "" && !root.startsWith(SLASH))) return "root";
+  const place = walk(kinds, root, { stack: [], throughLink: false });
+  if (place === null) return "root";
+  for (const name of asked(relpaths)) {
+    if (typeof name !== "string") continue;
+    if (name.startsWith(SLASH) || walk(kinds, name, place) === null) return "asked";
+  }
+  return null;
+}
+
+/** Writes a described tree into a fresh folder. The caller has checked that it may be built. */
+function buildTree(folder: string, tree: PyDict): void {
+  for (const [name, held] of tree.entries()) {
+    const path = join(folder, String(name));
     mkdirSync(dirname(path), { recursive: true });
-    const target = describedLink(content);
-    if (content === null) mkdirSync(path, { recursive: true });
-    else if (target !== null) symlinkSync(target, path);
-    else if (typeof content === "string") writeFileSync(path, pyEncodeUtf8(content));
-    else if (content instanceof Uint8Array) writeFileSync(path, content);
-    else throw new Error("a file in a described tree holds a str or bytes");
+    if (held === null) mkdirSync(path, { recursive: true });
+    else if (Array.isArray(held)) symlinkSync(String(held[0]), path);
+    else if (typeof held === "string") writeFileSync(path, pyEncodeUtf8(held));
+    else if (held instanceof Uint8Array) writeFileSync(path, held);
   }
 }
 
-/** Runs `run` on a fresh temporary folder holding the described tree, and removes the folder. */
+/**
+ * Runs `run` on a fresh temporary folder holding the described tree, and removes the folder.
+ * Throws TreeRefused, and builds nothing, for a description that may not be built.
+ */
 export function withTree<T>(tree: PyValue, run: (folder: string) => T): T {
+  const word = refusal(tree);
+  if (word !== null || !(tree instanceof PyDict)) throw new TreeRefused(word ?? "tree");
   const folder = mkdtempSync(join(tmpdir(), "parity-tree-"));
   try {
     buildTree(folder, tree);
@@ -61,22 +185,46 @@ export function withTree<T>(tree: PyValue, run: (folder: string) => T): T {
 }
 
 /**
- * Every file below the folders whose last two parts are `<folder>/<name>`, sorted. A link to a
- * folder is not followed.
+ * Like `withTree`, for a check that asks for names under a root: `run` gets the folder's path
+ * with `root` added as text. Throws TreeRefused when the root or a name could lead out.
  */
-export function recordFiles(folders: string[], folder: string, name: string): string[] {
-  const found: string[] = [];
-  const pending = [...folders];
+export function withAskedTree<T>(
+  tree: PyValue,
+  root: PyValue,
+  relpaths: PyValue,
+  run: (root: string) => T
+): T {
+  const word = askRefusal(tree, root, relpaths);
+  if (word !== null || typeof root !== "string") throw new TreeRefused(word ?? "root");
+  return withTree(tree, (folder) => run(`${folder}${root}`));
+}
+
+/**
+ * Every record below the folders given: a regular file called `name` that lies directly in a
+ * folder called `folder`. Sorted. A root may be given with a trailing slash or relative to
+ * `cwd`, and may itself be the folder called `folder`. A link is never followed and is never a
+ * record: not to a folder, and not to a file, which could be a pipe or lie anywhere.
+ */
+export function recordFiles(
+  folders: string[],
+  folder: string,
+  name: string,
+  cwd: string = process.cwd()
+): string[] {
+  // A set: roots that lie inside one another reach the same record more than once.
+  const found = new Set<string>();
+  const pending = folders.map((root) => resolve(cwd, root));
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     for (const entry of readdirSync(next, { withFileTypes: true })) {
       const path = join(next, entry.name);
       if (entry.isDirectory()) pending.push(path);
-      else if (entry.name === name && next.endsWith(`/${folder}`)) found.push(path);
+      else if (entry.isFile() && entry.name === name && basename(next) === folder) found.add(path);
     }
   }
-  return found.sort();
+  return [...found].sort();
 }
 
+/** The bytes of a record, in one read. */
 export function readRecord(path: string): Uint8Array {
   return readFileSync(path);
 }

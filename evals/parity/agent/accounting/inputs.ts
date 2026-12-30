@@ -236,8 +236,14 @@ export function claudeEvents(): Gen {
 }
 
 /** The ids `_messages_usage` leaves out: a set or list of ids, or another kind of container. */
+/**
+ * An int the size of an address. No message has it for an id, and Python never finds the address
+ * of a message in what a caller hands in.
+ */
+export const ADDRESS_LIKE = (1n << 200n) + 1n;
+
 export function excluded(): Gen {
-  const ids = fc.subarray<PyValue>(["m1", "m2", "m3", "", 0n]);
+  const ids = fc.subarray<PyValue>(["m1", "m2", "m3", "", 0n, ADDRESS_LIKE]);
   return fc.oneof<{ weight: number; arbitrary: Gen }[]>(
     { weight: 4, arbitrary: ids.map((items): PyValue => new PySet(items)) },
     { weight: 2, arbitrary: ids },

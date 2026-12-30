@@ -197,9 +197,15 @@ otherwise by the address of the message object. A message whose id was already c
 messages and `count` their number.
 
 `in exclude` is Python's `in` for whatever `exclude` is: membership for a list, tuple or set,
-key lookup for a dict, and a search for a part of the text when both are str. The port stands
-for the address with an int no input equals, which gives the same answer as Python for every
-`exclude` except one that holds that very address.
+key lookup for a dict, and a search for a part of the text when both are str.
+
+For a message without an id, Python asks whether `exclude` holds the address of the message
+object. That address is a number Python picks when the object is made, and it differs from run
+to run, so no value handed in is that address. In the port a list, tuple, set or dict therefore
+never holds it, whatever numbers it holds. Anything else answers as Python answers for any int
+that is no byte: `TypeError` for a str, `None` or a number, and `ValueError` for bytes.
+`_message_ids`, the only place in the module that makes an `exclude`, returns ids and never an
+address.
 
 ### `_model_usage_total(model_usage)` (lines 173-181)
 
@@ -326,7 +332,7 @@ port that is wrong on purpose. Python's answers to a fixed list of inputs are co
 | `accounting.claude_usage`         | 232   | 186      | `AttributeError` 24, `TypeError` 22                 |
 | `accounting._sum`                 | 109   | 64       | `AttributeError` 15, `TypeError` 30                 |
 | `accounting._message_ids`         | 131   | 116      | `AttributeError` 11, `TypeError` 4                  |
-| `accounting._messages_usage`      | 141   | 114      | `AttributeError` 14, `TypeError` 11, `ValueError` 2 |
+| `accounting._messages_usage`      | 146   | 119      | `AttributeError` 14, `TypeError` 11, `ValueError` 2 |
 | `accounting._model_usage_total`   | 112   | 91       | `AttributeError` 11, `TypeError` 10                 |
 | `accounting._claude_norm`         | 113   | 86       | `AttributeError` 19, `TypeError` 8                  |
 | `accounting.claude_observed`      | 131   | 108      | `AttributeError` 16, `TypeError` 7                  |
@@ -337,7 +343,8 @@ port that is wrong on purpose. Python's answers to a fixed list of inputs are co
 | `accounting.codex_api_equivalent` | 225   | 157      | `KeyError` 36, `OverflowError` 1, `TypeError` 31    |
 | `accounting.digest`               | 112   | 92       | `TypeError` 17, `UnicodeEncodeError` 3              |
 | `accounting.tree_digest`          | 119   | 114      | `UnicodeEncodeError` 5                              |
-| `accounting.tree_digest.names`    | 107   | 56       | `TypeError` 49, `UnicodeEncodeError` 2              |
+| `accounting.tree_digest.names`    | 105   | 91       | `TypeError` 12, `UnicodeEncodeError` 2              |
+| `accounting.tree_digest.roots`    | 105   | 8        | `TypeError` 97                                      |
 | `accounting.harness_fingerprint`  | 113   | 103      | `TypeError` 10                                      |
 
 The two `ValueError` answers of `_messages_usage` are Python refusing to look for a number over
@@ -345,36 +352,46 @@ The two `ValueError` answers of `_messages_usage` are Python refusing to look fo
 
 Four kinds of evidence, in the order they were built:
 
-1. **Recorded answers**, replayed through the port on every pull request, without Python.
+1. **Recorded answers**, replayed through the port on every pull request, without Python. They
+   are a list of their own, shorter than the live one: the hand-picked examples of each function
+   and 100 or 200 generated cases (the table above). The guide says why they are not the live
+   list and what makes a short list enough
+   ([Two lists of inputs](../../evals-typescript-port.md#two-lists-of-inputs)).
 2. **Live comparison.** With `PARITY_LIVE=1` each recording is asked of live Python again, and
    the port is compared with live Python on 2,000 fresh generated inputs for every function (one
    call for the constants).
 3. **Real trial records.** With `PARITY_RECORDS` every `agent/session.jsonl` below the folders
    named is read by both sides: the lines, the parsed events, `claude_usage`, `claude_observed`,
    `classify_claude` under all four combinations of its flags, `codex_usage` and
-   `classify_codex`. Each side hashes what it gets and only hashes and counts are compared. The
-   run this page rests on read 122 records with 37,878 events and found no difference. Of
+   `classify_codex`. Each side hashes what it gets and only hashes and counts are compared.
+   Every record found is compared or the run fails: a record that keeps changing while it is
+   read is reported, not left out. The run this page rests on read 122 records with 37,878
+   events and found no difference. Of
    those records 106 hold exactly one `result` event and 16 hold none. None holds several, so
    what `claude_usage` does with several rests on the first two kinds of evidence and on the
    ported tests of `MultipleResults`, named below.
-4. **Ports that are wrong on purpose.** 38 of them, at least one for each function, such as
+4. **Ports that are wrong on purpose.** 40 of them, at least one for each function, such as
    "leaves cache writes out of the input total", "stops at the first result", "rounds a tie away
    from zero", "sorts keys by UTF-16 unit" and "ends a line where JavaScript does". Each has to
    be caught by the recorded cases and again on fresh inputs.
 
 `tree_digest` is compared on real folders. The check describes a tree as a value; Python and the
-port each build it in a temporary folder of their own and hash it there. The trees hold nested
+port each build it in a temporary folder of their own and hash it there. Both sides refuse a
+tree, a root or a name that could lead out of that folder, before anything is built or read. The trees hold nested
 folders, hidden and empty files, files whose content is not text, links to files and to folders,
 links that lead nowhere, and roots spelled with a trailing slash or through a link.
 
 ### Lines of the Python that the inputs run
 
 The oracle records which lines of `accounting.py` run inside each function a call enters. Every
-function of the file is entered by some recording, and in every recording but one no line of an
-entered function is left unreached. The exception is `accounting.tree_digest.names`, which hands
-`tree_digest` names under a root that does not exist: lines 290, 293 and 294 (the files below a
-folder, and what is hashed for a file) cannot run there. `accounting.tree_digest` runs them. So
-every line inside a function is run by a recorded input. Lines outside functions are the imports
+function of the file is entered by some recording, and in every recording but two no line of an
+entered function is left unreached. The exceptions are two recordings of `tree_digest`.
+`accounting.tree_digest.names` asks for names under a root that does not exist, inside a
+temporary folder of its own: lines 290, 293 and 294 (the files below a folder, and what is hashed
+for a file) cannot run there. `accounting.tree_digest.roots` hands in a root that is no str,
+which raises on line 289 where the path is made: lines 290 to 294 cannot run there.
+`accounting.tree_digest` runs all of them. So every line inside a function is run by a recorded
+input. Lines outside functions are the imports
 and constants, which run when the module is loaded.
 
 ### The module's Python tests
@@ -434,8 +451,12 @@ on with a guess:
 - a set of several lines handed to `_parse_lines`, whose order Python does not promise;
 - for `tree_digest`: a file name that is not UTF-8; a name in `relpaths` that is an absolute
   path or leads out of the root; a file that cannot be read; a tree that changes while it is
-  hashed; sockets, pipes and devices;
-- an `exclude` that holds the address of a message object.
+  hashed; sockets, pipes and devices.
+
+Not covered and not refused, because the port cannot see it: an `exclude` holding the very
+number that one Python process gave a message object as its address. Python then leaves that
+message out, in that process only. The port never does. No input can be written down that holds
+such a number, since Python picks it when the object is made.
 
 Not compared at all: exception messages; how long a call takes; what happens when two calls run
 at once. Other machines: the recordings name Python 3.13 on macOS, and `tree_digest` was

@@ -14,8 +14,7 @@ import { args, pyAny, pyBytes, pyNested, pyStr, pyText } from "../../harness/arb
 import type { Port } from "../../harness/differential";
 import type { OracleTarget } from "../../harness/oracle";
 import { parity, parityModule } from "../../harness/suite";
-import { withTree } from "../../harness/tree";
-import { pyAdd } from "../../py/arith";
+import { withAskedTree } from "../../harness/tree";
 import { pyJsonDumps } from "../../py/json-dumps";
 import { PyDict, PySet, PyTuple, type PyValue } from "../../py/values";
 import {
@@ -223,11 +222,23 @@ parity({
 
 // ---------------------------------------------------------------- tree_digest
 
-const ROOT = "/parity-no-such-root";
+const TREE_DIGEST = "tree_digest";
+const ADAPTED: OracleTarget = { module: ADAPTER_MODULE, fn: TREE_DIGEST, sysPath: ["agent"] };
+
+/** Builds the described tree, and hashes what is asked for under `root` inside it. */
+const digestOfTree: Port = ([described, root, relpaths]) =>
+  withAskedTree(described ?? null, root ?? null, relpaths ?? null, (path) =>
+    treeDigest(path, relpaths ?? null)
+  );
+
+/** A root that is not there: nothing is built, so nothing exists under it. */
+const MISSING = "/missing";
+const NO_TREE = new PyDict();
 
 /**
  * Names under a root that is not there. Never a name that starts with a slash: Python then
- * drops the root, and the digest would walk whatever the name points at.
+ * drops the root, and the digest would walk whatever the name points at. The harness refuses
+ * such a name, and one that climbs out of the folder (harness/tree.ts).
  */
 const NAMES: PyValue[] = ["", "a", "b", "a/b", "B", "é", "😀", "\uff5a", "10", "9", "a\0b", "."];
 
@@ -261,21 +272,21 @@ function names(): fc.Arbitrary<PyValue> {
 
 parity({
   name: "accounting.tree_digest.names",
-  target: target("tree_digest"),
+  target: ADAPTED,
   source: SOURCE,
-  port: ([root, relpaths]) => treeDigest(root ?? null, relpaths ?? null),
+  adapter: { file: ADAPTER, enters: TREE_DIGEST },
+  port: digestOfTree,
   inputs: args(
-    fc.constantFrom<PyValue>(ROOT, ROOT, ROOT, `${ROOT}/deeper`, null, 5n, new Uint8Array([47])),
+    fc.constant<PyValue>(NO_TREE),
+    fc.constantFrom<PyValue>(MISSING, MISSING, MISSING, `${MISSING}/deeper`),
     names()
   ),
   examples: [
-    [ROOT, []],
-    [ROOT, ["b", "a", "B"]],
-    [ROOT, ["\uff5a", "😀", "é"]],
-    [ROOT, ["10", "9"]],
-    [null, []],
-    [null, ["a"]],
-    [ROOT, null],
+    [NO_TREE, MISSING, []],
+    [NO_TREE, MISSING, ["b", "a", "B"]],
+    [NO_TREE, MISSING, ["\uff5a", "😀", "é"]],
+    [NO_TREE, MISSING, ["10", "9"]],
+    [NO_TREE, MISSING, null],
   ],
   // No file exists under the root these cases name. The lines that hash a file are reached by
   // the cases of accounting.tree_digest below, which build files.
@@ -285,12 +296,45 @@ parity({
     294: "nothing under a root that is not there: reached by accounting.tree_digest",
   },
   mutants: {
-    "hashes the names in the order given": ([root, relpaths]) =>
-      typeof root === "string" &&
-      Array.isArray(relpaths) &&
-      relpaths.every((name) => typeof name === "string")
+    "hashes the names in the order given": (values) => {
+      const [, , relpaths] = values;
+      // Nothing exists under the root, so the digest is of the names alone.
+      return Array.isArray(relpaths) && relpaths.every((name) => typeof name === "string")
         ? digest(relpaths.map((name) => `\0path\0${String(name)}`).join(""))
-        : treeDigest(root ?? null, relpaths ?? null),
+        : digestOfTree(values, {});
+    },
+  },
+});
+
+const AFTER_THE_ROOT =
+  "a root that is no str raises before this line: reached by accounting.tree_digest";
+
+/** Roots that are no str. Python refuses each before it looks at a file, so no path is read. */
+const NO_ROOTS: PyValue[] = [null, 5n, new Uint8Array([47]), true, 1.5, ["a"], new PyDict()];
+
+parity({
+  name: "accounting.tree_digest.roots",
+  target: target(TREE_DIGEST),
+  source: SOURCE,
+  port: ([root, relpaths]) => treeDigest(root ?? null, relpaths ?? null),
+  inputs: args(fc.constantFrom<PyValue>(...NO_ROOTS), names()),
+  examples: [
+    [null, []],
+    [null, ["a"]],
+    [5n, ["a", "b"]],
+    [new Uint8Array([47]), ["a"]],
+    [null, null],
+  ],
+  // A root that is no str raises where the path is made (line 289), before any of these lines.
+  unreached: {
+    290: AFTER_THE_ROOT,
+    291: AFTER_THE_ROOT,
+    292: AFTER_THE_ROOT,
+    293: AFTER_THE_ROOT,
+    294: AFTER_THE_ROOT,
+  },
+  mutants: {
+    "hashes nothing for a root that is no str, whatever is asked": () => treeDigest(null, []),
   },
 });
 
@@ -309,7 +353,7 @@ const FILES = [
   "sub.x",
 ];
 const FOLDERS = ["empty", "sub/hollow"];
-/** Links by name and target. Every target stays inside the tree. */
+/** Links by name and target. Every target stays inside the tree: the harness refuses others. */
 const LINKS: [string, string][] = [
   ["link-to-file", "a.txt"],
   ["link-to-dir", "sub"],
@@ -323,7 +367,7 @@ const ROOTS = ["", "", "", "/", "/sub", "//sub", "/sub/..", "/missing", "/a.txt"
 
 /**
  * Names asked of a tree. All are relative and none leads out of the temporary folder, also when
- * the root is `/sub`: see NAMES for why none may start with a slash.
+ * the root is `/sub`: the harness refuses one that would (harness/tree.ts).
  */
 const ASKED = [
   "",
@@ -411,16 +455,11 @@ function isEmptyFile(held: PyValue): boolean {
   return held === "" || (held instanceof Uint8Array && held.length === 0);
 }
 
-const digestOfTree: Port = ([described, root, relpaths]) =>
-  withTree(described ?? null, (folder) =>
-    treeDigest(pyAdd(folder, root ?? null), relpaths ?? null)
-  );
-
 parity({
   name: "accounting.tree_digest",
-  target: { module: ADAPTER_MODULE, fn: "tree_digest", sysPath: ["agent"] },
+  target: ADAPTED,
   source: SOURCE,
-  adapter: { file: ADAPTER, enters: "tree_digest" },
+  adapter: { file: ADAPTER, enters: TREE_DIGEST },
   port: digestOfTree,
   inputs: args(tree(), fc.constantFrom<PyValue>(...ROOTS), asked()),
   examples: [
