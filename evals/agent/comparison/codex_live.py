@@ -23,7 +23,9 @@ from agent.comparison import arms, codex_events
 HERE = Path(__file__).resolve().parent
 KIND = 'codex'
 PROFILE = 'trial'
-HOME, LOG, WORKSPACES, TMP = 'codex-home', 'codex-hooks.log', 'sessions', 'codex-tmp'
+HOME, LOG, TMP = 'codex-home', 'codex-hooks.log', 'codex-tmp'
+# Where the trial's server keeps the workspaces it starts: under the throwaway home it runs with.
+WORKSPACES = 'minsky-home/.local/state/minsky/sessions'
 # What the client's own tools are called in the translated events: the shell, a patch, and a file a command changed.
 GIVEN = ('Bash', 'Edit', 'Write')
 # Features that reach past the trial, or that no session needs: other agents, apps, browsers, the desktop, updates.
@@ -109,7 +111,7 @@ def prepare(d, root, model, effort, box, path, allowed, refused=(), client_path=
     request. ALLOWED are the server's tools a session is given, REFUSED those of them (and of the client's own)
     that this situation takes away; without the client's `Edit` the checkout can't be written."""
     for name in (HOME, WORKSPACES, TMP):
-        (root / name).mkdir(mode=0o700, exist_ok=name == WORKSPACES)
+        (root / name).mkdir(mode=0o700, parents=True, exist_ok=name == WORKSPACES)
     server = ['/usr/bin/env', 'HOME=' + str(root / 'minsky-home'), *box, *path]
     approved = [name for name in allowed if name not in refused]
     settings = settings_of(d, root, model, effort, server, approved, read_only='Edit' in refused)
