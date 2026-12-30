@@ -66,7 +66,7 @@ from pathlib import Path
 from agent import client
 from agent.comparison import count, rescore, run, scorers, situations
 
-NUMBERS = (3, 13, 14, 15, 19, 23)  # the plan without a flag, and the one the go or stop is built for
+NUMBERS = count.PLAN  # the plan without a flag, and the one the go or stop is built for
 # Every behaviour of the table, the six first, so that a subset keeps one order whatever order it was given in.
 ALL = NUMBERS + tuple(sorted(b['situation'] for b in situations.BEHAVIOURS if b['situation'] not in NUMBERS))
 PER_ARM = count.PER_ARM
@@ -351,7 +351,7 @@ def untested(state, numbers=NUMBERS):
 def closing(state, folder, manifest, numbers=NUMBERS, per_arm=PER_ARM, hooks=True):
     """What to run next: the count over the folders of this run, with the untested situations set aside
     and the allowed number of them as it was fixed before the run."""
-    aside = {} if per_arm != PER_ARM or not hooks else untested(state, numbers)  # the allowance is of 6 with hooks
+    aside = {} if screening(numbers, per_arm, hooks) else untested(state, numbers)  # the allowance is the old plan's
     names = ' '.join(f"--situation {situations.SITUATIONS[n].id}" for n in numbers)
     return (''.join(f'situation {i} is untested: {why}\n' for i, why in aside.items())
             + 'all planned sessions have run. Count them with:\n  python3.13 -B -m agent.comparison.count '

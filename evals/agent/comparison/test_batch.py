@@ -6,7 +6,7 @@ reason is made up.
 
 From `evals/`: `python3.13 -B -m unittest agent.comparison.test_batch`
 """
-import collections, contextlib, functools, inspect, io, json, shutil, subprocess, sys, tempfile, unittest
+import copy, collections, contextlib, functools, inspect, io, json, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock  # noqa: F401  (used as unittest.mock)
 
@@ -511,7 +511,10 @@ class Real(Case):
 
     def launch(self, opts, d, env, base, prompt):
         """What the process runner does, without a process: the stream goes to `session.jsonl`."""
-        events = self.streams.get(base.parent.name, stream())
+        events = copy.deepcopy(self.streams.get(base.parent.name, stream()))
+        for e in events:  # the made-up answers are of the model the run asks for, as a real stream's are
+            if (e.get('message') or {}).get('model'):
+                e['message']['model'] = self.MODEL
         base.with_suffix('.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
         if base.parent.name in self.limits:  # the file the benchmark's own client leaves; `run.session` leaves none
             base.with_suffix('.limits').write_text(json.dumps(self.limits[base.parent.name]))
