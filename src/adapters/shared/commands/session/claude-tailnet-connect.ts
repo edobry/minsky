@@ -152,6 +152,9 @@ class Connection {
     if (present !== null) return { address: present, alreadyConnected: true };
 
     const publicKey = await this.askForPublicKey();
+    // The machine can have joined by itself while it was asked, and then needs no key.
+    const meanwhile = await this.lookAgain();
+    if (meanwhile !== null) return { address: meanwhile, alreadyConnected: true };
     this.step = "key";
     this.deps.onProgress?.("The machine sent its public key. Creating a one-time Tailnet key.");
     const key = await this.createKey();
@@ -160,8 +163,16 @@ class Connection {
     } catch (error) {
       // The key's end comes first: it is still valid for some minutes.
       await this.removeKey(key);
+      // A handover can fail because the machine joined by itself.
+      const joined = await this.lookAgain();
+      if (joined !== null) return { address: joined, alreadyConnected: true };
       throw error;
     }
+  }
+
+  /** The address of this session's device if it now answers, or null. */
+  private async lookAgain(): Promise<string | null> {
+    return this.answering((await this.onlineDevices()) ?? []);
   }
 
   /** Delete this session's leftover branches. Those of other sessions may be in use. */

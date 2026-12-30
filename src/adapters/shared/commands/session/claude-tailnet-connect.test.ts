@@ -81,6 +81,8 @@ interface Options {
   report?: HandoverResult;
   /** The machine takes the key and never comes online. */
   silent?: boolean;
+  /** The machine joins by itself while it answers this message. */
+  joinsByItself?: "ask" | "send";
   create?: () => Promise<typeof KEY>;
   removeKey?: () => Promise<void>;
   undeletable?: boolean;
@@ -101,6 +103,11 @@ function world(options: Options = {}) {
   let created = 0;
   let exchange = { exchangeId: "", code: "" };
 
+  const join = (address: string) => {
+    devices.push(device(address));
+    alive.add(address);
+  };
+
   /** The machine does what the message asks for. */
   const machine = (brief: string) => {
     const asked = /request ([0-9a-f]{32}) ([0-9a-f]{8}) <<'CODE'\n([0-9a-f]{64})\n/.exec(brief);
@@ -109,17 +116,18 @@ function world(options: Options = {}) {
       const offer = options.offer ?? ((made) => writeRequest(made, PAIR.publicKey));
       const text = offer(exchange);
       if (text !== null) branches.set(`${PREFIX}request-${exchange.exchangeId}`, text);
+      if (options.joinsByItself === "ask") join("100.64.0.7");
       return;
     }
     const sent = /accept (\w+) \w+ ([0-9a-f]{64}) <<'BLOCK'\n([0-9a-f ]+)\n/.exec(brief);
     if (!sent) throw new Error("the machine does not know this message");
     const block = { block: sent[3] ?? "", sha256: sent[2] };
     received.push(openSecret(block, PAIR.privateKey, sent[1] ?? ""));
+    if (options.joinsByItself === "send") join("100.64.0.7");
     if (options.report) {
       branches.set(`${PREFIX}result-${exchange.exchangeId}`, writeResult(exchange, options.report));
     } else if (!options.silent) {
-      devices.push(device("100.64.0.9"));
-      alive.add("100.64.0.9");
+      join("100.64.0.9");
     }
   };
 
@@ -414,6 +422,47 @@ describe("connectClaudeWorkspace", () => {
         expect(notes).toContain(KEY.expiresAt);
         expect(notes).not.toContain(SECRET_PART);
       }
+    });
+  });
+
+  describe("a machine that joins by itself", () => {
+    test("while it was asked for its public key gets no key", async () => {
+      const w = world({ joinsByItself: "ask" });
+      expect(await w.connect()).toMatchObject({
+        status: "connected",
+        address: "100.64.0.7",
+        alreadyConnected: true,
+      });
+      expect(w.created()).toBe(0);
+      expect(w.claudeCommands).toHaveLength(1);
+      expect([...w.branches.keys()]).toEqual([]);
+    });
+
+    test("before the handover failed is connected, and the unused key is deleted", async () => {
+      const report: HandoverResult = {
+        status: "failed",
+        steps: ["key"],
+        failedStep: "join",
+        message: "Another join was running",
+      };
+      const w = world({ joinsByItself: "send", report });
+      // The report is read only when no device answers, so the first ping of the wait is lost.
+      const { tailscale } = w.deps;
+      let lost = false;
+      w.deps.tailscale = async (args, timeoutMs) => {
+        if (args[0] === "ping" && !lost) {
+          lost = true;
+          return { exitCode: 1, stdout: "no reply\n" };
+        }
+        return tailscale(args, timeoutMs);
+      };
+      expect(await w.connect()).toMatchObject({
+        status: "connected",
+        address: "100.64.0.7",
+        alreadyConnected: true,
+      });
+      expect(w.deletedKeys).toEqual([KEY.id]);
+      expect([...w.branches.keys()]).toEqual([]);
     });
   });
 
