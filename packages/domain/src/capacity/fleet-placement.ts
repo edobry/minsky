@@ -1,5 +1,5 @@
 import type { WorkRoute } from "@minsky/shared/work-outlook";
-import type { Bounds } from "./fleet-evidence";
+import { shareOf, type Bounds, type JobCredit } from "./fleet-evidence";
 
 /** Comparable, divisible work per hour in one interval. Each offer needs a
  * particular machine pool and may use one of its verified eligible routes.
@@ -195,8 +195,44 @@ interface Funding {
   available: number;
   free: number;
   held: number;
-  inUseLimit: number;
-  funded: ReadonlyMap<string, Bounds> | undefined;
+  exempt: number;
+  exemptLimit: number;
+  funded: ReadonlyMap<string, JobCredit | null> | undefined;
+}
+
+function jointFunding(limits: JointLimits, budgets: Funding[]) {
+  return limits.map((limit) => {
+    const members = budgets.filter((b) => limit.routes.includes(b.route));
+    const exempt = members.reduce((sum, b) => sum + b.exempt, 0);
+    const ordinary = members.reduce((sum, b) => sum + Math.max(0, b.held - b.exempt), 0);
+    return { ...limit, exempt, ordinary };
+  });
+}
+
+// The named exempt amount is already in the aggregate forecast. Protect
+// the rest of that forecast before counting any ordinary part of this job.
+function chargeable(
+  budget: Funding,
+  credit: JobCredit,
+  rate: number,
+  key: keyof Bounds,
+  groups: ReturnType<typeof jointFunding>
+) {
+  const covered = Math.min(rate, credit.exempt[key], budget.exemptLimit);
+  const ordinary = Math.min(
+    rate - covered,
+    credit[key] - credit.exempt[key],
+    Math.max(0, budget.held - budget.exempt)
+  );
+  let supported = covered + ordinary;
+  for (const group of groups) {
+    if (!group.routes.includes(budget.route)) continue;
+    const exempt = shareOf(covered, Math.max(covered, group.exempt), group.rate);
+    const extra = shareOf(ordinary, group.ordinary, group.rate - group.exempt);
+    if (exempt === null || extra === null) return null;
+    supported = Math.min(supported, exempt + extra);
+  }
+  return supported;
 }
 
 /** An unstarted reservation remains a deduction. Only actual, funded
@@ -212,17 +248,22 @@ export function placeSnapshot(
   const pending = new Set(offers.map((o) => o.id));
   const occupied = machines.map((m) => ({ id: m.id, rate: m.occupied }));
   const busy = new Map(occupied.map((m) => [m.id, m.rate]));
-  const funded = new Map(budgets.map((b) => [b.route, b.funded]));
+  const byRoute = new Map(budgets.map((b) => [b.route, b]));
+  const groups = jointFunding(limits, budgets);
   const supported = (rate: Bounds) =>
     0 <= rate.lower && rate.lower <= rate.value && rate.value <= rate.upper && usable(rate.upper);
   const runningOffers: PlacementInput["offers"][number][] = [];
   for (const work of active) {
-    const credit = funded.get(work.route)?.get(work.id);
+    const budget = byRoute.get(work.route);
+    const credit = budget?.funded?.get(work.id);
     if (
       !work.eligible.includes(work.route) ||
       pending.has(work.id) ||
       !supported(work.rate) ||
-      (credit && !supported(credit))
+      !budget ||
+      credit === null ||
+      (credit &&
+        (!supported(credit) || !supported(credit.exempt) || credit.exempt[key] > credit[key]))
     )
       return null;
     const left = (busy.get(work.machine) ?? -1) - work.rate.upper;
@@ -230,9 +271,11 @@ export function placeSnapshot(
     busy.set(work.machine, left);
     // Occupancy is real even if the work has no matching unpaid amount.
     // Keep zero-rate offers so duplicate IDs and unknown routes still fail.
+    const rate = credit ? chargeable(budget, credit, work.rate[key], key, groups) : 0;
+    if (rate === null) return null;
     runningOffers.push({
       id: work.id,
-      rate: Math.min(work.rate[key], credit?.[key] ?? 0),
+      rate,
       machine: work.machine,
       eligible: [work.route],
     });
@@ -240,7 +283,10 @@ export function placeSnapshot(
   const ongoing = placeFleetWork({
     machines: occupied,
     shared: limits,
-    routes: budgets.map((b) => ({ route: b.route, rate: b.inUseLimit })),
+    routes: budgets.map((b) => ({
+      route: b.route,
+      rate: Math.min(b.available, Math.max(b.exemptLimit, b.held)),
+    })),
     offers: runningOffers,
   });
   if (!ongoing) return null;
@@ -252,7 +298,8 @@ export function placeSnapshot(
   }));
   const shared = limits.map((limit) => {
     const charged = budgets.reduce(
-      (sum, b) => (limit.routes.includes(b.route) ? sum + Math.max(running(b.route), b.held) : sum),
+      (sum, b) =>
+        limit.routes.includes(b.route) ? sum + Math.max(running(b.route), b.held, b.exempt) : sum,
       0
     );
     return { ...limit, rate: Math.max(0, limit.rate - charged) };

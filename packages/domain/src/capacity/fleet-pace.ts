@@ -1,5 +1,5 @@
 import type { WorkRoute } from "@minsky/shared/work-outlook";
-import { priceRoute, type PricedRouteInput, type Bounds } from "./fleet-evidence";
+import { priceRoute, type PricedRouteInput, type Bounds, type JobCredit } from "./fleet-evidence";
 import {
   jointSupply,
   placeSnapshot,
@@ -43,7 +43,7 @@ export interface RouteBudget extends Clock {
   available: Bounds | null;
   residual: Bounds | null;
   /** Private per-job unpaid rates, verified across every applicable limit. */
-  funded?: ReadonlyMap<string, Bounds>;
+  funded?: ReadonlyMap<string, JobCredit | null>;
   exempt: Bounds | null;
   reason: Reason | null;
 }
@@ -262,8 +262,11 @@ function place(
               available: a[key],
               funded: original[index]?.funded,
               free: r[key],
-              held: Math.max(0, a[opposite] - r[key]),
-              inUseLimit: Math.min(a[key], Math.max(e[key], a[key] - r[opposite])),
+              // A low residual pairs low stock with high exempt use.
+              // A named exempt job retains its own independent range.
+              held: Math.max(0, a[key] - r[key]),
+              exempt: e[opposite],
+              exemptLimit: e[key],
             },
           ]
         : []

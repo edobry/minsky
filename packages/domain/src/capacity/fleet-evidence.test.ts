@@ -1014,3 +1014,107 @@ test("an active job can use only its own unpaid amount, even if it is exempt", (
   expect(project(12, 0, "running")?.feasibleCeiling?.value).toBe(0);
   expect(project(6, 6, "different")?.feasibleCeiling?.value).toBe(0);
 });
+
+const points = (n: number) => ({ lower: n, value: n, upper: n });
+
+function occupiedHour(
+  exempt: typeof noExempt,
+  includedInExempt: number,
+  competing = 0,
+  stepPoints = 0
+) {
+  const fleet = measuredFleet();
+  const row = fleet.outlook[0];
+  const raw = measuredRoute("claude", 1);
+  const resetAt = now + HOUR_MS;
+  const expiresAt = now + 60_000;
+  const [window] = evaluatePace({
+    now,
+    checks: [
+      {
+        ...binding,
+        holds: [],
+        expectedBy: expiresAt,
+        reading: {
+          subject: binding.subject,
+          observedAt: now,
+          receivedAt: now,
+          resetAt,
+          expiresAt,
+          usedPercent: 96,
+        },
+      },
+    ],
+  }).windows;
+  if (!window) throw new Error("Missing one-hour balance");
+  const guide = paceGuide({ now, window, direction: null, notice: null, discretionary: true });
+  const query = {
+    ...raw.query,
+    limits: raw.query.limits.map((l) => ({ ...l, resetAt, remainingPoints: 4, stepPoints })),
+  };
+  const receipts = raw.receipts.map((r) => ({
+    ...r,
+    readings: r.readings.map((p) => ({
+      ...p,
+      before: { ...p.before, resetAt },
+      after: { ...p.after, resetAt },
+    })),
+  }));
+  const claim = { id: "occupied", resetAt, reserved: 2, metered: 0, includedInExempt };
+  const other = { ...claim, id: "waiting", reserved: competing, includedInExempt: 0 };
+  const windows = [{ asOf: now, guide, commitments: [claim, other, claim], exempt }];
+  const sources = [{ ...raw, windows, receipts, query }];
+  const demand = {
+    ...row.demand,
+    machines: [{ id: "pool", rate: 0, occupied: 2 }],
+    offers: [],
+    active: [
+      {
+        id: claim.id,
+        machine: "pool",
+        route: "claude" as const,
+        eligible: ["claude" as const],
+        rate: points(2),
+      },
+    ],
+  };
+  const priced = priceFleet({ ...fleet, outlook: [{ ...row, sources, demand }] });
+  const projected = projectFleet(priced.input);
+  return {
+    point: projected?.fleetPace.outlook[0],
+    placed: projected?.placements[0],
+    balance: priced.outlook[0]?.[0]?.native[0],
+  };
+}
+
+test("four exempt points exhaust four usable points before an occupied ordinary job", () => {
+  const full = occupiedHour(points(4), 0);
+  expect(full.point?.availableRate?.value).toBe(4);
+  expect(full.point?.sources[0]?.residualRate?.value).toBe(0);
+  expect(full.point?.feasibleCeiling?.value).toBe(0);
+  expect(full.placed?.ongoing.assignments).toEqual([]);
+  expect(full.balance?.uncoveredExemptPoints).toEqual(noExempt);
+  const excess = occupiedHour(points(5), 0);
+  expect(excess.point?.feasibleCeiling?.value).toBe(0);
+  expect(excess.balance?.uncoveredExemptPoints).toEqual(points(1));
+});
+
+test("only a claim's verified exempt portion survives exhaustion", () => {
+  expect(occupiedHour(points(4), 1).point?.feasibleCeiling?.value).toBe(1);
+  expect(occupiedHour(points(4), 2).point?.feasibleCeiling?.value).toBe(2);
+  expect(occupiedHour(points(3), 0).point?.feasibleCeiling?.value).toBe(1);
+  expect(occupiedHour(points(3), 1).point?.feasibleCeiling?.value).toBe(2);
+  expect(occupiedHour(points(2), 0).point?.feasibleCeiling?.value).toBe(2);
+});
+
+test("uncertainty in stock and exempt use reaches the funded job, not a second reservation", () => {
+  const uncertain = occupiedHour({ lower: 2, value: 3, upper: 4 }, 0);
+  expect(uncertain.point?.feasibleCeiling).toMatchObject({ lower: 0, value: 1, upper: 2 });
+  const rounded = occupiedHour(points(3), 0, 0, 1);
+  expect(rounded.point?.feasibleCeiling).toMatchObject({ lower: 0.5, value: 1, upper: 1.5 });
+  const competing = occupiedHour(points(3), 0, 2);
+  expect(competing.point?.feasibleCeiling).toBeNull();
+  expect(competing.placed).toBeNull();
+  expect(occupiedHour(points(5), 1).point?.feasibleCeiling).toBeNull();
+  expect(occupiedHour(points(4), 0, 2).point?.feasibleCeiling?.value).toBe(0);
+});

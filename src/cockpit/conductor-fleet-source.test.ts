@@ -34,7 +34,7 @@ function budget(route: "claude" | "codex"): RouteBudget {
     available: exact(claude ? 5 : 3),
     residual: exact(claude ? 4 : 3),
     exempt: exact(claude ? 1 : 0),
-    funded: new Map(claude ? [["running", exact(1)]] : []),
+    funded: new Map(claude ? [["running", { ...exact(1), exempt: exact(1) }]] : []),
     reason: null,
   };
 }

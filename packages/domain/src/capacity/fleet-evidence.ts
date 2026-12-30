@@ -7,6 +7,10 @@ import { paceGuide, type PaceGuide } from "./service-pace-guide";
 
 export type Bounds = { readonly lower: number; readonly value: number; readonly upper: number };
 
+/** Per-job service supported by this allowance, including the part
+ * already accounted for in exempt demand. A disputed allocation is null. */
+export type JobCredit = Bounds & { readonly exempt: Bounds };
+
 export interface Commitment {
   readonly id: string;
   readonly resetAt: number;
@@ -34,6 +38,7 @@ function obligations({ guide, commitments }: FundingInput) {
   if (commitments === null) return null;
   let owed = 0;
   let included = 0;
+  let ordinary = 0;
   const claims = new Map<string, Commitment>();
   for (const item of commitments) {
     if (!item.id.trim() || item.resetAt !== guide.window.resetAt) return null;
@@ -53,8 +58,11 @@ function obligations({ guide, commitments }: FundingInput) {
     if (item.includedInExempt > left) return null;
     owed += left;
     included += item.includedInExempt;
+    ordinary += left - item.includedInExempt;
   }
-  return amount(owed) && amount(included) ? { owed, included } : null;
+  return amount(owed) && amount(included) && amount(ordinary)
+    ? { owed, included, ordinary, claims }
+    : null;
 }
 
 export interface WindowFunding {
@@ -160,8 +168,8 @@ function fund(input: FundingInput, reconciled: Bounds | null): WindowFunding {
   )
     return { ...withheld, reason: "unknown-exempt" as const };
 
-  const spendable = (key: keyof Bounds) => Math.max(0, use(key) - (claims.owed - claims.included));
-  const net = (stock: keyof Bounds, need: keyof Bounds) => spendable(stock) - exempt[need];
+  // Keep the exempt shortfall separate from competing ordinary claims.
+  const net = (stock: keyof Bounds, need: keyof Bounds) => use(stock) - exempt[need];
   const low = net("lower", "upper"),
     middle = net("value", "value"),
     high = net("upper", "lower");
@@ -169,9 +177,9 @@ function fund(input: FundingInput, reconciled: Bounds | null): WindowFunding {
     ...native,
     reason: null,
     residualPerHour: {
-      lower: Math.max(0, low) / hours,
-      value: Math.max(0, middle) / hours,
-      upper: Math.max(0, high) / hours,
+      lower: Math.max(0, low - claims.ordinary) / hours,
+      value: Math.max(0, middle - claims.ordinary) / hours,
+      upper: Math.max(0, high - claims.ordinary) / hours,
     },
     uncoveredExemptPoints: {
       lower: Math.max(0, -high),
@@ -245,6 +253,43 @@ function minimum(items: readonly (Bounds | null)[]): Bounds | null {
     : null;
 }
 
+// With one claimant the remaining budget has a unique owner. When
+// several compete for a partial payment, do not invent a priority.
+export function shareOf(part: number, total: number, stock: number) {
+  if (part === 0 || stock <= 0) return 0;
+  if (stock >= total) return part;
+  return total === part ? stock : null;
+}
+
+function jobCredits(input: FundingInput, available: Bounds, hours: number, price: Bounds) {
+  const obligationsAtRead = obligations(input);
+  const { exempt } = input;
+  const funded = new Map<string, JobCredit | null>();
+  if (!obligationsAtRead || !exempt) return funded;
+  const { ordinary, claims } = obligationsAtRead;
+  for (const claim of claims.values()) {
+    const included = claim.includedInExempt / hours;
+    const due = (unpaid(claim) - claim.includedInExempt) / hours;
+    function credit(stock: number, demand: number) {
+      const covered = shareOf(included, demand, stock);
+      const extra = shareOf(due, ordinary / hours, stock - demand);
+      return covered === null || extra === null ? null : { covered, total: covered + extra };
+    }
+    const low = credit(available.lower, exempt.upper / hours);
+    const central = credit(available.value, exempt.value / hours);
+    const high = credit(available.upper, exempt.lower / hours);
+    if (!low || !central || !high) {
+      funded.set(claim.id, null);
+      continue;
+    }
+    funded.set(claim.id, {
+      ...units({ lower: low.total, value: central.total, upper: high.total }, price),
+      exempt: units({ lower: low.covered, value: central.covered, upper: high.covered }, price),
+    });
+  }
+  return funded;
+}
+
 function priceWindow(input: FundingInput, native: WindowFunding, price: Bounds) {
   const { guide, exempt } = input;
   const { until, remaining } = guide;
@@ -259,15 +304,9 @@ function priceWindow(input: FundingInput, native: WindowFunding, price: Bounds) 
     return null;
   const hours = (until - input.asOf) / HOUR_MS;
   const reserve = protectedPoints(guide);
-  const funded = new Map<string, Bounds>();
-  // fund() already checked same-period claims and their overlap with
-  // exempt work. A repeated claim or its exempt portion earns no extra credit.
-  if (!native.reason && input.commitments) {
-    for (const claim of input.commitments) {
-      const due = unpaid(claim) / hours;
-      if (due > 0) funded.set(claim.id, units({ lower: due, value: due, upper: due }, price));
-    }
-  }
+  const funded = native.reason
+    ? new Map<string, JobCredit | null>()
+    : jobCredits(input, native.availablePerHour, hours, price);
   return {
     funded,
     available: units(native.availablePerHour, price),
@@ -442,10 +481,12 @@ export function priceRoute(input: PricedRouteInput) {
   const residual = exempt && minimum(converted.map((v) => v.residual));
   // A job must be funded by name in every applicable window. Amounts
   // from different jobs cannot fill each other's missing allowances.
-  const funded = new Map<string, Bounds>();
+  const funded = new Map<string, JobCredit | null>();
   for (const id of converted[0]?.funded.keys() ?? []) {
+    if (!converted.every((v) => v.funded.has(id))) continue;
     const credit = minimum(converted.map((v) => v.funded.get(id) ?? null));
-    if (credit) funded.set(id, credit);
+    const included = minimum(converted.map((v) => v.funded.get(id)?.exempt ?? null));
+    funded.set(id, credit && included ? { ...credit, exempt: included } : null);
   }
   const bindingLimit = converted.find((v) => v.available.value === available.value)?.limit ?? null;
   const validUntil = Math.min(

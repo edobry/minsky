@@ -46,7 +46,7 @@ function interval(index: number): FleetIntervalInput {
         bindingLimit: index < 1 ? "week" : "reserve",
         available: exact(claude),
         exempt: exact(1),
-        funded: new Map([["running", exact(1)]]),
+        funded: new Map([["running", { ...exact(1), exempt: exact(1) }]]),
         residual: exact(claude - 1),
         reason: null,
       },
@@ -257,7 +257,12 @@ test("free machine slots limit ordinary work, with exempt uncertainty in the cor
     s.route === "claude"
       ? {
           ...s,
-          funded: new Map([["running", { lower: 0.5, value: 1, upper: 1.5 }]]),
+          funded: new Map([
+            [
+              "running",
+              { lower: 0.5, value: 1, upper: 1.5, exempt: { lower: 0.5, value: 1, upper: 1.5 } },
+            ],
+          ]),
           exempt: { lower: 0.5, value: 1, upper: 1.5 },
           residual: { lower: 3.5, value: 4, upper: 4.5 },
         }
@@ -439,7 +444,7 @@ test("a residual cannot reassign work already funded on the same route", () => {
   const over = {
     ...source,
     exempt: exact(7),
-    funded: new Map([["running", exact(7)]]),
+    funded: new Map([["running", { ...exact(7), exempt: exact(7) }]]),
     residual: exact(0),
   };
   if (!row.demand) throw new Error("Missing demand");
@@ -582,7 +587,9 @@ test("private funding is specific to the active job and route and stays off the 
   for (const route of ["codex", "claude"] as const) {
     const sources = row.sources.map((s) => ({
       ...s,
-      funded: new Map([[route === s.route ? "running" : "other", exact(0.5)]]),
+      funded: new Map([
+        [route === s.route ? "running" : "other", { ...exact(0.5), exempt: exact(0.5) }],
+      ]),
     }));
     const view = one({ ...row, sources, demand });
     expect(view?.feasibleCeiling?.value).toBe(route === "codex" ? 0 : 0.5);
@@ -610,4 +617,95 @@ test("shared groups retain missing members for validation and admit only support
   expect(cap([cross, pool])?.coverage.knownSubtotal).toBeNull();
   expect(cap([{ ...pool, routes: ["claude"] }])?.coverage.knownSubtotal?.value).toBe(6);
   expect(cap([{ ...pool, routes: ["claude", "claude"] }])?.coverage.knownSubtotal).toBeNull();
+});
+
+test("running work cannot draw on other exempt demand in a route or a shared pool", () => {
+  const row = interval(0);
+  const [a, b] = row.sources;
+  if (!row.demand || !row.shared || !a || !b) throw new Error("Missing funding");
+  const demand = {
+    ...row.demand,
+    offers: [],
+    active: row.demand.active.map((work) => ({
+      ...work,
+      rate: exact(2),
+    })),
+    machines: [{ id: "private-host", rate: 0, occupied: 2 }],
+  };
+  const shared = row.shared;
+  const view = (own: number, other: number, covered: number, limit: number) => {
+    const sources = [
+      {
+        ...a,
+        available: exact(4),
+        residual: exact(Math.max(0, 4 - own - (2 - covered))),
+        exempt: exact(own),
+        funded: new Map([["running", { ...exact(2), exempt: exact(covered) }]]),
+      },
+      { ...b, available: exact(4), residual: exact(4 - other), exempt: exact(other) },
+    ];
+    const pool = { id: "both", routes: ["codex", "claude"] as const, rate: limit };
+    const input: FleetIntervalInput = {
+      ...row,
+      sources,
+      demand,
+      shared: { ...shared, limits: [pool] },
+    };
+    return one(input)?.feasibleCeiling?.value;
+  };
+  expect(view(0, 4, 0, 4)).toBe(0);
+  expect(view(0, 3, 0, 4)).toBe(1);
+  expect(view(0, 3, 0, 5)).toBe(2);
+  expect(view(2, 2, 1, 4)).toBe(1);
+  expect(view(2, 2, 2, 4)).toBe(2);
+  expect(view(4, 0, 0, 8)).toBe(0);
+  expect(view(4, 0, 1, 8)).toBe(1);
+  expect(view(3, 0, 0, 8)).toBe(1);
+});
+
+test("a capped pool funds the matching exempt job first regardless of offer order", () => {
+  const row = interval(0);
+  if (!row.shared || !row.demand) throw new Error("Missing joint placement");
+  const pool = { id: "pool", routes: ["codex", "claude"] as const, rate: 3 };
+  const inner = { id: "inside", routes: ["codex"] as const, rate: 2 };
+  const sources = row.sources.map((s) => {
+    const exempt = exact(s.route === "claude" ? 2 : 0);
+    return {
+      ...s,
+      exempt,
+      available: exact(4),
+      residual: exact(2),
+      funded: new Map([[s.resource, { ...exact(2), exempt }]]),
+    };
+  });
+  const active = sources.map((s) => ({
+    id: s.resource,
+    machine: "pool",
+    route: s.route,
+    eligible: [s.route],
+    rate: exact(2),
+  }));
+  for (const order of [active, [...active].reverse()]) {
+    const demand = {
+      ...row.demand,
+      active: order,
+      offers: [],
+      machines: [{ id: "pool", rate: 0, occupied: 4 }],
+    };
+    for (const rate of [1, 2, 3, 4]) {
+      const shared = { ...row.shared, limits: [inner, { ...pool, rate }] };
+      const view = projectFleet({
+        asOf,
+        mixId,
+        history: [],
+        outlook: [{ ...row, sources, demand, shared }],
+      });
+      const running = view?.placements[0]?.ongoing;
+      expect(view?.fleetPace.outlook[0]?.feasibleCeiling?.value).toBe(rate);
+      expect(running?.assignments.find((a) => a.route === "claude")?.rate).toBe(Math.min(2, rate));
+      expect(running?.assignments.find((a) => a.route === "codex")?.rate ?? 0).toBe(
+        Math.max(0, rate - 2)
+      );
+    }
+  }
 });

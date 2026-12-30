@@ -225,7 +225,10 @@ and a validity limit. An unknown rate is null with a reason.
   A flexible job can use only one share of capacity across its eligible providers. A reservation
   reduces the capacity available for new work. Running work needs an occupied machine and funding
   for the same job on the same provider in every applicable window. It contributes at most the
-  smallest remaining rate those windows fund. The service keeps job identities private.
+  smallest remaining rate those windows fund. Exempt work draws from the allowance first,
+  including any part of a reservation already in the exempt forecast. When the remaining allowance
+  covers only some claims and their shares are unknown, the ceiling stays unknown.
+  The service keeps job identities private.
 - `effectivePace` requires an applied setting and dated evidence for any exceptions. On a private
   503 the evidence must be independent of Claude. A proposed plan alone leaves it unknown.
 - `observedRate` uses measured history. It is always null in the outlook.
