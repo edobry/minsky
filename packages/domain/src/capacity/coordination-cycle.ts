@@ -111,6 +111,7 @@ export interface CoordinationState {
   readonly schedule: Schedule;
   readonly at: number;
   readonly comparison?: Comparison;
+  readonly offerPace?: OfferPace;
   readonly report?: Report;
   readonly fingerprint?: string;
 }
@@ -451,6 +452,69 @@ function capture(supplied: CoordinationInput) {
   return { input, evidence };
 }
 
+/** Bind the pre-allocation ceilings to the exact offer. A rolling guide
+ * changes with elapsed time even when the same dated evidence still applies.
+ * Losing any part of that evidence drops continuity for the old comparison. */
+interface OfferPace {
+  readonly basis: string;
+  readonly pending: readonly {
+    readonly useId: string;
+    readonly rates: readonly (number | null)[];
+  }[];
+}
+
+function paceBasis(evidence: ReturnType<typeof capture>["evidence"], guides: PaceResult["guides"]) {
+  const { queue, pace, programs } = evidence;
+  const { priorities } = queue.input;
+  const bound = priorities && {
+    ...priorities,
+    facts: {
+      ...priorities.facts,
+      now: priorities.facts.now === pace.now ? "current" : priorities.facts.now,
+    },
+  };
+  const inputs = {
+    programs,
+    queue: { ...queue, input: { ...queue.input, priorities: bound, assessedAt: undefined } },
+    pace: { ...pace, now: undefined },
+    guides: guides.map((g) => ({
+      ...g,
+      pointsPerHour: undefined,
+      ordinaryPerHour: undefined,
+      band: undefined,
+    })),
+  };
+  return createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
+}
+
+function recheckPace(
+  input: CoordinationInput,
+  guides: PaceResult["guides"],
+  current: WorkQueue,
+  pending: OfferPace["pending"],
+  event: WorkEvent
+): WorkQueue {
+  if (event.kind !== "accept") return current;
+  const claim = pending.find((p) => p.useId === event.useId);
+  if (!claim || claim.rates.length !== guides.length) return current;
+  // Never carry forward an allocation after exemptions. Recheck all costs
+  // and eligibility at the actual event time against the tighter ceiling.
+  const limited = guides.map((g, i) => {
+    const ceiling = claim.rates[i];
+    if (
+      g.mode !== "paced" ||
+      g.pointsPerHour === null ||
+      ceiling == null ||
+      !Number.isFinite(ceiling) ||
+      ceiling <= 0 ||
+      ceiling >= g.pointsPerHour
+    )
+      return g;
+    return { ...g, pointsPerHour: ceiling };
+  });
+  return guardedQueue(input, limited);
+}
+
 export async function compareCoordination(
   host: Host,
   supplied: CoordinationInput
@@ -477,10 +541,15 @@ export async function compareCoordination(
   const guidance = guidanceFor(input, paceResult);
   const staged = stage(prior.state.schedule);
   const guarded = guardedQueue(input, paceResult.guides);
+  // Idle observations have no offer terms to carry across the tick.
+  const saved = prior.state.offerPace;
+  const basis = saved && paceBasis(evidence, paceResult.guides);
+  const pending = saved && saved.basis === basis ? saved.pending : [];
   let refusedEvents = 0;
   let returns = 0;
   for (const event of input.events) {
-    const outcome = updateWork(staged, guarded, event);
+    const rechecked = recheckPace(input, paceResult.guides, guarded, pending, event);
+    const outcome = updateWork(staged, rechecked, event);
     if (outcome.kind === "recorded" && event.kind === "returned") returns++;
     else if (outcome.kind === "refused") refusedEvents++;
     else if (outcome.kind === "unavailable" || outcome.kind === "conflict")
@@ -489,6 +558,16 @@ export async function compareCoordination(
   const decision = scheduleWork(staged, guarded, operationId);
   const next = readAdmission(staged);
   if (!next) return { kind: "unavailable" };
+  const continuing = pending.length
+    ? new Set(next.state.uses.filter((r) => r.status === "offered").map((r) => r.useId))
+    : null;
+  const retained = pending.filter((p) => continuing?.has(p.useId));
+  if (decision.kind === "offered" && paceResult.guides.some((g) => g.mode === "paced")) {
+    retained.push({
+      useId: decision.reservation.useId,
+      rates: paceResult.guides.map((g) => g.pointsPerHour),
+    });
+  }
   const previous = prior.state.report;
   const changed =
     paceResult.changes.length +
@@ -585,6 +664,14 @@ export async function compareCoordination(
       schedule: next.state,
       fingerprint,
       comparison: paceResult.snapshot,
+      ...(retained.length
+        ? {
+            offerPace: {
+              basis: basis ?? paceBasis(evidence, paceResult.guides),
+              pending: retained,
+            },
+          }
+        : {}),
       report,
     },
   });
