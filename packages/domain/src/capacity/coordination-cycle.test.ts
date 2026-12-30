@@ -994,3 +994,290 @@ test("the decision remains bound to the appointment during a receipt read and on
   expect((await compareCoordination({ journal, interchat: null }, request)).kind).toBe("conflict");
   expect(readAdmission(journal)?.revision).toBe(1);
 });
+
+/** Advance only the comparison clock. No fresh reading, new deadline or
+ * replacement decision is supplied by an acknowledgment. */
+function rollingOffer(cap: number | null = null): CoordinationInput {
+  const base = sample();
+  const resource = one(base.queue.input.resources);
+  const w = one(resource.windows);
+  const until = start + 6 * HOUR_MS;
+  return {
+    ...base,
+    pace: {
+      ...base.pace,
+      notice: {
+        kind: "day",
+        date: "2026-12-30",
+        revision: "day",
+        observedAt: start,
+        expiresAt: start + minute,
+      },
+      directions: [
+        {
+          ...provider,
+          mode: "pace",
+          revision: 1,
+          recordedAt: start,
+          validUntil: resetAt,
+          priority: ["merge"],
+          guideMs: HOUR_MS,
+          tolerancePoints: 1,
+          reservePoints: 0,
+          stopLinePercent: 100,
+          estimate: { at: until, resetAt, noticeRevision: "day" },
+        },
+      ],
+    },
+    queue: {
+      ...base.queue,
+      input: {
+        ...base.queue.input,
+        resources: [
+          { ...resource, windows: [{ ...w, pace: { ...w.pace, targetPointsPerHour: cap } }] },
+        ],
+      },
+    },
+  };
+}
+
+function later(input: CoordinationInput, operationId: string, at: number): CoordinationInput {
+  return {
+    ...input,
+    operationId,
+    pace: { ...input.pace, now: at },
+    queue: { ...input.queue, input: { ...input.queue.input, assessedAt: at } },
+  };
+}
+
+async function offerThenReopen(db: Database, input: CoordinationInput) {
+  const journal = open(db);
+  expect(await compareCoordination({ journal, interchat: null }, input)).toMatchObject({
+    kind: "recorded",
+    report: { proposals: 1 },
+  });
+  const use = one(readAdmission(journal)?.state.schedule.uses ?? []);
+  const event = {
+    ...use.requirement,
+    issuer: use.issuer,
+    resourceId: use.proposal.resourceId,
+    useId: use.useId,
+    at: start + 4,
+  };
+  const submit = (next: CoordinationInput) =>
+    compareCoordination({ journal: open(db), interchat: null }, next);
+  const acceptance = {
+    ...later(input, "accepted", event.at),
+    events: [
+      { ...event, kind: "accept" as const },
+      { ...event, kind: "started" as const },
+    ],
+  };
+  return { use, submit, event, acceptance };
+}
+
+test.each([null, 11.5])(
+  "an unchanged offer survives elapsed time, restart and replay (cap %s)",
+  async (cap) => {
+    using db = new Database(":memory:");
+    const input = rollingOffer(cap);
+    const { use, submit, acceptance, event } = await offerThenReopen(db, input);
+    expect(one(use.proposal.windows).paceTargetPointsPerHour).toBe(11.5);
+    expect(await submit(later(input, "passive", start + 2))).toMatchObject({
+      kind: "recorded",
+      report: { proposals: 0 },
+    });
+    const calculated = (69 * HOUR_MS) / (6 * HOUR_MS - 4);
+    const guide = { windowIndex: 0, asOf: start + 4, pointsPerHour: calculated, mode: "paced" };
+    const decision = await submit(acceptance);
+    expect(decision).toMatchObject({
+      kind: "recorded",
+      report: { refusedEvents: 0, proposals: 0, paceGuides: [guide], paceChanges: [] },
+    });
+    const snapshot = readAdmission(open(db))?.state;
+    expect(snapshot?.comparison?.anchors[0]?.pointsPerHour).toBe(11.5);
+    expect(snapshot?.report?.paceGuides).toMatchObject([guide]);
+    expect(await submit(acceptance)).toMatchObject({
+      kind: "replayed",
+      report: { paceGuides: [guide] },
+    });
+    expect(
+      await submit({
+        ...later(input, "return", start + 5),
+        events: [{ ...event, kind: "returned", at: start + 5, confirmedExit: true }],
+      })
+    ).toMatchObject({ kind: "recorded", report: { returns: 1 } });
+    const final = one(readAdmission(open(db))?.state.schedule.uses ?? []);
+    expect(final.proposal).toEqual(use.proposal);
+    expect(final.expiresAt).toBe(use.expiresAt);
+    expect(final.history.map((e) => e.kind)).toEqual(["accept", "started", "returned"]);
+  }
+);
+
+test.each([
+  "cost",
+  "funding",
+  "eligibility",
+  "holder",
+  "revision",
+  "meter",
+  "pause",
+  "limit",
+  "deadline",
+  "change-back",
+] as const)("elapsed time cannot reprice a changed or expired offer (%s)", async (change) => {
+  using db = new Database(":memory:");
+  const input = rollingOffer();
+  const { use, submit, acceptance } = await offerThenReopen(db, input);
+  const { pace, queue } = acceptance;
+  const resource = one(queue.input.resources);
+  const job = one(queue.input.jobs);
+  const requirement = one(queue.requirements);
+  const direction = one(pace.directions);
+  const check = one(pace.checks);
+  if (!check.reading) throw new Error("Missing fixture reading");
+  const altered = { ...pace, directions: [{ ...direction, revision: 2 }] };
+  let testCase: CoordinationInput = acceptance;
+  switch (change) {
+    case "cost":
+      testCase = { ...acceptance, queue: { ...queue, evidenceId: "new-cost" } };
+      break;
+    case "funding":
+      testCase = {
+        ...acceptance,
+        queue: {
+          ...queue,
+          input: { ...queue.input, resources: [{ ...resource, funding: "paid" as const }] },
+        },
+      };
+      break;
+    case "eligibility":
+      testCase = {
+        ...acceptance,
+        queue: { ...queue, input: { ...queue.input, jobs: [{ ...job, ready: false }] } },
+      };
+      break;
+    case "holder":
+      testCase = {
+        ...acceptance,
+        queue: { ...queue, requirements: [{ ...requirement, tenure: "t2" }] },
+      };
+      break;
+    case "revision":
+      testCase = { ...acceptance, pace: altered };
+      break;
+    case "meter":
+      testCase = {
+        ...acceptance,
+        pace: {
+          ...pace,
+          checks: [{ ...check, reading: { ...check.reading, receivedAt: start + 1 } }],
+        },
+      };
+      break;
+    case "pause":
+      testCase = { ...acceptance, queue: { ...queue, pace: "paused" as const } };
+      break;
+    case "limit":
+      testCase = {
+        ...acceptance,
+        queue: {
+          ...queue,
+          input: {
+            ...queue.input,
+            resources: [
+              {
+                ...resource,
+                windows: resource.windows.map((w) => ({
+                  ...w,
+                  pace: { ...w.pace, targetPointsPerHour: 10 },
+                })),
+              },
+            ],
+          },
+        },
+      };
+      break;
+    case "deadline":
+      testCase = later(acceptance, "deadline", use.expiresAt);
+      break;
+    case "change-back":
+      await submit({
+        ...later(input, "interim", start + 2),
+        queue: { ...later(input, "interim", start + 2).queue, evidenceId: "other" },
+      });
+      break;
+  }
+  // Expiry retires the original offer. The remaining eligible work can
+  // receive a distinct fresh proposal on the ordinary weekly horizon.
+  const expired = change === "deadline";
+  expect(await submit(testCase)).toMatchObject({
+    kind: "recorded",
+    report: { refusedEvents: 2, proposals: expired ? 1 : 0 },
+  });
+  const uses = readAdmission(open(db))?.state.schedule.uses ?? [];
+  if (expired) {
+    expect(uses.map((r) => r.status)).toEqual(["expired", "offered"]);
+    expect(uses[1]?.useId).not.toBe(use.useId);
+    expect(uses[1]?.proposal.windows[0]?.paceTargetPointsPerHour).toBeCloseTo(
+      69 / (157.5 - 1 / 60)
+    );
+  } else expect(uses).toHaveLength(1);
+  expect(uses.flatMap((r) => r.history).some((e) => e.kind === "started")).toBe(false);
+});
+
+test("a legacy offer without its comparison evidence cannot inherit clock continuity", async () => {
+  using db = new Database(":memory:");
+  const input = rollingOffer();
+  const { acceptance } = await offerThenReopen(db, input);
+  const journal = open(db);
+  const legacy = {
+    ...journal,
+    current() {
+      const snapshot = journal.current();
+      if (!snapshot) throw new Error("Missing snapshot");
+      const state = { ...snapshot.state };
+      delete state.offerPace;
+      return { ...snapshot, state };
+    },
+  };
+  expect(await compareCoordination({ journal: legacy, interchat: null }, acceptance)).toMatchObject(
+    {
+      kind: "recorded",
+      report: { refusedEvents: 2, proposals: 0 },
+    }
+  );
+  expect(one(readAdmission(open(db))?.state.schedule.uses ?? []).status).toBe("offered");
+});
+
+test("a fresh proposal on the next job uses its own new rate after the prior return", async () => {
+  using db = new Database(":memory:");
+  const input = rollingOffer();
+  const { submit, acceptance, event } = await offerThenReopen(db, input);
+  expect(await submit(acceptance)).toMatchObject({
+    kind: "recorded",
+    report: { refusedEvents: 0 },
+  });
+  expect(readAdmission(open(db))?.state.offerPace).toBeUndefined();
+  const next = later(input, "another-job", start + 5000);
+  const nextJob = { ...one(next.queue.input.jobs), jobId: "next" };
+  const nextOwner = { ...one(next.queue.requirements), jobId: "next" };
+  const queue = {
+    ...next.queue,
+    input: { ...next.queue.input, jobs: [nextJob] },
+    requirements: [nextOwner],
+  };
+  const outcome = await submit({
+    ...next,
+    queue,
+    events: [{ ...event, kind: "returned", at: next.pace.now, confirmedExit: true }],
+  });
+  expect(outcome).toMatchObject({ kind: "recorded", report: { returns: 1, proposals: 1 } });
+  const snapshot = readAdmission(open(db))?.state;
+  const nextUse = one(snapshot?.schedule.uses.filter((u) => u.status === "offered") ?? []);
+  expect(nextUse.requirement.jobId).toBe("next");
+  expect(one(nextUse.proposal.windows).paceTargetPointsPerHour).toBe(
+    (69 * HOUR_MS) / (6 * HOUR_MS - 5000)
+  );
+  expect(snapshot?.offerPace?.pending.map((c) => c.useId)).toEqual([nextUse.useId]);
+});
