@@ -3,6 +3,8 @@
  * This composition has no issuer, sender, client or admission authority. */
 import type { Database } from "bun:sqlite";
 import { checksForClaude, checksForCodex, checksForSubscription } from "./service-pace-sources";
+import { uncoveredProviders } from "./service-pace-watch";
+import { WEEK_MINUTES, SHARED_SCOPE } from "./reset-use";
 import { paceJournal } from "./service-pace-journal";
 import type { PaceInput } from "./service-pace-cycle";
 import type { PaceCheck, PaceSnapshot } from "./service-pace";
@@ -43,6 +45,7 @@ export function checkStoredPace(db: Database, tick: PaceTick) {
   const { now, claude, codex, notice, duties, directions } = tick;
   const journal = paceJournal(db, {
     now: () => now,
+    observationId: () => crypto.randomUUID(),
     currentIssuer: () => null,
     requestId() {
       throw new Error("A comparison cannot allocate an instruction");
@@ -55,7 +58,14 @@ export function checkStoredPace(db: Database, tick: PaceTick) {
       claude.readings === "not-due"
         ? fromLastRead(prior?.comparison.readings, claude.owner)
         : claude.readings;
-    checks.push(...checksForClaude({ ...claude, readings, now }));
+    const previous = prior?.comparison.readings.entries.find(
+      ({ row }) =>
+        row.program === "claude" &&
+        row.subject === claude.owner &&
+        row.allowance.scope === SHARED_SCOPE &&
+        row.allowance.durationMinutes === WEEK_MINUTES
+    )?.row;
+    checks.push(...checksForClaude({ ...claude, previous, readings, now }));
   }
   if (codex) checks.push(...checksForCodex({ ...codex, now }));
   for (const program of ["antigravity", "grok"] as const) {
@@ -69,9 +79,9 @@ export function checkStoredPace(db: Database, tick: PaceTick) {
   );
   if (result.state === "unavailable" || result.state === "conflict")
     return { ...result, uncovered: [...expected] };
-  const uncovered = expected.filter((program) => {
-    const rows = result.view.guides.filter((g) => g.window.program === program);
-    return !rows.length || rows.some((g) => g.window.coverage !== "current");
-  });
+  const uncovered = uncoveredProviders(
+    result.view.guides.map((g) => g.window),
+    now
+  );
   return { ...result, uncovered };
 }

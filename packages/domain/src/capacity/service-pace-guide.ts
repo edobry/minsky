@@ -38,6 +38,8 @@ export type ResetBasis = {
 interface Input {
   /** All applicable directions were checked by the comparison. Never an admission. */
   readonly discretionary?: boolean;
+  /** Expiry removes the old policy’s privileges. Only a newer direction can resume. */
+  readonly pausedPreviously?: boolean;
   readonly now: number;
   readonly window: WindowState;
   readonly direction: PaceDirection | null;
@@ -177,7 +179,7 @@ export function paceGuide(input: Input) {
   const rate = (end: number | null) =>
     remaining !== null && end !== null && end > now ? (remaining * HOUR_MS) / (end - now) : null;
   const mode =
-    policy?.mode === "pause"
+    policy?.mode === "pause" || (!policy && input.pausedPreviously)
       ? "paused"
       : window.holds.length
         ? "held"

@@ -6,7 +6,7 @@ import { PACE_MAX_READING_AGE_MS } from "./pace-measure";
 import { planInForce, type StoredPacePlan } from "./pace-plan";
 import type { RecentReading } from "./recent-history";
 import { CODEX_FRESH_MS } from "./reset-meters";
-import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES } from "./reset-use";
+import { FABLE_SCOPE, SAME_RENEWAL_MS, SHARED_SCOPE, WEEK_MINUTES } from "./reset-use";
 import type { PaceCheck } from "./service-pace";
 
 interface Source {
@@ -16,42 +16,82 @@ interface Source {
 }
 
 interface CodexInput extends Source {
+  readonly controlsExpireAt?: number;
   readonly page: CodexPage | null;
 }
 
-export function checksForCodex({ now, owner, page, holds = [] }: CodexInput): PaceCheck[] {
+export function checksForCodex({
+  now,
+  owner,
+  page,
+  controlsExpireAt,
+  holds = [],
+}: CodexInput): PaceCheck[] {
   if (!owner || !page) return [];
   const { current, changes } = codexObservationView(page, owner, now);
   if (!current || !current.plan) return [];
   const { checkedAt, observedAt } = current;
-  const expiresAt = observedAt + CODEX_FRESH_MS;
-  const first = page.records.at(-2);
-  const last = page.records.at(-3) ?? page.prior;
+  const expiresAt = Math.min(observedAt + CODEX_FRESH_MS, controlsExpireAt ?? Infinity);
+  const { records, prior } = page;
+  const first = records.at(-2);
   function replacement(durationMinutes: number, resetAt: number) {
     if (
       !current ||
       first?.kind !== "observed" ||
-      last?.kind !== "observed" ||
-      last.binding !== owner ||
       first.binding !== owner ||
       first.plan !== current.plan ||
-      last.plan !== current.plan ||
       first.observedAt >= observedAt ||
       !first.windows.some((w) => w.durationMinutes === durationMinutes && w.resetAt === resetAt)
     )
       return;
-    const change = changes.find(
-      (c) => !c.planChanged && c.from === last.observedAt && c.to === first.observedAt
-    );
-    const period = change?.periods.find(
-      (p) =>
-        p.durationMinutes === durationMinutes &&
-        p.resetAt === resetAt &&
-        p.previousResetAt > first.observedAt &&
-        p.resetAt > p.previousResetAt
-    );
-    if (!change || !period) return;
-    return { ...period, subject: owner, from: change.from, to: change.to, confirmedAt: observedAt };
+    // An unused window can advance with the clock before its end settles.
+    // Cross only contiguous, unused observations of this same rolling limit.
+    // The first two equal ends still have to match the exact prior baseline.
+    let candidate = first;
+    let candidateEnd = resetAt;
+    for (let i = records.length - 3; i >= -1; i--) {
+      const last = i < 0 ? prior : records[i];
+      if (last?.kind !== "observed" || last.binding !== owner || last.plan !== current.plan) return;
+      const window = last.windows.find((w) => w.durationMinutes === durationMinutes);
+      if (!window || window.resetAt > candidateEnd) return;
+      // The comparison can miss the first matching pair. Walk back through
+      // that settled period only, retaining the newest balance for the read.
+      if (window.resetAt === candidateEnd) {
+        if (candidateEnd !== resetAt) return;
+        candidate = last;
+        continue;
+      }
+      if (candidateEnd - window.resetAt <= SAME_RENEWAL_MS) {
+        if (
+          window.usedPercent !== 0 ||
+          candidate.observedAt - last.observedAt >= CODEX_FRESH_MS ||
+          last.observedAt + durationMinutes * 60_000 - window.resetAt > SAME_RENEWAL_MS
+        )
+          return;
+        candidate = last;
+        candidateEnd = window.resetAt;
+        continue;
+      }
+      const change = changes.find(
+        (c) => !c.planChanged && c.from === last.observedAt && c.to === candidate.observedAt
+      );
+      const period = change?.periods.find(
+        (p) =>
+          p.durationMinutes === durationMinutes &&
+          p.resetAt === candidateEnd &&
+          p.previousResetAt === window.resetAt &&
+          p.previousResetAt > first.observedAt
+      );
+      if (!change || !period) return;
+      return {
+        ...period,
+        resetAt,
+        subject: owner,
+        from: change.from,
+        to: first.observedAt,
+        confirmedAt: observedAt,
+      };
+    }
   }
   return current.windows.map(({ durationMinutes, usedPercent, resetAt }) => ({
     program: "codex",
@@ -65,6 +105,10 @@ export function checksForCodex({ now, owner, page, holds = [] }: CodexInput): Pa
 }
 
 interface ClaudeInput extends Source {
+  /** Only a previously verified plan binding for the same private subscription. */
+  readonly previous?: Pick<PaceCheck, "subject" | "plan" | "allowance"> & {
+    readonly resetAt: number | null;
+  };
   readonly readings: readonly RecentReading[] | null;
   readonly plans: readonly StoredPacePlan[] | null;
 }
@@ -76,6 +120,7 @@ export function checksForClaude({
   owner,
   readings,
   plans,
+  previous,
   holds = [],
 }: ClaudeInput): PaceCheck[] {
   if (!owner || !readings) return [];
@@ -99,11 +144,11 @@ export function checksForClaude({
       group.push(row);
   }
   const applied = plans && planInForce(plans, now);
-  const plan = applied?.state === "active" ? applied.stored.plan : null;
+  const stored = applied?.state === "active" ? applied.stored : null;
   const shared = [...latest.values()]
     .flat()
     .filter((r) => r.scope === SHARED_SCOPE && r.durationMinutes === WEEK_MINUTES);
-  const limit = plan ? Math.min(100 - (plan.reservePoints ?? 0), plan.stopLinePercent ?? 100) : 100;
+
   const anchor = shared.length === 1 ? shared[0] : null;
   const sharedVerified =
     anchor &&
@@ -114,13 +159,54 @@ export function checksForClaude({
     now - anchor.observedAt <= PACE_MAX_READING_AGE_MS &&
     anchor.resetAt !== null &&
     anchor.resetAt > now;
+  // A rolling "latest plan" is not evidence that its reserve belongs to a new week.
+  // Preserve the bound week when the collector is between reads, including on restart.
+  const original =
+    stored &&
+    readings.filter(
+      (r) =>
+        r.scope === SHARED_SCOPE &&
+        r.durationMinutes === WEEK_MINUTES &&
+        r.limitId === anchor?.limitId &&
+        r.observedAt <= stored.plan.chosenAt &&
+        r.receivedAt <= stored.recordedAt &&
+        r.observedAt <= r.receivedAt &&
+        stored.plan.chosenAt - r.observedAt <= PACE_MAX_READING_AGE_MS &&
+        r.resetAt !== null &&
+        r.resetAt > stored.plan.chosenAt &&
+        r.usedPercent !== null &&
+        r.usedPercent >= 0 &&
+        r.usedPercent <= 100
+    );
+  const tied =
+    stored &&
+    sharedVerified &&
+    anchor &&
+    anchor.resetAt !== null &&
+    stored.plan.chosenAt <= stored.recordedAt &&
+    stored.recordedAt <= now &&
+    ((previous?.subject === owner &&
+      previous.allowance.limitId === anchor.limitId &&
+      previous.allowance.scope === SHARED_SCOPE &&
+      previous.allowance.durationMinutes === WEEK_MINUTES &&
+      previous.plan?.revision === stored.seq &&
+      previous.resetAt === anchor.resetAt &&
+      previous.plan.recordedAt === stored.recordedAt &&
+      previous.plan.validUntil !== null &&
+      previous.plan.validUntil <= anchor.resetAt) ||
+      (original?.length && original.every((r) => r.resetAt === anchor.resetAt)) ||
+      (stored.plan.validUntil === anchor.resetAt &&
+        stored.plan.chosenAt >= anchor.resetAt - WEEK_MINUTES * 60000));
+  const plan = tied && stored ? stored.plan : null;
+  const limit = plan ? Math.min(100 - (plan.reservePoints ?? 0), plan.stopLinePercent ?? 100) : 100;
   const reserved =
     limit < 100 && (limit === 0 || shared.some((row) => (row.usedPercent ?? 0) >= limit));
   const restrictions = [
     ...new Set([
       ...holds,
       ...(reserved ? ["reserved"] : []),
-      ...(limit < 100 && !reserved && !sharedVerified ? ["shared-unverified"] : []),
+      ...(stored && !sharedVerified ? ["shared-unverified"] : []),
+      ...(stored && !tied ? ["plan-period-unverified"] : []),
       ...(plans === null ? ["plan-unavailable"] : []),
     ]),
   ];
@@ -131,13 +217,13 @@ export function checksForClaude({
       program: "claude",
       subject: owner,
       holds: restrictions,
-      ...(plan && applied
+      ...(plan && stored && anchor?.resetAt
         ? {
             plan: {
-              revision: applied.stored.seq,
-              recordedAt: applied.stored.recordedAt,
+              revision: stored.seq,
+              recordedAt: stored.recordedAt,
               priority: plan.priority,
-              validUntil: plan.validUntil,
+              validUntil: Math.min(plan.validUntil ?? Infinity, anchor.resetAt),
               limitPercent:
                 scope === SHARED_SCOPE && durationMinutes === WEEK_MINUTES ? limit : 100,
             },

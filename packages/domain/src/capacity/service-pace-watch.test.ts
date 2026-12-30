@@ -38,7 +38,8 @@ test("a separate clock sees an evaluator vanish even when the last sample stayed
 
 test("a sender response or old recipient never proves receipt and no missing duty disappears", () => {
   const dispatch: PaceDuty = { ...evaluator, kind: "delivery" };
-  const signed = { kind: "current-insertion", at: due } as const;
+  // A receipt at the instant we first observed the gap cannot prove later recovery.
+  const signed = { kind: "current-insertion", at: due + 1 } as const;
   const sample: PaceDuty = {
     ...evaluator,
     kind: "collection",
@@ -59,7 +60,7 @@ test("a sender response or old recipient never proves receipt and no missing dut
   expect(repeated.changes).toEqual([]);
   const missing = inspectPaceDuties(due, [], repeated.items);
   expect(missing.items.some((w) => w.kind === "delivery" && w.status === "overdue")).toBe(true);
-  const delivered = inspectPaceDuties(due, [{ ...dispatch, proof: signed }], missing.items);
+  const delivered = inspectPaceDuties(due + 1, [{ ...dispatch, proof: signed }], missing.items);
   expect(delivered.changes).toEqual([{ index: 0, reason: "delivery-recovered" }]);
   expect(delivered.items[0]).not.toHaveProperty("authorized");
 });
@@ -78,4 +79,26 @@ test("an invalid clock, self report, disabled source and future proof stay uncov
   const unknown = inspectPaceDuties(due, [{ ...evaluator, dueAt: null, proof: ok }]);
   expect(unknown.items[0]?.status).toBe("unverified");
   expect(inspectPaceDuties(NaN, [{ ...evaluator, proof: ok }]).items[0]?.status).toBe("unverified");
+});
+
+test("a delayed success at or before the first missed observation cannot prove recovery", () => {
+  const missedAt = due + 500;
+  const lost = inspectPaceDuties(missedAt, [evaluator]);
+  let state = JSON.parse(JSON.stringify(lost.items));
+  for (const at of [start + 10, due, missedAt]) {
+    const still = inspectPaceDuties(
+      missedAt + 1000,
+      [{ ...evaluator, proof: { ...ok, at } }],
+      state
+    );
+    expect(still.changes).toEqual([]);
+    expect(still.items[0]?.gapOpen).toBe(true);
+    state = JSON.parse(JSON.stringify(still.items));
+  }
+  const next = inspectPaceDuties(
+    missedAt + 1000,
+    [{ ...evaluator, proof: { ...ok, at: missedAt + 1 } }],
+    state
+  );
+  expect(next.changes).toEqual([{ index: 0, reason: "evaluator-recovered" }]);
 });

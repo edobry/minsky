@@ -24,6 +24,8 @@ export interface PaceIssuer extends Pick<PaceDirection, "program" | "subject" | 
 interface Host {
   now(): number;
   requestId(): string;
+  /** A passive observation is never an instruction, even when it is material. */
+  observationId?(): string;
   currentIssuer(): PaceIssuer | null;
 }
 
@@ -42,7 +44,9 @@ interface Instruction {
   readonly reason: PaceEvent["reason"];
 }
 
+type Manual = ReturnType<typeof comparePace>["manual"][number];
 interface State {
+  readonly manual?: readonly Manual[];
   readonly revision: number;
   readonly recordedAt: number;
   readonly comparison: Comparison;
@@ -53,6 +57,7 @@ interface State {
 export const PACE_CHECKPOINT_SCHEMA =
   "CREATE TABLE IF NOT EXISTS kept (name TEXT PRIMARY KEY,value TEXT NOT NULL) STRICT";
 const CHECKPOINT = "service-pace";
+const OBSERVED = "service-pace:observed:";
 const CHANGE = "service-pace:change:";
 const id = z.uuidv4().refine((v) => v.toLowerCase() === v);
 type Row = { value: string };
@@ -71,8 +76,25 @@ const noticeHeader = z.object({
     "recovered",
   ]),
 });
+const observedHeader = noticeHeader.extend({
+  reason: z.enum([
+    ...noticeHeader.shape.reason.options,
+    "collection-missed",
+    "collection-recovered",
+    "evaluator-missed",
+    "evaluator-recovered",
+    "delivery-missed",
+    "delivery-recovered",
+    "plan-review",
+  ] as const),
+});
 function notice(row: Row | null, key: string) {
   if (!row) throw new Error("Unreadable pace obligation");
+  if (key.startsWith(OBSERVED)) {
+    const { reference, reason } = observedHeader.parse(JSON.parse(row.value));
+    if (OBSERVED + reference !== key) throw new Error("Unreadable pace comparison");
+    return { sourceRef: `conductor:${reference}`, reason, kind: "comparison" as const };
+  }
   const parsed = noticeHeader.safeParse(JSON.parse(row.value));
   if (!parsed.success || CHANGE + parsed.data.reference !== key)
     throw new Error("Unreadable pace obligation");
@@ -145,6 +167,9 @@ const tracked = z.object({
     .nullable(),
 });
 const checkpoint = z.object({
+  manual: z
+    .array(z.enum(["evaluator", "direction", "delivery", "collection", "announcement"]))
+    .optional(),
   revision: z.int().positive(),
   recordedAt: z.int().positive(),
   comparison: z.object({
@@ -241,7 +266,7 @@ export function paceJournal(db: Database, host: Host) {
       .query<
         Row & { name: string },
         []
-      >("SELECT name,value FROM kept WHERE name GLOB 'service-pace:change:*' ORDER BY rowid")
+      >("SELECT name,value FROM kept WHERE name GLOB 'service-pace:change:*' OR name GLOB 'service-pace:observed:*' ORDER BY rowid")
       .all();
     return rows.map((row) => notice(row, row.name));
   }
@@ -355,6 +380,7 @@ export function paceJournal(db: Database, host: Host) {
       if (
         !instruction &&
         isDeepStrictEqual(old?.comparison, view.snapshot) &&
+        isDeepStrictEqual(old?.manual, view.manual) &&
         isDeepStrictEqual(old?.notice, input.notice)
       )
         return { state: "unchanged", view } as const;
@@ -362,6 +388,7 @@ export function paceJournal(db: Database, host: Host) {
         revision,
         recordedAt: input.now,
         comparison: view.snapshot,
+        manual: view.manual,
         notice: input.notice,
         effective,
       };
@@ -373,6 +400,25 @@ export function paceJournal(db: Database, host: Host) {
       )
         return { state: "unavailable" } as const;
       save.run(CHECKPOINT, data);
+      // A comparison can be read by the same obligation consumer. It cannot become an
+      // effective order, and its private details never enter the returned notice.
+      if (!issuer && host.observationId) {
+        const insert = db.query("INSERT INTO kept(name,value) VALUES(?,?)");
+        const changes = [
+          ...view.changes,
+          ...view.openedReviews.map((_, reviewIndex) => ({
+            reason: "plan-review" as const,
+            reviewIndex,
+          })),
+        ];
+        for (const change of changes) {
+          const reference = id.parse(host.observationId());
+          insert.run(
+            OBSERVED + reference,
+            JSON.stringify({ ...change, reference, revision, at: input.now })
+          );
+        }
+      }
       // The private change is also the pending obligation. It has no dispatch side effect.
       if (instruction) {
         db.query("INSERT INTO kept(name,value) VALUES(?,?)").run(

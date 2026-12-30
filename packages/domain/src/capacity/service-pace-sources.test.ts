@@ -56,6 +56,82 @@ test("the enrolled Codex source supplies only verified actual durations and a co
   expect(read(after + CODEX_FRESH_MS, [a, b, c])).toEqual([]);
 });
 
+// mt#6941: an unused replacement week can slide forward on each observation.
+// A later, stable pair must still match the exhausted baseline after a restart.
+test("a moving Codex week becomes current once its new end is independently repeated", () => {
+  const minute = after - now;
+  const depleted = observation(before, previousResetAt, 100);
+  const oldAgain = observation(after, previousResetAt, 100);
+  const settled = nextResetAt + 4 * minute - 20_000;
+  const records = [
+    depleted,
+    observation(now, nextResetAt, 0),
+    oldAgain,
+    observation(now + 2 * minute, nextResetAt + 2 * minute, 0),
+    observation(now + 3 * minute, nextResetAt + 3 * minute, 0),
+    observation(now + 4 * minute, settled, 0),
+    observation(now + 5 * minute, settled, 0),
+    observation(now + 6 * minute, settled, 1),
+  ];
+  function checks(index: number) {
+    const at = records[index]?.observedAt;
+    if (!at) throw new Error("Expected a fixture observation");
+    const page = parseCodexPage({
+      index: 0,
+      prior: null,
+      references: [],
+      records: records.slice(0, index + 1),
+    });
+    return { now: at, checks: checksForCodex({ now: at, owner, page, holds: ["maintenance"] }) };
+  }
+  let state = evaluatePace(checks(0));
+  for (const i of [1, 2, 3, 4, 5]) {
+    state = evaluatePace({ ...checks(i), prior: state.snapshot });
+    expect(state.windows[0]?.usedPercent).not.toBe(0);
+    expect(state.changes.some((change) => change.reason === "renewed")).toBe(false);
+  }
+  const prior = structuredClone(state.snapshot);
+  const final = evaluatePace({ ...checks(6), prior });
+  expect(final.windows[0]).toMatchObject({
+    coverage: "current",
+    resetAt: settled,
+    usedPercent: 0,
+    holds: ["maintenance"],
+  });
+  expect(final.changes).toEqual([{ reason: "renewed", windowIndex: 0 }]);
+  expect(evaluatePace({ ...checks(6), prior: final.snapshot }).changes).toEqual([]);
+  // A restart might miss the first comparison on the settled pair.
+  const delayed = evaluatePace({ ...checks(7), prior });
+  expect(delayed.windows[0]?.usedPercent).toBe(1);
+  expect(delayed.changes).toEqual(final.changes);
+});
+
+test("a gap, used reading or different owner cannot bridge a sliding Codex reset", () => {
+  const minute = after - now;
+  const start = observation(before, previousResetAt, 100);
+  const rolling = observation(now, nextResetAt, 0);
+  const until = nextResetAt + minute;
+  const pair = [observation(after, until, 0), observation(after + minute, until, 0)];
+  for (const changed of [
+    { ...rolling, binding: "b".repeat(64) },
+    { ...rolling, plan: "pro" },
+    // A page requires a weekly window. An unknown plan is a valid observation with a gap.
+    { ...rolling, plan: null },
+    { kind: "unavailable", checkedAt: now, binding: owner, reason: "client" },
+    observation(now, nextResetAt, 25),
+  ]) {
+    const page = parseCodexPage({
+      index: 0,
+      prior: null,
+      references: [],
+      records: [start, changed, ...pair],
+    });
+    const [check] = checksForCodex({ now: after + minute, owner, page });
+    expect(check?.reading?.resetAt).toBe(until);
+    expect(check?.replacement?.from).not.toBe(before);
+  }
+});
+
 test("stored Claude evidence uses its own freshness rule and respects a shared reservation", () => {
   const weekly = {
     observedAt: now,
@@ -78,7 +154,12 @@ test("stored Claude evidence uses its own freshness rule and respects a shared r
   const rows = checksForClaude({
     now,
     owner,
-    readings: [weekly, { ...weekly, scope: FABLE_SCOPE, usedPercent: 5 }],
+    // The plan was chosen from a verified shared week, before the newer sample.
+    readings: [
+      { ...weekly, observedAt: before, receivedAt: before },
+      weekly,
+      { ...weekly, scope: FABLE_SCOPE, usedPercent: 5 },
+    ],
     plans: [{ seq: 1, recordedAt: before, plan }],
   });
   expect(rows.map((r) => r.allowance.scope).sort()).toEqual([SHARED_SCOPE, FABLE_SCOPE].sort());
@@ -215,7 +296,11 @@ test("a partial Claude reservation limits only the shared weekly budget and cann
     now,
     owner,
     plans: [{ seq: 2, recordedAt: before, plan }],
-    readings: [weekly, { ...weekly, scope: FABLE_SCOPE }],
+    readings: [
+      { ...weekly, observedAt: before, receivedAt: before },
+      weekly,
+      { ...weekly, scope: FABLE_SCOPE },
+    ],
   });
   const [shared, fable] = evaluatePace({ now, checks }).windows;
   if (!shared || !fable) throw new Error("Expected both actual windows");
@@ -278,5 +363,35 @@ test("an unknown or stale shared balance cannot free the model-specific weekly r
       readings: [model, ...extra],
     });
     expect(checks[0]?.holds).toContain("shared-unverified");
+  }
+});
+
+test("a Claude reserve stays with its verified week and an unscoped plan needs review", () => {
+  const base = {
+    observedAt: before,
+    receivedAt: before,
+    usedPercent: 22,
+    limitId: "claude",
+    scope: SHARED_SCOPE,
+    durationMinutes: WEEK_MINUTES,
+    resetAt: previousResetAt,
+  };
+  const plan = pacePlanSchema.parse({
+    name: "prior",
+    why: "owner",
+    setBy: "owner",
+    strategy: "other",
+    chosenAt: before,
+    reservePoints: 5,
+  });
+  const plans = [{ seq: 5, recordedAt: before, plan }];
+  const rows = (readings: (typeof base)[]) => checksForClaude({ now, owner, readings, plans });
+  expect(rows([base])[0]?.plan?.limitPercent).toBe(95);
+  const fresh = { ...base, observedAt: now, receivedAt: now, resetAt: nextResetAt, usedPercent: 0 };
+  for (const list of [[base, fresh], [fresh]]) {
+    const next = rows(list)[0];
+    expect(next?.plan).toBeUndefined();
+    expect(next?.holds).toContain("plan-period-unverified");
+    expect(next?.reading?.usedPercent).toBe(0);
   }
 });

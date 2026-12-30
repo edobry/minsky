@@ -358,3 +358,22 @@ test("automatic use preserves actual stops, reserves and missing evidence", () =
   expect(lost.guides[0]?.mode).not.toBe("available");
   expect(lost.manual).toContain("direction");
 });
+
+test("an expired pause never restores a positive pace on an unchanged week", () => {
+  const pause = { ...direction, mode: "pause" as const, revision: 8, validUntil: now + 100 };
+  const stopped = comparePace({ ...input(now, 50), directions: [pause] });
+  const lost = comparePace({ ...input(now + 101, 50), directions: [] }, stopped.snapshot);
+  const reopened = comparePace(
+    { ...input(now + 102, 50), directions: [] },
+    JSON.parse(JSON.stringify(lost.snapshot))
+  );
+  for (const result of [lost, reopened]) {
+    expect(result.guides[0]).toMatchObject({ mode: "paused", pointsPerHour: 0 });
+    expect(result.manual).toContain("direction");
+    expect(result.changes.some((c) => c.reason === "resumed")).toBe(false);
+  }
+  const fresh = { ...direction, revision: 9, recordedAt: now + 103 };
+  const next = comparePace({ ...input(now + 103, 50), directions: [fresh] }, reopened.snapshot);
+  expect(next.guides[0]?.mode).toBe("paced");
+  expect(next.changes.filter((c) => c.reason === "resumed")).toHaveLength(1);
+});

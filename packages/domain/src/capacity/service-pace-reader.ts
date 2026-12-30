@@ -4,6 +4,7 @@ import type { Database } from "bun:sqlite";
 import { evaluatePace, type PaceCheck } from "./service-pace";
 import { readPaceCheckpoint } from "./service-pace-journal";
 import { paceGuide, sameWindow, usesWeeklyAnnouncement } from "./service-pace-guide";
+import { uncoveredProviders } from "./service-pace-watch";
 import { limitGuide } from "./service-pace-review";
 
 type Identity = { readonly program: PaceCheck["program"]; readonly subject: string };
@@ -56,6 +57,9 @@ export function readServicePace(db: Database, owner: () => Identity | null, now:
         now: at,
         window: latest,
         direction: anchor.policy,
+        pausedPreviously: checkpoint.comparison.lastDirections.some(
+          (d) => sameWindow(row, d) && d.mode === "pause"
+        ),
         discretionary: anchor.mode === "available",
         notice: checkpoint.notice,
       }),
@@ -91,11 +95,28 @@ export function readServicePace(db: Database, owner: () => Identity | null, now:
       },
     ];
   });
+  const manual = new Set(checkpoint.manual ?? []);
+  const { duties } = checkpoint.comparison;
+  for (const kind of ["collection", "evaluator", "delivery"] as const) {
+    const tracked = duties.filter((d) => d.kind === kind);
+    if (
+      (!tracked.length && kind !== "collection") ||
+      tracked.some((d) => d.status !== "covered" || d.gapOpen)
+    )
+      manual.add(kind);
+  }
+  if (windows.some((w) => w.announcement === "unavailable")) manual.add("announcement");
+  const uncovered = uncoveredProviders(
+    readings.entries.map(({ row }) => row),
+    at
+  );
+  if (uncovered.length) manual.add("collection");
   return windows.length
     ? {
         state: "comparison" as const,
         program: expected.program,
         recordedAt: checkpoint.recordedAt,
+        coverage: { manual: [...manual], uncovered },
         windows,
       }
     : null;

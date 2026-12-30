@@ -1,10 +1,11 @@
+import { grokPlan } from "./grok";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { parseCodexPage } from "./codex-observation";
 import { pacePlanSchema } from "./pace-plan";
 import { readServicePace } from "./service-pace-reader";
 import { checkStoredPace, type PaceTick } from "./service-pace-tick";
-import { readPaceCheckpoint } from "./service-pace-journal";
+import { paceJournal, readPaceCheckpoint } from "./service-pace-journal";
 import { WEEK_MINUTES, SHARED_SCOPE } from "./reset-use";
 
 const start = Date.UTC(2026, 11, 29, 7);
@@ -236,4 +237,128 @@ test("private advice keeps the work deadline separate and a quiet restart makes 
   expect(db.query("SELECT name FROM kept WHERE name LIKE 'service-pace:change:%'").all()).toEqual(
     []
   );
+});
+
+test("coverage withholds a subscription without entitlement, an unread plan and an incomplete sibling set", () => {
+  using db = new Database(":memory:");
+  const plan = grokPlan(
+    JSON.stringify({
+      status: "ok",
+      period: "weekly",
+      plan: "Pro",
+      usedPercent: 0,
+      resetsAt: new Date(end).toISOString(),
+      partialFailure: null,
+      payAsYouGo: { mode: "disabled" },
+    }),
+    start
+  );
+  const info = {
+    ...tick(start),
+    claude: { owner: claude, readings: [weekly], plans: null },
+    grok: {
+      plan,
+      owner: claude,
+      subject: claude,
+      observedAt: start,
+      receivedAt: start,
+      expectedBy: start + minute,
+      expiresAt: start + minute,
+      entitlement: null,
+    },
+  };
+  const got = checkStoredPace(db, info);
+  expect(got.uncovered).toEqual(["claude", "antigravity", "grok"]);
+  const short = { ...weekly, durationMinutes: 300, resetAt: start + 5 * 60 * minute };
+  const after = checkStoredPace(db, {
+    ...tick(start),
+    claude: { owner: "a".repeat(16), readings: [short], plans: [] },
+  });
+  expect(after.uncovered).toContain("claude");
+});
+
+test("a passive obligation reaches the existing reader once without an issuer or a send", () => {
+  using db = new Database(":memory:");
+  const journal = () =>
+    paceJournal(db, {
+      now: () => start + minute,
+      currentIssuer: () => null,
+      requestId() {
+        throw new Error("no action");
+      },
+    });
+  checkStoredPace(db, tick(start));
+  const before = journal().notices();
+  const missed = {
+    ...tick(start + minute),
+    duties: [
+      {
+        kind: "evaluator" as const,
+        key: "private",
+        after: start,
+        dueAt: start + minute,
+        proof: null,
+      },
+    ],
+  };
+  checkStoredPace(db, missed);
+  const notices = journal().notices();
+  expect(notices.slice(before.length)).toEqual([
+    {
+      sourceRef: expect.stringMatching(/^conductor:[a-f0-9-]{36}$/),
+      reason: "evaluator-missed",
+      kind: "comparison",
+    },
+  ]);
+  checkStoredPace(db, missed);
+  expect(journal().notices()).toEqual(notices);
+  expect(readPaceCheckpoint(db)?.effective).toEqual([]);
+  const report = readServicePace(
+    db,
+    () => ({ program: "codex", subject: codex }),
+    () => start + minute
+  );
+  expect(report?.coverage?.manual).toEqual(
+    expect.arrayContaining(["evaluator", "delivery", "announcement"])
+  );
+  expect(report?.coverage?.uncovered).toEqual(["antigravity", "grok"]);
+  expect(JSON.stringify(report)).not.toContain("private");
+  expect(JSON.stringify(notices)).not.toContain("private");
+});
+
+test("a reserve established for an earlier week never moves across a change in the shared meter", () => {
+  using db = new Database(":memory:");
+  const plan = pacePlanSchema.parse({
+    name: "owner limit",
+    why: "protected",
+    setBy: "operator",
+    strategy: "other",
+    chosenAt: start,
+    reservePoints: 5,
+  });
+  const plans = [{ plan, seq: 4, recordedAt: start }];
+  const record = (now: number, reading: typeof weekly) =>
+    checkStoredPace(db, { ...tick(now), claude: { owner: claude, plans, readings: [reading] } });
+  const original = record(start, weekly);
+  if (!original.view) throw new Error("missing period");
+  const continued = record(start + minute, {
+    ...weekly,
+    observedAt: start + minute,
+    receivedAt: start + minute,
+  });
+  if (!continued.view) throw new Error("missing checkpoint");
+  expect(
+    continued.view.guides.find((g) => g.window.program === "claude")?.window.plan?.limitPercent
+  ).toBe(95);
+  const other = {
+    ...weekly,
+    limitId: "other",
+    observedAt: start + 2 * minute,
+    receivedAt: start + 2 * minute,
+  };
+  const changed = record(start + 2 * minute, other);
+  if (!changed.view) throw new Error("missing new meter");
+  const row = changed.view.guides.find((g) => g.window.allowance.limitId === "other")?.window;
+  expect(row?.plan).toBeUndefined();
+  expect(row?.holds).toContain("plan-period-unverified");
 });

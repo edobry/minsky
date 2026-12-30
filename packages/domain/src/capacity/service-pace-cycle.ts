@@ -122,7 +122,7 @@ export function comparePace(input: PaceInput, prior?: Comparison) {
       !unresolved &&
       !plan &&
       !direction &&
-      (!previous || previous.validUntil <= now) &&
+      (!previous || (previous.mode !== "pause" && previous.validUntil <= now)) &&
       !input.directions.some(
         (d) =>
           d.program === window.program &&
@@ -131,13 +131,27 @@ export function comparePace(input: PaceInput, prior?: Comparison) {
           d.allowance.durationMinutes === window.allowance.durationMinutes
       );
     const next = limitGuide(
-      paceGuide({ window, now, notice, direction, discretionary }),
+      paceGuide({
+        window,
+        now,
+        notice,
+        direction,
+        discretionary,
+        pausedPreviously: previous?.mode === "pause",
+      }),
       plan,
       now
     );
     const latest = next.policy ?? previous;
     if (latest) lastDirections.push(latest);
-    if (!next.policy && !discretionary) manual.add("direction");
+    if (
+      (!next.policy && !discretionary) ||
+      window.holds.some(
+        (h) =>
+          h === "controls-unverified" || h === "plan-period-unverified" || h === "plan-unavailable"
+      )
+    )
+      manual.add("direction");
     if (window.coverage !== "current") manual.add("collection");
     if (!next.notice && usesWeeklyAnnouncement(window)) manual.add("announcement");
     const observation = readings.changes.find((c) => c.windowIndex === windowIndex);
