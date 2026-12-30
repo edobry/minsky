@@ -1,6 +1,7 @@
 /** Isolated comparison storage. Only the injecting host can attest the current
  * appointment. A historical read never conveys permission to issue work. */
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual as equal } from "node:util";
 import { z } from "zod";
 import { PACE_CHECKPOINT_SCHEMA } from "./service-pace-journal";
@@ -37,11 +38,70 @@ const saved = z.strictObject({
   owner: authority,
   operationId: name,
   revision: z.int().positive(),
-  state: z.unknown(),
+  encoded: z.unknown(),
 });
 const latest = "coordination:latest";
 const operation = (id: string) => `coordination:operation:${JSON.stringify(id)}`;
 type Row = { value: string };
+
+// A comparison contains append-only references as well as reservations whose
+// earlier entries may change. Share immutable pages across revisions. A write
+// to one item replaces its leaf and ancestors, never the unchanged prefix.
+const width = 8;
+const pageId = z.string().regex(/^[a-f0-9]{64}$/);
+const page = z.union([
+  z.strictObject({ items: z.array(z.unknown()).min(1).max(width) }),
+  z.strictObject({ children: z.array(pageId).min(1).max(width) }),
+]);
+const address = (value: string) => createHash("sha256").update(value).digest("hex");
+const pageKey = (hash: string) => `coordination:page:${hash}`;
+
+function mapFields(value: unknown, visit: (item: unknown) => unknown) {
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, visit(item)]));
+}
+
+function chunks<T>(items: T[], store: (group: T[]) => string) {
+  const result: string[] = [];
+  for (let i = 0; i < items.length; i += width) {
+    result.push(store(items.slice(i, i + width)));
+  }
+  return result;
+}
+
+function pack(state: unknown) {
+  const pages = new Map<string, string>();
+  function save(data: z.infer<typeof page>) {
+    const body = JSON.stringify(data);
+    const hash = address(body);
+    pages.set(hash, body);
+    return hash;
+  }
+  function encode(value: unknown): unknown {
+    if (!Array.isArray(value)) return mapFields(value, encode);
+    // In an encoded object every array is either empty or one root page id.
+    let roots = chunks(value.map(encode), (items) => save({ items }));
+    while (roots.length > 1) roots = chunks(roots, (children) => save({ children }));
+    return roots;
+  }
+  return { encoded: encode(state), pages };
+}
+
+function unpack(encoded: unknown, find: (hash: string) => string | undefined) {
+  function expand(hash: string): unknown[] {
+    const value = find(hash);
+    if (!value || address(value) !== hash) throw new Error("Invalid comparison page");
+    const node = page.parse(JSON.parse(value));
+    return "items" in node ? node.items.map(decode) : node.children.flatMap(expand);
+  }
+  function decode(value: unknown): unknown {
+    if (!Array.isArray(value)) return mapFields(value, decode);
+    if (!value.length) return [];
+    const [root] = z.tuple([pageId]).parse(value);
+    return expand(root);
+  }
+  return decode(encoded);
+}
 
 export function coordinationJournal<S>(db: Database, host: Host<S>): AdmissionJournal<S> {
   const expected = authority.parse(host.expected);
@@ -58,8 +118,9 @@ export function coordinationJournal<S>(db: Database, host: Host<S>): AdmissionJo
     if (!row) return null;
     const item = saved.parse(JSON.parse(row.value));
     if (item.operationId !== id) throw new Error("Mismatched comparison operation");
-    const state = host.decode(item.state);
-    if (state == null || !equal(item.state, state)) throw new Error("Invalid comparison state");
+    const decoded = unpack(item.encoded, (hash) => find.get(pageKey(hash))?.value);
+    const state = host.decode(decoded);
+    if (state == null || !equal(decoded, state)) throw new Error("Invalid comparison state");
     const record: JournalRecord<S> = {
       revision: item.revision,
       command: {
@@ -105,8 +166,17 @@ export function coordinationJournal<S>(db: Database, host: Host<S>): AdmissionJo
     }
     if (current()?.revision !== expectedRevision) return conflict;
     const revision = expectedRevision + 1;
-    const value = JSON.stringify({ owner: expected, operationId, revision, state });
-    if (state == null || !equal(host.decode(JSON.parse(value).state), state)) return conflict;
+    const { encoded, pages } = pack(state);
+    const value = JSON.stringify({ owner: expected, operationId, revision, encoded });
+    const decoded = unpack(saved.parse(JSON.parse(value)).encoded, (hash) => pages.get(hash));
+    if (state == null || !equal(decoded, state) || !equal(host.decode(decoded), state))
+      return conflict;
+    for (const [hash, body] of pages) {
+      const key = pageKey(hash);
+      const previous = find.get(key);
+      if (!previous) insert.run(key, body);
+      else if (previous.value !== body) throw new Error("Conflicting comparison page");
+    }
     insert.run(operation(operationId), value);
     point.run(latest, JSON.stringify(operationId));
     return { kind: "inserted", record: { revision, command } };

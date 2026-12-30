@@ -152,3 +152,67 @@ test("an outer transaction cannot report a committed decision that the host can 
     expect(readAdmission(open(b, incumbent))?.revision).toBe(0);
   });
 });
+
+test("growing histories retain each operation without copying the full prefix per tick", () => {
+  withPair((a, b) => {
+    const journal = open(a, incumbent);
+    const observer = open(b, incumbent);
+    const bytes = b.query<{ total: number }, []>("SELECT sum(length(value)) AS total FROM kept");
+    const pending: string[] = [];
+    let half = 0;
+    for (let i = 0; i < 128; i++) {
+      pending.push(`item-${i}-${"x".repeat(128)}`);
+      const result = commitAdmission(journal, {
+        ...claim,
+        expectedRevision: i,
+        operationId: `tick-${i}`,
+        state: { pending },
+      });
+      expect(result.kind).toBe("committed");
+      if (i === 63) half = bytes.get()?.total ?? 0;
+    }
+    expect(half).toBeGreaterThan(0);
+    // Doubling the number of appends must stay below the near-fourfold cost
+    // of retaining 128 overlapping copies. Include all stored pages and metadata.
+    expect(bytes.get()?.total ?? Infinity).toBeLessThan(half * 2.7);
+    for (const i of [0, 7, 8, 63, 64, 125, 127]) {
+      expect(observer.lookup(`tick-${i}`)).toEqual({
+        revision: i + 1,
+        command: {
+          ...claim,
+          operationId: `tick-${i}`,
+          expectedRevision: i,
+          state: { pending: pending.slice(0, i + 1) },
+        },
+      });
+    }
+    expect(readAdmission(observer)).toEqual({ revision: 128, state: { pending } });
+  });
+});
+
+test("a revised history cannot overwrite an earlier page or silently lose an item", () => {
+  withPair((a, b) => {
+    const journal = open(a, incumbent);
+    const pending = Array.from({ length: 40 }, (_, i) => `duty-${i}`);
+    expect(commitAdmission(journal, { ...claim, state: { pending } }).kind).toBe("committed");
+    const updated = pending.with(3, "replaced");
+    const second = {
+      ...claim,
+      operationId: "late",
+      expectedRevision: 1,
+      state: { pending: updated },
+    };
+    expect(commitAdmission(journal, second).kind).toBe("committed");
+    expect(open(b, incumbent).lookup(claim.operationId)?.command.state).toEqual({ pending });
+    expect(readAdmission(journal)?.state).toEqual({ pending: updated });
+    b.run(
+      "UPDATE kept SET value='{}' WHERE name GLOB 'coordination:page:*' AND value LIKE '%replaced%'"
+    );
+    expect(readAdmission(journal)).toBeNull();
+    expect(
+      commitAdmission(journal, { ...claim, operationId: "third", expectedRevision: 2 }).kind
+    ).toBe("unavailable");
+    expect(journal.lookup("third")).toBeNull();
+    expect(journal.lookup(claim.operationId)?.command.state).toEqual({ pending });
+  });
+});

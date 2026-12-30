@@ -129,8 +129,8 @@ interface Host {
 }
 
 type Result =
-  | { kind: "unavailable" | "refused" | "conflict" | "replayed" }
-  | { kind: "recorded"; report: Report };
+  | { kind: "unavailable" | "refused" | "conflict" }
+  | { kind: "recorded" | "replayed"; report: Report };
 
 /** Fold all observations and the proposal in memory. Only the containing
  * comparison is durable, so an interrupted tick cannot leave half an update. */
@@ -384,8 +384,8 @@ function account(
       matches: accepted ? accepted.outcome === outcome : null,
     });
   }
-  const tokens =
-    measured && complete && Object.values(sum).every(Number.isSafeInteger) ? sum : null;
+  const covered = measured > 0 && measured === findings.size;
+  const tokens = covered && complete && Object.values(sum).every(Number.isSafeInteger) ? sum : null;
   return {
     references: [...seen],
     counts: {
@@ -393,33 +393,87 @@ function account(
       missedHolds,
       tokens,
       measured,
-      credited: measured ? credited : null,
+      credited: covered ? credited : null,
     },
   };
+}
+
+/** An appointment reader is a host capability, not serializable evidence. Pin
+ * only the appointments needed for this comparison, including absent owners. */
+function capture(supplied: CoordinationInput) {
+  const { queue } = supplied;
+  const { priorities, jobs } = queue.input;
+  if (!priorities) {
+    const input = structuredClone(supplied);
+    return { input, evidence: input };
+  }
+  const { policy, facts } = priorities;
+  const areas = new Set([
+    ...policy.chats.filter((c) => c.binding.kind === "holder").map((c) => c.area),
+    ...jobs.flatMap(({ work }) => (work?.binding.kind === "holder" ? [work.area] : [])),
+  ]);
+  const evidence = structuredClone({
+    ...supplied,
+    queue: {
+      ...queue,
+      input: {
+        ...queue.input,
+        priorities: {
+          policy,
+          facts: { ...facts, currentOwner: undefined },
+          owners: [...areas].map(
+            (area) => [area, facts.currentOwner(facts.projectId, area)] as const
+          ),
+        },
+      },
+    },
+  });
+  const copy = evidence.queue.input;
+  const bound = copy.priorities;
+  const owners = new Map(bound.owners);
+  const input: CoordinationInput = {
+    ...evidence,
+    queue: {
+      ...evidence.queue,
+      input: {
+        ...copy,
+        priorities: {
+          policy: bound.policy,
+          facts: {
+            ...bound.facts,
+            currentOwner: (projectId, area) =>
+              projectId === bound.facts.projectId ? owners.get(area) : undefined,
+          },
+        },
+      },
+    },
+  };
+  return { input, evidence };
 }
 
 export async function compareCoordination(
   host: Host,
   supplied: CoordinationInput
 ): Promise<Result> {
-  const input = structuredClone(supplied);
+  const { input, evidence } = capture(supplied);
   const { journal } = host;
   const { operationId, pace, queue } = input;
   const prior = readAdmission(journal);
   if (!prior) return { kind: "unavailable" };
-  const fingerprint = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+  const fingerprint = createHash("sha256").update(JSON.stringify(evidence)).digest("hex");
   const original = journal.lookup(operationId);
   if (original) {
     return equal(original.command.identity, queue.identity) &&
-      original.command.state.fingerprint === fingerprint
-      ? { kind: "replayed" }
+      original.command.state.fingerprint === fingerprint &&
+      original.command.state.report
+      ? { kind: "replayed", report: original.command.state.report }
       : { kind: "conflict" };
   }
   if (pace.now !== queue.input.assessedAt || pace.now < prior.state.at) return { kind: "refused" };
   const paceResult = comparePace(pace, prior.state.comparison);
   const observed = await observeRecipients(host.interchat, input, prior.state);
   // A late receipt cannot complete an observation made against a different queue.
-  if (!equal(input, supplied)) return { kind: "conflict" };
+  if (!equal(evidence, capture(supplied).evidence)) return { kind: "conflict" };
   const guidance = guidanceFor(input, paceResult);
   const staged = stage(prior.state.schedule);
   const guarded = guardedQueue(input, paceResult.guides);
@@ -534,5 +588,10 @@ export async function compareCoordination(
       report,
     },
   });
-  return result.kind === "committed" ? { kind: "recorded", report } : { kind: result.kind };
+  if (result.kind === "committed") return { kind: "recorded", report };
+  if (result.kind === "replayed") {
+    const recovered = result.snapshot.state.report;
+    return recovered ? { kind: "replayed", report: recovered } : { kind: "unavailable" };
+  }
+  return { kind: result.kind };
 }

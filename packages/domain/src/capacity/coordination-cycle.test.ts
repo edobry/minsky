@@ -630,8 +630,10 @@ test("only an attested incumbent decision at this boundary supplies coordinator 
       proposals: 1,
       duplicateProposals: 0,
       missedHolds: 1,
-      tokens,
-      credited: 0,
+      // The work has an observation, the concurrent provider obligation does not.
+      measured: 1,
+      tokens: null,
+      credited: null,
     },
   });
   if (compared.kind !== "recorded") throw new Error("No decision trace");
@@ -768,4 +770,227 @@ test("a separately bound direct measurement keeps an eligible Gemini route avail
         measured.resourceId
       );
   }
+});
+
+test("a lost result remains recoverable after another decision, with all counters covered", async () => {
+  using db = new Database(":memory:");
+  const journal = open(db);
+  const host = { journal, interchat: null };
+  const input = sample();
+  const tokens = { fresh: 4, cached: 15, output: 3 };
+  const common = { operationId: input.operationId, identity, at: start, tokens, credited: true };
+  const original = {
+    ...input,
+    incumbent: [
+      { ...common, reference: id(71), key: "work:merge", outcome: "offered" as const },
+      {
+        ...common,
+        reference: id(72),
+        key: `pace:${JSON.stringify(["codex", accountRef, allowance])}`,
+        outcome: "unchanged" as const,
+        credited: false,
+      },
+    ],
+  };
+  const first = await compareCoordination(host, original);
+  expect(first).toMatchObject({
+    kind: "recorded",
+    report: {
+      tokens: { fresh: 8, cached: 30, output: 6 },
+      credited: 1,
+      measured: 2,
+    },
+  });
+  if (first.kind !== "recorded") throw new Error("Missing first decision");
+  const second = await compareCoordination(host, sample(start + 1, "later"));
+  expect(second).toMatchObject({ kind: "recorded", report: { proposals: 0 } });
+  const again = await compareCoordination({ ...host, journal: open(db) }, original);
+  expect(again).toEqual({ kind: "replayed", report: first.report });
+  expect(readAdmission(journal)?.revision).toBe(2);
+  expect(readAdmission(journal)?.state.report?.proposals).toBe(0);
+});
+
+test("only an appointed exemption can cross the ordinary pace for its exact period", async () => {
+  const input = sample();
+  const projectId = id(73);
+  const subject = {
+    area: "core",
+    app: "codex" as const,
+    conversation,
+    binding: { kind: "direct" as const, reference: "request-1" },
+  };
+  const work = { ...subject, projectId, scope: "delivery", eligibility: "eligible" as const };
+  const resource = one(input.queue.input.resources);
+  const window = one(resource.windows);
+  const period = window.period;
+  if (!period) throw new Error("Unbound test period");
+  const exemption = {
+    scope: work.scope,
+    effect: "exempt-from-pacing" as const,
+    evidence: "decision",
+    startsAt: start - 1,
+    review: { ...period, kind: "period" as const, expiresAt: start + 3 * minute },
+  };
+  const direct = {
+    ...subject,
+    projectId,
+    scope: work.scope,
+    verifiedAt: start,
+    validUntil: start + minute,
+  };
+  for (const variant of ["appointed", "weight", "drift", "held"]) {
+    using db = new Database(":memory:");
+    const journal = open(db);
+    const policy = {
+      version: 2 as const,
+      projectId,
+      excluded: [],
+      groups: [{ areas: ["core"], unresolved: [] }],
+      chats: [variant === "weight" ? { ...subject, weight: 100 } : { ...subject, exemption }],
+    };
+    const facts = {
+      projectId,
+      now: start,
+      currentOwner: () => undefined,
+      direct: [direct],
+      register: {
+        core: {
+          holder: id(74),
+          app: "codex" as const,
+          since: new Date(start - 1).toISOString(),
+          phase: "active" as const,
+          log: [],
+        },
+      },
+      periods: [
+        {
+          ...period,
+          revision: variant === "drift" ? "changed" : period.revision,
+          observedAt: start,
+          validUntil: start + minute,
+          usable: true,
+        },
+      ],
+    };
+    const resources = [
+      {
+        ...resource,
+        windows: [
+          {
+            ...window,
+            pace: {
+              targetPointsPerHour: 1,
+              observedPointsPerHour: 2,
+            },
+          },
+        ],
+      },
+    ];
+    const jobs = [{ ...one(input.queue.input.jobs), work }];
+    const requirements = [
+      {
+        ...one(input.queue.requirements),
+        scope: work.scope,
+        owner: conversation,
+        tenure: subject.binding.reference,
+      },
+    ];
+    const queue = {
+      ...input.queue,
+      requirements,
+      pace: variant === "held" ? ("paused" as const) : input.queue.pace,
+      input: { ...input.queue.input, resources, jobs, priorities: { policy, facts } },
+    };
+    const result = await compareCoordination({ journal, interchat: null }, { ...input, queue });
+    expect(result).toMatchObject({
+      kind: "recorded",
+      report: { proposals: variant === "appointed" ? 1 : 0 },
+    });
+    if (variant === "appointed")
+      expect(readAdmission(journal)?.state.schedule.uses[0]?.proposal.windows).toMatchObject([
+        { pacing: "exempt", costPoints: 3 },
+      ]);
+  }
+});
+
+test("the decision remains bound to the appointment during a receipt read and on recovery", async () => {
+  using db = new Database(":memory:");
+  const journal = open(db);
+  const input = sample();
+  const projectId = id(81);
+  const { since, tenure, area } = appointment.recipient;
+  const subject = {
+    area,
+    app: "codex" as const,
+    conversation,
+    binding: { kind: "holder" as const, since, tenure, revision: appointment.revision },
+  };
+  const work = { ...subject, projectId, scope: "delivery", eligibility: "eligible" as const };
+  let owner = appointment;
+  const facts = {
+    projectId,
+    now: start,
+    direct: [],
+    periods: [],
+    register: {
+      [area]: {
+        holder: conversation,
+        app: "codex" as const,
+        since,
+        phase: "active" as const,
+        log: [],
+      },
+    },
+    currentOwner: (project: string, key: string) =>
+      project === projectId && key === area ? owner : undefined,
+  };
+  const policy = {
+    version: 2 as const,
+    projectId,
+    excluded: [],
+    groups: [{ areas: [area], unresolved: [] }],
+    chats: [{ ...subject, weight: 100 }],
+  };
+  const queue = {
+    ...input.queue,
+    input: {
+      ...input.queue.input,
+      priorities: { policy, facts },
+      jobs: [{ ...one(input.queue.input.jobs), work }],
+    },
+    requirements: [
+      {
+        ...one(input.queue.requirements),
+        scope: work.scope,
+        owner: conversation,
+        tenure: String(tenure),
+      },
+    ],
+  };
+  const request = { ...input, queue, current: [appointment], duties: [duty] };
+  const replacement = { ...appointment, revision: "reappointed" };
+  const changed = {
+    status() {
+      owner = replacement;
+      return Promise.resolve(acknowledged);
+    },
+  };
+  expect((await compareCoordination({ journal, interchat: changed }, request)).kind).toBe(
+    "conflict"
+  );
+  expect(readAdmission(journal)?.revision).toBe(0);
+  owner = appointment;
+  const lost = {
+    ...journal,
+    append(command: Parameters<typeof journal.append>[0]) {
+      journal.append(command);
+      throw new Error("response unavailable");
+    },
+  };
+  const result = await compareCoordination({ journal: lost, interchat: null }, request);
+  expect(result).toMatchObject({ kind: "replayed", report: { proposals: 1 } });
+  expect(await compareCoordination({ journal, interchat: null }, request)).toEqual(result);
+  owner = replacement;
+  expect((await compareCoordination({ journal, interchat: null }, request)).kind).toBe("conflict");
+  expect(readAdmission(journal)?.revision).toBe(1);
 });
