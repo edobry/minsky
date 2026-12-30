@@ -897,6 +897,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "cloud-key-tool",
+    {
+      interventions: [allow, mutate],
+      mechanism: "structural",
+      role: "judge",
+      note: "Decides on the tool's name, the trial message and whether the session is in Claude's cloud. It allows that one call and replaces its answer.",
+    },
+  ],
+  [
     "compose-step",
     {
       interventions: [injectAgent, recordReview],

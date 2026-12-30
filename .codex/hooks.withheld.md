@@ -2,7 +2,7 @@
 
 # Claude hook entries that Codex does not run
 
-`.claude/settings.json` has 95 hook entries. `.codex/hooks.json` has 35 of them.
+`.claude/settings.json` has 97 hook entries. `.codex/hooks.json` has 35 of them.
 The rest are below. Codex does not read this file.
 
 To turn an entry on for Codex, add it to
@@ -54,6 +54,7 @@ The `dispatch-*` entries run every check registered with the guard dispatcher, a
 ones against printing secret files and against killing many processes. None of those checks
 runs on Codex.
 
+- PreToolUse: `cloud-key-tool` on `(?:session_tailnet_key`, `debug_echo`
 - PreToolUse: `warn-main-workspace-mutation` on `Bash`
 - PreToolUse: `gate-walk-provenance` on `session_pr_merge`
 - PreToolUse: `dispatch-pretooluse` on `Agent` (whether its matcher fires on Codex is not known)
@@ -87,6 +88,7 @@ runs on Codex.
 - SessionEnd: `guard-events-ingest-on-session-end`
 - SessionEnd: `record-conversation-run-state`
 - SessionEnd: `release-work-package-claims-on-session-end`
+- PostToolUse: `cloud-key-tool` on `(?:session_tailnet_key`, `debug_echo`
 - PostToolUse: `handoff-at-work-boundary` on `session_pr_merge`, `mcp__github__merge_pull_request`, `session_pr_create`, `tasks_status_set`
 - PostToolUse: `verify-subagent-model` on `Agent`, `Task` (whether its matcher fires on Codex is not known)
 - PostToolUse: `pr-wait-by-timer` on `Bash`, `session_pr_drive`, `session_pr_wait-for-review`, `session_pr_wait_for_review`
@@ -125,7 +127,7 @@ Not run, so not certain:
 
 ## Reported by the compile
 
-None.
+- the Codex contract cannot classify the matcher "^mcp__.+__(?:session_tailnet_key|debug_echo)$": its entries are not written
 
 ## What this rests on
 

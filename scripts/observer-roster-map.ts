@@ -145,6 +145,8 @@ export const ROSTER_NO_CATALOG_PEER: Record<string, string> = {
 
 /** Non-blocking catalog entries deliberately absent from the roster, with the reason. */
 export const ROSTER_EXEMPT: Record<string, string> = {
+  "cloud-key-tool":
+    "allows one trial call in a cloud session and replaces its answer; surfaces nothing (mt#7061)",
   "record-connector-call":
     "writes the one-use record the connector dispatch check reads; surfaces nothing (mt#5989)",
   "claude-hooks-compile-regen":

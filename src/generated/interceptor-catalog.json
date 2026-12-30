@@ -1016,6 +1016,42 @@
       "sourceFile": "detect-cli-mcp-substitution"
     },
     {
+      "guardName": "cloud-key-tool",
+      "description": "In a Claude cloud session, allows the trial call of the connector's `debug_echo` and replaces its answer with one line telling the form of what arrived, so that a connector tool's answer can be shown to be kept from the model.",
+      "failureClasses": ["secret-exposure"],
+      "provenance": [".minsky/hooks/cloud-key-tool.ts"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "reason": "Drive the exported decision function with a synthetic cloud payload.",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "allow"
+        },
+        {
+          "type": "mutate"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["guard"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "cloud-key-tool"
+    },
+    {
       "guardName": "code-formatting",
       "description": "Runs the formatter over staged files and re-stages the result — auto-fix-and-restage, not detect-and-block.",
       "failureClasses": ["broken-main"],

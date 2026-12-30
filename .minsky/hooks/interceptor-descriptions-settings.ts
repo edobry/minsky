@@ -313,6 +313,16 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     },
   ],
   [
+    "cloud-key-tool",
+    {
+      description:
+        "In a Claude cloud session, allows the trial call of the connector's `debug_echo` and replaces its answer with one line telling the form of what arrived, so that a connector tool's answer can be shown to be kept from the model.",
+      failureClasses: ["secret-exposure"],
+      provenance: [hook("cloud-key-tool")],
+      stratum: "standalone",
+    },
+  ],
+  [
     "compose-step",
     {
       description:

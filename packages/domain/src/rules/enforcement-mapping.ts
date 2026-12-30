@@ -578,6 +578,23 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
+    id: "cloud-key-tool",
+    backs: {
+      none: "a part of connecting a Claude cloud machine, and no rule file tells an agent to do this",
+    },
+    mechanisms: [
+      {
+        type: "claude-code-hook",
+        name: "PreToolUse and PostToolUse[session_tailnet_key|debug_echo]: cloud-key-tool.ts",
+        description:
+          "In a Claude cloud session, allows the trial call of debug_echo and replaces its answer with the form of what arrived",
+        configPath: ".claude/hooks/cloud-key-tool.ts",
+        portability: "harness-trapped",
+      },
+    ],
+  },
+
+  {
     id: "main-workspace-edit-guard",
     backs: { rules: ["user-preferences", "minsky-session-workflow"] },
     mechanisms: [
