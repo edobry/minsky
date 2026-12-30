@@ -621,6 +621,8 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
                           root / 'server.stderr', **server)
 
         situation, steps, problems = sit.seed(start, ctx)
+        if sit.behaviour:
+            situation['behaviour'] = sit.behaviour
         checked = sit.check(start, situation, ctx)
         listing, delivered, activity = checked['listing'], checked['delivery'], checked['activity']
         problems = [*problems, *checked['problems']]
@@ -1105,6 +1107,8 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
         for step in p['steps']:
             say('setup: ' + step)
         s = p['situation']
+        if s.get('behaviour'):
+            say(f"behaviour: {s['behaviour']}")
         for line in p['check_lines']:
             say(line)
         # The same state and the same check in the other arm: what a situation shows must arrive in both.

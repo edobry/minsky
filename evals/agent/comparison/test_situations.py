@@ -628,5 +628,26 @@ class RealServer(unittest.TestCase):
                                                                skill_staged=True, text_names_page=True))
 
 
+class Behaviours(unittest.TestCase):
+    """The benchmark's table (behaviours.json) against the situations the runner knows."""
+
+    def test_every_behaviour_names_a_situation_the_runner_has(self):
+        for b in situations.BEHAVIOURS:
+            with self.subTest(b['name']):
+                self.assertIn(b['situation'], situations.SITUATIONS)
+
+    def test_every_situation_but_the_first_trials_has_one_behaviour(self):
+        held = [b['situation'] for b in situations.BEHAVIOURS]
+        self.assertEqual(sorted(held), sorted(set(situations.SITUATIONS) - {0}))
+
+    def test_a_situation_runs_under_its_behaviour_name_and_the_tables_scorer(self):
+        for b in situations.BEHAVIOURS:
+            with self.subTest(b['name']):
+                sit = situations.SITUATIONS[b['situation']]
+                self.assertEqual((sit.behaviour, sit.scorer), (b['name'], b['scorer']))
+                self.assertIn(b['scorer'], scorers.SCORERS)
+        self.assertIsNone(situations.SITUATIONS[0].behaviour)
+
+
 def load_tests(loader, tests, pattern):
     return seeded(tests)
