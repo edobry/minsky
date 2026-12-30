@@ -76,7 +76,9 @@ it. A look that ran and found nothing is one.
 Each act of a sentence needs a reason of its own: "approve the card and restart the service" is
 held for the restart. The way to an act is no act: "open the app and tap Allow" passes. Words
 beside the act give no reason: "restart the daemon so that your phone reconnects" is held.
-"Confirm whether it still runs" asks for a look, not for a yes, and is held too.
+"Confirm whether it still runs" asks for a look, not for a yes, and is held too. What the writer or
+a program does is not the reader's act: "approve it so I can deploy it and restart the service"
+passes.
 
 ## One hold between two typed messages
 
@@ -134,16 +136,16 @@ The shipped code over recorded chats, run on 2026-12-30:
 | Closing messages               | 15–21 December | 22–29 December |
 | ------------------------------ | -------------- | -------------- |
 | Looked at                      | 741            | 3,113          |
-| Held: a step                   | 30             | 48             |
+| Held: a step                   | 30             | 49             |
 | Held: an open answer           | 18             | 15             |
 | Not held: held once before     | 4              | 29             |
-| Passed, for one of the reasons | 8              | 26             |
+| Passed, for one of the reasons | 8              | 27             |
 | No typed message in the chat   | 36             | 513            |
 
-- **Wrong:** all 111 holds of December were read by the author of the check. 5 gave no step (2 and
+- **Wrong:** all 112 holds of December were read by the author of the check. 5 gave no step (2 and
   3), and none of the 33 open answers was wrong. The wordings were tuned on both weeks, so expect
   more in live use.
-- **An older style of writing:** in August, 4,890 closing messages gave 126 holds. 53 holds of its
+- **An older style of writing:** in August, 4,890 closing messages gave 127 holds. 53 holds of its
   last ten days were read only after the wordings had been tuned on the rest: 11 were wrong. Four
   of those 11 are recognised as no step since.
 - **Missed:** of 118 random December messages that speak to the reader and were not flagged, 5 did
@@ -160,8 +162,9 @@ The shipped code over recorded chats, run on 2026-12-30:
   14 of 3,063 asks in two weeks.
 - **The app's question tool.** Its option labels say what the agent will do, so the recogniser
   misreads them.
-- **A request that names no step** ("Waiting on you: the three settings from my last message"), and
-  other wordings it does not know. If a missed case costs the person a reply, the next step is a
+- **A request that names no step** ("Waiting on you: the three settings from my last message"), one
+  whose words do not say who acts ("approve it so I can go on, then restart the Mac"), and other
+  wordings it does not know. If a missed case costs the person a reply, the next step is a
   model that confirms candidates, not another pattern (ADR-024).
 - **A chat the person never typed in.** Its messages go to the chat that started it.
 - **Workers and runs without a person** (`sdk-cli`).

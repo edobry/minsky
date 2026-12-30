@@ -98,8 +98,8 @@ const OWNED_ACT = new RegExp(
 
 /** The next act of the same clause: "…, copy it", "… and then restart the service". */
 const NEXT_ACT = new RegExp(
-  "(?:,\\s*(?:(?:and|then)\\s+)*|\\s+\\(?(?:(?:and|then)\\s+)+)(?:(?:also|just|please)\\s+)?" +
-    `(${DO})\\b`,
+  "(?:,\\s*(?:(?:and|then|&)\\s+)*|\\s+\\(?(?:(?:and|then|&)\\s+)+)" +
+    `(?:(?:also|just|please|next|finally|afterwards|after\\s+that),?\\s+)?(${DO})\\b`,
   "gi"
 );
 /** What one opens to look at, or by its name: "open the app", "open Safari". */
@@ -184,8 +184,26 @@ const NAMED_OBJECT = /^\s+(?:[A-Z(<*\u00b7]|\w+\s+(?:in|on|at|to|from|into)\b)/;
 const IS_A_STATE = /^(?:set\s+(?:to|for)|open\s+(?:for|from|on|since|until|with|and|or))\b/i;
 
 const ONLY_APPROVAL = new RegExp(`^(?:${APPROVAL})$`, "i");
-/** "Confirm whether it still runs" is a look somebody has to take, not a yes. */
-const ASKS_FOR_A_FACT = /\bconfirm\s+(?:whether|if)\b/i;
+/** More than a yes: "confirm whether it still runs", "approve it by running the command". */
+const MORE_THAN_A_YES =
+  /\bconfirm\s+(?:whether|if)\b|\bby\s+(?:running|executing|typing|entering|pasting|adding|creating|editing|setting|changing|installing|uploading)\b/i;
+/** What a yes is given to: "allow it to read and change the files" is one act. */
+const YES_TO = new RegExp(`\\bto\\s+(?:${DO}|read|write|use|see|access|do|make|keep)\\b`, "i");
+/**
+ * From here on somebody else acts, to the end of the clause: "… so I can deploy it and restart the
+ * service", "…, and the installer will finish and close the window".
+ */
+const MODAL = "(?:(?:can|could|will|would|may|might)|\\S+'ll)\\b";
+const OTHERS_ACT = new RegExp(
+  "(?:,\\s*|\\s)(?:(?:so(?:\\s+that)?|and|then|but)\\s+(?:then\\s+)?(?:I|we)\\b|" +
+    `so(?:\\s+that)?\\s+(?!you\\b)(?:\\S+\\s+){0,4}?${MODAL}|` +
+    `(?:and|then|but)\\s+(?:then\\s+)?(?=(?:the|this|that|it|they|everything)\\b)(?:\\S+\\s+){0,4}?${MODAL})` +
+    "[\\s\\S]*$|,\\s*(?:I|we)\\b[\\s\\S]*$",
+  "i"
+);
+/** The writer acts up to the comma: "after I deploy and restart, …". */
+const WRITERS_ASIDE =
+  /(?:,\s*|\s)(?:because|since|until|before|after|once|when|while)\s+(?:I|we)\b[^,;]*/gi;
 /** After a verb that needs no object: "…, then reboot.", "… and log in, then wait". */
 const COMPLETE = new RegExp(`^\\s*(?:$|[,.;:!)])|^\\s+(?:(?:now|again|yourself)\\b|${ASIDE})`, "i");
 const objectFollows = (rest: string): boolean => OBJECT_WORD.test(rest) || NAMED_OBJECT.test(rest);
@@ -289,7 +307,8 @@ type FoundStep = Omit<HandedOverStep, "quote">;
  * What a request consists of. Each act gets its own words, so that a yes or a look does not cover
  * the work beside it. Left out are the way to the next act and a mere look at a result.
  */
-function actsOf(first: Act, rest: string, before: string): Act[] {
+function actsOf(first: Act, text: string, before: string): Act[] {
+  const rest = text.replace(OTHERS_ACT, "").replace(WRITERS_ASIDE, "");
   let current = { ...first };
   const acts = [current];
   let from = 0;
@@ -297,8 +316,12 @@ function actsOf(first: Act, rest: string, before: string): Act[] {
     const verb = next[1] ?? "";
     const end = next.index + next[0].length;
     const after = rest.slice(end);
-    if (!objectFollows(after) && !COMPLETE.test(after)) continue;
-    current.words += rest.slice(from, next.index);
+    const between = rest.slice(from, next.index);
+    // "Turn on notifications": a verb of two words needs no article to be told from a noun.
+    if (!/\s/.test(verb) && !objectFollows(after) && !COMPLETE.test(after)) continue;
+    const isPlainAnd = /^\s+and\s+(?!then\b)/i.test(next[0]);
+    if (isPlainAnd && ONLY_APPROVAL.test(current.verb) && YES_TO.test(between)) continue;
+    current.words += between;
     current = { verb, words: verb };
     acts.push(current);
     from = end;
@@ -315,9 +338,14 @@ function actsOf(first: Act, rest: string, before: string): Act[] {
 function addressedStep(clause: string): FoundStep | undefined {
   const asked = ASKED.exec(clause);
   const rest = asked?.[2] ?? "";
+  // "Please send me …" is plain enough. "You said you would upgrade later" shows why the rest needs
+  // an object.
+  const isPlain = /^(?:please|(?:can|could|would|will)\s+you|I\s+need\s+you)\b/i.test(
+    asked?.[0] ?? ""
+  );
   if (
     asked?.[1] &&
-    (objectFollows(rest) || /^\W*$/.test(rest)) &&
+    (objectFollows(rest) || /^\W*$/.test(rest) || (isPlain && /^\s+\w/.test(rest))) &&
     !deniedBefore(clause, asked.index) &&
     !ASKS_FOR_AN_ANSWER.test(clause)
   ) {
@@ -359,7 +387,7 @@ function toldStep(clause: string): FoundStep | undefined {
 
 function reasonToPass({ verb, words }: Act): StepPassReason | undefined {
   const own = words.replace(SIDE_CLAUSE, " ");
-  if (ONLY_APPROVAL.test(verb) && !ASKS_FOR_A_FACT.test(own)) return "approval";
+  if (ONLY_APPROVAL.test(verb) && !MORE_THAN_A_YES.test(own)) return "approval";
   if (PRESSES.test(verb) && YES_BUTTON.test(own)) return "approval";
   if (PERSON_ONLY.test(own)) return "person-only";
   if (MONEY_OR_USAGE.test(own)) return "money-or-usage";
