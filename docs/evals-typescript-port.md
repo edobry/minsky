@@ -267,8 +267,9 @@ run from any new pinned copy does; that report makes a few live model calls.
 - **Timing, threads and signals.**
 - **Safety of the oracle.** It calls a function only when the module is a file of the benchmark
   or one of four standard-library modules, the function is reached without passing through
-  another module and, in a benchmark module, is defined in the module named, and it is not one
-  of the built-ins that run or load what they are handed. It serves one file per module name: a request for a second file under a name
+  another module and, in a benchmark module, is defined in the module named (a standard-library
+  module is not held to that: a function of `operator` is defined in `_operator`), and it is
+  not one of the built-ins that run or load what they are handed. It serves one file per module name: a request for a second file under a name
   it has already loaded is refused, and needs an oracle of its own. All this guards against a
   mistyped target. It is not a sandbox: a benchmark function is called as it is. No check may name
   a function that starts a model, a container or a benchmark run.

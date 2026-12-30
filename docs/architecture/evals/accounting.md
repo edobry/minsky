@@ -356,7 +356,7 @@ Four kinds of evidence, in the order they were built:
    run this page rests on read 122 records with 37,878 events and found no difference. Of
    those records 106 hold exactly one `result` event and 16 hold none. None holds several, so
    what `claude_usage` does with several rests on the first two kinds of evidence and on the
-   ported unit tests.
+   ported tests of `MultipleResults`, named below.
 4. **Ports that are wrong on purpose.** 38 of them, at least one for each function, such as
    "leaves cache writes out of the input total", "stops at the first result", "rounds a tie away
    from zero", "sorts keys by UTF-16 unit" and "ends a line where JavaScript does". Each has to
@@ -383,7 +383,12 @@ and constants, which run when the module is loaded.
 to `evals/agent/accounting.test.ts` with the same fixtures and assertions: the six of
 `ClaudeTraces`, and of `CodexTraces` the eight not named below.
 
-The other nine call the client or the matrix and are ported with those:
+`evals/agent/test_cancellation.py` holds seven more tests of this module, its class
+`MultipleResults`: traces with several results, taken from the token counts of one real trial.
+They are ported to `evals/agent/accounting.results.test.ts`. The other classes of that file test
+the client and the adapter.
+
+Of `test_accounting.py`, the other nine call the client or the matrix and are ported with those:
 
 | Test                                                                  | Subject           |
 | --------------------------------------------------------------------- | ----------------- |
