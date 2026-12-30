@@ -229,9 +229,10 @@ def extract(events):
         parts = said if result in said else [*said, result]
         closing = '\n'.join(parts)
         # One entry per message the person was shown: the texts between two Stop hooks are one message.
+        # The result repeats the last text, sometimes with other whitespace, so it is no message of its
+        # own. It stands in only where the stream holds no closing text at all.
         whole = ['\n'.join(t for t in message if t.strip()) for message in [*messages, since_call]]
-        whole = [message for message in whole if message]
-        whole = whole if result in said else [*whole, result]
+        whole = [message for message in whole if message] or [result]
     return dict(calls=calls, closing=closing, closing_parts=parts, closing_messages=whole, answered=answered,
                 ended=(last or {}).get('subtype', 'none'))
 

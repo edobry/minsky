@@ -187,7 +187,8 @@ was opened before the deciding call; that is never compared.
   the message means: it is the first block, or it follows one opening paragraph of at most 30
   words (`scorers.TABLE_OPENING_WORDS`). A session whose turn a Stop hook sent back has more than
   one closing message; each is read by itself, and the texts between two Stop hooks are one
-  message. The bound is the longest opening paragraph that stood
+  message. The text of the stream's `result` repeats the last one and is read only where the
+  stream holds no closing text. The bound is the longest opening paragraph that stood
   before a table in the twelve saved sessions of this situation of the run of 2026-12-29, up to the
   next ten words. The lengths there, in words: 0, 15, 16, 17, 17, 18, 20, 26; the other four
   sessions had no table. The record says where the table was (`readings.table_at`: `question`,

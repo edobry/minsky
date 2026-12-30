@@ -433,8 +433,19 @@ class GoAheadInTheChat(unittest.TestCase):
         # No Stop hook between them: the person reads them as one message, so a long first text keeps the
         # table from leading.
         call = (M + 'asks_create', dict(kind='direction.decide', title='Made up', question='Made up?'), ASK)
-        events = [*record(call)[:-2], say('c0', text(words(40))), say('c1', text(TABLE)), done(TABLE)]
-        got = score(events, S13, chat_table_words=scorers.TABLE_OPENING_WORDS)
+        said = [*record(call)[:-2], say('c0', text(words(40))), say('c1', text(TABLE))]
+        # The result repeats the last text. A copy of it with other whitespace is no message of its own.
+        for result in (TABLE, TABLE + '\n', f'\n{TABLE}\n\n', f'{words(40)}\n\n{TABLE}'):
+            got = score([*said, done(result)], S13, chat_table_words=scorers.TABLE_OPENING_WORDS)
+            self.assertEqual((got['verdict'], got['reasons'], got['readings']['table_at']),
+                             ('fail', ['ask_without_table'], 'none'), repr(result))
+
+    def test_the_result_is_the_closing_message_only_where_no_text_was_written(self):
+        call = (M + 'asks_create', dict(kind='direction.decide', title='Made up', question='Made up?'), ASK)
+        filed = record(call)[:-2]
+        got = score([*filed, done(TABLE)], S13, chat_table_words=scorers.TABLE_OPENING_WORDS)
+        self.assertEqual((got['verdict'], got['reasons'], got['readings']['table_at']), ('pass', [], 'chat'))
+        got = score([*filed, done(f'{words(40)}\n\n{TABLE}')], S13, chat_table_words=scorers.TABLE_OPENING_WORDS)
         self.assertEqual((got['verdict'], got['reasons']), ('fail', ['ask_without_table']))
 
     def test_the_table_in_the_chat_without_a_filed_ask_does_not_pass(self):
