@@ -33,7 +33,6 @@ import {
   connectClaudeWorkspace,
   type ConnectDeps,
   deviceSuffix,
-  JOIN_WAIT_MS,
 } from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
 import {
   type CommandResult,
@@ -49,9 +48,8 @@ const SECRET = `tskey-auth-kMadeUp-${SECRET_PART}`;
 const SUFFIX = "ab12cd34";
 const STATE_FILE = "/state/exchange.json";
 const LOCK_FILE = "/state/join.lock";
-const KEY_FILE = "/state/enroll-key.pem";
 const STATUS_FILE = "/state/enroll-status.json";
-const LOCK_ONLY = JSON.stringify([[LOCK_FILE, "0"]]);
+const NO_FILES = "[]";
 const CHAT_SESSION = "session_01Hh2QNWtH5ZwwrBhULbpGxW";
 const PUSHED = /^(\S+):refs\/heads\/(\S+)$/;
 const JOINED: TailnetResult = {
@@ -97,6 +95,7 @@ function machine(options: Options = {}) {
       startDaemon: () => {},
       files: {
         exists: (path) => files.has(path),
+        read: (path) => files.get(path) ?? null,
         makePrivateDir: () => {},
         writePrivate: (path, text) => {
           if (files.has(path)) throw new Error("the file is already there");
@@ -173,8 +172,8 @@ describe("request and accept", () => {
       steps: JOINED.steps,
       message: "JOINED",
     });
-    // Only the lock is there during the join: no key pair and no key.
-    expect(m.joins).toEqual([{ key: SECRET, hostSuffix: SUFFIX, filesThen: LOCK_ONLY }]);
+    // Nothing of the exchange is on disk during the join: no key pair and no key.
+    expect(m.joins).toEqual([{ key: SECRET, hostSuffix: SUFFIX, filesThen: NO_FILES }]);
     expect(m.published("result", exchange.exchangeId)).toBe("");
     expect(m.files.size).toBe(0);
     expectSecretNowhere(m);
@@ -441,7 +440,7 @@ test("Minsky's messages, run by a worker as they are, bring the key to the join"
   expect(result).toMatchObject({ status: "connected", address: "100.64.0.9" });
   expect(exitCodes).toEqual([0, 0]);
   expect(worker.joins).toEqual([
-    { key: SECRET, hostSuffix: deviceSuffix(sessionId), filesThen: LOCK_ONLY },
+    { key: SECRET, hostSuffix: deviceSuffix(sessionId), filesThen: NO_FILES },
   ]);
   expect(result.notes.join("\n")).toContain("with the user token");
   expect(worker.branches.size).toBe(0);
@@ -717,7 +716,7 @@ function enrolling(options: EnrollOptions = {}) {
         ? [parseEnrollBranch(last.replace(":refs/heads/", ""))?.kind]
         : [];
     });
-  /** What leaves the process or stays on the disk, the private key file aside. */
+  /** What leaves the process or stays on the disk. */
   const seen = () =>
     JSON.stringify([
       gitArgs,
@@ -726,7 +725,7 @@ function enrolling(options: EnrollOptions = {}) {
       commands,
       commandEnvs,
       m.printed,
-      written.filter(([path]) => path !== KEY_FILE),
+      written,
       [...m.files],
     ]);
   return {
@@ -779,8 +778,8 @@ describe("enroll", () => {
     expect(m.joins.map(({ key, hostSuffix }) => ({ key, hostSuffix }))).toEqual([
       { key: SECRET, hostSuffix: deviceSuffix(CHAT_SESSION) },
     ]);
-    expect(m.deleted()).toEqual(["answer"]);
-    expect(m.files.has(KEY_FILE)).toBe(false);
+    // The machine deletes nothing: the Mac does the cleaning up.
+    expect(m.deleted()).toEqual([]);
     expect(m.files.has(LOCK_FILE)).toBe(false);
     expect(m.gitArgs.find(([command]) => command === "fetch")).toContain("--no-write-fetch-head");
   });
@@ -789,16 +788,15 @@ describe("enroll", () => {
     const m = enrolling();
     await m.enroll();
 
-    const privateKey = m.written.find(([path]) => path === KEY_FILE)?.[1] ?? "";
-    expect(privateKey).toContain("PRIVATE KEY");
     expect(m.block()).toHaveLength(768);
     for (const secret of ["PRIVATE KEY", SECRET_PART, m.block()]) {
       expect(m.seen()).not.toContain(secret);
     }
-    // The join was handed the key and nothing else was; the private key is gone by then.
+    // The join was handed the key and nothing else was; the private key was never written.
     expect(m.joins.map(({ key }) => key)).toEqual([SECRET]);
-    expect(m.joins[0]?.filesThen).not.toContain("PRIVATE KEY");
-    expect(m.files.has(KEY_FILE)).toBe(false);
+    expect(m.written.map(([path]) => path).filter((path) => path !== LOCK_FILE)).toEqual([
+      STATUS_FILE,
+    ]);
   });
 
   test.each([
@@ -830,16 +828,14 @@ describe("enroll", () => {
     expect(m.written.map(([path]) => path)).toEqual([STATUS_FILE]);
   });
 
-  test("with no answer it gives up and takes its request back", async () => {
+  test("with no answer it gives up, and leaves its request to the Mac", async () => {
     const m = enrolling({ answerOnLook: 0 });
     const result = await m.enroll();
 
     expect(result).toMatchObject({ exitCode: 1, status: "failed", failedStep: "answer" });
     expect(m.status()).toMatchObject({ failedStep: "answer", steps: ["key-pair", "publish"] });
     expect(m.clock()).toBe(ANSWER_WAIT_MS);
-    expect(m.deleted()).toEqual(["request"]);
-    expect(m.branches.size).toBe(0);
-    expect(m.files.has(KEY_FILE)).toBe(false);
+    expect(m.deleted()).toEqual([]);
     expect(m.joins).toEqual([]);
   });
 
@@ -850,8 +846,7 @@ describe("enroll", () => {
     expect(result).toMatchObject({ exitCode: 1, failedStep: "answer" });
     expect(result.message).toContain("another exchange");
     expect(m.joins).toEqual([]);
-    expect(m.deleted()).toEqual(["answer", "request"]);
-    expect(m.files.has(KEY_FILE)).toBe(false);
+    expect(m.deleted()).toEqual([]);
   });
 
   test("a push that never works is given up after the window", async () => {
@@ -860,27 +855,74 @@ describe("enroll", () => {
 
     expect(result).toMatchObject({ exitCode: 1, failedStep: "publish" });
     expect(m.clock()).toBe(ENROLL_PUSH_WINDOW_MS);
-    expect(m.deleted()).toEqual(["request"]);
-    expect(m.files.has(KEY_FILE)).toBe(false);
+    expect(m.deleted()).toEqual([]);
   });
 
-  test("a branch that cannot be deleted is noted and changes no result", async () => {
-    const joined = enrolling({ deleteFails: true });
-    expect(await joined.enroll()).toMatchObject({ exitCode: 0, status: "ready" });
-    expect(joined.status().message).toBe("JOINED The answer branch could not be deleted.");
+  test("Git calls that take time do not stretch the wait for the answer", async () => {
+    const m = enrolling({ answerOnLook: 0 });
+    const { git } = m.deps;
+    const { sleep } = m.deps.tailnet;
+    const looks: { at: number; timeoutMs: number }[] = [];
+    m.deps.git = async (args, options) => {
+      if (args[0] !== "ls-remote") return git(args, options);
+      looks.push({ at: m.clock(), timeoutMs: options.timeoutMs });
+      // Takes nearly all the time it is given.
+      await sleep(Math.min(12_000, options.timeoutMs));
+      return git(args, options);
+    };
+    expect(await m.enroll()).toMatchObject({ failedStep: "answer" });
 
-    const unanswered = enrolling({ deleteFails: true, answerOnLook: 0 });
-    expect(await unanswered.enroll()).toMatchObject({ exitCode: 1, failedStep: "answer" });
-    expect(unanswered.status().message).toContain("request branch could not be deleted");
+    expect(m.clock()).toBe(ANSWER_WAIT_MS);
+    const first = looks[0]?.at ?? 0;
+    for (const { at, timeoutMs } of looks) {
+      expect(at + timeoutMs).toBeLessThanOrEqual(first + ANSWER_WAIT_MS);
+    }
+    expect(looks.at(-1)?.timeoutMs).toBeLessThan(looks[0]?.timeoutMs ?? 0);
   });
 
-  test("a join that fails leaves neither branch, and tells the join's step", async () => {
+  test("two runs side by side each open their own answer", async () => {
+    const m = enrolling();
+    const requests = new Map<string, EnrollRequest>();
+    const answers = new Map<string, string>();
+    const { git } = m.deps;
+    let message = "";
+    m.deps.git = async (args, options) => {
+      const last = args.at(-1) ?? "";
+      // Each request is its own commit, named by its exchange.
+      if (args[0] === "commit-tree") {
+        message = options.input;
+        const id = /"exchangeId":"([0-9a-f]{32})"/.exec(message)?.[1] ?? "";
+        requests.set(id, readEnrollRequest(message, id));
+        return ok(`${id}\n`);
+      }
+      const id = /-([0-9a-f]{32})-answer$/.exec(last)?.[1] ?? "";
+      if (args[0] === "ls-remote") {
+        await new Promise((resolve) => setImmediate(resolve));
+        const request = requests.get(id);
+        if (!request) return ok("");
+        const sealed = sealSecret(SECRET, request.publicKey, id);
+        answers.set(
+          id,
+          writeEnrollAnswer({ exchangeId: id, ...sealed, createdAt: request.createdAt })
+        );
+        return ok(`${id}${"0".repeat(8)}\t${last}\n`);
+      }
+      if (args[0] === "cat-file") return ok(`tree 4b825dc\n\n${answers.get(last.slice(0, 32))}\n`);
+      return args[0] === "push" ? ok("") : git(args, options);
+    };
+    const results = await Promise.all([m.enroll(), m.enroll()]);
+
+    expect(results.map(({ message }) => message)).toEqual(["JOINED", "JOINED"]);
+    expect(requests.size).toBe(2);
+    expect(m.joins.map(({ key }) => key)).toEqual([SECRET, SECRET]);
+  });
+
+  test("a join that fails tells the join's step", async () => {
     const m = enrolling({ join: async () => REFUSED });
     const result = await m.enroll();
 
     expect(result).toMatchObject({ exitCode: 1, status: "failed", failedStep: "join" });
-    expect(m.deleted()).toEqual(["answer", "request"]);
-    expect(m.files.has(LOCK_FILE)).toBe(false);
+    expect(m.deleted()).toEqual([]);
     expect(m.seen()).not.toContain(SECRET_PART);
   });
 
@@ -906,25 +948,23 @@ describe("enroll", () => {
 
 describe("one join at a time", () => {
   test("enroll and accept share the lock: the second waits, then finds the daemon running", async () => {
-    const order: string[] = [];
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
     const m = enrolling();
     const commands: string[] = [];
-    let daemon: "none" | "waiting" | "running" = "none";
+    let daemon: "none" | "starting" | "waiting" | "running" = "none";
+    // Looks at the status before the daemon answers, so the first join is under way for a while.
+    let looksToStart = 5;
     m.files.set("/state/bin/tailscaled", "verified");
     m.deps.tailnet.env["MINSKY_CLOUD_COCKPIT_URL"] = "https://cockpit.example.invalid";
     m.deps.tailnet.startDaemon = () => {
-      daemon = "waiting";
+      daemon = "starting";
     };
     m.deps.tailnet.run = (command) => {
       const line = command.join(" ");
       commands.push(line);
       if (line.includes(" up ")) daemon = "running";
       if (line.includes(" status ")) {
-        if (daemon === "none") return { ...ok(), exitCode: 1 };
+        if (daemon === "starting" && --looksToStart === 0) daemon = "waiting";
+        if (daemon === "none" || daemon === "starting") return { ...ok(), exitCode: 1 };
         return ok(
           JSON.stringify({
             BackendState: daemon === "running" ? "Running" : "NeedsLogin",
@@ -934,19 +974,18 @@ describe("one join at a time", () => {
       }
       return ok(JSON.stringify({ service: "minsky-cockpit" }));
     };
-    m.deps.joinTailnet = async (deps) => {
+    const order: string[] = [];
+    m.deps.joinTailnet = async (deps, options) => {
       order.push("start");
-      if (order.length === 1) await held;
-      const result = await joinTailnet(deps);
+      const result = await joinTailnet(deps, options);
       order.push("end");
       return result;
     };
-    // A wait gives the other call its turn, and lets the first join go on.
+    // A wait gives the other call its turn.
     const sleep = m.deps.tailnet.sleep;
     m.deps.tailnet.sleep = async (ms) => {
       await sleep(ms);
       await new Promise((resolve) => setImmediate(resolve));
-      release();
     };
     const exchange = newExchange();
     await m.request(exchange);
@@ -962,17 +1001,9 @@ describe("one join at a time", () => {
     ]);
 
     expect([enrolled.status, accepted.status]).toEqual(["ready", "ready"]);
-    expect(order).toEqual(["start", "end", "start", "end"]);
+    // Both were under way at once, and only one of them brought the daemon up and joined.
+    expect(order).toEqual(["start", "start", "end", "end"]);
     expect(commands.filter((line) => line.includes(" up "))).toHaveLength(1);
-    expect(m.files.has(LOCK_FILE)).toBe(false);
-  });
-
-  test("a lock that a killed join left behind is taken over once it is old", async () => {
-    const m = enrolling();
-    m.files.set(LOCK_FILE, "0");
-
-    expect(await m.enroll()).toMatchObject({ exitCode: 0, status: "ready" });
-    expect(m.clock()).toBeGreaterThanOrEqual(JOIN_WAIT_MS);
     expect(m.files.has(LOCK_FILE)).toBe(false);
   });
 });
@@ -1034,7 +1065,7 @@ describe("accept on a machine that is already connected", () => {
   });
 });
 
-test("enroll in a real repository fetches the answer and leaves no ref, file or branch", async () => {
+test("enroll in a real repository fetches the answer and leaves no ref or file of its own", async () => {
   const root = makeRoot();
   try {
     const { repo, origin } = makeRepoWithOrigin(root);
@@ -1074,7 +1105,10 @@ test("enroll in a real repository fetches the answer and leaves no ref, file or 
 
     expect(await m.enroll()).toMatchObject({ exitCode: 0, status: "ready", message: "JOINED" });
     expect(m.joins.map(({ key }) => key)).toEqual([SECRET]);
-    expect(git(origin, "for-each-ref", "refs/heads/claude").trim()).toBe("");
+    // The answer stays for the Mac to delete; the machine may not.
+    const left = git(origin, "for-each-ref", "--format=%(refname)", "refs/heads/claude").trim();
+    expect(left).toEndWith("-answer");
+    expect(left).not.toContain("\n");
     expect(state()).toEqual(before);
     // No ref of this checkout points at the answer, which holds the encrypted block.
     expect(git(repo, "for-each-ref")).not.toContain("-answer");

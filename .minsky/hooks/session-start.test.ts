@@ -261,8 +261,8 @@ describe("a cloud machine without a Tailnet key", () => {
     }
   });
 
-  test("does not ask when the join had a key, whether it worked or not", async () => {
-    for (const status of ["ready", "failed"] as const) {
+  test("does not ask when the join had a key, or another join is under way", async () => {
+    for (const status of ["ready", "failed", "joining"] as const) {
       const machine = preparedMachine(status, { MINSKY_CLOUD_COCKPIT_URL: COCKPIT });
       expect(await bootstrapCloudMachine(machine.deps)).toBe("TAILNET");
       expect(machine.started()).toBe(0);

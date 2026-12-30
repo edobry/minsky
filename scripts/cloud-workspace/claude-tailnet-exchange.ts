@@ -21,10 +21,13 @@
  * branch are not touched. `accept` opens the block in memory and joins the
  * Tailnet. It publishes a report only when the machine did not join.
  *
- * `enroll` and `accept` take one lock around the join, so only one of them joins.
+ * `enroll` and `accept` join through `joinTailnet`, which holds one lock for every
+ * join on the machine and they wait for it, so only one of them joins.
  *
- * A private key and a code are in files that only their owner can read, until
- * they have been used. The Tailnet key is in no argument, no output, no commit
+ * `enroll` keeps its private key in memory only. That of `request`, and the code,
+ * are in a file that only its owner can read, until they have been used. Neither
+ * command of the enrolment deletes a branch: the machine's account may not, so the
+ * Mac does all the cleaning up. The Tailnet key is in no argument, no output, no commit
  * and no file of this script. Each command prints one line of JSON with status,
  * steps, failedStep and message, all of them fixed texts.
  */
@@ -50,10 +53,7 @@ import {
   writeRequest,
   writeResult,
 } from "@minsky/domain/session/cloud/key-handover";
-import {
-  exchangeBranch,
-  JOIN_WAIT_MS,
-} from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
+import { exchangeBranch } from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
 import {
   isTailnetRunning,
   joinTailnet,
@@ -68,9 +68,6 @@ const PUSH_LIMIT_MS = ENROLL_PUSH_LIMIT_MS;
 /** A look at GitHub, or the fetch of one commit without files. */
 const REMOTE_READ_LIMIT_MS = 15_000;
 const PUSH_RETRY_MS = 5_000;
-const LOCK_POLL_MS = 500;
-/** Above the longest a join may take, so an older lock was left behind by a killed process. */
-const LOCK_STALE_MS = JOIN_WAIT_MS;
 /** Fixed, so that the commit depends on its message only. */
 const COMMIT_DATE = "2026-01-01T00:00:00Z";
 const USAGE =
@@ -80,7 +77,7 @@ const USAGE =
 
 export interface ExchangeDeps {
   tailnet: TailnetDeps;
-  joinTailnet(deps: TailnetDeps): Promise<TailnetResult>;
+  joinTailnet(deps: TailnetDeps, options: { waitForLock: boolean }): Promise<TailnetResult>;
   /** Null when the file is not there. */
   readFile(path: string): string | null;
   readInput(): Promise<string>;
@@ -107,9 +104,7 @@ interface SavedExchange extends ExchangeSecret {
 }
 
 const stateFile = (deps: ExchangeDeps) => join(deps.tailnet.stateDir, "exchange.json");
-const enrollKeyFile = (deps: ExchangeDeps) => join(deps.tailnet.stateDir, "enroll-key.pem");
 const statusFile = (deps: ExchangeDeps) => join(deps.tailnet.stateDir, "enroll-status.json");
-const lockFile = (deps: ExchangeDeps) => join(deps.tailnet.stateDir, "join.lock");
 
 function readSaved(deps: ExchangeDeps): SavedExchange | null {
   const text = deps.readFile(stateFile(deps));
@@ -227,14 +222,13 @@ async function accept(
     // Each key pair is for one try. It goes first, so a join that is killed leaves none behind.
     deps.tailnet.files.remove(stateFile(deps));
     const authKey = open(block, sha256, saved.privateKey, saved.exchangeId);
-    result = await withJoinLock(deps, async () => {
-      const { status, steps, failedStep, message } = await joinWith(deps, authKey, suffix);
-      // The machine may have joined by itself, under a name that the Mac does not look for.
-      misnamed = steps.includes("running") && !nameTailnetMachine(deps.tailnet, suffix);
-      if (!misnamed) return { status, steps, failedStep, message };
-      const reason = "This machine is on the Tailnet, but its name could not be set.";
-      return { status: "failed", steps, failedStep: "join", message: reason };
-    });
+    const { status, steps, failedStep, message } = await joinWith(deps, authKey, suffix);
+    // The machine may have joined by itself, under a name that the Mac does not look for.
+    misnamed = steps.includes("running") && !nameTailnetMachine(deps.tailnet, suffix);
+    const reason = "This machine is on the Tailnet, but its name could not be set.";
+    result = misnamed
+      ? { status: "failed", steps, failedStep: "join", message: reason }
+      : { status, steps, failedStep, message };
   } catch (error) {
     result = failureOf(error, "open");
   }
@@ -278,8 +272,13 @@ async function publishRequest(deps: ExchangeDeps, branch: string, message: strin
 async function waitForAnswer(deps: ExchangeDeps, branch: string): Promise<string | null> {
   const { now, sleep } = deps.tailnet;
   const env = gitEnvironment(deps);
-  const git = (args: string[]) =>
-    deps.git(args, { env, input: "", timeoutMs: REMOTE_READ_LIMIT_MS });
+  const deadline = now() + ANSWER_WAIT_MS;
+  // No call gets more than what is left of the wait.
+  const git = async (args: string[]) => {
+    const left = deadline - now();
+    if (left <= 0) return { exitCode: 1, stdout: "", timedOut: true };
+    return deps.git(args, { env, input: "", timeoutMs: Math.min(REMOTE_READ_LIMIT_MS, left) });
+  };
   const ref = `refs/heads/${branch}`;
   const read = async (): Promise<string | null> => {
     const listed = await git(["ls-remote", "origin", ref]);
@@ -293,24 +292,12 @@ async function waitForAnswer(deps: ExchangeDeps, branch: string): Promise<string
     const at = commit.stdout.indexOf("\n\n");
     return commit.exitCode === 0 && at >= 0 ? commit.stdout.slice(at + 2) : null;
   };
-  const deadline = now() + ANSWER_WAIT_MS;
   for (;;) {
     const message = await read();
     if (message !== null) return message;
-    if (now() >= deadline) return null;
-    await sleep(ANSWER_POLL_MS);
-  }
-}
-
-/** An attempt: false when it failed, also because the branch was already gone. */
-async function deleteBranch(deps: ExchangeDeps, branch: string): Promise<boolean> {
-  const args = ["push", "--quiet", "origin", `:refs/heads/${branch}`];
-  const options = { env: gitEnvironment(deps), input: "", timeoutMs: PUSH_LIMIT_MS };
-  try {
-    return (await deps.git(args, options)).exitCode === 0;
-  } catch {
-    // intentional-swallow: told in the status, and the Mac removes old branches too.
-    return false;
+    const left = deadline - now();
+    if (left <= 0) return null;
+    await sleep(Math.min(ANSWER_POLL_MS, left));
   }
 }
 
@@ -319,14 +306,10 @@ async function enroll(deps: ExchangeDeps): Promise<HandoverResult> {
   const { files, now, stateDir } = deps.tailnet;
   const steps: string[] = [];
   let step = "key-pair";
-  let branches: { request: string; answer: string } | null = null;
-  let answered = false;
-  let result: HandoverResult;
   try {
     files.makePrivateDir(stateDir);
-    // A pause keeps files, so an earlier run may have left these.
+    // A pause keeps files, so an earlier run may have left this.
     files.remove(statusFile(deps));
-    files.remove(enrollKeyFile(deps));
     if (isTailnetRunning(deps.tailnet)) {
       const message = "This machine is already connected to the Tailnet.";
       return { status: "ready", steps: ["running"], message };
@@ -335,28 +318,23 @@ async function enroll(deps: ExchangeDeps): Promise<HandoverResult> {
     const exchangeId = createExchangeId();
     const { suffix, sessionId } = enrollIdentity(deps.tailnet);
     const { publicKey, privateKey } = createHandoverKeyPair();
-    files.writePrivate(enrollKeyFile(deps), privateKey);
     steps.push(step);
 
     step = "publish";
-    branches = {
-      request: enrollBranch({ suffix, exchangeId, kind: "request" }),
-      answer: enrollBranch({ suffix, exchangeId, kind: "answer" }),
-    };
+    const name = { suffix, exchangeId };
     const createdAt = new Date(now()).toISOString();
     await publishRequest(
       deps,
-      branches.request,
+      enrollBranch({ ...name, kind: "request" }),
       writeEnrollRequest({ exchangeId, suffix, sessionId, publicKey, createdAt })
     );
     steps.push(step);
 
     step = "answer";
-    const message = await waitForAnswer(deps, branches.answer);
+    const message = await waitForAnswer(deps, enrollBranch({ ...name, kind: "answer" }));
     if (message === null) {
       throw new ExchangeFailure(step, "No answer came from the Mac in time");
     }
-    answered = true;
     let answer;
     try {
       answer = readEnrollAnswer(message, exchangeId);
@@ -368,33 +346,19 @@ async function enroll(deps: ExchangeDeps): Promise<HandoverResult> {
 
     step = "open";
     const authKey = open(answer.block, answer.sha256, privateKey, exchangeId);
-    // Gone before the join, so a join that is killed leaves none behind.
-    files.remove(enrollKeyFile(deps));
     steps.push(step);
 
     step = "join";
-    const joined = await withJoinLock(deps, () => joinWith(deps, authKey, suffix));
-    result = {
+    const joined = await joinWith(deps, authKey, suffix);
+    return {
       status: joined.status,
       steps: [...steps, ...joined.steps],
       failedStep: joined.failedStep,
       message: joined.message,
     };
   } catch (error) {
-    result = { ...failureOf(error, step), steps };
-  } finally {
-    files.remove(enrollKeyFile(deps));
+    return { ...failureOf(error, step), steps };
   }
-
-  // The answer is of no use after one join, and without a join the request is of none either.
-  const notes: string[] = [];
-  if (branches && answered && !(await deleteBranch(deps, branches.answer))) {
-    notes.push("The answer branch could not be deleted.");
-  }
-  if (branches && !onTailnet(result) && !(await deleteBranch(deps, branches.request))) {
-    notes.push("The request branch could not be deleted, or was already gone.");
-  }
-  return { ...result, message: [result.message, ...notes].join(" ") };
 }
 
 /** For whoever looks later: the command runs in the background, so its output may be missed. */
@@ -415,41 +379,9 @@ function writeStatus(deps: ExchangeDeps, result: HandoverResult): void {
 const onTailnet = ({ steps }: HandoverResult) =>
   steps.includes("join") || steps.includes("running");
 
-/** One join at a time: a second one waits, and then finds the daemon running. */
-async function withJoinLock<T>(deps: ExchangeDeps, join: () => Promise<T>): Promise<T> {
-  const { files, now, sleep, stateDir } = deps.tailnet;
-  const path = lockFile(deps);
-  files.makePrivateDir(stateDir);
-  const started = now();
-  for (;;) {
-    try {
-      // Fails when the file is there, so only one process can make it.
-      files.writePrivate(path, String(now()));
-      break;
-    } catch {
-      // intentional-swallow: the other join holds it; an old one is removed below.
-    }
-    const taken = Number.parseInt(deps.readFile(path) ?? "", 10);
-    // A file that cannot be read yet counts from when this wait began.
-    if (now() - (Number.isNaN(taken) ? started : taken) >= LOCK_STALE_MS) files.remove(path);
-    if (now() - started >= 2 * LOCK_STALE_MS) {
-      throw new ExchangeFailure("join", "The lock on the join could not be taken");
-    }
-    await sleep(LOCK_POLL_MS);
-  }
-  try {
-    return await join();
-  } finally {
-    files.remove(path);
-  }
-}
-
 function joinWith(deps: ExchangeDeps, authKey: string, suffix: string): Promise<TailnetResult> {
-  return deps.joinTailnet({
-    ...deps.tailnet,
-    env: { ...deps.tailnet.env, TS_AUTHKEY: authKey },
-    hostSuffix: suffix,
-  });
+  const env = { ...deps.tailnet.env, TS_AUTHKEY: authKey };
+  return deps.joinTailnet({ ...deps.tailnet, env, hostSuffix: suffix }, { waitForLock: true });
 }
 
 /** An unknown error may quote what it worked on, so only its step is reported. */

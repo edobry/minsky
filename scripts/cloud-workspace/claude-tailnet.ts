@@ -7,6 +7,10 @@
  * hands this machine a one-time key, `claude-tailnet-exchange.ts` calls it. The
  * settings it needs are described in `docs/claude-cloud-environment.md`.
  *
+ * One lock in the state folder covers every join, the hook's own and those of
+ * `claude-tailnet-exchange.ts`, because they share the key file. The hook does
+ * not wait for it; the exchange script does.
+ *
  * The key is a secret. It is written to one file that only its owner can read,
  * for the time of the join. It is in no command argument, no environment of a
  * child process and no message. Every message here is fixed text plus an exit
@@ -46,6 +50,9 @@ const DAEMON_LIMIT_MS = 15_000;
 const JOIN_LIMIT_SECONDS = 60;
 const MINSKY_LIMIT_MS = 45_000;
 const MINSKY_REPLY_SECONDS = 10;
+const LOCK_POLL_MS = 500;
+/** Above the longest a join may take, so an older lock was left behind by a killed process. */
+export const JOIN_LOCK_STALE_MS = 10 * 60_000;
 
 type Environment = Record<string, string | undefined>;
 
@@ -72,6 +79,8 @@ export interface TailnetDeps {
   startDaemon(command: string[], env: Environment): void;
   files: {
     exists(path: string): boolean;
+    /** Null when the file is not there or cannot be read. */
+    read(path: string): string | null;
     makePrivateDir(path: string): void;
     writePrivate(path: string, text: string): void;
     rename(from: string, to: string): void;
@@ -91,7 +100,8 @@ export type TailnetStep =
   | "minsky";
 
 export interface TailnetResult {
-  status: "ready" | "no-key" | "failed";
+  /** "joining": another join holds the lock, and this call changed nothing. */
+  status: "ready" | "no-key" | "joining" | "failed";
   /** The steps that were done, in order. */
   steps: TailnetStep[];
   failedStep?: TailnetStep;
@@ -355,7 +365,63 @@ async function confirmMinsky(deps: TailnetDeps, env: Environment): Promise<void>
   }
 }
 
-export async function joinTailnet(deps: TailnetDeps = realTailnetDeps()): Promise<TailnetResult> {
+const lockPath = (deps: TailnetDeps) => join(deps.stateDir, "join.lock");
+
+/** When the lock was taken. NaN for one that is not there or has no time yet. */
+const lockedAt = (deps: TailnetDeps) => Number.parseInt(deps.files.read(lockPath(deps)) ?? "", 10);
+
+/** A lock without a time is being written; one that stays so was abandoned. */
+async function lockedAtSettled(deps: TailnetDeps): Promise<number> {
+  const first = lockedAt(deps);
+  if (!Number.isNaN(first) || !deps.files.exists(lockPath(deps))) return first;
+  await deps.sleep(LOCK_POLL_MS);
+  return lockedAt(deps);
+}
+
+/** Whether another process is joining, found without changing a file. */
+async function isJoinUnderWay(deps: TailnetDeps): Promise<boolean> {
+  return deps.now() - (await lockedAtSettled(deps)) < JOIN_LOCK_STALE_MS;
+}
+
+/**
+ * Take the lock and return what releases it. Null when another join holds it and
+ * the caller does not wait.
+ */
+async function takeJoinLock(deps: TailnetDeps, wait: boolean): Promise<(() => void) | null> {
+  const { files, now, sleep, stateDir } = deps;
+  const path = lockPath(deps);
+  files.makePrivateDir(stateDir);
+  const started = now();
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      // Fails when the file is there, so only one process can make it.
+      files.writePrivate(path, String(now()));
+      return () => files.remove(path);
+    } catch {
+      // intentional-swallow: the other join holds it; an abandoned one is removed below.
+    }
+    const taken = wait ? lockedAt(deps) : await lockedAtSettled(deps);
+    if (!wait && now() - taken < JOIN_LOCK_STALE_MS) return null;
+    // A waiter counts a lock without a time from when it began to wait.
+    const since = Number.isNaN(taken) && wait ? started : taken;
+    if (Number.isNaN(since) || now() - since >= JOIN_LOCK_STALE_MS) files.remove(path);
+    if (now() - started >= 2 * JOIN_LOCK_STALE_MS || (!wait && attempt >= 3)) {
+      throw new StepFailure("join", "The lock on the join could not be taken");
+    }
+    if (wait) await sleep(LOCK_POLL_MS);
+  }
+}
+
+const joiningElsewhere = (steps: TailnetStep[]): TailnetResult => ({
+  status: "joining",
+  steps,
+  message: "Another join of the Tailnet is under way on this machine, so this one leaves it alone.",
+});
+
+export async function joinTailnet(
+  deps: TailnetDeps = realTailnetDeps(),
+  { waitForLock = false }: { waitForLock?: boolean } = {}
+): Promise<TailnetResult> {
   const steps: TailnetStep[] = [];
   const binDir = join(deps.stateDir, "bin");
   const keyFile = join(deps.stateDir, "join-key");
@@ -365,15 +431,13 @@ export async function joinTailnet(deps: TailnetDeps = realTailnetDeps()): Promis
 
   let current: TailnetStep = "running";
   try {
-    // Left behind only if an earlier start was killed in the middle of a join.
-    deps.files.remove(keyFile);
-    const state = daemonState(deps, tailscale, env);
-    if (state === "running") {
+    if (daemonState(deps, tailscale, env) === "running") {
       steps.push("running");
     } else {
       current = "key";
       const key = deps.env["TS_AUTHKEY"]?.trim();
       if (!key) {
+        if (!waitForLock && (await isJoinUnderWay(deps))) return joiningElsewhere(steps);
         return {
           status: "no-key",
           steps,
@@ -381,18 +445,32 @@ export async function joinTailnet(deps: TailnetDeps = realTailnetDeps()): Promis
           message: `This machine has no Tailnet key (TS_AUTHKEY is not set), ${UNAVAILABLE}`,
         };
       }
-      steps.push("key");
-      if (state === "none") {
-        current = "download";
-        deps.files.makePrivateDir(deps.stateDir);
-        if (!deps.files.exists(join(binDir, "tailscaled"))) install(deps, binDir, env, steps);
-        current = "daemon";
-        await startDaemon(deps, binDir, socketArg, tailscale, env);
-        steps.push("daemon");
-      }
       current = "join";
-      joinWithKey(deps, tailscale, env, key, keyFile);
-      steps.push("join");
+      const release = await takeJoinLock(deps, waitForLock);
+      if (release === null) return joiningElsewhere(steps);
+      try {
+        // Left behind only if an earlier join was killed in the middle.
+        deps.files.remove(keyFile);
+        // Another join may have finished while this one waited.
+        const state = daemonState(deps, tailscale, env);
+        if (state === "running") {
+          steps.push("running");
+        } else {
+          steps.push("key");
+          if (state === "none") {
+            current = "download";
+            if (!deps.files.exists(join(binDir, "tailscaled"))) install(deps, binDir, env, steps);
+            current = "daemon";
+            await startDaemon(deps, binDir, socketArg, tailscale, env);
+            steps.push("daemon");
+          }
+          current = "join";
+          joinWithKey(deps, tailscale, env, key, keyFile);
+          steps.push("join");
+        }
+      } finally {
+        release();
+      }
     }
     current = "minsky";
     await confirmMinsky(deps, env);
@@ -455,6 +533,14 @@ export function realTailnetDeps(): TailnetDeps {
     },
     files: {
       exists: existsSync,
+      read: (path) => {
+        try {
+          return readFileSync(path, "utf8");
+        } catch {
+          // intentional-swallow: null is the answer for a file that cannot be read.
+          return null;
+        }
+      },
       makePrivateDir: (path) => {
         mkdirSync(path, { recursive: true, mode: 0o700 });
         chmodSync(path, 0o700);

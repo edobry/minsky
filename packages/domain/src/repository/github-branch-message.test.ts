@@ -31,6 +31,7 @@ const GONE = refusal(422, "Reference does not exist");
 /** GitHub with these branches. `refusals` says what each token hears when it deletes. */
 function github(branches: Record<string, string>, refusals: Record<string, Error> = {}) {
   const deletions: { token: string; ref: string }[] = [];
+  const deleteLimits: unknown[] = [];
   const connect = ((token: string) => ({
     rest: {
       repos: {
@@ -46,7 +47,8 @@ function github(branches: Record<string, string>, refusals: Record<string, Error
             .map((name) => ({ ref: `refs/heads/${name}` }))
             .filter((entry) => entry.ref.startsWith(`refs/${ref}`)),
         }),
-        deleteRef: async ({ ref }: { ref: string }) => {
+        deleteRef: async ({ ref, request }: { ref: string; request?: { signal?: unknown } }) => {
+          deleteLimits.push(request?.signal);
           deletions.push({ token, ref });
           const refused = refusals[token];
           if (refused) throw refused;
@@ -54,7 +56,7 @@ function github(branches: Record<string, string>, refusals: Record<string, Error
       },
     },
   })) as unknown as Parameters<typeof readBranchMessage>[2];
-  return { connect, deletions };
+  return { connect, deletions, deleteLimits };
 }
 
 describe("readBranchMessage", () => {
@@ -93,6 +95,14 @@ describe("listBranches", () => {
 });
 
 describe("deleteBranch", () => {
+  test("each token's attempt has a time limit of its own", async () => {
+    const { connect, deleteLimits } = github({}, { [SERVICE]: refusal(403, "Forbidden") });
+    await deleteBranch(CONTEXT, BRANCH, connect);
+    expect(deleteLimits).toHaveLength(2);
+    expect(deleteLimits.every((signal) => signal instanceof AbortSignal)).toBe(true);
+    expect(deleteLimits[0]).not.toBe(deleteLimits[1]);
+  });
+
   test("deletes with the service token", async () => {
     const { connect, deletions } = github({});
     expect(await deleteBranch(CONTEXT, BRANCH, connect)).toBe("service");

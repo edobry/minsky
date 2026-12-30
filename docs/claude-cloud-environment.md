@@ -107,12 +107,20 @@ on. Without that variable nothing is asked. No command and no message is needed.
    who created its branch, creates a one-time key and encrypts it to the machine.
 3. It publishes the answer on `claude/enroll-<device>-<exchange id>-answer` and deletes the
    request branch.
-4. The machine looks for the answer every 5 seconds for up to 2 minutes, opens the key in
-   memory, joins as `claude-cloud-<device>` and deletes the answer branch. If no answer
-   comes, it deletes its request branch.
+4. The machine looks for the answer every 5 seconds for up to 3 minutes, opens the key in
+   memory and joins as `claude-cloud-<device>`.
+
+The private key of this way is never written to a file. The machine deletes no branch,
+because the account its sessions push as may not. The Mac does all the cleaning up: it
+deletes a request when it has answered it or when it is too old, and an answer 4 minutes
+after it published it, when the machine has stopped looking.
 
 The machine writes what happened to `enroll-status.json` and `enroll.log` in its state
-folder. The join takes a lock, so this way and the handover by message never join twice.
+folder.
+
+Every join on a machine takes one lock: that of the start hook, of this way and of the
+handover by message, so no two of them join at once. The last two wait for the lock. The
+start hook does not: it says that a join is under way, asks for nothing and changes no file.
 
 ### What the exchange trusts
 
@@ -162,8 +170,12 @@ bun scripts/cloud-workspace/claude-enrollment.ts --execute --watch 300 --only <d
 
 ### Limits
 
-- A request gets a key for 6 minutes after it was written, and not if it is dated more than a
-  minute ahead. Older ones are deleted, as are answers older than the key.
+- A request gets a key for 7 minutes after it was written (the 6 minutes a machine can
+  wait, and a minute for a wrong clock), and not if it is dated more than a minute ahead.
+  Older ones are deleted, as is an answer 4 minutes after it was published.
+- A pass handles requests first and up to 8 at once, so one slow request does not hold up
+  the others, and cleans up afterwards. Every GitHub and Tailscale call of a pass gets 5
+  seconds.
 - While GitHub does not yet list who created a branch, the request waits for the next pass.
   That takes some seconds after a push.
 - The ceilings count keys within one process. A restart of the Cockpit, or a pass run by
@@ -191,7 +203,8 @@ the same steps with its key. A local session does nothing
 of it. When one paused machine came back, no message of the hook was seen, so do not count on it
 after a pause; `resume` does not need it.
 
-1. A running connection is used again, and the next step is the last one.
+1. A running connection is used again, and the next step is the last one. While another
+   join is under way, the start stops here and the worker is told.
 2. Without a key it stops here, and the worker is told. With `MINSKY_CLOUD_COCKPIT_URL` set
    it also starts asking the Mac for a key and says so.
 3. Tailscale is downloaded in a fixed version and compared with a checksum in the code.

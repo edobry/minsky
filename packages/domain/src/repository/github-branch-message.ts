@@ -23,7 +23,7 @@ const HEADS = "refs/heads/";
  * client's own limit, because an enrolment answer must reach a machine that
  * waits two minutes and takes several of these calls.
  */
-export const ENROLL_GITHUB_CALL_LIMIT_MS = 10_000;
+export const ENROLL_GITHUB_CALL_LIMIT_MS = 5_000;
 
 const callLimit = () => ({ signal: AbortSignal.timeout(ENROLL_GITHUB_CALL_LIMIT_MS) });
 
@@ -81,6 +81,7 @@ async function deleteWith(
       owner: gh.owner,
       repo: gh.repo,
       ref: `heads/${branch}`,
+      request: callLimit(),
     });
     return "deleted";
   } catch (error) {

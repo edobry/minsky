@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { TokenProvider } from "@minsky/domain/auth";
-import { createEnrollmentState, ENROLL_SWEEP_MS } from "@minsky/domain/session/cloud/enrollment";
+import {
+  createEnrollmentState,
+  ENROLL_SWEEP_MS,
+  ENROLL_TOKEN_LIMIT_MS,
+} from "@minsky/domain/session/cloud/enrollment";
 import {
   createExchangeId,
   createHandoverKeyPair,
@@ -36,6 +40,7 @@ function environment(options: { config?: () => Config; origin?: string; creator?
   const tailscale: { url: string; signal: unknown }[] = [];
   const providers: unknown[] = [];
   let gitHubCalls = 0;
+  let originReads = 0;
   const connect = (() => ({
     ...((gitHubCalls += 1), {}),
     rest: {
@@ -65,7 +70,10 @@ function environment(options: { config?: () => Config; origin?: string; creator?
 
   const env: EnrollmentEnvironment = {
     loadConfig: async () => (options.config ?? (() => CONFIG))(),
-    originUrl: async () => options.origin ?? "https://github.com/invented-owner/invented-repo.git",
+    originUrl: async () => {
+      originReads += 1;
+      return options.origin ?? "https://github.com/invented-owner/invented-repo.git";
+    },
     tokens: (github) => {
       providers.push(github);
       return {
@@ -106,7 +114,15 @@ function environment(options: { config?: () => Config; origin?: string; creator?
     );
     return enrollBranch({ ...name, kind: "answer" });
   };
-  return { env, branches, tailscale, providers, ask, gitHubCalls: () => gitHubCalls };
+  return {
+    env,
+    branches,
+    tailscale,
+    providers,
+    ask,
+    gitHubCalls: () => gitHubCalls,
+    originReads: () => originReads,
+  };
 }
 
 const run = (pass: ReturnType<typeof createEnrollmentPass>) =>
@@ -122,6 +138,27 @@ describe("the real dependencies of a pass", () => {
     expect(w.tailscale).toHaveLength(2);
     expect(w.tailscale.every(({ signal }) => signal instanceof AbortSignal)).toBe(true);
     expect(JSON.stringify(outcome)).not.toContain(SECRET);
+  });
+
+  test("the address of origin is read once per process", async () => {
+    const w = environment();
+    const pass = createEnrollmentPass(w.env);
+    await run(pass);
+    await run(pass);
+    expect(w.originReads()).toBe(1);
+  });
+
+  test("a GitHub token that does not come is given up at the declared limit", async () => {
+    const w = environment();
+    w.env.tokens = () =>
+      ({
+        getToken: () => new Promise<string>(() => {}),
+        getUserToken: () => new Promise<string>(() => {}),
+      }) as unknown as TokenProvider;
+    const started = performance.now();
+    const outcome = await run(createEnrollmentPass(w.env));
+    expect(performance.now() - started).toBeLessThan(ENROLL_TOKEN_LIMIT_MS + 2_000);
+    expect(JSON.stringify(outcome)).toContain("in time");
   });
 
   test("by default only the owner of origin may ask", async () => {

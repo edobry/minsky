@@ -4,8 +4,8 @@
  *
  * Each pass reads the configuration from its files again, so a credential or a
  * tag that was missing when the process started is found without a restart
- * (ADR-035). The one thing kept between passes is the GitHub token provider,
- * which caches its token until shortly before it expires.
+ * (ADR-035). Kept between passes are the GitHub token provider, which caches its
+ * token until shortly before it expires, and the address of `origin`.
  */
 
 import { createTokenProvider, type TokenProvider } from "@minsky/domain/auth";
@@ -20,6 +20,7 @@ import {
 import { createOctokit, type GitHubContext } from "@minsky/domain/repository/github-pr-operations";
 import {
   ENROLL_KEY_CALL_LIMIT_MS,
+  ENROLL_TOKEN_LIMIT_MS,
   type EnrollmentDeps,
   type EnrollmentReport,
   type EnrollmentSettings,
@@ -35,7 +36,7 @@ import {
 } from "@minsky/domain/tailscale/worker-keys";
 import { parseGitHubOwnerRepo } from "@minsky/domain/uri-utils";
 
-const GIT_LIMIT_MS = 10_000;
+const GIT_LIMIT_MS = 5_000;
 const DEFAULT_PER_DEVICE_PER_HOUR = 6;
 const DEFAULT_TOTAL_PER_HOUR = 30;
 
@@ -106,6 +107,22 @@ function withLimit(fetch: FetchLike): FetchLike {
   };
 }
 
+/**
+ * A token request that the pass stops waiting for at the declared limit. The
+ * provider's own limit is longer, and a token that arrives later is kept by it.
+ */
+async function inTime<T>(request: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("No GitHub token in time")), ENROLL_TOKEN_LIMIT_MS);
+  });
+  try {
+    return await Promise.race([request, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The Tailscale credential, or the fixed text that says how to store one. */
 function credentialOf(config: Pick<Configuration, "tailscale">): { secret: string } | string {
   try {
@@ -144,6 +161,7 @@ export function createEnrollmentPass(
   environment: EnrollmentEnvironment
 ): (options: EnrollmentPassOptions) => Promise<EnrollmentPassOutcome> {
   let kept: { of: string; tokens: TokenProvider } | null = null;
+  let origin = "";
   const tokensFor = (github: GitHubConfig): TokenProvider => {
     const of = JSON.stringify(github ?? {});
     if (kept?.of !== of) kept = { of, tokens: environment.tokens(github) };
@@ -166,7 +184,9 @@ export function createEnrollmentPass(
     if (!tag) {
       return { ran: false, problem: "No worker tag is set (claudeCloud.workerTag)" };
     }
-    const repository = parseGitHubOwnerRepo(await environment.originUrl());
+    // Asked once; a checkout without one is asked again.
+    origin ||= await environment.originUrl();
+    const repository = parseGitHubOwnerRepo(origin);
     if (repository === null) {
       return { ran: false, problem: "There is no GitHub remote named origin in this checkout" };
     }
@@ -184,8 +204,8 @@ export function createEnrollmentPass(
     // The token is not limited to one repository: the provider keeps only such a token.
     const gitHub: GitHubContext = {
       ...repository,
-      getToken: (role) => tokens.getToken(role),
-      getUserToken: () => tokens.getUserToken(),
+      getToken: (role) => inTime(tokens.getToken(role)),
+      getUserToken: () => inTime(tokens.getUserToken()),
     };
     const settings: EnrollmentSettings = {
       tag,

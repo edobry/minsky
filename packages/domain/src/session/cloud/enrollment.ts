@@ -7,6 +7,9 @@
  * trusts is GitHub's record of who created the request branch. The formats are in
  * `key-handover.ts`, the whole exchange in `docs/claude-cloud-environment.md`.
  *
+ * The pass does all the cleaning up: a machine's account may not delete a branch.
+ * Requests are handled first and side by side, so that none waits for another.
+ *
  * No key and no encrypted block is in a report. An error whose text could hold
  * one is reported in fixed words.
  */
@@ -14,8 +17,9 @@
 import { getLoggableErrorSummary } from "../../errors/index";
 import type { BranchDeletion, BranchListing } from "../../repository/github-branch-message";
 import { classifyOctokitError } from "../../repository/github-error-handler";
-import { WORKER_KEY_SECONDS, type WorkerKey, WorkerKeyError } from "../../tailscale/worker-keys";
+import { type WorkerKey, WorkerKeyError } from "../../tailscale/worker-keys";
 import {
+  ANSWER_WAIT_MS,
   deviceSuffix,
   ENROLL_BRANCH_PREFIX,
   ENROLL_REQUEST_MAX_AGE_MS,
@@ -33,7 +37,13 @@ import {
 /** How often the cockpit, and a watching run by hand, look for requests. */
 export const ENROLL_SWEEP_MS = 10_000;
 /** The longest each of the two Tailscale calls that make a key may take. */
-export const ENROLL_KEY_CALL_LIMIT_MS = 10_000;
+export const ENROLL_KEY_CALL_LIMIT_MS = 5_000;
+/** The longest the GitHub token request of a pass may take. */
+export const ENROLL_TOKEN_LIMIT_MS = 5_000;
+/** How many requests, and then how many other exchanges, are handled at once. */
+export const ENROLL_AT_ONCE = 8;
+/** After this an answer is nobody's to read: the machine has stopped looking. */
+const ANSWER_MAX_AGE_MS = ANSWER_WAIT_MS + 60_000;
 /** How far the machine's clock and the Mac's may differ. */
 const CLOCK_SKEW_MS = 60_000;
 /** The window of the two ceilings. */
@@ -55,12 +65,17 @@ export interface EnrollmentSettings {
   dryRun?: boolean;
 }
 
+interface IssuedKey {
+  suffix: string;
+  at: number;
+}
+
 /** What one process remembers between its passes. */
 export interface EnrollmentState {
   /** Set only while there is nothing to look at again, so that 304 can be trusted. */
   etag?: string;
   /** The keys made within the last hour. */
-  issued: { suffix: string; at: number }[];
+  issued: IssuedKey[];
   /** Exchanges that have their answer, so that a request left over gets no second key. */
   answered: { exchangeId: string; at: number }[];
 }
@@ -183,6 +198,15 @@ function canBeSealedTo(publicKey: string, exchangeId: string): boolean {
   }
 }
 
+/** `run` for every item, at most `ENROLL_AT_ONCE` at a time. */
+async function sideBySide<T>(items: T[], run: (item: T) => Promise<void>): Promise<void> {
+  const queue = [...items];
+  const worker = async () => {
+    for (let item = queue.shift(); item !== undefined; item = queue.shift()) await run(item);
+  };
+  await Promise.all(Array.from({ length: Math.min(ENROLL_AT_ONCE, items.length) }, worker));
+}
+
 /** For a write whose error could repeat what was sent: the HTTP status and nothing else. */
 function statusOf(error: unknown): string {
   const status = (error as { classification?: { status?: number } } | null)?.classification?.status;
@@ -218,7 +242,13 @@ class Pass {
     const exchanges = exchangesOf(listing.branches);
     // A branch that is left needs another look, although the list stays the same.
     if (!dryRun) this.state.etag = exchanges.length === 0 ? listing.etag : undefined;
-    for (const exchange of exchanges) await this.look(exchange);
+    const asking = (exchange: Exchange) =>
+      exchange.answer === undefined &&
+      !this.state.answered.some((done) => done.exchangeId === exchange.exchangeId);
+    const requests = exchanges.filter(asking);
+    const leftOver = exchanges.filter((exchange) => !asking(exchange));
+    await sideBySide(requests, (exchange) => this.look(exchange));
+    await sideBySide(leftOver, (exchange) => this.look(exchange));
     return this.report;
   }
 
@@ -283,8 +313,8 @@ class Pass {
       await this.clean(branch, "it holds no answer that can be read");
       return;
     }
-    if (this.deps.now() - Date.parse(createdAt) > WORKER_KEY_SECONDS * 1000) {
-      await this.clean(branch, "its key has expired");
+    if (this.deps.now() - Date.parse(createdAt) > ANSWER_MAX_AGE_MS) {
+      await this.clean(branch, "the machine has stopped looking for it");
     }
   }
 
@@ -321,7 +351,9 @@ class Pass {
       this.note("planned", branch, `get a key with the tag ${this.settings.tag}`);
       return;
     }
-    await this.answer(branch, { suffix, exchangeId }, request.publicKey, head.treeSha);
+    // The key's place under the ceilings is taken before anything else can run.
+    const place = this.countKey(suffix);
+    await this.answer(branch, { exchangeId, place }, request.publicKey, head.treeSha);
   }
 
   private faultOf(request: EnrollRequest, suffix: string): string | null {
@@ -383,7 +415,7 @@ class Pass {
 
   private async answer(
     request: string,
-    { suffix, exchangeId }: { suffix: string; exchangeId: string },
+    { exchangeId, place }: { exchangeId: string; place: IssuedKey },
     publicKey: string,
     treeSha: string
   ): Promise<void> {
@@ -392,14 +424,16 @@ class Pass {
       key = await this.deps.keys.create(this.settings.tag);
     } catch (error) {
       const known = error instanceof WorkerKeyError;
-      if (known && error.keyMayExist) this.countKey(suffix);
+      // The place is given back only if surely no key was made.
+      if (known && !error.keyMayExist) {
+        this.state.issued = this.state.issued.filter((issued) => issued !== place);
+      }
       // Any other error may quote a credential.
       this.fail("key", known ? error.message : "The key could not be created", request);
       return;
     }
-    this.countKey(suffix);
 
-    const branch = enrollBranch({ suffix, exchangeId, kind: "answer" });
+    const branch = enrollBranch({ suffix: place.suffix, exchangeId, kind: "answer" });
     let message: string;
     try {
       const sealed = sealSecret(key.authKey, publicKey, exchangeId);
@@ -428,8 +462,10 @@ class Pass {
     }
   }
 
-  private countKey(suffix: string): void {
-    this.state.issued.push({ suffix, at: this.deps.now() });
+  private countKey(suffix: string): IssuedKey {
+    const issued = { suffix, at: this.deps.now() };
+    this.state.issued.push(issued);
+    return issued;
   }
 
   /** "exists": another answer is on the branch. "failed": ours is not there. */

@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 
 import { ENROLL_GITHUB_CALL_LIMIT_MS } from "../../repository/github-branch-message";
-import { WORKER_KEY_SECONDS, WorkerKeyError } from "../../tailscale/worker-keys";
+import { WorkerKeyError } from "../../tailscale/worker-keys";
 import {
   createEnrollmentState,
+  ENROLL_AT_ONCE,
   ENROLL_KEY_CALL_LIMIT_MS,
   ENROLL_SWEEP_MS,
+  ENROLL_TOKEN_LIMIT_MS,
   type EnrollmentDeps,
   type EnrollmentReport,
   type EnrollmentSettings,
@@ -293,7 +295,7 @@ describe("who pushed the request", () => {
 
 describe("requests that get no key", () => {
   test.each<[string, number, boolean]>([
-    ["seven minutes old", -7 * MINUTE, false],
+    ["eight minutes old", -8 * MINUTE, false],
     ["four minutes old", -4 * MINUTE, true],
     ["dated two minutes ahead", 2 * MINUTE, false],
     ["dated half a minute ahead", MINUTE / 2, true],
@@ -480,9 +482,9 @@ describe("leftovers", () => {
       createdAt: new Date(createdAt).toISOString(),
     });
 
-  test("an answer older than its key is removed, a younger one stays", async () => {
+  test("an answer the machine has stopped looking for is removed, a younger one stays", async () => {
     const w = world();
-    const old = answerAt(w, NOW - (WORKER_KEY_SECONDS + 1) * 1000);
+    const old = answerAt(w, NOW - (ANSWER_WAIT_MS + MINUTE + 1000));
     const young = answerAt(w, NOW - MINUTE);
     const report = await w.pass();
     expect(report.cleaned.map(({ branch }) => branch)).toEqual([old]);
@@ -524,7 +526,7 @@ describe("by hand", () => {
   test("a dry run says what a pass would do and changes nothing", async () => {
     const w = world();
     const valid = w.ask();
-    const old = w.ask({ createdAt: new Date(NOW - 7 * MINUTE).toISOString() });
+    const old = w.ask({ createdAt: new Date(NOW - 8 * MINUTE).toISOString() });
     const report = await w.pass({ dryRun: true });
     expect(report.planned.map(({ branch }) => branch).sort()).toEqual(
       [valid.branch, old.branch].sort()
@@ -544,15 +546,101 @@ describe("by hand", () => {
   });
 });
 
+describe("requests side by side", () => {
+  const other = (index: number) => ({
+    suffix: index.toString(16).padStart(8, "0"),
+    sessionId: undefined,
+  });
+
+  test("a slow request does not hold up the one behind it", async () => {
+    const w = world();
+    const slow = w.ask(other(1));
+    const fast = w.ask(other(2));
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { create } = w.deps.keys;
+    let calls = 0;
+    w.deps.keys.create = async (tag) => {
+      calls += 1;
+      if (calls === 1) await held;
+      return create(tag);
+    };
+    const { publish } = w.deps.branches;
+    w.deps.branches.publish = async (to) => {
+      const outcome = await publish(to);
+      // The second answer is out while the first still waits for its key.
+      release();
+      return outcome;
+    };
+    await w.pass();
+    expect(w.published.map(({ branch }) => branch)).toEqual([fast.answer, slow.answer]);
+  });
+
+  test("no more than the limit are handled at once, and cleaning up comes after them", async () => {
+    const w = world();
+    const old = `claude/enroll-${SUFFIX}-${"b".repeat(32)}-answer`;
+    w.add(old, "hi");
+    for (let index = 1; index <= 2 * ENROLL_AT_ONCE; index += 1) w.ask(other(index));
+    let running = 0;
+    let most = 0;
+    const { create } = w.deps.keys;
+    w.deps.keys.create = async (tag) => {
+      running += 1;
+      most = Math.max(most, running);
+      await new Promise((resolve) => setImmediate(resolve));
+      running -= 1;
+      return create(tag);
+    };
+    await w.pass();
+    expect(most).toBe(ENROLL_AT_ONCE);
+    expect(w.published).toHaveLength(2 * ENROLL_AT_ONCE);
+    expect(w.removed.at(-1)).toBe(old);
+  });
+
+  test("requests handled together cannot pass a ceiling", async () => {
+    const w = world();
+    for (let index = 1; index <= 3; index += 1) w.ask(other(index));
+    const { create } = w.deps.keys;
+    w.deps.keys.create = async (tag) => {
+      await new Promise((resolve) => setImmediate(resolve));
+      return create(tag);
+    };
+    const report = await w.pass({ totalPerHour: 1 });
+    expect(w.created).toHaveLength(1);
+    expect(report.overLimit).toHaveLength(2);
+  });
+
+  test("the place under a ceiling is given back when surely no key was made", async () => {
+    const w = world();
+    w.ask();
+    const { create } = w.deps.keys;
+    w.deps.keys.create = async () => {
+      throw new WorkerKeyError("create", "refused (HTTP 403)");
+    };
+    await w.pass({ totalPerHour: 1 });
+    expect(w.state.issued).toEqual([]);
+    w.deps.keys.create = create;
+    await w.pass({ totalPerHour: 1 });
+    expect(w.created).toHaveLength(1);
+  });
+});
+
 describe("the declared limits", () => {
-  test("a machine waits longer than one sweep and the longest pass for its request", () => {
-    // List, read, who created it, then commit and branch, each of the last two
-    // once more with the user token.
-    const gitHubCalls = 7;
-    // The token and the key.
-    const tailscaleCalls = 2;
-    const longest =
-      gitHubCalls * ENROLL_GITHUB_CALL_LIMIT_MS + tailscaleCalls * ENROLL_KEY_CALL_LIMIT_MS;
-    expect(ANSWER_WAIT_MS).toBeGreaterThan(ENROLL_SWEEP_MS + longest);
+  test("a machine waits longer than a pass that is running, one interval and its own", () => {
+    const gitHub = ENROLL_GITHUB_CALL_LIMIT_MS;
+    const key = ENROLL_KEY_CALL_LIMIT_MS;
+    // The longest one request: read it, who created it, the token and the key, a
+    // commit and a branch with each of two tokens; then, when somebody else
+    // answered, read that answer, delete the key (token, key) and the request
+    // with each of two tokens.
+    const otherRequest = 2 * gitHub + 2 * key + 4 * gitHub + gitHub + 2 * key + 2 * gitHub;
+    // After the requests: read an answer and delete two branches, one token each.
+    const cleaningUp = 3 * gitHub;
+    // Its own: the GitHub token, the list, the request up to its published answer.
+    const own = ENROLL_TOKEN_LIMIT_MS + gitHub + 2 * gitHub + 2 * key + 4 * gitHub;
+    const longest = otherRequest + cleaningUp + ENROLL_SWEEP_MS + own;
+    expect(ANSWER_WAIT_MS).toBeGreaterThan(longest);
   });
 });

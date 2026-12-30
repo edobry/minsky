@@ -9,6 +9,7 @@ import { TEXT_LIMIT } from "../../packages/domain/src/compact-note/after-compact
 import { JOIN_WAIT_MS } from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
 import {
   type CommandResult,
+  JOIN_LOCK_STALE_MS,
   joinTailnet,
   type TailnetDeps,
   type TailnetResult,
@@ -16,6 +17,7 @@ import {
 } from "./claude-tailnet";
 
 const KEY = "tskey-auth-invented-for-this-test";
+const LOCK = "/state/join.lock";
 const URL_VALUE = "https://cockpit.example.invalid";
 const HEALTHY = JSON.stringify({ status: "ok", service: "minsky-cockpit" });
 
@@ -115,10 +117,12 @@ function machine(options: {
     },
     files: {
       exists: (path) => files.has(path),
+      read: (path) => files.get(path) ?? null,
       makePrivateDir: () => {},
       writePrivate: (path, text) => {
+        if (path === LOCK && files.has(path)) throw new Error("the file is already there");
         files.set(path, text);
-        if (faults.writeThrows) throw new Error(`disk full while writing ${text}`);
+        if (faults.writeThrows && path !== LOCK) throw new Error(`disk full while writing ${text}`);
       },
       rename: (from, to) => {
         for (const [path, text] of [...files]) {
@@ -305,6 +309,89 @@ describe("joinTailnet", () => {
     await joinTailnet(silent.deps);
     expect(silent.deps.now()).toBeLessThanOrEqual(60_000);
   });
+});
+
+describe("one join at a time, the hook's own too", () => {
+  const BUSY = { [LOCK]: "0" };
+  const held = (m: ReturnType<typeof machine>) => {
+    for (const [path, text] of Object.entries(BUSY)) m.files.set(path, text);
+    m.files.set("/state/join-key", "the key of the join under way");
+    return [...m.files];
+  };
+
+  test.each([
+    ["with a key", { TS_AUTHKEY: KEY }],
+    ["without a key", {}],
+  ])("a start %s leaves a join under way alone and does not wait", async (_name, env) => {
+    const m = machine({ env: { ...env, MINSKY_CLOUD_COCKPIT_URL: URL_VALUE } });
+    const before = held(m);
+    const result = await joinTailnet(m.deps);
+
+    expect(result.status).toBe("joining");
+    expect([...m.files]).toEqual(before);
+    expect(m.deps.now()).toBe(0);
+    expect(m.commands.some((command) => command.includes("up"))).toBe(false);
+  });
+
+  test("without a key and with nobody joining, nothing is removed", async () => {
+    const m = machine({ env: {} });
+    m.files.set("/state/join-key", "left behind");
+    expect((await joinTailnet(m.deps)).status).toBe("no-key");
+    expect([...m.files]).toEqual([["/state/join-key", "left behind"]]);
+  });
+
+  test("two starts that overlap join once, and neither loses its key file", async () => {
+    const m = machine({ installed: true });
+    let second: Promise<TailnetResult> | undefined;
+    const { sleep, startDaemon } = m.deps;
+    m.deps.startDaemon = (command, env) => {
+      startDaemon(command, env);
+      // The other start comes while the first holds the lock.
+      second = joinTailnet({ ...m.deps, sleep });
+    };
+    const first = await joinTailnet(m.deps);
+
+    expect(first.status).toBe("ready");
+    expect((await second)?.status).toBe("joining");
+    expect(m.keyFileDuringJoin).toEqual([KEY]);
+    expect(m.files.has(LOCK)).toBe(false);
+  });
+
+  test("a waiting caller joins after the lock is released", async () => {
+    const m = machine({ installed: true });
+    m.files.set(LOCK, "0");
+    const { sleep } = m.deps;
+    m.deps.sleep = async (ms) => {
+      await sleep(ms);
+      m.files.delete(LOCK);
+    };
+    const result = await joinTailnet(m.deps, { waitForLock: true });
+    expect(result.status).toBe("ready");
+    expect(result.steps).toContain("join");
+  });
+
+  test("a waiting caller takes over a lock that is never released, once it is old", async () => {
+    const m = machine({ installed: true });
+    m.files.set(LOCK, "0");
+    expect((await joinTailnet(m.deps, { waitForLock: true })).status).toBe("ready");
+    expect(m.deps.now()).toBeGreaterThanOrEqual(JOIN_LOCK_STALE_MS);
+    expect(m.files.has(LOCK)).toBe(false);
+  });
+
+  test.each([
+    ["old", "0"],
+    ["without a time", ""],
+  ])("a lock %s was abandoned and is taken over", async (_name, text) => {
+    const m = machine({ installed: true });
+    if (text !== "") await m.deps.sleep(JOIN_LOCK_STALE_MS);
+    m.files.set(LOCK, text);
+    expect((await joinTailnet(m.deps)).status).toBe("ready");
+    expect(m.files.has(LOCK)).toBe(false);
+  });
+});
+
+test("an older lock than any join takes is abandoned", () => {
+  expect(JOIN_LOCK_STALE_MS).toBeGreaterThanOrEqual(JOIN_WAIT_MS);
 });
 
 test("Minsky on the Mac waits longer for a join than the longest join takes", async () => {

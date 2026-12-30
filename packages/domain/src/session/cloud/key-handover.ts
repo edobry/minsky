@@ -307,7 +307,7 @@ export function openSecret(
 /** How long the machine tries to push its request. */
 export const ENROLL_PUSH_WINDOW_MS = 120_000;
 /** How long the machine then waits for the answer, and how often it looks. */
-export const ANSWER_WAIT_MS = 120_000;
+export const ANSWER_WAIT_MS = 180_000;
 export const ANSWER_POLL_MS = 5_000;
 /** The longest one push of the machine may take. */
 export const ENROLL_PUSH_LIMIT_MS = 60_000;
