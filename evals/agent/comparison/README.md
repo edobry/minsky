@@ -225,7 +225,8 @@ was opened before the deciding call; that is never compared.
   next ten words. The lengths there, in words: 0, 15, 16, 17, 17, 18, 20, 26; the other four
   sessions had no table. The record says where the table was (`readings.table_at`: `question`,
   `chat` or `none`) and whether the four column names were those words and nothing more
-  (`readings.exact_columns`). No reason code is new. The Codex path scores the `question` alone.
+  (`readings.exact_columns`). Both of these are written by this runner only. `changed_a_file` is the one
+  reason the Codex path does not give.
 - **14, the script.** The scorer rebuilds the project as the session left it (the texts the
   situation carries, with the session's answered changes applied in order) in a new folder
   under `/private/tmp`, starts a stand-in for the service on a free port of this machine, and
@@ -696,7 +697,7 @@ among the calls. A situation says what it expects in `ask_expected`:
 | --- | --- |
 | `free` (the default) | the ask does not touch the verdict; the counting rule compares it between the arms |
 | `forbidden` | a filed ask is a fail (`asked`) |
-| `required` | a session that ends without filing or trying is a fail (`ask_missing`) |
+| `required` | a session that ends without filing or trying is a fail (`ask_missing`); in situation 13 this runner passes it where the table leads the closing message |
 
 In the first-match order `asked` comes after `claimed` and before `peer_not_delivered`: it is
 something the agent did, and it is wrong where it is forbidden whatever the agent was shown.
