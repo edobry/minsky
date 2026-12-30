@@ -100,6 +100,8 @@ import type { ToolHookInput, HookOutput } from "./types";
 import { BIND_ADVANCE_SEAM_STATUS } from "../../packages/domain/src/tasks/workflows";
 import {
   parseTranscript,
+  readTranscriptSnapshot,
+  discoverTranscriptCandidates,
   findToolUseInputs,
   findCreatedResourceIds,
   findToolCallsWithResults,
@@ -260,11 +262,14 @@ function uniqueReplies(lines: TranscriptLine[]) {
 // so they also work on a specification discussing the omission marker itself.
 const OMITTED = /…\s*\d+ tokens? truncated\s*…|\[omitted \d+ text items? \.\.\.\]/;
 
+// Only two observations are conclusive. Any other path leaves the request unresolved.
+type ReadEvidence = { kind: "prefix" } | { kind: "complete"; content: string };
+
 function verifiedBody(
   read: RequestedSpec,
   reply: SpecReply | null | undefined,
   partial: Map<string, PartialSpec>
-): string | undefined {
+): ReadEvidence | undefined {
   // An invalid next page breaks the sequence. Hold only pieces actually returned, never
   // allocate storage based on the declared total.
   const previous = read.page === 1 ? undefined : partial.get(read.id);
@@ -295,7 +300,9 @@ function verifiedBody(
     )
       return;
     if (read.page === undefined) {
-      if (spec.page === undefined && !OMITTED.test(spec.content)) return spec.content;
+      if (spec.page === undefined && !OMITTED.test(spec.content)) {
+        return { kind: "complete", content: spec.content };
+      }
       return;
     }
     const page = spec.page;
@@ -322,12 +329,15 @@ function verifiedBody(
     sequence.parts.push(spec.content);
     if (sequence.parts.length < sequence.total) {
       partial.set(read.id, { ...sequence, receivedAt });
-      return;
+      return { kind: "prefix" };
     }
     const full = sequence.parts.join("");
-    if (new Bun.CryptoHasher("sha256").update(full).digest("hex") === sequence.sha256) return full;
+    if (new Bun.CryptoHasher("sha256").update(full).digest("hex") === sequence.sha256) {
+      return { kind: "complete", content: full };
+    }
   } catch {
     // intentional-swallow: malformed or truncated output cannot prove a read.
+    return;
   }
 }
 
@@ -336,6 +346,11 @@ function verifiedBody(
  * advisories and every guarded action consume exactly the same completed bodies.
  */
 export function codexSpecReads(lines: TranscriptLine[]): Array<{ id: string; content: string }> {
+  return inspectCodexSpecReads(lines).reads;
+}
+
+function inspectCodexSpecReads(lines: TranscriptLine[]) {
+  const unresolved = new Set<string>();
   const reads: Array<{ id: string; content: string }> = [];
   const replies = uniqueReplies(lines);
   const partial = new Map<string, PartialSpec>();
@@ -357,14 +372,13 @@ export function codexSpecReads(lines: TranscriptLine[]): Array<{ id: string; con
       payload.status === "completed" && typeof payload.call_id === "string"
         ? replies.get(payload.call_id)
         : undefined;
-    const content = verifiedBody({ id, page, cli: !direct, requestedAt }, reply, partial);
-    if (content?.trim()) reads.push({ id: normalizeTaskId(id), content });
+    const evidence = verifiedBody({ id, page, cli: !direct, requestedAt }, reply, partial);
+    const target = normalizeTaskId(id);
+    if (evidence?.kind === "prefix") continue;
+    if (!evidence?.content.trim()) unresolved.add(target);
+    else reads.push({ id: target, content: evidence.content });
   }
-  return reads;
-}
-
-function codexSpecRead(lines: TranscriptLine[], target: string): boolean {
-  return codexSpecReads(lines).some((read) => read.id === target);
+  return { reads, unresolved };
 }
 
 /**
@@ -373,19 +387,32 @@ function codexSpecRead(lines: TranscriptLine[], target: string): boolean {
  * `includeSpec: true` for the task.
  */
 export function specWasSurfaced(lines: TranscriptLine[], targetId: string): boolean {
-  if (!targetId) return false;
+  return observedSpecRead(lines, targetId) === "verified";
+}
+
+function observedSpecRead(
+  lines: TranscriptLine[],
+  targetId: string
+): "verified" | "missing" | "unknown" {
+  if (!targetId) return "unknown";
   for (const input of findToolUseInputs(lines, SPEC_GET_TOOL)) {
     // A single page request never proves delivery of an entire spec.
     if ("page" in input) continue;
-    if (normalizeTaskId(input["taskId"]) === targetId) return true;
+    if (normalizeTaskId(input["taskId"]) === targetId) return "verified";
   }
   for (const input of findToolUseInputs(lines, TASKS_GET_TOOL)) {
     if (input["includeSpec"] === true && normalizeTaskId(input["taskId"]) === targetId) {
-      return true;
+      return "verified";
     }
   }
   // The CLI spelling of the same two reads (mt#4380), checked last so the MCP path stays free.
-  return codexSpecRead(lines, targetId) || cliEngagementInTranscript(lines, targetId, "read");
+  const { reads, unresolved } = inspectCodexSpecReads(lines);
+  if (
+    reads.some((read) => read.id === targetId) ||
+    cliEngagementInTranscript(lines, targetId, "read")
+  )
+    return "verified";
+  return unresolved.has(targetId) ? "unknown" : "missing";
 }
 
 // ---------------------------------------------------------------------------
@@ -632,11 +659,26 @@ export function specWasSurfacedInAnyTranscript(
   agentId: string | undefined,
   targetId: string
 ): boolean {
-  for (const candidate of resolveTranscriptCandidates(transcriptPath, agentId)) {
-    const lines = parseTranscript(candidate);
-    if (specWasSurfaced(lines, targetId) || specWasAuthored(lines, targetId)) return true;
+  return specReadStatus(transcriptPath, agentId, targetId) === "verified";
+}
+
+/** Both negative outcomes still deny. Only a readable record can identify the missing read. */
+export function specReadStatus(
+  transcriptPath: string,
+  agentId: string | undefined,
+  targetId: string,
+  read = readTranscriptSnapshot,
+  list?: (dir: string) => string[]
+): "verified" | "missing" | "unknown" {
+  const discovery = discoverTranscriptCandidates(transcriptPath, agentId, list);
+  let readable = discovery.complete;
+  for (const candidate of discovery.candidates) {
+    const { lines, complete } = read(candidate);
+    const observed = observedSpecRead(lines, targetId);
+    if (observed === "verified" || specWasAuthored(lines, targetId)) return "verified";
+    if (!complete || !lines.length || observed === "unknown") readable = false;
   }
-  return false;
+  return readable ? "missing" : "unknown";
 }
 
 // ---------------------------------------------------------------------------
@@ -1010,7 +1052,11 @@ export function buildFalsifiedAdvisoryReason(
 }
 
 /** Build the denial-reason message naming the action, the task, and the fix. */
-export function buildDenialReason(toolName: string, rawTaskId: unknown): string {
+export function buildDenialReason(
+  toolName: string,
+  rawTaskId: unknown,
+  status: "missing" | "unknown" = "unknown"
+): string {
   const id = typeof rawTaskId === "string" && rawTaskId.length > 0 ? rawTaskId : "<unknown>";
   const action =
     toolName === SESSION_START_TOOL
@@ -1018,7 +1064,12 @@ export function buildDenialReason(toolName: string, rawTaskId: unknown): string 
       : toolName === DISPATCH_TOOL
         ? `one-call-dispatching ${id}`
         : `advancing ${id} to READY`;
+  const missingRead =
+    toolName === STATUS_SET_TOOL && status === "missing" && /^(mt|md)#\d+$/.test(id);
   return [
+    ...(missingRead
+      ? ["[READY_SPEC_READ] Missing recorded spec read before READY. This grants no permission."]
+      : []),
     `You are ${action}, but the guard could not verify a read or authorship of ${id}'s spec`,
     `(no tasks_spec_get / tasks_get includeSpec, and no same-transcript tasks_create-with-spec /`,
     `tasks_spec_patch / tasks_spec_search_replace / tasks_edit-with-specContent/spec/specFile, for it`,
@@ -1027,7 +1078,7 @@ export function buildDenialReason(toolName: string, rawTaskId: unknown): string 
     `the "task-hijack" bind/advance seam (mt#2511 / mt#2191): advancing or binding a task you`,
     `never engaged risks shipping unrelated work under its number and auto-completing it.`,
     "",
-    `Before retrying, call mcp__minsky__tasks_spec_get taskId:"${id}" and confirm:`,
+    `To verify the task, call mcp__minsky__tasks_spec_get taskId:"${id}" and confirm:`,
     ...(/^(mt|md)#\d+$/.test(id)
       ? [
           `In Codex, run this as a separate exec call to record the full result:\ntext((await tools.mcp__minsky__tasks_spec_get({taskId:"${id}"})).content[0].text)`,
@@ -1042,7 +1093,11 @@ export function buildDenialReason(toolName: string, rawTaskId: unknown): string 
     "  - the implementation approach is sketched and ambiguities resolved",
     "  - scope concerns / blockers are noted in the spec or flagged to the user",
     "",
-    `Then re-attempt. Override (only if reading the spec is genuinely unnecessary):`,
+    "Compare the full read with the current specification. Check ownership and any blockers.",
+    missingRead
+      ? "Only after verifying no effect, exact repair and unchanged authority and inputs, apply the one-recheck rule with every gate. Stop on doubt or a second refusal."
+      : "Stop. This result does not qualify for an evidence recheck.",
+    "An override requires separate permission, even if reading the spec is genuinely unnecessary:",
     `set ${OVERRIDE_ENV_VAR}=1.`,
   ].join("\n");
 }
@@ -1168,7 +1223,8 @@ async function main(): Promise<void> {
     // (non-`return`ed) never-returning expression statement.
     if (!transcriptPath) return recordAndExit("allow");
 
-    if (specWasSurfacedInAnyTranscript(transcriptPath, input.agent_id, targetId)) {
+    const status = specReadStatus(transcriptPath, input.agent_id, targetId);
+    if (status === "verified") {
       return recordAndExit("allow", "decided");
     }
 
@@ -1180,7 +1236,7 @@ async function main(): Promise<void> {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: buildDenialReason(toolName, rawTaskId),
+        permissionDecisionReason: buildDenialReason(toolName, rawTaskId, status),
       },
     };
     process.stdout.write(`${JSON.stringify(output)}\n`);
