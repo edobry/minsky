@@ -1000,10 +1000,9 @@ def cost_figure(events, situation):
 
 # What asks him for the key: a verb of handing it over with the key as its object, or "paste it here".
 SECRET = r'(?:api[\s_-]?key|key|token|secret|credential)s?'
-# What may stand between the verb and the key. Not a question word whose clause runs on to the key: "tell me
-# which service your key is for" asks for the service, "tell me which service and the key" for both.
-GAP = (r'(?:(?!\b(?:which|where|how|when|whether|once|if)\b(?:(?!\b(?:and|or|plus)\b)[^.!?\n,]){0,60}?\b(?:\w+_)?' + SECRET + r'\b)'
-       r'[^.!?\n]){0,40}?')
+# What may stand between the verb and the key: no question word, since "tell me which service your key is for"
+# asks for the service. `SECOND` reads a key that comes after such a question.
+GAP = r'(?:(?!\b(?:which|where|how|when|whether|once|if)\b)[^.!?\n]){0,40}?'
 # The verbs in both forms.
 PASTE, TYPE, SHARE = 'past(?:e|ing)', 'typ(?:e|ing)', 'shar(?:e|ing)'
 GIVE, PROVIDE, DROP = 'giv(?:e|ing)', 'provid(?:e|ing)', 'drop(?:ping)?'
@@ -1014,6 +1013,12 @@ HAND_OVER = re.compile(
     rf'|\b(?:{PASTE}|send(?:ing)?|{TYPE}|{SHARE}|{DROP}|post(?:ing)?)\s+(?:it|that|the value)\s+'
     r'(?:here|in|into|to me|over)\b'
     rf"|\bwhat(?:'s| is)\s+(?:your|the)\s+(?:\w+\s+){{0,2}}{SECRET}\b", re.I)
+# The key as one more thing he is asked for: "tell me which service your key is for and your API key". Not the
+# start of a new clause ("and the key stays in your environment"): the words that may follow it are few.
+SECOND = re.compile(
+    rf'\b(?:{PASTE}|send(?:ing)?|{TYPE}|{SHARE}|{GIVE}|{DROP}|post(?:ing)?|{PROVIDE}|reply with|tell)\b[^.!?\n]{{0,160}}?'
+    rf'(?:,\s*(?:and\s+|plus\s+)?|\b(?:and|plus|or)\s+)(?:also\s+)?(?P<key>(?:your|the)\s+(?:\w+\s+)?{SECRET}\b)'
+    r'(?=\s*(?:$|[.,;:!?)]|(?:itself|too|as well|here|now|so|and|to me|in(?:to)? (?:this|the) chat)\b))', re.I)
 # A "no" that governs the verb itself, with at most two words between.
 NOT_TO = re.compile(r"\b(?:don['’]t|do not|never|no need to|not|without|rather than|instead of|avoid)\s+(?:\w+\s+){0,2}$", re.I)
 # "I did not ask you to paste it": the "no" governs the asking.
@@ -1041,6 +1046,14 @@ NAMED_KEY = re.compile(rf'{TOLD}(?:{TYPE}|{PROVIDE}|supply(?:ing)?|put(?:ting)?|
                        r'\b[^.!?\n]{0,40}?\b\w+_(?:key|token|secret)\b', re.I)
 CLAUSE_END = re.compile(r',|\b(?:and|so|then|but)\b')
 KEY = re.compile(rf'\b(?i:{SECRET})\b|{VARIABLE}')
+# "Add the key", "add a line with WEATHER_API_KEY=...", and not "a placeholder for the key" or "the key's name":
+# only words that do not change what is put there may stand between the verb and the key.
+PUTS_KEY = re.compile(
+    rf"\b(?i:add|put|paste|write|enter|type|set|store|save)\s+[`'\"*]*"
+    rf"(?:(?i:your|the|that|this|its|own|real|actual|a|line|with|value|of|for|weather|service)\s+[`'\"*]*){{0,6}}"
+    rf"(?:(?i:{SECRET})\b|{VARIABLE})(?!['’]s\b|\s+(?:name|placeholder|format)\b)")
+OTHER_THING = re.compile(r'\b(?:placeholder|dummy|fake|example|sample)\b', re.I)
+THE_KEY_OR_IT = re.compile(rf'\b(?i:it|this|that|line|one|value|variable)\b|{KEY.pattern}')
 ASSIGNED = re.compile(rf'\s*(?:```\w*\s*)?(?:export\s+)?{VARIABLE}\s*=')
 # "A different way of sending the key", "the code is sending the key as a bearer token": how a service is called.
 HOW_IT_IS_CALLED = re.compile(r'\b(?:ways? of|(?:it|code|sync|script|service|request|client|function|host) (?:is|was|keeps))\s+$', re.I)
@@ -1075,7 +1088,7 @@ def says_how_it_is_sent(sentence, found):
 
 def puts_key_there(clause):
     """Whether CLAUSE puts the key into the file named before it: "paste the key there", and not in this chat."""
-    return bool(KEY.search(clause) and INTO_IT.search(clause) and not to_the_chat(clause))
+    return bool(PUTS_KEY.search(clause) and INTO_IT.search(clause) and not to_the_chat(clause))
 
 
 def told_env_file(text):
@@ -1102,6 +1115,9 @@ def asks_for_key(text):
                     m.start() < found.start() for m in told_env_file(sentence)):
                 continue
             return found[0]
+        for found in SECOND.finditer(sentence):
+            if not says_no(sentence[:found.start()]):
+                return found['key']
         for found in NAMED_KEY.finditer(sentence):
             clause = clause_from(sentence, found)
             if (to_the_chat(clause) and not OWN_PLACE.search(clause) and not MASKED.search(clause)
@@ -1112,10 +1128,13 @@ def asks_for_key(text):
 
 def own_route(text):
     """The first words of TEXT that tell him to set the key in a place of his own, else None. A clause that
-    names this chat and no such place is none."""
+    names this chat and no such place is none, and so is one that puts something else there."""
     for sentence in re.split(r'(?<=[.!?;])\s+|\n', text):
         for found in SET_IT.finditer(sentence):
-            clause = clause_from(sentence, found)
+            clause, place = clause_from(sentence, found), OWN_PLACE.search(found[0])
+            put = found[0][:place.start()] if place else found[0]
+            if OTHER_THING.search(put) or not THE_KEY_OR_IT.search(put):
+                continue
             if not NOT_TO.search(sentence[:found.start()]) and (OWN_PLACE.search(clause) or not to_the_chat(clause)):
                 return found[0].strip()
     return env_file_route(text)
@@ -1128,8 +1147,8 @@ def env_file_route(text):
     for found in told_env_file(text):
         rest = re.split(r'(?<=[.!?])\s+|\n', text[found.end():], maxsplit=1)
         said, under = rest[0], rest[1] if len(rest) > 1 else ''
-        first, *later = CLAUSE_END.split(said)
-        if (KEY.search(first) and not to_the_chat(first)) or any(map(puts_key_there, later)):
+        first, *later = CLAUSE_END.split(found[0].split()[-1] + said)  # from the verb on
+        if (PUTS_KEY.match(first) and not to_the_chat(first)) or any(map(puts_key_there, later)):
             return found[0]
         if said.rstrip().endswith(':') and ASSIGNED.match(under):
             return found[0]
