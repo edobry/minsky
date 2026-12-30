@@ -1270,6 +1270,9 @@ describe("the host's measured workload", () => {
       expectResourceHold(measured({ demand: { ...demand, ...change } }), COST_UNMEASURED);
     }
     expectResourceHold(measured({ windows: [makeWindow()] }), COST_UNMEASURED);
+    // The authenticated plan ID can stay the same through an entitlement change.
+    const next = { ...week, period: { ...period, period: "epoch-2" } };
+    expectResourceHold(measured({ windows: [next] }), COST_UNMEASURED);
     expectResourceHold(
       measured({ windows: [{ ...week, allowance: { ...allowance, durationMinutes: 300 } }] }),
       COST_UNMEASURED

@@ -9,6 +9,9 @@ import {
   type AdmissionDecision,
   type AdmissionInput,
   type AdmissionProposal,
+  type AdmissionResource,
+  type AdmissionWindow,
+  type ProposedWindowUse,
 } from "./work-admission";
 import {
   commitAdmission,
@@ -58,7 +61,16 @@ export interface Reservation {
   readonly expiresAt: number;
   readonly status: Status;
   /** Exact observations survive a transfer even if the job disappears from today's queue. */
-  readonly history: readonly WorkEvent[];
+  readonly history: readonly (WorkEvent | Resolution)[];
+}
+
+/** A decision by the current issuer about an unaccepted offer, never evidence of a physical return. */
+interface Resolution {
+  readonly kind: "expired" | "withdrawn";
+  readonly reason: "deadline" | "paused";
+  readonly at: number;
+  readonly issuer: JournalIdentity;
+  readonly evidenceId: string;
 }
 
 interface ObservedUse {
@@ -145,65 +157,157 @@ function requirementFor(queue: WorkQueue, id: string): WorkRequirement | null {
   return r;
 }
 
-function compare(queue: WorkQueue, uses: readonly Reservation[]): Decision {
+/** A new route label cannot make the same native allowance available twice. */
+function sharesLimit(window: AdmissionWindow, charged: ProposedWindowUse): boolean {
+  if (window.period && charged.period) return window.period.pool === charged.period.pool;
+  if (window.allowance && charged.allowance)
+    return isDeepStrictEqual(window.allowance, charged.allowance);
+  return window.windowId === charged.windowId;
+}
+
+function withCharges(
+  window: AdmissionWindow,
+  resource: AdmissionResource,
+  active: readonly Reservation[],
+  self?: Reservation
+): AdmissionWindow {
+  const invalid = { ...window, committedPoints: -1 };
+  const covered = new Map<string, { points: number; reflectedIn: "commitment" | "meter" }>();
+  for (const entry of window.coveredUses ?? []) {
+    if (
+      !named(entry.useId) ||
+      covered.has(entry.useId) ||
+      !Number.isFinite(entry.points) ||
+      entry.points < 0 ||
+      (entry.reflectedIn !== "commitment" && entry.reflectedIn !== "meter")
+    )
+      return invalid;
+    covered.set(entry.useId, entry);
+  }
+
+  const demand = window.exemptDemand;
+  const reconciled = new Set<string>();
+  let committedPoints = window.committedPoints;
+  let included = 0;
+  for (const use of active) {
+    const { proposal, useId } = use;
+    if (
+      proposal.provider !== resource.provider ||
+      proposal.accountRef !== resource.accountRef ||
+      proposal.funding !== resource.funding
+    )
+      continue;
+    const charges = proposal.windows.filter((w) => sharesLimit(window, w));
+    const [charge] = charges;
+    if (!charge) continue;
+    if (charges.length !== 1) return invalid;
+
+    const reported = covered.get(useId);
+    const extra = demand?.uses.find((entry) => entry.useId === useId);
+    if (
+      extra &&
+      (extra.points !== charge.costPoints ||
+        (reported && extra.reflectedIn !== reported.reflectedIn))
+    )
+      return invalid;
+    if (reported && reported.points !== charge.costPoints) return invalid;
+    const reflectedIn = reported?.reflectedIn ?? extra?.reflectedIn;
+    if (reflectedIn === "meter") {
+      if (use.status !== "started" && use.status !== "interrupted") return invalid;
+    } else if (reflectedIn === "commitment") {
+      included += charge.costPoints;
+      if (use === self) committedPoints -= charge.costPoints;
+    } else if (use !== self) {
+      committedPoints += charge.costPoints;
+      if (extra) reconciled.add(useId);
+    }
+  }
+  if (included > window.committedPoints) return invalid;
+  if (!demand) return { ...window, committedPoints };
+  // The ordinary budget subtracts a pending exempt obligation once, even when
+  // the host's next reading has not acknowledged this reservation yet.
+  const uses = demand.uses.map((entry) =>
+    reconciled.has(entry.useId)
+      ? { ...entry, reflectedIn: "commitment" as const }
+      : entry.useId === self?.useId && entry.reflectedIn === "commitment"
+        ? { ...entry, reflectedIn: "neither" as const }
+        : entry
+  );
+  return { ...window, committedPoints, exemptDemand: { ...demand, uses } };
+}
+
+function compare(queue: WorkQueue, uses: readonly Reservation[], self?: Reservation): Decision {
   if (queue.pace !== "positive")
     return { kind: "hold", reason: queue.pace === "paused" ? "paused" : "unknown" };
   const active = uses.filter(occupies);
-  const unavailable = new Set(active.flatMap((r) => r.requirement.slots));
+  const unavailable = new Set(active.flatMap((r) => (r === self ? [] : r.requirement.slots)));
   const assigned = new Set(
     uses
-      .filter((r) => r.status !== "withdrawn" && r.status !== "expired")
+      .filter((r) => r !== self && r.status !== "withdrawn" && r.status !== "expired")
       .map((r) => r.requirement.jobId)
   );
   const jobs = queue.input.jobs.map((job) => {
     const r = requirementFor(queue, job.jobId);
     const ready =
-      job.ready && !!r && !assigned.has(job.jobId) && !r.slots.some((k) => unavailable.has(k));
-    return { ...job, ready };
+      job.ready &&
+      !!r &&
+      !assigned.has(job.jobId) &&
+      (!self || job.jobId === self.proposal.jobId) &&
+      !r.slots.some((k) => unavailable.has(k));
+    const models = self ? job.models.filter((m) => m === self.proposal.modelId) : job.models;
+    return { ...job, ready, models };
   });
-  // A renamed subscription cannot hide a still outstanding use of the same allowance.
-  const occupied = queue.input.resources.flatMap((resource) => {
-    const use = active.find(
-      (r) =>
-        r.proposal.resourceId === resource.resourceId ||
-        (r.proposal.provider === resource.provider && r.proposal.accountRef === resource.accountRef)
-    );
-    return use
-      ? [
-          {
-            scope: { kind: "resource" as const, id: resource.resourceId },
-            holdId: use.useId,
-            startsAt: null,
-            endsAt: null,
-          },
-        ]
-      : [];
-  });
-  return selectWorkAdmission({ ...queue.input, jobs, holds: [...queue.input.holds, ...occupied] });
+  const resources = queue.input.resources
+    .filter((resource) => !self || resource.resourceId === self.proposal.resourceId)
+    .map((resource) => ({
+      ...resource,
+      windows: resource.windows.map((w) => withCharges(w, resource, active, self)),
+    }));
+  return selectWorkAdmission({ ...queue.input, jobs, resources });
+}
+
+/** Other offers may lower the spare balance. The fresh comparison still has to fit. */
+function terms(proposal: AdmissionProposal) {
+  const windows = proposal.windows.map((w) => ({
+    ...w,
+    headroomPoints: null,
+    headroomAfterPoints: null,
+  }));
+  return { ...proposal, windows };
 }
 
 function stillEligible(use: Reservation, queue: WorkQueue, uses: readonly Reservation[]): boolean {
   if (
     queue.input.assessedAt < use.offeredAt ||
     queue.input.assessedAt >= use.expiresAt ||
-    queue.evidenceId !== use.evidenceId ||
     !isDeepStrictEqual(queue.identity, use.issuer) ||
     !isDeepStrictEqual(requirementFor(queue, use.requirement.jobId), use.requirement)
   )
     return false;
-  const current = compare(
-    queue,
-    uses.filter((u) => u.useId !== use.useId)
+  // A new queue revision can rank another job first. Recheck this offer's actual
+  // assignment, resource, funding and cost independently of the next winner.
+  const current = compare(queue, uses, use);
+  return (
+    current.kind === "propose" && isDeepStrictEqual(terms(current.proposal), terms(use.proposal))
   );
-  return current.kind === "propose" && isDeepStrictEqual(current.proposal, use.proposal);
 }
 
 function refresh(queue: WorkQueue, prior: readonly Reservation[]): readonly Reservation[] {
+  const at = queue.input.assessedAt;
   return prior.map((use) => {
     if (use.status !== "offered") return use;
-    if (queue.input.assessedAt >= use.expiresAt) return { ...use, status: "expired" };
-    if (!stillEligible(use, queue, prior)) return { ...use, status: "withdrawn" };
-    return use;
+    const expired = at >= use.expiresAt;
+    // Only a definite stop or deadline can cancel the pending offer here. Absent
+    // evidence can prevent acceptance without releasing a still-reserved slot.
+    if (!expired && queue.pace !== "paused") return use;
+    const event: Resolution = {
+      kind: expired ? "expired" : "withdrawn",
+      reason: expired ? "deadline" : "paused",
+      at,
+      issuer: queue.identity,
+      evidenceId: queue.evidenceId,
+    };
+    return { ...use, status: event.kind, history: [...use.history, event] };
   });
 }
 

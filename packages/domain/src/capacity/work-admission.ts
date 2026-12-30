@@ -78,6 +78,12 @@ export interface AdmissionWindow {
   readonly remainingPoints: number | null;
   /** Points reserved for admitted jobs that `remainingPoints` does not yet reflect. */
   readonly committedPoints: number;
+  /** Reservations already included in this window's commitment total or signed reading. */
+  readonly coveredUses?: readonly {
+    readonly useId: string;
+    readonly points: number;
+    readonly reflectedIn: "commitment" | "meter";
+  }[];
   readonly reserves: readonly CapacityReserve[];
   readonly pace: {
     /** `null` means no target was set, which imposes no hold. Zero is a pause. */
@@ -399,6 +405,7 @@ function findCost(
       demand.accountRef !== resource.accountRef ||
       demand.planId !== resource.planId ||
       period.plan !== resource.planId ||
+      demand.planEpoch !== period.period ||
       [demand.planEpoch, demand.revision, period.period, period.pool, period.revision].some(
         isBlank
       ) ||

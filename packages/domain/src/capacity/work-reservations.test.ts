@@ -524,3 +524,194 @@ describe("a changing clock on the same evidence", () => {
     expect(store.records.at(-1)?.command.state.uses).toHaveLength(1);
   });
 });
+
+describe("each offer has its own deadline, resource and issuer", () => {
+  const changedAt = now + 1;
+  const updated = "next-decision";
+  const released = "released";
+  function twoSlots(remaining = 100, alias = false): WorkQueue {
+    const first = resource(remaining);
+    const secondId = "separate-route";
+    const a = job("a");
+    const b = job("b", 1);
+    const jobs = [
+      a,
+      alias
+        ? {
+            ...b,
+            measuredCosts: b.measuredCosts.map((price) => ({ ...price, resourceId: secondId })),
+          }
+        : b,
+    ];
+    const resources = alias ? [first, { ...first, resourceId: secondId }] : [first];
+    return queue(
+      { resources, jobs },
+      {
+        requirements: queue().requirements.map((r) => ({ ...r, slots: [`runner-${r.jobId}`] })),
+      }
+    );
+  }
+
+  test("a higher priority and new decision revision preserve the pending offer until expiry", () => {
+    const store = host();
+    const offer = issued(store);
+    const urgent = queue(
+      { assessedAt: changedAt, jobs: [job("b", 0), job("a", 1)] },
+      { evidenceId: updated }
+    );
+    expect(scheduleWork(store.open(), urgent, "urgent").kind).toBe("held");
+    expect(store.records.at(-1)?.command.state.uses).toEqual([offer]);
+    expect(
+      updateWork(store.open(), urgent, { ...evidence(offer, changedAt), kind: "accept" }).kind
+    ).toBe("recorded");
+  });
+
+  test("only the original worker can decline a still-pending offer after a change in priority", () => {
+    const store = host();
+    const offer = issued(store);
+    const urgent = queue({ assessedAt: changedAt, jobs: [job("b", 0), job("a", 1)] });
+    expect(scheduleWork(store.open(), urgent, "promote").kind).toBe("held");
+    const event = { ...evidence(offer, changedAt), kind: "declined" as const };
+    expect(updateWork(store.open(), urgent, { ...event, owner: "other" }).kind).toBe("refused");
+    expect(updateWork(store.open(), urgent, event).kind).toBe("recorded");
+    expect(issued(store, urgent, released).proposal.jobId).toBe("b");
+  });
+
+  for (const alias of [false, true]) {
+    test(`two idle machines share one allowance even with a renamed route: ${alias}`, () => {
+      const store = host();
+      const q = twoSlots(17, alias);
+      const first = issued(store, q);
+      const accept = { ...evidence(first, now), kind: "accept" as const };
+      expect(updateWork(store.open(), q, accept).kind).toBe("recorded");
+      const next = issued(store, q, "another");
+      expect(next.proposal).toMatchObject({
+        jobId: "b",
+        windows: [{ reservedPoints: 5, headroomPoints: 6, headroomAfterPoints: 0 }],
+      });
+      expect(scheduleWork(store.open(), q, "occupied").kind).toBe("held");
+      expect(store.records.at(-1)?.command.state.uses.map((r) => r.status)).toEqual([
+        "accepted",
+        "offered",
+      ]);
+    });
+  }
+
+  test("a second offer does not invalidate the first when both use the remaining allowance exactly", () => {
+    const store = host();
+    const q = twoSlots(17);
+    const first = issued(store, q);
+    const next = issued(store, q, "another");
+    for (const r of [first, next]) {
+      expect(updateWork(store.open(), q, { ...evidence(r, now), kind: "accept" }).kind).toBe(
+        "recorded"
+      );
+    }
+    expect(store.records.at(-1)?.command.state.uses).toHaveLength(2);
+  });
+
+  test("an unresolved reservation consumes points exactly once on each shared limit", () => {
+    const store = host();
+    const q = twoSlots(16, true);
+    const first = issued(store, q);
+    expect(scheduleWork(store.open(), q, "one-short")).toMatchObject({
+      kind: "held",
+      decision: {
+        held: expect.arrayContaining([
+          expect.objectContaining({
+            jobId: "b",
+            resources: expect.arrayContaining([
+              expect.objectContaining({ reason: "cost-exceeds-headroom" }),
+            ]),
+          }),
+        ]),
+      },
+    });
+    const covered = twoSlots(17, true);
+    const resources = covered.input.resources.map((r) => ({
+      ...r,
+      windows: r.windows.map((w) => ({
+        ...w,
+        committedPoints: 6,
+        coveredUses: [{ useId: first.useId, points: 6, reflectedIn: "commitment" as const }],
+      })),
+    }));
+    const current = { ...covered, input: { ...covered.input, resources } };
+    expect(issued(store, current, "covered").proposal).toMatchObject({
+      jobId: "b",
+      windows: [{ headroomPoints: 6 }],
+    });
+  });
+
+  test("only a real start with matching coverage can remove a debit from the outstanding cost", () => {
+    const store = host();
+    const q = twoSlots(17);
+    const first = issued(store, q);
+    const proof = evidence(first, now);
+    function reflected(points: number, committedPoints = 0) {
+      const resources = q.input.resources.map((r) => ({
+        ...r,
+        windows: r.windows.map((w) => ({
+          ...w,
+          remainingPoints: 11,
+          committedPoints,
+          coveredUses: [{ useId: first.useId, points, reflectedIn: "meter" as const }],
+        })),
+      }));
+      return { ...q, input: { ...q.input, resources } };
+    }
+    expect(scheduleWork(store.open(), reflected(6), "premature").kind).toBe("held");
+    for (const kind of ["accept", "started"] as const) {
+      expect(updateWork(store.open(), q, { ...proof, kind }).kind).toBe("recorded");
+    }
+    expect(scheduleWork(store.open(), reflected(5), "wrong-cost").kind).toBe("held");
+    expect(issued(store, reflected(6), "settled").proposal.windows[0]).toMatchObject({
+      headroomPoints: 6,
+      headroomAfterPoints: 0,
+    });
+  });
+
+  test("adding a good reservation cannot mask an invalid external commitment", () => {
+    const store = host();
+    const q = twoSlots(17);
+    issued(store, q);
+    const resources = q.input.resources.map((r) => ({
+      ...r,
+      windows: r.windows.map((w) => ({ ...w, committedPoints: -1 })),
+    }));
+    const changed = { ...q, input: { ...q.input, resources } };
+    expect(scheduleWork(store.open(), changed, "unknown-cost").kind).toBe("held");
+  });
+
+  test("expiry and withdrawal keep their reason, time and evidence on reopen after a later decision", () => {
+    for (const expired of [false, true]) {
+      const store = host();
+      const offer = issued(store);
+      const at = expired ? offer.expiresAt : changedAt;
+      const changed = queue(
+        { assessedAt: at },
+        {
+          pace: expired ? "positive" : "paused",
+          offerExpiresAt: at + minute,
+          evidenceId: updated,
+        }
+      );
+      const check = scheduleWork(store.open(), changed, "resolve");
+      expect(check.kind).toBe(expired ? "offered" : "held");
+      scheduleWork(store.open(), { ...changed, evidenceId: "later" }, "later");
+      expect(store.open().current()?.state.uses[0]).toMatchObject({
+        useId: offer.useId,
+        status: expired ? "expired" : "withdrawn",
+        history: [
+          expect.objectContaining({
+            kind: expired ? "expired" : "withdrawn",
+            at,
+            reason: expired ? "deadline" : "paused",
+            evidenceId: updated,
+            issuer: owner,
+          }),
+        ],
+      });
+    }
+  });
+});
