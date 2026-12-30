@@ -114,12 +114,17 @@ export async function coordinatorProgress(
       acknowledged: Boolean(acknowledgment),
       decision: null,
     };
-    if (!acknowledgment || !replyRef) return receipt;
-    const decision = await source.decision(replyRef);
-    // An appointment can change while reading the response, even for the same chat.
-    const latest = await source.port.status(lookup);
+    let decision: unknown;
+    if (acknowledgment && replyRef) {
+      decision = await source.decision(replyRef);
+      // An appointment can change while reading the response, even for the same chat.
+      if (!isDeepStrictEqual(result, await source.port.status(lookup)))
+        return unresolved("unconfirmed");
+    }
+    // A new revision may supersede the request while the port or responder is reading.
+    const latest = await source.reference(event.eventId);
     const returned = now();
-    if (returned < checked || !current(ref, returned) || !isDeepStrictEqual(result, latest))
+    if (returned < checked || !current(ref, returned) || !isDeepStrictEqual(ref, latest))
       return unresolved("unconfirmed");
     return { ...receipt, decision: response(result, ref, decision, returned) };
   } catch {

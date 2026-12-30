@@ -100,6 +100,10 @@ import {
 } from "@minsky/domain/capacity/reset-offer-reading";
 import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
 import { localAccount } from "../../../commands/ops/codex-identity";
+import {
+  localDayEvidence,
+  type ResetService,
+} from "../../../commands/ops/conductor-reset-delivery";
 import { readPrivateReset, resetBinding } from "../../../commands/ops/reset-store";
 import {
   currentResetDay,
@@ -1016,7 +1020,10 @@ async function adviseFromLocal(
   };
 }
 
-export const liveRecommendDeps = (): RecommendCommandDeps => {
+/** Only the trusted host can bind an enrolled service. Command input never selects a sender. */
+export const liveRecommendDeps = (
+  delivery: { dir: string; service?: ResetService } = { dir: defaultCapacityStateDir() }
+): RecommendCommandDeps => {
   let account: LiveAccountDeps | undefined;
   return {
     env: () => process.env,
@@ -1033,6 +1040,7 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
     now: () => Date.now(),
     timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
     capture: liveCaptureDeps(),
+    coordinatorEvidence: localDayEvidence(delivery.dir, delivery.service),
     promotions: (accountBinding) =>
       createFilePromotionStore(defaultCapacityStateDir()).events(accountBinding),
     pacePlans: (accountBinding) =>
