@@ -18,6 +18,7 @@ import {
   measuredWithReset,
   paceCases,
   overlappingOffers,
+  promotionTimingUnknown,
   unmodelledPeaks,
   paceRange,
   planForecast,
@@ -406,10 +407,7 @@ function endsFirstOf(allowances: PaceRead["forecast"]["allowances"]): Known<Leve
   if (reached !== undefined) return known(reached.level);
   for (const allowance of allowances) {
     const timing = allowance.fillsAt;
-    if (
-      timing.state === "unknown" &&
-      (timing.reason === "offers-overlap" || timing.reason === "promotions-unreadable")
-    )
+    if (timing.state === "unknown" && promotionTimingUnknown(timing.reason))
       return unknown(timing.reason);
   }
   const timed = allowances

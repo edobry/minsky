@@ -328,6 +328,22 @@ describe("measured Claude subscription use across a promotion", () => {
     expect(result.endsFirst).toEqual(unknown("offers-overlap"));
   });
 
+  test.each(["present", "unknown"])(
+    "shared peak exceptions %s leave first place open unless Fable is already full",
+    (peakExceptions) => {
+      const sharedOnly = offer({ models: ["opus"], pools: ["all"], peakExceptions });
+      const view = (fable: number[]) =>
+        forecast(beforeExpiry, undefined, sharedOnly, undefined, fable);
+      const result = view([85, 85.5, 86]);
+      expect(levelOf(result, SHARED_WEEK)).toMatchObject({
+        emptyAt: { state: "unknown", reason: PEAK_UNAVAILABLE },
+      });
+      expect(levelOf(result, FABLE_WEEK)).toMatchObject({ emptyAt: { state: "at" } });
+      expect(view([99, 99.5, 100]).endsFirst).toEqual(known(FABLE_WEEK));
+      expect(result.endsFirst).toEqual(unknown(PEAK_UNAVAILABLE));
+    }
+  );
+
   test("a reset kept by a constant rate is due when proven expiry makes the week fill first", () => {
     const now = end - HOUR_MS;
     const grant = resetConfirmed(now - HOUR_MS * 4, now + 8 * HOUR_MS);

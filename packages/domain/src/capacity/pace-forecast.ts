@@ -75,6 +75,10 @@ export const OFFER_EFFECT_UNPROVEN = "offer-effect-unproven";
 const OFFERS_OVERLAP = "offers-overlap";
 const PEAK_RATE_UNAVAILABLE = "peak-rate-unavailable";
 
+/** A missing promotion bound invalidates both reset timing and allowance ordering. */
+export const promotionTimingUnknown = (reason: string) =>
+  [OFFERS_OVERLAP, PEAK_RATE_UNAVAILABLE, "promotions-unreadable"].includes(reason);
+
 export const unmodelledPeaks = (offers: readonly MeterOffer[]) =>
   offers.some((offer) => offer.uncertain.some((term) => term.startsWith("peak-exceptions-")));
 
@@ -358,7 +362,7 @@ export function measuredWithReset(input: MeasuredWithResetInput): {
   // change, use the measured cases for both keeping and spending the grant.
   const affected = (read: Read<PaceRange>) =>
     failed(read)
-      ? [OFFERS_OVERLAP, PEAK_RATE_UNAVAILABLE, "promotions-unreadable"].includes(read.reason)
+      ? promotionTimingUnknown(read.reason)
       : paceCases(read.value).some((c) => c.discounts?.length);
   const revised = affected(sharedPace) || affected(fablePace);
   const sharedLine = Math.min(
