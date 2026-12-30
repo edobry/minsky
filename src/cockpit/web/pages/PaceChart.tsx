@@ -153,7 +153,7 @@ function Observations({
       <span className="absolute -left-1 bottom-0 -translate-x-full">0</span>
       {measured === 0 && !targets.length && (
         <span className="absolute inset-y-0 left-1 flex w-[43%] items-center">
-          No {balance ? "earlier balances" : "measured rate"} in this range
+          No {balance ? "earlier balances" : "pace history"} in this range
         </span>
       )}
     </div>

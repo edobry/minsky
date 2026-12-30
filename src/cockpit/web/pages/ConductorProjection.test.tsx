@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { ConductorOutlook } from "./ConductorOutlook";
+import { fetchCodexReading } from "../lib/conductor-claude";
+import { parseAssessment } from "../lib/conductor";
 import { resetSchema } from "../lib/conductor-reset";
 import { resetExample } from "../lib/conductor-reset.fixtures";
 import { fixtures } from "../lib/conductor-plan.states.fixtures";
@@ -50,7 +52,14 @@ const row = (w: typeof week) => ({
   run: null,
   review: null,
 });
-function page(input: unknown, otherHours = 6, windows = [week], out = 4, clock = now) {
+function page(
+  input: unknown,
+  otherHours = 6,
+  windows = [week],
+  out = 4,
+  clock = now,
+  executive = false
+) {
   const t = (route: RouteTiming["route"], h: number, rows: (typeof week)[]): RouteTiming => ({
     route,
     assessedAt: now,
@@ -63,6 +72,7 @@ function page(input: unknown, otherHours = 6, windows = [week], out = 4, clock =
   return (
     <ConductorOutlook
       now={clock}
+      executive={executive}
       plan={{ state: "read", read: fixtures.behind.read }}
       pools={[
         { name: "Claude", rows: [row(week)] },
@@ -109,7 +119,7 @@ test("an earlier exhaustion leaves an interruption rather than a single uninterr
       1
     )
   );
-  expect(comparison()?.textContent).toContain("1h gap on Codex");
+  expect(comparison()?.textContent).toContain("Possible 1h gap on Codex");
   expect(comparison()?.textContent).toContain("2h 30m after");
   expect(comparison()?.textContent).not.toContain("4h 30m together");
 });
@@ -164,4 +174,218 @@ test("unsupported or superseded coverage never removes an ordinary balance", () 
       chart().getByRole("meter", { name: "Codex · Weekly" }).getAttribute("aria-valuenow")
     ).toBe("40");
   }
+});
+
+test("a one millisecond deadline gap is conditional and has no zero-length clock range", () => {
+  const end = deadline + 1;
+  const split = {
+    ...notice,
+    deadline: end,
+    conditionalCoverage: {
+      ...scenario,
+      deadline: end,
+      before: { ...before, endCause: "runs-out" },
+      after: { ...after, startAt: end },
+    },
+  };
+  const { rerender } = render(page(split, 1, [week], 2));
+  const summary = comparison()?.textContent;
+  expect(summary).toContain("Possible <1 min gap on Codex");
+  expect(summary).toContain("could reset earlier");
+  const gap = Array.from(comparison()?.querySelectorAll("details p") ?? []).find((p) =>
+    p.textContent?.includes("No measured coverage")
+  );
+  expect(gap?.textContent).toContain("<1 min");
+  expect(gap?.textContent).not.toContain(" – ");
+  for (const duration of [2, 2 + 1 / hour]) {
+    rerender(page(notice, 1, [week], duration));
+    expect(comparison()?.textContent).not.toContain("gap on Codex");
+    expect(comparison()?.textContent).toContain("Assumes one full week");
+  }
+});
+
+test("a gap across the clock minute still shows the sub-minute duration", () => {
+  const limit = deadline - 1;
+  const split = {
+    ...notice,
+    conditionalCoverage: {
+      ...scenario,
+      before: { ...before, endAt: limit, endCause: "runs-out" },
+    },
+  };
+  render(page(split, 1, [week], (limit - now) / hour));
+  expect(comparison()?.textContent).toContain("Possible <1 min gap on Codex");
+  expect(comparison()?.querySelector("details")?.textContent).toContain(
+    "<1 min · No measured coverage"
+  );
+});
+
+test("a direct reset measurement does not imply a saved series of rates", () => {
+  const { rerender } = render(page(notice));
+  expect(comparison()?.textContent).toContain("Measured 10 points");
+  expect(comparison()?.textContent).toContain("9–11");
+  rerender(
+    <ConductorOutlook
+      now={now}
+      pools={[{ name: "Codex", rows: [row(week)] }]}
+      timings={{
+        codex: {
+          route: "codex",
+          assessedAt: now,
+          windows: [{ ...week, kind: "runs-out", runsOutAt: at(4) }],
+        },
+      }}
+      resetOutlook={resetSchema.parse(notice)}
+    />
+  );
+  const history = screen.getByRole("region", { name: "Pace and decisions" });
+  expect(history.textContent).toContain("No pace history in this range");
+  expect(history.querySelector("[data-rate]")).toBeNull();
+  expect(comparison()?.textContent).toContain("Measured 10 points");
+});
+
+test("expiry removes only the conditional extension and leaves the scale steady", () => {
+  const view = (clock: number) => page(notice, 6, [week], 4, clock, true);
+  const { rerender } = render(view(now));
+  const codex = () => screen.getByRole("row", { name: "Codex" });
+  const bar = () => codex().querySelector<HTMLElement>("[data-through]");
+  const width = () => parseFloat(bar()?.style.width ?? "");
+  const start = width();
+  expect(start).toBeGreaterThan(0);
+  expect(start).toBeLessThanOrEqual(34);
+  expect(codex().textContent).toContain("If reset");
+  rerender(view(basis.expiresAt));
+  expect(codex().textContent).not.toContain("If reset");
+  expect(codex().textContent).toContain("40%");
+  expect(bar()?.getAttribute("data-through")).toBe(String(at(4)));
+  expect(width()).toBeLessThanOrEqual(start);
+  expect(width()).toBeGreaterThan(start - 1);
+  rerender(view(now + 91_000));
+  expect(bar()).toBeNull();
+});
+
+const recheckBefore = {
+  startAt: now,
+  endAt: short.resetAt,
+  endCause: "reassess",
+  durationMinutes: 300,
+};
+const earlierLimit = {
+  ...scenario,
+  deadline: at(6),
+  windows: [short, week],
+  before: recheckBefore,
+  after: null,
+  unavailableReason: "short-limit",
+};
+const dueLater = { ...notice, deadline: at(6), conditionalCoverage: earlierLimit };
+const recheckText = "Recheck the 5h limit";
+
+test("the private reading retains a shorter reassessment without promising the time after it", async () => {
+  const windows = [week, short];
+  const body = {
+    status: "ok",
+    reading: {
+      kind: "assessment",
+      provider: "openai",
+      assessedAt: now,
+      collection: { status: "collected" },
+      observations: windows.map((w) => ({
+        ...w,
+        allowance: { limitId: "codex", scope: "none", durationMinutes: w.durationMinutes },
+        headroomPercent: 100 - w.usedPercent,
+        expiresAt: now + 90000,
+        freshness: "fresh",
+        availability: "answered",
+        applicability: "applies",
+        reported: true,
+        demandPercentPoints: null,
+        gaps: ["missing-demand"],
+      })),
+    },
+    outlook: {
+      route: "codex",
+      assessedAt: now,
+      windows: [
+        { ...week, kind: "runs-out", runsOutAt: at(5) },
+        { ...short, kind: "on-pace", runsOutAt: null },
+      ],
+    },
+    resetOutlook: dueLater,
+  };
+  // Finish the reader's actual request timer without changing AbortSignal for other tests.
+  let timer: Promise<void> | undefined;
+  const reply = async (_url: unknown, init?: RequestInit) => {
+    const signal = init?.signal;
+    if (signal && !signal.aborted) {
+      timer = new Promise<void>((done) =>
+        signal.addEventListener("abort", () => done(), { once: true })
+      );
+    }
+    return Response.json(body);
+  };
+  const read = await fetchCodexReading(reply as typeof fetch, undefined, 1);
+  await timer;
+  if (read.status !== "ok") throw new Error("Expected a Codex reading");
+  expect(read.resetOutlook?.conditionalCoverage).toMatchObject({
+    unavailableReason: "short-limit",
+  });
+  const snapshot = parseAssessment(read.text, now);
+  const view = (executive: boolean, clock = now) => (
+    <ConductorOutlook
+      now={clock}
+      executive={executive}
+      pools={[{ name: snapshot.source, rows: snapshot.rows }]}
+      timings={{ codex: read.outlook }}
+      resetOutlook={read.resetOutlook}
+    />
+  );
+  const { rerender } = render(view(true));
+  for (const executive of [true, false]) {
+    rerender(view(executive));
+    const codex = screen.getByRole("row", { name: "Codex" });
+    expect(codex.textContent).toContain(recheckText);
+    expect(codex.textContent?.match(/Recheck/g)).toHaveLength(1);
+    expect(codex.querySelector("time[data-recheck]")?.getAttribute("datetime")).toBe(
+      new Date(short.resetAt).toISOString()
+    );
+    expect(codex.textContent).toContain("Coverage through the reset deadline is unknown");
+    expect(codex.textContent).not.toMatch(/May run out|Should last through|If reset/);
+    expect(codex.querySelectorAll('a[href="' + notice.sourceUrl + '"]')).toHaveLength(1);
+    expect(codex.querySelector("[data-conditional]")).toBeNull();
+    expect(screen.queryByRole("region", { name: "If Codex resets" })).toBeNull();
+    rerender(view(executive, basis.expiresAt));
+    expect(codex.textContent).not.toContain(recheckText);
+    expect(codex.textContent).toContain("40%");
+  }
+});
+
+test("a five-hour comparison needs the matching current lane, span and reason", () => {
+  const show = (patch: object, rows = [week, short], out = 5) =>
+    page({ ...dueLater, conditionalCoverage: { ...earlierLimit, ...patch } }, 6, rows, out);
+  const { rerender } = render(show({}));
+  const codex = () => chart().getByRole("row", { name: "Codex" });
+  expect(codex().textContent).toContain(recheckText);
+  for (const patch of [
+    { unavailableReason: undefined },
+    { unavailableReason: "unknown-pace" },
+    { unavailableReason: "unrecognized" },
+    { before: null },
+    { before: { ...recheckBefore, endAt: at(4) - 1 } },
+    { before: { ...recheckBefore, startAt: now + 1 } },
+    { before: { ...recheckBefore, durationMinutes: 10080 } },
+    { before: { ...recheckBefore, endCause: "runs-out" } },
+    { windows: [week, { ...short, observedAt: now - 1 }] },
+    { expiresAt: now },
+  ]) {
+    rerender(show(patch));
+    expect(codex().textContent).not.toContain(recheckText);
+    expect(codex().textContent).toContain("40%");
+  }
+  rerender(show({}, [week, short], 3));
+  expect(codex().textContent).not.toContain(recheckText);
+  rerender(
+    page({ ...notice, conditionalCoverage: { ...scenario, unavailableReason: "short-limit" } })
+  );
+  expect(comparison()).toBeNull();
 });
