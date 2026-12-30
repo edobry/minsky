@@ -7,9 +7,11 @@
  * TypeError, `'rate_limits' in 'no rate_limits here'` is true. A port that tests `instanceof`
  * and moves on answers such inputs differently, so every access goes through a function here.
  *
- * Only the exception class is Python's. The message is written for a reader and is not
- * compared.
+ * The exception class is Python's, and so are the messages of `value[key]` and of a method that
+ * is not there: checks of code that reads files compare them. The other messages are written for
+ * a reader.
  */
+import { pyRepr } from "./repr";
 import {
   isPyInt,
   PyDict,
@@ -76,14 +78,33 @@ export function pyReversed(value: PyValue): PyValue[] {
 
 function sequenceItem<T>(items: readonly T[], key: PyValue, kind: string): T {
   if (!isPyInt(key)) {
-    throw new PyError("TypeError", `${kind} indices must be integers, not ${pyTypeName(key)}`);
+    // Python words this one another way for a str.
+    const wanted =
+      kind === "string"
+        ? `integers, not '${pyTypeName(key)}'`
+        : `integers or slices, not ${pyTypeName(key)}`;
+    throw new PyError("TypeError", `${kind} indices must be ${wanted}`);
   }
   const index = pyIntValue(key);
+  if (BigInt.asIntN(64, index) !== index) {
+    throw new PyError("IndexError", "cannot fit 'int' into an index-sized integer");
+  }
   const length = BigInt(items.length);
   const position = index < 0n ? index + length : index;
   const item = position >= 0n && position < length ? items[Number(position)] : undefined;
-  if (item === undefined) throw new PyError("IndexError", `${kind} index out of range`);
+  if (item === undefined)
+    throw new PyError("IndexError", `${kind === "byte" ? "" : `${kind} `}index out of range`);
   return item;
+}
+
+/** The key, as KeyError shows it. A set of several items has no text that is always the same. */
+function keyMessage(key: PyValue): string {
+  try {
+    return pyRepr(key);
+  } catch {
+    // intentional-swallow: the class of the error is what callers go by
+    return "a key that holds a set";
+  }
 }
 
 /**
@@ -94,7 +115,7 @@ function sequenceItem<T>(items: readonly T[], key: PyValue, kind: string): T {
  */
 export function pyGetItem(container: PyValue, key: PyValue): PyValue {
   if (container instanceof PyDict) {
-    if (!container.has(key)) throw new PyError("KeyError", "the dict has no such key");
+    if (!container.has(key)) throw new PyError("KeyError", keyMessage(key));
     return container.get(key);
   }
   if (Array.isArray(container)) return sequenceItem<PyValue>(container, key, "list");

@@ -318,8 +318,15 @@ export function ConductorOutlook({
         " for compatible work."
       : null;
   const codex = lanes.find((lane) => lane.route === "codex");
-  const hasCodexBalance = services.some((s) => s.route === "codex" && s.shared.length > 0);
-  const comparison = codex && resetOutlook ? resetImpact(resetOutlook, codex, now) : null;
+  const codexRows = services.find((s) => s.route === "codex")?.shared;
+  const hasCodexBalance = !!codexRows?.length;
+  const coverage =
+    codex && codexRows
+      ? conditionalProjection(resetOutlook, codex, codexRows, timings?.codex, now)
+      : undefined;
+  const reassessAt = coverage && "reassessAt" in coverage ? coverage.reassessAt : undefined;
+  const comparison =
+    codex && resetOutlook ? resetImpact(resetOutlook, codex, now, reassessAt) : null;
   const entries = services.map((service) => {
     const { route } = service;
     const lane = lanes.find((l) => l.route === route);
@@ -388,10 +395,7 @@ export function ConductorOutlook({
       rows: service.shared,
       history,
       renewal: renewals[route],
-      projection:
-        route === "codex" && codex
-          ? conditionalProjection(resetOutlook, codex, service.shared, timings?.codex, now)
-          : undefined,
+      projection: route === "codex" && coverage && "after" in coverage ? coverage : undefined,
       announcement: route === "codex" ? upcomingReset(resetOutlook, now) : undefined,
       pending: service.pending,
       stamped: service.stamped,

@@ -185,7 +185,7 @@ export class PyPattern {
 
   constructor(
     readonly pattern: string,
-    flags: PyRegexFlags = {}
+    readonly flags: PyRegexFlags = {}
   ) {
     const tree = readPattern(pattern);
     const source = new Writer(pattern, flags).write(tree);

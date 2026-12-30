@@ -97,6 +97,15 @@ describe("runClaudeCloudRequest", () => {
     expect(result.outcome).toBe("created");
   });
 
+  test("gives a new session the name it was asked for", async () => {
+    const { commands, deps } = fakeDeps(exiting(0, CREATED));
+    const result = await runClaudeCloudRequest({ ...start, name: "Invented name" }, deps);
+    expect(commands.map(({ args }) => args)).toEqual([
+      ["--name", "Invented name", "--cloud", BRIEF],
+    ]);
+    expect(result.outcome).toBe("created");
+  });
+
   test("sends a follow-up to the saved session on standard input", async () => {
     const { commands, deps } = fakeDeps(exiting(0, ACCEPTED.slice(0, 9), ACCEPTED.slice(9)));
 
@@ -155,6 +164,12 @@ describe("runClaudeCloudRequest", () => {
     ["a self-hosted environment", { ...start, environmentId: "ccpool_015Nq" }],
     ["an environment that is no id", { ...start, environmentId: 'env_1"}' }],
     ["a blank launch id", { ...start, launchId: " " }],
+    ["an empty name", { ...start, name: "" }],
+    ["a blank name", { ...start, name: "  " }],
+    ["a name that could be read as an option", { ...start, name: "--teleport" }],
+    ["a name with a line break", { ...start, name: "two\nlines" }],
+    ["a name with a null byte", { ...start, name: "a\0b" }],
+    ["a name with an escape", { ...start, name: "a\u001b[2J" }],
     ["a relative directory", { ...start, directory: "project" }],
     ["a follow-up without text", { ...followUp, brief: "" }],
     [

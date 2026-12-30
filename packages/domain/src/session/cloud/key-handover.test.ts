@@ -4,26 +4,20 @@ import { generateKeyPairSync } from "node:crypto";
 import {
   createExchangeId,
   createHandoverKeyPair,
-  createOneTimeCode,
   deviceSuffix,
   enrollBranch,
   fingerprint,
   groupHex,
   type HandoverRefusal,
   HandoverRefusedError,
-  type HandoverResult,
   MAX_SECRET_BYTES,
   openSecret,
   parseEnrollBranch,
   readEnrollAnswer,
   readEnrollRequest,
-  readRequest,
-  readResult,
   sealSecret,
   writeEnrollAnswer,
   writeEnrollRequest,
-  writeRequest,
-  writeResult,
 } from "./key-handover";
 
 const SECRET = "tskey-auth-kMadeUpCNTRL-InventedForThisTestOnly0000000000000";
@@ -31,8 +25,8 @@ const SECRET = "tskey-auth-kMadeUpCNTRL-InventedForThisTestOnly0000000000000";
 // Making an RSA key is slow, so the tests share two. None of them changes a pair.
 const pair = createHandoverKeyPair();
 const otherPair = createHandoverKeyPair();
-const exchange = { exchangeId: createExchangeId(), code: createOneTimeCode() };
-const otherExchange = { exchangeId: createExchangeId(), code: createOneTimeCode() };
+const exchange = { exchangeId: createExchangeId() };
+const otherExchange = { exchangeId: createExchangeId() };
 
 /** The named reason of a refusal, after checking that nothing in the error holds the secret. */
 function refusal(action: () => unknown): HandoverRefusal | "accepted" {
@@ -121,81 +115,6 @@ describe("seal and open", () => {
 
     expect(refusal(() => sealSecret(SECRET, short, exchange.exchangeId))).toBe("format");
     expect(refusal(() => sealSecret(SECRET, "abcd", exchange.exchangeId))).toBe("format");
-  });
-});
-
-describe("request", () => {
-  const request = writeRequest(exchange, pair.publicKey);
-
-  test("gives the public key back, also with a line break at the end as Git adds it", () => {
-    expect(readRequest(`${request}\n`, exchange)).toBe(pair.publicKey);
-  });
-
-  test("holds neither the one-time code nor the private key", () => {
-    expect(request).not.toContain(exchange.code);
-    expect(request).not.toContain("PRIVATE");
-  });
-
-  test("a wrong fingerprint is refused", () => {
-    expect(refusal(() => readRequest(withField(request, "sha256", changed), exchange))).toBe(
-      "fingerprint"
-    );
-  });
-
-  test("a wrong authentication code is refused", () => {
-    expect(refusal(() => readRequest(withField(request, "hmac", changed), exchange))).toBe(
-      "authentication"
-    );
-  });
-
-  test("a key offered by someone without the one-time code is refused", () => {
-    const forged = writeRequest({ ...exchange, code: otherExchange.code }, otherPair.publicKey);
-
-    expect(refusal(() => readRequest(forged, exchange))).toBe("authentication");
-  });
-
-  test("a request for another exchange is refused, also when it names this one", () => {
-    const stale = writeRequest({ ...otherExchange, code: exchange.code }, pair.publicKey);
-    const renamed = withField(stale, "exchangeId", () => exchange.exchangeId);
-
-    expect(refusal(() => readRequest(stale, exchange))).toBe("exchange");
-    expect(refusal(() => readRequest(renamed, exchange))).toBe("authentication");
-  });
-
-  test.each([
-    ["no JSON", "hello"],
-    ["another version", withField(request, "version", () => 2)],
-    ["an extra field", withField(request, "extra", () => "x")],
-    ["a public key that is no hex", withField(request, "publicKey", () => "zz")],
-  ])("%s is refused", (_name, text) => {
-    expect(refusal(() => readRequest(text, exchange))).toBe("format");
-  });
-});
-
-describe("result", () => {
-  const failed: HandoverResult = {
-    status: "failed",
-    steps: ["key", "daemon"],
-    failedStep: "join",
-    message: "Tailscale refused the key",
-  };
-
-  test("comes back as it was written, with and without a failed step", () => {
-    const ready: HandoverResult = { status: "ready", steps: ["join"], message: "Joined" };
-
-    expect(readResult(writeResult(exchange, failed), exchange)).toEqual(failed);
-    expect(readResult(writeResult(exchange, ready), exchange)).toEqual(ready);
-  });
-
-  test("a changed field, another exchange and a request in its place are refused", () => {
-    const text = writeResult(exchange, failed);
-    const edited = withField(text, "failedStep", () => "minsky");
-
-    expect(refusal(() => readResult(edited, exchange))).toBe("authentication");
-    expect(refusal(() => readResult(text, otherExchange))).toBe("exchange");
-    expect(refusal(() => readResult(writeRequest(exchange, pair.publicKey), exchange))).toBe(
-      "format"
-    );
   });
 });
 
@@ -288,11 +207,10 @@ describe("enrolment answer", () => {
 describe("enrolment branch names", () => {
   const exchangeId = exchange.exchangeId;
 
-  test("are built and parsed by one pair, outside the handover's prefix", () => {
+  test("are built and parsed by one pair", () => {
     for (const kind of ["request", "answer"] as const) {
       const name = enrollBranch({ suffix: "ab12cd34", exchangeId, kind });
       expect(name).toBe(`claude/enroll-ab12cd34-${exchangeId}-${kind}`);
-      expect(name).not.toStartWith("claude/tailnet-");
       expect(parseEnrollBranch(name)).toEqual({ suffix: "ab12cd34", exchangeId, kind });
     }
   });
