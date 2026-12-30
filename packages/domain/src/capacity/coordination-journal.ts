@@ -20,6 +20,8 @@ export interface CoordinationAppointment {
 
 interface Host<S> {
   readonly expected: CoordinationAppointment;
+  /** Count page reads without disclosing keys or contents. */
+  readonly metrics?: { pageReads: number };
   /** Read the authoritative row through this transaction, never a cached appointment. */
   current(tx: Database): CoordinationAppointment | null;
   readonly initial: S;
@@ -113,12 +115,36 @@ export function coordinationJournal<S>(db: Database, host: Host<S>): AdmissionJo
     "INSERT INTO kept(name,value) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value"
   );
 
-  function stored(id: string) {
+  // Keep only the last locally committed tree. total_changes covers writes on
+  // this handle, data_version covers other handles. Check inside the same
+  // transaction as the lookup, and never publish a rolled-back tree.
+  type Pages = ReadonlyMap<string, string>;
+  const generation = db.query<{ local: number; external: number }, []>(
+    "SELECT total_changes() AS local, data_version AS external FROM pragma_data_version"
+  );
+  type Memo = { version: ReturnType<typeof generation.get>; pages: Pages };
+  let committed: Memo | undefined;
+  function reusable() {
+    if (committed && (!committed.version || !equal(generation.get(), committed.version)))
+      committed = undefined;
+    return committed?.pages;
+  }
+  function read<T>(callback: (pages?: Pages) => T) {
+    if (db.inTransaction) return callback();
+    return db.transaction(() => callback(reusable())).deferred() ?? null;
+  }
+
+  function readPage(hash: string) {
+    if (host.metrics) host.metrics.pageReads++;
+    return find.get(pageKey(hash))?.value;
+  }
+
+  function stored(id: string, pages?: Pages) {
     const row = find.get(operation(id));
     if (!row) return null;
     const item = saved.parse(JSON.parse(row.value));
     if (item.operationId !== id) throw new Error("Mismatched comparison operation");
-    const decoded = unpack(item.encoded, (hash) => find.get(pageKey(hash))?.value);
+    const decoded = unpack(item.encoded, (hash) => pages?.get(hash) ?? readPage(hash));
     const state = host.decode(decoded);
     if (state == null || !equal(decoded, state)) throw new Error("Invalid comparison state");
     const record: JournalRecord<S> = {
@@ -133,7 +159,7 @@ export function coordinationJournal<S>(db: Database, host: Host<S>): AdmissionJo
     return { owner: item.owner, record };
   }
 
-  function current() {
+  function current(pages?: Pages) {
     const tip = find.get(latest);
     if (!tip) {
       const orphan = db
@@ -142,13 +168,13 @@ export function coordinationJournal<S>(db: Database, host: Host<S>): AdmissionJo
       return orphan ? null : { revision: 0, state: structuredClone(initial) };
     }
     const key = name.parse(JSON.parse(tip.value));
-    const item = stored(key);
+    const item = stored(key, pages);
     return item ? { revision: item.record.revision, state: item.record.command.state } : null;
   }
 
   type Result = ReturnType<AdmissionJournal<S>["append"]>;
   const conflict = { kind: "conflict" } as const;
-  function write(command: JournalCommit<S>): Result {
+  function write(command: JournalCommit<S>, retain: (memo: Memo) => void): Result {
     const { identity, operationId, expectedRevision, state } = command;
     if (
       !validIdentity(identity) ||
@@ -158,13 +184,14 @@ export function coordinationJournal<S>(db: Database, host: Host<S>): AdmissionJo
       !equal(host.current(db), expected)
     )
       return conflict;
-    const existing = stored(operationId);
+    const prior = reusable();
+    const existing = stored(operationId, prior);
     if (existing) {
       if (!equal(existing.owner, expected) || !equal(existing.record.command, command))
         return conflict;
       return { kind: "existing", record: existing.record };
     }
-    if (current()?.revision !== expectedRevision) return conflict;
+    if (current(prior)?.revision !== expectedRevision) return conflict;
     const revision = expectedRevision + 1;
     const { encoded, pages } = pack(state);
     const value = JSON.stringify({ owner: expected, operationId, revision, encoded });
@@ -173,25 +200,30 @@ export function coordinationJournal<S>(db: Database, host: Host<S>): AdmissionJo
       return conflict;
     for (const [hash, body] of pages) {
       const key = pageKey(hash);
-      const previous = find.get(key);
-      if (!previous) insert.run(key, body);
-      else if (previous.value !== body) throw new Error("Conflicting comparison page");
+      const previous = prior?.get(hash) ?? readPage(hash);
+      if (previous === undefined) insert.run(key, body);
+      else if (previous !== body) throw new Error("Conflicting comparison page");
     }
     insert.run(operation(operationId), value);
     point.run(latest, JSON.stringify(operationId));
+    retain({ version: generation.get(), pages });
     return { kind: "inserted", record: { revision, command } };
   }
 
   return {
-    current,
-    lookup: (id) => stored(id)?.record ?? null,
+    current: () => read(current),
+    lookup: (id) => read((pages) => stored(id, pages)?.record ?? null),
     append(command) {
       // A savepoint in an outer transaction could report success before durability.
       if (db.inTransaction) return conflict;
       let result: Result | undefined;
+      let next: Memo | undefined;
       db.transaction(() => {
-        result = write(command);
+        result = write(command, (memo) => {
+          next = memo;
+        });
       }).immediate();
+      if (next) committed = next;
       if (!result) throw new Error("Missing comparison receipt");
       return result;
     },

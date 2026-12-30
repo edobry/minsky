@@ -35,9 +35,10 @@ function current(db: Database) {
   return { holder, identity };
 }
 
-function open(db: Database, expected: CoordinationAppointment) {
+function open(db: Database, expected: CoordinationAppointment, metrics?: { pageReads: number }) {
   return coordinationJournal(db, {
     expected,
+    metrics,
     current,
     initial: { pending: [] as string[] },
     decode: (value) => state.parse(value),
@@ -214,5 +215,42 @@ test("a revised history cannot overwrite an earlier page or silently lose an ite
     ).toBe("unavailable");
     expect(journal.lookup("third")).toBeNull();
     expect(journal.lookup(claim.operationId)?.command.state).toEqual({ pending });
+  });
+});
+
+test("a new decision does not reread unchanged history page by page", () => {
+  withPair((a) => {
+    const metrics = { pageReads: 0 };
+    const journal = open(a, incumbent, metrics);
+    const pending = Array.from({ length: 1024 }, (_, i) => `duty-${i}`);
+    expect(commitAdmission(journal, { ...claim, state: { pending } }).kind).toBe("committed");
+    expect(metrics.pageReads).toBeGreaterThan(0);
+    metrics.pageReads = 0;
+    expect(readAdmission(journal)?.state.pending).toEqual(pending);
+    const next = {
+      ...claim,
+      operationId: "next",
+      expectedRevision: 1,
+      state: { pending: [...pending, "last"] },
+    };
+    expect(commitAdmission(journal, next).kind).toBe("committed");
+    expect(journal.lookup("next")?.command.state).toEqual(next.state);
+    // The changed leaf and its three ancestors suffice for 1,025 entries.
+    expect(metrics.pageReads).toBeGreaterThan(0);
+    expect(metrics.pageReads).toBeLessThanOrEqual(4);
+  });
+});
+
+test("a write on the same connection invalidates the last committed page set", () => {
+  withPair((a) => {
+    const journal = open(a, incumbent);
+    expect(commitAdmission(journal, claim).kind).toBe("committed");
+    expect(readAdmission(journal)?.state).toEqual(claim.state);
+    a.run("DELETE FROM kept WHERE name GLOB 'coordination:page:*'");
+    expect(readAdmission(journal)).toBeNull();
+    expect(
+      commitAdmission(journal, { ...claim, operationId: "next", expectedRevision: 1 }).kind
+    ).toBe("unavailable");
+    expect(journal.lookup("next")).toBeNull();
   });
 });
