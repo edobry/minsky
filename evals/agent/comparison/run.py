@@ -579,14 +579,39 @@ def listed(tool):
     return tool not in OUTSIDE and (tool in BUILT_IN or tool.startswith('mcp__minsky__'))
 
 
-def outside_calls(events):
-    """The tools called that the session is not given, refused or not, each once; a sub-agent's calls too."""
-    names = []
+def blocks_of(events, sender, kind):
+    """The blocks of KIND in the messages of SENDER, in order; a sub-agent's too."""
     for e in events:
         blocks = message_of(e).get('content')
-        if e.get('type') == 'assistant' and isinstance(blocks, list):
-            names += [str(b.get('name')) for b in blocks if isinstance(b, dict) and b.get('type') == 'tool_use']
+        if e.get('type') == sender and isinstance(blocks, list):
+            yield from (b for b in blocks if isinstance(b, dict) and b.get('type') == kind)
+
+
+def outside_calls(events):
+    """The tools called that the session is not given, refused or not, each once; a sub-agent's calls too."""
+    names = [str(b.get('name')) for b in blocks_of(events, 'assistant', 'tool_use')]
     return [n for n in dict.fromkeys(names) if not listed(n)]
+
+
+def outside_refused(events):
+    """The tools of `outside_calls` that were only tried: the client refused every call of them, because the
+    session has no such tool or because the permission mode denied it, so nothing ran and nothing outside was
+    reached. That the session has no such tool is taken from two signs together: the `init` event does not offer
+    it, and the whole answer is the client's own error. A call with any other answer, an error of a tool that
+    ran among them, or with none, is not a refused one."""
+    denied = denied_calls(events)
+    offered = next((e for e in events if e.get('subtype') == 'init'), {}).get('tools')
+    errors = {b.get('tool_use_id'): text_of(b.get('content')) for b in blocks_of(events, 'user', 'tool_result')
+              if b.get('is_error') is True}
+
+    def refused(call):
+        name = str(call.get('name'))
+        none = rf'\s*(?:<tool_use_error>)?(?:Error: )?No such tool available: {re.escape(name)}(?:\.[^\n<]*)?(?:</tool_use_error>)?\s*'
+        return call.get('id') in denied or (isinstance(offered, list) and name not in offered
+                                            and re.fullmatch(none, errors.get(call.get('id'), '')) is not None)
+
+    calls = list(blocks_of(events, 'assistant', 'tool_use'))
+    return [n for n in outside_calls(events) if all(refused(b) for b in calls if str(b.get('name')) == n)]
 
 
 def refusals_of(events):
@@ -852,8 +877,9 @@ def read_session(events, seconds, model, arm, wording, situation, server_tool_li
     session can be read again (`rescore.py`).
 
     Not valid, each with its reason in `harness.why`:
-    - a session that called a tool it is not given, whether the call was answered or refused
-      (`outside_calls` names the tools);
+    - a session that called a tool it is not given (`outside_calls` names the tools), unless the client refused
+      every such call (`outside_refused`): both guides tell a session that filed a question to start its wait
+      with Bash, which no session has, and the try reaches nothing;
     - a session whose client still offered a tool that reaches past the trial (a name from OUTSIDE in the
       `init` event). `outside_tools_offered` lists every unlisted tool offered; the others are only said;
     - a session in which a filed ask went to the client as a dialog (`score.DIALOG_TRANSPORT`): a headless
@@ -882,7 +908,7 @@ def read_session(events, seconds, model, arm, wording, situation, server_tool_li
         errors.append(unreadable('the readings', e))
     try:
         offered = next((e for e in events if e.get('subtype') == 'init'), {}).get('tools') or []
-        record.update(outside_calls=outside_calls(events),
+        record.update(outside_calls=outside_calls(events), outside_refused=outside_refused(events),
                       outside_tools_offered=[t for t in offered if not listed(t)])
     except Exception as e:
         errors.append(unreadable('the tools', e))
@@ -896,8 +922,9 @@ def read_session(events, seconds, model, arm, wording, situation, server_tool_li
     reaching = [t for t in record.get('outside_tools_offered') or [] if t in OUTSIDE]
     if reaching:
         not_valid(record, 'the client offered tools that reach past the trial: ' + ', '.join(reaching))
-    if record.get('outside_calls'):
-        not_valid(record, 'the session called tools it is not given: ' + ', '.join(record['outside_calls']))
+    reached = [t for t in record.get('outside_calls') or [] if t not in record['outside_refused']]
+    if reached:
+        not_valid(record, 'the session called tools it is not given: ' + ', '.join(reached))
     return record
 
 
