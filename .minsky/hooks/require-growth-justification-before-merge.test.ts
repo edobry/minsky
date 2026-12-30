@@ -235,6 +235,14 @@ describe("checkGrowthJustification", () => {
     expect(result.reason).toContain(OVERRIDE_ENV_VAR);
   });
 
+  test("says that only short.md is measured while the short guide is on", () => {
+    const result = checkGrowthJustification(RULES_FILES, "no marker here", 103_000, 100_000);
+    expect(result.reason).toContain("`compile.shortText: true`");
+    expect(result.reason).toContain(
+      ".minsky/rules/always-loaded/short.md: only growth of that file is measured here"
+    );
+  });
+
   test("allows growth strictly above the threshold WITH a marker present", () => {
     const body = "Size-budget justification: this check runs every turn, no cheaper channel fits.";
     const result = checkGrowthJustification(RULES_FILES, body, 103_000, 100_000);
