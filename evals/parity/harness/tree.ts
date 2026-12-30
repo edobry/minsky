@@ -16,12 +16,14 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
+  type Stats,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { pyEncodeUtf8 } from "../py/text";
 import { PyDict, PySet, PyTuple, type PyValue } from "../py/values";
 
@@ -200,11 +202,15 @@ export async function withTreeKept<T>(
   }
 }
 
-/** A new, empty temporary folder for a tree that may be built. Throws TreeRefused otherwise. */
+/**
+ * A new, empty temporary folder for a tree that may be built. Throws TreeRefused otherwise.
+ * The path is the folder's own, with no link in it (the temporary folder of macOS lies behind
+ * one), so that what is found below the folder has a path that starts with the folder's.
+ */
 function freshFolder(tree: PyValue): { path: string; tree: PyDict } {
   const word = refusal(tree);
   if (word !== null || !(tree instanceof PyDict)) throw new TreeRefused(word ?? "tree");
-  return { path: mkdtempSync(join(tmpdir(), "parity-tree-")), tree };
+  return { path: physical(mkdtempSync(join(tmpdir(), "parity-tree-"))), tree };
 }
 
 /**
@@ -235,28 +241,74 @@ export class RootRefused extends Error {
   }
 }
 
+const HERE = "/.";
+
 /**
- * A folder given by name, as it lies on disk. Refused when it is a link, also one to a folder:
- * nothing is read through a link, whether it was found on the way or handed in. A trailing
- * slash does not change that. Links in the path above the folder are the operating system's.
+ * A root as it was spelled, with `cwd` put before a relative one. No part is taken out of the
+ * spelling: `missing/../jobs` stays that, and the operating system, which looks up each part
+ * in turn, finds no such folder. Collapsing `..` as text would name `jobs` instead, and with
+ * a link in the way a folder the spelling does not lead to.
+ *
+ * Only what names the same folder in every case is taken off the end: slashes, and `/.`.
+ * With one of those the operating system would look through a link, which is then not seen.
+ */
+function spelled(cwd: string, root: string): string {
+  let path = root.startsWith(SLASH) ? root : `${cwd}${SLASH}${root}`;
+  for (;;) {
+    if (path.length > 1 && path.endsWith(SLASH)) path = path.slice(0, -1);
+    else if (path.endsWith(HERE)) path = path.slice(0, -HERE.length) || SLASH;
+    else return path;
+  }
+}
+
+/**
+ * The path of what the operating system finds at a spelling, with no link and no `..` in it.
+ * `realpathSync.native` asks the operating system; plain `realpathSync` takes `..` out of the
+ * spelling as text first, and then finds another folder or none.
+ */
+function physical(path: string): string {
+  return realpathSync.native(path);
+}
+
+/** What lies at a path, a link taken for itself, or null when nothing does. */
+function kindAt(path: string): Stats | null {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    // A part of the path is missing, or is a file where a folder has to be.
+    const code = (error as { code?: unknown }).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw error;
+  }
+}
+
+/**
+ * The folder a root names, as the operating system finds it from the spelling. Refused when
+ * the name the spelling ends in is a link, also one to a folder: nothing is read through a
+ * link, whether it was found on the way or handed in. Refused as well when nothing is there or
+ * it is no folder. Links and `..` above that last name are the operating system's to follow.
+ *
+ * The answer is the folder's own path, with no link and no `..` in it: the search goes by the
+ * folder's real name, and a record reached by two spellings is one record.
  */
 function searchRoot(cwd: string, root: string, position: number): string {
-  // `resolve` drops a trailing slash, with which the link itself could not be looked at.
-  const path = resolve(cwd, root);
-  const kind = lstatSync(path, { throwIfNoEntry: false });
-  if (kind === undefined) throw new RootRefused(position, "missing");
+  const path = spelled(cwd, root);
+  // No name at all names nothing, as for the operating system. It is not the working folder.
+  const kind = root === "" ? null : kindAt(path);
+  if (kind === null) throw new RootRefused(position, "missing");
   if (kind.isSymbolicLink()) throw new RootRefused(position, "link");
   if (!kind.isDirectory()) throw new RootRefused(position, "no folder");
-  return path;
+  return physical(path);
 }
 
 /**
  * Every record below the folders given: a regular file called `name` that lies directly in a
- * folder called `folder`. Sorted. A root may be given with a trailing slash or relative to
- * `cwd`, and may itself be the folder called `folder`. A link is never followed and is never a
- * record: not to a folder, and not to a file, which could be a pipe or lie anywhere. A root
- * that is itself a link is refused with RootRefused, and so is one that is missing or no
- * folder: every root is checked before any is read.
+ * folder called `folder`. Sorted, and given by the path of the file itself, with no link in
+ * it. A root may be given with a trailing slash or relative to `cwd`, and may itself be the
+ * folder called `folder`. A link is never followed and is never a record: not to a folder,
+ * and not to a file, which could be a pipe or lie anywhere. A root is looked up as it is
+ * spelled (`searchRoot`): one that is itself a link is refused with RootRefused, and so is one
+ * that is missing or no folder. Every root is checked before any is read.
  */
 export function recordFiles(
   folders: string[],

@@ -124,7 +124,13 @@ link is not followed and is no record, and that holds for the folders named as w
 that is itself a link is refused, with or without a trailing slash, and so is one that is
 missing or is a file. Every folder is checked before any is read, and the refusal names the
 folder by its position in the list, not by its path. Give the folder the link points at instead.
-Links in the path above a named folder are left to the operating system.
+
+A named folder is looked up as it is spelled, by the operating system. No part of the spelling
+is collapsed as text first: `missing/../jobs` is missing, although `jobs` is there, and `..`
+behind a link leads up from where the link points. Links and `..` above the last name of a
+spelling are the operating system's to follow. Only a trailing slash and a trailing `/.` are
+taken off, which name the same folder in every case. Records are counted by the path of the file
+itself, so a record reached through two spellings is one record.
 
 Every record found is compared, or the test fails: each
 side reads a record in one read and hashes the bytes it read, and when the two hashes differ,

@@ -358,6 +358,8 @@ const RECORDS = new PyDict([
   // A link to the folder that holds the jobs.
   ["linked", ["jobs"]],
   [`${AGENT}/${SESSION}`, "three"],
+  // A link to a folder two levels down: `..` behind it leads to `jobs`, not to the top.
+  ["into", ["jobs/t1"]],
 ]);
 
 const FOUND = [`${AGENT}/${SESSION}`, `jobs/t1/${AGENT}/${SESSION}`, `jobs/t2/${AGENT}/${SESSION}`];
@@ -395,6 +397,50 @@ describe("looking for trial records", () => {
       for (const root of [`${folder}/linked`, `${folder}/linked/`, "linked", "./linked/"]) {
         expect(refusedRoot(() => recordFiles([root], AGENT, SESSION, folder))).toBe("0: link");
       }
+    });
+  });
+
+  test("a root is looked up as it is spelled: a missing part before `..` makes it missing", () => {
+    withTree(RECORDS, (folder) => {
+      // Taken as text, each of these collapses to a folder that is there and holds records.
+      for (const root of ["nowhere/../jobs", `${folder}/nowhere/../jobs`, "jobs/nowhere/../t1/"]) {
+        expect(refusedRoot(() => recordFiles([root], AGENT, SESSION, folder))).toBe("0: missing");
+      }
+      // No name at all is no folder, and is not the working folder.
+      expect(refusedRoot(() => recordFiles([""], AGENT, SESSION, folder))).toBe("0: missing");
+      // A file where a folder has to be is no way through either.
+      const throughFile = `jobs/t1/${AGENT}/${SESSION}/../../t2`;
+      expect(refusedRoot(() => recordFiles([throughFile], AGENT, SESSION, folder))).toBe(
+        "0: missing"
+      );
+    });
+  });
+
+  test("`..` in a root is the operating system's: behind a link it leads up from where the link points", () => {
+    withTree(RECORDS, (folder) => {
+      // `into` points at jobs/t1, so `into/../t2` is jobs/t2. As text it would be `t2` at the
+      // top, which is not there.
+      const found = recordFiles(["into/../t2"], AGENT, SESSION, folder);
+      expect(below(folder, found)).toEqual([`jobs/t2/${AGENT}/${SESSION}`]);
+      // A part that is there may be stepped back out of, and the record is the same record.
+      const twice = recordFiles(
+        ["jobs/t1/../t2", "jobs/t2", "into/../t2/"],
+        AGENT,
+        SESSION,
+        folder
+      );
+      expect(twice).toEqual(found);
+    });
+  });
+
+  test("a root spelled with `/.` at the end names the same folder: a link is still refused", () => {
+    withTree(RECORDS, (folder) => {
+      for (const root of ["linked/.", "linked/./", "./linked/././"]) {
+        expect(refusedRoot(() => recordFiles([root], AGENT, SESSION, folder))).toBe("0: link");
+      }
+      const inAgent = recordFiles([`jobs/t1/${AGENT}/.`], AGENT, SESSION, folder);
+      expect(below(folder, inAgent)).toEqual([`jobs/t1/${AGENT}/${SESSION}`]);
+      expect(below(folder, recordFiles(["."], AGENT, SESSION, folder))).toEqual(FOUND);
     });
   });
 
