@@ -60,11 +60,24 @@ export function pyRepr(value: PyValue): string {
   return written(value, 0);
 }
 
+type Container = PyValue[] | PyTuple | PyDict | PySet;
+
+function isContainer(value: PyValue): value is Container {
+  return (
+    Array.isArray(value) ||
+    value instanceof PyTuple ||
+    value instanceof PyDict ||
+    value instanceof PySet
+  );
+}
+
+/** The text of a value that `depth` containers are around. */
 function written(value: PyValue, depth: number): string {
   if (typeof value === "string") return strRepr(value);
   if (value instanceof Uint8Array) return bytesRepr(value);
-  if (depth > MAX_DEPTH) {
-    throw new Error("repr() of a value nested deeper than 500 levels is not reproduced");
+  if (!isContainer(value)) return pyStr(value);
+  if (depth >= MAX_DEPTH) {
+    throw new Error(`repr() of values nested more than ${MAX_DEPTH} deep is not reproduced`);
   }
   const inner = (item: PyValue) => written(item, depth + 1);
   if (Array.isArray(value)) return `[${value.map(inner).join(", ")}]`;
@@ -76,8 +89,7 @@ function written(value: PyValue, depth: number): string {
     const entries = [...value.entries()].map(([key, item]) => `${inner(key)}: ${inner(item)}`);
     return `{${entries.join(", ")}}`;
   }
-  if (value instanceof PySet) return setRepr(value, depth);
-  return pyStr(value);
+  return setRepr(value, depth);
 }
 
 function setRepr(value: PySet, depth: number): string {

@@ -201,6 +201,16 @@ cpus = 1
 memory_mb = 4096
 `;
 
+/** `held` inside that many arrays. */
+function nestedArrays(levels: number, held: string): string {
+  return `a = ${"[".repeat(levels)}${held}${"]".repeat(levels)}`;
+}
+
+/** An int inside that many inline tables. */
+function nestedTables(levels: number): string {
+  return `a = ${"{b = ".repeat(levels)}1${"}".repeat(levels)}`;
+}
+
 /** The table with the keys that are numbers first, as a JavaScript object has them. */
 function numbersFirst(value: PyValue): PyValue {
   if (Array.isArray(value)) return value.map(numbersFirst);
@@ -269,6 +279,9 @@ parity({
     ["[[b.a.c]]\n[b]\na.b = 1\n[b.a]\n"],
     ["[a]\nb = 1\n[c]\na.b = 1\n[a.d]\n"],
     ["a = 01"],
+    // The deepest the port reads. Python reads both.
+    [nestedArrays(300, "1")],
+    [nestedTables(300)],
     ["a = "],
     ["a"],
     ["= 1"],
@@ -311,10 +324,13 @@ describe("what pyTomlLoads refuses", () => {
     }
   });
 
-  test("values nested deeper than 300 levels", () => {
-    const nested = (levels: number) => `a = ${"[".repeat(levels)}${"]".repeat(levels)}`;
-    expect(pyTomlLoads(nested(300)).size).toBe(1);
-    expect(() => pyTomlLoads(nested(301))).toThrow(/not reproduced/);
+  test("a value inside more than 300 arrays and inline tables, whatever the value is", () => {
+    for (const held of ["", "1", "'s'"]) {
+      expect(pyTomlLoads(nestedArrays(300, held)).size).toBe(1);
+      expect(() => pyTomlLoads(nestedArrays(301, held))).toThrow(/not reproduced/);
+    }
+    expect(pyTomlLoads(nestedTables(300)).size).toBe(1);
+    expect(() => pyTomlLoads(nestedTables(301))).toThrow(/not reproduced/);
   });
 });
 

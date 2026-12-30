@@ -491,10 +491,8 @@ class Reader {
     return String.fromCodePoint(code);
   }
 
+  /** The value here. `depth` arrays and inline tables are around it. */
   private value(depth: number): PyValue {
-    if (depth >= MAX_DEPTH) {
-      throw new Error(`TOML nested more than ${MAX_DEPTH} deep is not reproduced`);
-    }
     const char = this.char();
     if (char === '"') {
       return this.startsWith('"""') ? this.multilineText(char) : this.basicText(false);
@@ -508,8 +506,12 @@ class Reader {
       this.at += 5;
       return false;
     }
-    if (char === "[") return this.array(depth + 1);
-    if (char === "{") return this.inlineTable(depth + 1);
+    if (char === "[" || char === "{") {
+      if (depth >= MAX_DEPTH) {
+        throw new Error(`TOML nested more than ${MAX_DEPTH} deep is not reproduced`);
+      }
+      return char === "[" ? this.array(depth + 1) : this.inlineTable(depth + 1);
+    }
     this.refuseTime();
     return this.number();
   }

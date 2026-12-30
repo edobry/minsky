@@ -103,6 +103,10 @@ at `\r`, U+2028 and U+2029), `\B` matches nowhere in an empty text, and `re.I` l
 `pyRegex` reads the pattern into a tree and writes a JavaScript expression that means what Python
 means by it. The matching itself is JavaScript's: both engines try alternatives in the same order.
 
+`findall` gives what Python gives: a list of str, or of tuples when the pattern has several groups.
+Ported code that goes on with the texts asks `findallTexts` (one group or none) or
+`findallGroups` (several), which give the same content as `string[]` and `string[][]`.
+
 What it cannot carry over exactly is refused with an ordinary error. When the pattern is read:
 
 - lookbehind, named groups, backreferences, inline flags, comments, conditional and atomic groups,

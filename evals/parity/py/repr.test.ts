@@ -91,6 +91,18 @@ parity({
 });
 
 describe("what pyRepr refuses", () => {
+  test("a value inside more than 500 containers, whatever the value is", () => {
+    const nested = (levels: number, held: PyValue[]) => {
+      let value: PyValue = held;
+      for (let level = 1; level < levels; level += 1) value = [value];
+      return value;
+    };
+    for (const held of [[], [1n], ["s"], [new Uint8Array([1])]] as PyValue[][]) {
+      expect(pyRepr(nested(500, held))).toContain("]");
+      expect(() => pyRepr(nested(501, held))).toThrow(/not reproduced/);
+    }
+  });
+
   test("a set of several items, whose order varies", () => {
     expect(() => pyRepr([new PySet([1n, 2n])])).toThrow(/not reproduced/);
   });

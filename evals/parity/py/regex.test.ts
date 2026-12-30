@@ -28,19 +28,10 @@ function flagsOf(text: PyValue): PyRegexFlags {
   return { multiline: letters.includes("M"), ignoreCase: letters.includes("I") };
 }
 
-function findall(pattern: PyPattern, text: string): PyValue {
-  try {
-    return pattern.findall(text);
-  } catch (error) {
-    if (!String(error).includes("findallGroups")) throw error;
-    return pattern.findallGroups(text).map((groups) => new PyTuple(groups));
-  }
-}
-
 function applied(op: PyValue, pattern: PyPattern, text: string): PyValue {
   switch (op) {
     case "findall":
-      return findall(pattern, text);
+      return pattern.findall(text);
     case "sub":
       return pattern.sub(REPLACEMENT, text);
     case "split":
@@ -439,6 +430,7 @@ parity({
     // Groups that took no part, and alternatives tried in order.
     ["search", "(a)|(b)", "", "b"],
     ["findall", "(a)|(b)", "", "ab"],
+    ["findall", "(a)(b)", "", "ab"],
     ["findall", "(a)|b", "", "ab"],
     ["match", "a|ab", "", "ab"],
     ["fullmatch", "a|ab", "", "ab"],
@@ -572,8 +564,18 @@ describe("what pyRegex refuses", () => {
   test("a replacement template, a split at a group, and the wrong form of findall", () => {
     expect(() => pyRegex("a").sub(String.raw`\1`, "a")).toThrow(/not reproduced/);
     expect(() => pyRegex("(a)").split("a")).toThrow(/not reproduced/);
-    expect(() => pyRegex("(a)(b)").findall("ab")).toThrow(/findallGroups/);
-    expect(() => pyRegex("(a)").findallGroups("a")).toThrow(/use findall/);
+    expect(() => pyRegex("(a)(b)").findallTexts("ab")).toThrow(/use findallGroups/);
+    expect(() => pyRegex("(a)").findallGroups("a")).toThrow(/use findallTexts/);
+  });
+
+  test("findall has the shape Python gives it, and its two typed forms the same content", () => {
+    expect(pyRegex("(a)(b)").findall("ab ab")).toEqual([
+      new PyTuple(["a", "b"]),
+      new PyTuple(["a", "b"]),
+    ]);
+    expect(pyRegex("(a)(b)").findallGroups("ab")).toEqual([["a", "b"]]);
+    expect(pyRegex("(a)b").findall("ab")).toEqual(["a"]);
+    expect(pyRegex("ab").findallTexts("ab")).toEqual(["ab"]);
   });
 
   test("a group the pattern does not have, and the text of one that took no part", () => {

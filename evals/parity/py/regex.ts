@@ -40,6 +40,7 @@ import {
   type SetItem,
 } from "./regex-syntax";
 import { PY_CASE_VARIANTS, PY_DIGIT, PY_ONE_WORD, PY_SPACE, PY_WORD } from "./unicode";
+import { PyTuple, type PyValue } from "./values";
 
 export interface PyRegexFlags {
   /** `re.M`. */
@@ -230,18 +231,24 @@ export class PyPattern {
   }
 
   /**
-   * `pattern.findall(text)` for a pattern with one group or none: what the group took in each
-   * match, or the whole match. A group that took no part gives an empty str.
+   * `pattern.findall(text)`, in the shape Python gives it: for each match the whole of it, or what
+   * its one group took, or a tuple of what its groups took. A group that took no part gives an
+   * empty str. The two methods below give the same with the type ported code can go on with.
    */
-  findall(text: string): string[] {
-    if (this.groupsHeld > 1) throw new Error("findall with several groups: use findallGroups");
+  findall(text: string): PyValue[] {
+    if (this.groupsHeld < 2) return this.findallTexts(text);
+    return this.findallGroups(text).map((groups) => new PyTuple(groups));
+  }
+
+  /** `findall` for a pattern with one group or none. */
+  findallTexts(text: string): string[] {
+    if (this.groupsHeld > 1) throw new Error("the pattern has several groups: use findallGroups");
     return this.all(text).map((found) => found[this.groupsHeld] ?? "");
   }
 
-  /** `pattern.findall(text)` for a pattern with several groups: what they took in each match. */
+  /** `findall` for a pattern with several groups: what each took, match by match. */
   findallGroups(text: string): string[][] {
-    if (this.groupsHeld < 2)
-      throw new Error("findallGroups with less than two groups: use findall");
+    if (this.groupsHeld < 2) throw new Error("the pattern has one group or none: use findallTexts");
     return this.all(text).map((found) =>
       Array.from({ length: this.groupsHeld }, (_, index) => found[index + 1] ?? "")
     );

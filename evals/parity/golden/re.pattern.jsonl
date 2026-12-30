@@ -1,4 +1,4 @@
-{"schema":2,"target":{"module":"parity.text_expressions","fn":"regex"},"source":{"path":"parity/text_expressions.py","sha256":"444a7b38b0934a5e9a513e06f5e251725238ce0b729915bc026a3c0027e4ce0e"},"python":"3.13.18","inputs":"75 hand-picked, then 400 generated (fast-check, seed 1434638387)","coverage":{"coveredFunctions":["regex"],"uncoveredLines":[],"unenteredFunctions":{"character_ranges":[30,41],"path_name":[49,51],"sorted_by":[44,46]}}}
+{"schema":2,"target":{"module":"parity.text_expressions","fn":"regex"},"source":{"path":"parity/text_expressions.py","sha256":"444a7b38b0934a5e9a513e06f5e251725238ce0b729915bc026a3c0027e4ce0e"},"python":"3.13.18","inputs":"76 hand-picked, then 400 generated (fast-check, seed 1434638387)","coverage":{"coveredFunctions":["regex"],"uncoveredLines":[],"unenteredFunctions":{"character_ranges":[30,41],"path_name":[49,51],"sorted_by":[44,46]}}}
 {"args":["findall","^FAIL (.+)$","M","FAIL a\rb\nFAIL c"],"outcome":{"ok":true,"value":["a\rb","c"]}}
 {"args":["findall","^b","M","a\rb\u2028b\nb"],"outcome":{"ok":true,"value":["b"]}}
 {"args":["findall","a.b","","a\rb a\nb a\u2028b"],"outcome":{"ok":true,"value":["a\rb","a\u2028b"]}}
@@ -26,6 +26,7 @@
 {"args":["findall","a{}","","a{}"],"outcome":{"ok":true,"value":["a{}"]}}
 {"args":["search","(a)|(b)","","b"],"outcome":{"ok":true,"value":["b",null,"b"]}}
 {"args":["findall","(a)|(b)","","ab"],"outcome":{"ok":true,"value":[{"t":["a",""]},{"t":["","b"]}]}}
+{"args":["findall","(a)(b)","","ab"],"outcome":{"ok":true,"value":[{"t":["a","b"]}]}}
 {"args":["findall","(a)|b","","ab"],"outcome":{"ok":true,"value":["a",""]}}
 {"args":["match","a|ab","","ab"],"outcome":{"ok":true,"value":["a"]}}
 {"args":["fullmatch","a|ab","","ab"],"outcome":{"ok":true,"value":["ab"]}}
