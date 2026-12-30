@@ -22,12 +22,28 @@ precedent is a downside: ask.
 
 **Still a question:** deleting for good; damage to live data; spending money or a usage reset;
 keys, sign-ins and accounts; a change of scope; weakening a protection, or a step a guard or
-permission check refused; GitHub settings; publishing or sending something to people outside;
+permission check refused (see the two evidence cases below); GitHub settings; publishing or sending something to people outside;
 taste or naming that is the principal's; and the rest of `principal-context.mdc §Decisions Eugene
 reserves`, the closed set a halt must cite (vendor commitments, product-surface architecture,
 framework choices, durable defaults). Its "shared / production state changes" means these,
 not every stored entry. Opening a pull request, or merging an approved one with passed
 checks, is never a question.
+
+### Missing evidence before a write
+
+Stop at the original check. Only the issuing guard's pre-tool code `READY_SPEC_READ` for
+a missing recorded read or `MERGE_EVIDENCE` for a missing PR marker can qualify for
+**one ordinary recheck**. Never infer the code from similar prose or a tool error.
+Prove no effect on the target and verify the exact repair prescribed by that guard.
+Confirm the same caller, owner, task or PR, target revision, scope and other inputs,
+with valid unspent authority for that action. Recheck the live facts and every gate.
+A complete read must still match the current spec. For a merge, read back the stored
+description and check actual passing runs for this head. A heading proves no run.
+
+Stop on permission denial, drift, doubt or repeat failure. A timeout or an unknown
+write needs reconciliation before any action. Never replay a spent approval or
+change routes. Overrides require separate permission. An evidence repair grants
+nothing and cannot displace a limit the principal set.
 
 ### Subjective quality is not yours to certify
 

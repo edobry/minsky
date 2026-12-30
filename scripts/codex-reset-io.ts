@@ -16,6 +16,7 @@ export type ResetTransportResult = Parameters<typeof updateResetNotice>[1];
 
 const STATUS_URL = "https://codex-resets.com/api/v1/status";
 const BEACON_URL = "https://resetbeacon.com/api/forecast";
+const EVIDENCE_URL = "https://resetbeacon.com/api/v1/evidence?limit=20";
 const MAX_BYTES = 64 * 1024;
 // Leave room in the 10s network budget to close the stream and return the outcome.
 const DEADLINE_MS = 8_000;
@@ -52,9 +53,13 @@ export function fetchResetBeacon(...args: FetchArguments): Promise<ResetTranspor
   return fetchPublicStatus(BEACON_URL, ...args);
 }
 
+export function fetchResetEvidence(...args: FetchArguments): Promise<ResetTransportResult> {
+  return fetchPublicStatus(EVIDENCE_URL, ...args);
+}
+
 /** One request. Retries, payload validation and scheduling belong to the reducer. */
 async function fetchPublicStatus(
-  url: typeof STATUS_URL | typeof BEACON_URL,
+  url: typeof STATUS_URL | typeof BEACON_URL | typeof EVIDENCE_URL,
   now: number,
   request: RequestStatus = fetch,
   timeoutSignal: (ms: number) => AbortSignal = (ms) => AbortSignal.timeout(ms),

@@ -268,6 +268,28 @@ describe("the supervisor's read-only Codex announcement", () => {
     expect(JSON.stringify(answer)).not.toContain("private directory");
   });
 
+  test("the private decision can expire while checking public delivery", async () => {
+    let clock = NOW;
+    const { command } = setup({
+      ...bothClients(),
+      now: () => clock,
+      resetNotice: async () => dateOnly(),
+      resetAdvice: async () => advice,
+      coordinatorEvidence: {
+        async reference() {
+          clock = advice.expiresAt;
+          return null;
+        },
+        port: { status: async () => ({ state: "unavailable" as const }) },
+        decision: async () => null,
+      },
+    });
+    const answer = await command.execute(input, context);
+    expect(clock).toBe(advice.expiresAt);
+    expect(answer).toHaveProperty("resetDay");
+    expect(answer).not.toHaveProperty("resetOutlook");
+  });
+
   test("the public day can expire while checking the private decision", async () => {
     let clock = NOW;
     let reads = 0;
@@ -304,6 +326,44 @@ describe("the supervisor's read-only Codex announcement", () => {
     expect(calls).toBe(1);
     expect(JSON.stringify(result)).not.toContain(NATIVE);
   });
+  test("the current observation needs signed credit evidence and expires independently in both forms", async () => {
+    for (const detail of [false, true]) {
+      for (const expiresAt of [NOW, NOW + 1000]) {
+        const clients = bothClients();
+        const seen: (number | null)[] = [];
+        const currentPeriod = {
+          resetAt: NOW + 10000,
+          confirmedAt: NOW - 500,
+          observedAt: NOW - 500,
+          usedPercent: 0,
+          timing: "overlap" as const,
+          timingReason: "The reported new week began before the old reading." as const,
+          exhausted: false,
+          expiresAt,
+        };
+        const { command } = setup({
+          ...clients,
+          collect: async (request) => {
+            const result = await clients.collect(request);
+            return result.kind === "collected" && result.provider === "openai"
+              ? { ...result, availableResetCredits: 0 }
+              : result;
+          },
+          resetAdvice: async (_key, _windows, _plan, credits) => {
+            seen.push(credits);
+            return { ...advice, currentPeriod };
+          },
+        });
+        const result = await command.execute({ ...input, detail }, context);
+        expect(seen).toEqual([0]);
+        expect(result).toMatchObject({ resetOutlook: advice });
+        if (expiresAt > NOW)
+          expect(result).toHaveProperty("resetOutlook.currentPeriod", currentPeriod);
+        else expect(result).not.toHaveProperty("resetOutlook.currentPeriod");
+      }
+    }
+  });
+
   test("a missing or expired handoff leaves ordinary advice intact", async () => {
     const base = await setup(bothClients()).command.execute(input, context);
     for (const resetAdvice of [
