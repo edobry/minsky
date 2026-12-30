@@ -468,6 +468,34 @@ function laterReceipt(q: ReferenceQuery, row: Observation, trainingIds: Readonly
   );
 }
 
+// A corrected window can replace an accepted result. A replay can also
+// label the same accepted work with a second window ID. Join either link
+// before counting the cohort, even if the linking receipt arrives last.
+// Evidence screening still sees every disputed version and rejects its cost.
+function holdoutCohort() {
+  const groups = new Map<string, Set<string>>();
+  function groupFor(key: string) {
+    const group = groups.get(key) ?? new Set([key]);
+    groups.set(key, group);
+    return group;
+  }
+  return {
+    add(windowId: string, receipt: string) {
+      const a = groupFor(`window:${windowId}`);
+      const b = groupFor(`accepted:${receipt}`);
+      if (a === b) return;
+      const [keep, merge] = a.size >= b.size ? ([a, b] as const) : ([b, a] as const);
+      for (const key of merge) {
+        keep.add(key);
+        groups.set(key, keep);
+      }
+    },
+    get size() {
+      return new Set(groups.values()).size;
+    },
+  };
+}
+
 function meterCost(row: Observation, l: Limit) {
   const p = row.window.readings.find((r) => key(r) === key(l));
   if (!p) throw new Error("Missing measured allowance");
@@ -685,7 +713,7 @@ export function compareReferenceWork(
   const uniqueWindows = uniqueEvidence(windows);
   const training = uniqueWindows.filter((w) => w.knownAt <= q.cutoff);
   const trainingIds = new Set(training.flatMap(claims));
-  const heldOut = { isolated: new Set<string>(), aggregate: new Set<string>() };
+  const heldOut = { isolated: holdoutCohort(), aggregate: holdoutCohort() };
   const seen = uniqueWindows.filter((w) => w.knownAt <= q.asOf);
   const balanceIssues = q.limits.map((l) => balanceProblem(q, l, seen));
   const balancesKnown = balanceIssues.every((reason) => reason === null);
@@ -699,7 +727,7 @@ export function compareReferenceWork(
     const row = { window: w, later, accepted: w.jobs.filter((j) => j.accepted).length };
     const issue = workProblem(q, w);
     const receipt = issue ? null : laterReceipt(q, row, trainingIds);
-    if (receipt !== null) heldOut[w.method].add(receipt);
+    if (receipt !== null) heldOut[w.method].add(w.id, receipt);
     const reason = issue ?? collect(q, row, later ? seen : training, samples, accounts);
     if (reason) target.excluded.push(reason);
     if (!same(q, w) || w.knownAt > q.asOf || !positive(w.knownAt)) continue;

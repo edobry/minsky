@@ -675,3 +675,49 @@ test("count disjoint later work before its meter is screened, once per unit or c
     });
   }
 });
+
+test("reconcile a disputed census before counting later results, regardless of revision order", () => {
+  const first = census(70);
+  const changed = {
+    ...first,
+    jobs: first.jobs.map((j) =>
+      j.accepted && j.size === "l"
+        ? {
+            ...j,
+            workUnit: "replacement",
+            decision: "replacement-decision",
+            attempts: ["replacement-run"],
+          }
+        : j
+    ),
+  };
+  const copy = { ...changed, id: "second-receipt" };
+  const train = [...history(), ...[9, 11, 13].map((i) => census(i))];
+  for (const disputed of [
+    [first, changed],
+    [changed, first],
+    [copy, first, changed],
+    [changed, copy, first],
+  ]) {
+    const report = compareReferenceWork(query, [...train, ...disputed, census(75)]).aggregate;
+    const validation = report.limits[0]?.validation;
+    expect(validation).toMatchObject({ eligible: 2, scored: 1, unmeasured: 1, abstained: 1 });
+    expect(validation?.isolated).toMatchObject({
+      eligible: 2,
+      scored: 1,
+      unmeasured: 1,
+      abstained: 1,
+    });
+    expect(validation?.pooled).toMatchObject({
+      eligible: 2,
+      scored: 1,
+      unmeasured: 1,
+      abstained: 1,
+    });
+    expect(validation?.meanError).toBeCloseTo(0);
+    expect(report.accepted).toBe(6);
+    const rejected = report.measurements.filter((m) => m.reason === "conflict");
+    expect(rejected).toHaveLength(disputed.length);
+    expect(rejected.every((m) => m.charges[0]?.points === null)).toBe(true);
+  }
+});
