@@ -152,7 +152,9 @@ function recent(input: Report, now: number, book: ResetBulletin) {
     // removal that postdates that version's proof. Compare the whole group
     // so an intervening revision cannot make the result depend on page order.
     const latest = group.reduce(latestCapture);
-    const selected = group.reduce((best, row) => {
+    // A matching recheck reconciles copies of that one version. A removal
+    // still dates the whole post. Compare it against the selected version.
+    const selected = copies.reduce((best, row) => {
       if (row.unreachableAt === null || time(row) < time(best)) return best;
       if (best.unreachableAt === null || time(row) > time(best)) return row;
       return latestCapture(best, row);
@@ -413,6 +415,9 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost
     } else if (
       row.id === last.captureId ||
       row.capturedAt <= last.capturedAt ||
+      // A previously verified older version cannot authenticate a later
+      // revision from a page that predates that verification.
+      (last.recheck && !last.recheck.changed && time(row) <= last.recheck.at) ||
       (row.version === last.version + 1 && row.previousVersionId !== last.captureId)
     )
       return false;

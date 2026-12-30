@@ -622,6 +622,28 @@ describe("changes between schedule checks", () => {
     expect(replay.bulletin?.withheld).toBeUndefined();
   });
 
+  test.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])("a recheck applies only to its own revision (reverse %s, saved %s)", (reverse, stored) => {
+    const { saved, removedAt, replacement } = disputedReply();
+    const prior = { ...saved, textFull: "Updated soon." };
+    const removed = { ...prior, unreachableAt: iso(removedAt) };
+    const older = { ...prior, ...rechecked(removedAt + 1) };
+    const rows = [removed, older, replacement];
+    const start = agreed(original);
+    const before = stored ? restart(evidenceOnly(start, older, removedAt + 2)) : start;
+    const held = restart(evidenceOnly(before, reverse ? rows.reverse() : rows, removedAt + MINUTE));
+    expect(held.notice?.status).toBe("scheduled");
+    const stale = evidenceOnly(held, replacement, removedAt + 2 * MINUTE);
+    expect(stale.notice?.status).toBe("scheduled");
+    const proven = { ...replacement, ...rechecked(removedAt + 2) };
+    const restored = evidenceOnly(restart(stale), [older, removed, proven], removedAt + 3 * MINUTE);
+    expect(restored.notice?.status).toBe("cancelled");
+  });
+
   test.each(["alone", "beside the saved version"])(
     "a removal reported %s on an earlier version blocks a stale cancellation",
     (order) => {
