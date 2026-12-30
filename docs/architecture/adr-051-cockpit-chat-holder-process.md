@@ -58,13 +58,14 @@ Cockpit cannot block the agent.
 ## Decision
 
 We will start one holder per driven chat. The Cockpit starts the holder outside its own process
-group, and the holder starts the agent in a process group of the agent's own.
+group. The holder leads a new process group, and the agent runs in that group.
 
 **What the holder does.** It passes lines between the agent and the Cockpit. It numbers the lines
 in both directions and keeps those the Cockpit has not yet confirmed. It does not interpret them,
-with one exception: the Cockpit tells it at the start how the line that ends a reply looks. It has
-no database access, no settings and no Minsky domain code. It lives behind the existing
-`SpawnFn` / `ProcessLike` seam of `DriverTransport` (ADR-047), so the page's protocol stays as is.
+with two exceptions the Cockpit gives it at the start: how the line that ends a reply looks, and
+which lines it must never drop. It has no database access, no settings and no Minsky domain code.
+It lives behind the existing `SpawnFn` / `ProcessLike` seam of `DriverTransport` (ADR-047), so the
+page's protocol stays as is.
 
 **Starting.** The order makes sure that no agent runs without a record.
 
@@ -74,40 +75,55 @@ no database access, no settings and no Minsky domain code. It lives behind the e
    and exits if no start command comes within a minute.
 3. The Cockpit connects, saves the holder's process id and start time, and then sends the start
    command. The holder accepts one start command in its life.
-4. The holder reports the agent's process id, and the Cockpit saves it.
+4. The holder starts the agent and reports its process id, which the Cockpit saves too.
 
-A crash after step 3 leaves an agent whose holder is on record, so the next Cockpit finds it. A
-crash before it leaves at most a holder without an agent, which ends itself.
+The holder's process id is also the id of the group, and it is on record before an agent can exist.
+So even if the Cockpit and the holder both crash right after step 3, the next Cockpit finds the
+agent through the group. A crash before step 3 leaves at most a holder without an agent, which ends
+itself.
 
 **Finding it again.** The holder listens on a Unix socket in a folder only the user can open. At
 start the Cockpit first tries to reconnect every open drive, those marked "starting" included, and
 names the last line it has. The holder sends the rest and says whether it has started an agent.
-Only when the holder is confirmed gone may the present path run: end a leftover agent, resume from
-the transcript, tell the agent that it was interrupted. This order matters, because the present
-path kills the recorded process first. If a holder is alive but does not answer, the page says so
-and offers Stop. No second agent starts.
+Only when the holder is confirmed gone may the present path run: end what is left of the group,
+resume from the transcript, tell the agent that it was interrupted. This order matters, because the
+present path kills the recorded process first.
+
+If a holder is alive but does not answer, the page says so and offers Stop. Stop then works without
+the holder: the Cockpit checks by start time and command that the recorded group is still this chat,
+sends SIGTERM to the whole group, holder included, then SIGKILL, and reports the chat as stopped only
+when the group is gone. Until then no second agent starts. Quit uses the same way.
 
 **One Cockpit at a time.** A holder accepts one connection and belongs to the Cockpit on the port
 that started it. A development Cockpit cannot take over a chat while the main one restarts.
 
-**Messages.** The page gives each message an id. After a reconnect it sends unconfirmed messages
-again, and the holder ignores an id it has already written. A successful write does not prove that
-the agent read the message, so the page tells three states apart.
+**Messages.** Each message has an id. The Cockpit saves the id and its state with the drive before it
+hands the message over, so both outlive a restart and a reload of the page. A successful write does
+not prove that the agent read the message, so there are three states.
 
-- _Sending_: not yet written to the agent.
-- _Handed over_: written, but not confirmed by the agent.
+- _Sending_: not known to be written to the agent. After a reconnect to the same holder it is sent
+  again, and the holder ignores an id it has already written. If that holder is gone, it counts as
+  handed over.
+- _Handed over_: written, but not confirmed by the agent. It is never sent again by itself.
 - _Received_: the agent has shown that it read it. Claude Code repeats messages back when started
   with `--replay-user-messages`, which its help describes as "for acknowledgment". An ACP agent
   shows it with the first update or the answer to that request.
 
-If the agent or the holder ends while a message is only handed over, the page says that it may not
+A receipt that comes while the Cockpit is away waits in the holder like any other line, and the
+holder never drops it. The Cockpit confirms it only after saving the new state, so a crash in between
+brings the receipt again. If the agent or the holder ends while a message is only handed over, the
+Cockpit looks for it in the transcript. If it is not there, the page says that the message may not
 have arrived and leaves sending it again to the user.
 
 **Memory.** Unconfirmed lines stay in memory, not on disk: they are useful only while the agent
 lives, and no new copy of the chat is left behind. The Cockpit confirms a line after it has saved
 what it needs from it, such as the cost of a reply. Costs are stored by line number, so a repeated
-line is not counted twice. The buffer has a size limit. Past it the oldest lines are dropped, and
-the page loads the history from the transcript and says that live detail is missing.
+line is not counted twice.
+
+The buffer has a size limit. Past it the holder drops the oldest live detail, such as pieces of
+text, and never the lines it was told to keep: the end of a reply, receipts, and requests and their
+answers. The reply runs on. The page loads the text from the transcript where there is one, and says
+that live detail is missing.
 
 **ACP chats (Codex and others).** Their client library runs in the Cockpit, counts requests from
 zero and keeps open ones in memory, so all of that is lost in a restart. The holder's lines are the
@@ -121,8 +137,8 @@ copy that survives.
   progress. It is not sent again, and its answer ends the reply when it comes.
 - A permission question without an answer is matched to the ask already filed for it, by drive and
   request id. No second ask is filed, and the answer is written once.
-- If the buffer dropped an open request, the chat cannot be picked up. The Cockpit says so, ends the
-  agent and resumes from the transcript.
+- Lines with a request id are among those the holder never drops, so a full buffer costs detail but
+  never the chat.
 
 Claude chats are built first. ACP chats keep today's behaviour until their step is done.
 
@@ -137,10 +153,12 @@ no longer speaks it lets the reply finish, ends that holder and resumes with a n
 long. A chat is idle only after the line that ends a reply, with no message written since.
 
 **Ending the agent.** Always the same steps: close its input and give it time to finish, then
-SIGTERM to its process group, then SIGKILL. The holder exits only when it has seen that the group
-is gone. The time to finish is 3 seconds after Stop, as today. Otherwise it is 10 minutes, the time
-Claude Code itself [allows for background work](https://code.claude.com/docs/en/headless#background-tasks-at-exit)
-after its input closes.
+SIGTERM to every other process of the group, then SIGKILL. The holder exits only when it has seen
+that they are gone. The time to finish is 3 seconds after Stop, as today. Otherwise it is 10 minutes,
+the time Claude Code itself
+[allows for background work](https://code.claude.com/docs/en/headless#background-tasks-at-exit)
+after its input closes. A program that the agent moved into a group of its own is not reached, as
+today.
 
 | What happens                                   | Result                                                                            |
 | ---------------------------------------------- | --------------------------------------------------------------------------------- |
