@@ -1095,7 +1095,7 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
         # Before the clock of the session starts: a state that cannot be set up starts no model.
         stamped = p['at_launch']()
         base, began, failed, read_errors = p['root'] / (kind if codex else 'session'), time.monotonic(), None, []
-        before = codex_live.listing(p['d'], p['root']) if codex else None
+        before, hooks_then = (codex_live.listing(p['d'], p['root']), codex_live.staged_hooks(p['d'])) if codex else (None, None)
         try:
             # The client alone, and what it starts, gets a config folder of the trial's own.
             env = codex_live.environment(p['env'], p['root']) if codex else dict(p['env'], **transcript.client_env(p['d']))
@@ -1111,7 +1111,7 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
             kept = transcript.keep(p['d'], p['root'])  # never raises: the record below is written either way
         if codex:
             try:
-                events, facts = codex_live.read(p['root'], p['d'], before)
+                events, facts = codex_live.read(p['root'], p['d'], before, hooks_then)
                 harness = codex_live.harness(facts, model, effort, failed, client.RECORD.get('timed_out'))
                 kept = dict(kept, written=bool(facts['records']))
             except Exception as e:  # any reason: what Codex left is kept as it is, and the record says why it does not count

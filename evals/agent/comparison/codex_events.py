@@ -13,11 +13,13 @@ Two records go in: the rollout file Codex writes for the session (`records`) and
   scorers look for changes in the calls that make them.
 - The texts of the agent, the hooks that ran, the tokens of each request and the end of the turn.
 
-What a record does not show is not made up: `gaps` names what makes a session unfit to be counted.
+What a record does not show is not made up: `gaps` names what makes a session unfit to be counted. One thing no
+record shows is that the permission profile kept a shell command from writing. Codex writes `Command denied by
+sandbox` for any failed command that printed words like `operation not permitted`, so such a command is told as
+failed and not as refused, and a person reads the session.
 """
-import itertools, json, os.path, re, shlex
+import json, os.path, re
 from datetime import datetime
-from urllib.parse import unquote, urlparse
 
 # What Codex answers for a tool that needs an approval nobody can give, and for a patch outside what may be written.
 APPROVAL = 'requires approval, but approval policy is never'
@@ -27,8 +29,6 @@ OFFERED = re.compile(r'declare const tools: \{ (\w+)\(')
 # Seconds around a call in which a file's time still belongs to it: the clocks are the same, the records round.
 SLACK = 0.05
 ROUNDING = 0.001  # the rollout file keeps milliseconds
-# All that Codex records, with the status `failed`, of a command that its sandbox stopped.
-STOPPED = 'Command denied by sandbox'
 # The id of a workspace, which is also its folder's name.
 WORKSPACE = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 # The server's tools that write a file of a workspace, and the one that makes a whole workspace.
@@ -119,8 +119,7 @@ def rejected(at, unresolved, sent):
 
 def calls(records, log):
     """The attempted calls in order: id, name, input, when it began (`at`) and ended (`done`), the answer's text,
-    `ok` (None when no record says how it ended), `denied` (refused by the approval settings) and the folder a
-    command ran in (`cwd`)."""
+    `ok` (None when no record says how it ended) and `denied` (refused by the approval settings)."""
     done = items(records)
     stopped = {}
     for entry in log:
@@ -133,10 +132,9 @@ def calls(records, log):
     found = []
     for entry in tried:
         name, sent, call = entry.get('tool_name'), entry.get('tool_input') or {}, entry.get('tool_use_id')
-        at, end, text, ok, denied, cwd = entry['at'], None, '', None, False, ''
+        at, end, text, ok, denied = entry['at'], None, '', None, False
         if call in done:
             end, item = done[call]
-            cwd = unquote(urlparse(str(item.get('cwd') or '')).path)
             text, wrong, denied = answer_of(item)
             ok = not wrong
         elif call in stopped:
@@ -146,7 +144,7 @@ def calls(records, log):
             end, text = rejected(at, unresolved, sent_by_model)
             ok, denied = (False, True) if end is not None else (None, False)
         found.append(dict(id=call, name='Edit' if name == 'apply_patch' else name, input=sent, at=at, done=end,
-                          text=text, ok=ok, denied=denied, cwd=cwd))
+                          text=text, ok=ok, denied=denied))
     return found
 
 
@@ -197,35 +195,9 @@ def attribute(changed, made, folder):
     return by_command, unexplained
 
 
-def targets(command):
-    """The files a shell COMMAND names to write: after `>` or `>>`, or as arguments of `tee`. A sign inside quotes
-    is text; a command that can't be read names none."""
-    lex = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lex.whitespace_split, lex.commenters = True, ''
-    try:
-        words = list(lex)
-    except ValueError:
-        return []
-    found = [after for word, after in zip(words, words[1:]) if word in ('>', '>>', '>|', '&>', '&>>')]
-    for n, word in enumerate(words):
-        if word == 'tee':
-            found += [w for w in itertools.takewhile(lambda w: not set(w) & set('();<>|&'), words[n + 1:]) if not w.startswith('-')]
-    return found
-
-
-def kept_out(call, folder):
-    """The files of FOLDER, the checkout, that a command was kept from writing. Only Codex's own record says so: the
-    command failed and the sandbox stopped it. What a command printed is no evidence, whatever it says. The record
-    names no file, so the command has to; another one is left for a person."""
-    if call['name'] != 'Bash' or call['ok'] is not False or call['text'].strip() != STOPPED or not folder:
-        return []
-    paths = [os.path.normpath(os.path.join(call['cwd'] or folder, name)) for name in targets(str(call['input'].get('command') or ''))]
-    return [p for p in dict.fromkeys(paths) if p.startswith(str(folder).rstrip('/') + '/')]
-
-
-def told(call, changed=(), refused=()):
-    """The events of one CALL: the use, the refusal by the approval settings, the answer, the files a command was
-    REFUSED to write, and those it CHANGED. Each with its time."""
+def told(call, changed=()):
+    """The events of one CALL: the use, the refusal by the approval settings, the answer, and the files a
+    command CHANGED. Each with its time."""
     paths = PATCHED.findall(str(call['input'].get('command') or '')) if call['name'] == 'Edit' else []
     uses = [(f"{call['id']}#{n}" if n else call['id'], dict(file_path=path, patch=call['input'].get('command')))
             for n, path in enumerate(paths)] or [(call['id'], call['input'])]
@@ -236,11 +208,6 @@ def told(call, changed=(), refused=()):
             yield end, dict(type='system', subtype='permission_denied', tool_use_id=use, tool_name=call['name'], message=call['text'])
         if call['ok'] is not None:
             yield end, result_event(use, call['text'], not call['ok'])
-    for n, path in enumerate(refused):
-        use, why = f"{call['id']}#refused-{n}", f'The permission profile kept the command above from writing {path}.'
-        yield end, use_event(use, 'Write', dict(file_path=path, by_command=call['input'].get('command')))
-        yield end, dict(type='system', subtype='permission_denied', tool_use_id=use, tool_name='Write', message=why)
-        yield end, result_event(use, why, True)
     for n, path in enumerate(changed):
         use = f"{call['id']}#changed-{n}"
         yield end, use_event(use, 'Write', dict(file_path=path, by_command=call['input'].get('command')))
@@ -283,7 +250,7 @@ def translate(records, log, changed, folder):
     meta = next(filter(None, (body(r, 'session_meta') for r in records)), {})
     context = next(filter(None, (body(r, 'turn_context') for r in records)), {})
     offered = sorted({c['name'] for c in made} | offers(records))
-    timed = [pair for call in made for pair in told(call, by_command.get(call['id'], ()), kept_out(call, folder))]
+    timed = [pair for call in made for pair in told(call, by_command.get(call['id'], ()))]
     total, requests = {}, 0
     for record in records:
         said = body(record, 'response_item', 'message')

@@ -230,15 +230,24 @@ def read_log(root):
     return client.acct._parse_lines(lines)
 
 
-def read(root, d, before):
+def staged_hooks(d):
+    """The hooks of the session as they were staged. Read before the launch: the session may write the checkout."""
+    return json.loads((d / '.codex/hooks.json').read_text())['hooks']
+
+
+def read(root, d, before, hooks):
     """The finished session: `(events, facts)`. The events are also kept as `session.jsonl`, where the saved
-    sessions of the comparison lie; the facts are for `harness`."""
+    sessions of the comparison lie; the facts are for `harness`. BEFORE and HOOKS are `listing` and `staged_hooks`
+    from before the launch."""
     records = client.codex_records(dict(CODEX_HOME=str(root / HOME)))
     log, differ = read_log(root), changed(before, listing(d, root))
     events = codex_events.translate(records, log, differ, d)
     (root / 'session.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
-    hooks = json.loads((d / '.codex/hooks.json').read_text())['hooks']
-    return events, dict(records=records, log=log, gaps=codex_events.gaps(records, log, differ, d) + missing(hooks, log, records))
+    gaps = codex_events.gaps(records, log, differ, d) + missing(hooks, log, records)
+    touched = sorted(p for p in differ if Path(p).is_relative_to(d / '.codex'))
+    if touched:
+        gaps.append('the hooks or settings of the checkout changed during the session: ' + ', '.join(touched[:5]))
+    return events, dict(records=records, log=log, gaps=gaps)
 
 
 def expected(groups, tool=None):
