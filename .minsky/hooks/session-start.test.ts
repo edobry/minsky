@@ -19,6 +19,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { defaultStartTimeOf } from "../../packages/domain/src/conversation-run-state/claude-code-session-roster";
+import type { TailnetResult } from "../../scripts/cloud-workspace/claude-tailnet";
+import { bootstrapCloudMachine, type CloudBootstrapDeps } from "./session-start";
 
 const HOOK = join(import.meta.dir, "session-start.ts");
 const GIVE_UP_MS = 60_000;
@@ -217,6 +219,97 @@ describe("the start hook ends", () => {
       expect(run.code).toBe(0);
       expect(contextOf(run.out)).toContain(TYPED);
       expect(contextOf(run.out)).toContain("could not be prepared");
+    },
+    TEST_LIMIT_MS
+  );
+});
+
+const COCKPIT = "https://cockpit.example.invalid";
+const ASKING = "asking the Mac for a Tailnet key in the background";
+
+/** A prepared cloud machine whose Tailnet step ends with `status`. */
+function preparedMachine(status: TailnetResult["status"], env: Record<string, string>) {
+  let started = 0;
+  const deps: CloudBootstrapDeps = {
+    exists: () => true,
+    exec: () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    joinTailnet: async () => ({ status, steps: [], message: "TAILNET" }),
+    env,
+    startEnrollment: async () => {
+      started += 1;
+    },
+  };
+  return { deps, started: () => started };
+}
+
+describe("a cloud machine without a Tailnet key", () => {
+  test("asks the Mac, once, where the Cockpit's address is set", async () => {
+    const machine = preparedMachine("no-key", { MINSKY_CLOUD_COCKPIT_URL: COCKPIT });
+    const text = await bootstrapCloudMachine(machine.deps);
+
+    expect(machine.started()).toBe(1);
+    const lines = text.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain(ASKING);
+  });
+
+  test("does not ask without the Cockpit's address", async () => {
+    for (const env of [{}, { MINSKY_CLOUD_COCKPIT_URL: " " }] as Record<string, string>[]) {
+      const machine = preparedMachine("no-key", env);
+      expect(await bootstrapCloudMachine(machine.deps)).toBe("TAILNET");
+      expect(machine.started()).toBe(0);
+    }
+  });
+
+  test("does not ask when the join had a key, whether it worked or not", async () => {
+    for (const status of ["ready", "failed"] as const) {
+      const machine = preparedMachine(status, { MINSKY_CLOUD_COCKPIT_URL: COCKPIT });
+      expect(await bootstrapCloudMachine(machine.deps)).toBe("TAILNET");
+      expect(machine.started()).toBe(0);
+    }
+  });
+
+  test("says so when the asking could not be started, without the error's text", async () => {
+    const machine = preparedMachine("no-key", { MINSKY_CLOUD_COCKPIT_URL: COCKPIT });
+    const text = await bootstrapCloudMachine({
+      ...machine.deps,
+      startEnrollment: async () => {
+        throw new Error("secret detail");
+      },
+    });
+
+    expect(text).toContain("could not start asking");
+    expect(text).not.toContain("secret detail");
+  });
+
+  test(
+    "starts the enroll command in a session of its own, with its output in enroll.log",
+    async () => {
+      const machine = madeUpMachine();
+      const asked = join(machine.home, "asked");
+      // Stands for `setsid`: it notes what it was to start and starts nothing, so nothing
+      // leaves this machine.
+      machine.program(
+        join(machine.home, "bin", "setsid"),
+        `echo "$@" > ${asked}.new && mv ${asked}.new ${asked}\necho FROM-ENROLL`
+      );
+
+      const run = await machine.start("startup", KEEP_OPEN, {
+        CLAUDE_CODE_REMOTE: "true",
+        MINSKY_CLOUD_COCKPIT_URL: COCKPIT,
+      });
+
+      expect(run.ended).toBe(true);
+      expect(run.code).toBe(0);
+      expect(contextOf(run.out)).toContain(ASKING);
+      // The hook does not wait for the command, so the test has to.
+      const log = join(machine.home, ".cache", "minsky-cloud-tailnet", "enroll.log");
+      const written = () => existsSync(asked) && readFileSync(log, "utf8").includes("FROM-ENROLL");
+      for (let look = 0; look < 600 && !written(); look += 1) await Bun.sleep(50);
+      expect(readFileSync(asked, "utf8").trim()).toEndWith(
+        "scripts/cloud-workspace/claude-tailnet-exchange.ts enroll"
+      );
+      expect(readFileSync(log, "utf8")).toBe("FROM-ENROLL\n");
     },
     TEST_LIMIT_MS
   );
