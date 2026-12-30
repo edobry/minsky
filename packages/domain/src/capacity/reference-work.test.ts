@@ -1089,3 +1089,134 @@ test("balance resolution widens usable capacity and missing precision cannot aut
     expect(result.balanceIssues[0]).not.toBeNull();
   }
 });
+
+function nearEmpty(method: EvidenceWindow["method"], used: number, step = 0, fraction = false) {
+  const exact = method === "aggregate" ? census(7) : sample(7, 0.3, "s");
+  const prior =
+    method === "aggregate"
+      ? [census(1), census(3)]
+      : history().filter((w) => w.knownAt <= query.cutoff);
+  const charge = method === "aggregate" ? 1.2 : 0.3;
+  const amt = (n: number) => (fraction ? (100 - n) / 100 : n);
+  const end = {
+    ...exact,
+    readings: exact.readings.map((p) => ({
+      ...p,
+      unit: fraction ? REMAINING_FRACTION : p.unit,
+      step: fraction ? step / 100 : step,
+      before: { ...p.before, value: amt(used - charge) },
+      after: { ...p.after, value: amt(used) },
+    })),
+  };
+  const at = end.readings[0]?.after.observedAt;
+  if (!at) throw new Error("Missing last endpoint");
+  const balance = (points: number, stepPoints: number, observedAt = at): ReferenceQuery => ({
+    ...query,
+    limits: query.limits.map((l) => ({ ...l, remainingPoints: points, stepPoints, observedAt })),
+  });
+  return { end, prior, at, balance };
+}
+
+test("an exact close narrows a rounded balance in either unit and both methods", () => {
+  for (const method of ["isolated", "aggregate"] as const) {
+    for (const fraction of [false, true]) {
+      const { end, prior, balance } = nearEmpty(method, 99.9, 0, fraction);
+      for (const rows of [
+        [...prior, end],
+        [end, ...prior],
+      ]) {
+        const q = balance(1, 2);
+        const report = compareReferenceWork(q, rows);
+        const exact = compareReferenceWork(balance(0.1, 0), rows);
+        expect(report.native[0]?.remainingPoints).toBe(1);
+        expect(report.balanceIssues).toEqual([null]);
+        expect(report[method].limits[0]?.price?.value).toBeCloseTo(0.6);
+        expect(report[method].capacity?.value).toBeCloseTo(0.1 / 0.6);
+        for (const k of ["value", "lower", "upper"] as const) {
+          const expected = exact[method].capacity?.[k];
+          if (expected == null) throw new Error("Missing exact reference rate");
+          expect(report[method].capacity?.[k]).toBeCloseTo(expected, 10);
+        }
+      }
+    }
+  }
+});
+
+test("rounding ranges intersect at the balance instant and a later stock can only fall", () => {
+  const { end, prior, balance, at } = nearEmpty("aggregate", 99.8, 0.2);
+  const rows = [end, ...prior];
+  const report = compareReferenceWork(balance(0.4, 0.4), rows);
+  expect(report.aggregate.capacity?.lower).toBeCloseTo(0.2 / 0.7);
+  expect(report.aggregate.capacity?.upper).toBeCloseTo(0.3 / 0.5);
+  expect(report.aggregate.capacity?.value).toBeLessThanOrEqual(0.3 / 0.6 + 1e-10);
+  const later = compareReferenceWork(balance(0, 2, at + 1), rows);
+  expect(later.aggregate.capacity?.lower).toBe(0);
+  expect(later.aggregate.capacity?.upper).toBeCloseTo(0.3 / 0.5);
+  const touchingBand = compareReferenceWork(balance(0.5, 0.4), rows);
+  expect(touchingBand.balanceIssues).toEqual([null]);
+  expect(touchingBand.aggregate.capacity?.value).toBeCloseTo(0.3 / 0.6);
+  expect(compareReferenceWork(balance(0.51, 0.4), rows).aggregate.capacity).toBeNull();
+});
+
+test("a coarse balance cannot bridge two mutually exclusive exact receipts", () => {
+  const { end, prior, balance } = nearEmpty("aggregate", 99.9);
+  const changed = nearEmpty("aggregate", 99.7).end;
+  const correction = { ...changed, knownAt: query.cutoff + 100 };
+  for (const rows of [
+    [...prior, end, correction],
+    [correction, end, ...prior],
+  ]) {
+    const result = compareReferenceWork(balance(1, 2), rows);
+    expect(result.balanceIssues).toEqual([COUNTER_CONFLICT]);
+    expect(result.native[0]?.remainingPoints).toBe(1);
+    expect(result.aggregate.limits[0]?.price?.value).toBeCloseTo(0.6);
+    expect(result.aggregate.capacity).toBeNull();
+  }
+  const future = compareReferenceWork(balance(1, 2), [
+    ...prior,
+    end,
+    { ...correction, knownAt: query.asOf + 1 },
+  ]);
+  expect(future.aggregate.capacity?.value).toBeCloseTo(0.1 / 0.6);
+});
+
+test("the tightest reconciled allowance constrains a shared job exactly once", () => {
+  const { end, prior, balance, at } = nearEmpty("aggregate", 99.9);
+  const weeks = balance(1, 2);
+  const q = {
+    ...weeks,
+    limits: [
+      ...weeks.limits,
+      { ...short, observedAt: at, remainingPoints: 1, stepPoints: 2, resetAt, expiresAt },
+    ],
+  };
+  const rows = [...prior, end].map((w) => ({
+    ...w,
+    readings: w.readings.flatMap((r) => [
+      r,
+      {
+        ...r,
+        ...short,
+        before: { ...r.before, value: w === end ? 98.8 : r.before.value },
+        after: { ...r.after, value: w === end ? 100 : r.after.value },
+      },
+    ]),
+  }));
+  const report = compareReferenceWork(q, rows);
+  expect(report.aggregate.accepted).toBe(6);
+  expect(report.balanceIssues).toEqual([null, null]);
+  expect(report.aggregate.capacity).toEqual({ lower: 0, value: 0, upper: 0 });
+  expect(report.native.map((l) => l.remainingPoints)).toEqual([1, 1]);
+});
+
+test("an earlier ceiling cannot fund more work through a later imprecise reading", () => {
+  const { end, prior, balance, at } = nearEmpty("aggregate", 99.9);
+  const data = [end, ...prior];
+  const late = compareReferenceWork(balance(1, 2, at + 20), data);
+  expect(late.aggregate.capacity?.lower).toBe(0);
+  expect(late.aggregate.capacity?.upper).toBeCloseTo(0.1 / 0.6);
+  expect(late.aggregate.capacity?.value).toBeLessThanOrEqual(0.1 / 0.6 + 1e-10);
+  expect(
+    compareReferenceWork(balance(0.01, 0, at + 20), data).aggregate.capacity?.value
+  ).toBeCloseTo(0.01 / 0.6);
+});

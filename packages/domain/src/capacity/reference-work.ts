@@ -213,12 +213,12 @@ function overlaps(a: EvidenceWindow, b: EvidenceWindow) {
   );
 }
 
-function invert(b: Band, stock = 1, stepPoints = 0): Rate | null {
-  if (!(b.value > 0) || !Number.isFinite(stock / b.value)) return null;
-  const high = Math.min(100, stock + stepPoints / 2) / b.lower;
+function invert(b: Band, stock: Band = { lower: 1, value: 1, upper: 1 }): Rate | null {
+  if (!(b.value > 0) || !Number.isFinite(stock.value / b.value)) return null;
+  const high = stock.upper / b.lower;
   return {
-    lower: Math.max(0, stock - stepPoints / 2) / b.upper,
-    value: stock / b.value,
+    lower: stock.lower / b.upper,
+    value: stock.value / b.value,
     upper: Number.isFinite(high) ? high : null,
   };
 }
@@ -249,13 +249,14 @@ function uniqueEvidence(windows: readonly EvidenceWindow[]) {
 
 // A price can be measured without usable stock. Never apply an old balance
 // after seeing a newer reading, or assume that a counter fall was a refill.
-function balanceProblem(q: ReferenceQuery, l: Limit, seen: readonly EvidenceWindow[]) {
+function reconcileBalance(q: ReferenceQuery, l: Limit, seen: readonly EvidenceWindow[]) {
   const { remainingPoints, observedAt, resetAt, expiresAt, stepPoints } = l;
   if (remainingPoints === null || observedAt === null || resetAt === null) return "missing";
   if (
     !positive(observedAt) ||
     !positive(resetAt) ||
     observedAt > q.asOf ||
+    !Number.isFinite(remainingPoints) ||
     !(remainingPoints >= 0 && remainingPoints <= 100)
   )
     return "invalid-balance";
@@ -263,6 +264,8 @@ function balanceProblem(q: ReferenceQuery, l: Limit, seen: readonly EvidenceWind
   if (resetAt <= q.asOf) return "expired";
   if (expiresAt === undefined) return "unknown-freshness";
   if (!positive(expiresAt) || expiresAt <= q.asOf) return "expired";
+  let lower = Math.max(0, remainingPoints - stepPoints / 2);
+  let upper = Math.min(100, remainingPoints + stepPoints / 2);
   for (const w of seen) {
     if (w.subscription !== q.subscription) continue;
     for (const p of w.readings) {
@@ -273,24 +276,35 @@ function balanceProblem(q: ReferenceQuery, l: Limit, seen: readonly EvidenceWind
         if (r.observedAt > observedAt) return "older-than-evidence";
         const used = endpoint(r, p.unit).usedPercent;
         if (used === null) continue;
-        // At the same instant the implied ranges must overlap. Later
-        // balances may have fallen, so only an impossible increase conflicts.
-        const difference = used + remainingPoints - 100;
-        const gap = r.observedAt === observedAt ? Math.abs(difference) : difference;
-        if (gap > tolerance(stepPoints, pointStep(p))) return COUNTER_CONFLICT;
+        const step = pointStep(p);
+        if (!Number.isFinite(p.step) || !validStep(step)) return "unknown-precision";
+        if (!Number.isFinite(used) || used < 0 || used > 100) return "invalid-balance";
+        // A later balance can only fall. At the same instant both limits
+        // of the reading constrain the stock. Intersect all ranges together
+        // so a coarse display cannot bridge mutually exclusive readings.
+        upper = Math.min(upper, 100 - used + step / 2);
+        if (r.observedAt === observedAt) lower = Math.max(lower, 100 - used - step / 2);
       }
     }
   }
-  return null;
+  if (lower - upper > ENDPOINT_EPSILON) return COUNTER_CONFLICT;
+  // Decimal endpoints can miss by a floating-point rounding error. Keep
+  // the smaller bound and project the displayed estimate into the overlap.
+  lower = Math.min(lower, upper);
+  return { lower, upper, value: Math.max(lower, Math.min(upper, remainingPoints)) };
 }
 
-function capacity(q: ReferenceQuery, balancesKnown: boolean, prices: readonly (Band | null)[]) {
-  if (!balancesKnown || !q.eligible) return null;
+function capacity(
+  stocks: readonly (Band | null)[],
+  eligible: boolean,
+  prices: readonly (Band | null)[]
+) {
+  if (!eligible) return null;
   const rates: Rate[] = [];
-  for (const [i, l] of q.limits.entries()) {
+  for (const [i, stock] of stocks.entries()) {
     const b = prices[i];
-    if (!b || l.remainingPoints === null || l.stepPoints === null) return null;
-    const r = invert(b, l.remainingPoints, l.stepPoints);
+    if (!b || !stock) return null;
+    const r = invert(b, stock);
     if (!r) return null;
     rates.push(r);
   }
@@ -740,8 +754,9 @@ export function compareReferenceWork(
   const heldOut = { isolated: holdoutCohort(), aggregate: holdoutCohort() };
   const seen = uniqueWindows.filter((w) => w.knownAt <= q.asOf);
   const laterEvidence = seen.filter((w) => w.knownAt > q.cutoff);
-  const balanceIssues = q.limits.map((l) => balanceProblem(q, l, seen));
-  const balancesKnown = balanceIssues.every((reason) => reason === null);
+  const balances = q.limits.map((l) => reconcileBalance(q, l, seen));
+  const balanceIssues = balances.map((item) => (typeof item === "string" ? item : null));
+  const stocks = balances.map((item) => (typeof item === "string" ? null : item));
   const validUntil = q.limits.reduce(
     (until, l) => Math.min(until, l.expiresAt ?? until, l.resetAt ?? until),
     q.validUntil
@@ -813,6 +828,8 @@ export function compareReferenceWork(
     asOf: q.asOf,
     validUntil,
     balanceIssues,
+    // Same allowance order as native. Available for consumers of per-limit prices.
+    stocks,
     cutoff: q.cutoff,
     mixId: q.mix.id,
     fixedAt,
@@ -823,8 +840,8 @@ export function compareReferenceWork(
       accepted,
       limits,
       capacity: capacity(
-        q,
-        balancesKnown && !isolated.supportDisputed,
+        stocks,
+        q.eligible && !isolated.supportDisputed,
         limits.map((l) => l.price)
       ),
     },
@@ -833,8 +850,8 @@ export function compareReferenceWork(
       accepted: accounts.reduce((n, a) => n + (a.later ? 0 : a.accepted), 0),
       limits: census,
       capacity: capacity(
-        q,
-        balancesKnown && !aggregate.supportDisputed,
+        stocks,
+        q.eligible && !aggregate.supportDisputed,
         census.map((l) => l.price)
       ),
     },
