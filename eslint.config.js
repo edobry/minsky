@@ -263,6 +263,11 @@ export default freshImportChecks([
       // subfolder taken out of the ignore again.
       "evals/*",
       "!evals/parity/",
+      // A ported module lies beside the Python it replaces. Of evals/agent only the
+      // TypeScript files directly in it are ported; its subfolders are not yet.
+      "!evals/agent/",
+      "evals/agent/*",
+      "!evals/agent/*.ts",
       // Generated Slidev talk-deck build snapshot (committed for Railway serving;
       // regenerate via `cd services/site && bun run build:talks`)
       "services/site/public/talks/**",

@@ -143,6 +143,11 @@ target/
 # the repository; its recorded files are written by its own commands.
 evals/*
 !evals/parity/
+# A ported module lies beside the Python it replaces: of evals/agent, only the
+# TypeScript files directly in it.
+!evals/agent/
+evals/agent/*
+!evals/agent/*.ts
 evals/parity/baseline/python-tests.json
 evals/parity/golden/
 # Skill reference files are copied verbatim into .claude/skills/ (mt#5923).

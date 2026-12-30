@@ -1,9 +1,15 @@
 /**
- * The order Python puts two str values or two numbers in.
+ * The order Python puts two values in, and `sorted`.
  *
- * Only these two cases: they are what `json.dumps(sort_keys=True)` needs. Ordering of lists,
- * tuples and sets, and the TypeError for a pair Python cannot order, are not here yet.
+ * `compareStr` and `compareNumbers` order two values of one kind. `pyLessThan` is `a < b` for any
+ * two values, with the TypeError Python raises for a pair it cannot order. `pySorted` is
+ * `sorted(items)`.
+ *
+ * Not reproduced, and refused with a plain Error instead of a guess:
+ *   - `sorted` over NaN or over sets. `<` is not a total order there, so the result depends on
+ *     the order the sorting algorithm happens to compare in.
  */
+import { isPyNumber, PyError, pyEq, PySet, PyTuple, pyTypeName, type PyValue } from "./values";
 
 /**
  * Negative, zero or positive as `a < b`, `a == b` or `a > b` for two str values.
@@ -39,4 +45,100 @@ export function compareNumbers(a: boolean | bigint | number, b: boolean | bigint
   // JavaScript compares a bigint with a number by their exact mathematical values.
   if (left < right) return -1;
   return left > right ? 1 : 0;
+}
+
+function isNaNValue(value: PyValue): boolean {
+  return typeof value === "number" && Number.isNaN(value);
+}
+
+function bytesLess(a: Uint8Array, b: Uint8Array): boolean {
+  const shared = Math.min(a.length, b.length);
+  for (let index = 0; index < shared; index += 1) {
+    const left = a[index] ?? 0;
+    const right = b[index] ?? 0;
+    if (left !== right) return left < right;
+  }
+  return a.length < b.length;
+}
+
+type Less = (a: PyValue, b: PyValue) => boolean;
+
+/** Python orders two lists or tuples by their first unequal pair of items, then by length. */
+function sequenceLess(a: readonly PyValue[], b: readonly PyValue[], less: Less): boolean {
+  const shared = Math.min(a.length, b.length);
+  for (let index = 0; index < shared; index += 1) {
+    const left = a[index] ?? null;
+    const right = b[index] ?? null;
+    if (!pyEq(left, right)) return less(left, right);
+  }
+  return a.length < b.length;
+}
+
+function lessThan(a: PyValue, b: PyValue, refuse: (what: string) => void): boolean {
+  if (isPyNumber(a) && isPyNumber(b)) {
+    if (isNaNValue(a) || isNaNValue(b)) {
+      refuse("NaN");
+      return false;
+    }
+    return compareNumbers(a, b) < 0;
+  }
+  if (typeof a === "string" && typeof b === "string") return compareStr(a, b) < 0;
+  if (a instanceof Uint8Array && b instanceof Uint8Array) return bytesLess(a, b);
+  const nested: Less = (x, y) => lessThan(x, y, refuse);
+  if (Array.isArray(a) && Array.isArray(b)) return sequenceLess(a, b, nested);
+  if (a instanceof PyTuple && b instanceof PyTuple) return sequenceLess(a.items, b.items, nested);
+  if (a instanceof PySet && b instanceof PySet) {
+    refuse("sets");
+    // `<` between two sets asks whether the left one is a proper subset of the right one.
+    return a.size < b.size && a.values().every((item) => b.has(item));
+  }
+  throw new PyError(
+    "TypeError",
+    `'<' not supported between instances of '${pyTypeName(a)}' and '${pyTypeName(b)}'`
+  );
+}
+
+/**
+ * `a < b` for any two values. Numbers are ordered across bool, int and float, and NaN is less
+ * than nothing. Two str values are ordered by code point, two bytes values by byte, two lists or
+ * two tuples by their first unequal pair of items. Two sets are ordered by inclusion. Every
+ * other pair, None with anything and two dicts included, raises TypeError.
+ */
+export function pyLessThan(a: PyValue, b: PyValue): boolean {
+  return lessThan(a, b, () => {});
+}
+
+/**
+ * `sorted(items)`: a new list in ascending order, where equal items keep the order they came
+ * in. An item that cannot be ordered against another raises TypeError; a single item is never
+ * compared, so `sorted([None])` is `[None]`.
+ */
+export function pySorted(items: Iterable<PyValue>): PyValue[] {
+  const less: Less = (a, b) =>
+    lessThan(a, b, (what) => {
+      throw new Error(`sorted() over ${what} is not reproduced: the result depends on the order`);
+    });
+  const merge = (list: PyValue[]): PyValue[] => {
+    if (list.length < 2) return list;
+    const middle = Math.floor(list.length / 2);
+    const left = merge(list.slice(0, middle));
+    const right = merge(list.slice(middle));
+    const out: PyValue[] = [];
+    let i = 0;
+    let j = 0;
+    while (i < left.length && j < right.length) {
+      const fromLeft = left[i] ?? null;
+      const fromRight = right[j] ?? null;
+      // The right item goes first only when it is strictly less, which keeps equal items in order.
+      if (less(fromRight, fromLeft)) {
+        out.push(fromRight);
+        j += 1;
+      } else {
+        out.push(fromLeft);
+        i += 1;
+      }
+    }
+    return [...out, ...left.slice(i), ...right.slice(j)];
+  };
+  return merge([...items]);
 }
