@@ -474,6 +474,66 @@ describe("claudeAgentsTarget.compile (normal)", () => {
     expect(unlinked).toEqual([]);
     expect(files[retiredOut]).toBeDefined();
   });
+
+  it("aborts obsolete-profile retirement when .minsky/agents readdir fails (non-ENOENT)", async () => {
+    const existingOut = `${WORKSPACE}/.claude/agents/active-agent.md`;
+    const files: FileMap = {
+      [existingOut]: buildAgentMd({ ...sampleAgent, name: "active-agent" }),
+    };
+    const unlinked: string[] = [];
+    const baseFs = makeFakeFs(files);
+    const fakeFs: MinskyCompileFsDeps = {
+      ...baseFs,
+      async readdir(path: string): Promise<string[]> {
+        if (path === `${WORKSPACE}/.minsky/agents`) {
+          throw Object.assign(new Error(`EACCES: ${path}`), { code: "EACCES" });
+        }
+        return baseFs.readdir(path);
+      },
+      async unlink(path: string): Promise<void> {
+        unlinked.push(path);
+        delete files[path];
+      },
+    };
+    const target = makeClaudeAgentsTarget(makeImportStub({}));
+
+    expect(await target.listLeftoverFiles?.([], {}, WORKSPACE, fakeFs)).toEqual([]);
+    const result = await target.compile({}, WORKSPACE, fakeFs);
+    expect(unlinked).toEqual([]);
+    expect(files[existingOut]).toBeDefined();
+    expect(result.skipReasons?.some((r) => r.includes("EACCES"))).toBe(true);
+  });
+
+  it("aborts obsolete-profile retirement when an individual agent.ts access fails (non-ENOENT)", async () => {
+    const activeOut = `${WORKSPACE}/.claude/agents/active-agent.md`;
+    const blockedSource = agentSourcePath("active-agent");
+    const files: FileMap = {
+      [blockedSource]: "// sentinel",
+      [activeOut]: buildAgentMd({ ...sampleAgent, name: "active-agent" }),
+    };
+    const unlinked: string[] = [];
+    const baseFs = makeFakeFs(files);
+    const fakeFs: MinskyCompileFsDeps = {
+      ...baseFs,
+      async access(path: string): Promise<void> {
+        if (path === blockedSource) {
+          throw Object.assign(new Error(`EACCES: ${path}`), { code: "EACCES" });
+        }
+        return baseFs.access(path);
+      },
+      async unlink(path: string): Promise<void> {
+        unlinked.push(path);
+        delete files[path];
+      },
+    };
+    const target = makeClaudeAgentsTarget(makeImportStub({}));
+
+    expect(await target.listLeftoverFiles?.([], {}, WORKSPACE, fakeFs)).toEqual([]);
+    const result = await target.compile({}, WORKSPACE, fakeFs);
+    expect(unlinked).toEqual([]);
+    expect(files[activeOut]).toBeDefined();
+    expect(result.skipReasons?.some((r) => r.includes("EACCES"))).toBe(true);
+  });
 });
 
 // ─── compile — dryRun mode ────────────────────────────────────────────────────

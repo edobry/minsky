@@ -45,6 +45,66 @@ export function agentSourceDir(workspacePath: string): string {
   return join(workspacePath, ".minsky", "agents");
 }
 
+function isNotFoundError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+interface AgentDiscoveryResult {
+  dirNames: string[];
+  hadDiscoveryError: boolean;
+  discoveryErrors: string[];
+}
+
+/**
+ * Discover `.minsky/agents/<name>/agent.ts` directories while distinguishing
+ * genuine absence (`ENOENT`/`ENOTDIR`) from filesystem errors (`EACCES`, `EIO`,
+ * etc.) so obsolete-profile retirement never deletes valid outputs when source
+ * discovery fails (mt#7032).
+ */
+async function discoverAgentDirNamesWithStatus(
+  workspacePath: string,
+  fs: MinskyCompileFsDeps
+): Promise<AgentDiscoveryResult> {
+  const sourceDir = agentSourceDir(workspacePath);
+  let entries: string[];
+  try {
+    entries = await fs.readdir(sourceDir);
+  } catch (error) {
+    if (isNotFoundError(error)) {
+      return { dirNames: [], hadDiscoveryError: false, discoveryErrors: [] };
+    }
+    const reason = error instanceof Error ? error.message : String(error);
+    return {
+      dirNames: [],
+      hadDiscoveryError: true,
+      discoveryErrors: [`failed to read ${sourceDir}: ${reason}`],
+    };
+  }
+
+  const agentDirNames: string[] = [];
+  const discoveryErrors: string[] = [];
+  for (const entry of entries) {
+    const agentTsPath = join(sourceDir, entry, "agent.ts");
+    try {
+      await fs.access(agentTsPath);
+      agentDirNames.push(entry);
+    } catch (error) {
+      if (isNotFoundError(error)) {
+        // No agent.ts here — skip
+        continue;
+      }
+      const reason = error instanceof Error ? error.message : String(error);
+      discoveryErrors.push(`failed to access ${agentTsPath}: ${reason}`);
+    }
+  }
+  return {
+    dirNames: agentDirNames,
+    hadDiscoveryError: discoveryErrors.length > 0,
+    discoveryErrors,
+  };
+}
+
 /**
  * Discover the names of sub-directories under `.minsky/agents/` that contain an
  * `agent.ts` file.
@@ -53,25 +113,7 @@ export async function discoverAgentDirNames(
   workspacePath: string,
   fs: MinskyCompileFsDeps
 ): Promise<string[]> {
-  const sourceDir = agentSourceDir(workspacePath);
-  let entries: string[];
-  try {
-    entries = await fs.readdir(sourceDir);
-  } catch {
-    return [];
-  }
-
-  const agentDirNames: string[] = [];
-  for (const entry of entries) {
-    const agentTsPath = join(sourceDir, entry, "agent.ts");
-    try {
-      await fs.access(agentTsPath);
-      agentDirNames.push(entry);
-    } catch {
-      // No agent.ts here — skip
-    }
-  }
-  return agentDirNames;
+  return (await discoverAgentDirNamesWithStatus(workspacePath, fs)).dirNames;
 }
 
 /**
@@ -291,6 +333,8 @@ export function makeAgentTarget(
           ): Promise<string[]> {
             const isOwnBanner = config.isOwnBannerOutput;
             if (!isOwnBanner) return [];
+            const discovery = await discoverAgentDirNamesWithStatus(workspacePath, fsDeps);
+            if (discovery.hadDiscoveryError) return [];
             return listObsoleteBannerOutputs(
               expected,
               outputDir(workspacePath),
@@ -308,7 +352,8 @@ export function makeAgentTarget(
       fsDeps?: MinskyCompileFsDeps
     ): Promise<MinskyCompileResult> {
       const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
-      const dirNames = await discoverAgentDirNames(workspacePath, fs);
+      const { dirNames, hadDiscoveryError, discoveryErrors } =
+        await discoverAgentDirNamesWithStatus(workspacePath, fs);
 
       const filesWritten: string[] = [];
       const definitionsIncluded: string[] = [];
@@ -319,6 +364,11 @@ export function makeAgentTarget(
       const recorder = createSkipRecorder(undefined, "agent");
       const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const label = `[compile:${config.id}]`;
+      for (const discoveryError of discoveryErrors) {
+        recordSkip(
+          `${label} discovery error (skipping obsolete-profile cleanup): ${discoveryError}`
+        );
+      }
       const contentsByPath = new Map<string, string>();
       const dryRunParts: string[] = [];
 
@@ -391,7 +441,12 @@ export function makeAgentTarget(
         definitionsIncluded.push(agent.name);
       }
 
-      if (!options.dryRun && config.isOwnBannerOutput && definitionsSkipped.length === 0) {
+      if (
+        !options.dryRun &&
+        config.isOwnBannerOutput &&
+        !hadDiscoveryError &&
+        definitionsSkipped.length === 0
+      ) {
         const leftovers = await listObsoleteBannerOutputs(
           filesWritten,
           outputDir(workspacePath),

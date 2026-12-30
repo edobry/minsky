@@ -62,19 +62,13 @@ export async function assertStagedCompileInputsMatchWorktree(
 ): Promise<void> {
   const pathArgs = ["--no-renames", "-z", "--", ...RULE_AGENT_INPUT_SPECS];
   const staged = await runGit(["diff", "--cached", "--name-status", ...pathArgs]);
-  if (!staged) return;
-  const changed = new Set(
-    (await runGit(["diff", "--name-only", ...pathArgs])).split("\0").filter(Boolean)
-  );
+  const changed = (await runGit(["diff", "--name-only", ...pathArgs])).split("\0").filter(Boolean);
+  const changedSet = new Set(changed);
   const fields = staged.split("\0");
-  let stagedRuleOrConfig = false;
   for (let i = 0; i < fields.length - 1; i += 2) {
     const status = fields[i];
     const filePath = fields[i + 1];
     if (!status || !filePath) continue;
-    if (filePath.startsWith(".minsky/rules/") || filePath === ".minsky/config.yaml") {
-      stagedRuleOrConfig = true;
-    }
     if (status === "D") {
       try {
         await inspect(filePath);
@@ -87,21 +81,34 @@ export async function assertStagedCompileInputsMatchWorktree(
           `Reconcile the staged and working copies before committing.`
       );
     }
-    if (changed.has(filePath)) {
+    if (changedSet.has(filePath)) {
       throw new Error(
         `Staged compile input ${filePath} differs from the working tree. ` +
           `Stage or discard the unstaged change before committing.`
       );
     }
   }
-  if (stagedRuleOrConfig) {
-    const unstagedRule = [...changed].find((p) => p.startsWith(".minsky/rules/"));
-    if (unstagedRule !== undefined) {
-      throw new Error(
-        `Unstaged rule change at ${unstagedRule} would be compiled alongside staged rule inputs. ` +
-          `Stage or stash it before committing.`
-      );
-    }
+  // Reject ANY unstaged working-tree edits under .minsky/rules/, .minsky/agents/, or
+  // .minsky/config.yaml whenever a compile-affecting commit runs: working-tree config or
+  // sibling rule/agent edits can alter target selection, rule selection, or aggregate
+  // budgets and mask a broken or oversized staged input (mt#7032).
+  if (changed.length > 0) {
+    const firstUnstaged = changed[0];
+    throw new Error(
+      `Unstaged compile input change at ${firstUnstaged} differs from the index. ` +
+        `Stage or discard it before committing.`
+    );
+  }
+  const untrackedConfig = (
+    await runGit(["ls-files", "--others", "--exclude-standard", "-z", "--", ".minsky/config.yaml"])
+  )
+    .split("\0")
+    .filter(Boolean);
+  if (untrackedConfig.length > 0) {
+    throw new Error(
+      `Untracked .minsky/config.yaml differs from the index and would alter compile target selection. ` +
+        `Stage or remove it before committing.`
+    );
   }
 }
 

@@ -4,7 +4,15 @@
 /* eslint-disable custom/no-real-fs-in-tests -- the step reads the staged set from a real git index and compares real files; a per-test mkdtemp keeps the rule's fixed-path race from applying. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { dirname, join, relative } from "path";
 import { runMinskyCompile } from "@minsky/domain/compile/compile";
@@ -23,6 +31,7 @@ type ExecResult = { stdout: string; stderr: string };
 const REPO = join(import.meta.dir, "..", "..");
 const RULE = ".minsky/rules/demo.mdc";
 const RULE_OUTPUT = ".claude/rules/demo.md";
+const CURSOR_RULE_OUTPUT = ".cursor/rules/demo.mdc";
 const COMPILER = "packages/domain/src/compile/compile.ts";
 const CONFIG = ".minsky/config.yaml";
 
@@ -286,7 +295,7 @@ describe("runCompileCheck", () => {
 
       expect(result.success).toBe(true);
       expect(String(readFileSync(join(root, RULE_OUTPUT)))).toContain(updatedBody);
-      expect(String(readFileSync(join(root, ".cursor/rules/demo.mdc")))).toContain(updatedBody);
+      expect(String(readFileSync(join(root, CURSOR_RULE_OUTPUT)))).toContain(updatedBody);
       expect(git("diff", "--cached", "--name-only").trim()).toBe(RULE);
       expect(git("status", "--short").trim()).toBe(`M  ${RULE}`);
     });
@@ -388,6 +397,43 @@ describe("runCompileCheck", () => {
 
       expect(result.success).toBe(false);
       expect(result.message).toContain("claude-skills");
+    });
+
+    test("retires obsolete path-scoped rule outputs even when monolithic outputs are unchanged", async () => {
+      // Keep an alwaysApply rule alongside the path-scoped RULE so deleting RULE leaves
+      // .minsky/rules/ present and monolithic CLAUDE.md/AGENTS.md unchanged.
+      write(
+        ".minsky/rules/always.mdc",
+        "---\ndescription: Always\nalwaysApply: true\n---\n\n# Always\n\nAlways on.\n"
+      );
+      await runMinskyCompile({ workspacePath: root });
+      git("add", "--all");
+      git("commit", "--quiet", "--message", "add always rule");
+      untrackRulesOutputs();
+
+      expect(existsSync(join(root, RULE_OUTPUT))).toBe(true);
+      expect(existsSync(join(root, CURSOR_RULE_OUTPUT))).toBe(true);
+      git("rm", "--quiet", RULE);
+
+      const { result } = await runStep();
+
+      expect(result.success).toBe(true);
+      expect(existsSync(join(root, RULE_OUTPUT))).toBe(false);
+      expect(existsSync(join(root, CURSOR_RULE_OUTPUT))).toBe(false);
+    });
+
+    test("rejects unstaged .minsky/config.yaml changes when a rule source is staged", async () => {
+      untrackRulesOutputs();
+      write(RULE, "---\ndescription: [broken\n---\n");
+      git("add", RULE);
+      // Unstaged config change attempting to drop rules targets from compile.targets.
+      write(CONFIG, 'compile:\n  targets: ["claude-skills"]\n');
+
+      const { result, commands } = await runStep();
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain(CONFIG);
+      expect(commands).toEqual([]);
     });
   });
 });

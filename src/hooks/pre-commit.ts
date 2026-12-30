@@ -2330,25 +2330,11 @@ export class PreCommitHook {
       return { success: true, message: "No compile targets to check", exitCode: 0 };
     }
 
-    // One process for all targets (mt#5934). Every process loads the whole CLI, which is most
-    // of the cost. A refusal is never decided here: if anything is stale or over budget,
-    // untracked targets are compiled in place on disk below and the per-target loop checks every
-    // target so error messages, per-rule scoping, and MINSKY_SKIP_SIZE_BUDGET stay unchanged.
-    if (
-      await allTargetsUpToDate(
-        targetsToCheck,
-        this.projectRoot,
-        this.exec,
-        COMPILE_CHECK_TIMEOUT_MS
-      )
-    ) {
-      log.cli(`✅ All compile outputs are up-to-date (${targetsToCheck.join(", ")}).`);
-      return { success: true, message: "Compile check passed", exitCode: 0 };
-    }
-
-    // mt#7032: regenerate untracked, gitignored rules/agent targets on disk without staging them,
-    // then re-check all targets so broken rule sources (mt#6318), size budgets, and still-tracked
-    // targets remain strictly enforced.
+    // mt#7032: regenerate untracked, gitignored rules/agent targets on disk BEFORE
+    // running `allTargetsUpToDate`. `cursor-rules-ts` and `claude-rules` share their
+    // output directories and do not report every deleted path-scoped rule as stale in
+    // `--check`, so short-circuiting ahead of in-place compilation would leave obsolete
+    // rule files active on disk after a rule deletion.
     const { inPlaceTargets } = await partitionIgnoredUntrackedTargets(targetsToCheck, runGit);
     if (inPlaceTargets.length > 0) {
       log.cli(
@@ -2368,17 +2354,21 @@ export class PreCommitHook {
           return { success: false, message: result.message, exitCode: 1 };
         }
       }
-      if (
-        await allTargetsUpToDate(
-          targetsToCheck,
-          this.projectRoot,
-          this.exec,
-          COMPILE_CHECK_TIMEOUT_MS
-        )
-      ) {
-        log.cli(`✅ All compile outputs are up-to-date (${targetsToCheck.join(", ")}).`);
-        return { success: true, message: "Compile check passed", exitCode: 0 };
-      }
+    }
+
+    // One process for all targets (mt#5934). Every process loads the whole CLI, which is most
+    // of the cost. A refusal is never decided here: the loop below repeats the check target by
+    // target, so the messages, the per-rule scoping and the override stay as they were.
+    if (
+      await allTargetsUpToDate(
+        targetsToCheck,
+        this.projectRoot,
+        this.exec,
+        COMPILE_CHECK_TIMEOUT_MS
+      )
+    ) {
+      log.cli(`✅ All compile outputs are up-to-date (${targetsToCheck.join(", ")}).`);
+      return { success: true, message: "Compile check passed", exitCode: 0 };
     }
 
     // mt#3058: the size-budget-bearing targets (claude.md/agents.md) moved onto
