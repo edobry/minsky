@@ -73,6 +73,31 @@ The ordinary rate is arithmetic to the signed renewal. Only the working rate ref
 the current instruction. When the check cannot verify current directions and holds,
 Codex stays held. The enrolled job currently lacks that control input.
 
+For a weekly comparison, `observedAt` dates the sample and `recordedAt` dates the
+minute check. The private reader verifies the owner again before reading the latest
+decision and comparison together. It calculates the rate at `calculatedAt` and checks
+expiry at `checkedAt`. A balance can remain visible while the working rate is zero.
+
+When the protected host supplies a decision, its preview binds the current week,
+each shorter limit, the issuer's appointment and the prior revision. Confirmation
+rechecks them before saving. To replace a pause from the minute check, the host
+must identify that exact revision and time as a general pause. A matching record
+alone is insufficient. Separate priorities, reserves and stop lines still apply.
+
+If a shorter allowance runs out, a lower counter before renewal cannot restore
+a positive weekly rate. The journal keeps the last verified reading across
+repeated gaps and restarts. Even after the expected reset time, the weekly rate
+stays at zero until a reading confirms the new short period.
+
+For a target later than weekly renewal, `instruction.targetAt` keeps the requested
+time while the current guide ends at renewal. No points carry into the next week.
+
+A new decision waits for the next matching comparison. During that gap the private
+report returns a zero working rate and `withdrawalReason` of `pending-comparison`.
+Other reasons distinguish expired evidence, changed weeks, observations or notices,
+and unverified controls. The ordinary rate can still be shown while the signed
+observation is fresh. The report cannot issue an instruction or release a worker.
+
 The private journal gives each material comparison a stable reference. Reading it
 cannot acknowledge delivery, authorize a worker or release a pause. A missed check
 needs evidence from after the miss. A Claude reserve applies only to its verified week.
