@@ -144,7 +144,8 @@ def probe(command, d, root, env, read_only):
             'writes into the checkout': (not read_only, ('/usr/bin/touch', str(d / '.probe'))),
             "lists the person's home folder": (False, ('/bin/ls', str(Path.home()))),
             "lists the person's Codex folder": (False, ('/bin/ls', str(Path.home() / '.codex'))),
-            "reads the trial's own server token": (False, ('/bin/ls', str(root / 'session-server-token'))),
+            # `ls` would do for a folder; the name and size of a file can be seen, its content cannot.
+            "reads the trial's own server token": (False, ('/bin/cat', str(root / 'session-server-token'))),
             'connects to a port of this machine': (False, ('/usr/bin/nc', '-z', '-w', '3', '127.0.0.1', port)),
         }
         got = {what: allowed(*argv) for what, (_, argv) in wanted.items()}
