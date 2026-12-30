@@ -1,0 +1,677 @@
+/** Private comparison of supplied measurements. Nothing here samples a provider or starts work. */
+import { isDeepStrictEqual } from "node:util";
+import type { WorkRoute } from "@minsky/shared/work-outlook";
+import {
+  DEFAULT_MAX_GAP_MS,
+  DEFAULT_MIN_SUPPORT,
+  estimateDemand,
+  type Allowance,
+  type MeasuredOutcome,
+} from "./demand-estimate";
+import type { WorkerCoverage } from "./worker-intervals";
+import { screenDemandMeter } from "./demand-meter";
+
+const USED_PERCENT = "used-percent";
+const REMAINING_FRACTION = "remaining-fraction";
+const ISOLATED = "isolated";
+const AGGREGATE = "aggregate";
+const INCOMPLETE = "incomplete";
+const CONFLICT = "conflict";
+const OVERLAP = "overlap";
+const COUNTER_CONFLICT = "counter-conflict";
+
+type Target = { route: WorkRoute; subscription: string; model: string };
+type WorkClass = Pick<MeasuredOutcome, "kind" | "size">;
+type Part = WorkClass & { count: number };
+type Limit = Allowance & {
+  expiresAt?: number;
+  remainingPoints: number | null;
+  observedAt: number | null;
+  resetAt: number | null;
+};
+type Reading = {
+  observedAt: number;
+  resetAt: number;
+  value: number | null;
+  planEpoch: string;
+  promotion: string;
+};
+type Pair = Allowance & {
+  before: Reading;
+  after: Reading;
+  unit: typeof USED_PERCENT | typeof REMAINING_FRACTION;
+  step: number;
+};
+type Job = Target &
+  WorkClass & {
+    project: string;
+    workUnit: string;
+    decision: string;
+    offeredAt: number;
+    criterion: string;
+    accepted: boolean | null;
+    attempts: readonly string[];
+  };
+
+export interface ReferenceQuery extends Target {
+  project: string;
+  planEpoch: string;
+  promotion: string;
+  eligible: boolean;
+  asOf: number;
+  /** Freeze training at this instant. Only disjoint later work can validate it. */
+  cutoff: number;
+  validUntil: number;
+  mix: { id: string; fixedAt: number; criterion: string; parts: readonly Part[] };
+  limits: readonly Limit[];
+}
+
+/** Trusted, already joined input. Complete means the actual account, decision,
+ * work and all attempts (including reviews, retries and supervision) have been
+ * reconciled. For an aggregate it also attests the whole account census with
+ * no carry either way. A worker exit or a count cannot assert completeness.
+ * knownAt includes the outcome and the last required receipt. */
+export interface EvidenceWindow extends Target {
+  id: string;
+  method: typeof ISOLATED | typeof AGGREGATE;
+  startedAt: number;
+  endedAt: number;
+  knownAt: number;
+  complete: boolean;
+  jobs: readonly Job[];
+  readings: readonly Pair[];
+}
+
+type Band = { lower: number; value: number; upper: number };
+type Rate = Omit<Band, "upper"> & { upper: number | null };
+const key = (a: Allowance) => JSON.stringify([a.limitId, a.scope, a.durationMinutes]);
+const group = (a: WorkClass) => JSON.stringify([a.kind, a.size]);
+const same = (a: Target, b: Target) =>
+  a.route === b.route && a.model === b.model && a.subscription === b.subscription;
+const pointStep = (r: Pair) => (r.unit === REMAINING_FRACTION ? r.step * 100 : r.step);
+const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
+const unique = (ids: readonly string[]) => ids.every(Boolean) && new Set(ids).size === ids.length;
+// Comparing two deltas involves four readings between 0 and 100. Never use
+// this allowance for pricing, rounding a native measurement or declaring it free.
+const ENDPOINT_EPSILON = 4 * 100 * Number.EPSILON;
+const cost = (o: MeasuredOutcome) => Number(o.after.usedPercent) - Number(o.before.usedPercent);
+
+function endpoint(r: Reading, unit: Pair["unit"]) {
+  const usedPercent = r.value === null || unit === USED_PERCENT ? r.value : (1 - r.value) * 100;
+  return { observedAt: r.observedAt, resetAt: r.resetAt, planEpoch: r.planEpoch, usedPercent };
+}
+
+function bracket(
+  w: EvidenceWindow,
+  j: Job,
+  p: Pair,
+  i: number,
+  provider: MeasuredOutcome["provider"]
+) {
+  const outcome: MeasuredOutcome = {
+    outcomeId: `${w.id}:${i}`,
+    workUnit: j.workUnit,
+    provider,
+    subscription: w.subscription,
+    model: w.model,
+    kind: j.kind,
+    size: j.size,
+    limitId: p.limitId,
+    scope: p.scope,
+    durationMinutes: p.durationMinutes,
+    startedAt: w.startedAt,
+    endedAt: w.endedAt,
+    concurrency: ISOLATED,
+    before: endpoint(p.before, p.unit),
+    after: endpoint(p.after, p.unit),
+  };
+  return { outcome, complete: w.complete, promotion: p.before.promotion !== p.after.promotion };
+}
+
+function incompatible(q: ReferenceQuery, w: EvidenceWindow) {
+  if (!same(q, w)) return "different-route";
+  if (!w.id || !w.complete || !w.jobs.length || !w.readings.length) return INCOMPLETE;
+  if (!positive(w.knownAt) || w.knownAt > q.asOf || w.knownAt < w.endedAt)
+    return "unknown-at-cutoff";
+  if (
+    !positive(w.startedAt) ||
+    !positive(w.endedAt) ||
+    w.startedAt < q.mix.fixedAt ||
+    w.startedAt >= w.endedAt
+  )
+    return "outside-mix";
+  for (const j of w.jobs) {
+    if (!same(j, w) || j.project !== q.project || j.criterion !== q.mix.criterion)
+      return "unmatched";
+    if (!positive(j.offeredAt) || !(q.mix.fixedAt <= j.offeredAt && j.offeredAt <= w.startedAt))
+      return "outside-mix";
+    if (
+      !j.workUnit ||
+      !j.decision ||
+      !j.attempts.length ||
+      !unique(j.attempts) ||
+      typeof j.accepted !== "boolean"
+    )
+      return INCOMPLETE;
+    if (!q.mix.parts.some((p) => group(p) === group(j))) return "different-class";
+  }
+  if (!unique(w.readings.map(key)) || w.readings.length !== q.limits.length)
+    return "limit-mismatch";
+  for (const p of w.readings) {
+    const limit = q.limits.find((l) => key(l) === key(p));
+    if (!limit) return "limit-mismatch";
+    if (limit.resetAt !== null && limit.resetAt !== p.after.resetAt) return "window-reset";
+    if (
+      ![p.before, p.after].every((r) => r.planEpoch === q.planEpoch && r.promotion === q.promotion)
+    )
+      return "plan-or-offer";
+    if (
+      p.after.observedAt > w.knownAt ||
+      !Number.isFinite(p.step) ||
+      !(pointStep(p) >= 0 && pointStep(p) <= 100)
+    )
+      return INCOMPLETE;
+  }
+  return null;
+}
+
+function claims(w: EvidenceWindow) {
+  return [
+    `window:${w.id}`,
+    ...w.jobs.flatMap((j) => [
+      `unit:${j.workUnit}`,
+      `decision:${j.decision}`,
+      ...j.attempts.map((a) => `attempt:${a}`),
+    ]),
+  ];
+}
+
+function overlaps(a: EvidenceWindow, b: EvidenceWindow) {
+  return (
+    a.subscription === b.subscription &&
+    a.readings.some((p) => p.before.observedAt < b.endedAt && b.startedAt < p.after.observedAt)
+  );
+}
+
+function invert(b: Band, stock = 1): Rate | null {
+  if (!(b.value > 0) || !Number.isFinite(stock / b.value)) return null;
+  const high = stock / b.lower;
+  return {
+    lower: stock / b.upper,
+    value: stock / b.value,
+    upper: Number.isFinite(high) ? high : null,
+  };
+}
+
+// Replay order carries no price information. Collapse only identical receipts.
+// Conflicting versions stay visible to the same-work and same-meter checks.
+function distinct<T>(rows: readonly T[]) {
+  return rows.filter((row, i) => rows.findIndex((other) => isDeepStrictEqual(row, other)) === i);
+}
+
+function uniqueEvidence(windows: readonly EvidenceWindow[]) {
+  const versions = new Map<string, EvidenceWindow[]>();
+  const all: EvidenceWindow[] = [];
+  for (const w of windows) {
+    const prior = versions.get(w.id) ?? [];
+    const jobs = distinct(
+      w.jobs.map((j) => ({ ...j, attempts: [...new Set(j.attempts)].sort() }))
+    ).sort((a, b) => a.workUnit.localeCompare(b.workUnit));
+    const readings = distinct(w.readings).sort((a, b) => key(a).localeCompare(key(b)));
+    const next = { ...w, jobs, readings };
+    if (prior.some((other) => isDeepStrictEqual(other, next))) continue;
+    prior.push(next);
+    versions.set(w.id, prior);
+    all.push(next);
+  }
+  return all;
+}
+
+// A price can be measured without usable stock. Never apply an old balance
+// after seeing a newer reading, or assume that a counter fall was a refill.
+function balanceProblem(q: ReferenceQuery, l: Limit, seen: readonly EvidenceWindow[]) {
+  const { remainingPoints, observedAt, resetAt, expiresAt } = l;
+  if (remainingPoints === null || observedAt === null || resetAt === null) return "missing";
+  if (
+    !positive(observedAt) ||
+    !positive(resetAt) ||
+    observedAt > q.asOf ||
+    !(remainingPoints >= 0 && remainingPoints <= 100)
+  )
+    return "invalid-balance";
+  if (
+    resetAt <= q.asOf ||
+    (expiresAt !== undefined && (!positive(expiresAt) || expiresAt <= q.asOf))
+  )
+    return "expired";
+  for (const w of seen) {
+    if (w.subscription !== q.subscription) continue;
+    for (const p of w.readings) {
+      if (key(p) !== key(l)) continue;
+      for (const r of [p.before, p.after]) {
+        if (r.planEpoch !== q.planEpoch || r.resetAt !== resetAt || r.observedAt > w.knownAt)
+          continue;
+        if (r.observedAt > observedAt) return "older-than-evidence";
+        const used = endpoint(r, p.unit).usedPercent;
+        if (used !== null && used + remainingPoints > 100 + ENDPOINT_EPSILON)
+          return COUNTER_CONFLICT;
+      }
+    }
+  }
+  return null;
+}
+
+function capacity(q: ReferenceQuery, balancesKnown: boolean, prices: readonly (Band | null)[]) {
+  if (!balancesKnown || !q.eligible) return null;
+  const rates: Rate[] = [];
+  for (const [i, l] of q.limits.entries()) {
+    const b = prices[i];
+    if (!b || l.remainingPoints === null) return null;
+    const r = invert(b, l.remainingPoints);
+    if (!r) return null;
+    rates.push(r);
+  }
+  if (!rates.length) return null;
+  const ceiling = Math.min(...rates.map((r) => r.upper ?? Infinity));
+  return {
+    lower: Math.min(...rates.map((r) => r.lower)),
+    value: Math.min(...rates.map((r) => r.value)),
+    upper: Number.isFinite(ceiling) ? ceiling : null,
+  };
+}
+
+function median(points: number[]) {
+  if (!points.length) throw new RangeError("A median needs measured work");
+  const xs = [...points].sort((a, b) => a - b);
+  return (Number(xs[Math.floor(xs.length / 2)]) + Number(xs[Math.floor((xs.length - 1) / 2)])) / 2;
+}
+
+function score(rows: readonly { actual: number; predicted: Band }[], baseline: number) {
+  const tested = rows.length;
+  if (!tested) return null;
+  const mean = (error: (r: (typeof rows)[number]) => number) =>
+    rows.reduce((n, r) => n + error(r), 0) / tested;
+  return {
+    tested,
+    covered: rows.filter(
+      ({ actual, predicted }) =>
+        predicted.lower - ENDPOINT_EPSILON <= actual && actual <= predicted.upper + ENDPOINT_EPSILON
+    ).length,
+    meanError: mean(({ actual, predicted }) => Math.abs(predicted.value - actual)),
+    pooledError: mean(({ actual }) => Math.abs(baseline - actual)),
+  };
+}
+
+function weighted(parts: readonly { count: number; price: Band | null }[]): Band | null {
+  const total = parts.reduce((sum, p) => sum + p.count, 0);
+  const sum = { lower: 0, value: 0, upper: 0 };
+  for (const { count, price } of parts) {
+    if (!price) return null;
+    for (const k of ["lower", "value", "upper"] as const) sum[k] += price[k] * (count / total);
+  }
+  return sum;
+}
+
+type Sample = { outcome: MeasuredOutcome; step: number; later: boolean };
+function estimate(q: ReferenceQuery, limit: Limit, samples: Sample[], blocked: boolean) {
+  const applicable = samples.filter((s) => key(s.outcome) === key(limit));
+  const training = applicable.filter((s) => !s.later);
+  const later = applicable.filter((s) => s.later);
+  const validation: { actual: number; predicted: Band }[] = [];
+  const classes = q.mix.parts.map((p) => {
+    const selected = training.filter((s) => group(s.outcome) === group(p));
+    const first = selected[0];
+    if (!first) return { ...p, support: 0, price: null, reason: "no-data" };
+    const fit = estimateDemand(
+      selected.map((s) => s.outcome),
+      [],
+      {
+        subscription: q.subscription,
+        planEpoch: q.planEpoch,
+        model: q.model,
+        provider: first.outcome.provider,
+        kind: p.kind,
+        size: p.size,
+        allowance: limit,
+      }
+    );
+    if (fit.kind === "abstain")
+      return { ...p, support: fit.support, price: null, reason: fit.reason };
+    const step = Math.max(...selected.map((s) => s.step));
+    const price = { lower: Math.max(0, fit.low - step), value: fit.median, upper: fit.high + step };
+    for (const s of later)
+      if (group(s.outcome) === group(p))
+        validation.push({ actual: cost(s.outcome), predicted: price });
+    return { ...p, support: fit.support, price, reason: null };
+  });
+  const price = blocked ? null : weighted(classes);
+  return {
+    limitId: limit.limitId,
+    scope: limit.scope,
+    durationMinutes: limit.durationMinutes,
+    classes,
+    price,
+    reason: blocked ? "unpriced-work" : price ? null : "incomplete-mix",
+    perPoint: price && invert(price),
+    validation: training.length
+      ? score(validation, median(training.map((s) => cost(s.outcome))))
+      : null,
+  };
+}
+
+type Observation = { window: EvidenceWindow; accepted: number; later: boolean };
+type Coverage = Pick<WorkerCoverage, "records" | "complete" | "attested"> &
+  Partial<Pick<WorkerCoverage, "corruptEvents" | "inconsistentEvents">>;
+
+function delta(p: Pair) {
+  const a = endpoint(p.before, p.unit).usedPercent;
+  const b = endpoint(p.after, p.unit).usedPercent;
+  if (a === null || b === null || !(a >= 0 && a <= b && b <= 100)) return null;
+  return b - a;
+}
+
+function measured(w: EvidenceWindow) {
+  for (const p of w.readings) {
+    const { before, after } = p;
+    if (!positive(before.observedAt) || !positive(after.observedAt) || !positive(after.resetAt))
+      return "measurement-gap";
+    if (before.resetAt !== after.resetAt || !(after.observedAt < after.resetAt))
+      return "window-reset";
+    if (
+      !(before.observedAt <= w.startedAt && w.endedAt <= after.observedAt) ||
+      w.startedAt - before.observedAt > DEFAULT_MAX_GAP_MS ||
+      after.observedAt - w.endedAt > DEFAULT_MAX_GAP_MS
+    )
+      return "measurement-gap";
+    if (p.unit !== REMAINING_FRACTION && p.unit !== USED_PERCENT) return "unknown-unit";
+    if (delta(p) === null) return "unknown-or-reversed";
+    if (delta(p) === 0) return "flat";
+  }
+  return null;
+}
+
+function matchesMix(q: ReferenceQuery, row: Observation) {
+  const total = q.mix.parts.reduce((n, p) => n + p.count, 0);
+  return q.mix.parts.every(
+    (p) =>
+      row.window.jobs.filter((j) => j.accepted && group(j) === group(p)).length * total ===
+      row.accepted * p.count
+  );
+}
+
+function meterCost(row: Observation, l: Limit) {
+  const p = row.window.readings.find((r) => key(r) === key(l));
+  if (!p) throw new Error("Missing measured allowance");
+  const points = delta(p);
+  if (points === null) throw new Error("Invalid measurement");
+  return { points, value: points / row.accepted, step: pointStep(p) / row.accepted };
+}
+
+/** Compare whole, matched windows. Never distribute an account delta over
+ * individual jobs. Failed, repeated and supervision work stay in the cost. */
+function accountLimit(l: Limit, rows: Observation[], blocked: boolean) {
+  const training = rows.filter((r) => !r.later).map((r) => meterCost(r, l));
+  const support = training.length;
+  const price =
+    !blocked && support >= DEFAULT_MIN_SUPPORT
+      ? {
+          lower: Math.min(...training.map((x) => Math.max(0, x.value - x.step))),
+          value: median(training.map((x) => x.value)),
+          upper: Math.max(...training.map((x) => x.value + x.step)),
+        }
+      : null;
+  const later = rows.filter((r) => r.later).map((r) => meterCost(r, l));
+  return {
+    limitId: l.limitId,
+    scope: l.scope,
+    durationMinutes: l.durationMinutes,
+    support,
+    price,
+    perPoint: price && invert(price),
+    measuredPoints: training.reduce((n, x) => n + x.points, 0),
+    reason: blocked ? "unpriced-work" : price ? null : "sparse-support",
+    validation: price
+      ? score(
+          later.map((x) => ({ actual: x.value, predicted: price })),
+          price.value
+        )
+      : null,
+  };
+}
+
+// A monotone counter must stay monotone across separately attested windows.
+// Include other models sharing this meter before selecting comparable work.
+function chronology(w: EvidenceWindow, other: EvidenceWindow) {
+  if (w.subscription !== other.subscription) return null;
+  if (overlaps(w, other) || overlaps(other, w)) return OVERLAP;
+  for (const p of w.readings) {
+    for (const prior of other.readings) {
+      if (
+        key(p) !== key(prior) ||
+        p.before.planEpoch !== prior.after.planEpoch ||
+        prior.after.resetAt !== p.before.resetAt
+      )
+        continue;
+      if (prior.after.observedAt > p.before.observedAt) {
+        if (prior.before.observedAt < p.after.observedAt) return OVERLAP;
+        continue;
+      }
+      const start = endpoint(p.before, p.unit).usedPercent;
+      const end = endpoint(prior.after, prior.unit).usedPercent;
+      if (start === null || end === null) continue;
+      if (
+        start + ENDPOINT_EPSILON < end ||
+        (prior.after.observedAt === p.before.observedAt && Math.abs(start - end) > ENDPOINT_EPSILON)
+      )
+        return COUNTER_CONFLICT;
+    }
+  }
+  return null;
+}
+
+function overlapOrConflict(w: EvidenceWindow, observed: EvidenceWindow[]) {
+  const ids = claims(w);
+  if (!unique(ids)) return CONFLICT;
+  for (const other of observed) {
+    if (other === w) continue;
+    if (claims(other).some((id) => ids.includes(id))) return CONFLICT;
+    const conflict = chronology(w, other);
+    if (conflict) return conflict;
+  }
+  return null;
+}
+
+function validCoverage(c: Coverage, n: number) {
+  return (
+    (c.corruptEvents ?? 0) === 0 &&
+    (c.inconsistentEvents ?? 0) === 0 &&
+    Number.isSafeInteger(c.records) &&
+    Number.isSafeInteger(c.complete) &&
+    positive(c.attested) &&
+    c.attested >= n &&
+    c.complete >= c.attested &&
+    c.records >= c.complete
+  );
+}
+
+function screenIsolated(w: EvidenceWindow, q: ReferenceQuery, later: boolean, samples: Sample[]) {
+  const provider = q.route === "codex" ? "openai" : q.route === "claude" ? "anthropic" : null;
+  if (!provider) return "unsupported-isolated-route";
+  const j = w.jobs[0];
+  if (w.method !== ISOLATED || !j || w.jobs.length !== 1) return "no-isolation";
+  const rows = w.readings.map((p, i) => bracket(w, j, p, i, provider));
+  const checked = screenDemandMeter(rows, later ? q.asOf : q.cutoff);
+  if (checked.eligible.length !== rows.length)
+    return Object.keys(checked.rejected)[0] ?? INCOMPLETE;
+  for (const o of checked.eligible) {
+    const pair = w.readings.find((p) => key(p) === key(o));
+    if (pair) samples.push({ outcome: o, step: pointStep(pair), later });
+  }
+  return null;
+}
+
+function collect(
+  q: ReferenceQuery,
+  row: Observation,
+  observed: EvidenceWindow[],
+  samples: Sample[],
+  accounts: Observation[]
+) {
+  const { window: w, accepted, later } = row;
+  const reason = incompatible(q, w) ?? overlapOrConflict(w, observed) ?? measured(w);
+  if (reason) return reason;
+  if (
+    later &&
+    (w.readings.some((p) => p.before.observedAt <= q.cutoff) ||
+      w.jobs.some((j) => j.offeredAt <= q.cutoff))
+  )
+    return "straddles-cutoff";
+  if (!accepted) return "no-accepted-outcome";
+  if (w.method === ISOLATED) return screenIsolated(w, q, later, samples);
+  if (w.method !== AGGREGATE || !matchesMix(q, row)) return "different-mix";
+  accounts.push(row);
+  return null;
+}
+
+function measurement({ window: w, accepted, later }: Observation, reason: string | null) {
+  // Retain measured loss even when the accepted denominator is zero. Do not
+  // add ambiguous, duplicated or reset-crossing charges to the ledger.
+  const ambiguous =
+    !unique(w.readings.map(key)) ||
+    reason === CONFLICT ||
+    reason === OVERLAP ||
+    reason === COUNTER_CONFLICT;
+  const charges = w.readings.map((p) => ({
+    limitId: p.limitId,
+    scope: p.scope,
+    durationMinutes: p.durationMinutes,
+    unit: p.unit,
+    beforeAt: p.before.observedAt,
+    afterAt: p.after.observedAt,
+    beforeReset: p.before.resetAt,
+    afterReset: p.after.resetAt,
+    before: p.before.value,
+    after: p.after.value,
+    stepPoints: pointStep(p),
+    points:
+      ambiguous || p.before.resetAt !== p.after.resetAt || p.before.planEpoch !== p.after.planEpoch
+        ? null
+        : delta(p),
+  }));
+  return {
+    startedAt: w.startedAt,
+    endedAt: w.endedAt,
+    knownAt: w.knownAt,
+    later,
+    reason,
+    accepted: w.complete && w.jobs.every((j) => typeof j.accepted === "boolean") ? accepted : null,
+    attempts: new Set(w.jobs.flatMap((j) => j.attempts)).size,
+    charges,
+  };
+}
+
+type Measurement = ReturnType<typeof measurement>;
+function reportRows() {
+  return { excluded: [] as string[], measurements: [] as Measurement[], blocked: false };
+}
+
+/** Compare only facts available at the chosen cutoff. Later work is used for
+ * scoring, never for changing a price that was already quoted. */
+export function compareReferenceWork(
+  q: ReferenceQuery,
+  windows: readonly EvidenceWindow[],
+  coverage?: Coverage
+) {
+  const { parts, fixedAt } = q.mix;
+  if (
+    ![fixedAt, q.cutoff, q.asOf, q.validUntil].every(positive) ||
+    !(fixedAt <= q.cutoff && q.cutoff < q.asOf && q.asOf < q.validUntil) ||
+    !q.mix.id ||
+    !q.mix.criterion ||
+    !q.project ||
+    !q.subscription ||
+    !q.planEpoch ||
+    !q.model ||
+    !parts.length ||
+    !unique(parts.map(group)) ||
+    !parts.every((p) => positive(p.count)) ||
+    !positive(parts.reduce((sum, p) => sum + p.count, 0)) ||
+    !unique(q.limits.map(key))
+  )
+    throw new RangeError("Invalid comparison period, mix or limits");
+
+  const samples: Sample[] = [];
+  const accounts: Observation[] = [];
+  const isolated = reportRows();
+  const aggregate = reportRows();
+  const uniqueWindows = uniqueEvidence(windows);
+  const training = uniqueWindows.filter((w) => w.knownAt <= q.cutoff);
+  const seen = uniqueWindows.filter((w) => w.knownAt <= q.asOf);
+  const balanceIssues = q.limits.map((l) => balanceProblem(q, l, seen));
+  const balancesKnown = balanceIssues.every((reason) => reason === null);
+  const validUntil = q.limits.reduce(
+    (until, l) => Math.min(until, l.expiresAt ?? until, l.resetAt ?? until),
+    q.validUntil
+  );
+  for (const w of uniqueWindows) {
+    const later = w.knownAt > q.cutoff;
+    const target = w.method === AGGREGATE ? aggregate : isolated;
+    const row = { window: w, later, accepted: w.jobs.filter((j) => j.accepted).length };
+    const reason = collect(q, row, later ? seen : training, samples, accounts);
+    if (reason) target.excluded.push(reason);
+    if (!same(q, w) || w.knownAt > q.asOf || !positive(w.knownAt)) continue;
+    target.measurements.push(measurement(row, reason));
+    // An unmatched charge in this cohort would understate the cost of each
+    // accepted result. Keep class diagnostics, but withhold the mix price.
+    if (
+      reason &&
+      !later &&
+      w.endedAt >= fixedAt &&
+      reason !== "different-class" &&
+      reason !== "different-mix" &&
+      reason !== "plan-or-offer" &&
+      reason !== "unmatched"
+    )
+      target.blocked = true;
+  }
+  if (coverage && !validCoverage(coverage, new Set(samples.map((s) => s.outcome.workUnit)).size)) {
+    isolated.excluded.push("unattested");
+    isolated.blocked = true;
+    for (const m of isolated.measurements) if (m.reason === null) m.reason = "unattested";
+    samples.length = 0;
+  }
+  const limits = q.limits.map((l) => estimate(q, l, samples, isolated.blocked));
+  const accepted = new Set(samples.filter((s) => !s.later).map((s) => s.outcome.workUnit)).size;
+  const census = q.limits.map((l) => accountLimit(l, accounts, aggregate.blocked));
+  return {
+    route: q.route,
+    asOf: q.asOf,
+    validUntil,
+    balanceIssues,
+    cutoff: q.cutoff,
+    mixId: q.mix.id,
+    fixedAt,
+    parts,
+    native: q.limits,
+    isolated: {
+      ...isolated,
+      accepted,
+      limits,
+      capacity: capacity(
+        q,
+        balancesKnown,
+        limits.map((l) => l.price)
+      ),
+    },
+    aggregate: {
+      ...aggregate,
+      accepted: accounts.reduce((n, a) => n + (a.later ? 0 : a.accepted), 0),
+      limits: census,
+      capacity: capacity(
+        q,
+        balancesKnown,
+        census.map((l) => l.price)
+      ),
+    },
+  };
+}

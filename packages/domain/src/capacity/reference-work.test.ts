@@ -1,0 +1,455 @@
+import { expect, test } from "bun:test";
+import { compareReferenceWork, type EvidenceWindow, type ReferenceQuery } from "./reference-work";
+
+const NO_ACCEPTED_OUTCOME = "no-accepted-outcome";
+const STRADDLES_CUTOFF = "straddles-cutoff";
+const IMPLEMENTATION = "implementation";
+
+const START = Date.UTC(2026, 11, 1);
+const hour = 3_600_000;
+const shared = { limitId: "weekly", scope: "shared", durationMinutes: 10_080 };
+const short = { limitId: "model", scope: "sonnet", durationMinutes: 300 };
+const resetAt = START + 3 * hour;
+const route = { route: "claude", subscription: "one", model: "claude-sonnet" } as const;
+const codex = { route: "codex", subscription: "two", model: "gpt-5" } as const;
+const query: ReferenceQuery = {
+  ...route,
+  project: "example",
+  planEpoch: "plan",
+  promotion: "standard",
+  eligible: true,
+  asOf: START + 2 * hour,
+  cutoff: START + hour,
+  validUntil: resetAt,
+  mix: {
+    id: "dec-01",
+    fixedAt: START,
+    criterion: "reviewed-merged",
+    parts: [
+      { kind: IMPLEMENTATION, size: "s", count: 1 },
+      { kind: IMPLEMENTATION, size: "l", count: 1 },
+    ],
+  },
+  limits: [{ ...shared, remainingPoints: 20, observedAt: START + 2 * hour, resetAt }],
+};
+
+function sample(
+  index: number,
+  cost: number,
+  size: "s" | "l",
+  actual: ReferenceQuery = query
+): EvidenceWindow {
+  const startedAt = START + index * 60_000;
+  const endedAt = startedAt + 5_000;
+  const used = index < 60 ? index * 2 : index;
+  const id = `unit-${index}`;
+  const endpoint = { planEpoch: actual.planEpoch, promotion: actual.promotion, resetAt };
+  const target = { route: actual.route, subscription: actual.subscription, model: actual.model };
+  return {
+    ...target,
+    id,
+    startedAt,
+    endedAt,
+    knownAt: endedAt + 200,
+    method: "isolated",
+    complete: true,
+    jobs: [
+      {
+        ...target,
+        project: actual.project,
+        kind: IMPLEMENTATION,
+        size,
+        decision: `decision-${index}`,
+        workUnit: id,
+        offeredAt: startedAt - 500,
+        criterion: actual.mix.criterion,
+        accepted: true,
+        attempts: [`${id}-run`, `${id}-review`],
+      },
+    ],
+    readings: [
+      {
+        ...shared,
+        unit: "used-percent",
+        step: 0,
+        before: { ...endpoint, observedAt: startedAt - 10, value: used },
+        after: { ...endpoint, observedAt: endedAt + 10, value: used + cost },
+      },
+    ],
+  };
+}
+
+function history(actual: ReferenceQuery = query) {
+  const [small, large] =
+    actual.route === "claude"
+      ? ([
+          [0.2, 0.3, 0.4, 0.3],
+          [0.8, 0.9, 1, 1],
+        ] as const)
+      : ([
+          [0.4, 0.5, 0.6, 0.6],
+          [1.2, 1.5, 1.8, 1.6],
+        ] as const);
+  return [
+    ...small.map((cost, i) => sample(i === 3 ? 62 : 2 * i + 1, cost, "s", actual)),
+    ...large.map((cost, i) => sample(i === 3 ? 64 : 2 * i + 2, cost, "l", actual)),
+  ];
+}
+
+test("freeze the mix before later results and score against the same pooled baseline", () => {
+  for (const [source, rate, error, pooled, changed] of [
+    [query, 1 / 0.6, 0.05, 0.35, 1 / 0.45],
+    [{ ...query, ...codex }, 1, 0.1, 0.5, 1 / 0.75],
+  ] as const) {
+    const data = history(source);
+    const result = compareReferenceWork(source, data).isolated;
+    expect(result.accepted).toBe(6);
+    const row = result.limits[0];
+    expect(row?.perPoint?.value).toBeCloseTo(rate);
+    expect(row?.validation).toMatchObject({ covered: 2, tested: 2 });
+    expect(row?.validation?.meanError).toBeCloseTo(error);
+    expect(row?.validation?.pooledError).toBeCloseTo(pooled);
+    const changedMix = {
+      ...source.mix,
+      id: "other",
+      parts: source.mix.parts.map((p) => ({ ...p, count: p.size === "s" ? 3 : 1 })),
+    };
+    expect(
+      compareReferenceWork({ ...source, mix: changedMix }, data).isolated.limits[0]?.perPoint?.value
+    ).toBeCloseTo(changed);
+    const partial = compareReferenceWork(
+      source,
+      data.filter((d) => d.jobs[0]?.size === "s")
+    );
+    expect(partial.isolated.limits[0]?.perPoint).toBeNull();
+    expect(partial.isolated.limits[0]?.classes[0]?.support).toBe(3);
+    expect(partial.native[0]?.remainingPoints).toBe(20);
+  }
+});
+
+test("replayed evidence and nested meters count one outcome, including retries", () => {
+  const nested = {
+    ...query,
+    limits: [...query.limits, { ...short, remainingPoints: 2, observedAt: query.asOf, resetAt }],
+  };
+  const data = history().map((d) => ({
+    ...d,
+    jobs: d.jobs.map((j) => ({ ...j, attempts: [...j.attempts, `${j.workUnit}-retry`] })),
+    readings: [...d.readings, ...d.readings.map((r) => ({ ...r, ...short }))],
+  }));
+  const result = compareReferenceWork(nested, [...data, ...data]).isolated;
+  expect(result.accepted).toBe(6);
+  expect(result.limits.map((r) => r.classes[0]?.support)).toEqual([3, 3]);
+  expect(result.capacity?.value).toBeCloseTo(2 / 0.6);
+  expect(compareReferenceWork(nested, history()).isolated.capacity).toBeNull();
+  expect(compareReferenceWork({ ...nested, eligible: false }, data).isolated.capacity).toBeNull();
+});
+
+test("a missing join, overlap or break in a bracket cannot qualify an isolated reading", () => {
+  const [first, ...rest] = history();
+  if (!first) throw new Error("Missing example");
+  const change = (patch: Partial<EvidenceWindow["readings"][number]["after"]>) => ({
+    ...first,
+    readings: first.readings.map((r) => ({ ...r, after: { ...r.after, ...patch } })),
+  });
+  for (const bad of [
+    { ...first, complete: false },
+    { ...first, knownAt: query.cutoff + 100 },
+    { ...first, subscription: "another" },
+    { ...first, model: "claude-other" },
+    { ...first, jobs: first.jobs.map((j) => ({ ...j, project: "foreign" })) },
+    { ...first, jobs: first.jobs.map((j) => ({ ...j, attempts: [] })) },
+    change({ value: null }),
+    change({ value: 2 }),
+    change({ value: 1 }),
+    change({ resetAt: resetAt + 1 }),
+    change({ planEpoch: "new" }),
+    change({ promotion: "double" }),
+  ]) {
+    const isolated = compareReferenceWork(query, [bad, ...rest]).isolated;
+    expect(isolated.capacity).toBeNull();
+    expect(isolated.excluded.length).toBeGreaterThan(0);
+  }
+  const overlap = { ...sample(7, 0.2, "s"), startedAt: first.startedAt + 1 };
+  expect(compareReferenceWork(query, [first, ...rest, overlap]).isolated.capacity).toBeNull();
+  const duplicate = { ...first, complete: false };
+  expect(compareReferenceWork(query, [first, ...rest, duplicate]).isolated.capacity).toBeNull();
+  const delayed = { ...first, complete: false, knownAt: query.cutoff + 1 };
+  expect(compareReferenceWork(query, [first, ...rest, delayed]).isolated.accepted).toBe(6);
+});
+
+test("show precision and native stock, including measured zero, when no upper bound is known", () => {
+  const rounded = history().map((w) => ({
+    ...w,
+    readings: w.readings.map((p) => ({ ...p, step: 1 })),
+  }));
+  const result = compareReferenceWork(query, rounded);
+  expect(result.isolated.limits[0]?.perPoint?.upper).toBeNull();
+  expect(result.isolated.limits[0]?.classes[0]?.price?.value).toBeCloseTo(0.3);
+  const balance = (remainingPoints: number | null) =>
+    compareReferenceWork(
+      { ...query, limits: query.limits.map((l) => ({ ...l, remainingPoints })) },
+      history()
+    );
+  expect(balance(0).isolated.capacity?.value).toBe(0);
+  expect(balance(null).isolated.capacity).toBeNull();
+  expect(balance(null).native[0]?.remainingPoints).toBeNull();
+  expect(() =>
+    compareReferenceWork({ ...query, limits: [...query.limits, ...query.limits] }, history())
+  ).toThrow();
+  const wrongModel = compareReferenceWork({ ...query, ...codex }, history());
+  expect(wrongModel.isolated.capacity).toBeNull();
+});
+
+function census(index: number, actual: ReferenceQuery = query): EvidenceWindow {
+  const w = sample(index, 1.2, "s", actual);
+  const jobs = w.jobs.flatMap((j) => [
+    j,
+    {
+      ...j,
+      size: "l" as const,
+      workUnit: `large-${index}`,
+      decision: `large-${index}`,
+      attempts: [`review-${index}`, `retry-${index}`],
+    },
+    {
+      ...j,
+      accepted: false,
+      workUnit: `failed-${index}`,
+      decision: `failed-${index}`,
+      attempts: [`failed-${index}`],
+    },
+  ]);
+  return { ...w, method: "aggregate", jobs };
+}
+
+test("a complete account census keeps all costs and counts only accepted results", () => {
+  const windows = [1, 3, 5, 63].map((i) => census(i));
+  const report = compareReferenceWork(query, [...windows, ...windows]);
+  expect(report.isolated.capacity).toBeNull();
+  expect(report.aggregate.accepted).toBe(6);
+  expect(report.aggregate.limits[0]?.support).toBe(3);
+  expect(report.aggregate.limits[0]?.measuredPoints).toBeCloseTo(3.6);
+  expect(report.aggregate.limits[0]?.perPoint?.value).toBeCloseTo(1 / 0.6);
+  expect(report.aggregate.limits[0]?.validation).toMatchObject({ tested: 1, covered: 1 });
+  expect(report.aggregate.capacity?.value).toBeCloseTo(20 / 0.6);
+  expect(JSON.stringify(report)).not.toContain("failed-1");
+  const [one, ...rest] = windows;
+  if (!one) throw new Error("Missing window");
+  for (const bad of [
+    { ...one, complete: false },
+    { ...one, jobs: one.jobs.filter((j) => j.size === "s") },
+    { ...one, jobs: one.jobs.map((j) => ({ ...j, accepted: false })) },
+    { ...one, jobs: one.jobs.map((j) => ({ ...j, attempts: ["same"] })) },
+    {
+      ...one,
+      readings: one.readings.map((p) => ({ ...p, after: { ...p.after, resetAt: resetAt + 1 } })),
+    },
+  ])
+    expect(compareReferenceWork(query, [bad, ...rest]).aggregate.capacity).toBeNull();
+});
+
+test("whole-account evidence on a remaining-fraction meter is never relabelled as isolated", () => {
+  const source = { ...query, route: "gemini" as const, model: "gemini-test" };
+  const windows = [1, 3, 5, 63]
+    .map((i) => census(i, source))
+    .map((w) => ({
+      ...w,
+      readings: w.readings.map((p) => ({
+        ...p,
+        unit: "remaining-fraction" as const,
+        before: { ...p.before, value: 1 - Number(p.before.value) / 100 },
+        after: { ...p.after, value: 1 - Number(p.after.value) / 100 },
+      })),
+    }));
+  const result = compareReferenceWork(source, windows);
+  expect(result.isolated.capacity).toBeNull();
+  expect(result.aggregate.limits[0]?.perPoint?.value).toBeCloseTo(1 / 0.6);
+  expect(
+    compareReferenceWork({ ...source, route: "other" }, windows).aggregate.capacity
+  ).toBeNull();
+});
+
+test("unattested Dec 30 coverage cannot establish individual cost or suppress an independent census", () => {
+  const coverage = { records: 12, complete: 11, attested: 0 };
+  const unpriced = compareReferenceWork(query, [], coverage);
+  expect(unpriced.isolated.accepted).toBe(0);
+  expect(unpriced.isolated.excluded).toContain("unattested");
+  expect(unpriced.isolated.capacity).toBeNull();
+  const blocked = compareReferenceWork(query, history(), coverage);
+  expect(blocked.isolated.capacity).toBeNull();
+  expect(
+    compareReferenceWork(
+      query,
+      [1, 3, 5, 63].map((i) => census(i)),
+      coverage
+    ).aggregate.capacity?.value
+  ).toBeCloseTo(20 / 0.6);
+});
+
+test("charge a rejected or delayed bracket once without training on its cost", () => {
+  const failed = sample(7, 0.4, "s");
+  const loss = { ...failed, jobs: failed.jobs.map((j) => ({ ...j, accepted: false })) };
+  const delayed = { ...sample(9, 0.3, "l"), knownAt: query.cutoff + 1 };
+  const flat = sample(11, 0, "s");
+  const report = compareReferenceWork(query, [...history(), loss, delayed, loss, flat]).isolated;
+  expect(report.accepted).toBe(6);
+  expect(report.capacity).toBeNull();
+  expect(report.limits[0]?.validation?.tested).toBe(2);
+  const excluded = report.measurements.filter((m) => m.reason !== null);
+  expect(excluded.map((m) => m.reason).sort()).toEqual([
+    "flat",
+    NO_ACCEPTED_OUTCOME,
+    STRADDLES_CUTOFF,
+  ]);
+  expect(excluded.filter((m) => m.reason === NO_ACCEPTED_OUTCOME)).toHaveLength(1);
+  expect(excluded.find((m) => m.reason === NO_ACCEPTED_OUTCOME)?.charges[0]?.points).toBeCloseTo(
+    0.4
+  );
+  expect(excluded.find((m) => m.reason === STRADDLES_CUTOFF)?.charges[0]?.points).toBeCloseTo(0.3);
+  expect(excluded.find((m) => m.reason === "flat")?.charges[0]?.points).toBe(0);
+  expect(report.limits[0]?.perPoint).toBeNull();
+  const lateOnly = compareReferenceWork(query, [...history(), delayed]).isolated;
+  expect(lateOnly.capacity?.value).toBeCloseTo(20 / 0.6);
+  expect(lateOnly.measurements.find((m) => m.knownAt === delayed.knownAt)?.reason).toBe(
+    STRADDLES_CUTOFF
+  );
+  expect(JSON.stringify(report)).not.toContain(failed.id);
+});
+
+test("the useful-work price cannot cross periods, promotions or conflicting account readings", () => {
+  const [first, ...rest] = history();
+  if (!first) throw new Error("Missing example");
+  const repaint = (change: Partial<EvidenceWindow["readings"][number]["before"]>) => ({
+    ...first,
+    readings: first.readings.map((p) => ({
+      ...p,
+      before: { ...p.before, ...change },
+      after: { ...p.after, ...change },
+    })),
+  });
+  const reversed = {
+    ...first,
+    readings: first.readings.map((p) => ({
+      ...p,
+      before: { ...p.before, value: 8 },
+      after: { ...p.after, value: 8.2 },
+    })),
+  };
+  const period = repaint({ resetAt: resetAt + hour });
+  const paused = repaint({ promotion: "holiday" });
+  const unsafe = { ...first, knownAt: first.endedAt };
+  for (const bad of [reversed, period, paused, unsafe]) {
+    expect(compareReferenceWork(query, [bad, ...rest]).isolated.capacity).toBeNull();
+  }
+  const firstCensus = census(1);
+  const windows = [3, 5, 63].map((i) => census(i));
+  expect(
+    compareReferenceWork(query, [{ ...firstCensus, readings: reversed.readings }, ...windows])
+      .aggregate.capacity
+  ).toBeNull();
+  const other = { ...sample(8, 0.4, "s"), model: "claude-other", readings: first.readings };
+  expect(compareReferenceWork(query, [...history(), other]).isolated.capacity).toBeNull();
+  const after = sample(65, 0.4, "s");
+  const later = {
+    ...after,
+    readings: after.readings.map((p) => ({
+      ...p,
+      before: { ...p.before, value: 1 },
+      after: { ...p.after, value: 1.4 },
+    })),
+  };
+  const frozen = compareReferenceWork(query, [...history(), later]).isolated;
+  expect(frozen.accepted).toBe(6);
+  expect(frozen.limits[0]?.validation?.tested).toBe(2);
+});
+
+test("report the observed precision and accepted denominator for each whole-account window", () => {
+  const failed = census(7);
+  const rows = [1, 3, 5, 63].map((i) => census(i));
+  const noOutcome = { ...failed, jobs: failed.jobs.map((j) => ({ ...j, accepted: false })) };
+  const report = compareReferenceWork(query, [...rows, noOutcome, noOutcome]).aggregate;
+  expect(report.accepted).toBe(6);
+  expect(report.measurements).toHaveLength(5);
+  const loss = report.measurements.find((m) => m.reason === NO_ACCEPTED_OUTCOME);
+  expect(loss).toMatchObject({ accepted: 0, attempts: 5, knownAt: failed.knownAt });
+  expect(loss?.charges[0]?.points).toBeCloseTo(1.2);
+  expect(loss?.charges[0]?.stepPoints).toBe(0);
+  expect(report.capacity).toBeNull();
+  expect(report.limits[0]?.perPoint).toBeNull();
+});
+
+test("an earlier, expired or contradictory balance leaves the native reading and price separate", () => {
+  const latest = history();
+  const withBalance = (patch: Partial<ReferenceQuery["limits"][number]>) =>
+    compareReferenceWork(
+      { ...query, limits: query.limits.map((l) => ({ ...l, ...patch })) },
+      latest
+    );
+  for (const patch of [
+    { observedAt: query.cutoff },
+    { observedAt: query.asOf + 1 },
+    { observedAt: 0 },
+    { expiresAt: query.asOf },
+    { remainingPoints: 80 },
+    { remainingPoints: Infinity },
+  ]) {
+    const result = withBalance(patch);
+    expect(result.isolated.capacity).toBeNull();
+    expect(result.isolated.limits[0]?.perPoint?.value).toBeCloseTo(1 / 0.6);
+  }
+  const earlier = withBalance({ observedAt: query.cutoff });
+  expect(earlier.native[0]?.observedAt).toBe(query.cutoff);
+  expect(earlier.balanceIssues).toEqual(["older-than-evidence"]);
+  expect(withBalance({ expiresAt: query.asOf }).balanceIssues).toEqual(["expired"]);
+  expect(withBalance({ remainingPoints: 80 }).balanceIssues).toEqual(["counter-conflict"]);
+  const fresh = withBalance({ expiresAt: query.asOf + 1 });
+  expect(fresh.isolated.capacity?.value).toBeCloseTo(20 / 0.6);
+  expect(fresh.validUntil).toBe(query.asOf + 1);
+});
+
+test("identical meter and attempt receipts do not multiply costs, but disputes stay unresolved", () => {
+  const [first, ...others] = history();
+  if (!first) throw new Error("Missing observation");
+  const replay = {
+    ...first,
+    readings: [...first.readings, ...first.readings],
+    jobs: first.jobs.map((j) => ({ ...j, attempts: [...j.attempts].reverse() })),
+  };
+  const result = compareReferenceWork(query, [replay, first, ...others]).isolated;
+  expect(result.accepted).toBe(6);
+  expect(result.measurements).toHaveLength(8);
+  expect(result.measurements[0]?.charges).toHaveLength(1);
+  expect(result.measurements[0]?.charges[0]?.points).toBeCloseTo(0.2);
+  const disputed = {
+    ...first,
+    readings: [
+      ...first.readings,
+      ...first.readings.map((p) => ({ ...p, after: { ...p.after, value: 3 } })),
+    ],
+  };
+  const rejected = compareReferenceWork(query, [disputed, ...others]).isolated;
+  expect(rejected.capacity).toBeNull();
+  expect(rejected.measurements[0]?.charges.every((c) => c.points === null)).toBe(true);
+  const censusData = [1, 3, 5, 63].map((i) => census(i));
+  const reordered = censusData.map((w) => ({ ...w, jobs: [...w.jobs].reverse() }));
+  const account = compareReferenceWork(query, [...censusData, ...reordered]).aggregate;
+  expect(account.accepted).toBe(6);
+  expect(account.limits[0]?.measuredPoints).toBeCloseTo(3.6);
+});
+
+test("corrupt interval history cannot prove isolation even with enough attestations", () => {
+  const records = { records: 9, complete: 9, attested: 8, corruptEvents: 0, inconsistentEvents: 0 };
+  expect(compareReferenceWork(query, history(), records).isolated.accepted).toBe(6);
+  for (const invalid of [
+    { ...records, corruptEvents: 1 },
+    { ...records, inconsistentEvents: 1 },
+    { ...records, complete: 7 },
+    { ...records, attested: 7 },
+  ]) {
+    const result = compareReferenceWork(query, history(), invalid).isolated;
+    expect(result.accepted).toBe(0);
+    expect(result.excluded).toContain("unattested");
+    expect(result.capacity).toBeNull();
+  }
+});
