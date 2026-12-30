@@ -85,8 +85,9 @@ must identify that exact revision and time as a general pause. A matching record
 alone is insufficient. Separate priorities, reserves and stop lines still apply.
 
 If a shorter allowance runs out, a lower counter before renewal cannot restore
-a positive weekly rate. The check needs evidence of a new period. A missing
-reading cannot release the hold.
+a positive weekly rate. The journal keeps the last verified reading across
+repeated gaps and restarts. Even after the expected reset time, the weekly rate
+stays at zero until a reading confirms the new short period.
 
 For a target later than weekly renewal, `instruction.targetAt` keeps the requested
 time while the current guide ends at renewal. No points carry into the next week.

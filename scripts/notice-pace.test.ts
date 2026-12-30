@@ -784,3 +784,46 @@ test("a general-pause assertion cannot lift an independent weekly control", asyn
     });
   }
 });
+
+test("an exhausted short allowance survives consecutive omissions and restarts until verified renewal", async () => {
+  await fixture(async (stateDir) => {
+    const shortEnd = at + 2 * hour;
+    async function sample(clock: number, short?: { usedPercent: number; resetAt: number }) {
+      // Reopen all handles so only the saved comparison can keep the earlier stop.
+      const { outbox, proof, state, end, issue, tick } = await workCase(stateDir, at + 160 * hour);
+      try {
+        positive(proof, end);
+        state.clock = clock;
+        if (short) {
+          state.short = short.usedPercent;
+          state.shortEnd = short.resetAt;
+        }
+        proof.reading = {
+          ...proof.reading,
+          observedAt: clock,
+          receivedAt: clock,
+          expiresAt: clock + 60_000,
+          shortWindows: short ? [{ durationMinutes: 300, ...short }] : [],
+        };
+        if (clock === at) await issue(1);
+        const report = await tick();
+        return report?.windows.find((row) => row.durationMinutes === WEEK_MINUTES);
+      } finally {
+        outbox.close();
+      }
+    }
+
+    const stopped = { mode: "held", pointsPerHour: 0, band: null };
+    expect(await sample(at, { usedPercent: 100, resetAt: shortEnd })).toMatchObject(stopped);
+    expect(await sample(at + 1_000)).toMatchObject(stopped);
+    expect(await sample(at + 2_000)).toMatchObject(stopped);
+    expect(await sample(at + hour)).toMatchObject(stopped);
+    expect(await sample(at + hour + 1, { usedPercent: 99, resetAt: shortEnd })).toMatchObject(
+      stopped
+    );
+    expect(await sample(shortEnd + 1)).toMatchObject(stopped);
+    const renewed = await sample(shortEnd + 2, { usedPercent: 2, resetAt: shortEnd + 2 * hour });
+    expect(renewed?.mode).toBe("paced");
+    expect(renewed?.pointsPerHour).toBeGreaterThan(0);
+  });
+});
