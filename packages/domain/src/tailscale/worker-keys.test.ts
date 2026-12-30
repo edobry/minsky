@@ -166,6 +166,64 @@ describe("createWorkerKey", () => {
   });
 });
 
+describe("the advice fits the cause", () => {
+  const SECRET_ADVICE = "credentials recheck";
+  const RIGHTS_ADVICE = "auth_keys scope";
+  const LATER = "try again later";
+
+  async function failed(call: string, reply: () => Response) {
+    const api = tailscale({ [call]: reply });
+    return { error: await failure(createWorkerKey(input, api.fetch)), calls: api.calls() };
+  }
+
+  test.each([
+    ["HTTP 500", status(500)],
+    ["HTTP 503", status(503)],
+    ["HTTP 408", status(408)],
+    ["a network error", broken],
+    ["an unreadable reply", status(200)],
+  ])("after %s a key may exist: it says where to look and does not retry", async (_name, reply) => {
+    const { error, calls } = await failed(CREATE_CALL, reply);
+
+    expect(error.step).toBe("create");
+    expect(error.keyMayExist).toBe(true);
+    expect(error.message).toContain("may exist");
+    expect(error.message).toContain('"Minsky cloud worker"');
+    expect(error.message).not.toContain(RIGHTS_ADVICE);
+    expect(calls).toEqual([TOKEN_CALL, CREATE_CALL]);
+  });
+
+  test.each([
+    [400, RIGHTS_ADVICE],
+    [403, RIGHTS_ADVICE],
+    [429, LATER],
+  ])("a creation refused with HTTP %d made no key", async (code, advice) => {
+    const { error } = await failed(CREATE_CALL, status(code));
+
+    expect(error.keyMayExist).toBe(false);
+    expect(error.message).toContain(advice);
+  });
+
+  test.each([
+    ["HTTP 401", status(401), SECRET_ADVICE, LATER],
+    ["HTTP 429", status(429), LATER, SECRET_ADVICE],
+    ["HTTP 500", status(500), LATER, SECRET_ADVICE],
+    ["a network error", broken, LATER, SECRET_ADVICE],
+  ])("no access token after %s", async (_name, reply, advice, wrongAdvice) => {
+    const { error } = await failed(TOKEN_CALL, reply);
+
+    expect(error.message).toContain(advice);
+    expect(error.message).not.toContain(wrongAdvice);
+    expect(error.keyMayExist).toBe(false);
+  });
+
+  test("a created key without a usable id may still exist", async () => {
+    const { error } = await failed(CREATE_CALL, () => Response.json(keyReply({ id: undefined })));
+
+    expect(error.keyMayExist).toBe(true);
+  });
+});
+
 describe("deleteWorkerKey", () => {
   const unused = { clientSecret: CLIENT_SECRET, key: { id: KEY_ID, expiresAt: EXPIRES } };
 
@@ -178,14 +236,15 @@ describe("deleteWorkerKey", () => {
   });
 
   test.each([
-    ["the deletion is refused", { [DELETE_CALL]: status(500) }],
-    ["the network fails", { [DELETE_CALL]: broken }],
-    ["there is no access token", { [TOKEN_CALL]: status(401) }],
-  ])("reports the id and expiry when %s", async (_name, replies) => {
+    ["the deletion is refused", { [DELETE_CALL]: status(500) }, "HTTP 500"],
+    ["the network fails", { [DELETE_CALL]: broken }, "the request failed"],
+    ["there is no access token", { [TOKEN_CALL]: status(401) }, "HTTP 401"],
+  ])("reports the id, expiry and cause when %s", async (_name, replies, cause) => {
     const error = await failure(deleteWorkerKey(unused, tailscale(replies).fetch));
 
     expect(error.step).toBe("delete");
     expect(error.leftover).toEqual(unused.key);
+    expect(error.message).toContain(cause);
     expect(error.message).toContain(KEY_ID);
     expect(error.message).toContain(EXPIRES);
   });

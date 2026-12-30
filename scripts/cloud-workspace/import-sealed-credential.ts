@@ -13,6 +13,9 @@
  * value and stores it the way `minsky config credentials add` does, which asks
  * the provider first whether it accepts the credential.
  *
+ * `addCredential` stores a credential also when its check finds a fault, such as
+ * a missing scope. `import` then says so and ends with exit code 1.
+ *
  * The value is in no output, argument or error text. An argument that is not
  * known is not repeated either: it could be the credential, pasted by mistake.
  */
@@ -20,7 +23,7 @@
 import "reflect-metadata";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { addCredential, getCredentialProvider } from "@minsky/domain/credentials";
+import { addCredential, getCredentialProvider, replacementNote } from "@minsky/domain/credentials";
 import type { AddCredentialResult } from "@minsky/domain/credentials";
 import {
   createExchangeId,
@@ -138,16 +141,28 @@ async function importSealed(args: readonly string[], deps: ImportDeps): Promise<
   }
   if (!result.stored) {
     throw new ImportFailure(
-      `The provider did not accept the credential: ${result.validate.detail}. ${KEPT}`
+      `The check with the provider did not succeed: ${result.validate.detail}. ${KEPT}`
     );
   }
   deps.print(`stored (${value.length} characters)`);
+  const note = replacementNote(result);
+  if (note) deps.print(note);
   try {
     deps.files.remove(deps.keyFile);
   } catch {
     // intentional-swallow: the credential is stored; what is left to do is said here.
     deps.printError(`The used key pair could not be deleted. Delete ${deps.keyFile}.`);
   }
+
+  const checks = [result.validate, result.test ?? result.validate];
+  const faults = checks.filter((check) => !check.ok || check.scopeGap).map(({ detail }) => detail);
+  if (faults.length > 0) {
+    throw new ImportFailure(
+      "Warning: the credential is stored, but do not use it until this is fixed: " +
+        `${[...new Set(faults)].join("; ")}.`
+    );
+  }
+  deps.print(`Check: ${checks.at(-1)?.detail}`);
 }
 
 /** Returns the exit code. */

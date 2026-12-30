@@ -29,15 +29,44 @@ async function checkClientSecret(token: string): Promise<CredentialCheckResult> 
         return unanswered(reply.error);
     }
   }
-  if (reply.scopes !== null && !reply.scopes.includes(REQUIRED_SCOPE)) {
+  return judgeScopes(reply.scopes);
+}
+
+/** Tailscale's names for scopes. Any other text in a reply is not repeated. */
+const SCOPE_NAME = /^[a-z_]+(:[a-z_]+)*$/;
+/** The scope that includes every other. */
+const EVERYTHING = "all";
+
+/** The client must have the one scope and no other: more would put more at risk than its job needs. */
+function judgeScopes(scopes: string[] | null): CredentialCheckResult {
+  const accepted = "client secret accepted";
+  if (scopes === null) {
+    const detail = `${accepted}; Tailscale did not name its scopes, so they are not checked`;
+    return { ok: true, detail, status: "accepted, scopes unknown" };
+  }
+  const others = scopes
+    .filter((scope) => scope !== REQUIRED_SCOPE)
+    .map((scope) => (SCOPE_NAME.test(scope) ? scope : "(an unreadable name)"))
+    .join(", ");
+  if (!scopes.includes(REQUIRED_SCOPE) && !scopes.includes(EVERYTHING)) {
     return {
       ok: true,
       scopeGap: true,
-      detail: "the client works but lacks the auth_keys scope, so it cannot create worker keys",
+      detail:
+        "the client works but lacks the auth_keys scope, so it cannot create worker keys; " +
+        `its scopes: ${others || "none"}`,
       status: "auth_keys scope missing",
     };
   }
-  return { ok: true, detail: "client secret accepted", status: "client secret accepted" };
+  if (others) {
+    return {
+      ok: true,
+      scopeGap: true,
+      detail: `the client works but may do more than auth_keys: ${others}; it should have that scope only`,
+      status: "more scopes than auth_keys",
+    };
+  }
+  return { ok: true, detail: accepted, status: accepted };
 }
 
 export const tailscaleProvider: CredentialProvider = {

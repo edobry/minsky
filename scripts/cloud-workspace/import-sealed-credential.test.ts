@@ -8,7 +8,9 @@ import {
 import { isSensitiveKey } from "../../src/utils/redaction";
 import { type ImportDeps, runImportSealedCredential } from "./import-sealed-credential";
 
-const SECRET = "tskey-client-kMadeUpCNTRL-InventedForThisTestOnly";
+/** The part of a made-up value that no output may hold. */
+const SECRET_PART = "InventedForThisTestOnly";
+const SECRET = `tskey-client-kMadeUpCNTRL-${SECRET_PART}`;
 const KEY_FILE = "/state/key-pair.json";
 const IMPORT = ["import", "--provider", "tailscale"];
 
@@ -34,6 +36,7 @@ function mac(faults: Partial<Pick<ImportDeps, "store" | "isMasked">> = {}) {
         provider,
         validate: { ok: true, detail: "accepted" },
         stored: { configFilePath: "/config.yaml" },
+        test: { ok: true, detail: "accepted" },
       };
     },
     print: (line) => void out.push(line),
@@ -84,7 +87,7 @@ function expectRefused(machine: Machine, exitCode: number): void {
   expect(exitCode).toBe(1);
   expect(machine.stored).toEqual([]);
   expect(machine.files.has(KEY_FILE)).toBe(true);
-  expect([...machine.out, ...machine.err].join("\n")).not.toContain("InventedForThisTestOnly");
+  expect([...machine.out, ...machine.err].join("\n")).not.toContain(SECRET_PART);
 }
 
 describe("prepare", () => {
@@ -107,9 +110,9 @@ describe("import", () => {
     expect(await machine.run(args, `${groupHex(block)}\n`)).toBe(0);
 
     expect(machine.stored).toEqual([["tailscale", SECRET]]);
-    expect(machine.out.at(-1)).toBe(`stored (${SECRET.length} characters)`);
+    expect(machine.out).toContain(`stored (${SECRET.length} characters)`);
     expect(machine.err).toEqual([]);
-    expect([...machine.out, ...args].join("\n")).not.toContain("InventedForThisTestOnly");
+    expect([...machine.out, ...args].join("\n")).not.toContain(SECRET_PART);
     expect(machine.files.has(KEY_FILE)).toBe(false);
   });
 
@@ -137,7 +140,7 @@ describe("import", () => {
 
   test.each([
     ["the value in clear", async () => SECRET],
-    ["another kind of key", (m: Machine) => m.seal("tskey-auth-k1-InventedForThisTestOnly")],
+    ["another kind of key", (m: Machine) => m.seal(`tskey-auth-k1-${SECRET_PART}`)],
     ["a value with settings attached", (m: Machine) => m.seal(`${SECRET}?ephemeral=false`)],
   ])("%s on standard input is refused without being repeated", async (_name, input) => {
     const machine = await prepared();
@@ -158,6 +161,51 @@ describe("import", () => {
 
     expectRefused(machine, await machine.run(IMPORT, await machine.seal(SECRET)));
     expect(machine.err.join("\n")).toContain("HTTP 401");
+  });
+
+  const OK = { ok: true, detail: "accepted" };
+  const GAP = { ok: true, scopeGap: true, detail: "it lacks the auth_keys scope" };
+  test.each([
+    ["a scope gap", { validate: GAP, test: GAP }],
+    ["a scope gap that only the first check saw", { validate: GAP, test: OK }],
+    [
+      "a failed check",
+      { validate: OK, test: { ok: false, detail: "it lacks the auth_keys scope" } },
+    ],
+  ])("%s after storing is a warning and a failed command", async (_name, checks) => {
+    const machine = await prepared({
+      store: async (provider) => ({
+        provider,
+        ...checks,
+        stored: { configFilePath: "/config.yaml" },
+      }),
+    });
+
+    expect(await machine.run(IMPORT, await machine.seal(SECRET))).toBe(1);
+
+    expect(machine.out).toContain(`stored (${SECRET.length} characters)`);
+    expect(machine.err).toHaveLength(1);
+    expect(machine.err[0]).toContain("stored, but");
+    expect(machine.err[0]).toContain("it lacks the auth_keys scope");
+    expect([...machine.out, ...machine.err].join("\n")).not.toContain(SECRET_PART);
+    expect(machine.files.has(KEY_FILE)).toBe(false);
+  });
+
+  test("a replaced credential is reported with every backup that holds it", async () => {
+    const machine = await prepared({
+      store: async (provider) => ({
+        provider,
+        validate: OK,
+        test: OK,
+        stored: { configFilePath: "/config.yaml" },
+        previousKeyBackup: "/config.yaml.backup",
+        olderBackupFiles: ["/config.yaml.backup.older"],
+      }),
+    });
+
+    expect(await machine.run(IMPORT, await machine.seal(SECRET))).toBe(0);
+    expect(machine.out.join("\n")).toContain("/config.yaml.backup,");
+    expect(machine.out.join("\n")).toContain("/config.yaml.backup.older");
   });
 
   test("an error of the writer is reported without its text", async () => {

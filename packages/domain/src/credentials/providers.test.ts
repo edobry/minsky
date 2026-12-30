@@ -268,10 +268,44 @@ describe("tailscaleProvider", () => {
     expect(urls).toEqual(["https://api.tailscale.com/api/v2/oauth/token"]);
   });
 
-  it("reports a client without the auth_keys scope", async () => {
-    stub = installFetchStub(() => jsonResponse({ access_token: "made-up", scope: "devices:read" }));
+  const withScope = (scope?: string) =>
+    installFetchStub(() => jsonResponse({ access_token: "made-up", scope }));
 
-    expect(await tailscaleProvider.test(SECRET)).toMatchObject({ ok: true, scopeGap: true });
+  it("names the missing scope, and extra ones, as a warning", async () => {
+    stub = withScope("devices:core:read");
+    const missing = await tailscaleProvider.test(SECRET);
+    expect(missing).toMatchObject({ ok: true, scopeGap: true });
+    expect(missing.detail).toContain("lacks the auth_keys scope");
+    expect(missing.detail).toContain("devices:core:read");
+    stub.restore();
+
+    stub = withScope("auth_keys devices:core dns");
+    const extra = await tailscaleProvider.test(SECRET);
+    expect(extra).toMatchObject({ ok: true, scopeGap: true });
+    expect(extra.detail).toContain("devices:core, dns");
+    expect(extra.detail).not.toContain("lacks");
+    stub.restore();
+
+    stub = withScope("all");
+    expect((await tailscaleProvider.test(SECRET)).detail).toContain("more than auth_keys: all");
+  });
+
+  it("does not repeat a scope that has another form than a scope name", async () => {
+    stub = withScope(`auth_keys ${SECRET}`);
+
+    const result = await tailscaleProvider.test(SECRET);
+
+    expect(result.scopeGap).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(SECRET);
+  });
+
+  it("says when Tailscale named no scopes", async () => {
+    stub = withScope(undefined);
+
+    const result = await tailscaleProvider.test(SECRET);
+
+    expect(result.ok).toBe(true);
+    expect(result.detail).toContain("did not name its scopes");
   });
 
   it("refuses an invalid secret and a reply without a token", async () => {

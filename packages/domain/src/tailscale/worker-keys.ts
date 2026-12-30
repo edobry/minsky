@@ -12,6 +12,8 @@ const API = "https://api.tailscale.com/api/v2";
 const REPLY_LIMIT_MS = 10_000;
 /** `-` is the Tailnet that the credential belongs to. */
 const KEYS_PATH = "/tailnet/-/keys";
+const KEY_DESCRIPTION = "Minsky cloud worker";
+const KEYS_PAGE = "the Keys page of Tailscale's console";
 export const WORKER_KEY_SECONDS = 900;
 /** `created` and `expires` can be rounded to whole seconds in different directions. */
 const ROUNDING_MS = 1000;
@@ -103,14 +105,20 @@ export interface LeftoverKey {
 }
 
 export class WorkerKeyError extends Error {
+  /** Set when a key was created and could not be deleted. */
+  readonly leftover?: LeftoverKey;
+  /** A key may be valid at Tailscale. Without `leftover` nothing more is known about it. */
+  readonly keyMayExist: boolean;
+
   constructor(
     readonly step: WorkerKeyStep,
     message: string,
-    /** Set when a key was created and could not be deleted. */
-    readonly leftover?: LeftoverKey
+    { leftover, keyMayExist }: { leftover?: LeftoverKey; keyMayExist?: boolean } = {}
   ) {
     super(message);
     this.name = "WorkerKeyError";
+    this.leftover = leftover;
+    this.keyMayExist = keyMayExist ?? leftover !== undefined;
   }
 }
 
@@ -145,14 +153,38 @@ async function accessToken(clientSecret: string, fetch: FetchLike): Promise<stri
   const reply = await requestAccessToken(clientSecret, fetch);
   if (reply.ok) return reply.accessToken;
   const reason = reply.reason === "no-token" ? "the reply holds none" : reasonOf(reply);
-  throw new WorkerKeyError(
-    "token",
-    `Tailscale gave no access token (${reason}). Check the stored client secret with ` +
-      "`minsky config credentials recheck --provider tailscale`"
-  );
+  const refused = reply.reason === "status" && [400, 401, 403].includes(reply.status);
+  const advice = refused
+    ? "Check the stored client secret with `minsky config credentials recheck --provider tailscale`"
+    : "This says nothing about the client secret; try again later";
+  throw new WorkerKeyError("token", `Tailscale gave no access token (${reason}). ${advice}`);
 }
 
 const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
+
+/**
+ * Only a status from 400 to 499 says that no key was made. After 408, a server
+ * error, a lost reply or one that cannot be read, Tailscale may have made it.
+ */
+function creationFailure(failure: ApiFailure): WorkerKeyError {
+  const reason = reasonOf(failure);
+  const status = failure.reason === "status" ? failure.status : null;
+  if (status === null || status === 408 || status < 400 || status >= 500) {
+    return new WorkerKeyError(
+      "create",
+      `It is not known whether Tailscale created a key (${reason}). One may exist: look for ` +
+        `"${KEY_DESCRIPTION}" on ${KEYS_PAGE} and revoke it. It was not tried again`,
+      { keyMayExist: true }
+    );
+  }
+  let advice = "The request was refused for another reason than the rights of the OAuth client";
+  if (status === 429) advice = "There were too many requests; try again later";
+  if ([400, 403, 422].includes(status)) {
+    advice =
+      "The OAuth client needs the auth_keys scope and exactly this worker tag, and Tailscale must accept the expiry";
+  }
+  return new WorkerKeyError("create", `Tailscale created no key (${reason}). ${advice}`);
+}
 
 /** Null when the key is gone, else why it could not be deleted. */
 async function removeKey(id: string, token: string, fetch: FetchLike): Promise<string | null> {
@@ -224,16 +256,10 @@ export async function createWorkerKey(
         devices: { create: { reusable: false, ephemeral: true, preauthorized: true, tags: [tag] } },
       },
       expirySeconds: WORKER_KEY_SECONDS,
-      description: "Minsky cloud worker",
+      description: KEY_DESCRIPTION,
     }),
   });
-  if (!reply.ok) {
-    const advice =
-      reply.reason === "status"
-        ? "The OAuth client needs the auth_keys scope and exactly this worker tag, and Tailscale must accept the expiry"
-        : 'A key may exist all the same; look for "Minsky cloud worker" on the Keys page of Tailscale\'s console';
-    throw new WorkerKeyError("create", `Tailscale created no key (${reasonOf(reply)}). ${advice}`);
-  }
+  if (!reply.ok) throw creationFailure(reply);
 
   const body = (reply.body ?? {}) as KeyReply;
   const id = idOf(body.id);
@@ -249,21 +275,21 @@ export async function createWorkerKey(
   if (id === null) {
     throw new WorkerKeyError(
       "check",
-      `${refused}. Without its id it cannot be deleted here; revoke "Minsky cloud worker" on the Keys page of Tailscale's console`
+      `${refused}. Without its id it cannot be deleted here; revoke "${KEY_DESCRIPTION}" on ${KEYS_PAGE}`,
+      { keyMayExist: true }
     );
   }
   const notDeleted = await removeKey(id, token, fetch);
   if (notDeleted === null) throw new WorkerKeyError("check", `${refused}. It was deleted`);
   throw new WorkerKeyError("check", `${refused}. ${leftoverText(id, expiresAt, notDeleted)}`, {
-    id,
-    expiresAt,
+    leftover: { id, expiresAt },
   });
 }
 
 function leftoverText(id: string, expiresAt: string | null, reason: string): string {
   return (
     `Key ${id} could not be deleted (${reason}) and expires ${expiresAt ?? "at an unknown time"}. ` +
-    "Revoke it on the Keys page of Tailscale's console"
+    `Revoke it on ${KEYS_PAGE}`
   );
 }
 
@@ -278,9 +304,11 @@ export async function deleteWorkerKey(
     reason = await removeKey(id, await accessToken(clientSecret, fetch), fetch);
   } catch (error) {
     if (!(error instanceof WorkerKeyError)) throw error;
-    reason = "Tailscale gave no access token";
+    reason = error.message;
   }
   if (reason !== null) {
-    throw new WorkerKeyError("delete", leftoverText(id, expiresAt, reason), { id, expiresAt });
+    throw new WorkerKeyError("delete", leftoverText(id, expiresAt, reason), {
+      leftover: { id, expiresAt },
+    });
   }
 }
