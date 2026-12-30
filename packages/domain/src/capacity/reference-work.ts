@@ -27,6 +27,8 @@ type Part = WorkClass & { count: number };
 type Limit = Allowance & {
   /** A verified balance expiry. Without it only the dated reading and price survive. */
   expiresAt?: number;
+  /** Full increment of the rounded balance, in percentage points. Zero means exact. */
+  stepPoints: number | null;
   remainingPoints: number | null;
   observedAt: number | null;
   resetAt: number | null;
@@ -42,6 +44,7 @@ type Pair = Allowance & {
   before: Reading;
   after: Reading;
   unit: typeof USED_PERCENT | typeof REMAINING_FRACTION;
+  /** Full increment of both readings in their declared native unit. */
   step: number;
 };
 type Job = Target &
@@ -96,6 +99,15 @@ const unique = (ids: readonly string[]) => ids.every(Boolean) && new Set(ids).si
 // Comparing two deltas involves four readings between 0 and 100. Never use
 // this allowance for pricing, rounding a native measurement or declaring it free.
 const ENDPOINT_EPSILON = 4 * 100 * Number.EPSILON;
+const validStep = (step: number) => Number.isFinite(step) && step >= 0 && step <= 100;
+
+// Each rounded value represents half a step on either side. Intervals
+// touching at even one point may describe the same counter. Never let a
+// malformed reading create extra headroom for an otherwise real dispute.
+function tolerance(first: number, second: number) {
+  return ENDPOINT_EPSILON + (validStep(first) && validStep(second) ? (first + second) / 2 : 0);
+}
+
 const cost = (o: MeasuredOutcome) => Number(o.after.usedPercent) - Number(o.before.usedPercent);
 
 function endpoint(r: Reading, unit: Pair["unit"]) {
@@ -177,11 +189,7 @@ function meterProblem(q: ReferenceQuery, w: EvidenceWindow) {
       ![p.before, p.after].every((r) => r.planEpoch === q.planEpoch && r.promotion === q.promotion)
     )
       return "plan-or-offer";
-    if (
-      p.after.observedAt > w.knownAt ||
-      !Number.isFinite(p.step) ||
-      !(pointStep(p) >= 0 && pointStep(p) <= 100)
-    )
+    if (p.after.observedAt > w.knownAt || !Number.isFinite(p.step) || !validStep(pointStep(p)))
       return INCOMPLETE;
   }
   return null;
@@ -205,11 +213,11 @@ function overlaps(a: EvidenceWindow, b: EvidenceWindow) {
   );
 }
 
-function invert(b: Band, stock = 1): Rate | null {
+function invert(b: Band, stock = 1, stepPoints = 0): Rate | null {
   if (!(b.value > 0) || !Number.isFinite(stock / b.value)) return null;
-  const high = stock / b.lower;
+  const high = Math.min(100, stock + stepPoints / 2) / b.lower;
   return {
-    lower: stock / b.upper,
+    lower: Math.max(0, stock - stepPoints / 2) / b.upper,
     value: stock / b.value,
     upper: Number.isFinite(high) ? high : null,
   };
@@ -242,7 +250,7 @@ function uniqueEvidence(windows: readonly EvidenceWindow[]) {
 // A price can be measured without usable stock. Never apply an old balance
 // after seeing a newer reading, or assume that a counter fall was a refill.
 function balanceProblem(q: ReferenceQuery, l: Limit, seen: readonly EvidenceWindow[]) {
-  const { remainingPoints, observedAt, resetAt, expiresAt } = l;
+  const { remainingPoints, observedAt, resetAt, expiresAt, stepPoints } = l;
   if (remainingPoints === null || observedAt === null || resetAt === null) return "missing";
   if (
     !positive(observedAt) ||
@@ -251,6 +259,7 @@ function balanceProblem(q: ReferenceQuery, l: Limit, seen: readonly EvidenceWind
     !(remainingPoints >= 0 && remainingPoints <= 100)
   )
     return "invalid-balance";
+  if (stepPoints === null || !validStep(stepPoints)) return "unknown-precision";
   if (resetAt <= q.asOf) return "expired";
   if (expiresAt === undefined) return "unknown-freshness";
   if (!positive(expiresAt) || expiresAt <= q.asOf) return "expired";
@@ -264,14 +273,11 @@ function balanceProblem(q: ReferenceQuery, l: Limit, seen: readonly EvidenceWind
         if (r.observedAt > observedAt) return "older-than-evidence";
         const used = endpoint(r, p.unit).usedPercent;
         if (used === null) continue;
-        // A later balance may have fallen. At the same instant it must
-        // exactly complement the existing meter reading in either direction.
+        // At the same instant the implied ranges must overlap. Later
+        // balances may have fallen, so only an impossible increase conflicts.
         const difference = used + remainingPoints - 100;
-        if (
-          difference > ENDPOINT_EPSILON ||
-          (r.observedAt === observedAt && Math.abs(difference) > ENDPOINT_EPSILON)
-        )
-          return COUNTER_CONFLICT;
+        const gap = r.observedAt === observedAt ? Math.abs(difference) : difference;
+        if (gap > tolerance(stepPoints, pointStep(p))) return COUNTER_CONFLICT;
       }
     }
   }
@@ -283,8 +289,8 @@ function capacity(q: ReferenceQuery, balancesKnown: boolean, prices: readonly (B
   const rates: Rate[] = [];
   for (const [i, l] of q.limits.entries()) {
     const b = prices[i];
-    if (!b || l.remainingPoints === null) return null;
-    const r = invert(b, l.remainingPoints);
+    if (!b || l.remainingPoints === null || l.stepPoints === null) return null;
+    const r = invert(b, l.remainingPoints, l.stepPoints);
     if (!r) return null;
     rates.push(r);
   }
@@ -557,7 +563,11 @@ function disagreesAtBoundary(left: Pair, right: Pair) {
     return false;
   const end = endpoint(a, left.unit).usedPercent;
   const start = endpoint(b, right.unit).usedPercent;
-  return end !== null && start !== null && Math.abs(end - start) > ENDPOINT_EPSILON;
+  return (
+    end !== null &&
+    start !== null &&
+    Math.abs(end - start) > tolerance(pointStep(left), pointStep(right))
+  );
 }
 
 // A monotone counter must stay monotone across separately attested windows.
@@ -578,7 +588,7 @@ function chronology(w: EvidenceWindow, other: EvidenceWindow) {
       const start = endpoint(p.before, p.unit).usedPercent;
       const end = endpoint(prior.after, prior.unit).usedPercent;
       if (start === null || end === null) continue;
-      if (start + ENDPOINT_EPSILON < end) return COUNTER_CONFLICT;
+      if (end - start > tolerance(pointStep(prior), pointStep(p))) return COUNTER_CONFLICT;
     }
   }
   return null;

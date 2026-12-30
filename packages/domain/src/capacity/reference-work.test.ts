@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { compareReferenceWork, type EvidenceWindow, type ReferenceQuery } from "./reference-work";
 
+const COUNTER_CONFLICT = "counter-conflict";
+const REMAINING_FRACTION = "remaining-fraction" as const;
 const UNATTESTED = "unattested";
 const NO_ACCEPTED_OUTCOME = "no-accepted-outcome";
 const STRADDLES_CUTOFF = "straddles-cutoff";
@@ -33,7 +35,16 @@ const query: ReferenceQuery = {
       { kind: IMPLEMENTATION, size: "l", count: 1 },
     ],
   },
-  limits: [{ ...shared, remainingPoints: 20, observedAt: START + 2 * hour, resetAt, expiresAt }],
+  limits: [
+    {
+      ...shared,
+      stepPoints: 0,
+      remainingPoints: 20,
+      observedAt: START + 2 * hour,
+      resetAt,
+      expiresAt,
+    },
+  ],
 };
 
 function sample(
@@ -135,7 +146,7 @@ test("replayed evidence and nested meters count one outcome, including retries",
     ...query,
     limits: [
       ...query.limits,
-      { ...short, remainingPoints: 2, observedAt: query.asOf, resetAt, expiresAt },
+      { ...short, stepPoints: 0, remainingPoints: 2, observedAt: query.asOf, resetAt, expiresAt },
     ],
   };
   const data = history().map((d) => ({
@@ -263,7 +274,7 @@ test("whole-account evidence on a remaining-fraction meter is never relabelled a
       ...w,
       readings: w.readings.map((p) => ({
         ...p,
-        unit: "remaining-fraction" as const,
+        unit: REMAINING_FRACTION,
         before: { ...p.before, value: 1 - Number(p.before.value) / 100 },
         after: { ...p.after, value: 1 - Number(p.after.value) / 100 },
       })),
@@ -408,7 +419,7 @@ test("an earlier, expired or contradictory balance leaves the native reading and
   expect(earlier.native[0]?.observedAt).toBe(query.cutoff);
   expect(earlier.balanceIssues).toEqual(["older-than-evidence"]);
   expect(withBalance({ expiresAt: query.asOf }).balanceIssues).toEqual(["expired"]);
-  expect(withBalance({ remainingPoints: 80 }).balanceIssues).toEqual(["counter-conflict"]);
+  expect(withBalance({ remainingPoints: 80 }).balanceIssues).toEqual([COUNTER_CONFLICT]);
   const fresh = withBalance({ expiresAt: query.asOf + 1 });
   expect(fresh.isolated.capacity?.value).toBeCloseTo(20 / 0.6);
   expect(fresh.validUntil).toBe(query.asOf + 1);
@@ -509,7 +520,13 @@ test("a reconciled failure outside the accepted mix stays in the whole account c
 
 test("a dated price and native reading survive missing stock expiry without assuming fresh stock", () => {
   const training = history().filter((w) => w.knownAt <= query.cutoff);
-  const balance = { ...shared, remainingPoints: 20, observedAt: START + 7 * 60_000, resetAt };
+  const balance = {
+    ...shared,
+    stepPoints: 0,
+    remainingPoints: 20,
+    observedAt: START + 7 * 60_000,
+    resetAt,
+  };
   const source = { ...query, limits: [balance] };
   const result = compareReferenceWork(source, training);
   expect(result.isolated.capacity).toBeNull();
@@ -963,7 +980,112 @@ test("a verified balance at an exact meter endpoint must agree in both direction
     const report = compare(observed);
     expect(report.native[0]?.remainingPoints).toBe(observed);
     expect(report.aggregate.limits[0]?.price?.value).toBeCloseTo(0.6);
-    expect(report.balanceIssues).toEqual(["counter-conflict"]);
+    expect(report.balanceIssues).toEqual([COUNTER_CONFLICT]);
     expect(report.aggregate.capacity).toBeNull();
+  }
+});
+
+function roundedClose() {
+  const exact = census(5);
+  return {
+    ...exact,
+    readings: exact.readings.map((r) => ({
+      ...r,
+      step: 0.1,
+      before: { ...r.before, value: 41.2 },
+      after: { ...r.after, value: 42.4 },
+    })),
+  };
+}
+
+test("compatible rounded openings retain support across both units and receipt orders", () => {
+  const close = roundedClose();
+  const training = [census(1), census(3), close];
+  const initial = compareReferenceWork(query, training).aggregate;
+  expect(initial.capacity?.value).toBeCloseTo(20 / 0.6);
+  const later = touching(close, 0);
+  for (const unit of [REMAINING_FRACTION, "used-percent"] as const) {
+    const fraction = unit === REMAINING_FRACTION;
+    for (const [used, step, agrees] of [
+      [42, 1, true],
+      [43, 1, false],
+      [41, 1, false],
+      [42.35, 0, true],
+      [42.45, 0, true],
+      [42.451, 0, false],
+      [42.349, 0, false],
+    ] as const) {
+      const next = {
+        ...later,
+        readings: later.readings.map((p) => ({
+          ...p,
+          unit,
+          step: fraction ? step / 100 : step,
+          before: { ...p.before, value: fraction ? (100 - used) / 100 : used },
+          after: { ...p.after, value: fraction ? (99 - used) / 100 : used + 1 },
+        })),
+      };
+      for (const rows of [
+        [next, ...training],
+        [...training, next],
+      ]) {
+        const current = compareReferenceWork(query, rows).aggregate;
+        const points = current.measurements.find((m) => m.startedAt === close.startedAt)?.charges[0]
+          ?.points;
+        expect(current.limits[0]?.price?.value).toBeCloseTo(0.6);
+        if (agrees) {
+          expect(points).toBeCloseTo(1.2);
+          expect(current.capacity).toEqual(initial.capacity);
+        } else {
+          expect(points).toBeNull();
+          expect(current.capacity).toBeNull();
+        }
+      }
+    }
+  }
+});
+
+test("the balance and opening can agree within their declared resolutions", () => {
+  const close = roundedClose();
+  const instant = close.readings[0]?.after.observedAt;
+  if (!instant) throw new Error("Missing closing instant");
+  const at = (remainingPoints: number, stepPoints: number, observedAt = instant) =>
+    compareReferenceWork(
+      {
+        ...query,
+        limits: query.limits.map((l) => ({ ...l, remainingPoints, observedAt, stepPoints })),
+      },
+      [census(1), census(3), close]
+    );
+  expect(at(58, 1).balanceIssues).toEqual([null]);
+  expect(at(57.55, 0).balanceIssues).toEqual([null]);
+  expect(at(57.65, 0).balanceIssues).toEqual([null]);
+  expect(at(57.651, 0).balanceIssues).toEqual([COUNTER_CONFLICT]);
+  expect(at(57, 1).balanceIssues).toEqual([COUNTER_CONFLICT]);
+  expect(at(58, 0.1).aggregate.capacity).toBeNull();
+  expect(at(58, 1, instant + 1).balanceIssues).toEqual([null]);
+  expect(at(59, 1, instant + 1).aggregate.capacity).toBeNull();
+});
+
+test("balance resolution widens usable capacity and missing precision cannot authorize it", () => {
+  const rows = [census(1), census(3), census(5)];
+  const withStep = (stepPoints: number | null) =>
+    compareReferenceWork(
+      {
+        ...query,
+        limits: query.limits.map((l) => ({ ...l, stepPoints })),
+      },
+      rows
+    );
+  const capacity = withStep(1).aggregate.capacity;
+  expect(capacity?.value).toBeCloseTo(20 / 0.6);
+  expect(capacity?.lower).toBeCloseTo(19.5 / 0.6);
+  expect(capacity?.upper).toBeCloseTo(20.5 / 0.6);
+  for (const step of [null, Number.NaN, -1, 101]) {
+    const result = withStep(step);
+    expect(result.aggregate.capacity).toBeNull();
+    expect(result.aggregate.limits[0]?.price?.value).toBeCloseTo(0.6);
+    expect(result.native[0]?.remainingPoints).toBe(20);
+    expect(result.balanceIssues[0]).not.toBeNull();
   }
 });
