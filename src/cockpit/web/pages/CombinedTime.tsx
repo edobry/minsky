@@ -96,6 +96,15 @@ function StepChart({
   );
 }
 
+function intervalLabel(from: number, to: number, now: number) {
+  const start = label(from, now);
+  const end = label(to, now);
+  // Even a millisecond can straddle two different minute labels.
+  return to - from < 60_000 || start === end
+    ? `${start} · ${timeLeft(to - from)}`
+    : `${start} – ${end}`;
+}
+
 function ResetComparison({
   intervals,
   items,
@@ -114,6 +123,7 @@ function ResetComparison({
   if (!codex || !forecast) return null;
   const { before, after, deadline, basis } = forecast;
   const others = intervals.filter((i) => i.item !== codex);
+  const byDeadline = codex.entry.announcement?.bound === "by";
   const gap = deadline - (before?.endAt ?? now);
   const updated = [...others, { item: codex, from: gap ? deadline : now, to: after.endAt }];
   if (gap && before) updated.push({ item: codex, from: now, to: before.endAt });
@@ -123,7 +133,7 @@ function ResetComparison({
   const same = others.filter((i) => i.to === first.to && i.to < (codex.lane.until ?? now));
   const length = timeLeft(first.to - now);
   const title = gap
-    ? timeLeft(gap) + " gap on Codex"
+    ? `${byDeadline ? "Possible " : ""}${timeLeft(gap)} gap on Codex`
     : length + (first.items.length > 1 ? " together" : " on Codex");
   const rate = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
   const reason =
@@ -156,7 +166,7 @@ function ResetComparison({
       )}
       <span className="text-muted-foreground">
         Assumes one full week replaces the current week at {label(deadline, now)}. Same pace, no
-        other refill.
+        other refill.{byDeadline && " Codex could reset earlier."}
       </span>
       <details className="mt-1 text-muted-foreground">
         <summary className="cursor-pointer py-1 hover:text-foreground">
@@ -170,7 +180,7 @@ function ResetComparison({
         </p>
         {steps.map(({ from, to, items: active }) => (
           <p key={from}>
-            {label(from, now)} – {label(to, now)} ·{" "}
+            {intervalLabel(from, to, now)} ·{" "}
             {active.length ? names(active) : "No measured coverage"}
           </p>
         ))}

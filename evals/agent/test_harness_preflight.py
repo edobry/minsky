@@ -551,6 +551,16 @@ exit 0
         (self.tmp/'typecheck-runs.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
         self.assertEqual(self.recovered((), ())[2]['status'], 'failed')
 
+    def test_a_log_replaced_between_two_readings_does_not_count(self):
+        """The hooks move a full log aside. Then the lines after the old length are not what this hook run added."""
+        sid, root = 'session', self.d
+        edit, stop = (json.dumps(dict(r, sessionId=sid, root=str(root.resolve()))) for r in (self.EDIT_PASS, self.STOP_REUSE))
+        self.assertIsNone(hp.saved_pass_missing(['a'], ['a', edit], ['a', edit, stop], sid, root))
+        for label, readings in dict(edit_record_gone=(['a'], ['a', edit], ['a', 'b', stop]), other_stop=(['a'], ['a', edit], [stop, edit, stop]),
+                                    before_the_edit=(['a'], ['b', edit], ['b', edit, stop]), shorter=(['a'], ['a', edit], [stop])).items():
+            with self.subTest(label):
+                self.assertIn('replaced', hp.saved_pass_missing(*readings, sid, root) or 'credited')
+
     def test_a_saved_pass_does_not_excuse_an_edit_check_that_did_not_rerun(self):
         self.assertEqual(self.recovered(edit_compiles=False)[2]['status'], 'failed')
 
