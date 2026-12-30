@@ -97,21 +97,24 @@ def check_plan(cfg, trials, expected):
     return problems
 
 
-def trial_memory(tasks, dev):
-    """MiB one trial of any of TASKS needs at its peak (mt#5445): its development container's limit or
-    Harbor's grading container's limit, whichever is larger, since the client stops the first before grading."""
+def trial_memory(tasks, dev, arms=ARMS):
+    """MiB one trial of any of TASKS needs at its peak (mt#5445): what runs while the client works, a Minsky arm's
+    database included, or Harbor's grading container's limit, whichever is larger; the client's containers are gone
+    before grading."""
     from agent import capacity, profile as profiles
-    return max(capacity.trial_demand(profiles.task_dev_memory_mb(t) if dev else 0, profiles.task_memory_mb(t))
+    from agent.project import DATABASE_MB
+    database = DATABASE_MB if 'minsky' in arms else 0
+    return max(capacity.trial_demand(profiles.task_dev_memory_mb(t) if dev else 0, profiles.task_memory_mb(t), database)
                for t in tasks)
 
 
-def memory_plan(name, tasks, dev, requested, memory, providers=()):
+def memory_plan(name, tasks, dev, requested, memory, providers=(), arms=ARMS):
     """(effective concurrency, report, blocker or None) for one job against Docker's memory as observed now.
 
     MEMORY returns a capacity.View (Docker and live reservations) or a bare Snapshot."""
     from agent import capacity
     try:
-        demand = trial_memory(tasks, dev)
+        demand = trial_memory(tasks, dev, arms)
         effective, report = capacity.plan(requested, CAP, demand, memory(), providers=providers)
     except Exception as e:  # Docker down, unreadable task.toml, unknown repository: refuse, never guess
         return 0, {'effective': 0, 'error': str(e)[:300]}, f'{name}: Docker memory could not be assessed: {str(e)[:300]}'
@@ -371,7 +374,7 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     view = lambda: capacity.observe_view(ledger_(), observe=lambda **k: memory())
     for i, (overlays, group) in enumerate(groups):
         name = job if len(groups) == 1 else f'{job}-{i+1}'
-        effective, mem, refused = memory_plan(name, group, dev, a.concurrency, view, providers=(a.provider,))
+        effective, mem, refused = memory_plan(name, group, dev, a.concurrency, view, providers=(a.provider,), arms=arms)
         if refused and a.execute and a.wait_s > 0 and 'error' not in mem and \
                 mem['docker_total_mib'] - capacity.HEADROOM_MB >= mem['trial_demand_mib']:
             # Only other launchers' reservations or containers are in the way, and a trial fits this Docker VM:
@@ -445,7 +448,7 @@ def run_jobs(jobs, tasks, a, evidence, dev, memory, launch, jobs_dir, frozen, su
         planned = j['n_concurrent_trials']
         def size(view, group=group, planned=planned):
             # Docker memory and other launchers change while an earlier job runs: only ever lower this job.
-            demand = trial_memory(group, dev)
+            demand = trial_memory(group, dev, a.arms)
             n, report = capacity.plan(planned, CAP, demand, view, providers=(a.provider,))
             return (n * demand if n else None), {a.provider: n}, report
         try:

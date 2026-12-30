@@ -148,6 +148,20 @@ export function neverEntered(source: string): {
   return { recordings, functions };
 }
 
+/** The start of a path into the temporary or home folder of the machine a text was made on. */
+const MACHINE_PATH =
+  /(?<=^|["'\s=:(,[]|\\[nt])(?:(?:\/private)?\/var\/folders\/|\/Users\/|\/home\/)[^/"'\\\s]+/;
+
+/** A path in the text that names one machine, or null. Such an answer is true there only. */
+export function machinePath(text: string): string | null {
+  return MACHINE_PATH.exec(text)?.[0] ?? null;
+}
+
+/** The first path in a recording that names one machine, or null. */
+export function machinePathIn(name: string): string | null {
+  return machinePath(readFileSync(pathOf(name), "utf8"));
+}
+
 export function writeGolden(name: string, golden: Golden): void {
   const path = pathOf(name);
   mkdirSync(dirname(path), { recursive: true });
@@ -160,7 +174,12 @@ export function writeGolden(name: string, golden: Golden): void {
     };
   });
   const lines = [asciiJson(golden.header), ...cases.map((entry) => asciiJson(entry))];
-  writeFileSync(path, `${lines.join("\n")}\n`);
+  const text = `${lines.join("\n")}\n`;
+  const named = machinePath(text);
+  if (named !== null) {
+    throw new Error(`${name} would hold a path of this machine (${named}) and is not recorded`);
+  }
+  writeFileSync(path, text);
 }
 
 /** SHA-256 of a file under `evals/` as it is now, or null when it no longer exists. */

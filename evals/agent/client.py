@@ -1,7 +1,7 @@
 """Use the signed-in clients locally. The Docker verifier never receives a credential."""
 from pathlib import Path
-try:from project import project, database_failure
-except ImportError:from agent.project import project, database_failure  # imported as a package by tests
+try:from project import project, database_failure, DATABASE_MB
+except ImportError:from agent.project import project, database_failure, DATABASE_MB  # imported as a package by tests
 from contextlib import nullcontext, contextmanager
 import json, subprocess as sp, os,re,sys,time,shutil,signal,shlex,collections,tomllib
 F=Path(__file__).resolve().parent
@@ -544,7 +544,12 @@ def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=developmen
   row,error,bridge,database={},None,None,None
   try:
    if dev_task:bridge=develop(stack,d,base,dev_task,trial)
-   if full:database=stack.enter_context(start_database(d,LEVEL,env))
+   if full:
+    serving={}
+    if trial:  # only a development trial has a name; the database is admitted and charged beside its container
+     from agent.capacity import companion
+     serving=dict(companion(DATABASE_MB,trial),until=getattr(bridge,'expires',None))
+    database=stack.enter_context(start_database(d,LEVEL,env,**serving))
    row=session(d,full,env,base,prompt)
    if bridge is not None:
     final_rc,_=bridge.invoke(['typecheck'],'postflight')
