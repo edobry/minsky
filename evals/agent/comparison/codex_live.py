@@ -31,6 +31,7 @@ SWITCHED_OFF = ('apps', 'browser_use', 'browser_use_external', 'browser_use_full
                 'daemon_updates', 'external_agent_memory_import', 'goals', 'image_generation', 'in_app_browser', 'in_app_updates',
                 'mcp_lazy_stdio_startup', 'multi_agent', 'plugins', 'remote_plugin', 'skill_mcp_dependency_install', 'sleep_tool',
                 'tool_suggest', 'worktrees')
+TEMPORARY = ('/private/tmp', '/private/var/folders', '/private/var/tmp')
 RECORDED = ('SessionStart', 'PreToolUse', 'PostToolUse', 'Stop')
 # A sign-in is renewed by the client that uses it. A trial must not be the one that renews it: the link in its
 # home could end up as a file of its own, and the person's client with an old sign-in.
@@ -71,7 +72,8 @@ def ripgrep():
 def settings_of(d, root, model, effort, server, approved, read_only):
     """The session's `config.toml`. SERVER is the command of its server, APPROVED the server's tools that run
     without asking, READ_ONLY whether the checkout may be read but not written."""
-    files = {':root': 'deny', ':minimal': 'read', **{p: 'read' for p in ripgrep()}, str(d): 'read' if read_only else 'write',
+    # `:minimal` opens the folder for temporary files too, where the trials and other programs keep theirs.
+    files = {':root': 'deny', ':minimal': 'read', **dict.fromkeys(TEMPORARY, 'deny'), **{p: 'read' for p in ripgrep()}, str(d): 'read' if read_only else 'write',
              str(root / WORKSPACES): 'write', str(root / TMP): 'write'}
     return dict(
         model=model, model_reasoning_effort=effort, forced_login_method='chatgpt', approval_policy='never', web_search='disabled',
