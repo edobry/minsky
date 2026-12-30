@@ -70,6 +70,9 @@ export const workEvidenceSchema = z.strictObject({
       )
       .max(15),
   }),
+  // Protected host classification of the existing general stop. Never infer this
+  // from an otherwise empty list of restrictions or from a matching revision.
+  generalPause: z.strictObject({ revision: z.int().positive(), recordedAt: instant }).optional(),
   issuer: z.strictObject({
     serviceId: label,
     tenure: label,

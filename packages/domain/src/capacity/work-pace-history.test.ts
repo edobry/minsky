@@ -253,3 +253,29 @@ test("a changed short limit inside the writer transaction cannot issue a directi
   expect(concurrent.confirm(preview.confirmation).state).toBe("unavailable");
   expect(read().current()).toBeNull();
 });
+
+test("superseding a recorded pause does not erase independent weekly restrictions", () => {
+  for (const restriction of [
+    { priority: ["eligible"] },
+    { reservePoints: 5 },
+    { stopLinePercent: 95 },
+  ]) {
+    using db = new Database(":memory:");
+    const { proof, read, move } = fixture(db);
+    const previous = proof.instruction;
+    proof.instruction = { ...previous, ...restriction };
+    const pause = read().preview();
+    if (!pause) throw new Error("missing pause");
+    expect(read().confirm(pause.confirmation).state).toBe("recorded");
+    move(1);
+    proof.instruction = {
+      ...previous,
+      effectiveAt: at + 1,
+      sourceRef: "next",
+      target: { kind: "work-deadline", at: until },
+    };
+    expect(read().preview()).toBeNull();
+    proof.instruction = { ...proof.instruction, ...restriction };
+    expect(read().preview()?.priorRevision).toBe(1);
+  }
+});

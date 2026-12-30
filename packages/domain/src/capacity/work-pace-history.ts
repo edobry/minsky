@@ -66,6 +66,18 @@ function predecessor(db: Database, prior: Entry | null, evidence: WorkEvidence, 
     prior !== null &&
     prior.evidence.instruction.owner === subject &&
     prior.evidence.instruction.resetAt === instruction.resetAt;
+  if (sameWeek) {
+    // The operator can end the general pause without also cancelling a reservation.
+    // Keep any more specific limits until their own authority changes.
+    const old = prior.evidence.instruction;
+    if (
+      old.target.kind === "pause" &&
+      (instruction.reservePoints < old.reservePoints ||
+        instruction.stopLinePercent > old.stopLinePercent ||
+        (old.priority.length > 0 && !isDeepStrictEqual(instruction.priority, old.priority)))
+    )
+      return null;
+  }
   let replacedPause = sameWeek ? prior.replacedPause : null;
   if (existing) {
     if (existing.recordedAt >= instruction.effectiveAt) return null;
@@ -74,7 +86,19 @@ function predecessor(db: Database, prior: Entry | null, evidence: WorkEvidence, 
     // The old period's own direction still provides the ordering floor, never its authority.
     if (!isDeepStrictEqual(existing, previous?.direction)) {
       // Never silently erase an unrelated pace, reserve or model-specific direction.
-      if (existing.mode !== "pause") return null;
+      const general = evidence.generalPause;
+      if (
+        existing.mode !== "pause" ||
+        !general ||
+        general.revision !== existing.revision ||
+        general.recordedAt !== existing.recordedAt ||
+        existing.priority.length !== 0 ||
+        existing.reservePoints !== 0 ||
+        existing.stopLinePercent !== 100 ||
+        existing.workingHorizon !== undefined ||
+        existing.estimate !== null
+      )
+        return null;
       replacedPause = pauseReference(existing);
     }
   }

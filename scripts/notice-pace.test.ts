@@ -264,6 +264,7 @@ async function workCase(stateDir: string, reset: number) {
   const state: {
     clock: number;
     short?: number;
+    shortEnd?: number;
     notice: WorkEvidence["announcement"];
     work: boolean;
     expiresAt?: number;
@@ -348,7 +349,13 @@ async function workCase(stateDir: string, reset: number) {
                   { durationMinutes: WEEK_MINUTES, usedPercent: used, resetAt: newEnd },
                   ...(short === undefined
                     ? []
-                    : [{ durationMinutes: 300, usedPercent: short, resetAt: clock + 2 * hour }]),
+                    : [
+                        {
+                          durationMinutes: 300,
+                          usedPercent: short,
+                          resetAt: state.shortEnd ?? clock + 2 * hour,
+                        },
+                      ]),
                 ],
               },
             ],
@@ -522,6 +529,8 @@ test("a verified newer instruction supersedes the exact checkpointed general pau
     proof.instruction.effectiveAt = pause.recordedAt;
     expect(await previewWorkPace(source)).toBeNull();
     proof.instruction.effectiveAt = at;
+    expect(await previewWorkPace(source)).toBeNull();
+    proof.generalPause = { revision: 7, recordedAt: pause.recordedAt };
     const preview = await previewWorkPace(source);
     expect(preview?.priorRevision).toBe(7);
     if (!preview) throw new Error("missing replacement preview");
@@ -529,6 +538,8 @@ test("a verified newer instruction supersedes the exact checkpointed general pau
     await tick();
     expect((await confirmWorkPace(source, preview.confirmation)).state).toBe("unavailable");
     state.work = true;
+    expect(await previewWorkPace(source)).toBeNull();
+    proof.generalPause = { revision: 8, recordedAt: at - 10 };
     await issue(9);
     expect((await tick(20, reset, ["maintenance"]))?.windows[0]?.mode).toBe("held");
     expect((await tick())?.windows[0]).toMatchObject({ mode: "paced", pointsPerHour: 2 });
@@ -693,4 +704,83 @@ test("a fresh decision can replace last week's inactive guide without reviving i
     expect(current?.instruction?.revision).toBe(2);
     expect(current?.windows[0]?.pointsPerHour).toBe(4);
   });
+});
+
+test("the same unrenewed short allowance cannot recover from 100 to 99", async () => {
+  await withWorkCase(async ({ proof, state, end, issue, tick }) => {
+    positive(proof, end);
+    const resetAt = at + 2 * hour;
+    state.shortEnd = resetAt;
+    state.short = 100;
+    proof.reading.shortWindows = [{ durationMinutes: 300, usedPercent: 100, resetAt }];
+    await issue(1);
+    const first = await tick();
+    const weekly = (report: Awaited<ReturnType<typeof tick>>) =>
+      report?.windows.find((w) => w.durationMinutes === WEEK_MINUTES);
+    expect(weekly(first)?.pointsPerHour).toBe(0);
+    state.clock += 100;
+    state.short = 99;
+    proof.reading = {
+      ...proof.reading,
+      observedAt: state.clock,
+      receivedAt: state.clock,
+      shortWindows: [{ durationMinutes: 300, usedPercent: 99, resetAt }],
+    };
+    const lower = await tick();
+    expect(lower?.windows.find((w) => w.durationMinutes === 300)?.coverage).toBe("unverified");
+    expect(weekly(lower)).toMatchObject({ mode: "held", pointsPerHour: 0, band: null });
+    expect(weekly(await tick())?.pointsPerHour).toBe(0);
+    state.short = undefined;
+    state.clock++;
+    proof.reading = {
+      ...proof.reading,
+      observedAt: state.clock,
+      receivedAt: state.clock,
+      shortWindows: [],
+    };
+    expect(weekly(await tick())?.pointsPerHour).toBe(0);
+    state.clock = resetAt + 1;
+    state.shortEnd = state.clock + 2 * hour;
+    state.short = 2;
+    proof.reading = {
+      ...proof.reading,
+      observedAt: state.clock,
+      receivedAt: state.clock,
+      expiresAt: state.clock + 60_000,
+      shortWindows: [{ durationMinutes: 300, usedPercent: 2, resetAt: state.shortEnd }],
+    };
+    expect(weekly(await tick())?.mode).toBe("paced");
+  });
+});
+
+test("a general-pause assertion cannot lift an independent weekly control", async () => {
+  for (const extra of [{ priority: ["reserved"] }, { reservePoints: 5 }, { stopLinePercent: 95 }]) {
+    await withWorkCase(async ({ proof, state, source, tick, end }) => {
+      const pause: PaceDirection = {
+        program: "codex",
+        subject: binding,
+        allowance: { limitId: "codex", scope: "none", durationMinutes: WEEK_MINUTES },
+        mode: "pause",
+        revision: 7,
+        recordedAt: at - 30,
+        validUntil: end,
+        tolerancePoints: 2,
+        priority: [],
+        guideMs: hour,
+        stopLinePercent: 100,
+        reservePoints: 0,
+        estimate: null,
+        ...extra,
+      };
+
+      state.work = false;
+      state.directions = [pause];
+      expect((await tick())?.windows[0]?.mode).toBe("paused");
+      positive(proof, end);
+      proof.generalPause = { revision: pause.revision, recordedAt: pause.recordedAt };
+      expect(await previewWorkPace(source)).toBeNull();
+      state.work = true;
+      expect((await tick())?.windows[0]?.pointsPerHour).toBe(0);
+    });
+  }
 });

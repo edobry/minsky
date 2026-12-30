@@ -80,9 +80,15 @@ expiry at `checkedAt`. A balance can remain visible while the working rate is ze
 
 When the protected host supplies a decision, its preview binds the current week,
 each shorter limit, the issuer's appointment and the prior revision. Confirmation
-rechecks them before saving. A newer positive instruction can replace the exact
-general pause recorded by the minute check. Independent holds still apply. For
-a target later than weekly renewal, `instruction.targetAt` keeps the requested
+rechecks them before saving. To replace a pause from the minute check, the host
+must identify that exact revision and time as a general pause. A matching record
+alone is insufficient. Separate priorities, reserves and stop lines still apply.
+
+If a shorter allowance runs out, a lower counter before renewal cannot restore
+a positive weekly rate. The check needs evidence of a new period. A missing
+reading cannot release the hold.
+
+For a target later than weekly renewal, `instruction.targetAt` keeps the requested
 time while the current guide ends at renewal. No points carry into the next week.
 
 A new decision waits for the next matching comparison. During that gap the private

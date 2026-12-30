@@ -30,6 +30,8 @@ import {
   readPaceCheckpoint,
 } from "@minsky/domain/capacity/service-pace-journal";
 import { readStoredAccounts } from "@minsky/domain/capacity/service-pace-inputs";
+import { evaluatePace } from "@minsky/domain/capacity/service-pace";
+import { checksForCodex } from "@minsky/domain/capacity/service-pace-sources";
 import { readServicePace } from "@minsky/domain/capacity/service-pace-reader";
 import { checkStoredPace, type PaceTick } from "@minsky/domain/capacity/service-pace-tick";
 import { localAccount } from "../src/commands/ops/codex-identity";
@@ -254,8 +256,26 @@ async function verifiedControls(
     ) {
       return hold("controls-unverified", current);
     }
-    const stopped = short.some((w) => w.usedPercent >= 100);
     const expiresAt = Math.min(current.expiresAt, evidenceUntil);
+    // Use the journal's reconciliation rules. A lower raw counter cannot undo an
+    // exhausted short period, even if the latest protected read agrees with it.
+    const prior = readPaceCheckpoint(db)?.comparison.readings;
+    const checks = checksForCodex({ ...codex, now: job.now, controlsExpireAt: expiresAt });
+    const { windows } = evaluatePace({ now: job.now, checks, prior });
+    const stopped =
+      windows.some(
+        (w) =>
+          w.allowance.durationMinutes !== WEEK_MINUTES &&
+          (w.coverage !== "current" || w.usedPercent === null || w.usedPercent >= 100)
+      ) ||
+      prior?.entries.some(
+        ({ row, baseline }) =>
+          row.program === "codex" &&
+          row.subject === owner &&
+          row.allowance.durationMinutes !== WEEK_MINUTES &&
+          baseline?.usedPercent === 100 &&
+          !short.some((w) => w.durationMinutes === row.allowance.durationMinutes)
+      );
     return {
       expiresAt,
       duties: current.duties,
