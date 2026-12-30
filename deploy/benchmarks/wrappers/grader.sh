@@ -44,7 +44,7 @@ else
   finish failed "no reward" "tests/test.sh exited $CHILD_EXIT"
 fi
 text_field rewardFile "$reward_file"
-text_field rewardText "$(cat "$LOGS/$reward_file")" 300
+text_field rewardText "$(cat "$LOGS/$reward_file")" 600
 if [ -f "$LOGS/reason.txt" ]; then
   text_field verifierReason "$(cat "$LOGS/reason.txt")" 100
 fi
