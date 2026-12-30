@@ -83,7 +83,8 @@ no turn of the model. After that, and for a session that is woken:
    takes the name from the message.
 5. The connection counts when the device answers a ping from the Mac. The Mac waits at most
    10 minutes: a new machine first runs its start hook and then joins.
-6. After a failure the key is deleted and the step is named. A device that answers by then
+6. The Mac then deletes the key, whether or not it was used: another join may have brought
+   the machine online. After a failure the step is named, and a device that answers by then
    counts as connected. The Mac sends no message twice and makes no second key.
 
 No step uses GitHub.
@@ -134,8 +135,10 @@ folder.
 
 Every join on a machine takes one lock: that of the start hook, of this way and of the key
 in a message, so no two of them join at once. The last two wait for the lock, the one for a
-message at most 10 seconds. The start hook does not: it says that a join is under way, asks
-for nothing and changes no file.
+message at most 110 seconds, because the message comes only once. After a wait of more than
+10 seconds it downloads nothing: on a machine without Tailscale it then fails at that step.
+The start hook does not wait: it says that a join is under way, asks for nothing and changes
+no file.
 
 A session that Minsky starts or wakes asks this way too. Both ways give the machine the
 same name.

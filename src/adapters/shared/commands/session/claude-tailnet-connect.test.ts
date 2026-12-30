@@ -65,6 +65,8 @@ interface Options {
   create?: () => Promise<typeof KEY>;
   removeKey?: () => Promise<void>;
   noTailscale?: boolean;
+  /** Every status and ping takes all the time it is given. */
+  slow?: boolean;
 }
 
 /** A Mac, Tailscale and a cloud machine with its hook, all in memory. */
@@ -74,6 +76,8 @@ function world(options: Options = {}) {
   const alive = new Set(options.alive ?? []);
   const claudeCommands: ClaudeCommand[] = [];
   const tailscaleCommands: string[][] = [];
+  /** When each status and ping before the key's deletion would end at the latest. */
+  const latestEnds: number[] = [];
   const deletedKeys: string[] = [];
   const progress: string[] = [];
   const received: { key: string; suffix: string }[] = [];
@@ -119,8 +123,10 @@ function world(options: Options = {}) {
         deletedKeys.push(id);
       },
     },
-    tailscale: async (args) => {
+    tailscale: async (args, timeoutMs) => {
       tailscaleCommands.push(args);
+      if (deletedKeys.length === 0) latestEnds.push(clock + timeoutMs);
+      if (options.slow) clock += timeoutMs;
       if (options.noTailscale) return { exitCode: 127, stdout: "" };
       if (args[0] === "status") {
         const Peer = Object.fromEntries(devices.map((peer, index) => [`key${index}`, peer]));
@@ -146,6 +152,7 @@ function world(options: Options = {}) {
     deletedKeys,
     progress,
     received,
+    latestEnds,
     created: () => created,
     elapsed: () => clock,
     connect: () => connectClaudeWorkspace(REQUEST, deps),
@@ -166,7 +173,8 @@ describe("connectClaudeWorkspace", () => {
     expect(w.received).toEqual([{ key: SECRET, suffix: SUFFIX }]);
     expect(w.created()).toBe(1);
     expect(w.claudeCommands).toHaveLength(1);
-    expect(w.deletedKeys).toEqual([]);
+    // Another join of the machine may have brought it online, so the key may be unused.
+    expect(w.deletedKeys).toEqual([KEY.id]);
     expect(w.tailscaleCommands).toContainEqual([
       "ping",
       "--until-direct=false",
@@ -339,6 +347,26 @@ describe("connectClaudeWorkspace", () => {
         expect(notes).not.toContain(SECRET_PART);
       }
     });
+  });
+
+  test("a key that cannot be deleted after a success is reported, and it stays a success", async () => {
+    const w = world({
+      removeKey: async () => {
+        throw new WorkerKeyError("delete", `Key ${KEY.id} expires ${KEY.expiresAt}`);
+      },
+    });
+    const result = await w.connect();
+    expect(result).toMatchObject({ status: "connected", alreadyConnected: false });
+    expect(result.notes).toEqual([`Key ${KEY.id} expires ${KEY.expiresAt}`]);
+  });
+
+  test("no status or ping in the wait may run past its end", async () => {
+    const stale = [1, 2, 3, 4].map((n) => device(`100.64.0.${n}`));
+    const w = world({ devices: stale, silent: true, slow: true });
+    expect(await w.connect()).toMatchObject({ status: "failed", failedStep: "join" });
+    // The look before the key was made comes before the wait, and takes its own time.
+    const beforeTheWait = 10_000 + stale.length * 20_000;
+    expect(Math.max(...w.latestEnds)).toBeLessThanOrEqual(beforeTheWait + JOIN_WAIT_MS);
   });
 
   test("the key lives longer than the wait for the join", () => {

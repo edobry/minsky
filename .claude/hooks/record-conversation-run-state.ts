@@ -257,16 +257,17 @@ export function boundPayload(
 }
 
 /**
- * First lines of the messages Minsky sends a cloud machine, one of which carries a
- * Tailnet key. A copy: this file may import nothing from the domain package, where
- * `session/cloud/join-message.ts` defines them. The test keeps the two the same.
+ * A message Minsky sends a cloud machine, one of which carries a Tailnet key: in a
+ * cloud session, a prompt that begins with one of these. A copy of
+ * `isCloudMessageText` of `session/cloud/join-message.ts`, because this file may
+ * import nothing from the domain package. The test goes through that module's writers.
  */
-const CLOUD_MESSAGE_MARKERS = ["minsky-cloud-start v1", "minsky-cloud-join v1"];
+const CLOUD_MESSAGE_PREFIXES = ["minsky-cloud-start", "minsky-cloud-join"];
 
-function isCloudMessage(input: ClaudeHookInput): boolean {
+function isCloudMessage(input: ClaudeHookInput, env: Record<string, string | undefined>): boolean {
   const { prompt } = input as { prompt?: unknown };
-  if (typeof prompt !== "string") return false;
-  return CLOUD_MESSAGE_MARKERS.includes((prompt.split("\n", 1)[0] ?? "").trimEnd());
+  if (env["CLAUDE_CODE_REMOTE"] !== "true" || typeof prompt !== "string") return false;
+  return CLOUD_MESSAGE_PREFIXES.some((prefix) => prompt.startsWith(prefix));
 }
 
 /**
@@ -285,11 +286,12 @@ function isCloudMessage(input: ClaudeHookInput): boolean {
  */
 export function buildIngestBody(
   input: ClaudeHookInput,
-  observedAt: Date
+  observedAt: Date,
+  env: Record<string, string | undefined> = process.env
 ): Record<string, unknown> | null {
   if (!input?.session_id || !input?.hook_event_name) return null;
   // Another hook blocks such a message, so no turn starts and none of it may leave.
-  if (isCloudMessage(input)) return null;
+  if (isCloudMessage(input, env)) return null;
 
   const envelope = {
     conversationId: input.session_id,

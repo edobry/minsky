@@ -20,11 +20,14 @@ import type {
 } from "../../scripts/cloud-workspace/claude-tailnet";
 
 /**
- * How long a join waits for another one that holds the lock. With the longest join from
- * a cold start it stays inside the time limit of the dispatcher's settings entry; the
- * test of this module adds them up.
+ * How long a join waits for another one that holds the lock. That one can be the start
+ * hook's, and the message with the key comes only once, so the wait is long. A join
+ * after the longest wait has no time left for a download, so one is begun only after a
+ * short wait. Both courses stay inside the time limit of the dispatcher's settings
+ * entry; the test of this module adds them up.
  */
-export const LOCK_WAIT_MS = 10_000;
+export const LOCK_WAIT_MS = 110_000;
+export const DOWNLOAD_WAIT_LIMIT_MS = 10_000;
 
 export interface PromptBlock {
   decision: "block";
@@ -91,6 +94,7 @@ async function join(
   const result = await tailnet.join(machine, {
     waitForLock: true,
     lockWaitMs: LOCK_WAIT_MS,
+    installAfterWaitMs: DOWNLOAD_WAIT_LIMIT_MS,
     // No room for it in the time limit, and the Mac sees the device by itself.
     checkMinsky: false,
   });

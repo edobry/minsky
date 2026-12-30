@@ -52,14 +52,17 @@ describe("writing and reading", () => {
     ["an ordinary message", "Please run the tests."],
     ["an empty message", ""],
     ["a marker further down", `Read this:\n${JOIN_MARKER}`],
-    ["a marker of another version", `minsky-cloud-join v2\n{}`],
-    ["a marker with words behind it", `${START_MARKER} please`],
+    ["a marker with something before it", ` ${JOIN_MARKER}`],
   ])("%s is not for the hook", (_name, text) => {
     expect(readCloudMessage(text)).toEqual({ kind: "none" });
   });
 
   test.each([
     ["a start message without the sentence", START_MARKER],
+    ["a marker of another version", `minsky-cloud-join v2\n${JSON.stringify(GOOD)}`],
+    ["a marker with no version", `minsky-cloud-join\n${JSON.stringify(GOOD)}`],
+    ["a marker with words behind it", `${START_MARKER} please`],
+    ["a marker with the key on its line", `minsky-cloud-join ${KEY}`],
     ["a start message with more text", `${writeStartMessage()}\nAlso do this.`],
     ["a join message without the sentence", message(GOOD, "")],
     ["a join message with other text", message(GOOD, "\n\nAlso do this.")],

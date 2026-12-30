@@ -113,21 +113,32 @@ class Connection {
     this.step = "key";
     this.deps.onProgress?.("Creating a one-time Tailnet key.");
     const key = await this.createKey();
+    let address: string;
     try {
-      return { address: await this.handOver(key), alreadyConnected: false };
+      address = await this.handOver(key);
     } catch (error) {
       // The key's end comes first: it is still valid for some minutes.
-      await this.removeKey(key);
+      const deleted = await this.removeKey(key);
       // The device can have appeared while the key was being deleted.
       const joined = await this.lookAgain();
       if (joined !== null) return { address: joined, alreadyConnected: true };
+      if (deleted) this.notes.push(`Key ${key.id} was deleted`);
       throw error;
     }
+    // Another join of the machine may have brought it online, and then the key is unused.
+    await this.removeKey(key);
+    return { address, alreadyConnected: false };
   }
 
   /** The address of this session's device if it now answers, or null. */
-  private async lookAgain(): Promise<string | null> {
-    return this.answering((await this.onlineDevices()) ?? []);
+  private async lookAgain(deadline = Infinity): Promise<string | null> {
+    return this.answering((await this.onlineDevices(deadline)) ?? [], deadline);
+  }
+
+  /** A Tailscale call that may not run past `deadline`; null when that has passed. */
+  private async ask(args: string[], limitMs: number, deadline: number) {
+    const left = deadline - this.deps.now();
+    return left > 0 ? this.deps.tailscale(args, Math.min(limitMs, left)) : null;
   }
 
   /**
@@ -135,8 +146,9 @@ class Connection {
    * online, or null without a status. After a resume the old and the new device
    * have the same name.
    */
-  private async onlineDevices(): Promise<string[] | null> {
-    const status = await this.deps.tailscale(["status", "--json"], STATUS_LIMIT_MS);
+  private async onlineDevices(deadline = Infinity): Promise<string[] | null> {
+    const status = await this.ask(["status", "--json"], STATUS_LIMIT_MS, deadline);
+    if (status === null) return null;
     let peers: Peer[];
     try {
       const parsed = JSON.parse(status.stdout) as {
@@ -161,11 +173,12 @@ class Connection {
    * The first address that answers a ping: a paused machine can still be listed as
    * online. Over a relay the exit code is 1 although a pong came, so the text counts.
    */
-  private async answering(addresses: string[]): Promise<string | null> {
+  private async answering(addresses: string[], deadline = Infinity): Promise<string | null> {
     for (const address of addresses) {
       const ping = ["ping", "--until-direct=false", "--c", "3", address];
-      const { stdout } = await this.deps.tailscale(ping, PING_LIMIT_MS);
-      if (/^pong from /m.test(stdout)) return address;
+      const reply = await this.ask(ping, PING_LIMIT_MS, deadline);
+      if (reply === null) break;
+      if (/^pong from /m.test(reply.stdout)) return address;
     }
     return null;
   }
@@ -195,9 +208,11 @@ class Connection {
   private async waitForDevice(): Promise<string | null> {
     const deadline = this.deps.now() + JOIN_WAIT_MS;
     for (;;) {
-      const address = await this.lookAgain();
-      if (address !== null || this.deps.now() >= deadline) return address;
-      await this.deps.sleep(JOIN_POLL_MS);
+      const address = await this.lookAgain(deadline);
+      if (address !== null) return address;
+      const left = deadline - this.deps.now();
+      if (left <= 0) return null;
+      await this.deps.sleep(Math.min(JOIN_POLL_MS, left));
     }
   }
 
@@ -210,17 +225,22 @@ class Connection {
     }
   }
 
-  private async removeKey(key: WorkerKey): Promise<void> {
+  /**
+   * True when the key is gone, also when Tailscale had used it up or removed it. Else
+   * false, with a note that says until when it is valid.
+   */
+  private async removeKey(key: WorkerKey): Promise<boolean> {
     const { id, expiresAt } = key;
     try {
       await this.deps.keys.remove({ id, expiresAt });
-      this.notes.push(`Key ${id} was deleted`);
+      return true;
     } catch (error) {
       this.notes.push(
         error instanceof WorkerKeyError
           ? error.message
           : `Key ${id} could not be deleted and expires ${expiresAt}. Revoke it in Tailscale's console`
       );
+      return false;
     }
   }
 
@@ -251,7 +271,7 @@ class Connection {
  * Bring the machine of a Claude session onto the Tailnet, after a start or a
  * resume. Success means that this Mac's Tailscale client sees the device online
  * and that it answers a ping. A call makes at most one key and sends at most one
- * message. Send the assignment afterwards: a message that reaches a turn that is
+ * message, and deletes the key before it returns, whether or not it was used. Send the assignment afterwards: a message that reaches a turn that is
  * still running may pass the hook by.
  */
 export async function connectClaudeWorkspace(

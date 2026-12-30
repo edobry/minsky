@@ -14,6 +14,7 @@ import {
 } from "../../scripts/cloud-workspace/claude-tailnet";
 import {
   type CloudMessageDeps,
+  DOWNLOAD_WAIT_LIMIT_MS,
   handleCloudMessage,
   LOCK_WAIT_MS,
   type PromptBlock,
@@ -178,6 +179,10 @@ const kinds: [string, string][] = [
   ["a start message", writeStartMessage()],
   ["a key message", KEY_MESSAGE],
   ["a message with a marker that cannot be read", `${JOIN_MARKER}\n${KEY}`],
+  ["a marker of another version", `minsky-cloud-join v2\n${KEY}`],
+  ["a marker with no version", `minsky-cloud-join\n${KEY}`],
+  ["a marker with text behind it", `${JOIN_MARKER} please\n${KEY}`],
+  ["a key on the marker's line", `minsky-cloud-join ${KEY}`],
 ];
 
 describe("handleCloudMessage", () => {
@@ -223,7 +228,12 @@ describe("handleCloudMessage", () => {
       {
         env: { ...CLOUD, TS_AUTHKEY: KEY },
         hostSuffix: SUFFIX,
-        options: { waitForLock: true, lockWaitMs: LOCK_WAIT_MS, checkMinsky: false },
+        options: {
+          waitForLock: true,
+          lockWaitMs: LOCK_WAIT_MS,
+          installAfterWaitMs: DOWNLOAD_WAIT_LIMIT_MS,
+          checkMinsky: false,
+        },
       },
     ]);
     // The environment that was handed over, and the process's own, stay without the key.
@@ -271,22 +281,64 @@ describe("handleCloudMessage", () => {
     }
   );
 
-  test("the longest join from a cold start fits the dispatcher's time limit", async () => {
-    const m = machine({ slow: true });
+  const OTHER_NAME = "claude-cloud-ffffffff";
+  const JOINED = "This machine is on the private Tailnet.";
+
+  /** Another join holds the lock and lets go after `heldMs`, connected or not. */
+  function lockedMachine(options: MachineOptions, heldMs: number, connects = false) {
+    const m = machine({ ...options, hostName: OTHER_NAME });
     m.files.set(LOCK, "0");
-    const { sleep } = m.base;
-    // The other join lets go just before this one would stop waiting for it.
+    const { sleep, run } = m.base;
     let waited = 0;
+    let connected = false;
     m.base.sleep = async (ms) => {
       await sleep(ms);
       waited += ms;
-      if (waited === LOCK_WAIT_MS - 500) m.files.delete(LOCK);
+      if (waited === heldMs) {
+        m.files.delete(LOCK);
+        connected = connects;
+      }
     };
-    const reason = isBlock(await handleCloudMessage({ prompt: KEY_MESSAGE }, m.deps));
+    m.base.run = (command, runOptions) => {
+      const reply = run(command, runOptions);
+      if (!connected || !command.includes("status")) return reply;
+      const Self = { HostName: OTHER_NAME };
+      return ok(JSON.stringify({ BackendState: "Running", Self }));
+    };
+    const handle = async () => isBlock(await handleCloudMessage({ prompt: KEY_MESSAGE }, m.deps));
+    return { ...m, handle };
+  }
 
-    expect(reason).toStartWith("This machine is on the private Tailnet.");
-    // The entry has 245 seconds; the rest is for starting the programs themselves.
-    expect(m.elapsed() / 1000).toBeGreaterThan(200);
+  test("a join that another one finishes after a minute only takes the name", async () => {
+    const m = lockedMachine({}, 60_000, true);
+    expect(await m.handle()).toStartWith("This machine was already connected");
+    expect(m.nameCommands()[0]).toContain(`--hostname=claude-cloud-${SUFFIX}`);
+    expect(m.commands.some((command) => command.includes("up"))).toBe(false);
+  });
+
+  test("when the other join gives up, the message's key is used", async () => {
+    const m = lockedMachine({ installed: true }, 60_000);
+    expect(await m.handle()).toStartWith(JOINED);
+    expect(m.commands.some((command) => command.includes("up"))).toBe(true);
+  });
+
+  test("after a long wait no download is begun", async () => {
+    const m = lockedMachine({}, 60_000);
+    const reason = await m.handle();
+    expect(reason).toContain("no time left to download Tailscale");
+    expect(m.commands.some((command) => command[0] === "curl")).toBe(false);
+    expect(m.files.has(LOCK)).toBe(false);
+  });
+
+  // The entry has 245 seconds; the rest is for starting the programs themselves. Each
+  // other join lets go just before this one would stop waiting for that course.
+  test.each([
+    ["a short wait and a cold join", {}, DOWNLOAD_WAIT_LIMIT_MS - 500, 200],
+    ["a long wait and a join without download", { installed: true }, LOCK_WAIT_MS - 500, 200],
+  ])("%s fits the dispatcher's time limit", async (_name, options, heldMs, atLeast) => {
+    const m = lockedMachine({ ...options, slow: true }, heldMs);
+    expect(await m.handle()).toStartWith(JOINED);
+    expect(m.elapsed() / 1000).toBeGreaterThan(atLeast);
     expect(m.elapsed() / 1000).toBeLessThan(235);
   });
 });

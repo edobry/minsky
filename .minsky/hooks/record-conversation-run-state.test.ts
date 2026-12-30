@@ -107,6 +107,8 @@ describe("buildIngestBody", () => {
     expect(JSON.stringify(body).length).toBeLessThanOrEqual(MAX_BODY_CHARS);
   });
 
+  const SUBMIT = "UserPromptSubmit";
+
   // The message module cannot be imported by the hook, which holds its own copy of the
   // markers: these cases go through the module's writers so the two cannot part.
   test.each([
@@ -117,9 +119,17 @@ describe("buildIngestBody", () => {
     ],
     ["a start marker alone", START_MARKER],
     ["a join marker with a carriage return", `${JOIN_MARKER}\r\nanything`],
-  ])("forwards nothing of %s", (_name, prompt) => {
-    const input = { ...BASE_INPUT, hook_event_name: "UserPromptSubmit", prompt };
-    expect(buildIngestBody(input, AT)).toBeNull();
+    ["a marker of another version", "minsky-cloud-join v2"],
+    ["a marker with no version", "minsky-cloud-start"],
+    ["a marker with text behind it", `${JOIN_MARKER} please`],
+  ])("in a cloud session forwards nothing of %s", (_name, prompt) => {
+    const input = { ...BASE_INPUT, hook_event_name: SUBMIT, prompt };
+    expect(buildIngestBody(input, AT, { CLAUDE_CODE_REMOTE: "true" })).toBeNull();
+  });
+
+  test("outside a cloud session a prompt with a marker is forwarded like any other", () => {
+    const input = { ...BASE_INPUT, hook_event_name: SUBMIT, prompt: JOIN_MARKER };
+    expect(buildIngestBody(input, AT, {})?.["payload"]).toMatchObject({ prompt: JOIN_MARKER });
   });
 
   test("drops a worker event when the envelope leaves no room for origin", () => {

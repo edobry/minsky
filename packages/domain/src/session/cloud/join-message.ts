@@ -13,11 +13,18 @@
  * is installed yet.
  *
  * `.minsky/hooks/record-conversation-run-state.ts` may import nothing from here
- * and holds a copy of the two markers. A test keeps them the same.
+ * and holds a copy of the rule of `isCloudMessageText`. Its test goes through the
+ * writers of this module.
  */
 
 export const START_MARKER = "minsky-cloud-start v1";
 export const JOIN_MARKER = "minsky-cloud-join v1";
+
+/** A first line that begins with one of these is for the hook, whatever follows it. */
+const MARKER_PREFIXES = ["minsky-cloud-start", "minsky-cloud-join"];
+
+export const isCloudMessageText = (text: string): boolean =>
+  MARKER_PREFIXES.some((prefix) => text.startsWith(prefix));
 
 /** For a model that sees the message because no hook took it. */
 export const UNTAKEN_SENTENCE =
@@ -89,19 +96,14 @@ function readJoinLine(line: string): CloudMessage {
 }
 
 /**
- * What a submitted prompt is. A first line that is a marker, even with space
- * behind it, makes it a message for the hook: it is then read exactly or refused,
- * never taken for an ordinary message.
+ * What a submitted prompt is. A message for the hook, by `isCloudMessageText`, is
+ * read exactly or refused, never taken for an ordinary message.
  */
 export function readCloudMessage(text: string): CloudMessage {
+  if (!isCloudMessageText(text)) return { kind: "none" };
   // The command line may add one newline.
   const body = text.replace(/\n$/, "");
-  const [first = ""] = body.split("\n", 1);
-  const marker = first.trimEnd();
-  if (marker === START_MARKER) {
-    return body === writeStartMessage() ? { kind: "start" } : unreadable(WRONG_SHAPE);
-  }
-  if (marker !== JOIN_MARKER) return { kind: "none" };
+  if (body === writeStartMessage()) return { kind: "start" };
 
   const [head, request = "", ...rest] = body.split("\n");
   if (head !== JOIN_MARKER || rest.join("\n") !== `\n${UNTAKEN_SENTENCE}`) {

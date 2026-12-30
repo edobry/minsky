@@ -846,3 +846,38 @@ describe("the replay", () => {
     expect(JSON.stringify(counts)).not.toContain("export");
   });
 });
+
+describe("a message for the cloud machine", () => {
+  const cloud = { CLAUDE_CODE_REMOTE: "true" };
+  const keyMessage = "minsky-cloud-join v1\n{}";
+
+  test.each([
+    "minsky-cloud-start v1\n\nfor a hook",
+    "minsky-cloud-join v1\n{}",
+    "minsky-cloud-join v2",
+    "minsky-cloud-start",
+  ])("starts no turn in a cloud session: %s", (text) => {
+    const deps = fake(cloud);
+    run(prompt(text), deps);
+    expect(deps.turns.size).toBe(0);
+  });
+
+  test("leaves the turn before it as it was", () => {
+    const deps = fake(cloud);
+    run(prompt("Do the task."), deps);
+    calls(deps, 3);
+    const before = deps.turns.get(CHAT);
+    run(prompt(keyMessage), deps);
+    expect(before).toBeDefined();
+    expect(deps.turns.get(CHAT)).toEqual(before ?? "");
+  });
+
+  test.each<[string, NodeJS.ProcessEnv, string]>([
+    ["the same text outside a cloud session", {}, keyMessage],
+    ["an ordinary message in a cloud session", cloud, "Read about minsky-cloud-join."],
+  ])("%s starts a turn", (_name, env, text) => {
+    const deps = fake(env);
+    run(prompt(text), deps);
+    expect(deps.turns.size).toBe(1);
+  });
+});

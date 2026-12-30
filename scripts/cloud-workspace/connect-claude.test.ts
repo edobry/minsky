@@ -158,7 +158,7 @@ describe("connect-claude", () => {
   test("a start sends the start message under a name, connects and prints the link", async () => {
     const m = mac({ joinsByMessage: true });
     expect(await m.run([...START, "--execute"])).toBe(0);
-    expect(m.events).toEqual(["credential", "connection", "create tag:invented"]);
+    expect(m.events).toEqual(["credential", "connection", "create tag:invented", "remove kMadeUp"]);
     const [start, key] = m.claudeCommands;
     expect(m.claudeCommands).toHaveLength(2);
     expect(start?.args.join(" ")).toContain("env_015Nq");

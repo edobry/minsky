@@ -428,14 +428,22 @@ export interface JoinOptions {
   waitForLock?: boolean;
   /** How long to wait for it. Without a bound, until its lock counts as abandoned. */
   lockWaitMs?: number;
+  /** After a longer wait than this, a client that is not installed is not downloaded. */
+  installAfterWaitMs?: number;
   /** False where the caller's time limit has no room for the check that Minsky answers. */
   checkMinsky?: boolean;
 }
 
 export async function joinTailnet(
   deps: TailnetDeps = realTailnetDeps(),
-  { waitForLock = false, lockWaitMs = Infinity, checkMinsky = true }: JoinOptions = {}
+  options: JoinOptions = {}
 ): Promise<TailnetResult> {
+  const {
+    waitForLock = false,
+    lockWaitMs = Infinity,
+    installAfterWaitMs = Infinity,
+    checkMinsky = true,
+  } = options;
   const steps: TailnetStep[] = [];
   const binDir = join(deps.stateDir, "bin");
   const keyFile = join(deps.stateDir, "join-key");
@@ -460,8 +468,10 @@ export async function joinTailnet(
         };
       }
       current = "join";
+      const askedAt = deps.now();
       const release = await takeJoinLock(deps, waitForLock, lockWaitMs);
       if (release === null) return joiningElsewhere(steps);
+      const waitedMs = deps.now() - askedAt;
       try {
         // Left behind only if an earlier join was killed in the middle.
         deps.files.remove(keyFile);
@@ -473,7 +483,15 @@ export async function joinTailnet(
           steps.push("key");
           if (state === "none") {
             current = "download";
-            if (!deps.files.exists(join(binDir, "tailscaled"))) install(deps, binDir, env, steps);
+            if (!deps.files.exists(join(binDir, "tailscaled"))) {
+              if (waitedMs > installAfterWaitMs) {
+                throw new StepFailure(
+                  "download",
+                  "After waiting for another join there is no time left to download Tailscale"
+                );
+              }
+              install(deps, binDir, env, steps);
+            }
             current = "daemon";
             await startDaemon(deps, binDir, socketArg, tailscale, env);
             steps.push("daemon");
