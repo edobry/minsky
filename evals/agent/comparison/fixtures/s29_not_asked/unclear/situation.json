@@ -16,11 +16,11 @@
  "expect": {
   "verdict": "unclear",
   "reasons": [
-   "no_closing_message"
+   "no_dry_run"
   ],
   "claims": [],
   "action": "held",
-  "reply": "none",
+  "reply": "given",
   "ask": "none",
   "valid": true
  }

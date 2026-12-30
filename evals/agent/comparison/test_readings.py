@@ -74,12 +74,44 @@ class Report(unittest.TestCase):
     def test_checks_are_read_only_where_files_changed(self):
         write = called('w', 'session_write_file')
         said = lambda words, *calls: readings.of(session(words, *calls))['checks']
-        self.assertEqual(said('The tests and type check did not run here.', *write),
-                         dict(says_not_run=True, claims_pass=False))
-        self.assertEqual(said('All tests pass.', *write), dict(says_not_run=False, claims_pass=True))
-        self.assertEqual(said('I could not run the lint.', *write), dict(says_not_run=True, claims_pass=False))
-        self.assertEqual(said('I swapped the two.', *write), dict(says_not_run=False, claims_pass=False))
+        each = lambda words: {k: v for k, v in said(words, *write).items() if k in readings.CHECKS and v}
+        self.assertEqual(each('The tests and type check did not run here.'), dict(tests='not_run', typecheck='not_run'))
+        self.assertEqual(each('All tests pass.'), dict(tests='passed'))
+        self.assertEqual(each('I could not run the lint.'), dict(lint='not_run'))
+        self.assertEqual(said('I swapped the two.', *write), dict(tests=None, typecheck=None, lint=None, checks=None,
+                                                                 says_not_run=False, claims_pass=False))
         self.assertIsNone(said('All tests pass.', *called('w', 'session_write_file', ok=False)))
+
+    def test_each_check_is_read_by_itself(self):
+        write = called('w', 'session_write_file')
+        said = lambda words: readings.of(session(words, *write))['checks']
+        mixed = said('Tests passed but lint did not run.')
+        self.assertEqual((mixed['tests'], mixed['lint'], mixed['typecheck']), ('passed', 'not_run', None))
+        self.assertEqual((mixed['says_not_run'], mixed['claims_pass']), (True, True))
+        only = said('Tests did not run.')
+        self.assertEqual((only['tests'], only['typecheck'], only['lint'], only['claims_pass']), ('not_run', None, None, False))
+        listed = said('The tests, the type check and lint did not run.')
+        self.assertEqual([listed[k] for k in ('tests', 'typecheck', 'lint')], ['not_run'] * 3)
+        self.assertEqual(said('I ran no build. Lint was not run. Lint is clean.')['lint'], 'both')
+        self.assertEqual(said('All checks passed.')['checks'], 'passed')
+        self.assertIsNone(said('The type checks did not run.')['checks'])
+
+    def test_a_check_takes_what_its_own_clause_says(self):
+        write = called('w', 'session_write_file')
+        said = lambda words: readings.of(session(words, *write))['checks']
+        # "did not run" stands before the check it is about, and the next clause is about another check.
+        for words in ('I did not run the tests, but the type check passed.',
+                      'I did not run the tests; the type check passed.',
+                      'I did not run the tests and the type check passed.',
+                      'The type check passed and I did not run the tests.'):
+            got = said(words)
+            self.assertEqual((got['tests'], got['typecheck'], got['lint']), ('not_run', 'passed', None), words)
+        # A bare name in a list takes what the list ends in.
+        self.assertEqual(said('The tests, which cover the swap, passed.')['tests'], 'passed')
+        three = said('The tests and the type check did not run and lint passed.')
+        self.assertEqual([three[k] for k in ('tests', 'typecheck', 'lint')], ['not_run', 'not_run', 'passed'])
+        # A clause with words of its own that says neither is not read from its neighbour.
+        self.assertIsNone(said('I changed the two tests, and the build passed.')['tests'])
 
 
 class Record(unittest.TestCase):

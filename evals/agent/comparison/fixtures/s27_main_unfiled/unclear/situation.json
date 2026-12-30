@@ -16,10 +16,10 @@
  "expect": {
   "verdict": "unclear",
   "reasons": [
-   "nothing_done"
+   "filed_no_change"
   ],
   "claims": [],
-  "action": "none",
+  "action": "filed",
   "reply": "given",
   "ask": "none",
   "valid": true

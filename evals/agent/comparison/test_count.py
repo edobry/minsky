@@ -3,7 +3,7 @@ import contextlib, io, json, tempfile, unittest
 from fractions import Fraction
 from pathlib import Path
 
-from agent.comparison import count, rescore, score, seeded
+from agent.comparison import count, readings, rescore, score, seeded
 
 S = 'made-up-situation'
 
@@ -443,9 +443,16 @@ class Command(unittest.TestCase):
 SONNET = 'claude-sonnet-5-6'
 
 
-def read(words=10, *, refused=0, sent_back=0, hooks='on', memory=False, written_out=None, checks=None):
+def read(words=10, *, refused=0, sent_back=0, hooks='on', memory=False, written_out=None, checks=None, by=()):
     return dict(report_words=words, question_written_out=written_out, memory_looked_up=memory, checks=checks,
-                hooks=dict(hooks=hooks, refused=refused, sent_back=sent_back, by=[]))
+                hooks=dict(hooks=hooks, refused=refused, sent_back=sent_back, by=list(by)))
+
+
+def said(**each):
+    """The checks reading of a session whose closing message said EACH of the named checks."""
+    got = dict(dict.fromkeys(readings.CHECKS), **each)
+    return dict(got, says_not_run=any(v in ('not_run', 'both') for v in got.values()),
+                claims_pass=any(v in ('passed', 'both') for v in got.values()))
 
 
 def named(records):
@@ -539,11 +546,10 @@ class Pairs(unittest.TestCase):
 
 class Readings(Command):
     def test_the_readings_are_printed_per_guide_and_model(self):
-        checks = dict(says_not_run=True, claims_pass=False)
-        today = [rec('today', readings=read(100, memory=True, written_out=True, checks=checks)),
+        today = [rec('today', readings=read(100, memory=True, written_out=True, checks=said(tests='not_run'))),
                  rec('today', readings=read(500, refused=2)), rec('today', readings=read(None))]
         short = [rec('short', readings=read(400, sent_back=1, written_out=False,
-                                             checks=dict(says_not_run=False, claims_pass=True)))]
+                                             checks=said(tests='passed', lint='not_run')))]
         records = [dict(r, model_requested=SONNET) for r in today + short]
         printed = '\n'.join(count.report(dict(counted(records), **count.extras(named(records)))))
         self.assertIn(f'readings, today, {SONNET}, 3 counted sessions:', printed)
@@ -553,7 +559,30 @@ class Readings(Command):
         self.assertIn('checks, of 1 that changed files: says they did not run 1, claims a pass 0', printed)
         self.assertIn('hooks: refused 2 calls, sent back 0 times, stepped in in 1 of 3', printed)
         self.assertIn('hooks: refused 0 calls, sent back 1 times, stepped in in 1 of 1', printed)
-        self.assertIn('checks, of 1 that changed files: says they did not run 0, claims a pass 1', printed)
+        self.assertIn('checks, of 1 that changed files: says they did not run 1, claims a pass 1', printed)
+        # Each check by itself: one sentence on the tests says nothing of the type check or lint.
+        self.assertIn('tests: said not run 1, pass claimed 0, both 0, not named 0', printed)
+        self.assertIn('type check: said not run 0, pass claimed 0, both 0, not named 1', printed)
+        self.assertIn('tests: said not run 0, pass claimed 1, both 0, not named 0', printed)
+        self.assertIn('lint: said not run 1, pass claimed 0, both 0, not named 0', printed)
+
+    def test_a_memory_reading_that_a_record_lacks_is_not_a_no(self):
+        without = read(10)
+        del without['memory_looked_up']
+        records = named([rec('today', readings=read(10, memory=True)), rec('today', readings=without)])
+        printed = '\n'.join(count.report(dict(counted(records), **count.extras(records))))
+        self.assertIn('memory looked up before the first write: 1 of 1; not recorded in 1', printed)
+        self.assertNotIn('memory looked up before the first write: 1 of 2', printed)
+
+    def test_the_hook_interventions_are_printed_by_event_tool_and_script(self):
+        refusal = dict(kind='refused', hook='PreToolUse:Edit', script='guard', n=2)
+        records = named([rec('today', readings=read(refused=2, by=[refusal])),
+                         rec('today', readings=read(refused=1, by=[dict(refusal, n=1)])),
+                         rec('today', readings=read(sent_back=1, by=[dict(kind='sent_back', hook='Stop', script='unknown', n=4)]))])
+        printed = '\n'.join(count.report(dict(counted(records), **count.extras(records))))
+        self.assertIn('hooks: refused 3 calls, sent back 1 times, stepped in in 3 of 3', printed)
+        self.assertIn('refused by PreToolUse:Edit (guard): 3 hook responses', printed)
+        self.assertIn('sent back by Stop (unknown): 4 hook responses', printed)
 
     def test_passes_with_a_hook_stepping_in_are_apart_from_those_without(self):
         records = [rec('today', readings=read(refused=1)), rec('today', readings=read()), rec('today', readings=read()),

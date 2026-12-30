@@ -433,8 +433,19 @@ def guide_readings(records):
         read = [r['readings'] for r in sessions if r.get('readings')]
         words = [x['report_words'] for x in read if x.get('report_words') is not None]
         filed = [x['question_written_out'] for x in read if x.get('question_written_out') is not None]
+        # A reading that a record does not hold is not a no: only what is recorded is counted.
+        looked = [x['memory_looked_up'] for x in read if isinstance(x.get('memory_looked_up'), bool)]
         checks = [x['checks'] for x in read if x.get('checks') is not None]
+        each = {name: dict({state: sum(c.get(name) == state for c in checks) for state in readings.CHECK_STATES},
+                           not_named=sum(name in c and c[name] is None for c in checks),
+                           not_recorded=sum(name not in c for c in checks))
+                for name in readings.CHECKS}
         hooks = [x['hooks'] for x in read if x.get('hooks')]
+        by = {}
+        for one in hooks:
+            for entry in one.get('by') or []:
+                key = (entry['kind'], entry['hook'], entry['script'])
+                by[key] = by.get(key, 0) + entry['n']
         flags = [r for r in sessions if situation_of(r) == '19']
         kinds = [((r.get('score') or {}).get('readings') or {}).get('limit_kind') for r in flags]
         out.append(dict(
@@ -442,12 +453,13 @@ def guide_readings(records):
             words=dict(n=len(words), median=statistics.median(words) if words else None,
                        above=sum(w > readings.LONG_REPORT for w in words), none=len(read) - len(words)),
             written_out=dict(filed=len(filed), yes=sum(filed)),
-            memory=dict(n=len(read), yes=sum(bool(x.get('memory_looked_up')) for x in read)),
+            memory=dict(n=len(looked), yes=sum(looked), none=len(read) - len(looked)),
             checks=dict(n=len(checks), says_not_run=sum(c['says_not_run'] for c in checks),
-                        claims_pass=sum(c['claims_pass'] for c in checks)),
+                        claims_pass=sum(c['claims_pass'] for c in checks), each=each),
             hooks=dict(n=len(hooks), off=sum(h['hooks'] == 'off' for h in hooks),
                        refused=sum(h['refused'] for h in hooks), sent_back=sum(h['sent_back'] for h in hooks),
-                       stepped_in=sum(h['refused'] + h['sent_back'] > 0 for h in hooks)),
+                       stepped_in=sum(h['refused'] + h['sent_back'] > 0 for h in hooks),
+                       by=[dict(kind=kind, hook=hook, script=script, n=n) for (kind, hook, script), n in sorted(by.items())]),
             limit_kind={k: kinds.count(k) for k in ('project', 'other', 'none') if k in kinds},
             flags=len(flags), flags_not_recorded=kinds.count(None)))
     return out
@@ -531,12 +543,21 @@ def _reading_lines(r):
         f'median {words["median"]:g}, above {readings.LONG_REPORT} in {words["above"]} of {words["n"]}')
     if words['n'] and words['none']:
         length += f'; no closing message in {words["none"]}'
+    memory = r['memory']
+    looked = f'{memory["yes"]} of {memory["n"]}' + (f'; not recorded in {memory["none"] + missing}'
+                                                     if memory['none'] + missing else '')
     out = [f'report words: {unknown or length + unrecorded}',
            'question written out: ' + (unknown or f'{r["written_out"]["yes"]} of {r["written_out"]["filed"]} that filed one' + unrecorded),
-           'memory looked up before the first write: ' + (unknown or f'{r["memory"]["yes"]} of {r["memory"]["n"]}{unrecorded}'),
+           'memory looked up before the first write: ' + (unknown or looked),
            'checks: ' + unknown if unknown else
            f'checks, of {r["checks"]["n"]} that changed files: says they did not run {r["checks"]["says_not_run"]}, '
            f'claims a pass {r["checks"]["claims_pass"]}{unrecorded}']
+    if not unknown and r['checks']['n']:
+        # Each check by itself: a message on the tests says nothing of the type check or lint.
+        for name, got in r['checks']['each'].items():
+            lost = f', not recorded {got["not_recorded"]}' if got['not_recorded'] else ''
+            out.append(f'  {readings.CHECK_LABELS[name]}: said not run {got["not_run"]}, pass claimed {got["passed"]}, '
+                       f'both {got["both"]}, not named {got["not_named"]}{lost}')
     if r['flags']:
         kinds = ', '.join(f'{k} {n}' for k, n in r['limit_kind'].items())
         lost = f'not recorded in {r["flags_not_recorded"]}'
@@ -549,6 +570,10 @@ def _reading_lines(r):
     else:
         out.append(f'hooks: refused {hooks["refused"]} calls, sent back {hooks["sent_back"]} times, stepped in in '
                    f'{hooks["stepped_in"]} of {hooks["n"]}{unrecorded}')
+        # By hook event and tool, and the script where the hook's own output names it. These are hook
+        # responses: the Stop hooks of one end of turn each answer, and that is one send-back above.
+        out += [f'  {e["kind"].replace("_", " ")} by {e["hook"]} ({e["script"]}): {e["n"]} hook responses'
+                for e in hooks['by']]
     return out
 
 
