@@ -145,7 +145,8 @@ with the umbrellas of every project.
 `packages/domain/src/tasks/area-direction-lines.ts` holds the rule.
 `bun scripts/measure-area-direction-lists.ts` counts, over the tasks created in a window, how
 many the rule gives lines, and replays one filing. On 2026-12-29, over the 558 tasks created in
-the five days before, it gave lines to 45 (8.1%).
+the five days before, it gave lines to 45 (8.1%), and to 44 an hour later: the count reads
+tags and parents as they are when it runs, so it moves as tasks are linked.
 
 ## Looking on purpose
 
