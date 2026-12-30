@@ -26,6 +26,8 @@ export type ClaudeCloudRequest = {
       kind: "start";
       /** The cloud environment (`env_...`) for this session only. Without it, the user's default. */
       environmentId?: string;
+      /** The session's display name. Without it, Claude takes one from the first message. */
+      name?: string;
     }
   | { kind: "follow-up"; sessionId: string }
 );
@@ -84,6 +86,10 @@ function isStartBrief(brief: string): boolean {
   );
 }
 
+function isSessionName(name: string): boolean {
+  return name.trim() !== "" && !name.startsWith("-") && !/\p{Cc}/u.test(name);
+}
+
 /**
  * `--settings` counts for this one call, so the user's saved default stays as it is. The option
  * `--environment` is no substitute: it takes a self-hosted environment.
@@ -97,12 +103,18 @@ function buildCommand(request: ClaudeCloudRequest): ClaudeCommand | undefined {
   const { launchId, directory, brief } = request;
   if (launchId.trim() === "" || brief.trim() === "" || !directory.startsWith("/")) return undefined;
   if (request.kind === "start") {
-    const { environmentId } = request;
+    const { environmentId, name } = request;
     if (!isStartBrief(brief)) return undefined;
+    if (name !== undefined && !isSessionName(name)) return undefined;
     if (environmentId !== undefined && !ENVIRONMENT_ID.test(environmentId)) return undefined;
     return {
       program: "claude",
-      args: [...environmentArgs(environmentId), "--cloud", brief],
+      args: [
+        ...environmentArgs(environmentId),
+        ...(name === undefined ? [] : ["--name", name]),
+        "--cloud",
+        brief,
+      ],
       directory,
       terminal: true,
       stdin: null,

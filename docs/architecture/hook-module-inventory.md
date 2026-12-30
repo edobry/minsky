@@ -130,6 +130,7 @@ the extraction waves target — `flakiness-control-detector.ts` calls itself "th
 | -------------------------------------- | ---------------- | -------------------------------------------------------------------- | --------------------------------------------- | ----- |
 | `block-github-mcp-pr-writes.ts`        | standalone-hook  | `checkToolDenial (detectors/github-mcp-pr-write-denial)`             | decides-only (derived: no fs write, no spawn) | plant |
 | `standing-goal.ts`                     | standalone-hook  | `handleGoalCall (watch/standing-goals-call)`                         | side-effecting (recorder)                     | plant |
+| `cloud-join-message.ts`                | library          | `readCloudMessage (session/cloud/join-message)`                      | side-effecting (derived: writes fs / spawns)  | plant |
 | `block-nested-fork-dispatch.ts`        | standalone-hook  | `decideNestedForkDispatchGate (detectors/nested-fork-dispatch-gate)` | decides-only (derived: no fs write, no spawn) | plant |
 | `criterion-reconciliation-scan.ts`     | dispatcher-guard | `detectCriterionReconciliation (detectors/criterion-reconciliation)` | side-effecting (recorder)                     | plant |
 | `cross-turn-hedge-detector.ts`         | dispatcher-guard | `detectCrossTurnHedgeDecay (detectors/cross-turn-hedge)`             | side-effecting (recorder)                     | plant |
@@ -439,6 +440,7 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `block-github-mcp-pr-writes.ts`               | already-domain | —           |
 | `standing-goal.ts`                            | already-domain | —           |
 | `block-nested-fork-dispatch.ts`               | already-domain | —           |
+| `cloud-join-message.ts`                       | already-domain | —           |
 | `build-claim-injection-detector.ts`           | movable        | no          |
 | `check-branch-fresh.ts`                       | immovable      | —           |
 | `dispatch-intent-store.ts`                    | immovable      | —           |
