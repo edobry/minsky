@@ -91,7 +91,7 @@ function latestCapture(a: Capture, b: Capture) {
   return a.recheckResult === "changed" || b.lastRecheckAt === null ? a : b;
 }
 
-function recent(input: Report, now: number, book: ResetBulletin) {
+function recent(input: Report, now: number, book: ResetBulletin, activePost?: string) {
   const parsed = page.safeParse(input.kind === "ok" ? input.payload : null);
   if (!parsed.success) return null;
   const groups = new Map<string, Capture[]>();
@@ -159,6 +159,22 @@ function recent(input: Report, now: number, book: ResetBulletin) {
       if (best.unreachableAt === null || time(row) > time(best)) return row;
       return latestCapture(best, row);
     }, latest);
+    // A later unchanged check of the predecessor cannot verify an edit.
+    // Report the contradictory evidence without applying either version.
+    const contraryChecks = group.filter(
+      (copy) =>
+        copy.version < selected.version &&
+        copy.recheckResult === "unchanged" &&
+        copy.unreachableAt === null &&
+        time(copy) >= time(selected)
+    );
+    if (currentBody(selected) && contraryChecks.length) {
+      // Keep the live offer on hold from discovery. For a linked reply,
+      // only the dated checks constrain a subsequent verified correction.
+      rejected.set(post, post === activePost ? group : contraryChecks);
+      invalid = true;
+      continue;
+    }
     rows.push(selected);
   }
   rows.sort(
@@ -415,12 +431,15 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost
     } else if (
       row.id === last.captureId ||
       row.capturedAt <= last.capturedAt ||
-      // A previously verified older version cannot authenticate a later
-      // revision from a page that predates that verification.
-      (last.recheck && !last.recheck.changed && time(row) <= last.recheck.at) ||
       (row.version === last.version + 1 && row.previousVersionId !== last.captureId)
     )
       return false;
+    else if (last.recheck && !last.recheck.changed && time(row) <= last.recheck.at) {
+      // Treat a saved check like a check on this page. A stale linked
+      // reply cannot act, and a conflicting edit suspends the active offer.
+      if (row.sourceId === activePost) notePageConflict(book, row.sourceId, [row], activePost, now);
+      return false;
+    }
   }
   // An old capture establishes ordering. Only a fresh observation can act on it.
   const tracked = {
@@ -703,7 +722,7 @@ export function readBulletin(
     book.comparison !== "conflict"
   )
     book.otherDeadline = saved.otherDeadline;
-  const parsed = input?.kind === "ok" ? recent(input, now, book) : null;
+  const parsed = input?.kind === "ok" ? recent(input, now, book, state.notice?.id) : null;
   if (input) {
     book.feed =
       input.kind === "error" ? "unavailable" : !parsed || parsed.invalid ? "invalid" : "ok";

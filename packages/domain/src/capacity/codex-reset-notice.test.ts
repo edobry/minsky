@@ -80,22 +80,18 @@ describe("changes between schedule checks", () => {
   };
   const page = (capture: unknown) => ({ kind: "ok" as const, payload: { items: [capture] } });
 
-  function agreed(capture: unknown) {
+  const agreed = (capture: unknown) => matchPage([capture], null, checked);
+
+  function matchPage(items: unknown[], previous: ResetNoticeState | null, at: number) {
     const state: ResetNoticeState = {
-      ...start(checked),
+      ...start(at),
       corroboration: "agreed",
-      corroboratedUntil: checked + CADENCE,
-      beaconCursor: checked,
+      corroboratedUntil: at + CADENCE,
+      beaconCursor: at,
     };
-    state.bulletin = readBulletin(
-      state,
-      null,
-      ok(checked, initial),
-      page(capture),
-      { comparison: "same-post" },
-      checked,
-      checked
-    );
+    const input = { kind: "ok" as const, payload: { items } };
+    const match = { comparison: "same-post" as const };
+    state.bulletin = readBulletin(state, previous, ok(at, initial), input, match, at, at);
     return resetNoticeStateSchema.parse(state);
   }
 
@@ -176,22 +172,7 @@ describe("changes between schedule checks", () => {
         ? [companion.row, match]
         : [match, companion.row]
       : [match];
-    const next = {
-      ...start(now),
-      corroboration: "agreed" as const,
-      corroboratedUntil: now + CADENCE,
-      beaconCursor: now,
-    };
-    next.bulletin = readBulletin(
-      next,
-      previous,
-      ok(now, initial),
-      { kind: "ok", payload: { items } },
-      { comparison: "same-post" },
-      now,
-      now
-    );
-    return restart(next);
+    return restart(matchPage(items, previous, now));
   }
 
   function cancellation(kind: "original" | "reply") {
@@ -539,6 +520,26 @@ describe("changes between schedule checks", () => {
       expect(events(restored).at(-1)?.kind).toBe("restored");
       const replay = checkBoth(restored, seen + 1, poll + MINUTE, original, companion);
       expect(events(replay)).toEqual(events(restored));
+    }
+  );
+
+  test.each(["saved", "first", "last"])(
+    "a delayed revision conflicts with a newer check (%s)",
+    (order) => {
+      const known = { ...original, ...rechecked(seen + 1) };
+      const before = agreed(original);
+      const saved = order === "saved" ? restart(evidenceOnly(before, known, seen + 2)) : before;
+      const edit = { ...revision, textFull: "Codex reset before 2 PM Pacific." };
+      const at = seen + MINUTE;
+      const rows = order === "saved" ? [edit] : order === "first" ? [known, edit] : [edit, known];
+      const held = restart(evidenceOnly(saved, rows, at));
+      expect(held.notice?.deadline).toBe(DEADLINE);
+      expect(currentResetOffer(held, at)?.verifiedUntil).toBeNull();
+      const tied = checkBoth(held, at, at + 1);
+      expect(tied.bulletin?.withheld).toBe(first.id);
+      const restored = checkBoth(tied, at + 2, at + MINUTE);
+      expect(restored.bulletin?.withheld).toBeUndefined();
+      expect(events(restored).at(-1)?.kind).toBe("restored");
     }
   );
 
