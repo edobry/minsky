@@ -240,8 +240,8 @@ test("the passive run-out, down to one millisecond, controls the gap, not the di
 test("a stale, held, corrected or differently bound decision cannot lend a rate to a new offer", () => {
   const { saved, offer, rows, direct } = sample();
   if (!offer) throw Error("missing offer");
-  const view = (record = saved, post = offer) =>
-    supervisorOutlook(record, key, direct, now, post, rows, "pro");
+  const view = (record = saved, post = offer, at = now, credits = 0) =>
+    supervisorOutlook(record, key, direct, at, post, rows, "pro", credits);
   const outlook = saved.decision.outlook;
   for (const patch of [
     { applied: "hold" as const },
@@ -264,31 +264,25 @@ test("a stale, held, corrected or differently bound decision cannot lend a rate 
     updatedAt: now + 1,
     bound: "at" as const,
   };
-  expect(
-    supervisorOutlook(saved, key, direct, now + 2, revised, rows, "pro")?.bound
-  ).toBeUndefined();
+  expect(view(saved, revised, now + 2)?.bound).toBeUndefined();
   expect(view(saved, { ...offer, status: "cancelled" })).toBeUndefined();
   expect(view(saved, { ...offer, verifiedUntil: now })).toBeUndefined();
   expect(view({ ...saved, binding: "b".repeat(64) })).toBeUndefined();
   expect(view(saved, { ...offer, id: "310" })).toBeUndefined();
   expect(supervisorOutlook(saved, key, direct, now, offer, rows, "plus")).toBeUndefined();
-  expect(
-    supervisorOutlook(saved, key, direct, outlook.expiresAt, offer, rows, "pro")
-  ).toBeUndefined();
+  expect(view(saved, offer, outlook.expiresAt)).toBeUndefined();
   const replaced = direct.map((w) => ({ ...w, resetAt: w.resetAt + 1 }));
-  expect(supervisorOutlook(saved, key, replaced, now, offer, rows, "pro")).toBeUndefined();
+  expect(supervisorOutlook(saved, key, replaced, now, offer, rows, "pro", 0)).toBeUndefined();
   expect(view(saved, { ...offer, verifiedUntil: now + 7 })?.conditionalCoverage?.expiresAt).toBe(
     now + 7
   );
-  expect(
-    supervisorOutlook(saved, key, direct, now, offer, rows, "pro", 1)?.conditionalCoverage
-  ).toBeUndefined();
+  expect(view(saved, offer, now, 1)?.conditionalCoverage).toBeUndefined();
 });
 
 test("no dropped, changed, stale or contradicted shorter window and no replacement plan", () => {
   const { saved, direct, rows, offer } = sample({ direct: [weekly, short] });
   const view = (history: typeof rows | null, shown = direct, at = now) =>
-    supervisorOutlook(saved, key, shown, at, offer, history, "pro")?.conditionalCoverage;
+    supervisorOutlook(saved, key, shown, at, offer, history, "pro", 0)?.conditionalCoverage;
   expect(view(null)).toBeUndefined();
   expect(view(rows, [weekly])).toBeUndefined();
   expect(view(rows, [weekly, { ...short, usedPercent: 21 }])).toBeUndefined();
@@ -304,12 +298,8 @@ test("no dropped, changed, stale or contradicted shorter window and no replaceme
   ]) {
     expect(view(rows.map((r) => (r === short ? { ...r, ...change } : r)))).toBeUndefined();
   }
-  const contradiction = {
-    ...short,
-    usedPercent: 100,
-    observedAt: now - 2 * hour,
-    receivedAt: now - 2 * hour,
-  };
+  const past = now - 2 * hour;
+  const contradiction = { ...short, usedPercent: 100, observedAt: past, receivedAt: past };
   expect(view([contradiction, ...rows])?.after).toBeNull();
   expect(view(rows.filter((r) => r.durationMinutes !== 300 || r.observedAt === now))).toMatchObject(
     { before: null, after: null, unavailableReason: "unknown-pace" }
@@ -320,11 +310,13 @@ test("no dropped, changed, stale or contradicted shorter window and no replaceme
 });
 
 test("an elapsed projected endpoint is no proof the week actually emptied", () => {
-  const direct = [{ ...weekly, usedPercent: 99 }];
+  // The first reading coincides with the start of this week, so even a
+  // half-hour interval has a provable lower bound in the retained evidence.
+  const direct = [{ ...weekly, usedPercent: 99, resetAt: now + 168 * hour - hour / 2 }];
   const { saved, offer, rows, advice } = sample({ direct, change: 90, elapsed: hour / 2 });
   const until = now + 20_000;
   expect(advice?.conditionalCoverage?.before?.endAt).toBe(until);
-  const check = (at: number) => supervisorOutlook(saved, key, direct, at, offer, rows, "pro");
+  const check = (at: number) => supervisorOutlook(saved, key, direct, at, offer, rows, "pro", 0);
   expect(check(until - 1)?.conditionalCoverage?.before?.endAt).toBe(until);
   expect(check(until)?.conditionalCoverage).toMatchObject({
     before: null,
@@ -338,20 +330,66 @@ test("an elapsed projected endpoint is no proof the week actually emptied", () =
 test("an unchanged balance after a new active period means the old measured interval is unsupported", () => {
   const { saved, offer, direct, rows } = sample();
   const changed = rows.map((r) => (r.observedAt === now ? r : { ...r, resetAt: r.resetAt + hour }));
-  expect(
-    supervisorOutlook(saved, key, direct, now, offer, changed, "pro")?.paceBasis
-  ).toBeUndefined();
+  const replay = (history: typeof rows, record = saved) =>
+    supervisorOutlook(record, key, direct, now, offer, history, "pro", 0);
+  expect(replay(changed)?.paceBasis).toBeUndefined();
   const unrelated = rows.map((r) => (r.observedAt === now ? r : { ...r, planType: "plus" }));
-  expect(
-    supervisorOutlook(saved, key, direct, now, offer, unrelated, "pro")?.paceBasis
-  ).toBeUndefined();
+  expect(replay(unrelated)?.paceBasis).toBeUndefined();
   const broken = {
     ...saved,
     reportConflicts: [
       { durationMinutes: 10080, observedAt: now, usedPercent: 100, resetAt: weekly.resetAt },
     ],
   };
-  expect(
-    supervisorOutlook(broken, key, direct, now, offer, rows, "pro")?.conditionalCoverage
-  ).toBeUndefined();
+  expect(replay(rows, broken)?.conditionalCoverage).toBeUndefined();
+});
+
+test("losing the original hour cannot substitute an equal rate from half an hour", () => {
+  const { saved, offer, direct, rows } = sample();
+  const at = now - hour / 2;
+  const substitute = { ...weekly, observedAt: at, receivedAt: at, usedPercent: 78 };
+  const replay = (history: typeof rows) =>
+    supervisorOutlook(saved, key, direct, now, offer, history, "pro", 0);
+  expect(replay([substitute, ...rows])?.paceBasis).toMatchObject({
+    measuredFrom: now - hour,
+    lowPointsPerHour: 3,
+    highPointsPerHour: 5,
+  });
+  const changed = replay([substitute, weekly]);
+  expect(changed?.recentPointsPerHour).toBe(4);
+  expect(changed?.paceBasis).toBeUndefined();
+  expect(changed?.conditionalCoverage).toBeUndefined();
+  const browser = projectResetOutlook(saved, key, direct, now, offer, {
+    viewer: "cockpit",
+    history: [substitute, weekly],
+  });
+  expect(browser?.paceBasis).toBeUndefined();
+  expect(browser?.conditionalCoverage).toBeUndefined();
+});
+
+test("an unreadable live credit count preserves advice but cannot verify the comparison", () => {
+  const { saved, offer, direct, rows } = sample();
+  const replay = (credits: number | null) =>
+    supervisorOutlook(saved, key, direct, now, offer, rows, "pro", credits);
+  expect(replay(0)?.conditionalCoverage?.after?.endAt).toBe(end + 25 * hour);
+  expect(replay(null)).toMatchObject({ ...saved.decision.outlook, bound: "by" });
+  expect(replay(null)?.paceBasis).toBeUndefined();
+  expect(replay(null)?.conditionalCoverage).toBeUndefined();
+});
+
+test("a nonnegative weekly counter can also pin the original start between the time limits", () => {
+  const elapsed = (hour * 3) / 4;
+  const direct = [{ ...weekly, usedPercent: 3 }];
+  const proven = sample({ elapsed, direct, change: 3 });
+  expect(proven.advice?.paceBasis).toMatchObject({
+    measuredFrom: now - elapsed,
+    lowPointsPerHour: 2 / 0.75,
+    highPointsPerHour: 4 / 0.75,
+  });
+  // With even a fraction of a point already in use at the first retained
+  // sample an earlier, now missing reading can yield the same average.
+  const ambiguous = sample({ elapsed, direct: [{ ...weekly, usedPercent: 3.1 }], change: 3 });
+  expect(ambiguous.advice?.recentPointsPerHour).toBe(4);
+  expect(ambiguous.advice?.paceBasis).toBeUndefined();
+  expect(ambiguous.advice?.conditionalCoverage).toBeUndefined();
 });

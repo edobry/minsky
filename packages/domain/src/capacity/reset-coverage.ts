@@ -6,6 +6,7 @@ import { HOUR_MS } from "./pace-measure";
 import { WEEK_MINUTES } from "./reset-use";
 
 const SHORT = 300;
+const WEEK_MS = (WEEK_MINUTES * HOUR_MS) / 60;
 type Bound = "by" | "at";
 type Span = {
   startAt: number;
@@ -162,6 +163,21 @@ function pairedWindows(
   };
 }
 
+/** The journal stores the rate but no start timestamp. The original comparison
+ * picked the earliest eligible reading. Losing it can leave the same average
+ * over a shorter span with different rounding bounds. Require the first possible
+ * instant, or prove that even a zero balance one millisecond earlier could not
+ * have produced that rate. A later start cannot establish the original range. */
+function identifiesStart(
+  rate: NonNullable<ReturnType<typeof measuredResetPace>>,
+  week: ResetObservation
+) {
+  const firstPossible = Math.max(rate.to - HOUR_MS, week.resetAt - WEEK_MS);
+  if (rate.from === firstPossible) return true;
+  const earlierHours = (rate.to - rate.from + 1) / HOUR_MS;
+  return rate.from > firstPossible && week.usedPercent / earlierHours < rate.recentPointsPerHour;
+}
+
 /** The saved record is deliberately unchanged. Replay the exact direct
  * measurement, and keep its clock distinct from the displayed passive lane. */
 export function compareReset(
@@ -188,6 +204,7 @@ export function compareReset(
   const rate = measuredResetPace(frame, evidence.history, deadline);
   if (
     !rate ||
+    !identifiesStart(rate, week) ||
     rate.recentPointsPerHour !== outlook.recentPointsPerHour ||
     rate.targetPointsPerHour !== outlook.targetPointsPerHour
   )
@@ -288,14 +305,13 @@ function intervals(
 
   // A replacement displaces the old week. A shorter window never restarts here.
   const duration = Math.ceil((100 * HOUR_MS) / rate);
-  const cap = (WEEK_MINUTES * HOUR_MS) / 60;
-  const weekEnd = deadline + Math.min(cap, duration);
+  const weekEnd = deadline + Math.min(WEEK_MS, duration);
   const afterEnd = Math.min(shortEnd, weekEnd);
   if (!Number.isSafeInteger(afterEnd) || afterEnd <= deadline || afterEnd > 8.64e15) {
     return { before, after: null, unavailableReason: "unknown-pace" };
   }
   const shorter = short && shortEnd <= weekEnd;
-  const runsOut = shorter ? short.runsOutAt !== null : duration < cap;
+  const runsOut = shorter ? short.runsOutAt !== null : duration < WEEK_MS;
   return {
     before,
     after: {

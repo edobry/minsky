@@ -370,7 +370,7 @@ export function supervisorOutlook(
   const view = projectResetOutlook(journal, binding, rows, now, offer, {
     viewer: "supervisor",
     history:
-      credits === null || credits === journal.frames.at(-1)?.availableResetCredits ? history : null,
+      credits !== null && credits === journal.frames.at(-1)?.availableResetCredits ? history : null,
   });
   if (view?.recommended !== "elevated" && view?.recommended !== "push") {
     if (!view || !journal.currentPeriod) return view;

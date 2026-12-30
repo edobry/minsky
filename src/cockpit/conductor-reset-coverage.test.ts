@@ -119,12 +119,19 @@ function forecast(deadline = NOW + 6 * HOUR, includeShort = false) {
 test("the registered recommendation and signed-in reader expose the same measured intervals", async () => {
   const { source, journal, rows, windows, offer } = forecast();
   const clients = bothClients();
+  // The default command fixture has no live credit count. The paired frame
+  // was assessed with zero, so only an explicit zero supports the comparison.
+  let liveCredits: number | null = 0;
   const config = {
     ...clients,
     collect: (async (request) => {
       const result = await clients.collect(request);
       if (result.kind !== "collected" || result.provider !== "openai") return result;
-      return { ...result, readings: result.readings.map((r) => ({ ...r, ...windows[0] })) };
+      return {
+        ...result,
+        ...(liveCredits === null ? {} : { availableResetCredits: liveCredits }),
+        readings: result.readings.map((r) => ({ ...r, ...windows[0] })),
+      };
     }) satisfies typeof clients.collect,
   };
   const { command } = setup({
@@ -141,6 +148,13 @@ test("the registered recommendation and signed-in reader expose the same measure
   expect(browser).toHaveProperty(COVERAGE_PATH);
   if (browser.status !== "ok") throw Error("missing private reading");
   expect(agent).toEqual({ ...(baseline as object), resetOutlook: browser.resetOutlook });
+  for (const count of [null, 1]) {
+    liveCredits = count;
+    const unpaired = await command.execute(request, context);
+    expect(unpaired).toHaveProperty("resetOutlook.recentPointsPerHour", 4);
+    expect(unpaired).not.toHaveProperty(COVERAGE_PATH);
+    expect(unpaired).not.toHaveProperty("resetOutlook.paceBasis");
+  }
   const ordinary = browser.outlook?.windows[0]?.runsOutAt;
   if (!ordinary) throw Error("missing ordinary run-out");
   expect(browser.resetOutlook?.conditionalCoverage?.before?.endAt).toBe(ordinary);
@@ -278,4 +292,17 @@ test("the private readings agree with the independently limiting five-hour rows 
       });
     }
   }
+});
+
+test("a same-rate substitution leaves the balance in the private reading without an inferred interval", async () => {
+  const { source } = forecast();
+  const at = direct.observedAt - HOUR / 2;
+  const shortened = [{ ...week, observedAt: at, receivedAt: at, usedPercent: 78 }, week];
+  const browser = await readCodexReading({ ...source, history: async () => shortened });
+  if (browser.status !== "ok") throw Error("missing signed-in reading");
+  expect(browser.reading.observations[0]?.usedPercent).toBe(80);
+  expect(browser.resetOutlook?.recentPointsPerHour).toBe(4);
+  expect(browser.resetOutlook?.bound).toBe("by");
+  expect(browser.resetOutlook?.paceBasis).toBeUndefined();
+  expect(browser.resetOutlook?.conditionalCoverage).toBeUndefined();
 });

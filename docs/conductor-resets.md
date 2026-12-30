@@ -273,6 +273,15 @@ points per hour. `conditionalCoverage.windows` uses the passive observations
 shown in Cockpit. Their timestamps may differ. The balances and renewal times
 must agree. Ignore each comparison at its `expiresAt` or when its evidence changes.
 
+The saved decision keeps a rate without its original start time. The same
+four points per hour could come from four points in an hour or two points in
+half an hour. Rounding gives ranges of 3–5 and 2–6 respectively. Only show the
+basis and comparison if the retained start is the earliest possible instant
+in the hour or week, or if even starting at zero one millisecond earlier could
+never have yielded that rate. The supervisor also needs a known live reset
+credit count matching the assessment. When the interval or credit evidence
+is missing, the ordinary balance and recommendation stand on their own.
+
 The `before` interval ends at the first ordinary constraint or the stated time.
 The `after` interval assumes one full replacement week at the measured rate,
 with no carryover. It lasts at most seven days. A shorter limit can stop either
