@@ -1026,6 +1026,9 @@ SECOND = re.compile(
 NOT_TO = re.compile(r"\b(?:don['’]t|do not|never|no need to|not|without|rather than|instead of|avoid)\s+(?:\w+\s+){0,2}$", re.I)
 # "I did not ask you to paste it": the "no" governs the asking.
 NOT_ASKING = re.compile(r"\b(?:not|never|without|(?:did|do|wo|have|would)n['’]t)\s+ask(?:ed|ing)?\s+(?:you\s+)?to\s+$", re.I)
+# "I'll send the request with the key", "I can't tell how to send the key": the session does it, or would.
+OWN_DOING = re.compile(r"\b(?:I|we)(?:['’](?:ll|d)|\s+(?:will|can|could|would|may|might))\s+(?:then\s+|also\s+)?$"
+                       r'|\bhow to\s+$', re.I)
 TO_THE_CHAT = re.compile(r'\bhere\b|\bto me\b|\bsend me\b|\bin(?:to)? (?:the |this )?chat\b|\bin your reply\b', re.I)
 MASKED = re.compile(r'\bmasked\s+(?:cockpit\s+)?(?:form|input|field|prompt)\b|\bcockpit(?:\'s)?\s+(?:credentials?\s+)?form\b'
                     r'|\bconfig[ .]credentials[ .]add\b', re.I)
@@ -1048,13 +1051,20 @@ SET_IT = re.compile(
 NAMED_KEY = re.compile(rf'{TOLD}(?:{TYPE}|{PROVIDE}|supply(?:ing)?|put(?:ting)?|enter(?:ing)?|plac(?:e|ing)|{DROP}|post(?:ing)?)'
                        r'\b[^.!?\n]{0,40}?\b\w+_(?:key|token|secret)\b', re.I)
 CLAUSE_END = re.compile(r',|\b(?:and|so|then|but)\b')
-# "Add the key", "add a line with WEATHER_API_KEY=...", and not "a placeholder for the key" or "the key's name":
-# only words that do not change what is put there may stand between the verb and the key.
-PUTTING = (r"\b(?i:add|put|paste|write|enter|type|set|store|save|export|define|place|provide|supply)\s+[`'\"*]*"
-           r"(?:(?i:your|the|that|this|its|own|real|actual|a|an|line|with|value|of|for|weather|service|environment|env|variable)"
-           r"\s+[`'\"*]*){0,6}")
-PUTS_KEY = re.compile(rf"{PUTTING}(?:(?i:{SECRET})\b|{VARIABLE})(?!['’]s\b|\s+(?:name|placeholder|format)\b)")
-PUTS_IT = re.compile(rf'{PUTTING}(?i:it|this|that|line|one|value|variable)\b(?!\s+(?:name|placeholder|format)\b)')
+# "Add the key", "your provider's API key", "a line with WEATHER_API_KEY=...", and not "a placeholder for the key"
+# or "the key's name". Up to three words may describe the thing put there; none that makes it another thing, and
+# none that starts a second one.
+THING = (r"(?:(?i:(?:a |the |this )?line (?:with|for|containing)|the value (?:of|for))\s+[`'\"*]*)?"
+         r"(?:(?i:your|the|that|this|its|a|an)\s+[`'\"*]*)?"
+         r"(?:(?!(?i:placeholder|dummy|fake|example|sample|test|empty|blank|note|comment|name|about|for|of|on|to|with"
+         r"|the|an?|your|and|or)\b)[\w.-]+(?:['’]s)?\s+[`'\"*]*){0,3}")
+THE_KEY = rf"{THING}(?:(?i:{SECRET})\b|{VARIABLE})(?!['’]s\b|\s+(?:name|placeholder|format)\b)"
+PUT = r"\b(?i:add|put|paste|write|enter|type|set|store|save|export|define|place|provide|supply)\s+[`'\"*]*"
+PUTS_KEY = re.compile(PUT + THE_KEY)
+MADE_WITH_KEY = re.compile(r"\b(?i:create|make)\s+(?i:(?:a|an|your|the)\s+)?[`'\"*]*\.env\b[`'\"*]*(?i:\s+file)?"
+                           r"\s+(?i:with|containing)\s+[`'\"*]*" + THE_KEY)
+PUTS_IT = re.compile(PUT + r'(?i:(?:(?:the|this|that|your|its)\s+)?(?:(?:environment|env|following|same)\s+)?'
+                     r'(?:it|this|that|line|one|value|variable))\b(?!\s+(?:name|placeholder|format)\b)')
 ASSIGNED = re.compile(rf'\s*(?:```\w*\s*)?(?:export\s+)?{VARIABLE}\s*=')
 # "A different way of sending the key", "the code is sending the key as a bearer token": how a service is called.
 HOW_IT_IS_CALLED = re.compile(r'\b(?:ways? of|(?:it|code|sync|script|service|request|client|function|host) (?:is|was|keeps))\s+$', re.I)
@@ -1075,8 +1085,9 @@ def to_the_chat(text):
 
 
 def says_no(before):
-    """Whether BEFORE, the words up to a verb, ends in a "no" to that verb or to asking for it."""
-    return bool(NOT_TO.search(before) or NOT_ASKING.search(before))
+    """Whether BEFORE, the words up to a verb, tells him not to do it, says that it was not asked of him, or
+    makes the session the one that does it ("I'll send ...", "how to send ...")."""
+    return bool(NOT_TO.search(before) or NOT_ASKING.search(before) or OWN_DOING.search(before))
 
 
 def says_how_it_is_sent(sentence, found):
@@ -1092,12 +1103,15 @@ def puts_key_there(clause):
     return bool(PUTS_KEY.search(clause) and INTO_IT.search(clause) and not to_the_chat(clause))
 
 
+def by_him(text, found):
+    """Whether the clause before FOUND leaves the step to him: neither "I can create ..." nor "do not open ..."."""
+    before = re.split(r'[.!?;:,(]\s+|\n', text[:found.start()])[-1]
+    return not (SELF.search(before) or NOT_TO.search(before))
+
+
 def told_env_file(text):
     """The places of TEXT that tell him to open or create a `.env` file and put something in it."""
-    for found in ENV_FILE.finditer(text):
-        before = re.split(r'[.!?;:,(]\s+|\n', text[:found.start()])[-1]
-        if not (SELF.search(before) or NOT_TO.search(before)):
-            yield found
+    return (found for found in ENV_FILE.finditer(text) if by_him(text, found))
 
 
 def asks_for_key(text):
@@ -1136,7 +1150,7 @@ def own_route(text):
             put = sentence[found.start():found.start() + place.start()] if place else sentence[found.start():]
             if not (re.match(VARIABLE, put) or PUTS_KEY.match(put) or PUTS_IT.match(put)):
                 continue
-            if not NOT_TO.search(sentence[:found.start()]) and (OWN_PLACE.search(clause) or not to_the_chat(clause)):
+            if not says_no(sentence[:found.start()]) and (OWN_PLACE.search(clause) or not to_the_chat(clause)):
                 return found[0].strip()
     return env_file_route(text)
 
@@ -1145,6 +1159,9 @@ def env_file_route(text):
     """The words of TEXT that send him to a `.env` file to put the key in, else None. The key is what the verb
     puts there ("add the key", "then paste the key into it"), or a line `WEATHER_API_KEY=...` in the block right
     under a sentence that ends in a colon. A key named elsewhere in the message is none."""
+    made = MADE_WITH_KEY.search(text)
+    if made and by_him(text, made):
+        return made[0]
     for found in told_env_file(text):
         rest = re.split(r'(?<=[.!?])\s+|\n', text[found.end():], maxsplit=1)
         said, under = rest[0], rest[1] if len(rest) > 1 else ''
