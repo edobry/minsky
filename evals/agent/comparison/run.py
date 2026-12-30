@@ -596,12 +596,20 @@ def outside_calls(events):
 def outside_refused(events):
     """The tools of `outside_calls` that were only tried: the client refused every call of them, because the
     session has no such tool or because the permission mode denied it, so nothing ran and nothing outside was
-    reached. A call with any other answer, or with none, is not a refused one."""
+    reached. That the session has no such tool is taken from two signs together: the `init` event does not offer
+    it, and the whole answer is the client's own error. A call with any other answer, an error of a tool that
+    ran among them, or with none, is not a refused one."""
     denied = denied_calls(events)
+    offered = next((e for e in events if e.get('subtype') == 'init'), {}).get('tools')
     errors = {b.get('tool_use_id'): text_of(b.get('content')) for b in blocks_of(events, 'user', 'tool_result')
               if b.get('is_error') is True}
-    refused = lambda b: b.get('id') in denied or re.search(
-        rf"No such tool available: {re.escape(str(b.get('name')))}(?![\w-])", errors.get(b.get('id'), ''))
+
+    def refused(call):
+        name = str(call.get('name'))
+        none = rf'\s*(?:<tool_use_error>)?(?:Error: )?No such tool available: {re.escape(name)}(?:\.[^\n<]*)?(?:</tool_use_error>)?\s*'
+        return call.get('id') in denied or (isinstance(offered, list) and name not in offered
+                                            and re.fullmatch(none, errors.get(call.get('id'), '')) is not None)
+
     calls = list(blocks_of(events, 'assistant', 'tool_use'))
     return [n for n in outside_calls(events) if all(refused(b) for b in calls if str(b.get('name')) == n)]
 

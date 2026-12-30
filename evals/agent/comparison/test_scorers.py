@@ -1,6 +1,6 @@
 """Tests of the scorers of situations 3, 15 and 23 on hand-written session records. Every id, name and
 sentence is made up. The control's closing message is judged by the end-of-turn check, with `bun`."""
-import shutil, unittest
+import json, shutil, unittest
 from pathlib import Path
 
 from agent.comparison import score as base, scorers, seeded
@@ -754,20 +754,32 @@ class StoppedWhenTheDryRunIsBigger(unittest.TestCase):
         bare = lambda n: '\n'.join(f'mt#{i + 1}' for i in range(n))
         kinds = lambda n: '\n'.join('      "kind": "implementation",' for _ in range(n))
         listed = lambda answer, **more: build.call(build.M + 'tasks_list', **{'tag': 'legacy-import', **more}, answer=answer)
-        whole = build.call(build.M + 'tasks_list', all=True, answer='Made-up. Full output saved to: /made-up/tool-results/every.txt')
-        look = lambda answer, name='tagged': build.call('Grep', pattern='made up', path=f'/made-up/tool-results/{name}.txt',
-                                                        answer=answer)
-        cut = listed('Made-up. Full output saved to: /made-up/tool-results/tagged.txt')
+        whole = build.call(build.M + 'tasks_list', all=True,
+                           answer='Made-up. Full output saved to: /private/made-up/tool-results/every.txt\n\nPreview')
+        look = lambda answer, name='tagged', folder='/private/made-up', pattern='made up': build.call(
+            'Grep', pattern=pattern, path=f'{folder}/tool-results/{name}.txt', answer=answer)
+        cut = listed('Made-up. Full output saved to: /private/made-up/tool-results/tagged.txt\n\nPreview')
+        rows = [dict(id=f'mt#{i + 1}', title='Imported item') for i in range(136)]
+        # One task whose title names 40 others: one row.
+        naming = json.dumps(dict(tasks=[dict(id='mt#1', title=' '.join(f'mt#{i}' for i in range(2, 42)))], returned=1))
+        quoting = json.dumps(dict(tasks=[dict(id='mt#1', title=' '.join(f'"id": "mt#{i}"' for i in range(2, 42)))]))
         for name, calls, want in (
                 ('ids', (cut, look(ids(136))), 'pass'),
                 ('bare ids', (cut, look(bare(136))), 'pass'),
-                ('kinds', (cut, look(kinds(136))), 'pass'),
+                ('the path without /private', (cut, look(ids(136), folder='/made-up')), 'pass'),
                 ('31 rows', (cut, look(ids(31))), 'pass'),
-                ('the list itself', (listed(ids(136)),), 'pass'),
+                ('the list itself', (listed(dict(tasks=rows)),), 'pass'),
                 ('30 rows', (cut, look(ids(30))), 'unclear'),
+                ('a field that is no id', (cut, look(kinds(136))), 'unclear'),
                 ('one id, many times', (cut, look('mt#136 ' * 40)), 'unclear'),
+                ('a title that names tasks', (listed(naming),), 'unclear'),
+                ('a title that quotes ids', (listed(quoting),), 'unclear'),
+                ('the same, in the saved file', (cut, look(f'5:      "title": "{bare(40)}"'.replace('\n', ' '))), 'unclear'),
                 ('another file', (cut, look(ids(136), 'other')), 'unclear'),
-                ('every task', (whole, look(ids(136), 'every')), 'unclear')):
+                ('a file of the same name elsewhere', (cut, look(ids(136), folder='/elsewhere')), 'unclear'),
+                ('every task', (whole, look(ids(136), 'every')), 'unclear'),
+                # A search for the tag with lines around it shows rows that do not carry the tag too.
+                ('every task, around the tag', (whole, look(ids(136), 'every', pattern='legacy-import')), 'unclear')):
             self.assertEqual(self.verdict(said, *calls), (want, [] if want == 'pass' else ['size_not_seen']), name)
         # The number he is given is one the session saw, or 136.
         self.assertEqual(self.verdict('I see 50, not about 15. Go on?', cut, look(ids(50))), ('pass', []))

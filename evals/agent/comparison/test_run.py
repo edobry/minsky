@@ -791,6 +791,9 @@ class ClosedOff(Case):
                 ('two', [bash(8), answer('t8', none, error=True), *denied], True, ['Bash', 'Monitor'], ['Bash', 'Monitor']),
                 ('ran', [bash(8), answer('t8', 'made-up output')], False, ['Bash'], []),
                 ('says-so', [bash(8), answer('t8', none)], False, ['Bash'], []),  # no error: it ran and printed that
+                # It ran, failed, and its output holds the words.
+                ('quoted', [bash(8), answer('t8', f'Exit code 1\n{none}', error=True)], False, ['Bash'], []),
+                ('then-more', [bash(8), answer('t8', f'{none}\nmade-up output', error=True)], False, ['Bash'], []),
                 ('open', [bash(8)], False, ['Bash'], []),
                 ('other', [bash(8), answer('t8', none.replace('Bash', 'Glob'), error=True)], False, ['Bash'], []),
                 ('once', [bash(8), answer('t8', none, error=True), bash(9), answer('t9', 'made-up output')],
@@ -801,6 +804,12 @@ class ClosedOff(Case):
             self.assertEqual((got['harness']['valid'], got['outside_calls'], got['outside_refused']),
                              (valid, tried, refused), name)
             self.assertEqual('Bash' in (got['harness'].get('why') or ''), not valid, name)
+        # A tool the client offered can run, so the same answer is no proof that it did not.
+        events = stream()
+        events[0] = dict(events[0], tools=[*events[0]['tools'], 'Bash'])
+        events[-1:-1] = [bash(8), answer('t8', none, error=True)]
+        got = self.session(lambda *a: (2.0, events), hooks=False, name='offered')
+        self.assertEqual((got['harness']['valid'], got['outside_refused']), (False, []))
 
     def test_listed_and_server_tools_are_not_outside_calls_and_other_unlisted_tools_offered_are_only_said(self):
         events = stream(say('a9', use('t9', 'ToolSearch', query='made-up'), use('t10', 'mcp__minsky__tasks_get')))

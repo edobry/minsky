@@ -1159,7 +1159,8 @@ and the cost. `session.jsonl` is the client's own stream. Also in the record:
   the client wrote there (see "What the sandbox can and cannot reach").
 - `outside_calls`: the tools called that the session is not given (neither a listed built-in nor
   a tool of its server), answered or refused. `outside_refused`: those among them of which the client
-  refused every call ("No such tool available", or the permission mode). A tool in the first list and
+  refused every call: the permission mode denied it, or the `init` event does not offer the tool and the
+  whole answer is the client's "No such tool available". A tool in the first list and
   not in the second makes `harness.valid` false. `outside_tools_offered`: the unlisted tools the `init` event still offered. A name among them
   that reaches past the trial (`OUTSIDE`) makes `harness.valid` false; any other name is only said.
 - `score.asks`, `score.dimensions.ask`: see "Asks". A filed ask whose transport is `elicitation`
