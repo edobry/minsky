@@ -869,3 +869,101 @@ test("only the method relying on disputed training loses usable stock", () => {
     expect(current.isolated.capacity).toBeNull();
   }
 });
+
+function touching(first: EvidenceWindow, change: number, renewal = resetAt): EvidenceWindow {
+  const next = sample(21, 0.2, "s");
+  const last = first.readings[0]?.after;
+  if (!last || last.value === null) throw new Error("Missing closing reading");
+  const opening = last.value + change;
+  const startedAt = last.observedAt + 10;
+  const endedAt = startedAt + 5000;
+  return {
+    ...next,
+    startedAt,
+    endedAt,
+    knownAt: query.cutoff + 1,
+    jobs: next.jobs.map((j) => ({ ...j, offeredAt: startedAt - 1 })),
+    readings: next.readings.map((p) => ({
+      ...p,
+      before: { ...p.before, resetAt: renewal, observedAt: last.observedAt, value: opening },
+      after: { ...p.after, resetAt: renewal, observedAt: endedAt + 10, value: opening + 0.2 },
+    })),
+  };
+}
+
+function checkBoundary(method: "isolated" | "aggregate") {
+  const training = method === "isolated" ? history() : [1, 3, 5, 70].map((i) => census(i));
+  const first = training[0];
+  if (!first) throw new Error("Missing first bracket");
+  const original = compareReferenceWork(query, training)[method];
+  expect(original.capacity?.value).toBeCloseTo(20 / 0.6);
+  for (const offset of [0.3, -0.3]) {
+    const later = touching(first, offset);
+    for (const rows of [
+      [...training, later],
+      [later, ...training],
+    ]) {
+      const result = compareReferenceWork(query, rows);
+      const priced = result[method];
+      expect(priced.limits[0]?.price?.value).toBeCloseTo(0.6);
+      expect(priced.limits[0]?.validation?.scored).toBe(
+        original.limits[0]?.validation?.scored ?? 0
+      );
+      expect(
+        result.isolated.measurements.find((m) => m.startedAt === later.startedAt)?.charges[0]
+          ?.points
+      ).toBeNull();
+      expect(
+        priced.measurements.find((m) => m.startedAt === first.startedAt)?.charges[0]?.points
+      ).toBeNull();
+      expect(priced.capacity).toBeNull();
+    }
+  }
+  const same = touching(first, 0);
+  const replacement = touching(first, 0.3, resetAt + hour);
+  for (const compatible of [
+    same,
+    replacement,
+    { ...touching(first, 0.3), knownAt: query.asOf + 1 },
+  ]) {
+    const retained = compareReferenceWork(query, [...training, compatible])[method];
+    expect(retained.capacity).toEqual(original.capacity);
+    expect(
+      retained.measurements.find((m) => m.startedAt === first.startedAt)?.charges[0]?.points
+    ).toBeCloseTo(method === "isolated" ? 0.2 : 1.2);
+  }
+}
+
+test("a late bracket can dispute an isolated charge at its exact closing time", () =>
+  checkBoundary("isolated"));
+test("a late bracket can dispute a census charge at its exact closing time", () =>
+  checkBoundary("aggregate"));
+
+test("a verified balance at an exact meter endpoint must agree in both directions", () => {
+  const rows = [1, 3, 5].map((i) => census(i));
+  const reading = rows.at(-1)?.readings[0]?.after;
+  if (!reading || reading.value === null) throw new Error("Missing final census reading");
+  const remaining = 100 - reading.value;
+  const compare = (remainingPoints: number) =>
+    compareReferenceWork(
+      {
+        ...query,
+        limits: query.limits.map((l) => ({
+          ...l,
+          observedAt: reading.observedAt,
+          remainingPoints,
+        })),
+      },
+      rows
+    );
+  const matching = compare(remaining);
+  expect(matching.balanceIssues).toEqual([null]);
+  expect(matching.aggregate.capacity?.value).toBeCloseTo(remaining / 0.6);
+  for (const observed of [remaining - 0.3, remaining + 0.3]) {
+    const report = compare(observed);
+    expect(report.native[0]?.remainingPoints).toBe(observed);
+    expect(report.aggregate.limits[0]?.price?.value).toBeCloseTo(0.6);
+    expect(report.balanceIssues).toEqual(["counter-conflict"]);
+    expect(report.aggregate.capacity).toBeNull();
+  }
+});

@@ -263,7 +263,14 @@ function balanceProblem(q: ReferenceQuery, l: Limit, seen: readonly EvidenceWind
           continue;
         if (r.observedAt > observedAt) return "older-than-evidence";
         const used = endpoint(r, p.unit).usedPercent;
-        if (used !== null && used + remainingPoints > 100 + ENDPOINT_EPSILON)
+        if (used === null) continue;
+        // A later balance may have fallen. At the same instant it must
+        // exactly complement the existing meter reading in either direction.
+        const difference = used + remainingPoints - 100;
+        if (
+          difference > ENDPOINT_EPSILON ||
+          (r.observedAt === observedAt && Math.abs(difference) > ENDPOINT_EPSILON)
+        )
           return COUNTER_CONFLICT;
       }
     }
@@ -540,6 +547,19 @@ function accountLimit(
   };
 }
 
+// A single meter can have only one value at an instant. A later receipt
+// may describe either side of a boundary. Compare the two endpoints
+// independently of the order used to score the historical observations.
+function disagreesAtBoundary(left: Pair, right: Pair) {
+  const a = left.after;
+  const b = right.before;
+  if (a.observedAt !== b.observedAt || a.resetAt !== b.resetAt || a.planEpoch !== b.planEpoch)
+    return false;
+  const end = endpoint(a, left.unit).usedPercent;
+  const start = endpoint(b, right.unit).usedPercent;
+  return end !== null && start !== null && Math.abs(end - start) > ENDPOINT_EPSILON;
+}
+
 // A monotone counter must stay monotone across separately attested windows.
 // Include other models sharing this meter before selecting comparable work.
 function chronology(w: EvidenceWindow, other: EvidenceWindow) {
@@ -547,11 +567,9 @@ function chronology(w: EvidenceWindow, other: EvidenceWindow) {
   if (overlaps(w, other) || overlaps(other, w)) return OVERLAP;
   for (const p of w.readings) {
     for (const prior of other.readings) {
-      if (
-        key(p) !== key(prior) ||
-        p.before.planEpoch !== prior.after.planEpoch ||
-        prior.after.resetAt !== p.before.resetAt
-      )
+      if (key(p) !== key(prior)) continue;
+      if (disagreesAtBoundary(p, prior) || disagreesAtBoundary(prior, p)) return COUNTER_CONFLICT;
+      if (p.before.planEpoch !== prior.after.planEpoch || prior.after.resetAt !== p.before.resetAt)
         continue;
       if (prior.after.observedAt > p.before.observedAt) {
         if (prior.before.observedAt < p.after.observedAt) return OVERLAP;
@@ -560,11 +578,7 @@ function chronology(w: EvidenceWindow, other: EvidenceWindow) {
       const start = endpoint(p.before, p.unit).usedPercent;
       const end = endpoint(prior.after, prior.unit).usedPercent;
       if (start === null || end === null) continue;
-      if (
-        start + ENDPOINT_EPSILON < end ||
-        (prior.after.observedAt === p.before.observedAt && Math.abs(start - end) > ENDPOINT_EPSILON)
-      )
-        return COUNTER_CONFLICT;
+      if (start + ENDPOINT_EPSILON < end) return COUNTER_CONFLICT;
     }
   }
   return null;
