@@ -324,19 +324,35 @@ def typecheck_run_log(env: dict):
     return Path(env['MINSKY_STATE_DIR'])/'typecheck-runs.jsonl'
 
 
-def saved_pass_missing(lines, sid: str, root: Path):
-    """Why LINES, the hooks' run log since the fix, do not show that the stop reused the pass its edit check had just
-    saved; None if they do. Then this session has exactly two lines for ROOT: the edit hook ran the compiler, passed
-    and saved that, and after it the stop hook found the saved pass for the unchanged tree."""
+def log_lines(path: Path | None):
+    """PATH's lines so far; none if there is no such file, None if it cannot be read."""
     try:
-        runs = [r for r in map(json.loads, lines) if r['sessionId'] == sid and r['root'] == str(root.resolve())]
-        seen = [(r['hook'], r['outcome'], r['proofWritten']) for r in runs]
-    except (ValueError, KeyError, TypeError) as e:
-        return f'the run log is unreadable ({type(e).__name__})'
-    if len(seen) == 2 and seen[0] == ('typecheck-on-edit', 'checked-pass', True) and \
-            seen[1][0] == 'typecheck-on-stop' and seen[1][1] in ('proof', 'proof-after-wait'):
+        return path.read_text().splitlines() if path else []
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError):
         return None
-    return 'the run log shows ' + (', '.join(f'{h}: {o}{" (saved)" if w else ""}' for h, o, w in seen) or 'no run')
+
+
+def saved_pass_missing(before, between, after, sid: str, root: Path):
+    """Why the hooks' run log does not show that the stop reused the pass its edit check had just saved; None if it does.
+
+    BEFORE, BETWEEN and AFTER are log_lines() before the edit hook, between the two hooks and after the stop hook. For
+    this session and ROOT the edit hook must have added exactly one line, that it ran the compiler, passed and saved
+    that, and then the stop hook exactly one, that it found a saved pass for the unchanged tree."""
+    for hook, old, new, outcomes, saved in (('typecheck-on-edit', before, between, ('checked-pass',), True),
+                                            ('typecheck-on-stop', between, after, ('proof', 'proof-after-wait'), False)):
+        if old is None or new is None:
+            return "the hooks' run log could not be read"
+        try:
+            runs = [(r['hook'], r['outcome'], r['proofWritten']) for r in map(json.loads, new[len(old):])
+                    if r['sessionId'] == sid and r['root'] == str(root.resolve())]
+        except (ValueError, KeyError, TypeError) as e:
+            return f"a line the {hook} run added to the hooks' run log is malformed ({type(e).__name__})"
+        # `is`, because 1 == True: the hooks write a boolean, and anything else is not their record.
+        if len(runs) != 1 or runs[0][0] != hook or runs[0][1] not in outcomes or runs[0][2] is not saved:
+            return f'the {hook} run logged {runs or "nothing"}'
+    return None
 
 
 def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, calls, log: Path, rel='src/probe.ts',
@@ -376,16 +392,15 @@ def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, calls
                      exit=rc, compiler_calls=sran, output=(out+err)[:300]))
     target.write_text(GOOD)
     before = calls()
-    def logged():
-        return run_log.read_text().splitlines() if run_log and run_log.exists() else []
-    earlier = len(logged())
+    logged = [log_lines(run_log)]
     rc, out, err = run_hook(edit_cmd, edit_payload(provider, d, sid, BAD, GOOD, rel), d, env, log, 'edit-fixed')
     ran = calls() - before
+    logged.append(log_lines(run_log))
     sb = stop_count()
     rc2, out2, err2 = run_hook(stop_cmd, stop, d, env, log, 'stop-after-fix')
     sran = stop_ran(sb)
     final = stop_outcome(rc2, out2)
-    unsaved = saved_pass_missing(logged()[earlier:], sid, d) if sran == 0 else None
+    unsaved = saved_pass_missing(*logged, log_lines(run_log), sid, d) if sran == 0 else None
     clean = ran and not unsaved and 'TS2322' not in out+err+out2+err2 and final == 'allow'
     how = '' if sran is None else '; it reused the pass that check saved' if sran == 0 else f'; it ran the compiler {sran}x'
     rec = (result('verified', f'compiler reran {ran}x, diagnostic cleared, stop allowed{how}', compiler_calls=ran,

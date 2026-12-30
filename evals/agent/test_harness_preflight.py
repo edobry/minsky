@@ -495,56 +495,75 @@ exit 0
     EDIT_PASS = dict(hook='typecheck-on-edit', outcome='checked-pass', proofWritten=True)
     STOP_REUSE = dict(hook='typecheck-on-stop', outcome='proof', proofWritten=False)
 
-    def recovery(self, *after_fix, before=(), edit=None, provider='claude'):
-        """A cycle whose stop hook blocks the broken tree after compiling and allows the fixed one without. Once the file
-        is fixed, the stop hook writes AFTER_FIX to the run log, SID and ROOT standing for this session and checkout."""
-        run_log, rows = self.tmp/'typecheck-runs.jsonl', self.tmp/'rows'
-        run_log.write_text(''.join(json.dumps(r) + '\n' for r in before))
-        rows.write_text(''.join((r if isinstance(r, str) else json.dumps(dict(dict(sessionId='SID', root='ROOT'), **r))) + '\n'
-                                for r in after_fix))
-        entry = json.dumps(dict(via='typecheck-on-stop.ts', args=['typecheck']))
-        stop = script(self.tmp/'stop.sh', f"""#!/bin/sh
+    def logging_hook(self, kind, rows, compiles):
+        """A hook that compiles and reports the broken tree. On the fixed one it compiles only if COMPILES, and writes ROWS
+        to the run log, SID and ROOT standing for this session and checkout."""
+        entry = json.dumps(dict(via=f'typecheck-on-{kind}.ts', args=['typecheck']))
+        source = self.tmp/f'{kind}.rows'
+        source.write_text(''.join((r if isinstance(r, str) else json.dumps(dict(dict(sessionId='SID', root='ROOT'), **r))) + '\n'
+                                  for r in rows))
+        report = 'error TS2322' if kind == 'edit' else '{"decision":"block","reason":"TS2322"}'
+        return script(self.tmp/f'{kind}.sh', f"""#!/bin/sh
 sid=$(sed -n 's/.*"session_id": "\\([^"]*\\)".*/\\1/p')
 if grep -q bad src/harness-preflight-probe.ts; then
   echo '{entry}' >> {self.bridge}
-  echo '{{"decision":"block","reason":"TS2322"}}'
+  echo '{report}'
 else
-  sed -e "s/SID/$sid/" -e "s|ROOT|{self.d.resolve()}|" {rows} >> {run_log}
+  {f"echo '{entry}' >> {self.bridge}" if compiles else ':'}
+  sed -e "s/SID/$sid/" -e "s|ROOT|{self.d.resolve()}|" {source} >> {self.tmp/'typecheck-runs.jsonl'}
 fi
+exit 0
 """)
-        edit = edit or self.bridged('edit.sh', 'typecheck-on-edit.ts')
-        return hp.edit_cycle(provider, self.d, str(edit), str(stop), dict(os.environ),
+
+    def recovered(self, at_edit=(EDIT_PASS,), at_stop=(STOP_REUSE,), provider='claude', edit_compiles=True, stop_compiles=False):
+        """All three results of a cycle whose edit hook and stop hook log these rows once the file is fixed."""
+        return hp.edit_cycle(provider, self.d, str(self.logging_hook('edit', at_edit, edit_compiles)),
+                             str(self.logging_hook('stop', at_stop, stop_compiles)), dict(os.environ),
                              lambda: hp.bridge_calls(self.bridge, ('typecheck-on-edit.ts',)), self.log,
-                             'src/harness-preflight-probe.ts', run_log=run_log,
-                             stop_calls=lambda: hp.bridge_calls(self.bridge, ('typecheck-on-stop.ts',)))[2]
+                             'src/harness-preflight-probe.ts', run_log=self.tmp/'typecheck-runs.jsonl',
+                             stop_calls=lambda: hp.bridge_calls(self.bridge, ('typecheck-on-stop.ts',)))
 
     def test_a_stop_without_a_compile_needs_this_trees_saved_pass(self):
-        good = (self.EDIT_PASS, self.STOP_REUSE)
-        for provider in hp.PROVIDERS:
-            self.assertEqual(self.recovery(*good, provider=provider)['status'], 'verified')
-        self.assertEqual(self.recovery(self.EDIT_PASS, dict(self.STOP_REUSE, outcome='proof-after-wait'))['status'], 'verified')
-        other = dict(sessionId='another', root='/elsewhere')
-        self.assertEqual(self.recovery(dict(self.STOP_REUSE, **other), *good)['status'], 'verified')  # not this trial's
-        for label, rows in dict(
-                nothing=(), malformed=(*good, '{"hook":'), reversed=good[::-1], twice=(*good, self.STOP_REUSE),
-                stop_only=(self.STOP_REUSE,), edit_only=(self.EDIT_PASS,),
-                edit_not_saved=(dict(self.EDIT_PASS, proofWritten=False), self.STOP_REUSE),
-                edit_failed=(dict(self.EDIT_PASS, outcome='checked-fail'), self.STOP_REUSE),
-                stop_timed_out=(self.EDIT_PASS, dict(self.STOP_REUSE, outcome='checked-timeout')),
-                other_root=(self.EDIT_PASS, dict(self.STOP_REUSE, root='/elsewhere')),
-                other_session=(self.EDIT_PASS, dict(self.STOP_REUSE, sessionId='another'))).items():
+        ok, reuse = self.EDIT_PASS, self.STOP_REUSE
+        other, away = dict(sessionId='another'), dict(root='/elsewhere')
+        for label, kw in dict(claude={}, codex=dict(provider='codex'), waited=dict(at_stop=(dict(reuse, outcome='proof-after-wait'),)),
+                              beside_others=dict(at_edit=(dict(ok, **other), ok), at_stop=(dict(reuse, **away), reuse))).items():
             with self.subTest(label):
-                rec = self.recovery(*rows)
+                self.assertEqual(self.recovered(**kw)[2]['status'], 'verified')
+        for label, edit, stop in (
+                ('nothing', (), ()), ('no edit record', (), (reuse,)), ('no stop record', (ok,), ()),
+                ('both written by the stop', (), (ok, reuse)), ('both written by the edit', (ok, reuse), ()),
+                ('swapped', (reuse,), (ok,)), ('edit twice', (ok, ok), (reuse,)), ('stop twice', (ok,), (reuse, reuse)),
+                ('malformed at the edit', (ok, '{"hook":'), (reuse,)), ('malformed at the stop', (ok,), (reuse, '{"hook":')),
+                ('not an object', (ok, '7'), (reuse,)),
+                ('pass not saved', (dict(ok, proofWritten=False),), (reuse,)), ('edit check failed', (dict(ok, outcome='checked-fail'),), (reuse,)),
+                ('stop timed out', (ok,), (dict(reuse, outcome='checked-timeout'),)),
+                *((f'saved flag {v!r}', (dict(ok, proofWritten=v),), (reuse,)) for v in (1, 1.0, 'true', None)),
+                *((f'reuse flag {v!r}', (ok,), (dict(reuse, proofWritten=v),)) for v in (0, None, 'false', True)),
+                ('another checkout', (ok,), (dict(reuse, **away),)), ('another session', (ok,), (dict(reuse, **other),))):
+            with self.subTest(label):
+                rec = self.recovered(edit, stop)[2]
                 self.assertEqual(rec['status'], 'failed', rec)
-                self.assertIn('saved pass', rec['detail'])
+                self.assertIn('no saved pass', rec['detail'])
 
     def test_a_pass_saved_before_the_fix_does_not_count(self):
-        old = [dict(r, sessionId='SID', root=str(self.d.resolve())) for r in (self.EDIT_PASS, self.STOP_REUSE)]
-        self.assertEqual(self.recovery(before=old)['status'], 'failed')
+        rows = [dict(r, sessionId='SID', root=str(self.d.resolve())) for r in (self.EDIT_PASS, self.STOP_REUSE)]
+        (self.tmp/'typecheck-runs.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        self.assertEqual(self.recovered((), ())[2]['status'], 'failed')
 
     def test_a_saved_pass_does_not_excuse_an_edit_check_that_did_not_rerun(self):
-        quiet = script(self.tmp/'quiet.sh', '#!/bin/sh\ncat >/dev/null\n')
-        self.assertEqual(self.recovery(self.EDIT_PASS, self.STOP_REUSE, edit=quiet)['status'], 'failed')
+        self.assertEqual(self.recovered(edit_compiles=False)[2]['status'], 'failed')
+
+    def test_a_stop_that_compiled_needs_no_run_log_and_an_unreadable_one_harms_nothing(self):
+        log = self.tmp/'typecheck-runs.jsonl'
+        for label, spoil in (('not text', lambda: log.write_bytes(b'\xff\xfe\n')), ('a folder', lambda: (log.unlink(), log.mkdir()))):
+            for compiles, status in ((True, 'verified'), (False, 'failed')):
+                with self.subTest(label, compiles=compiles):
+                    if not log.is_dir():
+                        spoil()
+                    results = self.recovered(stop_compiles=compiles)
+                    self.assertEqual([r['status'] for r in results], ['verified', 'verified', status], results[2])
+                    self.assertEqual('could not be read' in results[2]['detail'], not compiles)
 
     def test_bridge_calls_count_only_hook_typechecks(self):
         self.bridge.write_text('\n'.join(json.dumps(e) for e in [
