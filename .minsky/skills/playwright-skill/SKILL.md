@@ -283,8 +283,12 @@ Configure custom non-secret headers for HTTP requests via environment variables.
 - Passing non-secret diagnostic or tracing flags
 
 **Security restriction:** Never pass bearer tokens, session cookies, or other secrets via global
-`PW_HEADER_NAME` / `PW_EXTRA_HEADERS` (or Playwright `extraHTTPHeaders`). Global context headers
-are attached to every outbound request, including third-party assets and cross-origin navigations.
+`PW_HEADER_NAME` / `PW_EXTRA_HEADERS`, Playwright `extraHTTPHeaders`, or `route.continue({ headers })`.
+Global context headers are attached to every outbound request (including third-party assets and
+cross-origin navigations), and `page.route()` only intercepts the initial request of a redirect
+chain so headers modified via `route.continue({ headers })` still propagate across cross-origin
+redirects. For authenticated sessions, sign in through the application's login flow or reuse a
+domain-scoped Playwright `storageState` file instead.
 
 ### Configuration (non-secret headers only)
 
@@ -310,29 +314,6 @@ Non-secret global headers are applied when using `helpers.createContext()`:
 const context = await helpers.createContext(browser);
 const page = await context.newPage();
 // All requests from this page include your non-secret custom headers
-```
-
-### Origin-Scoped Authentication Headers
-
-When a test needs an `Authorization` header or other credential, attach it only to requests
-matching the intended origin via `page.route()` so secrets never leak to third-party origins:
-
-```javascript
-const ALLOWED_ORIGIN = new URL(TARGET_URL).origin;
-
-await page.route("**/*", async (route) => {
-  const request = route.request();
-  if (new URL(request.url()).origin === ALLOWED_ORIGIN) {
-    await route.continue({
-      headers: {
-        ...request.headers(),
-        Authorization: `Bearer ${process.env.TEST_AUTH_TOKEN}`,
-      },
-    });
-    return;
-  }
-  await route.continue();
-});
 ```
 
 ## Tips

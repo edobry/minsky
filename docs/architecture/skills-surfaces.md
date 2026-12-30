@@ -77,8 +77,10 @@ skipped with a warning — keep exactly one.
 
 Distinct from Minsky-authored skills: 14 **vendored community skills** live
 under `.minsky/skills/<name>/SKILL.md` alongside a `_VENDORED.md` provenance
-marker (source URL + commit SHA + refresh procedure), sourced from upstream
-repos (e.g. `anthropics/skills`, `vercel-labs/agent-skills`). These remain
+marker (upstream source URL, commit SHA when known or vendored date with SHA
+explicitly marked unknown when unavailable, local modifications, and refresh
+procedure), sourced from upstream repos (e.g. `anthropics/skills`,
+`vercel-labs/agent-skills`). These remain
 **upstream-canonical** for content — update them by refetching from the
 upstream source URL into `.minsky/skills/<name>/SKILL.md`, re-applying any
 documented local strip, and running `minsky compile`. Placing vendored sources

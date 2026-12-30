@@ -11,10 +11,11 @@ This skill is vendored from the upstream repo with one local security modificati
 update, refetch from the source URL, replace `.minsky/skills/playwright-skill/SKILL.md` (preserving
 frontmatter), re-apply the security modification below, and run `minsky compile`.
 
-## Modification 1 (mt#4514): origin-scope auth headers instead of global `PW_EXTRA_HEADERS`
+## Modification 1 (mt#4514): restrict `## Custom HTTP Headers` to non-secret headers
 
 In `## Custom HTTP Headers`, removed guidance to pass authentication tokens globally via
-`PW_HEADER_NAME` / `PW_EXTRA_HEADERS` (which Playwright attaches to every outbound request,
-including third-party assets and cross-origin navigations). Restricted global headers to
-non-secret diagnostic/identification headers and added an origin-checked `page.route()` pattern for
-attaching `Authorization` headers only to `new URL(TARGET_URL).origin`.
+`PW_HEADER_NAME` / `PW_EXTRA_HEADERS`. Restricted global headers to non-secret
+diagnostic/identification headers and added an explicit warning not to pass secrets or auth tokens
+via global headers, `extraHTTPHeaders`, or `route.continue({ headers })` (which still propagates
+headers across cross-origin redirects), directing users to login flows or domain-scoped Playwright
+`storageState` instead.

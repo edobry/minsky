@@ -1,6 +1,7 @@
 # Vendored from https://github.com/aevans-eng/seo-skill
 
 - **Source:** https://github.com/aevans-eng/seo-skill
+- **Commit SHA:** unknown (not recorded at initial vendoring on 2026-05-19)
 - **Vendored:** 2026-05-19
 
 This skill is vendored from `aevans-eng/seo-skill` with the local adaptations below. Do NOT

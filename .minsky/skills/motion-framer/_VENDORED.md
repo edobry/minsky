@@ -1,6 +1,7 @@
 # Vendored from https://github.com/freshtechbro/claudedesignskills
 
 - **Source:** https://github.com/freshtechbro/claudedesignskills (`motion-framer` sub-skill)
+- **Commit SHA:** unknown (not recorded at initial vendoring on 2026-05-19)
 - **Vendored:** 2026-05-19
 - **Bundle:** Minsky marketing-site-design Tier-1 bundle
 
