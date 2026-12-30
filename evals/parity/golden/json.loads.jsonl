@@ -1,0 +1,228 @@
+{"schema":1,"target":{"module":"json","fn":"loads"},"source":null,"python":"3.13.18","inputs":"77 hand-picked, then 150 generated (fast-check, seed 1842982237)","uncoveredLines":[],"coveredFunctions":[]}
+{"args":[""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":[" "],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["null"],"outcome":{"ok":true,"value":null}}
+{"args":[" true\n"],"outcome":{"ok":true,"value":true}}
+{"args":["false"],"outcome":{"ok":true,"value":false}}
+{"args":["nul"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["NaN"],"outcome":{"ok":true,"value":{"f":"nan"}}}
+{"args":["[NaN, Infinity, -Infinity]"],"outcome":{"ok":true,"value":[{"f":"nan"},{"f":"inf"},{"f":"-inf"}]}}
+{"args":["-Infinit"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["Infinity1"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 9 (char 8)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["0"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["-0"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["-0.0"],"outcome":{"ok":true,"value":{"f":"-0.0"}}}
+{"args":["1.0"],"outcome":{"ok":true,"value":{"f":"1.0"}}}
+{"args":["1e5"],"outcome":{"ok":true,"value":{"f":"100000.0"}}}
+{"args":["1E+5"],"outcome":{"ok":true,"value":{"f":"100000.0"}}}
+{"args":["1e-7"],"outcome":{"ok":true,"value":{"f":"1e-07"}}}
+{"args":["1e400"],"outcome":{"ok":true,"value":{"f":"inf"}}}
+{"args":["-"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["-a"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["01"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["1."],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["1.e5"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":[".5"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["1e"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["1e+"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["+1"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["9007199254740993"],"outcome":{"ok":true,"value":{"i":"9007199254740993"}}}
+{"args":["123456789012345678901234567890"],"outcome":{"ok":true,"value":{"i":"123456789012345678901234567890"}}}
+{"args":["0.1e1"],"outcome":{"ok":true,"value":{"f":"1.0"}}}
+{"args":["[1,2"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting ',' delimiter: line 1 column 5 (char 4)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[1,]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Illegal trailing comma before end of array: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[,1]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[1 2]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting ',' delimiter: line 1 column 4 (char 3)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["["],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting property name enclosed in double quotes: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{}"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["{ }"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["[ ]"],"outcome":{"ok":true,"value":[]}}
+{"args":["{\"a\":1,}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Illegal trailing comma before end of object: line 1 column 7 (char 6)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{\"a\"}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting ':' delimiter: line 1 column 5 (char 4)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{\"a\":}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 6 (char 5)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{\"a\" 1}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting ':' delimiter: line 1 column 6 (char 5)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{a:1}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting property name enclosed in double quotes: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{'a':1}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting property name enclosed in double quotes: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{\"a\":1 \"b\":2}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting ',' delimiter: line 1 column 8 (char 7)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{\"a\":1,\"b\":2,\"a\":3}"],"outcome":{"ok":true,"value":{"d":[["a",{"i":"3"}],["b",{"i":"2"}]]}}}
+{"args":["{\"10\":1,\"9\":2,\"1\":3}"],"outcome":{"ok":true,"value":{"d":[["10",{"i":"1"}],["9",{"i":"2"}],["1",{"i":"3"}]]}}}
+{"args":["{\"a\":{\"b\":[1,{\"c\":null}]}}"],"outcome":{"ok":true,"value":{"d":[["a",{"d":[["b",[{"i":"1"},{"d":[["c",null]]}]]]}]]}}}
+{"args":["\""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Unterminated string starting at: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"a"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Unterminated string starting at: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"a\\"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Unterminated string starting at: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"\\x\""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Invalid \\escape: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"\\u12\""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Invalid \\uXXXX escape: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"\\u12g4\""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Invalid \\uXXXX escape: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"\\u0041\""],"outcome":{"ok":true,"value":"A"}}
+{"args":["\"\\ud83d\\ude00\""],"outcome":{"ok":true,"value":"\ud83d\ude00"}}
+{"args":["\"\\ud83d\""],"outcome":{"ok":true,"value":"\ud83d"}}
+{"args":["\"\\ude00\\ud83d\""],"outcome":{"ok":true,"value":"\ude00\ud83d"}}
+{"args":["\"\\ud83d\\u0041\""],"outcome":{"ok":true,"value":"\ud83dA"}}
+{"args":["\"\\ud83d\\uzzzz\""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Invalid \\uXXXX escape: line 1 column 9 (char 8)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"\\ud83d\\ude0\""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Invalid \\uXXXX escape: line 1 column 9 (char 8)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"a\nb\""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Invalid control character at: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"a\tb\""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Invalid control character at: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"\u007f\u2028\u00e9\ud83d\ude00\""],"outcome":{"ok":true,"value":"\u007f\u2028\u00e9\ud83d\ude00"}}
+{"args":["\"\\\"\\\\\\/\\b\\f\\n\\r\\t\""],"outcome":{"ok":true,"value":"\"\\/\b\f\n\r\t"}}
+{"args":["\ufeff1"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["1 2"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["1\u00a0"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[1]\n\n x"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 3 column 2 (char 6)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"\u00e9\ud83d\ude00\"\n  x"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 2 column 3 (char 7)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\n\n  [1,\n 2,,]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 4 column 4 (char 11)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["tru"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["truex"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 5 (char 4)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[1,\n2,\n3"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting ',' delimiter: line 3 column 2 (char 8)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["null1"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 5 (char 4)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["007199254740990"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["-0.0"],"outcome":{"ok":true,"value":{"f":"-0.0"}}}
+{"args":[{"i":"5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"the JSON object must be str, bytes or bytearray, not int","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\b\udbff\udff5"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["["],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{}u"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["nufll"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{\"\u172b\ua991\ud83d\udc53\": {\"\ud81a\udd3e\u26a8o\u0328\u0304\": {}, \"\": \"\"}, \"\u65e5\u672c\u8a9e\": {\"-8015.455\": -356, \"-248338003801\": {}}, \"{\": {}, \"key\": {\"true\": {\"\": 1.2e-06, \"caa\": 829694.0, \"\udbff\udffc\": 5}}}"],"outcome":{"ok":true,"value":{"d":[["\u172b\ua991\ud83d\udc53",{"d":[["\ud81a\udd3e\u26a8o\u0328\u0304",{"d":[]}],["",""]]}],["\u65e5\u672c\u8a9e",{"d":[["-8015.455",{"i":"-356"}],["-248338003801",{"d":[]}]]}],["{",{"d":[]}],["key",{"d":[["true",{"d":[["",{"f":"1.2e-06"}],["caa",{"f":"829694.0"}],["\udbff\udffc",{"i":"5"}]]}]]}]]}}}
+{"args":["\ud83d\ude00"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"f":"1.5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"the JSON object must be str, bytes or bytearray, not float","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["[,1]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[]9"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["["],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{\"51258.0\":{\"\\u00a0\":895,\"true\":{},\"HBp\":{},\"CK/c\":{\"-5.4632853990169934e-278\":-6.226751555607306e-274,\"-7017283590619704821193679614911430617328\":true,\"true\":3.61214341794926e+246}},\"Ld=>L\":{\"?W\":7576487408609059969637211877963811910736,\"\\ud92a\\uddf4\\ud89a\\udcdb\\ud9f0\\udfde\":[true],\")(KZ`b\":{},\"P#\":{}},\"\":[\"\\ud8fc\\udcc9\\ud968\\udfdf\\ud8b8\\udcb6\\udbb6\\udc4a\\udbbd\\udf6a\",{}]}"],"outcome":{"ok":true,"value":{"d":[["51258.0",{"d":[["\u00a0",{"i":"895"}],["true",{"d":[]}],["HBp",{"d":[]}],["CK/c",{"d":[["-5.4632853990169934e-278",{"f":"-6.226751555607306e-274"}],["-7017283590619704821193679614911430617328",true],["true",{"f":"3.61214341794926e+246"}]]}]]}],["Ld=>L",{"d":[["?W",{"i":"7576487408609059969637211877963811910736"}],["\ud92a\uddf4\ud89a\udcdb\ud9f0\udfde",[true]],[")(KZ`b",{"d":[]}],["P#",{"d":[]}]]}],["",["\ud8fc\udcc9\ud968\udfdf\ud8b8\udcb6\udbb6\udc4a\udbbd\udf6a",{"d":[]}]]]}}}
+{"args":["\"\udace\udd29\ud94c\udc49\ud892\udf69\udb7c\udd3b\""],"outcome":{"ok":true,"value":"\udace\udd29\ud94c\udc49\ud892\udf69\udb7c\udd3b"}}
+{"args":[""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{\"-564\":: -366.2856, \"164.43115234375\": {\"\\uda03\\udd0c\\udb77\\udf30\": false, \"&'7gK:T(\": false}}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 9 (char 8)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[{\"=MO?\": [], \"\\ud834\\udcd3\": \"o{G\\\"n9r$\"}, -0.04607301, \"#name&\", {\"e\\u0301\": 922337203685:4775808, \"\\ud83d\\ude00\": {}, \"\": {}, \"XkJ}JG\": null}]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting ',' delimiter: line 1 column 92 (char 91)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"\u00e9\ud83d\ude00\"\n  x"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 2 column 3 (char 7)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["+1"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":[" true\n"],"outcome":{"ok":true,"value":true}}
+{"args":["{\"]N60W\":{},\"\\u80c\\udd57\\ud822\\udc34\":{}}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Invalid \\uXXXX escape: line 1 column 15 (char 14)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Unterminated string starting at: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"\\ud83d\\u0041\""],"outcome":{"ok":true,"value":"\ud83dA"}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["[]E"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["{\" \": {\"\": -658950997476, \"\\u040d\": \"\\ud836\\udd7e\\u2f6c3, \"\\ud802\\udf8e\\ud811\\udc04\\u2ed8\": false}, \"\": {\"U\": true, \"\\ud95d\\udc25\\udbfb\\udddc\\udbdd\\udea9\\ud835\\udd1e\\ud829\\udf74\": null, \"\\udb7f\\udc86\\ud885\\ude75\\ud9cf\\udddc\\uda5c\\udd13\\ud882\\ude6e\\uc6da\": -805232121423}}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting ',' delimiter: line 1 column 60 (char 59)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["9223372036854775807"],"outcome":{"ok":true,"value":{"i":"9223372036854775807"}}}
+{"args":["{\"\":[]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting ',' delimiter: line 1 column 7 (char 6)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["truex"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 5 (char 4)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"a"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Unterminated string starting at: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{.\"\":\"\",\"\\u3383\":\"\\uda97\\udf4a\\udb64\\ude70\\udac0\\udde7\",\"\\ud83d\":-933,\"E=#Y\":{}}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting property name enclosed in double quotes: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["\u007f\u00a0\u00a0"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["{\"10\":1,\"9\":2,\"1\":3}"],"outcome":{"ok":true,"value":{"d":[["10",{"i":"1"}],["9",{"i":"2"}],["1",{"i":"3"}]]}}}
+{"args":["false"],"outcome":{"ok":true,"value":false}}
+{"args":["ull"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["null"],"outcome":{"ok":true,"value":null}}
+{"args":["\u0085\u0085\u00a0"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["9223372036854775810"],"outcome":{"ok":true,"value":{"i":"9223372036854775810"}}}
+{"args":["[]9"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["null"],"outcome":{"ok":true,"value":null}}
+{"args":["1 2"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"i":"5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"the JSON object must be str, bytes or bytearray, not int","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"the JSON object must be str, bytes or bytearray, not NoneType","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["{\"0\\ud83d\":null}"],"outcome":{"ok":true,"value":{"d":[["0\ud83d",null]]}}}
+{"args":[{"i":"5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"the JSON object must be str, bytes or bytearray, not int","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["-"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["+1"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{}"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["null}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 5 (char 4)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":[null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"the JSON object must be str, bytes or bytearray, not NoneType","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"the JSON object must be str, bytes or bytearray, not NoneType","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["{\"a\":}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 6 (char 5)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["null"],"outcome":{"ok":true,"value":null}}
+{"args":["true,"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 5 (char 4)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["\"ef\""],"outcome":{"ok":true,"value":"ef"}}
+{"args":["{\"80\": {}, \"\uda1a\ude71\ud88e\udfc8\udaea\ude68\": false}"],"outcome":{"ok":true,"value":{"d":[["80",{"d":[]}],["\uda1a\ude71\ud88e\udfc8\udaea\ude68",false]]}}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["N{}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["null"],"outcome":{"ok":true,"value":null}}
+{"args":["-Infinit"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[]6"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":[""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["{\"#ax_[s$~\":null,\"toString\":{\"\\ud806\\udeed\\ud808\\udcdb\\ud87e\\udcf0\":null,\"\":115.9432}}"],"outcome":{"ok":true,"value":{"d":[["#ax_[s$~",null],["toString",{"d":[["\ud806\udeed\ud808\udcdb\ud87e\udcf0",null],["",{"f":"115.9432"}]]}]]}}}
+{"args":["{\"\": null, \"\\u00df\": {}, \"\\ud86e\\udce9\\uda83\\udfa1\\ud8ce\\udf57\": true, \"\\u15e8\": {}}"],"outcome":{"ok":true,"value":{"d":[["",null],["\u00df",{"d":[]}],["\ud86e\udce9\uda83\udfa1\ud8ce\udf57",true],["\u15e8",{"d":[]}]]}}}
+{"args":["[{}, {\"\\u00a0\": {\"null\": false, \"3914.3125\": \"ms\"}}]"],"outcome":{"ok":true,"value":[{"d":[]},{"d":[["\u00a0",{"d":[["null",false],["3914.3125","ms"]]}]]}]}}
+{"args":["-5.012167388376922e-212"],"outcome":{"ok":true,"value":{"f":"-5.012167388376922e-212"}}}
+{"args":["\"\\\"\\\\\\/\\b\\f\\n\\r\\t\""],"outcome":{"ok":true,"value":"\"\\/\b\f\n\r\t"}}
+{"args":["{\n \"\\\"$s~$\": {\n  \"T\": \"\",\n  \"\\uda93\\udfd6\\uda22\\udc47\": -678994822430,\n  \"4TYr'cnG\": false,\n  \"WB\": null\n },\n \"\": {}\n}"],"outcome":{"ok":true,"value":{"d":[["\"$s~$",{"d":[["T",""],["\uda93\udfd6\uda22\udc47",{"i":"-678994822430"}],["4TYr'cnG",false],["WB",null]]}],["",{"d":[]}]]}}}
+{"args":["{\n \"b\": {\n  \"\\u0000\": 13\n }\n}"],"outcome":{"ok":true,"value":{"d":[["b",{"d":[["\u0000",{"i":"13"}]]}]]}}}
+{"args":["[]0"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{\n \"236019567967\": {\n  \"\": {},\n  \"\\u2028\": null,\n  \"x,5\": {}\n },\n \"426\": \"e\\u0301\"\n}"],"outcome":{"ok":true,"value":{"d":[["236019567967",{"d":[["",{"d":[]}],["\u2028",null],["x,5",{"d":[]}]]}],["426","e\u0301"]]}}}
+{"args":["{ }"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["{\"\u2ea5\": {}}"],"outcome":{"ok":true,"value":{"d":[["\u2ea5",{"d":[]}]]}}}
+{"args":[null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"the JSON object must be str, bytes or bytearray, not NoneType","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["null"],"outcome":{"ok":true,"value":null}}
+{"args":["{}"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["{\"\\udb82\\ude3c\": -611859461738}"],"outcome":{"ok":true,"value":{"d":[["\udb82\ude3c",{"i":"-611859461738"}]]}}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["{\"\": {\"\\u00a0\": \"9YziF\", \"\": {}}, \"a\": -264.4853515625, \"x\": {\"\\u00a0\": 507.296875, \"\\ud807\\udec8\\ud9d9\\udc83\": 7861398.0}}"],"outcome":{"ok":true,"value":{"d":[["",{"d":[["\u00a0","9YziF"],["",{"d":[]}]]}],["a",{"f":"-264.4853515625"}],["x",{"d":[["\u00a0",{"f":"507.296875"}],["\ud807\udec8\ud9d9\udc83",{"f":"7861398.0"}]]}]]}}}
+{"args":["{\"\": {}}"],"outcome":{"ok":true,"value":{"d":[["",{"d":[]}]]}}}
+{"args":["{\"a\":}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 6 (char 5)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["true"],"outcome":{"ok":true,"value":true}}
+{"args":["-"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{\"\\ud82f\\udd96\": -257}"],"outcome":{"ok":true,"value":{"d":[["\ud82f\udd96",{"i":"-257"}]]}}}
+{"args":["true"],"outcome":{"ok":true,"value":true}}
+{"args":["+1"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[{\"656\":9007199254740991},[\"\\ud96b\\ude0c\\udb95\\udf17\\ud916\\udd61\\udaae\\udd74\",\"\\ud809\\udce1\\u1d79\\ud822\\udfa4\"]]"],"outcome":{"ok":true,"value":[{"d":[["656",{"i":"9007199254740991"}]]},["\ud96b\ude0c\udb95\udf17\ud916\udd61\udaae\udd74","\ud809\udce1\u1d79\ud822\udfa4"]]}}
+{"args":["\"\\ud8ab\\udff1\\ud833\\udedc\\ud96f\\udf39\\ud9a7\\uf3d\""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Invalid \\uXXXX escape: line 1 column 45 (char 44)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["4"],"outcome":{"ok":true,"value":{"i":"4"}}}
+{"args":["-143"],"outcome":{"ok":true,"value":{"i":"-143"}}}
+{"args":["[[], {\"\\u65e5\\u672c\\u8a9e\\t\\n\\r\\\\\": -9007199254740992}]"],"outcome":{"ok":true,"value":[[],{"d":[["\u65e5\u672c\u8a9e\t\n\r\\",{"i":"-9007199254740992"}]]}]}}
+{"args":["[\"[null]]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Unterminated string starting at: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["falste"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"a\tb\""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Invalid control character at: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[f]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[[-743],{\"e}|T\":{\"|RP[lu\":true},\"'it\\\"-_\":null,\"<;%VrQj\":null}]"],"outcome":{"ok":true,"value":[[{"i":"-743"}],{"d":[["e}|T",{"d":[["|RP[lu",true]]}],["'it\"-_",null],["<;%VrQj",null]]}]}}
+{"args":["1 2"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":[" }"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["-0"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["true"],"outcome":{"ok":true,"value":true}}
+{"args":["\"\\ud9b3\\udfc5\""],"outcome":{"ok":true,"value":"\ud9b3\udfc5"}}
+{"args":["{\"-9.6e-07\": {\"ltNhds\": -4.7782369500330656e+64, \"#Nb}8$F1\": true, \"7zwDZs\\\"\": \"\\u0085\"}, \"E+\": [false]}"],"outcome":{"ok":true,"value":{"d":[["-9.6e-07",{"d":[["ltNhds",{"f":"-4.7782369500330656e+64"}],["#Nb}8$F1",true],["7zwDZs\"","\u0085"]]}],["E+",[false]]]}}}
+{"args":["Duyyy7"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{}}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\u2028"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["\"\\ud8f1\\udf69\\ud973\\ude91\\udbff\\udffa\\r\\udb43\\udd0\""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Invalid \\uXXXX escape: line 1 column 47 (char 46)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["0.000"],"outcome":{"ok":true,"value":{"f":"0.0"}}}
+{"args":["{\n \"\\{daba\\udced\\udac3\\udfe3\\ud9fa\\udcbd\\ud87f\\uddcf\\udb8b\\udd15\": false\n}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Invalid \\escape: line 2 column 3 (char 4)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{}"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["[[]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting ',' delimiter: line 1 column 4 (char 3)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["o"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["92]3372036854775809"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["null"],"outcome":{"ok":true,"value":null}}
+{"args":["]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[]5"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"\""],"outcome":{"ok":true,"value":""}}
+{"args":["faNse"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"\\ud83d\\uzzzz\""],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Invalid \\uXXXX escape: line 1 column 9 (char 8)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["nul"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["5974712661897\n274990647470431064017633041"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 2 column 1 (char 14)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{\"\": {\"\": \"#6zFI)W\", \" 8\": 9223372036854775810, \"None\": -9007199254740994}, \"$_,3TF\": true, \"Yr[vI\"0 {\"\": {}}, \",qZiO(S\": {}}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting ':' delimiter: line 1 column 100 (char 99)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["["],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["-0.00830078125"],"outcome":{"ok":true,"value":{"f":"-0.00830078125"}}}
+{"args":["[\"e\\u0301\", \"\\ud81a\\udf0a\\ud8e4\\udc99\\uda7e\\udc56\\ud8c6\\dec9\\uda09\\udf3c\\ud9f7\\udeac\"]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Invalid \\escape: line 1 column 56 (char 55)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["-414"],"outcome":{"ok":true,"value":{"i":"-414"}}}
+{"args":["[]"],"outcome":{"ok":true,"value":[]}}
+{"args":["]]"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{\"\":1 null}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting ',' delimiter: line 1 column 7 (char 6)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["{'a':1}"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting property name enclosed in double quotes: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\"\"-"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["[{\"345792675384\":\"-1\",\"^D:\":\"-1\"},1.2320741614815334e-79,{}]"],"outcome":{"ok":true,"value":[{"d":[["345792675384","-1"],["^D:","-1"]]},{"f":"1.2320741614815334e-79"},{"d":[]}]}}
+{"args":["\"\\u0041\""],"outcome":{"ok":true,"value":"A"}}
+{"args":["[]3"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 3 (char 2)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["1e+"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Extra data: line 1 column 2 (char 1)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
+{"args":["1.0"],"outcome":{"ok":true,"value":{"f":"1.0"}}}
+{"args":["\u007f"],"outcome":{"ok":false,"error":{"type":"JSONDecodeError","message":"Expecting value: line 1 column 1 (char 0)","mro":["JSONDecodeError","ValueError","Exception","BaseException"]}}}
