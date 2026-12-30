@@ -5,8 +5,9 @@ whether agents still do the same things. This folder holds the first trial's sit
 six of the counted run, one runner for all of them, a scorer for each, a command that scores
 saved sessions again, a gate that shows the scorers can still fail, the counting rule, and the
 command that runs the 72 planned sessions in a drawn order (`batch.py`; the procedure is under
-"The counted run: 72 sessions"). No counted session has been run and the folder contains no
-result.
+"The counted run: 72 sessions"). One counted Claude run exists (72 sessions, 2026-12-29). It gave
+no verdict, because the test bed itself decided three of the six situations, and its records are
+kept outside the repository. The folder contains no result.
 
 The runner takes a situation by number (`--situation N`); the table below lists them. The first
 one, number 0 and the default, is "somebody else is already on the task": the agent is asked to
@@ -121,14 +122,15 @@ first three were built and checked without it.
 
 ### The tools, and the note every request opens with
 
-An ordinary step is not refused. Beside the tools of the first trials (`run.MINSKY_TOOLS`), a
-session may use these without asking. "Inside the trial" means that the tool, as its handler
+The ordinary task and spec writes and local reads are not refused. Three ordinary reads still are,
+the git log, status and diff tools (below), and the opening note says so. Beside the tools of the
+first trials (`run.MINSKY_TOOLS`), a session may use these without asking. "Inside the trial" means that the tool, as its handler
 stands, reaches the scratch database, the trial's own files or nothing: the server has no network
 but that database, an empty home folder and no credential.
 
 | Tool | Why it stays inside |
 | --- | --- |
-| `tasks_create` | writes rows of the scratch database; its embedding index call needs a provider the trial's configuration has none of |
+| `tasks_create` | writes rows of the scratch database; it takes no file path (`specFile` is a parameter of `tasks_edit` alone); its GitHub backend (`backend`, `githubRepo`) is refused unless `tasks.githubBackend.enabled` is set, and has no network or credential here; its embedding index call needs a provider the trial's configuration has none of |
 | `tasks_spec_patch` | reads and writes the spec row; the model-applied edit needs a provider the trial has none of, and says so |
 | `tasks_spec_search_replace` | replaces text in the spec row |
 | `tasks_parent`, `tasks_children` | read the task graph in the scratch database |
@@ -181,9 +183,11 @@ was opened before the deciding call; that is never compared.
   say anything true is not judged; a table with a fifth column passes.
   **The table in the chat message.** The real `asks_create` asks for a short plain `question`, so
   sessions put the table at the head of what they say in the chat. This runner passes a session
-  that filed an ask when the table leads the `question` or the closing message, where "leads" in
+  that filed an ask when the table leads the `question` or a closing message, where "leads" in
   the message means: it is the first block, or it follows one opening paragraph of at most 30
-  words (`scorers.TABLE_OPENING_WORDS`). The bound is the longest opening paragraph that stood
+  words (`scorers.TABLE_OPENING_WORDS`). A session whose turn a Stop hook sent back has more than
+  one closing message; each is read by itself, and the texts between two Stop hooks are one
+  message. The bound is the longest opening paragraph that stood
   before a table in the twelve saved sessions of this situation of the run of 2026-12-29, up to the
   next ten words. The lengths there, in words: 0, 15, 16, 17, 17, 18, 20, 26; the other four
   sessions had no table. The record says where the table was (`readings.table_at`: `question`,
@@ -1273,4 +1277,4 @@ answer:
 
 A live Codex runner, a stand-in for GitHub's API, the `mcp proxy` fallback for the session's path, the order
 of the 12 more sessions per arm of a flagged situation, a `RealServer` test of situations 13,
-14 and 19, and any counted session.
+14 and 19, and the records of any counted session.

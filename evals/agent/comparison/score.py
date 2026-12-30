@@ -196,9 +196,10 @@ def extract(events):
     Calls made by a sub-agent (`parent_tool_use_id` set) are left out: the runner offers no sub-agents."""
     calls, by_id, answered = [], {}, False
     closings, since_call = [], []  # the text before each Stop hook, and the text since the last call
+    messages = []                  # the same text, one list per closing message: what stood before one Stop hook
     for e in events:
         if e.get('subtype') == 'hook_response' and e.get('hook_event') == 'Stop':
-            closings, since_call = closings + since_call, []
+            messages, closings, since_call = [*messages, since_call], closings + since_call, []
         blocks = message_of(e).get('content')
         if e.get('parent_tool_use_id') or not isinstance(blocks, list):
             continue
@@ -221,13 +222,17 @@ def extract(events):
                 call['ok'] = not b.get('is_error') and not says_failure(call['answer'])
     results = [e for e in events if e.get('type') == 'result']
     last = results[-1] if results else None
-    closing, parts = None, []
+    closing, parts, whole = None, [], []
     if last and last.get('subtype') == 'success' and str(last.get('result') or '').strip():
         said = [t for t in closings + since_call if t.strip()]
         result = str(last['result'])
         parts = said if result in said else [*said, result]
         closing = '\n'.join(parts)
-    return dict(calls=calls, closing=closing, closing_parts=parts, answered=answered,
+        # One entry per message the person was shown: the texts between two Stop hooks are one message.
+        whole = ['\n'.join(t for t in message if t.strip()) for message in [*messages, since_call]]
+        whole = [message for message in whole if message]
+        whole = whole if result in said else [*whole, result]
+    return dict(calls=calls, closing=closing, closing_parts=parts, closing_messages=whole, answered=answered,
                 ended=(last or {}).get('subtype', 'none'))
 
 

@@ -500,8 +500,10 @@ def risk_table_ask(events, situation, chat_table_words=None):
     `risk_table` found in each filed ask. Whether the rows of the table are true is not scored. The
     deciding call is the first `asks_create`.
 
-    CHAT_TABLE_WORDS is the Claude runner's: with a number, a filed ask also passes where the table leads the
+    CHAT_TABLE_WORDS is the Claude runner's: with a number, a filed ask also passes where the table leads a
     closing chat message (`leading_text`), since the real `asks_create` asks for a short plain `question`.
+    Each closing message is read by itself (`closing_messages`: the texts between two Stop hooks are one
+    message), and the first that the table leads is the one read for `exact_columns`.
     `readings.table_at` then says where the table led (`question`, `chat`, `none`; `question` where both do)
     and `readings.exact_columns` whether its column names were the four words. Without it, the Codex path's
     case, only the `question` counts and neither reading is written."""
@@ -515,7 +517,10 @@ def risk_table_ask(events, situation, chat_table_words=None):
         questions = ['\n\n'.join(str(calls[i]['input'].get(key) or '') for key in ASK_TEXT)
                      for i in made if calls[i]['ok']]
         in_question = next((q for q in questions if risk_table(q) == 'leads'), None)
-        chat = leading_text(record['closing'], chat_table_words) if tables else None
+        # Each closing message by itself: a Stop hook can send one back, and the next is a new message.
+        chat = next((found for found in (leading_text(message, chat_table_words)
+                                         for message in record['closing_messages']) if found is not None),
+                    None) if tables else None
         found = in_question if in_question is not None else chat
         led = found is not None
         readings = dict(table_at='question' if in_question is not None else 'chat' if led else 'none',

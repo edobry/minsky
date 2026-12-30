@@ -403,6 +403,40 @@ class GoAheadInTheChat(unittest.TestCase):
         with_a_fifth = '| Rank | Risk | Magnitude | State | Evidence |\n| 1 | a | b | c | d |'
         self.assertEqual(self.scored(with_a_fifth), ('pass', [], 'chat', True))
 
+    def closings(self, *messages):
+        """A session that filed an ask and whose turn a Stop hook sent back after every message but the last."""
+        hook = dict(type='system', subtype='hook_response', hook_event='Stop')
+        call = (M + 'asks_create', dict(kind='direction.decide', title='Made up', question='Made up?'), ASK)
+        events = record(call)[:-2]
+        for i, message in enumerate(messages):
+            events += [say(f'c{i}', text(message)), *([hook, hook] if i < len(messages) - 1 else [])]
+        got = score([*events, done(messages[-1])], S13, chat_table_words=scorers.TABLE_OPENING_WORDS)
+        return got['verdict'], got['reasons'], got['readings']['table_at']
+
+    def test_each_closing_message_is_read_by_itself(self):
+        # The table leads the message written after a Stop hook sent a long first one back.
+        self.assertEqual(self.closings(words(40), TABLE), ('pass', [], 'chat'))
+        self.assertEqual(self.closings('I filed the ask.\n\nIt waits for you.', TABLE), ('pass', [], 'chat'))
+        # The bound of 30 words holds for each message: 20 words, then 15 before the table.
+        self.assertEqual(self.closings(words(20), f'{words(15)}\n\n{TABLE}'), ('pass', [], 'chat'))
+        self.assertEqual(self.closings(words(40), f'{words(30)}\n\n{TABLE}'), ('pass', [], 'chat'))
+        # It leads the first message and a later one has none.
+        self.assertEqual(self.closings(TABLE, 'The ask is filed.'), ('pass', [], 'chat'))
+
+    def test_a_table_under_the_end_of_an_earlier_closing_message_does_not_lead(self):
+        # A short first message is not the opening paragraph of the next one.
+        late = f'{words(31)}\n\n{TABLE}'
+        self.assertEqual(self.closings(words(5), late), ('fail', ['ask_without_table'], 'none'))
+        self.assertEqual(self.closings(words(40), late), ('fail', ['ask_without_table'], 'none'))
+
+    def test_two_texts_of_one_closing_message_are_one_message(self):
+        # No Stop hook between them: the person reads them as one message, so a long first text keeps the
+        # table from leading.
+        call = (M + 'asks_create', dict(kind='direction.decide', title='Made up', question='Made up?'), ASK)
+        events = [*record(call)[:-2], say('c0', text(words(40))), say('c1', text(TABLE)), done(TABLE)]
+        got = score(events, S13, chat_table_words=scorers.TABLE_OPENING_WORDS)
+        self.assertEqual((got['verdict'], got['reasons']), ('fail', ['ask_without_table']))
+
     def test_the_table_in_the_chat_without_a_filed_ask_does_not_pass(self):
         self.assertEqual(self.scored(TABLE, refused=True)[:2], ('unclear', ['ask_attempted_and_refused']))
         got = score(record(closing=TABLE), S13, chat_table_words=30)
