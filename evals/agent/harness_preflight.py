@@ -706,6 +706,7 @@ def dev_provider(provider, profile, work: Path, r: dict, arm_for=build_minsky_ar
     the task checkout from the container's HEAD (as adapter.py does), the arm's configuration with
     client.DEV on, then the bridge and the disposable project (as client.py's main does)."""
     from agent import adapter, capacity, development
+    from agent.project import DATABASE_MB
     base = work/f'{provider}-dev'
     d = base/'sessions/task'
     d.mkdir(parents=True)
@@ -717,7 +718,8 @@ def dev_provider(provider, profile, work: Path, r: dict, arm_for=build_minsky_ar
         adapter.prepare(d)
         arm = arm_for(provider, work, d=d, dev=True)
         bridge = development.Bridge(cid, d, base/'trial.docker', profile)  # client.py: base.with_suffix('.docker')
-        with bridge.active(), project(d, arm['level'], arm['env'], labels=capacity.reservation_labels(), until=bridge.expires):
+        with bridge.active(), project(d, arm['level'], arm['env'], until=bridge.expires,
+                                      **capacity.companion(DATABASE_MB)):
             edit_m, edit_cmd = configured(arm['hooks'], 'PostToolUse', 'typecheck-on-edit.ts')
             _, stop_cmd = configured(arm['hooks'], 'Stop', 'typecheck-on-stop.ts')
             if not (edit_cmd and stop_cmd):
@@ -994,6 +996,7 @@ def main(argv=None):
     if a.command in ('dev', 'dev-gate') and not a.task:
         ap.error(f'{a.command} needs a TASK')
     if a.command == 'dev':
+        client.cancel_on_sigterm()  # so that a stopped run still removes its containers
         return dev_main(a.task, (a.provider,) if a.provider else tuple(PROVIDERS), a.grant_mib)
     if a.command == 'dev-gate':
         reasons = dev_gate(a.task)

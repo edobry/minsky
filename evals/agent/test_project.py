@@ -38,8 +38,22 @@ class DatabaseLimit(unittest.TestCase):
             started = (Path(td)/'argv').read_text().splitlines()
         self.assertEqual(started, ['run', '--pull', 'never', '-d', '--rm', '--label', 'minsky.harbor=pilot',
                                    '--memory=512m', '--memory-swap=512m', '--cpus', '1', '--tmpfs', '/var/lib/postgresql/data',
-                                   '-e', 'POSTGRES_PASSWORD', '-p', '127.0.0.1::5432', '--entrypoint', 'timeout',
-                                   'pgvector/pgvector:pg17', '-s', 'INT', '-k', '10', '1800', 'docker-entrypoint.sh', 'postgres'])
+                                   '-e', 'POSTGRES_PASSWORD', '-p', '127.0.0.1::5432', '--entrypoint', 'sh',
+                                   'pgvector/pgvector:pg17', '-c', *project.SERVE.split('\n'), 'sh', '0'])
+
+    def test_a_refused_admission_starts_no_database(self):
+        @contextlib.contextmanager
+        def refused():
+            raise capacity.CapacityError('no room')
+            yield
+        with tempfile.TemporaryDirectory() as td:
+            docker = Path(td)/'docker'
+            docker.write_text(f'#!/bin/sh\ntouch "{td}/asked"\n')
+            docker.chmod(0o755)
+            with self.assertRaisesRegex(capacity.CapacityError, 'no room'), mock.patch.dict('os.environ', PATH=td), \
+                    project.database('x', {'PATH': td}, admission=refused):
+                pass
+            self.assertFalse((Path(td)/'asked').exists())
 
     def test_the_module_loads_where_only_its_own_folder_is_importable(self):
         """client.py runs as a plain script. Without PYTHONPATH the agent package is not importable there."""
@@ -47,6 +61,31 @@ class DatabaseLimit(unittest.TestCase):
             p = sp.run([sys.executable, '-c', f'import sys; sys.path.insert(0, {str(Path(project.__file__).parent)!r}); '
                         'import project; print(project.Database("x").memory)'], cwd=td, env={}, capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
+
+
+class DatabaseLifetime(unittest.TestCase):
+    """What the container runs, run here by the same kind of shell, with a clock and a `timeout` that only report."""
+    def serve(self, until, now):
+        with tempfile.TemporaryDirectory() as td:
+            for name, body in (('date', f'echo {now}'), ('timeout', 'echo "$@"')):
+                (Path(td)/name).write_text(f'#!/bin/sh\n{body}\n')
+                (Path(td)/name).chmod(0o755)
+            p = sp.run(['/bin/sh', '-c', project.SERVE, 'sh', str(until)], env={'PATH': td}, capture_output=True, text=True)
+        return p.returncode, p.stdout.strip()
+
+    def test_it_ends_before_its_development_container_however_late_it_starts(self):
+        for late, left in ((0, 1800), (590, 1800), (591, 1799), (1500, 890), (2090, 300)):
+            with self.subTest(late):
+                rc, ran = self.serve(until=100000 + 2400, now=100000 + late)
+                self.assertEqual((rc, ran), (0, f'-s INT -k 10 {left} docker-entrypoint.sh postgres'))
+                self.assertLessEqual(late + left + 10, 2400)
+
+    def test_too_little_time_left_starts_no_database(self):
+        for late in (2091, 2400, 9000):
+            self.assertEqual(self.serve(until=100000 + 2400, now=100000 + late), (1, ''))
+
+    def test_without_a_development_container_it_has_its_full_time(self):
+        self.assertEqual(self.serve(until=0, now=100000), (0, '-s INT -k 10 1800 docker-entrypoint.sh postgres'))
 
 
 class DatabaseInTheTrialRecord(unittest.TestCase):
@@ -78,13 +117,16 @@ class DatabaseInTheTrialRecord(unittest.TestCase):
 
     def test_a_development_trials_database_is_charged_to_it_and_ends_before_its_container(self):
         """mt#7057: the trial's label pairs the database with its development container; without a trial there is none."""
-        bridge = SimpleNamespace(expires=2400.0, infra=[], invoke=lambda *a: (0, ''))
+        bridge = SimpleNamespace(expires=2400, infra=[], invoke=lambda *a: (0, ''))
         healthy = answers(exec=(0, EVENTS.format(kills=0)))
         error, _ = self.trial(healthy, dev_task='task', trial='trial-a', develop=lambda *a: bridge)
         self.assertIsNone(error)
-        self.assertEqual(self.given, dict(labels=['--label', f'{capacity.TRIAL_LABEL}=trial-a'], until=2400.0))
+        self.assertEqual((self.given['labels'], self.given['until']), (['--label', f'{capacity.TRIAL_LABEL}=trial-a'], 2400))
+        with mock.patch.object(capacity, 'admitted') as admitted, mock.patch.object(capacity, 'admission_lock_path'):
+            self.given['admission']()
+        self.assertEqual((admitted.call_args.args[0], admitted.call_args.kwargs), (512, dict(trial='trial-a')))
         self.trial(healthy)
-        self.assertEqual(self.given, dict(labels=[], until=None))
+        self.assertEqual(self.given, {})
 
     def test_a_killed_or_missing_database_is_an_infrastructure_failure(self):
         for label, run, why in (('killed', answers(exec=(0, EVENTS.format(kills=1))), 'killed for memory at its 512 MiB limit'),

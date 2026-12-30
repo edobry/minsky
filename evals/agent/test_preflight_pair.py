@@ -1,7 +1,7 @@
 """The development preflight's two containers as one admitted pair (mt#7057).
 
 A stand-in `docker` on PATH keeps its own list of containers and records every call. No real Docker is asked."""
-import contextlib, json, os, subprocess, sys, tempfile, time, unittest
+import contextlib, datetime, json, os, subprocess, sys, tempfile, unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -11,8 +11,9 @@ from agent import capacity, development, harness_preflight as hp, project
 TASK = 'instance_element-hq__element-web-ecfd1736e5dd9808e87911fc264e6c816653e1a9-vnan'
 PAIR_MB = 5120 + 512
 VM_MB = 16009
+STARTED = '2026-12-30T12:00:00'  # on Docker's clock
 
-DOCKER = '''#!{python}
+DOCKER = '''#!{python} -IS
 import json, pathlib, sys
 home = pathlib.Path({home!r}); args = sys.argv[1:]
 with (home/'calls').open('a') as f: f.write(json.dumps(args) + '\\n')
@@ -40,6 +41,7 @@ elif cmd == 'ps': print('\\n'.join(listed()))
 elif cmd == 'stats':
     named = [a for a in args if a in db['containers']] or list(db['containers'])
     print('\\n'.join(c + '\\t100MiB / 1GiB' for c in named))
+elif cmd == 'inspect' and 'StartedAt' in args[2]: print('{started}.123456789Z')
 elif cmd == 'inspect':
     for cid in args[3:]:
         c = db['containers'][cid]
@@ -69,7 +71,7 @@ class Pair(unittest.TestCase):
         self.home = Path(tmp.name).resolve()
         docker = self.home/'bin/docker'
         docker.parent.mkdir()
-        docker.write_text(DOCKER.format(python=sys.executable, home=str(self.home), vm=VM_MB))
+        docker.write_text(DOCKER.format(python=sys.executable, home=str(self.home), vm=VM_MB, started=STARTED))
         docker.chmod(0o755)
         from agent import profile
         self.revision = profile.load(TASK).revision
@@ -95,7 +97,6 @@ class Pair(unittest.TestCase):
         """The whole dev run, with an arm that configures no hooks and a project that is only its database."""
         @contextlib.contextmanager
         def started(d, level, env, **given):
-            self.left_s = given['until'] - time.monotonic()
             with project.database('secret', env, **given) as db:
                 during()
                 yield db
@@ -118,10 +119,17 @@ class Pair(unittest.TestCase):
         self.assertIn('--memory=512m', db)
         self.assertIn('--memory-swap=512m', db)
         self.assertEqual(db[db.index('--cpus') + 1], '1')
-        self.assertEqual(db[db.index('--entrypoint') + 1], 'timeout')
-        self.assertEqual(db[-8:], ['pgvector/pgvector:pg17', '-s', 'INT', '-k', '10', '1800', 'docker-entrypoint.sh', 'postgres'])
+        ends = int(datetime.datetime.fromisoformat(STARTED + '+00:00').timestamp()) + 2400
+        self.assertEqual(db[db.index('--entrypoint'):], ['--entrypoint', 'sh', 'pgvector/pgvector:pg17', '-c', project.SERVE, 'sh', str(ends)])
         self.assertNotIn('secret', ' '.join(db))
-        self.assertTrue(2300 < self.left_s <= 2400, self.left_s)  # the database was told when its container ends
+
+    def test_the_database_is_admitted_too(self):
+        """Under the reservation the admission sees only the pair, so it passes; it must still have been asked."""
+        asked = []
+        real = capacity.admitted
+        with mock.patch.object(capacity, 'admitted', lambda mb, *a, **kw: asked.append(mb) or real(mb, *a, **kw)):
+            self.run_pair()
+        self.assertEqual(asked, [5120, 512])
 
     def test_the_whole_pair_is_reserved_first_and_charged_once(self):
         seen = {}
@@ -198,36 +206,26 @@ class Pair(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'a{63}1'):
             with development.instance(replace(profile.load(TASK), mounts=[])):
                 pass
-        waited, now = [], [0.0]
-        def sleep(s):
-            waited.append(s)
-            now[0] += s
+        waits, said, held = [], [], []
+        def refusing(args, timeout=60):
+            """Docker refuses the removal for an hour, longer than any of these containers lives, then does it."""
+            if args[1] == 'rm' and sum(waits) < 3600:
+                raise capacity.CapacityError('docker rm failed')
+            return '' if sum(waits) >= 3600 else 'd' * 64 + '\n'
         with capacity.reserve(capacity.fixed(100), 'harness-preflight', 'x') as res:
-            self.state({'d' * 64: (100, [f'minsky.reservation={res.id}'])}, stubborn=True)
-            with self.assertRaisesRegex(capacity.CapacityError, 'd{12}'):
-                capacity.clear_reservation(res.id, sleep=sleep, clock=lambda: now[0], limit_s=60)
-            self.assertGreaterEqual(sum(waited), 60)
-            self.state({'d' * 64: (100, [f'minsky.reservation={res.id}'])})
-            capacity.clear_reservation(res.id, sleep=sleep)
-        self.assertEqual(self.containers(), {})
+            def say(text):
+                said.append(text)
+                held.append(len(said) % 20 or list(capacity.observe_view().reservations) == [res.id])
+            capacity.clear_reservation(res.id, run=refusing, sleep=waits.append, say=say)
+        self.assertEqual((len(said), all(held)), (60, True))
+        self.assertIn('d' * 12, said[0])
 
 
-class DatabaseLifetime(unittest.TestCase):
-    def test_it_never_outlives_the_development_container(self):
-        self.assertEqual(project.lifetime(None, now=0), 1800)
-        self.assertEqual(project.lifetime(2400, now=300), 1800)
-        late = project.lifetime(2400, now=1000)
-        self.assertLessEqual(1000 + late + project.KILL_AFTER, 2400)
-        self.assertGreater(late, 1300)
-
-    def test_too_little_time_left_starts_no_database(self):
-        with self.assertRaisesRegex(RuntimeError, 'too little'):
-            project.lifetime(2400, now=2200)
-
+class ContainerId(unittest.TestCase):
     def test_the_development_container_carries_the_time_it_ends(self):
         self.assertIsNone(development.Container('abc').expires)
-        self.assertEqual(development.Container('abc', 12.5).expires, 12.5)
-        self.assertEqual(json.dumps(development.Container('abc', 12.5)), '"abc"')
+        self.assertEqual(development.Container('abc', 12).expires, 12)
+        self.assertEqual(json.dumps(development.Container('abc', 12)), '"abc"')
 
 
 class ReportAndGate(unittest.TestCase):

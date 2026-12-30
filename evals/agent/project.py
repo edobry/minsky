@@ -1,17 +1,25 @@
 """Create a real local Minsky project and a private disposable pgvector service."""
 import os,sys,shutil,subprocess as sp,time,secrets
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import contextmanager,nullcontext
 try:from cgroup import cgroup,confirm_removed
 except ImportError:from agent.cgroup import cgroup,confirm_removed  # imported as a package by tests
 F=Path(__file__).resolve().parent
 # Limit of the disposable database, swap included. Its files are on tmpfs, which counts against the same limit.
 # The paired client's database for the same image has this limit too (agent/paired_client_service.py).
 DATABASE_MB=512
-# The database ends by itself after this many seconds, even if nothing is left to stop it: a client session (1100 s by
-# default) with its setup and last checks. KILL_AFTER is what it then gets to shut down.
-DATABASE_SECONDS=1800
-KILL_AFTER=10
+# What the database container runs. PostgreSQL ends by itself after 1800 s (a client session, 1100 s by default, with its
+# setup and last checks), or 10 s before $1, the time its development container ends, if that is earlier. Both times are
+# on Docker's clock and read when the container starts, so a slow start cannot make it outlive the other. `timeout`
+# becomes the first process: the limit holds without this program. SIGINT is PostgreSQL's fast shutdown, also what
+# `docker stop` sends for this image, and timeout passes it on; a SIGTERM would wait for connected clients.
+SERVE="""left=1800
+if [ "$1" -gt 0 ]; then
+  room=$(($1 - $(date +%s) - 10))
+  if [ "$room" -lt "$left" ]; then left=$room; fi
+fi
+if [ "$left" -lt 300 ]; then echo "The development container ends too soon for a database session" >&2; exit 1; fi
+exec timeout -s INT -k 10 "$left" docker-entrypoint.sh postgres"""
 COUNTERS=('oom_kill','peak_bytes','limit_bytes')
 
 class Database:
@@ -39,28 +47,20 @@ def database_failure(memory):
     else:return None
     return f'Disposable database {why}: {memory}'
 
-def lifetime(until,now):
-    """Seconds the database may run. UNTIL is the time.monotonic() value at which the development container it serves
-    ends by itself; the database ends before that. Raises if too little time is left for a session."""
-    if until is None:return DATABASE_SECONDS
-    left=int(until-now)-KILL_AFTER-5
-    if left<300:raise RuntimeError(f'The development container ends in {until-now:.0f} s: too little for a database session')
-    return min(DATABASE_SECONDS,left)
-
 @contextmanager
-def database(password,env,labels=(),until=None):
-    """A running disposable database's container id. LABELS are `docker run` arguments that say what it is charged to."""
-    # `timeout` is the first process, so the limit holds without this program. SIGINT is PostgreSQL's fast shutdown,
-    # also what `docker stop` sends for this image; timeout passes it on. A SIGTERM would wait for connected clients.
-    db=sp.check_output(['docker','run','--pull','never','-d','--rm','--label','minsky.harbor=pilot',*labels,f'--memory={DATABASE_MB}m',f'--memory-swap={DATABASE_MB}m','--cpus','1','--tmpfs','/var/lib/postgresql/data','-e','POSTGRES_PASSWORD','-p','127.0.0.1::5432','--entrypoint','timeout','pgvector/pgvector:pg17','-s','INT','-k',str(KILL_AFTER),str(lifetime(until,time.monotonic())),'docker-entrypoint.sh','postgres'],env=dict(env,POSTGRES_PASSWORD=password),text=True).strip()
+def database(password,env,labels=(),admission=nullcontext,until=None):
+    """A running disposable database's container id. LABELS say what it is charged to, and it starts inside ADMISSION():
+    see capacity.companion. UNTIL is when the development container it serves ends, in seconds on Docker's clock."""
+    with admission():
+        db=sp.check_output(['docker','run','--pull','never','-d','--rm','--label','minsky.harbor=pilot',*labels,f'--memory={DATABASE_MB}m',f'--memory-swap={DATABASE_MB}m','--cpus','1','--tmpfs','/var/lib/postgresql/data','-e','POSTGRES_PASSWORD','-p','127.0.0.1::5432','--entrypoint','sh','pgvector/pgvector:pg17','-c',SERVE,'sh',str(until or 0)],env=dict(env,POSTGRES_PASSWORD=password),text=True,timeout=120).strip()
     try:yield db
     finally:
         sp.run(['docker','stop','-t','2',db],stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=30)  # already gone is fine
         confirm_removed(db)
 
 @contextmanager
-def project(d,level,env,labels=(),until=None):
-    """A Minsky project for this checkout, on its own disposable database. LABELS and UNTIL are database()'s."""
+def project(d,level,env,**serving):
+    """A Minsky project for this checkout, on its own disposable database. SERVING is passed to database()."""
     root=d.parent.parent
     home=root/'minsky-home'
     home.mkdir(mode=0o700)
@@ -68,7 +68,7 @@ def project(d,level,env,labels=(),until=None):
     scratch.mkdir()
     client='claude-code' if level=='haiku' else 'codex'
     password=secrets.token_hex(20)
-    with database(password,env,labels,until) as db:
+    with database(password,env,**serving) as db:
         port=sp.check_output(['docker','port',db,'5432/tcp'],text=True).strip().split(':')[-1]
         for _ in range(60):
             if sp.run(['docker','exec',db,'pg_isready','-U','postgres','-h','127.0.0.1'],stdout=sp.DEVNULL).returncode==0:break

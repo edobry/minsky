@@ -77,7 +77,7 @@ class Admission(unittest.TestCase):
                           sleep=lambda s: None, clock=clock):
                 ran.append('container created')
         self.assertEqual(ran, [])
-        self.assertIn('Insufficient Docker memory for a 5120 MiB development container', str(e.exception))
+        self.assertIn('Insufficient Docker memory for a 5120 MiB container', str(e.exception))
         self.assertIn('"reserved": 10240', str(e.exception))
         self.assertIn('"needed": 5120', str(e.exception))
 
@@ -402,6 +402,20 @@ class Snapshot_(unittest.TestCase):
         self.assertEqual((round(snap.total), round(snap.others), round(snap.reserved), snap.containers), (MAC, 700, 13312, 5))
         self.assertEqual(snap.trials['trial-a'], dict(development=5120, task=4096, task_full=4096))
         self.assertEqual(round(snap.free), MAC - 1024 - 700 - 13312)
+
+    def test_a_trials_database_waits_when_its_task_container_kept_its_full_limit(self):
+        """mt#7057 review: the plan assumes the ceiling. Without it the database needs its own 512 MiB beside both."""
+        lock = Path(tempfile.mkdtemp())/'capacity.lock'
+        def observe(total):
+            pair = {'dev1': (5120, 'development', 'trial-a', '', '3GiB'), 'task1': (4096, '', '', 'trial-a', '200MiB')}
+            snap = capacity.snapshot(ceilings={}, run=self.fake(pair))
+            snap.total = total
+            return lambda **k: snap
+        used = 5120 + 4096 + HEADROOM_MB
+        with admitted(512, lock, wait_s=0, observe=observe(used + 512), trial='trial-a'):
+            pass
+        with self.assertRaises(CapacityError), admitted(512, lock, wait_s=0, observe=observe(used + 511), trial='trial-a'):
+            pass
 
     def test_a_trials_database_is_charged_with_its_development_container(self):
         """mt#7057: beside a task container held at the ceiling the trial costs exactly its planned demand."""

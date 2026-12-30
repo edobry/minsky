@@ -45,7 +45,7 @@ Docker VM's memory minus a fixed headroom for the VM's kernel, dockerd and files
 minus all of those charges and reservations.
 """
 from dataclasses import dataclass, asdict, field
-import contextlib, contextvars, datetime, fcntl, functools, json, os, re, subprocess as sp, time, uuid
+import contextlib, contextvars, datetime, fcntl, functools, itertools, json, os, re, subprocess as sp, sys, time, uuid
 from pathlib import Path
 
 HEADROOM_MB = 1024
@@ -309,7 +309,7 @@ def main(argv=None):
 
     The same computation pilot/matrix.py applies per job, against Docker and this daemon's reservations. A
     plan only reports: `hold` reserves (./dev-pilot)."""
-    import argparse, sys
+    import argparse
     from agent import profile as profiles
     from agent.project import DATABASE_MB
     ap = argparse.ArgumentParser()
@@ -381,13 +381,14 @@ def clear_development(trial, run=_run, sleep=time.sleep, gap=3):
         raise CapacityError(f"Development container {', '.join(i[:12] for i in left)} still running for trial {trial}")
 
 
-def clear_reservation(rid, run=_run, sleep=time.sleep, clock=time.monotonic, limit_s=2460):
+def clear_reservation(rid, run=_run, sleep=time.sleep, say=lambda text: print(text, file=sys.stderr, flush=True)):
     """Remove every container started under reservation RID, and return only when Docker lists none, running or stopped.
 
-    Called inside the reservation, so its memory stays reserved until then. LIMIT_S is longer than any such container
-    lives by itself; past it this raises CapacityError naming what is left."""
-    deadline, left = clock() + limit_s, 'Docker did not answer'
-    while True:
+    Called inside the reservation, which stays held for as long as this takes: there is no time limit, and about once a
+    minute it says what is left. If the process is killed meanwhile, the ledger entry goes with it, and a container that
+    still runs is charged its own limit by every later snapshot."""
+    left = 'Docker did not answer'
+    for n in itertools.count():
         try:
             ids = run(['docker', 'ps', '-aq', '--no-trunc', '--filter', f'label={RESERVATION_LABEL}={rid}'], timeout=30).split()
             if not ids:
@@ -396,8 +397,8 @@ def clear_reservation(rid, run=_run, sleep=time.sleep, clock=time.monotonic, lim
             run(['docker', 'rm', '-f', *ids], timeout=60)
         except (CapacityError, sp.SubprocessError) as e:
             left = f'{left} ({str(e)[:200]})'
-        if clock() > deadline:
-            raise CapacityError(f'Containers of reservation {rid} not confirmed removed: {left}')
+        if n % 12 == 11:
+            say(f'Reservation {rid} is kept: containers not confirmed removed: {left}')
         sleep(5)
 
 
@@ -780,7 +781,7 @@ def admitted(need_mb, lockfile, wait_s=900, poll_s=5, observe=None, sleep=time.s
     with lockfile.open('a') as f:
         while True:
             if attempts and clock() > deadline:  # WAIT_S=0 still makes exactly one attempt
-                raise CapacityError(f'Insufficient Docker memory for a {need_mb} MiB development container after {wait_s}s: {last}')
+                raise CapacityError(f'Insufficient Docker memory for a {need_mb} MiB container after {wait_s}s: {last}')
             attempts += 1
             if _try_lock(f):
                 granted = False
@@ -809,6 +810,13 @@ def admitted(need_mb, lockfile, wait_s=900, poll_s=5, observe=None, sleep=time.s
             if clock() > deadline:
                 continue  # raises above
             sleep(max(0.0, min(poll_s, deadline - clock())))
+
+
+def companion(mb, trial=None):
+    """How to start a container of MB MiB that serves a development container: the `docker run` arguments that charge it
+    to TRIAL or to the current reservation, and its admission, a context to create it in (see admitted())."""
+    labels = ['--label', f'{TRIAL_LABEL}={trial}'] if trial else reservation_labels()
+    return dict(labels=labels, admission=lambda: admitted(mb, admission_lock_path(), trial=trial))
 
 
 def _harbor_processes(run=sp.run):
@@ -857,7 +865,7 @@ def hold(argv, ledger=None, observe=snapshot, run=sp.run, demand=None, processes
     so the reservation lasts as long as CMD does. Exits 1 without running CMD if not even one trial fits, or if
     a Harbor job runs outside any reservation (./screen, ./live, a hand run): its sessions are in no ledger,
     so this job could exceed a provider's cap beside it."""
-    import argparse, sys
+    import argparse
     ap = argparse.ArgumentParser(prog='python -m agent.capacity hold')
     ap.add_argument('--task', required=True)
     ap.add_argument('--requested', type=int, default=PROVIDER_CAP)
@@ -901,7 +909,6 @@ def hold(argv, ledger=None, observe=snapshot, run=sp.run, demand=None, processes
 
 
 if __name__ == "__main__":
-    import sys
     if sys.argv[1:2] == ['hold']:
         sys.exit(hold(sys.argv[2:]))
     sys.exit(main())

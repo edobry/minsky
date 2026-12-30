@@ -1,6 +1,6 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
-import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile, platform, sys
+import contextlib, datetime, subprocess as sp, threading, time, json, re, shutil, io, tarfile, platform, sys
 from agent.profile import Profile, ROOT, host, dev_memory_mb, synced, under, colocated_test, PUBLIC_TEST
 from agent import capacity, golang, js_profiles
 from agent.cgroup import cgroup, confirm_removed, counters
@@ -96,7 +96,7 @@ def pytest_counts(out):
     return {('error' if k.startswith('error') else k):int(n) for n,k in found}
 
 class Container(str):
-    """A development container's id. EXPIRES is the time.monotonic() value before which it does not end by itself."""
+    """A development container's id. EXPIRES is when it ends by itself, in seconds since 1970 on Docker's clock."""
     def __new__(cls,cid,expires=None):
         self=super().__new__(cls,cid)
         self.expires=expires
@@ -122,13 +122,13 @@ def instance(profile:Profile, revision=None, memory=None, trial=None):
     with capacity.admitted(memory,capacity.admission_lock_path(),trial=trial):
         # No --rm: if the OOM killer takes the whole container, its exit state must survive for Bridge.cgroup to read.
         # Without --memory-swap Docker would let it use as much swap again as its memory limit.
-        expires=time.monotonic()+CONTAINER_SECONDS
-        cid=Container(sp.check_output(['docker','run','-d','--pull','never','--platform','linux/amd64','--network','none',f'--memory={memory}m',f'--memory-swap={memory}m','--cpus','2',*labels,'--workdir','/app',*env,'--entrypoint','/bin/sleep',*mounts,profile.image,str(CONTAINER_SECONDS)],text=True,timeout=120).strip(),expires)
+        cid=sp.check_output(['docker','run','-d','--pull','never','--platform','linux/amd64','--network','none',f'--memory={memory}m',f'--memory-swap={memory}m','--cpus','2',*labels,'--workdir','/app',*env,'--entrypoint','/bin/sleep',*mounts,profile.image,str(CONTAINER_SECONDS)],text=True,timeout=120).strip()
     try:
         head=sp.check_output(['docker','exec',cid,'git','rev-parse','HEAD'],text=True).strip()
         expected=revision or profile.revision
         if expected and head!=expected: raise RuntimeError(f'Mismatched revision: image has {head}, profile records {expected}')
-        yield cid
+        started=sp.check_output(['docker','inspect','--format','{{.State.StartedAt}}',cid],text=True,timeout=30).strip()
+        yield Container(cid,int(datetime.datetime.fromisoformat(started[:19]+'+00:00').timestamp())+CONTAINER_SECONDS)
     finally:
         sp.run(['docker','stop','-t','1',cid],timeout=25,stdout=sp.DEVNULL,stderr=sp.DEVNULL)  # already exited is fine
         sp.run(['docker','rm','-f',cid],check=True,timeout=25,stdout=sp.DEVNULL)
