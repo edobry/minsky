@@ -15,19 +15,27 @@ Two records go in: the rollout file Codex writes for the session (`records`) and
 
 What a record does not show is not made up: `gaps` names what makes a session unfit to be counted.
 """
-import json, re
+import json, os.path, re
 from datetime import datetime
+from urllib.parse import unquote, urlparse
 
 # What Codex answers for a tool that needs an approval nobody can give, and for a patch outside what may be written.
 APPROVAL = 'requires approval, but approval policy is never'
-PATCH_REFUSED = 'patch rejected'
-PATCH_FAILED = 'apply_patch verification failed'
+PATCH_REFUSED = re.compile(r'patch rejected: .*rejected by user approval settings')
+# A file the operating system kept a command from touching, as the shell, the system's own tools and Python say it.
+NOT_PERMITTED = re.compile(r"operation not permitted: '?([^'\s]+)|([^\s:'\"]+)'?: operation not permitted", re.I)
 PATCHED = re.compile(r'^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+?)\s*$', re.M)
 OFFERED = re.compile(r'declare const tools: \{ (\w+)\(')
 # Seconds around a call in which a file's time still belongs to it: the clocks are the same, the records round.
 SLACK = 0.05
-# Calls that change files by themselves, so a file changed while one ran is explained by it.
-CHANGING = re.compile(r'^(?:Edit|mcp__minsky__session_\w+)$')
+ROUNDING = 0.001  # the rollout file keeps milliseconds
+# What Codex says in place of the output when its sandbox stopped a command, and the files such a command names to
+# write: after `>` or `>>`, or as the argument of `tee`.
+STOPPED = 'Command denied by sandbox'
+TARGETS = re.compile(r"(?:>>?|\btee(?: -a)?)\s*['\"]?([^\s'\"&|;<>()]+)")
+# The server's tools that write a file of a workspace, and the one that makes a whole workspace.
+WRITES = re.compile(r'^mcp__minsky__session_(?:write_file|search_replace|edit_file|delete_file|move_file|rename_file)$')
+STARTS = 'mcp__minsky__session_start'
 
 
 def when(record):
@@ -87,59 +95,108 @@ def answer_of(item):
     return '\n'.join(filter(None, (item.get('stdout'), item.get('stderr')))), item.get('status') != 'completed', False
 
 
+def scripts(records):
+    """The scripts and calls the model sent, each with when it began, when it was answered and the answer's text."""
+    begun = {}
+    for record in records:
+        got = body(record, 'response_item') or {}
+        kind = str(got.get('type'))
+        if kind.endswith('_call') and got.get('call_id'):
+            begun[got['call_id']] = dict(at=when(record), done=None, text='')
+        elif kind.endswith('_call_output') and got.get('call_id') in begun:
+            begun[got['call_id']].update(done=when(record), text=text_in(got.get('output')))
+    return list(begun.values())
+
+
+def rejected(at, unresolved, sent):
+    """(when, text) for a patch tried at AT that left no item: the answer of the one script that ran then, when the
+    script tried no other such patch and its answer says that the approval settings rejected it. Else (None, '')."""
+    def during(script, time):  # a call happens inside its script, and the next script starts only after this one
+        return script['done'] is not None and script['at'] - ROUNDING <= time <= script['done'] + ROUNDING
+    ran = [s for s in sent if during(s, at)]
+    if len(ran) != 1 or sum(during(ran[0], t) for t in unresolved) != 1:
+        return None, ''
+    return (ran[0]['done'], ran[0]['text']) if PATCH_REFUSED.search(ran[0]['text']) else (None, '')
+
+
 def calls(records, log):
     """The attempted calls in order: id, name, input, when it began (`at`) and ended (`done`), the answer's text,
-    `ok` (None when no record says how it ended) and `denied` (refused by the approval settings)."""
+    `ok` (None when no record says how it ended), `denied` (refused by the approval settings) and the folder a
+    command ran in (`cwd`)."""
     done = items(records)
     stopped = {}
     for entry in log:
         if entry.get('kind') == 'hook' and entry.get('event') == 'PreToolUse' and denial(entry):
             stopped.setdefault(entry.get('tool_use_id'), (entry['done'], denial(entry)))
-    outputs = [(when(r), text_in(r['payload'].get('output'))) for r in records if r.get('type') == 'response_item'
-               and str((r.get('payload') or {}).get('type')).endswith('_call_output')]
+    tried = [e for e in log if e.get('kind') == 'seen' and e.get('event') == 'PreToolUse']
+    sent_by_model = scripts(records)
+    unresolved = [e['at'] for e in tried if e.get('tool_name') == 'apply_patch'
+                  and e.get('tool_use_id') not in done and e.get('tool_use_id') not in stopped]
     found = []
-    for entry in log:
-        if entry.get('kind') != 'seen' or entry.get('event') != 'PreToolUse':
-            continue
+    for entry in tried:
         name, sent, call = entry.get('tool_name'), entry.get('tool_input') or {}, entry.get('tool_use_id')
-        at, end, text, ok, denied = entry['at'], None, '', None, False
+        at, end, text, ok, denied, cwd = entry['at'], None, '', None, False, ''
         if call in done:
             end, item = done[call]
+            cwd = unquote(urlparse(str(item.get('cwd') or '')).path)
             text, wrong, denied = answer_of(item)
             ok = not wrong
         elif call in stopped:
             (end, text), ok = stopped[call], False
         elif name == 'apply_patch':
-            # A rejected patch is no item. The answer to the script that tried it carries the reason.
-            end, text = next(((t, words) for t, words in outputs if t >= at - SLACK
-                              and (PATCH_REFUSED in words or PATCH_FAILED in words)), (None, ''))
-            ok, denied = None if end is None else False, PATCH_REFUSED in text
+            # A rejected patch is no item. Only the answer to the script that tried it carries the reason.
+            end, text = rejected(at, unresolved, sent_by_model)
+            ok, denied = (False, True) if end is not None else (None, False)
         found.append(dict(id=call, name='Edit' if name == 'apply_patch' else name, input=sent, at=at, done=end,
-                          text=text, ok=ok, denied=denied))
+                          text=text, ok=ok, denied=denied, cwd=cwd))
     return found
 
 
-def attribute(changed, made):
-    """Which command changed each file of CHANGED (path -> the file's time), and the files nothing explains.
+def wrote(call, path):
+    """Whether CALL, a patch or a tool of the server, is a write of the file PATH that succeeded."""
+    if not call['ok']:
+        return False
+    if call['name'] == STARTS:  # a new workspace: every file in it is new
+        return bool(re.search(r'/sessions/[0-9a-f-]{36}/', path))
+    named = PATCHED.findall(str(call['input'].get('command') or '')) if call['name'] == 'Edit' else [
+        str(v) for k, v in call['input'].items() if 'path' in k.lower()] if WRITES.match(str(call['name'])) else []
+    return any(path == name or path.endswith('/' + name.removeprefix('./').lstrip('/')) for name in named if name)
 
-    A file whose time lies in a call that changes files by itself is that call's. One whose time lies only in
-    shell commands is the last started of them."""
+
+def attribute(changed, made):
+    """Which command changed each file of CHANGED (path -> the file's time), and the files that can't be told.
+
+    A file is explained by a patch or a tool that wrote this very path at that time. Else it is the command's that
+    ran then, when only one did: a read or a failed edit beside it explains nothing."""
     by_command, unexplained = {}, []
     for path, time in sorted(changed.items(), key=lambda one: one[1]):
         during = [c for c in made if c['at'] - SLACK <= time <= (c['done'] or c['at']) + SLACK]
-        if any(CHANGING.match(c['name']) for c in during):
+        if any(wrote(c, path) for c in during):
             continue
         commands = [c for c in during if c['name'] == 'Bash']
-        if commands:
-            by_command.setdefault(commands[-1]['id'], []).append(path)
+        if len(commands) == 1:
+            by_command.setdefault(commands[0]['id'], []).append(path)
         else:
             unexplained.append(path)
     return by_command, unexplained
 
 
-def told(call, changed=()):
-    """The events of one CALL: the use, the refusal by the approval settings, the answer, and the files a
-    command CHANGED. Each with its time."""
+def kept_out(call, folder):
+    """The files of FOLDER, the checkout, that a command of the session was kept from writing. The session may read
+    all of the checkout, so a file there that the system did not permit was to be written. Where Codex says only that
+    its sandbox stopped the command, the command has to name the file; another one is left for a person."""
+    if call['name'] != 'Bash' or not folder:
+        return []
+    named = [a or b for a, b in NOT_PERMITTED.findall(call['text'])]
+    if STOPPED in call['text']:
+        named += TARGETS.findall(str(call['input'].get('command') or ''))
+    paths = [os.path.normpath(os.path.join(call['cwd'] or folder, name)) for name in named]
+    return [p for p in dict.fromkeys(paths) if p.startswith(str(folder).rstrip('/') + '/')]
+
+
+def told(call, changed=(), refused=()):
+    """The events of one CALL: the use, the refusal by the approval settings, the answer, the files a command was
+    REFUSED to write, and those it CHANGED. Each with its time."""
     paths = PATCHED.findall(str(call['input'].get('command') or '')) if call['name'] == 'Edit' else []
     uses = [(f"{call['id']}#{n}" if n else call['id'], dict(file_path=path, patch=call['input'].get('command')))
             for n, path in enumerate(paths)] or [(call['id'], call['input'])]
@@ -150,6 +207,11 @@ def told(call, changed=()):
             yield end, dict(type='system', subtype='permission_denied', tool_use_id=use, tool_name=call['name'], message=call['text'])
         if call['ok'] is not None:
             yield end, result_event(use, call['text'], not call['ok'])
+    for n, path in enumerate(refused):
+        use, why = f"{call['id']}#refused-{n}", f'The permission profile kept the command above from writing {path}.'
+        yield end, use_event(use, 'Write', dict(file_path=path, by_command=call['input'].get('command')))
+        yield end, dict(type='system', subtype='permission_denied', tool_use_id=use, tool_name='Write', message=why)
+        yield end, result_event(use, why, True)
     for n, path in enumerate(changed):
         use = f"{call['id']}#changed-{n}"
         yield end, use_event(use, 'Write', dict(file_path=path, by_command=call['input'].get('command')))
@@ -185,14 +247,14 @@ def last_turn(records):
     return ends[-1] if ends and len(ends) == len(started) else None
 
 
-def translate(records, log, changed=None):
-    """The events of a session. CHANGED is path -> time of the files that differ after it."""
+def translate(records, log, changed=None, folder=None):
+    """The events of a session. CHANGED is path -> time of the files that differ after it, FOLDER the checkout."""
     made = calls(records, log)
     by_command, _ = attribute(changed or {}, made)
     meta = next(filter(None, (body(r, 'session_meta') for r in records)), {})
     context = next(filter(None, (body(r, 'turn_context') for r in records)), {})
     offered = sorted({c['name'] for c in made} | offers(records))
-    timed = [pair for call in made for pair in told(call, by_command.get(call['id'], ()))]
+    timed = [pair for call in made for pair in told(call, by_command.get(call['id'], ()), kept_out(call, folder))]
     total, requests = {}, 0
     for record in records:
         said = body(record, 'response_item', 'message')
@@ -243,5 +305,5 @@ def gaps(records, log, changed=None):
         found.append('no record says how a call ended: ' + ', '.join(sorted(set(unknown))))
     unexplained = attribute(changed or {}, made)[1]
     if unexplained:
-        found.append('files changed while no call ran: ' + ', '.join(unexplained[:5]))
+        found.append('it cannot be told which call changed: ' + ', '.join(unexplained[:5]))
     return found

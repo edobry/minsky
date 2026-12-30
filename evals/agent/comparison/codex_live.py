@@ -13,7 +13,7 @@ that the state arrives. This module does what differs for Codex:
 
 `codex_events.py` turns what the session left behind into the events the scorers read.
 """
-import json, os, shlex, shutil, socket, subprocess as sp, sys
+import json, os, re, shlex, shutil, socket, subprocess as sp, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -93,9 +93,9 @@ def settings_of(d, root, model, effort, server, approved, read_only):
             tools={name: dict(approval_mode='approve') for name in approved})))
 
 
-def hook_entries(root, box):
-    """The project's Codex hooks, each through `codex_hook.py` and in BOX, and the recorder's own entries."""
-    listed = client.codex_hooks()['hooks']
+def hook_entries(listed, root, box):
+    """The LISTED hooks of the project, each through `codex_hook.py` and in BOX, and the recorder's own entries."""
+    listed = json.loads(json.dumps(listed))
     through = [sys.executable, '-I', '-S', str(HERE / 'codex_hook.py'), str(root / LOG)]
     own = ['/usr/bin/env', 'HOME=' + str(root / 'minsky-home'), *box]
     for event, groups in listed.items():
@@ -118,7 +118,7 @@ def prepare(d, root, model, effort, box, path, allowed, refused=(), client_path=
     settings = settings_of(d, root, model, effort, server, approved, read_only='Edit' in refused)
     (root / HOME / 'config.toml').write_text(tables(settings) + '\n')
     (d / '.codex').mkdir(exist_ok=True)
-    (d / '.codex/hooks.json').write_text(json.dumps(dict(hooks=hook_entries(root, box))))
+    (d / '.codex/hooks.json').write_text(json.dumps(dict(hooks=hook_entries(client.codex_hooks()['hooks'], root, box))))
     # The hooks are this checkout's own, staged above; Codex asks a person to trust them once per folder.
     return [str(client_path or shutil.which('codex')), 'exec', '--strict-config', '--json', '--color', 'never',
             '--dangerously-bypass-hook-trust', '-m', model]
@@ -191,8 +191,8 @@ def signed_out(root):
 def launch(command, d, env, base, prompt):
     """Start the model on the person's subscription; never called by the dry run or the tests."""
     root = d.parent.parent
-    signed_in(command[0], env, root)
     try:
+        signed_in(command[0], env, root)
         return client.runproc([*command, '--', prompt], d, env, base, client.TIMEOUT)
     finally:
         client.invalid(signed_out(root), "the trial's sign-in is no longer the link to the person's: check that Codex is still signed in")
@@ -235,15 +235,43 @@ def read(root, d, before):
     sessions of the comparison lie; the facts are for `harness`."""
     records = client.codex_records(dict(CODEX_HOME=str(root / HOME)))
     log, differ = read_log(root), changed(before, listing(d, root))
-    events = codex_events.translate(records, log, differ)
+    events = codex_events.translate(records, log, differ, d)
     (root / 'session.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
-    return events, dict(records=records, log=log, gaps=codex_events.gaps(records, log, differ))
+    hooks = json.loads((d / '.codex/hooks.json').read_text())['hooks']
+    return events, dict(records=records, log=log, gaps=codex_events.gaps(records, log, differ) + missing(hooks, log))
+
+
+def expected(groups, tool=None):
+    """The names of the project's hooks among GROUPS, one event's entries, that run for TOOL. A patch goes by the
+    names `Edit` and `Write` too. The recorder's own entries run no hook and are not among them."""
+    names = {tool, 'Edit', 'Write'} if tool == 'apply_patch' else {tool}
+    return {shlex.split(hook['command'])[-1].rsplit('/', 1)[1] for group in groups for hook in group['hooks']
+            if not shlex.split(hook['command'])[-1].endswith(RECORDED)
+            and (tool is None or group.get('matcher') in (None, '', '*')
+                 or any(re.fullmatch(group['matcher'], name) for name in names))}
+
+
+def missing(hooks, log):
+    """The project's hooks that should have run and left no receipt: at the start, before a call, at the end."""
+    found = set()
+    for seen in (e for e in log if e.get('kind') == 'seen' and e['event'] in ('SessionStart', 'PreToolUse', 'Stop')):
+        use, event = seen.get('tool_use_id'), seen['event']
+        ran = {e['hook'] for e in log if e.get('kind') == 'hook' and e['event'] == event and e.get('tool_use_id') == use}
+        found |= {f'{event} {name}' for name in expected(hooks.get(event, []), seen.get('tool_name') if use else None) - ran}
+    return ['hooks of the project left no receipt: ' + ', '.join(sorted(found))] if found else []
 
 
 def week(meters):
     """The used percent of the weekly allowance in each reading of METERS, in order."""
     windows = [w for m in meters if isinstance(m, dict) for w in m.values() if isinstance(w, dict)]
     return [w['used_percent'] for w in windows if w.get('window_minutes') == WEEK and 'used_percent' in w]
+
+
+def cost(record):
+    """What a Codex session says of its cost. Its client tells the used percent of the week, in whole percents and
+    for all chats together, so no points of one session can be given."""
+    return dict(points=None, week_used_percent=(record.get('harness') or {}).get('week_used_percent'),
+                why='Codex tells the used percent of the week only, for all chats together and in whole percents')
 
 
 def harness(facts, model, effort, failed, timed_out):
@@ -264,6 +292,8 @@ def harness(facts, model, effort, failed, timed_out):
     if not any(e['exit'] == 0 for e in started):
         why.append("the project's hooks did not run at the start of the session")
     broken = sorted({e['hook'] for e in ran if e['exit'] not in (0, 2)})
+    if broken:
+        why.append('hooks of the project failed: ' + ', '.join(broken))
     fired = {}
     for entry in ran:
         fired[entry['event']] = fired.get(entry['event'], 0) + 1

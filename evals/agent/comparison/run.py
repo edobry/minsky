@@ -956,7 +956,7 @@ def finish(root, events=None, seconds=None, model=None, arm=None, wording=None, 
     if record is None:
         record = read_session(events, seconds, model, arm, wording, situation, server_tool_list, extra, read_errors)
     try:
-        record['cost'] = cost_points(record, cost_command)
+        record['cost'] = codex_live.cost(record) if record.get('client') == codex_live.KIND else cost_points(record, cost_command)
     except Exception as e:
         record['cost'] = dict(points=None, why=unreadable('the cost', e))
     (root / 'record.json').write_text(json.dumps(record, indent=1))
@@ -1110,9 +1110,13 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
         finally:
             kept = transcript.keep(p['d'], p['root'])  # never raises: the record below is written either way
         if codex:
-            events, facts = codex_live.read(p['root'], p['d'], before)
-            harness = codex_live.harness(facts, model, effort, failed, client.RECORD.get('timed_out'))
-            kept = dict(kept, written=bool(facts['records']))
+            try:
+                events, facts = codex_live.read(p['root'], p['d'], before)
+                harness = codex_live.harness(facts, model, effort, failed, client.RECORD.get('timed_out'))
+                kept = dict(kept, written=bool(facts['records']))
+            except Exception as e:  # any reason: what Codex left is kept as it is, and the record says why it does not count
+                read_errors.append(unreadable("Codex's record", e))
+                events, harness = [], dict(valid=False, why=read_errors[-1], hooks='on', hooks_fired={}, outcome='unreadable')
         else:
             harness = harness_of(events, seconds, kw.get('hooks', True), (p['d'] / '.pilot-started').exists(), failed)
         extra = dict(harness=harness, client=kind, text=p['text'], short_text=named, hooks_left_out=p['hooks_left_out'],
@@ -1143,7 +1147,7 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
     pinned, digest = pins.load(manifest) if manifest else ({}, None)
     named = pinned.get('short_text') or text or arms.DEFAULT_TEXT
     if pins.kind_of(pinned) == codex_live.KIND:
-        return dry_codex(short, root, say, pinned, digest, unclean, **kw)
+        return dry_codex(short, root, say, pinned, digest, unclean, text, **kw)
     say(f"short text: {named}" + (' (marked for the counted batch)' if arms.listed_text(named).counted
                                   else ' (NOT marked for the counted batch)'))
     with tempfile.TemporaryDirectory(dir=root) as t:
@@ -1235,10 +1239,14 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
                     number=p['number'], delivery_by_arm=by_arm, check_lines=p['check_lines'])
 
 
-def dry_codex(short, root, say, pinned, digest, unclean, **kw):
-    """The dry run of a Codex session: the short arm alone, for a Codex run holds no other."""
+def dry_codex(short, root, say, pinned, digest, unclean, text=None, **kw):
+    """The dry run of a Codex session: the short arm alone, for a Codex run holds no other. What the session would be
+    refused for, another text or a run without hooks, is said here too."""
     problems = [f'the checkout differs from its commit: {x}' for x in unclean[:8]]
-    differ = pins.problems(pinned, short, pinned.get('model'), pinned.get('effort'), max_turns=kw.get('max_turns', pins.MAX_TURNS))
+    differ = pins.problems(pinned, short, pinned.get('model'), pinned.get('effort'), hooks=kw.get('hooks', True),
+                           max_turns=kw.get('max_turns', pins.MAX_TURNS))
+    if text not in (None, pinned['short_text']):
+        differ.append(f"the short text asked for is {text!r}, the manifest's is {pinned['short_text']!r}")
     problems += ['the session would differ from the manifest: ' + x for x in differ]
     say(f"client: codex {pinned['client']['version']}, model {pinned['model']}, effort {pinned['effort']}")
     say(f'manifest: pins_sha256 {digest}')
