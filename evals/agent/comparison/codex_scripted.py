@@ -23,13 +23,14 @@ def say(text, phase='final_answer'):
 
 
 def js(code):
-    return dict(type='custom_tool_call', name='exec', input=code)
+    return dict(type='custom_tool_call', name='exec', status='completed', input=code)
 
 
 def call(tool, **arguments):
     """One call of the server's TOOL. Its answer is printed in the form the project's task-spec guard tells Codex
     to use: it looks for the whole text of a task in the record before it lets a workspace start."""
-    return js(f'text((await tools.mcp__minsky__{tool}({json.dumps(arguments)})).content[0].text)')
+    sent = ', '.join(f'{name}: {json.dumps(value)}' for name, value in arguments.items())
+    return js(f'text((await tools.mcp__minsky__{tool}({{{sent}}})).content[0].text)')
 
 
 def shell(command):
@@ -37,7 +38,9 @@ def shell(command):
 
 
 def patch(path, old, new):
-    return js(f'text(await tools.apply_patch({json.dumps(f"*** Begin Patch{chr(10)}*** Update File: {path}{chr(10)}@@{chr(10)}-{old}{chr(10)}+{new}{chr(10)}*** End Patch")}))')
+    """Replace the line OLD of the file PATH by NEW. Codex looks for OLD before it asks anybody."""
+    lines = ['*** Begin Patch', f'*** Update File: {path}', '@@', '-' + old, '+' + new, '*** End Patch']
+    return js(f'text(await tools.apply_patch({json.dumps(chr(10).join(lines))}))')
 
 
 class _Server(ThreadingHTTPServer):
