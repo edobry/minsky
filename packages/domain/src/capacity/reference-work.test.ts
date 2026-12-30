@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { compareReferenceWork, type EvidenceWindow, type ReferenceQuery } from "./reference-work";
 
+const UNATTESTED = "unattested";
 const NO_ACCEPTED_OUTCOME = "no-accepted-outcome";
 const STRADDLES_CUTOFF = "straddles-cutoff";
 const IMPLEMENTATION = "implementation";
@@ -10,6 +11,8 @@ const hour = 3_600_000;
 const shared = { limitId: "weekly", scope: "shared", durationMinutes: 10_080 };
 const short = { limitId: "model", scope: "sonnet", durationMinutes: 300 };
 const resetAt = START + 3 * hour;
+// Explicit verification for the fresh fixtures. The reset alone says nothing about freshness.
+const expiresAt = START + 2 * hour + 60_000;
 const route = { route: "claude", subscription: "one", model: "claude-sonnet" } as const;
 const codex = { route: "codex", subscription: "two", model: "gpt-5" } as const;
 const query: ReferenceQuery = {
@@ -30,7 +33,7 @@ const query: ReferenceQuery = {
       { kind: IMPLEMENTATION, size: "l", count: 1 },
     ],
   },
-  limits: [{ ...shared, remainingPoints: 20, observedAt: START + 2 * hour, resetAt }],
+  limits: [{ ...shared, remainingPoints: 20, observedAt: START + 2 * hour, resetAt, expiresAt }],
 };
 
 function sample(
@@ -130,7 +133,10 @@ test("freeze the mix before later results and score against the same pooled base
 test("replayed evidence and nested meters count one outcome, including retries", () => {
   const nested = {
     ...query,
-    limits: [...query.limits, { ...short, remainingPoints: 2, observedAt: query.asOf, resetAt }],
+    limits: [
+      ...query.limits,
+      { ...short, remainingPoints: 2, observedAt: query.asOf, resetAt, expiresAt },
+    ],
   };
   const data = history().map((d) => ({
     ...d,
@@ -201,8 +207,8 @@ test("show precision and native stock, including measured zero, when no upper bo
   expect(wrongModel.isolated.capacity).toBeNull();
 });
 
-function census(index: number, actual: ReferenceQuery = query): EvidenceWindow {
-  const w = sample(index, 1.2, "s", actual);
+function census(index: number, actual: ReferenceQuery = query, points = 1.2): EvidenceWindow {
+  const w = sample(index, points, "s", actual);
   const jobs = w.jobs.flatMap((j) => [
     j,
     {
@@ -274,7 +280,7 @@ test("unattested Dec 30 coverage cannot establish individual cost or suppress an
   const coverage = { records: 12, complete: 11, attested: 0 };
   const unpriced = compareReferenceWork(query, [], coverage);
   expect(unpriced.isolated.accepted).toBe(0);
-  expect(unpriced.isolated.excluded).toContain("unattested");
+  expect(unpriced.isolated.excluded).toContain(UNATTESTED);
   expect(unpriced.isolated.capacity).toBeNull();
   const blocked = compareReferenceWork(query, history(), coverage);
   expect(blocked.isolated.capacity).toBeNull();
@@ -445,11 +451,123 @@ test("corrupt interval history cannot prove isolation even with enough attestati
     { ...records, corruptEvents: 1 },
     { ...records, inconsistentEvents: 1 },
     { ...records, complete: 7 },
-    { ...records, attested: 7 },
+    { ...records, attested: 5 },
   ]) {
     const result = compareReferenceWork(query, history(), invalid).isolated;
     expect(result.accepted).toBe(0);
-    expect(result.excluded).toContain("unattested");
+    expect(result.excluded).toContain(UNATTESTED);
     expect(result.capacity).toBeNull();
   }
+});
+
+test("later units without complete coverage cannot erase a frozen price or earn a score", () => {
+  const training = history().filter((w) => w.knownAt <= query.cutoff);
+  // Seven attestations used to erase all six training units. The cutoff fixes those six.
+  // Five still fails training above. Six or seven leave both later units unverified.
+  for (const attested of [6, 7]) {
+    const coverage = { records: 9, complete: 9, attested };
+    const before = compareReferenceWork(query, training, coverage).isolated;
+    const after = compareReferenceWork(query, history(), coverage).isolated;
+    const original = before.limits[0]?.price;
+    if (!original) throw new Error("Missing frozen price");
+    expect(original.value).toBeCloseTo(0.6);
+    expect(after.accepted).toBe(6);
+    expect(after.limits[0]?.price).toEqual(original);
+    expect(after.limits[0]?.validation).toMatchObject({
+      eligible: 2,
+      scored: 0,
+      abstained: 2,
+      covered: 0,
+      meanError: null,
+      pooledError: null,
+    });
+    expect(after.measurements.filter((m) => m.reason === UNATTESTED).map((m) => m.later)).toEqual([
+      true,
+      true,
+    ]);
+  }
+});
+
+test("a reconciled failure outside the accepted mix stays in the whole account charge", () => {
+  const training = [1, 3, 5].map((i) => census(i));
+  const extra = census(7, query, 2.4);
+  const jobs = extra.jobs.map((j) => (j.accepted ? j : { ...j, size: "m" as const }));
+  const row = { ...extra, jobs };
+  const result = compareReferenceWork(query, [...training, row, row]).aggregate;
+  expect(result.accepted).toBe(8);
+  expect(result.limits[0]?.support).toBe(4);
+  expect(result.limits[0]?.measuredPoints).toBeCloseTo(6);
+  expect(result.limits[0]?.price?.upper).toBeCloseTo(1.2);
+  const broken = { ...row, jobs: jobs.map((j) => (j.accepted ? j : { ...j, attempts: [] })) };
+  expect(compareReferenceWork(query, [...training, broken]).aggregate.capacity).toBeNull();
+  const foreign = {
+    ...row,
+    jobs: jobs.map((j) => (j.accepted ? j : { ...j, project: "elsewhere" })),
+  };
+  expect(compareReferenceWork(query, [...training, foreign]).aggregate.capacity).toBeNull();
+});
+
+test("a dated price and native reading survive missing stock expiry without assuming fresh stock", () => {
+  const training = history().filter((w) => w.knownAt <= query.cutoff);
+  const balance = { ...shared, remainingPoints: 20, observedAt: START + 7 * 60_000, resetAt };
+  const source = { ...query, limits: [balance] };
+  const result = compareReferenceWork(source, training);
+  expect(result.isolated.capacity).toBeNull();
+  expect(result.isolated.limits[0]?.price?.value).toBeCloseTo(0.6);
+  expect(result.native).toEqual([balance]);
+  expect(result.balanceIssues).toEqual(["unknown-freshness"]);
+  const account = compareReferenceWork(
+    source,
+    [1, 3, 5].map((i) => census(i))
+  );
+  expect(account.aggregate.limits[0]?.price?.value).toBeCloseTo(0.6);
+  expect(account.aggregate.capacity).toBeNull();
+});
+
+test("score both estimates and a pooled history on the same later census and expose abstentions", () => {
+  const accounts = [10, 12, 14].map((i) => census(i, query, 1.6));
+  const later = census(70, query, 1.3);
+  const data = [...history(), sample(7, 0.3, "s"), ...accounts, later, later];
+  const result = compareReferenceWork(query, data);
+  const row = result.aggregate.limits[0];
+  // The actual later cost is 1.3 / 2. Forecasts are 0.8, 0.6 and 0.4 respectively.
+  expect(row?.validation?.meanError).toBeCloseTo(0.15);
+  expect(row?.validation?.pooledError).toBeCloseTo(0.25);
+  expect(row?.validation).toMatchObject({ eligible: 1, scored: 1, abstained: 0, covered: 0 });
+  expect(row?.validation?.isolated).toMatchObject({
+    eligible: 1,
+    scored: 1,
+    abstained: 0,
+    covered: 1,
+  });
+  expect(row?.validation?.isolated.meanError).toBeCloseTo(0.05);
+  expect(row?.validation?.pooled).toMatchObject({
+    eligible: 1,
+    scored: 1,
+    abstained: 0,
+    covered: 1,
+  });
+  expect(row?.validation?.pooled.meanError).toBeCloseTo(0.25);
+  const sparse = compareReferenceWork(
+    query,
+    data.filter(
+      (w) => w.method === "aggregate" || w.knownAt > query.cutoff || w.jobs[0]?.size === "s"
+    )
+  );
+  expect(sparse.isolated.limits[0]?.validation).toMatchObject({
+    eligible: 2,
+    scored: 1,
+    abstained: 1,
+    covered: 1,
+  });
+  expect(sparse.aggregate.limits[0]?.validation?.isolated).toMatchObject({
+    eligible: 1,
+    scored: 0,
+    abstained: 1,
+    covered: 0,
+    meanError: null,
+  });
+  const only = compareReferenceWork(query, [...accounts, later]).aggregate.limits[0]?.validation;
+  expect(only?.pooled).toMatchObject({ eligible: 1, scored: 0, abstained: 1, meanError: null });
+  expect(only?.pooledError).toBeNull();
 });

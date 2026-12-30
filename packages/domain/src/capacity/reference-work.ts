@@ -16,6 +16,7 @@ const REMAINING_FRACTION = "remaining-fraction";
 const ISOLATED = "isolated";
 const AGGREGATE = "aggregate";
 const INCOMPLETE = "incomplete";
+const UNATTESTED = "unattested";
 const CONFLICT = "conflict";
 const OVERLAP = "overlap";
 const COUNTER_CONFLICT = "counter-conflict";
@@ -24,6 +25,7 @@ type Target = { route: WorkRoute; subscription: string; model: string };
 type WorkClass = Pick<MeasuredOutcome, "kind" | "size">;
 type Part = WorkClass & { count: number };
 type Limit = Allowance & {
+  /** A verified balance expiry. Without it only the dated reading and price survive. */
   expiresAt?: number;
   remainingPoints: number | null;
   observedAt: number | null;
@@ -153,7 +155,9 @@ function incompatible(q: ReferenceQuery, w: EvidenceWindow) {
       typeof j.accepted !== "boolean"
     )
       return INCOMPLETE;
-    if (!q.mix.parts.some((p) => group(p) === group(j))) return "different-class";
+    // Only accepted results form the mix. Reconciled failures still cost
+    // points, even when they would have produced a different work class.
+    if (j.accepted && !q.mix.parts.some((p) => group(p) === group(j))) return "different-class";
   }
   if (!unique(w.readings.map(key)) || w.readings.length !== q.limits.length)
     return "limit-mismatch";
@@ -239,11 +243,9 @@ function balanceProblem(q: ReferenceQuery, l: Limit, seen: readonly EvidenceWind
     !(remainingPoints >= 0 && remainingPoints <= 100)
   )
     return "invalid-balance";
-  if (
-    resetAt <= q.asOf ||
-    (expiresAt !== undefined && (!positive(expiresAt) || expiresAt <= q.asOf))
-  )
-    return "expired";
+  if (resetAt <= q.asOf) return "expired";
+  if (expiresAt === undefined) return "unknown-freshness";
+  if (!positive(expiresAt) || expiresAt <= q.asOf) return "expired";
   for (const w of seen) {
     if (w.subscription !== q.subscription) continue;
     for (const p of w.readings) {
@@ -286,19 +288,40 @@ function median(points: number[]) {
   return (Number(xs[Math.floor(xs.length / 2)]) + Number(xs[Math.floor((xs.length - 1) / 2)])) / 2;
 }
 
-function score(rows: readonly { actual: number; predicted: Band }[], baseline: number) {
-  const tested = rows.length;
-  if (!tested) return null;
-  const mean = (error: (r: (typeof rows)[number]) => number) =>
-    rows.reduce((n, r) => n + error(r), 0) / tested;
+type Forecast = { actual: number; predicted: Band | null };
+
+function score(rows: readonly Forecast[]) {
+  let scored = 0;
+  let covered = 0;
+  let error = 0;
+  for (const { actual, predicted } of rows) {
+    if (!predicted) continue;
+    scored++;
+    error += Math.abs(predicted.value - actual);
+    if (
+      predicted.lower - ENDPOINT_EPSILON <= actual &&
+      actual <= predicted.upper + ENDPOINT_EPSILON
+    )
+      covered++;
+  }
   return {
-    tested,
-    covered: rows.filter(
-      ({ actual, predicted }) =>
-        predicted.lower - ENDPOINT_EPSILON <= actual && actual <= predicted.upper + ENDPOINT_EPSILON
-    ).length,
-    meanError: mean(({ actual, predicted }) => Math.abs(predicted.value - actual)),
-    pooledError: mean(({ actual }) => Math.abs(baseline - actual)),
+    eligible: rows.length,
+    scored,
+    tested: scored,
+    abstained: rows.length - scored,
+    covered,
+    meanError: scored ? error / scored : null,
+  };
+}
+
+// The pooled baseline uses the same allowance's earlier isolated results,
+// ignoring class as in evaluateHoldout. A census never supplies individual costs.
+function historicalBand(training: readonly { value: number; step: number }[]): Band | null {
+  if (training.length < DEFAULT_MIN_SUPPORT) return null;
+  return {
+    lower: Math.min(...training.map((x) => Math.max(0, x.value - x.step))),
+    value: median(training.map((x) => x.value)),
+    upper: Math.max(...training.map((x) => x.value + x.step)),
   };
 }
 
@@ -313,11 +336,16 @@ function weighted(parts: readonly { count: number; price: Band | null }[]): Band
 }
 
 type Sample = { outcome: MeasuredOutcome; step: number; later: boolean };
-function estimate(q: ReferenceQuery, limit: Limit, samples: Sample[], blocked: boolean) {
+function estimate(
+  q: ReferenceQuery,
+  limit: Limit,
+  samples: Sample[],
+  blocked: boolean,
+  scoreLater: boolean
+) {
   const applicable = samples.filter((s) => key(s.outcome) === key(limit));
   const training = applicable.filter((s) => !s.later);
   const later = applicable.filter((s) => s.later);
-  const validation: { actual: number; predicted: Band }[] = [];
   const classes = q.mix.parts.map((p) => {
     const selected = training.filter((s) => group(s.outcome) === group(p));
     const first = selected[0];
@@ -339,12 +367,24 @@ function estimate(q: ReferenceQuery, limit: Limit, samples: Sample[], blocked: b
       return { ...p, support: fit.support, price: null, reason: fit.reason };
     const step = Math.max(...selected.map((s) => s.step));
     const price = { lower: Math.max(0, fit.low - step), value: fit.median, upper: fit.high + step };
-    for (const s of later)
-      if (group(s.outcome) === group(p))
-        validation.push({ actual: cost(s.outcome), predicted: price });
     return { ...p, support: fit.support, price, reason: null };
   });
   const price = blocked ? null : weighted(classes);
+  const pooled = blocked
+    ? null
+    : historicalBand(training.map((s) => ({ value: cost(s.outcome), step: s.step })));
+  // Start with the held-out cohort. Starting with fitted classes hides every
+  // later unit whose class lacks enough historical support.
+  const forecasts = later.map(({ outcome }) => ({
+    actual: cost(outcome),
+    predicted: scoreLater
+      ? (classes.find((p) => group(p) === group(outcome))?.price ?? null)
+      : null,
+  }));
+  const baseline = forecasts.map(({ actual, predicted }) => ({
+    actual,
+    predicted: predicted ? pooled : null,
+  }));
   return {
     limitId: limit.limitId,
     scope: limit.scope,
@@ -353,8 +393,9 @@ function estimate(q: ReferenceQuery, limit: Limit, samples: Sample[], blocked: b
     price,
     reason: blocked ? "unpriced-work" : price ? null : "incomplete-mix",
     perPoint: price && invert(price),
-    validation: training.length
-      ? score(validation, median(training.map((s) => cost(s.outcome))))
+    pooled,
+    validation: later.length
+      ? { ...score(forecasts), pooledError: score(baseline).meanError }
       : null,
   };
 }
@@ -409,18 +450,20 @@ function meterCost(row: Observation, l: Limit) {
 
 /** Compare whole, matched windows. Never distribute an account delta over
  * individual jobs. Failed, repeated and supervision work stay in the cost. */
-function accountLimit(l: Limit, rows: Observation[], blocked: boolean) {
+function accountLimit(
+  l: Limit,
+  rows: Observation[],
+  blocked: boolean,
+  isolated: ReturnType<typeof estimate>
+) {
   const training = rows.filter((r) => !r.later).map((r) => meterCost(r, l));
   const support = training.length;
-  const price =
-    !blocked && support >= DEFAULT_MIN_SUPPORT
-      ? {
-          lower: Math.min(...training.map((x) => Math.max(0, x.value - x.step))),
-          value: median(training.map((x) => x.value)),
-          upper: Math.max(...training.map((x) => x.value + x.step)),
-        }
-      : null;
-  const later = rows.filter((r) => r.later).map((r) => meterCost(r, l));
+  const price = blocked ? null : historicalBand(training);
+  // Each later whole-account charge, divided by its accepted count, supplies
+  // one outcome for all three forecasts. Never split that charge among jobs.
+  const later = rows.filter((r) => r.later).map((r) => meterCost(r, l).value);
+  const compare = (predicted: Band | null) => score(later.map((actual) => ({ actual, predicted })));
+  const pooled = compare(isolated.pooled);
   return {
     limitId: l.limitId,
     scope: l.scope,
@@ -430,11 +473,13 @@ function accountLimit(l: Limit, rows: Observation[], blocked: boolean) {
     perPoint: price && invert(price),
     measuredPoints: training.reduce((n, x) => n + x.points, 0),
     reason: blocked ? "unpriced-work" : price ? null : "sparse-support",
-    validation: price
-      ? score(
-          later.map((x) => ({ actual: x.value, predicted: price })),
-          price.value
-        )
+    validation: later.length
+      ? {
+          ...compare(price),
+          pooledError: price ? pooled.meanError : null,
+          isolated: compare(isolated.price),
+          pooled,
+        }
       : null,
   };
 }
@@ -629,20 +674,30 @@ export function compareReferenceWork(
       w.endedAt >= fixedAt &&
       reason !== "different-class" &&
       reason !== "different-mix" &&
-      reason !== "plan-or-offer" &&
-      reason !== "unmatched"
+      reason !== "plan-or-offer"
     )
       target.blocked = true;
   }
-  if (coverage && !validCoverage(coverage, new Set(samples.map((s) => s.outcome.workUnit)).size)) {
-    isolated.excluded.push("unattested");
-    isolated.blocked = true;
-    for (const m of isolated.measurements) if (m.reason === null) m.reason = "unattested";
-    samples.length = 0;
+  // Check the frozen denominator before checking the combined cohort. The
+  // same attestation cannot back both a training unit and a later one.
+  const units = (rows: Sample[]) => new Set(rows.map((s) => s.outcome.workUnit)).size;
+  const trained = units(samples.filter((s) => !s.later));
+  const trainOk = !coverage || validCoverage(coverage, trained);
+  const scoreLater = !coverage || validCoverage(coverage, units(samples));
+  if (!scoreLater) {
+    isolated.excluded.push(UNATTESTED);
+    if (!trainOk) isolated.blocked = true;
+    for (const m of isolated.measurements)
+      if (m.reason === null && (m.later || !trainOk)) m.reason = UNATTESTED;
   }
-  const limits = q.limits.map((l) => estimate(q, l, samples, isolated.blocked));
-  const accepted = new Set(samples.filter((s) => !s.later).map((s) => s.outcome.workUnit)).size;
-  const census = q.limits.map((l) => accountLimit(l, accounts, aggregate.blocked));
+  const accepted = trainOk ? trained : 0;
+  const eligible = trainOk ? samples : samples.filter((s) => s.later);
+  const pairs = q.limits.map((l) => {
+    const individual = estimate(q, l, eligible, isolated.blocked, scoreLater);
+    return { individual, account: accountLimit(l, accounts, aggregate.blocked, individual) };
+  });
+  const limits = pairs.map((p) => p.individual);
+  const census = pairs.map((p) => p.account);
   return {
     route: q.route,
     asOf: q.asOf,
