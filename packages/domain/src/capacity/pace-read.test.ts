@@ -239,6 +239,7 @@ describe("measured Claude subscription use across a promotion", () => {
   /** Seen on the account, in a meter that includes it, with no factor, model or surface stated. */
   const unproven = offer({ provenFactor: null, models: null, surfaces: null }, "operator-observed");
   const EFFECT_UNPROVEN = "offer-effect-unproven";
+  const PEAK_UNAVAILABLE = "peak-rate-unavailable";
   const from = (n: number): number => beforeExpiry + n * HOUR_MS;
 
   test("a holiday week with only a reserve has room without a worker list or hourly target", () => {
@@ -343,6 +344,84 @@ describe("measured Claude subscription use across a promotion", () => {
     expect(proven.reset).toMatchObject({ state: "now", moment: { when: { state: "reached" } } });
     expect(proven.forecast.measured.resetMoment.when).toEqual({ state: "reached" });
     expect(proven.needsPrincipal).toMatchObject({ state: "item", item: PRESS_RESET });
+  });
+
+  test("the current discounted hour can overturn a prior call to spend a reset", () => {
+    const now = end - HOUR_MS;
+    const renews = now + 2 * HOUR_MS;
+    const grant = resetConfirmed(now - 7 * HOUR_MS, now + 8 * HOUR_MS);
+    const events = [...offer(), ...grant.map((e) => ({ ...e, seq: e.seq + 2 }))];
+    const weekly = [94, 94.5, 95].flatMap((used, i) => {
+      const at = now - HOUR_MS + (i * HOUR_MS) / 2;
+      return [reading(SHARED, used, at, renews), reading(FABLE, 20, at, renews)];
+    });
+    const recent = [reading(SHARED, 77, now - 6 * HOUR_MS, renews), ...weekly];
+    const view = (promotionEvents: PromotionEvent[], stop = 95) =>
+      read({
+        now,
+        weekly,
+        recent,
+        promotionEvents,
+        plans: [
+          stored(1, now - HOUR_MS, { chosenAt: now - HOUR_MS, course: [], stopLinePercent: stop }),
+        ],
+      });
+    expect(view(grant).reset.state).toBe("now");
+    const corrected = view(events);
+    expect(corrected.reset).toMatchObject({
+      state: NOT_YET,
+      moment: { when: { state: RENEWS_FIRST, renewsAt: renews } },
+    });
+    expect(corrected.needsPrincipal).not.toMatchObject({ item: PRESS_RESET });
+    expect(corrected.forecast.measured.withReset).toEqual(corrected.forecast.measured.withoutReset);
+    expect(view(events, 90).reset).toMatchObject({
+      state: "now",
+      moment: { when: { state: "reached" }, ruleLevelPercent: 90 },
+    });
+  });
+
+  test.each(["present", "unknown"])(
+    "peak exceptions %s leave the meter timing unknown",
+    (peakExceptions) => {
+      for (const renews of [end - HOUR_MS, end + DAY_HOURS * HOUR_MS]) {
+        const changed = forecast(beforeExpiry, undefined, offer({ peakExceptions }), renews);
+        expect(changed.forecast.measured.withoutReset.newWorkStops).toMatchObject({
+          state: "unknown",
+          reason: PEAK_UNAVAILABLE,
+        });
+        expect(changed.forecastOffers).toMatchObject([{ basis: "unknown", changesForecast: true }]);
+        expect(levelOf(changed, SHARED_WEEK)).toMatchObject({ usedPercent: 85 });
+      }
+    }
+  );
+
+  test("peak ambiguity cannot authorize a reset or displace a reached lower stop", () => {
+    const now = end - HOUR_MS;
+    const renews = now + 2 * HOUR_MS;
+    const grant = resetConfirmed(now - HOUR_MS * 4, now + 8 * HOUR_MS);
+    const promotionEvents = [
+      ...offer({ peakExceptions: "present" }),
+      ...grant.map((e) => ({ ...e, seq: e.seq + 2 })),
+    ];
+    const weekly = [92, 93.5, 95].flatMap((used, i) => {
+      const at = now - HOUR_MS + (i * HOUR_MS) / 2;
+      return [reading(SHARED, used, at, renews), reading(FABLE, 20, at, renews)];
+    });
+    const view = (stop: number) =>
+      read({
+        now,
+        weekly,
+        recent: weekly,
+        promotionEvents,
+        plans: [
+          stored(1, now - HOUR_MS, { chosenAt: now - HOUR_MS, course: [], stopLinePercent: stop }),
+        ],
+      });
+    expect(view(95).reset).toMatchObject({
+      state: NOT_YET,
+      moment: { when: { state: "unknown", reason: PEAK_UNAVAILABLE } },
+    });
+    expect(view(90).needsPrincipal).toMatchObject({ item: PRESS_RESET });
   });
 
   test("a changed or withdrawn offer cannot reuse its earlier confirmation", () => {

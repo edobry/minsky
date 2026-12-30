@@ -18,6 +18,7 @@ import {
   measuredWithReset,
   paceCases,
   overlappingOffers,
+  unmodelledPeaks,
   paceRange,
   planForecast,
   reach,
@@ -211,7 +212,7 @@ function forecastOffers(level: LevelId, offers: readonly MeterOffer[]): Forecast
   const changes = offers.some((o) => o.changesForecast);
   const basisOf = (offer: MeterOffer): ForecastOffer["basis"] => {
     if (!changes) return "measured-pace";
-    if (overlappingOffers(offers)) return "unknown";
+    if (overlappingOffers(offers) || unmodelledPeaks(offers)) return "unknown";
     return offer.proven === null ? "conditional-range" : "proven-discount";
   };
   return offers.map((offer) => ({
@@ -521,8 +522,10 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
       : {
           ...facts.block,
           state:
-            facts.block.state === "not-yet" && withReset.moment.when.state === "reached"
-              ? "now"
+            facts.block.state === "not-yet" || facts.block.state === "now"
+              ? withReset.moment.when.state === "reached"
+                ? "now"
+                : "not-yet"
               : facts.block.state,
           moment: withReset.moment,
           // Of the reset the forecast is made with; with none to use, the reason there is none.

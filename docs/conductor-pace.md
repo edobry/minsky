@@ -352,13 +352,18 @@ projection unknown with reason `promotions-unreadable`. The reported level, meas
 operator’s own targets remain visible.
 
 `forecastOffers` lists the affected levels, expiry (`endsAt`), factor bounds and any uncertainty.
-A rate measured entirely inside an offer that lasts through renewal needs no adjustment
+When peak exceptions are known to be absent, a rate measured entirely inside an offer
+that lasts through renewal needs no adjustment
 (`measured-pace`). For a `proven-discount`, Conductor works out how much of the measurement
 fell under the discount and applies it only for the covered part of the forecast. Adjacent offers
 each apply over their own interval. Overlapping terms that cannot be reconciled leave the affected
 projection unknown.
 
-For a `conditional-range`, the stated maximum is only one possible outcome. For example,
+If peak exceptions exist or the account has no evidence about them, a peak hour can cost
+more than the next off-peak hour even before the offer ends. Without their schedule,
+the affected projection is unknown (`peak-rate-unavailable`). Measured use stays visible.
+
+For a `conditional-range` without peak exceptions, the maximum is one possible outcome. For example,
 at 85% used, a 95% stop and one point per hour measured during a discount with four hours left,
 a proven 2× factor gives four hours at one point per hour and three hours at two. An offer of
 up to 2× gives a range of seven to ten hours if renewal comes later. Neither case changes the
@@ -384,6 +389,12 @@ A reset that is still valid after the renewal is kept, as `capacity recommend` k
 level that would call for it does not fill before the week renews: the moment is then
 `renews-first`. A stop line the plan states under 95 is the exception. It stops new work whether or
 not the week would fill, so reaching it calls for the reset, also while the reset is kept at 95.
+
+Where an offer changes the forecast, compare the current measured cases with renewal
+for both spending and keeping a reset. At 95% used, one discounted hour at one point per
+hour and one ordinary hour at two points per hour leave two points at renewal. A grant
+valid beyond renewal can wait even if an earlier six-hour average suggested using it.
+The forecast calls for use now only when the cases agree or the plan's lower stop is reached.
 
 Until the reset is used, the shared week runs as it does without one. A line it crosses before
 that moment is reached at that crossing, and a line it is already past is `reached`. At the moment

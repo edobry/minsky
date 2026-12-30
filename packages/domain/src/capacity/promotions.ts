@@ -556,7 +556,9 @@ export function claudeMeterOffers(
             ? []
             : [at(latestStart), ...(uncertain.includes("start-unknown") ? [at(earliest)] : [])],
         uncertain,
-        changesForecast: from < latestStart || renewsAt > endsAt,
+        // Even before expiry, a peak interval can change the cost relative to
+        // the measurement. A calendar-free discount is not a bound in that case.
+        changesForecast: terms.peakExceptions !== "none" || from < latestStart || renewsAt > endsAt,
       },
     ];
   });

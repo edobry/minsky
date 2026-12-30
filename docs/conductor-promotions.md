@@ -248,11 +248,11 @@ The terms say nothing about peak hours and give no complete list of surfaces, an
 measured on this account, so those stay `unknown` / `null`. The pre-existing Fable resets and the
 natural renewal at 02:00 EST on Tue 22 Dec are separate and are not entered here.
 
-The [pace forecast](conductor-pace.md#when-an-offer-ends) can show how fast the meter may
-move after expiry. For example, at one measured point per hour with ten points to the stop
-and four hours of the offer left, an account showing up to 2× could reach the stop in seven
-to ten hours. The displayed balance stays unchanged. A public announcement alone does not
-establish that the offer applies to this account.
+The [pace forecast](conductor-pace.md#when-an-offer-ends) keeps the measured balance and
+rate. For this offer the timing is unknown because the peak terms are unknown. In a separate
+case with no peak exceptions, one measured point per hour, ten points to the stop and
+four hours of a confirmed offer of up to 2× could give seven to ten hours. A public
+announcement alone cannot establish that the offer applies to this account.
 
 The boost, as a candidate from the announcement:
 

@@ -73,6 +73,10 @@ export interface PaceRange extends PaceCase {
 /** An answer that differs with what a confirmed offer turns out to do. */
 export const OFFER_EFFECT_UNPROVEN = "offer-effect-unproven";
 const OFFERS_OVERLAP = "offers-overlap";
+const PEAK_RATE_UNAVAILABLE = "peak-rate-unavailable";
+
+export const unmodelledPeaks = (offers: readonly MeterOffer[]) =>
+  offers.some((offer) => offer.uncertain.some((term) => term.startsWith("peak-exceptions-")));
 
 /** Each case on its own: the measured one no longer carries the alternatives. */
 export function paceCases({ alternatives = [], ...measured }: PaceRange): readonly PaceCase[] {
@@ -132,6 +136,7 @@ export function paceRange(
     const range = { slow: Math.min(...paces), fast: Math.max(...paces) };
     return discounts.length ? { ...range, discounts } : range;
   };
+  if (unmodelledPeaks(offers)) return { reason: PEAK_RATE_UNAVAILABLE };
   if (!offers.some((o) => o.changesForecast)) return { value: under([]) };
   if (overlappingOffers(offers)) return { reason: OFFERS_OVERLAP };
   const past = [...offers].sort((a, b) => a.endsAt - b.endsAt);
@@ -156,7 +161,6 @@ function projection(range: PaceCase, bound: "slow" | "fast") {
   const perHour = range[bound];
   const { discounts = [] } = range;
   return {
-    adjusted: discounts.length > 0,
     used: (from: number, to: number) => perHour * meterHours(from, to, discounts),
     reaches(from: number, used: number, line: number) {
       if (used >= line) return from;
@@ -309,7 +313,7 @@ function pressedAt(
     // that does not fill before the renewal.
     const fills = pace.reaches(level.readAt, level.usedPercent, FULL_PERCENT);
     const outlives = reset.expiresAt > level.renewsAt && fills >= level.renewsAt;
-    if (keepable && ((keptNow && !pace.adjusted) || outlives)) return Infinity;
+    if (keepable && (keptNow || outlives)) return Infinity;
     return pace.reaches(level.readAt, level.usedPercent, line);
   };
   // The plan's own stop line stops new work whether or not the week would fill.
@@ -350,29 +354,39 @@ export function measuredWithReset(input: MeasuredWithResetInput): {
   if (failed(reset)) {
     return { scenario: unknownScenario(reset.reason), moment: noMoment(reset.reason) };
   }
-  // That the moment has come is the rule's word and needs no pace; the times after it do.
-  const reached: ResetMoment | null =
-    due.state === "now"
-      ? { when: { state: "reached" }, rule: known(due.rule), ruleLevelPercent: due.levelPercent }
-      : null;
+  // The ordinary rule looks back further than this projection. When terms
+  // change, use the measured cases for both keeping and spending the grant.
+  const affected = (read: Read<PaceRange>) =>
+    failed(read)
+      ? [OFFERS_OVERLAP, PEAK_RATE_UNAVAILABLE, "promotions-unreadable"].includes(read.reason)
+      : paceCases(read.value).some((c) => c.discounts?.length);
+  const revised = affected(sharedPace) || affected(fablePace);
+  const sharedLine = Math.min(
+    lines.stopLine.known ? lines.stopLine.value : RESET_AT_PERCENT,
+    RESET_AT_PERCENT
+  );
+  const lowerStopReached =
+    sharedLine < RESET_AT_PERCENT && !failed(shared) && shared.value.usedPercent >= sharedLine;
+  const immediate: { rule: ResetRule; levelPercent: number } | null =
+    due.state === "now" && !revised
+      ? due
+      : lowerStopReached
+        ? { rule: STOP_LINE_RULE, levelPercent: sharedLine }
+        : null;
+  const reached: ResetMoment | null = immediate
+    ? {
+        when: { state: "reached" },
+        rule: known(immediate.rule),
+        ruleLevelPercent: immediate.levelPercent,
+      }
+    : null;
   const without = (reason: string) => ({
     scenario: unknownScenario(reason),
     moment: reached ?? noMoment(reason),
   });
   if (failed(shared)) return without(shared.reason);
   const { renewsAt, readAt, usedPercent } = shared.value;
-  // The reset is due at the plan's stop line or at the rule level, whichever is lower.
-  const sharedLine = Math.min(
-    lines.stopLine.known ? lines.stopLine.value : RESET_AT_PERCENT,
-    RESET_AT_PERCENT
-  );
   const kept = due.state === "kept-for-renewal";
-  // Kept by the rule, and no stop line of the plan's own under the rule level to call for it.
-  const affected = (read: Read<PaceRange>) =>
-    failed(read)
-      ? read.reason === OFFERS_OVERLAP || read.reason === "promotions-unreadable"
-      : paceCases(read.value).some((c) => c.discounts?.length);
-  const revised = affected(sharedPace) || affected(fablePace);
   if (kept && !revised && sharedLine === RESET_AT_PERCENT) {
     return {
       scenario: measuredScenario(now, shared, sharedPace, lines),
@@ -400,10 +414,9 @@ export function measuredWithReset(input: MeasuredWithResetInput): {
     )
   );
   const projected = paces.map((pace) => {
-    const press =
-      due.state === "now"
-        ? pressAfter(readAt, due.rule, shared.value, fable.value, pace, reset.value)
-        : pressedAt(shared.value, fable.value, pace, sharedLine, reset.value, kept);
+    const press = immediate
+      ? pressAfter(readAt, immediate.rule, shared.value, fable.value, pace, reset.value)
+      : pressedAt(shared.value, fable.value, pace, sharedLine, reset.value, kept && !revised);
     return { pace: pace.shared, press };
   });
   const presses = projected.map(({ press }) => press);
@@ -412,7 +425,7 @@ export function measuredWithReset(input: MeasuredWithResetInput): {
   const when = (line: number): When => {
     // An intermediate factor can move a crossing from just before the reset
     // to just after it. The endpoint cases then fail to bound the second crossing.
-    if (paces.length > BOUNDS.length && used.length > 0 && due.state !== "now") {
+    if (paces.length > BOUNDS.length && used.length > 0 && !immediate) {
       const latestUnpressed = Math.max(
         ...projected.map(({ pace }) => pace.reaches(readAt, usedPercent, line))
       );
@@ -455,7 +468,6 @@ export function measuredWithReset(input: MeasuredWithResetInput): {
   // An observed threshold may already be binding when expiry overturns
   // the keep decision. Every case must support the same trigger.
   const observed =
-    kept &&
     revised &&
     rule.known &&
     used.length === presses.length &&
