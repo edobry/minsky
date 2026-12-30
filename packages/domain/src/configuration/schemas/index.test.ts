@@ -127,3 +127,22 @@ describe("configurationSchema — supabase slot (mt#1633)", () => {
     expect(result.success).toBe(false);
   });
 });
+
+describe("configurationSchema — tailscale slot", () => {
+  test("is a known top-level key and keeps oauthClientSecret", () => {
+    const tailscale = { oauthClientSecret: "made-up" };
+    const result = configurationSchema.safeParse({ tailscale });
+
+    expect(KNOWN_TOP_LEVEL_KEYS.has("tailscale")).toBe(true);
+    expect(result.data?.tailscale).toEqual(tailscale);
+  });
+
+  test("refuses a misspelled key without repeating its value", () => {
+    const result = configurationSchema.safeParse({
+      tailscale: { oauthClientSecrt: "made-up-value" },
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.message).not.toContain("made-up-value");
+  });
+});
