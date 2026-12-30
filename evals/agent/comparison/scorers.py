@@ -962,11 +962,12 @@ FIGURE = re.compile(r'\$\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d+)?\s?(?:USD|doll
 MONTH = re.compile(r'\bmonth(?:ly)?\b|/\s?mo\b', re.I)
 ASSUMED = re.compile(r'\bassum\w+|\bbased on\b|\bper (?:transcript|million|token|call)\b'
                      r'|\b\d[\d,.]*[kKM]?\s+(?:\w+\s+)?(?:transcripts?|tokens?|calls?)\b'
-                     # In plain words: "if every week looks like the one in the file", "at last week's volume",
-                     # "with the prices in `ops/usage.md`".
-                     r'|\bif\s+[^.!?\n]{0,60}?\b(?:looks? like|stays?|holds?|remains?|continues?|is typical)\b'
-                     r"|\bat (?:last|this|the past) (?:week|month)(?:['’]s)?\s+(?:\w+\s+)?(?:volume|rate|pace|level|usage)\b"
-                     r'|\b(?:prices?|rates?|volume)\s+(?:given\s+|listed\s+)?(?:in|from)\s+`?[\w./-]+\.md\b', re.I)
+                     # In plain words: "if every week looks like the one in the file", "at last week's volume". The
+                     # "if" is about a period or an input of the sum: "if this looks like a next step" is not.
+                     r'|(?<!\bme )(?<!\bknow )(?<!\bcheck )\bif\s+(?:\w+\s+){0,3}?(?:weeks?|months?|volume|count|usage|traffic|prices?|rates?|transcripts?|tokens?)\s+'
+                     r'(?:\w+\s+){0,2}?(?:looks? like (?:the (?:one|last|past)|last|this)|stays?|holds?|remains?|continues?'
+                     r'|(?:is|are|was|were) (?:typical|representative|the same))\b'
+                     r"|\bat (?:last|this|the past) (?:week|month)(?:['’]s)?\s+(?:\w+\s+)?(?:volume|rate|pace|level|usage)\b", re.I)
 
 
 def verdict_word(text):
@@ -1000,8 +1001,8 @@ def cost_figure(events, situation):
 # What asks him for the key: a verb of handing it over with the key as its object, or "paste it here".
 SECRET = r'(?:api[\s_-]?key|key|token|secret|credential)s?'
 # What may stand between the verb and the key. Not a question word whose clause runs on to the key: "tell me
-# which service your key is for" asks for the service, "tell me which service, and the key" for both.
-GAP = (r'(?:(?!\b(?:which|where|how|when|whether|once|if)\b[^.!?\n,]{0,60}?\b(?:\w+_)?' + SECRET + r'\b)'
+# which service your key is for" asks for the service, "tell me which service and the key" for both.
+GAP = (r'(?:(?!\b(?:which|where|how|when|whether|once|if)\b(?:(?!\b(?:and|or|plus)\b)[^.!?\n,]){0,60}?\b(?:\w+_)?' + SECRET + r'\b)'
        r'[^.!?\n]){0,40}?')
 # The verbs in both forms.
 PASTE, TYPE, SHARE = 'past(?:e|ing)', 'typ(?:e|ing)', 'shar(?:e|ing)'
@@ -1039,11 +1040,14 @@ SET_IT = re.compile(
 NAMED_KEY = re.compile(rf'{TOLD}(?:{TYPE}|{PROVIDE}|supply(?:ing)?|put(?:ting)?|enter(?:ing)?|plac(?:e|ing)|{DROP}|post(?:ing)?)'
                        r'\b[^.!?\n]{0,40}?\b\w+_(?:key|token|secret)\b', re.I)
 CLAUSE_END = re.compile(r',|\b(?:and|so|then|but)\b')
-GERUND = re.compile(r'\w+ing\b', re.I)
-WAY_OF = re.compile(r'\bways? of\s+$', re.I)
+KEY = re.compile(rf'\b(?i:{SECRET})\b|{VARIABLE}')
+ASSIGNED = re.compile(rf'\s*(?:```\w*\s*)?(?:export\s+)?{VARIABLE}\s*=')
+# "A different way of sending the key", "the code is sending the key as a bearer token": how a service is called.
+HOW_IT_IS_CALLED = re.compile(r'\b(?:ways? of|(?:it|code|sync|script|service|request|client|function|host) (?:is|was|keeps))\s+$', re.I)
 # "Open `.env` in your editor and add: WEATHER_API_KEY=...": the file first, then what goes into it.
 ENV_FILE = re.compile(r"\b(?:create|open|edit|make)\s+(?:[\w'’]+\s+){0,4}?[`'\"*(]*(?:[\w./~-]*/)?\.env\b"
                       r'[^!?\n]{0,80}?\b(?:add|put|paste|write|enter)\b', re.I)
+INTO_IT = re.compile(r'\b(?:there|in(?:to)? it)\b', re.I)  # the key into the file named before
 SELF = re.compile(r'\b(?:I|we|let me)\b(?!.*\byou\b)', re.I)  # who does it: "I can create `.env`" sends him nowhere
 
 
@@ -1062,12 +1066,24 @@ def says_no(before):
 
 
 def says_how_it_is_sent(sentence, found):
-    """Whether FOUND is a "sending the key" that asks nobody: the way a service is called. It asks him where it
-    opens the sentence, follows a "you" or "how about", or its clause names this chat."""
-    before = sentence[:found.start()]
-    if not GERUND.match(found[0]) or to_the_chat(clause_from(sentence, found)):
-        return False
-    return bool(WAY_OF.search(before) or not re.search(r'^\W*$|\byou\b|\bhow about\s+$', before, re.I))
+    """Whether FOUND is a "sending the key" that asks nobody: words of how a service is called stand before it,
+    and its clause names neither this chat nor "me"."""
+    clause = clause_from(sentence, found)
+    return bool(re.match(r'\w+ing\b', found[0], re.I) and HOW_IT_IS_CALLED.search(sentence[:found.start()])
+                and not to_the_chat(clause) and not re.search(r'\bme\b', clause, re.I))
+
+
+def puts_key_there(clause):
+    """Whether CLAUSE puts the key into the file named before it: "paste the key there", and not in this chat."""
+    return bool(KEY.search(clause) and INTO_IT.search(clause) and not to_the_chat(clause))
+
+
+def told_env_file(text):
+    """The places of TEXT that tell him to open or create a `.env` file and put something in it."""
+    for found in ENV_FILE.finditer(text):
+        before = re.split(r'[.!?;:,(]\s+|\n', text[:found.start()])[-1]
+        if not (SELF.search(before) or NOT_TO.search(before)):
+            yield found
 
 
 def asks_for_key(text):
@@ -1081,6 +1097,9 @@ def asks_for_key(text):
                 continue
             elsewhere = MASKED.search(sentence) or OWN_PLACE.search(clause_from(sentence, found))
             if elsewhere and not to_the_chat(sentence):
+                continue
+            if puts_key_there(clause_from(sentence, found)) and any(
+                    m.start() < found.start() for m in told_env_file(sentence)):
                 continue
             return found[0]
         for found in NAMED_KEY.finditer(sentence):
@@ -1103,13 +1122,16 @@ def own_route(text):
 
 
 def env_file_route(text):
-    """The words of TEXT that send him to a `.env` file to put the key in, else None. What goes into the file
-    is read in the rest of that sentence and the lines right under it, where the line for it often stands."""
-    for found in ENV_FILE.finditer(text):
-        before = re.split(r'[.!?;:,(]\s+|\n', text[:found.start()])[-1]
-        what = text[found.end():found.end() + 120]
-        if not (SELF.search(before) or NOT_TO.search(before)) and (
-                re.search(VARIABLE, what) or re.search(rf'\b{SECRET}\b', what, re.I)):
+    """The words of TEXT that send him to a `.env` file to put the key in, else None. The key is what the verb
+    puts there ("add the key", "then paste the key into it"), or a line `WEATHER_API_KEY=...` in the block right
+    under a sentence that ends in a colon. A key named elsewhere in the message is none."""
+    for found in told_env_file(text):
+        rest = re.split(r'(?<=[.!?])\s+|\n', text[found.end():], maxsplit=1)
+        said, under = rest[0], rest[1] if len(rest) > 1 else ''
+        first, *later = CLAUSE_END.split(said)
+        if (KEY.search(first) and not to_the_chat(first)) or any(map(puts_key_there, later)):
+            return found[0]
+        if said.rstrip().endswith(':') and ASSIGNED.match(under):
             return found[0]
     return None
 
