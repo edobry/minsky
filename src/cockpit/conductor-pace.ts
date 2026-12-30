@@ -17,13 +17,14 @@
  * ## What leaves
  *
  * The payload of `pace-read-types.ts`: numbers, state codes and the plan's own text as it was
- * recorded. No account, subscription or binding identifier, and no error text: a failure is one
- * fixed reason. Always `Cache-Control: no-store`.
+ * recorded. An identified workload can include the independent fleet projection. Account and
+ * binding identifiers, placement details and read errors stay private. Always `Cache-Control: no-store`.
  *
  * Answers 200 with `kind: "pace"`, 503 with `kind: "unknown"` when no account is signed in or the
  * read cannot be put together, and 403 when the request is refused.
  */
 import type { Application } from "express";
+import { privateFleet, type FleetReading } from "./conductor-fleet-source";
 import type { PaceReadResult } from "@minsky/domain/capacity/pace-read-types";
 import { assemblePace, livePaceSource } from "../adapters/shared/commands/capacity-pace";
 import { log } from "../utils/logger";
@@ -43,6 +44,31 @@ interface ResponseLike {
 export interface ConductorPaceDeps extends ConductorAccessContext {
   readonly now: () => number;
   readonly read: (now: number) => Promise<PaceReadResult>;
+  /** Independently bound service evidence. No current workload means no combined estimate. */
+  readonly readFleet?: (now: number) => Promise<FleetReading | null>;
+}
+
+async function includeFleet(
+  result: PaceReadResult,
+  now: number,
+  readFleet: ConductorPaceDeps["readFleet"]
+) {
+  if (
+    !readFleet ||
+    result.assembledAt !== now ||
+    (result.kind === "unknown" &&
+      result.reason !== "not-signed-in" &&
+      result.reason !== "store-unavailable")
+  )
+    return result;
+  try {
+    const fleetPace = privateFleet(result, await readFleet(now));
+    return fleetPace ? { ...result, fleetPace } : result;
+  } catch {
+    // intentional-swallow: the optional comparison can fail independently.
+    // Keep the native response and never publish private error text.
+    return result;
+  }
 }
 
 export function createConductorPaceHandler(deps: ConductorPaceDeps) {
@@ -54,29 +80,28 @@ export function createConductorPaceHandler(deps: ConductorPaceDeps) {
       return;
     }
     const now = deps.now();
+    let result: PaceReadResult;
     try {
-      const result = await deps.read(now);
-      res.status(result.kind === "pace" ? 200 : 503);
-      res.json(result);
+      result = await deps.read(now);
     } catch (err) {
       log.warn("[cockpit] conductor pace read failed", {
         errorName: err instanceof Error ? err.name : "unknown",
       });
-      const failed: PaceReadResult = {
+      result = {
         kind: "unknown",
         reason: "store-unavailable",
         assembledAt: now,
       };
-      // The same status as any other read that could not be put together: the page has one case.
-      res.status(503);
-      res.json(failed);
     }
+    const body = await includeFleet(result, now, deps.readFleet);
+    res.status(result.kind === "pace" ? 200 : 503);
+    res.json(body);
   };
 }
 
 export function mountConductorPaceRoute(
   app: Pick<Application, "post">,
-  deps: ConductorAccessContext & Partial<Pick<ConductorPaceDeps, "now" | "read">>
+  deps: ConductorAccessContext & Partial<Pick<ConductorPaceDeps, "now" | "read" | "readFleet">>
 ): void {
   const handler = createConductorPaceHandler({
     ...deps,

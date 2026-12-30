@@ -2340,6 +2340,42 @@
       "sourceFile": "guard-health-escalation-detector"
     },
     {
+      "guardName": "handed-back-work-check",
+      "description": "Holds the turn once when the closing message gives the person a step to carry out, or answers their question with something nobody checked, and asks whether the step is needed. At most one hold between two typed messages.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [".minsky/hooks/handed-back-work-check.ts", ".minsky/rules/hook-observers.mdc"],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "Stop",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "lexical",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector", "injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "handed-back-work-check"
+    },
+    {
       "guardName": "handoff-at-work-boundary",
       "description": "Records context fill at a WORK BOUNDARY — a merge, a PR landing, a status_set to DONE — and whether a trigger at the pre-registered 650K threshold would have fired. Auto-compaction is resource-triggered, so it fires at the point of maximum re-upload and lands mid-narrative; a boundary is where a handoff would be cheap. Adds the boundary conjunction to context-fill-gauge's reading, which forces a LOWER threshold because boundaries are sparse. Log-only: it records and acts on nothing.",
       "failureClasses": ["lost-signal"],

@@ -1,6 +1,6 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
-import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile
+import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile, platform, sys
 from agent.profile import Profile, ROOT, host, dev_memory_mb, synced, under, colocated_test, PUBLIC_TEST
 from agent import capacity, golang, js_profiles
 
@@ -130,6 +130,13 @@ def instance(profile:Profile, revision=None, memory=None, trial=None):
         sp.run(['docker','stop','-t','1',cid],timeout=25,stdout=sp.DEVNULL,stderr=sp.DEVNULL)  # already exited is fine
         sp.run(['docker','rm','-f',cid],check=True,timeout=25,stdout=sp.DEVNULL)
 
+def hook_compiler():
+    """Where the typecheck hooks look for their compiler, relative to a checkout: the hooks' TSGO_EXECUTABLE
+    (.minsky/hooks/types.ts, moved by mt#6695). The stand-in is planted there; test_development evaluates the
+    hooks' own value and fails if the two differ (mt#7018)."""
+    arch={'arm64':'arm64','aarch64':'arm64','x86_64':'x64'}[platform.machine()]
+    return Path(f'node_modules/@typescript/typescript-{sys.platform}-{arch}/lib/tsc')
+
 class Bridge:
     def __init__(self,cid,d,log,profile:Profile,run=sp.run):
         self.cid,self.d,self.log,self.profile=cid,d,log,profile
@@ -247,7 +254,7 @@ class Bridge:
         self.queue.mkdir()
         with (self.d/'.git/info/exclude').open('a') as f:f.write('\n/.bench/\n/dev\n')
         if self.profile.hook_typecheck:
-            shim = self.d/'node_modules/.bin/tsgo'
+            shim = self.d/hook_compiler()
             shim.parent.mkdir(parents=True)
             shutil.copy2(ROOT/'agent/dev',shim)
         if (self.d/'dev').exists():raise RuntimeError('Conflict with dev command')

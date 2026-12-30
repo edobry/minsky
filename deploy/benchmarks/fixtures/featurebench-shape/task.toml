@@ -1,0 +1,13 @@
+[metadata]
+category = "feature"
+
+[verifier]
+timeout_sec = 600
+
+[agent]
+timeout_sec = 600
+
+[environment]
+cpus = 2
+memory = '8G'
+storage = '15G'

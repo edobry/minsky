@@ -3,7 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AreaPriorities } from "@minsky/domain/capacity/area-priorities";
 import { startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
-import { ConductorPage } from "./ConductorPage";
+// These assertions exercise the original detail tools at their new URL.
+import { ConductorDetails } from "./conductor-page.fixtures";
 import { CLAUDE_NOW, codexSample } from "../lib/conductor-reading.fixtures";
 import { ConductorPriorities } from "./ConductorPriorities";
 import {
@@ -183,7 +184,7 @@ test("keeps project priorities accessible between forecast and workload when no 
   clients.push(client);
   render(
     <QueryClientProvider client={client}>
-      <ConductorPage
+      <ConductorDetails
         now={() => CLAUDE_NOW}
         loadGrok={null}
         loadAntigravity={null}

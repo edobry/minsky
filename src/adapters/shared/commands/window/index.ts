@@ -42,6 +42,7 @@ import type { AttentionWindowConfig } from "@minsky/domain/ask/attention-windows
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { Ask, AskKind } from "@minsky/domain/ask/types";
 import type { AskRepository } from "@minsky/domain/ask/repository";
+import { operatorActions } from "@minsky/domain/ask/operator-inbox";
 import { pendingAsksForWindow } from "@minsky/domain/ask/pending-asks-for-window";
 import { buildAskRepository } from "../asks";
 
@@ -583,6 +584,11 @@ export function renderCohortDigest(
   return lines.join("\n");
 }
 
+/** Window dispatch also includes service work. Only show a person their own questions. */
+async function operatorWindow(repo: AskRepository, key: string, nowMs: number): Promise<Ask[]> {
+  return operatorActions(await pendingAsksForWindow(repo, key, nowMs));
+}
+
 /**
  * Core domain function for the window.service command.
  *
@@ -597,7 +603,7 @@ export function renderCohortDigest(
  * @param stdinReader    Line-based stdin reader (injectable for tests).
  * @param outputWriter   Stdout writer function (injectable for tests).
  * @param nowMs          Current timestamp (injectable for tests).
- * @param loadCohort     Cohort loader (injectable for tests; defaults to pendingAsksForWindow).
+ * @param loadCohort     Cohort loader (injectable for tests; defaults to operatorWindow).
  * @param openState      The open-window registry state (optional; used for close-time display).
  */
 export async function serviceWindow(
@@ -610,7 +616,7 @@ export async function serviceWindow(
     repo: AskRepository,
     windowKey: string,
     nowMs: number
-  ) => Promise<Ask[]> = pendingAsksForWindow,
+  ) => Promise<Ask[]> = operatorWindow,
   openState?: OpenWindowState
 ): Promise<WindowServiceResult> {
   // Wrap the body in try/finally so stdin readers that hold long-lived
@@ -988,7 +994,7 @@ export function registerWindowCommands(
           const results = await Promise.allSettled(
             openWindows.map(async (w) => ({
               windowKey: w.windowKey,
-              count: (await pendingAsksForWindow(repo, w.windowKey, nowMs)).length,
+              count: (await operatorWindow(repo, w.windowKey, nowMs)).length,
             }))
           );
           for (const r of results) {
@@ -1054,7 +1060,7 @@ export function registerWindowCommands(
             process.stdout.write(`${text}\n`);
           },
           Date.now(),
-          pendingAsksForWindow,
+          operatorWindow,
           openState ?? undefined
         );
       },

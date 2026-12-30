@@ -1,14 +1,5 @@
-/**
- * GitHub PR lifecycle operations extracted from GitHubBackend.
- *
- * Contains: createPullRequest, updatePullRequest, closePullRequest,
- * mergePullRequest, getPullRequestDetails, getPullRequestDiff,
- * getPRReviewThreads.
- *
- * Each function receives its dependencies explicitly (Octokit, owner/repo,
- * session helpers) so the main class stays a thin delegation layer.
- */
-
+/** GitHub PR lifecycle operations extracted from GitHubBackend. */
+import { publishPushedPr } from "./pr-publication-check";
 import { Octokit } from "@octokit/rest";
 import { createTimeoutFetch } from "../github/octokit-timeout";
 import {
@@ -368,54 +359,24 @@ export async function createPullRequest(
       session,
     });
 
-    // mt#4680 — deliberately NO user-token fallback here, unlike the merge path.
-    //
-    // The asymmetry is real and reads as an oversight, so it is recorded rather
-    // than left implicit. The merge path falls back on a 403, which means "this
-    // identity is known and refused" — retrying as the user is a meaningful
-    // escalation. An App installation that does not cover the repo returns 404,
-    // not 403: silently retrying as the user would then CREATE the PR under the
-    // operator's personal identity, hiding a missing grant that every later
-    // App-authenticated call on that repo will still hit, and detaching the PR
-    // from the bot identity the review and merge gates key on.
-    //
-    // The correct remedy is to grant the installation, which `minsky setup` now
-    // surfaces and the 404 message now names.
-    const githubToken = await gh.getToken();
-    const octokit = createOctokit(githubToken);
-
-    const prResponse = await octokit.rest.pulls.create({
-      owner: gh.owner,
-      repo: gh.repo,
-      title,
-      body,
-      head: sourceBranch,
-      base: baseBranch,
-      draft: draft || false,
-    });
-
-    const pr = prResponse.data;
-
-    log.cli(`GitHub PR: ${pr.html_url}`);
-    log.cli(`PR #${pr.number}: ${title}`);
-
-    const prInfo: PRInfo = {
-      number: pr.number,
-      url: pr.html_url,
-      state: pr.state as "open" | "closed" | "merged",
-      metadata: {
-        id: pr.id,
-        node_id: pr.node_id,
-        head_sha: pr.head.sha,
-        base_ref: pr.base.ref,
-        created_at: pr.created_at,
-        updated_at: pr.updated_at,
+    // mt#4680: never create with a fallback user token. App access failures
+    // require setup, not publication under another identity.
+    const octokit = createOctokit(await gh.getToken());
+    const { pr, prInfo } = await publishPushedPr(
+      octokit,
+      {
         owner: gh.owner,
         repo: gh.repo,
-        workdir,
-        draft: pr.draft,
+        title,
+        body,
+        head: sourceBranch,
+        base: baseBranch,
+        draft: draft || false,
       },
-    };
+      workdir
+    );
+    log.cli(`GitHub PR: ${pr.html_url}`);
+    log.cli(`PR #${pr.number}: ${title}`);
 
     // Update session record with PR information
     if (session) {

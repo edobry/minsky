@@ -23,7 +23,6 @@ import { defaultCapacityStateDir, nodeLocalFs } from "../packages/domain/src/cap
 import { createClaudeConfigReader } from "../packages/domain/src/capacity/local-sources";
 import {
   NOTICE_OUTBOX_FILE_NAME,
-  NOTICES_INCOMPLETE_EXIT,
   openNoticeOutbox,
 } from "../packages/domain/src/capacity/notice-outbox";
 import {
@@ -53,6 +52,8 @@ import { countingSince } from "../packages/domain/src/capacity/reset-strategy";
 import type { WeekReading } from "../packages/domain/src/capacity/reset-use";
 import { resolveClaudeJsonPath } from "../packages/domain/src/mcp/claude-code-paths";
 
+import { compareOnNoticeTick, savedAccounts, savedAnnouncement } from "./notice-pace";
+
 const PROVIDER = "anthropic";
 const STEP_MS = 60_000;
 const DAY_MS = 86_400_000;
@@ -67,6 +68,7 @@ const SQLITE_WAIT_MS = 2_000;
 
 /** What the sources held, before it is cut to one moment. Null = that source was unreadable. */
 interface Sources {
+  readonly owner: string | null;
   readonly ticks: readonly ClaudeTick[] | null;
   readonly weekly: {
     readonly readings: readonly RecentReading[];
@@ -161,7 +163,7 @@ async function readSources(
     readTicks(stateDir, whole ? Number.MAX_SAFE_INTEGER : TICK_LIMIT)
   );
   const account = await orNull(claudeAccount);
-  if (account === null) return { ticks, weekly: null, promotions: null };
+  if (account === null) return { owner: null, ticks, weekly: null, promotions: null };
   const promotions = await orNull(() =>
     createFilePromotionStore(stateDir).events(accountBindingFor(PROVIDER, account))
   );
@@ -174,7 +176,7 @@ async function readSources(
       withRecentHistory((sql) => readWeekly(sql, account, now, fallsSince))
     )
   );
-  return { ticks, weekly, promotions };
+  return { owner: accountBindingFor(PROVIDER, account), ticks, weekly, promotions };
 }
 
 /** What a check at `now` would have been given: nothing that was stored later. */
@@ -201,17 +203,18 @@ async function check(): Promise<number> {
   const outbox = await openNoticeOutbox(stateDir);
   try {
     const recent = await orNull(() => readTicks(stateDir, 2 * STOPPED_TICKS));
-    if (!databaseReadDue(recent, outbox.databaseReadAt(), now)) return 0;
-    const sources = await readSources(now, false);
-    const input = inputAt(sources, now);
-    const decision = decideNotices(input);
-    outbox.record(decision, now);
-    if (sources.weekly !== null) {
-      outbox.noteDatabaseRead(now);
-      const levels = newestLevels(input.readings ?? [], now);
-      if (levels !== null) outbox.noteLevels(levels);
-    }
-    return decision.incomplete ? NOTICES_INCOMPLETE_EXIT : 0;
+    return await compareOnNoticeTick({
+      stateDir,
+      now,
+      recent,
+      outbox,
+      accounts: savedAccounts(stateDir, claudeAccount),
+      announcement: savedAnnouncement,
+      readWeekly: async () => {
+        const sources = await readSources(now, false, stateDir);
+        return { owner: sources.owner, input: inputAt(sources, now) };
+      },
+    });
   } finally {
     outbox.close();
   }
