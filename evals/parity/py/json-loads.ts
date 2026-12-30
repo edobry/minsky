@@ -224,12 +224,12 @@ const WORDS: [string, PyValue][] = [
 
 function readValue(text: string, start: number, depth: number): [PyValue, number] {
   if (start >= text.length) throw new NoValue(start);
-  if (depth > MAX_DEPTH) {
+  const char = text.charAt(start);
+  if ((char === "{" || char === "[") && depth >= MAX_DEPTH) {
     throw new Error(
       "JSON nested deeper than 500 levels is not reproduced: Python raises RecursionError"
     );
   }
-  const char = text.charAt(start);
   if (char === '"') return readString(text, start + 1);
   if (char === "{") return readObject(text, start + 1, depth + 1);
   if (char === "[") return readArray(text, start + 1, depth + 1);

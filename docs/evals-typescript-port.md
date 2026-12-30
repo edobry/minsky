@@ -63,27 +63,81 @@ other, which is the mistake that would print `3.0` where Python prints `3`.
 Helpers that reproduce Python's own behaviour live in `evals/parity/py/` and are checked against
 Python like any ported function:
 
-| Helper                                                                                       | Stands for                                                                                                        |
-| -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `pyRound`, `pyFloatRepr` (`float.ts`)                                                        | `round(x, n)` with ties to even on the exact binary value; the text of a float                                    |
-| `pyTruthy`, `pyEq` (`values.ts`)                                                             | `bool(x)`; `a == b`                                                                                               |
-| `pyAdd`, `pySub`, `pyMul`, `pyTrueDiv`, `pySum` (`arith.ts`)                                 | `a + b`, `a - b`, `a * b`, `a / b` and `sum(items)`, with Python's results for mixed types and its type errors    |
-| `pyGet`, `pyGetItem`, `pyContains`, `pyDictMethod` (`access.ts`)                             | `x.get(key, default)`, `x[key]`, `key in x` and the dict methods, with the error a value of the wrong type raises |
-| `pyIter`, `pyReversed` (`access.ts`)                                                         | `list(x)` and `reversed(x)`: what a `for` loop goes through                                                       |
-| `compareStr`, `compareNumbers`, `pyLessThan`, `pySorted` (`order.ts`)                        | `a < b`, for any two values, and `sorted(items)`                                                                  |
-| `pyStr`, `pyEncodeUtf8`, `pySplitLines`, `pyReadText` (`text.ts`)                            | `str(x)` of a scalar, `text.encode()`, `text.splitlines()` and `path.read_text(encoding='utf-8')` of bytes        |
-| `posixPath`, `posixRelativeTo`, `comparePosixPaths` (`posix-path.ts`)                        | `Path(a) / b`, `path.relative_to(root)` and the order of two paths                                                |
-| `pathIsDir`, `pathIsFile`, `pathExists`, `pathEntriesBelow`, `pathReadBytes` (`posix-fs.ts`) | `is_dir()`, `is_file()`, `exists()`, `rglob('*')` and `read_bytes()`                                              |
-| `pyJsonDumps` (`json-dumps.ts`)                                                              | `json.dumps` with `sort_keys`, `ensure_ascii`, `indent`, `separators`, `allow_nan`                                |
-| `pyJsonLoads` (`json-loads.ts`)                                                              | `json.loads` of a str, with Python's error messages and positions                                                 |
-| `PyDict.has`, `PyDict.get` (`values.ts`)                                                     | `k in d` and `d.get(k, default)`, where `1`, `1.0` and `True` are one key                                         |
-| `PySet.has`, `PySet.delete` (`values.ts`)                                                    | `x in s` and `s.discard(x)`, where a set is looked up as the frozenset it equals                                  |
-| `pyErrorBases`, `pyIsInstance` (`values.ts`)                                                 | The base classes of an exception class; whether `except <class>` catches an error                                 |
+| Helper                                                                                       | Stands for                                                                                                                  |
+| -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `pyRound`, `pyFloatRepr` (`float.ts`)                                                        | `round(x, n)` with ties to even on the exact binary value; the text of a float                                              |
+| `pyTruthy`, `pyEq` (`values.ts`)                                                             | `bool(x)`; `a == b`                                                                                                         |
+| `pyAdd`, `pySub`, `pyMul`, `pyTrueDiv`, `pySum` (`arith.ts`)                                 | `a + b`, `a - b`, `a * b`, `a / b` and `sum(items)`, with Python's results for mixed types and its type errors              |
+| `pyGet`, `pyGetItem`, `pyContains`, `pyDictMethod` (`access.ts`)                             | `x.get(key, default)`, `x[key]`, `key in x` and the dict methods, with the error a value of the wrong type raises           |
+| `pyIter`, `pyReversed` (`access.ts`)                                                         | `list(x)` and `reversed(x)`: what a `for` loop goes through                                                                 |
+| `compareStr`, `compareNumbers`, `pyLessThan`, `pySorted` (`order.ts`)                        | `a < b`, for any two values, and `sorted(items)`, with `key` and `reverse`                                                  |
+| `pyStr`, `pyLen`, `pyStrip`, `pySplitLines`, `pyEncodeUtf8`, `pyReadText` (`text.ts`)        | `str(x)`, `len(text)`, `text.strip()`, `text.splitlines()`, `text.encode()` and `path.read_text(encoding='utf-8')` of bytes |
+| `pyRepr` (`repr.ts`)                                                                         | `repr(x)` of every value the value model holds, except a set of several items                                               |
+| `pyInt` (`int.ts`)                                                                           | `int(x)` of a bool, an int, a float, a str or bytes                                                                         |
+| `pyRegex` (`regex.ts`)                                                                       | `re.compile(pattern, flags)` with `match`, `search`, `fullmatch`, `findall`, `sub` and `split` (below)                      |
+| `pyTomlLoads` (`toml.ts`)                                                                    | `tomllib.loads`, with ints and floats kept apart                                                                            |
+| `posixPath`, `posixName`, `posixRelativeTo`, `comparePosixPaths` (`posix-path.ts`)           | `Path(a) / b`, `path.name`, `path.relative_to(root)` and the order of two paths                                             |
+| `pathIsDir`, `pathIsFile`, `pathExists`, `pathEntriesBelow`, `pathReadBytes` (`posix-fs.ts`) | `is_dir()`, `is_file()`, `exists()`, `rglob('*')` and `read_bytes()`                                                        |
+| `pyJsonDumps` (`json-dumps.ts`)                                                              | `json.dumps` with `sort_keys`, `ensure_ascii`, `indent`, `separators`, `allow_nan`                                          |
+| `pyJsonLoads` (`json-loads.ts`)                                                              | `json.loads` of a str, with Python's error messages and positions                                                           |
+| `PyDict.has`, `PyDict.get` (`values.ts`)                                                     | `k in d` and `d.get(k, default)`, where `1`, `1.0` and `True` are one key                                                   |
+| `PySet.has`, `PySet.delete` (`values.ts`)                                                    | `x in s` and `s.discard(x)`, where a set is looked up as the frozenset it equals                                            |
+| `pyErrorBases`, `pyIsInstance` (`values.ts`)                                                 | The base classes of an exception class; whether `except <class>` catches an error                                           |
 
 A helper that does not reproduce some Python behaviour throws an ordinary `Error` that says so.
 It never returns an approximation. An exception class missing from the table of base classes is
 such a case: it is an error until the class is added, or declared with `declarePyError` when the
 benchmark defines it.
+
+### Regular expressions
+
+A pattern keeps its Python spelling in ported code and is handed to `pyRegex`:
+
+```ts
+const RESULT = pyRegex(String.raw`^\s*--- (PASS|FAIL):\s+(.+?)$`, { multiline: true });
+```
+
+The same text would mean something else to JavaScript. `\d`, `\w`, `\s` and `\b` go by Unicode in
+Python, `$` also matches before a last newline, a line ends at `\n` alone (JavaScript also ends one
+at `\r`, U+2028 and U+2029), `\B` matches nowhere in an empty text, and `re.I` lets `İ` match `i`.
+`pyRegex` reads the pattern into a tree and writes a JavaScript expression that means what Python
+means by it. The matching itself is JavaScript's: both engines try alternatives in the same order.
+
+`findall` gives what Python gives: a list of str, or of tuples when the pattern has several groups.
+Ported code that goes on with the texts asks `findallTexts` (one group or none) or
+`findallGroups` (several), which give the same content as `string[]` and `string[][]`.
+
+What it cannot carry over exactly is refused with an ordinary error. When the pattern is read:
+
+- lookbehind, named groups, backreferences, inline flags, comments, conditional and atomic groups,
+  possessive quantifiers;
+- the escapes `\A`, `\N{...}`, `[\b]` and octal ones such as `\0`;
+- a capturing group inside a repeated part or a negative lookahead, and repeating something that
+  can match nothing, because the two engines treat these differently;
+- `re.I` with a character outside ASCII;
+- a count of 4,294,967,295 or more, groups nested more than 50 deep, and every pattern Python
+  itself refuses.
+
+When it is used: `findall`, `sub` and `split` with a pattern that can match nothing and something,
+because the two engines go on from an empty match differently; `split` with a pattern that has a
+group; `sub` with a replacement that holds a backslash; and any text of more than 2,000,000 UTF-16
+units, because JavaScript's engine gives up on a long match and says that there is none.
+
+Which characters are letters depends on the Unicode version. Python 3.13 knows version 15.1 and
+Bun 1.5.0 knows 17.0, so `evals/parity/py/unicode.ts` lists the characters added in between and
+the classes leave them out. Every class is compared with Python's over all 1,114,112 code points,
+in CI too. A Bun upgrade that brings a newer Unicode version fails that check until the list is
+extended.
+
+### TOML
+
+`pyTomlLoads` is Python's own reader, `tomllib`, carried over function by function. Two readers that
+exist were tried first. Bun's gives `1` for `1.0` and refuses an int above 2^53. The package
+`smol-toml` keeps ints and floats apart, and compared with Python it read some documents to other
+values, accepted a dozen forms Python refuses, and did not come back from one unfinished array. The
+carried-over reader agrees with Python on 120,000 generated documents, error messages and the
+places they name included. A document with a date or a time is refused with an ordinary error,
+because the value model has no such value.
 
 ## Running the checks
 
@@ -139,6 +193,15 @@ record that has not settled after three reads fails the test and is named by its
 the replay again when its trial has ended.
 
 ```bash
+PARITY_LIVE=1 PARITY_SUITE=<folder> bun run test:evals-parity
+```
+
+Some live tests read the real task folders of the pinned suite. They look for it at `evals/suite`,
+or at the folder `PARITY_SUITE` names (the one that holds `v2/tasks`), and are listed as skipped
+without it. Nothing of the suite is recorded. The variable the benchmark uses for the same folder,
+`MINSKY_EVALS_SUITE`, has no effect here, because the test setup removes the settings of the machine.
+
+```bash
 PARITY_RECORD=1 PARITY_LIVE=1 bun test --preload ./tests/setup.ts --timeout=15000 ./evals/parity/py/json.test.ts
 ```
 
@@ -152,7 +215,7 @@ Python file together (below). Run the tests once more without `PARITY_RECORD` fo
 The recorded answers and the live comparison do not use the same inputs, on purpose.
 
 - **Recorded:** the hand-picked examples of a check, then 100 generated cases (a check can name
-  another number; the larger checks record 200), generated from the seed of the check's name.
+  another number; the larger checks record 200 to 400), generated from the seed of the check's name.
 - **Live:** 2,000 generated cases from the next seed, so that a live run asks Python about
   inputs no recording holds.
 
@@ -313,17 +376,18 @@ run from any new pinned copy does; that report makes a few live model calls.
   programs is described above and not built yet.
 - **Most of Python's built-in behaviour.** There are helpers for JSON, rounding, float text,
   truthiness, equality, order and `sorted`, the four arithmetic operators and `sum` with
-  Python's type errors, `x.get`, `x[key]` and `in`, iteration, `str()` of a scalar,
-  `splitlines`, and the part of `pathlib` that joins, compares and reads paths. Not yet built:
-  slicing, `min`, `max`, the other str methods, `repr` of anything but a float, `%` and f-string
-  formatting, regular expressions, `shlex`, time formatting, `tomllib`, `tarfile`, the rest of
-  `pathlib`, seeded `random`. Each is added with the first module that needs it and checked the
+  Python's type errors, `x.get`, `x[key]` and `in`, iteration, `str()`, `repr`,
+  `int()`, `len` of a str, `strip`, `splitlines`, regular expressions within the limits above,
+  `tomllib.loads`, and the part of `pathlib` that joins, compares and reads paths. Not yet built:
+  slicing, `min`, `max`, the other str methods, bytes methods, decoding with
+  `errors='replace'`, `%` and f-string formatting, float `//`, `re.escape`, `shlex`, time
+  formatting, SHA-1 and HMAC, dataclasses, `tarfile`, the rest of `pathlib`, seeded `random`. Each is added with the first module that needs it and checked the
   same way.
 - **Behaviour the value model cannot express.** Object identity (`is`, `id()`), and with it
   whether two arguments, or an argument and the result, are one object; NaN as a dictionary key
   or set member; a str holding the two halves of a surrogate pair as separate characters; an int
-  of more than 4300 digits; Python's recursion limit, which the JSON helpers stand in for by
-  refusing more than 500 levels of nesting. The helpers refuse these with an error instead of
+  of more than 4300 digits; Python's recursion limit, which the helpers for JSON and `repr`
+  stand in for by refusing more than 500 levels of nesting, and the one for TOML by 300. The helpers refuse these with an error instead of
   guessing.
 - **Exception messages**, unless a check asks for them. By default only the exception class is
   compared.
@@ -332,7 +396,7 @@ run from any new pinned copy does; that report makes a few live model calls.
   in the module's own checks about what is compared.
 - **Timing, threads and signals.**
 - **Safety of the oracle.** It calls a function only when the module is a file of the benchmark
-  or one of four standard-library modules, the function is reached without passing through
+  or one of five standard-library modules, the function is reached without passing through
   another module and, in a benchmark module, is defined in the module named (a standard-library
   module is not held to that: a function of `operator` is defined in `_operator`), and it is
   not one of the built-ins that run or load what they are handed. It serves one file per module name: a request for a second file under a name

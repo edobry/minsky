@@ -8,6 +8,7 @@ import builtins
 import json
 import os
 import subprocess
+import tomllib
 
 
 def stdin_is_empty():
@@ -22,7 +23,8 @@ def one_line(value): return value
 def bases(name):
     """An exception class of Python or its standard library and the classes it derives from,
     nearest first, by name. The table in `py/values.ts` is compared with this."""
-    kind = next(getattr(home, name) for home in (builtins, json, subprocess) if hasattr(home, name))
+    homes = (builtins, json, subprocess, tomllib)
+    kind = next(getattr(home, name) for home in homes if hasattr(home, name))
     return [base.__name__ for base in kind.__mro__ if base is not object]
 
 

@@ -7,27 +7,42 @@
 //   - the text of a file: `\r\n` and a lone `\r` come back as `\n`, a leading U+FEFF stays, and
 //     bytes that are no UTF-8 (cut short, overlong, half a surrogate pair) raise
 //     UnicodeDecodeError
+//   - `strip` removes U+001C to U+001F and U+0085 and keeps U+FEFF; `len` counts code points
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { args, pyAny, pyBytes, pyScalar, pyStr } from "../harness/arbitraries";
+import {
+  args,
+  pyAny,
+  pyBytes,
+  pyHashable,
+  pyNested,
+  pyScalar,
+  pyStr,
+} from "../harness/arbitraries";
 import { parity } from "../harness/suite";
-import { pyEncodeUtf8, pyReadText, pySplitLines, pyStr as pyStrOf } from "./text";
-import { PyError, type PyValue } from "./values";
+import { pyEncodeUtf8, pyLen, pyReadText, pySplitLines, pyStr as pyStrOf, pyStrip } from "./text";
+import { PyError, PySet, PyTuple, type PyValue } from "./values";
 
 const BUILTINS = "builtins";
 
 parity({
-  name: "builtins.str.scalar",
+  name: "builtins.str.any",
   target: { module: BUILTINS, fn: "str" },
   source: null,
   port: ([value]) => pyStrOf(value ?? null),
-  inputs: args(pyScalar()),
+  inputs: fc.oneof(
+    { weight: 2, arbitrary: args(pyScalar()) },
+    { weight: 1, arbitrary: args(pyNested({ key: pyHashable(), tuples: true })) }
+  ),
   examples: [
     [null],
     [true],
     [false],
     [0n],
     [-12n],
+    [["it's", null]],
+    [new PyTuple([1n])],
+    [new Uint8Array([97])],
     [2n ** 70n],
     [1],
     [1.5],
@@ -123,6 +138,59 @@ parity({
   },
 });
 
+const OUTER = [
+  " ",
+  "\t",
+  "\n",
+  "\x1c",
+  "\x1f",
+  "\u0085",
+  "\u00a0",
+  "\u2028",
+  "\u3000",
+  "\ufeff",
+  "\u200b",
+];
+
+parity({
+  name: "str.strip",
+  target: { module: BUILTINS, fn: "str.strip" },
+  source: null,
+  port: ([text]) => pyStrip(String(text)),
+  inputs: fc.oneof(
+    args(pyStr()),
+    fc
+      .array(fc.constantFrom(...OUTER, "a", "b c"), { maxLength: 6 })
+      .map((parts): PyValue[] => [parts.join("")])
+  ),
+  examples: [
+    [""],
+    [" \t\n"],
+    [" a b "],
+    ["\x1ca\x1f"],
+    ["\u0085a\u00a0"],
+    ["\ufeffa\ufeff"],
+    ["\u200ba "],
+    ["a\n\nb"],
+  ],
+  mutants: {
+    "trims the JavaScript way": ([text]) => String(text).trim(),
+    "strips the start only": ([text]) => pyStrip(`${String(text)}|`).replace(/[|]$/, ""),
+  },
+});
+
+parity({
+  name: "builtins.len.str",
+  target: { module: BUILTINS, fn: "len" },
+  source: null,
+  port: ([text]) => BigInt(pyLen(String(text))),
+  inputs: args(pyStr()),
+  examples: [[""], ["abc"], ["😀"], ["👨\u200d👩"], ["\ud83d"], ["e\u0301"]],
+  mutants: {
+    "counts UTF-16 units": ([text]) => BigInt(String(text).length),
+  },
+});
+
 function utf8(text: string): Uint8Array {
   return new TextEncoder().encode(text);
 }
@@ -187,17 +255,15 @@ for (const [name, fn] of [
 }
 
 describe("what the text helpers refuse", () => {
-  test("str() of a value Python writes with its repr rules", () => {
-    for (const value of [[], new Uint8Array([1])] as PyValue[]) {
-      let thrown: unknown = null;
-      try {
-        pyStrOf(value);
-      } catch (error) {
-        thrown = error;
-      }
-      expect(String(thrown)).toContain("not reproduced");
-      // An ordinary error: ported code that handles Python exceptions must not catch it.
-      expect(thrown).not.toBeInstanceOf(PyError);
+  test("str() of a set of several items, with an ordinary error", () => {
+    let thrown: unknown = null;
+    try {
+      pyStrOf([new PySet([1n, 2n])]);
+    } catch (error) {
+      thrown = error;
     }
+    expect(String(thrown)).toContain("not reproduced");
+    // Ported code that handles Python exceptions must not catch it.
+    expect(thrown).not.toBeInstanceOf(PyError);
   });
 });

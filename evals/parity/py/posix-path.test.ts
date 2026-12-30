@@ -10,7 +10,13 @@ import * as fc from "fast-check";
 import { args, pyAny, pyStr } from "../harness/arbitraries";
 import { parity } from "../harness/suite";
 import { pyIter } from "./access";
-import { comparePosixPaths, posixPath, posixPathText, posixRelativeTo } from "./posix-path";
+import {
+  comparePosixPaths,
+  posixName,
+  posixPath,
+  posixPathText,
+  posixRelativeTo,
+} from "./posix-path";
 import type { PyValue } from "./values";
 
 const EXPRESSIONS = "parity.expressions";
@@ -171,5 +177,33 @@ parity({
       pyIter(names ?? null)
         .map((name) => posixPathText(posixPath(name)))
         .sort((a, b) => (a === b ? 0 : a < b ? -1 : 1)),
+  },
+});
+
+parity({
+  name: "pathlib.name",
+  target: { module: "parity.text_expressions", fn: "path_name" },
+  source: "parity/text_expressions.py",
+  port: ([text]) => posixName(posixPath(text ?? null)),
+  inputs: args(path()),
+  examples: [
+    ["a/b"],
+    ["a/b/"],
+    ["a/."],
+    ["a/.."],
+    [".."],
+    ["."],
+    [""],
+    ["/"],
+    ["//"],
+    ["a//"],
+    ["/x.y.z"],
+  ],
+  mutants: {
+    "takes what follows the last slash": ([text]) => String(text).split("/").at(-1) ?? "",
+    "has no name for a path that ends in two dots": ([text]) => {
+      const name = posixName(posixPath(text ?? null));
+      return name === ".." ? "" : name;
+    },
   },
 });

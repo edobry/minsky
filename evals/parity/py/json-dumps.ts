@@ -124,7 +124,8 @@ function sortedEntries(entries: [PyValue, PyValue][]): [PyValue, PyValue][] {
 }
 
 function write(value: PyValue, dialect: Dialect, level: number, out: string[]): void {
-  if (level > MAX_DEPTH) {
+  const holds = value !== null && typeof value === "object" && !(value instanceof Uint8Array);
+  if (holds && level >= MAX_DEPTH) {
     throw new Error(
       "a value nested deeper than 500 levels is not reproduced: Python raises RecursionError"
     );

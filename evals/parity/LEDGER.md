@@ -119,8 +119,8 @@ BLIND_TEST_PYTHONPATH`.
 - **Why it is a finding.** The tests pass whether or not the programs exist, so they do not show
   what the real programs would answer, and they reach for real programs from a unit test. (Which
   test makes which call comes from reading the code.)
-- **Shown by.** The baseline record: `agent.test_accounting` called `docker` twice and `claude`
-  once; `agent.test_matrix` called `docker` once; both pass.
+- **Shown by.** The baseline record: `agent.test_accounting` called `claude` once, and in the
+  first record also `docker` twice; `agent.test_matrix` called `docker` once; both pass.
 - **State.** `open`.
 
 ### L-008
@@ -165,7 +165,7 @@ BLIND_TEST_PYTHONPATH`.
 - **Where.** `feasibility/fixtures/python-src/repo/tests/test_core.py`.
 - **What the Python does.** Nothing: it is a fixture, a file of a pretend repository.
 - **Why it is a finding.** It is named like a test module, so a count of `test_*.py` files is one
-  higher than the number of test modules (90 files, 89 modules).
+  higher than the number of test modules (91 files, 90 modules).
 - **Shown by.** `notModules` in the baseline record.
 - **State.** `open`.
 
