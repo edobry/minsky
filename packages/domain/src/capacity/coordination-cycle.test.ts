@@ -1,0 +1,771 @@
+import { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import { coordinationJournal } from "./coordination-journal";
+import {
+  compareCoordination,
+  emptyCoordination,
+  type CoordinationInput,
+  type CoordinationState,
+} from "./coordination-cycle";
+import { HOUR_MS } from "./pace-measure";
+import { WEEK_MINUTES } from "./reset-use";
+import { readAdmission } from "./work-admission-journal";
+
+const start = Date.UTC(2026, 11, 30, 12, 25);
+const minute = 60_000;
+const identity = { issuer: "coordinator", tenure: "current", generation: "1" };
+const assignment = { holder: "chat-a", identity };
+const accountRef = "synthetic-binding";
+const allowance = { scope: "none", limitId: "codex", durationMinutes: WEEK_MINUTES };
+const resetAt = start + 157.5 * HOUR_MS;
+const provider = { program: "codex" as const, subject: accountRef, allowance };
+
+function open(db: Database, current = () => assignment) {
+  return coordinationJournal(db, {
+    expected: assignment,
+    current,
+    initial: emptyCoordination,
+    decode(value): CoordinationState {
+      if (!value || typeof value !== "object" || !("schedule" in value))
+        throw new Error("Missing test schedule");
+      return value as CoordinationState;
+    },
+  });
+}
+
+const workload = { kind: "review", size: "s" } as const;
+const planEpoch = "period-1";
+const outcomes = [1, 2, 3].map((points, index) => {
+  const startedAt = start - (6 - index) * HOUR_MS;
+  const endedAt = startedAt + minute;
+  const origin = { planEpoch, resetAt };
+  return {
+    ...workload,
+    ...allowance,
+    model: "codex-fiction",
+    provider: "openai" as const,
+    subscription: "sub",
+    concurrency: "isolated" as const,
+    outcomeId: `outcome-${index}`,
+    workUnit: `unit-${index}`,
+    startedAt,
+    endedAt,
+    before: { ...origin, observedAt: startedAt, usedPercent: 10 },
+    after: { ...origin, observedAt: endedAt, usedPercent: 10 + points },
+  };
+});
+
+function sample(now = start, operationId = "one"): CoordinationInput {
+  const expiresAt = now + 2 * minute;
+  return {
+    operationId,
+    pace: {
+      now,
+      directions: [],
+      duties: [],
+      notice: null,
+      checks: [
+        {
+          ...provider,
+          expectedBy: expiresAt,
+          holds: [],
+          reading: {
+            subject: accountRef,
+            observedAt: now,
+            receivedAt: now,
+            usedPercent: 31,
+            resetAt,
+            expiresAt,
+          },
+        },
+      ],
+    },
+    programs: [{ resourceId: "desk", program: "codex" }],
+    queue: {
+      identity,
+      evidenceId: "original",
+      offerExpiresAt: expiresAt,
+      pace: "positive",
+      requirements: [{ jobId: "merge", owner: "agent", tenure: "t1", slots: ["machine"] }],
+      input: {
+        assessedAt: now,
+        holds: [],
+        jobs: [
+          {
+            workload,
+            jobId: "merge",
+            ready: true,
+            priorityRank: 0,
+            waitingSince: start - minute,
+            models: ["codex-fiction"],
+            planIds: "any",
+            subscriptionIds: "any",
+            measuredCosts: [
+              {
+                resourceId: "desk",
+                modelId: "codex-fiction",
+                windowId: "week",
+                points: 1,
+                measuredAt: now,
+              },
+            ],
+          },
+        ],
+        resources: [
+          {
+            resourceId: "desk",
+            provider: "openai",
+            accountRef,
+            subscriptionId: "sub",
+            planId: "included",
+            models: ["codex-fiction"],
+            funding: "included",
+            policyRank: 0,
+            windowCoverage: "complete",
+            demand: {
+              program: "codex",
+              accountRef,
+              planEpoch,
+              planId: "included",
+              revision: "r1",
+              verifiedAt: now,
+              validUntil: expiresAt,
+              outcomes,
+            },
+            windows: [
+              {
+                allowance,
+                period: { pool: "week", plan: "included", period: planEpoch, revision: "r1" },
+                windowId: "week",
+                models: "all",
+                binding: { kind: "bound", accountRef },
+                periodStartsAt: resetAt - WEEK_MINUTES * minute,
+                periodEndsAt: resetAt,
+                observedAt: now,
+                evidenceExpiresAt: expiresAt,
+                remainingPoints: 69,
+                committedPoints: 0,
+                reserves: [],
+                pace: { targetPointsPerHour: null, observedPointsPerHour: 0 },
+              },
+            ],
+          },
+        ],
+      },
+    },
+    events: [],
+    duties: [],
+    current: [],
+    evidence: [],
+    holds: [],
+    audiences: [],
+  };
+}
+
+test("the comparison records a proposal once, without activating it on a replay or restart", async () => {
+  using db = new Database(":memory:");
+  const input = sample();
+  const journal = open(db);
+  const result = await compareCoordination({ journal, interchat: null }, input);
+  expect(result.kind).toBe("recorded");
+  if (result.kind !== "recorded") throw new Error("Expected a comparison");
+  expect(result.report.admission).toBe("offered");
+  expect(result.report.proposals).toBe(1);
+  expect(result.report.tokens).toBeNull();
+  const recovered = open(db);
+  expect((await compareCoordination({ journal: recovered, interchat: null }, input)).kind).toBe(
+    "replayed"
+  );
+  expect(readAdmission(recovered)?.state.schedule.uses).toMatchObject([
+    { status: "offered", proposal: { jobId: "merge", windows: [{ costPoints: 3 }] }, history: [] },
+  ]);
+  expect(readAdmission(recovered)?.revision).toBe(1);
+});
+
+test("a missing measured workload cannot rely on a cheaper historical quote", async () => {
+  using db = new Database(":memory:");
+  const input = sample();
+  const journal = open(db);
+  const resources = input.queue.input.resources.map(({ demand: _missing, ...rest }) => rest);
+  const result = await compareCoordination(
+    { journal, interchat: null },
+    {
+      ...input,
+      queue: { ...input.queue, input: { ...input.queue.input, resources } },
+    }
+  );
+  expect(result).toMatchObject({ kind: "recorded", report: { admission: "held", proposals: 0 } });
+  expect(readAdmission(journal)?.state.schedule.uses).toHaveLength(0);
+});
+
+function one<T>(items: readonly T[]): T {
+  const [item] = items;
+  if (!item || items.length !== 1) throw new Error("Expected one item");
+  return item;
+}
+
+test("a missing meter and a recovered week under a pause both keep the machine free", async () => {
+  using db = new Database(":memory:");
+  const journal = open(db);
+  const host = { journal, interchat: null };
+  const a = sample(start - minute, "missing");
+  const absent = await compareCoordination(host, {
+    ...a,
+    pace: { ...a.pace, checks: [{ ...one(a.pace.checks), reading: null }] },
+  });
+  expect(absent).toMatchObject({ kind: "recorded", report: { admission: "held", proposals: 0 } });
+  const b = sample(start, "recovered");
+  const recovered = await compareCoordination(host, {
+    ...b,
+    queue: { ...b.queue, evidenceId: "new-reading" },
+    pace: {
+      ...b.pace,
+      directions: [
+        {
+          ...provider,
+          mode: "pause",
+          revision: 2,
+          priority: [],
+          recordedAt: start - 1,
+          validUntil: resetAt,
+          guideMs: HOUR_MS,
+          tolerancePoints: 0,
+          stopLinePercent: 100,
+          reservePoints: 0,
+          estimate: null,
+        },
+      ],
+    },
+  });
+  expect(recovered).toMatchObject({
+    kind: "recorded",
+    report: { admission: "held", proposals: 0 },
+  });
+  const after = readAdmission(journal)?.state;
+  expect(after?.comparison?.anchors[0]?.ordinaryPerHour).toBeCloseTo(0.4380952, 6);
+  expect(after?.comparison?.anchors[0]?.pointsPerHour).toBe(0);
+  expect(after?.schedule.uses).toEqual([]);
+});
+
+test("a mismatched program, reading, duty or period cannot fund a proposal", async () => {
+  const input = sample();
+  const check = one(input.pace.checks);
+  if (!check.reading) throw new Error("Missing fictional week");
+  const reading = check.reading;
+  const changes = [
+    { ...check, program: "claude" as const },
+    { ...check, reading: { ...reading, usedPercent: 32 } },
+    { ...check, holds: ["guide trial"] },
+    { ...check, reading: { ...reading, resetAt: resetAt + minute } },
+    { ...check, subject: "another", reading: { ...reading, subject: "another" } },
+  ];
+  for (const item of changes) {
+    using db = new Database(":memory:");
+    const result = await compareCoordination(
+      { journal: open(db), interchat: null },
+      { ...input, pace: { ...input.pace, checks: [item] } }
+    );
+    expect(result).toMatchObject({ kind: "recorded", report: { admission: "held", proposals: 0 } });
+  }
+});
+
+test("only the original owner can return a started job, even after the priority changes", async () => {
+  using db = new Database(":memory:");
+  const journal = open(db);
+  const host = { journal, interchat: null };
+  const input = sample();
+  await compareCoordination(host, input);
+  const use = one(readAdmission(journal)?.state.schedule.uses ?? []);
+  const observed = {
+    useId: use.useId,
+    issuer: identity,
+    jobId: "merge",
+    resourceId: "desk",
+    owner: "agent",
+    tenure: "t1",
+    slots: ["machine"],
+    at: start,
+  };
+  const change = {
+    ...input,
+    operationId: "accepted",
+    events: [
+      { ...observed, kind: "accept" as const },
+      { ...observed, kind: "started" as const },
+    ],
+  };
+  expect((await compareCoordination(host, change)).kind).toBe("recorded");
+  expect(one(readAdmission(journal)?.state.schedule.uses ?? []).status).toBe("started");
+  const changed = sample(start + 3 * minute, "later");
+  const previous = one(changed.queue.input.jobs);
+  const queue = {
+    ...changed.queue,
+    evidenceId: "new-priority",
+    input: { ...changed.queue.input, jobs: [{ ...previous, jobId: "later" }] },
+    requirements: [{ jobId: "later", owner: "agent-b", tenure: "next", slots: ["machine"] }],
+  };
+  const event = {
+    ...observed,
+    at: changed.pace.now,
+    kind: "returned" as const,
+    confirmedExit: true,
+  };
+  const falseReturn = await compareCoordination(host, {
+    ...changed,
+    queue,
+    events: [{ ...event, owner: "wrong" }],
+  });
+  expect(falseReturn).toMatchObject({
+    kind: "recorded",
+    report: { proposals: 0, refusedEvents: 1 },
+  });
+  expect(one(readAdmission(journal)?.state.schedule.uses ?? []).status).toBe("started");
+  const release = await compareCoordination(host, {
+    ...changed,
+    operationId: "actual-return",
+    queue,
+    events: [event],
+  });
+  expect(release).toMatchObject({ kind: "recorded", report: { proposals: 1, returns: 1 } });
+  expect(readAdmission(journal)?.state.schedule.uses.map((r) => r.status)).toEqual([
+    "returned",
+    "offered",
+  ]);
+});
+
+// A failed delivery cannot disappear when the roster changes between checks.
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const appointment = {
+  revision: "active",
+  recipient: {
+    area: "service",
+    app: "codex",
+    chat: "fixture",
+    holder: id(1),
+    since: new Date(start - minute).toISOString(),
+    tenure: 7,
+  },
+};
+const conversation = appointment.recipient.holder;
+const hold = {
+  reference: id(2),
+  reason: "resource",
+  operation: "check",
+  scope: "machine",
+  at: start - minute,
+};
+const independent = { ...hold, reference: id(3), reason: "deployment" };
+const intent = {
+  kind: "release" as const,
+  reference: id(4),
+  hold,
+  at: start - 2,
+  expiresAt: start + minute,
+};
+const requestId = id(5);
+const duty = { appointment, requestId, conversation, intent };
+const receipt = { turnId: "turn", itemId: "item" };
+const attempt = { ...appointment, attemptId: id(6), currentness: "current" as const, receipt };
+const inserted = { state: "recorded" as const, delivery: "inserted" as const, requestId, attempt };
+const acknowledged = { ...inserted, acknowledgment: { turnId: "reply", itemId: "pick-up" } };
+const held = {
+  requestId,
+  attemptId: attempt.attemptId,
+  appointment,
+  receipt,
+  intent,
+  at: start - 1,
+  outcome: "held" as const,
+  retainedHold: independent,
+};
+
+test("one original request survives a missing port, error, idle recipient and late acknowledgment", async () => {
+  using db = new Database(":memory:");
+  const input = {
+    ...sample(),
+    current: [appointment],
+    duties: [duty],
+    holds: [
+      { conversation, hold },
+      { conversation, hold: independent },
+    ],
+  };
+  const first = await compareCoordination({ journal: open(db), interchat: null }, input);
+  expect(first).toMatchObject({ kind: "recorded", report: { pending: 1, failures: 0 } });
+  const journal = open(db);
+  const inactive = { ...input, duties: [], operationId: "idle", current: [] };
+  const failed = { status: () => Promise.reject(new Error("no receipt service")) };
+  expect(await compareCoordination({ journal, interchat: failed }, inactive)).toMatchObject({
+    kind: "recorded",
+    report: { pending: 1 },
+  });
+  const check = { ...inactive, current: [appointment], operationId: "error" };
+  expect(await compareCoordination({ journal, interchat: failed }, check)).toMatchObject({
+    kind: "recorded",
+    report: { pending: 1, failures: 1 },
+  });
+  const observed: string[] = [];
+  const port = {
+    status(key: { requestId: string }) {
+      observed.push(key.requestId);
+      return Promise.resolve(observed.length === 1 ? inserted : acknowledged);
+    },
+    submit() {
+      throw new Error("The comparison has no writer");
+    },
+  };
+  const host = { journal, interchat: port };
+  const next = { ...check, operationId: "inbox", evidence: [{ requestId, decision: held }] };
+  expect(await compareCoordination(host, next)).toMatchObject({
+    kind: "recorded",
+    report: { pending: 1, pendingAcknowledgments: 1, settled: 0 },
+  });
+  const later = { ...next, operationId: "delivery" };
+  expect(await compareCoordination(host, later)).toMatchObject({
+    kind: "recorded",
+    report: { pending: 0, settled: 1, returns: 0 },
+  });
+  expect((await compareCoordination(host, later)).kind).toBe("replayed");
+  await compareCoordination(host, { ...input, operationId: "duplicate" });
+  expect(observed).toEqual([requestId, requestId]);
+  expect(readAdmission(journal)?.state.pending).toEqual([]);
+});
+
+test("a superseded receipt, a different owner and a contradictory request cannot retire a hold", async () => {
+  using db = new Database(":memory:");
+  const input = {
+    ...sample(),
+    duties: [duty],
+    current: [appointment],
+    holds: [
+      { conversation, hold },
+      { conversation, hold: independent },
+    ],
+    evidence: [{ requestId, decision: held }],
+  };
+  const journal = open(db);
+  const stale = { ...acknowledged, attempt: { ...attempt, currentness: "superseded" as const } };
+  await compareCoordination(
+    { journal, interchat: { status: () => Promise.resolve(stale) } },
+    input
+  );
+  expect(readAdmission(journal)?.state.pending).toEqual([duty]);
+  const host = { journal, interchat: { status: () => Promise.resolve(acknowledged) } };
+  const moved = { ...appointment, recipient: { ...appointment.recipient, holder: id(8) } };
+  await compareCoordination(host, { ...input, operationId: "new holder", current: [moved] });
+  expect(readAdmission(journal)?.state.pending).toEqual([duty]);
+  await compareCoordination(host, {
+    ...input,
+    operationId: "drift",
+    duties: [{ ...duty, intent: { ...intent, reference: id(10) } }],
+  });
+  expect(readAdmission(journal)?.state.pending).toEqual([duty]);
+});
+
+test("loss of the appointment while retrieving a receipt prevents the entire append", async () => {
+  using db = new Database(":memory:");
+  let actual = assignment;
+  const journal = open(db, () => actual);
+  const interchat = {
+    status() {
+      actual = { ...assignment, identity: { ...identity, generation: "2" } };
+      return Promise.resolve(acknowledged);
+    },
+  };
+  const result = await compareCoordination(
+    { journal, interchat },
+    { ...sample(), current: [appointment], duties: [duty] }
+  );
+  expect(result.kind).toBe("conflict");
+  expect(readAdmission(journal)).toEqual({ revision: 0, state: emptyCoordination });
+});
+
+test("an inactive eight-hour shift records no repeated change and one missed delivery", async () => {
+  using db = new Database(":memory:");
+  const host = { journal: open(db), interchat: null };
+  let missed = 0;
+  for (let hour = 0; hour <= 8; hour++) {
+    const input = sample(start + hour * HOUR_MS, `quiet-${hour}`);
+    const delivery = {
+      key: "check",
+      kind: "delivery" as const,
+      after: start,
+      dueAt: start + HOUR_MS,
+      proof: null,
+    };
+    const result = await compareCoordination(host, {
+      ...input,
+      queue: { ...input.queue, pace: "paused" },
+      pace: { ...input.pace, duties: hour === 0 ? [delivery] : [] },
+    });
+    if (result.kind !== "recorded") throw new Error("Missing overnight observation");
+    missed += result.report.paceChanges.filter((item) => item.reason === "delivery-missed").length;
+    expect(result.report.proposals).toBe(0);
+    expect(result.report.tokens).toBeNull();
+    if (hour > 1) {
+      expect(result.report.admission).toBe("unchanged");
+      expect(result.report.changed).toBe(0);
+    }
+  }
+  expect(missed).toBe(1);
+  expect(readAdmission(host.journal)?.state.comparison?.duties[0]?.gapOpen).toBeTrue();
+});
+
+test("overlapping renewals and missing announcements remain independent of a general pause", async () => {
+  using db = new Database(":memory:");
+  const host = { journal: open(db), interchat: null };
+  const renewal = start + HOUR_MS;
+  for (const at of [start, renewal, renewal + minute]) {
+    const input = sample(at, `reset-${at}`);
+    const check = one(input.pace.checks);
+    if (!check.reading) throw new Error("No reading");
+    const reading = {
+      ...check.reading,
+      resetAt: at < renewal ? renewal : renewal + WEEK_MINUTES * minute,
+    };
+    const result = await compareCoordination(host, {
+      ...input,
+      queue: { ...input.queue, pace: "paused" },
+      pace: {
+        ...input.pace,
+        checks: [
+          { ...check, reading },
+          { ...check, reading, program: "claude", allowance: { ...allowance, limitId: "all" } },
+        ],
+      },
+    });
+    if (result.kind !== "recorded") throw new Error("No renewal evidence");
+    expect(result.report.proposals).toBe(0);
+    expect(result.report.manual).toContain("announcement");
+    expect(result.report.paceChanges.filter((x) => x.reason === "renewed")).toHaveLength(
+      at === renewal ? 2 : 0
+    );
+  }
+});
+
+test("a renewed allowance can inform active eligible recipients without waking held or idle work", async () => {
+  using db = new Database(":memory:");
+  const input = sample();
+  const window = { ...allowance, program: provider.program, subject: accountRef, resetAt };
+  const guidance = {
+    kind: "guidance" as const,
+    reference: id(20),
+    at: start - 1,
+    expiresAt: start + minute,
+    operation: "project",
+    scope: "review",
+    window,
+    decisionRevision: 8,
+  };
+  const eligible = {
+    conversation,
+    appointment,
+    window,
+    active: true,
+    revision: 8,
+    cost: "included" as const,
+    workload: "eligible" as const,
+    holds: [],
+  };
+  const audience = {
+    now: start,
+    intent: guidance,
+    candidates: [
+      eligible,
+      { ...eligible, conversation: id(7), active: false },
+      { ...eligible, conversation: id(9), holds: ["guide"] },
+    ],
+    evidence: {
+      window,
+      changeReference: guidance.reference,
+      observedAt: start,
+      expiresAt: start + minute,
+      confirmed: true,
+      eligibility: "included" as const,
+    },
+  };
+  const host = { journal: open(db), interchat: null };
+  const a = await compareCoordination(host, {
+    ...input,
+    current: [appointment],
+    audiences: [audience],
+    queue: { ...input.queue, pace: "paused" },
+  });
+  expect(a).toMatchObject({
+    kind: "recorded",
+    report: { proposals: 0, guidance: ["advise", "inactive", "held"] },
+  });
+  const b = await compareCoordination(host, {
+    ...input,
+    operationId: "stale-audience",
+    audiences: [audience],
+    queue: { ...input.queue, pace: "paused" },
+  });
+  expect(b).toMatchObject({
+    kind: "recorded",
+    report: { proposals: 0, guidance: ["unaddressed", "inactive", "held"] },
+  });
+});
+
+test("only an attested incumbent decision at this boundary supplies coordinator usage", async () => {
+  using db = new Database(":memory:");
+  const journal = open(db);
+  const host = { journal, interchat: null };
+  const input = sample();
+  const tokens = { fresh: 31, cached: 80, output: 7 };
+  const observed = {
+    key: "work:merge",
+    reference: id(25),
+    identity,
+    operationId: input.operationId,
+    at: start,
+    outcome: "held" as const,
+    tokens,
+    credited: false,
+  };
+  const compared = await compareCoordination(host, { ...input, incumbent: [observed] });
+  expect(compared).toMatchObject({
+    kind: "recorded",
+    report: {
+      proposals: 1,
+      duplicateProposals: 0,
+      missedHolds: 1,
+      tokens,
+      credited: 0,
+    },
+  });
+  if (compared.kind !== "recorded") throw new Error("No decision trace");
+  expect(compared.report.obligations).toContainEqual({
+    key: observed.key,
+    outcome: "offered",
+    serviceWork: 1,
+    tokens,
+    credited: false,
+    matches: false,
+    reference: observed.reference,
+  });
+  const reused = { ...observed, operationId: "another" };
+  expect(
+    await compareCoordination(host, { ...input, operationId: "another", incumbent: [reused] })
+  ).toMatchObject({ kind: "recorded", report: { tokens: null, credited: null, proposals: 0 } });
+  const next = { ...input, operationId: "unknown" };
+  const bad = { ...observed, reference: id(26), operationId: next.operationId, at: start + 1 };
+  expect(await compareCoordination(host, { ...next, incumbent: [bad] })).toMatchObject({
+    kind: "recorded",
+    report: { tokens: null, credited: null },
+  });
+});
+
+test("a conflicted decision, invalid counters or stale tenure give no assumed consumption", async () => {
+  const input = sample();
+  const observed = {
+    operationId: input.operationId,
+    key: "work:merge",
+    at: start,
+    reference: id(27),
+    outcome: "offered" as const,
+    identity,
+    credited: true,
+    tokens: { fresh: 1, cached: 20, output: 2 },
+  };
+  for (const incumbent of [
+    [observed, { ...observed, reference: id(28), credited: false }],
+    [{ ...observed, tokens: { ...observed.tokens, cached: -1 } }],
+    [{ ...observed, identity: { ...identity, tenure: "wrong" } }],
+    [{ ...observed, operationId: "before" }],
+  ]) {
+    using db = new Database(":memory:");
+    const result = await compareCoordination(
+      { journal: open(db), interchat: null },
+      { ...input, incumbent }
+    );
+    expect(result).toMatchObject({
+      kind: "recorded",
+      report: {
+        tokens: null,
+        credited: null,
+        duplicateProposals: 0,
+      },
+    });
+  }
+});
+
+test("a late receipt cannot splice a newly ready job into a captured comparison", async () => {
+  using db = new Database(":memory:");
+  const journal = open(db);
+  const input = sample();
+  const job = { ...one(input.queue.input.jobs), ready: false };
+  const queue = { ...input.queue, input: { ...input.queue.input, jobs: [job] } };
+  const interchat = {
+    status() {
+      job.ready = true;
+      return Promise.resolve(acknowledged);
+    },
+  };
+  const result = await compareCoordination(
+    { journal, interchat },
+    { ...input, current: [appointment], duties: [duty], queue }
+  );
+  expect(result.kind).toBe("conflict");
+  expect(readAdmission(journal)?.revision).toBe(0);
+});
+
+test("a separately bound direct measurement keeps an eligible Gemini route available", async () => {
+  const input = sample();
+  const resource = one(input.queue.input.resources);
+  const check = one(input.pace.checks);
+  const { allowance: _typed, period: _period, ...window } = one(resource.windows);
+  const { demand: _estimate, ...independent } = resource;
+  const measured = {
+    ...independent,
+    resourceId: "independent",
+    provider: "google",
+    models: ["gemini-fiction"],
+    windows: [window],
+  };
+  const { workload: _workload, ...original } = one(input.queue.input.jobs);
+  const job = {
+    ...original,
+    models: measured.models,
+    measuredCosts: [
+      {
+        resourceId: measured.resourceId,
+        modelId: "gemini-fiction",
+        windowId: window.windowId,
+        points: 2,
+        measuredAt: start,
+      },
+    ],
+  };
+  const gemini = {
+    ...check,
+    program: "antigravity" as const,
+    allowance: { ...allowance, limitId: "weekly" },
+  };
+  const key = { windowId: window.windowId, allowance: gemini.allowance };
+  const queue = {
+    ...input.queue,
+    input: { ...input.queue.input, jobs: [job], resources: [resource, measured] },
+  };
+  const pace = { ...input.pace, checks: [{ ...check, holds: ["pause"] }, gemini] };
+  for (const native of [[key], [], [key, key], [{ ...key, allowance }]]) {
+    using db = new Database(":memory:");
+    const journal = open(db);
+    const bound = { program: gemini.program, resourceId: measured.resourceId, native };
+    const result = await compareCoordination(
+      { journal, interchat: null },
+      {
+        ...input,
+        queue,
+        pace,
+        programs: [...input.programs, bound],
+      }
+    );
+    const valid = native.length === 1 && native[0] === key;
+    expect(result).toMatchObject({ kind: "recorded", report: { proposals: valid ? 1 : 0 } });
+    if (valid)
+      expect(readAdmission(journal)?.state.schedule.uses[0]?.proposal.resourceId).toBe(
+        measured.resourceId
+      );
+  }
+});
