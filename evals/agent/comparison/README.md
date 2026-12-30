@@ -948,7 +948,8 @@ script; without them they are unclear and the gate stops.
 ```sh
 cd evals
 python3.13 -B -m agent.comparison.count --situation NAME [--situation NAME]... --untested-allowed N \
-  (--manifest pins.json | --no-manifest) [--set-aside NAME]... [--read-by-person NAME]... [--per-arm N] FOLDER...
+  (--manifest pins.json | --no-manifest) [--set-aside NAME]... [--read-by-person NAME]... \
+  [--owned SITUATION=mt#N]... [--per-arm N] FOLDER...
 ```
 
 The go or stop below is for one plan: the six first situations, 6 sessions per guide, hooks on. For any
@@ -1130,6 +1131,14 @@ after step 2 starts the run over with a new manifest.
    and named with `--set-aside`, when its pattern is not fair or when today's text passed it
    in 3 or fewer of its 6 sessions: too rarely to show a loss. "Go" may have 2 untested
    situations of the 6 (`batch.UNTESTED_ALLOWED`), fixed before the run.
+11. **What both guides fail.** The count compares the guides, so a behaviour that neither
+    brings about is no difference and no other line speaks of it. Every situation that passes in
+    at most half of its sessions under each guide is printed as `fails under both guides`, set
+    aside or not, and stays `open` until it is named with a task: `--owned SITUATION=TASK`. Read its
+    sessions before you file: the situation itself may be at fault. In a run with several models
+    the same is printed per model; such a row alone, where the situation as a whole does better,
+    needs no task and leaves nothing open. **A run is finished, and its result reported, only
+    when each situation listed as a whole has a task**; a counted run and a screening alike.
 
 Not planned by this command: the 12 more sessions per arm of a flagged situation, and any
 screening of the situations with today's text before the run. The first is a second run with
