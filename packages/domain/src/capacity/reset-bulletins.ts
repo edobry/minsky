@@ -104,6 +104,21 @@ function recent(input: Report, now: number, book: ResetBulletin) {
     // A resolved observation cannot discredit a newer verification beside it.
     // Exclude it before comparing copies or selecting the most recent one.
     if (resolved(book, row.sourceId, copyFingerprint(row))) continue;
+    // A cached removal can travel beside the proof that superseded it.
+    // Filter it before comparing the page, using only the same saved capture.
+    if (row.unreachableAt !== null) {
+      const saved = book.versions?.find((v) => v.post === row.sourceId);
+      if (
+        saved?.version === row.version &&
+        saved.captureId === row.id &&
+        saved.capturedAt === row.capturedAt &&
+        saved.publishedAt === row.sourceTimestamp &&
+        saved.recheck &&
+        time(row) < saved.recheck.at &&
+        saved.bodyHash === createHash("sha256").update(row.textFull).digest("hex")
+      )
+        continue;
+    }
     groups.set(row.sourceId, [...(groups.get(row.sourceId) ?? []), row]);
   }
   const rows: Capture[] = [];
@@ -308,7 +323,13 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost
   const sameVersion = last?.version === row.version;
   if (
     sameVersion &&
-    (row.id !== last.captureId || row.capturedAt !== last.capturedAt || (last.removed && !removed))
+    (row.id !== last.captureId ||
+      row.capturedAt !== last.capturedAt ||
+      // Older records may lack the removal cutoff. Require a dated recheck
+      // beyond a saved cutoff. A changed result can only keep the hold.
+      (last.removed &&
+        !removed &&
+        (row.lastRecheckAt === null || !disputes?.some((entry) => entry.post === row.sourceId))))
   )
     return false;
 
@@ -337,7 +358,6 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost
           : undefined;
       const observedAt = undated ? (prior?.at ?? now) : time(row);
       if (
-        !removed &&
         !prior &&
         last.recheck &&
         (observedAt < last.recheck.at ||

@@ -461,8 +461,60 @@ describe("changes between schedule checks", () => {
       expect(events(stale)).toEqual(events(held));
       expect(stale.bulletin?.versions?.find((v) => v.post === first.id)?.removed).toBe(true);
       expect(checkBoth(stale, removedAt, poll + MINUTE).bulletin?.withheld).toBe(first.id);
+      const later = checkBoth(stale, removedAt + 1, poll + 2 * MINUTE);
+      expect(later.bulletin?.withheld).toBeUndefined();
+      expect(events(later).at(-1)?.kind).toBe("restored");
     }
   );
+
+  test.each(["alone", "first", "last"])(
+    "an earlier removal on the same capture cannot undo a newer verification (%s)",
+    (order) => {
+      const removed = { ...original, unreachableAt: iso(seen) };
+      const checkedAt = seen + MINUTE;
+      const matching = { ...original, ...rechecked(checkedAt) };
+      const verified = checkBoth(agreed(original), checkedAt, checkedAt);
+      const page =
+        order === "alone" ? removed : order === "first" ? [removed, matching] : [matching, removed];
+      const next = restart(evidenceOnly(verified, page, checkedAt + MINUTE, checkedAt));
+      expect(next.bulletin?.withheld).toBeUndefined();
+      if (!verified.bulletin?.versions?.length) throw new Error("Missing verified capture");
+      expect(next.bulletin?.versions).toEqual(verified.bulletin.versions);
+      expect(events(next)).toEqual(events(verified));
+      const later = { ...removed, unreachableAt: iso(checkedAt + 1) };
+      const held = restart(evidenceOnly(next, later, checkedAt + 2 * MINUTE, checkedAt));
+      expect(held.bulletin?.withheld).toBe(first.id);
+      expect(checkBoth(held, checkedAt + 1, checkedAt + 3 * MINUTE).bulletin?.withheld).toBe(
+        first.id
+      );
+    }
+  );
+
+  test("an intervening changed recheck still binds after a removal and restart", () => {
+    const removed = { ...original, unreachableAt: iso(seen) };
+    const held = restart(evidenceOnly(agreed(original), removed));
+    const after = seen + 2 * MINUTE;
+    const changed = { ...original, ...rechecked(after), recheckResult: "changed" };
+    const pending = restart(evidenceOnly(held, changed, after));
+    const tied = checkBoth(pending, after, after + MINUTE);
+    expect(tied.bulletin?.withheld).toBe(first.id);
+    const fresh = checkBoth(tied, after + 1, after + 2 * MINUTE);
+    expect(fresh.bulletin?.withheld).toBeUndefined();
+    expect(events(fresh).at(-1)?.kind).toBe("restored");
+  });
+
+  test("a missing cutoff or a different body cannot restore a removed capture", () => {
+    const held = restart(evidenceOnly(agreed(original), { ...original, unreachableAt: iso(seen) }));
+    const legacy = restart(held);
+    delete legacy.bulletin?.pageConflicts;
+    const at = seen + MINUTE;
+    expect(checkBoth(restart(legacy), at, at).bulletin?.withheld).toBe(first.id);
+    const changed = restart(evidenceOnly(held, { ...otherCopy, ...rechecked(at) }, at));
+    expect(checkBoth(changed, at, at + MINUTE).bulletin?.withheld).toBe(first.id);
+    const restored = checkBoth(changed, at + 1, at + 2 * MINUTE);
+    expect(restored.bulletin?.withheld).toBeUndefined();
+    expect(events(restored).at(-1)?.kind).toBe("restored");
+  });
 
   function disputedReply() {
     const saved = cancellation("reply");
