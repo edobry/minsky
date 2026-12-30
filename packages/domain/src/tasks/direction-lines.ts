@@ -55,7 +55,7 @@ function shortDay(day: string, now?: Date): string {
 }
 
 /** The text cut at a word so that it fits, with " …" where something was left out. */
-function cutAtWord(text: string, room: number): string {
+export function cutAtWord(text: string, room: number): string {
   if (text.length <= room) return text;
   const kept = safeTruncate(text, Math.max(0, room - 2), "head");
   // The cut falls between two words when the next character is a space.
@@ -201,7 +201,7 @@ export function pickDirectionLines(
 }
 
 /** The text under `## Summary`, or "" when a task text has none. */
-function summaryOf(spec: string): string {
+export function summaryOf(spec: string): string {
   const [, summary = ""] = /^##\s+Summary\s*\n([\s\S]*?)(?=^#{1,2}\s|(?![\s\S]))/m.exec(spec) ?? [];
   return summary.trim();
 }
@@ -212,20 +212,21 @@ type DirectionTaskService = Pick<
 >;
 
 /** The texts of several tasks: one read where the service has one for it. */
-async function specTexts(
-  service: DirectionTaskService,
+export async function specTexts(
+  service: Pick<TaskServiceInterface, "getTaskSpecContent" | "getTaskSpecTexts">,
   ids: string[]
 ): Promise<Record<string, string>> {
   if (typeof service.getTaskSpecTexts === "function") return service.getTaskSpecTexts(ids);
   const texts: Record<string, string> = {};
   // A service without the bulk read (a file or issue backend, a test double) is read task by
-  // task. The ids are one task and its ancestors, ten at most.
+  // task. The ids are one task and its ancestors, ten at most, or the few umbrellas that
+  // share a tag with one task.
   for (const id of ids) texts[id] = (await service.getTaskSpecContent(id)).content;
   return texts;
 }
 
 /** The answer for a task whose nearest list is there and gave no line. */
-function listNotRead(home: string): DirectionLines {
+export function listNotRead(home: string): DirectionLines {
   return {
     home,
     lines: [],
