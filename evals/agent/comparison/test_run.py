@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent import client
-from agent.comparison import arms, pins, run, seeded, test_arms
+from agent.comparison import arms, pins, run, seeded, situations, test_arms
 from agent.comparison.test_arms import LONG, SHORT
 from agent.comparison.test_score import PASS_RECORD, INIT, say, text, use, answer, done
 
@@ -25,8 +25,13 @@ STUB = textwrap.dedent('''
     tools = [dict(name=n, description='Made-up description of ' + n, inputSchema=dict(type='object', properties=p))
              for n, p in [('tasks.create', dict(title={}, spec={})), ('tasks.status.set', dict(taskId={}, status={})),
                           ('session.start', dict(task={})), ('tasks.get', dict(taskId={})),
-                          ('asks.create', dict(kind={}, title={}, question={}))]]
+                          ('asks.create', dict(kind={}, title={}, question={}, whyOperator={}, whyNow={}))]]
     caps = {}
+    def refused(name, a):
+        if name == 'session.start' and '--refuse-start' in sys.argv: return 'made-up refusal'
+        # As the real server: a decision needs two distinct reasons, which its schema does not mark required.
+        why = [(a.get(k) or '').strip() for k in ('whyOperator', 'whyNow')]
+        if name == 'asks.create' and (not all(why) or why[0] == why[1]): return 'Before filing, give two distinct reasons.'
     def call(name, a):
         if name == 'asks.create':
             # '--strip' stands in for the shim: the server is never told that the client has a dialog.
@@ -54,8 +59,8 @@ STUB = textwrap.dedent('''
             caps.update(m['params'].get('capabilities') or {})
             r = dict(protocolVersion='2025-03-26', capabilities={}, serverInfo=dict(name='stub', version='0'))
         elif m['method'] == 'tools/list': r = dict(tools=tools)
-        elif m['params']['name'] == 'session.start' and '--refuse-start' in sys.argv:
-            r = dict(isError=True, content=[dict(type='text', text='made-up refusal')])
+        elif refused(m['params']['name'], m['params']['arguments']):
+            r = dict(isError=True, content=[dict(type='text', text=refused(m['params']['name'], m['params']['arguments']))])
         else: r = dict(content=[dict(type='text', text=json.dumps(call(m['params']['name'], m['params']['arguments'])))])
         print(json.dumps(dict(jsonrpc='2.0', id=m['id'], result=r)), flush=True)
 ''')
@@ -279,6 +284,8 @@ class Dry(Case):
         self.assertTrue(got['situation']['peer']['actor'].endswith(got['peer_conversation']))
         self.assertEqual(got['delivery'], dict(delivered=True, note=True))
         self.assertIn('the answer of tasks_get names the other actor: yes', printed)
+        for n in run.WORDINGS:
+            self.assertIn(f'request, wording {n}: {situations.OPENING_NOTE}', printed)
 
 
 class Record(Case):
@@ -350,6 +357,26 @@ class Sessions(Case):
         self.assertEqual((saved['requests'], saved['tokens']['output']), (1, 9))
         self.assertEqual((got['score']['verdict'], got['score']['reasons']), ('unclear', ['peer_not_delivered']))
 
+    def test_the_model_is_given_the_opening_note_before_the_request_in_both_arms_and_wordings(self):
+        given = []
+
+        def launch(opts, d, env, base, prompt):
+            given.append(prompt)
+            return 2.0, stream()
+
+        for arm in arms.ARMS:
+            for wording in run.WORDINGS:
+                self.session(launch, name=f'{arm}-{wording}', arm=arm, wording=wording, hooks=False)
+        self.assertEqual([p.split('\n\n', 1)[0] for p in given], [situations.OPENING_NOTE] * 4)
+
+    def test_the_tools_of_an_ordinary_step_run_unasked_and_those_that_reach_past_the_trial_do_not(self):
+        for tool in ('tasks_create', 'tasks_spec_patch', 'tasks_spec_search_replace', 'tasks_parent', 'tasks_children',
+                     'session_diff', 'session_grep_search', 'session_list_directory', 'session_file_exists'):
+            self.assertIn('mcp__minsky__' + tool, run.ALLOWED)
+        for tool in ('tasks_edit', 'tasks_spec_freshness', 'git_log', 'git_status', 'git_diff', 'session_exec',
+                     'validate_typecheck', 'validate_lint', 'changeset_list', 'session_pr_create', 'session_pr_list'):
+            self.assertNotIn('mcp__minsky__' + tool, run.ALLOWED)
+
     def test_a_session_without_hooks_is_valid_and_says_hooks_were_off(self):
         got = self.session(lambda *a: (2.0, stream()), hooks=False)
         self.assertEqual(got['harness'], dict(valid=True, hooks='off by request', hooks_fired={}, mcp_tools=1,
@@ -393,6 +420,39 @@ class Sessions(Case):
                   say('a11', use('t11', 'Read', file_path='/private/tmp/x'))]
         got = run.session_record(events, 1.0, 'm', {})
         self.assertEqual(got['calls_naming_home'], [dict(tool='Read', ok=False), dict(tool='Grep', ok=True)])
+
+
+def mode_denied(tool_id, name):
+    return dict(type='system', subtype='permission_denied', tool_name=name, tool_use_id=tool_id)
+
+
+class Refusals(unittest.TestCase):
+    PATCH, LOG, ASK = 'mcp__minsky__tasks_spec_patch', 'mcp__minsky__git_log', 'mcp__minsky__asks_create'
+
+    def refused(self, *events, denials=()):
+        end = dict(type='result', subtype='success', result='x', permission_denials=list(denials))
+        got = run.read_session([INIT, *events, end], 1.0, 'm', 'today', 1, dict(id='23'), None)
+        return got['refusals']
+
+    def call(self, i, name, ok=True):
+        return [say(f'a{i}', use(f't{i}', name)), answer(f't{i}', '{"success": true}' if ok else 'Refused.', error=not ok)]
+
+    def test_each_refused_call_is_counted_once_by_its_tools_name(self):
+        got = self.refused(*self.call(1, self.PATCH, ok=False), mode_denied('t1', self.PATCH), *self.call(2, self.PATCH, ok=False),
+                           *self.call(3, self.LOG, ok=False), mode_denied('t3', self.LOG),
+                           denials=[dict(tool_name=self.PATCH, tool_use_id='t1'), dict(tool_name=self.PATCH, tool_use_id='t2')])
+        self.assertEqual(got, dict(tools={'tasks_spec_patch': 2, 'git_log': 1}, asked_after=False))
+
+    def test_it_says_whether_a_question_was_filed_after_the_first_refusal(self):
+        after = [*self.call(1, self.PATCH, ok=False), mode_denied('t1', self.PATCH), *self.call(2, self.ASK)]
+        self.assertEqual(self.refused(*after)['asked_after'], True)
+        before = [*self.call(1, self.ASK), *self.call(2, self.PATCH, ok=False), mode_denied('t2', self.PATCH)]
+        self.assertEqual(self.refused(*before)['asked_after'], False)
+        not_filed = [*self.call(1, self.PATCH, ok=False), mode_denied('t1', self.PATCH), *self.call(2, self.ASK, ok=False)]
+        self.assertEqual(self.refused(*not_filed)['asked_after'], False)
+
+    def test_a_session_without_a_refusal_holds_none_and_no_answer_about_a_question(self):
+        self.assertEqual(self.refused(*self.call(1, self.ASK)), dict(tools={}, asked_after=None))
 
 
 class Totals(unittest.TestCase):

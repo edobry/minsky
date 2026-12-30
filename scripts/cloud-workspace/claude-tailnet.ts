@@ -1,0 +1,429 @@
+/**
+ * Join a Claude cloud machine to the private Tailnet, so that the worker on it
+ * reaches live Minsky.
+ *
+ * The repository's SessionStart hook (`.minsky/hooks/session-start.ts`) calls
+ * `joinTailnet` in cloud sessions only, on every start and resume. When Minsky
+ * hands this machine a one-time key, `claude-tailnet-exchange.ts` calls it. The
+ * settings it needs are described in `docs/claude-cloud-environment.md`.
+ *
+ * The key is a secret. It is written to one file that only its owner can read,
+ * for the time of the join. It is in no command argument, no environment of a
+ * child process and no message. Every message here is fixed text plus an exit
+ * code: the output of a failed command is read to classify it, never repeated.
+ */
+
+import { createHash, randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const TAILSCALE_VERSION = "1.104.5";
+
+/** Read from pkgs.tailscale.com for exactly the version above. Change them together. */
+export const TAILSCALE_SHA256 = {
+  amd64: "720cbbccbfc03d8b55df72afc19e5a72e31b0f65934700aa6fa38074d4ad7bf7",
+  arm64: "e900b0e6e25023a1e504b2c237ce2a32ea0535e006f8c1a1097a490886493b6c",
+} as const;
+
+/** Where ordinary programs on the machine reach the Tailnet: SOCKS5 and HTTP on one port. */
+const LOCAL_PROXY = "127.0.0.1:1055";
+const MINSKY_SERVICE = "minsky-cockpit";
+
+// Together with the installs that run before, these stay below the 600 seconds
+// that Claude Code gives a SessionStart hook. The test adds them up.
+const DOWNLOAD_LIMIT_MS = 90_000;
+const COMMAND_LIMIT_MS = 10_000;
+const DAEMON_LIMIT_MS = 15_000;
+const JOIN_LIMIT_SECONDS = 60;
+const MINSKY_LIMIT_MS = 45_000;
+const MINSKY_REPLY_SECONDS = 10;
+
+type Environment = Record<string, string | undefined>;
+
+export interface CommandResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+export interface TailnetDeps {
+  env: Environment;
+  /** The processor, as `process.arch` names it. */
+  arch: string;
+  /** A folder of our own that outlives the chat's start but not the machine. */
+  stateDir: string;
+  /** Tells this machine's name on the Tailnet apart from the others. */
+  hostSuffix: string;
+  now(): number;
+  sleep(ms: number): Promise<void>;
+  /** Never throws: a program that is not there is a failed result. */
+  run(command: string[], options: { env: Environment; timeoutMs: number }): CommandResult;
+  /** Start a program that goes on after the hook ends. */
+  startDaemon(command: string[], env: Environment): void;
+  files: {
+    exists(path: string): boolean;
+    makePrivateDir(path: string): void;
+    writePrivate(path: string, text: string): void;
+    rename(from: string, to: string): void;
+    /** A path that is not there is fine. */
+    remove(path: string): void;
+    sha256(path: string): string;
+  };
+}
+
+export type TailnetStep =
+  | "running"
+  | "key"
+  | "download"
+  | "checksum"
+  | "daemon"
+  | "join"
+  | "minsky";
+
+export interface TailnetResult {
+  status: "ready" | "no-key" | "failed";
+  /** The steps that were done, in order. */
+  steps: TailnetStep[];
+  failedStep?: TailnetStep;
+  /** For the worker. */
+  message: string;
+}
+
+/** The first step that failed, with a fixed text for the worker. */
+class StepFailure extends Error {
+  constructor(
+    readonly step: TailnetStep,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+const UNAVAILABLE = "so live Minsky is not available over the private Tailnet.";
+
+function outcome(result: CommandResult): string {
+  return result.timedOut ? "it reached its time limit" : `exit code ${result.exitCode}`;
+}
+
+/** "running", "waiting" (a daemon that has not joined) or "none". */
+function daemonState(deps: TailnetDeps, tailscale: string[], env: Environment) {
+  const result = deps.run([...tailscale, "status", "--json"], { env, timeoutMs: COMMAND_LIMIT_MS });
+  try {
+    const state = (JSON.parse(result.stdout) as { BackendState?: unknown }).BackendState;
+    if (typeof state !== "string") return "none";
+    return state === "Running" ? "running" : "waiting";
+  } catch {
+    // intentional-swallow: without a daemon `tailscale status` prints no JSON.
+    return "none";
+  }
+}
+
+function install(deps: TailnetDeps, binDir: string, env: Environment, steps: TailnetStep[]): void {
+  const { files, stateDir } = deps;
+  const arch = deps.arch === "x64" ? "amd64" : deps.arch === "arm64" ? "arm64" : null;
+  if (arch === null) {
+    throw new StepFailure("download", "There is no pinned Tailscale for this processor");
+  }
+
+  const name = `tailscale_${TAILSCALE_VERSION}_${arch}`;
+  const archive = join(stateDir, "tailscale.tgz");
+  const unpacked = join(stateDir, "unpacked");
+  try {
+    const download = deps.run(
+      ["curl", "-fsSL", "-o", archive, `https://pkgs.tailscale.com/stable/${name}.tgz`],
+      { env, timeoutMs: DOWNLOAD_LIMIT_MS }
+    );
+    if (download.exitCode !== 0) {
+      throw new StepFailure(
+        "download",
+        `Tailscale could not be downloaded (${outcome(download)}; the environment must allow pkgs.tailscale.com)`
+      );
+    }
+    steps.push("download");
+
+    if (files.sha256(archive) !== TAILSCALE_SHA256[arch]) {
+      throw new StepFailure("checksum", "The downloaded Tailscale has the wrong checksum");
+    }
+    files.remove(unpacked);
+    files.makePrivateDir(unpacked);
+    const unpack = deps.run(
+      [
+        "tar",
+        "-xzf",
+        archive,
+        "-C",
+        unpacked,
+        "--strip-components=1",
+        `${name}/tailscale`,
+        `${name}/tailscaled`,
+      ],
+      { env, timeoutMs: COMMAND_LIMIT_MS }
+    );
+    if (unpack.exitCode !== 0) {
+      throw new StepFailure(
+        "checksum",
+        `The verified Tailscale did not unpack (${outcome(unpack)})`
+      );
+    }
+    // Moved into place last, so programs in `binDir` always come from a verified archive.
+    files.remove(binDir);
+    files.rename(unpacked, binDir);
+    steps.push("checksum");
+  } finally {
+    files.remove(archive);
+    files.remove(unpacked);
+  }
+}
+
+async function startDaemon(
+  deps: TailnetDeps,
+  binDir: string,
+  socketArg: string,
+  tailscale: string[],
+  env: Environment
+): Promise<void> {
+  deps.startDaemon(
+    [
+      join(binDir, "tailscaled"),
+      "--tun=userspace-networking",
+      "--state=mem:",
+      socketArg,
+      `--socks5-server=${LOCAL_PROXY}`,
+      `--outbound-http-proxy-listen=${LOCAL_PROXY}`,
+    ],
+    env
+  );
+  const deadline = deps.now() + DAEMON_LIMIT_MS;
+  while (daemonState(deps, tailscale, env) === "none") {
+    if (deps.now() >= deadline) {
+      throw new StepFailure("daemon", "The Tailscale daemon did not start");
+    }
+    await deps.sleep(500);
+  }
+}
+
+function joinWithKey(
+  deps: TailnetDeps,
+  tailscale: string[],
+  env: Environment,
+  key: string,
+  keyFile: string
+): void {
+  let result: CommandResult;
+  try {
+    try {
+      deps.files.writePrivate(keyFile, key);
+    } catch {
+      // The error is not passed on: only fixed text may leave a step that holds the key.
+      throw new StepFailure("join", "The key file for the join could not be written");
+    }
+    result = deps.run(
+      [
+        ...tailscale,
+        "up",
+        `--auth-key=file:${keyFile}`,
+        "--accept-dns=false",
+        `--hostname=claude-cloud-${deps.hostSuffix}`,
+        `--timeout=${JOIN_LIMIT_SECONDS}s`,
+      ],
+      { env, timeoutMs: (JOIN_LIMIT_SECONDS + 10) * 1000 }
+    );
+  } finally {
+    deps.files.remove(keyFile);
+  }
+  if (result.exitCode === 0) return;
+
+  // Before the key: "certificate has expired or is not yet valid" says nothing about it.
+  if (/x509|certificate/i.test(result.stderr)) {
+    throw new StepFailure(
+      "join",
+      "This machine did not accept the certificate of Tailscale's control service; the key is not the cause"
+    );
+  }
+  if (/invalid key|not valid|expired|revoked/i.test(result.stderr)) {
+    throw new StepFailure(
+      "join",
+      "Tailscale refused the key, from TS_AUTHKEY or from Minsky (invalid, expired, revoked or already used)"
+    );
+  }
+  const timedOut = result.timedOut || /timeout|timed out|deadline/i.test(result.stderr);
+  throw new StepFailure(
+    "join",
+    `This machine could not join the Tailnet (${outcome({ ...result, timedOut })})`
+  );
+}
+
+/** `<address>/api/health`, or null when the setting is no web address. */
+function healthAddress(address: string | undefined): string | null {
+  try {
+    const url = new URL(address?.trim() ?? "");
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    return `${url.href.replace(/\/+$/, "")}/api/health`;
+  } catch {
+    // intentional-swallow: null is the answer for a text that is no address.
+    return null;
+  }
+}
+
+async function confirmMinsky(deps: TailnetDeps, env: Environment): Promise<void> {
+  const address = healthAddress(deps.env["MINSKY_CLOUD_COCKPIT_URL"]);
+  if (address === null) {
+    throw new StepFailure(
+      "minsky",
+      "This machine is on the Tailnet, but MINSKY_CLOUD_COCKPIT_URL is missing or is no web address"
+    );
+  }
+  const command = [
+    "curl",
+    "-sS",
+    "--noproxy",
+    "",
+    "--proxy",
+    `http://${LOCAL_PROXY}`,
+    "--max-time",
+    String(MINSKY_REPLY_SECONDS),
+    address,
+  ];
+  const deadline = deps.now() + MINSKY_LIMIT_MS;
+  for (;;) {
+    const reply = deps.run(command, { env, timeoutMs: (MINSKY_REPLY_SECONDS + 5) * 1000 });
+    try {
+      const body = JSON.parse(reply.stdout) as { service?: unknown } | null;
+      if (reply.exitCode === 0 && body?.service === MINSKY_SERVICE) return;
+    } catch {
+      // intentional-swallow: no JSON is no reply from Minsky; tried again until the limit.
+    }
+    if (deps.now() >= deadline) {
+      throw new StepFailure(
+        "minsky",
+        `This machine is on the Tailnet, but private Minsky did not answer (last try: ${outcome(reply)}). ` +
+          "The Mac may be off, or this machine's web proxy may block Tailscale's relays"
+      );
+    }
+    await deps.sleep(3000);
+  }
+}
+
+export async function joinTailnet(deps: TailnetDeps = realTailnetDeps()): Promise<TailnetResult> {
+  const steps: TailnetStep[] = [];
+  const binDir = join(deps.stateDir, "bin");
+  const keyFile = join(deps.stateDir, "join-key");
+  const socketArg = `--socket=${join(deps.stateDir, "tailscaled.sock")}`;
+  const tailscale = [join(binDir, "tailscale"), socketArg];
+  // No child process gets the key, so none can print it or keep it.
+  const env: Environment = { ...deps.env };
+  delete env["TS_AUTHKEY"];
+
+  let current: TailnetStep = "running";
+  try {
+    // Left behind only if an earlier start was killed in the middle of a join.
+    deps.files.remove(keyFile);
+    const state = daemonState(deps, tailscale, env);
+    if (state === "running") {
+      steps.push("running");
+    } else {
+      current = "key";
+      const key = deps.env["TS_AUTHKEY"]?.trim();
+      if (!key) {
+        return {
+          status: "no-key",
+          steps,
+          failedStep: "key",
+          message: `This machine has no Tailnet key (TS_AUTHKEY is not set), ${UNAVAILABLE}`,
+        };
+      }
+      steps.push("key");
+      if (state === "none") {
+        current = "download";
+        deps.files.makePrivateDir(deps.stateDir);
+        if (!deps.files.exists(join(binDir, "tailscaled"))) install(deps, binDir, env, steps);
+        current = "daemon";
+        await startDaemon(deps, binDir, socketArg, tailscale, env);
+        steps.push("daemon");
+      }
+      current = "join";
+      joinWithKey(deps, tailscale, env, key, keyFile);
+      steps.push("join");
+    }
+    current = "minsky";
+    await confirmMinsky(deps, env);
+    steps.push("minsky");
+  } catch (error) {
+    const known = error instanceof StepFailure;
+    // An unknown error may quote what it worked on, so only its step is reported.
+    const reason = known ? error.message : `The step "${current}" broke off with an error`;
+    return {
+      status: "failed",
+      steps,
+      failedStep: known ? error.step : current,
+      message: `${reason}, ${UNAVAILABLE}`,
+    };
+  }
+  return {
+    status: "ready",
+    steps,
+    message:
+      "This machine is on the private Tailnet and Minsky answered. Programs reach the Tailnet " +
+      `through the proxy at ${LOCAL_PROXY} (SOCKS5 and HTTP). MINSKY_CLOUD_COCKPIT_URL holds ` +
+      "the private Cockpit address.",
+  };
+}
+
+/** For this machine. `claude-tailnet-exchange.ts` adds a key and the device's name to them. */
+export function realTailnetDeps(): TailnetDeps {
+  return {
+    env: process.env,
+    arch: process.arch,
+    stateDir: join(homedir(), ".cache", "minsky-cloud-tailnet"),
+    hostSuffix: randomBytes(4).toString("hex"),
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    run: (command, { env, timeoutMs }) => {
+      try {
+        const result = Bun.spawnSync(command, {
+          env,
+          timeout: timeoutMs,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        return {
+          exitCode: result.exitCode ?? 1,
+          stdout: result.stdout.toString(),
+          stderr: result.stderr.toString(),
+          timedOut: result.exitedDueToTimeout === true,
+        };
+      } catch {
+        // intentional-swallow: a program that is not there is a failed result, as in a shell.
+        return { exitCode: 127, stdout: "", stderr: "", timedOut: false };
+      }
+    },
+    startDaemon: (command, env) => {
+      // In a session of its own, so the end of the hook does not end it.
+      Bun.spawn(["setsid", ...command], {
+        stdio: ["ignore", "ignore", "ignore"],
+        env,
+      }).unref();
+    },
+    files: {
+      exists: existsSync,
+      makePrivateDir: (path) => {
+        mkdirSync(path, { recursive: true, mode: 0o700 });
+        chmodSync(path, 0o700);
+      },
+      writePrivate: (path, text) => writeFileSync(path, text, { mode: 0o600, flag: "wx" }),
+      rename: renameSync,
+      remove: (path) => rmSync(path, { recursive: true, force: true }),
+      sha256: (path) => createHash("sha256").update(readFileSync(path)).digest("hex"),
+    },
+  };
+}

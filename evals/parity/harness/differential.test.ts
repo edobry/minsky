@@ -1,0 +1,192 @@
+// The comparison core, checked without Python: each test hands it a stand-in for the oracle.
+import { describe, expect, test } from "bun:test";
+import * as fc from "fast-check";
+import type { PyValue } from "../py/values";
+import {
+  type Answer,
+  assertParity,
+  collectGolden,
+  compareCase,
+  ParityMismatch,
+  recordChecked,
+  type RecordingOracle,
+  type RecordRequest,
+} from "./differential";
+import { type Golden, summarizeCoverage } from "./golden";
+import { type CoverageReport, OracleFault } from "./oracle";
+import { encodeWire, type Wire } from "./wire";
+
+const TARGET = { module: "accounting", fn: "target", sysPath: ["agent"] };
+const SOURCE = "agent/accounting.py";
+
+function returning(value: PyValue, argsAfter: Wire[] = ["a"]): Answer {
+  return { outcome: { ok: true, value: encodeWire(value) }, argsAfter, kwargsAfter: {} };
+}
+
+/** An oracle that gives a fixed answer and reports a fixed file and coverage. */
+function standIn(
+  answer: Answer,
+  file: string | null = null,
+  coverage: CoverageReport = {}
+): RecordingOracle {
+  return {
+    hello: () => Promise.resolve({ python: "3.13.18", hashSeed: "0" }),
+    sha256: () => Promise.resolve("0".repeat(64)),
+    cover: () => Promise.resolve(),
+    covered: () => Promise.resolve(coverage),
+    callWire: () => Promise.resolve({ ...answer, file }),
+  };
+}
+
+function request(source: string | null): RecordRequest {
+  return {
+    name: "stand-in",
+    target: TARGET,
+    source,
+    inputs: "hand-written",
+    cases: [{ args: ["a"] }],
+  };
+}
+
+async function rejection(attempt: Promise<unknown>): Promise<unknown> {
+  return attempt.then(
+    () => null,
+    (error: unknown) => error
+  );
+}
+
+describe("taking a recording", () => {
+  test("it is kept when a second Python process gives the same answers", async () => {
+    const kept: Golden[] = [];
+    await recordChecked(request(null), standIn(returning(1n)), standIn(returning(1n)), (golden) => {
+      kept.push(golden);
+    });
+    expect(kept.length).toBe(1);
+    expect(kept[0]?.header.coverage).toBeNull();
+  });
+
+  test("it is not kept when the second process returns something else", async () => {
+    const kept: Golden[] = [];
+    const attempt = recordChecked(
+      request(null),
+      standIn(returning(1n)),
+      standIn(returning(2n)),
+      (golden) => {
+        kept.push(golden);
+      }
+    );
+    expect(await rejection(attempt)).toBeInstanceOf(ParityMismatch);
+    expect(kept).toEqual([]);
+  });
+
+  test("it is not kept when the second process leaves other arguments behind", async () => {
+    const kept: Golden[] = [];
+    const attempt = recordChecked(
+      request(null),
+      standIn(returning(null, [[encodeWire(1n)]])),
+      standIn(returning(null, [[]])),
+      (golden) => {
+        kept.push(golden);
+      }
+    );
+    const thrown = await rejection(attempt);
+    expect(thrown).toBeInstanceOf(ParityMismatch);
+    expect(thrown instanceof ParityMismatch && thrown.difference.path).toBe("argsAfter[0]");
+    expect(kept).toEqual([]);
+  });
+
+  test("an answer from another file than the named source is refused", async () => {
+    // Two folders of the benchmark hold a module of the same bare name.
+    const attempt = collectGolden(
+      standIn(returning(1n), "instructions/score.py"),
+      request("agent/comparison/score.py")
+    );
+    const thrown = await rejection(attempt);
+    expect(thrown).toBeInstanceOf(OracleFault);
+    expect(String(thrown)).toContain("answered from instructions/score.py");
+  });
+
+  test("a recording whose cases never enter the target function is refused", async () => {
+    const coverage = { target: { lines: [3, 4], hit: [] }, other: { lines: [7], hit: [7] } };
+    const attempt = collectGolden(standIn(returning(1n), SOURCE, coverage), request(SOURCE));
+    const thrown = await rejection(attempt);
+    expect(thrown).toBeInstanceOf(OracleFault);
+    expect(String(thrown)).toContain("no recorded case entered target");
+  });
+
+  test("a recording from a benchmark file carries its coverage", async () => {
+    const coverage = { target: { lines: [3, 4], hit: [3] }, other: { lines: [7, 8], hit: [] } };
+    const golden = await collectGolden(standIn(returning(1n), SOURCE, coverage), request(SOURCE));
+    expect(golden.header.coverage).toEqual({
+      coveredFunctions: ["target"],
+      uncoveredLines: [4],
+      unenteredFunctions: { other: [7, 8] },
+    });
+  });
+});
+
+describe("the coverage summary", () => {
+  test("names the functions no case entered, and counts a one-line body as entered", () => {
+    const summary = summarizeCoverage({
+      one_line: { lines: [5], hit: [5] },
+      entered: { lines: [7, 8, 9], hit: [7, 8] },
+      "entered.<locals>.<lambda>": { lines: [8], hit: [] },
+      never: { lines: [11, 12], hit: [] },
+      "never.<locals>.<genexpr>": { lines: [12], hit: [] },
+    });
+    expect(summary).toEqual({
+      coveredFunctions: ["entered", "one_line"],
+      // Line 8 ran in `entered`, but the lambda written on it never did.
+      uncoveredLines: [8, 9],
+      unenteredFunctions: { never: [11, 12] },
+    });
+  });
+});
+
+describe("comparing a port with Python", () => {
+  const inputs = fc.constant<PyValue[]>(["a"]);
+  const options = { runs: 5, seed: 1 };
+
+  test("a port that differs is reported as a mismatch", async () => {
+    const thrown = await rejection(
+      assertParity(standIn(returning(1n)), TARGET, inputs, () => 2n, options)
+    );
+    expect(thrown).toBeInstanceOf(ParityMismatch);
+    expect(thrown instanceof ParityMismatch && thrown.difference.path).toBe("value");
+  });
+
+  test("an oracle that cannot be asked is a fault, never a mismatch", async () => {
+    const broken: RecordingOracle = {
+      ...standIn(returning(1n)),
+      callWire: () => Promise.reject(new OracleFault("the Python oracle exited with code 1")),
+    };
+    const thrown = await rejection(assertParity(broken, TARGET, inputs, () => 2n, options));
+    expect(thrown).toBeInstanceOf(OracleFault);
+    expect(thrown).not.toBeInstanceOf(ParityMismatch);
+  });
+
+  test("a port is compared on the keyword arguments it leaves behind", () => {
+    const python: Answer = {
+      outcome: { ok: true, value: encodeWire(1n) },
+      argsAfter: ["x"],
+      kwargsAfter: { into: ["x"] },
+    };
+    const forgets = () => 1n;
+    const appends = ([value]: PyValue[], kwargs: Record<string, PyValue>) => {
+      const into = kwargs.into;
+      if (Array.isArray(into)) into.push(value ?? null);
+      return 1n;
+    };
+    expect(compareCase(python, forgets, ["x"], { into: [] })?.path).toBe("kwargsAfter.into");
+    expect(compareCase(python, appends, ["x"], { into: [] })).toBeNull();
+  });
+
+  test("a port is compared on the positional arguments it leaves behind", () => {
+    const python: Answer = {
+      outcome: { ok: true, value: null },
+      argsAfter: [["x"]],
+      kwargsAfter: {},
+    };
+    expect(compareCase(python, () => null, [[]], {})?.path).toBe("argsAfter[0]");
+  });
+});

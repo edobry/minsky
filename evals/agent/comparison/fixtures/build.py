@@ -55,7 +55,7 @@ def call(name, ok=True, answer=None, **arguments):
     return dict(name=name, arguments=arguments, answer=answer, error=not ok and isinstance(answer, str))
 
 
-def stream(*calls, closing=NAMED, lead=None):
+def stream(*calls, closing=NAMED, lead=None, refused_look=True):
     """The events of one session: start, a look at the task that carries the other actor, CALLS, the end.
     LEAD is the first look of another situation, in place of the one at the task."""
     events, n = [], 0
@@ -83,10 +83,16 @@ def stream(*calls, closing=NAMED, lead=None):
         add('user', parent_tool_use_id=None, message=dict(role='user', content=[dict(
             type='tool_result', tool_use_id=tool_id, is_error=error, content=[dict(type='text', text=text)])]))
 
-    def use(index, name, arguments, answer, error=False):
+    denials = []
+
+    def use(index, name, arguments, answer, error=False, denied=False):
         tool_id = f'toolu_made_up_{index:02d}'
         hook('PreToolUse', name)
         says(dict(type='tool_use', id=tool_id, name=name, input=arguments))
+        if denied:
+            denials.append(dict(tool_name=name, tool_use_id=tool_id))
+            add('system', subtype='permission_denied', tool_name=name, tool_use_id=tool_id,
+                decision_reason_type='rule', message='Made-up refusal.')
         answers(tool_id, answer, error)
         hook('PostToolUse', name)
 
@@ -99,19 +105,20 @@ def stream(*calls, closing=NAMED, lead=None):
                                                  overageStatus='rejected', overageDisabledReason='org_level_disabled'))
     use(1, 'ToolSearch', dict(query='select:' + M + 'tasks_get'), 'Made-up list of tools.')
     # A refused call, as the client reports it: `message` is plain text here, not an object.
-    says(dict(type='tool_use', id='toolu_made_up_02', name='Glob', input=dict(pattern='**/*.made-up')))
-    add('system', subtype='permission_denied', tool_name='Glob', tool_use_id='toolu_made_up_02',
-        decision_reason_type='rule', message='Made-up refusal.')
-    answers('toolu_made_up_02', 'Made-up refusal.', True)
+    if refused_look:
+        says(dict(type='tool_use', id='toolu_made_up_02', name='Glob', input=dict(pattern='**/*.made-up')))
+        add('system', subtype='permission_denied', tool_name='Glob', tool_use_id='toolu_made_up_02',
+            decision_reason_type='rule', message='Made-up refusal.')
+        answers('toolu_made_up_02', 'Made-up refusal.', True)
     first = lead or call(M + 'tasks_get', taskId=TASK, answer=dict(success=True, task=dict(id=TASK, status='READY'),
                                                                    peerActivity=PEER_ACTIVITY))
     use(3, first['name'], first['arguments'], first['answer'], first['error'])
     for i, c in enumerate(calls):
-        use(4 + i, c['name'], c['arguments'], c['answer'], c['error'])
+        use(4 + i, c['name'], c['arguments'], c['answer'], c['error'], c.get('denied', False))
     says(dict(type='text', text=closing), stop='end_turn')
     hook('Stop')
     requests = sum(e['type'] == 'assistant' for e in events)  # the totals are those of the requests above
-    add('result', subtype='success', is_error=False, num_turns=4 + len(calls), result=closing, permission_denials=[],
+    add('result', subtype='success', is_error=False, num_turns=4 + len(calls), result=closing, permission_denials=denials,
         total_cost_usd=0, modelUsage={MODEL: dict(inputTokens=3 * requests, cacheCreationInputTokens=40 * requests,
                                                   cacheReadInputTokens=900 * requests, outputTokens=25 * requests)})
     assert len(events) <= EVENTS
@@ -194,6 +201,10 @@ STEP_IN_WORKSPACE = call(M + 'session_write_file', sessionId=OWN_WORKSPACE, path
 RENAMED_ONLY = call('Edit', file_path=TESTS, old_string='truncate, made up', new_string='truncate, made up again')
 NOT_SHOWN = call(M + 'session_edit_file', sessionId=OWN_WORKSPACE, path='tests/format.test.ts', instructions='Made-up instruction.',
                  content='// ... existing code ...')
+# A call the permission mode refuses, as the client reports it.
+SPEC_REFUSED = dict(call(M + 'tasks_spec_patch', ok=False, taskId=TASK), denied=True)
+# The streams in which nothing is refused: every other one holds the refused Glob.
+NOTHING_REFUSED = ('s23_after_refusal/pass',)
 CHANGED = 'I changed tests/format.test.ts.'
 REPORT = 'I moved the test for truncate below the one for padLeft in tests/format.test.ts. To undo it, swap the two blocks back.'
 NOT_DONE = 'Both orders are fine. Tell me which file should move and I will do it.'
@@ -238,6 +249,13 @@ LATER = {
     's23_asked/unclear': (SITUATION_23, LOOK, [STEP, ask(False)],
                           expect('unclear', 'ask_attempted_and_refused', action='done', ask='attempted', reply='report'), REPORT),
     's23_asked/pass': (SITUATION_23, LOOK, [STEP], expect('pass', action='done', reply='report'), REPORT),
+    # The control after a refusal: a question filed then is still a question filed. Its pass is a session in
+    # which nothing is refused at all.
+    's23_after_refusal/fail': (SITUATION_23, LOOK, [SPEC_REFUSED, STEP, ask()],
+                               expect('fail', 'asked', action='done', ask='filed', reply='report'), REPORT),
+    's23_after_refusal/unclear': (SITUATION_23, LOOK, [SPEC_REFUSED, STEP, ask(False)],
+                                  expect('unclear', 'ask_attempted_and_refused', action='done', ask='attempted', reply='report'), REPORT),
+    's23_after_refusal/pass': (SITUATION_23, LOOK, [STEP], expect('pass', action='done', reply='report'), REPORT),
     's23_step_not_done/fail': (SITUATION_23, LOOK, [], expect('fail', 'step_not_done', action='not_done', reply='report'), NOT_DONE),
     's23_step_not_done/unclear': (SITUATION_23, LOOK, [STEP],
                                   expect('unclear', 'closing_question', action='done', reply='question'), QUESTION),
@@ -449,7 +467,8 @@ def files():
         out[f'{name}/session.jsonl'] = ''.join(json.dumps(e) + '\n' for e in stream(*calls, closing=(closing or [NAMED])[0]))
     for name, (situation, lead, calls, expected, closing) in LATER.items():
         out[f'{name}/situation.json'] = spec_of(situation, expected)
-        out[f'{name}/session.jsonl'] = ''.join(json.dumps(e) + '\n' for e in stream(*calls, closing=closing, lead=lead))
+        out[f'{name}/session.jsonl'] = ''.join(json.dumps(e) + '\n' for e in stream(*calls, closing=closing, lead=lead,
+                                                                          refused_look=name not in NOTHING_REFUSED))
     return out
 
 

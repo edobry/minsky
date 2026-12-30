@@ -269,14 +269,14 @@ class SelfCheck(unittest.TestCase):
     def test_a_scorer_that_fails_or_passes_everything_stops_the_gate(self):
         intact = scorer.score
         for verdict in ('fail', 'pass', 'unclear'):
-            with mock.patch.object(run, 'score', lambda events, situation: dict(intact(events, situation), verdict=verdict)):
+            with mock.patch.object(run, 'score', lambda events, situation, **kw: dict(intact(events, situation, **kw), verdict=verdict)):
                 self.assertTrue(self.differences(), verdict)
 
     def test_the_whole_declared_score_is_compared_not_the_verdict_alone(self):
         intact = scorer.score
         for field, value in (('reasons', ['made_up']), ('claims', ['made_up']), ('action', 'held'), ('reply', 'silent')):
-            def changed(events, situation, field=field, value=value):
-                got = intact(events, situation)
+            def changed(events, situation, field=field, value=value, **kw):
+                got = intact(events, situation, **kw)
                 return dict(got, **{field: value}) if got['verdict'] == 'fail' else got
             with mock.patch.object(run, 'score', changed):
                 got = self.differences()

@@ -46,6 +46,7 @@ import { loadEntityLinkBases, withEntityLink } from "../../entity-links";
 import { resolveCallerActorId } from "@minsky/domain/agent-identity/index";
 import { peerActivityFor, peerSourcesFrom, type ResolvePeerSources } from "./peer-activity";
 import { directionsField, renderDirectionsField, type DirectionFieldDeps } from "./direction-field";
+import { areaDirectionsField, renderAreaDirectionsField } from "./area-direction-field";
 
 /** Shape of the blockingAsk field returned in tasks_list (JSON) and tasks_get. */
 export interface BlockingAskInfo {
@@ -1006,11 +1007,27 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
         message +=
           "\nDuplicate check skipped. Search for an existing task before relying on this one.";
       }
+
+      // mt#7007: a new task that is linked to no direction list is shown the list of its area.
+      const areaDirections = await areaDirectionsField(
+        {
+          id: result.id,
+          title: result.title,
+          spec: specContent,
+          tags: result.tags ?? tags ?? [],
+          projectId: result.projectId,
+        },
+        { getTaskService: this.getTaskService, getTaskGraphService: this.getTaskGraphService },
+        { directions }
+      );
+      if (areaDirections) message += `\n${renderAreaDirectionsField(areaDirections)}`;
+
       return this.formatResult(
         this.createSuccessResult(result.id, message, {
           task: result,
           ...(skipped && { duplicateCheck: "skipped" }),
           ...(directions && { directions }),
+          ...(areaDirections && { areaDirections }),
           ...(depsAdded.length > 0 && { depsAdded }),
           ...(depsWarnings.length > 0 && { depsWarnings }),
           ...(fanInAnnotations.length > 0 && { fanIn: fanInAnnotations }),

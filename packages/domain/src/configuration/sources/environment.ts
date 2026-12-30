@@ -683,6 +683,10 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // per-process on/off flag for a script, not configuration, so it must never become a
   // config path. Verified by environment.test.ts: set it, load config, no `worker` key.
   MINSKY_WORKER_INTERVALS: "tunable", // scripts/run-worker-interval.ts — opt-in for recording worker lifecycles
+
+  // The private Cockpit address that a Claude cloud machine asks to confirm its Tailnet route.
+  // Set in the Claude environment; no address belongs in the code.
+  MINSKY_CLOUD_COCKPIT_URL: "tunable", // scripts/cloud-workspace/claude-tailnet.ts
 };
 
 /**

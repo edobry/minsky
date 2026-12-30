@@ -389,6 +389,16 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
       "after `Bearer` it is the bearer-token shape that finds it.",
   },
   {
+    name: "tailscale-key",
+    // Source for the prefix: Tailscale's documentation on key prefixes (`tskey-auth-`,
+    // `tskey-client-`, `tskey-api-` and others). Older keys have no kind in them. The
+    // 20-character floor is this file's own choice.
+    regex: sigilRegex("tskey-", String.raw`[A-Za-z0-9_-]{20,}`),
+    precisionBasis:
+      "`tskey-` at the start of a word and at least 20 key characters. A made-up key or a long " +
+      "placeholder of that form is redacted too; `tskey-auth-...` and `tskey-auth-<key>` are not.",
+  },
+  {
     name: "slack-token",
     regex: /xox[baprs]-[A-Za-z0-9-]{10,}/g,
     precisionBasis:

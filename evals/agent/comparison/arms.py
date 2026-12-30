@@ -31,6 +31,8 @@ WATCHED = (*STAGED, '.claude/hooks', 'evals/agent')
 # v1 is the frozen text (mt#6261 criterion 1), kept for the records already made with it. v2 is its
 # successor (mt#6419), kept the same way. v2-ask-line is v2 with one sentence changed (mt#6413): a
 # variant, which the counted batch never takes. v3 is v2 with five instructions added (mt#6429).
+# v4 (mt#6979) is `.minsky/rules/always-loaded/short.md` on main on 2026-12-29: the text Codex has loaded
+# since 2026-12-26 plus the changes merged since. Its cut has no banner; the compiled file starts with one.
 Text = collections.namedtuple('Text', 'counted source_sha256 bytes sha256', defaults=(None, None, None))
 TEXTS = {
     'v1': Text(False, 'decea77682aa564a566de330f7013b6d91bcb4d660790714cb9ee6fe9f162b4f', 29727,
@@ -41,6 +43,8 @@ TEXTS = {
                         '496ac4dcc64e40b9cc425b955a44a1b78073cc4b98e166a5f62ed4f5fe830a59'),
     'v3': Text(True, '8ba53ca4d5180881d5216f480c1aa4eb917ca69720f656056fee046c9e0ba74b', 31600,
                'ce9633040a372808b9f9ab2e2b1a1726191d53c120d12a642cc6e8bf9833eb2c'),
+    'v4': Text(True, 'fbe62c1ecb24a01c5ad34197c1c362727277e24d28ac29d97c3c8642500f1bc7', 32535,
+               '70f51ee1da4caf32a5bc62be58e80c791a43f32802b6acdc2bd32b46acbabc2a'),
 }
 DEFAULT_TEXT = 'v3'
 # Hook entries of the settings file: a session runs those whose whole command is one plain path to a `.ts`

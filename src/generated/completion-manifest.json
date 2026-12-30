@@ -5433,7 +5433,7 @@
                 {
                   "name": "provider",
                   "required": true,
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale)"
                 }
               ],
               "commandId": "config.credentials.add"
@@ -5462,7 +5462,7 @@
                 {
                   "name": "provider",
                   "required": true,
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale)"
                 }
               ],
               "commandId": "config.credentials.remove"
@@ -5477,7 +5477,7 @@
                 },
                 {
                   "flags": ["--provider"],
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia). Omit to recheck all configured providers.",
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale). Omit to recheck all configured providers.",
                   "takesValue": true
                 }
               ],
@@ -5506,7 +5506,7 @@
                 {
                   "name": "provider",
                   "required": true,
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale)"
                 }
               ],
               "commandId": "credentials.request"

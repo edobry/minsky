@@ -169,8 +169,8 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
     },
   },
   // mt#4096. Never denies; `attentionCost` MEASURED via `renderProbe` (mt#4002):
-  // 508 chars for a long `session pr create` invocation, bounded on the axis
-  // that grows (the echoed command string) with headroom.
+  // on a long `session pr create` invocation; the declared ceiling leaves headroom
+  // on the axis that grows (the echoed command string).
   // Detail: `docs/architecture/hooks/truncated-outcome-read-detector.md`.
   {
     name: "truncated-outcome-read",
