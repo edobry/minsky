@@ -130,9 +130,9 @@ function bracket(
   return { outcome, complete: w.complete, promotion: p.before.promotion !== p.after.promotion };
 }
 
-function incompatible(q: ReferenceQuery, w: EvidenceWindow) {
+function workProblem(q: ReferenceQuery, w: EvidenceWindow) {
   if (!same(q, w)) return "different-route";
-  if (!w.id || !w.complete || !w.jobs.length || !w.readings.length) return INCOMPLETE;
+  if (!w.id || !w.complete || !w.jobs.length) return INCOMPLETE;
   if (!positive(w.knownAt) || w.knownAt > q.asOf || w.knownAt < w.endedAt)
     return "unknown-at-cutoff";
   if (
@@ -159,12 +159,20 @@ function incompatible(q: ReferenceQuery, w: EvidenceWindow) {
     // points, even when they would have produced a different work class.
     if (j.accepted && !q.mix.parts.some((p) => group(p) === group(j))) return "different-class";
   }
+  return null;
+}
+
+function meterProblem(q: ReferenceQuery, w: EvidenceWindow) {
+  if (!w.readings.length) return INCOMPLETE;
   if (!unique(w.readings.map(key)) || w.readings.length !== q.limits.length)
     return "limit-mismatch";
   for (const p of w.readings) {
     const limit = q.limits.find((l) => key(l) === key(p));
     if (!limit) return "limit-mismatch";
-    if (limit.resetAt !== null && limit.resetAt !== p.after.resetAt) return "window-reset";
+    // A missing current counter value can still leave a dated price. A
+    // missing period identity cannot authorize combining historical resets.
+    if (limit.resetAt === null) return "unknown-period";
+    if (limit.resetAt !== p.after.resetAt) return "window-reset";
     if (
       ![p.before, p.after].every((r) => r.planEpoch === q.planEpoch && r.promotion === q.promotion)
     )
@@ -290,7 +298,7 @@ function median(points: number[]) {
 
 type Forecast = { actual: number; predicted: Band | null };
 
-function score(rows: readonly Forecast[]) {
+function score(rows: readonly Forecast[], eligible: number) {
   let scored = 0;
   let covered = 0;
   let error = 0;
@@ -305,10 +313,11 @@ function score(rows: readonly Forecast[]) {
       covered++;
   }
   return {
-    eligible: rows.length,
+    eligible,
+    unmeasured: eligible - rows.length,
     scored,
     tested: scored,
-    abstained: rows.length - scored,
+    abstained: eligible - scored,
     covered,
     meanError: scored ? error / scored : null,
   };
@@ -341,7 +350,8 @@ function estimate(
   limit: Limit,
   samples: Sample[],
   blocked: boolean,
-  scoreLater: boolean
+  scoreLater: boolean,
+  cohortSize: number
 ) {
   const applicable = samples.filter((s) => key(s.outcome) === key(limit));
   const training = applicable.filter((s) => !s.later);
@@ -394,8 +404,8 @@ function estimate(
     reason: blocked ? "unpriced-work" : price ? null : "incomplete-mix",
     perPoint: price && invert(price),
     pooled,
-    validation: later.length
-      ? { ...score(forecasts), pooledError: score(baseline).meanError }
+    validation: cohortSize
+      ? { ...score(forecasts, cohortSize), pooledError: score(baseline, cohortSize).meanError }
       : null,
   };
 }
@@ -440,6 +450,24 @@ function matchesMix(q: ReferenceQuery, row: Observation) {
   );
 }
 
+// Fix the denominator using accepted work before looking at the meter.
+// A rejected bracket can never improve error or coverage by disappearing.
+// Count a census once, even when a conflicting version disputes its charge.
+function laterReceipt(q: ReferenceQuery, row: Observation, trainingIds: ReadonlySet<string>) {
+  const w = row.window;
+  if (!row.later || !row.accepted || w.jobs.some((j) => j.offeredAt <= q.cutoff)) return null;
+  if (w.method === ISOLATED ? w.jobs.length !== 1 : w.method !== AGGREGATE || !matchesMix(q, row))
+    return null;
+  const ids = claims(w);
+  if (!unique(ids) || ids.some((id) => trainingIds.has(id))) return null;
+  return JSON.stringify(
+    w.jobs
+      .filter((j) => j.accepted)
+      .map((j) => j.workUnit)
+      .sort()
+  );
+}
+
 function meterCost(row: Observation, l: Limit) {
   const p = row.window.readings.find((r) => key(r) === key(l));
   if (!p) throw new Error("Missing measured allowance");
@@ -454,7 +482,8 @@ function accountLimit(
   l: Limit,
   rows: Observation[],
   blocked: boolean,
-  isolated: ReturnType<typeof estimate>
+  isolated: ReturnType<typeof estimate>,
+  cohortSize: number
 ) {
   const training = rows.filter((r) => !r.later).map((r) => meterCost(r, l));
   const support = training.length;
@@ -462,7 +491,11 @@ function accountLimit(
   // Each later whole-account charge, divided by its accepted count, supplies
   // one outcome for all three forecasts. Never split that charge among jobs.
   const later = rows.filter((r) => r.later).map((r) => meterCost(r, l).value);
-  const compare = (predicted: Band | null) => score(later.map((actual) => ({ actual, predicted })));
+  const compare = (predicted: Band | null) =>
+    score(
+      later.map((actual) => ({ actual, predicted })),
+      cohortSize
+    );
   const pooled = compare(isolated.pooled);
   return {
     limitId: l.limitId,
@@ -473,7 +506,7 @@ function accountLimit(
     perPoint: price && invert(price),
     measuredPoints: training.reduce((n, x) => n + x.points, 0),
     reason: blocked ? "unpriced-work" : price ? null : "sparse-support",
-    validation: later.length
+    validation: cohortSize
       ? {
           ...compare(price),
           pooledError: price ? pooled.meanError : null,
@@ -563,7 +596,7 @@ function collect(
   accounts: Observation[]
 ) {
   const { window: w, accepted, later } = row;
-  const reason = incompatible(q, w) ?? overlapOrConflict(w, observed) ?? measured(w);
+  const reason = meterProblem(q, w) ?? overlapOrConflict(w, observed) ?? measured(w);
   if (reason) return reason;
   if (
     later &&
@@ -651,6 +684,8 @@ export function compareReferenceWork(
   const aggregate = reportRows();
   const uniqueWindows = uniqueEvidence(windows);
   const training = uniqueWindows.filter((w) => w.knownAt <= q.cutoff);
+  const trainingIds = new Set(training.flatMap(claims));
+  const heldOut = { isolated: new Set<string>(), aggregate: new Set<string>() };
   const seen = uniqueWindows.filter((w) => w.knownAt <= q.asOf);
   const balanceIssues = q.limits.map((l) => balanceProblem(q, l, seen));
   const balancesKnown = balanceIssues.every((reason) => reason === null);
@@ -662,7 +697,10 @@ export function compareReferenceWork(
     const later = w.knownAt > q.cutoff;
     const target = w.method === AGGREGATE ? aggregate : isolated;
     const row = { window: w, later, accepted: w.jobs.filter((j) => j.accepted).length };
-    const reason = collect(q, row, later ? seen : training, samples, accounts);
+    const issue = workProblem(q, w);
+    const receipt = issue ? null : laterReceipt(q, row, trainingIds);
+    if (receipt !== null) heldOut[w.method].add(receipt);
+    const reason = issue ?? collect(q, row, later ? seen : training, samples, accounts);
     if (reason) target.excluded.push(reason);
     if (!same(q, w) || w.knownAt > q.asOf || !positive(w.knownAt)) continue;
     target.measurements.push(measurement(row, reason));
@@ -693,8 +731,18 @@ export function compareReferenceWork(
   const accepted = trainOk ? trained : 0;
   const eligible = trainOk ? samples : samples.filter((s) => s.later);
   const pairs = q.limits.map((l) => {
-    const individual = estimate(q, l, eligible, isolated.blocked, scoreLater);
-    return { individual, account: accountLimit(l, accounts, aggregate.blocked, individual) };
+    const individual = estimate(
+      q,
+      l,
+      eligible,
+      isolated.blocked,
+      scoreLater,
+      heldOut.isolated.size
+    );
+    return {
+      individual,
+      account: accountLimit(l, accounts, aggregate.blocked, individual, heldOut.aggregate.size),
+    };
   });
   const limits = pairs.map((p) => p.individual);
   const census = pairs.map((p) => p.account);

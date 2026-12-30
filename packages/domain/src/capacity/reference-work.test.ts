@@ -571,3 +571,107 @@ test("score both estimates and a pooled history on the same later census and exp
   expect(only?.pooled).toMatchObject({ eligible: 1, scored: 0, abstained: 1, meanError: null });
   expect(only?.pooledError).toBeNull();
 });
+
+test("no quoted price can pool training measurements from unidentified reset periods", () => {
+  const limits = query.limits.map((l) => ({ ...l, resetAt: null }));
+  const oneClass = {
+    ...query,
+    limits,
+    mix: { ...query.mix, parts: query.mix.parts.filter((p) => p.size === "s") },
+  };
+  const periods = (windows: EvidenceWindow[]) =>
+    windows.map((w, i) => {
+      const renewal = resetAt + i * 7 * 24 * hour;
+      return {
+        ...w,
+        readings: w.readings.map((p) => ({
+          ...p,
+          before: { ...p.before, resetAt: renewal },
+          after: { ...p.after, resetAt: renewal },
+        })),
+      };
+    });
+  const jobs = periods([1, 3, 5].map((i) => sample(i, 0.3, "s")));
+  const accounts = periods([1, 3, 5].map((i) => census(i)));
+  const individual = compareReferenceWork(oneClass, jobs);
+  const account = compareReferenceWork({ ...query, limits }, accounts);
+  expect([individual.isolated.limits[0]?.perPoint, account.aggregate.limits[0]?.perPoint]).toEqual([
+    null,
+    null,
+  ]);
+  for (const result of [individual, account]) {
+    expect(result.native).toEqual(limits);
+    expect(result.balanceIssues).toEqual(["missing"]);
+  }
+  expect(individual.isolated.accepted).toBe(0);
+  expect(account.aggregate.limits[0]?.support).toBe(0);
+  expect(account.aggregate.measurements.map((m) => m.charges[0]?.afterReset)).toEqual([
+    resetAt,
+    resetAt + 7 * 24 * hour,
+    resetAt + 14 * 24 * hour,
+  ]);
+});
+
+test("count disjoint later work before its meter is screened, once per unit or census", () => {
+  const reversed = (w: EvidenceWindow) => ({
+    ...w,
+    readings: w.readings.map((p) => ({
+      ...p,
+      before: { ...p.before, value: 1 },
+      after: { ...p.after, value: 1.4 },
+    })),
+  });
+  const jobs = history();
+  const training = [9, 11, 13].map((i) => census(i, query, 1.6));
+  const badJob = reversed(sample(65, 0.4, "s"));
+  const badCensus = reversed(census(73));
+  const report = compareReferenceWork(query, [
+    ...jobs,
+    ...training,
+    badJob,
+    badJob,
+    census(70, query, 1.3),
+    badCensus,
+    badCensus,
+  ]);
+  const single = report.isolated.limits[0]?.validation;
+  expect(single).toMatchObject({
+    eligible: 3,
+    scored: 2,
+    tested: 2,
+    abstained: 1,
+    unmeasured: 1,
+    covered: 2,
+  });
+  expect(single?.meanError).toBeCloseTo(0.05);
+  const whole = report.aggregate.limits[0]?.validation;
+  for (const score of [whole, whole?.isolated, whole?.pooled]) {
+    expect(score).toMatchObject({ eligible: 2, scored: 1, tested: 1, abstained: 1, unmeasured: 1 });
+  }
+  expect(whole?.meanError).toBeCloseTo(0.15);
+  expect(whole?.isolated.meanError).toBeCloseTo(0.05);
+  // No meter is still one accepted result. Reuse of training work and results
+  // offered before the cutoff do not create new held-out observations.
+  const repeated = sample(76, 0.3, "s");
+  const unseen = compareReferenceWork(query, [
+    ...jobs.filter((w) => w.knownAt <= query.cutoff),
+    ...training,
+    { ...sample(66, 0.3, "s"), readings: [] },
+    { ...census(72), readings: [] },
+    { ...sample(8, 0.3, "s"), knownAt: query.cutoff + 1 },
+    { ...repeated, jobs: repeated.jobs.map((j) => ({ ...j, workUnit: "unit-1" })) },
+    { ...sample(78, 0.3, "s"), knownAt: query.asOf + 1 },
+  ]);
+  for (const score of [
+    unseen.isolated.limits[0]?.validation,
+    unseen.aggregate.limits[0]?.validation,
+  ]) {
+    expect(score).toMatchObject({
+      eligible: 1,
+      scored: 0,
+      abstained: 1,
+      unmeasured: 1,
+      meanError: null,
+    });
+  }
+});
