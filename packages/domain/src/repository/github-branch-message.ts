@@ -1,6 +1,7 @@
 /**
- * Short messages that a machine leaves on a throwaway GitHub branch: read the
- * message of the branch's head commit, find such branches, delete them.
+ * Short messages left on a throwaway GitHub branch: create such a branch, read
+ * the message of its head commit, find such branches, ask who created one,
+ * delete them.
  */
 
 import { MinskyError } from "../errors/index";
@@ -16,6 +17,15 @@ import { createOctokit, type GitHubContext } from "./github-pr-operations";
 export type BranchDeletion = "service" | "user" | "already-gone";
 
 const HEADS = "refs/heads/";
+
+/**
+ * The longest each call below that takes `callLimit` may take. Shorter than the
+ * client's own limit, because an enrolment answer must reach a machine that
+ * waits two minutes and takes several of these calls.
+ */
+export const ENROLL_GITHUB_CALL_LIMIT_MS = 10_000;
+
+const callLimit = () => ({ signal: AbortSignal.timeout(ENROLL_GITHUB_CALL_LIMIT_MS) });
 
 function contextOf(gh: GitHubContext, operation: string): ErrorContext {
   return { operation, owner: gh.owner, repo: gh.repo };
@@ -89,25 +99,147 @@ function lacksPermission(error: unknown): boolean {
 }
 
 /**
- * Delete a branch with the service token, and with the user token only if GitHub
- * refuses the first for lack of permission.
+ * Write with the service token, and with the user token only if GitHub refuses
+ * the first for lack of permission. `by` says which one wrote.
  */
-export async function deleteBranch(
+async function writeWithFallback<T>(
   gh: GitHubContext,
-  branch: string,
-  connect: typeof createOctokit = createOctokit
-): Promise<BranchDeletion> {
+  write: (token: string) => Promise<T>
+): Promise<{ value: T; by: "service" | "user" }> {
   const token = await gh.getToken();
   const userToken = await gh.getUserToken?.();
   // Without a service account `getToken` gives the user's token.
   const isUserToken = token === userToken;
   try {
-    const outcome = await deleteWith(gh, token, branch, connect);
-    if (outcome === "already-gone") return outcome;
-    return isUserToken ? "user" : "service";
+    return { value: await write(token), by: isUserToken ? "user" : "service" };
   } catch (error) {
     if (!userToken || isUserToken || !lacksPermission(error)) throw error;
   }
-  const outcome = await deleteWith(gh, userToken, branch, connect);
-  return outcome === "deleted" ? "user" : outcome;
+  return { value: await write(userToken), by: "user" };
+}
+
+/** Delete a branch, with the service token if GitHub lets it. */
+export async function deleteBranch(
+  gh: GitHubContext,
+  branch: string,
+  connect: typeof createOctokit = createOctokit
+): Promise<BranchDeletion> {
+  const { value, by } = await writeWithFallback(gh, (token) =>
+    deleteWith(gh, token, branch, connect)
+  );
+  return value === "already-gone" ? value : by;
+}
+
+/** The message and tree of the branch's head commit, or null when there is no such branch. */
+export async function readBranchHead(
+  gh: GitHubContext,
+  branch: string,
+  connect: typeof createOctokit = createOctokit
+): Promise<{ message: string; treeSha: string } | null> {
+  try {
+    const octokit = connect(await gh.getToken());
+    const { data } = await octokit.rest.repos.getBranch({
+      owner: gh.owner,
+      repo: gh.repo,
+      branch,
+      request: callLimit(),
+    });
+    return { message: data.commit.commit.message, treeSha: data.commit.commit.tree.sha };
+  } catch (error) {
+    if (classifyOctokitError(error).status === 404) return null;
+    return handleOctokitError(error, contextOf(gh, "read a branch"));
+  }
+}
+
+export type BranchListing =
+  /** Nothing changed since the listing that gave the ETag. */
+  { unchanged: true } | { unchanged: false; branches: string[]; etag?: string };
+
+/** `listBranches` that costs nothing of GitHub's hourly allowance while nothing changes. */
+export async function listBranchesSince(
+  gh: GitHubContext,
+  prefix: string,
+  etag: string | undefined,
+  connect: typeof createOctokit = createOctokit
+): Promise<BranchListing> {
+  if (prefix.trim() === "") throw new MinskyError("listBranchesSince: a prefix is required");
+  try {
+    const octokit = connect(await gh.getToken());
+    const { data, headers } = await octokit.rest.git.listMatchingRefs({
+      owner: gh.owner,
+      repo: gh.repo,
+      ref: `heads/${prefix}`,
+      request: callLimit(),
+      ...(etag === undefined ? {} : { headers: { "if-none-match": etag } }),
+    });
+    const branches = data
+      .map(({ ref }) => ref)
+      .filter((ref) => ref.startsWith(HEADS + prefix))
+      .map((ref) => ref.slice(HEADS.length));
+    return { unchanged: false, branches, etag: headers.etag };
+  } catch (error) {
+    if (classifyOctokitError(error).status === 304) return { unchanged: true };
+    return handleOctokitError(error, contextOf(gh, "list branches"));
+  }
+}
+
+/**
+ * The login that GitHub records as the creator of the branch, or null while it
+ * lists no creation yet, which can take some seconds.
+ */
+export async function readBranchCreator(
+  gh: GitHubContext,
+  branch: string,
+  connect: typeof createOctokit = createOctokit
+): Promise<string | null> {
+  try {
+    const octokit = connect(await gh.getToken());
+    const { data } = await octokit.rest.repos.listActivities({
+      owner: gh.owner,
+      repo: gh.repo,
+      ref: branch,
+      activity_type: "branch_creation",
+      request: callLimit(),
+    });
+    // Newest first, so a name that was used before gives the present branch's creator.
+    return data[0]?.actor?.login ?? null;
+  } catch (error) {
+    return handleOctokitError(error, contextOf(gh, "read who created a branch"));
+  }
+}
+
+/**
+ * Create `branch` at a commit of its own: no parent, the tree `treeSha`, the
+ * given message. "exists" when somebody else created the branch first.
+ */
+export async function createBranchWithMessage(
+  gh: GitHubContext,
+  { branch, treeSha, message }: { branch: string; treeSha: string; message: string },
+  connect: typeof createOctokit = createOctokit
+): Promise<"created" | "exists"> {
+  const create = async (token: string): Promise<"created" | "exists"> => {
+    const octokit = connect(token);
+    const at = { owner: gh.owner, repo: gh.repo };
+    try {
+      const { data } = await octokit.rest.git.createCommit({
+        ...at,
+        message,
+        tree: treeSha,
+        parents: [],
+        request: callLimit(),
+      });
+      await octokit.rest.git.createRef({
+        ...at,
+        ref: HEADS + branch,
+        sha: data.sha,
+        request: callLimit(),
+      });
+      return "created";
+    } catch (error) {
+      const { status, ghErrorsText } = classifyOctokitError(error);
+      if (status === 422 && ghErrorsText.includes("reference already exists")) return "exists";
+      return handleOctokitError(error, contextOf(gh, "create a branch"));
+    }
+  };
+  return (await writeWithFallback(gh, create)).value;
 }

@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { deleteBranch, listBranches, readBranchMessage } from "./github-branch-message";
+import {
+  createBranchWithMessage,
+  deleteBranch,
+  listBranches,
+  listBranchesSince,
+  readBranchCreator,
+  readBranchHead,
+  readBranchMessage,
+} from "./github-branch-message";
 import type { GitHubContext } from "./github-pr-operations";
 
 const BRANCH = "claude/tailnet-ab12cd34-request-1";
@@ -134,5 +142,138 @@ describe("deleteBranch", () => {
     const { connect, deletions } = github({}, { [SERVICE]: refused });
     await expect(deleteBranch(CONTEXT, BRANCH, connect)).rejects.toThrow("GitHub");
     expect(deletions.map(({ token }) => token)).toEqual([SERVICE]);
+  });
+});
+
+const EXISTS = refusal(422, "Reference already exists");
+
+/** The calls that make a branch. `refusals` says what each token hears at the step. */
+function writer(refusals: { commit?: Record<string, Error>; ref?: Record<string, Error> } = {}) {
+  const calls: { token: string; call: string; args: Record<string, unknown> }[] = [];
+  const connect = ((token: string) => ({
+    rest: {
+      git: {
+        createCommit: async (args: Record<string, unknown>) => {
+          calls.push({ token, call: "commit", args });
+          const refused = refusals.commit?.[token];
+          if (refused) throw refused;
+          return { data: { sha: `commit-by-${token}` } };
+        },
+        createRef: async (args: Record<string, unknown>) => {
+          calls.push({ token, call: "ref", args });
+          const refused = refusals.ref?.[token];
+          if (refused) throw refused;
+        },
+      },
+    },
+  })) as unknown as Parameters<typeof createBranchWithMessage>[2];
+  return { connect, calls };
+}
+
+const NEW_BRANCH = { branch: "claude/enroll-new", treeSha: "tree-sha", message: "one line" };
+
+describe("createBranchWithMessage", () => {
+  test("makes a commit without parents on the given tree, then the branch", async () => {
+    const { connect, calls } = writer();
+    expect(await createBranchWithMessage(CONTEXT, NEW_BRANCH, connect)).toBe("created");
+    expect(calls.map(({ token, call }) => [token, call])).toEqual([
+      [SERVICE, "commit"],
+      [SERVICE, "ref"],
+    ]);
+    expect(calls[0]?.args).toMatchObject({ message: "one line", tree: "tree-sha", parents: [] });
+    expect(calls[1]?.args).toMatchObject({
+      ref: "refs/heads/claude/enroll-new",
+      sha: `commit-by-${SERVICE}`,
+    });
+  });
+
+  test("a branch that is there already is told, not thrown", async () => {
+    const { connect } = writer({ ref: { [SERVICE]: EXISTS } });
+    expect(await createBranchWithMessage(CONTEXT, NEW_BRANCH, connect)).toBe("exists");
+  });
+
+  test("uses the user token when the service token lacks the permission", async () => {
+    const { connect, calls } = writer({ commit: { [SERVICE]: FORBIDDEN } });
+    expect(await createBranchWithMessage(CONTEXT, NEW_BRANCH, connect)).toBe("created");
+    expect(calls.map(({ token }) => token)).toEqual([SERVICE, USER, USER]);
+  });
+
+  test("a server error is an error, and the user token is not tried", async () => {
+    const { connect, calls } = writer({ commit: { [SERVICE]: refusal(502, "Bad gateway") } });
+    await expect(createBranchWithMessage(CONTEXT, NEW_BRANCH, connect)).rejects.toThrow("502");
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("reads for enrolment", () => {
+  test("readBranchHead gives the head commit's message and tree, or null", async () => {
+    const connect = (() => ({
+      rest: {
+        repos: {
+          getBranch: async ({ branch }: { branch: string }) => {
+            if (branch !== BRANCH) throw refusal(404, "Branch not found");
+            return { data: { commit: { commit: { message: "m", tree: { sha: "t" } } } } };
+          },
+        },
+      },
+    })) as unknown as Parameters<typeof readBranchHead>[2];
+    expect(await readBranchHead(CONTEXT, BRANCH, connect)).toEqual({ message: "m", treeSha: "t" });
+    expect(await readBranchHead(CONTEXT, "claude/other", connect)).toBeNull();
+  });
+
+  test("listBranchesSince sends the ETag and takes 304 as nothing changed", async () => {
+    const asked: unknown[] = [];
+    const connect = (() => ({
+      rest: {
+        git: {
+          listMatchingRefs: async ({ headers }: { headers?: Record<string, string> }) => {
+            asked.push(headers);
+            if (headers?.["if-none-match"] === "tag-1") throw refusal(304, "Not modified");
+            return { data: [{ ref: `refs/heads/${BRANCH}` }], headers: { etag: "tag-1" } };
+          },
+        },
+      },
+    })) as unknown as Parameters<typeof listBranchesSince>[3];
+    expect(await listBranchesSince(CONTEXT, "claude/", undefined, connect)).toEqual({
+      unchanged: false,
+      branches: [BRANCH],
+      etag: "tag-1",
+    });
+    expect(await listBranchesSince(CONTEXT, "claude/", "tag-1", connect)).toEqual({
+      unchanged: true,
+    });
+    expect(asked).toEqual([undefined, { "if-none-match": "tag-1" }]);
+  });
+
+  test("a listing that fails is an error, never an empty list", async () => {
+    const connect = (() => ({
+      rest: {
+        git: {
+          listMatchingRefs: async () => {
+            throw refusal(502, "Bad gateway");
+          },
+        },
+      },
+    })) as unknown as Parameters<typeof listBranchesSince>[3];
+    await expect(listBranchesSince(CONTEXT, "claude/", undefined, connect)).rejects.toThrow("502");
+  });
+
+  test("readBranchCreator asks for the branch's creation and gives the login or null", async () => {
+    const asked: Record<string, unknown>[] = [];
+    let entries: unknown[] = [];
+    const connect = (() => ({
+      rest: {
+        repos: {
+          listActivities: async (args: Record<string, unknown>) => {
+            asked.push(args);
+            return { data: entries };
+          },
+        },
+      },
+    })) as unknown as Parameters<typeof readBranchCreator>[2];
+    expect(await readBranchCreator(CONTEXT, BRANCH, connect)).toBeNull();
+    entries = [{ actor: { login: "somebody" } }, { actor: { login: "earlier" } }];
+    expect(await readBranchCreator(CONTEXT, BRANCH, connect)).toBe("somebody");
+    expect(asked[0]).toMatchObject({ ref: BRANCH, activity_type: "branch_creation" });
   });
 });

@@ -309,6 +309,11 @@ export const ENROLL_PUSH_WINDOW_MS = 120_000;
 /** How long the machine then waits for the answer, and how often it looks. */
 export const ANSWER_WAIT_MS = 120_000;
 export const ANSWER_POLL_MS = 5_000;
+/** The longest one push of the machine may take. */
+export const ENROLL_PUSH_LIMIT_MS = 60_000;
+/** The longest a machine can still be waiting after it wrote its request. */
+export const ENROLL_REQUEST_MAX_AGE_MS =
+  ENROLL_PUSH_WINDOW_MS + ENROLL_PUSH_LIMIT_MS + ANSWER_WAIT_MS;
 
 export const ENROLL_BRANCH_PREFIX = "claude/enroll-";
 

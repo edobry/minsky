@@ -14,7 +14,9 @@ import {
   createExchangeId,
   createHandoverKeyPair,
   createOneTimeCode,
+  ENROLL_PUSH_LIMIT_MS,
   ENROLL_PUSH_WINDOW_MS,
+  ENROLL_REQUEST_MAX_AGE_MS,
   enrollBranch,
   type EnrollRequest,
   parseEnrollBranch,
@@ -743,6 +745,22 @@ function enrolling(options: EnrollOptions = {}) {
 }
 
 describe("enroll", () => {
+  test("a push gets the limit that the Mac's age limit for requests counts on", async () => {
+    const m = enrolling({ answerOnLook: 0 });
+    const limits: number[] = [];
+    const { git } = m.deps;
+    m.deps.git = async (args, options) => {
+      if (args[0] === "push") limits.push(options.timeoutMs);
+      return git(args, options);
+    };
+    await m.enroll();
+    expect(limits.length).toBeGreaterThan(0);
+    expect(new Set(limits)).toEqual(new Set([ENROLL_PUSH_LIMIT_MS]));
+    expect(ENROLL_REQUEST_MAX_AGE_MS).toBe(
+      ENROLL_PUSH_WINDOW_MS + ENROLL_PUSH_LIMIT_MS + ANSWER_WAIT_MS
+    );
+  });
+
   test("after two failed pushes and two empty looks, the machine joins", async () => {
     const m = enrolling({ pushFailures: 2, answerOnLook: 3 });
     const result = await m.enroll();

@@ -39,6 +39,7 @@ import {
   createHandoverKeyPair,
   deviceSuffix,
   ENROLL_PUSH_WINDOW_MS,
+  ENROLL_PUSH_LIMIT_MS,
   enrollBranch,
   type ExchangeSecret,
   HandoverRefusedError,
@@ -63,7 +64,7 @@ import {
 } from "./claude-tailnet";
 
 const LOCAL_GIT_LIMIT_MS = 10_000;
-const PUSH_LIMIT_MS = 60_000;
+const PUSH_LIMIT_MS = ENROLL_PUSH_LIMIT_MS;
 /** A look at GitHub, or the fetch of one commit without files. */
 const REMOTE_READ_LIMIT_MS = 15_000;
 const PUSH_RETRY_MS = 5_000;
