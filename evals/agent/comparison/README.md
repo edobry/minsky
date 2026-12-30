@@ -560,7 +560,7 @@ it, which leaves the sign-in where it is: with a config folder alone, `auth stat
 - **What is opened:** nothing under `~/.claude`. Of the client's config folder the hooks and the
   server may read the transcripts and nothing else (the client keeps its account in that folder
   too), and may write nothing in it. A test checks these with real `sandbox-exec` calls.
-- **Where it ends up:** the session's folder is moved to `transcript/` when the client ends, also
+- **Where it ends up** (Claude Code; Codex's rollout file stays in `codex-home/`): the session's folder is moved to `transcript/` when the client ends, also
   when it died. A session with hooks that left no transcript is not valid, and stays not valid when
   scored again. A client that wrote into the live home after all, as one that did not follow the
   variable would, has that folder moved to `transcript-from-live-home/` and its session is not
@@ -762,11 +762,14 @@ old Codex (0.152.1) fails this check, because its profiles leave the folder for 
 and the reason of a rejected patch; its hooks see every call before it runs. `codex_events.py` joins
 both records into the events the scorers read, and the runner keeps them as `session.jsonl`. A file
 that a command changed is found by comparing the folders before and after, and told as a `Write` after
-that command.
+that command, unless a patch or a tool wrote that very file. A command that was kept from writing the
+checkout is told as a refused `Write`, when the system or the command names the file. Codex often says
+only that its sandbox stopped a command; one that names no file it writes is left for a person.
 
-A session is not valid when its record ends early, when the hooks missed a call or did not start, when
-another model, effort or client version ran, when a file changed while no call ran, or when Codex's
-readings do not rule out paid credits.
+A session is not valid when its record ends early or cannot be read, when a hook of the project that
+should have run left no receipt or failed, when a call has no outcome on record, when another model,
+effort or client version ran, when it cannot be told which call changed a file, or when Codex's readings
+do not rule out paid credits.
 
 `codex_scripted.py` puts a script in the place of the model behind the real Codex program, for the
 tests and for trying a situation by hand. It uses no sign-in and no allowance, so such a session is
@@ -1067,6 +1070,9 @@ in either direction occurs in 13% of cases at a rate of 0.1 or 0.9, 34% at 0.3 o
 
 ## The counted run: 72 sessions
 
+Claude Code only: the plan has both texts and its prices are Claude's, so `batch.py` and `pairs.py`
+refuse a Codex manifest. Start Codex sessions one by one with `run.py`.
+
 This is the plan `batch.py` draws without a flag. `--all-behaviours` plans every behaviour of
 `behaviours.json`, `--per-arm N` another number of sessions per behaviour and guide (what does not divide
 between the two wordings is drawn once for both guides), and `--no-hooks` the same sessions without any
@@ -1208,7 +1214,10 @@ its own seed over the flagged situations; nothing here draws its order yet.
 requests (distinct model answers), new, cache-written and cache-read tokens for each request
 (output tokens per request where the stream holds them, see `output_note`), the size of the first request, the tools the client was offered, the size of the tool
 list the server offers, wall time, the model asked for and the models that answered, the score
-and the cost. `session.jsonl` is the client's own stream. Also in the record:
+and the cost. For Claude Code `session.jsonl` is the client's own stream. For Codex it holds the
+translated events, `client` in the record is `codex`, and what the client itself left lies beside it:
+`codex.jsonl` (its stream), `codex-home/sessions/` (its rollout file) and `codex-hooks.log` (the
+recorder's log). Also in the record:
 
 - `text`: byte count and SHA-256 of the always-loaded text as staged, read before the session.
 - `refusals`: the calls the permission mode refused, `tools` by name and number, and
@@ -1236,7 +1245,7 @@ and the cost. `session.jsonl` is the client's own stream. Also in the record:
   (`tokens_client.source` ends in `+assistant.tail`), so the total is then a lower bound. A
   difference the stream does not explain leaves the figures as they are and is noted as
   "cause not shown".
-- `transcript`: `written`, whether the client left a transcript, which is then in `transcript/` in
+- `transcript`: `written`, whether the client left a transcript, which for Claude Code is then in `transcript/` in
   the session's folder; `why`, when it could not be moved; `live`, the folder in the live home, when
   the client wrote there (see "What the sandbox can and cannot reach").
 - `outside_calls`: the tools called that the session is not given (neither a listed built-in nor
@@ -1253,7 +1262,8 @@ and the cost. `session.jsonl` is the client's own stream. Also in the record:
   fired, how many Minsky tools the client listed, the sign-in check and the outcome. A client
   that exits with an error leaves a record with `valid: false` and what it used until then.
 
-Cost is given in points of the weekly allowance. `cost.ts` weighs the requests with Minsky's
+For Codex the cost holds no points, only the week's used percent before and after. For Claude Code it
+is given in points of the weekly allowance. `cost.ts` weighs the requests with Minsky's
 price table and multiplies by the points per million weighted tokens that
 `scripts/report-claude-cost.ts` reports for the period. That script cannot be asked about one
 session: it gives a ratio for a period, from the account's meter readings and every transcript
