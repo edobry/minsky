@@ -95,7 +95,7 @@ const OWNED_ACT = new RegExp(
 /** The next act of the same clause: "…, copy it", "… and then restart the service". */
 const NEXT_ACT = new RegExp(
   "(?:,\\s*(?:(?:and|then|&)\\s+)*|\\s+\\(?(?:(?:and|then|&)\\s+)+)" +
-    `(?:(?:also|just|please|next|finally|afterwards|after\\s+that),?\\s+)?(${DO})\\b`,
+    `(?:(?:also|just|please|next|finally|afterwards|after\\s+that),?\\s+)?(${DO}|do)\\b`,
   "gi"
 );
 /** What one opens to look at, or by its name: "open the app", "open Safari". */
@@ -184,14 +184,20 @@ const ONLY_APPROVAL = new RegExp(`^(?:${APPROVAL})$`, "i");
 const MORE_THAN_A_YES =
   /\bconfirm\s+(?:whether|if)\b|\bby\s+(?:running|executing|typing|entering|pasting|adding|creating|editing|setting|changing|installing|uploading)\b/i;
 /** What a yes is given to: "allow it to read and change the files" is one act. */
-const YES_TO = new RegExp(`\\bto\\s+(?:${DO}|read|write|use|see|access|do|make|keep)\\b`, "i");
+const YES_TO = new RegExp(
+  `\\bto\\s+(?:${DO}|read|write|use|see|access|do|make|keep|let|help)\\b`,
+  "i"
+);
+/** "…, then restart it" comes after the yes and is not what the yes is given to. */
+const COMES_NEXT = /\b(?:then|next|finally|afterwards|after\s+that)\b/i;
 /**
  * From here on somebody else acts, to the end of the clause: "… so I can deploy it and restart the
  * service", "…, and the installer will finish and close the window".
  */
 const MODAL = "(?:(?:can|could|will|would|may|might)|\\S+'ll)\\b";
 const OTHERS_ACT = new RegExp(
-  "(?:,\\s*|\\s)(?:(?:so(?:\\s+that)?|and|then|but)\\s+(?:then\\s+)?(?:I|we)\\b|" +
+  "(?:,\\s*|\\s)(?:which\\b|(?:so(?:\\s+that)?|and|then|but)\\s+(?:then\\s+)?(?:I|we)\\b|" +
+    `that\\s+(?:I|we)\\s+${MODAL}|` +
     `so(?:\\s+that)?\\s+(?!you\\b)(?:\\S+\\s+){0,4}?${MODAL}|` +
     `(?:and|then|but)\\s+(?:then\\s+)?(?=(?:the|this|that|it|they|everything)\\b)(?:\\S+\\s+){0,4}?${MODAL})` +
     "[\\s\\S]*$|,\\s*(?:I|we)\\b[\\s\\S]*$",
@@ -299,6 +305,12 @@ function readable(text: string): string {
 /** A step before its quote is looked up. */
 type FoundStep = Omit<HandedOverStep, "quote">;
 
+function isAYes({ verb, words }: Act): boolean {
+  const own = words.replace(SIDE_CLAUSE, " ");
+  if (ONLY_APPROVAL.test(verb)) return !MORE_THAN_A_YES.test(own);
+  return PRESSES.test(verb) && YES_BUTTON.test(own);
+}
+
 /**
  * What a request consists of. Each act gets its own words, so that a yes or a look does not cover
  * the work beside it. Left out are the way to the next act and a mere look at a result.
@@ -315,8 +327,8 @@ function actsOf(first: Act, text: string, before: string): Act[] {
     const between = rest.slice(from, next.index);
     // "Turn on notifications": a verb of two words needs no article to be told from a noun.
     if (!/\s/.test(verb) && !objectFollows(after) && !COMPLETE.test(after)) continue;
-    const isPlainAnd = /^\s+and\s+(?!then\b)/i.test(next[0]);
-    if (isPlainAnd && ONLY_APPROVAL.test(current.verb) && YES_TO.test(between)) continue;
+    const soFar = { verb: current.verb, words: current.words + between };
+    if (isAYes(soFar) && YES_TO.test(between) && !COMES_NEXT.test(next[0])) continue;
     current.words += between;
     current = { verb, words: verb };
     acts.push(current);
@@ -381,10 +393,9 @@ function toldStep(clause: string): FoundStep | undefined {
   return { kind: "told", clause, acts: actsOf({ verb, words: verb }, rest, before) };
 }
 
-function reasonToPass({ verb, words }: Act): StepPassReason | undefined {
-  const own = words.replace(SIDE_CLAUSE, " ");
-  if (ONLY_APPROVAL.test(verb) && !MORE_THAN_A_YES.test(own)) return "approval";
-  if (PRESSES.test(verb) && YES_BUTTON.test(own)) return "approval";
+function reasonToPass(act: Act): StepPassReason | undefined {
+  if (isAYes(act)) return "approval";
+  const own = act.words.replace(SIDE_CLAUSE, " ");
   if (PERSON_ONLY.test(own)) return "person-only";
   if (MONEY_OR_USAGE.test(own)) return "money-or-usage";
   return undefined;
@@ -420,13 +431,19 @@ export function findHandedOverSteps(text: string): HandedOverSteps | null {
     const choices = choiceIndents(block);
     const told: HandedOverStep[] = [];
     let asksReader = false;
+    let listsWhatToApprove = false;
     for (const line of block) {
       const isChoice = isItem(line) && choices.has(indentOf(line));
       for (const piece of clausesOf(line)) {
         const clause = plain(piece).trim();
         if (OPTIONAL.test(clause)) continue;
         const addressed = addressedStep(clause);
-        asksReader ||= addressed?.kind === "asked";
+        if (addressed?.kind === "asked") {
+          asksReader = true;
+          // "Please approve these steps: merge it, restart the service."
+          const goesOn = line.slice(line.indexOf(piece) + piece.length - 1);
+          listsWhatToApprove = /^\S?:/.test(goesOn) && addressed.acts.every(isAYes);
+        }
         const step = addressed ?? (isChoice ? undefined : toldStep(clause));
         if (step?.acts.length) (addressed ? steps : told).push(quoted(step, piece));
       }
@@ -443,7 +460,7 @@ export function findHandedOverSteps(text: string): HandedOverSteps | null {
     // "…, then tell me and I'll watch": what the writer does after it is not the writer's plan.
     const lead = plain(first).replace(/\bthen\s+tell\s+me\b.*$/i, "");
     const writersPlan = WRITERS_PLAN.test(`${heading} ${lead}`) && !readersPart;
-    if (addressesReader && !writersPlan) steps.push(...told);
+    if (addressesReader && !writersPlan && !listsWhatToApprove) steps.push(...told);
   }
   if (steps.length === 0) return null;
   const pass = passReason(steps);
