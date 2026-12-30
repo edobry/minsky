@@ -1,39 +1,25 @@
 #!/usr/bin/env bun
 /**
- * The cloud machine's side of the key handover. It has two ways in.
- *
- * On its own: the start hook runs `enroll` in the background when the machine has
- * no key. It publishes a request, waits for the Mac's answer on a second branch,
- * opens the key in memory and joins. What it did is in `enroll-status.json`.
+ * A cloud machine that nobody asked asks the Mac for a Tailnet key by itself.
+ * The start hook runs this in the background when the machine has no key:
  *
  *   bun scripts/cloud-workspace/claude-tailnet-exchange.ts enroll
  *
- * On request: Minsky on the Mac asks the worker to run these two commands
- * (`claude-tailnet-connect.ts`):
+ * It publishes a request, waits for the Mac's answer on a second branch, opens
+ * the key in memory and joins. What it did is in `enroll-status.json`. A machine
+ * that Minsky starts or wakes gets its key in a message instead
+ * (`.minsky/hooks/cloud-join-message.ts`).
  *
- *   bun scripts/cloud-workspace/claude-tailnet-exchange.ts \
- *     request <exchange id> <device suffix> < one-time code
- *   bun scripts/cloud-workspace/claude-tailnet-exchange.ts \
- *     accept <exchange id> <device suffix> <sha256> < encrypted block
+ * It joins through `joinTailnet`, which holds one lock for every join on the
+ * machine and waits for it, so it does not join while the other way does.
  *
- * `request` makes a key pair and publishes the public part as the message of a
- * commit without parent or files, on a throwaway branch. The checkout and its
- * branch are not touched. `accept` opens the block in memory and joins the
- * Tailnet. It publishes a report only when the machine did not join.
- *
- * `enroll` and `accept` join through `joinTailnet`, which holds one lock for every
- * join on the machine and they wait for it, so only one of them joins.
- *
- * `enroll` keeps its private key in memory only. That of `request`, and the code,
- * are in a file that only its owner can read, until they have been used. Neither
- * command of the enrolment deletes a branch: the machine's account may not, so the
- * Mac does all the cleaning up. The Tailnet key is in no argument, no output, no commit
- * and no file of this script. Each command prints one line of JSON with status,
- * steps, failedStep and message, all of them fixed texts.
+ * The private key stays in memory only. No branch is deleted here: the machine's
+ * account may not, so the Mac does all the cleaning up. The Tailnet key is in no
+ * argument, no output, no commit and no file of this script. The command prints
+ * one line of JSON with status, steps, failedStep and message, all of them fixed
+ * texts.
  */
 
-import { createPublicKey } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   ANSWER_POLL_MS,
@@ -44,20 +30,15 @@ import {
   ENROLL_PUSH_WINDOW_MS,
   ENROLL_PUSH_LIMIT_MS,
   enrollBranch,
-  type ExchangeSecret,
   HandoverRefusedError,
   type HandoverResult,
   openSecret,
   readEnrollAnswer,
   writeEnrollRequest,
-  writeRequest,
-  writeResult,
 } from "@minsky/domain/session/cloud/key-handover";
-import { exchangeBranch } from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
 import {
   isTailnetRunning,
   joinTailnet,
-  nameTailnetMachine,
   realTailnetDeps,
   type TailnetDeps,
   type TailnetResult,
@@ -70,17 +51,11 @@ const REMOTE_READ_LIMIT_MS = 15_000;
 const PUSH_RETRY_MS = 5_000;
 /** Fixed, so that the commit depends on its message only. */
 const COMMIT_DATE = "2026-01-01T00:00:00Z";
-const USAGE =
-  "Usage: claude-tailnet-exchange.ts enroll, or " +
-  "request <exchange id> <device suffix> < one-time code, or " +
-  "accept <exchange id> <device suffix> <sha256> < encrypted block";
+const USAGE = "Usage: claude-tailnet-exchange.ts enroll";
 
 export interface ExchangeDeps {
   tailnet: TailnetDeps;
   joinTailnet(deps: TailnetDeps, options: { waitForLock: boolean }): Promise<TailnetResult>;
-  /** Null when the file is not there. */
-  readFile(path: string): string | null;
-  readInput(): Promise<string>;
   /** Runs in this repository. Never throws: a program that is not there is a failed result. */
   git(
     args: string[],
@@ -99,30 +74,7 @@ class ExchangeFailure extends Error {
   }
 }
 
-interface SavedExchange extends ExchangeSecret {
-  privateKey: string;
-}
-
-const stateFile = (deps: ExchangeDeps) => join(deps.tailnet.stateDir, "exchange.json");
 const statusFile = (deps: ExchangeDeps) => join(deps.tailnet.stateDir, "enroll-status.json");
-
-function readSaved(deps: ExchangeDeps): SavedExchange | null {
-  const text = deps.readFile(stateFile(deps));
-  if (text === null) return null;
-  try {
-    const { exchangeId, code, privateKey } = JSON.parse(text) as Record<string, unknown>;
-    if (
-      typeof exchangeId === "string" &&
-      typeof code === "string" &&
-      typeof privateKey === "string"
-    ) {
-      return { exchangeId, code, privateKey };
-    }
-  } catch {
-    // intentional-swallow: a file that cannot be read is no exchange; the error can quote it.
-  }
-  return null;
-}
 
 /** What every Git command gets: the push setting of a throwaway branch, and no Tailnet key. */
 function gitEnvironment(deps: ExchangeDeps): TailnetDeps["env"] {
@@ -154,47 +106,6 @@ async function publish(deps: ExchangeDeps, branch: string, message: string): Pro
   await run(["push", "--quiet", "origin", `${commit}:refs/heads/${branch}`], "", PUSH_LIMIT_MS);
 }
 
-async function request(
-  exchangeId: string,
-  suffix: string,
-  deps: ExchangeDeps
-): Promise<HandoverResult> {
-  const code = (await deps.readInput()).trim();
-  if (!/^[0-9a-f]{64}$/.test(code)) throw new ExchangeFailure("input", USAGE);
-  // An interrupted try may have saved its key pair without publishing it, and a push that seemed
-  // to fail may have arrived. So the same pair is published again, and only the push counts.
-  const saved = readSaved(deps);
-  const again = saved?.exchangeId === exchangeId && saved.code === code;
-  const privateKey = again ? saved.privateKey : saveKeyPair({ exchangeId, code }, deps);
-  await publish(
-    deps,
-    exchangeBranch(suffix, "request", exchangeId),
-    writeRequest({ exchangeId, code }, publicKeyOf(privateKey))
-  );
-  return {
-    status: "published",
-    steps: again ? ["publish"] : ["key-pair", "publish"],
-    message: "The public key is published. End your turn; Minsky sends the next step.",
-  };
-}
-
-/** Makes a key pair and returns its private part. */
-function saveKeyPair(exchange: ExchangeSecret, deps: ExchangeDeps): string {
-  const { files, stateDir } = deps.tailnet;
-  const { privateKey } = createHandoverKeyPair();
-  files.makePrivateDir(stateDir);
-  // A pause keeps files, so an earlier exchange may have left one.
-  files.remove(stateFile(deps));
-  const saved: SavedExchange = { ...exchange, privateKey };
-  files.writePrivate(stateFile(deps), JSON.stringify(saved));
-  return privateKey;
-}
-
-/** SPKI DER as hex, as `createHandoverKeyPair` gives it. */
-function publicKeyOf(privateKey: string): string {
-  return createPublicKey(privateKey).export({ type: "spki", format: "der" }).toString("hex");
-}
-
 function open(block: string, sha256: string, privateKey: string, exchangeId: string): string {
   try {
     return openSecret({ block, sha256 }, privateKey, exchangeId);
@@ -202,44 +113,6 @@ function open(block: string, sha256: string, privateKey: string, exchangeId: str
     if (!(error instanceof HandoverRefusedError)) throw error;
     throw new ExchangeFailure("open", error.message);
   }
-}
-
-async function accept(
-  exchangeId: string,
-  suffix: string,
-  sha256: string,
-  deps: ExchangeDeps
-): Promise<HandoverResult> {
-  const saved = readSaved(deps);
-  if (saved?.exchangeId !== exchangeId) {
-    throw new ExchangeFailure("open", "This machine holds no key pair for this exchange");
-  }
-
-  let result: HandoverResult;
-  let misnamed = false;
-  try {
-    const block = await deps.readInput();
-    // Each key pair is for one try. It goes first, so a join that is killed leaves none behind.
-    deps.tailnet.files.remove(stateFile(deps));
-    const authKey = open(block, sha256, saved.privateKey, saved.exchangeId);
-    const { status, steps, failedStep, message } = await joinWith(deps, authKey, suffix);
-    // The machine may have joined by itself, under a name that the Mac does not look for.
-    misnamed = steps.includes("running") && !nameTailnetMachine(deps.tailnet, suffix);
-    const reason = "This machine is on the Tailnet, but its name could not be set.";
-    result = misnamed
-      ? { status: "failed", steps, failedStep: "join", message: reason }
-      : { status, steps, failedStep, message };
-  } catch (error) {
-    result = failureOf(error, "open");
-  }
-  if (onTailnet(result) && !misnamed) return result;
-  try {
-    await publish(deps, exchangeBranch(suffix, "result", exchangeId), writeResult(saved, result));
-  } catch {
-    // intentional-swallow: the failure of the join matters more, and the text says this too.
-    return { ...result, message: `${result.message} This could not be reported to the Mac.` };
-  }
-  return result;
 }
 
 /** Who this machine asks as: its session's suffix, or a random one without a session id. */
@@ -375,10 +248,6 @@ function writeStatus(deps: ExchangeDeps, result: HandoverResult): void {
   }
 }
 
-/** True when the machine is on the Tailnet, whether or not Minsky answered. */
-const onTailnet = ({ steps }: HandoverResult) =>
-  steps.includes("join") || steps.includes("running");
-
 function joinWith(deps: ExchangeDeps, authKey: string, suffix: string): Promise<TailnetResult> {
   const env = { ...deps.tailnet.env, TS_AUTHKEY: authKey };
   return deps.joinTailnet({ ...deps.tailnet, env, hostSuffix: suffix }, { waitForLock: true });
@@ -395,34 +264,21 @@ function failureOf(error: unknown, step: string): HandoverResult {
   };
 }
 
-async function run(args: readonly string[], deps: ExchangeDeps): Promise<HandoverResult> {
-  const [command, exchangeId = "", suffix = "", sha256 = "", ...rest] = args;
-  if (command === "enroll" && args.length === 1) {
-    const result = await enroll(deps);
-    writeStatus(deps, result);
-    return result;
-  }
-  const valid = /^[0-9a-f]{32}$/.test(exchangeId) && /^[0-9a-f]{8}$/.test(suffix);
-  if (valid && rest.length === 0) {
-    if (command === "request" && sha256 === "") return request(exchangeId, suffix, deps);
-    if (command === "accept" && /^[0-9a-f]{64}$/.test(sha256)) {
-      return accept(exchangeId, suffix, sha256, deps);
-    }
-  }
-  throw new ExchangeFailure("input", USAGE);
-}
-
 /** Returns the exit code. */
 export async function runTailnetExchange(
   args: readonly string[],
   deps: ExchangeDeps
 ): Promise<number> {
-  const result = await run(args, deps).catch((error: unknown) =>
-    failureOf(error, args[0] === "request" ? "key-pair" : "open")
-  );
+  let result: HandoverResult;
+  if (args.length === 1 && args[0] === "enroll") {
+    result = await enroll(deps);
+    writeStatus(deps, result);
+  } else {
+    result = { status: "failed", steps: [], failedStep: "input", message: USAGE };
+  }
   const { status, steps, failedStep, message } = result;
   deps.print(JSON.stringify({ status, steps, failedStep, message }));
-  return status === "published" || status === "ready" ? 0 : 1;
+  return status === "ready" ? 0 : 1;
 }
 
 /** Git in `directory`, with its input on standard input. */
@@ -451,8 +307,6 @@ if (import.meta.main) {
   process.exitCode = await runTailnetExchange(process.argv.slice(2), {
     tailnet: realTailnetDeps(),
     joinTailnet,
-    readFile: (path) => (existsSync(path) ? readFileSync(path, "utf8") : null),
-    readInput: () => Bun.stdin.text(),
     git: gitIn(join(import.meta.dir, "../..")),
     print: (line) => console.log(line),
   });

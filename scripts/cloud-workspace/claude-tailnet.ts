@@ -4,12 +4,12 @@
  *
  * The repository's SessionStart hook (`.minsky/hooks/session-start.ts`) calls
  * `joinTailnet` in cloud sessions only, on every start and resume. When Minsky
- * hands this machine a one-time key, `claude-tailnet-exchange.ts` calls it. The
- * settings it needs are described in `docs/claude-cloud-environment.md`.
+ * sends this machine a one-time key in a message, `cloud-join-message.ts` calls
+ * it, and when the machine asks for one itself, `claude-tailnet-exchange.ts`
+ * does. The settings it needs are described in `docs/claude-cloud-environment.md`.
  *
- * One lock in the state folder covers every join, the hook's own and those of
- * `claude-tailnet-exchange.ts`, because they share the key file. The hook does
- * not wait for it; the exchange script does.
+ * One lock in the state folder covers every join, because they share the key file.
+ * The start hook does not wait for it; the other two do.
  *
  * The key is a secret. It is written to one file that only its owner can read,
  * for the time of the join. It is in no command argument, no environment of a
@@ -385,9 +385,13 @@ async function isJoinUnderWay(deps: TailnetDeps): Promise<boolean> {
 
 /**
  * Take the lock and return what releases it. Null when another join holds it and
- * the caller does not wait.
+ * the caller does not wait, or has waited `waitLimitMs`.
  */
-async function takeJoinLock(deps: TailnetDeps, wait: boolean): Promise<(() => void) | null> {
+async function takeJoinLock(
+  deps: TailnetDeps,
+  wait: boolean,
+  waitLimitMs: number
+): Promise<(() => void) | null> {
   const { files, now, sleep, stateDir } = deps;
   const path = lockPath(deps);
   files.makePrivateDir(stateDir);
@@ -405,6 +409,7 @@ async function takeJoinLock(deps: TailnetDeps, wait: boolean): Promise<(() => vo
     // A waiter counts a lock without a time from when it began to wait.
     const since = Number.isNaN(taken) && wait ? started : taken;
     if (Number.isNaN(since) || now() - since >= JOIN_LOCK_STALE_MS) files.remove(path);
+    else if (wait && now() - started >= waitLimitMs) return null;
     if (now() - started >= 2 * JOIN_LOCK_STALE_MS || (!wait && attempt >= 3)) {
       throw new StepFailure("join", "The lock on the join could not be taken");
     }
@@ -418,10 +423,27 @@ const joiningElsewhere = (steps: TailnetStep[]): TailnetResult => ({
   message: "Another join of the Tailnet is under way on this machine, so this one leaves it alone.",
 });
 
+export interface JoinOptions {
+  /** Wait for a join that another process has under way. */
+  waitForLock?: boolean;
+  /** How long to wait for it. Without a bound, until its lock counts as abandoned. */
+  lockWaitMs?: number;
+  /** After a longer wait than this, a client that is not installed is not downloaded. */
+  installAfterWaitMs?: number;
+  /** False where the caller's time limit has no room for the check that Minsky answers. */
+  checkMinsky?: boolean;
+}
+
 export async function joinTailnet(
   deps: TailnetDeps = realTailnetDeps(),
-  { waitForLock = false }: { waitForLock?: boolean } = {}
+  options: JoinOptions = {}
 ): Promise<TailnetResult> {
+  const {
+    waitForLock = false,
+    lockWaitMs = Infinity,
+    installAfterWaitMs = Infinity,
+    checkMinsky = true,
+  } = options;
   const steps: TailnetStep[] = [];
   const binDir = join(deps.stateDir, "bin");
   const keyFile = join(deps.stateDir, "join-key");
@@ -446,8 +468,10 @@ export async function joinTailnet(
         };
       }
       current = "join";
-      const release = await takeJoinLock(deps, waitForLock);
+      const askedAt = deps.now();
+      const release = await takeJoinLock(deps, waitForLock, lockWaitMs);
       if (release === null) return joiningElsewhere(steps);
+      const waitedMs = deps.now() - askedAt;
       try {
         // Left behind only if an earlier join was killed in the middle.
         deps.files.remove(keyFile);
@@ -459,7 +483,15 @@ export async function joinTailnet(
           steps.push("key");
           if (state === "none") {
             current = "download";
-            if (!deps.files.exists(join(binDir, "tailscaled"))) install(deps, binDir, env, steps);
+            if (!deps.files.exists(join(binDir, "tailscaled"))) {
+              if (waitedMs > installAfterWaitMs) {
+                throw new StepFailure(
+                  "download",
+                  "After waiting for another join there is no time left to download Tailscale"
+                );
+              }
+              install(deps, binDir, env, steps);
+            }
             current = "daemon";
             await startDaemon(deps, binDir, socketArg, tailscale, env);
             steps.push("daemon");
@@ -472,9 +504,11 @@ export async function joinTailnet(
         release();
       }
     }
-    current = "minsky";
-    await confirmMinsky(deps, env);
-    steps.push("minsky");
+    if (checkMinsky) {
+      current = "minsky";
+      await confirmMinsky(deps, env);
+      steps.push("minsky");
+    }
   } catch (error) {
     const known = error instanceof StepFailure;
     // An unknown error may quote what it worked on, so only its step is reported.
@@ -490,13 +524,13 @@ export async function joinTailnet(
     status: "ready",
     steps,
     message:
-      "This machine is on the private Tailnet and Minsky answered. Programs reach the Tailnet " +
+      `This machine is on the private Tailnet${checkMinsky ? " and Minsky answered" : ""}. Programs reach the Tailnet ` +
       `through the proxy at ${LOCAL_PROXY} (SOCKS5 and HTTP). MINSKY_CLOUD_COCKPIT_URL holds ` +
       "the private Cockpit address.",
   };
 }
 
-/** For this machine. `claude-tailnet-exchange.ts` adds a key and the device's name to them. */
+/** For this machine. Who has a key for it adds the key and the device's name to them. */
 export function realTailnetDeps(): TailnetDeps {
   return {
     env: process.env,
