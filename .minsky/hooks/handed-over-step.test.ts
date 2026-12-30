@@ -170,6 +170,10 @@ describe("a text that gives the reader a step", () => {
       "steps after saying that something needs the reader",
       "I need you for five minutes: create a token with one command, sign the service in to the app.",
     ],
+    [
+      "a request after an approved list",
+      "Please approve this list:\n- Please merge the branch.\nPlease restart the service.",
+    ],
   ];
   test.each(held)("%s", (_shape, text) => {
     expect(verdict(text)).toBe("held");
@@ -282,6 +286,11 @@ describe("a step that is left alone", () => {
     ["person-only", "On your phone, open the app and enter the code."],
     ["money-or-usage", "Please upgrade to Pro on the billing page."],
     ["money-or-usage", "Please go to the billing page and buy the larger plan."],
+    ["approval", "Please approve this list:\n- Please restart the service."],
+    [
+      "approval",
+      "**Please approve:**\n- You will restart the service.\n- The key is yours to paste.",
+    ],
   ];
   test.each(passed)("%s: %s", (reason, text) => {
     expect(verdict(text)).toBe(reason);

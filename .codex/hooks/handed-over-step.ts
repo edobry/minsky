@@ -452,10 +452,14 @@ export function findHandedOverSteps(text: string): HandedOverSteps | null {
         if (OPTIONAL.test(clause)) continue;
         const at = line.indexOf(piece);
         const end = at + piece.length;
+        const isApproved =
+          depth > approvedBelow ||
+          (at >= approvedFrom && !/[.!?]\S*\s/.test(line.slice(approvedFrom, at)));
+        if (isApproved) continue;
         const addressed = addressedStep(clause);
         if (addressed?.kind === "asked") {
           asksReader = true;
-          const introducesIt = piece.endsWith(":") || line[end] === ":";
+          const introducesIt = /:(?:\*\*|__)?$/.test(piece) || line[end] === ":";
           if (introducesIt && addressed.acts.every(isAYes)) {
             if (/^[:*_\s]*$/.test(line.slice(end))) approvedBelow = depth;
             else approvedFrom = end;
@@ -465,10 +469,7 @@ export function findHandedOverSteps(text: string): HandedOverSteps | null {
           if (addressed.acts.length > 0) steps.push(quoted(addressed, piece));
           continue;
         }
-        const isApproved =
-          depth > approvedBelow ||
-          (at >= approvedFrom && !/[.!?]\S*\s/.test(line.slice(approvedFrom, at)));
-        const step = isChoice || isApproved ? undefined : toldStep(clause);
+        const step = isChoice ? undefined : toldStep(clause);
         if (step?.acts.length) told.push(quoted(step, piece));
       }
     }
