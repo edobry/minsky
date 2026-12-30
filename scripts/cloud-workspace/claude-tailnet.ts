@@ -115,6 +115,47 @@ function outcome(result: CommandResult): string {
   return result.timedOut ? "it reached its time limit" : `exit code ${result.exitCode}`;
 }
 
+/** No child process gets the key, so none can print it or keep it. */
+function childEnvironment(deps: TailnetDeps): Environment {
+  const env: Environment = { ...deps.env };
+  delete env["TS_AUTHKEY"];
+  return env;
+}
+
+/** The installed client, talking to our own daemon. */
+function tailscaleCommand(deps: TailnetDeps): string[] {
+  return [
+    join(deps.stateDir, "bin", "tailscale"),
+    `--socket=${join(deps.stateDir, "tailscaled.sock")}`,
+  ];
+}
+
+const machineName = (suffix: string) => `claude-cloud-${suffix}`;
+
+/** True when this machine's daemon is on the Tailnet. */
+export function isTailnetRunning(deps: TailnetDeps): boolean {
+  return daemonState(deps, tailscaleCommand(deps), childEnvironment(deps)) === "running";
+}
+
+/**
+ * Give a machine that is on the Tailnet the name for `suffix`, if it has another: it may
+ * have joined by itself before Minsky's message came. False when the name could not be set.
+ */
+export function nameTailnetMachine(deps: TailnetDeps, suffix: string): boolean {
+  const env = childEnvironment(deps);
+  const run = (args: string[]) =>
+    deps.run([...tailscaleCommand(deps), ...args], { env, timeoutMs: COMMAND_LIMIT_MS });
+  let current: unknown;
+  try {
+    current = (JSON.parse(run(["status", "--json"]).stdout) as { Self?: { HostName?: unknown } })
+      .Self?.HostName;
+  } catch {
+    // intentional-swallow: without a readable status the name is set, which does no harm.
+  }
+  if (current === machineName(suffix)) return true;
+  return run(["set", `--hostname=${machineName(suffix)}`]).exitCode === 0;
+}
+
 /** "running", "waiting" (a daemon that has not joined) or "none". */
 function daemonState(deps: TailnetDeps, tailscale: string[], env: Environment) {
   const result = deps.run([...tailscale, "status", "--json"], { env, timeoutMs: COMMAND_LIMIT_MS });
@@ -233,7 +274,7 @@ function joinWithKey(
         "up",
         `--auth-key=file:${keyFile}`,
         "--accept-dns=false",
-        `--hostname=claude-cloud-${deps.hostSuffix}`,
+        `--hostname=${machineName(deps.hostSuffix)}`,
         `--timeout=${JOIN_LIMIT_SECONDS}s`,
       ],
       { env, timeoutMs: (JOIN_LIMIT_SECONDS + 10) * 1000 }
@@ -318,11 +359,9 @@ export async function joinTailnet(deps: TailnetDeps = realTailnetDeps()): Promis
   const steps: TailnetStep[] = [];
   const binDir = join(deps.stateDir, "bin");
   const keyFile = join(deps.stateDir, "join-key");
-  const socketArg = `--socket=${join(deps.stateDir, "tailscaled.sock")}`;
-  const tailscale = [join(binDir, "tailscale"), socketArg];
-  // No child process gets the key, so none can print it or keep it.
-  const env: Environment = { ...deps.env };
-  delete env["TS_AUTHKEY"];
+  const tailscale = tailscaleCommand(deps);
+  const [, socketArg = ""] = tailscale;
+  const env = childEnvironment(deps);
 
   let current: TailnetStep = "running";
   try {
