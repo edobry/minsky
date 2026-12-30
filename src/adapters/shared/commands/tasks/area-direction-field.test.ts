@@ -298,4 +298,43 @@ describe("tasks.create and the direction list of the new task's area", () => {
       expect(answer).toMatchObject({ success: true, task: { id: "mt#1", title: TITLE } });
     }
   });
+
+  test("the project of the created task limits the lookup to that project's umbrellas", async () => {
+    const HERE = "project-here";
+    // A longer list in another project: it would be the one shown if the project were not passed on.
+    const elsewhere: Task = {
+      ...harbour,
+      id: "mt#50",
+      projectId: "project-elsewhere",
+      spec: listOf([...LINES, ["Buoys are checked monthly", "check every buoy once a month"]]),
+    };
+    /** A store that reports the project of a new task, as the database-backed one does. */
+    class StoreOfOneProject extends FakeTaskService {
+      override async createTaskFromTitleAndSpec(
+        ...args: Parameters<FakeTaskService["createTaskFromTitleAndSpec"]>
+      ): Promise<Task> {
+        return { ...(await super.createTaskFromTitleAndSpec(...args)), projectId: HERE };
+      }
+    }
+    const taskService = new StoreOfOneProject({
+      initialTasks: [{ ...harbour, projectId: HERE }, elsewhere],
+      idPrefix: "mt#",
+    });
+    const graph = graphOf();
+    const command = new TasksCreateCommand(
+      undefined,
+      () => graph,
+      () => taskService
+    );
+
+    const answer = await command.execute(
+      { title: TITLE, spec: SPEC, json: true, tag: [HARBOUR] } as CreateParams,
+      context
+    );
+
+    expect(answer).toMatchObject({
+      success: true,
+      areaDirections: { home: "mt#100", total: 7, otherLists: [] },
+    });
+  });
 });

@@ -136,7 +136,11 @@ and most lists are of that kind.
   that failed gives `couldNotLook` with `home: null`. Neither fails the create.
 
 A task without a tag that can name an area costs no read. Any other costs three: the tasks
-above it, the umbrellas of its project, and the texts of the umbrellas that share a tag.
+above it, the umbrellas of its project, and the texts of the umbrellas that share a tag. A
+task with a parent costs a fourth, the texts of the tasks above it.
+
+The project is the one the new task was stamped with. A task without a project is compared
+with the umbrellas of every project.
 
 `packages/domain/src/tasks/area-direction-lines.ts` holds the rule.
 `bun scripts/measure-area-direction-lists.ts` counts, over the tasks created in a window, how
