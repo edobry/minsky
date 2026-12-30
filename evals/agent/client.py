@@ -1,7 +1,7 @@
 """Use the signed-in clients locally. The Docker verifier never receives a credential."""
 from pathlib import Path
-try:from project import project
-except ImportError:from agent.project import project  # imported as a package by tests
+try:from project import project, database_failure
+except ImportError:from agent.project import project, database_failure  # imported as a package by tests
 from contextlib import nullcontext, contextmanager
 import json, subprocess as sp, os,re,sys,time,shutil,signal,shlex,collections,tomllib
 F=Path(__file__).resolve().parent
@@ -539,10 +539,10 @@ def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=developmen
  from contextlib import ExitStack
  session=session or (claude if LEVEL=='haiku' else codex)
  with ExitStack() as stack:
-  row,error,bridge={},None,None
+  row,error,bridge,database={},None,None,None
   try:
    if dev_task:bridge=develop(stack,d,base,dev_task,trial)
-   if full:stack.enter_context(project(d,LEVEL,env))
+   if full:database=stack.enter_context(project(d,LEVEL,env))
    row=session(d,full,env,base,prompt)
    if bridge is not None:
     final_rc,_=bridge.invoke(['typecheck'],'postflight')
@@ -556,6 +556,12 @@ def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=developmen
    if 'usage_source' not in RECORD:
     try:RECORD.update(usage_from_trace(base))
     except Exception as u:RECORD['usage_error']=f'{type(u).__name__}: {u}'[:200]
+  # mt#7036: read after a failed session too, since a dead database can be why it failed. Not after a
+  # cancellation, where the adapter allows only a short time for this record.
+  if database is not None and not isinstance(error,Cancelled):
+   row={**row,'database_memory':database.memory()}
+   why=database_failure(row['database_memory'])
+   if why and error is None:error=RuntimeError(why)
   base.with_suffix('.metrics').write_text(json.dumps(metrics(row,error),default=str))
   if error is not None:raise error
 

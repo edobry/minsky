@@ -2,7 +2,35 @@
 import os,sys,shutil,subprocess as sp,time,secrets
 from pathlib import Path
 from contextlib import contextmanager
+try:from cgroup import cgroup
+except ImportError:from agent.cgroup import cgroup  # imported as a package by tests
 F=Path(__file__).resolve().parent
+# Limit of the disposable database, swap included. Its files are on tmpfs, which counts against the same limit.
+# The paired client's database for the same image has this limit too (agent/paired_client_service.py).
+DATABASE_MB=512
+
+class Database:
+    """The running disposable database. A trial asks it, after the session, whether the limit was reached."""
+    def __init__(self,cid,run=sp.run):
+        self.cid,self.run=cid,run
+
+    def memory(self):
+        """Its memory counters. A container that is gone has container_running 0; one that runs but cannot be read
+        says unreadable, never zeros."""
+        found=cgroup(self.cid,self.run)
+        if found:return found
+        # --rm removes a dead container at once, so there is no final state left to inspect.
+        try:p=self.run(['docker','ps','-q','--no-trunc','--filter',f'id={self.cid}'],capture_output=True,text=True,timeout=20)
+        except (OSError,sp.SubprocessError):return dict(unreadable=True)
+        return dict(container_running=0) if p.returncode==0 and not p.stdout.strip() else dict(unreadable=True)
+
+def database_failure(memory):
+    """Why the session's database counts as an infrastructure failure, or None."""
+    if memory.get('oom_kill') or memory.get('container_oom_killed'):
+        why=f'killed for memory at its {DATABASE_MB} MiB limit'
+    elif memory.get('container_running')==0:why='no longer running after the session'
+    else:return None
+    return f'Disposable database {why}: {memory}'
 
 @contextmanager
 def project(d,level,env):
@@ -13,7 +41,7 @@ def project(d,level,env):
     scratch.mkdir()
     client='claude-code' if level=='haiku' else 'codex'
     password=secrets.token_hex(20)
-    db=sp.check_output(['docker','run','--pull','never','-d','--rm','--label','minsky.harbor=pilot','--tmpfs','/var/lib/postgresql/data','-e','POSTGRES_PASSWORD','-p','127.0.0.1::5432','pgvector/pgvector:pg17'],env=dict(env,POSTGRES_PASSWORD=password),text=True).strip()
+    db=sp.check_output(['docker','run','--pull','never','-d','--rm','--label','minsky.harbor=pilot',f'--memory={DATABASE_MB}m',f'--memory-swap={DATABASE_MB}m','--tmpfs','/var/lib/postgresql/data','-e','POSTGRES_PASSWORD','-p','127.0.0.1::5432','pgvector/pgvector:pg17'],env=dict(env,POSTGRES_PASSWORD=password),text=True).strip()
     try:
         port=sp.check_output(['docker','port',db,'5432/tcp'],text=True).strip().split(':')[-1]
         for _ in range(60):
@@ -33,6 +61,6 @@ def project(d,level,env):
             if password in data:raise RuntimeError('Unexpected credentials in workspace config')
             (config/f).write_text(data)
         assert password in (home/'.config/minsky/config.yaml').read_text()
-        yield
+        yield Database(db)
     finally:
         sp.run(['docker','stop','-t','2',db],stdout=sp.DEVNULL,check=True,timeout=30)
