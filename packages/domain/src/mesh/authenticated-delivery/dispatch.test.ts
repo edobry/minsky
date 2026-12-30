@@ -66,7 +66,9 @@ describe("the protected writer and the first receiver write", () => {
   test("rejects borrowed, crossed, stale and malformed bindings", async () => {
     const original = attemptFor("service");
     const { submission, grant, appointment } = original;
+    const valid = {};
     for (const change of [
+      valid,
       { deliveryId: REQUEST },
       { attemptId: REQUEST },
       { deliveryId: ATTEMPT },
@@ -83,8 +85,16 @@ describe("the protected writer and the first receiver write", () => {
       { appointment: { ...appointment, recipient: { ...appointment.recipient, holder: FROM } } },
     ]) {
       const f = dispatchFixture();
-      f.host.current = () => ({ ...f.permission, attempt: { ...original, ...change } });
-      expect(await f.port().dispatch()).toBe(DENIED);
+      Object.assign(f.permission.attempt, change);
+      const port = f.port();
+      // A valid binding must reach the receiver through this same setup.
+      if (change === valid) {
+        expect(await port.dispatch()).toBe(ACCEPTED);
+        expect(f.writes).toHaveLength(1);
+        continue;
+      }
+      expect(f.host.current()).toBe(f.permission);
+      expect(await port.dispatch()).toBe(DENIED);
       expect(f.sequence).toEqual([]);
     }
   });
