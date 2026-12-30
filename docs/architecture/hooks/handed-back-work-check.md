@@ -134,13 +134,13 @@ The shipped code over recorded chats, run on 2026-12-30:
 | Closing messages               | 15–21 December | 22–29 December |
 | ------------------------------ | -------------- | -------------- |
 | Looked at                      | 741            | 3,113          |
-| Held: a step                   | 29             | 48             |
+| Held: a step                   | 30             | 48             |
 | Held: an open answer           | 18             | 15             |
 | Not held: held once before     | 4              | 29             |
 | Passed, for one of the reasons | 8              | 26             |
 | No typed message in the chat   | 36             | 513            |
 
-- **Wrong:** all 110 holds of December were read by the author of the check. 5 gave no step (2 and
+- **Wrong:** all 111 holds of December were read by the author of the check. 5 gave no step (2 and
   3), and none of the 33 open answers was wrong. The wordings were tuned on both weeks, so expect
   more in live use.
 - **An older style of writing:** in August, 4,890 closing messages gave 126 holds. 53 holds of its

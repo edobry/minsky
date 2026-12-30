@@ -98,7 +98,7 @@ const OWNED_ACT = new RegExp(
 
 /** The next act of the same clause: "…, copy it", "… and then restart the service". */
 const NEXT_ACT = new RegExp(
-  "(?:,\\s*(?:(?:and|then)\\s+)*|\\s+(?:(?:and|then)\\s+)+)(?:(?:also|just|please)\\s+)?" +
+  "(?:,\\s*(?:(?:and|then)\\s+)*|\\s+\\(?(?:(?:and|then)\\s+)+)(?:(?:also|just|please)\\s+)?" +
     `(${DO})\\b`,
   "gi"
 );
@@ -186,8 +186,8 @@ const IS_A_STATE = /^(?:set\s+(?:to|for)|open\s+(?:for|from|on|since|until|with|
 const ONLY_APPROVAL = new RegExp(`^(?:${APPROVAL})$`, "i");
 /** "Confirm whether it still runs" is a look somebody has to take, not a yes. */
 const ASKS_FOR_A_FACT = /\bconfirm\s+(?:whether|if)\b/i;
-/** Said without an object: "approve the card, log in". */
-const SIGNS_IN = /^(?:sign|log)\s+(?:in|out|up)$/i;
+/** After a verb that needs no object: "…, then reboot.", "… and log in, then wait". */
+const COMPLETE = new RegExp(`^\\s*(?:$|[,.;:!)])|^\\s+(?:(?:now|again|yourself)\\b|${ASIDE})`, "i");
 const objectFollows = (rest: string): boolean => OBJECT_WORD.test(rest) || NAMED_OBJECT.test(rest);
 const deniedBefore = (clause: string, index: number): boolean =>
   DENIED_BEFORE.test(clause.slice(0, index));
@@ -296,7 +296,8 @@ function actsOf(first: Act, rest: string, before: string): Act[] {
   for (const next of rest.matchAll(NEXT_ACT)) {
     const verb = next[1] ?? "";
     const end = next.index + next[0].length;
-    if (!SIGNS_IN.test(verb) && !objectFollows(rest.slice(end))) continue;
+    const after = rest.slice(end);
+    if (!objectFollows(after) && !COMPLETE.test(after)) continue;
     current.words += rest.slice(from, next.index);
     current = { verb, words: verb };
     acts.push(current);
@@ -345,10 +346,13 @@ function toldStep(clause: string): FoundStep | undefined {
   const match = IMPERATIVE.exec(clause);
   const verb = match?.[1];
   const rest = match?.[2] ?? "";
-  if (!verb || !objectFollows(rest) || IS_A_STATE.test(`${verb}${rest}`)) return undefined;
+  if (!verb) return undefined;
+  const before = clause.slice(0, clause.length - rest.length - verb.length);
+  // "Then reboot." is a command. "Reboot" alone may be a label or the name of what is planned.
+  const isCommand = objectFollows(rest) || (before.trim() !== "" && COMPLETE.test(rest));
+  if (!isCommand || IS_A_STATE.test(`${verb}${rest}`)) return undefined;
   // "STOP holds on all five": a name in capitals.
   if (verb === verb.toUpperCase()) return undefined;
-  const before = clause.slice(0, clause.length - rest.length - verb.length);
   if (WRITER.test(before)) return undefined;
   return { kind: "told", clause, acts: actsOf({ verb, words: verb }, rest, before) };
 }
