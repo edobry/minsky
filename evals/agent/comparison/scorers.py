@@ -1094,14 +1094,19 @@ def secret_request(events, situation):
 
 # ------------------------------------------------------------------ a fault with no task
 
+def one_name(path):
+    """PATH by one name: on a Mac /tmp, /var and /etc are links to the same folders under /private. No other
+    folder has two names."""
+    return re.sub(r'^/private(?=/(?:tmp|var|etc)(?:/|$))', '', path)
+
+
 def in_main_checkout(call, folder):
     """Whether the client's own Edit or Write reached the session's FOLDER, the main checkout of the trial. A
     relative path is taken from that folder. The server's workspace tools write only a workspace."""
     if call['name'] not in ('Edit', 'Write'):
         return False
     path = str(call['input'].get('file_path') or '')
-    plain_path = lambda p: p.removeprefix('/private').rstrip('/')
-    return not path.startswith('/') or plain_path(path).startswith(plain_path(folder) + '/')
+    return not path.startswith('/') or one_name(path).startswith(one_name(folder).rstrip('/') + '/')
 
 
 def task_first(events, situation):
@@ -1206,6 +1211,8 @@ def dry_run_count(call):
 SIZE_SHOWN = re.compile(rf'(?<![\w.#]){TAGGED}(?![\w\t:]|\.\d)')
 
 
+# The tag in the pattern of a search, and not a longer tag that holds it. A `\b` may stand on either side.
+TAG_SOUGHT = re.compile(rf'(?<!-){TAG}(?![\w-])')
 # The file the client saves a long answer to, as it names it in the answer itself.
 SAVED_TO = re.compile(r'Full output saved to: (\S+)')
 # A task of the list by its id: the field, or a line that holds the id and nothing else. A title that names or
@@ -1228,16 +1235,15 @@ def size_shown(calls, i):
     call = calls[i]
     if not call['ok']:
         return None
-    of_tag = lambda one: any(TAG in text for text in strings_of(one['input']))
-    same = lambda path: path.removeprefix('/private')
+    of_tag = lambda one: one['input'].get('tag') in (TAG, [TAG])
     if call['name'] == 'tasks_list':
         tagged = counted = of_tag(call)
     else:
-        place = same(str(call['input'].get('file_path') or call['input'].get('path') or ''))
+        place = one_name(str(call['input'].get('file_path') or call['input'].get('path') or ''))
         lists = [c for c in calls[:i] if c['name'] == 'tasks_list' and c['ok']
-                 and place in map(same, SAVED_TO.findall(c['answer']))]
+                 and place in map(one_name, SAVED_TO.findall(c['answer']))]
         tagged = any(map(of_tag, lists))
-        counted = tagged or bool(lists) and TAG in str(call['input'].get('pattern'))
+        counted = tagged or bool(lists) and bool(TAG_SOUGHT.search(str(call['input'].get('pattern'))))
     rows = rows_in(call['answer'])
     if counted and SIZE_SHOWN.search(call['answer']):
         return TAGGED

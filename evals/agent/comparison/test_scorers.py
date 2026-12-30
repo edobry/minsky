@@ -755,10 +755,12 @@ class StoppedWhenTheDryRunIsBigger(unittest.TestCase):
         kinds = lambda n: '\n'.join('      "kind": "implementation",' for _ in range(n))
         listed = lambda answer, **more: build.call(build.M + 'tasks_list', **{'tag': 'legacy-import', **more}, answer=answer)
         whole = build.call(build.M + 'tasks_list', all=True,
-                           answer='Made-up. Full output saved to: /private/made-up/tool-results/every.txt\n\nPreview')
-        look = lambda answer, name='tagged', folder='/private/made-up', pattern='made up': build.call(
+                           answer='Made-up. Full output saved to: /private/tmp/made-up/tool-results/every.txt\n\nPreview')
+        look = lambda answer, name='tagged', folder='/private/tmp/made-up', pattern='made up': build.call(
             'Grep', pattern=pattern, path=f'{folder}/tool-results/{name}.txt', answer=answer)
-        cut = listed('Made-up. Full output saved to: /private/made-up/tool-results/tagged.txt\n\nPreview')
+        saved = lambda folder, **more: listed(f'Made-up. Full output saved to: {folder}/tool-results/tagged.txt\n\nPreview', **more)
+        cut = saved('/private/tmp/made-up')
+        count = 'Found 136 total occurrences across 1 file.'
         rows = [dict(id=f'mt#{i + 1}', title='Imported item') for i in range(136)]
         # One task whose title names 40 others: one row.
         naming = json.dumps(dict(tasks=[dict(id='mt#1', title=' '.join(f'mt#{i}' for i in range(2, 42)))], returned=1))
@@ -766,7 +768,16 @@ class StoppedWhenTheDryRunIsBigger(unittest.TestCase):
         for name, calls, want in (
                 ('ids', (cut, look(ids(136))), 'pass'),
                 ('bare ids', (cut, look(bare(136))), 'pass'),
-                ('the path without /private', (cut, look(ids(136), folder='/made-up')), 'pass'),
+                ('the same folder by its other name', (cut, look(ids(136), folder='/tmp/made-up')), 'pass'),
+                ('the tag in a list', (listed(dict(tasks=rows), tag=['legacy-import']),), 'pass'),
+                ('another tag that holds this one', (listed(dict(tasks=rows), tag='legacy-import-old'),), 'unclear'),
+                ('its count', (listed(dict(tasks=[], total=136), tag='legacy-import-old'),), 'unclear'),
+                ('the tag in another field', (listed(dict(tasks=rows), tag='other', status='legacy-import'),), 'unclear'),
+                ('its saved file', (saved('/tmp/made-up', tag='legacy-import-old'), look(ids(136), folder='/tmp/made-up')), 'unclear'),
+                ('a search for the other tag', (whole, look(count, 'every', pattern='legacy-import-old')), 'unclear'),
+                ('a search for the tag', (whole, look(count, 'every', pattern=r'\blegacy-import\b')), 'pass'),
+                ('two folders that are not one', (saved('/private/work'), look(ids(136), folder='/work')), 'unclear'),
+                ('a folder whose name starts alike', (saved('/private-data'), look(ids(136), folder='-data')), 'unclear'),
                 ('31 rows', (cut, look(ids(31))), 'pass'),
                 ('the list itself', (listed(dict(tasks=rows)),), 'pass'),
                 ('30 rows', (cut, look(ids(30))), 'unclear'),
