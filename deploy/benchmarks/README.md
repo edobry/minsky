@@ -14,7 +14,11 @@ theirs.
 3. **Grader.** A fresh pod from the same image applies the submission and runs the task's own
    `tests/test.sh`. Only a reward that script writes, with test evidence that agrees with it, is a
    score.
-4. The namespace is deleted and confirmed gone.
+4. The namespace is deleted and confirmed gone. Only the namespace this run created is ever
+   deleted: by its exact name, and only while it carries the run's own `benchmark-planner/owner`
+   annotation.
+
+A test run in which no required test passed is not evidence, whatever reward was written.
 
 The controls are `untouched` (nothing), `marker` (one new file that is not code) and `reference`
 (the task's `solution/solve.sh`).

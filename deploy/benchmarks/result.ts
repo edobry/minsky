@@ -110,10 +110,10 @@ function pytestEvidence(text: string): Evidence {
   const lines = text.split("\n");
   const totals = lines.filter((line) => /^=+ .+ in [\d.]+s.*=+$/.test(line));
   if (totals.length === 0) return "absent";
-  const clean = (line: string) =>
-    !/\b\d+ (failed|errors?)\b/.test(line) && /\b\d+ (passed|skipped|xfailed|xpassed)\b/.test(line);
-  const regressed = lines.includes("PASS_TO_PASS regression detected");
-  return !regressed && totals.every(clean) ? "passing" : "failing";
+  const failed = totals.some((line) => /\b\d+ (failed|errors?)\b/.test(line));
+  if (failed || lines.includes("PASS_TO_PASS regression detected")) return "failing";
+  // pytest exits 0 when every test is skipped. The first run is the tests that have to pass.
+  return /\b[1-9]\d* passed\b/.test(totals[0] ?? "") ? "passing" : "absent";
 }
 
 const ESCAPES: Record<string, string> = {
@@ -160,8 +160,11 @@ function sweEvidence(text: string, testConfig: string | undefined): Evidence {
     const failToPass = parseStringList(config["fail_to_pass"] ?? []);
     const passToPass = parseStringList(config["pass_to_pass"] ?? []);
     if (!failToPass || !passToPass) return "unreadable";
+    const required = [...failToPass, ...passToPass];
+    // With no test required, "every required test passed" would hold for any results.
+    if (required.length === 0) return "absent";
     const passed = new Set(results.filter((t) => t.status === "PASSED").map((t) => t.name));
-    return [...failToPass, ...passToPass].every((name) => passed.has(name)) ? "passing" : "failing";
+    return required.every((name) => passed.has(name)) ? "passing" : "failing";
   } catch {
     // intentional-swallow: evidence or config that does not parse is unreadable evidence
     return "unreadable";

@@ -4,7 +4,15 @@
  */
 import { dirname, join, resolve, sep } from "node:path";
 import { readPayload, sha256 } from "./payload";
-import { list, planTrial, POD_NAME, TRIAL_LABEL, type PlanInput, type Submission } from "./plan";
+import {
+  DEADLINE_MARGIN_SEC,
+  list,
+  planTrial,
+  POD_NAME,
+  TRIAL_LABEL,
+  type PlanInput,
+  type Submission,
+} from "./plan";
 import {
   classify,
   parseRecord,
@@ -38,6 +46,8 @@ export interface TrialDeps {
   exists: (path: string) => boolean;
   /** Creates the folders above the file as needed. */
   write: (path: string, content: string | Uint8Array) => void;
+  /** A value no other run has, written on the namespace so that cleanup can tell it is ours. */
+  newToken: () => string;
   /** The place's own check that the worker is gone, beside the Kubernetes one. */
   confirmRemoved?: (uid: string) => Promise<boolean>;
 }
@@ -52,6 +62,9 @@ export interface TrialInput extends Omit<PlanInput, "submission" | "place"> {
 
 export const STOP_MARKER = "STOP";
 const EXECUTOR = "benchmark-planner";
+const OWNER_ANNOTATION = `${EXECUTOR}/owner`;
+/** Past the pod's own deadline, so that the kubelet ends the pod before the launcher gives up. */
+const WATCH_SLACK_SEC = 60;
 const POLL_MS = 2000;
 const CALL_MS = 60_000;
 /** How long a pod may stay Pending, which covers pulling its image. */
@@ -171,12 +184,47 @@ export async function runTrial(input: TrialInput, deps: TrialDeps): Promise<Tria
     }
   }
 
-  async function create(role: Role, manifests: ReturnType<typeof planTrial>["worker"]) {
-    const body = JSON.stringify(list(manifests), null, 2);
-    out(`${role}-phase.json`, body);
-    const created = await kubectl(["create", "-f", "-"], CALL_MS, body);
+  type Manifests = ReturnType<typeof planTrial>["worker"];
+  const token = deps.newToken();
+  const body = (manifests: Manifests) => JSON.stringify(list(manifests), null, 2);
+
+  async function send(role: Role, manifests: Manifests) {
+    const created = await kubectl(["create", "-f", "-"], CALL_MS, body(manifests));
     if (created.code !== 0) result.notes.push(`create ${role}: ${created.stderr.trim()}`);
     return created.code === 0;
+  }
+
+  /**
+   * The Namespace goes first and alone: `kubectl create` carries on past an item that fails, and
+   * would otherwise put this trial's objects into a namespace of the same name that is not ours.
+   */
+  async function createWorker() {
+    const manifests = plan.worker.map((item) =>
+      item.kind === "Namespace"
+        ? {
+            ...item,
+            metadata: { ...item.metadata, annotations: { [OWNER_ANNOTATION]: token } },
+          }
+        : item
+    );
+    out("worker-phase.json", body(manifests));
+    const own = manifests.filter((item) => item.kind === "Namespace");
+    const rest = manifests.filter((item) => item.kind !== "Namespace");
+    return (await send("worker", own)) && send("worker", rest);
+  }
+
+  async function createGrader(manifests: Manifests) {
+    out("grader-phase.json", body(manifests));
+    return send("grader", manifests);
+  }
+
+  /** Whose the namespace of this trial's name is. */
+  async function holder(): Promise<"nobody" | "ours" | "another" | "unknown"> {
+    const got = await kubectl(["get", "namespace", namespace, "--ignore-not-found", "-o", "json"]);
+    if (got.code !== 0) return "unknown";
+    if (!got.stdout.trim()) return "nobody";
+    const owner = JSON.parse(got.stdout)?.metadata?.annotations?.[OWNER_ANNOTATION];
+    return owner === token ? "ours" : "another";
   }
 
   /** Waits for the pod to end, then saves its status, message and log. */
@@ -185,6 +233,8 @@ export async function runTrial(input: TrialInput, deps: TrialDeps): Promise<Tria
     const began = deps.now();
     let status: (PodStatus & { raw: unknown }) | undefined;
     let ended: UnscoredReason | undefined;
+    let runningSince: number | undefined;
+    const allowedMs = (limitSec + DEADLINE_MARGIN_SEC + WATCH_SLACK_SEC) * 1000;
     for (;;) {
       const got = await kubectl(["get", "pod", name, "-n", namespace, "-o", "json"]);
       if (got.code === 0) status = podStatus(got.stdout);
@@ -196,7 +246,9 @@ export async function runTrial(input: TrialInput, deps: TrialDeps): Promise<Tria
         ended = "image did not start";
         break;
       }
-      if (waited > START_LIMIT_MS + limitSec * 1000) {
+      if (phase === "Running") runningSince ??= deps.now();
+      // Counted from when the pod was first seen running; a slow start does not use it up.
+      if (deps.now() - (runningSince ?? began + START_LIMIT_MS) > allowedMs) {
         ended = "time limit";
         break;
       }
@@ -244,7 +296,7 @@ export async function runTrial(input: TrialInput, deps: TrialDeps): Promise<Tria
   async function phases(): Promise<Verdict> {
     const unscored = (reason: UnscoredReason): Verdict => ({ outcome: "unscored", reason });
 
-    if (!(await step("createWorker", () => create("worker", plan.worker)))) {
+    if (!(await step("createWorker", createWorker))) {
       return unscored("launch failed");
     }
     const worker = await step("worker", () => finishPod("worker", input.task.agentTimeoutSec));
@@ -274,7 +326,7 @@ export async function runTrial(input: TrialInput, deps: TrialDeps): Promise<Tria
     result.hashes.submissionSha256 = sha256(submission.diff);
 
     const graded = planTrial({ ...input, submission });
-    if (!(await step("createGrader", () => create("grader", graded.grader)))) {
+    if (!(await step("createGrader", () => createGrader(graded.grader)))) {
       return unscored("launch failed");
     }
     const grader = await step("grader", () => finishPod("grader", input.task.verifierTimeoutSec));
@@ -303,15 +355,23 @@ export async function runTrial(input: TrialInput, deps: TrialDeps): Promise<Tria
     });
   }
 
-  /** By label, so a namespace this trial did not create is never deleted. */
+  /**
+   * Deletes the one namespace this run created, by its exact name and only while it carries this
+   * run's token. Answers whether nothing of this run is left.
+   */
   async function teardown() {
-    const selector = `${TRIAL_LABEL}=${input.trialId}`;
+    const before = await holder();
+    if (before === "another") {
+      result.notes.push(`${namespace} belongs to another run and was left alone`);
+    }
+    if (before !== "ours") return before !== "unknown";
+    const limit = `--timeout=${TEARDOWN_LIMIT_SEC}s`;
     await kubectl(
-      ["delete", "namespaces", "-l", selector, "--wait=true", `--timeout=${TEARDOWN_LIMIT_SEC}s`],
+      ["delete", "namespace", namespace, "--wait=true", limit],
       (TEARDOWN_LIMIT_SEC + 30) * 1000
     );
-    const left = await kubectl(["get", "namespaces", "-l", selector, "-o", "name"]);
-    return left.code === 0 && !left.stdout.trim();
+    const after = await holder();
+    return after === "nobody" || after === "another";
   }
 
   let verdict: Verdict;

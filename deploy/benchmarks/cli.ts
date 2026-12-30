@@ -52,6 +52,7 @@ export const realDeps: TrialDeps = {
   now: () => Date.now(),
   sleep: (ms) => Bun.sleep(ms),
   home: homedir(),
+  newToken: () => crypto.randomUUID(),
   // A path that does not exist has no links to follow; kubectl then reports it.
   realpath: (path) => (existsSync(path) ? realpathSync(path) : path),
   exists: existsSync,

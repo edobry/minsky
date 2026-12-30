@@ -72,15 +72,24 @@ describe("classify, FeatureBench", () => {
     }
   });
 
+  test("does not take a run in which no test passed as evidence", () => {
+    // pytest exits 0 when everything is skipped, and the suite then writes reward 1. A run of
+    // only deselected tests was "disagrees" before; no passed test is now no evidence at all.
+    for (const counts of ["1 skipped", "2 xfailed", "3 skipped, 1 warning", "4 deselected"]) {
+      const evidence = PASSING.replace("1 passed, 2 warnings", counts);
+      expect(pytest({ evidence })).toMatchObject({ outcome: "unscored", reason: NO_EVIDENCE });
+    }
+    const laterRun = `${PASSING}\n===== 3 skipped in 0.10s =====`;
+    expect(pytest({ evidence: laterRun }).outcome).toBe("scored");
+  });
+
   test("refuses a reward that disagrees with its evidence", () => {
     const zero = grader({ rewardText: "0" });
     const regression = `${PASSING}\nPASS_TO_PASS regression detected`;
-    const deselected = "===== 4 deselected in 0.10s =====";
     for (const input of [
       { evidence: FAILING },
       { grader: zero },
       { evidence: regression },
-      { evidence: deselected },
       { grader: grader({ rewardText: "0.5" }) },
     ]) {
       expect(pytest(input).reason).toBe(DISAGREES);
@@ -114,6 +123,10 @@ describe("classify, SWE-bench Pro", () => {
     expect(swe("1", "['a']", '{"tests": []}').reason).toBe(NO_EVIDENCE);
     expect(swe("1", "['a']", "not json").reason).toBe(NO_EVIDENCE);
     expect(swe("1", "not a list").reason).toBe(NO_EVIDENCE);
+  });
+
+  test("does not take a config that requires no test as evidence", () => {
+    expect(swe("1", "[]").reason).toBe(NO_EVIDENCE);
   });
 
   test("reads both spellings of a list", () => {

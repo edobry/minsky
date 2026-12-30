@@ -359,6 +359,20 @@ cp "$TRIAL_LOGS_DIR/reward.txt" "$TRIAL_LOGS_DIR/reason.txt"
     expect(failed.recordBytes).toBeLessThan(4096);
   });
 
+  test("ordinary dot files of a task reach the pod", async () => {
+    const root = newRoot();
+    makeProject(root);
+    const names = [".env", ".config/settings", "sub/.fixture"];
+    for (const folder of [".config", "sub"]) {
+      mkdirSync(join(root, "stage", "solution", folder), { recursive: true });
+    }
+    for (const name of names) stage(root, "solution", name, "kept\n");
+    stage(root, "solution", "solve.sh", "#!/bin/sh\nexit 0\n");
+    const worker = await run("worker", root, { TRIAL_CONTROL: "reference" });
+    expect(worker.record["solveExit"]).toBe(0);
+    for (const name of names) expect(existsSync(join(root, "solution", name))).toBe(true);
+  });
+
   test("files staged the way Kubernetes mounts a ConfigMap", async () => {
     const root = newRoot();
     makeProject(root);
