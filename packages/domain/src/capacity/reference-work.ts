@@ -673,7 +673,12 @@ function measurement(
 
 type Measurement = ReturnType<typeof measurement>;
 function reportRows() {
-  return { excluded: [] as string[], measurements: [] as Measurement[], blocked: false };
+  return {
+    excluded: [] as string[],
+    measurements: [] as Measurement[],
+    blocked: false,
+    supportDisputed: false,
+  };
 }
 
 /** Compare only facts available at the chosen cutoff. Later work is used for
@@ -733,6 +738,10 @@ export function compareReferenceWork(
     // Work and meter exclusions keep their own reason even in a dispute.
     const currentDispute = dispute ?? (later ? null : overlapOrConflict(w, laterEvidence));
     target.measurements.push(measurement(row, reason, currentDispute));
+    // A price that was supported at the cutoff can still be scored as a
+    // forecast. Once a receipt supporting it is disputed, that method may
+    // no longer turn today's balance into available work.
+    if (!later && reason === null && currentDispute !== null) target.supportDisputed = true;
     // An unmatched charge in this cohort would understate the cost of each
     // accepted result. Keep class diagnostics, but withhold the mix price.
     if (
@@ -791,7 +800,7 @@ export function compareReferenceWork(
       limits,
       capacity: capacity(
         q,
-        balancesKnown,
+        balancesKnown && !isolated.supportDisputed,
         limits.map((l) => l.price)
       ),
     },
@@ -801,7 +810,7 @@ export function compareReferenceWork(
       limits: census,
       capacity: capacity(
         q,
-        balancesKnown,
+        balancesKnown && !aggregate.supportDisputed,
         census.map((l) => l.price)
       ),
     },

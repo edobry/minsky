@@ -829,15 +829,43 @@ test("a later dispute withholds the charge without rewriting the frozen price", 
   const before = compareReferenceWork(query, [...train, future]).aggregate;
   expect(before.measurements).toHaveLength(3);
   expect(before.measurements[0]?.charges[0]?.points).toBeCloseTo(1.2);
+  expect(before.capacity?.value).toBeCloseTo(20 / 0.6);
   for (const rows of [
     [...train, later],
     [later, ...train],
   ]) {
-    const { measurements, limits } = compareReferenceWork(query, rows).aggregate;
+    const { measurements, limits, capacity } = compareReferenceWork(query, rows).aggregate;
     expect(limits[0]?.price).toEqual(price);
     expect(limits[0]?.validation).toBeNull();
     const versions = measurements.filter((m) => m.startedAt === first.startedAt);
     expect(versions.map((m) => m.charges[0]?.points)).toEqual([null, null]);
     expect(measurements.filter((m) => m.charges[0]?.points !== null)).toHaveLength(2);
+    expect(capacity).toBeNull();
+  }
+});
+
+test("only the method relying on disputed training loses usable stock", () => {
+  const samples = [...history(), ...[7, 9, 11, 70].map((i) => census(i))];
+  const correction = { ...sample(1, 0.6, "s"), knownAt: query.cutoff + 1 };
+  const original = compareReferenceWork(query, samples);
+  expect(original.isolated.capacity?.value).toBeCloseTo(20 / 0.6);
+  expect(original.aggregate.capacity?.value).toBeCloseTo(20 / 0.6);
+  const future = { ...correction, knownAt: query.asOf + 1 };
+  const prior = compareReferenceWork(query, [...samples, future]);
+  expect(prior.isolated.capacity).toEqual(original.isolated.capacity);
+  // A dispute only about the evaluation set affects scoring, not the supporting evidence.
+  const evaluation = compareReferenceWork(query, [...samples, sample(62, 0.4, "s")]);
+  expect(evaluation.isolated.limits[0]?.validation?.scored).toBe(1);
+  expect(evaluation.isolated.capacity).toEqual(original.isolated.capacity);
+  for (const rows of [
+    [correction, ...samples],
+    [...samples, correction],
+  ]) {
+    const current = compareReferenceWork(query, rows);
+    expect(current.balanceIssues).toEqual([null]);
+    expect(current.isolated.limits[0]?.price?.value).toBeCloseTo(0.6);
+    expect(current.isolated.limits[0]?.validation?.meanError).toBeCloseTo(0.05);
+    expect(current.aggregate.capacity).toEqual(original.aggregate.capacity);
+    expect(current.isolated.capacity).toBeNull();
   }
 });
