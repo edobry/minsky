@@ -167,8 +167,15 @@ describe("changes between schedule checks", () => {
     previous: ResetNoticeState,
     verifiedAt: number,
     now: number,
-    capture: typeof original | typeof revision = original
+    capture: typeof original | typeof revision = original,
+    companion?: { row: unknown; first: boolean }
   ) {
+    const match = { ...capture, ...rechecked(verifiedAt) };
+    const items = companion
+      ? companion.first
+        ? [companion.row, match]
+        : [match, companion.row]
+      : [match];
     const next = {
       ...start(now),
       corroboration: "agreed" as const,
@@ -179,7 +186,7 @@ describe("changes between schedule checks", () => {
       next,
       previous,
       ok(now, initial),
-      page({ ...capture, ...rechecked(verifiedAt) }),
+      { kind: "ok", payload: { items } },
       { comparison: "same-post" },
       now,
       now
@@ -515,6 +522,25 @@ describe("changes between schedule checks", () => {
     expect(restored.bulletin?.withheld).toBeUndefined();
     expect(events(restored).at(-1)?.kind).toBe("restored");
   });
+
+  test.each([true, false])(
+    "the first later proof can arrive beside a cached removal (first %s)",
+    (firstRow) => {
+      const removed = { ...original, unreachableAt: iso(seen) };
+      const held = restart(evidenceOnly(agreed(original), removed));
+      const companion = { row: removed, first: firstRow };
+      const poll = seen + MINUTE;
+      const tied = checkBoth(held, seen, poll, original, companion);
+      expect(tied.bulletin?.withheld).toBe(first.id);
+      const conflict = { row: { ...removed, textFull: conflictingText }, first: firstRow };
+      expect(checkBoth(held, seen + 1, poll, original, conflict).bulletin?.withheld).toBe(first.id);
+      const restored = checkBoth(held, seen + 1, poll, original, companion);
+      expect(restored.bulletin?.withheld).toBeUndefined();
+      expect(events(restored).at(-1)?.kind).toBe("restored");
+      const replay = checkBoth(restored, seen + 1, poll + MINUTE, original, companion);
+      expect(events(replay)).toEqual(events(restored));
+    }
+  );
 
   function disputedReply() {
     const saved = cancellation("reply");

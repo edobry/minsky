@@ -63,16 +63,20 @@ function currentBody(row: Capture) {
   return row.unreachableAt === null && row.recheckResult !== "changed";
 }
 
+function sameCapture(a: Capture, b: Capture) {
+  return (
+    a.version === b.version &&
+    a.id === b.id &&
+    a.sourceTimestamp === b.sourceTimestamp &&
+    a.textFull === b.textFull &&
+    a.capturedAt === b.capturedAt &&
+    a.previousVersionId === b.previousVersionId
+  );
+}
+
 function incompatible(a: Capture, b: Capture) {
   if (a.sourceTimestamp !== b.sourceTimestamp) return true;
-  if (a.version === b.version)
-    return (
-      a.id !== b.id ||
-      a.textFull !== b.textFull ||
-      a.capturedAt !== b.capturedAt ||
-      a.previousVersionId !== b.previousVersionId ||
-      a.unreachableAt !== b.unreachableAt
-    );
+  if (a.version === b.version) return !sameCapture(a, b) || a.unreachableAt !== b.unreachableAt;
   const [early, late] = a.version < b.version ? [a, b] : [b, a];
   return (
     early.id === late.id ||
@@ -125,7 +129,20 @@ function recent(input: Report, now: number, book: ResetBulletin) {
   const rejected = new Map<string, Capture[]>();
   // Compare all copies before selecting one. A newer version in the middle of
   // this bounded page must not conceal two incompatible versions of the same post.
-  for (const [post, group] of groups) {
+  for (const [post, copies] of groups) {
+    // The first recheck after a restart can arrive on the same page as the
+    // removal. A tie, another body or a different capture proves nothing.
+    const group = copies.filter(
+      (row) =>
+        row.unreachableAt === null ||
+        !copies.some(
+          (proof) =>
+            proof.unreachableAt === null &&
+            proof.recheckResult === "unchanged" &&
+            time(proof) > time(row) &&
+            sameCapture(row, proof)
+        )
+    );
     if (group.some((a, index) => group.some((b, j) => j < index && incompatible(a, b)))) {
       rejected.set(post, group);
       invalid = true;
