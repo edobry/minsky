@@ -102,6 +102,7 @@ import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
 import { localAccount } from "../../../commands/ops/codex-identity";
 import { readPrivateReset, resetBinding } from "../../../commands/ops/reset-store";
 import { resetNoticeStateSchema } from "@minsky/domain/capacity/codex-reset-notice";
+import { comparesReset, needsResetHistory } from "@minsky/domain/capacity/reset-coverage";
 import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { parseResetJournal, supervisorOutlook } from "@minsky/domain/capacity/reset-journal";
 import { readLocalResetHistory } from "../../../commands/ops/codex-reset-history";
@@ -1014,13 +1015,16 @@ const liveCommandDeps = (base: RecommendCommandDeps): RecommendCommandDeps => ({
   ...base,
   resetAdvice: async (account, windows, plan, credits) => {
     if ((await localAccount()) !== account) return undefined;
-    const journal = await readPrivateReset("pace", parseResetJournal);
+    const first = await readPrivateReset("pace", parseResetJournal);
+    if (!first) return undefined;
+    const at = base.now();
+    const history = needsResetHistory(first, at)
+      ? await readLocalResetHistory(account, () => base.now())
+      : null;
+    const journal = comparesReset(first, at)
+      ? await readPrivateReset("pace", parseResetJournal)
+      : first;
     if (!journal) return undefined;
-    const recommendation = journal.decision.outlook.recommended;
-    const history =
-      journal.currentPeriod || recommendation === "elevated" || recommendation === "push"
-        ? await readLocalResetHistory(account, () => base.now())
-        : null;
     const notice = await readPrivateReset("notice", (value) => resetNoticeStateSchema.parse(value));
     if ((await localAccount()) !== account) return undefined;
     const now = base.now();

@@ -261,6 +261,31 @@ Use the existing private capacity recommendation with Codex enabled. The optiona
 stated deadline. Missing or expired advice gives no reason to add work. Leave
 ordinary work and its existing safeguards in place.
 
+When a verified announcement has a time, `resetOutlook.bound` distinguishes an
+instant (`at`) from a deadline (`by`). For a deadline, the comparison assumes
+the refill occurs at that latest stated time. An earlier refill could shorten
+a gap. The forecast cannot establish when the account will actually change.
+
+For a measured comparison, `paceBasis` names the direct weekly observation, the
+first sample in its 30–60 minute interval, the weekly renewal and the range of
+rates consistent with the rounded readings. The rate is in weekly percentage
+points per hour. `conditionalCoverage.windows` uses the passive observations
+shown in Cockpit. Their timestamps may differ. The balances and renewal times
+must agree. Ignore each comparison at its `expiresAt` or when its evidence changes.
+
+The `before` interval ends at the first ordinary constraint or the stated time.
+The `after` interval assumes one full replacement week at the measured rate,
+with no carryover. It lasts at most seven days. A shorter limit can stop either
+interval, and its renewal calls for reassessment. All timestamps are epoch
+milliseconds. An interval includes its start and excludes its end.
+
+With 20 points left at four points an hour, a refill six hours away leaves an
+estimated one-hour gap. A full replacement would then last 25 hours if no
+shorter limit intervenes. A missing interval, or a null one with
+`unavailableReason`, cannot establish uninterrupted coverage. A confirmed empty
+week can still have a conditional interval after the refill. Keep the reported
+balance and ordinary recommendation separate from this example.
+
 The private recommendation can also carry `resetOutlook.currentPeriod`.
 It reports the current week when two consecutive fresh readings from both
 account sources agree, even if the time of the change is unclear. The scheduled
