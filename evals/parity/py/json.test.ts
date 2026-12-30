@@ -448,3 +448,17 @@ describe("what the JSON helpers refuse", () => {
     expect(thrown).not.toBeInstanceOf(PyError);
   });
 });
+
+describe("the depth the JSON helpers go to", () => {
+  test("500 lists or dicts inside each other are read and written, whatever the last one holds", () => {
+    for (const held of ["", "1", '"s"', "null"]) {
+      const lists = (levels: number) => `${"[".repeat(levels)}${held}${"]".repeat(levels)}`;
+      expect(pyJsonDumps(pyJsonLoads(lists(500)))).toBe(lists(500));
+      expect(() => pyJsonLoads(lists(501))).toThrow(/not reproduced/);
+      expect(() => pyJsonDumps([pyJsonLoads(lists(500))])).toThrow(/not reproduced/);
+    }
+    const dicts = (levels: number) => `${'{"a": '.repeat(levels)}1${"}".repeat(levels)}`;
+    expect(pyJsonDumps(pyJsonLoads(dicts(500)))).toBe(dicts(500));
+    expect(() => pyJsonLoads(dicts(501))).toThrow(/not reproduced/);
+  });
+});

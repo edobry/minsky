@@ -71,7 +71,7 @@ from parity import wire
 EVALS = os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Standard-library modules whose functions are references in their own right.
-STDLIB_REFERENCES = frozenset({"builtins", "copy", "json", "operator"})
+STDLIB_REFERENCES = frozenset({"builtins", "copy", "json", "operator", "tomllib"})
 # Built-ins that run or load what they are handed. No comparison needs them.
 REFUSED_BUILTINS = frozenset(
     {"__import__", "breakpoint", "compile", "eval", "exec", "input", "open"}

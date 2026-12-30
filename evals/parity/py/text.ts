@@ -1,19 +1,20 @@
 /**
- * `str(value)`, `text.splitlines()`, `text.encode()` and the text of a file as Python gives
- * them.
+ * `str(value)`, `len(text)`, `text.strip()`, `text.splitlines()`, `text.encode()` and the text
+ * of a file as Python gives them.
  *
  * Not reproduced, and refused with a plain Error instead of a guess:
- *   - `str()` of bytes, a list, a tuple, a dict or a set, which Python writes with its `repr`
- *     rules for quotes and unprintable characters;
+ *   - `str()` of a set of several items, whose order varies (see `repr.ts`);
  *   - `str()` of an int of more than 4300 digits, for which Python raises ValueError;
  *   - the text of anything but bytes.
  */
 import { pyFloatRepr } from "./float";
+import { pyRepr } from "./repr";
+import { PY_SPACE } from "./unicode";
 import { PyError, pyTypeName, type PyValue } from "./values";
 
 const MAX_INT_DIGITS = 4300;
 
-/** `str(value)` for None, a bool, an int, a float and a str. */
+/** `str(value)`: a str as it is, and any other value as `repr` writes it. */
 export function pyStr(value: PyValue): string {
   if (value === null) return "None";
   switch (typeof value) {
@@ -31,8 +32,28 @@ export function pyStr(value: PyValue): string {
     case "string":
       return value;
     default:
-      throw new Error(`str() of a ${pyTypeName(value)} is not reproduced`);
+      return pyRepr(value);
   }
+}
+
+const SPACE = new RegExp(PY_SPACE, "v");
+
+/**
+ * `text.strip()`. Python also removes U+001C to U+001F and U+0085, which JavaScript's `trim`
+ * keeps, and keeps U+FEFF, which `trim` removes.
+ */
+export function pyStrip(text: string): string {
+  let start = 0;
+  let end = text.length;
+  // Every space is one UTF-16 unit.
+  while (start < end && SPACE.test(text.charAt(start))) start += 1;
+  while (end > start && SPACE.test(text.charAt(end - 1))) end -= 1;
+  return text.slice(start, end);
+}
+
+/** `len(text)`: the number of code points, where `text.length` counts UTF-16 units. */
+export function pyLen(text: string): number {
+  return [...text].length;
 }
 
 /** Where `str.splitlines` ends a line. `\r\n` together is one end. */

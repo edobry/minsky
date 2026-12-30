@@ -100,6 +100,7 @@ const BASES = new Map<string, string>([
   ["TimeoutExpired", "SubprocessError"],
   ["IndentationError", "SyntaxError"],
   ["JSONDecodeError", "ValueError"],
+  ["TOMLDecodeError", "ValueError"],
   ["UnicodeError", "ValueError"],
   ["UnicodeDecodeError", "UnicodeError"],
   ["UnicodeEncodeError", "UnicodeError"],

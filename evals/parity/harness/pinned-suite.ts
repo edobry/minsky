@@ -1,0 +1,39 @@
+/**
+ * The pinned task suite, for tests that read real task folders.
+ *
+ * It is a checkout of its own and not in version control: `evals/suite`, or the folder that
+ * `PARITY_SUITE` names. (The benchmark's own variable for it, `MINSKY_EVALS_SUITE`, does not reach
+ * a test: `tests/setup.ts` removes the settings of the machine.) A test over the suite runs only
+ * live. Without the suite it is registered as skipped, with what it needs in its name.
+ */
+import { test } from "bun:test";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { LIVE_TIMEOUT_MS } from "./live";
+import { liveRequested } from "./oracle";
+
+const TASKS = join(
+  process.env.PARITY_SUITE ?? resolve(import.meta.dir, "..", "..", "suite"),
+  "v2",
+  "tasks"
+);
+const NEEDS = "needs PARITY_LIVE=1, uv and the pinned task suite: evals/suite, or PARITY_SUITE";
+
+export interface TaskFile {
+  readonly task: string;
+  readonly text: string;
+}
+
+/** The file of that name in every task folder that has it, in the order of the folders' names. */
+export function taskFiles(name: string): TaskFile[] {
+  return readdirSync(TASKS)
+    .sort()
+    .map((task) => ({ task, path: join(TASKS, task, name) }))
+    .filter(({ path }) => existsSync(path))
+    .map(({ task, path }) => ({ task, text: readFileSync(path, "utf8") }));
+}
+
+export function suiteTest(name: string, run: () => Promise<void>): void {
+  if (liveRequested() && existsSync(TASKS)) test(name, run, LIVE_TIMEOUT_MS);
+  else test.skip(`${name} (${NEEDS})`, () => {});
+}
