@@ -8,7 +8,8 @@ import {
   percent,
   timeLeft,
 } from "../lib/conductor-allowance";
-import type { FleetInterval, FleetPace } from "../lib/conductor-fleet";
+import { projectedInterval, type FleetInterval, type FleetPace } from "../lib/conductor-fleet";
+import { CodexResetSummary } from "./CodexResetOutlook";
 import type { PaceRead } from "../lib/conductor-plan";
 import { rateLabel } from "../lib/conductor-series";
 import { ConductorFleetPace } from "./ConductorFleetPace";
@@ -286,11 +287,8 @@ function TimeStrip({ item, until, now, end, source, outside }: RowProps) {
       ) : null}
       {weekly?.current && <p className={brief}>{rateLabel(weekly.current.value)} this week</p>}
       {weekly?.applied && <p>{weekly.applied}</p>}
-      {announcement && (
-        <p className={brief}>
-          Possible reset {announcement.bound === "by" ? "by" : "at"} <DateAt at={announcement.at} />
-          .
-        </p>
+      {item.entry.reset && !item.entry.reset.compared && (
+        <CodexResetSummary view={item.entry.reset.view} now={now} />
       )}
       {projection && (
         <p className={brief}>
@@ -373,11 +371,7 @@ function PresentLimits({ items, now }: Pick<Props, "items" | "now">) {
 }
 
 export function ConductorExecutive({ items, now, read, fleet, advice, caution }: Props) {
-  const first = fleet?.outlook[0];
-  const active =
-    fleet && first && fleet.asOf <= now && first.startAt === fleet.asOf && now < first.endAt
-      ? first
-      : null;
+  const active = fleet && projectedInterval(fleet, now);
   const { steps, intervals } = coverageAt(items, now);
   const claude = items.find((i) => i.entry.route === "claude");
   const week = claude && windowOf(claude, WEEK);
@@ -395,7 +389,7 @@ export function ConductorExecutive({ items, now, read, fleet, advice, caution }:
   return (
     <>
       {fleet && active ? (
-        <ConductorFleetPace data={fleet} now={now} />
+        <ConductorFleetPace data={fleet} active={active} now={now} />
       ) : (
         <header className="space-y-1">
           <CoverageHeading steps={steps} total={items.length} fallback={title} now={now} />

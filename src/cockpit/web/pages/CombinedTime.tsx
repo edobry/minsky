@@ -252,7 +252,8 @@ export function CoverageHeading({
         .{renewal && " A new reading is needed then."}{" "}
         {second && (
           <span>
-            {names(second.items)} can continue for {timeLeft(second.to - second.from)} more.
+            {names(second.items)} {renewal ? "could" : "can"} continue for{" "}
+            {timeLeft(second.to - second.from)} more{renewal && " if the new reading supports it"}.
           </span>
         )}
       </p>
@@ -315,8 +316,14 @@ export function CombinedTime({
             <div key={from} className="flex flex-wrap justify-between gap-x-4 py-1">
               <span>
                 {names(active)}
-                {i ? (active.length === 1 ? " continues" : " continue") : ""} for{" "}
-                {timeLeft(to - from)}
+                {i
+                  ? intervals.some(({ item, to: at }) => at <= from && item.lane.kind === "on-pace")
+                    ? " could continue"
+                    : active.length === 1
+                      ? " continues"
+                      : " continue"
+                  : ""}{" "}
+                for {timeLeft(to - from)}
               </span>
               <span className="tabular-nums text-muted-foreground">Until {label(to, now)}</span>
             </div>

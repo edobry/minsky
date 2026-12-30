@@ -6,7 +6,12 @@ import type { PaceHistory } from "../lib/conductor-history";
 import { conditionalProjection } from "../lib/conductor-projection";
 import type { ReactNode } from "react";
 import type { ResetView } from "../lib/conductor-reset";
-import { CodexResetOutlook, resetImpact, upcomingReset } from "./CodexResetOutlook";
+import {
+  CodexResetOutlook,
+  CodexResetSummary,
+  resetImpact,
+  upcomingReset,
+} from "./CodexResetOutlook";
 import {
   workOutlook,
   type RouteTiming,
@@ -411,6 +416,7 @@ export function ConductorOutlook({
           advice={advice}
           caution={constrained}
         />
+        {!hasCodexBalance && resetOutlook && <CodexResetSummary view={resetOutlook} now={now} />}
       </section>
     );
   }

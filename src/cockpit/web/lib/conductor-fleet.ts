@@ -186,6 +186,16 @@ function consistent(data: FleetPace) {
   )
     return false;
   if (data.firstUncoveredAt !== null) {
+    // The first uncovered interval cannot be partway through a deficit.
+    // A supported recovery separates a brief dip from a later shortfall.
+    let deficient = false;
+    for (const interval of data.outlook) {
+      if (interval.startAt >= data.firstUncoveredAt) break;
+      if (interval.feasibleCeiling && interval.effectivePace) {
+        deficient = interval.feasibleCeiling.value < interval.effectivePace.value;
+      }
+    }
+    if (deficient) return false;
     const affected = data.outlook.find((i) => i.startAt === data.firstUncoveredAt);
     if (
       !affected?.effectivePace ||
@@ -195,6 +205,18 @@ function consistent(data: FleetPace) {
       return false;
   }
   return true;
+}
+
+// The projection stays usable across adjacent intervals. Never advance the
+// observation boundary or bridge a missing interval just because time passed.
+export function projectedInterval(data: FleetPace, now: number) {
+  if (now < data.asOf) return;
+  let boundary = data.asOf;
+  for (const interval of data.outlook) {
+    if (interval.startAt !== boundary) return;
+    if (now < interval.endAt) return interval;
+    boundary = interval.endAt;
+  }
 }
 
 export function readFleetPace(value: unknown, assembledAt: number | null): FleetPace | undefined {

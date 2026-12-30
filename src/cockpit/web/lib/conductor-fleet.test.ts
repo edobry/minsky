@@ -309,3 +309,17 @@ describe("Private pace when the Claude reader is unavailable", () => {
     expect(await receive(unknown, 503, observation - 1)).not.toHaveProperty("fleetPace");
   });
 });
+
+// mt#6931. A later deficient slice cannot be the start of the same sustained shortfall.
+test("a delayed first shortfall is rejected while an earlier recovered dip is distinct", () => {
+  const earlier = fleetExample();
+  const prior = earlier.outlook[1];
+  if (!prior) throw new Error("The sustained deficit needs a preceding interval.");
+  Object.assign(prior.feasibleCeiling, { lower: 5, value: 5, upper: 5 });
+  ignored(earlier);
+  const recovered = fleetExample();
+  const dip = recovered.outlook[0];
+  if (!dip) throw new Error("The recovered deficit needs an initial interval.");
+  Object.assign(dip.feasibleCeiling, { lower: 5, value: 5, upper: 5 });
+  expect(readOf(recovered).fleetPace?.firstUncoveredAt).toBe(observation + 2 * hour);
+});

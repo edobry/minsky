@@ -144,3 +144,36 @@ test("places the reading, first change and first shortfall on the same clock as 
   );
   expect(figure().textContent).toContain(when(0));
 });
+
+// mt#6931. Moving the clock into the next projection used to drop the entire chart.
+test("the second interval keeps its shortfall and the original observation boundary", () => {
+  const fleetPace = fleetExample();
+  const plan = checkPaceRead({ ...fixtures.noplan.read, assembledAt: observation, fleetPace });
+  const view = (now: number) => <ConductorOutlook executive now={now} pools={[]} plan={plan} />;
+  const { rerender } = render(view(observation));
+  const boundary = () => figure().querySelector("[data-as-of]")?.getAttribute("x1");
+  const before = boundary();
+  if (!before) throw new Error("The original observation boundary is missing.");
+  rerender(view(observation + hour));
+  expect(within(figure()).getByText("Feasible").nextElementSibling?.textContent).toBe("7");
+  expect(figure().textContent).toContain("1h at the set pace");
+  expect(figure().textContent).toContain("Projected");
+  expect(figure().textContent).toContain(when(2));
+  expect(boundary()).toBe(before);
+  const observed = figure().querySelectorAll('[data-rate="observedRate"]');
+  expect(observed).toHaveLength(1);
+  expect(observed[0]?.getAttribute("x2")).toBe(before);
+  rerender(view(observation + 2.5 * hour));
+  expect(figure().textContent).toContain("4 of 6 jobs/h");
+  expect(figure().textContent).toContain("2 jobs/h short");
+  expect(figure().textContent).not.toMatch(/renewed|refilled|confirmed reset/i);
+  rerender(view(observation + 3 * hour));
+  expect(chart()).toBeNull();
+});
+
+test("a clock advance never bridges a missing projection", () => {
+  const data = fleetExample();
+  data.outlook.splice(1, 1);
+  show({ ...data, firstConstraint: null }, observation + 2 * hour);
+  expect(chart()).toBeNull();
+});

@@ -93,7 +93,7 @@ function outlook(data: FleetPace, active: Interval, now: number) {
       return {
         title:
           s.startAt <= now
-            ? "The set pace exceeds capacity"
+            ? "The set pace exceeds projected capacity"
             : timeLeft(s.startAt - now) + " at the set pace",
         note: (
           <>
@@ -376,11 +376,15 @@ function AccessibleIntervals({ series }: { series: Interval[] }) {
   );
 }
 
-export function ConductorFleetPace({ data, now }: { data: FleetPace; now: number }) {
-  // A forecast made for the next interval doesn't confirm what actually happened.
-  const active = data.outlook[0];
-  if (!active || active.startAt !== data.asOf || now < data.asOf || active.endAt <= now)
-    return null;
+export function ConductorFleetPace({
+  data,
+  active,
+  now,
+}: {
+  data: FleetPace;
+  active: Interval;
+  now: number;
+}) {
   const past = data.history.at(-1);
   const series = [...data.history, ...data.outlook];
   const decision = outlook(data, active, now);
@@ -401,6 +405,12 @@ export function ConductorFleetPace({ data, now }: { data: FleetPace; now: number
           {decision.title}
         </h1>
         <p className="text-sm leading-5">{decision.note}</p>
+        {active.startAt > data.asOf && (
+          <p className="text-sm text-muted-foreground">
+            Projected for <Clock at={active.startAt} /> to <Clock at={active.endAt} /> using the
+            earlier reading.
+          </p>
+        )}
         <Evidence data={data} active={active} now={now} />
       </figcaption>
       <p className="text-sm text-muted-foreground">

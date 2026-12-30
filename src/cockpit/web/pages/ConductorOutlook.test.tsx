@@ -911,7 +911,10 @@ test("the forecast and the recommendation never extend a provider past an earlie
   expect(overview().getByText(/Codex 5-hour limit renews/).textContent).toContain(
     "A new reading is needed"
   );
-  expect(overview().getByText("Claude can continue for 4h more.")).toBeDefined();
+  // The four hours are an estimate pending the next reading, not guaranteed after renewal.
+  expect(
+    overview().getByText("Claude could continue for 4h more if the new reading supports it.")
+  ).toBeDefined();
   expect(lane.getAttribute("aria-label")).not.toMatch(/runs out/);
   expect(paceOf(1).textContent).toContain("5h limit · Renews in 2h");
   expect(forecast().getByText("2h to renewal").closest("tr")?.textContent).toContain("Codex");
@@ -1342,4 +1345,74 @@ test("a low or exhausted five-hour window cannot stand in for the whole Gemini w
   expect(gemini().getByText(/Week · Renews in 2d/)).toBeDefined();
   rerender(page(0, 0));
   expect(gemini().getByText("Both limits reached")).toBeDefined();
+});
+
+// mt#6931. An unverified renewal cannot guarantee the later interval.
+test("the opening comparison asks for a recheck before promising post-renewal time", () => {
+  const scheduled = timing("codex", 8);
+  render(
+    <ConductorOutlook
+      executive
+      pools={[pools[0]!, { name: "Codex", rows: [row, short] }]}
+      now={now}
+      plan={plan}
+      timings={{
+        claude: timing("claude", 5),
+        codex: {
+          ...scheduled,
+          windows: [
+            ...scheduled.windows,
+            {
+              ...scheduled.windows[0]!,
+              durationMinutes: 300,
+              kind: "on-pace",
+              runsOutAt: null,
+              resetAt: short.resetAt,
+            },
+          ],
+        },
+      }}
+    />
+  );
+  expect(firstLine()).toBe("2h together at this pace");
+  const text = overview().getByText(/Codex 5-hour limit renews/).textContent;
+  expect(text).toContain("A new reading is needed then.");
+  expect(text).not.toContain("can continue for");
+  expect(text).toContain("Claude could continue for 3h more if the new reading supports it.");
+});
+
+// mt#6931. Attribution must survive even without a current Codex balance.
+test("the opening comparison keeps one Codex source and distinguishes public and observed resets", () => {
+  const notice = resetExample(now);
+  const page = (view: ResetView, rows: Pool[] = []) => (
+    <ConductorOutlook executive pools={rows} now={now} resetOutlook={view} />
+  );
+  const missing = [{ name: "Codex", rows: [] }];
+  const { rerender } = render(page(notice, missing));
+  const attributed = () => {
+    const links = overview().getAllByRole("link", { name: /@thsottiaux/ });
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe(notice.sourceUrl);
+    expect(links[0]?.closest("details, [hidden], .sr-only")).toBeNull();
+    expect(overview().queryByText("Reset details")).toBeNull();
+  };
+  attributed();
+  expect(overview().getByText(/Awaiting account confirmation/)).toBeDefined();
+  expect(overview().queryByRole("meter")).toBeNull();
+  for (const [status, expected] of [
+    ["cancelled", "Announcement cancelled"],
+    ["expired", "Reset unconfirmed · notice expired"],
+    ["confirmed", "Public reset confirmed · Account reset unconfirmed"],
+  ] as const) {
+    for (const rows of [[], missing, pools]) {
+      rerender(page(resetSchema.parse({ ...notice, status }), rows));
+      attributed();
+      expect(overview().getByText(expected)).toBeDefined();
+    }
+  }
+  rerender(page(resetSchema.parse({ ...notice, confirmation: "observed" }), pools));
+  attributed();
+  expect(overview().getByText("Reset confirmed on this account")).toBeDefined();
+  rerender(page(resetSchema.parse({ ...notice, sourceUrl: "https://example.com" }), missing));
+  expect(overview().queryByRole("link", { name: /@thsottiaux/ })).toBeNull();
 });
