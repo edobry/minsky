@@ -66,7 +66,7 @@ async function write(dir: string, name: string, content: string): Promise<void> 
 }
 
 /** A repository on `BRANCH` with one pushed commit and a bare `origin` of its own. */
-async function makeRepoWithRemote(): Promise<string> {
+async function preparePushedBranch() {
   const repo = await makeTmpCleanGitRepo({
     prefix: "minsky-resume-gate-",
     branch: BRANCH,
@@ -77,7 +77,7 @@ async function makeRepoWithRemote(): Promise<string> {
   git(bare, "init --bare");
   git(repo, `remote add origin "${bare}"`);
   git(repo, `push origin ${BRANCH}`);
-  return repo;
+  return { repo, bare };
 }
 
 async function addMadeUpFiles(repo: string, count: number): Promise<void> {
@@ -124,19 +124,24 @@ async function prepareBranchFromMain(fileCount: number) {
   return { repo, bare };
 }
 
-// Build the identical large history once. Only copies ever reach a test.
-let initialBranch: ReturnType<typeof prepareBranchFromMain> | undefined;
-
-async function copyInitialBranch(): Promise<string> {
-  const seed = await (initialBranch ??= prepareBranchFromMain(FILE_COUNT));
-  const root = await fixtureRoot();
-  const repo = join(root, "checkout");
-  const bare = join(root, "origin.git");
-  await cp(seed.repo, repo, { recursive: true });
-  await cp(seed.bare, bare, { recursive: true });
-  execFileSync("git", ["remote", "set-url", "origin", bare], { cwd: repo });
-  return repo;
+// Build each distinct starting history once per file. Even the first test gets a copy:
+// a push, hook or config change must never reach another case or the source repository.
+function privateCheckouts(prepare: () => Promise<{ repo: string; bare: string }>) {
+  let initial: ReturnType<typeof prepare> | undefined;
+  return async () => {
+    const seed = await (initial ??= prepare());
+    const root = await fixtureRoot();
+    const repo = join(root, "checkout");
+    const bare = join(root, "origin.git");
+    await cp(seed.repo, repo, { recursive: true });
+    await cp(seed.bare, bare, { recursive: true });
+    execFileSync("git", ["remote", "set-url", "origin", bare], { cwd: repo });
+    return repo;
+  };
 }
+
+const makeRepoWithRemote = privateCheckouts(preparePushedBranch);
+const copyInitialBranch = privateCheckouts(() => prepareBranchFromMain(FILE_COUNT));
 
 /** `BRANCH`, never pushed, cut from a pushed `main` that holds `fileCount` made-up files. */
 async function makeBranchFromMain(fileCount: number): Promise<string> {
@@ -209,6 +214,35 @@ const remoteHead = (repo: string) =>
 const localHead = (repo: string) => git(repo, "rev-parse HEAD");
 
 describe("copies of the initial Git history", () => {
+  test("one history per factory supplies private checkouts and private push targets", async () => {
+    let builds = 0;
+    const fresh = privateCheckouts(() => {
+      builds++;
+      return prepareBranchFromMain(1);
+    });
+    const [first, second] = await Promise.all([fresh(), fresh()]);
+    expect(builds).toBe(1);
+    expect(first).not.toBe(second);
+    const initial = localHead(second);
+    for (const repo of [first, second]) {
+      const origin = join(repo, "..", "origin.git");
+      expect(git(repo, "remote get-url --all origin")).toBe(origin);
+      expect(git(repo, "remote get-url --push --all origin")).toBe(origin);
+    }
+
+    await commitOwnWork(first);
+    git(first, `push origin ${BRANCH}`);
+    git(first, "config user.name Changed");
+    expect(remoteHead(first)).toBe(localHead(first));
+    for (const repo of [second, await fresh()]) {
+      expect(localHead(repo)).toBe(initial);
+      expect(remoteHead(repo)).toBe("");
+      expect(git(repo, "config --local user.name")).toBe("Test");
+      expect(git(repo, STATUS_PORCELAIN)).toBe("");
+    }
+    expect(builds).toBe(1);
+  });
+
   test("a local commit and push leave other checkouts and their origins unchanged", async () => {
     const first = await makeBranchFromMain(FILE_COUNT);
     const second = await makeBranchFromMain(FILE_COUNT);
@@ -693,8 +727,8 @@ describe("sessionCommit: the mass-deletion gate and files main moved or added si
    * A pushed branch, and a main that since then moved a folder of `FILE_COUNT` files or added one.
    * Either way main holds them in `kept-by-main`, and the branch has not merged that yet.
    */
-  async function mainHoldsNewFolder(how: "moved" | "added"): Promise<string> {
-    const repo = await makeBranchFromMain(0);
+  async function prepareMainWithFolder(how: "moved" | "added") {
+    const { repo, bare } = await prepareBranchFromMain(0);
     git(repo, "checkout main");
     const addFolder = async (folder: string) => {
       await mkdir(join(repo, folder));
@@ -718,8 +752,13 @@ describe("sessionCommit: the mass-deletion gate and files main moved or added si
     }
     git(repo, PUSH_MAIN);
     git(repo, `checkout ${BRANCH}`);
-    return repo;
+    return { repo, bare };
   }
+
+  const mainHoldsNewFolder = {
+    moved: privateCheckouts(() => prepareMainWithFolder("moved")),
+    added: privateCheckouts(() => prepareMainWithFolder("added")),
+  };
 
   async function expectRefused(repo: string, namedSubject: string): Promise<void> {
     const pushedBefore = remoteHead(repo);
@@ -734,7 +773,7 @@ describe("sessionCommit: the mass-deletion gate and files main moved or added si
 
   for (const how of ["moved", "added"] as const) {
     test(`files main ${how}: a merge of main that drops them is refused`, async () => {
-      const repo = await mainHoldsNewFolder(how);
+      const repo = await mainHoldsNewFolder[how]();
       git(repo, MERGE_MAIN);
       git(repo, REMOVE_MOVED);
       // Without a change of its own the merge would leave a clean tree, and nothing to commit.
@@ -743,7 +782,7 @@ describe("sessionCommit: the mass-deletion gate and files main moved or added si
     });
 
     test(`files main ${how}: an unpushed merge and then their deletion is refused`, async () => {
-      const repo = await mainHoldsNewFolder(how);
+      const repo = await mainHoldsNewFolder[how]();
       git(repo, 'merge --no-ff -m "update from main" origin/main');
       git(repo, REMOVE_MOVED);
       git(repo, 'commit -m "drop the folder"');
@@ -752,7 +791,7 @@ describe("sessionCommit: the mass-deletion gate and files main moved or added si
     });
 
     test(`files main ${how}: a merge of main that keeps them is pushed`, async () => {
-      const repo = await mainHoldsNewFolder(how);
+      const repo = await mainHoldsNewFolder[how]();
       git(repo, MERGE_MAIN);
 
       const result = await commit(repo, { all: true });
@@ -763,7 +802,7 @@ describe("sessionCommit: the mass-deletion gate and files main moved or added si
   }
 
   test("files main added are not taken for the new place of similar files the branch deletes", async () => {
-    const repo = await mainHoldsNewFolder("added");
+    const repo = await mainHoldsNewFolder.added();
     await mkdir(join(repo, "branch-only"));
     for (let i = 0; i < FILE_COUNT; i++) {
       await write(repo, `branch-only/${i}.txt`, `content ${i}`);
