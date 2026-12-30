@@ -95,9 +95,10 @@ class Plan(unittest.TestCase):
         firsts = {next(r['arm'] for r in batch.plan(str(s)) if r['situation'] == 3) for s in range(12)}
         self.assertEqual(firsts, set(run.ARMS))
 
-    def test_a_number_of_sessions_that_cannot_hold_the_wordings_equally_is_refused(self):
-        with self.assertRaises(ValueError):
-            batch.plan('1', per_arm=5)
+    def test_a_number_that_does_not_divide_still_gives_each_guide_that_many(self):
+        # Was: ValueError. The approved run has 3 sessions per guide on one model, and two wordings.
+        rows = batch.plan('1', per_arm=5)
+        self.assertEqual([sum(r['arm'] == arm for r in rows) for arm in run.ARMS], [30, 30])
 
     def test_the_planned_cost_is_the_sessions_per_arm_times_the_given_figures(self):
         self.assertAlmostEqual(batch.planned_cost(batch.plan('1'), PER_SESSION), 36 * 0.02 + 36 * 0.01)
@@ -734,6 +735,43 @@ class Pairs(Real):
         self.assertTrue(self.said[0].startswith('slot  1  v2           wording 2  s01-a1: '), self.said[0])
         self.assertEqual(self.said[1], 'slot  2  v2-ask-line  wording 2  next: s02-a2')
         self.assertEqual(self.said[-1], 'model: not started (dry mode)')
+
+
+class Size(unittest.TestCase):
+    """The number of sessions per behaviour and guide, the plan of all behaviours and the switch for hooks."""
+
+    def dry(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(batch.main(['--seed', '1', '--dry', *argv]), 0)
+        return out.getvalue()
+
+    def test_all_behaviours_at_two_sessions_per_guide(self):
+        printed = self.dry('--all-behaviours', '--per-arm', '2')
+        self.assertIn(f'planned sessions: {4 * len(situations.BEHAVIOURS)}', printed)
+        self.assertEqual(batch.ALL[:len(batch.NUMBERS)], batch.NUMBERS)
+        self.assertEqual(sorted(batch.ALL), sorted(b['situation'] for b in situations.BEHAVIOURS))
+
+    def test_an_odd_number_gives_both_guides_the_same_wordings(self):
+        rows = batch.plan('1', per_arm=3)
+        self.assertEqual(len(rows), 36)
+        for number in batch.NUMBERS:
+            words = {arm: sorted(r['wording'] for r in rows if (r['situation'], r['arm']) == (number, arm))
+                     for arm in run.ARMS}
+            self.assertEqual(words['today'], words['short'])
+            self.assertEqual(sorted(set(words['today'])), [1, 2])
+
+    def test_hooks_off_plans_the_same_sessions_and_says_that_no_hook_runs(self):
+        on, off = self.dry(), self.dry('--no-hooks')
+        rows = lambda printed: [line for line in printed.splitlines() if line.startswith('  slot')]
+        self.assertEqual(rows(on), rows(off))
+        self.assertIn('hooks: off, no hook runs', off)
+        self.assertNotIn('no hook runs', on)
+
+    def test_the_allowance_of_untested_situations_is_questioned_on_a_small_plan(self):
+        self.assertIn('WARNING', self.dry('--situation', '3', '--situation', '23'))
+        self.assertIn('WARNING', self.dry('--situation', '3', '--situation', '13', '--situation', '23'))
+        self.assertNotIn('WARNING', self.dry())
 
 
 def load_tests(loader, tests, pattern):
