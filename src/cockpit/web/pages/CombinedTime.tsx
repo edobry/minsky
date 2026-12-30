@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import { localDateTime, localTime, timeLeft } from "../lib/conductor-allowance";
+import { FIVE_HOURS, WEEK, localDateTime, localTime, timeLeft } from "../lib/conductor-allowance";
 import { cn } from "../lib/utils";
 import type { ComparisonLane } from "./WorkTimeline";
 
@@ -179,7 +179,90 @@ function ResetComparison({
   );
 }
 
+// Both the first line and the graph use the same unmodified path. An announced
+// refill can extend only the separately labelled scenario.
+export function coverageAt(items: ComparisonLane[], now: number) {
+  const intervals = items.flatMap((item) => {
+    const { state, kind, until } = item.lane;
+    if (state !== "available" && state !== "low") return [];
+    if (until === null || until <= now || (kind !== "runs-out" && kind !== "on-pace")) return [];
+    return [{ item, from: now, to: until }];
+  });
+  return { intervals, steps: timeline(intervals, now) };
+}
+
+function firstChange(changes: ComparisonLane[]): string {
+  const first = changes[0];
+  if (!first) return "";
+  const { kind, durationMinutes } = first.lane;
+  if (changes.some(({ lane }) => lane.kind !== kind || lane.durationMinutes !== durationMinutes)) {
+    return list.format(changes.map((item) => firstChange([item])));
+  }
+  const period =
+    durationMinutes === WEEK ? "weekly " : durationMinutes === FIVE_HOURS ? "5-hour " : "";
+  const group = names(changes);
+  const plural = changes.length > 1 || first.lane.route === "other";
+  if (kind === "on-pace") {
+    return plural ? `The ${period}limits for ${group} renew` : `The ${group} ${period}limit renews`;
+  }
+  return plural ? `${group} reach their ${period}limits` : `${group} reaches its ${period}limit`;
+}
+
+export function CoverageHeading({
+  steps,
+  total,
+  fallback,
+  now,
+}: {
+  steps: Steps;
+  total: number;
+  fallback: string;
+  now: number;
+}) {
+  const [first, second] = steps;
+  const heading = "text-balance text-2xl font-semibold leading-tight tracking-tight sm:text-3xl";
+  if (!first) {
+    return (
+      <>
+        <h1 className={heading}>{fallback}</h1>
+        <p className="mt-1 text-sm text-muted-foreground">Time at this pace is unknown.</p>
+      </>
+    );
+  }
+  const changes = first.items.filter(({ lane }) => lane.until === first.to);
+  const renewal = changes.some(({ lane }) => lane.kind === "on-pace");
+  const measured = first.items.length;
+  const title =
+    timeLeft(first.to - now) + (measured > 1 ? " together" : " on " + names(first.items));
+  return (
+    <>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h1 className={heading}>
+          <span>{title}</span> at this pace
+        </h1>
+        <span className="text-xs text-muted-foreground">
+          {measured} of {total} {total === 1 ? "allowance" : "allowances"} measured
+        </span>
+      </div>
+      <p className="mt-1 text-sm leading-5">
+        {firstChange(changes)}{" "}
+        <time className="font-medium tabular-nums" dateTime={new Date(first.to).toISOString()}>
+          {label(first.to, now)}
+        </time>
+        .{renewal && " A new reading is needed then."}{" "}
+        {second && (
+          <span>
+            {names(second.items)} {renewal ? "could" : "can"} continue for{" "}
+            {timeLeft(second.to - second.from)} more{renewal && " if the new reading supports it"}.
+          </span>
+        )}
+      </p>
+    </>
+  );
+}
+
 export function CombinedTime({
+  coverage,
   items,
   days,
   now,
@@ -189,33 +272,21 @@ export function CombinedTime({
   days: number;
   now: number;
   grid: string;
+  coverage: ReturnType<typeof coverageAt>;
 }) {
   const [show, setShow] = useState(false);
   const id = useId();
-  const intervals = items.flatMap((item) => {
-    const { state, kind, until } = item.lane;
-    if (state !== "available" && state !== "low") return [];
-    if (until === null || until <= now || (kind !== "runs-out" && kind !== "on-pace")) return [];
-    return [{ item, from: now, to: until }];
-  });
-  const steps = timeline(intervals, now);
+  const { intervals, steps } = coverage;
   const first = steps[0];
   const scenario = (
     <ResetComparison intervals={intervals} items={items} now={now} days={days} grid={grid} />
   );
   if (!first) return scenario;
-  const measured = first.items.length;
-  const next = first.items.filter((s) => s.lane.until === first.to);
   const unknown = items.filter(
     ({ lane }) =>
       (lane.state === "available" || lane.state === "unknown" || lane.state === "low") &&
       lane.until === null
   );
-  const actions = next.map(
-    ({ name, lane }) => name + (lane.kind === "runs-out" ? " runs out" : " renews")
-  );
-  const title =
-    timeLeft(first.to - now) + (measured > 1 ? " together" : " on " + names(first.items));
   return (
     <>
       <section aria-label="Time at current pace" className="border-b pb-2">
@@ -230,33 +301,11 @@ export function CombinedTime({
           aria-controls={id}
           onClick={() => setShow(!show)}
         >
-          <span className="lg:col-span-2">
-            <strong className="block text-base font-semibold leading-tight tracking-tight sm:text-xl">
-              {title}
-            </strong>
-            <span className="block text-xs text-muted-foreground">
-              {measured} of {items.length} allowances measured
-            </span>
-          </span>
+          <span className="text-xs font-medium leading-4 lg:col-span-2">Allowances over time</span>
           <StepChart steps={steps} days={days} now={now} total={items.length} />
-          <span className="flex min-w-0 items-center justify-end gap-1 text-right text-xs sm:justify-between sm:text-left">
-            <span>
-              <span className="block font-medium">
-                {list.format(actions)}
-                {steps.length > 1 ? " first" : ""}
-              </span>
-              <time
-                className="tabular-nums text-muted-foreground"
-                dateTime={new Date(first.to).toISOString()}
-              >
-                {label(first.to, now)}
-              </time>
-            </span>
-            <ChevronDown
-              size={14}
-              aria-hidden
-              className={cn("hidden shrink-0 sm:block", show && "rotate-180")}
-            />
+          <span className="flex items-center justify-end gap-1 text-xs sm:justify-start">
+            Details
+            <ChevronDown size={14} aria-hidden className={cn("shrink-0", show && "rotate-180")} />
           </span>
         </button>
         <div hidden={!show} id={id} className="py-2 text-sm">
@@ -267,8 +316,14 @@ export function CombinedTime({
             <div key={from} className="flex flex-wrap justify-between gap-x-4 py-1">
               <span>
                 {names(active)}
-                {i ? (active.length === 1 ? " continues" : " continue") : ""} for{" "}
-                {timeLeft(to - from)}
+                {i
+                  ? intervals.some(({ item, to: at }) => at <= from && item.lane.kind === "on-pace")
+                    ? " could continue"
+                    : active.length === 1
+                      ? " continues"
+                      : " continue"
+                  : ""}{" "}
+                for {timeLeft(to - from)}
               </span>
               <span className="tabular-nums text-muted-foreground">Until {label(to, now)}</span>
             </div>
