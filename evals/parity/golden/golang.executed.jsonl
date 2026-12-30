@@ -1,0 +1,109 @@
+{"schema":2,"target":{"module":"agent.golang","fn":"executed"},"source":{"path":"agent/golang.py","sha256":"caf83a0ce9f2b95727b6391b3f92794f199c7e9c086179f303029cc70cfced14"},"python":"3.13.18","inputs":"8 hand-picked, then 100 generated (fast-check, seed 1290828858)","coverage":{"coveredFunctions":["executed"],"uncoveredLines":[],"unenteredFunctions":{"check_files":[80,87],"control":[54,56],"failing":[65,77],"syntax_check":[47,51],"test_command":[35,38],"toolchain":[90,112],"vet_command":[41,44]}}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":["=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\n    --- PASS: TestAdd/one (0.00s)\n--- SKIP: TestSkip (0.00s)\nPASS\nok  \texample.com/fix/internal/good\t0.091s\n--- FAIL: TestSub (0.00s)\nFAIL\nFAIL\texample.com/fix/internal/bad\t0.091s\nFAIL\texample.com/fix/internal/broken [build failed]\nFAIL\n"],"outcome":{"ok":true,"value":{"i":"4"}}}
+{"args":["panic: runtime error\n"],"outcome":{"ok":true,"value":null}}
+{"args":["--- PASS: TestA (0.00s)\n"],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\n"],"outcome":{"ok":true,"value":null}}
+{"args":["?   \tx.y/empty\t[no test files]\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["--- PASS: Test\rB (0.00s)\nok \tx\n"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["--- PASS: A (0.00s)\n--- PASS:\n\nB (0.00s)\nok \tx\n"],"outcome":{"ok":true,"value":{"i":"2"}}}
+{"args":["--- PASS: T (0.00s) \rFAIL\tx.y/internal/bad\t0.1s\r\nFAIL\tx.y/internal/broken [build failed]\r\n--- PASS:TestA (0.00s)\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\t--- PASS:TestA (0.00s)\nokok  \tx.y/internal/good\t0.1s--- PASS: Test\u2028B (0.00s)\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["--- ERROR: T (x) (y)FAIL\tx.y/internal/bad\t0.1s\n--- PASS:TestA (0.00s)\n?   \tx.y/empty\t[no test files]\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["    --- FAIL: TestA/b c (0.01s)\n"],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\tx.y/internal/config\t0.1s\r\nFAIL\tx.y/config\t0.1s"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":["--- PASS:TestA (0.00s)\n"],"outcome":{"ok":true,"value":null}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\tinternal/bad\r\n--- PASS: T (0.00s) \n?   \tx.y/empty\t[no test files]\n    --- FAIL: TestA/b c (0.01s)\n--- PASS:TestA (0.00s)"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["FAIL\tinternal/bad\rFAIL\tx.y/internal/config\t0.1s\n\t--- SKIP: T (0.00s)\t--- SKIP: T (0.00s)\n--- ERROR: T (x) (y)\t--- SKIP: T (0.00s)\r\n"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":[" ok  \tx.y/z\t0.1s\n"],"outcome":{"ok":true,"value":null}}
+{"args":["--- PASS:TestA (0.00s)\r\n\t--- SKIP: T (0.00s)\nFAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1s\r\n?   \tx.y/empty\t[no test files]\r\nFAIL\tx.y/config\t0.1s\n"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["=== RUN T\r\nFAIL\tx.y/internal/broken [build failed]\n    --- FAIL: TestA/b c (0.01s)\nFAIL\tx.y/internal/broken [build failed]\n--- PASS:TestA (0.00s)\r\t--- SKIP: T (0.00s)\n"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["--- ERROR: T (x) (y)\r\nFAIL\tx.y/notinternal/bad\t0.1s"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["ok\nFAIL\tx.y/internal/broken [build failed]\r\nFAIL \r\n--- PASS: TestA\n    --- FAIL: TestA/b c (0.01s)\n ok  \tx.y/z\t0.1s\n"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1s--- PASS: T (0.00s) \nok ok  \tx.y/z\t0.1s--- ERROR: T (x) (y)\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL\tinternal/bad\nFAIL \nFAIL\tx.y/config\t0.1s\nFAIL\tx.y/internal/bad\t0.1s\nFAIL\tx.y/config\t0.1s\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\tx.y/internal/config\t0.1s\nx--- PASS: T (0.00s)\nFAIL\t\r\n    --- FAIL: TestA/b c (0.01s)\nFAIL\tinternal/bad ok  \tx.y/z\t0.1s"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["FAIL\tx.y/internal/config\t0.1s\nFAIL\tx.y/config\t0.1s\r\n    --- FAIL: TestA/b c (0.01s)\nFAIL\tinternal/bad\r\nFAIL\r\n    --- FAIL: TestA/b c (0.01s)\n"],"outcome":{"ok":true,"value":{"i":"2"}}}
+{"args":["--- PASS:TestA (0.00s)FAIL\tx.y/internal/config\t0.1s\nFAIL\r\n"],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\t\r--- PASS:TestA (0.00s)\rFAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1s\n\t--- SKIP: T (0.00s)\nok\r\n--- PASS: Test\rB (0.00s)"],"outcome":{"ok":true,"value":null}}
+{"args":["\r"],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1s\r\n--- PASS: TestA\r\t--- SKIP: T (0.00s)\nok  \tx.y/internal/good\t0.1sFAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1s\n    --- FAIL: TestA/b c (0.01s)\r--- PASS: TestA\r"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":[" ok  \tx.y/z\t0.1s\r\t--- SKIP: T (0.00s)\n--- PASS: TestA\n\nFAIL\tx.y/notinternal/bad\t0.1s\r"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL \n=== RUN T"],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1s\nFAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1s ok  \tx.y/z\t0.1s\nFAIL\tx.y/config\t0.1s\r\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["--- PASS: Test\u2028B (0.00s)\r"],"outcome":{"ok":true,"value":null}}
+{"args":["=== RUN T\r"],"outcome":{"ok":true,"value":null}}
+{"args":["=== RUN T\n"],"outcome":{"ok":true,"value":null}}
+{"args":["?   \tx.y/empty\t[no test files]\n    --- FAIL: TestA/b c (0.01s)\nx--- PASS: T (0.00s)\r\nFAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1sFAIL\tinternal/badok\r\nx--- PASS: T (0.00s)\r"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":[" ok  \tx.y/z\t0.1s\n=== RUN T\r\n--- PASS: T (0.00s) \nFAIL\t\rFAIL\tx.y/notinternal/bad\t0.1s\nFAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1s\r"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL\tx.y/config\t0.1s\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL\tx.y/internal/broken [build failed]\r\nok\nFAIL\t\n=== RUN T\nFAIL\tinternal/bad"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":["--- PASS:TestA (0.00s)\nFAIL \nFAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1s\n    --- FAIL: TestA/b c (0.01s)\nFAIL\tinternal/bad\nFAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1s\nFAIL\tinternal/bad"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["--- PASS:TestA (0.00s)\n"],"outcome":{"ok":true,"value":null}}
+{"args":[" ok  \tx.y/z\t0.1s\r\n--- PASS: TestA (0.00s)\nFAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1s\n\n"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["--- PASS:TestA (0.00s)\r\n--- PASS:TestA (0.00s)\r\n"],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1sok--- ERROR: T (x) (y)\rFAIL\t\r\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL\tinternal/bad\nFAIL\tx.y/internal/config\t0.1s\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["\n--- PASS: TestA (0.00s)\r--- PASS:TestA (0.00s)\r"],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\tx.y/internal/broken [build failed]\r\n?   \tx.y/empty\t[no test files]\nFAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1sok\r\n--- PASS: T (0.00s) \n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\tinternal/bad\r\nFAIL\tx.y/notinternal/bad\t0.1s\n--- PASS: T (0.00s) \r\n ok  \tx.y/z\t0.1s\r\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL\tx.y/config\t0.1s\rFAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1s--- PASS: TestA\nFAIL\r\nFAIL\t\nFAIL "],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL\tx.y/internal/broken [build failed]FAIL\t\r\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["ok  \tx.y/internal/good\t0.1s\rFAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1s\nFAIL\tx.y/internal/broken [build failed]\r\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL"],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\tx.y/internal/config\t0.1s\n--- ERROR: T (x) (y)\n?   \tx.y/empty\t[no test files]\n?   \tx.y/empty\t[no test files]--- PASS: TestA (0.00s)\r\n"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["FAIL \n=== RUN T\r\n--- PASS: TestA (0.00s)\r\n"],"outcome":{"ok":true,"value":null}}
+{"args":["\nFAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1s\n--- PASS: TestA (0.00s)\n ok  \tx.y/z\t0.1sFAIL\r\n"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["FAIL \nx--- PASS: T (0.00s)\nFAIL\tx.y/notinternal/bad\t0.1s\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL\tx.y/internal/bad\t0.1s\nFAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1s\r\nFAIL\tinternal/badFAIL\tx.y/internal/config\t0.1sFAIL\rok  \tx.y/internal/good\t0.1s\r\nFAIL\tx.y/internal/bad\t0.1s"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL\tx.y/internal/broken [build failed]--- PASS: Test\u2028B (0.00s)\rFAIL\tx.y/config\t0.1s\r\n--- PASS: Test\u2028B (0.00s)\r\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1s\nx--- PASS: T (0.00s)\r\nFAIL ok\r\nFAIL\r\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["--- ERROR: T (x) (y)\r\nFAIL\r"],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1s\r\nFAIL\tinternal/bad\rFAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1s--- PASS: T (0.00s) \n--- ERROR: T (x) (y)"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["ok  \tx.y/internal/good\t0.1s\n\t--- SKIP: T (0.00s)\n--- PASS: T (0.00s) \n--- PASS:TestA (0.00s)\r ok  \tx.y/z\t0.1s\nFAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1s\n"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["    --- FAIL: TestA/b c (0.01s)\n    --- FAIL: TestA/b c (0.01s)\r"],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL \r\nFAIL\r\nFAIL \n"],"outcome":{"ok":true,"value":null}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":["ok  \tx.y/internal/good\t0.1s\nFAIL\t\r\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1s\rFAIL\tx.y/internal/config\t0.1s\n--- PASS: Test\rB (0.00s)\rFAIL \rFAIL\tinternal/bad"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["--- PASS: Test\u2028B (0.00s)\nFAIL\tx.y/internal/broken [build failed]\n--- ERROR: T (x) (y)\rFAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1s\n"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["x--- PASS: T (0.00s)\n--- PASS: Test\u2028B (0.00s)FAIL\tinternal/bad\n"],"outcome":{"ok":true,"value":null}}
+{"args":["\t--- SKIP: T (0.00s)\nFAIL\tx.y/internal/bad\t0.1s\r\nFAIL\tinternal/bad\r?   \tx.y/empty\t[no test files]\n"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["\nFAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1s\r\n\r--- PASS: Test\u2028B (0.00s)\rFAIL \n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["--- PASS: Test\u2028B (0.00s)\rFAIL\tx.y/internal/config\t0.1s\nok\n--- PASS: TestA (0.00s)\r\n--- PASS: T (0.00s) \r"],"outcome":{"ok":true,"value":null}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL \r--- PASS: Test\u2028B (0.00s)\n"],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1sFAIL\tx.y/internal/bad\t0.1s\r ok  \tx.y/z\t0.1s\n?   \tx.y/empty\t[no test files]\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL\tx.y/notinternal/bad\t0.1sFAIL\t\nFAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1s\n--- PASS:TestA (0.00s)\n--- PASS: TestA\nok\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["?   \tx.y/empty\t[no test files]ok  \tx.y/internal/good\t0.1s\n=== RUN T\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["\r\nFAIL\t\r--- PASS: T (0.00s) \nFAIL\tx.y/internal/config\t0.1s\r\n\r\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL\tinternal/bad\r\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["--- PASS: TestAFAIL\tinternal/bad\n--- ERROR: T (x) (y)\rFAIL\tx.y/internal/bad\t0.1s\r--- PASS: TestA\rFAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1s\n"],"outcome":{"ok":true,"value":null}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":["--- PASS: Test\rB (0.00s)\r\nFAIL\tx.y/internal/broken [build failed]\r--- PASS: T (0.00s) \r\n ok  \tx.y/z\t0.1s\r\nFAIL\tx.y/internal/bad\t0.1s\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["--- PASS: Test\u2028B (0.00s)\nx--- PASS: T (0.00s)\n=== RUN TFAIL\nFAIL\tx.y/config\t0.1s\r\n"],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["FAIL\tx.y/internal/broken [build failed]\rFAIL\tx.y/internal/broken [build failed]\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["--- PASS: Test\u2028B (0.00s)\rFAIL\tinternal/bad\r\nFAIL\r\n\n?   \tx.y/empty\t[no test files]\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1s\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["ok\r\nFAIL\tx.y/config\t0.1s\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":["--- ERROR: T (x) (y)\n--- PASS: TestA (0.00s)\rFAIL\tinternal/bad\rFAIL\tx.y/config\t0.1s--- ERROR: T (x) (y)\r\n--- ERROR: T (x) (y)\nFAIL\tinternal/bad"],"outcome":{"ok":true,"value":{"i":"2"}}}
+{"args":["--- PASS: Test\u2028B (0.00s)\nFAIL\tx.y/config\t0.1sok\nFAIL\t\n\t--- SKIP: T (0.00s)\n=== RUN T"],"outcome":{"ok":true,"value":{"i":"2"}}}
+{"args":["FAIL\t\nFAIL \r--- PASS: TestA\n    --- FAIL: TestA/b c (0.01s)\r"],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\r\t--- SKIP: T (0.00s)\r"],"outcome":{"ok":true,"value":null}}
+{"args":["--- ERROR: T (x) (y)\n--- PASS: Test\rB (0.00s)\n?   \tx.y/empty\t[no test files]\rFAIL\tx.y/internal/bad\t0.1s\r\nFAIL\tx.y/internal/broken [build failed]\nFAIL\tx.y/notinternal/bad\t0.1s\rFAIL\tx.y/notinternal/bad\t0.1s\n"],"outcome":{"ok":true,"value":{"i":"2"}}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":["FAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1s\nFAIL\nFAIL\tx.y/notinternal/bad\t0.1s\r\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":["FAIL\tx.y/notinternal/bad\t0.1sFAIL\t\n--- PASS: TestA\nFAIL \nFAIL\tx.y/\ud83d\ude00\ud83d\ude00\t0.1s\n=== RUN T\r\nFAIL\tx.y/a/\ud83d\ude00\ud83d\ude00\t0.1s\n"],"outcome":{"ok":true,"value":{"i":"0"}}}
+{"args":[""],"outcome":{"ok":true,"value":null}}
+{"args":["--- ERROR: T (x) (y)\n"],"outcome":{"ok":true,"value":null}}
+{"args":[""],"outcome":{"ok":true,"value":null}}

@@ -12,8 +12,9 @@ On lines the commit adds:
 - `npm run ` or `npx ` in a source file.
 
 Documentation and config files are exempt from the two command patterns: `*.md`, a top-level
-`README*`, `docs/**`, `package.json`, `*.lock`, `*.yaml`, `*.yml`, `*.toml`, and the reviewer's mined
-benchmark corpus. Lines whose trimmed start is `//`, `*` or `#` are comments and are skipped.
+`README*`, `docs/**`, `package.json`, `*.lock`, `*.yaml`, `*.yml`, `*.toml`, the reviewer's mined
+benchmark corpus, and `evals/parity/golden/`, the answers recorded from Python for the benchmark port.
+Those two folders hold data that quotes such commands and is never run. Lines whose trimmed start is `//`, `*` or `#` are comments and are skipped.
 
 ## Which lines count as added
 

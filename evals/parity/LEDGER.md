@@ -305,6 +305,48 @@ with input it has not met yet.
   generators of the checks produce none of these inputs.
 - **State.** `not reproduced`.
 
+## Findings from the port of `agent/golang.py`, `agent/js_profiles.py` and `agent/profile.py`
+
+The tests are in `agent/profile/findings.test.ts` and read Python's recorded answers.
+
+### L-024
+
+- **Where.** `agent/profile.py`, `patch_files`.
+- **What the Python does.** Reads the header of a file in a git diff as `diff --git a/`, characters
+  that are no whitespace, a space, `b/` and again such characters. For a name with a space it
+  takes the part before the space or finds no header, and a name git writes in quotes has no
+  header of this form. A file without a header is left out, with no error.
+- **Why it is a finding.** `resolve` refuses a task whose patches touch a path outside the allowed
+  folders. A path that is left out or cut short is not checked, and a grading test with such a name
+  is not listed. No task is affected: of the 756 file headers in the patches of the pinned suite
+  none has a space or a quote in a name (counted 2026-12-30).
+- **Shown by.** The test under "L-024"; the recording `profile.patch_files`.
+- **State.** `reproduced`.
+
+### L-025
+
+- **Where.** `agent/profile.py`, `stale_field` and `load`.
+- **What the Python does.** Compares eleven fields of a preflight record, and `assets` when it has
+  them, with the toolchain of today. `language`, `runner`, `control` and `hook_typecheck` are
+  not among them, and `load` hands on what the record holds.
+- **Why it is a finding.** When one of the four changes in the toolchain, every record made before
+  still counts as fresh, and trials run with the old value. The preflight has then not shown that
+  the new control file fails the check.
+- **Shown by.** The test under "L-025"; the recording `profile.load`.
+- **State.** `reproduced`.
+
+### L-026
+
+- **Where.** `agent/profile.ts`, through `profileFrom` and `py/posix-fs.ts`.
+- **What the Python does.** Builds a profile from a record whatever types its values have; reads
+  `~name` in `MINSKY_EVALS_SUITE` as the home folder of that user; and raises on a link that leads
+  to itself.
+- **Why it is a finding.** The port reproduces none of these. Each is refused with an ordinary
+  error, which never equals a Python answer. The preflight writes no such record.
+- **Shown by.** `docs/architecture/evals/profile.md`, "What this does not cover", and the test under
+  "L-026".
+- **State.** `not reproduced`.
+
 ## What the value model does not reproduce
 
 These are limits of `py/values.ts` and the helpers, not bugs in the Python. Each is refused with

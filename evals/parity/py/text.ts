@@ -1,16 +1,17 @@
 /**
- * `str(value)`, `len(text)`, `text.strip()`, `text.splitlines()`, `text.encode()` and the text
- * of a file as Python gives them.
+ * `str(value)`, `len(text)`, `text.strip()`, `separator.join(items)`, `text.splitlines()`,
+ * `text.encode()` and the text of a file as Python gives them.
  *
  * Not reproduced, and refused with a plain Error instead of a guess:
- *   - `str()` of a set of several items, whose order varies (see `repr.ts`);
+ *   - `str()` of a set of several items, and joining one, whose order varies (see `repr.ts`);
  *   - `str()` of an int of more than 4300 digits, for which Python raises ValueError;
  *   - the text of anything but bytes.
  */
+import { pyIter } from "./access";
 import { pyFloatRepr } from "./float";
 import { pyRepr } from "./repr";
 import { PY_SPACE } from "./unicode";
-import { PyError, pyTypeName, type PyValue } from "./values";
+import { PyError, PySet, pyTypeName, type PyValue } from "./values";
 
 const MAX_INT_DIGITS = 4300;
 
@@ -49,6 +50,28 @@ export function pyStrip(text: string): string {
   while (start < end && SPACE.test(text.charAt(start))) start += 1;
   while (end > start && SPACE.test(text.charAt(end - 1))) end -= 1;
   return text.slice(start, end);
+}
+
+/** What `for x in items` visits, with the words of `join` for a value it cannot visit. */
+function joinable(items: PyValue): readonly PyValue[] {
+  const scalar = items === null || ["boolean", "bigint", "number"].includes(typeof items);
+  if (scalar) throw new PyError("TypeError", "can only join an iterable");
+  if (items instanceof PySet && items.size > 1) {
+    throw new Error("joining a set of several items is not reproduced");
+  }
+  return pyIter(items);
+}
+
+/** `separator.join(items)`: only str items can be joined. A str is joined by its characters. */
+export function pyJoin(separator: string, items: PyValue): string {
+  const texts = joinable(items).map((item, index) => {
+    if (typeof item === "string") return item;
+    throw new PyError(
+      "TypeError",
+      `sequence item ${index}: expected str instance, ${pyTypeName(item)} found`
+    );
+  });
+  return texts.join(separator);
 }
 
 /** `len(text)`: the number of code points, where `text.length` counts UTF-16 units. */
