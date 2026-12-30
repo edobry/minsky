@@ -47,6 +47,9 @@ export function currentResetOffer(
     deadline,
     checkedAt,
     forecast: null,
+    ...(notice.bound && verifiedUntil !== null && verifiedUntil > now
+      ? { bound: notice.bound, updatedAt: notice.updatedAt }
+      : {}),
     verifiedUntil: verifiedUntil !== null && verifiedUntil > now ? verifiedUntil : null,
   };
 }
