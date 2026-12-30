@@ -199,6 +199,28 @@ def replay_task(task: str, args, mt, secret: bytes) -> dict:
         (out / 'evidence.json').write_text(json.dumps(evidence, indent=1, default=lambda b: b.decode('utf-8', 'replace')))
 
 
+def guarded_loader(root, trial):
+    """The paired exercise can only stream verified local files and retire its own tag."""
+    from agent import paired_image
+
+    def load(rank, *, receipt, reviewed):
+        return paired_image.load_cached(root, trial, rank, receipt, reviewed)
+
+    def cleanup(image, purge):
+        # The guarded path never fetched layers. Even a successful exercise keeps the source cache.
+        trial.docker('image', 'rm', '--no-prune', image['tag'])
+
+    return dict(load=load, cleanup=cleanup, snapshot=lambda: paired_image.inventory(trial.docker))
+
+
+def supervised_mt5546(evidence: str) -> dict:
+    root = Path(evidence).resolve()
+    os.chdir(root)
+    sys.path.insert(0, str(root / 'bin'))
+    import trial
+    return guarded_loader(root, trial)
+
+
 def mt5546(evidence: str) -> dict:
     """Bind mt5546's own loader pieces (run from a private copy of that evidence tree)."""
     os.chdir(evidence)

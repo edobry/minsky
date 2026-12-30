@@ -17,7 +17,8 @@ minsky observability capacity pace-plan '<plan as JSON>'            # preview, w
 minsky observability capacity pace-plan '<plan as JSON>' --execute  # records it
 ```
 
-Over MCP the tool is `capacity_pace-plan` with the same `plan` and `execute`.
+Over standalone stdio MCP the tool is `capacity_pace-plan` with the same `plan` and `execute`.
+The personal daemon's capacity read permission does not authorize this operation.
 
 Without `--execute` the command prints the plan as it would be stored and the plan it would
 replace, and writes nothing. With it, the plan is added to the history and becomes the plan in
@@ -65,16 +66,47 @@ draft with the new order before replacing it.
 
 The current order belongs to the project on this host. The private SQLite file that stores pace
 plans keeps one row per project and no edit history. The project ID and a change counter guard
-against stale writes. The exact `POST /api/conductor/area-priorities` path accepts a read or a
-conditional replacement from a local, authenticated browser or the [configured
-owner](configuration-guide.md). Neither a new provider plan nor a supervisor transfer changes
-the rank. Earlier `priority` notes appear separately when available.
+against stale writes. The private `POST /api/conductor/area-priorities` endpoint accepts a local,
+authenticated browser or the [configured owner](configuration-guide.md). The editor uses
+`read` and `save` for a flat list. Earlier `priority` notes appear separately when available.
+A provider plan change or a supervisor transfer leaves the project ranking intact.
 
 The handover register supplies area keys. The editor counts Minsky tasks marked ready, in
 progress or blocked in this project. One `area:<key>` tag assigns the task for counting.
 Topic tags grant no membership or authority. Missing, unrecognized and conflicting tags appear
 as gaps. An in-progress task can have zero or several workers. A missing register or unreadable
 task source leaves the saved order intact and counts unavailable.
+
+### Tied priorities and chat preferences
+
+Use the same endpoint with a single project slug in `project` and one of these `action` values.
+
+| Action           | Request and result                                                                                                                                      |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read-policy`    | Read `saved` (state, revision token and policy) and `effective` (current ranks, unresolved labels and chat checks).                                     |
+| `preview-policy` | Send `expected` equal to `saved.token` and a complete `policy`. The reply adds `preview` without writing.                                               |
+| `save-policy`    | Send the same fields to replace that revision. Read the returned `saved` and `effective` again because the appointment or provider evidence can change. |
+
+Start from `saved.policy`. Keep `version` at 2 and `projectId` unchanged. Each entry in `groups`
+holds peer keys in `areas` and unverified labels in `unresolved`. Groups are ordered. Other
+registered areas stay equal unless explicitly listed in `excluded`. A matching label alone
+does not rank a registered key. An old flat order reads as one key per group.
+
+Each `chats` entry specifies `area`, `app`, `conversation` and `binding`. A `holder` binding needs
+`since`, `tenure` and `revision`. A `direct` binding needs its assignment `reference`. Set a
+positive `weight`, an `exemption` or both. Weights 100 and 50 divide one area's ordinary share
+in a two-to-one ratio. An exemption needs `scope`, `evidence`, `effect` set to
+`exempt-from-pacing`, `startsAt` in UTC milliseconds and a `review`. The review's `kind` is
+`until-superseded` or `period`. A period also needs `pool`, `plan`, `period`, `revision` and
+`expiresAt` in UTC milliseconds. The service must independently verify new chat preferences.
+The register alone cannot do this. Exempt work still uses provider capacity.
+
+On `409 conflict`, reread and compare before trying again. A saved tie, unresolved label,
+exclusion or chat preference makes the flat editor return `409 grouped-policy`. Use
+`read-policy` to inspect it. To restore flat editing, deliberately save only single-key
+groups with empty `unresolved`, `excluded` and `chats` arrays. This removes those preferences.
+To clear the ranking as well, save empty `groups`. An unreadable preference returns
+`503 unavailable`. Avoid replacing it with an empty draft.
 
 ### Comparing possible starts
 
@@ -117,7 +149,8 @@ also need to coordinate simultaneous requests for the last place.
 minsky observability capacity pace --json
 ```
 
-Over MCP the tool is `capacity_pace`. The Cockpit serves the same payload at
+Use `capacity_pace` over standalone stdio MCP or the authenticated personal MCP daemon.
+It reads the provider signed in on the Mac. The Cockpit serves the same payload at
 `POST /api/conductor/pace` (body `{}`, `Content-Type: application/json`), under the same rule as the
 Conductor readings: a direct local request or the verified owner over Tailscale, never cached. It
 answers 200 with the read, 503 when the read cannot be put together, 403 when the request is

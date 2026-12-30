@@ -13,6 +13,12 @@ import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { AnswerChoice, useAnswerChoices } from "../components/AnswerChoice";
+import {
+  AskAnswerNote,
+  clearAskAnswerNote,
+  discardAnswerNote,
+  useAnswerNote,
+} from "../components/AskAnswerNote";
 import { ErrorState } from "../components/ErrorState";
 import { cn } from "../lib/utils";
 import { Prose } from "../components/Prose";
@@ -20,6 +26,7 @@ import { CopyId } from "../components/CopyId";
 import { EntityRef } from "../components/EntityRef";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { LinkifiedText } from "../components/LinkifiedText";
+import { AskReasons } from "../components/AskReasons";
 import { formatRequestor } from "../lib/entity-labels";
 import { Link } from "react-router-dom";
 import { entityToPath, type RoutableEntityType } from "../lib/entity-codec";
@@ -122,6 +129,7 @@ function contextRefHref(kind: string, ref: string): { href: string; external: bo
 /** Recorded response on a terminal ask (mt#2669). */
 export interface AskResponse {
   responder: string;
+  note?: string;
   payload: unknown;
   /** Set when he typed the answer in a chat and Minsky found his words there. */
   inChat?: InChatAnswer;
@@ -264,7 +272,8 @@ export async function fetchAskById(id: string): Promise<AskItem> {
 export function composeResolvePayload(
   ask: Pick<AskItem, "options">,
   optionLetter: string,
-  resolvedIn: string
+  resolvedIn: string,
+  note?: string
 ): unknown {
   const letterIndex = optionLetter.charCodeAt(0) - "A".charCodeAt(0);
   let payloadValue: unknown;
@@ -293,15 +302,17 @@ export function composeResolvePayload(
   }
   return {
     responder: "operator",
+    ...(note?.trim() ? { note: note.trim() } : {}),
     payload: payloadValue,
     attentionCost: { transport: "inbox", resolvedIn },
   };
 }
 
 /** The resolve payload for an answer in words: the shape `asks respond --message` stores. */
-export function composeWordsPayload(words: string, resolvedIn: string): unknown {
+export function composeWordsPayload(words: string, resolvedIn: string, note?: string): unknown {
   return {
     responder: "operator",
+    ...(note?.trim() ? { note: note.trim() } : {}),
     payload: { message: words },
     attentionCost: { transport: "inbox", resolvedIn },
   };
@@ -539,9 +550,9 @@ export function isResolvingOption(
 /** Actionable presentation — the ask is still open and the operator can settle it. */
 interface AskDetailActionableProps extends AskDetailBaseProps {
   readOnly?: false;
-  onResolve: (ask: AskItem, optionLetter: string) => void;
+  onResolve: (ask: AskItem, optionLetter: string, note?: string) => void;
   /** Send an answer in words, for a question that has no lettered answers. */
-  onAnswerInWords: (ask: AskItem, words: string) => void;
+  onAnswerInWords: (ask: AskItem, words: string, note?: string) => void;
   /** The answer whose request is in flight, or null when idle. */
   acting: AskActionInFlight | null;
   /**
@@ -658,7 +669,7 @@ function AskWordsAnswer({
 }: {
   ask: AskItem;
   keepDraft: boolean;
-  onSend: (words: string) => void;
+  onSend: (words: string, note?: string) => void;
   acting: AskActionInFlight | null;
   actionError?: unknown;
 }) {
@@ -688,6 +699,7 @@ function AskWordsAnswer({
           }}
           onChange={(event) => {
             const value = event.target.value;
+            if (!value.trim()) discardAnswerNote(ask, WORDS_ANSWER);
             setWords(value);
             if (keepDraft) saveWordsDraft(ask.id, value);
             setSetAside(false);
@@ -703,7 +715,8 @@ function AskWordsAnswer({
           setSetAside(true);
           field.current?.focus();
         }}
-        onSend={() => onSend(words.trim())}
+        noteTarget={ask}
+        onSend={(_, note) => onSend(words.trim(), note)}
         busy={busy}
         sending={acting?.optionLetter === WORDS_ANSWER}
         // The text field is the choice, so no row of options is drawn.
@@ -752,9 +765,13 @@ export function AskDetail(props: AskDetailProps) {
   const appGrantRequest = readAppGrantRequest(ask);
 
   const mode = answerModeFor(ask);
+  const declineNote = useAnswerNote(ask, mode === "panel" && actions ? "B" : null);
   const answerRecorded = ask.response != null || ask.state === "responded" || isTerminal(ask.state);
   useEffect(() => {
-    if (answerRecorded) clearAskWordsDraft(ask.id);
+    if (answerRecorded) {
+      clearAskWordsDraft(ask.id);
+      clearAskAnswerNote(ask.id);
+    }
   }, [ask.id, answerRecorded]);
 
   // An empty list of options is the same as none.
@@ -795,6 +812,7 @@ export function AskDetail(props: AskDetailProps) {
         {/* Question */}
         <div className="rounded-md bg-muted/40 p-3">
           <Prose entityIndex={entityIndex}>{ask.question}</Prose>
+          <AskReasons metadata={ask.metadata} index={entityIndex} />
         </div>
 
         {/* What the asker said goes wrong if the yes is a mistake (mt#6154) */}
@@ -954,12 +972,21 @@ export function AskDetail(props: AskDetailProps) {
                 supply, and the value must not travel the response path. The
                 Decline affordance is still the ask's own B) resolution, so a
                 declined request stays distinguishable from an unanswered one. */}
+            {mode === "panel" && actions && (
+              <AskAnswerNote
+                key={declineNote.signature}
+                draft={declineNote}
+                disabled={actions.acting !== null}
+                forDecline
+              />
+            )}
             {credentialRequest && actions && (
               <CredentialRequestForm
+                key={JSON.stringify([ask.id, credentialRequest.provider])}
                 providerId={credentialRequest.provider}
                 declining={isResolvingOption(actions.acting, "B")}
                 blocked={actions.acting !== null}
-                onDecline={() => actions.onResolve(ask, "B")}
+                onDecline={() => actions.onResolve(ask, "B", declineNote.text)}
               />
             )}
 
@@ -976,7 +1003,7 @@ export function AskDetail(props: AskDetailProps) {
                   : {})}
                 declining={isResolvingOption(actions.acting, "B")}
                 blocked={actions.acting !== null}
-                onDecline={() => actions.onResolve(ask, "B")}
+                onDecline={() => actions.onResolve(ask, "B", declineNote.text)}
               />
             )}
             {actions && (
@@ -993,7 +1020,8 @@ export function AskDetail(props: AskDetailProps) {
                 chosen={pendingChoice}
                 onChoose={(letter) => choices.choose(ask, letter)}
                 onCancel={() => choices.clear(ask.id)}
-                onSend={(letter) => actions.onResolve(ask, letter)}
+                noteTarget={ask}
+                onSend={(letter, note) => actions.onResolve(ask, letter, note)}
                 busy={actions.acting !== null}
                 sending={pendingChoice !== null && isResolvingOption(actions.acting, pendingChoice)}
                 sendClassName="pt-1"
@@ -1024,7 +1052,7 @@ export function AskDetail(props: AskDetailProps) {
               key={`${ask.id}:${answerRecorded}`}
               ask={ask}
               keepDraft={!answerRecorded}
-              onSend={(words) => actions.onAnswerInWords(ask, words)}
+              onSend={(words, note) => actions.onAnswerInWords(ask, words, note)}
               acting={actions.acting}
               actionError={actions.actionError}
             />

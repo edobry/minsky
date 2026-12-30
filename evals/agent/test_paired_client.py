@@ -13,7 +13,8 @@ from paired_client_boundary import changed, Invalid
 class ClientTests(unittest.TestCase):
     def test_relay_sends_each_message_once_and_no_empty_request_at_eof(self):
         import subprocess
-        from paired_client_hooks import BUN, RELAY
+        from paired_client_boundary import BUN
+        from paired_client_hooks import RELAY
 
         # The stdio loop is Bun code embedded in the generated script. Exercise
         # the actual pipe boundary against a private echo endpoint.
@@ -158,7 +159,7 @@ const endpoint = "http://127.0.0.1:" + server.port + "/";
                                                     output="Process running with session ID 9")]}))
 
     def test_optional_discovery_does_not_advertise_unfiltered_service(self):
-        svc = Service(None, Path("."), "local", "synthetic", {})
+        svc = Service(None, Path("."), "local", "synthetic", {}, Path("private"))
         def ask(method):
             return svc.forward(dict(id=7, method=method))
         self.assertEqual(ask("server/discover")["error"]["code"], -32601)

@@ -172,11 +172,20 @@ The service cannot launch a conversation, resume a stopped chat or grant work.
 
 ## How the Conductor service advises the supervisor
 
-On the enrolled Mac, the private `capacity-codex-pace` job checks for a dated notice
-each minute. When one is present, the job compares the signed-in client's limits with
-the passive sampler for the same account. Its private `codex-reset-pace.json` file
-keeps up to five weekly readings, the last host sample and a short-lived decision.
-The public reader never receives these records.
+Each minute, the enrolled Mac's private `capacity-codex-pace` job reads the signed-in
+Codex limits once, even with no active chat or announcement. It never opens a conversation
+or starts a model turn. The private `codex-observations.json` file records dated windows,
+the reported plan and reset count when available, and failed checks separately. Completed
+pages stay in the same private directory. A general work pause does not turn off observation.
+
+An earlier weekly renewal can be visible between two readings. Those readings alone
+cannot identify its precise time or cause. A reading of 0% used is valid. A weekly-only
+account supplies no five-hour window. A change of sign-in breaks comparisons.
+
+When a dated announcement needs assessment, the job reuses that reading, checks the
+plan separately and compares the limits with the passive sampler for the same account.
+The private `codex-reset-pace.json` file keeps up to five weekly readings, the last host
+sample and a short-lived decision. The public reader never receives these records.
 
 The target is the weekly percentage left divided by hours to the stated deadline.
 A rate of 4 means four percentage points of the weekly allowance per hour. The service

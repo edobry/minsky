@@ -1,8 +1,14 @@
 """Offline tests for agent/harness_preflight.py. No model calls, no Docker, no Minsky checkout writes."""
-import datetime, json, os, shutil, sys, tempfile, unittest
+import datetime, json, os, shutil, subprocess, sys, tempfile, types, unittest, uuid
+from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 from agent import harness_preflight as hp
-from agent import client
+from agent import client, development
+from agent.development import hook_compiler
+from agent.profile import Profile
+from agent.test_fingerprint import Trial, harness_root
 
 TSGO = hp.ROOT/'node_modules/.bin/tsgo'
 
@@ -28,6 +34,94 @@ class Instructions(unittest.TestCase):
         self.assertEqual(hp.instructions_check(b'# A\n', 0)['status'], 'failed')
 
 
+class HarnessStaging(unittest.TestCase):
+    def test_staging_never_treats_an_instruction_file_as_a_directory(self):
+        with ExitStack() as stack:
+            root = harness_root(stack)
+            instructions = root/'AGENTS.md'
+            instructions.rename(root/'original')
+            instructions.mkdir()
+            (instructions/'extra').symlink_to(root/'original')
+            trial = Trial(stack)
+            with self.assertRaises(client.HarnessInvalid):
+                client.stage(trial.d, 'luna')
+            self.assertEqual(list(trial.d.iterdir()), [])
+
+    def test_staging_refuses_a_linked_destination_before_writing(self):
+        for rel in ('.claude', 'CLAUDE.md'):
+            with self.subTest(rel=rel), ExitStack() as stack:
+                harness_root(stack)
+                trial = Trial(stack)
+                outside = trial.tmp/'outside'
+                if rel == '.claude':
+                    outside.mkdir()
+                else:
+                    outside.write_text('preserve')
+                (trial.d/rel).symlink_to(outside, target_is_directory=outside.is_dir())
+                with self.assertRaises(client.HarnessInvalid):
+                    client.stage(trial.d, 'haiku')
+                self.assertEqual(list(trial.d.iterdir()), [trial.d/rel])
+                if outside.is_dir():
+                    self.assertEqual(list(outside.iterdir()), [])
+                else:
+                    self.assertEqual(outside.read_text(), 'preserve')
+
+    def test_rejects_linked_trees_and_nested_links_before_copying_any_input(self):
+        for name in ('.claude/agents', '.claude/rules', '.claude/skills', '.claude/hooks',
+                     '.minsky/rules', '.minsky/skills'):
+            with self.subTest(name=name), ExitStack() as stack:
+                root = harness_root(stack)
+                folder = root/name
+                outside = root.parent/'outside'
+                folder.rename(outside)
+                folder.symlink_to(outside, target_is_directory=True)
+                trial = Trial(stack)
+                with self.assertRaises(client.HarnessInvalid):
+                    client.stage(trial.d, 'haiku')
+                self.assertEqual(list(trial.d.iterdir()), [])
+
+        for directory in (True, False):
+            with self.subTest(directory=directory), ExitStack() as stack:
+                root = harness_root(stack)
+                outside = root.parent/'outside'
+                outside.mkdir()
+                payload = outside/'instruction'
+                payload.write_text('not part of this checkout')
+                nested = root/'.claude/skills/nested'
+                nested.mkdir()
+                (nested/'linked').symlink_to(outside if directory else payload, target_is_directory=directory)
+                trial = Trial(stack)
+                with self.assertRaises(client.HarnessInvalid):
+                    client.stage(trial.d, 'haiku')
+                self.assertEqual(list(trial.d.iterdir()), [])
+
+    def test_pre_bootstrap_harness_stages_without_compiler_sources(self):
+        # The trusted paired checkout predates ensure-compiled.ts. Keep its original handlers.
+        with ExitStack() as stack:
+            root = harness_root(stack)
+            cfg = root/'.claude/settings.json'
+            settings = json.loads(cfg.read_text())
+            for group in settings['hooks']['SessionStart']:
+                group['hooks'] = [h for h in group['hooks']
+                                  if h['command'] != '$CLAUDE_PROJECT_DIR/'+client.CLAUDE_COMPILE_HOOK]
+            cfg.write_text(json.dumps(settings))
+            for rel in client.CLAUDE_COMPILE_INPUTS:
+                (root/rel).rename(root/Path(rel).name)
+            trial = Trial(stack)
+            client.stage(trial.d, 'haiku')
+            staged = json.loads((trial.d/'.claude/settings.json').read_text())
+            self.assertEqual(staged, settings)
+            self.assertIsNotNone(hp.configured(staged, 'SessionStart', 'session-start.ts')[1])
+
+    def test_configured_bootstrap_requires_each_source_before_staging(self):
+        for rel in client.CLAUDE_COMPILE_INPUTS:
+            with self.subTest(rel=rel), ExitStack() as stack:
+                root = harness_root(stack)
+                (root/rel).rename(root/Path(rel).name)
+                with self.assertRaises(client.HarnessInvalid):
+                    client.stage(Trial(stack).d, 'haiku')
+
+
 class Freshness(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -48,6 +142,16 @@ class Freshness(unittest.TestCase):
         r = hp.freshness_check(self.tmp/'out', self.tmp/'src', [])
         self.assertEqual(r['status'], 'failed')
         self.assertEqual(r['evidence']['stale'], ['a.ts'])
+
+    def test_only_the_tracked_bootstrap_is_not_generated(self):
+        self.compiled('const a = 1;\n')
+        bootstrap = hp.ROOT/'scripts/ensure-compiled.ts'
+        for path, status in ((bootstrap, 'verified'), (self.tmp/bootstrap.name, 'failed')):
+            with self.subTest(path=path):
+                report = hp.freshness_check(self.tmp/'out', self.tmp/'src', [path])
+                self.assertEqual(report['status'], status)
+                if status == 'verified':
+                    self.assertEqual(report['evidence']['checked'], 1)
 
     def test_referenced_hook_missing_fails(self):
         self.compiled('const a = 1;\n')
@@ -107,7 +211,7 @@ class EditCycle(unittest.TestCase):
 
     def test_structured_block_after_fix_is_not_recovery(self):
         # Compiles and reports honestly on edit, but the Stop hook keeps blocking via JSON with exit 0.
-        edit = script(self.tmp/'edit.sh', '#!/bin/sh\ncat >/dev/null\n./node_modules/.bin/tsgo --version >/dev/null\n'
+        edit = script(self.tmp/'edit.sh', f'#!/bin/sh\ncat >/dev/null\n./{hook_compiler()} --version >/dev/null\n'
                       'grep -q bad src/probe.ts && echo "error TS2322"\nexit 0\n')
         stop = script(self.tmp/'stop.sh', '#!/bin/sh\ncat >/dev/null\necho \'{"decision":"block","reason":"TS2322"}\'\nexit 0\n')
         e, st, rec = self.cycle(edit, stop)
@@ -115,6 +219,73 @@ class EditCycle(unittest.TestCase):
         self.assertEqual(st['status'], 'verified')
         self.assertEqual(rec['status'], 'failed')
         self.assertIn('final stop block', rec['detail'])
+
+
+@unittest.skipUnless(Path('/usr/bin/sandbox-exec').exists(), 'development trials run their hooks under sandbox-exec')
+class DevelopmentHooksReachTheContainer(unittest.TestCase):
+    """mt#7018: each typecheck hook, as a development trial configures it, gets its check to the container.
+    The arm, the hook commands, the stand-in and the Bridge are the real ones; only the container is faked."""
+    TASK = 'instance_element-hq__element-web-ecfd1736e5dd9808e87911fc264e6c816653e1a9-vnan'
+    DIAGNOSTIC = "src/probe.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+
+    def test_the_edit_hook_and_the_stop_hook_each_reach_the_container(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        work = Path(tmp.name).resolve()
+        d = work/'claude-dev/sessions/task'
+        (d/'src').mkdir(parents=True)
+        (d/'tsconfig.json').write_text(json.dumps(dict(compilerOptions=dict(strict=True, noEmit=True), include=['src'])))
+        (d/'src/probe.ts').write_text(hp.GOOD)
+        (d/'.gitignore').write_text('node_modules/\n')
+        for args in (['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@localhost',
+                                                  '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base']):
+            subprocess.run(['git', '-C', str(d), *args], check=True)
+        arm = hp.build_minsky_arm('claude', work, d=d, dev=True)
+        _, edit_cmd = hp.configured(arm['hooks'], 'PostToolUse', 'typecheck-on-edit.ts')
+        _, stop_cmd = hp.configured(arm['hooks'], 'Stop', 'typecheck-on-stop.ts')
+        self.assertIn('instrument.py', edit_cmd)
+        self.assertIn('instrument.py', stop_cmd)
+
+        # The hooks share machine-wide type-check places under the home folder the user database names, which
+        # no variable moves. A preload gives these hook processes a private one, so this neither waits on
+        # other work on the machine nor makes it wait. The hooks and the command they send are unchanged.
+        private = work/'private-home'
+        preload = work/'private-home.cjs'
+        preload.write_text('const os = require("node:os"); const real = os.userInfo;\n'
+                           f'os.userInfo = (o) => ({{ ...real(o), homedir: {json.dumps(str(private))} }});\n')
+        env = dict(arm['hook_env'], BUN_OPTIONS=f'--preload {preload}')
+        env.pop('CI', None)
+
+        def container(args, **kw):
+            if args[-1].startswith('cat /sys/fs/cgroup/'):
+                return types.SimpleNamespace(returncode=0, stdout='oom_kill 0\n', stderr='')
+            checks.append(args)
+            baseline = len(checks) == 1
+            return types.SimpleNamespace(returncode=0 if baseline else 2,
+                                         stdout='' if baseline else self.DIAGNOSTIC, stderr='')
+        checks = []
+        # Bridge.sync copies edited sources with `docker exec` of its own; this stands in for that one.
+        (work/'bin').mkdir()
+        script(work/'bin/docker', '#!/bin/sh\ncat >/dev/null\n')
+        record = hp.record_for(self.TASK)
+        profile = replace(Profile(**{k: v for k, v in record.items() if k in Profile.__dataclass_fields__}), baseline='')
+        log = work/'claude-dev/session.docker'
+        sid = str(uuid.uuid4())
+        with mock.patch.dict(os.environ, PATH=f"{work/'bin'}:{os.environ['PATH']}", DOCKER_HOST='unix:///nonexistent'), \
+                development.Bridge('cid', d, log, profile, run=container).active():
+            (d/'src/probe.ts').write_text(hp.BAD)
+            rc, out, err = hp.run_hook(edit_cmd, hp.edit_payload('claude', d, sid, hp.GOOD, hp.BAD), d, env)
+            self.assertIn('TS2322', out+err, f'edit hook exit {rc}')
+            stop = dict(session_id=sid, cwd=str(d), hook_event_name='Stop', stop_hook_active=False,
+                        transcript_path='/dev/null')
+            rc, out, err = hp.run_hook(stop_cmd, stop, d, env)
+            self.assertEqual(hp.stop_outcome(rc, out), 'block', out+err)
+
+        served = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([(e['via'], e['args']) for e in served],
+                         [('baseline', ['check']), ('typecheck-on-edit.ts', ['typecheck']),
+                          ('typecheck-on-stop.ts', ['typecheck'])])
+        self.assertTrue(list((private/'.local/state/minsky/machine-slots/typecheck').glob('place-*.db')),
+                        'the hooks did not use the private places')
 
 
 class StopOutcome(unittest.TestCase):
@@ -168,6 +339,12 @@ class Digest(unittest.TestCase):
         self.assertIn('.minsky/hooks', hp.INPUTS)
         for p in ('.minsky/skills', '.minsky/rules', '.claude/skills', 'AGENTS.md', 'CLAUDE.md'):
             self.assertIn(p, hp.INPUTS)
+
+    def test_covers_the_compilation_hook_and_every_claude_arm_input(self):
+        inputs = set(client.MINSKY_FILES['haiku'])
+        self.assertLessEqual({'scripts/ensure-compiled.ts', 'packages/domain/src/compile/run-checkout-compile.ts',
+                              'AGENTS.md'}, inputs)
+        self.assertLessEqual(inputs, set(hp.INPUTS))
 
     def test_covers_every_codex_arm_input_and_no_untracked_one(self):
         """mt#5459: the Codex arm's skills and hook manifest are tracked inputs, and the report digest covers

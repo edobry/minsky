@@ -145,17 +145,25 @@ function ReviewerBotStatusBody({
   query,
   summary,
 }: ReviewerBotStatusBodyProps & { summary: boolean }) {
-  if (query.isError && !query.data) {
-    return <p className="text-muted-foreground text-sm">Failed to load: {query.error.message}</p>;
+  const scope = summary && <span className="text-xs font-medium">Service · all projects</span>;
+  function message(text: string, loading = false) {
+    return (
+      <div className={summary ? "flex flex-wrap items-center gap-x-4 gap-y-1" : undefined}>
+        {scope}
+        <p
+          role={summary ? (loading ? "status" : "alert") : undefined}
+          className="text-muted-foreground text-sm [overflow-wrap:anywhere]"
+        >
+          {text}
+        </p>
+      </div>
+    );
   }
 
-  if (query.isLoading || !query.data) {
-    return <p className="text-muted-foreground text-sm">Loading…</p>;
-  }
-
-  if (query.data.state === "degraded") {
-    return <p className="text-muted-foreground text-sm">{query.data.reason}</p>;
-  }
+  if (query.isError && !query.data) return message(`Failed to load: ${query.error.message}`);
+  if (query.isLoading || !query.data)
+    return message(summary ? "Loading service status…" : "Loading…", true);
+  if (query.data.state === "degraded") return message(query.data.reason);
 
   const payload = query.data.payload as ReviewerBotStatusPayload;
   const { health, db, anomalies } = payload;
@@ -177,27 +185,34 @@ function ReviewerBotStatusBody({
       {query.isRefetchError && (
         <AnomalyBanner message="Refresh failed. Showing stale reviewer data." />
       )}
-      {/* Status badge */}
-      <div className="flex items-center gap-1.5 mb-2">
-        <span
-          className={cn(
-            "inline-block h-2 w-2 rounded-full",
-            failing ? "bg-destructive" : outOfDate ? "bg-amber-500" : "bg-emerald-500"
-          )}
-          aria-label={`Status: ${badgeLabel}`}
-        />
-        <span
-          className={cn(
-            "text-xs px-1.5 py-0.5 rounded",
-            failing
-              ? "bg-destructive/10 text-destructive"
-              : outOfDate
-                ? "bg-amber-500/10 text-amber-500"
-                : "bg-emerald-500/10 text-emerald-500"
-          )}
-        >
-          {badgeLabel}
-        </span>
+      <div
+        className={summary ? "flex flex-col gap-2 lg:flex-row lg:items-center lg:gap-5" : "mb-2"}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 lg:flex-col lg:items-start lg:gap-1">
+          {scope}
+          <div className="flex items-center gap-1.5">
+            <span
+              className={cn(
+                "inline-block h-2 w-2 rounded-full",
+                failing ? "bg-destructive" : outOfDate ? "bg-amber-500" : "bg-emerald-500"
+              )}
+              aria-label={`Status: ${badgeLabel}`}
+            />
+            <span
+              className={cn(
+                "text-xs px-1.5 py-0.5 rounded",
+                failing
+                  ? "bg-destructive/10 text-destructive"
+                  : outOfDate
+                    ? "bg-amber-500/10 text-amber-500"
+                    : "bg-emerald-500/10 text-emerald-500"
+              )}
+            >
+              {badgeLabel}
+            </span>
+          </div>
+        </div>
+        {summary && <ReviewerSummary payload={payload} />}
       </div>
 
       {/* mt#2758 — query-layer-failure indicator. Distinguishes "the DB
@@ -289,7 +304,7 @@ function ReviewerBotStatusBody({
         />
       )}
 
-      {summary ? <ReviewerSummary payload={payload} /> : <ReviewerFields payload={payload} />}
+      {!summary && <ReviewerFields payload={payload} />}
     </>
   );
 }
@@ -297,7 +312,7 @@ function ReviewerBotStatusBody({
 function ReviewerSummary({ payload: { health, db } }: { payload: ReviewerBotStatusPayload }) {
   const started = db?.lastReviewStartedAt;
   return (
-    <dl className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4 [&_dt]:text-xs [&_dt]:text-muted-foreground [&_dd]:font-mono">
+    <dl className="grid min-w-0 flex-1 grid-cols-3 gap-x-2 gap-y-1.5 text-xs tabular-nums sm:grid-cols-[1fr_.8fr_1.3fr_2fr] lg:border-l lg:pl-5 [&_dt]:text-muted-foreground [&_dd]:mt-0.5 [&_dd]:font-medium">
       <div>
         <dt>Last probe</dt>
         <dd title={health.lastProbeAt}>{formatTimestampAgo(health.lastProbeAt)}</dd>
@@ -312,9 +327,9 @@ function ReviewerSummary({ payload: { health, db } }: { payload: ReviewerBotStat
           {started ? formatTimestampAgo(started) : "Activity unavailable"}
         </dd>
       </div>
-      <div>
+      <div className="col-span-full flex flex-wrap items-baseline justify-between gap-x-1 sm:col-auto sm:block">
         <dt>Configured provider / model</dt>
-        <dd className="[overflow-wrap:anywhere]">
+        <dd className="font-mono [overflow-wrap:anywhere]">
           {health.provider ?? "—"} / {health.model ?? "—"}
         </dd>
       </div>

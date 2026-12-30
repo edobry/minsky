@@ -338,6 +338,31 @@ instance-wide status whatever project filter is active, and says so while a
 specific project is selected. Credentials and the cockpit's own system info stay
 on `/settings`.
 
+## Answering asks (`/asks`)
+
+The pending count tells you how many open questions need your answer in the selected
+project. Two decisions about one task count separately. Routine notices and automated
+reviews stay out of the inbox. You can still look them up by ID or query their state.
+An urgent incident or a request explicitly handed to you remains visible.
+
+Expand a new decision or permission request to read **Why you** and **Why now**.
+The first explains which choice belongs to you. The second identifies what will change
+when you answer. Older questions may lack these explanations. The person responsible
+for the work checks that it still needs your answer. The asks supervisor handles
+questions with no clear owner or conflicting evidence.
+
+Choose an option in the inbox or open the ask to write your reply. Select **Add note**
+to give the requester context. Enter starts a new line in the note. **Remove note**
+keeps your answer. Choose **Send** when both are ready. A suggested response has the
+same note field before you confirm it. Credential and app access panels let you
+add a note to a decline. Keep passwords and keys out of notes.
+
+Each note follows the question and the chosen option in this tab. Switching between
+options keeps their drafts separate. Erasing a written reply discards the associated
+note. A failed send leaves the draft available to retry. To read the result, open
+the ask or expand its row in **Resolved**. The saved note appears with the recorded
+answer. It can explain the limits of permission and cannot grant permission itself.
+
 ## Messages (`/messages`)
 
 Open **Messages** from the navigation rail to see sends and receipts in the
@@ -902,10 +927,16 @@ does not exist. On success: `{ old: MemoryRecord, replacement: MemoryRecord }`
 `sourceAgentId`/`sourceSessionId` are not accepted in the request body at
 all — a request that includes either is rejected `400` as an unknown field —
 and every replacement record's `sourceAgentId` is unconditionally set
-server-side to the fixed `COCKPIT_OPERATOR_SOURCE_AGENT_ID` constant. This
-matches the ask-resolve route: `POST /api/asks/:id/resolve` reads only
-`payload` from the body, stores the answer as `operator`, and records which way
-the request came in as `answeredVia` (`cockpit-local` or `cockpit-remote`).
+server-side to the fixed `COCKPIT_OPERATOR_SOURCE_AGENT_ID` constant.
+
+### `POST /api/asks/:id/resolve`
+
+Cockpit reads the answer from `payload` and accepts an optional plain-text `note`
+beside it. A note needs a separate choice or written reply. Blank notes are omitted.
+The server records the responder as `operator` and sets `answeredVia` to
+`cockpit-local` or `cockpit-remote` from the request channel. Only the structured
+answer participates in the approval check. Read `response.note` for context and
+observe any limits before acting.
 
 After saving the answer, Cockpit acknowledges it without waiting for notifications.
 The winning request attempts an `ask.answered` activity event with the saved Ask ID,

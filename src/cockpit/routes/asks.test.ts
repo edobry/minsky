@@ -30,11 +30,13 @@ import type { WakeSignalPayload } from "@minsky/domain/ask/wake-on-respond";
 import type { SystemEventInput } from "@minsky/domain/events/emitter";
 import type { AnsweredAskSinks } from "../../adapters/shared/commands/asks-answered-wake";
 import { createCockpitServer } from "../server";
+import { createAttentionWidget, type AttentionPayload } from "../widgets/attention";
 
 const servers: Server[] = [];
 
 const ASK_TITLE = "Rename decision: commit to a public brand name";
 const DECIDE_KIND = "direction.decide";
+const NOTIFY_KIND = "coordination.notify";
 const REREAD_FAILED = "fixture re-read failed";
 
 /** Seed one operator-routed Ask already sitting in the inbox (`suspended`). */
@@ -182,6 +184,56 @@ describe("saved answer notifications", () => {
       expect((await claim()).status).toBe("unarmed");
     });
   }
+
+  test("context reaches the saved answer, the requester and the one claimed response", async () => {
+    const { repo, ask, post, wakes, events } = await fixture();
+    const note = "After the demo.\nKeep the old link.";
+    const response = await post(
+      ask.id,
+      JSON.stringify({ payload, note: `  ${note}  `, responder: "fake" })
+    );
+    expect(response.status).toBe(200);
+
+    const saved = await repo.getById(ask.id);
+    expect(saved?.response).toEqual({
+      payload,
+      note,
+      responder: "operator",
+      answeredVia: "cockpit-local",
+      attentionCost: { transport: "inbox", resolvedIn: "inbox" },
+    });
+    expect(wakes.map((wake) => wake.reviewBody)).toEqual([JSON.stringify({ payload, note })]);
+    expect(JSON.stringify(events)).not.toContain("After the demo");
+    expect(
+      await waitForBlockingAsk(ask.id, receipt, { repo, callerActorId: owner, claim: true })
+    ).toMatchObject({ status: "answered", response: { payload, note }, approved: false });
+  });
+
+  test("a note is optional context and can never stand in for an answer", async () => {
+    const { repo, ask, post, wakes, events } = await fixture();
+    for (const invalid of [
+      { note: "Approve" },
+      { payload: {}, note: "Approve" },
+      { payload: { message: "  " }, note: "Approve" },
+      { payload, note: { approved: true } },
+      { payload, note: ["not a string"] },
+    ]) {
+      const rejected = await post(ask.id, JSON.stringify(invalid));
+      expect(rejected.status).toBe(400);
+    }
+    expect((await repo.getById(ask.id))?.state).toBe("suspended");
+    expect(wakes).toHaveLength(0);
+    expect(events).toHaveLength(0);
+
+    const declined = { approved: false };
+    expect((await post(ask.id, JSON.stringify({ payload: declined, note: "  \n " }))).status).toBe(
+      200
+    );
+    const saved = await repo.getById(ask.id);
+    expect(saved?.response).not.toHaveProperty("note");
+    expect(saved?.response?.payload).toEqual(declined);
+    expect(wakes[0]?.reviewBody).toBe(JSON.stringify(declined));
+  });
 
   describe("when both notifications stall", () => {
     let release: () => void;
@@ -423,6 +475,57 @@ async function seedRoutedOperatorAsk(repo: FakeAskRepository, title: string): Pr
 }
 
 describe("GET /api/asks pending queue spans routed (mt#4313)", () => {
+  test("the sidebar count and default inbox both keep older decisions that lack filing reasons", async () => {
+    const repo = new FakeAskRepository();
+    const choice = await seedSuspendedOperatorAsk(repo);
+    repo._seedAtState({ ...choice, createdAt: "2025-01-01T00:00:00.000Z", metadata: {} });
+    const noise = await seedSuspendedOperatorAsk(repo);
+    repo._seedAtState({ ...noise, kind: NOTIFY_KIND });
+    const machine = await seedSuspendedOperatorAsk(repo);
+    repo._seedAtState({ ...machine, kind: "quality.review", routingTarget: "reviewer" });
+    const permission = await seedRoutedOperatorAsk(repo, "Authorize deployment?");
+    repo._seedAtState({ ...permission, kind: "authorization.approve" });
+    const attention = createAttentionWidget(async () => ({
+      repo,
+      activeWindowKey: null,
+      getDb: async () => null,
+    }));
+    const { url } = await listen(
+      createCockpitServer({
+        overrideToken: crypto.randomUUID(),
+        overrideRegistry: { attention },
+        overrideAskRepository: repo,
+      })
+    );
+    const inbox = await getAsks(url);
+    const res = await fetch(`${url}/api/widget/attention/data`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    expect(res.status).toBe(200);
+    const { payload } = (await res.json()) as { payload: AttentionPayload };
+    const ids = inbox.asks.map(({ id }) => id).sort();
+    expect(ids).toEqual([choice.id, permission.id].sort());
+    expect(payload.totalPending).toBe(inbox.total);
+    expect(payload.cohort.map(({ id }) => id).sort()).toEqual(ids);
+  });
+
+  test("the inbox omits routine notices while explicit state lookup keeps the records", async () => {
+    const repo = new FakeAskRepository();
+    const notice = await seedSuspendedOperatorAsk(repo);
+    repo._seedAtState({ ...notice, kind: NOTIFY_KIND, forceImmediate: true });
+    const incident = await seedSuspendedOperatorAsk(repo);
+    repo._seedAtState({ ...incident, kind: NOTIFY_KIND, severity: "incident" });
+    const choice = await seedRoutedOperatorAsk(repo, "Choose a name");
+    const { url } = await makeHarness(repo);
+
+    const inbox = await getAsks(url);
+    expect(inbox.total).toBe(2);
+    expect(new Set(inbox.asks.map(({ id }) => id))).toEqual(new Set([incident.id, choice.id]));
+    const history = await getAsks(url, "?state=suspended");
+    expect(history.asks.map(({ id }) => id)).toContain(notice.id);
+    expect((await repo.getById(notice.id))?.state).toBe("suspended");
+  });
+
   test("an ask the reaper woke at window-open stays in the unfiltered queue", async () => {
     const repo = new FakeAskRepository();
     const waiting = await seedSuspendedOperatorAsk(repo);

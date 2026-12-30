@@ -40,6 +40,7 @@ EVALS = HERE.parent
 OUT = EVALS/'pilot/harness'
 sys.path.insert(0, str(HERE))
 import client  # noqa: E402  (client reads argv only when run directly)
+from agent.development import hook_compiler  # noqa: E402
 
 ROOT = client.ROOT
 PROVIDERS = {'claude': 'haiku', 'codex': 'luna'}
@@ -58,7 +59,7 @@ GOOD = 'export const count: number = 1;\n'
 # Inputs the checks assert something about. A change to any of them invalidates the report.
 INPUTS = ['AGENTS.md', 'CLAUDE.md', '.minsky/hooks', '.minsky/rules', '.minsky/skills', '.claude/hooks',
           '.claude/settings.json', '.claude/skills', '.claude/rules', '.claude/agents', '.codex/hooks',
-          client.CODEX_HOOKS, '.codex/agents']
+          client.CODEX_HOOKS, '.codex/agents', *client.CLAUDE_COMPILE_INPUTS]
 # mt#5459: every input above is tracked. The Codex arm's skills come from client.CODEX_SKILLS (.claude/skills,
 # listed above) and its hook manifest from client.CODEX_HOOKS, so none is read from an uncommitted path.
 
@@ -127,7 +128,10 @@ def hook_paths(config: dict):
 
 def freshness_check(hook_dir: Path, source_dir: Path, referenced: list[Path]):
     stale, missing, checked = [], [], 0
-    names = {p.name for p in referenced} | {p.name for p in hook_dir.glob('*.ts')}
+    # The tracked startup script is validated by the client and hashed in INPUTS. It has no
+    # generated counterpart. A different path with the same filename must still be checked.
+    generated = {p.name for p in referenced if p != ROOT/client.CLAUDE_COMPILE_HOOK}
+    names = generated | {p.name for p in hook_dir.glob('*.ts')}
     for name in sorted(names):
         compiled, src = hook_dir/name, source_dir/name
         if not compiled.exists():
@@ -263,9 +267,8 @@ def fixture(d: Path, tsgo: Path):
     (d/'tsconfig.json').write_text(json.dumps(dict(compilerOptions=dict(strict=True, noEmit=True), include=['src'])))
     (d/'src/probe.ts').write_text(GOOD)
     calls = d/'.compiler-calls'
-    bin_ = d/'node_modules/.bin'
-    bin_.mkdir(parents=True, exist_ok=True)
-    w = bin_/'tsgo'
+    w = d/hook_compiler()
+    w.parent.mkdir(parents=True, exist_ok=True)
     w.write_text(f'#!/bin/sh\necho "$PWD $*" >> {shlex.quote(str(calls))}\nexec {shlex.quote(str(tsgo))} "$@"\n')
     w.chmod(0o755)
     return calls

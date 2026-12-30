@@ -19,7 +19,14 @@ import {
 import { ALL_PROJECTS_PARAM } from "../project-scope";
 import { respondIfDatabaseUnavailable } from "../db-unavailable-response";
 import { buildQueryRows, WINDOW_24H_MS, type QueryRowsFn } from "../widgets/reviewer-bot-status";
-import { activity, headKey, passEvidence, type LoadPasses } from "../reviewer-queue/activity";
+import { createPassLoader } from "../reviewer-history/passes";
+import {
+  activity,
+  headKey,
+  passEvidence,
+  type LoadPasses,
+  type OptionalRead,
+} from "../reviewer-queue/activity";
 import {
   head,
   HeadChangedError,
@@ -29,7 +36,7 @@ import {
   type RequestGraph,
 } from "../reviewer-queue/github";
 import { makeRow } from "../reviewer-queue/rows";
-import { createHistoryGate } from "./reviewer-history";
+import { createHistoryGate, createQueueListGate } from "./reviewer-history";
 
 const selector = z.object({ project: z.string().min(1).max(256).optional() }).strict();
 const rowSelector = selector.extend({
@@ -81,6 +88,7 @@ const production: QueueSources = {
   github: getReviewerQueueGraph,
   checks: getServerChecksReader,
   query: buildQueryRows,
+  loadPasses: createPassLoader(buildQueryRows),
 };
 
 // The middleware intentionally degrades failed slug resolution to ALL. Do not perform
@@ -124,7 +132,8 @@ export async function readQueue(
   input: z.infer<typeof selector>,
   scope: ProjectScope | undefined,
   sources: QueueSources,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  optional?: OptionalRead
 ) {
   const { repos, partial } = await repositories(input.project, scope, sources);
   const pages = await Promise.allSettled(
@@ -154,7 +163,7 @@ export async function readQueue(
     const { owner, repo, pr, sha } = item;
     return [{ owner, repo, pr, sha, iteration: record.iteration }];
   });
-  const passes = await passEvidence(keys, sources.loadPasses);
+  const passes = await passEvidence(keys, sources.loadPasses, "github", optional);
   if (passes.unavailable) unavailable.add("pass evidence");
   const rows = pulls.map((item) => makeRow(item, records, passes.records, defaultRepo, nowMs));
   rows.sort(
@@ -223,13 +232,14 @@ export type ReviewerQueueSnapshot = Awaited<ReturnType<typeof readQueue>>;
 export type ReviewerQueueDetail = Awaited<ReturnType<typeof readQueueDetail>>;
 
 // Separate slots so a manual detail request cannot displace the regular list read.
-const listGate = createHistoryGate();
+const listGate = createQueueListGate();
 const detailGate = createHistoryGate();
 
 export function mountReviewerQueueRoutes(
   app: express.Express,
   sources = production,
-  clock: () => number = Date.now
+  clock: () => number = Date.now,
+  runList = listGate
 ) {
   app.get("/api/reviewer/queue", async (req, res) => {
     res.set("Cache-Control", "no-store");
@@ -243,7 +253,9 @@ export function mountReviewerQueueRoutes(
       const result =
         "repository" in input
           ? await detailGate(() => readQueueDetail(input, req.projectScope, sources, clock()))
-          : await listGate(() => readQueue(input, req.projectScope, sources, clock()));
+          : await runList((optional) =>
+              readQueue(input, req.projectScope, sources, clock(), optional)
+            );
       if (!result) {
         res.status(503).json({ error: "Reviewer queue busy or timed out" });
         return;

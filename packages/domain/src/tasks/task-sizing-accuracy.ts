@@ -20,6 +20,7 @@ export interface Comparison extends Observation {
   median: Pick<ForecastRange, "estimate">;
   model?: string;
   worker?: ForecastRange;
+  capacity?: ForecastRange;
 }
 
 export function referenceRange({ p10, p50, p90 }: Pick<DemandSummary, "p10" | "p50" | "p90">) {
@@ -71,6 +72,54 @@ export function summarizeAccuracy(rows: readonly Observation[]) {
     falseAlarms,
     outsideTraining,
   };
+}
+
+// Count the wider comparison separately. A new model can have a rate but no
+// historical worker median. Never compare metrics from different samples.
+type Rated = Comparison & { capacity: ForecastRange; model: string };
+
+function capacityScores(rows: Rated[]) {
+  const paired = rows.filter((r): r is Rated & { worker: ForecastRange } => !!r.worker);
+  const compare = (sample: Rated[]) => ({
+    primary: summarizeAccuracy(sample),
+    shadow: summarizeAccuracy(sample.map((r) => ({ ...r, forecast: r.capacity }))),
+  });
+  return {
+    ...compare(rows),
+    paired: {
+      ...compare(paired),
+      worker: summarizeAccuracy(paired.map((r) => ({ ...r, forecast: r.worker }))),
+    },
+  };
+}
+
+export function compareCapacity(rows: readonly Comparison[]) {
+  const rated = rows.filter((r): r is Rated => !!r.capacity && !!r.model);
+  return {
+    ...capacityScores(rated),
+    byModel: Array.from(
+      Map.groupBy(rated, (r) => r.model),
+      ([model, group]) => ({
+        model,
+        ...capacityScores(group),
+      })
+    ).sort((a, b) => a.model.localeCompare(b.model)),
+  };
+}
+
+// The primary forecast and shadow can be released independently. Group the
+// saved tables before discarding rows without a comparable measurement.
+export function compareCapacityByVersion(
+  snapshots: readonly { version: string; workload: Comparison | null }[]
+) {
+  return Array.from(
+    Map.groupBy(snapshots, (r) => r.version),
+    ([version, group]) => ({
+      version,
+      withCapacity: group.length,
+      ...compareCapacity(group.flatMap((r) => (r.workload ? [r.workload] : []))),
+    })
+  ).sort((a, b) => a.version.localeCompare(b.version));
 }
 
 export function compareForecasts(rows: readonly Comparison[]) {

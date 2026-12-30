@@ -119,6 +119,29 @@ describe("may this chat act (mt#6160)", () => {
     expectNoRefile(sentence);
   });
 
+  test("a note is context for the owner and never authorizes a declined choice", async () => {
+    for (const chosen of ["approve", "deny"]) {
+      const { repo, id } = await fileAsk(true, APPROVAL);
+      const note = chosen === "approve" ? "Only use the test copy." : "I might approve it later.";
+      const response = { responder: "operator", payload: { chosen }, note };
+      await repo.respondAndClose(id, { response }, { response });
+      const result = await runAsksWait(
+        { id, callerActorId: OWNER, waiterId: RECEIPT, claim: true },
+        { interface: "mcp" } as CommandExecutionContext,
+        { repo }
+      );
+      expect(result).toMatchObject({
+        status: "answered",
+        approved: chosen === "approve",
+        response,
+      });
+      expectSentence(
+        (result as { mayAct?: string }).mayAct,
+        chosen === "approve" ? "note" : "not a plain yes"
+      );
+    }
+  });
+
   test("a claimed, plain approval: yes, once, and never a word against it", async () => {
     const ask = await fileAsk(true, APPROVAL);
     await ask.answer({ chosen: "approve" });
