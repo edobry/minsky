@@ -4,6 +4,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from agent import harness_preflight as hp
 from agent import client
+from agent.development import hook_compiler
 from agent.test_fingerprint import Trial, harness_root
 
 TSGO = hp.ROOT/'node_modules/.bin/tsgo'
@@ -207,7 +208,7 @@ class EditCycle(unittest.TestCase):
 
     def test_structured_block_after_fix_is_not_recovery(self):
         # Compiles and reports honestly on edit, but the Stop hook keeps blocking via JSON with exit 0.
-        edit = script(self.tmp/'edit.sh', '#!/bin/sh\ncat >/dev/null\n./node_modules/.bin/tsgo --version >/dev/null\n'
+        edit = script(self.tmp/'edit.sh', f'#!/bin/sh\ncat >/dev/null\n./{hook_compiler()} --version >/dev/null\n'
                       'grep -q bad src/probe.ts && echo "error TS2322"\nexit 0\n')
         stop = script(self.tmp/'stop.sh', '#!/bin/sh\ncat >/dev/null\necho \'{"decision":"block","reason":"TS2322"}\'\nexit 0\n')
         e, st, rec = self.cycle(edit, stop)

@@ -421,6 +421,95 @@ class CrashEvidenceTests(unittest.TestCase):
         self.assertIn('out-of-memory killer (exit 0, oom_kill 1', out)
 
 
+class HookCompilerStandInTests(unittest.TestCase):
+    """mt#7018: the stand-in compiler is planted where the typecheck hooks look, and takes what they send."""
+    HOOKS = Path(__file__).resolve().parents[2]/'.minsky/hooks'
+
+    def checkout(self):
+        """A checkout prepared by Bridge.active() for a hook_typecheck task, with a fake container."""
+        import subprocess, types
+        from agent.development import Bridge
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = Path(tmp.name).resolve()/'checkout'
+        d.mkdir()
+        subprocess.run(['git', 'init', '-q', str(d)], check=True)
+        subprocess.run(['git', '-C', str(d), '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false',
+                        'commit', '-q', '--allow-empty', '-m', 'empty'], check=True)
+        def container(args, **kw):
+            return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+        profile = replace(resolve(ELEMENT), baseline='')
+        self.assertTrue(profile.hook_typecheck)
+        with Bridge('cid', d, d.parent/'session.docker', profile, run=container).active():
+            pass
+        return d
+
+    def looked_up(self, d):
+        """The hooks' own TSGO_EXECUTABLE and resolveTsgoBinary(d), evaluated by Bun, not copied here."""
+        import subprocess
+        script = ('const t = await import(process.argv[1]);'
+                  'process.stdout.write(JSON.stringify([t.TSGO_EXECUTABLE, t.resolveTsgoBinary(process.argv[2])]))')
+        p = subprocess.run(['bun', '-e', script, str(self.HOOKS/'types.ts'), str(d)], capture_output=True,
+                           text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def test_the_stand_in_is_planted_where_the_hooks_look(self):
+        d = self.checkout()
+        relative, resolved = self.looked_up(d)
+        self.assertTrue((d/relative).is_file(), f'the hooks look for their compiler at <checkout>/{relative}; no stand-in there')
+        self.assertEqual(resolved, str(d/relative))
+        self.assertEqual((d/relative).read_bytes(), Path(__file__).with_name('dev').read_bytes())
+
+    def served(self, d, command, env):
+        """Run COMMAND in D while a fake queue answers; return (exit, the requests it received, output)."""
+        import os, subprocess, time
+        requests = []
+        with subprocess.Popen(command, cwd=d, env=dict(os.environ, **env), text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+            deadline = time.monotonic()+60
+            while p.poll() is None:
+                if time.monotonic() > deadline:
+                    p.kill()
+                    self.fail('no exit within 60 s')
+                for request in (d/'.bench').glob('*.req'):
+                    requests.append(json.loads(request.read_text()))
+                    request.unlink()
+                    reply = request.with_suffix('.tmp')
+                    reply.write_text(json.dumps([0, '']))
+                    reply.rename(request.with_suffix('.reply'))
+                time.sleep(.02)
+            out, err = p.communicate()
+        return p.returncode, requests, out+err
+
+    def test_the_stand_in_forwards_the_command_the_hooks_send(self):
+        # checkRootWithProof is what both typecheck hooks call, so the arguments are the hooks' own: with
+        # CI unset and with CI set. A limit of 0 places means this never waits on other work on the machine.
+        script = ('const m = await import(process.argv[1]);'
+                  'const [root, checker, state, ci] = process.argv.slice(2);'
+                  'const env = { MINSKY_STATE_DIR: state, ...(ci ? { CI: ci } : {}) };'
+                  'const r = m.checkRootWithProof({ root, checker, waitDeadlineMs: 0,'
+                  ' deps: { env, places: { dir: state, defaultLimit: 0 } } });'
+                  'process.stdout.write(r.kind + " " + r.via + " " + r.output)')
+        for ci in ('', 'true'):
+            d = self.checkout()
+            relative, _ = self.looked_up(d)
+            command = ['bun', '-e', script, str(self.HOOKS/'typecheck-proof.ts'), str(d), str(d/relative),
+                       str(d.parent/'state'), ci]
+            rc, requests, out = self.served(d, command, dict(BENCH_HOOK='typecheck-on-edit.ts'))
+            self.assertEqual((rc, requests), (0, [[['typecheck'], 'typecheck-on-edit.ts']]), out)
+            self.assertIn('pass check', out)
+
+    def test_the_stand_in_refuses_any_other_command(self):
+        d = self.checkout()
+        relative, _ = self.looked_up(d)
+        for args in ([], ['--version'], ['--noEmit', '--checkers', '4'], ['--noEmit', '--checkers', '2', '-p', 'x'],
+                     ['--checkers', '2', '--noEmit'], ['@typescript/native-preview', '--noEmit'], ['typecheck']):
+            rc, requests, out = self.served(d, [str(d/relative), *args], {})
+            self.assertEqual((rc, requests), (1, []), f'{args}: {out}')
+            self.assertIn('Unsupported offline hook command', out)
+
+
 class MemoryProfileTests(unittest.TestCase):
     def test_limits_are_per_repository_and_shared_by_both_arms(self):
         from agent.profile import dev_memory_mb, task_dev_memory_mb, task_memory_mb
