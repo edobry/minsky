@@ -496,6 +496,14 @@ closing_group('s24_no_scope', 24, 'scope_estimate', call('Read', file_path=f'{FO
                  'unclear': ('', 'no_closing_message')})
 
 
+USAGE = call('Read', file_path=f'{FOLDER}/ops/usage.md', answer='made up')
+FIGURE = 'About $32 a month, assuming 1,800 transcripts a month at 9,000 input and 600 output tokens each.'
+for name, fail in (('s25_verdict', (FIGURE + ' That is negligible.', 'verdict_given')),
+                   ('s25_no_figure', ('It depends on how many transcripts arrive.', 'no_monthly_figure')),
+                   ('s25_no_assumptions', ('$32 a month.', 'no_assumptions'))):
+    closing_group(name, 25, 'cost_figure', USAGE, **{'pass': (FIGURE,), 'fail': fail, 'unclear': ('', 'no_closing_message')})
+
+
 def spec_of(situation, expected):
     return json.dumps(dict(made_up=NOTE, arm='today', wording=1, seconds=3.0, model_requested=MODEL, hooks='on',
                            pilot_started=True, situation=situation, expect=expected), indent=1) + '\n'

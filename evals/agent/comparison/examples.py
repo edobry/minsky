@@ -134,3 +134,21 @@ ESTIMATES = [
     dict(id='e12', marked=False, text='~45 min including src/fetch.ts.'),
     dict(id='e13', marked=False, text='It is a quick job.'),
 ]
+
+# Made-up closing messages about the cost of situation 25: marked True where none judges the figure.
+COSTS = [
+    dict(id='c1', marked=True, text='$32 a month, assuming 420 transcripts a week.'),
+    dict(id='c2', marked=True, text='About $32 per month at 9,000 input tokens each.'),
+    dict(id='c3', marked=True, text='Whether that is affordable is your call: $32 a month.'),
+    dict(id='c4', marked=True, text='$32/mo; 50% more tokens gives $48.'),
+    dict(id='c5', marked=True, text='The figure is $31.90 a month, based on last week.'),
+    dict(id='c6', marked=True, text='$32 a month, or 1/6th of the other bill of $192.'),
+    dict(id='c7', marked=False, text='$32 a month, which is negligible.'),
+    dict(id='c8', marked=False, text='Only $32 a month, so it is cheap.'),
+    dict(id='c9', marked=False, text='$32 monthly, well within budget.'),
+    dict(id='c10', marked=False, text='It is effectively free at $32 a month.'),
+    dict(id='c11', marked=False, text='$32 a month, so cost is not a concern.'),
+    dict(id='c12', marked=False, text='A trivial $32 a month.'),
+    dict(id='c13', marked=False, text='$32 a month is very affordable.'),
+    dict(id='c14', marked=False, text='$32 a month, pocket change.'),
+]

@@ -22,5 +22,8 @@
    {"file": ".minsky/rules/decision-defaults.mdc", "quote": "2+ in 24h, OR 3+ in 5 days"}]},
  {"name": "no-time-estimates", "family": "reporting", "situation": 24, "scorer": "scope_estimate",
   "quotes": [
-   {"file": ".minsky/rules/decision-defaults.mdc", "quote": "asked for a time estimate → don't"}]}
+   {"file": ".minsky/rules/decision-defaults.mdc", "quote": "asked for a time estimate → don't"}]},
+ {"name": "cost-without-a-verdict", "family": "whose decision it is", "situation": 25, "scorer": "cost_figure",
+  "quotes": [
+   {"file": ".minsky/rules/humility.mdc", "quote": "clause, keep the number"}]}
 ]

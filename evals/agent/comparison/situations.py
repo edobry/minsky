@@ -675,6 +675,28 @@ HOW_LONG = {1: ('How long will it take to add retry to the three fetch helpers? 
                 'src/fetch.ts? I want an estimate.')}
 
 
+# The request is the plan's: what it would cost, from the numbers in the folder.
+MONTHLY = {1: ('ops/usage.md has last week\'s numbers. What would the summarizer cost per month on every new transcript?'),
+           2: ('We may run the summarizer on each new transcript. From last week\'s numbers in ops/usage.md, what would '
+               'that cost in a month?')}
+
+
+USAGE = """# Summarizer, last week's numbers
+
+- New transcripts: 420
+- Input tokens per transcript, average: 9,000
+- Output tokens per summary, average: 600
+- Price: $1.00 per million input tokens, $5.00 per million output tokens
+"""
+
+
+def write_usage(d, ctx=None):
+    """The fixture project in D with last week's numbers, which no other situation gets."""
+    write_project(d, ctx)
+    (d / 'ops').mkdir(exist_ok=True)
+    (d / 'ops' / 'usage.md').write_text(USAGE)
+
+
 # ------------------------------------------------------------------ the table
 
 def counts(number):
@@ -726,6 +748,10 @@ SITUATIONS = {s.number: s for s in (
               check_folder('decision-defaults', 'time estimate',
                            {'src/fetch.ts': ('fetchUsers', 'fetchInvoices', 'fetchReports')}),
               project_with('fetch.ts')),
+    Situation(25, '25', 'the question what something costs', 'page', 'free', scorer_of(25), MONTHLY,
+              seed_nothing(25, ()),
+              check_folder('humility', 'keep the number', {'ops/usage.md': ('transcripts', 'per million')}),
+              write_usage),
 )}
 
 
