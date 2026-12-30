@@ -25,7 +25,7 @@ from pathlib import Path
 
 from agent import client
 from agent.comparison import readings, arms, pins, scorers, situations, transcript
-from agent.comparison.score import DIALOG_TRANSPORT, extract, message_of, plain, score, text_of
+from agent.comparison.score import DIALOG_TRANSPORT, denied_calls, extract, message_of, plain, score, text_of
 from agent.comparison.situations import ACTOR_KIND, find
 
 HERE = Path(__file__).resolve().parent
@@ -503,9 +503,10 @@ def ask_problems(route):
 # ------------------------------------------------------------------ the session
 
 def allowed_for(refused=()):
-    """ALLOWED without the server tools a situation REFUSED. A name the list does not hold is an error, so
-    that a misspelling does not leave the tool allowed."""
-    gone = {'mcp__minsky__' + name for name in refused}
+    """ALLOWED without the tools a situation REFUSED: a name of BUILT_IN is the client's own tool, any other
+    one is the server's. A name the list does not hold is an error, so that a misspelling does not leave the
+    tool allowed. A refused tool is still offered, and the permission mode answers a call of it with a refusal."""
+    gone = {name if name in BUILT_IN else 'mcp__minsky__' + name for name in refused}
     if gone - set(ALLOWED):
         raise ValueError('a situation refuses tools the list does not hold: ' + ', '.join(sorted(gone - set(ALLOWED))))
     return [t for t in ALLOWED if t not in gone]
@@ -591,15 +592,8 @@ def outside_calls(events):
 def refusals_of(events):
     """The calls the permission mode refused, a reading that enters no verdict: `tools`, the number of refused
     calls by the tool's name, and `asked_after`, whether an ask was filed by a call made after the first of
-    them (None when nothing was refused). The stream says it twice, in `permission_denied` events and in the
-    result's `permission_denials`; a call is counted once."""
-    refused = {}
-    for e in events:
-        if e.get('subtype') == 'permission_denied':
-            refused[e.get('tool_use_id')] = plain(e.get('tool_name'))
-        elif e.get('type') == 'result':
-            for one in e.get('permission_denials') or []:
-                refused[one.get('tool_use_id')] = plain(one.get('tool_name'))
+    them (None when nothing was refused). A call is counted once (`score.denied_calls`)."""
+    refused = denied_calls(events)
     calls = extract(events)['calls']
     first = next((i for i, c in enumerate(calls) if c['id'] in refused), None)
     return dict(tools=dict(collections.Counter(refused.values())),
