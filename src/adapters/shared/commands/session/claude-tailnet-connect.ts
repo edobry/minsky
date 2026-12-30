@@ -341,7 +341,9 @@ class Connection {
     const confirmed = await this.send("send", acceptMessage(this.suffix, exchangeId, sealed));
     this.step = "join";
     this.deps.onProgress?.(
-      "The key was sent encrypted. Waiting for the device, at most 10 minutes."
+      confirmed
+        ? "Claude took the message with the encrypted key. Waiting for the device, at most 10 minutes."
+        : "It is not known whether the message with the encrypted key arrived. Waiting for the device, at most 10 minutes."
     );
     const found = await this.poll<string | HandoverResult>(
       JOIN_WAIT_MS,
@@ -388,7 +390,7 @@ ${WORKER_SCRIPT} request ${exchangeId} ${suffix} <<'CODE'
 ${code}
 CODE
 
-It makes a key pair for this machine and pushes the public part to a throwaway branch. It changes neither your checkout nor your branch. Do not repeat it and do not open its files. Then end your turn; Minsky sends the next step.`;
+It makes a key pair for this machine and pushes the public part to a throwaway branch. It changes neither your checkout nor your branch. If it fails or breaks off, run the same command once more. Do not open its files. Then end your turn; Minsky sends the next step.`;
 }
 
 function acceptMessage(suffix: string, exchangeId: string, { block, sha256 }: SealedBlock): string {
@@ -405,7 +407,8 @@ It joins the machine to the Tailnet and prints the result. Do not repeat it, als
  * Bring the machine of a Claude session onto the Tailnet, after a start or a
  * resume. Success means that this Mac's Tailscale client sees the device online
  * and that it answers a ping. There is at most one exchange in a call. Send the
- * assignment afterwards: the session has to be idle when the messages arrive.
+ * assignment afterwards. A message can reach a turn that is still running, so the
+ * order of messages is no order of work: the key is sent only once the request is here.
  */
 export async function connectClaudeWorkspace(
   request: ConnectRequest,

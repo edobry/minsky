@@ -97,12 +97,17 @@ export async function deleteBranch(
   branch: string,
   connect: typeof createOctokit = createOctokit
 ): Promise<BranchDeletion> {
+  const token = await gh.getToken();
+  const userToken = await gh.getUserToken?.();
+  // Without a service account `getToken` gives the user's token.
+  const isUserToken = token === userToken;
   try {
-    const outcome = await deleteWith(gh, await gh.getToken(), branch, connect);
-    return outcome === "deleted" ? "service" : outcome;
+    const outcome = await deleteWith(gh, token, branch, connect);
+    if (outcome === "already-gone") return outcome;
+    return isUserToken ? "user" : "service";
   } catch (error) {
-    if (!gh.getUserToken || !lacksPermission(error)) throw error;
+    if (!userToken || isUserToken || !lacksPermission(error)) throw error;
   }
-  const outcome = await deleteWith(gh, await gh.getUserToken(), branch, connect);
+  const outcome = await deleteWith(gh, userToken, branch, connect);
   return outcome === "deleted" ? "user" : outcome;
 }

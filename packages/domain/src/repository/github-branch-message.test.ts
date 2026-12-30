@@ -113,6 +113,14 @@ describe("deleteBranch", () => {
     expect(deletions).toHaveLength(2);
   });
 
+  test("without a service account the user token is named, and tried only once", async () => {
+    const context = { ...CONTEXT, getToken: async () => USER };
+    expect(await deleteBranch(context, BRANCH, github({}).connect)).toBe("user");
+    const refused = github({}, { [USER]: FORBIDDEN });
+    await expect(deleteBranch(context, BRANCH, refused.connect)).rejects.toThrow("Permission");
+    expect(refused.deletions).toHaveLength(1);
+  });
+
   test("fails without a user token to fall back on", async () => {
     const { connect } = github({}, { [SERVICE]: FORBIDDEN });
     const context = { ...CONTEXT, getUserToken: undefined };

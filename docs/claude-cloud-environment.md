@@ -27,7 +27,8 @@ Other relays are refused then, and the join still works. The names stop fitting 
 Tailscale renames them or the Mac uses another region; `*.tailscale.com` covers all of them.
 
 The Mac needs one stored credential: the client secret of a Tailscale OAuth client with the
-scope `auth_keys` and only the tag for cloud workers, under `tailscale.oauthClientSecret`.
+scope `auth_keys` and only the tag of Claude machines, `tag:minsky-claude-cloud`. It is kept
+under `tailscale.oauthClientSecret`.
 `scripts/cloud-workspace/import-sealed-credential.ts` stores it without showing it.
 
 ## Connecting a session
@@ -38,20 +39,24 @@ command only prints what it would do.
 
 ```bash
 # Check the credential: creates one key, checks it and deletes it.
-bun scripts/cloud-workspace/connect-claude.ts key-check --tag tag:<worker tag> --execute
+bun scripts/cloud-workspace/connect-claude.ts key-check --tag tag:minsky-claude-cloud --execute
 
 # Start a session in an environment and connect it.
-bun scripts/cloud-workspace/connect-claude.ts start --tag tag:<worker tag> \
+bun scripts/cloud-workspace/connect-claude.ts start --tag tag:minsky-claude-cloud \
   --environment env_<id> --execute
 
 # Connect a session that was paused.
-bun scripts/cloud-workspace/connect-claude.ts resume --tag tag:<worker tag> \
+bun scripts/cloud-workspace/connect-claude.ts resume --tag tag:minsky-claude-cloud \
   --session session_<id> --execute
 ```
 
 A machine pauses within minutes after a turn and loses its place on the Tailnet, so a later
-turn needs `resume` again. Send the assignment after the command has said that the machine is
-connected: the session has to be idle until then.
+turn needs `resume` again. A resumed session keeps its environment and its own checkout, on
+whatever branch; the checkout must contain `claude-tailnet-exchange.ts`. `--directory` names
+the trusted checkout if the command runs from another folder.
+
+Send the assignment after the command has said that the machine is connected. A message can
+reach a turn that is still running, so two messages are not worked on one after the other.
 
 ## The key handover
 
@@ -65,13 +70,13 @@ connected: the session has to be idle until then.
 4. The Mac reads the message and deletes the branch. The repository is public, so it accepts
    only a request that was authenticated with the one-time code.
 5. Only now the Mac creates a Tailnet key: single use, ephemeral, pre-approved, with the
-   worker tag, valid for 15 minutes.
+   tag of Claude machines, valid for 15 minutes.
 6. The Mac encrypts the key to the machine and sends it in a second message.
 7. The machine opens it in memory, deletes the private key and joins as
    `claude-cloud-<device>`. If it does not join, it reports the step on a branch
    `claude/tailnet-<device>-result-<exchange id>`.
 8. The connection counts when the device answers a ping from the Mac. After a failure the
-   key is deleted. Nothing is tried a second time.
+   key is deleted. The Mac sends no message twice and makes no second key.
 
 Every call begins and ends by deleting the branches of its own session. It deletes with the
 token of Minsky's GitHub App, and with the user's token if GitHub refuses that one. It prints
@@ -85,7 +90,8 @@ a branch can be left. The next call deletes the branch.
 `.claude/hooks/session-start.ts` runs these steps on every start and resume, through
 `scripts/cloud-workspace/claude-tailnet.ts`. Without a key it stops at step 2, which is normal:
 the key handover follows and runs the same steps with its key. A local session does nothing
-of it.
+of it. When one paused machine came back, no message of the hook was seen, so do not count on it
+after a pause; `resume` does not need it.
 
 1. A running connection is used again, and the next step is the last one.
 2. Without a key it stops here, and the worker is told.

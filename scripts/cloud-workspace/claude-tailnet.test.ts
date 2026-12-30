@@ -148,7 +148,13 @@ function expectKeyNowhere(m: ReturnType<typeof machine>, result: TailnetResult):
 }
 
 const failures: [string, Faults, string, string][] = [
-  ["a blocked host", { download: failed(56, "CONNECT 403") }, "download", "*.tailscale.com"],
+  // The exact host is enough, as the documentation says; the pattern "*.tailscale.com" is not needed.
+  [
+    "a blocked host",
+    { download: failed(56, "CONNECT 403") },
+    "download",
+    "allow pkgs.tailscale.com",
+  ],
   ["a download that takes too long", { download: expired }, "download", "time limit"],
   ["a wrong checksum", { checksum: "0".repeat(64) }, "checksum", "checksum"],
   ["an archive that does not open", { unpack: failed(2) }, "checksum", "unpack"],

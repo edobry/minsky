@@ -14,14 +14,15 @@
  * prints everything about it but the key.
  *
  * The directory (default: the current one) must be a checkout that Claude Code
- * already trusts. A new session takes its repository and branch from there.
+ * already trusts. A new session takes its repository and branch from there. A
+ * resumed session keeps its own checkout, on whatever branch, and its environment.
  * Exit codes: 0 = done or dry run, 1 = failed.
  */
 
 import "reflect-metadata";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { createTokenProvider } from "@minsky/domain/auth";
+import { createTokenProvider, type TokenProvider } from "@minsky/domain/auth";
 import {
   CustomConfigFactory,
   getConfiguration,
@@ -41,16 +42,13 @@ import {
   WorkerKeyError,
 } from "@minsky/domain/tailscale/worker-keys";
 import { parseGitHubOwnerRepo } from "@minsky/domain/uri-utils";
-import {
-  type ClaudeCommand,
-  type ClaudeProcess,
-  runClaudeCloudRequest,
-} from "../../src/adapters/shared/commands/session/claude-cloud";
+import { runClaudeCloudRequest } from "../../src/adapters/shared/commands/session/claude-cloud";
 import {
   connectClaudeWorkspace,
   type ConnectDeps,
   WAITING_BRIEF,
 } from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
+import { spawnClaude } from "./claude-process";
 
 const CLAUDE_LIMIT_MS = 120_000;
 const GIT_LIMIT_MS = 10_000;
@@ -208,36 +206,6 @@ export async function runConnectClaude(
   }
 }
 
-function spawnInTerminal(command: ClaudeCommand): ClaudeProcess {
-  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
-  const writer = writable.getWriter();
-  // A separate constant because the installed bun-types do not declare `terminal` yet.
-  const options = {
-    cwd: command.directory,
-    timeout: CLAUDE_LIMIT_MS,
-    terminal: {
-      // Wide enough that the program does not wrap the session's link.
-      cols: 250,
-      rows: 50,
-      data: (_terminal: unknown, chunk: Uint8Array) => void writer.write(new Uint8Array(chunk)),
-      exit: () => void writer.close(),
-    },
-  };
-  const child = Bun.spawn([command.program, ...command.args], options);
-  return { output: readable, exited: child.exited.then(() => child.exitCode) };
-}
-
-function spawnWithPipes(command: ClaudeCommand): ClaudeProcess {
-  const child = Bun.spawn([command.program, ...command.args], {
-    cwd: command.directory,
-    timeout: CLAUDE_LIMIT_MS,
-    stdin: new Blob([command.stdin ?? ""]),
-    stdout: "pipe",
-    stderr: "ignore",
-  });
-  return { output: child.stdout, exited: child.exited.then(() => child.exitCode) };
-}
-
 /** Never throws: a program that is not there is a failed result, as in a shell. */
 async function runProgram(
   command: string[],
@@ -254,22 +222,29 @@ async function runProgram(
   }
 }
 
+/**
+ * The token is not limited to one repository: the provider keeps only such a token until
+ * shortly before it expires, and the waits read GitHub every few seconds.
+ */
+export function gitHubContext(
+  repository: { owner: string; repo: string },
+  tokens: TokenProvider
+): GitHubContext {
+  return {
+    ...repository,
+    getToken: (role) => tokens.getToken(role),
+    getUserToken: () => tokens.getUserToken(),
+  };
+}
+
 async function gitHubOf(directory: string): Promise<GitHubContext> {
   const remote = await runProgram(["git", "remote", "get-url", "origin"], GIT_LIMIT_MS, directory);
   const repository = parseGitHubOwnerRepo(remote.stdout.trim());
   if (repository === null) {
     throw new CommandFailure("The directory is no checkout with a GitHub remote named origin.");
   }
-  const { owner, repo } = repository;
   const { github } = getConfiguration();
-  const userToken = github?.token ?? "";
-  const tokens = createTokenProvider(github ?? {}, userToken);
-  return {
-    owner,
-    repo,
-    getToken: (role) => tokens.getToken(role, `${owner}/${repo}`),
-    getUserToken: userToken ? () => tokens.getUserToken() : undefined,
-  };
+  return gitHubContext(repository, createTokenProvider(github ?? {}, github?.token ?? ""));
 }
 
 function realDeps(): ConnectClaudeDeps {
@@ -289,8 +264,7 @@ function realDeps(): ConnectClaudeDeps {
         keys,
         claude: {
           now: Date.now,
-          spawn: (command) =>
-            command.terminal ? spawnInTerminal(command) : spawnWithPipes(command),
+          spawn: (command) => spawnClaude(command, CLAUDE_LIMIT_MS),
         },
         branches: {
           read: (branch) => readBranchMessage(gitHub, branch),

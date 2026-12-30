@@ -15,45 +15,14 @@ import {
   runClaudeCloudRequest,
   type ClaudeCloudResult,
   type ClaudeCommand,
-  type ClaudeProcess,
 } from "../src/adapters/shared/commands/session/claude-cloud";
+import { spawnClaude } from "./cloud-workspace/claude-process";
 
 const LIMIT_MS = 45_000;
 const UNKNOWN_SESSION = "session_01AAAAAAAAAAAAAAAAAAAAAA";
 
-function spawnInTerminal(command: ClaudeCommand): ClaudeProcess {
-  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
-  const writer = writable.getWriter();
-  // A separate constant because the installed bun-types do not declare `terminal` yet.
-  const options = {
-    cwd: command.directory,
-    timeout: LIMIT_MS,
-    terminal: {
-      // Wide enough that the program does not wrap the session's link.
-      cols: 250,
-      rows: 50,
-      data: (_terminal: unknown, chunk: Uint8Array) => void writer.write(new Uint8Array(chunk)),
-      exit: () => void writer.close(),
-    },
-  };
-  const child = Bun.spawn([command.program, ...command.args], options);
-  return { output: readable, exited: child.exited.then(() => child.exitCode) };
-}
-
-function spawnWithPipes(command: ClaudeCommand): ClaudeProcess {
-  const child = Bun.spawn([command.program, ...command.args], {
-    cwd: command.directory,
-    timeout: LIMIT_MS,
-    stdin: new Blob([command.stdin ?? ""]),
-    stdout: "pipe",
-    stderr: "ignore",
-  });
-  return { output: child.stdout, exited: child.exited.then(() => child.exitCode) };
-}
-
 const deps = {
-  spawn: (command: ClaudeCommand) =>
-    command.terminal ? spawnInTerminal(command) : spawnWithPipes(command),
+  spawn: (command: ClaudeCommand) => spawnClaude(command, LIMIT_MS),
   now: Date.now,
 };
 

@@ -19,6 +19,7 @@
  * status, steps, failedStep and message, all of them fixed texts.
  */
 
+import { createPublicKey } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -40,6 +41,8 @@ import {
 
 const LOCAL_GIT_LIMIT_MS = 10_000;
 const PUSH_LIMIT_MS = 60_000;
+/** Fixed, so that the commit depends on its message only. */
+const COMMIT_DATE = "2026-01-01T00:00:00Z";
 const USAGE =
   "Usage: claude-tailnet-exchange.ts request <exchange id> <device suffix> < one-time code, or " +
   "accept <exchange id> <device suffix> <sha256> < encrypted block";
@@ -92,9 +95,18 @@ function readSaved(deps: ExchangeDeps): SavedExchange | null {
   return null;
 }
 
-/** Push `message` as a commit of its own: no parent, no files, not on the checkout's branch. */
+/**
+ * Push `message` as a commit of its own: no parent, no files, not on the checkout's branch.
+ * The same message makes the same commit, so a second push of it succeeds and changes nothing.
+ */
 async function publish(deps: ExchangeDeps, branch: string, message: string): Promise<void> {
-  const env = { ...deps.tailnet.env, MINSKY_SKIP_PREPUSH_TESTS: "1", GIT_TERMINAL_PROMPT: "0" };
+  const env = {
+    ...deps.tailnet.env,
+    MINSKY_SKIP_PREPUSH_TESTS: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_AUTHOR_DATE: COMMIT_DATE,
+    GIT_COMMITTER_DATE: COMMIT_DATE,
+  };
   delete env["TS_AUTHKEY"];
   const run = async (args: string[], input: string, timeoutMs: number): Promise<string> => {
     const result = await deps.git(args, { env, input, timeoutMs });
@@ -114,31 +126,38 @@ async function request(
 ): Promise<HandoverResult> {
   const code = (await deps.readInput()).trim();
   if (!/^[0-9a-f]{64}$/.test(code)) throw new ExchangeFailure("input", USAGE);
-  const published = "The public key is published. End your turn; Minsky sends the next step.";
-  if (readSaved(deps)?.exchangeId === exchangeId) {
-    return { status: "published", steps: [], message: `This was done before. ${published}` };
-  }
+  // An interrupted try may have saved its key pair without publishing it, and a push that seemed
+  // to fail may have arrived. So the same pair is published again, and only the push counts.
+  const saved = readSaved(deps);
+  const again = saved?.exchangeId === exchangeId && saved.code === code;
+  const privateKey = again ? saved.privateKey : saveKeyPair({ exchangeId, code }, deps);
+  await publish(
+    deps,
+    exchangeBranch(suffix, "request", exchangeId),
+    writeRequest({ exchangeId, code }, publicKeyOf(privateKey))
+  );
+  return {
+    status: "published",
+    steps: again ? ["publish"] : ["key-pair", "publish"],
+    message: "The public key is published. End your turn; Minsky sends the next step.",
+  };
+}
 
+/** Makes a key pair and returns its private part. */
+function saveKeyPair(exchange: ExchangeSecret, deps: ExchangeDeps): string {
   const { files, stateDir } = deps.tailnet;
-  const pair = createHandoverKeyPair();
+  const { privateKey } = createHandoverKeyPair();
   files.makePrivateDir(stateDir);
   // A pause keeps files, so an earlier exchange may have left one.
   files.remove(stateFile(deps));
-  files.writePrivate(
-    stateFile(deps),
-    JSON.stringify({ exchangeId, code, privateKey: pair.privateKey } satisfies SavedExchange)
-  );
-  try {
-    await publish(
-      deps,
-      exchangeBranch(suffix, "request", exchangeId),
-      writeRequest({ exchangeId, code }, pair.publicKey)
-    );
-  } catch (error) {
-    files.remove(stateFile(deps));
-    throw error;
-  }
-  return { status: "published", steps: ["key-pair", "publish"], message: published };
+  const saved: SavedExchange = { ...exchange, privateKey };
+  files.writePrivate(stateFile(deps), JSON.stringify(saved));
+  return privateKey;
+}
+
+/** SPKI DER as hex, as `createHandoverKeyPair` gives it. */
+function publicKeyOf(privateKey: string): string {
+  return createPublicKey(privateKey).export({ type: "spki", format: "der" }).toString("hex");
 }
 
 function open(block: string, sha256: string, saved: SavedExchange): string {

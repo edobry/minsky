@@ -16,6 +16,7 @@ import {
   readResult,
   sealSecret,
 } from "../../packages/domain/src/session/cloud/key-handover";
+import { GitHubAppTokenProvider } from "../../packages/domain/src/auth";
 import { WorkerKeyError } from "../../packages/domain/src/tailscale/worker-keys";
 import type { ClaudeCommand } from "../../src/adapters/shared/commands/session/claude-cloud";
 import {
@@ -25,7 +26,7 @@ import {
 } from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
 import { type CommandResult, type TailnetDeps, type TailnetResult } from "./claude-tailnet";
 import { type ExchangeDeps, gitIn, runTailnetExchange } from "./claude-tailnet-exchange";
-import { type ConnectClaudeDeps, runConnectClaude } from "./connect-claude";
+import { type ConnectClaudeDeps, gitHubContext, runConnectClaude } from "./connect-claude";
 
 const SECRET_PART = "InventedForThisTestOnly";
 const SECRET = `tskey-auth-kMadeUp-${SECRET_PART}`;
@@ -194,10 +195,12 @@ describe("request and accept", () => {
     expect(m.branches.size).toBe(1);
   });
 
-  test("the same request a second time publishes nothing new", async () => {
+  test("the same request a second time publishes the same key, by a push of its own", async () => {
     const { m, exchange, sealed } = await asked();
+    const first = m.published("request", exchange.exchangeId);
+    m.branches.clear();
     expect(await m.request(exchange)).toMatchObject({ exitCode: 0, status: "published" });
-    expect(m.branches.size).toBe(1);
+    expect(m.published("request", exchange.exchangeId)).toBe(first);
     expect((await m.accept(exchange.exchangeId, sealed)).status).toBe("ready");
   });
 
@@ -251,13 +254,38 @@ describe("request and accept", () => {
     expectSecretNowhere(m);
   });
 
-  test("a failed Git command names the step, not Git's output, and leaves no key pair", async () => {
+  test("a saved key pair is no proof of a push that never ran or failed", async () => {
+    // The machine stopped after it had saved the pair: the file is there, the branch is not.
+    const { m: stopped, exchange } = await asked();
+    for (const gitFails of [undefined, "push"]) {
+      const m = machine({ gitFails });
+      m.files.set(STATE_FILE, stopped.files.get(STATE_FILE) ?? "");
+      const result = await m.request(exchange);
+      expect(result.status).toBe(gitFails ? "failed" : "published");
+      expect(result.exitCode).toBe(gitFails ? 1 : 0);
+      expect(m.branches.size).toBe(gitFails ? 0 : 1);
+    }
+  });
+
+  test("a request whose push failed can be run again and then accepted", async () => {
+    const options: Options = { gitFails: "push" };
+    const m = machine(options);
+    const exchange = newExchange();
+    expect(await m.request(exchange)).toMatchObject({ exitCode: 1, failedStep: "publish" });
+    options.gitFails = undefined;
+    expect(await m.request(exchange)).toMatchObject({ exitCode: 0, status: "published" });
+    const { exchangeId } = exchange;
+    const publicKey = readRequest(m.published("request", exchangeId), exchange);
+    const result = await m.accept(exchangeId, sealSecret(SECRET, publicKey, exchangeId));
+    expect(result.status).toBe("ready");
+  });
+
+  test("a failed Git command names the step, not Git's output", async () => {
     for (const gitFails of ["mktree", "commit-tree", "push"]) {
       const m = machine({ gitFails });
       const result = await m.request(newExchange());
       expect(result).toMatchObject({ exitCode: 1, failedStep: "publish" });
       expect(result.message).toContain(`git ${gitFails} failed (exit code 128)`);
-      expect(m.files.size).toBe(0);
       expectSecretNowhere(m);
     }
   });
@@ -289,6 +317,7 @@ test("a request in a real repository leaves branch, index and files as they were
     const { repo, origin } = makeRepoWithOrigin(root);
     appendFileSync(join(repo, "tracked.txt"), "staged\n");
     git(repo, "add", "tracked.txt");
+    git(repo, "checkout", "--quiet", "-b", "task/not-main");
     appendFileSync(join(repo, "tracked.txt"), "not staged\n");
     writeFileSync(join(repo, "new.txt"), "untracked\n");
     const state = () => [
@@ -305,6 +334,8 @@ test("a request in a real repository leaves branch, index and files as they were
       git: (args, options) => real(args, { ...options, env: { ...options.env, PATH, HOME } }),
     });
     const exchange = newExchange();
+    expect(await m.request(exchange)).toMatchObject({ exitCode: 0, status: "published" });
+    // The same commit again: Git has nothing to push, and that is a success.
     expect(await m.request(exchange)).toMatchObject({ exitCode: 0, status: "published" });
 
     expect(state()).toEqual(before);
@@ -393,6 +424,24 @@ test("Minsky's messages, run by a worker as they are, bring the key to the join"
   expect(worker.branches.size).toBe(0);
   expect(JSON.stringify([messages, result])).not.toContain(SECRET_PART);
   expectSecretNowhere(worker);
+});
+
+test("reading GitHub again and again creates one App token, not one for each read", async () => {
+  let created = 0;
+  const tokens = new GitHubAppTokenProvider({
+    appId: 1,
+    installationId: 2,
+    userToken: "invented-user-token",
+    privateKey: createHandoverKeyPair().privateKey,
+    fetchImpl: (async () => {
+      created += 1;
+      const expires_at = new Date(Date.now() + 3_600_000).toISOString();
+      return Response.json({ token: `invented-${created}`, expires_at }, { status: 201 });
+    }) as unknown as typeof fetch,
+  });
+  const context = gitHubContext({ owner: "o", repo: "r" }, tokens);
+  for (let read = 0; read < 90; read += 1) expect(await context.getToken()).toBe("invented-1");
+  expect(created).toBe(1);
 });
 
 describe("connect-claude", () => {

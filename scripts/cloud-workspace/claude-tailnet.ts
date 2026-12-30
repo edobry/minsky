@@ -146,7 +146,7 @@ function install(deps: TailnetDeps, binDir: string, env: Environment, steps: Tai
     if (download.exitCode !== 0) {
       throw new StepFailure(
         "download",
-        `Tailscale could not be downloaded (${outcome(download)}; the environment must allow *.tailscale.com)`
+        `Tailscale could not be downloaded (${outcome(download)}; the environment must allow pkgs.tailscale.com)`
       );
     }
     steps.push("download");

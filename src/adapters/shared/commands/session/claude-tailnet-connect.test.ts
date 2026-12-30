@@ -22,6 +22,8 @@ import {
 const SESSION = "session_01Hh2QNWtH5ZwwrBhULbpGxW";
 const TAG = "tag:invented-worker";
 const SECRET = "tskey-auth-kMadeUp-InventedForThisTestOnly";
+/** What a failure says when the reply to a message was lost. */
+const UNCONFIRMED = "not known whether";
 const SECRET_PART = "InventedForThisTestOnly";
 const SUFFIX = deviceSuffix(SESSION);
 const PREFIX = `claude/tailnet-${SUFFIX}-`;
@@ -275,7 +277,7 @@ describe("connectClaudeWorkspace", () => {
 
     test.each<[string, Options, string, string]>([
       ["a refused message", { ask: "missing" }, "ask", "session_not_found"],
-      ["a message without a reply", { ask: "lost" }, "ask", "not known whether"],
+      ["a message without a reply", { ask: "lost" }, "ask", UNCONFIRMED],
       ["no request in time", { offer: () => null }, "request", "15 minutes"],
       [
         "a request with a wrong code",
@@ -359,7 +361,7 @@ describe("connectClaudeWorkspace", () => {
 
     test.each<[string, Options, string, string]>([
       ["a refused message", { send: "missing" }, "send", "session_not_found"],
-      ["a message without a reply", { send: "lost" }, "send", "not known whether"],
+      ["a message without a reply", { send: "lost" }, "send", UNCONFIRMED],
       ["a reported failure", { report }, "join", "Tailscale refused the key"],
       ["no device in time", { silent: true }, "join", "10 minutes"],
     ])("%s names its step, and the key is deleted", async (_name, options, step, words) => {
@@ -371,6 +373,12 @@ describe("connectClaudeWorkspace", () => {
       expect(w.created()).toBe(1);
       expect(w.claudeCommands).toHaveLength(2);
       expect([...w.branches.keys()]).toEqual([]);
+    });
+
+    test("the progress text does not claim that an unconfirmed message arrived", async () => {
+      const lost = world({ send: "lost" });
+      await lost.connect();
+      expect(lost.progress.at(-1)).toContain(UNCONFIRMED);
     });
 
     test("a reported failure ends the wait at once", async () => {
