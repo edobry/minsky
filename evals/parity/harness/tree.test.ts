@@ -15,7 +15,16 @@ import { PyDict, PySet, PyTuple, type PyValue } from "../py/values";
 import { args } from "./arbitraries";
 import type { Port } from "./differential";
 import { parity, parityModule } from "./suite";
-import { askRefusal, recordFiles, refusal, TreeRefused, withAskedTree, withTree } from "./tree";
+import {
+  askRefusal,
+  recordFiles,
+  refusal,
+  RootRefused,
+  TreeRefused,
+  withAskedTree,
+  withTree,
+  withTreeKept,
+} from "./tree";
 
 const SOURCE = "parity/trees.py";
 const UP = "..";
@@ -256,6 +265,14 @@ function thrownBy(run: () => unknown): unknown {
   return null;
 }
 
+/** Which root a search refused and why, as `<position>: <word>`, or null when it ran. */
+function refusedRoot(search: () => unknown): string | null {
+  const thrown = thrownBy(search);
+  if (thrown === null) return null;
+  if (!(thrown instanceof RootRefused)) throw thrown;
+  return `${thrown.position}: ${thrown.word}`;
+}
+
 /** Paths as they lie below a folder. */
 function below(folder: string, paths: string[]): string[] {
   const prefix = `${folder}/`;
@@ -303,6 +320,22 @@ describe("building a described tree", () => {
       expect(thrown).toBeInstanceOf(TreeRefused);
     }
     expect(ran).toBe(0);
+  });
+
+  test("a folder kept for a run that is not done when it returns is there until the run is", async () => {
+    let seen = "";
+    const found = await withTreeKept(RECORDS, async (folder) => {
+      seen = folder;
+      // The files are still there after the run has given up its turn.
+      await Promise.resolve();
+      return below(folder, recordFiles([folder], AGENT, SESSION));
+    });
+    expect(found).toEqual(FOUND);
+    expect(refusedRoot(() => recordFiles([seen], AGENT, SESSION))).toBe("0: missing");
+    const refused = await withTreeKept(null, () => Promise.resolve("ran")).catch(
+      (error: unknown) => error
+    );
+    expect(refused).toBeInstanceOf(TreeRefused);
   });
 
   test("a tree with links inside it is built, and the root is the folder with the text added", () => {
@@ -353,6 +386,38 @@ describe("looking for trial records", () => {
       expect(below(folder, recordFiles([AGENT], AGENT, SESSION, trial))).toEqual(one);
       expect(below(folder, recordFiles([`./${AGENT}/`], AGENT, SESSION, trial))).toEqual(one);
       expect(below(folder, recordFiles(["."], AGENT, SESSION, `${trial}/${AGENT}`))).toEqual(one);
+    });
+  });
+
+  test("a root that is itself a link is refused, however it is spelled, and nothing behind it is read", () => {
+    withTree(RECORDS, (folder) => {
+      // `linked` points at `jobs`, which holds records: followed, the search would find them.
+      for (const root of [`${folder}/linked`, `${folder}/linked/`, "linked", "./linked/"]) {
+        expect(refusedRoot(() => recordFiles([root], AGENT, SESSION, folder))).toBe("0: link");
+      }
+    });
+  });
+
+  test("every root is checked before any is read: one refused root refuses the search", () => {
+    withTree(RECORDS, (folder) => {
+      const roots = [`${folder}/jobs`, `${folder}/linked`];
+      expect(refusedRoot(() => recordFiles(roots, AGENT, SESSION))).toBe("1: link");
+    });
+  });
+
+  test("a root that is missing, a file, or a link to a file is refused and not passed over", () => {
+    withTree(RECORDS, (folder) => {
+      const record = `jobs/t1/${AGENT}/${SESSION}`;
+      const linkToRecord = `jobs/t4/${AGENT}/${SESSION}`;
+      expect(refusedRoot(() => recordFiles(["nowhere"], AGENT, SESSION, folder))).toBe(
+        "0: missing"
+      );
+      expect(refusedRoot(() => recordFiles([record], AGENT, SESSION, folder))).toBe("0: no folder");
+      expect(refusedRoot(() => recordFiles([linkToRecord], AGENT, SESSION, folder))).toBe(
+        "0: link"
+      );
+      // A folder that only happens to be called like a record is a folder, and holds none.
+      expect(recordFiles([`jobs/t3/${AGENT}/${SESSION}`], AGENT, SESSION, folder)).toEqual([]);
     });
   });
 

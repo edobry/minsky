@@ -120,7 +120,13 @@ or written. Without `PARITY_RECORDS` this test is listed as skipped.
 
 A record is a regular file of that name directly in a folder called `agent`. A folder may be
 given with a trailing slash, relative to the working folder, or be the `agent` folder itself. A
-link is not followed and is no record. Every record found is compared, or the test fails: each
+link is not followed and is no record, and that holds for the folders named as well: a folder
+that is itself a link is refused, with or without a trailing slash, and so is one that is
+missing or is a file. Every folder is checked before any is read, and the refusal names the
+folder by its position in the list, not by its path. Give the folder the link points at instead.
+Links in the path above a named folder are left to the operating system.
+
+Every record found is compared, or the test fails: each
 side reads a record in one read and hashes the bytes it read, and when the two hashes differ,
 because a trial that is still running appended to the record in between, both read it again. A
 record that has not settled after three reads fails the test and is named by its position. Run
@@ -149,8 +155,17 @@ length: a recording has to enter the function it is about, reach every line of i
 could reach (or name the line with the reason), and catch every port that is wrong on purpose.
 Where a check has hand-picked examples, each such port has to be caught by one of them, so that
 no flaw is caught only by the luck of what was generated. A recording that fails one of these
-fails CI, and gets more examples. A recording is also refused when the check's examples, count
-or seed changed after it was made.
+fails CI, and gets more examples.
+
+A recording is evidence only about the inputs in it, so it is also refused when it no longer
+holds exactly the inputs its check names. Its first line holds the counts and the seed, and
+those are compared; so are the inputs themselves, on every pull request and without Python: the
+examples one by one, and the generated cases made again from the seed. An example replaced by
+another, a row taken out or put in, another generator and other keyword arguments are each
+refused, also when counts and seed are unchanged. This is what makes "caught by a hand-picked
+example" mean something: the first cases of a recording are the check's examples only while the
+two lists agree. An upgrade of fast-check that changes what a seed generates therefore fails
+every recording, and each is taken again.
 
 Recording all 2,000 live cases was weighed and not done. A recorded case takes about 770 bytes
 (3,041 cases in 2.3 MB for the first ported module), so 2,000 cases in each of its 23
@@ -200,6 +215,11 @@ Properties of the recorded files worth knowing:
   source's, and has to enter the benchmark function the check is about.
 - A test can read one recorded answer (`recordedAnswer`). The tests of the ledger's findings do:
   what they say Python does is Python's own recorded answer, not the port's.
+- A recording is ASCII. A character outside printable ASCII is written as `\u` and exactly four
+  hex digits (two such escapes for a character above U+FFFF), so a hex digit that follows an
+  escape is the next character: `\u0f6ad` is U+0F6A and then `d`, two characters. Count
+  characters after decoding the line as JSON, not by eye. One recorded row of `reversed` reads
+  this way, and a test beside the check pins what it holds.
 
 ## Adding a module
 

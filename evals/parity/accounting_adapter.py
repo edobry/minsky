@@ -69,17 +69,29 @@ def replay_record(path):
     except UnicodeDecodeError:
         return {**seen, 'text': False}
     events = acct._parse_lines(lines)
-    outcomes = [[timed_out, cancelled] for timed_out in (False, True) for cancelled in (False, True)]
-    return {
+    answers = {
         **seen, 'text': True, 'lines': len(lines), 'events': len(events),
         'split': _hashed(lambda: lines),
         '_parse_lines': _hashed(lambda: events),
         'claude_usage': _hashed(lambda: acct.claude_usage(events)),
         'claude_observed': _hashed(lambda: acct.claude_observed(events)),
-        'classify_claude': _hashed(lambda: [acct.classify_claude(events, *flags) for flags in outcomes]),
         'codex_usage': _hashed(lambda: acct.codex_usage(events)),
-        'classify_codex': _hashed(lambda: [acct.classify_codex(events, flag) for flag in (False, True)]),
     }
+    # One answer for each combination of flags. In one batch, a call that raises would hide the
+    # calls after it, and a timed-out or cancelled trial is classified before an event is read.
+    for timed_out in (False, True):
+        for cancelled in (False, True):
+            answers[flag_name('classify_claude', timed_out=timed_out, cancelled=cancelled)] = (
+                _hashed(lambda: acct.classify_claude(events, timed_out, cancelled)))
+        answers[flag_name('classify_codex', timed_out=timed_out)] = (
+            _hashed(lambda: acct.classify_codex(events, timed_out)))
+    return answers
+
+
+def flag_name(function, **flags):
+    """The name of one answer of `replay_record`: the function and how its flags stood."""
+    stood = [f"{name}={'yes' if on else 'no'}" for name, on in flags.items()]
+    return ' '.join([function, *stood])
 
 
 def trace_events(text):

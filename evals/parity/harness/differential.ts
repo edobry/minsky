@@ -349,6 +349,66 @@ export async function recordChecked(
   return golden;
 }
 
+/** The inputs a check records: its hand-picked examples, then generated cases of a seed. */
+export interface DeclaredInputs {
+  examples?: PyValue[][];
+  inputs: fc.Arbitrary<PyValue[]>;
+  kwargs?: Record<string, PyValue>;
+  /** How many generated cases follow the examples. */
+  recorded: number;
+  seed: number;
+}
+
+/** The cases a recording of these inputs holds, in order. */
+export async function declaredCases(spec: DeclaredInputs): Promise<RecordRequest["cases"]> {
+  const { kwargs } = spec;
+  return [
+    ...(spec.examples ?? []).map((args) => ({ args })),
+    ...(await sampleInputs(spec.inputs, spec.recorded, spec.seed)),
+  ].map((entry) => ({ ...entry, kwargs }));
+}
+
+/** One input as text that is equal exactly when the arguments on the wire are. */
+function inputText(args: Wire[], kwargs: Record<string, Wire>): string {
+  const named = Object.keys(kwargs)
+    .sort()
+    .map((name) => `${JSON.stringify(name)}=${canonical(kwargs[name] ?? null)}`);
+  return [canonical(args), ...named].join(" ");
+}
+
+/**
+ * What tells a recording from the inputs its check names now, or null when it holds exactly
+ * those, in order. Needs no Python: the examples are declared and the generated cases follow
+ * from the seed.
+ *
+ * A recording is evidence only about the inputs in it. Without this, an example could be
+ * replaced by another, or a row taken out, and the recording would still replay: its header
+ * holds counts and a seed, not the inputs. The position of a case, which says whether it was
+ * hand-picked, would then be about a check that no longer exists.
+ */
+export async function inputsDrift(spec: DeclaredInputs, golden: Golden): Promise<string | null> {
+  const declared = await declaredCases(spec);
+  if (golden.cases.length !== declared.length) {
+    return `the recording holds ${golden.cases.length} cases and the check names ${declared.length}`;
+  }
+  const differing: number[] = [];
+  for (const [index, entry] of declared.entries()) {
+    const recorded = golden.cases[index];
+    const kwargs: Record<string, Wire> = {};
+    for (const [name, value] of Object.entries(entry.kwargs ?? {}))
+      kwargs[name] = encodeWire(value);
+    const now = inputText(entry.args.map(encodeWire), kwargs);
+    if (recorded === undefined || now !== inputText(recorded.args, recorded.kwargs ?? {})) {
+      differing.push(index);
+    }
+  }
+  if (differing.length === 0) return null;
+  return (
+    `${differing.length} of ${declared.length} recorded cases are not the inputs the check names ` +
+    `now, the first at position ${differing[0]}`
+  );
+}
+
 /** A fixed list of generated inputs: the same seed and count always give the same list. */
 export async function sampleInputs(
   inputs: fc.Arbitrary<PyValue[]>,

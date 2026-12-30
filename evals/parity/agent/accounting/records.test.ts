@@ -11,10 +11,10 @@
 // Runs only with PARITY_LIVE=1 and PARITY_RECORDS, the folders that hold job folders, separated
 // like PATH. Without them the test is listed as skipped.
 import { afterAll, describe, expect } from "bun:test";
-import { recordsTest } from "../../harness/live";
+import { liveTest, recordsTest } from "../../harness/live";
 import { closeSharedOracles, type OracleTarget, sharedOracle } from "../../harness/oracle";
 import { replayRecords } from "../../harness/records";
-import { readRecord, recordFiles } from "../../harness/tree";
+import { readRecord, recordFiles, withTreeKept } from "../../harness/tree";
 import { decodeWire } from "../../harness/wire";
 import { pyJsonDumps } from "../../py/json-dumps";
 import { pyReadText, pySplitLines } from "../../py/text";
@@ -61,8 +61,22 @@ function decoded(bytes: Uint8Array): string | null {
 
 const FLAGS = [false, true];
 
+/** The name of one answer, as `flag_name` in the adapter writes it. */
+function flagName(fn: string, flags: Record<string, boolean>): string {
+  return [fn, ...Object.entries(flags).map(([name, on]) => `${name}=${on ? "yes" : "no"}`)].join(
+    " "
+  );
+}
+
+/** The two classifiers, so that a test can hand in one that is wrong on purpose. */
+interface Classifiers {
+  claude: (events: PyValue[], timedOut: boolean, cancelled: boolean) => PyValue;
+  codex: (events: PyValue[], timedOut: boolean) => PyValue;
+}
+const PORTED: Classifiers = { claude: classifyClaude, codex: classifyCodex };
+
 /** What the port makes of one record, under the names `replay_record` uses. */
-function replayed(text: string | null, bytes: Uint8Array): PyDict {
+function replayed(text: string | null, bytes: Uint8Array, classify: Classifiers = PORTED): PyDict {
   const seen = new PyDict([["bytes", digest(bytes)]]);
   seen.set("text", text !== null);
   if (text === null) return seen;
@@ -93,21 +107,23 @@ function replayed(text: string | null, bytes: Uint8Array): PyDict {
     hashed(() => claudeObserved(events))
   );
   seen.set(
-    "classify_claude",
-    hashed(() =>
-      FLAGS.flatMap((timedOut) =>
-        FLAGS.map((cancelled) => classifyClaude(events, timedOut, cancelled))
-      )
-    )
-  );
-  seen.set(
     "codex_usage",
     hashed(() => codexUsage(events))
   );
-  seen.set(
-    "classify_codex",
-    hashed(() => FLAGS.map((timedOut) => classifyCodex(events, timedOut)))
-  );
+  // One answer for each combination of flags, as the adapter gives them: in one batch, a call
+  // that raises would hide the calls after it.
+  for (const timedOut of FLAGS) {
+    for (const cancelled of FLAGS) {
+      seen.set(
+        flagName("classify_claude", { timed_out: timedOut, cancelled }),
+        hashed(() => classify.claude(events, timedOut, cancelled))
+      );
+    }
+    seen.set(
+      flagName("classify_codex", { timed_out: timedOut }),
+      hashed(() => classify.codex(events, timedOut))
+    );
+  }
   return seen;
 }
 
@@ -124,22 +140,106 @@ function losesEvents(text: string): boolean {
   }
 }
 
+/** Asks the adapter about one record. Only the class of an error is passed on. */
+async function pythonReplay(file: string): Promise<PyValue> {
+  const reply = await (await sharedOracle()).call(REPLAY, [file]);
+  // The class only: a message could quote the record.
+  if (!reply.outcome.ok) throw new Error(`the adapter raised ${reply.outcome.error.type}`);
+  return decodeWire(reply.outcome.value);
+}
+
+// Records made up here, with nothing of a real session in them. No real record holds a line
+// that is JSON and no object (the replay counts them), so these are what shows that an answer
+// which raises hides no other answer.
+const RESULT = '{"type":"result","subtype":"success","is_error":false}';
+const TURN = '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}';
+const MADE_UP: Record<string, string> = {
+  "a stray line after the result": `${RESULT}\n"note"\n`,
+  "a stray line before the result": `"note"\n${RESULT}\n`,
+  "a stray line before a completed turn": `[1, 2]\n${TURN}\n`,
+  "a stray line after a completed turn": `${TURN}\n[1, 2]\n`,
+  "no stray line": `${RESULT}\n${TURN}\n`,
+};
+const UNTIMED = flagName("classify_claude", { timed_out: false, cancelled: false });
+const TIMED_OUT = flagName("classify_claude", { timed_out: true, cancelled: false });
+const CODEX_TIMED_OUT = flagName("classify_codex", { timed_out: true });
+
+/** The made-up records as files in a temporary folder, by their name here. */
+function madeUpTree(): PyDict {
+  return new PyDict(
+    Object.keys(MADE_UP).map((name, index): [PyValue, PyValue] => [
+      `trial-${index}/agent/session.jsonl`,
+      MADE_UP[name] ?? "",
+    ])
+  );
+}
+
+/** Both sides' answers for the made-up records, with `classify` as the port's classifiers. */
+async function replayMadeUp(classify: Classifiers): Promise<{
+  replay: Awaited<ReturnType<typeof replayRecords>>;
+  python: PyValue[];
+}> {
+  // The folder stays until the replay is over: the adapter reads the same files.
+  return withTreeKept(madeUpTree(), async (folder) => {
+    const python: PyValue[] = [];
+    const replay = await replayRecords(recordFiles([folder], "agent", "session.jsonl"), {
+      read: readRecord,
+      python: async (file) => {
+        const answer = await pythonReplay(file);
+        python.push(answer);
+        return answer;
+      },
+      port: (bytes) => replayed(decoded(bytes), bytes, classify),
+    });
+    return { replay, python };
+  });
+}
+
+describe("made-up records", () => {
+  afterAll(closeSharedOracles);
+
+  liveTest("an answer that raises hides no other answer of the same record", async () => {
+    const { replay, python } = await replayMadeUp(PORTED);
+    expect(replay.differing).toEqual([]);
+    expect(replay.unsettled).toEqual([]);
+    expect(replay.compared).toBe(Object.keys(MADE_UP).length);
+    // On the first record the untimed classification raises and the timed-out one answers.
+    const first = python[0];
+    if (!(first instanceof PyDict)) throw new Error("the adapter's answer is no dict");
+    expect(first.get(UNTIMED, null)).toEqual([RAISED, "AttributeError"]);
+    expect((first.get(TIMED_OUT, null) as PyValue[])[0]).toBe(RETURNED);
+    expect((first.get(CODEX_TIMED_OUT, null) as PyValue[])[0]).toBe(RETURNED);
+  });
+
+  liveTest(
+    "a port that classifies a timed-out trial wrongly is caught on a record whose untimed classification raises",
+    async () => {
+      const wrong: Classifiers = {
+        claude: (events, timedOut, cancelled) =>
+          timedOut && !cancelled ? "completed" : classifyClaude(events, timedOut, cancelled),
+        codex: (events, timedOut) => (timedOut ? "completed" : classifyCodex(events, timedOut)),
+      };
+      const { replay } = await replayMadeUp(wrong);
+      expect(replay.differing.length).toBe(Object.keys(MADE_UP).length);
+      for (const line of replay.differing) {
+        expect(line).toContain(TIMED_OUT);
+        expect(line).toContain(CODEX_TIMED_OUT);
+        expect(line).not.toContain(UNTIMED);
+      }
+    }
+  );
+});
+
 describe("real trial records", () => {
   afterAll(closeSharedOracles);
 
   recordsTest("the port makes of every record what Python makes of it", async (folders) => {
     const files = recordFiles(folders, "agent", "session.jsonl");
     expect(files.length).toBeGreaterThan(0);
-    const oracle = await sharedOracle();
     const counts = { text: 0, cut: 0 };
     const replay = await replayRecords(files, {
       read: readRecord,
-      python: async (file) => {
-        const reply = await oracle.call(REPLAY, [file]);
-        // The class only: a message could quote the record.
-        if (!reply.outcome.ok) throw new Error(`the adapter raised ${reply.outcome.error.type}`);
-        return decodeWire(reply.outcome.value);
-      },
+      python: pythonReplay,
       port: (bytes) => {
         const text = decoded(bytes);
         if (text !== null) counts.text += 1;

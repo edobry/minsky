@@ -9,9 +9,12 @@
 //     run of characters in a str (and TypeError for anything that is no str there), and a byte
 //     or a run of bytes in bytes
 //   - `reversed` takes a dict (its keys) and refuses a set
+import { expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { args, pyAny, pyBytes, pyHashable, pyInt, pyStr } from "../harness/arbitraries";
+import { recordedAnswer } from "../harness/golden";
 import { parity } from "../harness/suite";
+import { canonical, encodeWire } from "../harness/wire";
 import {
   type DictMethod,
   pyContains,
@@ -297,6 +300,19 @@ parity({
     "walks the values of a dict": ([value]) =>
       value instanceof PyDict ? value.values() : [...pyIter(value ?? null)],
   },
+});
+
+// How to read a recording. It is ASCII: a character outside printable ASCII is written as
+// `\u` and exactly four hex digits, and a hex digit that follows is the next character. One
+// recorded row of `reversed` holds U+0F6A directly before `d`, which reads like one longer
+// escape and is not one: five code points go in and five items come out.
+test("a `\\u` escape in a recording takes four hex digits, so the row with U+0F6A before `d` has five items", () => {
+  const items = ["\u0f2c", "\u{104c4}", "\u0f6a", "d", "\u0327"];
+  const input = items.join("");
+  // The row as the file spells it.
+  expect(canonical(encodeWire(input))).toBe('"\\u0f2c\\ud801\\udcc4\\u0f6ad\\u0327"');
+  expect([...input].length).toBe(5);
+  expect(recordedAnswer("reversed", [input])).toEqual({ returned: [...items].reverse() });
 });
 
 parity({

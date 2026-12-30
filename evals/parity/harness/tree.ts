@@ -11,10 +11,11 @@
  * `recordFiles` and `readRecord` find and read trial records where they lie, and write nothing.
  */
 import {
+  lstatSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -173,15 +174,37 @@ function buildTree(folder: string, tree: PyDict): void {
  * Throws TreeRefused, and builds nothing, for a description that may not be built.
  */
 export function withTree<T>(tree: PyValue, run: (folder: string) => T): T {
+  const folder = freshFolder(tree);
+  try {
+    buildTree(folder.path, folder.tree);
+    return run(folder.path);
+  } finally {
+    rmSync(folder.path, { recursive: true, force: true });
+  }
+}
+
+/**
+ * `withTree` for a `run` that is not done when it returns, such as one that asks Python about
+ * the files: the folder stays until the promise settles.
+ */
+export async function withTreeKept<T>(
+  tree: PyValue,
+  run: (folder: string) => Promise<T>
+): Promise<T> {
+  const folder = freshFolder(tree);
+  try {
+    buildTree(folder.path, folder.tree);
+    return await run(folder.path);
+  } finally {
+    rmSync(folder.path, { recursive: true, force: true });
+  }
+}
+
+/** A new, empty temporary folder for a tree that may be built. Throws TreeRefused otherwise. */
+function freshFolder(tree: PyValue): { path: string; tree: PyDict } {
   const word = refusal(tree);
   if (word !== null || !(tree instanceof PyDict)) throw new TreeRefused(word ?? "tree");
-  const folder = mkdtempSync(join(tmpdir(), "parity-tree-"));
-  try {
-    buildTree(folder, tree);
-    return run(folder);
-  } finally {
-    rmSync(folder, { recursive: true, force: true });
-  }
+  return { path: mkdtempSync(join(tmpdir(), "parity-tree-")), tree };
 }
 
 /**
@@ -199,11 +222,41 @@ export function withAskedTree<T>(
   return withTree(tree, (folder) => run(`${folder}${root}`));
 }
 
+/** A folder named to look for records in is not one that may be searched. */
+export class RootRefused extends Error {
+  constructor(
+    /** The folder's position among those given, from 0. */
+    readonly position: number,
+    /** `link`, `missing` or `no folder`. */
+    readonly word: string
+  ) {
+    super(`record folder ${position}: ${word}`);
+    this.name = "RootRefused";
+  }
+}
+
+/**
+ * A folder given by name, as it lies on disk. Refused when it is a link, also one to a folder:
+ * nothing is read through a link, whether it was found on the way or handed in. A trailing
+ * slash does not change that. Links in the path above the folder are the operating system's.
+ */
+function searchRoot(cwd: string, root: string, position: number): string {
+  // `resolve` drops a trailing slash, with which the link itself could not be looked at.
+  const path = resolve(cwd, root);
+  const kind = lstatSync(path, { throwIfNoEntry: false });
+  if (kind === undefined) throw new RootRefused(position, "missing");
+  if (kind.isSymbolicLink()) throw new RootRefused(position, "link");
+  if (!kind.isDirectory()) throw new RootRefused(position, "no folder");
+  return path;
+}
+
 /**
  * Every record below the folders given: a regular file called `name` that lies directly in a
  * folder called `folder`. Sorted. A root may be given with a trailing slash or relative to
  * `cwd`, and may itself be the folder called `folder`. A link is never followed and is never a
- * record: not to a folder, and not to a file, which could be a pipe or lie anywhere.
+ * record: not to a folder, and not to a file, which could be a pipe or lie anywhere. A root
+ * that is itself a link is refused with RootRefused, and so is one that is missing or no
+ * folder: every root is checked before any is read.
  */
 export function recordFiles(
   folders: string[],
@@ -213,7 +266,7 @@ export function recordFiles(
 ): string[] {
   // A set: roots that lie inside one another reach the same record more than once.
   const found = new Set<string>();
-  const pending = folders.map((root) => resolve(cwd, root));
+  const pending = folders.map((root, position) => searchRoot(cwd, root, position));
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     for (const entry of readdirSync(next, { withFileTypes: true })) {
       const path = join(next, entry.name);

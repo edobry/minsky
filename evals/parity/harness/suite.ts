@@ -8,6 +8,8 @@
  *   always (no Python needed)
  *     - the recorded Python answers replay through the port with no difference
  *     - the Python source is still the file the answers were recorded from
+ *     - the recording holds exactly the inputs the check names now: its examples, then the
+ *       generated cases of its seed, in order
  *     - for a function of the benchmark: the recorded cases enter it, and every Python line of
  *       the functions they enter was reached, or is named in `unreached` with the reason
  *     - each port in `mutants`, which is wrong on purpose, disagrees with a recorded case, and
@@ -37,12 +39,13 @@ import {
   assertParity,
   assertStillAnswered,
   type CompareOptions,
+  declaredCases,
   describeMismatches,
+  inputsDrift,
   ParityMismatch,
   type Port,
   recordChecked,
   replayGolden,
-  sampleInputs,
 } from "./differential";
 import { type Golden, hasGolden, neverEntered, readGolden, writeGolden } from "./golden";
 import { liveTest } from "./live";
@@ -123,11 +126,7 @@ function chosenInputs(spec: Sized): string {
 }
 
 async function record(spec: Sized) {
-  const { kwargs } = spec;
-  const cases = [
-    ...(spec.examples ?? []).map((args) => ({ args })),
-    ...(await sampleInputs(spec.inputs, spec.recorded, spec.seed)),
-  ].map((entry) => ({ ...entry, kwargs }));
+  const cases = await declaredCases(spec);
   const request = {
     name: spec.name,
     target: spec.target,
@@ -159,7 +158,7 @@ export function parity(input: ParitySpec): void {
       });
     }
 
-    test("recorded Python answers replay through the port", () => {
+    test("recorded Python answers replay through the port", async () => {
       if (!hasGolden(spec.name)) {
         throw new Error(
           `no recorded answers for ${spec.name}: run this file with PARITY_RECORD=1 PARITY_LIVE=1`
@@ -174,7 +173,8 @@ export function parity(input: ParitySpec): void {
       }
       expect(result.cases).toBeGreaterThan(0);
       expect(result.drift).toBeNull();
-      // A check whose examples, count or seed changed since has to be recorded again.
+      // A check whose examples, generator, count or seed changed since has to be recorded again.
+      expect(await inputsDrift(spec, result.golden)).toBeNull();
       expect(result.golden.header.inputs).toBe(chosenInputs(spec));
       // Lines are measured for a file of the benchmark and never for Python's own code.
       expect(result.golden.header.source?.path ?? null).toBe(spec.source);
@@ -196,11 +196,13 @@ export function parity(input: ParitySpec): void {
     // The hand-picked examples come first in a recording.
     const picked = spec.examples?.length ?? 0;
     for (const [flaw, mutant] of Object.entries(spec.mutants ?? {})) {
-      test(`a port that ${flaw} is caught by the recorded cases`, () => {
-        const { mismatches } = replayGolden(spec.name, mutant, { messages });
+      test(`a port that ${flaw} is caught by the recorded cases`, async () => {
+        const { mismatches, golden } = replayGolden(spec.name, mutant, { messages });
         expect(mismatches.length).toBeGreaterThan(0);
         // A flaw that only generated cases catch is caught by luck. Where a check has examples,
-        // one of them has to be aimed at each flaw.
+        // one of them has to be aimed at each flaw. The first `picked` cases are those examples
+        // only while the recording holds the inputs the check names now.
+        expect(await inputsDrift(spec, golden)).toBeNull();
         if (picked > 0) expect(mismatches.filter((it) => it.index < picked)).not.toEqual([]);
       });
     }

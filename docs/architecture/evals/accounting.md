@@ -362,8 +362,15 @@ Four kinds of evidence, in the order they were built:
    call for the constants).
 3. **Real trial records.** With `PARITY_RECORDS` every `agent/session.jsonl` below the folders
    named is read by both sides: the lines, the parsed events, `claude_usage`, `claude_observed`,
-   `classify_claude` under all four combinations of its flags, `codex_usage` and
-   `classify_codex`. Each side hashes what it gets and only hashes and counts are compared.
+   `codex_usage`, `classify_claude` under each of the four combinations of its flags and
+   `classify_codex` under both values of its flag. Each side hashes what it gets and only hashes
+   and counts are compared. Each combination of flags is an answer of its own, a hash or the
+   class of the exception: taken as one list, a call that raises would stand for the whole list
+   and hide the calls after it, and a timed-out or cancelled trial is classified before any
+   event is read. No real record makes a classifier raise (none holds a line that is JSON and no
+   object), so the live run also replays five records made up for it, in which such a line
+   stands before or after the last event, and a port that classifies a timed-out trial wrongly
+   has to be caught on each of them.
    Every record found is compared or the run fails: a record that keeps changing while it is
    read is reported, not left out. The run this page rests on read 122 records with 37,878
    events and found no difference. Of
