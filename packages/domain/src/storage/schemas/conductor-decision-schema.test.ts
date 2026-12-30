@@ -183,7 +183,10 @@ test("pending messages require an originating decision, a unique request and one
   const links = getTableConfig(conductorMessageRefsTable);
   expect(links.name).toBe("conductor_message_refs");
   expect(links.primaryKeys.map((key) => names(key.columns))).toEqual([[...scope, "obligation_id"]]);
-  expect(links.uniqueConstraints.map((key) => names(key.columns))).toEqual([["request_id"]]);
+  // Interchat authenticates the project before looking up the request UUID.
+  expect(links.uniqueConstraints.map((key) => names(key.columns))).toEqual([
+    ["project_id", "request_id"],
+  ]);
   expect(references(links)).toEqual([[revision, decisions.name, revision]]);
   expect(conductorMessageRefsTable.requestId.getSQLType()).toBe("uuid");
   expect(links.columns.every((field) => field.notNull)).toBe(true);
@@ -322,4 +325,29 @@ test("a late return belongs to an older use even when the recording revision is 
   for (const other of [held, ...neighbouring, { ...first, use_id: "use-b" }]) {
     expect(tuple(returned, origin.columns)).not.toEqual(tuple(other, origin.foreignColumns));
   }
+});
+
+test("Interchat request identity permits reuse between projects but never between areas or registers of one project", () => {
+  const requests = getTableConfig(conductorMessageRefsTable).uniqueConstraints.find(
+    (entry) => entry.name === "conductor_request"
+  );
+  if (!requests) throw new Error("Missing project request identity");
+  const pending = {
+    ...location,
+    request_id: "00000000-0000-4000-8000-000000000007",
+    obligation_id: "initial",
+    revision: 1,
+  };
+  const key = tuple(pending, requests.columns);
+  const replay = { ...pending, obligation_id: "replacement", revision: 2 };
+  expect(tuple({ ...replay, area: "research" }, requests.columns)).toEqual(key);
+  expect(
+    tuple({ ...replay, register_id: "00000000-0000-4000-8000-000000000004" }, requests.columns)
+  ).toEqual(key);
+  expect(
+    tuple({ ...pending, project_id: "00000000-0000-4000-8000-000000000003" }, requests.columns)
+  ).not.toEqual(key);
+  expect(
+    tuple({ ...pending, request_id: "00000000-0000-4000-8000-000000000008" }, requests.columns)
+  ).not.toEqual(key);
 });

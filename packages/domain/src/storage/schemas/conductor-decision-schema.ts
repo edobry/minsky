@@ -183,7 +183,7 @@ export const conductorMessageRefsTable = pgTable(
     const keys = [t.projectId, t.registerId, t.area] as const;
     return [
       primaryKey({ name: "conductor_message_refs_pk", columns: [...keys, t.obligationId] }),
-      unique("conductor_request").on(t.requestId),
+      unique("conductor_request").on(t.projectId, t.requestId),
       foreignKey({
         name: "conductor_message_origin",
         columns: [...keys, t.revision],
