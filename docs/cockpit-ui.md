@@ -340,6 +340,17 @@ on `/settings`.
 
 ## Answering asks (`/asks`)
 
+The pending count tells you how many open questions need your answer in the selected
+project. Two decisions about one task count separately. Routine notices and automated
+reviews stay out of the inbox. You can still look them up by ID or query their state.
+An urgent incident or a request explicitly handed to you remains visible.
+
+Expand a new decision or permission request to read **Why you** and **Why now**.
+The first explains which choice belongs to you. The second identifies what will change
+when you answer. Older questions may lack these explanations. The person responsible
+for the work checks that it still needs your answer. The asks supervisor handles
+questions with no clear owner or conflicting evidence.
+
 Choose an option in the inbox or open the ask to write your reply. Select **Add note**
 to give the requester context. Enter starts a new line in the note. **Remove note**
 keeps your answer. Choose **Send** when both are ready. A suggested response has the

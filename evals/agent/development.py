@@ -1,8 +1,9 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
-import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile
+import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile, platform, sys
 from agent.profile import Profile, ROOT, host, dev_memory_mb, synced, under, colocated_test, PUBLIC_TEST
 from agent import capacity, golang, js_profiles
+from agent.cgroup import cgroup, counters
 
 # Deadline for one development command, as the agent sees it: invoke() kills the command after this long, the prompt
 # states it, and agent/dev's client gives up 25 s later. task_preflight rejects a task whose public test run needs more.
@@ -21,14 +22,6 @@ def delta(rc, out, known):
     for line in known.splitlines(keepends=True):
         if line in lines: lines.remove(line)
     return (rc or 1, ''.join(lines)) if lines else (0,'')
-
-def counters(text):
-    """'oom_kill 1\\npeak_bytes 5331120128\\nlimit_bytes max' -> {'oom_kill': 1, 'peak_bytes': 5331120128}."""
-    out={}
-    for line in text.splitlines():
-        parts=line.split()
-        if len(parts)==2 and parts[1].isdigit():out[parts[0]]=int(parts[1])
-    return out
 
 def crashed(rc, kills, memory):
     """Why a checker died instead of reporting, or None. Exit status and OOM counters decide, never the output."""
@@ -130,6 +123,13 @@ def instance(profile:Profile, revision=None, memory=None, trial=None):
         sp.run(['docker','stop','-t','1',cid],timeout=25,stdout=sp.DEVNULL,stderr=sp.DEVNULL)  # already exited is fine
         sp.run(['docker','rm','-f',cid],check=True,timeout=25,stdout=sp.DEVNULL)
 
+def hook_compiler():
+    """Where the typecheck hooks look for their compiler, relative to a checkout: the hooks' TSGO_EXECUTABLE
+    (.minsky/hooks/types.ts, moved by mt#6695). The stand-in is planted there; test_development evaluates the
+    hooks' own value and fails if the two differ (mt#7018)."""
+    arch={'arm64':'arm64','aarch64':'arm64','x86_64':'x64'}[platform.machine()]
+    return Path(f'node_modules/@typescript/typescript-{sys.platform}-{arch}/lib/tsc')
+
 class Bridge:
     def __init__(self,cid,d,log,profile:Profile,run=sp.run):
         self.cid,self.d,self.log,self.profile=cid,d,log,profile
@@ -142,18 +142,7 @@ class Bridge:
         self.infra=[]  # checker crashes: infrastructure failures, never diagnostics
 
     def cgroup(self):
-        """The container's cgroup memory counters (memory.events, plus peak and limit in bytes); {} if unreadable."""
-        script='cat /sys/fs/cgroup/memory.events; echo peak_bytes $(cat /sys/fs/cgroup/memory.peak 2>/dev/null); echo limit_bytes $(cat /sys/fs/cgroup/memory.max)'
-        try:
-            p=self.run(['docker','exec',self.cid,'sh','-c',script],capture_output=True,text=True,timeout=20)
-            if p.returncode==0:return counters(p.stdout)
-            # The container itself died (the OOM killer can choose its init process): read its final state.
-            p=self.run(['docker','inspect','--format','{{.State.Running}} {{.State.OOMKilled}} {{.State.ExitCode}}',self.cid],capture_output=True,text=True,timeout=20)
-        except (OSError,sp.SubprocessError):
-            return {}
-        state=p.stdout.split() if p.returncode==0 else []
-        if len(state)!=3:return {}
-        return dict(container_running=int(state[0]=='true'),container_oom_killed=int(state[1]=='true'),container_exit=int(state[2]))
+        return cgroup(self.cid,self.run)
 
     def record(self,via,args,files,start,p,rc,memory,crash):
         with self.log.open('a') as f:
@@ -247,7 +236,7 @@ class Bridge:
         self.queue.mkdir()
         with (self.d/'.git/info/exclude').open('a') as f:f.write('\n/.bench/\n/dev\n')
         if self.profile.hook_typecheck:
-            shim = self.d/'node_modules/.bin/tsgo'
+            shim = self.d/hook_compiler()
             shim.parent.mkdir(parents=True)
             shutil.copy2(ROOT/'agent/dev',shim)
         if (self.d/'dev').exists():raise RuntimeError('Conflict with dev command')

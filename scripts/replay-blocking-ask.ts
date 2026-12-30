@@ -111,6 +111,9 @@ try {
     kind: "authorization.approve",
     title,
     question: "May I proceed with the isolated replay?",
+    whyOperator: "Only the fixture owner can authorize the simulated change.",
+    whyNow: "The replay is waiting for this simulated permission.",
+    downsideIfWrong: "The replay would replace the last saved fixture report.",
     options: [
       { label: "Proceed", value: "approve" },
       { label: "Decline", value: "decline" },
