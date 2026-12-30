@@ -721,3 +721,123 @@ test("reconcile a disputed census before counting later results, regardless of r
     expect(rejected.every((m) => m.charges[0]?.points === null)).toBe(true);
   }
 });
+
+test("partially overlapping censuses form one disputed result without a linking receipt", () => {
+  const first = census(70);
+  const prefix = "revised-";
+  const other = {
+    ...first,
+    id: "revised-window",
+    jobs: first.jobs.map((j) =>
+      j.size === "s" && j.accepted
+        ? j
+        : {
+            ...j,
+            workUnit: prefix + j.workUnit,
+            decision: prefix + j.decision,
+            attempts: j.attempts.map((a) => prefix + a),
+          }
+    ),
+  };
+  for (const rows of [
+    [first, other],
+    [other, first],
+  ]) {
+    const report = compareReferenceWork(query, [
+      ...[1, 3, 5].map((i) => census(i)),
+      ...rows,
+    ]).aggregate;
+    const score = report.limits[0]?.validation;
+    for (const result of [score, score?.isolated, score?.pooled]) {
+      expect(result).toMatchObject({
+        eligible: 1,
+        unmeasured: 1,
+        scored: 0,
+        abstained: 1,
+        meanError: null,
+      });
+    }
+    expect(report.measurements.filter((m) => m.later)).toHaveLength(2);
+  }
+});
+
+test("a separate meter error cannot hide a dispute on the same receipt", () => {
+  const original = census(70);
+  const extra = {
+    ...original,
+    readings: [...original.readings, ...original.readings.map((r) => ({ ...r, ...short }))],
+  };
+  for (const rows of [
+    [original, extra],
+    [extra, original],
+  ]) {
+    const { measurements } = compareReferenceWork(query, rows).aggregate;
+    const mismatched = measurements.find((m) => m.reason === "limit-mismatch");
+    expect(mismatched?.charges).toHaveLength(2);
+    expect(mismatched?.charges.every((c) => c.before === 70 && c.after === 71.2)).toBe(true);
+    expect(measurements.every((m) => m.charges.every((c) => c.points === null))).toBe(true);
+    expect(measurements.some((m) => m.reason === "conflict")).toBe(true);
+  }
+});
+
+test("an unmatched job cannot publish a duplicate charge", () => {
+  const first = census(70);
+  const disputed = {
+    ...first,
+    jobs: first.jobs.map((j) => ({ ...j, criterion: "another-criterion" })),
+  };
+  for (const rows of [
+    [first, disputed],
+    [disputed, first],
+  ]) {
+    const { measurements, limits } = compareReferenceWork(query, rows).aggregate;
+    expect(measurements.map((m) => m.reason).sort()).toEqual(["conflict", "unmatched"]);
+    expect(limits[0]?.validation).toMatchObject({ eligible: 1, unmeasured: 1 });
+    expect(measurements.map((m) => m.charges[0]?.points)).toEqual([null, null]);
+  }
+});
+
+test("an extra reading on another interval ID cannot price concurrent work", () => {
+  const first = census(70);
+  const next = census(71);
+  const simultaneous = {
+    ...first,
+    id: next.id,
+    jobs: next.jobs.map((j) => ({ ...j, offeredAt: first.startedAt })),
+    readings: first.readings.map((p) => ({ ...p, ...short })),
+  };
+  for (const rows of [
+    [first, simultaneous],
+    [simultaneous, first],
+  ]) {
+    const { measurements, limits } = compareReferenceWork(query, rows).aggregate;
+    expect(measurements.map((m) => m.reason).sort()).toEqual(["limit-mismatch", "overlap"]);
+    // Distinct accepted results remain visible even when neither cost is attributable.
+    expect(limits[0]?.validation).toMatchObject({ eligible: 2, unmeasured: 2 });
+    expect(measurements.map((m) => m.charges[0]?.points)).toEqual([null, null]);
+  }
+});
+
+test("a later dispute withholds the charge without rewriting the frozen price", () => {
+  const first = census(1);
+  const train = [first, census(3), census(5)];
+  const later = { ...census(1, query, 1.6), knownAt: query.cutoff + 1 };
+  const price = compareReferenceWork(query, train).aggregate.limits[0]?.price;
+  if (!price) throw new Error("Missing account price at cutoff");
+  expect(price.value).toBeCloseTo(0.6);
+  const future = { ...later, knownAt: query.asOf + 1 };
+  const before = compareReferenceWork(query, [...train, future]).aggregate;
+  expect(before.measurements).toHaveLength(3);
+  expect(before.measurements[0]?.charges[0]?.points).toBeCloseTo(1.2);
+  for (const rows of [
+    [...train, later],
+    [later, ...train],
+  ]) {
+    const { measurements, limits } = compareReferenceWork(query, rows).aggregate;
+    expect(limits[0]?.price).toEqual(price);
+    expect(limits[0]?.validation).toBeNull();
+    const versions = measurements.filter((m) => m.startedAt === first.startedAt);
+    expect(versions.map((m) => m.charges[0]?.points)).toEqual([null, null]);
+    expect(measurements.filter((m) => m.charges[0]?.points !== null)).toHaveLength(2);
+  }
+});

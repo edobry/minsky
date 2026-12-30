@@ -460,17 +460,12 @@ function laterReceipt(q: ReferenceQuery, row: Observation, trainingIds: Readonly
     return null;
   const ids = claims(w);
   if (!unique(ids) || ids.some((id) => trainingIds.has(id))) return null;
-  return JSON.stringify(
-    w.jobs
-      .filter((j) => j.accepted)
-      .map((j) => j.workUnit)
-      .sort()
-  );
+  return w.jobs.filter((j) => j.accepted).map((j) => j.workUnit);
 }
 
-// A corrected window can replace an accepted result. A replay can also
-// label the same accepted work with a second window ID. Join either link
-// before counting the cohort, even if the linking receipt arrives last.
+// A correction can change the window ID or part of the job list. Link
+// each accepted unit to its window, so sharing even one result connects
+// the disputed versions regardless of the order in which they arrived.
 // Evidence screening still sees every disputed version and rejects its cost.
 function holdoutCohort() {
   const groups = new Map<string, Set<string>>();
@@ -480,9 +475,9 @@ function holdoutCohort() {
     return group;
   }
   return {
-    add(windowId: string, receipt: string) {
+    add(windowId: string, unit: string) {
       const a = groupFor(`window:${windowId}`);
-      const b = groupFor(`accepted:${receipt}`);
+      const b = groupFor(`accepted:${unit}`);
       if (a === b) return;
       const [keep, merge] = a.size >= b.size ? ([a, b] as const) : ([b, a] as const);
       for (const key of merge) {
@@ -619,12 +614,12 @@ function screenIsolated(w: EvidenceWindow, q: ReferenceQuery, later: boolean, sa
 function collect(
   q: ReferenceQuery,
   row: Observation,
-  observed: EvidenceWindow[],
+  dispute: string | null,
   samples: Sample[],
   accounts: Observation[]
 ) {
   const { window: w, accepted, later } = row;
-  const reason = meterProblem(q, w) ?? overlapOrConflict(w, observed) ?? measured(w);
+  const reason = meterProblem(q, w) ?? dispute ?? measured(w);
   if (reason) return reason;
   if (
     later &&
@@ -639,14 +634,14 @@ function collect(
   return null;
 }
 
-function measurement({ window: w, accepted, later }: Observation, reason: string | null) {
+function measurement(
+  { window: w, accepted, later }: Observation,
+  reason: string | null,
+  dispute: string | null
+) {
   // Retain measured loss even when the accepted denominator is zero. Do not
   // add ambiguous, duplicated or reset-crossing charges to the ledger.
-  const ambiguous =
-    !unique(w.readings.map(key)) ||
-    reason === CONFLICT ||
-    reason === OVERLAP ||
-    reason === COUNTER_CONFLICT;
+  const ambiguous = dispute !== null || !unique(w.readings.map(key));
   const charges = w.readings.map((p) => ({
     limitId: p.limitId,
     scope: p.scope,
@@ -669,7 +664,7 @@ function measurement({ window: w, accepted, later }: Observation, reason: string
     endedAt: w.endedAt,
     knownAt: w.knownAt,
     later,
-    reason,
+    reason: reason ?? dispute,
     accepted: w.complete && w.jobs.every((j) => typeof j.accepted === "boolean") ? accepted : null,
     attempts: new Set(w.jobs.flatMap((j) => j.attempts)).size,
     charges,
@@ -715,6 +710,7 @@ export function compareReferenceWork(
   const trainingIds = new Set(training.flatMap(claims));
   const heldOut = { isolated: holdoutCohort(), aggregate: holdoutCohort() };
   const seen = uniqueWindows.filter((w) => w.knownAt <= q.asOf);
+  const laterEvidence = seen.filter((w) => w.knownAt > q.cutoff);
   const balanceIssues = q.limits.map((l) => balanceProblem(q, l, seen));
   const balancesKnown = balanceIssues.every((reason) => reason === null);
   const validUntil = q.limits.reduce(
@@ -727,11 +723,16 @@ export function compareReferenceWork(
     const row = { window: w, later, accepted: w.jobs.filter((j) => j.accepted).length };
     const issue = workProblem(q, w);
     const receipt = issue ? null : laterReceipt(q, row, trainingIds);
-    if (receipt !== null) heldOut[w.method].add(w.id, receipt);
-    const reason = issue ?? collect(q, row, later ? seen : training, samples, accounts);
+    for (const unit of receipt ?? []) heldOut[w.method].add(w.id, unit);
+    const dispute = overlapOrConflict(w, later ? seen : training);
+    const reason = issue ?? collect(q, row, dispute, samples, accounts);
     if (reason) target.excluded.push(reason);
     if (!same(q, w) || w.knownAt > q.asOf || !positive(w.knownAt)) continue;
-    target.measurements.push(measurement(row, reason));
+    // The ledger reflects all receipts known now, including a correction
+    // after the cutoff. The frozen price uses only what was known then.
+    // Work and meter exclusions keep their own reason even in a dispute.
+    const currentDispute = dispute ?? (later ? null : overlapOrConflict(w, laterEvidence));
+    target.measurements.push(measurement(row, reason, currentDispute));
     // An unmatched charge in this cohort would understate the cost of each
     // accepted result. Keep class diagnostics, but withhold the mix price.
     if (
