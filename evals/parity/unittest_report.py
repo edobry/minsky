@@ -55,6 +55,13 @@ class Recorder(unittest.TestResult):
         return test.id()
 
     def record(self, test, outcome, detail=None):
+        # A skip raised inside `with self.subTest(...)` arrives with the subtest object, whose
+        # own id is the same made-up name for every subtest of every test. The outcome belongs
+        # to the test that contains it; the subtest's description goes into the detail.
+        if isinstance(test, unittest.case._SubTest):
+            if detail is not None:
+                detail = f"{test._subDescription()}: {detail}"
+            test = test.test_case
         name = self.name_of(test)
         previous = self.outcomes.get(name)
         if previous is None or SEVERITY.index(outcome) > SEVERITY.index(previous):

@@ -50,9 +50,11 @@ The baseline is `baseline/python-tests.json`; its README gives the conditions of
   sandbox, against scripted servers on this machine. The tests are skipped only when
   `sandbox-exec` or the program is missing.
 - **Why it is a finding.** They run real client programs, so their result depends on what is
-  installed. Under the baseline's stubs both fail with exit code 127. They make no request to a
-  model service. (The second half of this entry comes from reading the code, not from a run.)
-- **Shown by.** The baseline record: 2 failures, `claude` stub called once.
+  installed. Under the baseline's stubs both fail with exit code 127 and make no request to a
+  model service.
+- **Shown by.** The baseline record: 2 failures; the module called the `claude` stub twice and
+  the `codex` stub once. Each failure's own text gives `exit_code: 127`, `model_requests: 0` and
+  the stub's message as the program's output.
 - **State.** `open`.
 
 ### L-003
@@ -63,7 +65,9 @@ The baseline is `baseline/python-tests.json`; its README gives the conditions of
   only that a `codex` program exists.
 - **Why it is a finding.** Same as L-002: under the stub the server exits at once and eight tests
   error with `Revoked: backend closed during initialize`. (Cause from reading the code.)
-- **Shown by.** The baseline record: 8 errors.
+- **Shown by.** The baseline record: 8 errors, and `codex` under `blockedUnlogged` with no count.
+  The stub's file was read during the run and its line in the log is missing, which fits a
+  sandbox that denies the stub its write; that cause was not checked further.
 - **State.** `open`.
 
 ### L-004
@@ -72,8 +76,10 @@ The baseline is `baseline/python-tests.json`; its README gives the conditions of
 - **What the Python does.** Imports the `opensandbox` package and Harbor's cloud extras.
 - **Why it is a finding.** Neither is in the locked environment of `evals/` (`pyproject.toml`
   names only `harbor==0.29.0`), so 4 tests fail and 4 error in every run from that environment.
+  The module also starts the `claude` and `codex` programs it finds on `PATH`.
 - **Shown by.** The baseline record: `PackageNotFoundError: No package metadata was found for
-opensandbox`.
+opensandbox`; the `claude` stub called four times and the `codex` stub twice. Which tests made
+  those calls was not traced.
 - **State.** `open`.
 
 ### L-005
@@ -163,6 +169,23 @@ BLIND_TEST_PYTHONPATH`.
 - **Shown by.** `notModules` in the baseline record.
 - **State.** `open`.
 
+### L-015
+
+- **Where.** `agent/comparison/test_situations.py` (three `RealServer` tests),
+  `agent/comparison/test_run.py` (`RealServer.test_identity_and_asks_through_the_real_shim`) and
+  `feasibility/opensandbox/test_probe.py` (`RealServer.test_refusals_without_side_effects`).
+- **What the Python does.** Skips these five tests unless an environment variable asks for them:
+  `COMPARISON_REAL_SERVER=1` for the four comparison tests, which need Docker and the real Minsky
+  server, and `MT5488_SERVER=1` for the probe's, which needs the real server.
+- **Why it is a finding.** They are the tests of those modules that use the real server, and no
+  default run includes them. The baseline sets neither variable and blocks `docker`, so it does
+  not run them either. A port of these modules is checked against them only when someone runs
+  them by hand where Docker and the server are available.
+- **Shown by.** The baseline record: 5 skips with the texts `needs Docker and the real Minsky
+server: set COMPARISON_REAL_SERVER=1 (see README.md)` and `set MT5488_SERVER=1 to run the real
+server`. With the 14 of L-006 these are all 19 skips.
+- **State.** `open`.
+
 ## What the value model does not reproduce
 
 These are limits of `py/values.ts` and the helpers, not bugs in the Python. Each is refused with
@@ -197,5 +220,19 @@ an ordinary error, so ported code that meets one stops instead of going on with 
   encoding, and compares a list holding one NaN object equal to itself.
 - **Why it is a finding.** The first three are refused by the helpers. The last is a limit of
   `pyEq`, which says NaN equals nothing.
-- **Shown by.** The comments at the top of the two files and on `pyEq`.
+- **Shown by.** The comments at the top of the two files and on `pyEq`. For nesting, the tests
+  under "what the JSON helpers refuse" in `py/json.test.ts`: both helpers refuse more than 500
+  levels with an ordinary error.
 - **State.** `not reproduced`.
+
+### L-016
+
+- **Where.** `py/values.ts`, `pyErrorBases` and `pyIsInstance`.
+- **What the Python does.** Knows the base classes of every exception class, including the ones
+  a module defines itself.
+- **Why it is a finding.** The helpers hold a table of the classes of Python and its standard
+  library that the benchmark uses. A class missing from it has no known base classes.
+- **Shown by.** The recording `exception.bases` compares the whole table with Python. A missing
+  class throws: "a class the table does not hold is an error" in `py/values.test.ts`.
+- **State.** `not reproduced` for a class outside the table, until it is added or a port declares
+  it with `declarePyError`.

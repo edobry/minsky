@@ -26,7 +26,9 @@ results from before and after the port stay comparable. The code it describes is
    input and printed with both answers. (This is differential testing.)
 4. **Ports that are wrong on purpose.** Each check names at least one plausible wrong port, such
    as "sorts keys by UTF-16 units" or "uses `toFixed`", and the recorded cases have to catch it.
-   A check that cannot tell a wrong port from a right one is not a check.
+   A check that cannot tell a wrong port from a right one is not a check. In the live comparison
+   only a disagreement with Python counts as catching it: a harness that could not ask Python
+   fails the test instead.
 5. **A ledger of what was found.** When the Python turns out to do something that looks like a
    bug, the port reproduces it first and the finding goes into `evals/parity/LEDGER.md`. The fix
    comes afterwards as its own change, so that "matches the Python" and "fixes the Python" are
@@ -61,16 +63,20 @@ other, which is the mistake that would print `3.0` where Python prints `3`.
 Helpers that reproduce Python's own behaviour live in `evals/parity/py/` and are checked against
 Python like any ported function:
 
-| Helper                                      | Stands for                                                                         |
-| ------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `pyRound`, `pyFloatRepr` (`float.ts`)       | `round(x, n)` with ties to even on the exact binary value; the text of a float     |
-| `pyTruthy`, `pyEq` (`values.ts`)            | `bool(x)`; `a == b`                                                                |
-| `compareStr`, `compareNumbers` (`order.ts`) | `a < b` for two str values or two numbers                                          |
-| `pyJsonDumps` (`json-dumps.ts`)             | `json.dumps` with `sort_keys`, `ensure_ascii`, `indent`, `separators`, `allow_nan` |
-| `pyJsonLoads` (`json-loads.ts`)             | `json.loads` of a str, with Python's error messages and positions                  |
+| Helper                                       | Stands for                                                                         |
+| -------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `pyRound`, `pyFloatRepr` (`float.ts`)        | `round(x, n)` with ties to even on the exact binary value; the text of a float     |
+| `pyTruthy`, `pyEq` (`values.ts`)             | `bool(x)`; `a == b`                                                                |
+| `compareStr`, `compareNumbers` (`order.ts`)  | `a < b` for two str values or two numbers                                          |
+| `pyJsonDumps` (`json-dumps.ts`)              | `json.dumps` with `sort_keys`, `ensure_ascii`, `indent`, `separators`, `allow_nan` |
+| `pyJsonLoads` (`json-loads.ts`)              | `json.loads` of a str, with Python's error messages and positions                  |
+| `PySet.has`, `PySet.delete` (`values.ts`)    | `x in s` and `s.discard(x)`, where a set is looked up as the frozenset it equals   |
+| `pyErrorBases`, `pyIsInstance` (`values.ts`) | The base classes of an exception class; whether `except <class>` catches an error  |
 
 A helper that does not reproduce some Python behaviour throws an ordinary `Error` that says so.
-It never returns an approximation.
+It never returns an approximation. An exception class missing from the table of base classes is
+such a case: it is an error until the class is added, or declared with `declarePyError` when the
+benchmark defines it.
 
 ## Running the checks
 
@@ -97,20 +103,35 @@ that touches a port or a helper.
 PARITY_RECORD=1 PARITY_LIVE=1 bun test --preload ./tests/setup.ts --timeout=15000 ./evals/parity/py/json.test.ts
 ```
 
-This writes the recorded answers of one test file again, from live Python, and then runs every
-check. Record again when the inputs of a check change or when the Python source changes.
+This takes the recorded answers of one test file again, from live Python, and then runs every
+check of that file. Record again when the inputs of a check change or when the Python source
+changes. One check does not run while recording: the one that looks at all recordings of a
+Python file together (below). Run the tests once more without `PARITY_RECORD` for it.
 
-Three properties of the recorded files are worth knowing:
+Properties of the recorded files worth knowing:
 
-- Each file names the Python source its answers came from and the SHA-256 of that source. When
-  the source changes, the replay test fails and says so, so an edit to the reference cannot pass
-  unnoticed.
-- Each file lists the Python lines no recorded input reached, inside the functions the inputs
-  entered. A check fails until every such line is reached by a new input or named in the check
-  with the reason it cannot be reached.
-- At recording time every answer is asked for a second time under another hash seed. A function
-  whose answer depends on the order a Python set happens to iterate in is refused there, because
-  no fixed recording of it would be true.
+- A file recorded from a function of the benchmark names the Python source its answers came from
+  and the SHA-256 of that source. When the source changes, the replay test fails and says so, so
+  an edit to the reference cannot pass unnoticed. The oracle reports which file answered each
+  call, and a recording is refused when that is not the named source: several folders of the
+  benchmark hold a module of the same bare name.
+- Such a file also says which lines of the source its inputs ran (`coverage` in its first line):
+  the functions the inputs entered, the lines of those functions no input reached, and the
+  functions of the file no input entered. A lambda or inner function that never ran counts as
+  unreached lines of the function around it. A check fails until every unreached line is reached
+  by a new input or named in the check with the reason, and a recording whose inputs never enter
+  the function it is about is refused.
+- All recordings taken from one Python file are checked together (`parityModule`): every function
+  of the file has to be entered by one of them or be named with the reason it is not.
+- A file recorded from a function of Python itself (`round`, `json.dumps`) has no source file. It
+  names the Python version instead, its `coverage` is `null` because the lines of Python's own
+  code are not measured, and the live run asks Python for its answers again.
+- At recording time every answer is asked for a second time under another hash seed, and the file
+  is written only when both agree on the result, its message and the arguments after the call. A
+  function whose answer depends on the order a Python set happens to iterate in is refused there,
+  because no fixed recording of it would be true. A refused recording leaves the file as it was.
+- A call is compared on what it returns or raises and on what it leaves in its arguments, those
+  passed by position and those passed by keyword.
 
 ## Adding a module
 
@@ -120,6 +141,8 @@ Three properties of the recorded files are worth knowing:
    its source file, a generator of inputs, hand-picked examples for the known traps, and at least
    one wrong-on-purpose port. `evals/parity/py/json.test.ts` is a worked example.
 3. Record, then read the list of unreached lines and add inputs until it is empty or explained.
+   Add one `parityModule({...})` declaration for the Python file, and name there each function no
+   recording enters, with the reason.
 4. Write the port until the replay and the live comparison pass. Where the Python does something
    that looks wrong, reproduce it and add a ledger entry.
 5. Port the module's Python unit tests to `bun test`.
@@ -151,8 +174,9 @@ Python:
 
 - Files under `evals/parity/`, TypeScript files anywhere (also next to the Python in
   `evals/agent/`), and files in subdirectories of `evals/agent/` **do not** change the hash.
-- A Python file directly in `evals/agent/` that is added, edited or removed, or a change to
-  `local.sb`, **does**.
+- A Python file directly in `evals/agent/` that is added, edited or removed, and `local.sb` when
+  it is added, edited or removed, **does**. The test makes these changes one at a time and
+  compares each digest with the one before it.
 
 From this follow the rules of the port:
 
@@ -192,23 +216,29 @@ run from any new pinned copy does; that report makes a few live model calls.
   programs is described above and not built yet.
 - **Most of Python's built-in behaviour.** There are helpers for JSON, rounding, float text,
   truthiness, equality and the order of two str values or two numbers. Not yet built: the
-  operators with Python's type errors, slicing, `sorted`, `min`, `max`, `sum`, str methods,
+  operators with Python's type errors, `d[key]` with its `KeyError`, slicing, `sorted`, `min`,
+  `max`, `sum`, str methods,
   `repr`, `%` and f-string formatting, regular expressions, `shlex`, time formatting, `tomllib`,
   `tarfile`, `pathlib`, seeded `random`. Each is added with the first module that needs it and
   checked the same way.
-- **Behaviour the value model cannot express.** Object identity (`is`, `id()`); NaN as a
-  dictionary key or set member; a str holding the two halves of a surrogate pair as separate
-  characters; an int of more than 4300 digits; Python's recursion limit. The helpers refuse these
-  with an error instead of guessing.
+- **Behaviour the value model cannot express.** Object identity (`is`, `id()`), and with it
+  whether two arguments, or an argument and the result, are one object; NaN as a dictionary key
+  or set member; a str holding the two halves of a surrogate pair as separate characters; an int
+  of more than 4300 digits; Python's recursion limit, which the JSON helpers stand in for by
+  refusing more than 500 levels of nesting. The helpers refuse these with an error instead of
+  guessing.
 - **Exception messages**, unless a check asks for them. By default only the exception class is
   compared.
 - **Values that are not built-in types.** The oracle carries `None`, bool, int, float, str, bytes,
   list, tuple, dict, set and frozenset. A class instance, a path object or an enum needs a decision
   in the module's own checks about what is compared.
 - **Timing, threads and signals.**
-- **Safety of the oracle.** It refuses modules outside the benchmark and a short list of
-  standard-library modules, which guards against a mistyped target. It is not a sandbox: a
-  benchmark function is called as it is. No check may name a function that starts a model, a
-  container or a benchmark run.
+- **Safety of the oracle.** It calls a function only when the module is a file of the benchmark
+  or one of four standard-library modules, the function is defined in that module and reached
+  without passing through another module, and it is not one of the built-ins that run or load what
+  they are handed. It serves one file per module name: a request for a second file under a name
+  it has already loaded is refused, and needs an oracle of its own. All this guards against a
+  mistyped target. It is not a sandbox: a benchmark function is called as it is. No check may name
+  a function that starts a model, a container or a benchmark run.
 - **Other machines.** The baseline was recorded on macOS with Python 3.13; recorded answers name
   the Python version they came from.

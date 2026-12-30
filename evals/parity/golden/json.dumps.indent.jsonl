@@ -1,4 +1,4 @@
-{"schema":1,"target":{"module":"json","fn":"dumps"},"source":null,"python":"3.13.18","inputs":"19 hand-picked, then 120 generated (fast-check, seed 1061199271)","uncoveredLines":[],"coveredFunctions":[]}
+{"schema":2,"target":{"module":"json","fn":"dumps"},"source":null,"python":"3.13.18","inputs":"19 hand-picked, then 120 generated (fast-check, seed 1061199271)","coverage":null}
 {"args":[{"d":[["b",{"i":"1"}],["a",{"f":"1"}],["c",[true,null,"\u00e9"]]]}],"kwargs":{"indent":{"i":"2"}},"outcome":{"ok":true,"value":"{\n  \"b\": 1,\n  \"a\": 1.0,\n  \"c\": [\n    true,\n    null,\n    \"\\u00e9\"\n  ]\n}"}}
 {"args":[{"d":[[{"i":"10"},"ten"],[{"i":"9"},"nine"],[{"f":"9.5"},"between"],[true,"one"]]}],"kwargs":{"indent":{"i":"2"}},"outcome":{"ok":true,"value":"{\n  \"10\": \"ten\",\n  \"9\": \"nine\",\n  \"9.5\": \"between\",\n  \"true\": \"one\"\n}"}}
 {"args":[{"d":[["10","ten"],["9","nine"]]}],"kwargs":{"indent":{"i":"2"}},"outcome":{"ok":true,"value":"{\n  \"10\": \"ten\",\n  \"9\": \"nine\"\n}"}}

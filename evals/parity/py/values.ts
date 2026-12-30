@@ -33,7 +33,10 @@ export type PyValue =
   | PyDict
   | PySet;
 
-/** An exception as Python would raise it. `pyType` is the class name, `mro` its base classes. */
+/**
+ * An exception as Python would raise it. `pyType` is the class name. Its base classes are not
+ * stored here: `pyIsInstance` and `pyErrorBases` look them up in a table.
+ */
 export class PyError extends Error {
   readonly pyType: string;
 
@@ -44,36 +47,110 @@ export class PyError extends Error {
   }
 }
 
-const BASES: Record<string, string> = {
-  AttributeError: "Exception",
-  AssertionError: "Exception",
-  ArithmeticError: "Exception",
-  IndexError: "LookupError",
-  JSONDecodeError: "ValueError",
-  KeyError: "LookupError",
-  LookupError: "Exception",
-  OverflowError: "ArithmeticError",
-  RecursionError: "RuntimeError",
-  RuntimeError: "Exception",
-  StopIteration: "Exception",
-  TypeError: "Exception",
-  UnicodeDecodeError: "UnicodeError",
-  UnicodeEncodeError: "UnicodeError",
-  UnicodeError: "ValueError",
-  ValueError: "Exception",
-  ZeroDivisionError: "ArithmeticError",
-  Exception: "BaseException",
-  SystemExit: "BaseException",
-};
+/** Each exception class with the class it derives from. `BaseException` derives from none. */
+const BASES = new Map<string, string>([
+  ["Exception", "BaseException"],
+  ["GeneratorExit", "BaseException"],
+  ["KeyboardInterrupt", "BaseException"],
+  ["SystemExit", "BaseException"],
+  ["ArithmeticError", "Exception"],
+  ["AssertionError", "Exception"],
+  ["AttributeError", "Exception"],
+  ["BufferError", "Exception"],
+  ["EOFError", "Exception"],
+  ["ImportError", "Exception"],
+  ["LookupError", "Exception"],
+  ["MemoryError", "Exception"],
+  ["NameError", "Exception"],
+  ["OSError", "Exception"],
+  ["ReferenceError", "Exception"],
+  ["RuntimeError", "Exception"],
+  ["StopAsyncIteration", "Exception"],
+  ["StopIteration", "Exception"],
+  ["SubprocessError", "Exception"],
+  ["SyntaxError", "Exception"],
+  ["SystemError", "Exception"],
+  ["TypeError", "Exception"],
+  ["ValueError", "Exception"],
+  ["FloatingPointError", "ArithmeticError"],
+  ["OverflowError", "ArithmeticError"],
+  ["ZeroDivisionError", "ArithmeticError"],
+  ["ModuleNotFoundError", "ImportError"],
+  ["IndexError", "LookupError"],
+  ["KeyError", "LookupError"],
+  ["UnboundLocalError", "NameError"],
+  ["BlockingIOError", "OSError"],
+  ["ChildProcessError", "OSError"],
+  ["ConnectionError", "OSError"],
+  ["FileExistsError", "OSError"],
+  ["FileNotFoundError", "OSError"],
+  ["InterruptedError", "OSError"],
+  ["IsADirectoryError", "OSError"],
+  ["NotADirectoryError", "OSError"],
+  ["PermissionError", "OSError"],
+  ["ProcessLookupError", "OSError"],
+  ["TimeoutError", "OSError"],
+  ["BrokenPipeError", "ConnectionError"],
+  ["ConnectionAbortedError", "ConnectionError"],
+  ["ConnectionRefusedError", "ConnectionError"],
+  ["ConnectionResetError", "ConnectionError"],
+  ["NotImplementedError", "RuntimeError"],
+  ["RecursionError", "RuntimeError"],
+  ["CalledProcessError", "SubprocessError"],
+  ["TimeoutExpired", "SubprocessError"],
+  ["IndentationError", "SyntaxError"],
+  ["JSONDecodeError", "ValueError"],
+  ["UnicodeError", "ValueError"],
+  ["UnicodeDecodeError", "UnicodeError"],
+  ["UnicodeEncodeError", "UnicodeError"],
+  ["UnicodeTranslateError", "UnicodeError"],
+]);
 
-/** Whether `except <base>:` would catch this error. An unknown class is caught only by name. */
-export function pyIsInstance(error: PyError, base: string): boolean {
-  let current: string | undefined = error.pyType;
-  while (current !== undefined) {
-    if (current === base) return true;
-    current = BASES[current];
+/** Exception classes the benchmark defines itself, as ports declared them. */
+const DECLARED = new Map<string, string>();
+
+/** The exception classes of Python and its standard library that the table holds. */
+export function pyKnownErrors(): string[] {
+  return ["BaseException", ...BASES.keys()].sort();
+}
+
+/**
+ * Adds an exception class the benchmark defines itself, with the class it derives from. A port
+ * calls this once for each such class before it raises one.
+ */
+export function declarePyError(name: string, base: string): void {
+  const known = name === "BaseException" ? "" : (BASES.get(name) ?? DECLARED.get(name));
+  if (known !== undefined && known !== base) {
+    throw new Error(`the exception class ${name} is already known with another base class`);
   }
-  return false;
+  pyErrorBases(base);
+  if (known === undefined) DECLARED.set(name, base);
+}
+
+/**
+ * A class and the classes it derives from, nearest first and ending in `BaseException`, as
+ * Python lists them. A class the table does not hold is not guessed at: that is an error.
+ */
+export function pyErrorBases(name: string): string[] {
+  const chain = [name];
+  let current = name;
+  while (current !== "BaseException") {
+    const base = BASES.get(current) ?? DECLARED.get(current);
+    if (base === undefined) {
+      throw new Error(
+        `the base classes of the exception ${current} are not known: add it to BASES in ` +
+          `py/values.ts, or declare it with declarePyError`
+      );
+    }
+    chain.push(base);
+    current = base;
+  }
+  return chain;
+}
+
+/** Whether `except <base>:` would catch this error. */
+export function pyIsInstance(error: PyError, base: string): boolean {
+  return pyErrorBases(error.pyType).includes(base);
 }
 
 export class PyTuple {
@@ -159,7 +236,10 @@ export class PyDict {
     return this.slots.has(keyId(key));
   }
 
-  /** `d.get(key, fallback)`. For `d[key]`, which raises on a missing key, use `pyIndex`. */
+  /**
+   * `d.get(key, fallback)`. This is not `d[key]`, which raises `KeyError` on a missing key and
+   * has no helper yet: a port that needs it checks `has` first and raises the error itself.
+   */
   get(key: PyValue, fallback: PyValue = null): PyValue {
     const slot = this.slots.get(keyId(key));
     return slot === undefined ? fallback : slot[1];
@@ -191,6 +271,16 @@ export class PyDict {
   }
 }
 
+/**
+ * The identity a set looks an item up by. Python makes one exception to "a set is unhashable":
+ * for `in`, `remove` and `discard` it looks a set up as the frozenset with the same members, so
+ * `{1} in {frozenset({1})}` is true. Adding a set, or using one as a dictionary key, still raises.
+ */
+function lookupId(item: PyValue): string {
+  if (item instanceof PySet && !item.frozen) return keyId(new PySet(item.values(), true));
+  return keyId(item);
+}
+
 export class PySet {
   readonly frozen: boolean;
   private readonly slots = new Map<string, PyValue>();
@@ -207,8 +297,9 @@ export class PySet {
     return this.slots.size;
   }
 
+  /** `item in s`. */
   has(item: PyValue): boolean {
-    return this.slots.has(keyId(item));
+    return this.slots.has(lookupId(item));
   }
 
   add(item: PyValue): this {
@@ -217,8 +308,9 @@ export class PySet {
     return this;
   }
 
+  /** `s.discard(item)`: true when the item was there. */
   delete(item: PyValue): boolean {
-    return this.slots.delete(keyId(item));
+    return this.slots.delete(lookupId(item));
   }
 
   values(): PyValue[] {

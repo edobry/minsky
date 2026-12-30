@@ -1,4 +1,4 @@
-{"schema":1,"target":{"module":"operator","fn":"eq"},"source":null,"python":"3.13.18","inputs":"21 hand-picked, then 100 generated (fast-check, seed 1165461105)","uncoveredLines":[],"coveredFunctions":[]}
+{"schema":2,"target":{"module":"operator","fn":"eq"},"source":null,"python":"3.13.18","inputs":"21 hand-picked, then 100 generated (fast-check, seed 1165461105)","coverage":null}
 {"args":[{"i":"1"},{"f":"1"}],"outcome":{"ok":true,"value":true}}
 {"args":[{"i":"1"},true],"outcome":{"ok":true,"value":true}}
 {"args":[{"f":"0"},false],"outcome":{"ok":true,"value":true}}

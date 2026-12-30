@@ -6,11 +6,27 @@
 //     frozenset with the same members; NaN equals nothing
 //   - order of str: by code point, where U+FFFF comes before an emoji and UTF-16 says otherwise
 //   - order of numbers: bool counts as 0 or 1, and 2^53 + 1 is greater than the float 2^53
+//   - lookup in a set: `{1} in {frozenset({1})}` is true and `s.discard({1})` removes that
+//     member, though a set is unhashable everywhere else; a dictionary makes no such exception
+//   - exception classes: which `except` clause catches which class
+import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { args, pyAny, pyFloat, pyInt, pyStr } from "../harness/arbitraries";
-import { parity } from "../harness/suite";
+import { args, pyAny, pyFloat, pyHashable, pyInt, pyStr } from "../harness/arbitraries";
+import { parity, parityModule } from "../harness/suite";
 import { compareNumbers, compareStr } from "./order";
-import { PyDict, pyEq, PySet, pyTruthy, PyTuple, type PyValue } from "./values";
+import {
+  declarePyError,
+  PyDict,
+  pyEq,
+  PyError,
+  pyErrorBases,
+  pyIsInstance,
+  pyKnownErrors,
+  PySet,
+  pyTruthy,
+  PyTuple,
+  type PyValue,
+} from "./values";
 
 const OPERATOR = "operator";
 
@@ -202,4 +218,172 @@ parity({
   mutants: {
     "turns both numbers into floats first": ([a, b]) => Number(a) < Number(b),
   },
+});
+
+const member = fc.oneof(
+  { weight: 4, arbitrary: pyHashable() },
+  {
+    weight: 2,
+    arbitrary: fc
+      .array(pyHashable(), { maxLength: 2 })
+      .map((items): PyValue => new PySet(items, true)),
+  }
+);
+
+/** A frozenset as the set with the same members, which Python looks up as that frozenset. */
+function unfrozen(value: PyValue): PyValue {
+  return value instanceof PySet ? new PySet(value.values()) : value;
+}
+
+/** Some members, and an item to look up among them: one of them, a near miss, or unhashable. */
+function membersAndItem(): fc.Arbitrary<[PyValue[], PyValue]> {
+  return fc.array(member, { maxLength: 4 }).chain((members) => {
+    const present =
+      members.length === 0 ? fc.constant<PyValue>(null) : fc.constantFrom<PyValue>(...members);
+    const item = fc.oneof(
+      { weight: 3, arbitrary: present.map(unfrozen) },
+      { weight: 2, arbitrary: present },
+      { weight: 2, arbitrary: member },
+      { weight: 1, arbitrary: fc.constant<PyValue>([1n]) },
+      { weight: 1, arbitrary: fc.constant<PyValue>(new PyDict()) },
+      { weight: 1, arbitrary: member.map((value): PyValue => new PyTuple([unfrozen(value)])) }
+    );
+    return item.map((value): [PyValue[], PyValue] => [members, value]);
+  });
+}
+
+const setAndItem = membersAndItem().map(([members, item]): PyValue[] => [new PySet(members), item]);
+
+const LOOKUP_EXAMPLES: PyValue[][] = [
+  [new PySet([new PySet([1n], true)]), new PySet([1n])],
+  [new PySet([new PySet([1n], true)]), new PySet([1n], true)],
+  [new PySet([new PySet([], true)]), new PySet()],
+  [new PySet(), new PySet()],
+  [new PySet([1n, "a"]), 1],
+  [new PySet([1n]), true],
+  [new PySet([1n]), "1"],
+  [new PySet([1n]), [1n]],
+  [new PySet([1n]), new PyDict()],
+  [new PySet([new PyTuple([1n])]), new PyTuple([1n])],
+  [new PySet([new PyTuple([new PySet([1n], true)])]), new PyTuple([new PySet([1n])])],
+];
+
+function asSet(value: PyValue | undefined): PySet {
+  if (value instanceof PySet) return value;
+  throw new Error("these inputs hand over a set first");
+}
+
+function asDict(value: PyValue | undefined): PyDict {
+  if (value instanceof PyDict) return value;
+  throw new Error("these inputs hand over a dictionary first");
+}
+
+parity({
+  name: "operator.contains.set",
+  target: { module: OPERATOR, fn: "contains" },
+  source: null,
+  port: ([container, item]) => asSet(container).has(item ?? null),
+  inputs: setAndItem,
+  examples: LOOKUP_EXAMPLES,
+  mutants: {
+    "refuses a set as the item to look up": ([container, item]) => {
+      if (item instanceof PySet && !item.frozen) {
+        throw new PyError("TypeError", "unhashable type: 'set'");
+      }
+      return asSet(container).has(item ?? null);
+    },
+  },
+});
+
+parity({
+  name: "set.discard",
+  target: { module: "builtins", fn: "set.discard" },
+  source: null,
+  port: ([container, item]) => {
+    asSet(container).delete(item ?? null);
+    return null;
+  },
+  inputs: setAndItem,
+  examples: LOOKUP_EXAMPLES,
+  mutants: {
+    // Both return None: only what is left in the first argument tells them apart.
+    "leaves the set as it was": () => null,
+  },
+});
+
+parity({
+  name: "operator.contains.dict",
+  target: { module: OPERATOR, fn: "contains" },
+  source: null,
+  port: ([container, item]) => asDict(container).has(item ?? null),
+  inputs: membersAndItem().map(([members, item]): PyValue[] => [
+    new PyDict(members.map((key) => [key, null])),
+    item,
+  ]),
+  examples: LOOKUP_EXAMPLES.map(([container, item]) => [
+    new PyDict(
+      asSet(container)
+        .values()
+        .map((key) => [key, null])
+    ),
+    item ?? null,
+  ]),
+  mutants: {
+    "looks a set up as a frozenset, as a set does": ([container, item]) =>
+      asDict(container).has(
+        item instanceof PySet ? new PySet(item.values(), true) : (item ?? null)
+      ),
+  },
+});
+
+parity({
+  name: "exception.bases",
+  target: { module: "parity.selfcheck", fn: "bases" },
+  source: "parity/selfcheck.py",
+  port: ([name]) => pyErrorBases(String(name)),
+  inputs: fc.constantFrom(...pyKnownErrors()).map((name): PyValue[] => [name]),
+  examples: pyKnownErrors().map((name) => [name]),
+  recorded: 1,
+  live: 300,
+  mutants: {
+    "takes every class for a direct child of Exception": ([name]) =>
+      name === "BaseException" || name === "Exception"
+        ? pyErrorBases(String(name))
+        : [String(name), "Exception", "BaseException"],
+  },
+});
+
+// The other functions of that file are not references. The tests of the oracle call them.
+const ORACLE_CHECK = "a check of the oracle, called by harness/oracle.test.ts";
+parityModule({
+  source: "parity/selfcheck.py",
+  unentered: {
+    stdin_is_empty: ORACLE_CHECK,
+    one_line: ORACLE_CHECK,
+    never_called: "a check of the oracle: it exists to be reported as never entered",
+    keep: ORACLE_CHECK,
+  },
+});
+
+describe("exception classes", () => {
+  test("a class is caught by each class it derives from", () => {
+    const missing = new PyError("FileNotFoundError", "no such file");
+    expect(pyIsInstance(missing, "OSError")).toBe(true);
+    expect(pyIsInstance(missing, "Exception")).toBe(true);
+    expect(pyIsInstance(missing, "ValueError")).toBe(false);
+    expect(pyIsInstance(new PyError("SystemExit"), "Exception")).toBe(false);
+  });
+
+  test("a class the table does not hold is an error, never a quiet no", () => {
+    expect(() => pyIsInstance(new PyError("Revoked"), "Exception")).toThrow(/not known/);
+  });
+
+  test("a class the benchmark defines is caught once a port declares it", () => {
+    declarePyError("ParityDeclared", "LookupError");
+    expect(pyIsInstance(new PyError("ParityDeclared"), "LookupError")).toBe(true);
+    expect(pyIsInstance(new PyError("ParityDeclared"), "OSError")).toBe(false);
+    expect(() => declarePyError("ParityDeclared", "OSError")).toThrow(/another base class/);
+    expect(() => declarePyError("KeyError", "Exception")).toThrow(/another base class/);
+    expect(pyKnownErrors()).not.toContain("ParityDeclared");
+  });
 });

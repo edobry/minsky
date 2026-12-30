@@ -21,9 +21,13 @@
  * The run cannot reach a model or start a container: `claude`, `codex`, `docker` and `minsky` on
  * PATH are replaced by stubs that log the call and exit 127, the environment holds only the
  * variables named in `runEnvironment`, and the state directory is an empty temporary one, so the
- * Docker admission ledger of a benchmark running on the same machine is out of reach. A test
- * that reached for a blocked tool is listed with the count, because its result is the result
- * under the stub.
+ * Docker admission ledger of a benchmark running on the same machine is out of reach. A module
+ * whose tests reached for a blocked tool is listed with the tool and a count, because its result
+ * is the result under the stub. The log's path is written into each stub, so a test that starts
+ * the tool with an environment of its own is still counted. A sandbox can deny the stub its
+ * write. The tool is then listed under `blockedUnlogged`, without a count, when either the stub's
+ * own complaint reached the module's output or the stub's file was read during the run (its
+ * last-read time moved). A test that replaces PATH reaches no stub and leaves no trace here.
  *
  * The `minsky` stub has a second effect that the record depends on. The comparison tests refuse
  * to run from the checkout that the `minsky` command on PATH runs from, to protect a live
@@ -42,6 +46,8 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -85,8 +91,10 @@ interface ModuleRecord {
   runnerFailure?: string;
   testsRun: number;
   counts: Counts;
-  /** Calls the module made to a blocked tool, by tool name. */
+  /** Calls the module made to a blocked tool, by tool name. A lower bound: see the file header. */
   blockedCalls: Record<string, number>;
+  /** Blocked tools whose stub ran and could not write to the log, as far as the output shows. */
+  blockedUnlogged?: string[];
   /** Test id without the module prefix, to its outcome. */
   outcomes: Record<string, Outcome>;
   /** For every test that did not pass: what unittest printed last. */
@@ -105,8 +113,12 @@ interface Report {
 interface Run {
   root: string;
   work: string;
-  stubs: string;
 }
+
+/** What a stub prints when it could not append to its log. Read back from the module's output. */
+const UNLOGGED = "(call not logged)";
+/** Every stub starts with this last-read time, in seconds, so that a later read shows. */
+const NEVER_READ_SECONDS = 1;
 
 function emptyCounts(): Counts {
   return {
@@ -196,24 +208,47 @@ function sha256(root: string, file: string): string {
     .digest("hex");
 }
 
-function makeStubs(work: string): string {
-  const dir = join(work, "blocked-tools");
+function shellQuote(text: string): string {
+  return `'${text.split("'").join("'\\''")}'`;
+}
+
+/**
+ * One stub per blocked tool, in `dir`. Each appends its name to `log`, whose path is written into
+ * the script: a test that starts the tool with an environment of its own would lose a path passed
+ * in a variable. Where the append is denied, the stub says so in the text it prints.
+ */
+function makeStubs(dir: string, log: string): string {
   mkdirSync(dir, { recursive: true });
   for (const tool of BLOCKED_TOOLS) {
     const path = join(dir, tool);
+    const blocked = `parity baseline: ${tool} is blocked in this run`;
     const script =
       `#!/bin/sh\n` +
-      `printf '%s\\n' "${tool}" >> "$PARITY_BLOCKED_LOG"\n` +
-      `echo "parity baseline: ${tool} is blocked in this run" >&2\n` +
+      `if { printf '%s\\n' ${shellQuote(tool)} >> ${shellQuote(log)}; } 2>/dev/null; then\n` +
+      `  echo ${shellQuote(blocked)} >&2\n` +
+      `else\n` +
+      `  echo ${shellQuote(`${blocked} ${UNLOGGED}`)} >&2\n` +
+      `fi\n` +
       `exit 127\n`;
     writeFileSync(path, script);
     chmodSync(path, 0o755);
+    utimesSync(path, NEVER_READ_SECONDS, Date.now() / 1000);
   }
   return dir;
 }
 
+/**
+ * The blocked tools whose stub file was read since `makeStubs` wrote it. Finding a program on
+ * PATH does not read it; running it does, also under a sandbox that denies it every write.
+ */
+function stubsRead(dir: string): string[] {
+  return BLOCKED_TOOLS.filter(
+    (tool) => statSync(join(dir, tool)).atimeMs > NEVER_READ_SECONDS * 1000
+  );
+}
+
 /** The whole environment of a test process. Anything not named here is absent. */
-function runEnvironment(work: string, stubs: string, blockedLog: string, agentOnPath: boolean) {
+function runEnvironment(work: string, stubs: string, agentOnPath: boolean) {
   const env: Record<string, string> = {
     PATH: `${stubs}:${process.env.PATH ?? ""}`,
     HOME: homedir(),
@@ -222,10 +257,16 @@ function runEnvironment(work: string, stubs: string, blockedLog: string, agentOn
     XDG_STATE_HOME: join(work, "state"),
     // Python then keeps its compiled files here and writes none into the tested checkout.
     PYTHONPYCACHEPREFIX: join(work, "pycache"),
-    PARITY_BLOCKED_LOG: blockedLog,
   };
   if (agentOnPath) env.PYTHONPATH = "agent";
   return env;
+}
+
+/** The blocked tools whose stub printed that its call was not logged, in `text`. */
+function unloggedTools(text: string): string[] {
+  return BLOCKED_TOOLS.filter((tool) =>
+    text.includes(`parity baseline: ${tool} is blocked in this run ${UNLOGGED}`)
+  );
 }
 
 async function runForm(run: Run, module: string, agentOnPath: boolean) {
@@ -233,11 +274,12 @@ async function runForm(run: Run, module: string, agentOnPath: boolean) {
   const reportPath = `${stem}.json`;
   const logPath = `${stem}.log`;
   const blockedLog = `${stem}.blocked`;
+  const stubs = makeStubs(`${stem}.tools`, blockedLog);
   const log = Bun.file(logPath);
   const proc = Bun.spawn({
     cmd: ["uv", "run", "--locked", "python", REPORTER, module, reportPath],
     cwd: join(run.root, "evals"),
-    env: runEnvironment(run.work, run.stubs, blockedLog, agentOnPath),
+    env: runEnvironment(run.work, stubs, agentOnPath),
     stdout: log,
     stderr: log,
     timeout: MODULE_TIMEOUT_MS,
@@ -249,12 +291,18 @@ async function runForm(run: Run, module: string, agentOnPath: boolean) {
       blockedCalls[tool] = (blockedCalls[tool] ?? 0) + 1;
     }
   }
-  if (!existsSync(reportPath)) {
-    const tail = existsSync(logPath) ? readFileSync(logPath, "utf8").trim().split("\n") : [];
+  const output = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
+  const reportText = existsSync(reportPath) ? readFileSync(reportPath, "utf8") : null;
+  // A test that captures the tool's stderr shows it only in its own failure text.
+  const complained = unloggedTools(`${output}\n${reportText ?? ""}`);
+  const readButSilent = stubsRead(stubs).filter((tool) => blockedCalls[tool] === undefined);
+  const blockedUnlogged = [...new Set([...complained, ...readButSilent])].sort();
+  if (reportText === null) {
+    const tail = output.trim().split("\n");
     const failure = `exit ${code}: ${scrub(tail.slice(-3).join(" | "), run.root)}`;
-    return { report: null, blockedCalls, failure };
+    return { report: null, blockedCalls, blockedUnlogged, failure };
   }
-  return { report: parseReport(readFileSync(reportPath, "utf8")), blockedCalls, failure: null };
+  return { report: parseReport(reportText), blockedCalls, blockedUnlogged, failure: null };
 }
 
 function importFailure(report: Report | null, root: string): string | null {
@@ -299,6 +347,7 @@ async function runModule(
     testsRun: result.report?.testsRun ?? 0,
     counts: result.report?.counts ?? emptyCounts(),
     blockedCalls: result.blockedCalls,
+    ...(result.blockedUnlogged.length ? { blockedUnlogged: result.blockedUnlogged } : {}),
     outcomes,
     details,
   };
@@ -309,7 +358,10 @@ function summarize(record: ModuleRecord): string {
   const shown = OUTCOMES.filter((name) => record.counts[name] > 0).map(
     (name) => `${record.counts[name]} ${name}`
   );
-  const blocked = Object.keys(record.blockedCalls).join(",");
+  const blocked = [
+    ...Object.keys(record.blockedCalls),
+    ...(record.blockedUnlogged ?? []).map((tool) => `${tool} unlogged`),
+  ].join(",");
   const note = record.runnerFailure ? ` RUNNER FAILED (${record.runnerFailure})` : "";
   return `${shown.join(", ") || "no tests"}${blocked ? ` [blocked: ${blocked}]` : ""}${note}`;
 }
@@ -350,6 +402,44 @@ function valueOf(argv: string[], flag: string): string[] {
   return out;
 }
 
+interface CheckoutState {
+  /** Tracked files under `evals/` that differ from the commit. */
+  changed: string[];
+  /** Python files under `evals/` that git does not know: code the commit does not hold. */
+  untrackedPython: string[];
+  /** How many other files under `evals/` git does not know and does not ignore. */
+  untrackedOther: number;
+}
+
+/**
+ * How `evals/` in the checkout differs from its commit. The record names a commit, so its
+ * outcomes must come from that commit's files.
+ */
+async function checkoutState(root: string): Promise<CheckoutState> {
+  const listing = await capture(
+    ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "evals"],
+    root
+  );
+  const entries = listing.split("\0").filter(Boolean);
+  const changed: string[] = [];
+  const untracked: string[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i] ?? "";
+    const state = entry.slice(0, 2);
+    const path = entry.slice(3);
+    if (state === "??") untracked.push(path);
+    else changed.push(path);
+    // A rename or copy is followed by the path it came from.
+    if (state.includes("R") || state.includes("C")) i += 1;
+  }
+  const untrackedPython = untracked.filter((path) => path.endsWith(".py")).sort();
+  return {
+    changed: changed.sort(),
+    untrackedPython,
+    untrackedOther: untracked.length - untrackedPython.length,
+  };
+}
+
 async function main(argv: string[]): Promise<number> {
   if (argv.includes("--check")) return check();
 
@@ -368,12 +458,24 @@ async function main(argv: string[]): Promise<number> {
     note("Pass --root <checkout> for one at the same commit without these, or --force.");
     return 2;
   }
+  const state = await checkoutState(root);
+  if (only.length === 0 && state.changed.length > 0 && !argv.includes("--force")) {
+    note(`not recording from ${root}: tracked files under evals/ differ from its commit:`);
+    for (const path of state.changed) note(`  ${path}`);
+    note("The record would name a commit that does not hold what was tested. Or pass --force.");
+    return 2;
+  }
 
   const tracked = await trackedTestFiles(root);
   const files = tracked.filter(isModulePath);
+  const unknown = only.filter((name) => !files.some((file) => moduleName(file) === name));
+  if (unknown.length > 0) {
+    note(`no tracked test module is named: ${unknown.join(", ")}`);
+    return 2;
+  }
   const selected = only.length ? files.filter((file) => only.includes(moduleName(file))) : files;
   const work = mkdtempSync(join(tmpdir(), "parity-baseline-"));
-  const run: Run = { root, work, stubs: makeStubs(work) };
+  const run: Run = { root, work };
   const modules: Record<string, ModuleRecord> = {};
   const totals = emptyCounts();
   let python = "";
@@ -392,10 +494,11 @@ async function main(argv: string[]): Promise<number> {
     conditions: {
       command: "uv run --locked python evals/parity/unittest_report.py <module> <report>",
       workingDirectory: "evals",
-      environment: Object.keys(runEnvironment("", "", "", false)).sort(),
+      environment: Object.keys(runEnvironment("", "", false)).sort(),
       blockedTools: [...BLOCKED_TOOLS],
       secondForm: "PYTHONPATH=agent, used only for a module the first form cannot import",
-      checkout: { pinnedSuite, underMinskyState },
+      // `changed` is empty unless the run was forced.
+      checkout: { pinnedSuite, underMinskyState, ...state },
     },
     /** `test_*.py` files that are data of a test, not a module: a path part is no identifier. */
     notModules: tracked.filter((file) => !isModulePath(file)),

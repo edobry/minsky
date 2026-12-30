@@ -19,15 +19,19 @@ passes here has to pass after the port, and a test that fails or is skipped here
 | Errors       | 13                                                                                                                                        |
 
 `python-tests.json` holds, per module: the test file and its SHA-256, the outcome of every test,
-the text of each skip, failure and error, how many times a test reached for a blocked program,
-and which of two import forms produced the result.
+the text of each skip, failure and error, how many times the module reached for each blocked
+program (`blockedCalls`), a blocked program that ran without its call being counted
+(`blockedUnlogged`), and which of two import forms produced the result. It also says whether
+`evals/` in the tested checkout differed from the commit: changed tracked files (none, or the
+run is refused), Python files git does not know, and a count of other such files.
 
 Modules that are not all passes: `agent.comparison.test_rescore` (1 error),
 `feasibility.generic.test_generic` (2 failures), `feasibility.native.test_native` (8 errors),
 `feasibility.opensandbox.test_probe` (4 failures, 4 errors, 1 skip), `instructions.test_general`
 (2 failures), `instructions.test_larger` (2 failures). Skips: `agent.test_blind_submission` (14),
-`agent.comparison.test_situations` (3), `agent.comparison.test_run` (1). The ledger has the cause
-of each.
+`agent.comparison.test_situations` (3), `agent.comparison.test_run` (1) and the one in
+`feasibility.opensandbox.test_probe`. The ledger has the cause of each: L-001 to L-005 for the
+failures and errors, L-006 and L-015 for the skips.
 
 ## Reproducing it
 
@@ -50,6 +54,10 @@ To run single modules and print the result without writing the record:
 bun evals/parity/baseline.ts --only agent.test_accounting
 ```
 
+A name after `--only` that is no tracked test module ends the run with an error. A full run is
+refused when tracked files under `evals/` of the tested checkout differ from its commit, because
+the record names that commit.
+
 ## Conditions of the run
 
 The outcome of some tests depends on where and how they run. The record was made under these
@@ -61,9 +69,17 @@ conditions, and they are part of what it says.
   (`agent.test_paired_client*`) import only with `evals/agent` on the import path and were run
   that way; the record marks them `agent-on-path`.
 - **No model, no container.** `claude`, `codex`, `docker` and `minsky` on `PATH` are stubs that log
-  the call and exit 127. Three modules reached for one of them: `agent.test_accounting` (`docker`
-  twice, `claude` once), `agent.test_matrix` (`docker` once), `feasibility.generic.test_generic`
-  (`claude` once). The first two pass anyway; their results are results under the stub.
+  the call and exit 127. Each module gets stubs of its own, and the path of the log is written
+  into them, so a test that starts the program with an environment of its own is counted too.
+  Five modules reached for one: `agent.test_accounting` (`docker` twice, `claude` once),
+  `agent.test_matrix` (`docker` once), `feasibility.generic.test_generic` (`claude` twice, `codex`
+  once), `feasibility.opensandbox.test_probe` (`claude` four times, `codex` twice) and
+  `feasibility.native.test_native` (`codex`, not counted). The first two pass anyway; their
+  results are results under the stub.
+- **What the counts leave out.** `feasibility.native.test_native` starts `codex` inside a sandbox
+  where the stub could not write to the log. The record lists it under `blockedUnlogged` because
+  the stub's file was read during the run; how often is not known. A count is therefore a lower
+  bound. A test that replaced `PATH` altogether would reach no stub and leave no trace.
 - **A stripped environment**: `PATH`, `HOME`, `LANG`, `TMPDIR`, an empty temporary
   `XDG_STATE_HOME`, and `PYTHONPYCACHEPREFIX` pointing at a temporary directory so that the run
   writes no compiled files into the tested checkout.

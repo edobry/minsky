@@ -8,7 +8,7 @@
  * Test files do not touch the file system themselves; they call the functions here.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { CoverageReport, OracleTarget } from "./oracle";
 import { asciiJson, canonical, normalizeWire, type Wire, type WireOutcome } from "./wire";
@@ -22,10 +22,22 @@ export interface GoldenCase {
   outcome: WireOutcome;
   /** The arguments after the call; differs from `args` when the function changes its input. */
   argsAfter: Wire[];
+  /** The keyword arguments after the call, likewise. */
+  kwargsAfter: Record<string, Wire>;
+}
+
+/** Which Python lines of the source file the recorded cases ran. */
+export interface GoldenCoverage {
+  /** The functions some case entered, by qualified name. */
+  coveredFunctions: string[];
+  /** Lines of those functions that no case reached. */
+  uncoveredLines: number[];
+  /** Every other function of the file, with its first and last line: no case entered it. */
+  unenteredFunctions: Record<string, [number, number]>;
 }
 
 export interface GoldenHeader {
-  schema: 1;
+  schema: 2;
   target: OracleTarget;
   /**
    * The Python file the answers came from, relative to `evals/`, and its SHA-256 then. Null for a
@@ -35,12 +47,8 @@ export interface GoldenHeader {
   python: string;
   /** How the inputs were chosen, for a reader: generator name, seed, count, or "hand-written". */
   inputs: string;
-  /**
-   * Python lines of the functions these cases ran that no case reached. An empty list means
-   * every line of every function entered ran at least once.
-   */
-  uncoveredLines: number[];
-  coveredFunctions: string[];
+  /** Null when `source` is null: the lines of Python's own code are not measured. */
+  coverage: GoldenCoverage | null;
 }
 
 export interface Golden {
@@ -56,11 +64,23 @@ export function hasGolden(name: string): boolean {
   return existsSync(pathOf(name));
 }
 
-/** A case as a line of the file: `argsAfter` is left out when the call left its input alone. */
-type StoredCase = Omit<GoldenCase, "argsAfter"> & { argsAfter?: Wire[] };
+/** A case as a line of the file: the after-values are left out when the call left them alone. */
+type StoredCase = Omit<GoldenCase, "argsAfter" | "kwargsAfter"> & {
+  argsAfter?: Wire[];
+  kwargsAfter?: Record<string, Wire>;
+};
 
 function sameValues(a: Wire[], b: Wire[]): boolean {
   return canonical(a.map(normalizeWire)) === canonical(b.map(normalizeWire));
+}
+
+function sameNamedValues(a: Record<string, Wire>, b: Record<string, Wire>): boolean {
+  const names = Object.keys(a).sort();
+  if (canonical(names) !== canonical(Object.keys(b).sort())) return false;
+  return sameValues(
+    names.map((name) => a[name] ?? null),
+    names.map((name) => b[name] ?? null)
+  );
 }
 
 export function readGolden(name: string): Golden {
@@ -68,21 +88,61 @@ export function readGolden(name: string): Golden {
   const first = lines[0];
   if (first === undefined) throw new Error(`golden file ${name} is empty`);
   const header = JSON.parse(first) as GoldenHeader;
-  if (header.schema !== 1) throw new Error(`golden file ${name} has an unknown schema`);
+  if (header.schema !== 2) {
+    throw new Error(`golden file ${name} has another schema: record it again (PARITY_RECORD=1)`);
+  }
   const cases = lines.slice(1).map((line): GoldenCase => {
     const stored = JSON.parse(line) as StoredCase;
-    return { ...stored, argsAfter: stored.argsAfter ?? stored.args };
+    return {
+      ...stored,
+      argsAfter: stored.argsAfter ?? stored.args,
+      kwargsAfter: stored.kwargsAfter ?? stored.kwargs ?? {},
+    };
   });
   return { header, cases };
+}
+
+/** The names of all golden files, without the extension. */
+export function goldenNames(): string[] {
+  if (!existsSync(GOLDEN)) return [];
+  return readdirSync(GOLDEN)
+    .filter((file) => file.endsWith(".jsonl"))
+    .map((file) => file.slice(0, -".jsonl".length))
+    .sort();
+}
+
+/**
+ * The functions of one Python file that no golden file recorded from it enters, with the first
+ * and last line of each. Also how many golden files were recorded from that file.
+ */
+export function neverEntered(source: string): {
+  recordings: number;
+  functions: Record<string, [number, number]>;
+} {
+  const entered = new Set<string>();
+  const functions: Record<string, [number, number]> = {};
+  let recordings = 0;
+  for (const name of goldenNames()) {
+    const { header } = readGolden(name);
+    if (header.source?.path !== source || header.coverage === null) continue;
+    recordings += 1;
+    for (const fn of header.coverage.coveredFunctions) entered.add(fn);
+    Object.assign(functions, header.coverage.unenteredFunctions);
+  }
+  for (const fn of entered) delete functions[fn];
+  return { recordings, functions };
 }
 
 export function writeGolden(name: string, golden: Golden): void {
   const path = pathOf(name);
   mkdirSync(dirname(path), { recursive: true });
   const cases = golden.cases.map((entry): StoredCase => {
-    if (!sameValues(entry.args, entry.argsAfter)) return entry;
-    const { argsAfter: _unchanged, ...stored } = entry;
-    return stored;
+    const { argsAfter, kwargsAfter, ...stored } = entry;
+    return {
+      ...stored,
+      ...(sameValues(entry.args, argsAfter) ? {} : { argsAfter }),
+      ...(sameNamedValues(entry.kwargs ?? {}, kwargsAfter) ? {} : { kwargsAfter }),
+    };
   });
   const lines = [asciiJson(golden.header), ...cases.map((entry) => asciiJson(entry))];
   writeFileSync(path, `${lines.join("\n")}\n`);
@@ -116,21 +176,35 @@ export function sourceDrift(header: GoldenHeader): string | null {
   );
 }
 
-/** Folds a coverage report into the two header fields. */
-export function summarizeCoverage(report: CoverageReport): {
-  uncoveredLines: number[];
-  coveredFunctions: string[];
-} {
+/**
+ * Folds the oracle's coverage report into the header's form.
+ *
+ * A function inside another one (a lambda, a generator expression, an inner `def`) goes with the
+ * function around it: inside an entered function its lines count as lines no case reached, and
+ * inside a function nobody entered it is not listed again.
+ */
+export function summarizeCoverage(report: CoverageReport): GoldenCoverage {
+  const names = Object.keys(report).sort();
+  const entered = (name: string) => (report[name]?.hit.length ?? 0) > 0;
+  const outerOf = (name: string) => names.filter((outer) => name.startsWith(`${outer}.<locals>.`));
   const uncovered = new Set<number>();
-  const functions: string[] = [];
-  for (const [name, { lines, hit }] of Object.entries(report)) {
-    if (hit.length === 0) continue;
-    functions.push(name);
-    const ran = new Set(hit);
-    for (const line of lines) if (!ran.has(line)) uncovered.add(line);
+  const covered: string[] = [];
+  const unentered: Record<string, [number, number]> = {};
+  for (const name of names) {
+    const { lines, hit } = report[name] ?? { lines: [], hit: [] };
+    if (entered(name)) {
+      covered.push(name);
+      const ran = new Set(hit);
+      for (const line of lines) if (!ran.has(line)) uncovered.add(line);
+      continue;
+    }
+    const around = outerOf(name);
+    if (around.some(entered)) for (const line of lines) uncovered.add(line);
+    else if (around.length === 0) unentered[name] = [Math.min(...lines), Math.max(...lines)];
   }
   return {
+    coveredFunctions: covered,
     uncoveredLines: [...uncovered].sort((a, b) => a - b),
-    coveredFunctions: functions.sort(),
+    unenteredFunctions: unentered,
   };
 }

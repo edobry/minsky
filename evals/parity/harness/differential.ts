@@ -1,23 +1,17 @@
 /**
  * Compares a TypeScript port with the Python code it replaces, three ways:
  *
- *   replayGolden   runs the port over recorded cases; needs no Python, so it runs in CI
- *   assertParity   asks the live oracle about freshly generated inputs and shrinks a failure
- *   recordGolden   asks the live oracle about a fixed list of inputs and writes the answers down
+ *   replayGolden    runs the port over recorded cases; needs no Python, so it runs in CI
+ *   assertParity    asks the live oracle about freshly generated inputs and shrinks a failure
+ *   collectGolden   asks the live oracle about a fixed list of inputs and returns its answers
  *
- * A port is compared on what it returns or raises and on what it leaves in its arguments.
+ * A port is compared on what it returns or raises and on what it leaves in its arguments,
+ * positional and keyword alike.
  */
 import * as fc from "fast-check";
 import type { PyValue } from "../py/values";
-import {
-  type Golden,
-  type GoldenCase,
-  readGolden,
-  sourceDrift,
-  summarizeCoverage,
-  writeGolden,
-} from "./golden";
-import type { Oracle, OracleTarget } from "./oracle";
+import { type Golden, type GoldenCase, readGolden, sourceDrift, summarizeCoverage } from "./golden";
+import { type Oracle, OracleFault, type OracleTarget } from "./oracle";
 import {
   canonical,
   compareOutcomes,
@@ -45,14 +39,57 @@ export interface Mismatch {
   difference: OutcomeDifference;
 }
 
-interface Expected {
+/** The port and Python disagree on an input. Any other error is a fault of the harness. */
+export class ParityMismatch extends Error {
+  constructor(
+    message: string,
+    readonly difference: OutcomeDifference
+  ) {
+    super(message);
+    this.name = "ParityMismatch";
+  }
+}
+
+/** What one call did: its result, and its arguments as it left them. */
+export interface Answer {
   outcome: WireOutcome;
   argsAfter: Wire[];
+  kwargsAfter: Record<string, Wire>;
+}
+
+function afterText(wire: Wire | undefined): string {
+  return wire === undefined ? "<absent>" : canonical(normalizeWire(wire));
+}
+
+/**
+ * The first place two answers to the same call differ, or null: the result first, then every
+ * positional argument after the call, then every keyword argument after the call.
+ */
+export function compareAnswers(
+  python: Answer,
+  other: Answer,
+  options: CompareOptions = {}
+): OutcomeDifference | null {
+  const difference = compareOutcomes(python.outcome, other.outcome, options);
+  if (difference) return difference;
+  const count = Math.max(python.argsAfter.length, other.argsAfter.length);
+  for (let index = 0; index < count; index += 1) {
+    const left = afterText(python.argsAfter[index]);
+    const right = afterText(other.argsAfter[index]);
+    if (left !== right) return { path: `argsAfter[${index}]`, python: left, port: right };
+  }
+  const names = new Set([...Object.keys(python.kwargsAfter), ...Object.keys(other.kwargsAfter)]);
+  for (const name of [...names].sort()) {
+    const left = afterText(python.kwargsAfter[name]);
+    const right = afterText(other.kwargsAfter[name]);
+    if (left !== right) return { path: `kwargsAfter.${name}`, python: left, port: right };
+  }
+  return null;
 }
 
 /** Runs the port on one input and returns the first way it differs from Python, or null. */
 export function compareCase(
-  expected: Expected,
+  expected: Answer,
   port: Port,
   args: Wire[],
   kwargs: Record<string, Wire>,
@@ -62,16 +99,10 @@ export function compareCase(
   const liveKwargs: Record<string, PyValue> = {};
   for (const [name, value] of Object.entries(kwargs)) liveKwargs[name] = decodeWire(value);
   const outcome = outcomeOf(() => port(liveArgs, liveKwargs));
-  const difference = compareOutcomes(expected.outcome, outcome, options);
-  if (difference) return difference;
-  for (const [index, after] of liveArgs.map(encodeWire).entries()) {
-    const python = expected.argsAfter[index];
-    if (python === undefined) continue;
-    const left = canonical(normalizeWire(python));
-    const right = canonical(after);
-    if (left !== right) return { path: `argsAfter[${index}]`, python: left, port: right };
-  }
-  return null;
+  const kwargsAfter: Record<string, Wire> = {};
+  for (const [name, value] of Object.entries(liveKwargs)) kwargsAfter[name] = encodeWire(value);
+  const answer = { outcome, argsAfter: liveArgs.map(encodeWire), kwargsAfter };
+  return compareAnswers(expected, answer, options);
 }
 
 export interface ReplayResult {
@@ -116,11 +147,13 @@ export interface ParityOptions extends CompareOptions {
 }
 
 /**
- * Generates inputs, asks Python and the port about each, and throws on the first disagreement
- * after shrinking it to a small input. The message carries the input and both answers.
+ * Generates inputs, asks Python and the port about each, and throws a `ParityMismatch` on the
+ * first disagreement after shrinking it to a small input. The message carries the input and both
+ * answers. Anything else it throws (the oracle is gone, a value has no place on the wire) is a
+ * fault of the harness and says nothing about the port.
  */
 export async function assertParity(
-  oracle: Oracle,
+  oracle: Pick<Oracle, "callWire">,
   target: OracleTarget,
   inputs: fc.Arbitrary<PyValue[]>,
   port: Port,
@@ -132,27 +165,47 @@ export async function assertParity(
   }
   // The last input that failed is the one shrinking ended on. fast-check's own message names
   // the input only, so both answers are kept here and added to it.
-  let last = "";
+  let last: { text: string; difference: OutcomeDifference } | null = null;
+  // A fault while asking Python is kept and thrown as itself. Left to fast-check it would be
+  // reported as a failing input, and a harness that cannot ask would read as a port that differs.
+  let fault: unknown = null;
   const property = fc.asyncProperty(inputs, async (generated) => {
+    // Once Python cannot be asked, no further input is tried: shrinking would only repeat it.
+    if (fault !== null) return true;
     const args = generated.map(encodeWire);
-    const expected = await oracle.callWire(target, args, kwargs);
+    let expected: Answer;
+    try {
+      expected = await oracle.callWire(target, args, kwargs);
+    } catch (error) {
+      fault ??= error;
+      throw error;
+    }
     const difference = compareCase(expected, port, args, kwargs, options);
     if (!difference) return true;
-    last =
+    const text =
       `${target.module}.${target.fn} differs at ${difference.path}\n` +
       `  args:   ${canonical(args)}\n` +
       `  python: ${difference.python}\n` +
       `  port:   ${difference.port}`;
+    last = { text, difference };
     return false;
   });
   try {
     await fc.assert(property, { numRuns: options.runs, seed: options.seed });
   } catch (error) {
-    if (!last) throw error;
+    if (fault !== null) throw fault;
+    const found = last as { text: string; difference: OutcomeDifference } | null;
+    if (found === null) throw error;
     const summary = error instanceof Error ? (error.message.split("\n")[0] ?? "") : "";
-    throw new Error(`${last}\n  (${summary}; seed ${options.seed})`);
+    throw new ParityMismatch(
+      `${found.text}\n  (${summary}; seed ${options.seed})`,
+      found.difference
+    );
   }
 }
+
+/** The part of the oracle a recording needs. */
+export type RecordingOracle = Pick<Oracle, "hello" | "sha256" | "cover" | "covered" | "callWire">;
 
 export interface RecordRequest {
   name: string;
@@ -165,12 +218,18 @@ export interface RecordRequest {
 }
 
 /**
- * Asks the oracle about every input, measures which Python lines the inputs reached, and writes
- * the golden file. Needs the live oracle.
+ * Asks the oracle about every input and measures which Python lines the inputs reached. Writes
+ * nothing: the caller decides whether the answers are fit to keep. Needs the live oracle.
+ *
+ * Throws when an answer came from another file than `source`, or when no input entered the
+ * target function in that file: the recording would then name a reference it was not taken from.
  */
-export async function recordGolden(oracle: Oracle, request: RecordRequest): Promise<Golden> {
+export async function collectGolden(
+  oracle: RecordingOracle,
+  request: RecordRequest
+): Promise<Golden> {
   const { python } = await oracle.hello();
-  const source = request.source;
+  const { source, target } = request;
   const sha256 = source === null ? null : await oracle.sha256(source);
   if (source !== null) await oracle.cover(source);
   const cases: GoldenCase[] = [];
@@ -180,30 +239,79 @@ export async function recordGolden(oracle: Oracle, request: RecordRequest): Prom
     for (const [name, value] of Object.entries(input.kwargs ?? {})) {
       kwargs[name] = encodeWire(value);
     }
-    const reply = await oracle.callWire(request.target, args, kwargs);
+    const reply = await oracle.callWire(target, args, kwargs);
+    if (reply.file !== source) {
+      throw new OracleFault(
+        `${request.name}: ${target.module}.${target.fn} was answered from ` +
+          `${reply.file ?? "Python itself"}, and the recording names ${source ?? "no file"}`
+      );
+    }
     cases.push({
       args,
       ...(Object.keys(kwargs).length > 0 ? { kwargs } : {}),
       outcome: reply.outcome,
       argsAfter: reply.argsAfter,
+      kwargsAfter: reply.kwargsAfter,
     });
   }
-  const coverage =
-    source === null
-      ? { uncoveredLines: [], coveredFunctions: [] }
-      : summarizeCoverage(await oracle.covered());
-  const golden: Golden = {
+  const coverage = source === null ? null : summarizeCoverage(await oracle.covered());
+  if (coverage !== null && !coverage.coveredFunctions.includes(target.fn)) {
+    throw new OracleFault(
+      `${request.name}: no recorded case entered ${target.fn} in ${source} ` +
+        `(entered: ${coverage.coveredFunctions.join(", ") || "nothing"})`
+    );
+  }
+  return {
     header: {
-      schema: 1,
-      target: request.target,
+      schema: 2,
+      target,
       source: source === null || sha256 === null ? null : { path: source, sha256 },
       python,
       inputs: request.inputs,
-      ...coverage,
+      coverage,
     },
     cases,
   };
-  writeGolden(request.name, golden);
+}
+
+/**
+ * Asks an oracle about every recorded case again and throws on the first answer that changed:
+ * the result, its message, or what the call left in its arguments.
+ */
+export async function assertStillAnswered(
+  golden: Golden,
+  oracle: Pick<Oracle, "callWire">,
+  when: string
+): Promise<void> {
+  for (const [index, entry] of golden.cases.entries()) {
+    const reply = await oracle.callWire(golden.header.target, entry.args, entry.kwargs ?? {});
+    const difference = compareAnswers(entry, reply, { messages: true });
+    if (difference) {
+      throw new ParityMismatch(
+        `Python gives another answer ${when} for recorded case ${index} at ${difference.path}\n` +
+          `  args:     ${canonical(entry.args)}\n` +
+          `  recorded: ${difference.python}\n` +
+          `  now:      ${difference.port}`,
+        difference
+      );
+    }
+  }
+}
+
+/**
+ * Takes a recording from `first` and hands it to `keep` only when `second`, a Python process
+ * with another hash seed, gives the same answers. A function whose answer depends on Python's
+ * string hashing fails here, before anything is kept.
+ */
+export async function recordChecked(
+  request: RecordRequest,
+  first: RecordingOracle,
+  second: Pick<Oracle, "callWire">,
+  keep: (golden: Golden) => void
+): Promise<Golden> {
+  const golden = await collectGolden(first, request);
+  await assertStillAnswered(golden, second, "under a second hash seed");
+  keep(golden);
   return golden;
 }
 

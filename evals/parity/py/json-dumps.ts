@@ -39,6 +39,7 @@ interface Dialect {
 }
 
 const MAX_INT_DIGITS = 4300;
+const MAX_DEPTH = 500;
 
 const SHORT_ESCAPES: Record<string, string> = {
   '"': '\\"',
@@ -123,6 +124,11 @@ function sortedEntries(entries: [PyValue, PyValue][]): [PyValue, PyValue][] {
 }
 
 function write(value: PyValue, dialect: Dialect, level: number, out: string[]): void {
+  if (level > MAX_DEPTH) {
+    throw new Error(
+      "a value nested deeper than 500 levels is not reproduced: Python raises RecursionError"
+    );
+  }
   if (value === null) out.push("null");
   else if (typeof value === "boolean") out.push(value ? "true" : "false");
   else if (typeof value === "bigint") out.push(intText(value));

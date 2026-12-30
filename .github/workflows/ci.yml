@@ -219,8 +219,10 @@ jobs:
         run: bun run typecheck:scripts
 
       # The TypeScript port of the benchmark harness under evals/. Only the
-      # folders tsconfig.evals.json lists are checked; the rest of evals/ is
-      # left out by name in scripts/typecheck-coverage.ts.
+      # folders tsconfig.evals.json lists are checked. The older Bun scripts
+      # under evals/ are named folder by folder in scripts/typecheck-coverage.ts,
+      # so a new TypeScript file anywhere else under evals/ fails that check
+      # until a project covers it.
       - name: Type check (evals)
         if: ${{ !cancelled() }}
         run: bun run typecheck:evals

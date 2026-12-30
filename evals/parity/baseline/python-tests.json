@@ -9,7 +9,6 @@
     "environment": [
       "HOME",
       "LANG",
-      "PARITY_BLOCKED_LOG",
       "PATH",
       "PYTHONPYCACHEPREFIX",
       "TMPDIR",
@@ -24,7 +23,10 @@
     "secondForm": "PYTHONPATH=agent, used only for a module the first form cannot import",
     "checkout": {
       "pinnedSuite": true,
-      "underMinskyState": false
+      "underMinskyState": false,
+      "changed": [],
+      "untrackedPython": [],
+      "untrackedOther": 5
     }
   },
   "notModules": [
@@ -3236,7 +3238,8 @@
         "error": 0
       },
       "blockedCalls": {
-        "claude": 1
+        "claude": 2,
+        "codex": 1
       },
       "outcomes": {
         "BridgeAuth.test_token_required_and_calls_logged": "pass",
@@ -3271,10 +3274,10 @@
       },
       "details": {
         "CliRoutes.test_claude": [
-          "+ ['exec', 'write', 'read', 'exec'] : {'exit_code': 127, 'timed_out': False, 'wall_s': 0.08, 'model_requests': 0, 'script_errors': [], 'tools': [], 'task_tools_advertised': [], 'bridge_calls': [], 'host_work_files': [], 'stderr_tail': '<tmp>: line 2: : No such file or directory\\nparity baseline: claude is blocked in this run\\n'}"
+          "+ ['exec', 'write', 'read', 'exec'] : {'exit_code': 127, 'timed_out': False, 'wall_s': 0.02, 'model_requests': 0, 'script_errors': [], 'tools': [], 'task_tools_advertised': [], 'bridge_calls': [], 'host_work_files': [], 'stderr_tail': 'parity baseline: claude is blocked in this run\\n'}"
         ],
         "CliRoutes.test_codex": [
-          "+ ['exec', 'write', 'read', 'exec'] : {'exit_code': 127, 'timed_out': False, 'wall_s': 0.07, 'model_requests': 0, 'script_errors': [], 'tools': [], 'task_tools_advertised': [], 'bridge_calls': [], 'host_work_files': [], 'stderr_tail': '<tmp>: line 2: : No such file or directory\\nparity baseline: codex is blocked in this run\\n'}"
+          "+ ['exec', 'write', 'read', 'exec'] : {'exit_code': 127, 'timed_out': False, 'wall_s': 0.07, 'model_requests': 0, 'script_errors': [], 'tools': [], 'task_tools_advertised': [], 'bridge_calls': [], 'host_work_files': [], 'stderr_tail': 'parity baseline: codex is blocked in this run\\n'}"
         ]
       }
     },
@@ -3292,6 +3295,9 @@
         "error": 8
       },
       "blockedCalls": {},
+      "blockedUnlogged": [
+        "codex"
+      ],
       "outcomes": {
         "Lifecycle.test_fallback_kills_what_an_uncooperative_session_left_behind": "error",
         "Lifecycle.test_grace_bounds_shutdown_when_stdin_is_blocked": "error",
@@ -3353,7 +3359,10 @@
         "fail": 4,
         "error": 4
       },
-      "blockedCalls": {},
+      "blockedCalls": {
+        "claude": 4,
+        "codex": 2
+      },
       "outcomes": {
         "ExecContract.test_exit_code_is_reported": "pass",
         "ExecContract.test_handshake_and_listing": "pass",

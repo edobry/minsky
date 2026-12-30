@@ -40,6 +40,10 @@ export function addFiles(root: string, files: Record<string, string>): void {
   }
 }
 
+export function removeFiles(root: string, paths: string[]): void {
+  for (const path of paths) rmSync(join(root, path));
+}
+
 export function removeTree(root: string): void {
   rmSync(root, { recursive: true, force: true });
 }

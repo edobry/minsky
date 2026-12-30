@@ -1,4 +1,4 @@
-{"schema":1,"target":{"module":"json","fn":"dumps"},"source":null,"python":"3.13.18","inputs":"19 hand-picked, then 120 generated (fast-check, seed 1287765713)","uncoveredLines":[],"coveredFunctions":[]}
+{"schema":2,"target":{"module":"json","fn":"dumps"},"source":null,"python":"3.13.18","inputs":"19 hand-picked, then 120 generated (fast-check, seed 1287765713)","coverage":null}
 {"args":[{"d":[["b",{"i":"1"}],["a",{"f":"1"}],["c",[true,null,"\u00e9"]]]}],"kwargs":{"allow_nan":false,"indent":"\t","sort_keys":true},"outcome":{"ok":true,"value":"{\n\t\"a\": 1.0,\n\t\"b\": 1,\n\t\"c\": [\n\t\ttrue,\n\t\tnull,\n\t\t\"\\u00e9\"\n\t]\n}"}}
 {"args":[{"d":[[{"i":"10"},"ten"],[{"i":"9"},"nine"],[{"f":"9.5"},"between"],[true,"one"]]}],"kwargs":{"allow_nan":false,"indent":"\t","sort_keys":true},"outcome":{"ok":true,"value":"{\n\t\"true\": \"one\",\n\t\"9\": \"nine\",\n\t\"9.5\": \"between\",\n\t\"10\": \"ten\"\n}"}}
 {"args":[{"d":[["10","ten"],["9","nine"]]}],"kwargs":{"allow_nan":false,"indent":"\t","sort_keys":true},"outcome":{"ok":true,"value":"{\n\t\"10\": \"ten\",\n\t\"9\": \"nine\"\n}"}}

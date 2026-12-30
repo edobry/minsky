@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { PyDict, PyError, PySet, PyTuple, type PyValue } from "../py/values";
 import { args, pyAny, pyStr } from "./arbitraries";
-import { parity } from "./suite";
+import { parity, parityModule } from "./suite";
 import { canonical, compareOutcomes, decodeWire, encodeWire, outcomeOf, type Wire } from "./wire";
 
 // `copy.deepcopy` returns an equal value of the same types, so a value that comes back changed
@@ -89,6 +89,16 @@ parity({
   recorded: 60,
   mutants: {
     "leaves text outside ASCII as it is": ([encoded]) => JSON.stringify(asWire(encoded ?? null)),
+  },
+});
+
+// `encode` and `decode` run on every call the oracle serves, outside the span whose lines are
+// measured. `wire.round-trip` above compares what they produce for every kind of value.
+parityModule({
+  source: "parity/wire.py",
+  unentered: {
+    encode: "run by the oracle around each call; compared by wire.round-trip",
+    decode: "run by the oracle around each call; compared by wire.round-trip",
   },
 });
 

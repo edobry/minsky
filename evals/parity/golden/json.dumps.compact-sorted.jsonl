@@ -1,4 +1,4 @@
-{"schema":1,"target":{"module":"json","fn":"dumps"},"source":null,"python":"3.13.18","inputs":"19 hand-picked, then 120 generated (fast-check, seed 1115251038)","uncoveredLines":[],"coveredFunctions":[]}
+{"schema":2,"target":{"module":"json","fn":"dumps"},"source":null,"python":"3.13.18","inputs":"19 hand-picked, then 120 generated (fast-check, seed 1115251038)","coverage":null}
 {"args":[{"d":[["b",{"i":"1"}],["a",{"f":"1"}],["c",[true,null,"\u00e9"]]]}],"kwargs":{"sort_keys":true,"separators":{"t":[",",":"]}},"outcome":{"ok":true,"value":"{\"a\":1.0,\"b\":1,\"c\":[true,null,\"\\u00e9\"]}"}}
 {"args":[{"d":[[{"i":"10"},"ten"],[{"i":"9"},"nine"],[{"f":"9.5"},"between"],[true,"one"]]}],"kwargs":{"sort_keys":true,"separators":{"t":[",",":"]}},"outcome":{"ok":true,"value":"{\"true\":\"one\",\"9\":\"nine\",\"9.5\":\"between\",\"10\":\"ten\"}"}}
 {"args":[{"d":[["10","ten"],["9","nine"]]}],"kwargs":{"sort_keys":true,"separators":{"t":[",",":"]}},"outcome":{"ok":true,"value":"{\"10\":\"ten\",\"9\":\"nine\"}"}}

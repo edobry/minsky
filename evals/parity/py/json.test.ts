@@ -13,8 +13,9 @@
 //   - a repeated key keeps its first place and takes the last value
 //   - `\ud83d\ude00` is one character, half a pair stays half a pair
 //   - malformed text fails with the message and position Python gives
+import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { args, pyBytes, pyFloat, pyInt, pyScalar, pyStr } from "../harness/arbitraries";
+import { args, pyBytes, pyFloat, pyInt, pyNested, pyScalar, pyStr } from "../harness/arbitraries";
 import type { Port } from "../harness/differential";
 import { parity } from "../harness/suite";
 import { type DumpsOptions, pyJsonDumps } from "./json-dumps";
@@ -175,61 +176,71 @@ function wholeFloatsAsInts(value: PyValue): PyValue {
   );
 }
 
-const DIALECTS: { name: string; kwargs: Record<string, PyValue>; mutants: Record<string, Port> }[] =
-  [
-    {
-      name: "default",
-      kwargs: {},
-      mutants: {
-        "writes a whole float without its .0": ([value], kwargs) =>
-          pyJsonDumps(wholeFloatsAsInts(value ?? null), optionsOf(kwargs)),
-        "leaves text outside ASCII as it is": ([value], kwargs) =>
-          pyJsonDumps(value ?? null, { ...optionsOf(kwargs), ensureAscii: false }),
-      },
+// Without `sort_keys` the message of every error is Python's own and is compared. With it, the
+// message for keys that cannot be ordered depends on the pair Python's sort compares first.
+interface DumpsDialect {
+  name: string;
+  kwargs: Record<string, PyValue>;
+  messages?: boolean;
+  mutants: Record<string, Port>;
+}
+
+const DIALECTS: DumpsDialect[] = [
+  {
+    name: "default",
+    kwargs: {},
+    messages: true,
+    mutants: {
+      "writes a whole float without its .0": ([value], kwargs) =>
+        pyJsonDumps(wholeFloatsAsInts(value ?? null), optionsOf(kwargs)),
+      "leaves text outside ASCII as it is": ([value], kwargs) =>
+        pyJsonDumps(value ?? null, { ...optionsOf(kwargs), ensureAscii: false }),
     },
-    {
-      name: "sorted",
-      kwargs: { sort_keys: true },
-      mutants: {
-        "sorts keys after turning them into text": ([value], kwargs) =>
-          pyJsonDumps(keysAsText(value ?? null), optionsOf(kwargs)),
-        "keeps the order the keys were added in": ([value], kwargs) =>
-          pyJsonDumps(value ?? null, { ...optionsOf(kwargs), sortKeys: false }),
-      },
+  },
+  {
+    name: "sorted",
+    kwargs: { sort_keys: true },
+    mutants: {
+      "sorts keys after turning them into text": ([value], kwargs) =>
+        pyJsonDumps(keysAsText(value ?? null), optionsOf(kwargs)),
+      "keeps the order the keys were added in": ([value], kwargs) =>
+        pyJsonDumps(value ?? null, { ...optionsOf(kwargs), sortKeys: false }),
     },
-    {
-      name: "compact-sorted",
-      kwargs: { sort_keys: true, separators: new PyTuple([",", ":"]) },
-      mutants: {
-        "keeps the spaces after comma and colon": ([value], kwargs) =>
-          pyJsonDumps(value ?? null, { ...optionsOf(kwargs), separators: null }),
-      },
+  },
+  {
+    name: "compact-sorted",
+    kwargs: { sort_keys: true, separators: new PyTuple([",", ":"]) },
+    mutants: {
+      "keeps the spaces after comma and colon": ([value], kwargs) =>
+        pyJsonDumps(value ?? null, { ...optionsOf(kwargs), separators: null }),
     },
-    {
-      name: "sorted-unicode",
-      kwargs: { sort_keys: true, ensure_ascii: false },
-      mutants: {
-        "escapes everything outside ASCII": ([value], kwargs) =>
-          pyJsonDumps(value ?? null, { ...optionsOf(kwargs), ensureAscii: true }),
-      },
+  },
+  {
+    name: "sorted-unicode",
+    kwargs: { sort_keys: true, ensure_ascii: false },
+    mutants: {
+      "escapes everything outside ASCII": ([value], kwargs) =>
+        pyJsonDumps(value ?? null, { ...optionsOf(kwargs), ensureAscii: true }),
     },
-    {
-      name: "indent",
-      kwargs: { indent: 2n },
-      mutants: {
-        "keeps the space after the comma": ([value], kwargs) =>
-          pyJsonDumps(value ?? null, { ...optionsOf(kwargs), separators: [", ", ": "] }),
-      },
+  },
+  {
+    name: "indent",
+    kwargs: { indent: 2n },
+    messages: true,
+    mutants: {
+      "keeps the space after the comma": ([value], kwargs) =>
+        pyJsonDumps(value ?? null, { ...optionsOf(kwargs), separators: [", ", ": "] }),
     },
-    {
-      name: "strict-numbers",
-      kwargs: { allow_nan: false, indent: "\t", sort_keys: true },
-      mutants: {
-        "writes NaN and the infinities": ([value], kwargs) =>
-          pyJsonDumps(value ?? null, { ...optionsOf(kwargs), allowNan: true }),
-      },
+  },
+  {
+    name: "strict-numbers",
+    kwargs: { allow_nan: false, indent: "\t", sort_keys: true },
+    mutants: {
+      "writes NaN and the infinities": ([value], kwargs) =>
+        pyJsonDumps(value ?? null, { ...optionsOf(kwargs), allowNan: true }),
     },
-  ];
+  },
+];
 
 for (const dialect of DIALECTS) {
   parity({
@@ -241,6 +252,7 @@ for (const dialect of DIALECTS) {
     inputs: args(dumpable()),
     examples: DUMP_EXAMPLES,
     recorded: 120,
+    messages: dialect.messages,
     mutants: dialect.mutants,
   });
 }
@@ -335,14 +347,10 @@ function jsonText(): fc.Arbitrary<string> {
     { indent: 1n },
     { ensureAscii: false },
   ];
-  const wellFormed = fc.tuple(dumpable(), fc.constantFrom(...layouts)).map(([value, layout]) => {
-    try {
-      return pyJsonDumps(value, layout);
-    } catch {
-      // intentional-swallow: a value JSON has no text for still makes a usable input
-      return "[]";
-    }
-  });
+  // Only values JSON has a text for: scalars, lists, and dictionaries with str keys.
+  const wellFormed = fc
+    .tuple(pyNested(), fc.constantFrom(...layouts))
+    .map(([value, layout]) => pyJsonDumps(value, layout));
   const damaged = fc
     .tuple(
       wellFormed,
@@ -407,4 +415,36 @@ parity({
       return typeof value === "number" && Number.isInteger(value) ? BigInt(value) : value;
     },
   },
+});
+
+function nested(levels: number): PyValue {
+  let value: PyValue = [];
+  for (let level = 0; level < levels; level += 1) value = [value];
+  return value;
+}
+
+describe("what the JSON helpers refuse", () => {
+  test("the writer reproduces 400 levels and refuses 600, where Python raises RecursionError", () => {
+    expect(pyJsonDumps(nested(400))).toBe(`${"[".repeat(401)}${"]".repeat(401)}`);
+    let thrown: unknown = null;
+    try {
+      pyJsonDumps(nested(600));
+    } catch (error) {
+      thrown = error;
+    }
+    expect(String(thrown)).toContain("not reproduced");
+    // An ordinary error: ported code that handles Python exceptions must not catch it.
+    expect(thrown).not.toBeInstanceOf(PyError);
+  });
+
+  test("the reader refuses the same depth", () => {
+    let thrown: unknown = null;
+    try {
+      pyJsonLoads(`${"[".repeat(601)}${"]".repeat(601)}`);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(String(thrown)).toContain("not reproduced");
+    expect(thrown).not.toBeInstanceOf(PyError);
+  });
 });

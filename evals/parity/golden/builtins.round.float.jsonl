@@ -1,4 +1,4 @@
-{"schema":1,"target":{"module":"builtins","fn":"round"},"source":null,"python":"3.13.18","inputs":"12 hand-picked, then 100 generated (fast-check, seed 1978054087)","uncoveredLines":[],"coveredFunctions":[]}
+{"schema":2,"target":{"module":"builtins","fn":"round"},"source":null,"python":"3.13.18","inputs":"12 hand-picked, then 100 generated (fast-check, seed 1978054087)","coverage":null}
 {"args":[{"f":"0.0009765625"},{"i":"9"}],"outcome":{"ok":true,"value":{"f":"0.000976562"}}}
 {"args":[{"f":"2.5"},{"i":"0"}],"outcome":{"ok":true,"value":{"f":"2.0"}}}
 {"args":[{"f":"0.5"},{"i":"0"}],"outcome":{"ok":true,"value":{"f":"0.0"}}}

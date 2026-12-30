@@ -8,31 +8,38 @@
  *   always (no Python needed)
  *     - the recorded Python answers replay through the port with no difference
  *     - the Python source is still the file the answers were recorded from
- *     - every Python line of the functions the recorded cases enter was reached, or is named
- *       in `unreached` with the reason
+ *     - for a function of the benchmark: the recorded cases enter it, and every Python line of
+ *       the functions they enter was reached, or is named in `unreached` with the reason
  *     - each port in `mutants`, which is wrong on purpose, disagrees with a recorded case
  *
  *   with PARITY_LIVE=1 (needs uv; without it these are listed as skipped)
- *     - live Python still returns the recorded answers
+ *     - live Python still returns the recorded answers and leaves the same arguments behind
  *     - the port agrees with live Python on freshly generated inputs
  *     - each port in `mutants` disagrees with live Python on some fresh input
  *
- * With PARITY_RECORD=1 PARITY_LIVE=1 the recorded answers are written first, from live Python.
- * A function whose answer changes with Python's string hashing is refused at that point: its
- * answer is asked for under two hash seeds and both must agree.
+ * With PARITY_RECORD=1 PARITY_LIVE=1 the recorded answers are taken first, from live Python. They
+ * are asked for again under a second hash seed and written only when both agree: a function
+ * whose answer changes with Python's string hashing is refused, and its file is left as it was.
+ *
+ *   parityModule({ source, unentered })
+ *
+ * registers one more test without Python: every function of that Python file is entered by some
+ * recording taken from it, or is named in `unentered` with the reason.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type * as fc from "fast-check";
 import type { PyValue } from "../py/values";
 import {
   assertParity,
+  assertStillAnswered,
   describeMismatches,
+  ParityMismatch,
   type Port,
-  recordGolden,
+  recordChecked,
   replayGolden,
   sampleInputs,
 } from "./differential";
-import { type Golden, hasGolden, readGolden } from "./golden";
+import { hasGolden, neverEntered, readGolden, writeGolden } from "./golden";
 import { liveTest } from "./live";
 import {
   closeSharedOracles,
@@ -41,7 +48,6 @@ import {
   recordRequested,
   sharedOracle,
 } from "./oracle";
-import { canonical, compareOutcomes } from "./wire";
 
 const SECOND_HASH_SEED = 4242;
 
@@ -84,7 +90,7 @@ async function record(spec: Required<Pick<ParitySpec, "recorded" | "seed">> & Pa
     ...(spec.examples ?? []).map((args) => ({ args })),
     ...(await sampleInputs(spec.inputs, spec.recorded, spec.seed)),
   ].map((entry) => ({ ...entry, kwargs }));
-  const golden = await recordGolden(await sharedOracle(), {
+  const request = {
     name: spec.name,
     target: spec.target,
     source: spec.source,
@@ -92,25 +98,14 @@ async function record(spec: Required<Pick<ParitySpec, "recorded" | "seed">> & Pa
       `${spec.examples?.length ?? 0} hand-picked, then ${spec.recorded} generated ` +
       `(fast-check, seed ${spec.seed})`,
     cases,
-  });
-  await assertStillAnswered(golden, SECOND_HASH_SEED, "under a second hash seed");
-}
-
-/** Asks an oracle about every recorded case again and throws on the first changed answer. */
-async function assertStillAnswered(golden: Golden, hashSeed: number, when: string) {
-  const oracle = await sharedOracle(hashSeed);
-  for (const [index, entry] of golden.cases.entries()) {
-    const reply = await oracle.callWire(golden.header.target, entry.args, entry.kwargs ?? {});
-    const difference = compareOutcomes(entry.outcome, reply.outcome, { messages: true });
-    if (difference) {
-      throw new Error(
-        `Python gives another answer ${when} for recorded case ${index} at ${difference.path}\n` +
-          `  args:     ${canonical(entry.args)}\n` +
-          `  recorded: ${difference.python}\n` +
-          `  now:      ${difference.port}`
-      );
-    }
-  }
+  };
+  // Written only after the second hash seed agreed: a refused recording leaves no file behind.
+  await recordChecked(
+    request,
+    await sharedOracle(),
+    await sharedOracle(SECOND_HASH_SEED),
+    (golden) => writeGolden(spec.name, golden)
+  );
 }
 
 export function parity(input: ParitySpec): void {
@@ -141,14 +136,21 @@ export function parity(input: ParitySpec): void {
       }
       expect(result.cases).toBeGreaterThan(0);
       expect(result.drift).toBeNull();
+      // Lines are measured for a file of the benchmark and never for Python's own code.
+      expect(result.golden.header.source?.path ?? null).toBe(spec.source);
+      expect(result.golden.header.coverage === null).toBe(spec.source === null);
     });
 
-    test("every Python line the recorded cases could reach was reached, or is named", () => {
-      const { header } = readGolden(spec.name);
-      const named = new Set(Object.keys(spec.unreached ?? {}).map(Number));
-      expect(header.uncoveredLines.filter((line) => !named.has(line))).toEqual([]);
-      expect([...named].filter((line) => !header.uncoveredLines.includes(line))).toEqual([]);
-    });
+    if (spec.source !== null) {
+      test("the recorded cases enter the function, and every line they could reach is reached or named", () => {
+        const { coverage } = readGolden(spec.name).header;
+        if (coverage === null) throw new Error(`${spec.name} was recorded without coverage`);
+        expect(coverage.coveredFunctions).toContain(spec.target.fn);
+        const named = new Set(Object.keys(spec.unreached ?? {}).map(Number));
+        expect(coverage.uncoveredLines.filter((line) => !named.has(line))).toEqual([]);
+        expect([...named].filter((line) => !coverage.uncoveredLines.includes(line))).toEqual([]);
+      });
+    }
 
     for (const [flaw, mutant] of Object.entries(spec.mutants ?? {})) {
       test(`a port that ${flaw} is caught by the recorded cases`, () => {
@@ -157,7 +159,7 @@ export function parity(input: ParitySpec): void {
     }
 
     liveTest("live Python still returns the recorded answers", async () => {
-      await assertStillAnswered(readGolden(spec.name), 0, "now");
+      await assertStillAnswered(readGolden(spec.name), await sharedOracle(), "now");
     });
 
     liveTest(`the port agrees with live Python on ${spec.live} fresh inputs`, async () => {
@@ -177,8 +179,44 @@ export function parity(input: ParitySpec): void {
           messages,
           kwargs,
         });
-        await expect(attempt).rejects.toThrow();
+        // Only a disagreement with Python counts. A harness fault is thrown as itself, so an
+        // oracle that cannot be asked fails this test instead of passing it.
+        const thrown: unknown = await attempt.then(
+          () => null,
+          (error: unknown) => error
+        );
+        if (!(thrown instanceof ParityMismatch)) {
+          throw thrown instanceof Error ? thrown : new Error(`the flawed port was not caught`);
+        }
+        expect(thrown.difference.python).not.toBe(thrown.difference.port);
       });
     }
+  });
+}
+
+export interface ParityModuleSpec {
+  /** The Python file, relative to `evals/`. */
+  source: string;
+  /** Functions of the file no recording enters, each with the reason that is accepted. */
+  unentered?: Record<string, string>;
+}
+
+/**
+ * Checks the recordings taken from one Python file together: a function none of them enters is
+ * a function nothing compares, and has to be named here to stay that way.
+ */
+export function parityModule(spec: ParityModuleSpec): void {
+  const name = `every function of ${spec.source} is entered by a recording, or is named`;
+  // This reads the recordings of other test files, which a recording run is still rewriting.
+  if (recordRequested()) {
+    test.skip(`${name} (not checked while recording: run again without PARITY_RECORD)`, () => {});
+    return;
+  }
+  test(name, () => {
+    const { recordings, functions } = neverEntered(spec.source);
+    expect(recordings).toBeGreaterThan(0);
+    const named = Object.keys(spec.unentered ?? {});
+    expect(Object.keys(functions).filter((name) => !named.includes(name))).toEqual([]);
+    expect(named.filter((name) => !(name in functions))).toEqual([]);
   });
 }

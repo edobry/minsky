@@ -7,6 +7,7 @@ import {
   agentDirectory,
   evalsSource,
   makeTree,
+  removeFiles,
   removeTree,
   RUNNER_EXPRESSION,
 } from "./harness/fingerprint";
@@ -27,6 +28,13 @@ async function runnerDigest(directory: string): Promise<string> {
   return String(decodeWire(reply.outcome.value));
 }
 
+/** The digest now, which must differ from the digest before the step named in `what`. */
+async function digestAfterChange(directory: string, before: string, what: string): Promise<string> {
+  const now = await runnerDigest(directory);
+  if (now === before) throw new Error(`the runner digest is unchanged after ${what}`);
+  return now;
+}
+
 if (liveRequested()) afterAll(closeSharedOracles);
 
 describe("the runner digest of the harness fingerprint", () => {
@@ -37,32 +45,48 @@ describe("the runner digest of the harness fingerprint", () => {
     expect(evalsSource("parity/probe.py")).toContain(`return ${RUNNER_EXPRESSION}`);
   });
 
+  liveTest("does not read a sibling folder, a TypeScript file or a subfolder", async () => {
+    const root = makeTree({ "agent/client.py": "a = 1\n", "agent/local.sb": "(version 1)\n" });
+    try {
+      const agent = `${root}/agent`;
+      const before = await runnerDigest(agent);
+      // Where the harness lives, and where a port may put its files.
+      addFiles(root, {
+        "parity/oracle.py": "x = 1\n",
+        "agent/client.ts": "export const a = 1;\n",
+        "agent/client.test.ts": "export {};\n",
+        "agent/comparison/run.py": "y = 1\n",
+        "agent/notes.md": "text\n",
+      });
+      expect(await runnerDigest(agent)).toBe(before);
+    } finally {
+      removeTree(root);
+    }
+  });
+
   liveTest(
-    "reads the Python files directly in the directory and local.sb, nothing else",
+    "changes with every Python file directly in the directory and with local.sb",
     async () => {
-      const root = makeTree({ "agent/client.py": "a = 1\n", "agent/local.sb": "(version 1)\n" });
+      // The tree starts without local.sb, so that adding it is one of the steps.
+      const root = makeTree({ "agent/client.py": "a = 1\n" });
       try {
         const agent = `${root}/agent`;
-        const before = await runnerDigest(agent);
-
-        // Where the harness lives, and where a port may put its files.
-        addFiles(root, {
-          "parity/oracle.py": "x = 1\n",
-          "agent/client.ts": "export const a = 1;\n",
-          "agent/client.test.ts": "export {};\n",
-          "agent/comparison/run.py": "y = 1\n",
-          "agent/notes.md": "text\n",
-        });
-        expect(await runnerDigest(agent)).toBe(before);
-
-        // What does change it: a Python file directly in the directory, added or edited.
+        // Each step is compared with the digest of the step before it. A comparison with an
+        // older digest would pass on the strength of the steps in between.
+        let digest = await runnerDigest(agent);
         addFiles(root, { "agent/extra.py": "z = 1\n" });
-        const withExtra = await runnerDigest(agent);
-        expect(withExtra).not.toBe(before);
+        digest = await digestAfterChange(agent, digest, "a Python file was added");
         addFiles(root, { "agent/client.py": "a = 2\n" });
-        expect(await runnerDigest(agent)).not.toBe(withExtra);
+        digest = await digestAfterChange(agent, digest, "a Python file was edited");
+        removeFiles(root, ["agent/extra.py"]);
+        digest = await digestAfterChange(agent, digest, "a Python file was removed");
+        addFiles(root, { "agent/local.sb": "(version 1)\n" });
+        digest = await digestAfterChange(agent, digest, "local.sb was added");
         addFiles(root, { "agent/local.sb": "(version 2)\n" });
-        expect(await runnerDigest(agent)).not.toBe(withExtra);
+        digest = await digestAfterChange(agent, digest, "local.sb was edited");
+        removeFiles(root, ["agent/local.sb"]);
+        digest = await digestAfterChange(agent, digest, "local.sb was removed");
+        expect(digest).toMatch(/^[0-9a-f]{64}$/);
       } finally {
         removeTree(root);
       }

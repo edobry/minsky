@@ -1,4 +1,4 @@
-{"schema":1,"target":{"module":"operator","fn":"lt"},"source":null,"python":"3.13.18","inputs":"12 hand-picked, then 100 generated (fast-check, seed 834622487)","uncoveredLines":[],"coveredFunctions":[]}
+{"schema":2,"target":{"module":"operator","fn":"lt"},"source":null,"python":"3.13.18","inputs":"12 hand-picked, then 100 generated (fast-check, seed 834622487)","coverage":null}
 {"args":[{"i":"1"},{"i":"2"}],"outcome":{"ok":true,"value":true}}
 {"args":[true,{"i":"2"}],"outcome":{"ok":true,"value":true}}
 {"args":[false,true],"outcome":{"ok":true,"value":true}}

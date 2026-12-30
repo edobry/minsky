@@ -1,4 +1,4 @@
-{"schema":1,"target":{"module":"copy","fn":"deepcopy"},"source":null,"python":"3.13.18","inputs":"8 hand-picked, then 100 generated (fast-check, seed 1642491580)","uncoveredLines":[],"coveredFunctions":[]}
+{"schema":2,"target":{"module":"copy","fn":"deepcopy"},"source":null,"python":"3.13.18","inputs":"8 hand-picked, then 100 generated (fast-check, seed 1642491580)","coverage":null}
 {"args":[{"d":[[{"i":"1"},"int key"],["1","str key"],[{"f":"1.5"},"float key"],[null,"None key"]]}],"outcome":{"ok":true,"value":{"d":[[{"i":"1"},"int key"],["1","str key"],[{"f":"1.5"},"float key"],[null,"None key"]]}}}
 {"args":[{"d":[["10",{"i":"1"}],["9",{"i":"2"}],["b",{"i":"3"}],["a",{"i":"4"}]]}],"outcome":{"ok":true,"value":{"d":[["10",{"i":"1"}],["9",{"i":"2"}],["b",{"i":"3"}],["a",{"i":"4"}]]}}}
 {"args":[{"t":[{"t":[]},[],{"d":[]},{"s":[]},{"z":[]}]}],"outcome":{"ok":true,"value":{"t":[{"t":[]},[],{"d":[]},{"s":[]},{"z":[]}]}}}

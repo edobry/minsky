@@ -24,9 +24,13 @@ export interface OracleReply {
   outcome: WireOutcome;
   /** The arguments as they are after the call. */
   argsAfter: Wire[];
+  /** The keyword arguments as they are after the call. */
+  kwargsAfter: Record<string, Wire>;
+  /** The file the called module was loaded from, relative to `evals/`; null for Python's own. */
+  file: string | null;
 }
 
-/** Per function of the covered file: the lines its body has and the lines that ran. */
+/** Per function of the covered file: its lines and the lines that ran (none: never entered). */
 export type CoverageReport = Record<string, { lines: number[]; hit: number[] }>;
 
 export interface OracleOptions {
@@ -161,15 +165,22 @@ export class Oracle {
     kwargs: Record<string, Wire> = {}
   ): Promise<OracleReply> {
     const reply = await this.request({ op: "call", ...target, args, kwargs });
-    const argsAfter = (reply.argsAfter ?? []) as Wire[];
-    if (reply.ok === true) return { outcome: { ok: true, value: reply.value as Wire }, argsAfter };
+    if (!Array.isArray(reply.argsAfter) || !isRecord(reply.kwargsAfter)) {
+      throw new OracleFault("the Python oracle sent no arguments after the call");
+    }
+    const after = {
+      argsAfter: reply.argsAfter as Wire[],
+      kwargsAfter: reply.kwargsAfter as Record<string, Wire>,
+      file: typeof reply.file === "string" ? reply.file : null,
+    };
+    if (reply.ok === true) return { outcome: { ok: true, value: reply.value as Wire }, ...after };
     if (!isRecord(reply.error)) throw new OracleFault("the Python oracle sent no error detail");
     const error = {
       type: String(reply.error.type),
       message: String(reply.error.message),
       mro: Array.isArray(reply.error.mro) ? reply.error.mro.map(String) : [],
     };
-    return { outcome: { ok: false, error }, argsAfter };
+    return { outcome: { ok: false, error }, ...after };
   }
 
   async call(
