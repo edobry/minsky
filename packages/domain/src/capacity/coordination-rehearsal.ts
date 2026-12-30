@@ -4,14 +4,10 @@ import { isDeepStrictEqual } from "node:util";
 import { compareCoordination, type CoordinationInput } from "./coordination-cycle";
 import type { CoordinationAppointment } from "./coordination-journal";
 import { readAdmission } from "./work-admission-journal";
-import { acknowledgeAdvice, mailbox } from "./coordination-rehearsal-receipts";
 
 import {
   boundary,
-  addressed,
-  audience,
   openings,
-  observationAt,
   open,
   incumbent,
   proposed,
@@ -21,8 +17,6 @@ import {
   frame,
   observe,
   origin,
-  minute,
-  period,
 } from "./coordination-rehearsal-inputs";
 import type { Reservation } from "./work-reservations";
 
@@ -44,50 +38,164 @@ function logbook(db: Database, owner: CoordinationAppointment = incumbent) {
   return { current, step, reservation };
 }
 
+// The dated decisions are separate from these synthetic competing inputs.
+// Every opening sees the same queue. Completed jobs remain present so the
+// scheduler must use the actual return history rather than a scripted winner.
+function competition(at: number, operationId: string, variant = "unchanged"): CoordinationInput {
+  const roster = [
+    "independent",
+    "wrong-model",
+    "oversize",
+    "unpriced",
+    "validation",
+    "publication",
+    "merge",
+    "ordinary",
+  ];
+  const input = frame(incumbent.identity, operationId, at, roster);
+  const source = input.queue.input;
+  const jobs = source.jobs.map((job) => {
+    const key = job.jobId;
+    return {
+      ...job,
+      priorityRank: key === "ordinary" && variant === "higher-priority" ? 0 : job.priorityRank,
+      models: key === "wrong-model" && variant !== "supported" ? ["unsupported"] : job.models,
+      measuredCosts:
+        key === "unpriced" && variant !== "priced"
+          ? []
+          : job.measuredCosts.map((price) => ({
+              ...price,
+              points: key === "oversize" && variant !== "fits" ? 70 : 1,
+            })),
+    };
+  });
+  return {
+    ...input,
+    queue: {
+      ...input.queue,
+      input: {
+        ...source,
+        jobs: variant === "reverse" ? jobs : jobs.reverse(),
+        holds:
+          variant === "released"
+            ? []
+            : [
+                {
+                  scope: { kind: "job", id: "independent" },
+                  startsAt: null,
+                  endsAt: null,
+                  holdId: "operator",
+                },
+              ],
+        resources: source.resources.map((r) => ({
+          ...r,
+          funding: variant === "funding" ? "paid" : r.funding,
+          windows: r.windows.map((w) => ({
+            ...w,
+            committedPoints: variant === "quota" ? 69 : 0,
+            pace: { targetPointsPerHour: 1, observedPointsPerHour: variant === "pace" ? 1 : 0 },
+          })),
+        })),
+      },
+    },
+  };
+}
+
+async function controls() {
+  const row = openings[0];
+  if (!row) throw new Error("Missing historical comparison");
+  const cases = [
+    "unchanged",
+    "reverse",
+    "higher-priority",
+    "released",
+    "fits",
+    "priced",
+    "supported",
+    "pace",
+    "funding",
+    "quota",
+  ];
+  const results: [string, string | null, boolean | null][] = [];
+  for (const variant of cases) {
+    using db = new Database(":memory:");
+    const { step, current } = logbook(db);
+    const result = recorded(
+      await step({ ...competition(row.at, row.operationId, variant), incumbent: [row] })
+    );
+    results.push([
+      variant,
+      current().state.schedule.uses[0]?.requirement.jobId ?? null,
+      result.obligations.find((o) => o.key === row.key)?.matches ?? null,
+    ]);
+  }
+  return results;
+}
+
 export async function replayOperations() {
   using db = new Database(":memory:");
-  const { step, current, reservation } = logbook(db);
+  const { step, current } = logbook(db);
   const reports: ReturnType<typeof recorded>[] = [];
   const record = async (item: CoordinationInput) => {
     const result = recorded(await step(item));
     reports.push(result);
     return result;
   };
-  const input = frame.bind(null, incumbent.identity);
-  async function begin(name: string, at: number) {
+  const contenders: number[] = [],
+    releases: number[] = [];
+  async function begin(at: number, operationId: string) {
     const offer = {
-      ...input(name, at, [name]),
-      incumbent: openings.filter((row) => row.operationId === name),
+      ...competition(at, operationId),
+      incumbent: openings.filter((row) => row.at === at),
     };
+    contenders.push(offer.queue.input.jobs.length);
     await record(offer);
-    const use = reservation(name);
-    await record(
-      input(`run-${name}`, at, [name], [observe(use, at, "accept"), observe(use, at, "started")])
-    );
+    const use = current().state.schedule.uses.find((u) => u.status === "offered");
+    if (!use) throw new Error("No eligible offer");
+    await record({
+      ...competition(at, `run-${operationId}`),
+      events: [observe(use, at, "accept"), observe(use, at, "started")],
+    });
     return { use, offer };
   }
-  const a = await begin("validation", boundary(12, 29));
+  async function release(use: Reservation, at: number, id: string) {
+    const sample = competition(at, id);
+    const result = await record({
+      ...sample,
+      queue: { ...sample.queue, pace: "paused" },
+      events: [observe(use, at, "returned")],
+    });
+    releases.push(result.proposals);
+  }
+  const a = await begin(boundary(12, 29), "validation");
   const end = boundary(19, 48);
-  const released = observe(a.use, end, "returned");
-  await record(input("verified", end, [], [released]));
-  const b = await begin("publication", boundary(21, 12));
-  const clear = boundary(23, 28);
-  await record(input("pushed", clear, [], [observe(b.use, clear, "returned")]));
+  await release(a.use, end, "verified");
+  const b = await begin(boundary(21, 12), "publication");
+  await release(b.use, boundary(23, 28), "pushed");
   const last = boundary(30, 10);
-  const c = await begin("merge", last);
-  const unconfirmed = await record(
-    input("residual", last + 1, ["other"], [released, observe(c.use, last + 1, "returned", false)])
-  );
+  const c = await begin(last, "merge");
+  const unconfirmed = await record({
+    ...competition(last + 1, "residual"),
+    events: [observe(a.use, end, "returned"), observe(c.use, last + 1, "returned", false)],
+  });
   const intervening = current()
     .state.schedule.uses.filter((r) => r.status !== "returned")
     .map((r) => r.status);
-  const exit = boundary(30, 33);
-  await record(input("idle", exit, [], [observe(c.use, exit, "returned")]));
+  await release(c.use, boundary(30, 33), "idle");
   const before = current();
   const replay = await step(a.offer);
   const after = current();
   const uses = after.state.schedule.uses;
   return {
+    contenders,
+    releases,
+    controls: await controls(),
+    proposals: uses.map(({ proposal: p }) => [
+      p.jobId,
+      p.modelId,
+      p.funding,
+      p.windows[0]?.costPoints,
+    ]),
     order: uses.flatMap((use) =>
       use.history
         .filter((e) => e.kind === "started" || e.kind === "returned")
@@ -178,147 +286,6 @@ export async function contestSlot() {
       .map((u) => u.status),
     lateAcceptance: late.refusedEvents,
     ambiguous: waiting.refusedEvents,
-  };
-}
-
-export async function rehearsePace(rate: number | null = null) {
-  using db = new Database(":memory:");
-  const { step, current } = logbook(db);
-  const tick = period.bind(null, incumbent.identity);
-  const active = origin + 4 * minute;
-  const valid = { observedAt: origin + minute, expiresAt: active + minute };
-  const day = {
-    ...valid,
-    kind: "day" as const,
-    date: "2026-12-30",
-    revision: "day",
-    observedAt: origin + 2 * minute,
-  };
-  const timeline: { pace: CoordinationInput["pace"]; sample: ReturnType<typeof recorded> }[] = [];
-  async function recordTick(item: CoordinationInput) {
-    const sample = recorded(await step(item));
-    timeline.push({ pace: item.pace, sample });
-    return sample;
-  }
-  const reports: ReturnType<typeof recorded>[] = [];
-  for (const item of [
-    tick("depleted", origin - minute, null, "depleted"),
-    tick("new-week", origin, null, "paused"),
-    tick("copy", origin, null, "paused"),
-    tick(
-      "disputed",
-      origin + minute,
-      { ...valid, kind: "disputed", revision: "disputed" },
-      "paused"
-    ),
-  ])
-    reports.push(await recordTick(item));
-  const disputedBasis = current().state.comparison?.anchors[0]?.basis;
-  const calendar: ReturnType<typeof recorded>[] = [];
-  for (const [i, id] of ["dated", "unchanged"].entries()) {
-    calendar.push(await recordTick(tick(id, origin + (2 + i) * minute, day, "paused")));
-  }
-  const targets = audience(
-    active,
-    [1, 2, 3].map((n) => mailbox(active, n).appointment)
-  );
-  const route = targets.audiences[0];
-  const recipient = route?.candidates[0];
-  if (!route || !recipient?.appointment) throw new Error("Missing recipient");
-  const resumed = {
-    ...addressed(tick("positive", active, day, "resumed"), recipient.appointment, rate),
-    ...targets,
-  };
-  const report = await recordTick(resumed);
-  const guide = current().state.comparison?.anchors[0];
-  const copy = await recordTick({ ...resumed, operationId: "passive" });
-  const notices: (string | number)[][] = [];
-  const attempts: number[] = [];
-  const unsettled: string[] = [];
-  let extraSubmissions = 0,
-    receipts = 0;
-  // The depleted first row establishes the comparison baseline.
-  for (const [index, { pace, sample }] of timeline.slice(1).entries()) {
-    const at = pace.now;
-    for (const change of sample.paceChanges) {
-      // The simulated supervisor receives period information. Only the
-      // unpaused, addressed job can consume the separately scoped opening.
-      const resume = change.reason === "resumed";
-      const target = mailbox(at, resume ? 1 : index + 10);
-      if (
-        resume &&
-        (sample.guidance[0] !== "advise" ||
-          !isDeepStrictEqual(target.appointment, recipient.appointment))
-      )
-        throw new Error("Missing active recipient");
-      const intent = resume
-        ? route.intent
-        : {
-            ...route.intent,
-            decisionRevision: 1,
-            reference: target.request.sourceRef,
-            at,
-            expiresAt: at + minute,
-          };
-      const answer = await acknowledgeAdvice(target, intent, !resume);
-      receipts += Number(answer.confirmed);
-      let complete = answer.resolved;
-      if (answer.due) {
-        const use = current().state.schedule.uses.find(
-          (u) => u.requirement.owner === target.duty.conversation
-        );
-        if (
-          !use ||
-          use.status !== "offered" ||
-          use.requirement.tenure !== String(target.appointment.recipient.tenure)
-        )
-          throw new Error("Missing eligible offer");
-        const begin = at + 4,
-          end = at + 5;
-        const began = recorded(
-          await step({
-            ...observationAt(resumed, begin),
-            events: [observe(use, begin, "accept"), observe(use, begin, "started")],
-          })
-        );
-        attempts.push(began.refusedEvents);
-        const ended = recorded(
-          await step({ ...observationAt(resumed, end), events: [observe(use, end, "returned")] })
-        );
-        complete =
-          began.refusedEvents === 0 &&
-          ended.returns === 1 &&
-          answer.returned(use.useId, begin, end);
-      }
-      if (!complete) unsettled.push(target.request.requestId);
-      const { submissions, committed } = target.stats();
-      extraSubmissions += submissions - committed;
-      const label =
-        change.reason === "announcement" ? (pace.notice?.kind ?? "absent") : change.reason;
-      notices.push([label, submissions, answer.held ? "held" : complete ? "returned" : "pending"]);
-    }
-  }
-  return {
-    notices,
-    attempts,
-    unsettled,
-    receipts,
-    extraSubmissions,
-    actions: current().state.schedule.uses.flatMap((u) =>
-      u.history.filter((e) => e.kind === "started").map(() => u.requirement.jobId)
-    ),
-    renewals: reports.flatMap((r) => r.paceChanges).filter((c) => c.reason === "renewed").length,
-    pausedOffers: [...reports, ...calendar].reduce((s, r) => s + r.proposals, 0),
-    dayNotices: calendar.flatMap((r) => r.paceChanges).filter((c) => c.reason === "announcement")
-      .length,
-    disputedBasis,
-    resumed: report.paceChanges.filter((c) => c.reason === "resumed").length,
-    basis: guide?.basis,
-    pointsPerHour: guide?.pointsPerHour,
-    unchanged: copy.paceChanges.length,
-    proposals: current().state.schedule.uses.map((r) => r.requirement.jobId),
-    eligible: report.guidance,
-    incumbentTokens: report.tokens,
   };
 }
 

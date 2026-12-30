@@ -3,10 +3,12 @@
 import { Database } from "bun:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { compareCoordination, type CoordinationInput } from "./coordination-cycle";
-import { reconcileRecipients, type Guidance } from "./pace-recipients";
 import { readAdmission } from "./work-admission-journal";
 import {
+  mailStore,
   paused,
+  id,
+  sender,
   open,
   origin,
   frame,
@@ -26,21 +28,33 @@ import type {
 import { createInterchatPort } from "../mesh/interchat/service";
 import type { RecipientDuty, RecipientEvidence } from "./pace-recipients";
 
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-
-export function mailbox(at: number, serial = 1) {
+export function mailbox(
+  at: number,
+  serial = 1,
+  {
+    owner = incumbent,
+    store = mailStore(),
+    target,
+  }: {
+    owner?: typeof incumbent;
+    store?: ReturnType<typeof mailStore>;
+    target?: InterchatAppointment;
+  } = {}
+) {
+  const { ledger, writes } = store;
+  const { identity } = owner;
   const grant: InterchatGrant = {
     projectId: id(1),
-    principal: { kind: "service", serviceId: "example-conductor" },
-    generation: "fixture",
-    revision: "one",
-    area: `area-${serial}`,
+    principal: sender(owner),
+    generation: identity.generation,
+    revision: identity.tenure,
+    area: target?.recipient.area ?? `area-${serial}`,
     actions: ["submit", "status"],
     scope: "rehearsal",
     expiresAtMs: at + 120_000,
     maxBodyBytes: 120,
   };
-  const appointment: InterchatAppointment = {
+  const appointment: InterchatAppointment = target ?? {
     revision: "one",
     recipient: {
       area: grant.area,
@@ -78,7 +92,6 @@ export function mailbox(at: number, serial = 1) {
     expiresAt: request.expiresAtMs,
   };
   const duty: RecipientDuty = { appointment, requestId, conversation, intent };
-  const ledger = new Map<string, StoredMessage>();
   let submissions = 0;
   let reads = 0;
   const waiting: StoredMessage = {
@@ -96,9 +109,11 @@ export function mailbox(at: number, serial = 1) {
       currentGrant: () => grant,
       currentOwner: () => current ?? undefined,
       repository: {
-        async insertOrRead(data) {
+        async insertOrRead(data, proof) {
           submissions++;
-          if (data.requestId !== requestId || data.body !== request.body) return "conflict";
+          if (!isDeepStrictEqual(data, request) || !isDeepStrictEqual(proof, grant))
+            return "conflict";
+          writes.push([proof.principal.kind, proof.generation, proof.revision, serial]);
           if (!ledger.has(requestId)) ledger.set(requestId, waiting);
           if (loseReply) throw new Error("Simulated loss after commit");
           return ledger.get(requestId) ?? waiting;
@@ -155,33 +170,36 @@ export function mailbox(at: number, serial = 1) {
     receive,
     decision,
     hold: { conversation, hold },
-    stats: () => ({ submissions, committed: ledger.size, reads }),
+    stats: () => ({ submissions, committed: Number(ledger.has(requestId)), reads }),
   };
 }
 
 export async function rehearseHandoff() {
   using db = new Database(":memory:");
-  const item = mailbox(origin);
+  const store = mailStore();
+  const item = mailbox(origin, 1, { store, owner: incumbent });
   const { request, appointment, duty, hold, decision } = item;
   const current = [appointment];
-  const transport = item.port(origin, appointment, true);
-  const outcome = await transport.submit(request);
-  if (outcome.state !== "unavailable") throw new Error("Expected a lost reply");
   const input = {
-    ...paused(origin + 1, "original", incumbent),
+    ...paused(origin, "original", incumbent),
     duties: [duty],
     current,
     holds: [hold],
   };
-  const prior = await compareCoordination(
-    {
-      journal: open(db, incumbent, incumbent),
-      interchat: item.port(origin + 1, appointment),
-    },
-    input
+  const saved = recorded(
+    await compareCoordination({ journal: open(db, incumbent, incumbent), interchat: null }, input)
   );
-  const afterLoss = recorded(prior);
-
+  if (saved.pending !== 1) throw new Error("Cannot send without the original duty");
+  const transport = item.port(origin, appointment, true);
+  const outcome = await transport.submit(request);
+  if (outcome.state !== "unavailable") throw new Error("Expected a lost reply");
+  const recovery = { ...paused(origin + 1, "recovery", incumbent), current, holds: [hold] };
+  const afterLoss = recorded(
+    await compareCoordination(
+      { journal: open(db, incumbent, incumbent), interchat: item.port(origin + 1, appointment) },
+      recovery
+    )
+  );
   const gap = paused(origin + 2, "during-transfer", incumbent);
   const noIssuer = await compareCoordination(
     { journal: open(db, incumbent, null), interchat: null },
@@ -202,24 +220,78 @@ export async function rehearseHandoff() {
     holds: [hold],
     evidence: [{ requestId: request.requestId, decision }],
   };
-  const interchat = item.port(origin + 4, reacquisition);
+  const interchat = mailbox(origin + 4, 2, { store, owner: proposed, target: reacquisition }).port(
+    origin + 4,
+    reacquisition
+  );
   const lateReceipt = recorded(
     await compareCoordination(
       { journal: open(db, proposed, proposed), interchat },
       { ...paused(origin + 4, "new-owner", proposed), ...late }
     )
   );
+  const foreign: string[] = [];
+  async function deliver(owner: typeof incumbent, serial: number, at: number) {
+    const next = mailbox(at, serial, { owner, store, target: reacquisition });
+    const journal = open(db, owner, owner);
+    const proof = { current: [reacquisition], holds: [next.hold] };
+    const created = recorded(
+      await compareCoordination(
+        { journal, interchat: null },
+        { ...paused(at, `waiting-${serial}`, owner), ...proof, duties: [next.duty] }
+      )
+    );
+    if (created.pending !== 2)
+      throw new Error("The first unresolved request must survive the new duty");
+    const port = next.port(at, reacquisition);
+    foreign.push((await port.status({ requestId: request.requestId })).state);
+    const result = await port.submit(next.request);
+    if (result.state !== "recorded") throw new Error("Replacement could not submit");
+    next.receive();
+    const reason = { ...next.hold.hold, reference: id(700 + serial), reason: "independent" };
+    const completed = recorded(
+      await compareCoordination(
+        { journal, interchat: next.port(at + 3, reacquisition) },
+        {
+          ...paused(at + 3, `reply-${serial}`, owner),
+          ...proof,
+          holds: [next.hold, { ...next.hold, hold: reason }],
+          evidence: [
+            {
+              requestId: next.request.requestId,
+              decision: { ...next.decision, outcome: "held", retainedHold: reason },
+            },
+          ],
+        }
+      )
+    );
+    return {
+      sender: owner.identity.issuer,
+      pending: completed.pending,
+      settled: completed.settled,
+      held: completed.recipients.find((r) => r.id === next.request.requestId)?.held,
+    };
+  }
+  const byService = await deliver(proposed, 2, origin + 5);
   const journal = open(db, returned, returned);
+  const back = mailbox(origin + 9, 3, { store, owner: returned, target: reacquisition }).port(
+    origin + 9,
+    reacquisition
+  );
   const reacquired = recorded(
     await compareCoordination(
-      { journal, interchat },
-      { ...paused(origin + 5, "rollback", returned), ...late }
+      { journal, interchat: back },
+      { ...paused(origin + 9, "rollback", returned), ...late }
     )
   );
-  const replay = await compareCoordination({ journal, interchat }, input);
+  const byChat = await deliver(returned, 3, origin + 10);
+  const replay = await compareCoordination({ journal, interchat: back }, recovery);
   const final = readAdmission(journal);
   if (!final) throw new Error("Missing rehearsal state");
   return {
+    writes: store.writes,
+    successors: [byService, byChat],
+    foreign,
     afterLoss: evidence(afterLoss),
     noIssuer: noIssuer.kind,
     staleIssuer: staleIssuer.kind,
@@ -322,59 +394,5 @@ export async function rehearseDelivery(outcome: "applied" | "held") {
     settled: reports.reduce((s, r) => s + r.settled, 0),
     stats,
     overnight,
-  };
-}
-
-/** Inject a distinct reply after a recorded submission, then ask the real
- * recipient reconciler whether the holder retained the pause or may proceed. */
-export async function acknowledgeAdvice(
-  item: ReturnType<typeof mailbox>,
-  intent: Guidance,
-  paused: boolean
-) {
-  const { appointment, request, duty, decision, hold } = item;
-  const port = item.port(intent.at, appointment);
-  const result = await port.submit(request);
-  if (result.state !== "recorded" || result.delivery !== "waiting")
-    throw new Error("Expected a committed notice");
-  item.accept();
-  item.receive();
-  const { requestId } = request;
-  const delivery = await item.port(intent.at + 3, appointment).status({ requestId });
-  const response = paused
-    ? { ...decision, intent, outcome: "held" as const, retainedHold: hold.hold }
-    : { ...decision, intent };
-  const proof = { requestId, delivery, decision: response };
-  const evaluate = (work: RecipientEvidence["work"], now: number) =>
-    reconcileRecipients({
-      now,
-      current: [appointment],
-      duties: [{ ...duty, intent }],
-      holds: paused ? [hold] : [],
-      evidence: [{ ...proof, work }],
-    }).recipients[0];
-  const answer = evaluate([], intent.at + 3);
-  if (!answer?.acknowledged || !answer.decided) throw new Error("Unverified decision");
-  return {
-    held: answer.held,
-    due: answer.actionDue,
-    confirmed: answer.acknowledged,
-    resolved: answer.resolved,
-    returned(useId: string, start: number, end: number) {
-      const bound = {
-        requestId,
-        appointment,
-        attemptId: decision.attemptId,
-        workId: useId,
-        operation: intent.operation,
-      };
-      return !!evaluate(
-        [
-          { ...bound, kind: "started", at: start, evidenceId: "launch" },
-          { ...bound, kind: "returned", at: end, evidenceId: "return" },
-        ],
-        end
-      )?.returned;
-    },
   };
 }

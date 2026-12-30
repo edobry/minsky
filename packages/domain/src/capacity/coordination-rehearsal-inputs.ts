@@ -1,5 +1,6 @@
-/** Only the five handback boundaries come from the incumbent's record. All
+/** Only the dated release and handback boundaries come from the incumbent's record. All
  * work, measured costs, appointments, acceptances and execution are fictional. */
+import type { InterchatGrant, StoredMessage } from "../mesh/interchat/contract";
 import type { Database } from "bun:sqlite";
 import {
   emptyCoordination,
@@ -16,12 +17,12 @@ export const minute = 60_000;
 export const origin = Date.UTC(2026, 11, 30, 12);
 export const boundary = (minutes: number, seconds: number) =>
   origin + minutes * minute + seconds * 1000;
-export const nextWeek = origin + 120 * 60 * minute;
+const nextWeek = origin + 120 * 60 * minute;
 const model = "test-model";
 const accountRef = "test-period";
 const resourceId = "desk";
 const windowId = "week";
-export const provider = {
+const provider = {
   program: "codex" as const,
   subject: accountRef,
   allowance: { limitId: "codex", scope: "none", durationMinutes: WEEK_MINUTES },
@@ -200,6 +201,28 @@ export const returned = {
   identity: { issuer: "chat", generation: "c", tenure: "three" },
 };
 
+export function mailStore() {
+  return {
+    ledger: new Map<string, StoredMessage>(),
+    writes: [] as [string, string, string, number][],
+  };
+}
+
+export const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+export function sender(owner: CoordinationAppointment): InterchatGrant["principal"] {
+  const { identity } = owner;
+  return identity.issuer === "service"
+    ? { kind: "service", serviceId: owner.holder }
+    : {
+        kind: "chat",
+        area: "coordinator",
+        chat: owner.holder,
+        app: "codex",
+        holder: id(9),
+        since: new Date(origin - 10 * minute).toISOString(),
+        tenure: identity.tenure === incumbent.identity.tenure ? 1 : 3,
+      };
+}
 export function open(
   db: Database,
   expected: CoordinationAppointment,

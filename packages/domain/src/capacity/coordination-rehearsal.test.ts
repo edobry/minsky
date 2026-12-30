@@ -1,11 +1,7 @@
 import { expect, test } from "bun:test";
+import { rehearsePace } from "./coordination-rehearsal-pace";
 import { rehearseHandoff, rehearseDelivery } from "./coordination-rehearsal-receipts";
-import {
-  rehearseTransfer,
-  replayOperations,
-  contestSlot,
-  rehearsePace,
-} from "./coordination-rehearsal";
+import { rehearseTransfer, replayOperations, contestSlot } from "./coordination-rehearsal";
 
 test("a lost commit reply stays pending across transfer, with no resend or inherited receipt", async () => {
   const trace = await rehearseHandoff();
@@ -143,3 +139,65 @@ test.each([null, 11.5])(
     expect(trial.receipts).toBe(4);
   }
 );
+
+test("the original chat, successor service and returning chat each submit as their own tenure", async () => {
+  const trace = await rehearseHandoff();
+  expect(trace.writes).toEqual([
+    ["chat", "a", "one", 1],
+    ["service", "b", "two", 2],
+    ["chat", "c", "three", 3],
+  ]);
+  expect(trace.successors).toEqual([
+    { sender: "service", pending: 1, settled: 1, held: true },
+    { sender: "chat", pending: 1, settled: 1, held: true },
+  ]);
+  expect(trace.foreign).toEqual(["unavailable", "unavailable"]);
+  expect(trace.remaining).toEqual([trace.originalRequest]);
+  expect(trace.starts).toBe(0);
+});
+
+test("each material pace change survives loss as a pinned duty until the same receipt settles it", async () => {
+  const trial = await rehearsePace();
+  expect(trial.dispatches).toEqual([
+    ["renewed", 1, 1, 1, "held"],
+    ["disputed", 1, 1, 1, "held"],
+    ["day", 1, 1, 1, "held"],
+    ["resumed", 1, 1, 1, "returned"],
+  ]);
+  expect(trial.ledger.requests).toHaveLength(4);
+  expect(new Set(trial.ledger.requests).size).toBe(4);
+  expect(trial.ledger.settled).toEqual(trial.ledger.requests);
+  expect(trial.ledger.recipientHolders).toEqual(
+    Array(4).fill("00000000-0000-4000-8000-000000000011")
+  );
+  expect(trial.ledger.pending).toEqual([]);
+  expect(trial.ledger.recovered).toBe(4);
+  expect(trial.ledger.writes).toBe(4);
+  expect(trial.ledger.commitLosses).toBe(1);
+  expect(trial.ledger.lateLookups).toBe(0);
+});
+
+test("the dated openings compare competing jobs and expose disagreement on changed inputs", async () => {
+  const trial = await replayOperations();
+  expect(trial.contenders).toEqual([8, 8, 8]);
+  expect(trial.releases).toEqual([0, 0, 0]);
+  expect(trial.proposals).toEqual([
+    ["validation", "test-model", "included", 1],
+    ["publication", "test-model", "included", 1],
+    ["merge", "test-model", "included", 1],
+  ]);
+  expect(trial.controls).toEqual([
+    ["unchanged", "validation", true],
+    ["reverse", "validation", true],
+    ["higher-priority", "ordinary", false],
+    ["released", "independent", false],
+    ["fits", "oversize", false],
+    ["priced", "unpriced", false],
+    ["supported", "wrong-model", false],
+    ["pace", null, false],
+    ["funding", null, false],
+    ["quota", null, false],
+  ]);
+  expect(trial.duplicates).toBe(0);
+  expect(trial.outstanding).toEqual([]);
+});
