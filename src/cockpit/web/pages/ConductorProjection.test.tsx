@@ -217,9 +217,8 @@ test("a newer matching passive sample may follow the saved reset decision", () =
   const { rerender } = render(page(saved));
   expect(comparison()?.textContent).toContain("Codex for 12h");
   const future = { ...week, observedAt: now + 1 };
-  rerender(
-    page({ ...saved, conditionalCoverage: { ...coverage, windows: [future] } }, 6, [future])
-  );
+  const newer = { ...coverage, windows: [future] };
+  rerender(page({ ...saved, conditionalCoverage: newer }, 6, [future]));
   expect(comparison()).toBeNull();
 });
 
@@ -246,7 +245,8 @@ test("a direct reset measurement does not imply a saved series of rates", () => 
   expect(history.textContent).toContain("No pace history in this range");
   expect(history.querySelector("[data-rate]")).toBeNull();
   rerender(showHistory(true));
-  expect(history.querySelector("[data-target]")).toBeTruthy();
+  const plot = history.querySelector("[data-target]")?.closest("svg")?.parentElement;
+  expect(plot?.nextElementSibling?.querySelector('button[aria-label^="Explore "]')).toBeTruthy();
   expect(history.textContent).toContain("No pace history in this range");
   expect(history.querySelector("[data-rate]")).toBeNull();
   expect(comparison()?.textContent).toContain("Measured 10 points");
