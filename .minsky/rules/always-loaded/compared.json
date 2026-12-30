@@ -9,7 +9,7 @@
   "decision-defaults": "sha256:a1a152febaccb628365114898b0b5f60d4ec778c8ec5d1326bf2f7074ed36332",
   "error-investigation": "sha256:d44a041709c13cefa77bd5e860e215a9fa9d20aa0493dac46f79a1305d16ac65",
   "hook-files": "sha256:9c79aa703864a76f2857169fe8c528701788ec877cec5f0129043f8b70fc83a1",
-  "humility": "sha256:7692d3b61db35eb6bf8692510f5e5aa5d174e8e008a4217c6e4fbece1afaf7dc",
+  "humility": "sha256:fe6f415c9c4fa04a87c2b2579f1cee3442dd46f77b3997ff36d1c46bb725dc75",
   "key-architecture": "sha256:7ba3987c9a96de1870e4a811802857cab646415855e78d343aac925cc16d1987",
   "key-workflows": "sha256:ab1d16e4f375ac1a109b1ba4b4aa0f44e8257ca0f35b9b79db46834fdff63b42",
   "memory-usage": "sha256:5c088e4892a9e45f8d5d2c7e04e323bb17a635a9a107d7e3c1186edc45d88e75",
@@ -20,6 +20,6 @@
   "task-lifecycle": "sha256:76c048c1b945bf05a279604ded79485bb56cebdfb1a7938eac908dd935b2b2eb",
   "terminal-command-best-practices": "sha256:e33a2147c786081265d5c0408f592a987318a33ba02bca90a7941f148115ebac",
   "terminology-workspace-conversation": "sha256:d7510904f90ac0d4144218a62415e015b2db7858fe38f81d1a6ccaac9ef28e50",
-  "user-preferences": "sha256:761927cd7d78f718e2bbf3ea0c681dcf691e55f0a659047e98348413e614b72c",
+  "user-preferences": "sha256:6e92cf9d1128e43b61a9e0fec33f636124c0a75343de734f95b348681e0a8200",
   "work-completion": "sha256:bcee05260ff0076dc8ac3b90dd8ec1df1e342477729110ff18f864d725630f78"
 }

@@ -586,12 +586,28 @@ precedent is a downside: ask.
 
 **Still a question:** deleting for good; damage to live data; spending money or a usage reset;
 keys, sign-ins and accounts; a change of scope; weakening a protection, or a step a guard or
-permission check refused; GitHub settings; publishing or sending something to people outside;
+permission check refused (see the two evidence cases below); GitHub settings; publishing or sending something to people outside;
 taste or naming that is the principal's; and the rest of `principal-context.mdc §Decisions Eugene
 reserves`, the closed set a halt must cite (vendor commitments, product-surface architecture,
 framework choices, durable defaults). Its "shared / production state changes" means these,
 not every stored entry. Opening a pull request, or merging an approved one with passed
 checks, is never a question.
+
+### Missing evidence before a write
+
+Stop at the original check. Only the issuing guard's pre-tool code `READY_SPEC_READ` for
+a missing recorded read or `MERGE_EVIDENCE` for a missing PR marker can qualify for
+**one ordinary recheck**. Never infer the code from similar prose or a tool error.
+Prove no effect on the target and verify the exact repair prescribed by that guard.
+Confirm the same caller, owner, task or PR, target revision, scope and other inputs,
+with valid unspent authority for that action. Recheck the live facts and every gate.
+A complete read must still match the current spec. For a merge, read back the stored
+description and check actual passing runs for this head. A heading proves no run.
+
+Stop on permission denial, drift, doubt or repeat failure. A timeout or an unknown
+write needs reconciliation before any action. Never replay a spent approval or
+change routes. Overrides require separate permission. An evidence repair grants
+nothing and cannot displace a limit the principal set.
 
 ### Subjective quality is not yours to certify
 
@@ -1186,7 +1202,7 @@ Detail: `docs/rules-rationale/user-preferences.md`.
 
   **Canonical probe sequence** (in order; first hit unblocks): 1. **CLI** — `which <cli> && <cli> whoami` (or an equivalent auth check). 2. **Skill** — search the available-skills list for `<service>:*` (e.g., `railway:use-railway`). 3. **Repo** — `scripts/<service>/`, `services/<service>/<service>.config.ts`, or similar declarative config. 4. **Memory** — `mcp__minsky__memory_search` for the service keyword.
 
-  **For a standing instruction the probe is `humility.mdc §Stakes filter`.** A habit or inferred default is no limit: do a harmless, undoable step you would recommend and report in one line. **Filing a follow-up task to own work you were not actually blocked on is the failure, not the mitigation.** A limit the principal set, a guard's or permission check's refusal, and that section's list stay: never act through one or around it; ask, naming the downside, when the work cannot go on without it.
+  **For a standing instruction the probe is `humility.mdc §Stakes filter`.** A habit or inferred default is no limit: do a harmless, undoable step you would recommend and report in one line. **Filing a follow-up task to own work you were not actually blocked on is the failure, not the mitigation.** A limit the principal set, a guard's or permission check's refusal, and that section's list stay: never act through one or around it; ask, naming the downside, when the work cannot go on without it. For the two named pre-tool evidence checks only, apply every condition in `humility.mdc §Missing evidence before a write` before one ordinary recheck. No other refusal qualifies.
 
   **"Tooling is available" does NOT override scope or safety.** Proceed only when the action is in-scope under the task's acceptance criteria and carries no destructive side-effect the spec hasn't authorized, and no scope beyond what was planned. **When you do defer, name the probe results AND the scope/safety basis inline** ("Probed: which gh → not on PATH. Deferred: needs org-admin access.").
 

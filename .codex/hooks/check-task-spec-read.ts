@@ -635,11 +635,23 @@ export function specWasSurfacedInAnyTranscript(
   agentId: string | undefined,
   targetId: string
 ): boolean {
+  return specReadStatus(transcriptPath, agentId, targetId) === "verified";
+}
+
+/** Both negative outcomes still deny. Only a readable record can identify the missing read. */
+export function specReadStatus(
+  transcriptPath: string,
+  agentId: string | undefined,
+  targetId: string,
+  read = parseTranscript
+): "verified" | "missing" | "unknown" {
+  let readable = true;
   for (const candidate of resolveTranscriptCandidates(transcriptPath, agentId)) {
-    const lines = parseTranscript(candidate);
-    if (specWasSurfaced(lines, targetId) || specWasAuthored(lines, targetId)) return true;
+    const lines = read(candidate);
+    if (specWasSurfaced(lines, targetId) || specWasAuthored(lines, targetId)) return "verified";
+    if (!lines.length) readable = false;
   }
-  return false;
+  return readable ? "missing" : "unknown";
 }
 
 // ---------------------------------------------------------------------------
@@ -1013,7 +1025,11 @@ export function buildFalsifiedAdvisoryReason(
 }
 
 /** Build the denial-reason message naming the action, the task, and the fix. */
-export function buildDenialReason(toolName: string, rawTaskId: unknown): string {
+export function buildDenialReason(
+  toolName: string,
+  rawTaskId: unknown,
+  status: "missing" | "unknown" = "unknown"
+): string {
   const id = typeof rawTaskId === "string" && rawTaskId.length > 0 ? rawTaskId : "<unknown>";
   const action =
     toolName === SESSION_START_TOOL
@@ -1021,7 +1037,12 @@ export function buildDenialReason(toolName: string, rawTaskId: unknown): string 
       : toolName === DISPATCH_TOOL
         ? `one-call-dispatching ${id}`
         : `advancing ${id} to READY`;
+  const missingRead =
+    toolName === STATUS_SET_TOOL && status === "missing" && /^(mt|md)#\d+$/.test(id);
   return [
+    ...(missingRead
+      ? ["[READY_SPEC_READ] Missing recorded spec read before READY. This grants no permission."]
+      : []),
     `You are ${action}, but the guard could not verify a read or authorship of ${id}'s spec`,
     `(no tasks_spec_get / tasks_get includeSpec, and no same-transcript tasks_create-with-spec /`,
     `tasks_spec_patch / tasks_spec_search_replace / tasks_edit-with-specContent/spec/specFile, for it`,
@@ -1030,7 +1051,7 @@ export function buildDenialReason(toolName: string, rawTaskId: unknown): string 
     `the "task-hijack" bind/advance seam (mt#2511 / mt#2191): advancing or binding a task you`,
     `never engaged risks shipping unrelated work under its number and auto-completing it.`,
     "",
-    `Before retrying, call mcp__minsky__tasks_spec_get taskId:"${id}" and confirm:`,
+    `To verify the task, call mcp__minsky__tasks_spec_get taskId:"${id}" and confirm:`,
     ...(/^(mt|md)#\d+$/.test(id)
       ? [
           `In Codex, run this as a separate exec call to record the full result:\ntext((await tools.mcp__minsky__tasks_spec_get({taskId:"${id}"})).content[0].text)`,
@@ -1045,7 +1066,11 @@ export function buildDenialReason(toolName: string, rawTaskId: unknown): string 
     "  - the implementation approach is sketched and ambiguities resolved",
     "  - scope concerns / blockers are noted in the spec or flagged to the user",
     "",
-    `Then re-attempt. Override (only if reading the spec is genuinely unnecessary):`,
+    "Compare the full read with the current specification. Check ownership and any blockers.",
+    missingRead
+      ? "Only after verifying no effect, exact repair and unchanged authority and inputs, apply the one-recheck rule with every gate. Stop on doubt or a second refusal."
+      : "Stop. This result does not qualify for an evidence recheck.",
+    "An override requires separate permission, even if reading the spec is genuinely unnecessary:",
     `set ${OVERRIDE_ENV_VAR}=1.`,
   ].join("\n");
 }
@@ -1171,7 +1196,8 @@ async function main(): Promise<void> {
     // (non-`return`ed) never-returning expression statement.
     if (!transcriptPath) return recordAndExit("allow");
 
-    if (specWasSurfacedInAnyTranscript(transcriptPath, input.agent_id, targetId)) {
+    const status = specReadStatus(transcriptPath, input.agent_id, targetId);
+    if (status === "verified") {
       return recordAndExit("allow", "decided");
     }
 
@@ -1183,7 +1209,7 @@ async function main(): Promise<void> {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: buildDenialReason(toolName, rawTaskId),
+        permissionDecisionReason: buildDenialReason(toolName, rawTaskId, status),
       },
     };
     process.stdout.write(`${JSON.stringify(output)}\n`);

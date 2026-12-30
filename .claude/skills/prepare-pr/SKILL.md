@@ -95,8 +95,9 @@ trailing colon or a label line with required colon (`Execution evidence: <result
 Labels may be bold (`**Execution evidence:**` or `**Execution evidence**:`)
 and/or bulleted (`-`, `*`, `+`).
 
-Only if a run is impossible (infrastructure, credentials or service unavailable),
-file a follow-up task, add a body TODO naming each file and reason, and include
+Only if a run is impossible (infrastructure, credentials or service unavailable)
+and the operator separately authorizes an exception, file a follow-up task, add
+a body TODO naming each file and reason, and include
 `[unverified-tests]` in the input title. The hook accepts the tag anywhere in the
 visible title, including after the automatic prefix, in lieu of evidence.
 Reviewers must request missing proof before approval unless the title carries
@@ -160,11 +161,38 @@ Keep the title out of the body. Include these sections.
 - Motivation & Context — why, with a spec reference
 - Design/Approach — approach and alternatives considered
 - Key Changes — bullets grouped by area
-- Testing — checks run and tests added, with §1 evidence
+- Testing — checks run and tests added
+- `## Execution evidence` — when §1b applies, give the actual commands, files, pass
+  and fail counts, exits and results for each required branch. Keep other required
+  sections when replacing a description. A heading alone proves nothing.
 
 When applicable include Breaking Changes (migration and before/after),
 Data Migrations (format and backward compatibility), Ancillary Changes
 (justify approved scope additions) and Screenshots/Examples (UI).
+
+#### Check the final description
+
+Before creation or an edit, check the complete proposed body against the actual
+changed files. A replacement can lose a marker. From the pushed workspace pass
+one JSON object on stdin to `bun scripts/check-pr-execution-evidence.ts`.
+Use the confirmed full commit SHA as `head`. Supply the following fields.
+
+| mode | Other fields |
+| --- | --- |
+| `create` | `head`, final `title` and `body`, plus `base` if different from main |
+| `edit` | `head`, PR `number`, complete replacement `body`, new `title` if changing it |
+| `merge` | `head` and PR `number` only. This reads the stored body. |
+
+For a title-only edit supply the unchanged stored body. Include any automatic
+title prefix or appended draft reason in the proposed text. Use the exact checked
+text. Stop on changed inputs or unavailable data. `missing` needs §1b evidence,
+`bypass` needs its own approval, and `review` means check the actual passing runs
+against every named file and branch. `not-required` applies only to this marker.
+None of these results authorizes publication.
+
+Read back the stored body and full diff after create or edit and again before
+merge. Run the `merge` check on the current head, including after an update of
+main. Reconcile any difference, recheck approval and CI and keep the merge guard.
 
 ### 4. Format the title
 

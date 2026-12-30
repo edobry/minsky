@@ -11,6 +11,24 @@ branch exercised. Hook: `require-execution-evidence-before-merge.ts`. Override:
 answers that there is no pull request; a lookup or a file list that GitHub does not give refuses
 (below). Siblings: `/prepare-pr` §1b, `/implement-task` §7a.
 
+## Catch a missing section before publication
+
+Follow `/prepare-pr` §3 before creation and every replacement. The read-only
+`scripts/check-pr-execution-evidence.ts` calls `checkExecutionEvidence` on the
+proposed title and full body with the actual files. Before merge, use its
+`merge` mode to read the stored body and current file list. Compare the whole
+diff and passing results for every required file and branch. A marker is a
+format check. It cannot certify a run.
+
+Only a known missing marker on the pre-tool merge denial carries
+`MERGE_EVIDENCE`. Verify the merge had no effect. Correct the evidence alone,
+then read it back on the same PR and head. For one ordinary recheck verify
+the same caller, owner, target, revision, scope, other inputs and valid unspent
+authority. Recheck every gate including review and CI. Stop on denial, drift,
+doubt or repeat failure. An unanswered lookup is never this case. Reconcile
+uncertain writes without replay. The title exception requires separate
+operator permission and the follow-up task.
+
 ## A pull request GitHub did not answer about
 
 The gate asks for the pull request once more (at most 5s). If that is not answered either, the merge

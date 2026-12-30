@@ -1,0 +1,102 @@
+import { describe, expect, test } from "bun:test";
+import {
+  buildDenialReason,
+  codexSpecReads,
+  DISPATCH_TOOL,
+  SESSION_START_TOOL,
+  STATUS_SET_TOOL,
+  specWasSurfaced,
+  specReadStatus,
+} from "./check-task-spec-read";
+import { checkExecutionEvidence, type PrFile } from "./require-execution-evidence-before-merge";
+
+const taskId = "mt#142";
+const parts = ["## Summary\n", "Read ", "every ", "page ", "in ", "order."];
+const spec = parts.join("");
+const digest = new Bun.CryptoHasher("sha256").update(spec).digest("hex");
+const read = (page: number) =>
+  `text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#142",page:${page}})).content[0].text)`;
+
+function record(number: number, input = read(number), sha256 = digest) {
+  const call_id = `read-${number}`;
+  const page = { number, total: parts.length, sha256 };
+  const result = { success: true, taskId, task: { id: taskId }, content: parts[number - 1], page };
+  const item = (payload: Record<string, unknown>) => ({ type: "response_item", payload });
+  return [
+    item({ type: "custom_tool_call", name: "exec", status: "completed", call_id, input }),
+    item({
+      type: "custom_tool_call_output",
+      call_id,
+      output: [
+        { type: "input_text", text: "Script completed\nOutput:\n" },
+        { type: "input_text", text: JSON.stringify(result) },
+      ],
+    }),
+  ];
+}
+
+describe("evidence prerequisites stay separate from permission", () => {
+  test("six literal pages count only for their own task and coherent revision", () => {
+    const pages = parts.map((_, index) => record(index + 1));
+    const later = pages.slice(1).flat();
+    expect(codexSpecReads(pages.flat())).toEqual([{ id: "mt142", content: spec }]);
+    expect(specWasSurfaced(pages.flat(), "mt143")).toBe(false);
+    for (const first of [
+      [],
+      record(1, `${read(1)}\n${read(2)}`),
+      record(1, `// @exec: {}\n${read(1)}`),
+      record(1, read(1), "0".repeat(64)),
+    ]) {
+      expect(codexSpecReads([...first, ...later])).toEqual([]);
+    }
+  });
+
+  test("a missing transcript cannot be classified as a missing prerequisite", () => {
+    const check = (lines: Parameters<typeof codexSpecReads>[0]) =>
+      specReadStatus("fictional", undefined, "mt142", () => lines);
+    expect(check([])).toBe("unknown");
+    expect(check(record(1))).toBe("missing");
+    expect(check(parts.flatMap((_, index) => record(index + 1)))).toBe("verified");
+  });
+
+  test("only a known missing READY read has the corrective code", () => {
+    const reason = buildDenialReason(STATUS_SET_TOOL, taskId, "missing");
+    expect(reason).toStartWith("[READY_SPEC_READ]");
+    expect(reason).toContain(read(1));
+    expect(reason).toContain("current");
+    expect(reason).not.toContain("Then re-attempt.");
+    for (const other of [
+      buildDenialReason(SESSION_START_TOOL, taskId, "missing"),
+      buildDenialReason(DISPATCH_TOOL, taskId, "missing"),
+      buildDenialReason(STATUS_SET_TOOL, undefined, "missing"),
+      buildDenialReason(STATUS_SET_TOOL, taskId, "unknown"),
+      buildDenialReason("permission-denied", taskId, "missing"),
+    ]) {
+      expect(other).not.toContain("[READY_SPEC_READ]");
+      expect(other).not.toContain("Then re-attempt.");
+    }
+  });
+
+  test("the same passing output needs a marker, also after replacement", () => {
+    const files: PrFile[] = ["first", "second"].map((name) => ({
+      filename: `tests/${name}.test.ts`,
+      status: "added",
+    }));
+    const result = "bun test first second existing\n30 pass, 0 fail across 3 files";
+    const check = (body: string, title = "Verify task reads") =>
+      checkExecutionEvidence(files, title, body);
+    const blocked = check(`## Testing\n${result}`);
+    expect(blocked.blocked).toBe(true);
+    expect(blocked.newTestFiles).toHaveLength(2);
+    expect(blocked.reasonCode).toBe("MERGE_EVIDENCE");
+    expect(blocked.reason).toStartWith("[MERGE_EVIDENCE]");
+    expect(blocked.reason).toContain("permission");
+    const corrected = check(`## Execution evidence\n${result}`);
+    expect(corrected.blocked).toBe(false);
+    expect(corrected.reasonCode).toBeUndefined();
+    expect(check(`## Testing\n${result}`)).toEqual(blocked);
+    const bypass = check("", "[unverified-tests] Verify task reads");
+    expect(bypass.bypassDetected).toBe(true);
+    expect(bypass.reasonCode).toBeUndefined();
+  });
+});
