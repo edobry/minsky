@@ -74,6 +74,14 @@ describe("findSessionPromptMismatch", () => {
     });
   });
 
+  test("takes a quoted marker for the prompt's own when that one is missing", () => {
+    const quoting = "Check `<!-- minsky:prompt:v1 sha256=0123456789abcdef -->` lines.";
+    expect(findSessionPromptMismatch(quoting)).toEqual({
+      kind: "body-changed",
+      textAfterMarker: "` lines.",
+    });
+  });
+
   test("reports a changed body together with text after the marker", () => {
     expect(findSessionPromptMismatch(`${changed}\nNote`)).toEqual({
       kind: "body-changed",

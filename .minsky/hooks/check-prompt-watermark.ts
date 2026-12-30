@@ -15,7 +15,7 @@
 // Runtime logic is gated on `import.meta.main` so importing this module in a
 // test performs no I/O and does not call process.exit (mt#2653 R1).
 
-import { findSessionPromptMismatch, matchesSessionPrompt } from "@minsky/shared/prompt-watermark";
+import { findSessionPromptMismatch } from "@minsky/shared/prompt-watermark";
 import type { SessionPromptMismatch } from "@minsky/shared/prompt-watermark";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { readInput, writeOutput } from "./types";
@@ -60,11 +60,6 @@ export function isSessionWork(prompt: string): boolean {
   const hasSessionPath = SESSION_PATH_PATTERN.test(prompt);
   const hasSessionWriteTool = SESSION_WRITE_TOOLS.some((tool) => prompt.includes(tool));
   return hasSessionPath || hasSessionWriteTool;
-}
-
-/** True when the prompt carries the session.generate_prompt watermark. */
-export function hasWatermark(prompt: string): boolean {
-  return matchesSessionPrompt(prompt);
 }
 
 /** True when the subagent type is exempt from the watermark check. */

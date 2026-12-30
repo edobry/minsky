@@ -2,7 +2,6 @@ import { describe, test, expect } from "bun:test";
 import { markPrompt } from "@minsky/shared/prompt-watermark";
 import {
   isSessionWork,
-  hasWatermark,
   isReadOnlySubagentType,
   shouldDeny,
   refusalReason,
@@ -57,20 +56,6 @@ describe("isSessionWork", () => {
     for (const tool of SESSION_WRITE_TOOLS) {
       expect(isSessionWork(`Call ${tool} now`)).toBe(true);
     }
-  });
-});
-
-// ---------------------------------------------------------------------------
-// hasWatermark
-// ---------------------------------------------------------------------------
-
-describe("hasWatermark", () => {
-  test("a marker without a digest no longer validates for dispatch", () => {
-    expect(hasWatermark("<!-- minsky:prompt:v1 -->\nDo the work.")).toBe(false);
-  });
-
-  test("returns false when watermark is absent", () => {
-    expect(hasWatermark("Do the work.")).toBe(false);
   });
 });
 
@@ -155,6 +140,14 @@ describe("refusalReason", () => {
     const reason = reasonFor(`${GENERATED_PROMPT}\n\nAlso do this.`);
     expect(reason).toContain("Text follows the checksum marker");
     expect(reason).toContain("Also do this.");
+  });
+
+  test("quotes only the start of a long addition, and counts all of it", () => {
+    const added = `\n\nAlso ${"x".repeat(60)} END`;
+    const reason = reasonFor(`${GENERATED_PROMPT}${added}`);
+    const excerpt = `starting "\\n\\nAlso ${"x".repeat(33)}")`;
+    expect(reason).toContain(`(${added.length} characters, ${excerpt}`);
+    expect(reason).not.toContain("END");
   });
 
   // Nobody can see these by reading the two texts side by side

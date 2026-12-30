@@ -38,7 +38,8 @@ export type SessionPromptMismatch =
 /**
  * Null when the prompt is the generated one; whitespace after its marker does not count.
  * Otherwise the kind of difference. Only the checksum is at hand, not the generated text, so a
- * change before the marker cannot be located.
+ * change before the marker cannot be located. The last complete marker is taken to be the
+ * prompt's own: a prompt that lost its marker but quotes another is reported as changed.
  */
 export function findSessionPromptMismatch(prompt: string): SessionPromptMismatch | null {
   const text = prompt.replace(TRAILING_WHITESPACE, "").replace(HOOK_SUFFIX, "");
