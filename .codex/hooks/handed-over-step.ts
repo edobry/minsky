@@ -11,7 +11,8 @@
 //
 // A bare imperative is not enough: agents also write their own plans that way ("Restart the
 // service"). A step counts when the text is addressed to the reader: a heading or lead line that
-// names the reader's part, "you" or "your" in the step itself, or an answer wanted in this chat.
+// names the reader's part, "you" or "your" in the step itself, a request beside it, or an answer
+// wanted in this chat.
 //
 // Whether the step was avoidable is not decided here. Only the agent can judge that.
 //
@@ -25,10 +26,18 @@ import { blankSameLength } from "../../packages/domain/src/text/prose-elision";
 /** Why a request that gives a step is left alone. */
 export type StepPassReason = "approval" | "person-only" | "money-or-usage";
 
+/** One thing to do. "Approve the card and restart the service" has two. */
+export interface Act {
+  verb: string;
+  /** Its own words, with the place it is done in: "In the settings, add the key". */
+  words: string;
+}
+
 export interface HandedOverStep {
   /** `asked`: "please open …", "you'll need to …". `told`: "Open …". `owned`: "yours to run". */
   kind: "asked" | "told" | "owned";
-  verb: string;
+  /** What is to be done, in order. */
+  acts: Act[];
   /** The clause that gives the step, with quotes and code blanked: what was judged. */
   clause: string;
   /** The same clause as the writer wrote it, without markup. */
@@ -37,7 +46,7 @@ export interface HandedOverStep {
 
 export interface HandedOverSteps {
   steps: HandedOverStep[];
-  /** Set when every step is one of these; the request is then left alone. */
+  /** Set when every act is one of these; the request is then left alone. */
   pass?: StepPassReason;
 }
 
@@ -86,6 +95,17 @@ const OWNED_ACT = new RegExp(
     `(needs?)\\s+(?:a|an|the|your)\\b[^.?!\\n]{0,50}?\\bfrom\\s+you\\b)`,
   "i"
 );
+
+/** The next act of the same clause: "…, copy it", "… and then restart the service". */
+const NEXT_ACT = new RegExp(
+  "(?:,\\s*(?:(?:and|then)\\s+)*|\\s+(?:(?:and|then)\\s+)+)(?:(?:also|just|please)\\s+)?" +
+    `(${DO})\\b`,
+  "gi"
+);
+/** The way to the next act, and no act of its own: "open the app and tap Allow". */
+const WAY_THERE = /^(?:open|go\s+to|visit|navigate|switch)$/i;
+/** "In the settings, …" says where the acts of a clause are done. "Once it is open, …" says when. */
+const PLACE = /^\s*(?:in|at|on|under|from|to|there)\b/i;
 
 /** A heading or lead line that names the reader's part. */
 const READERS_PART =
@@ -144,6 +164,8 @@ const NAMED_OBJECT = /^\s+(?:[A-Z(<*\u00b7]|\w+\s+(?:in|on|at|to|from|into)\b)/;
 const IS_A_STATE = /^(?:set\s+(?:to|for)|open\s+(?:for|from|on|since|until|with|and|or))\b/i;
 
 const ONLY_APPROVAL = new RegExp(`^(?:${APPROVAL})$`, "i");
+/** Said without an object: "approve the card, log in". */
+const SIGNS_IN = /^(?:sign|log)\s+(?:in|out|up)$/i;
 const objectFollows = (rest: string): boolean => OBJECT_WORD.test(rest) || NAMED_OBJECT.test(rest);
 const deniedBefore = (clause: string, index: number): boolean =>
   DENIED_BEFORE.test(clause.slice(0, index));
@@ -241,7 +263,33 @@ function readable(text: string): string {
 /** A step before its quote is looked up. */
 type FoundStep = Omit<HandedOverStep, "quote">;
 
-/** "Please open …" and "yours to run": addressed by their own wording. */
+/**
+ * What a request consists of. Each act gets its own words, so that a yes or a look does not cover
+ * the work beside it. Left out are the way to the next act and a mere look at a result.
+ */
+function actsOf(first: Act, rest: string, before: string): Act[] {
+  const place = PLACE.test(before) ? before : "";
+  let current: Act = { verb: first.verb, words: `${place}${first.words}` };
+  const acts = [current];
+  let from = 0;
+  for (const next of rest.matchAll(NEXT_ACT)) {
+    const verb = next[1] ?? "";
+    const end = next.index + next[0].length;
+    if (!SIGNS_IN.test(verb) && !objectFollows(rest.slice(end))) continue;
+    current.words += rest.slice(from, next.index);
+    current = { verb, words: `${place}${verb}` };
+    acts.push(current);
+    from = end;
+  }
+  current.words += rest.slice(from);
+  return acts.filter(
+    (act) =>
+      !(act !== current && WAY_THERE.test(act.verb)) &&
+      !(LOOK_VERB.test(act.verb) && LOOK_ONLY.test(act.words))
+  );
+}
+
+/** "Please open …" and "yours to run": addressed by their own wording. A mere look has no acts. */
 function addressedStep(clause: string): FoundStep | undefined {
   const asked = ASKED.exec(clause);
   const rest = asked?.[2] ?? "";
@@ -251,12 +299,16 @@ function addressedStep(clause: string): FoundStep | undefined {
     !deniedBefore(clause, asked.index) &&
     !ASKS_FOR_AN_ANSWER.test(clause)
   ) {
-    return { kind: "asked", verb: asked[1], clause };
+    const first = { verb: asked[1], words: asked[1] };
+    return { kind: "asked", clause, acts: actsOf(first, rest, clause.slice(0, asked.index)) };
   }
   const owned = OWNED_ACT.exec(clause);
   const verb = owned?.slice(1).find((group) => group !== undefined);
   if (owned && verb && !deniedBefore(clause, owned.index) && !JUDGEMENT.test(clause)) {
-    return { kind: "owned", verb, clause };
+    // What it is done to may stand before the verb: "the reset is yours to press".
+    const end = owned.index + owned[0].length;
+    const first = { verb, words: clause.slice(0, end) };
+    return { kind: "owned", clause, acts: actsOf(first, clause.slice(end), "") };
   }
   return undefined;
 }
@@ -270,22 +322,24 @@ function toldStep(clause: string): FoundStep | undefined {
   if (!verb || !objectFollows(rest) || IS_A_STATE.test(`${verb}${rest}`)) return undefined;
   // "STOP holds on all five": a name in capitals.
   if (verb === verb.toUpperCase()) return undefined;
-  if (LOOK_VERB.test(verb) && LOOK_ONLY.test(clause)) return undefined;
-  if (WRITER.test(clause.slice(0, clause.length - rest.length))) return undefined;
-  return { kind: "told", verb, clause };
+  const before = clause.slice(0, clause.length - rest.length - verb.length);
+  if (WRITER.test(before)) return undefined;
+  return { kind: "told", clause, acts: actsOf({ verb, words: verb }, rest, before) };
 }
 
-function passReason(steps: HandedOverStep[]): StepPassReason | undefined {
-  const approval = (step: HandedOverStep): boolean =>
-    ONLY_APPROVAL.test(step.verb) || YES_BUTTON.test(step.clause);
-  const personOnly = (step: HandedOverStep): boolean => PERSON_ONLY.test(step.clause);
-  const money = (step: HandedOverStep): boolean => MONEY_OR_USAGE.test(step.clause);
-  if (steps.every(approval)) return "approval";
-  if (steps.every((step) => approval(step) || personOnly(step))) return "person-only";
-  if (steps.every((step) => approval(step) || personOnly(step) || money(step))) {
-    return "money-or-usage";
-  }
+function reasonToPass(act: Act): StepPassReason | undefined {
+  if (ONLY_APPROVAL.test(act.verb) || YES_BUTTON.test(act.words)) return "approval";
+  if (PERSON_ONLY.test(act.words)) return "person-only";
+  if (MONEY_OR_USAGE.test(act.words)) return "money-or-usage";
   return undefined;
+}
+
+/** Why the whole request is left alone: every act has a reason. The heaviest one is named. */
+function passReason(steps: HandedOverStep[]): StepPassReason | undefined {
+  const reasons = steps.flatMap((step) => step.acts.map(reasonToPass));
+  if (reasons.includes(undefined)) return undefined;
+  const heaviestFirst: StepPassReason[] = ["money-or-usage", "person-only", "approval"];
+  return heaviestFirst.find((reason) => reasons.includes(reason));
 }
 
 /** The steps the text gives its reader, or null when it gives none. */
@@ -309,21 +363,27 @@ export function findHandedOverSteps(text: string): HandedOverSteps | null {
     const readersPart = readersSection || namesReadersPart(joined);
     const choices = choiceIndents(block);
     const told: HandedOverStep[] = [];
+    let asksReader = false;
     for (const line of block) {
       const isChoice = isItem(line) && choices.has(indentOf(line));
       for (const piece of clausesOf(line)) {
         const clause = plain(piece).trim();
         if (OPTIONAL.test(clause)) continue;
         const addressed = addressedStep(clause);
+        asksReader ||= addressed?.kind === "asked";
         const step = addressed ?? (isChoice ? undefined : toldStep(clause));
-        if (step) (addressed ? steps : told).push(quoted(step, piece));
+        if (step?.acts.length) (addressed ? steps : told).push(quoted(step, piece));
       }
     }
+    // Who is asked for one thing is meant by the next: "Please approve it. Then restart it."
     // No writer pastes in their own plan: "Paste this into the box" is always the reader's.
     const addressesReader =
+      asksReader ||
       readersPart ||
       ANSWER_HERE.test(joined) ||
-      told.some((step) => YOU.test(step.clause) || /^paste$/i.test(step.verb));
+      told.some(
+        (step) => YOU.test(step.clause) || step.acts.some((act) => /^paste$/i.test(act.verb))
+      );
     // "…, then tell me and I'll watch": what the writer does after it is not the writer's plan.
     const lead = plain(first).replace(/\bthen\s+tell\s+me\b.*$/i, "");
     const writersPlan = WRITERS_PLAN.test(`${heading} ${lead}`) && !readersPart;

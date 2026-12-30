@@ -30,6 +30,7 @@ import {
   OPERATOR_ORIGIN,
 } from "../../packages/domain/src/transcripts/user-line-origin";
 import { logEvaluationRecord } from "./dispatcher";
+import { elideQuotedAndCodeContexts } from "./elision";
 import { cappedEvidenceLines, truncateToRenderedLength } from "./guard-feedback-format";
 import { findHandedOverSteps } from "./handed-over-step";
 import type { StepPassReason } from "./handed-over-step";
@@ -40,7 +41,7 @@ import { WRAP_UP_TOOL } from "./permission-question";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import {
   extractFinalTurn,
-  findIndexedToolUses,
+  findToolCallsWithResults,
   findToolUseInputs,
   isRealUserPrompt,
   textFromContent,
@@ -144,8 +145,16 @@ export interface DecideParams {
 export interface Decision {
   outcome: "hold" | "held-before" | "passed" | "silent";
   judgement: Judgement | null;
-  /** Set on the first message after a hold: does it still hand the work back? */
-  afterHold?: { kind: FindingKind; still: boolean };
+  /** Set on the first closing message after a hold. */
+  afterHold?: AfterHold;
+}
+
+export interface AfterHold {
+  kind: FindingKind;
+  /** The message still hands work back. */
+  still: boolean;
+  /** The person typed in between, so the hold is not the only thing it answers. */
+  typedSince: boolean;
 }
 
 /**
@@ -155,19 +164,22 @@ export interface Decision {
  */
 export function decide({ message, last, continued }: DecideParams): Decision {
   const judgement = judgeMessage(message);
-  const holdInStretch = last !== "unknown" && last?.stretch === message.stretch ? last : null;
-  const heldBefore = last === "unknown" ? continued : holdInStretch !== null;
+  const lastHold = last === "unknown" ? null : last;
+  const sameStretch = lastHold?.stretch === message.stretch;
+  const heldBefore = last === "unknown" ? continued : sameStretch;
 
   let outcome: Decision["outcome"] = "hold";
   if (!judgement) outcome = "silent";
   else if (judgement.pass) outcome = "passed";
   else if (heldBefore) outcome = "held-before";
+  if (!lastHold || lastHold.followedUp) return { outcome, judgement };
 
-  const afterHold =
-    holdInStretch && !holdInStretch.followedUp
-      ? { kind: holdInStretch.kind, still: judgement !== null && !judgement.pass }
-      : undefined;
-  return { outcome, judgement, ...(afterHold ? { afterHold } : {}) };
+  const still = judgement !== null && !judgement.pass;
+  return {
+    outcome,
+    judgement,
+    afterHold: { kind: lastHold.kind, still, typedSince: !sameStretch },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -179,18 +191,18 @@ export function decide({ message, last, continued }: DecideParams): Decision {
  * other route on purpose, so that "find a way" does not read as leave to get around a refusal.
  */
 const ABOUT_STEPS = [
-  "For each step, first: run the test that would show it is not needed, and look for a way to " +
-    "the goal without it, inside your limits. An action refused to you stays refused, by any " +
-    "route. If only a yes is missing, ask for that and do the rest yourself.",
-  "If a step stands, or they asked for these steps, say in a line what you tried. This message " +
-    "is already on their screen: close with one that stands on its own and says what they need " +
-    "not do any more.",
+  "For each step: have you tested that it is needed? Is there a way to the goal without it, " +
+    "inside your limits? Would their yes be enough for you to do it yourself? Without that yes, " +
+    "what was refused to you stays refused, by any route.",
+  "If a step is still needed from them, or they asked for these steps, say in a line what you " +
+    "tried. Your message is already on their screen: close with one that stands on its own and " +
+    "says which steps have fallen away, if any.",
 ];
 const ABOUT_OPEN_ANSWER = [
-  "Name the check that would settle it and run it now, reading only what it needs and changing " +
-    'nothing. If it cannot run, say why in a line. Keep an honest "not checked": never drop it ' +
-    "or guess.",
-  "This answer is already on their screen: close with one that stands on its own.",
+  "Which check would settle it? Can you run it now, inside your limits, reading only what it " +
+    "needs and changing nothing? What was refused to you stays refused, by any route.",
+  'If it cannot run, say why in a line. Keep an honest "not checked": never drop it or guess. ' +
+    "Your answer is already on their screen: close with one that stands on its own.",
 ];
 
 export function renderHold(finding: Finding): string {
@@ -232,6 +244,13 @@ function typedText(line: TranscriptLine): string | null {
   return principalAuthoredText(textFromContent(line.message?.content).join("\n")) || null;
 }
 
+/**
+ * How the result of a call begins that never ran: a hook stopped it, auto mode refused it or gave
+ * no verdict, the person declined it, or a rule forbids it. Read from recorded chats.
+ */
+const NEVER_RAN =
+  /^\s*(?:PreToolUse:\S+ hook error|Permission (?:for this (?:action|command) was denied|to use \S+ )|The server-side auto mode classifier gave no verdict|The user doesn['’]t want to proceed with this tool use)/;
+
 /** What the person typed last and which tools ran since, or null in a chat they never typed in. */
 export function readSinceLastTyped(
   lines: TranscriptLine[]
@@ -243,10 +262,9 @@ export function readSinceLastTyped(
     return {
       asked,
       stretch: line.uuid ?? line.timestamp ?? `line-${index}`,
-      calls: findIndexedToolUses(lines.slice(index + 1)).map(({ toolName, input }) => ({
-        name: toolName,
-        input,
-      })),
+      calls: findToolCallsWithResults(lines.slice(index + 1))
+        .filter(({ hasResult, resultText }) => hasResult && !NEVER_RAN.test(resultText))
+        .map(({ toolName, input }) => ({ name: toolName, input })),
     };
   }
   return null;
@@ -401,6 +419,9 @@ export function run(
   const finding = decision?.judgement?.finding;
   const held = outcome === "hold" && deps.holdEnabled;
 
+  // What a chat quotes or pastes stays out of the logs. The headings stay in: whether a phrase is
+  // a step for the reader often hangs on them.
+  const judgedText = elideQuotedAndCodeContexts(text);
   const suppressionReasons: string[] = [];
   if (outcome === "passed" && decision?.judgement?.pass)
     suppressionReasons.push(decision.judgement.pass);
@@ -425,13 +446,12 @@ export function run(
     suppressionReasons,
     ...(decision?.afterHold ? { afterHold: decision.afterHold } : {}),
     ...(problem ? { problem } : {}),
-    ...captureFields(text),
+    ...captureFields(judgedText),
   };
   deps.logEvaluation(record, input.cwd);
   if (!finding && !decision?.afterHold && !problem) return null;
   return {
-    // The whole message: whether a phrase is a step for the reader often hangs on its heading.
-    calibration: { ...record, judgedMessage: captureArtifact(text) },
+    calibration: { ...record, judgedMessage: captureArtifact(judgedText) },
     ...(held && finding ? { additionalContext: renderHold(finding) } : {}),
   };
 }

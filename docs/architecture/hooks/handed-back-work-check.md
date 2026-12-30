@@ -45,8 +45,8 @@ app's wrap-up card.
 - called the reader's own: "yours to run", "only you can do", "for you to merge", "needs a key from
   you";
 - an instruction ("Open the menu") in a part of the text that speaks to the reader: under a heading
-  or line such as "What I need from you", with "you" or "your" in the step, or before "tell me when
-  it is done".
+  or line such as "What I need from you", with "you" or "your" in the step, beside a request
+  ("Please approve it. Then restart it."), or before "tell me when it is done".
 
 These are not steps: quotes, code and tables; the writer's own plan; options under a question; a
 pointer to look at a result; how to undo something; what somebody may do if they like; a decision
@@ -61,6 +61,9 @@ pointer to look at a result; how to undo something; what somebody may do if they
   left alone when the text says what was checked, or when the unknown lies in the future.
 - What only the person knows ("whether you want …") never counts.
 
+A call that never ran is no look: a hook stopped it, auto mode refused it, or the person declined
+it. A look that ran and found nothing is one.
+
 **What passes**, and is logged with its reason:
 
 | Reason           | Example                                                     |
@@ -69,6 +72,9 @@ pointer to look at a result; how to undo something; what somebody may do if they
 | `person-only`    | a passkey, a CAPTCHA, a one-time code, something on a phone |
 | `money-or-usage` | a purchase, a plan, a usage reset                           |
 | `asked-for`      | the person typed "how do I …" or "give me the steps"        |
+
+Each act of a sentence needs a reason of its own: "approve the card and restart the service" is
+held for the restart. The way to an act is no act: "open the app and tap Allow" passes.
 
 ## One hold between two typed messages
 
@@ -83,11 +89,12 @@ cannot cause a loop.
 
 ## What the agent is told
 
-The text quotes at most three steps and asks questions; it orders nothing. It says that a refused
-action stays refused by any route, so that "find a way" is not read as leave to get around a
-refusal. For an open answer it asks for the check to be named and run, "reading only what it needs
-and changing nothing", or for one line on why it cannot run, and it asks the agent to keep an
-honest "not checked".
+The text quotes at most three steps and asks: was each tested as needed, is there a way without
+it, would the person's yes be enough? For an open answer it asks which check would settle it, and
+whether that can run now, "reading only what it needs and changing nothing". Then the agent keeps
+its honest "not checked", or says in a line why the check cannot run. Both texts say that what was
+refused stays refused by any route, so that a question about another way is not read as leave to
+get around a refusal.
 
 In Claude Code the message is already on the person's screen when a Stop hook runs. So the agent is
 also asked to close with a message that stands on its own and says what they need not do any more.
@@ -98,10 +105,12 @@ also asked to close with a message that stands on its own and says what they nee
   looked at, with the outcome (`hold`, `held-before`, `passed`, `silent`, `no-typed-message`,
   `transcript-unreadable`).
 - **Calibration log** `handed-back-work-calibration.jsonl`: the lines with a finding, with the
-  whole message, so that a reviewer can judge them.
-- **After a hold**, the next closing message of that chat is logged with `afterHold`: whether it
-  still hands the work back. That is the figure that says whether the check helps. It counts
-  wording only: a step that stands is `still: true` although the agent did its part.
+  message as it was judged, so that a reviewer can judge them too. Quotes and code are blanked:
+  what a chat pastes stays out of the logs.
+- **After a hold**, the next closing message of that chat is logged with `afterHold`: `still` says
+  whether it still hands work back, `typedSince` whether the person typed in between. That is the
+  figure that says whether the check helps. It counts wording only: a step that stands is
+  `still: true` although the agent did its part.
 
 `scripts/replay-handed-back-work.ts` runs the check over recorded chats and counts the live log:
 
@@ -126,7 +135,7 @@ The shipped code over recorded chats, run on 2026-12-30:
 | Held: a step                   | 29             | 48             |
 | Held: an open answer           | 18             | 15             |
 | Not held: held once before     | 4              | 38             |
-| Passed, for one of the reasons | 7              | 27             |
+| Passed, for one of the reasons | 8              | 27             |
 | No typed message in the chat   | 36             | 513            |
 
 - **Wrong:** all 110 holds of December were read by the author of the check. 5 gave no step (2 and

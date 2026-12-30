@@ -19,7 +19,8 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { calibrationLogPath } from "../.minsky/hooks/dispatcher";
-import { run, type HoldStore, type LastHold } from "../.minsky/hooks/handed-back-work-check";
+import { run } from "../.minsky/hooks/handed-back-work-check";
+import type { AfterHold, HoldStore, LastHold } from "../.minsky/hooks/handed-back-work-check";
 import { parseTranscript, textFromContent } from "../.minsky/hooks/transcript";
 import type { TranscriptLine } from "../.minsky/hooks/transcript";
 
@@ -54,7 +55,10 @@ function closingTextBefore(lines: RawLine[], stop: number, previousStop: number)
   return "";
 }
 
-/** Every recorded stop of one chat, as the check would have decided it. */
+/**
+ * Every recorded stop of one chat in the range, as the check would have decided it. Stops before
+ * the range are decided too: a hold just before it counts for the rest of that stretch.
+ */
 export function replayChat(
   chat: string,
   lines: RawLine[],
@@ -68,7 +72,7 @@ export function replayChat(
     const at = Date.parse(line.timestamp ?? "");
     const text = closingTextBefore(lines, index, previousStop);
     previousStop = index;
-    if (!(at >= range.since && at < range.until)) return;
+    if (!(at < range.until)) return;
     run(
       {
         session_id: chat,
@@ -84,6 +88,7 @@ export function replayChat(
         entrypoint: line.entrypoint,
         nowMs: at,
         logEvaluation: (record) => {
+          if (at < range.since) return;
           const matches = record["matches"] as Array<{ family: string; phrase: string }>;
           stops.push({
             chat,
@@ -100,19 +105,38 @@ export function replayChat(
   return stops;
 }
 
-/** What the live log says about the holds given so far. */
-export function countLiveLog(content: string): {
+export interface LiveCounts {
   holds: number;
+  /** Closing messages that followed a hold. */
   followedUp: number;
+  /** Those of them that still handed the work back. */
   still: number;
-} {
-  const counts = { holds: 0, followedUp: 0, still: 0 };
+  /** Those that came only after the person had typed again. */
+  typedSince: number;
+  /** Lines that are no record, for example one cut off by an interrupted write. */
+  unreadable: number;
+}
+
+/** What the live log says about the holds given so far. */
+export function countLiveLog(content: string): LiveCounts {
+  const counts: LiveCounts = { holds: 0, followedUp: 0, still: 0, typedSince: 0, unreadable: 0 };
   for (const line of content.split("\n").filter(Boolean)) {
-    const record = JSON.parse(line) as { held?: boolean; afterHold?: { still?: boolean } };
+    let record: { held?: boolean; afterHold?: Partial<AfterHold> } | null;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      // intentional-swallow: counted, and printed with the totals
+      record = null;
+    }
+    if (record === null || typeof record !== "object") {
+      counts.unreadable++;
+      continue;
+    }
     if (record.held === true) counts.holds++;
     if (!record.afterHold) continue;
     counts.followedUp++;
     if (record.afterHold.still === true) counts.still++;
+    if (record.afterHold.typedSince === true) counts.typedSince++;
   }
   return counts;
 }
@@ -166,8 +190,11 @@ function main(): void {
   if (existsSync(log)) {
     const live = countLiveLog(readFileSync(log, "utf8"));
     console.log(`${live.holds}\tholds in the live log`);
-    console.log(`${live.followedUp}\tof them followed by a message of the same turn`);
-    console.log(`${live.still}\tof those messages still handed the work back`);
+    console.log(`${live.followedUp}\tclosing messages after a hold`);
+    console.log(`${live.still}\tof those still handed the work back`);
+    console.log(`${live.typedSince}\tof those came only after the person had typed again`);
+    if (live.unreadable > 0)
+      console.log(`${live.unreadable}\tlines could not be read: a part only`);
   } else {
     console.log("no live log yet");
   }

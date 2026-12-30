@@ -68,6 +68,20 @@ describe("a text that gives the reader a step", () => {
       "an approval next to a step",
       "**What I need from you**\n1. Accept the card.\n2. Add the key in the settings.",
     ],
+    ["an approval and work in one sentence", "Please approve the card and restart the service."],
+    ["a yes on a button, then work", "Please tap Allow, then restart the daemon."],
+    ["an approval, then a sign-in", "Please approve the card, then log in."],
+    ["a purchase and work in one sentence", "Please upgrade to Pro and install the new build."],
+    ["a look and work in one sentence", "Please open the result page and restart the service."],
+    ["work once a yes is given", "Once you have tapped Allow, please restart the service."],
+    [
+      "an approval, and work in the next sentence",
+      "Please approve the card. Then restart the service.",
+    ],
+    [
+      "a look, and work in the next sentence",
+      "Please open the preview to see it. Then restart the service.",
+    ],
     [
       "steps listed below an option",
       "**Shall we finish the sign-in?**\n- **Finish it** (my recommendation):\n" +
@@ -99,6 +113,8 @@ describe("a text that gives the reader a step", () => {
 describe("a text without a step for the reader", () => {
   const none: Array<[shape: string, text: string]> = [
     ["a pointer to a result", "Open the preview to see it: http://localhost:3000"],
+    ["a polite pointer to a result", "Please open the preview to see it."],
+    ["a pointer put as a question", "Could you open the report and look at the second table?"],
     ["how to undo something", "To undo it, run `git revert abc` and restart the service."],
     ["nothing needed", "Nothing is needed from you. The service restarts by itself."],
     ["a denied step", "You don't need to restart anything: the service picks it up."],
@@ -162,10 +178,14 @@ describe("a step that is left alone", () => {
     ["approval", "Still waiting on you: accept the card with the seven hosts once it appears."],
     ["approval", "If it shows you a sign-in link, please approve it."],
     ["approval", "Please tap Allow on its browser prompt."],
+    ["approval", "Please open the app and tap Allow."],
+    ["approval", "Please approve the card. Then I'll restart the service."],
+    ["approval", "Please open the test page on your phone and confirm it."],
     ["money-or-usage", "At 95% the reset is yours to press."],
     ["person-only", "Please enter the six-digit code from your authenticator app."],
-    ["person-only", "Please open the test page on your phone and confirm it."],
+    ["person-only", "On your phone, open the app and enter the code."],
     ["money-or-usage", "Please upgrade to Pro on the billing page."],
+    ["money-or-usage", "Please go to the billing page and buy the larger plan."],
   ];
   test.each(passed)("%s: %s", (reason, text) => {
     expect(verdict(text)).toBe(reason);
@@ -177,11 +197,12 @@ describe("what is reported about a step", () => {
     const found = findHandedOverSteps(
       "**What I need from you**\n1. Add **the key** as `NETWORK_KEY` in [the settings](https://x.example)."
     );
+    const blanked = `Add the key as ${"·".repeat(13)} in the settings.`;
     expect(found?.steps).toEqual([
       {
         kind: "told",
-        verb: "Add",
-        clause: `Add the key as ${"·".repeat(13)} in the settings.`,
+        acts: [{ verb: "Add", words: blanked }],
+        clause: blanked,
         quote: "Add the key as `NETWORK_KEY` in the settings.",
       },
     ]);
@@ -191,6 +212,19 @@ describe("what is reported about a step", () => {
     const found = findHandedOverSteps(
       "**What I need from you**\n1. Open the menu.\n2. Paste the key; then save it."
     );
-    expect(found?.steps.map((step) => step.verb)).toEqual(["Open", "Paste", "save"]);
+    const acts = found?.steps.flatMap((step) => step.acts);
+    expect(acts?.map((act) => act.verb)).toEqual(["Open", "Paste", "save"]);
+  });
+
+  test("the acts of one sentence are told apart, each with its own words and the place", () => {
+    const found = findHandedOverSteps(
+      "In the settings, please approve the card, open the list and remove the old key."
+    );
+    expect(found?.steps.map((step) => step.acts)).toEqual([
+      [
+        { verb: "approve", words: "In the settings, approve the card" },
+        { verb: "remove", words: "In the settings, remove the old key." },
+      ],
+    ]);
   });
 });

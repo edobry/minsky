@@ -20,6 +20,8 @@ const HELD_BEFORE = "held-before";
 const A_STEP = "Please open Terminal and run the installer.";
 const NO_STEP = "Installed and running. Nothing is needed from you.";
 const OPEN_ANSWER = "It reads the user file. I haven't checked the project file.";
+const WHY_A_LIMIT = "Why is there a limit?";
+const UNSETTLED = "I haven't established whether it is configurable.";
 
 let lineCount = 0;
 const nextId = (): string => `line-${++lineCount}`;
@@ -46,10 +48,17 @@ const typedMeanwhile = (text: string) =>
     },
   }) as TranscriptLine;
 
-const used = (name: string, input: Record<string, unknown> = {}): TranscriptLine => ({
-  type: "assistant",
-  message: { role: "assistant", content: [{ type: "tool_use", id: nextId(), name, input }] },
-});
+/** A tool call and its result. */
+const used = (name: string, input: Record<string, unknown> = {}, result = "done") => {
+  const id = nextId();
+  return [
+    { type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } },
+    {
+      type: "user",
+      message: { content: [{ type: "tool_result", tool_use_id: id, content: result }] },
+    },
+  ] as TranscriptLine[];
+};
 
 const said = (text: string): TranscriptLine => ({
   type: "assistant",
@@ -79,7 +88,7 @@ interface Logged {
   held: boolean;
   matches: Array<{ family: string; phrase: string }>;
   suppressionReasons: string[];
-  afterHold?: { kind: string; still: boolean };
+  afterHold?: { kind: string; still: boolean; typedSince: boolean };
   problem?: string;
 }
 
@@ -87,6 +96,7 @@ interface Logged {
 function chat(over: Partial<HandedBackWorkDeps> = {}) {
   const lines: TranscriptLine[] = [];
   const logged: Logged[] = [];
+  const calibrated: unknown[] = [];
   const store = memoryStore();
   const deps: HandedBackWorkDeps = {
     store,
@@ -98,6 +108,7 @@ function chat(over: Partial<HandedBackWorkDeps> = {}) {
   };
   return {
     logged,
+    calibrated,
     store,
     add: (...more: TranscriptLine[]) => void lines.push(...more),
     /** Ends a turn on `text`. Returns what the check added to the chat, if anything. */
@@ -108,6 +119,7 @@ function chat(over: Partial<HandedBackWorkDeps> = {}) {
         deps
       );
       lines.push(said(text));
+      if (outcome?.calibration) calibrated.push(outcome.calibration);
       return outcome?.additionalContext;
     },
     last: (): Logged | undefined => logged.at(-1),
@@ -183,22 +195,40 @@ describe("the day this check was built for", () => {
 describe("what is held", () => {
   test("an answer to a question that says something was not checked", () => {
     const one = chat();
-    one.add(typed("Which file does it read the limit from?"), used("Read"));
+    one.add(typed("Which file does it read the limit from?"), ...used("Read"));
     expect(one.closes(OPEN_ANSWER)).toContain('- "I haven\'t checked the project file"');
     expect(one.last()?.matches[0]?.family).toBe("not-checked");
   });
 
   test("not the same words when nothing was asked", () => {
     const one = chat();
-    one.add(typed("Write down where it reads the limit from."), used("Read"));
+    one.add(typed("Write down where it reads the limit from."), ...used("Read"));
     expect(one.closes(OPEN_ANSWER)).toBeUndefined();
     expect(one.last()?.outcome).toBe("silent");
   });
 
   test("a look before the question does not excuse an unsettled answer", () => {
     const one = chat();
-    one.add(typed("Start the second worker."), used("Read"), typed("Why is there a limit?"));
-    expect(one.closes("I haven't established whether it is configurable.")).toContain(GUARD_NAME);
+    one.add(typed("Start the second worker."), ...used("Read"), typed(WHY_A_LIMIT));
+    expect(one.closes(UNSETTLED)).toContain(GUARD_NAME);
+  });
+
+  test.each([
+    ["a hook stopped it", "PreToolUse:Read hook error: this file may hold a secret"],
+    ["auto mode refused it", "Permission for this action was denied by the auto mode classifier."],
+    ["auto mode gave no verdict", "The server-side auto mode classifier gave no verdict for Read"],
+    ["a rule forbids it", "Permission to use Read with this path has been denied."],
+    ["the person declined it", "The user doesn't want to proceed with this tool use."],
+  ])("a look that never ran does not excuse it either: %s", (_why, result) => {
+    const one = chat();
+    one.add(typed(WHY_A_LIMIT), ...used("Read", {}, result));
+    expect(one.closes(UNSETTLED)).toContain(GUARD_NAME);
+  });
+
+  test("a look that ran does, also when it found nothing", () => {
+    const one = chat();
+    one.add(typed(WHY_A_LIMIT), ...used("Read", {}, "File does not exist."));
+    expect(one.closes(UNSETTLED)).toBeUndefined();
   });
 
   test("a step on the wrap-up card, with nothing in the closing text", () => {
@@ -206,9 +236,9 @@ describe("what is held", () => {
       recap: "The script is ready.",
       ask: "Will you run it in your terminal?",
     });
-    expect(readClosingText(stopInput(), [typed("go on"), card])).toContain("Will you run it");
+    expect(readClosingText(stopInput(), [typed("go on"), ...card])).toContain("Will you run it");
     const one = chat();
-    one.add(typed("go on"), card);
+    one.add(typed("go on"), ...card);
     expect(one.closes("The script is ready.")).toContain('- "Will you run it in your terminal?"');
   });
 });
@@ -313,9 +343,34 @@ describe("what is recorded", () => {
     one.add(typed("Install it."));
     one.closes(A_STEP);
     one.closes(next);
-    expect(one.last()?.afterHold).toEqual({ kind: "step", still });
+    expect(one.last()?.afterHold).toEqual({ kind: "step", still, typedSince: false });
     one.closes(next);
     expect(one.last()?.afterHold).toBeUndefined();
+  });
+
+  test("the message after a hold: the person typed before it, and it is held itself", () => {
+    const one = chat();
+    one.add(typed("Install it."));
+    one.closes(A_STEP);
+    one.add(typed("Do it another way."));
+    expect(one.closes(A_STEP)).toBeDefined();
+    expect(one.last()?.afterHold).toEqual({ kind: "step", still: true, typedSince: true });
+    one.closes(NO_STEP);
+    expect(one.last()?.afterHold).toEqual({ kind: "step", still: false, typedSince: false });
+  });
+
+  test("the message without what it quotes or pastes", () => {
+    const one = chat();
+    one.add(typed("Install it."));
+    one.closes(
+      "**What I need from you**\n1. Add this to the settings.\n\n" +
+        "```\nsecret = made-up\n```\n\n> pasted by someone else"
+    );
+    expect(one.last()?.outcome).toBe("hold");
+    const kept = JSON.stringify([one.calibrated, one.logged]);
+    expect(kept).toContain("What I need from you");
+    expect(kept).not.toContain("made-up");
+    expect(kept).not.toContain("pasted by someone else");
   });
 
   test("a chat whose lines cannot be read is not held, and the log says so", () => {
@@ -344,17 +399,22 @@ describe("the text of a hold", () => {
       quotes: Array.from({ length: count }, (_unused, i) => `Open page ${i + 1}`),
     });
 
-  test("asks whether the step is needed and leaves a refusal standing", () => {
+  const REFUSAL = "what was refused to you stays refused, by any route.";
+
+  test("about steps it asks: is each needed, is there another way, is only a yes missing", () => {
     const text = steps(1);
-    expect(text).toContain("run the test that would show it is not needed");
-    expect(text).toContain("An action refused to you stays refused, by any route.");
-    expect(text).toContain("If only a yes is missing, ask for that");
-    expect(text).toContain("If a step stands");
+    expect(text).toContain("have you tested that it is needed?");
+    expect(text).toContain("Is there a way to the goal without it, inside your limits?");
+    expect(text).toContain("Would their yes be enough for you to do it yourself?");
+    expect(text).toContain(`Without that yes, ${REFUSAL}`);
+    expect(text).toContain("If a step is still needed from them");
   });
 
-  test("keeps an honest gap and asks for no change", () => {
+  test("about an open answer it asks for the check, changes nothing and keeps an honest gap", () => {
     const text = renderHold({ kind: "not-checked", phrases: [], quotes: ["I haven't checked X"] });
-    expect(text).toContain("reading only what it needs and changing nothing");
+    expect(text).toContain("Which check would settle it? Can you run it now, inside your limits,");
+    expect(text).toContain("reading only what it needs and changing nothing?");
+    expect(text.toLowerCase()).toContain(REFUSAL);
     expect(text).toContain('Keep an honest "not checked"');
   });
 
