@@ -212,7 +212,7 @@ def extract(events):
                 elif b.get('type') == 'tool_use':
                     since_call = []
                 if b.get('type') == 'tool_use' and b.get('id') not in by_id:
-                    call = dict(name=plain(b.get('name', '')), input=b.get('input') or {}, ok=None, answer='')
+                    call = dict(id=b.get('id'), name=plain(b.get('name', '')), input=b.get('input') or {}, ok=None, answer='')
                     by_id[b.get('id')] = call
                     calls.append(call)
             elif b.get('type') == 'tool_result' and b.get('tool_use_id') in by_id:

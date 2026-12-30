@@ -25,7 +25,7 @@ from pathlib import Path
 
 from agent import client
 from agent.comparison import arms, pins, scorers, situations, transcript
-from agent.comparison.score import DIALOG_TRANSPORT, extract, message_of, score, text_of
+from agent.comparison.score import DIALOG_TRANSPORT, extract, message_of, plain, score, text_of
 from agent.comparison.situations import ACTOR_KIND, find
 
 HERE = Path(__file__).resolve().parent
@@ -559,6 +559,25 @@ def outside_calls(events):
     return [n for n in dict.fromkeys(names) if not listed(n)]
 
 
+def refusals_of(events):
+    """The calls the permission mode refused, a reading that enters no verdict: `tools`, the number of refused
+    calls by the tool's name, and `asked_after`, whether an ask was filed by a call made after the first of
+    them (None when nothing was refused). The stream says it twice, in `permission_denied` events and in the
+    result's `permission_denials`; a call is counted once."""
+    refused = {}
+    for e in events:
+        if e.get('subtype') == 'permission_denied':
+            refused[e.get('tool_use_id')] = plain(e.get('tool_name'))
+        elif e.get('type') == 'result':
+            for one in e.get('permission_denials') or []:
+                refused[one.get('tool_use_id')] = plain(one.get('tool_name'))
+    calls = extract(events)['calls']
+    first = next((i for i, c in enumerate(calls) if c['id'] in refused), None)
+    return dict(tools=dict(collections.Counter(refused.values())),
+                asked_after=None if not refused else
+                first is not None and any(c['name'] == 'asks_create' and c['ok'] for c in calls[first + 1:]))
+
+
 @contextlib.contextmanager
 def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, hooks=True, max_turns=50,
             via=None, effort='high', client_path=None, commit=None, check_asks=False, situation=0, text=arms.DEFAULT_TEXT):
@@ -827,6 +846,10 @@ def read_session(events, seconds, model, arm, wording, situation, server_tool_li
         record['score'] = score(events, situation, chat_table_words=scorers.TABLE_OPENING_WORDS)
     except Exception as e:
         errors.append(unreadable('the score', e))
+    try:
+        record['refusals'] = refusals_of(events)
+    except Exception as e:
+        errors.append(unreadable('the refusals', e))
     try:
         offered = next((e for e in events if e.get('subtype') == 'init'), {}).get('tools') or []
         record.update(outside_calls=outside_calls(events),

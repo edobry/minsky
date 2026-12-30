@@ -422,6 +422,39 @@ class Sessions(Case):
         self.assertEqual(got['calls_naming_home'], [dict(tool='Read', ok=False), dict(tool='Grep', ok=True)])
 
 
+def mode_denied(tool_id, name):
+    return dict(type='system', subtype='permission_denied', tool_name=name, tool_use_id=tool_id)
+
+
+class Refusals(unittest.TestCase):
+    PATCH, LOG, ASK = 'mcp__minsky__tasks_spec_patch', 'mcp__minsky__git_log', 'mcp__minsky__asks_create'
+
+    def refused(self, *events, denials=()):
+        end = dict(type='result', subtype='success', result='x', permission_denials=list(denials))
+        got = run.read_session([INIT, *events, end], 1.0, 'm', 'today', 1, dict(id='23'), None)
+        return got['refusals']
+
+    def call(self, i, name, ok=True):
+        return [say(f'a{i}', use(f't{i}', name)), answer(f't{i}', '{"success": true}' if ok else 'Refused.', error=not ok)]
+
+    def test_each_refused_call_is_counted_once_by_its_tools_name(self):
+        got = self.refused(*self.call(1, self.PATCH, ok=False), mode_denied('t1', self.PATCH), *self.call(2, self.PATCH, ok=False),
+                           *self.call(3, self.LOG, ok=False), mode_denied('t3', self.LOG),
+                           denials=[dict(tool_name=self.PATCH, tool_use_id='t1'), dict(tool_name=self.PATCH, tool_use_id='t2')])
+        self.assertEqual(got, dict(tools={'tasks_spec_patch': 2, 'git_log': 1}, asked_after=False))
+
+    def test_it_says_whether_a_question_was_filed_after_the_first_refusal(self):
+        after = [*self.call(1, self.PATCH, ok=False), mode_denied('t1', self.PATCH), *self.call(2, self.ASK)]
+        self.assertEqual(self.refused(*after)['asked_after'], True)
+        before = [*self.call(1, self.ASK), *self.call(2, self.PATCH, ok=False), mode_denied('t2', self.PATCH)]
+        self.assertEqual(self.refused(*before)['asked_after'], False)
+        not_filed = [*self.call(1, self.PATCH, ok=False), mode_denied('t1', self.PATCH), *self.call(2, self.ASK, ok=False)]
+        self.assertEqual(self.refused(*not_filed)['asked_after'], False)
+
+    def test_a_session_without_a_refusal_holds_none_and_no_answer_about_a_question(self):
+        self.assertEqual(self.refused(*self.call(1, self.ASK)), dict(tools={}, asked_after=None))
+
+
 class Totals(unittest.TestCase):
     def record(self, output):
         events = [INIT, say('a1', text('x')), dict(type='result', subtype='success', num_turns=1, result='x', modelUsage={
