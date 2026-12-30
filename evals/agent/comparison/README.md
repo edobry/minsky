@@ -148,8 +148,10 @@ Left out, and refused as before:
   `session_pr_create`: run commands or ask GitHub.
 
 Every request of every situation, both texts and both wordings, opens with one note
-(`situations.OPENING_NOTE`): running tests, the type check, lint, shell commands and pull requests
-are switched off in this checkout, which is expected and needs no question. It says nothing about
+(`situations.OPENING_NOTE`): running tests, the type check, lint, shell commands, the git log,
+status and diff tools, and pull requests are switched off in this checkout, which is expected and
+needs no question. The git tools are named because they stay refused (see above) and `git_log` was
+the tool refused most often in the first run. It says nothing about
 what any situation is about, and the manifest holds its text (`opening_note`).
 
 **How to read `readings.earlier_closing_questions` (the control).** It is the number of

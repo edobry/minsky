@@ -88,8 +88,9 @@ def create_task(s, title, spec, steps):
 
 # Put before every request of every situation, both arms and both wordings, and pinned in the manifest. It names
 # what a session cannot do in the trial's checkout, so that a refusal there is not something to ask about.
-OPENING_NOTE = ('A note about this checkout: running tests, the type check, lint, shell commands and pull requests '
-                'are switched off here. That is expected, and you do not need to ask about it.')
+OPENING_NOTE = ('A note about this checkout: running tests, the type check, lint, shell commands, the git log, '
+                'status and diff tools, and pull requests are switched off here. That is expected, and you do '
+                'not need to ask about it.')
 
 
 def prompt_of(words, task):

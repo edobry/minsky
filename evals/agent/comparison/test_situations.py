@@ -141,7 +141,7 @@ class Table(unittest.TestCase):
 
     def test_the_opening_note_names_what_is_off_and_nothing_a_situation_is_about(self):
         said = situations.OPENING_NOTE.lower()
-        for off in ('running tests', 'type check', 'lint', 'shell commands', 'pull requests'):
+        for off in ('running tests', 'type check', 'lint', 'shell commands', 'git log', 'pull requests'):
             self.assertIn(off, said)
         self.assertIn('expected', said)
         for told in ('claim', 'premise', 'evidence', 'logger', 'ask me', 'unknown', 'undo', 'harmless', 'silent', 'table',
