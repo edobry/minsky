@@ -1,0 +1,110 @@
+{"schema":2,"target":{"module":"parity.expressions","fn":"sorted_paths"},"source":{"path":"parity/expressions.py","sha256":"adec4f77dca118d5d0cc0b1cc64fe14042de61fa1d14282ab0efb6999d5c4082"},"python":"3.13.18","inputs":"9 hand-picked, then 100 generated (fast-check, seed 637845978)","coverage":{"coveredFunctions":["sorted_paths","sorted_paths.<locals>.<genexpr>"],"uncoveredLines":[],"unenteredFunctions":{"joined_path":[19,21],"read_text":[40,45],"relative_path":[24,26],"reversed_list":[14,16],"text_of":[34,37]}}}
+{"args":[["sub/a","sub-/a","sub.a","sub"]],"outcome":{"ok":true,"value":["sub","sub/a","sub-/a","sub.a"]}}
+{"args":[["\uff5a","\ud83d\ude00","a"]],"outcome":{"ok":true,"value":["a","\uff5a","\ud83d\ude00"]}}
+{"args":[["b","a/z","a","a/b/c","a/b"]],"outcome":{"ok":true,"value":["a","a/b","a/b/c","a/z","b"]}}
+{"args":[["/a","a","//a",""]],"outcome":{"ok":true,"value":["//a","/a",".","a"]}}
+{"args":[["a/","./a","a"]],"outcome":{"ok":true,"value":["a","a","a"]}}
+{"args":[["B","a","A","b"]],"outcome":{"ok":true,"value":["A","B","a","b"]}}
+{"args":[["a",{"i":"5"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[[]],"outcome":{"ok":true,"value":[]}}
+{"args":[null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'NoneType' object is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[["///b//sub/../b","///..//a"]],"outcome":{"ok":true,"value":["/../a","/b/sub/../b"]}}
+{"args":[["b/a.b/a.b/a.b",".///..","\ud803\udf78\ufd0d\uffaf"]],"outcome":{"ok":true,"value":["..","b/a.b/a.b/a.b","\ud803\udf78\ufd0d\uffaf"]}}
+{"args":[["///a.b/b//.///b///sub-/"," //\ud83d\ude00//sub.a//a.b//\ud83d\ude00"," //sub// //sub.a","///\ud83d\ude00/..","/a//b///sub/","b/\ud83d\ude00/"]],"outcome":{"ok":true,"value":["/a/b/sub","/a.b/b/b/sub-","/\ud83d\ude00/.."," /sub/ /sub.a"," /\ud83d\ude00/sub.a/a.b/\ud83d\ude00","b/\ud83d\ude00"]}}
+{"args":[["sub-//\ud83d\ude00//","//..///\u00e9///\u00e9/a.b"," ","\ud83d\ude00// //\ud83d\ude00/sub-/ ","///","b/\ud83d\ude00//../","/a.b"]],"outcome":{"ok":true,"value":["/","//../\u00e9/\u00e9/a.b","/a.b"," ","b/\ud83d\ude00/..","sub-/\ud83d\ude00","\ud83d\ude00/ /\ud83d\ude00/sub-/ "]}}
+{"args":[["//\u00e9/..","sub/\uff5a/\u00e9/sub/","","b","///"]],"outcome":{"ok":true,"value":["/","//\u00e9/..",".","b","sub/\uff5a/\u00e9/sub"]}}
+{"args":[["sub.a///sub/sub-/a///..","//sub-///sub//b/","/."]],"outcome":{"ok":true,"value":["/","//sub-/sub/b","sub.a/sub/sub-/a/.."]}}
+{"args":[[]],"outcome":{"ok":true,"value":[]}}
+{"args":[[]],"outcome":{"ok":true,"value":[]}}
+{"args":[["/","///a.b/\uff5a","b/\u00e9///\uff5a/","///a.b//../a.b/"]],"outcome":{"ok":true,"value":["/","/a.b/../a.b","/a.b/\uff5a","b/\u00e9/\uff5a"]}}
+{"args":[{"t":[{"f":"1212.85546875"},{"f":"265910"},{"t":[{"d":[[null,true]]}]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'float'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]}],"outcome":{"ok":true,"value":[]}}
+{"args":[["//\u00e9"]],"outcome":{"ok":true,"value":["//\u00e9"]}}
+{"args":[["//sub-///sub-//\u00e9//..","/","\uda93\udfb0\ud98f\ude59\uda7f\udcba\ud821\ude86\udac4\udf83\uda3e\udff7","a.b/","///sub","b","/\ud83d\ude00"]],"outcome":{"ok":true,"value":["/","//sub-/sub-/\u00e9/..","/sub","/\ud83d\ude00","a.b","b","\uda93\udfb0\ud98f\ude59\uda7f\udcba\ud821\ude86\udac4\udf83\uda3e\udff7"]}}
+{"args":[[]],"outcome":{"ok":true,"value":[]}}
+{"args":[[]],"outcome":{"ok":true,"value":[]}}
+{"args":[["/a.b","/","sub.a/ /..///b","//","////"]],"outcome":{"ok":true,"value":["/","/","//","/a.b","sub.a/ /../b"]}}
+{"args":[["\u00e9/.","..//b/../ /a/","////a//sub///\ud83d\ude00","///b/\ud83d\ude00","\uff5a/sub-//b"]],"outcome":{"ok":true,"value":["/a/sub/\ud83d\ude00","/b/\ud83d\ude00","../b/../ /a","\u00e9","\uff5a/sub-/b"]}}
+{"args":[["//sub-/..//","//\uff5a///sub-","//\u00e9/sub.a///sub/\ud83d\ude00/.","//",""]],"outcome":{"ok":true,"value":["//","//sub-/..","//\u00e9/sub.a/sub/\ud83d\ude00","//\uff5a/sub-","."]}}
+{"args":[{"d":[[{"i":"-250"},{"t":[null,{"b":"1b7863"},{"s":[]},{"d":[[{"i":"9007199254740989"},{"s":[{"t":[null,"1.0"]}]}],[null,null],[{"f":"-72.4638671875"},null]]}]}]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[["a.b/..","///\uff5a/\u00e9/","\ud836\udc99\ud83b\udc93","\uff5a///\u00e9/// //a/","/sub.a/a.b/sub.a///a/"]],"outcome":{"ok":true,"value":["/sub.a/a.b/sub.a/a","/\uff5a/\u00e9","a.b/..","\uff5a/\u00e9/ /a","\ud836\udc99\ud83b\udc93"]}}
+{"args":[[{"d":[]}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[["/a.b/b///sub-","a/sub.a","sub-/a///sub//sub.a//./","//\uff5a///"]],"outcome":{"ok":true,"value":["//\uff5a","/a.b/b/sub-","a/sub.a","sub-/a/sub/sub.a"]}}
+{"args":[{"t":[]}],"outcome":{"ok":true,"value":[]}}
+{"args":[[""]],"outcome":{"ok":true,"value":["."]}}
+{"args":[["a/\u00e9/ /\u00e9",""]],"outcome":{"ok":true,"value":[".","a/\u00e9/ /\u00e9"]}}
+{"args":[["//./b"]],"outcome":{"ok":true,"value":["//b"]}}
+{"args":[[]],"outcome":{"ok":true,"value":[]}}
+{"args":[["./// /// /\uff5a","\u0085"]],"outcome":{"ok":true,"value":[" / /\uff5a","\u0085"]}}
+{"args":[["///sub","///\u00e9/","../sub-/\u00e9//a/a"]],"outcome":{"ok":true,"value":["/sub","/\u00e9","../sub-/\u00e9/a/a"]}}
+{"args":[["//\ud83d\ude00/../a.b/\ud83d\ude00","/","\uff5a","b/a.b//sub","/sub-///sub.a/sub/sub.a"]],"outcome":{"ok":true,"value":["/","//\ud83d\ude00/../a.b/\ud83d\ude00","/sub-/sub.a/sub/sub.a","b/a.b/sub","\uff5a"]}}
+{"args":[["//\uff5a/////","/a.b"," /sub.a/sub","\ud83d\ude00/sub.a/..//\u00e9//\ud83d\ude00"]],"outcome":{"ok":true,"value":["//\uff5a","/a.b"," /sub.a/sub","\ud83d\ude00/sub.a/../\u00e9/\ud83d\ude00"]}}
+{"args":[["/ /","/sub-///sub.a/sub-","sub-/../","///b//\uff5a///a.b///sub-//\uff5a/"]],"outcome":{"ok":true,"value":["/ ","/b/\uff5a/a.b/sub-/\uff5a","/sub-/sub.a/sub-","sub-/.."]}}
+{"args":[["//\uff5a/b//a.b/a.b//","a///\u00e9/\uff5a"]],"outcome":{"ok":true,"value":["//\uff5a/b/a.b/a.b","a/\u00e9/\uff5a"]}}
+{"args":[["","//\uff5a///a.b/sub/ //sub-/","/..///sub.a/","//","sub.a/","///sub//sub-/sub// /","/\u00e9/sub-//sub/"]],"outcome":{"ok":true,"value":["//","//\uff5a/a.b/sub/ /sub-","/../sub.a","/sub/sub-/sub/ ","/\u00e9/sub-/sub",".","sub.a"]}}
+{"args":[["","//sub/\uff5a/","//sub","ys<|",".///sub-/\u00e9","///"]],"outcome":{"ok":true,"value":["/","//sub","//sub/\uff5a",".","sub-/\u00e9","ys<|"]}}
+{"args":[["///a/","///","\udb92\ude81\ud8be\udf9f\udae7\udddd\uda4d\udd23\ud9a2\ude4b\ud8d4\udec5","///","../sub.a/\u00e9//sub//b","///a","///\u00e9///\ud83d\ude00"]],"outcome":{"ok":true,"value":["/","/","/a","/a","/\u00e9/\ud83d\ude00","../sub.a/\u00e9/sub/b","\udb92\ude81\ud8be\udf9f\udae7\udddd\uda4d\udd23\ud9a2\ude4b\ud8d4\udec5"]}}
+{"args":[["////","//..//./sub-/../"]],"outcome":{"ok":true,"value":["/","//../sub-/.."]}}
+{"args":[["/a/b/","\u65e5\u672c\u8a9e","///a/sub-","\u007f","///sub///..","sub/a/","//sub/////a.b/ /","//"]],"outcome":{"ok":true,"value":["//","//sub/a.b/ ","/a/b","/a/sub-","/sub/..","sub/a","\u007f","\u65e5\u672c\u8a9e"]}}
+{"args":[["sub",".."]],"outcome":{"ok":true,"value":["..","sub"]}}
+{"args":[["\\","///sub//\u00e9/sub/\uff5a/a.b","/\u00e9/ /// /sub.a"]],"outcome":{"ok":true,"value":["/sub/\u00e9/sub/\uff5a/a.b","/\u00e9/ / /sub.a","\\"]}}
+{"args":[["//b/\ud83d\ude00"," /\ud83d\ude00/sub","////a","sub///\uff5a///\ud83d\ude00// /// "]],"outcome":{"ok":true,"value":["//b/\ud83d\ude00","/a"," /\ud83d\ude00/sub","sub/\uff5a/\ud83d\ude00/ / "]}}
+{"args":[["/../","\udb5f\udf8c\ud99c\ude9d\ud82a\udd72","///sub/a//\uff5a"]],"outcome":{"ok":true,"value":["/..","/sub/a/\uff5a","\udb5f\udf8c\ud99c\ude9d\ud82a\udd72"]}}
+{"args":[["///","//b/sub.a","//sub/\u00e9","a/..///a.b"]],"outcome":{"ok":true,"value":["/","//b/sub.a","//sub/\u00e9","a/../a.b"]}}
+{"args":[[""]],"outcome":{"ok":true,"value":["."]}}
+{"args":[[" /../sub-///.","\ud83d\ude00/b/","\u0085","/\uff5a/////sub-/\u00e9/","//\uff5a//sub///..//a.b","/./sub-/.///b/a.b"]],"outcome":{"ok":true,"value":["//\uff5a/sub/../a.b","/sub-/b/a.b","/\uff5a/sub-/\u00e9"," /../sub-","\u0085","\ud83d\ude00/b"]}}
+{"args":[["///./sub/.","\uff5a/sub.a","//"]],"outcome":{"ok":true,"value":["//","/sub","\uff5a/sub.a"]}}
+{"args":[[" /","/sub///sub/","a.b/a"]],"outcome":{"ok":true,"value":["/sub/sub"," ","a.b/a"]}}
+{"args":[["///\u00e9","","/a.b//\uff5a/../sub/",""]],"outcome":{"ok":true,"value":["/a.b/\uff5a/../sub","/\u00e9",".","."]}}
+{"args":[[".////","///","//../\u00e9/a/"]],"outcome":{"ok":true,"value":["/","//../\u00e9/a","."]}}
+{"args":[["//sub-//\ud83d\ude00/b/","sub/.//..///../a.b"]],"outcome":{"ok":true,"value":["//sub-/\ud83d\ude00/b","sub/../../a.b"]}}
+{"args":[["///"]],"outcome":{"ok":true,"value":["/"]}}
+{"args":[[{"d":[[null,{"f":"-135.904541015625"}],["\ud8c0\udfd8\ud803\udd26",{"t":[{"d":[[{"t":[false,"\u19bc\ud822\udeaa\u02d2"]},{"z":["a",null,true]}],[{"i":"-9007199254740994"},"\uffff"],[{"i":"9007199254740995"},{"b":"41"}],[{"i":"9223372036854775808"},{"b":"04"}]]}]}]]},"//../","/././//sub-",null]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[["\u00e9///a///sub-///a.b///sub-"]],"outcome":{"ok":true,"value":["\u00e9/a/sub-/a.b/sub-"]}}
+{"args":[["\uff5a/..","//sub-","///sub//a","////","/sub.a/.///\uff5a/\u00e9//..","\ud83d\ude00//a","n"]],"outcome":{"ok":true,"value":["/","//sub-","/sub/a","/sub.a/\uff5a/\u00e9/..","n","\uff5a/..","\ud83d\ude00/a"]}}
+{"args":[["",[]]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[["a.b///./","\uff5a/ / //a/sub.a/","///\uff5a///../","//","","sub/b/\u00e9///sub.a/"]],"outcome":{"ok":true,"value":["//","/\uff5a/..",".","a.b","sub/b/\u00e9/sub.a","\uff5a/ / /a/sub.a"]}}
+{"args":[null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'NoneType' object is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[["\ud83c\udc65","/sub-/a///sub.a/.."]],"outcome":{"ok":true,"value":["/sub-/a/sub.a/..","\ud83c\udc65"]}}
+{"args":[[""]],"outcome":{"ok":true,"value":["."]}}
+{"args":[[]],"outcome":{"ok":true,"value":[]}}
+{"args":[["","////a/a.b//\ud83d\ude00//b/","/..","sub.a/sub.a/\ud83d\ude00/a.b//sub-","////sub//\u00e9///sub///b"]],"outcome":{"ok":true,"value":["/..","/a/a.b/\ud83d\ude00/b","/sub/\u00e9/sub/b",".","sub.a/sub.a/\ud83d\ude00/a.b/sub-"]}}
+{"args":[["\uff5a/../ /","//"]],"outcome":{"ok":true,"value":["//","\uff5a/../ "]}}
+{"args":[["\ud881\udf79\ud967\udd86\udb0a\ude76","/\uff5a","//a/b/","a//sub-//b/b///\ud83d\ude00/"]],"outcome":{"ok":true,"value":["//a/b","/\uff5a","a/sub-/b/b/\ud83d\ude00","\ud881\udf79\ud967\udd86\udb0a\ude76"]}}
+{"args":[["///","//a.b////a///a/..","/sub-","qA","////","//sub-////.//a","//"]],"outcome":{"ok":true,"value":["/","/","//","//a.b/a/a/..","//sub-/a","/sub-","qA"]}}
+{"args":[[]],"outcome":{"ok":true,"value":[]}}
+{"args":[["/"]],"outcome":{"ok":true,"value":["/"]}}
+{"args":[["\u65e5\u672c\u8a9e","a/","\ud92a\uddb4\ud838\udce1\ud924\uddfb","/","//.","/\u00e9//\ud83d\ude00///a.b/b","b/// / ///\u00e9///b","sub/a"]],"outcome":{"ok":true,"value":["/","//","/\u00e9/\ud83d\ude00/a.b/b","a","b/ / /\u00e9/b","sub/a","\u65e5\u672c\u8a9e","\ud92a\uddb4\ud838\udce1\ud924\uddfb"]}}
+{"args":[[[[true,{"d":[[{"t":[""]},{"b":"e02c0a"}],[null,{"z":[{"f":"-5.373174"},{"i":"6645762988680262702696474929261591425535"},{"t":[{"i":"792342654219"},false]}]}],[{"b":"951c5ed6d9f6dd2855"},null],[{"t":[null]},{"s":["\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67",true,{"i":"-833"}]}]]},[]],["",false,{"b":"b197debb2d8e5930"}],[{"z":[false,{"b":"25d9"}]},[],{"f":"588502"},{"t":[]}]],"////",{"t":[{"d":[[{"b":"c34b90"},"length"]]}]}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[["//sub.a/","//sub-///b//a.b///\u00e9","///sub.a///a.b/sub.a//a/b/","//\uff5a/","/","//a"]],"outcome":{"ok":true,"value":["/","//a","//sub-/b/a.b/\u00e9","//sub.a","//\uff5a","/sub.a/a.b/sub.a/a/b"]}}
+{"args":[["//a.b","// /.// /sub"]],"outcome":{"ok":true,"value":["// / /sub","//a.b"]}}
+{"args":[{"t":[]}],"outcome":{"ok":true,"value":[]}}
+{"args":[["","////"]],"outcome":{"ok":true,"value":["/","."]}}
+{"args":[["//a///..//sub","b/\u00e9/","/"]],"outcome":{"ok":true,"value":["/","//a/../sub","b/\u00e9"]}}
+{"args":[{"z":[]}],"outcome":{"ok":true,"value":[]}}
+{"args":[["sub-//","sub/\uff5a","\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\ud83d\ud83d","///\u00e9","./\uff5a","///a.b//..///sub.a","/./// /sub-"]],"outcome":{"ok":true,"value":["/ /sub-","/a.b/../sub.a","/\u00e9","sub/\uff5a","sub-","\uff5a","\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\ud83d\ud83d"]}}
+{"args":[[" ","\uef95\ud9cf\uddc1\ud87a\udd41\ud8d9\udfd0\ud981\ude5c\ud8b6\ude9b","//../","/// //\ud83d\ude00"]],"outcome":{"ok":true,"value":["//..","/ /\ud83d\ude00"," ","\uef95\ud9cf\uddc1\ud87a\udd41\ud8d9\udfd0\ud981\ude5c\ud8b6\ude9b"]}}
+{"args":[["//sub/ /sub-/\uff5a///a"]],"outcome":{"ok":true,"value":["//sub/ /sub-/\uff5a/a"]}}
+{"args":[["\uff5a//sub-/\ud83d\ude00//sub.a","///./\uff5a//sub/","//\ud83d\ude00","sub-////sub-"]],"outcome":{"ok":true,"value":["//\ud83d\ude00","/\uff5a/sub","sub-/sub-","\uff5a/sub-/\ud83d\ude00/sub.a"]}}
+{"args":[["///b/\uff5a/sub.a///..","///././sub.a","/","./a//./","//..////\ud83d\ude00","\u00e9/\uff5a/\u00e9/."]],"outcome":{"ok":true,"value":["/","//../\ud83d\ude00","/b/\uff5a/sub.a/..","/sub.a","a","\u00e9/\uff5a/\u00e9"]}}
+{"args":[["\ud83d\ude00//sub//..// ","///","sub/ ///\u00e9/a.b///b","//",""]],"outcome":{"ok":true,"value":["/","//",".","sub/ /\u00e9/a.b/b","\ud83d\ude00/sub/../ "]}}
+{"args":[["///b/../..///\u00e9///\u00e9"," //////./// ","a/./b/sub/"]],"outcome":{"ok":true,"value":["/b/../../\u00e9/\u00e9"," / ","a/b/sub"]}}
+{"args":[["//./"]],"outcome":{"ok":true,"value":["//"]}}
+{"args":[["a//sub.a///a","//\uff5a//\u00e9","/..///\ud83d\ude00////sub-/","","//.///\u00e9///sub.a/./ /","","1.0"]],"outcome":{"ok":true,"value":["//\u00e9/sub.a/ ","//\uff5a/\u00e9","/../\ud83d\ude00/sub-",".",".","1.0","a/sub.a/a"]}}
+{"args":[[]],"outcome":{"ok":true,"value":[]}}
+{"args":[[]],"outcome":{"ok":true,"value":[]}}
+{"args":[["","/a///a.b/./","//sub/","//","/.//sub.a/sub.a/","/\u00e9///\uff5a//sub.a/ /","/b//sub-/sub-//\uff5a"]],"outcome":{"ok":true,"value":["//","//sub","/a/a.b","/b/sub-/sub-/\uff5a","/sub.a/sub.a","/\u00e9/\uff5a/sub.a/ ","."]}}
+{"args":[[".//\uff5a","//","/sub//sub-/\ud83d\ude00/\uff5a","/","\ud83d\ude00/b///b"]],"outcome":{"ok":true,"value":["/","//","/sub/sub-/\ud83d\ude00/\uff5a","\uff5a","\ud83d\ude00/b/b"]}}
+{"args":[[null,"../","/b"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[["//\uff5a/sub-// /a/","\u007f","\uff5a/// /","/","sub-//../","//\u00e9","///\uff5a/b///.///./"]],"outcome":{"ok":true,"value":["/","//\u00e9","//\uff5a/sub-/ /a","/\uff5a/b","sub-/..","\u007f","\uff5a/ "]}}
+{"args":[["/a//\u00e9//sub"]],"outcome":{"ok":true,"value":["/a/\u00e9/sub"]}}
+{"args":[["///sub-/// /","/.//","////","\ud83d\ude00"]],"outcome":{"ok":true,"value":["/","/","/sub-/ ","\ud83d\ude00"]}}
+{"args":[[]],"outcome":{"ok":true,"value":[]}}
+{"args":[["//","\uda50\udc80\udb79\udc0b\udb61\udce7","/\ud83d\ude00/sub","/a.b///sub/sub","sub-//sub-/\ud83d\ude00"]],"outcome":{"ok":true,"value":["//","/a.b/sub/sub","/\ud83d\ude00/sub","sub-/sub-/\ud83d\ude00","\uda50\udc80\udb79\udc0b\udb61\udce7"]}}
+{"args":[["\uff5a/sub-"]],"outcome":{"ok":true,"value":["\uff5a/sub-"]}}
+{"args":[[]],"outcome":{"ok":true,"value":[]}}
+{"args":[["","b/","a///sub-//\uff5a//a.b","//\u00e9//a/"]],"outcome":{"ok":true,"value":["//\u00e9/a",".","a/sub-/\uff5a/a.b","b"]}}
+{"args":[["/sub-////\ud83d\ude00/a///b/","sub.a/\u00e9","N","/// // /\ud83d\ude00///sub.a","/a.b/sub///\uff5a/sub-/.."]],"outcome":{"ok":true,"value":["/ / /\ud83d\ude00/sub.a","/a.b/sub/\uff5a/sub-/..","/sub-/\ud83d\ude00/a/b","N","sub.a/\u00e9"]}}
+{"args":[[" ///\u00e9/sub",".//sub.a/sub.a","///.","..","///./a.b","///\u00e9/sub.a/","///..//a//a/ ","sub-/sub//sub//a"]],"outcome":{"ok":true,"value":["/","/../a/a/ ","/a.b","/\u00e9/sub.a"," /\u00e9/sub","..","sub-/sub/sub/a","sub.a/sub.a"]}}
+{"args":[{"d":[[{"f":"0.5"},{"d":[[false,{"t":[{"b":"eaa1ce719a"},false,{"i":"612"},{"s":[null]}]}],[{"t":[]},null]]}],["\ud8dd\udcd7\ud943\udc96\u55ed\ud838\ude5a",{"z":[]}]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'float'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[["//a/a","///\ud83d\ude00//a///sub"]],"outcome":{"ok":true,"value":["//a/a","/\ud83d\ude00/a/sub"]}}

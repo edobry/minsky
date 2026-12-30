@@ -1,0 +1,115 @@
+{"schema":2,"target":{"module":"parity.expressions","fn":"read_text"},"source":{"path":"parity/expressions.py","sha256":"adec4f77dca118d5d0cc0b1cc64fe14042de61fa1d14282ab0efb6999d5c4082"},"python":"3.13.18","inputs":"14 hand-picked, then 100 generated (fast-check, seed 27751029)","coverage":{"coveredFunctions":["read_text"],"uncoveredLines":[],"unenteredFunctions":{"joined_path":[19,21],"relative_path":[24,26],"reversed_list":[14,16],"sorted_paths":[29,31],"text_of":[34,37]}}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":"610d0a620d630a"}],"outcome":{"ok":true,"value":"a\nb\nc\n"}}
+{"args":[{"b":"0d0d0a0a0d"}],"outcome":{"ok":true,"value":"\n\n\n\n"}}
+{"args":[{"b":"610d"}],"outcome":{"ok":true,"value":"a\n"}}
+{"args":[{"b":"efbbbf61"}],"outcome":{"ok":true,"value":"\ufeffa"}}
+{"args":[{"b":"61c28562e280a863e280a9640b65"}],"outcome":{"ok":true,"value":"a\u0085b\u2028c\u2029d\u000be"}}
+{"args":[{"b":"610062"}],"outcome":{"ok":true,"value":"a\u0000b"}}
+{"args":[{"b":"c3a9e697a5e69cacf09f9880"}],"outcome":{"ok":true,"value":"\u00e9\u65e5\u672c\ud83d\ude00"}}
+{"args":[{"b":"ff"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xff in position 0: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"61c3"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xc3 in position 1: unexpected end of data","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"c080"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xc0 in position 0: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"eda080"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xed in position 0: invalid continuation byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"f4908080"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xf4 in position 0: invalid continuation byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"800d0a"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0x80 in position 0: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"079d0207fb9c008cd1fc"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0x9d in position 1: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":"46"}],"outcome":{"ok":true,"value":"F"}}
+{"args":[{"b":"2b433056731d1e780a7b2261223a20317d"}],"outcome":{"ok":true,"value":"+C0Vs\u001d\u001ex\n{\"a\": 1}"}}
+{"args":[{"b":"0b78"}],"outcome":{"ok":true,"value":"\u000bx"}}
+{"args":[{"b":"5c6b207a7a1c2a1e"}],"outcome":{"ok":true,"value":"\\k zz\u001c*\u001e"}}
+{"args":[{"b":"780d"}],"outcome":{"ok":true,"value":"x\n"}}
+{"args":[{"b":"0ce280aa0d"}],"outcome":{"ok":true,"value":"\f\u202a\n"}}
+{"args":[{"b":"efbbbf"}],"outcome":{"ok":true,"value":"\ufeff"}}
+{"args":[{"b":"39781eea81aef091b1abf0bc84b9f0a8b8ac0b5c6e"}],"outcome":{"ok":true,"value":"9x\u001e\ua06e\ud807\udc6b\ud8b0\udd39\ud863\ude2c\u000b\\n"}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":"e280aa1c576a4b7e40212461777071787b2261223a20317d"}],"outcome":{"ok":true,"value":"\u202a\u001cWjK~@!$awpqx{\"a\": 1}"}}
+{"args":[{"b":"3e5659722247465c1c"}],"outcome":{"ok":true,"value":">VYr\"GF\\\u001c"}}
+{"args":[{"b":"e280a80dc4b0e2ba97f09f90b95c6e"}],"outcome":{"ok":true,"value":"\u2028\n\u0130\u2e97\ud83d\udc39\\n"}}
+{"args":[{"b":"1e39e280a972e2a9a0f0908aa5e38d910d0d"}],"outcome":{"ok":true,"value":"\u001e9\u2029r\u2a60\ud800\udea5\u3351\n\n"}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":"78efbfbf27220d0aefbfbd"}],"outcome":{"ok":true,"value":"x\uffff'\"\n\ufffd"}}
+{"args":[{"b":"0c080d0c0dc2a07265666269"}],"outcome":{"ok":true,"value":"\f\b\n\f\n\u00a0refbi"}}
+{"args":[{"b":"efbbbf0ce280a9c2a0c284e280a81e"}],"outcome":{"ok":true,"value":"\ufeff\f\u2029\u00a0\u0084\u2028\u001e"}}
+{"args":[{"b":"0c1ce280a85c6e7b2261223a20317defbfbd0d"}],"outcome":{"ok":true,"value":"\f\u001c\u2028\\n{\"a\": 1}\ufffd\n"}}
+{"args":[{"b":"efbbbf7b2261223a20317d7b2261223a20317d78201c2009"}],"outcome":{"ok":true,"value":"\ufeff{\"a\": 1}{\"a\": 1}x \u001c \t"}}
+{"args":[{"b":"f1938589f48a8298"}],"outcome":{"ok":true,"value":"\ud90c\udd49\udbe8\udc98"}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":"1de280a94c497637597659f187b8b9f18c94baf3be86baf3889eb80be697a5e69cace8aa9e4a4e6f6e65"}],"outcome":{"ok":true,"value":"\u001d\u2029LIv7YvY\ud8df\ude39\ud8f1\udd3a\udbb8\uddba\udae1\udfb8\u000b\u65e5\u672c\u8a9eJNone"}}
+{"args":[{"b":"01f0b706b2ff0203949d"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode bytes in position 1-2: invalid continuation byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"0ac285"}],"outcome":{"ok":true,"value":"\n\u0085"}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":"0a7b2261223a20317d"}],"outcome":{"ok":true,"value":"\n{\"a\": 1}"}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":"8e1975743bee11b9e93d"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0x8e in position 0: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"1dc285e280a91e"}],"outcome":{"ok":true,"value":"\u001d\u0085\u2029\u001e"}}
+{"args":[{"b":"f0afa78f2e1ee2be80e0a4b9e181bde280a92765cc81"}],"outcome":{"ok":true,"value":"\ud87e\uddcf.\u001e\u2f80\u0939\u107d\u2029'e\u0301"}}
+{"args":[{"b":"49e280a97b2261223a20317dc284642c4c3136780a"}],"outcome":{"ok":true,"value":"I\u2029{\"a\": 1}\u0084d,L16x\n"}}
+{"args":[{"b":"094814b99c7fa9d26f"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xb9 in position 3: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"7d20e280a7"}],"outcome":{"ok":true,"value":"} \u2027"}}
+{"args":[{"b":"0a"}],"outcome":{"ok":true,"value":"\n"}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":"8220ca"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0x82 in position 0: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"f1b2be8b30e280a8312e30"}],"outcome":{"ok":true,"value":"\ud98b\udf8b0\u20281.0"}}
+{"args":[{"b":"e280a8"}],"outcome":{"ok":true,"value":"\u2028"}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":"493e2625e280a8e280a993af218bf1"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0x93 in position 10: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"f196a299f386a7a6f3afa481f0bd929e1d"}],"outcome":{"ok":true,"value":"\ud91a\udc99\udada\udde6\udb7e\udd01\ud8b5\udc9e\u001d"}}
+{"args":[{"b":"efbbbfc2a00dc2850c09"}],"outcome":{"ok":true,"value":"\ufeff\u00a0\n\u0085\f\t"}}
+{"args":[{"b":"c2856a4a5b64"}],"outcome":{"ok":true,"value":"\u0085jJ[d"}}
+{"args":[{"b":"f2a380b7f28f88a1f199a887"}],"outcome":{"ok":true,"value":"\uda4c\udc37\ud9fc\ude21\ud926\ude07"}}
+{"args":[{"b":"735a75b8ef0743"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xb8 in position 3: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"06"}],"outcome":{"ok":true,"value":"\u0006"}}
+{"args":[{"b":"4c4f0a"}],"outcome":{"ok":true,"value":"LO\n"}}
+{"args":[{"b":"0cf290b49ff29888acf18cafb6f0a582b3f3b6a08ce19982c2a00df098a7a2e38e81e280a9fcee97"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xfc in position 37: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"efbbbfe280a97b2261223a20317d0d0a2b50484f482f616642762f38f284b98df1a1ad87f2a3a4bf"}],"outcome":{"ok":true,"value":"\ufeff\u2029{\"a\": 1}\n+PHOH/afBv/8\ud9d3\ude4d\ud946\udf47\uda4e\udd3f"}}
+{"args":[{"b":"efbbbff38e9391e280a8"}],"outcome":{"ok":true,"value":"\ufeff\udaf9\udcd1\u2028"}}
+{"args":[{"b":"c2855c6ef48ea4bdf3b386b8f29780a3f19cbbbb0d0a"}],"outcome":{"ok":true,"value":"\u0085\\n\udbfa\udd3d\udb8c\uddb8\uda1c\udc23\ud933\udefb\n"}}
+{"args":[{"b":"0c7f"}],"outcome":{"ok":true,"value":"\f\u007f"}}
+{"args":[{"b":"68312a2778e280a878e280a8f1bb8cbdf0a3bbb5f3959680"}],"outcome":{"ok":true,"value":"h1*'x\u2028x\u2028\ud9ac\udf3d\ud84f\udef5\udb15\udd80"}}
+{"args":[{"b":"f39796bef18ea08dd08f0d0a5fd82f0bbdf7eb"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xd8 in position 13: invalid continuation byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"1e7b2261223a20317d780d"}],"outcome":{"ok":true,"value":"\u001e{\"a\": 1}x\n"}}
+{"args":[{"b":"0c"}],"outcome":{"ok":true,"value":"\f"}}
+{"args":[{"b":"7b2261223a20317dfce7e45fa0b16692"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xfc in position 8: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"59"}],"outcome":{"ok":true,"value":"Y"}}
+{"args":[{"b":"1d0ae286abf096a0bef09da0810be280a90d1d1e"}],"outcome":{"ok":true,"value":"\u001d\n\u21ab\ud81a\udc3e\ud836\udc01\u000b\u2029\n\u001d\u001e"}}
+{"args":[{"b":"e2a183e18cb6c285"}],"outcome":{"ok":true,"value":"\u2843\u1336\u0085"}}
+{"args":[{"b":"78c285"}],"outcome":{"ok":true,"value":"x\u0085"}}
+{"args":[{"b":"c2a00ac285fb0700"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xfb in position 5: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"778745c4096080dad3"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0x87 in position 1: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"7658831496d5db"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0x83 in position 2: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"0cd1aece93f09d8493c4b00af39580870b0d0a"}],"outcome":{"ok":true,"value":"\f\u046e\u0393\ud834\udd13\u0130\n\udb14\udc07\u000b\n"}}
+{"args":[{"b":"f3bea4b11c0a"}],"outcome":{"ok":true,"value":"\udbba\udd31\u001c\n"}}
+{"args":[{"b":"4375d1028ce4f478"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xd1 in position 2: invalid continuation byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"efbbbf0af0909297f090b4b0e18eb7e190935c6ef48d86a1ed869c0d0af28dad98f0aa9bbff3a09c910a"}],"outcome":{"ok":true,"value":"\ufeff\n\ud801\udc97\ud803\udd30\u13b7\u1413\\n\udbf4\udda1\ud19c\n\ud9f6\udf58\ud869\udeff\udb41\udf11\n"}}
+{"args":[{"b":"fbe5"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xfb in position 0: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"42254e575c5146e280aa1cf29b9093f095ba99f1bf8ea8f287ba9978f0b49882f09e878af38fa09cf3b499bbf1beb993f0b69b9dc2a01f"}],"outcome":{"ok":true,"value":"B%NW\\QF\u202a\u001c\uda2d\udc13\ud817\ude99\ud9bc\udfa8\ud9df\ude99x\ud891\ude02\ud838\uddca\udafe\udc1c\udb91\ude7b\ud9bb\ude53\ud899\udedd\u00a0\u001f"}}
+{"args":[{"b":"bb2b"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xbb in position 0: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":"74482e675139370d0bf098a8b2c9a1e1bca1f09d889f"}],"outcome":{"ok":true,"value":"tH.gQ97\n\u000b\ud822\ude32\u0261\u1f21\ud834\ude1f"}}
+{"args":[{"b":"2169a30869fdef"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xa3 in position 2: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"c2a07b2261223a20317d"}],"outcome":{"ok":true,"value":"\u00a0{\"a\": 1}"}}
+{"args":[{"b":"7b2261223a20317d97181f5ec6"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0x97 in position 8: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":"efbbbf2c53767e57545060"}],"outcome":{"ok":true,"value":"\ufeff,Sv~WTP`"}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":"fd06"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xfd in position 0: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"efbbbf"}],"outcome":{"ok":true,"value":"\ufeff"}}
+{"args":[{"b":"1c"}],"outcome":{"ok":true,"value":"\u001c"}}
+{"args":[{"b":"6f67585c4e"}],"outcome":{"ok":true,"value":"ogX\\N"}}
+{"args":[{"b":"efbbbf"}],"outcome":{"ok":true,"value":"\ufeff"}}
+{"args":[{"b":"43"}],"outcome":{"ok":true,"value":"C"}}
+{"args":[{"b":"2078417b2261223a20317d312e30"}],"outcome":{"ok":true,"value":" xA{\"a\": 1}1.0"}}
+{"args":[{"b":"0d1d5ee280a90a"}],"outcome":{"ok":true,"value":"\n\u001d^\u2029\n"}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":"7b8e6ffb0100651dfc94"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0x8e in position 1: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"0d0ac28500e280a8"}],"outcome":{"ok":true,"value":"\n\u0085\u0000\u2028"}}
+{"args":[{"b":"0d"}],"outcome":{"ok":true,"value":"\n"}}
+{"args":[{"b":"3654503d0a1e"}],"outcome":{"ok":true,"value":"6TP=\n\u001e"}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":""}}
+{"args":[{"b":"312e30efbfbd302d316e5e4f535a"}],"outcome":{"ok":true,"value":"1.0\ufffd0-1n^OSZ"}}
+{"args":[{"b":"a8"}],"outcome":{"ok":false,"error":{"type":"UnicodeDecodeError","message":"'utf-8' codec can't decode byte 0xa8 in position 0: invalid start byte","mro":["UnicodeDecodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":"095c63626c374e223e47f39ab799f39ba2831eefbc8bea95b4f098a589e280a81c"}],"outcome":{"ok":true,"value":"\t\\cbl7N\">G\udb2b\uddd9\udb2e\udc83\u001e\uff0b\ua574\ud822\udd49\u2028\u001c"}}
+{"args":[{"b":"787b2261223a20317d7b2261223a20317d"}],"outcome":{"ok":true,"value":"x{\"a\": 1}{\"a\": 1}"}}

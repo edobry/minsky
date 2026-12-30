@@ -444,7 +444,10 @@ async function main(argv: string[]): Promise<number> {
   if (argv.includes("--check")) return check();
 
   const only = valueOf(argv, "--only");
-  const root = realpathSync(resolve(valueOf(argv, "--root")[0] ?? HERE));
+  // As it is spelled, by the operating system: `resolve` and plain `realpathSync` take `..`
+  // out of the spelling as text, and `missing/../checkout` would then name a folder the
+  // spelling does not lead to.
+  const root = realpathSync.native(valueOf(argv, "--root")[0] ?? HERE);
   const underMinskyState = `${root}${sep}`.startsWith(
     `${join(homedir(), ".local", "state", "minsky")}${sep}`
   );

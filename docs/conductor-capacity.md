@@ -569,6 +569,12 @@ select it again to cycle through them, or open **All changes** for the list.
 The first observation, confirmation and announced deadline can all differ.
 An instruction alone cannot establish the actual pace.
 
+If Codex refills early, the chart can show both weeks when the service
+confirms which week replaced the previous one. The line stops at the last
+reading of the old week and starts again at the first reading of the new
+week. The gap marks time without observations. Only measurements within
+the new week can describe the current weekly pace.
+
 Claude and Codex can supply an optional `outlook` beside the existing
 reading. The page matches the provider, observations and renewals to the
 reported limits. Antigravity can supply a separate rate for each window

@@ -7,7 +7,8 @@
   // checks it against the Python it replaces. Only the folders listed here are checked: the rest
   // of evals/ is Python, or older Bun scripts in the folders scripts/typecheck-coverage.ts names
   // one by one. Add a folder here when its port lands: that check fails for a TypeScript file
-  // under evals/ that neither list covers.
-  "include": ["evals/parity"],
+  // under evals/ that neither list covers. A ported module lies beside its Python, so of
+  // evals/agent only the files directly in it are listed: its subfolders are not ported yet.
+  "include": ["evals/parity", "evals/agent/*.ts"],
   "exclude": []
 }
