@@ -103,6 +103,7 @@ import type { ToolHookInput, HookOutput } from "./types";
 import { BIND_ADVANCE_SEAM_STATUS } from "../../packages/domain/src/tasks/workflows";
 import {
   parseTranscript,
+  readTranscriptSnapshot,
   findToolUseInputs,
   findCreatedResourceIds,
   findToolCallsWithResults,
@@ -643,13 +644,13 @@ export function specReadStatus(
   transcriptPath: string,
   agentId: string | undefined,
   targetId: string,
-  read = parseTranscript
+  read = readTranscriptSnapshot
 ): "verified" | "missing" | "unknown" {
   let readable = true;
   for (const candidate of resolveTranscriptCandidates(transcriptPath, agentId)) {
-    const lines = read(candidate);
+    const { lines, complete } = read(candidate);
     if (specWasSurfaced(lines, targetId) || specWasAuthored(lines, targetId)) return "verified";
-    if (!lines.length) readable = false;
+    if (!complete || !lines.length) readable = false;
   }
   return readable ? "missing" : "unknown";
 }

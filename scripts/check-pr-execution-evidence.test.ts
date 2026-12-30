@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { publishChecked } from "../packages/domain/src/repository/pr-publication-check";
 import type { ExecFn } from "../.minsky/hooks/pr-context";
 import { checkProposal, parseChanges } from "./check-pr-execution-evidence";
 
@@ -41,8 +42,9 @@ function fixture(
     if (cmd[1] === "ls-remote") {
       return ok(`${base}\trefs/heads/main\n${options.remoteHead ?? head}\trefs/heads/topic`);
     }
+    if (cmd[1] === "merge-base") return ok("");
     if (cmd[1] === "diff") {
-      expect(cmd).toContain(`${base}...${head}`);
+      expect(cmd).toContain(`${base}...${options.remoteHead ?? head}`);
       expect(cmd).toContain("-z");
       return ok(options.diff ?? diff);
     }
@@ -63,6 +65,42 @@ function fixture(
 
 describe("before submitting the complete PR description", () => {
   const check = (proposal: unknown, exec = fixture()) => checkProposal(proposal, "/example", exec);
+  test("main integration makes a modified test an addition before the PR is sent", async () => {
+    const old = check(proposed, fixture({ diff: "M\0a.test.ts\0" }));
+    expect(old.status).toBe("not-required");
+    expect(old.preflightLine).toBeString();
+    const moved = "d".repeat(40);
+    const after = check(
+      { ...proposed, head: moved },
+      fixture({ localHead: moved, remoteHead: moved, diff: "A\0a.test.ts\0" })
+    );
+    expect(after.status).toBe("missing");
+    expect(after.preflightLine).toBeUndefined();
+    const request = {
+      owner: "example",
+      repo: "project",
+      head: "topic",
+      base: "main",
+      title,
+      body: `${old.preflightLine}\n${plain}`,
+      draft: false,
+    };
+    let calls = 0;
+    const submit = async (branch: string) =>
+      publishChecked(
+        request,
+        async (ref) => (ref === "topic" ? branch : base),
+        async (value) => {
+          calls++;
+          return value.body;
+        }
+      );
+    await expect(submit(moved)).rejects.toThrow();
+    expect(calls).toBe(0);
+    expect(await submit(head)).toBe(plain);
+    expect(calls).toBe(1);
+  });
+
   test("a new PR uses the pushed branch, including both tests", () => {
     expect(check(proposed)).toMatchObject({ status: "missing", required: tests });
     expect(check({ ...proposed, body: evidence })).toMatchObject({

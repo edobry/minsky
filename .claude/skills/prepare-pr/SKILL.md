@@ -179,7 +179,7 @@ Use the confirmed full commit SHA as `head`. Supply the following fields.
 
 | mode | Other fields |
 | --- | --- |
-| `create` | `head`, final `title` and `body`, plus `base` if different from main |
+| `create` | `head`, final `title` and `body`, plus `base` if different from main and `draft: true` only for a requested draft |
 | `edit` | `head`, PR `number`, complete replacement `body`, new `title` if changing it |
 | `merge` | `head` and PR `number` only. This reads the stored body. |
 
@@ -189,6 +189,15 @@ text. Stop on changed inputs or unavailable data. `missing` needs §1b evidence,
 `bypass` needs its own approval, and `review` means check the actual passing runs
 against every named file and branch. `not-required` applies only to this marker.
 None of these results authorizes publication.
+
+For creation, integrate current main and confirm the push before the check. The
+published branch must contain the base. Prepend the returned `preflightLine` and
+one newline to the checked body in the create request only. Keep all other bytes.
+The GitHub adapter checks the branch tips and exact proposal after the final push,
+before publication. It removes that first line before sending the body to GitHub.
+Missing line, unsupported adapter or mismatch means stop and reconcile the inputs.
+Never drop a failed check to publish. The line binds the inputs, grants no authority
+and belongs neither in an edit nor in the published description.
 
 Read back the stored body and full diff after create or edit and again before
 merge. Run the `merge` check on the current head, including after an update of

@@ -6,6 +6,7 @@
  * A recognized heading still needs human or agent review of the run and its scope.
  */
 import { z } from "zod";
+import { preflightLine } from "../packages/domain/src/repository/pr-publication-check";
 import { execWithPath } from "../.minsky/hooks/types";
 import {
   deriveRepoFromGit,
@@ -26,6 +27,7 @@ const proposal = z.discriminatedUnion("mode", [
       title: text,
       body: text,
       base: text.optional(),
+      draft: z.boolean().optional(),
     })
     .strict(),
   z
@@ -98,7 +100,7 @@ export function parseChanges(raw: string): PrFile[] {
 }
 
 type Read = (...cmd: string[]) => string;
-function publishedDiff(read: Read, expectedHead: string, base: string): PrFile[] {
+function publishedDiff(read: Read, expectedHead: string, base: string) {
   const current = read("git", "symbolic-ref", "HEAD").trim();
   const target = `refs/heads/${base}`;
   if (!current.startsWith("refs/heads/") || current === target || /[\s:*?[]/.test(base)) {
@@ -116,17 +118,20 @@ function publishedDiff(read: Read, expectedHead: string, base: string): PrFile[]
   }
   if (resolve(current) !== expectedHead)
     throw new Error("Remote head differs from the proposed head.");
-  return parseChanges(
+  const baseSha = resolve(target);
+  read("git", "merge-base", "--is-ancestor", baseSha, expectedHead);
+  const changes = parseChanges(
     read(
       "git",
       "diff",
       "--name-status",
       "-z",
       "--find-renames",
-      `${resolve(target)}...${expectedHead}`,
+      `${baseSha}...${expectedHead}`,
       "--"
     )
   );
+  return { changes, baseSha, head: current.slice("refs/heads/".length) };
 }
 
 function review(files: PrFile[], title: string, body: string) {
@@ -147,7 +152,11 @@ function review(files: PrFile[], title: string, body: string) {
   };
 }
 
-export function checkProposal(input: unknown, cwd: string, exec: ExecFn = execWithPath) {
+export function checkProposal(
+  input: unknown,
+  cwd: string,
+  exec: ExecFn = execWithPath
+): ReturnType<typeof review> & { preflightLine?: string } {
   const parsed = proposal.safeParse(input);
   if (!parsed.success)
     throw new Error("Expected create, edit or merge with a full head and the applicable fields.");
@@ -159,16 +168,21 @@ export function checkProposal(input: unknown, cwd: string, exec: ExecFn = execWi
       throw new Error("Cannot verify current PR inputs.");
     return result.stdout;
   };
-  if (request.mode === "create") {
-    return review(
-      publishedDiff(read, request.head, request.base ?? "main"),
-      request.title,
-      request.body
-    );
-  }
-
   const repo = deriveRepoFromGit(cwd, exec);
   if (!repo) throw new Error("Cannot resolve origin.");
+  if (request.mode === "create") {
+    const [owner, project] = repo.split("/");
+    if (!owner || !project) throw new Error("Cannot determine repository.");
+    const { head: headSha, title, body, base = "main", draft = false } = request;
+    const { changes, baseSha, head } = publishedDiff(read, headSha, base);
+    const result = review(changes, title, body);
+    const input = { owner, repo: project, head, base, title, body, draft };
+    const line =
+      result.status === "review" || result.status === "not-required"
+        ? preflightLine(input, headSha, baseSha)
+        : undefined;
+    return { ...result, preflightLine: line };
+  }
   const route = `repos/${repo}/pulls/${request.number}`;
   const get = () =>
     snapshot.parse(

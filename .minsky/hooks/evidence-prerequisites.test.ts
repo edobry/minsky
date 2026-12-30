@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { parseTranscriptRecords } from "./transcript";
 import {
   buildDenialReason,
   codexSpecReads,
@@ -10,6 +11,7 @@ import {
 } from "./check-task-spec-read";
 import { checkExecutionEvidence, type PrFile } from "./require-execution-evidence-before-merge";
 
+const readCode = "[READY_SPEC_READ]";
 const taskId = "mt#142";
 const parts = ["## Summary\n", "Read ", "every ", "page ", "in ", "order."];
 const spec = parts.join("");
@@ -53,15 +55,30 @@ describe("evidence prerequisites stay separate from permission", () => {
 
   test("a missing transcript cannot be classified as a missing prerequisite", () => {
     const check = (lines: Parameters<typeof codexSpecReads>[0]) =>
-      specReadStatus("fictional", undefined, "mt142", () => lines);
+      specReadStatus("fictional", undefined, "mt142", () => ({ lines, complete: true }));
     expect(check([])).toBe("unknown");
     expect(check(record(1))).toBe("missing");
     expect(check(parts.flatMap((_, index) => record(index + 1)))).toBe("verified");
   });
 
+  test("a partial JSONL record cannot certify absence or erase a positive read", () => {
+    const lines = parts.flatMap((_, index) => record(index + 1)).map((r) => JSON.stringify(r));
+    const partial = lines.slice(0, -1).join("\n");
+    const status = (raw: string) =>
+      specReadStatus("fictional", undefined, "mt142", () => parseTranscriptRecords(raw));
+    expect(status(partial)).toBe("missing");
+    for (const bad of ['{"truncated":', "null", "[1]", '"bad"']) {
+      const result = status(`${partial}\n${bad}`);
+      expect(result).toBe("unknown");
+      if (result === "verified") throw new Error("Incomplete input unexpectedly verified");
+      expect(buildDenialReason(STATUS_SET_TOOL, taskId, result)).not.toContain(readCode);
+      expect(status(`${bad}\n${lines.join("\n")}`)).toBe("verified");
+    }
+  });
+
   test("only a known missing READY read has the corrective code", () => {
     const reason = buildDenialReason(STATUS_SET_TOOL, taskId, "missing");
-    expect(reason).toStartWith("[READY_SPEC_READ]");
+    expect(reason).toStartWith(readCode);
     expect(reason).toContain(read(1));
     expect(reason).toContain("current");
     expect(reason).not.toContain("Then re-attempt.");
@@ -72,7 +89,7 @@ describe("evidence prerequisites stay separate from permission", () => {
       buildDenialReason(STATUS_SET_TOOL, taskId, "unknown"),
       buildDenialReason("permission-denied", taskId, "missing"),
     ]) {
-      expect(other).not.toContain("[READY_SPEC_READ]");
+      expect(other).not.toContain(readCode);
       expect(other).not.toContain("Then re-attempt.");
     }
   });

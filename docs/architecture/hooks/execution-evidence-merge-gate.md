@@ -20,6 +20,15 @@ proposed title and full body with the actual files. Before merge, use its
 diff and passing results for every required file and branch. A marker is a
 format check. It cannot certify a run.
 
+On create, integrate the current base and check the published branch. Include
+the returned `preflightLine` as the first input line, followed by a newline and
+the exact checked body. After the last push the GitHub adapter compares both
+live refs, repository, branch names, final title, description and draft flag.
+It rejects drift before sending a creation request and strips the local line
+on a match. Legacy callers without the line retain their existing behavior.
+The check does not lock either remote branch. Reconcile the actual PR after
+creation. Changed inputs confer no exception and a failed lookup proves nothing.
+
 Only a known missing marker on the pre-tool merge denial carries
 `MERGE_EVIDENCE`. Verify the merge had no effect. Correct the evidence alone,
 then read it back on the same PR and head. For one ordinary recheck verify
