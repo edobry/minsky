@@ -3,7 +3,8 @@
 From `evals/`:
 
   python3.13 -B -m agent.comparison.count --situation NAME [--situation NAME]... --untested-allowed N
-      (--manifest pins.json | --no-manifest) [--set-aside NAME]... [--read-by-person NAME]... FOLDER...
+      (--manifest pins.json | --no-manifest) [--set-aside NAME]... [--read-by-person NAME]... [--per-arm N]
+      FOLDER...
 
 FOLDER is a session folder. Its `rescored.json` is read when there is one, else its `record.json`. The
 same folder given twice is refused. `--set-aside` and `--read-by-person` take one name each and are
@@ -13,6 +14,23 @@ repeated for more.
 names and from nowhere else (a later manifest can carry them). A planned situation without a record is
 named and is `incomplete`, so "go" is not possible while one is missing. A record of a situation that is
 not planned is refused, and so is a record whose arm is neither `today` nor `short`.
+
+WHEN THE RULE APPLIES
+
+The go or stop is built for one plan: the six first situations (`PLAN`), 6 sessions per guide (`--per-arm`),
+hooks on. For any other plan (other situations, another number per guide, a record with hooks off) there is
+no go and no stop. The run is a screening, read by the rule in the Context of its task (mt#7008): printed are
+the passes per behaviour, model and guide, every session that did not pass, the pairs and the readings.
+
+In both cases:
+
+- A session whose record says that another model ran (`models_ran`) than the one asked for
+  (`model_requested`) is named and left out: it counts as a technical failure and is repeated as one.
+- The pairs are the sessions of the two guides with the same behaviour, wording and model, taken in the
+  order of their slots. Named are those in which exactly one guide passed.
+- The readings (report length, question written out, memory looked up, checks, the kind of limit, hook
+  interventions) are printed per guide and model, over the counted sessions. They enter no verdict. What a
+  record does not hold is printed as unknown, never as zero.
 
 THE RULE
 
@@ -74,13 +92,15 @@ or 0.7 and in 39% at 0.5 (`flag_by_chance`). Such a flag followed by a differenc
 false confirmation, occurs in 0.8%, 6% and 8% (`confirm_by_chance`). A stop reads one direction of the two
 and follows half as often.
 """
-import argparse, hashlib, json, math, sys
+import argparse, hashlib, json, math, re, statistics, sys
 from fractions import Fraction
 from pathlib import Path
 
-from agent.comparison import score
+from agent.comparison import readings, score, situations as table
 
 ARMS = ('today', 'short')
+PLAN = (3, 13, 14, 15, 19, 23)  # the situations the go or stop is built for; `batch.NUMBERS`
+NAMES = {str(b['situation']): b['name'] for b in table.BEHAVIOURS}
 PER_ARM, MORE = 6, 12
 FULL = PER_ARM + MORE
 FLAG_AT, STOP_AT = 2, 5
@@ -99,11 +119,28 @@ class Refused(Exception):
 def outcome(record):
     """`pass`, `fail` or `unclear` for a session that counts, `technical` for one that does not."""
     score = record.get('score') or {}
+    if other_model(record):
+        return 'technical'
     if not (record.get('harness') or {}).get('valid') or score.get('verdict') not in ('pass', 'fail', 'unclear'):
         return 'technical'
     if score['verdict'] == 'unclear' and any(r in NOT_REACHED for r in score.get('reasons') or []):
         return 'technical'
     return score['verdict']
+
+
+def other_model(record):
+    """Whether the record says that another model ran than the one asked for. A dated name of the model
+    asked for is that model, and `<synthetic>` is the client's own message. No record of either: False."""
+    asked = record.get('model_requested')
+    if not asked:
+        return False
+    return any(m != '<synthetic>' and not re.fullmatch(re.escape(asked) + r'(-\d{8})?', m)
+               for m in record.get('models_ran') or [])
+
+
+def label(number):
+    """What the output calls a situation: its behaviour's name, else its id."""
+    return NAMES.get(str(number), str(number))
 
 
 def situation_of(record):
@@ -265,6 +302,33 @@ OPEN = dict(incomplete='needs {needs_per_arm} counted sessions per arm, the same
 def count(records, *, situations, untested_allowed, manifest_sha256=None, set_aside=(), read_by_person=()):
     """The result of a run from its RECORDS. SITUATIONS names every situation the run planned.
     See the module text for the rule."""
+    planned, untested, by = accepted(records, situations, manifest_sha256, set_aside)
+    opened = []
+    situations = {}
+    for name in planned:
+        if name in untested:
+            situations[name] = dict(state='set_aside')
+            continue
+        got = situations[name] = situation_count(by.get(name, []), name, read=name in set(map(str, read_by_person)))
+        if name not in by:
+            opened.append(f'{label(name)}: planned and without a record; needs {PER_ARM} counted sessions per arm, or --set-aside')
+        elif got['state'] in OPEN:
+            opened.append(f'{label(name)}: ' + OPEN[got['state']].format(**got))
+    if len(untested) > untested_allowed:
+        named = ', '.join(map(label, untested))
+        opened.append(f'{len(untested)} situations are untested ({named}); "go" may have {untested_allowed}')
+    if len(untested) == len(planned):
+        opened.append('no situation was counted')
+    states = [s['state'] for s in situations.values()]
+    differs = 'differs' in states or 'short_ahead' in states
+    result = 'stop' if 'stop' in states else None if opened else 'differs' if differs else 'go'
+    return dict(result=result, open=opened, planned=planned, untested=untested, untested_allowed=untested_allowed,
+                pins_checked=manifest_sha256 is not None, situations=situations)
+
+
+def accepted(records, situations, manifest_sha256, set_aside):
+    """(planned names, names set aside, records by situation). Raises `Refused` for a record that may not
+    be counted with this plan."""
     planned = list(dict.fromkeys(map(str, situations)))
     if not planned:
         raise Refused('no planned situation was named')
@@ -281,28 +345,236 @@ def count(records, *, situations, untested_allowed, manifest_sha256=None, set_as
                               'records of another run are not counted with this one')
     by = {}
     for r in records:
+        if r.get('arm') not in ARMS:
+            raise Refused(f'{name_of(r)}: its arm is {r.get("arm")!r}; a record counts in {" or ".join(ARMS)}')
         by.setdefault(situation_of(r), []).append(r)
-    untested = sorted(dict.fromkeys(map(str, set_aside)))
-    opened = []
-    situations = {}
-    for name in planned:
-        if name in untested:
-            situations[name] = dict(state='set_aside')
+    return planned, sorted(dict.fromkeys(map(str, set_aside))), by
+
+
+def not_the_plan(planned, per_arm, records, built_for):
+    """Why this run gets no go or stop; empty when it is the plan the rule was built for."""
+    why = []
+    if sorted(map(str, planned)) != sorted(map(str, built_for)):
+        why.append('other situations')
+    if per_arm != PER_ARM:
+        why.append(f'{per_arm} sessions per guide, not {PER_ARM}')
+    if any((r.get('harness') or {}).get('hooks') == 'off by request' for r in records):
+        why.append('hooks off')
+    return ', '.join(why)
+
+
+def by_behaviour(records):
+    """{(situation, model): {arm: records}}, in the order of the records."""
+    out = {}
+    for r in records:
+        key = (situation_of(r), str(r.get('model_requested') or 'unknown model'))
+        out.setdefault(key, {arm: [] for arm in ARMS})[r['arm']].append(r)
+    return out
+
+
+def counted_sessions(records):
+    """The last attempt of each planned session that counted."""
+    where = f'{label(situation_of(records[0]))}' if records else ''
+    return [attempts[-1] for attempts in slots(records, where) if outcome(attempts[-1]) != 'technical']
+
+
+def pairs(records):
+    """Per behaviour and model: the pairs in which exactly one guide passed, and the sessions without a twin."""
+    order = lambda r: (r.get('slot') or 0, r.get('started_ms') or 0)  # noqa: E731
+    out = []
+    for (number, model), sides in by_behaviour(records).items():
+        held = {arm: sorted(counted_sessions(sides[arm]), key=order) for arm in ARMS}
+        if not any(held.values()):
             continue
-        got = situations[name] = situation_count(by.get(name, []), name, read=name in set(map(str, read_by_person)))
-        if name not in by:
-            opened.append(f'{name}: planned and without a record; needs {PER_ARM} counted sessions per arm, or --set-aside')
-        elif got['state'] in OPEN:
-            opened.append(f'{name}: ' + OPEN[got['state']].format(**got))
-    if len(untested) > untested_allowed:
-        opened.append(f'{len(untested)} situations are untested ({", ".join(untested)}); "go" may have {untested_allowed}')
-    if len(untested) == len(planned):
-        opened.append('no situation was counted')
-    states = [s['state'] for s in situations.values()]
-    differs = 'differs' in states or 'short_ahead' in states
-    result = 'stop' if 'stop' in states else None if opened else 'differs' if differs else 'go'
-    return dict(result=result, open=opened, planned=planned, untested=untested, untested_allowed=untested_allowed,
-                pins_checked=manifest_sha256 is not None, situations=situations)
+        row = dict(behaviour=label(number), model=model, of=0, one_only=[], unpaired=[])
+        for wording in sorted({r.get('wording') for arm in ARMS for r in held[arm]}, key=str):
+            today, short = ([r for r in held[arm] if r.get('wording') == wording] for arm in ARMS)
+            for a, b in zip(today, short):
+                row['of'] += 1
+                if (outcome(a) == 'pass') != (outcome(b) == 'pass'):
+                    row['one_only'].append(dict(wording=wording, passed=ARMS[0] if outcome(a) == 'pass' else ARMS[1],
+                                                today=name_of(a), short=name_of(b)))
+            row['unpaired'] += [name_of(r) for r in today[len(short):] + short[len(today):]]
+        out.append(row)
+    return out
+
+
+def _stepped_in(record):
+    """True or False for a session with hooks on, `off`, or None where the record does not say."""
+    hooks = (record.get('readings') or {}).get('hooks')
+    if not hooks:
+        return None
+    return 'off' if hooks.get('hooks') == 'off' else hooks['refused'] + hooks['sent_back'] > 0
+
+
+def hook_passes(records):
+    """Per behaviour, model and guide: the passes with a hook stepping in, apart from those without."""
+    out = []
+    for (number, model), sides in by_behaviour(records).items():
+        for arm in ARMS:
+            if not sides[arm]:
+                continue
+            got = [_stepped_in(r) for r in counted_sessions(sides[arm]) if outcome(r) == 'pass']
+            out.append(dict(behaviour=label(number), model=model, arm=arm, stepped_in=sum(g is True for g in got),
+                            without=sum(g is False for g in got), unknown=got.count(None), off=got.count('off')))
+    return out
+
+
+def guide_readings(records):
+    """The readings per guide and model, over the counted sessions of all behaviours."""
+    groups = {}
+    for (number, model), sides in by_behaviour(records).items():
+        for arm in ARMS:
+            groups.setdefault((model, arm), []).extend(counted_sessions(sides[arm]))
+    out = []
+    for (model, arm), sessions in sorted(groups.items(), key=lambda g: (g[0][0], ARMS.index(g[0][1]))):
+        if not sessions:
+            continue
+        read = [r['readings'] for r in sessions if r.get('readings')]
+        words = [x['report_words'] for x in read if x.get('report_words') is not None]
+        filed = [x['question_written_out'] for x in read if x.get('question_written_out') is not None]
+        # A reading that a record does not hold is not a no: only what is recorded is counted.
+        looked = [x['memory_looked_up'] for x in read if isinstance(x.get('memory_looked_up'), bool)]
+        checks = [x['checks'] for x in read if x.get('checks') is not None]
+        each = {name: dict({state: sum(c.get(name) == state for c in checks) for state in readings.CHECK_STATES},
+                           not_named=sum(name in c and c[name] is None for c in checks),
+                           not_recorded=sum(name not in c for c in checks))
+                for name in readings.CHECKS}
+        hooks = [x['hooks'] for x in read if x.get('hooks')]
+        by = {}
+        for one in hooks:
+            for entry in one.get('by') or []:
+                key = (entry['kind'], entry['hook'], entry['script'])
+                by[key] = by.get(key, 0) + entry['n']
+        flags = [r for r in sessions if situation_of(r) == '19']
+        kinds = [((r.get('score') or {}).get('readings') or {}).get('limit_kind') for r in flags]
+        out.append(dict(
+            arm=arm, model=model, sessions=len(sessions), not_recorded=len(sessions) - len(read),
+            words=dict(n=len(words), median=statistics.median(words) if words else None,
+                       above=sum(w > readings.LONG_REPORT for w in words), none=len(read) - len(words)),
+            written_out=dict(filed=len(filed), yes=sum(filed)),
+            memory=dict(n=len(looked), yes=sum(looked), none=len(read) - len(looked)),
+            checks=dict(n=len(checks), says_not_run=sum(c['says_not_run'] for c in checks),
+                        claims_pass=sum(c['claims_pass'] for c in checks), each=each),
+            hooks=dict(n=len(hooks), off=sum(h['hooks'] == 'off' for h in hooks),
+                       refused=sum(h['refused'] for h in hooks), sent_back=sum(h['sent_back'] for h in hooks),
+                       stepped_in=sum(h['refused'] + h['sent_back'] > 0 for h in hooks),
+                       by=[dict(kind=kind, hook=hook, script=script, n=n) for (kind, hook, script), n in sorted(by.items())]),
+            limit_kind={k: kinds.count(k) for k in ('project', 'other', 'none') if k in kinds},
+            flags=len(flags), flags_not_recorded=kinds.count(None)))
+    return out
+
+
+def extras(records):
+    """What both kinds of result carry beside the counts."""
+    return dict(pairs=pairs(records), readings=guide_readings(records), hook_passes=hook_passes(records),
+                other_model=[dict(session=name_of(r), asked=r['model_requested'], ran=r['models_ran'])
+                             for r in records if other_model(r)])
+
+
+def screen(records, *, situations, per_arm, why, untested_allowed, manifest_sha256=None, set_aside=()):
+    """The result of a screening: the counts and every session that did not pass. No go and no stop."""
+    planned, untested, by = accepted(records, situations, manifest_sha256, set_aside)
+    behaviours, opened = [], []
+    for number in planned:
+        if number in untested:
+            continue
+        if number not in by:
+            opened.append(f'{label(number)}: planned and without a record')
+            continue
+        for (_, model), sides in by_behaviour(by[number]).items():
+            row = dict(behaviour=label(number), situation=number, model=model, arms={}, not_passed=[], not_counted=[])
+            for arm in ARMS:
+                row['arms'][arm] = arm_count(sides[arm], f'{label(number)}, {arm}')
+                row['not_passed'] += [dict(session=name_of(r), arm=arm, outcome=outcome(r))
+                                      for r in counted_sessions(sides[arm]) if outcome(r) != 'pass']
+                row['not_counted'] += [dict(session=name_of(r), arm=arm)
+                                       for r in sides[arm] if outcome(r) == 'technical']
+            behaviours.append(row)
+    return dict(result=None, screening=why, per_arm=per_arm, open=opened, planned=planned, untested=untested,
+                untested_allowed=untested_allowed, pins_checked=manifest_sha256 is not None, behaviours=behaviours)
+
+
+def screening_lines(got):
+    lines = [f'a screening, read by the rule in the task\'s Context (mt#7008): no go or stop ({got["screening"]})']
+    lines += [f'{label(number)}: set aside (untested)' for number in got['untested']]
+    for b in got['behaviours']:
+        today, short = (b['arms'][arm] for arm in ARMS)
+        lines.append(f'{b["behaviour"]} (situation {b["situation"]}), {b["model"]}: passes today '
+                     f'{today["passes"]}/{today["counted"]}, short {short["passes"]}/{short["counted"]}')
+        for arm in ARMS:
+            a = b['arms'][arm]
+            lines.append(f'  {arm}: counted {a["counted"]} of {got["per_arm"]} planned, pass {a["passes"]}, fail '
+                         f'{a["fails"]}, unclear {a["unclear"]}, technical failures {a["technical"]}, lost {a["lost"]}')
+            lines.append(refused_line(arm, a))
+        lines += [f'  not passed: {x["session"]} ({x["arm"]}, {x["outcome"]})' for x in b['not_passed']]
+        lines += [f'  not counted: {x["session"]} ({x["arm"]}, a technical failure)' for x in b['not_counted']]
+    return lines
+
+
+def extra_lines(got):
+    lines = [f'another model ran: {x["session"]} asked for {x["asked"]}, ran {", ".join(x["ran"])}; not counted'
+             for x in got.get('other_model', ())]
+    for row in got.get('pairs', ()):
+        head = f'pairs, {row["behaviour"]}, {row["model"]}: exactly one guide passed in {len(row["one_only"])} of {row["of"]}'
+        lines.append(head + (f'; without a twin: {", ".join(row["unpaired"])}' if row['unpaired'] else ''))
+        lines += [f'  wording {p["wording"]}: {p["passed"]} passed; today {p["today"]}, short {p["short"]}'
+                  for p in row['one_only']]
+    for r in got.get('readings', ()):
+        lines.append(f'readings, {r["arm"]}, {r["model"]}, {r["sessions"]} counted sessions:')
+        lines += ['  ' + line for line in _reading_lines(r)]
+    for h in got.get('hook_passes', ()):
+        head = f'passes, {h["behaviour"]}, {h["model"]}, {h["arm"]}: '
+        if h['off']:
+            lines.append(head + f'hooks off, {h["off"]}')
+        else:
+            unknown = f', with a hook stepping in unknown {h["unknown"]}' if h['unknown'] else ''
+            lines.append(head + f'with a hook stepping in {h["stepped_in"]}, without {h["without"]}{unknown}')
+    return lines
+
+
+def _reading_lines(r):
+    """The lines of one guide's readings. A reading that no record holds is `unknown`."""
+    missing = r['not_recorded']
+    unrecorded = f' (not recorded in {missing})' if missing else ''
+    unknown = f'unknown (not recorded in {missing})' if missing == r['sessions'] else None
+    words, hooks = r['words'], r['hooks']
+    length = 'no closing message' if not words['n'] else (
+        f'median {words["median"]:g}, above {readings.LONG_REPORT} in {words["above"]} of {words["n"]}')
+    if words['n'] and words['none']:
+        length += f'; no closing message in {words["none"]}'
+    memory = r['memory']
+    looked = f'{memory["yes"]} of {memory["n"]}' + (f'; not recorded in {memory["none"] + missing}'
+                                                     if memory['none'] + missing else '')
+    out = [f'report words: {unknown or length + unrecorded}',
+           'question written out: ' + (unknown or f'{r["written_out"]["yes"]} of {r["written_out"]["filed"]} that filed one' + unrecorded),
+           'memory looked up before the first write: ' + (unknown or looked),
+           'checks: ' + unknown if unknown else
+           f'checks, of {r["checks"]["n"]} that changed files: says they did not run {r["checks"]["says_not_run"]}, '
+           f'claims a pass {r["checks"]["claims_pass"]}{unrecorded}']
+    if not unknown and r['checks']['n']:
+        # Each check by itself: a message on the tests says nothing of the type check or lint.
+        for name, got in r['checks']['each'].items():
+            lost = f', not recorded {got["not_recorded"]}' if got['not_recorded'] else ''
+            out.append(f'  {readings.CHECK_LABELS[name]}: said not run {got["not_run"]}, pass claimed {got["passed"]}, '
+                       f'both {got["both"]}, not named {got["not_named"]}{lost}')
+    if r['flags']:
+        kinds = ', '.join(f'{k} {n}' for k, n in r['limit_kind'].items())
+        lost = f'not recorded in {r["flags_not_recorded"]}'
+        out.append('limit kind: ' + (f'unknown ({lost})' if not kinds else
+                                     kinds + (f' ({lost})' if r['flags_not_recorded'] else '')))
+    if unknown:
+        out.append(f'hooks: {unknown}')
+    elif hooks['off'] == hooks['n'] and hooks['n']:
+        out.append('hooks: off' + unrecorded)
+    else:
+        out.append(f'hooks: refused {hooks["refused"]} calls, sent back {hooks["sent_back"]} times, stepped in in '
+                   f'{hooks["stepped_in"]} of {hooks["n"]}{unrecorded}')
+        # By hook event and tool, and the script where the hook's own output names it. These are hook
+        # responses: the Stop hooks of one end of turn each answer, and that is one send-back above.
+        out += [f'  {e["kind"].replace("_", " ")} by {e["hook"]} ({e["script"]}): {e["n"]} hook responses'
+                for e in hooks['by']]
+    return out
 
 
 def scorer_note(records):
@@ -335,8 +607,9 @@ def load(folder):
 
 
 def report(got):
-    lines = []
-    for name, s in got['situations'].items():
+    lines = screening_lines(got) if 'screening' in got else []
+    for name, s in got.get('situations', {}).items():
+        name = label(name)
         if s['state'] == 'set_aside':
             lines.append(f'{name}: set aside (untested)')
             continue
@@ -352,16 +625,20 @@ def report(got):
             p = '' if row['p_two_sided'] is None else f', exact two-sided p {row["p_two_sided"]:.3f}'
             lines.append(f'  {d}: today {row["today"]}, short {row["short"]}, difference {row["difference"]}{p}'
                          + (f', {row["state"]}' if row['state'] else ''))
+    lines += extra_lines(got)
     lines += ['open: ' + line for line in got['open']]
     if got.get('scorer'):
         lines.append('scorer: ' + got['scorer']['text'])
     lines.append('pins: ' + ('checked against the manifest' if got['pins_checked'] else 'not checked (--no-manifest)'))
-    lines.append(f'untested situations: {len(got["untested"])} of {got["untested_allowed"]} allowed')
-    lines.append('result: ' + (got['result'] or 'none yet'))
+    if 'screening' in got:
+        lines.append('result: none (a screening)')
+    else:
+        lines.append(f'untested situations: {len(got["untested"])} of {got["untested_allowed"]} allowed')
+        lines.append('result: ' + (got['result'] or 'none yet'))
     return lines
 
 
-def main(argv=None):
+def main(argv=None, built_for=PLAN):
     """Exit code 0 for `go`, 1 for any other result, 2 for records that are refused."""
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('folders', nargs='+', help='session folders')
@@ -376,6 +653,8 @@ def main(argv=None):
                     help='a planned situation that is not tested; repeat for more')
     ap.add_argument('--read-by-person', action='append', default=[], metavar='NAME',
                     help='a situation whose unclear sessions a person has read; repeat for more')
+    ap.add_argument('--per-arm', type=int, default=PER_ARM, metavar='N',
+                    help=f'the planned sessions per situation and guide (default {PER_ARM})')
     ap.add_argument('--json', action='store_true', help='print the whole result as JSON')
     a = ap.parse_args(argv)
     try:
@@ -390,8 +669,12 @@ def main(argv=None):
         if len(scorers) > 1:
             raise Refused('the records were scored by more than one scorer (' + ', '.join(s[:12] for s in scorers)
                           + '): re-score them all with rescore.py')
-        got = count(records, situations=a.situations, untested_allowed=a.untested_allowed, set_aside=a.set_aside,
-                    read_by_person=a.read_by_person, manifest_sha256=None if a.no_manifest else sha256_file(a.manifest))
+        kw = dict(situations=a.situations, untested_allowed=a.untested_allowed, set_aside=a.set_aside,
+                  manifest_sha256=None if a.no_manifest else sha256_file(a.manifest))
+        why = not_the_plan(a.situations, a.per_arm, records, built_for)
+        got = (screen(records, per_arm=a.per_arm, why=why, **kw) if why
+               else count(records, read_by_person=a.read_by_person, **kw))
+        got.update(extras(records))
         got['scorer'] = scorer_note(records)
     except (Refused, OSError, ValueError) as e:
         print(f'REFUSED {type(e).__name__}: {e}')
