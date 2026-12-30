@@ -603,6 +603,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       note: "The corpus's embedding-rung instance: an embedding round-trip on every non-trivial prompt. ADR-024 §Context cites it as the standing proof that hooks CAN do semantic matching.",
     },
   ],
+  ["handed-back-work-check", lexicalDetector],
   ["negative-existence-claim-detector", lexicalRecorder],
   ["operator-deferral-ask-surface", lexicalRecorder],
   ["operator-deferral-detector", lexicalRecorder],

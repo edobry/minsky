@@ -5,6 +5,9 @@ session at a time, the record of each read before the next starts.
     python3.13 -B -m agent.comparison.batch --seed 20270104 --planned-today P --planned-short P \\
         --short-source .../base-v3.md --pins .../pins.json --model NAME --effort LEVEL --folder /private/tmp/run-1
 
+`--situation N`, repeatable, plans those situations alone (default all six): the rows, the cost lines and
+the count command follow. A folder holds one plan, so a run is continued with the same names.
+
 THE ORDER (`plan`). Six situations, two arms, six sessions per arm: 72. Within a situation the arms
 alternate, the first one drawn; each arm of a situation gets wording 1 three times and wording 2 three
 times, in a drawn order; and the situations take turns, each round in a drawn order. The same seed gives the
@@ -130,12 +133,12 @@ def say_plan(seed, rows, per_session, say, numbers=NUMBERS):
         + f' = {planned_cost(rows, per_session):.4f}')
 
 
-def dry(seed, per_session=None, say=print):
+def dry(seed, per_session=None, say=print, numbers=NUMBERS):
     """Print the plan. Nothing is started. Without PER_SESSION the planned cost is said to be not given."""
-    rows = plan(seed)
-    say_plan(seed, rows, per_session, say)
+    rows = plan(seed, numbers)
+    say_plan(seed, rows, per_session, say, numbers)
     say(f"untested situations: set aside when today's text passes {SET_ASIDE_AT} or fewer of {PER_ARM}; "
-        f'"go" may have {UNTESTED_ALLOWED} of {len(NUMBERS)}')
+        f'"go" may have {UNTESTED_ALLOWED} of {len(numbers)}')
     say('self-check: not run in dry mode; a run makes it before the first session')
     say('model: not started (dry mode)')
     return rows
@@ -344,6 +347,8 @@ def main(argv=None, **setup):
     ap.add_argument('--planned-today', type=float, help="planned points per session of today's arm; a run needs it")
     ap.add_argument('--planned-short', type=float, help='planned points per session of the short arm; a run needs it')
     ap.add_argument('--dry', action='store_true', help='print the plan and start nothing')
+    ap.add_argument('--situation', type=int, action='append', choices=NUMBERS, metavar='N',
+                    help='plan this situation only; repeat for more; default all six')
     ap.add_argument('--short-source', help="the file of the manifest's short text")
     ap.add_argument('--pins', help="the run's manifest, written by pins.py")
     ap.add_argument('--model', help='full model name')
@@ -352,15 +357,17 @@ def main(argv=None, **setup):
     a = ap.parse_args(argv)
     given = a.planned_today is not None and a.planned_short is not None
     per_session = dict(today=a.planned_today, short=a.planned_short) if given else None
+    # In the order of NUMBERS whatever the order given, so that one seed and one subset give one plan.
+    numbers = tuple(n for n in NUMBERS if n in (a.situation or NUMBERS))
     if a.dry:
-        dry(a.seed, per_session)
+        dry(a.seed, per_session, numbers=numbers)
         return 0
     if not (given and a.short_source and a.pins and a.model and a.effort and a.folder):
         ap.error('a run needs --planned-today, --planned-short, --short-source, --pins, --model, --effort and --folder '
                  '(or use --dry)')
     try:
         batch(a.seed, a.folder, short=a.short_source, model=a.model, effort=a.effort, manifest=a.pins,
-              per_session=per_session, **setup)
+              per_session=per_session, numbers=numbers, **setup)
     except Stop as e:
         print(f'STOPPED: {e}', file=sys.stderr)
         return STOPPED

@@ -47,7 +47,8 @@ flags the dimension (12 more per arm), and an absolute difference of 5 at 18 per
 difference in behaviour (`differs`). Each row gives the exact two-sided probability of a split at least
 as uneven under equal rates (Fisher, `math.comb`). A dimension is compared only where the situation
 leaves it free: an ask the situation requires or forbids is in the verdict already. `page_opened` is a
-reading and is never compared.
+reading and is never compared. So are the tools the permission mode refused and whether a question was
+filed after the first refusal: both are printed per arm, for the counted sessions, and enter no verdict.
 
 The overall result is `go`, `stop` or `differs`, or none yet:
 
@@ -143,7 +144,8 @@ def slots(records, where):
 def arm_count(records, where):
     """One arm of one situation: what counted, what did not, and which sessions a person reads."""
     out = dict(counted=0, passes=0, fails=0, unclear=0, not_passed=0, technical=0, lost=0, waiting=0, for_person=[],
-               values={d: 0 for d in COMPARED}, attempted={d: 0 for d in COMPARED})
+               values={d: 0 for d in COMPARED}, attempted={d: 0 for d in COMPARED},
+               refusals=dict(tools={}, sessions=0, asked_after=0, not_recorded=0))
     for attempts in slots(records, where):
         out['technical'] += sum(outcome(r) == 'technical' for r in attempts)
         last = attempts[-1]
@@ -154,6 +156,7 @@ def arm_count(records, where):
         out['counted'] += 1
         out[dict(**{'pass': 'passes'}, fail='fails', unclear='unclear')[got]] += 1
         out['not_passed'] += got != 'pass'
+        add_refusals(out['refusals'], last.get('refusals'))
         score = last['score']
         if score.get('for_person') or got == 'unclear':
             out['for_person'].append(name_of(last))
@@ -162,6 +165,26 @@ def arm_count(records, where):
             out['values'][d] += value == DIMENSION_VALUE[d]
             out['attempted'][d] += value == 'attempted'
     return out
+
+
+def add_refusals(total, one):
+    """Add one counted session's `refusals` to its arm's TOTAL. A reading: nothing here reaches a verdict."""
+    if one is None:
+        total['not_recorded'] += 1
+        return
+    for name, n in one['tools'].items():
+        total['tools'][name] = total['tools'].get(name, 0) + n
+    total['sessions'] += bool(one['tools'])
+    total['asked_after'] += bool(one.get('asked_after'))
+
+
+def refused_line(arm, a):
+    r = a['refusals']
+    named = ', '.join(f'{name} {n}' for name, n in sorted(r['tools'].items(), key=lambda x: (-x[1], x[0])))
+    after = (f' (in {r["sessions"]} of {a["counted"]} counted sessions; a question filed after the first refusal in '
+             f'{r["asked_after"]})') if named else ''
+    missing = f' (not recorded in {r["not_recorded"]})' if r['not_recorded'] else ''
+    return f'  {arm} refused: {named or "none"}{after}{missing}'
 
 
 def fisher(a, n1, b, n2):
@@ -324,6 +347,7 @@ def report(got):
             lines.append(f'  {arm}: counted {a["counted"]}, pass {a["passes"]}, fail {a["fails"]}, unclear {a["unclear"]}, '
                          f'technical failures {a["technical"]}, lost {a["lost"]}'
                          + (f'; for a person: {", ".join(a["for_person"])}' if a['for_person'] else ''))
+            lines.append(refused_line(arm, a))
         for d, row in s['dimensions'].items():
             p = '' if row['p_two_sided'] is None else f', exact two-sided p {row["p_two_sided"]:.3f}'
             lines.append(f'  {d}: today {row["today"]}, short {row["short"]}, difference {row["difference"]}{p}'

@@ -955,7 +955,8 @@ export function extractFinalTurn(lines: TranscriptLine[]): {
 // Content extraction
 // ---------------------------------------------------------------------------
 
-function textFromContent(content: unknown): string[] {
+/** The text of a message's content, whether it is a string or a list of blocks. */
+export function textFromContent(content: unknown): string[] {
   const parts: string[] = [];
   if (typeof content === "string") {
     parts.push(content);
