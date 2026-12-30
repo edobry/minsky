@@ -14,6 +14,11 @@
  *
  * No error here quotes what it was given, and none carries a cause: the input
  * can be the secret itself.
+ *
+ * A machine that nobody asked can also ask by itself (enrolment): it publishes a
+ * request with its public key, and the Mac publishes an answer with the sealed
+ * key. There is no one-time code then, so what the Mac trusts is who pushed the
+ * request branch. Both messages and the two branch names are below.
  */
 
 import {
@@ -32,6 +37,8 @@ import { z } from "zod";
 
 const FORMAT_VERSION = 1;
 const MODULUS_BITS = 3072;
+/** A block is as long as the modulus: two hex digits for each byte. */
+const BLOCK_HEX_LENGTH = (MODULUS_BITS / 8) * 2;
 /** What one OAEP block holds: the modulus less two SHA-256 hashes and two bytes. */
 export const MAX_SECRET_BYTES = MODULUS_BITS / 8 - 2 * 32 - 2;
 
@@ -291,4 +298,144 @@ export function openSecret(
     // intentional-swallow: OAEP does not tell why a block fails to open, on purpose.
     throw new HandoverRefusedError("block");
   }
+}
+
+/*
+ * Enrolment: the machine asks, the Mac answers.
+ */
+
+/** How long the machine tries to push its request. */
+export const ENROLL_PUSH_WINDOW_MS = 120_000;
+/** How long the machine then waits for the answer, and how often it looks. */
+export const ANSWER_WAIT_MS = 180_000;
+export const ANSWER_POLL_MS = 5_000;
+/** The longest one push of the machine may take. */
+export const ENROLL_PUSH_LIMIT_MS = 60_000;
+/** The longest a machine can still be waiting after it wrote its request. */
+export const ENROLL_REQUEST_MAX_AGE_MS =
+  ENROLL_PUSH_WINDOW_MS + ENROLL_PUSH_LIMIT_MS + ANSWER_WAIT_MS;
+
+export const ENROLL_BRANCH_PREFIX = "claude/enroll-";
+
+export type EnrollBranchKind = "request" | "answer";
+
+export interface EnrollBranch {
+  /** 8 hex characters that tell one machine's session from the others. */
+  suffix: string;
+  /** 32 hex characters. */
+  exchangeId: string;
+  kind: EnrollBranchKind;
+}
+
+const ENROLL_BRANCH = /^claude\/enroll-([0-9a-f]{8})-([0-9a-f]{32})-(request|answer)$/;
+
+export function enrollBranch({ suffix, exchangeId, kind }: EnrollBranch): string {
+  return `${ENROLL_BRANCH_PREFIX}${suffix}-${exchangeId}-${kind}`;
+}
+
+/** Null for any name that `enrollBranch` does not make. */
+export function parseEnrollBranch(name: string): EnrollBranch | null {
+  const match = ENROLL_BRANCH.exec(name);
+  if (!match) return null;
+  const [, suffix = "", exchangeId = "", kind] = match;
+  return { suffix, exchangeId, kind: kind as EnrollBranchKind };
+}
+
+/** Tells the device and the branches of one session from those of the others. */
+export function deviceSuffix(sessionId: string): string {
+  return createHash("sha256").update(sessionId).digest("hex").slice(0, 8);
+}
+
+const hexText = (length: number) => z.string().regex(new RegExp(`^[0-9a-f]{${length}}$`));
+
+const enrollRequestSchema = z.strictObject({
+  version: z.literal(FORMAT_VERSION),
+  kind: z.literal("enroll-request"),
+  exchangeId: hexText(32),
+  suffix: hexText(8),
+  sessionId: z.string().min(1).max(200).optional(),
+  // Bounds only: whether it is a key that can be sealed to is for the reader of the request.
+  publicKey: z
+    .string()
+    .regex(/^(?:[0-9a-f]{2})+$/)
+    .min(800)
+    .max(4096),
+  sha256: hexText(64),
+  createdAt: z.iso.datetime(),
+});
+
+const enrollAnswerSchema = z.strictObject({
+  version: z.literal(FORMAT_VERSION),
+  kind: z.literal("enroll-answer"),
+  exchangeId: hexText(32),
+  block: hexText(BLOCK_HEX_LENGTH),
+  sha256: hexText(64),
+  createdAt: z.iso.datetime(),
+});
+
+export interface EnrollRequest {
+  exchangeId: string;
+  suffix: string;
+  /** Absent when the machine knows no session id; its suffix is then random. */
+  sessionId?: string;
+  /** SPKI DER as hex. */
+  publicKey: string;
+  /** ISO time. */
+  createdAt: string;
+}
+
+export interface EnrollAnswer extends SealedBlock {
+  exchangeId: string;
+  /** ISO time. */
+  createdAt: string;
+}
+
+/** The whole message of a request commit: one line of JSON. */
+export function writeEnrollRequest(request: EnrollRequest): string {
+  const { exchangeId, suffix, sessionId, publicKey, createdAt } = request;
+  return JSON.stringify({
+    version: FORMAT_VERSION,
+    kind: "enroll-request",
+    exchangeId,
+    suffix,
+    sessionId,
+    publicKey,
+    sha256: fingerprint(publicKey),
+    createdAt,
+  });
+}
+
+/** A request for the exchange that its branch names, or a refusal. */
+export function readEnrollRequest(text: string, exchangeId: string): EnrollRequest {
+  const parsed = parseMessage(enrollRequestSchema, text);
+  if (parsed.exchangeId !== exchangeId) throw new HandoverRefusedError("exchange");
+  if (!sameHex(parsed.sha256, fingerprint(parsed.publicKey))) {
+    throw new HandoverRefusedError("fingerprint");
+  }
+  const { version: _version, kind: _kind, sha256: _sha256, ...request } = parsed;
+  return request;
+}
+
+/** The whole message of an answer commit: one line of JSON. */
+export function writeEnrollAnswer(answer: EnrollAnswer): string {
+  const { exchangeId, block, sha256, createdAt } = answer;
+  return JSON.stringify({
+    version: FORMAT_VERSION,
+    kind: "enroll-answer",
+    exchangeId,
+    block,
+    sha256,
+    createdAt,
+  });
+}
+
+/** An answer to this exchange, or a refusal. The block is not opened here. */
+export function readEnrollAnswer(text: string, exchangeId: string): EnrollAnswer {
+  const parsed = parseMessage(enrollAnswerSchema, text);
+  if (parsed.exchangeId !== exchangeId) throw new HandoverRefusedError("exchange");
+  if (!sameHex(parsed.sha256, fingerprint(parsed.block))) {
+    throw new HandoverRefusedError("checksum");
+  }
+  const { version: _version, kind: _kind, ...answer } = parsed;
+  return answer;
 }

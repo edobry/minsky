@@ -274,10 +274,23 @@ typically read in an earlier turn than the READY/`session_start` call, so the
 guard scans every line rather than a turn window. The scan is a single O(n) pass,
 well within the 10s PreToolUse budget.
 
-**On hit:** the hook denies with `permissionDecision: "deny"` and a checklist
-message: read the spec in full, verify its
-file:line references, sketch the approach, note scope/blockers — then call
-`tasks_spec_get` for the task and re-attempt.
+**On hit** the hook returns `permissionDecision: "deny"`. Only a missing
+recorded READY read in a readable transcript for an identified task carries
+`READY_SPEC_READ`. A bind, dispatch, missing transcript or permission denial
+cannot use this path. Failed sibling discovery, a malformed record or an
+unanswered read for that task cannot establish absence. A verified complete
+read still counts. The code grants nothing.
+
+Read the whole final spec as above. Verify each file and line reference, approach,
+owner, scope and blockers. A coherent set of pages can be stale. Immediately
+before READY, fetch page 1 again and compare its current full-spec `sha256` with
+the digest of the assembled read. Start at 1 on any gap or change. Reassess a
+changed plan separately.
+
+For one ordinary recheck only, verify the original call had no effect and the read
+now satisfies the check. Confirm the same caller, owner, task, revision, scope,
+other inputs and valid unspent authority. Recheck every gate. Stop on denial,
+drift, doubt or repeat failure. Reconcile uncertain writes without replay.
 
 **Fail-open posture:** the entrypoint is wrapped in try/catch; any error — or a
 missing `transcript_path` — exits 0 = allow. A non-READY `tasks_status_set`, an
@@ -365,7 +378,7 @@ Summary/Success Criteria above as written."_). The filing conversation made many
 spec-surfacing reads across other task ids; the recommended task was not among them. It DID
 read the umbrella whose prose supplied the stale "never built" claim. No check caught it.
 
-**Override mechanism:** Set `MINSKY_SKIP_SPEC_READ_CHECK=1` (or `true` / `yes`)
+**Override mechanism:** Only with separate operator permission, set `MINSKY_SKIP_SPEC_READ_CHECK=1` (or `true` / `yes`)
 to allow advancing/binding a genuinely-unread task. The override emits an audit
 line to stdout (non-JSON, so Claude Code's hook-output parser ignores it —
 matching the sibling-hook audit convention) naming the env-var value, tool, session
