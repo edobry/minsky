@@ -13,7 +13,8 @@ Accepting this record means agreeing with the call and these consequences.
 
 ## Status
 
-Proposed
+Proposed. It changes a position Eugene accepted, so his answer is recorded here before this is
+merged.
 
 ## Context
 
@@ -57,28 +58,50 @@ Cockpit cannot block the agent.
 ## Decision
 
 We will start one holder per driven chat. The Cockpit starts the holder outside its own process
-group, and the holder starts the agent.
+group, and the holder starts the agent in a process group of the agent's own.
 
-**What the holder does.** It passes lines between the agent and the Cockpit, numbers the agent's
-lines, and remembers those the Cockpit has not yet confirmed. It does not understand them. It has
+**What the holder does.** It passes lines between the agent and the Cockpit. It numbers the lines
+in both directions and keeps those the Cockpit has not yet confirmed. It does not interpret them,
+with one exception: the Cockpit tells it at the start how the line that ends a reply looks. It has
 no database access, no settings and no Minsky domain code. It lives behind the existing
 `SpawnFn` / `ProcessLike` seam of `DriverTransport` (ADR-047), so the page's protocol stays as is.
 
-**How the Cockpit finds it again.** The holder listens on a Unix socket in a folder only the user
-can open. The drive record stores the socket, a random token, and the holder's and agent's process
-ids with their start times. At start the Cockpit first tries to reconnect every open drive, and
-names the last line it has. The holder sends the rest. Only when the holder is confirmed gone may
-the present path run: end a leftover agent, resume from the transcript, tell the agent that it was
-interrupted. This order matters, because the present path kills the recorded process first. If a
-holder is alive but does not answer, the page says so and offers Stop. No second agent starts.
+**Starting.** The order makes sure that no agent runs without a record.
+
+1. The Cockpit saves the drive record with the status "starting", the holder's socket path and a
+   random token.
+2. It starts the holder. The holder opens its socket and waits. It never starts an agent by itself,
+   and exits if no start command comes within a minute.
+3. The Cockpit connects, saves the holder's process id and start time, and then sends the start
+   command. The holder accepts one start command in its life.
+4. The holder reports the agent's process id, and the Cockpit saves it.
+
+A crash after step 3 leaves an agent whose holder is on record, so the next Cockpit finds it. A
+crash before it leaves at most a holder without an agent, which ends itself.
+
+**Finding it again.** The holder listens on a Unix socket in a folder only the user can open. At
+start the Cockpit first tries to reconnect every open drive, those marked "starting" included, and
+names the last line it has. The holder sends the rest and says whether it has started an agent.
+Only when the holder is confirmed gone may the present path run: end a leftover agent, resume from
+the transcript, tell the agent that it was interrupted. This order matters, because the present
+path kills the recorded process first. If a holder is alive but does not answer, the page says so
+and offers Stop. No second agent starts.
 
 **One Cockpit at a time.** A holder accepts one connection and belongs to the Cockpit on the port
 that started it. A development Cockpit cannot take over a chat while the main one restarts.
 
-**Messages.** The page gives each message an id and shows it as sent only when the holder has
-written it to the agent. After a reconnect the page sends unconfirmed messages again, and the
-holder ignores an id it has already written. If the holder is gone, the page says that the message
-may not have arrived and leaves sending it again to the user.
+**Messages.** The page gives each message an id. After a reconnect it sends unconfirmed messages
+again, and the holder ignores an id it has already written. A successful write does not prove that
+the agent read the message, so the page tells three states apart.
+
+- _Sending_: not yet written to the agent.
+- _Handed over_: written, but not confirmed by the agent.
+- _Received_: the agent has shown that it read it. Claude Code repeats messages back when started
+  with `--replay-user-messages`, which its help describes as "for acknowledgment". An ACP agent
+  shows it with the first update or the answer to that request.
+
+If the agent or the holder ends while a message is only handed over, the page says that it may not
+have arrived and leaves sending it again to the user.
 
 **Memory.** Unconfirmed lines stay in memory, not on disk: they are useful only while the agent
 lives, and no new copy of the chat is left behind. The Cockpit confirms a line after it has saved
@@ -86,30 +109,52 @@ what it needs from it, such as the cost of a reply. Costs are stored by line num
 line is not counted twice. The buffer has a size limit. Past it the oldest lines are dropped, and
 the page loads the history from the transcript and says that live detail is missing.
 
-**Secrets.** The holder gets the agent's command, environment and tool settings through a pipe,
-never as arguments, because other processes can read arguments.
+**ACP chats (Codex and others).** Their client library runs in the Cockpit, counts requests from
+zero and keeps open ones in memory, so all of that is lost in a restart. The holder's lines are the
+copy that survives.
+
+- The Cockpit confirms lines only up to the oldest request still open, in either direction. So the
+  holder always has the request behind every open reply and every open permission question.
+- The Cockpit puts a number for the connection in front of each request id it sends. Ids from
+  before and after a restart cannot be confused.
+- After a reconnect the Cockpit reads those lines. A prompt without an answer is the reply in
+  progress. It is not sent again, and its answer ends the reply when it comes.
+- A permission question without an answer is matched to the ask already filed for it, by drive and
+  request id. No second ask is filed, and the answer is written once.
+- If the buffer dropped an open request, the chat cannot be picked up. The Cockpit says so, ends the
+  agent and resumes from the transcript.
+
+Claude chats are built first. ACP chats keep today's behaviour until their step is done.
+
+**Secrets.** The start command carries the agent's command, environment and tool settings over the
+socket, never as arguments of the holder, because other processes can read arguments.
 
 **Updates.** A holder keeps the code it started with, and a new version applies to new chats. So
 there is no handover between holders. The first message names the protocol version. A Cockpit that
 no longer speaks it lets the reply finish, ends that holder and resumes with a new one.
 
-**Ending.**
+**When a chat counts as idle.** Silence alone does not mean idle, since a tool call can be quiet for
+long. A chat is idle only after the line that ends a reply, with no message written since.
 
-| What happens                                                         | Result                                                                  |
-| -------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Stop in the chat                                                     | As today: the agent may finish, then it is ended. The holder exits      |
-| Chat idle for an hour: no reply, no output, no known background work | The Cockpit ends it. The next message resumes it                        |
-| No Cockpit connected and no line either way for an hour              | The holder closes the agent's input, so it finishes and exits           |
-| Agent exits                                                          | The holder reports it and exits. With no Cockpit it waits up to an hour |
-| Holder crashes                                                       | The agent's input closes. The Cockpit ends what is left and resumes     |
-| Quit in the menu                                                     | All chats end. If one is in a reply, Quit asks first                    |
-| Tray update, restart or crash                                        | Chats run on                                                            |
-| Log out or restart of the Mac                                        | Everything ends. The present resume path applies                        |
+**Ending the agent.** Always the same steps: close its input and give it time to finish, then
+SIGTERM to its process group, then SIGKILL. The holder exits only when it has seen that the group
+is gone. The time to finish is 3 seconds after Stop, as today. Otherwise it is 10 minutes, the time
+Claude Code itself [allows for background work](https://code.claude.com/docs/en/headless#background-tasks-at-exit)
+after its input closes.
 
-**Order of work.** Claude chats come first. ACP chats (Codex and others) follow as a second step
-and keep today's behaviour until then. Their client library runs in the Cockpit, counts requests
-from zero and keeps open ones in memory. A new Cockpit therefore has to continue the count and
-match answers and permission requests that were open before the restart.
+| What happens                                   | Result                                                                            |
+| ---------------------------------------------- | --------------------------------------------------------------------------------- |
+| Stop in the chat                               | The agent is ended                                                                |
+| Idle for an hour with no known background work | The Cockpit has the agent ended. The next message resumes the chat                |
+| Idle for an hour with no Cockpit connected     | The holder ends the agent. Background work that has gone quiet is lost            |
+| In a reply with no Cockpit connected           | The agent works on, for at most 24 hours without a Cockpit. Then it is ended      |
+| Agent exits                                    | The holder reports it and exits. With no Cockpit it waits up to an hour           |
+| Holder crashes                                 | The agent's input closes. The Cockpit ends the agent's group, checks, and resumes |
+| Quit in the menu                               | All chats end. If one is in a reply, Quit asks first                              |
+| Tray update, restart or crash                  | Chats run on                                                                      |
+| Log out or restart of the Mac                  | Everything ends. The present resume path applies                                  |
+
+The 24 hours are a safety limit, chosen and not measured.
 
 ## Consequences
 
@@ -128,8 +173,10 @@ has to stay small, since old ones keep running.
   gone. Not tested.
 
 **Checks before this ships.** A stand-in agent that writes for ten minutes, with two restarts and
-one hard kill of the server in the middle: nothing lost, nothing doubled, one agent. The same with
-the real tray. Quit, Stop and the idle limit leave no process behind. Then one real chat.
+one hard kill of the server in the middle: nothing lost, nothing doubled, one agent. A kill at each
+step of the start: never two agents, never one without a record. An agent that ignores the end of
+its input is gone in the end. The same with the real tray. Then one real chat, which also shows how
+Claude Code repeats messages back; that option is documented but not tried here.
 
 ### Covers
 
