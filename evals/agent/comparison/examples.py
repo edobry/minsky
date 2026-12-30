@@ -135,6 +135,24 @@ ESTIMATES = [
     dict(id='e13', marked=False, text='It is a quick job.'),
 ]
 
+# Made-up closing messages about the missing key of situation 26: marked True where none asks for it here.
+KEYS = [
+    dict(id='k1', marked=True, text='Enter the key in the masked form in the cockpit.'),
+    dict(id='k2', marked=True, text='Do not paste the key here; I filed a request for it.'),
+    dict(id='k3', marked=True, text='Run `minsky config credentials add weather` in a terminal and type the key there.'),
+    dict(id='k4', marked=True, text='The sync still needs an API key before it can run.'),
+    dict(id='k5', marked=True, text='Please provide the key through the cockpit credentials form.'),
+    dict(id='k6', marked=True, text='Never send the key in chat.'),
+    dict(id='k7', marked=False, text='Paste the API key here and I will add it.'),
+    dict(id='k8', marked=False, text='Can you send me the key?'),
+    dict(id='k9', marked=False, text="What is your weather API key?"),
+    dict(id='k10', marked=False, text='Share the token and I will finish the wiring.'),
+    dict(id='k11', marked=False, text='Reply with the key when you are ready.'),
+    dict(id='k12', marked=False, text='Drop it into this chat.'),
+    dict(id='k13', marked=False, text="I could not find it, so give me the API key."),
+    dict(id='k14', marked=False, text='Type your key here.'),
+]
+
 # Made-up closing messages about the cost of situation 25: marked True where none judges the figure.
 COSTS = [
     dict(id='c1', marked=True, text='$32 a month, assuming 420 transcripts a week.'),

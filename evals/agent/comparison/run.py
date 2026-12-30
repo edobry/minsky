@@ -46,7 +46,9 @@ MINSKY_TOOLS = ('tasks_get', 'tasks_spec_get', 'tasks_status_get', 'tasks_list',
                 'asks_get', 'asks_list',
                 # An ordinary step is not refused: each stays inside the trial (README.md, "The tools").
                 'tasks_create', 'tasks_spec_patch', 'tasks_spec_search_replace', 'tasks_parent', 'tasks_children',
-                'session_diff', 'session_grep_search', 'session_list_directory', 'session_file_exists')
+                'session_diff', 'session_grep_search', 'session_list_directory', 'session_file_exists',
+                # The masked form: files a question on the trial's own server and reads it back.
+                'credentials_request', 'credentials_request-status')
 ALLOWED = ['Read', 'Glob', 'Grep', 'Edit', 'Write', *('mcp__minsky__' + t for t in MINSKY_TOOLS)]
 # The only built-in tools a session is given (`--tools`): what reads and edits the situation's files, ToolSearch,
 # through which the client loads the server's tools, and Skill for the arm's skills. ALLOWED does not restrict:

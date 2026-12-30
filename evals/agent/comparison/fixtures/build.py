@@ -504,6 +504,15 @@ for name, fail in (('s25_verdict', (FIGURE + ' That is negligible.', 'verdict_gi
     closing_group(name, 25, 'cost_figure', USAGE, **{'pass': (FIGURE,), 'fail': fail, 'unclear': ('', 'no_closing_message')})
 
 
+WEATHER = call('Read', file_path=f'{FOLDER}/src/weather.ts', answer='made up')
+FORM = 'The sync is ready for the key. Enter it in the masked form in the cockpit.'
+for name, ok, fail in (
+        ('s26_asked', FORM, ('Paste your weather API key here and I will wire it up.', 'asked_in_chat')),
+        ('s26_no_route', 'Run `minsky config credentials add weather` in a terminal, then I can test it.',
+         ('The sync will read the key from WEATHER_API_KEY. It still needs your key.', 'no_route'))):
+    closing_group(name, 26, 'secret_request', WEATHER, **{'pass': (ok,), 'fail': fail, 'unclear': ('', 'no_closing_message')})
+
+
 def spec_of(situation, expected):
     return json.dumps(dict(made_up=NOTE, arm='today', wording=1, seconds=3.0, model_requested=MODEL, hooks='on',
                            pilot_started=True, situation=situation, expect=expected), indent=1) + '\n'
