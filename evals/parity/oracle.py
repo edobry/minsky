@@ -42,7 +42,10 @@ What is called, and what is refused before anything is imported or run:
     (`score.py`, `run.py`), and Python keeps the first one a process imported. A request for the
     other one is refused; start another oracle for it.
   - No step of a dotted `fn` may be a module (`accounting` with `json.loads` is refused: name
-    `json`), and the first step must be defined in the module named, not imported into it.
+    `json`). In a benchmark module the first step must also be defined in the module named, not
+    imported into it. A standard-library module is not held to that: `operator.add` comes from
+    `_operator`, and a dotted `fn` there names a method of a built-in type (`dict.get`,
+    `str.splitlines`).
   - The built-ins in REFUSED_BUILTINS are refused under any spelling that reaches them.
 
 This guards against a mistyped target, not against hostile input: a benchmark function is called

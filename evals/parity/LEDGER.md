@@ -186,6 +186,125 @@ server: set COMPARISON_REAL_SERVER=1 (see README.md)` and `set MT5488_SERVER=1 t
 server`. With the 14 of L-006 these are all 19 skips.
 - **State.** `open`.
 
+## Findings from the port of `agent/accounting.py`
+
+The port is `agent/accounting.ts`. Each finding below that is `reproduced` has a test in
+`agent/accounting/findings.test.ts` under its id. What such a test says the Python does is read
+from the answers recorded from Python, so it stays true if the port changes. The inputs are in
+`agent/accounting/findings.ts`.
+
+None of L-017 to L-020 was seen in real output. The 122 trial records the port was replayed over
+hold 37,878 events: every one is an object, all 3,972 assistant messages with usage carry an id,
+no token count is `null`, and no line is cut in two. They are findings about what the code does
+with input it has not met yet.
+
+### L-017
+
+- **Where.** Every place that reads a trace: `agent/client.py:331` and `:501`,
+  `agent/adapter.py:94`, `agent/paired_client.py:151`, `agent/paired_client_trusted.py:185` and
+  `:186`. All hand `text.splitlines()` to `accounting._parse_lines`.
+- **What the Python does.** `splitlines()` ends a line at a line feed and a carriage return, and
+  also at U+2028, U+2029, U+0085, U+000B, U+000C and U+001C to U+001E. JSON allows the first
+  three unescaped inside a str. A trace line that holds one is cut in two, neither half is JSON,
+  and `_parse_lines` leaves both out without a word.
+- **Why it is a finding.** An event disappears and nothing says so. When it is the `result`, a
+  completed trial is classified `infra_error` and its usage is taken from the messages; when it
+  is an assistant message, its tokens are not counted. Whether a client writes these characters
+  unescaped is the client's choice: `JSON.stringify` does, Python's `json.dumps` does not unless
+  asked.
+- **Shown by.** The tests under "L-017"; the recording `accounting.trace_events`, examples
+  `CUT_TRACE` and `WHOLE_TRACE`. The replay of real records counts, on every run, the records in
+  which a line is cut this way.
+- **State.** `reproduced`.
+
+### L-018
+
+- **Where.** `agent/accounting.py:46` (`codex_usage`), against `:56`, `:146` and `:190-192`.
+- **What the Python does.** A count that is JSON `null` is treated in three ways. In a completed
+  Codex turn it is added with `sum` and raises `TypeError`, so the trial gets no usage at all. In
+  the cumulative count of a Codex session file it is handed on as `None`. In a Claude message or
+  result it counts as 0.
+- **Why it is a finding.** One malformed count costs a Codex trial its whole usage where a Claude
+  trial loses nothing, and the fallback path returns a usage dict whose values are not all
+  numbers.
+- **Shown by.** The tests under "L-018"; the recordings `accounting.codex_usage` (examples
+  `NULL_COUNT_TURNS`, `NULL_COUNT_RECORDS`) and `accounting._claude_norm` (`NULL_COUNT_USAGE`).
+- **State.** `reproduced`.
+
+### L-019
+
+- **Where.** `agent/accounting.py`: every function that reads events with `e.get(...)`.
+- **What the Python does.** `_parse_lines` keeps a line that is JSON and no object, such as
+  `"note"` or `[1, 2]`. A function that reaches such an event raises `AttributeError`.
+  `claude_usage` reads every event and always raises. `classify_claude` reads from the end and
+  stops at the first result, `classify_codex` reads from the start and stops at the first
+  completed turn, so each raises or answers by where the line stands.
+- **Why it is a finding.** One stray line changes the outcome of a trial for one position of
+  the line and not for another, and usage and outcome of the same trace can disagree about
+  whether the trace is readable.
+- **Shown by.** The tests under "L-019"; the recordings `accounting.claude_usage`,
+  `accounting.classify_claude` and `accounting.classify_codex`, examples `STRAY_LINE_RESULT` and
+  `STRAY_LINE_TURNS`, each as it is and reversed.
+- **State.** `reproduced`.
+
+### L-020
+
+- **Where.** `agent/accounting.py:161` (`_messages_usage`): `mid = m.get('id') or id(m)`.
+- **What the Python does.** The stream repeats an assistant message once per content block, and
+  the function counts each message id once. A message with no id, or an id that counts as false,
+  is told apart by the address of its object instead. Every parsed line is its own object, so
+  such a message is counted once for each repeat.
+- **Why it is a finding.** The usage of a message without an id is multiplied by its number of
+  blocks.
+- **Shown by.** The tests under "L-020"; the recording `accounting._messages_usage`, examples
+  `REPEATED_MESSAGE` and `REPEATED_MESSAGE_WITHOUT_ID`.
+- **State.** `reproduced`. The port tells such messages apart by object too. Asked whether
+  `exclude` holds the address, it answers as Python does for a number no value handed in can
+  be: never for a list, tuple, set or dict, and with Python's error for anything else.
+
+### L-021
+
+- **Where.** `agent/accounting.py:290-291` (`tree_digest`).
+- **What the Python does.** A name in `relpaths` that does not exist adds its own text to the
+  hash and nothing else. No error is raised. A folder that holds no file adds the same, and so
+  does a link that leads nowhere.
+- **Why it is a finding.** The digest cannot tell a missing input from an empty one. The client
+  hashes `local.sb` by name (`agent/client.py:115`): were the file gone, the `runner` digest
+  would be a valid-looking value for a harness without it.
+- **Shown by.** The test under "L-021"; the recording `accounting.tree_digest`, examples
+  `TREE_WITH_EMPTY_FOLDER` and `TREE_WITHOUT_THE_FOLDER`, which have one digest.
+- **State.** `reproduced`.
+
+### L-022
+
+- **Where.** `agent/accounting.py:291-294` (`tree_digest`).
+- **What the Python does.** Writes, for each file, a marker, the file's path and its bytes, one
+  after the other, with no length and no end mark.
+- **Why it is a finding.** A file whose bytes end in a marker, a path and more bytes hashes like
+  two files. Two different trees can have the same digest. It takes a file that holds a NUL byte
+  followed by `file`, so it does not happen by accident among source files, and it matters only
+  if the digest is ever trusted against someone who chooses the files.
+- **Shown by.** The test under "L-022"; the recording `accounting.tree_digest`, examples
+  `TWO_FILES` and `ONE_FILE`, which have one digest.
+- **State.** `reproduced`.
+
+### L-023
+
+- **Where.** `agent/accounting.ts`, through the helpers in `py/`.
+- **What the Python does.** Decodes a trace line that is bytes; refuses an int of more than 4300
+  digits in a JSON line, which `_parse_lines` then leaves out as no JSON; raises `RecursionError`
+  on a line nested deeper than the interpreter allows; keeps NaN apart by object as a model
+  name, message id or effort; reads a set of lines in an order it does not promise; and reads a
+  file name that is not UTF-8. Inside one process it can also be handed, as `exclude`, the very
+  address of a message, which it then leaves out.
+- **Why it is a finding.** The port reproduces none of these. Each but the last is refused with
+  an ordinary error, which never equals a Python answer, so a comparison that meets one fails
+  loudly. The last cannot be refused, because the port cannot tell such a number from any
+  other: it counts the message.
+- **Shown by.** `docs/architecture/evals/accounting.md`, "What is covered and what is not". The
+  generators of the checks produce none of these inputs.
+- **State.** `not reproduced`.
+
 ## What the value model does not reproduce
 
 These are limits of `py/values.ts` and the helpers, not bugs in the Python. Each is refused with
