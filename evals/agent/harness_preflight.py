@@ -319,13 +319,52 @@ def stop_outcome(rc, out):
     return 'unclear'
 
 
+def typecheck_run_log(env: dict):
+    """Where hooks that run with ENV record each type check they ran or skipped (.minsky/hooks/typecheck-proof.ts)."""
+    return Path(env['MINSKY_STATE_DIR'])/'typecheck-runs.jsonl'
+
+
+def log_lines(path: Path | None):
+    """PATH's lines so far; none if there is no such file, None if it cannot be read."""
+    try:
+        return path.read_text().splitlines() if path else []
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def saved_pass_missing(before, between, after, sid: str, root: Path):
+    """Why the hooks' run log does not show that the stop reused the pass its edit check had just saved; None if it does.
+
+    BEFORE, BETWEEN and AFTER are log_lines() before the edit hook, between the two hooks and after the stop hook. For
+    this session and ROOT the edit hook must have added exactly one line, that it ran the compiler, passed and saved
+    that, and then the stop hook exactly one, that it found a saved pass for the unchanged tree."""
+    for hook, old, new, outcomes, saved in (('typecheck-on-edit', before, between, ('checked-pass',), True),
+                                            ('typecheck-on-stop', between, after, ('proof', 'proof-after-wait'), False)):
+        if old is None or new is None:
+            return "the hooks' run log could not be read"
+        if new[:len(old)] != old:
+            return f"the hooks' run log was replaced during the {hook} run"
+        try:
+            runs = [(r['hook'], r['outcome'], r['proofWritten']) for r in map(json.loads, new[len(old):])
+                    if r['sessionId'] == sid and r['root'] == str(root.resolve())]
+        except (ValueError, KeyError, TypeError) as e:
+            return f"a line the {hook} run added to the hooks' run log is malformed ({type(e).__name__})"
+        # `is`, because 1 == True: the hooks write a boolean, and anything else is not their record.
+        if len(runs) != 1 or runs[0][0] != hook or runs[0][1] not in outcomes or runs[0][2] is not saved:
+            return f'the {hook} run logged {runs or "nothing"}'
+    return None
+
+
 def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, calls, log: Path, rel='src/probe.ts',
-               stop_calls=None):
+               stop_calls=None, run_log: Path | None = None):
     """Bad edit -> diagnostic; stop -> block; fix -> compiler reruns clean; stop -> allow.
     calls() returns how many compiler invocations have been recorded so far: the wrapper's file in
     normal mode, the development bridge's log in container mode. When stop_calls is given it counts the
-    stop hook's own invocations, and each stop must show one: a stop hook that blocks or allows without
-    compiling is not credited."""
+    stop hook's own invocations. The stop on the broken tree must show one: a hook that blocks without
+    compiling is not credited. So must the stop after the fix, unless RUN_LOG, the hooks' own record, shows
+    that it reused the pass the edit check had just saved for the same tree (saved_pass_missing)."""
     def stop_ran(before):
         return None if stop_calls is None else stop_calls() - before
     def stop_count():
@@ -355,17 +394,22 @@ def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, calls
                      exit=rc, compiler_calls=sran, output=(out+err)[:300]))
     target.write_text(GOOD)
     before = calls()
+    logged = [log_lines(run_log)]
     rc, out, err = run_hook(edit_cmd, edit_payload(provider, d, sid, BAD, GOOD, rel), d, env, log, 'edit-fixed')
     ran = calls() - before
+    logged.append(log_lines(run_log))
     sb = stop_count()
     rc2, out2, err2 = run_hook(stop_cmd, stop, d, env, log, 'stop-after-fix')
     sran = stop_ran(sb)
     final = stop_outcome(rc2, out2)
-    clean = ran and sran != 0 and 'TS2322' not in out+err+out2+err2 and final == 'allow'
-    rec = (result('verified', f'compiler reran {ran}x, diagnostic cleared, stop allowed', compiler_calls=ran,
-                  stop_compiler_calls=sran)
+    unsaved = saved_pass_missing(*logged, log_lines(run_log), sid, d) if sran == 0 else None
+    clean = ran and not unsaved and 'TS2322' not in out+err+out2+err2 and final == 'allow'
+    how = '' if sran is None else '; it reused the pass that check saved' if sran == 0 else f'; it ran the compiler {sran}x'
+    rec = (result('verified', f'compiler reran {ran}x, diagnostic cleared, stop allowed{how}', compiler_calls=ran,
+                  stop_compiler_calls=sran, stop_reused_saved_pass=sran == 0)
            if clean else
-           result('failed', f'compiler reran {ran}x, final stop {final} (exit {rc2}, stop compiler ran {sran}x)',
+           result('failed', f'compiler reran {ran}x, final stop {final} (exit {rc2}, stop compiler ran {sran}x'
+                  + (f', no saved pass: {unsaved}' if unsaved else '') + ')',
                   compiler_calls=ran, stop_compiler_calls=sran, output=(out+err+out2+err2)[:300]))
     return edit, stop_r, rec
 
@@ -729,7 +773,8 @@ def dev_provider(provider, profile, work: Path, r: dict, arm_for=build_minsky_ar
             rel = f'{profile.editable[0]}/harness-preflight-probe.ts'
             edit, stop, rec = edit_cycle(provider, d, edit_cmd, stop_cmd, arm['hook_env'],
                                          lambda: bridge_calls(bridge.log, ('typecheck-on-edit.ts',)), log, rel,
-                                         stop_calls=lambda: bridge_calls(bridge.log, ('typecheck-on-stop.ts',)))
+                                         stop_calls=lambda: bridge_calls(bridge.log, ('typecheck-on-stop.ts',)),
+                                         run_log=typecheck_run_log(arm['hook_env']))
             for res in (edit, stop, rec):
                 res['evidence']['hook_commands'] = [edit_cmd, stop_cmd]
             r['dev_edit_feedback'] = registration(edit, edit_m, EDIT_TOOL[provider])
