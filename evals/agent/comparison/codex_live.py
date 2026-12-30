@@ -26,8 +26,9 @@ PROFILE = 'trial'
 HOME, LOG, TMP = 'codex-home', 'codex-hooks.log', 'codex-tmp'
 # Where the trial's server keeps the workspaces it starts: under the throwaway home it runs with.
 WORKSPACES = 'minsky-home/.local/state/minsky/sessions'
-# What the client's own tools are called in the translated events: the shell, a patch, and a file a command changed.
-GIVEN = ('Bash', 'Edit', 'Write')
+# What the client's own tools are called in the translated events: the shell, a patch, a file a command changed, and
+# a message to the person while the work goes on, which Codex always offers and which reaches nothing outside.
+GIVEN = ('Bash', 'Edit', 'Write', 'send_message_to_user_async')
 # Features that reach past the trial, or that no session needs: other agents, apps, browsers, the desktop, updates.
 SWITCHED_OFF = ('apps', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access', 'computer_use', 'daemon_auto_start',
                 'daemon_updates', 'external_agent_memory_import', 'goals', 'image_generation', 'in_app_browser', 'in_app_updates',

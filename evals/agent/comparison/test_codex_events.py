@@ -193,10 +193,11 @@ class Translation(unittest.TestCase):
     def test_the_session_says_which_client_it_is_of(self):
         s = Session()
         s.shell('ls')
+        s.call('send_message_to_user_async', dict(message='I am still looking.'))
         events = s.ends('Done.').events()
-        self.assertEqual(run.outside_calls(events), [])
+        self.assertEqual((run.outside_calls(events), s.gaps()), ([], []))
         claude = [dict(e, client=None) if e.get('subtype') == 'init' else e for e in events]
-        self.assertEqual(run.outside_calls(claude), ['Bash'])  # Claude's sessions are given no shell
+        self.assertEqual(run.outside_calls(claude), ['Bash', 'send_message_to_user_async'])  # Claude's sessions are given no shell
 
     def test_tools_are_read_from_what_codex_describes_to_the_model(self):
         told = record(0, 'response_item', type='additional_tools', tools=[dict(description=(
