@@ -89,6 +89,7 @@ import {
   codexRuntime,
   MISSING_CODEX_RUNTIME,
   createApiLauncher,
+  type PreparedCodexAdapter,
 } from "./codex-drive-launch";
 import { driveEnvironment } from "./drive-auth";
 import { codexAuthCheck, type ReadCodexAccount } from "./codex-drive-auth";
@@ -272,6 +273,7 @@ export const spawnAcpAgent: SpawnFn = (command, args, opts) => {
 };
 
 export interface AcpTransportOptions {
+  codexAdapter?: PreparedCodexAdapter;
   readCodexAccount?: ReadCodexAccount;
   /** Override the spawn function (test seam — REQUIRED for tests, mirrors
    * ClaudeStreamJsonTransport's identical constraint: spawning the real
@@ -345,6 +347,7 @@ export class AcpTransport implements DriverTransport {
   readonly id = TRANSPORT_ID_ACP;
   private readonly readCodexAccount?: ReadCodexAccount;
   private readonly spawnFn: SpawnFn;
+  private readonly codexAdapter?: PreparedCodexAdapter;
   private readonly agentCommands: Readonly<Record<string, AcpAgentCommand>>;
   private readonly getOpenAiApiKey: () => string | null;
   private readonly getAnthropicApiKey: () => string | null;
@@ -356,6 +359,7 @@ export class AcpTransport implements DriverTransport {
   constructor(opts: AcpTransportOptions = {}) {
     this.readCodexAccount = opts.readCodexAccount;
     this.spawnFn = opts.spawnFn ?? spawnAcpAgent;
+    this.codexAdapter = opts.codexAdapter;
     this.agentCommands = opts.agentCommands ?? DEFAULT_ACP_AGENT_COMMANDS;
     this.getOpenAiApiKey = opts.getOpenAiApiKey ?? readConfiguredOpenAiApiKey;
     this.getAnthropicApiKey = opts.getAnthropicApiKey ?? readConfiguredAnthropicApiKey;
@@ -428,9 +432,17 @@ export class AcpTransport implements DriverTransport {
       return { ok: false, reason };
     }
 
+    const prepared = harnessKind === HARNESS_KIND_CODEX ? this.codexAdapter : undefined;
+    if (prepared && "reason" in prepared) return { ok: false, reason: prepared.reason };
     let agentCommand: AcpAgentCommand;
     try {
-      agentCommand = { ...this.resolveAgentCommand(harnessKind) };
+      agentCommand = prepared
+        ? {
+            command: prepared.runtime,
+            args: codexAdapterArgs(() => prepared.entry),
+            credential: "openai",
+          }
+        : { ...this.resolveAgentCommand(harnessKind) };
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       log.error(`[acp-transport] ${reason}`);
@@ -448,6 +460,8 @@ export class AcpTransport implements DriverTransport {
         ? this.resolveEnvForCredential(agentCommand.credential, base, context)
         : base;
     if (harnessKind === HARNESS_KIND_CODEX) {
+      delete env.BUN_OPTIONS;
+      delete env.NODE_OPTIONS;
       env.CODEX_CONFIG = JSON.stringify(
         mode === "subscription"
           ? { model_provider: "openai", forced_login_method: "chatgpt" }
@@ -478,6 +492,13 @@ export class AcpTransport implements DriverTransport {
       throw err;
     }
 
+    // Keep the verified package tree alive for app-server restarts. A failed
+    // launch before this point is cleaned up by the preparing caller.
+    const release = prepared?.retain?.();
+    if (release) {
+      proc.on("exit", release);
+      proc.on("error", release);
+    }
     const sessionIdDeferred = deferSessionId();
     // A persisted id alone does not authorize sending a turn before resume completes.
 

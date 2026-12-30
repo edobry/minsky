@@ -67,6 +67,7 @@ import {
   type PermissionMode,
   type SpawnFn,
 } from "./driven-session-host";
+import { launchPreparedDrive } from "./codex-drive-launch";
 import { drivenSessionMcpServerNames } from "./driven-session-mcp-servers";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import {
@@ -1371,7 +1372,7 @@ export async function orchestrateDrivenSessionResume(
       }
     }
 
-    const { record } = resumeDrivenSession({
+    const { record } = await launchPreparedDrive(resumeDrivenSession, {
       // mt#4239: a resume must re-resolve the SAME server set a start would, or
       // the conversation silently loses tools at the first daemon restart.
       mcpServerNames: drivenSessionMcpServerNames(),

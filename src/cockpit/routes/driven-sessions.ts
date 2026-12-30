@@ -62,6 +62,7 @@ import {
   type PermissionMode,
   type SpawnFn,
 } from "../driven-session-host";
+import { launchPreparedDrive } from "../codex-drive-launch";
 import { drivenSessionMcpServerNames } from "../driven-session-mcp-servers";
 import {
   resolveTaskWorkspace as prodResolveTaskWorkspace,
@@ -372,7 +373,7 @@ export function mountDrivenSessionRoutes(
         // branch above — a scratch launch has no bound workspace either.
       }
 
-      const { record } = startDrivenSession({
+      const { record } = await launchPreparedDrive(startDrivenSession, {
         mcpServerNames: drivenSessionMcpServerNames(),
         cwd,
         permissionMode,

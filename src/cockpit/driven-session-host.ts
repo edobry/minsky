@@ -48,6 +48,7 @@ import {
 } from "./driver-transport";
 import { ClaudeStreamJsonTransport } from "./claude-transport";
 import { driveTransport, driveSelectionError } from "./drive-auth";
+import type { PreparedCodexAdapter } from "./codex-drive-launch";
 import { AcpTransport } from "./acp-transport";
 
 export * from "./driver-transport";
@@ -450,6 +451,7 @@ type DriverTransportFactory = (overrides: {
   getAnthropicApiKey?: () => string | null;
   /** ACP-only (mt#4936) — `ClaudeStreamJsonTransport`'s factory ignores it. */
   getOpenAiApiKey?: () => string | null;
+  codexAdapter?: PreparedCodexAdapter;
 }) => DriverTransport;
 
 const DEFAULT_DRIVER_TRANSPORT_FACTORY: DriverTransportFactory = (overrides) =>
@@ -467,6 +469,7 @@ const ACP_DRIVER_TRANSPORT_FACTORY: DriverTransportFactory = (overrides) =>
     spawnFn: overrides.spawnFn,
     getAnthropicApiKey: overrides.getAnthropicApiKey,
     getOpenAiApiKey: overrides.getOpenAiApiKey,
+    codexAdapter: overrides.codexAdapter,
   });
 
 /** Every `DriverTransport` this build knows how to construct, by `.id`. */
@@ -488,6 +491,7 @@ function selectDriverTransport(overrides: {
   spawnFn?: SpawnFn;
   getAnthropicApiKey?: () => string | null;
   getOpenAiApiKey?: () => string | null;
+  codexAdapter?: PreparedCodexAdapter;
 }): SelectDriverTransportResult {
   const transportId = overrides.transportId ?? DEFAULT_TRANSPORT_ID;
   const reason = driveSelectionError(
@@ -508,6 +512,7 @@ function selectDriverTransport(overrides: {
       spawnFn: overrides.spawnFn,
       getAnthropicApiKey: overrides.getAnthropicApiKey,
       getOpenAiApiKey: overrides.getOpenAiApiKey,
+      codexAdapter: overrides.codexAdapter,
     }),
   };
 }
@@ -692,6 +697,7 @@ export interface StartDrivenSessionOptions {
    * `codex`-harness credential (mt#4936). REQUIRED for any test exercising
    * `harnessKind: "codex"` under `transport_id: "acp"`. */
   getOpenAiApiKey?: () => string | null;
+  codexAdapter?: PreparedCodexAdapter;
   /** Override environment variables passed to the child (test seam). */
   env?: NodeJS.ProcessEnv;
   /** Override the registry (test seam — hermetic instance per test). */
@@ -788,6 +794,7 @@ export function startDrivenSession(opts: StartDrivenSessionOptions): StartDriven
     spawnFn: opts.spawnFn,
     getAnthropicApiKey: opts.getAnthropicApiKey,
     getOpenAiApiKey: opts.getOpenAiApiKey,
+    codexAdapter: opts.codexAdapter,
   });
 
   if (!selected.ok) {
@@ -965,6 +972,7 @@ export interface ResumeDrivenSessionOptions {
   /** See `StartDrivenSessionOptions.getOpenAiApiKey` — same contract, for
    * the respawn (mt#4936). */
   getOpenAiApiKey?: () => string | null;
+  codexAdapter?: PreparedCodexAdapter;
   /** Override environment variables passed to the child (test seam). */
   env?: NodeJS.ProcessEnv;
   /** Override the registry (test seam — hermetic instance per test). */
@@ -1016,6 +1024,7 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     spawnFn: opts.spawnFn,
     getAnthropicApiKey: opts.getAnthropicApiKey,
     getOpenAiApiKey: opts.getOpenAiApiKey,
+    codexAdapter: opts.codexAdapter,
   });
 
   if (!selected.ok) {

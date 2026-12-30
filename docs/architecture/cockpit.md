@@ -1734,9 +1734,15 @@ for that harness and rejects an incompatible explicit choice.
 The Cockpit service needs Bun on its PATH for Codex drives, including when
 running from a native Minsky binary. Minsky uses the local
 `@agentclientprotocol/codex-acp` package, or an installed copy on PATH when
-the local package is absent. If neither is present, the Bun package runner
-requests the tested adapter version and may need registry access. The adapter
-uses its bundled Codex client. On launch and resume, Codex supplies the model
+the local package is absent. If neither is present, Cockpit asks Bun to install
+version 1.8.0 asynchronously in a private directory for that drive. Startup and
+resume can therefore require registry access. The installer receives a clean
+environment without provider credentials, uses a private cache and skips
+lifecycle scripts. Before starting Codex in the workspace, Cockpit checks the
+package identity and version and verifies that both executable paths stay in
+the private directory. It launches the verified absolute entry with automatic
+installation disabled and removes the package tree on failure or exit.
+The adapter uses its bundled Codex client. On launch and resume, Codex supplies the model
 and effort. The Codex option in Task detail selects the subscription and
 does not pin a model.
 

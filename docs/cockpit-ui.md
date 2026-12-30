@@ -485,7 +485,10 @@ unavailable on the public deployment.
   own approval settings. Cockpit routes Codex permission requests to Asks and
   refuses them if the ask store is unavailable.
 - **Codex sign-in** requires Bun on the Cockpit service PATH and a private
-  file-based ChatGPT sign-in. Cockpit compares the login reported by Codex
+  file-based ChatGPT sign-in. When the service has no installed Codex adapter,
+  starting or reopening a drive requires package registry access. Cockpit
+  prepares the pinned adapter privately without provider credentials.
+  Cockpit compares the login reported by Codex
   with the verified email and workspace in that sign-in. On reopen it also
   checks the saved conversation's owner. If the sign-in or configuration
   changes while the drive is running, verify the original account before

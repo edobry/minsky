@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import {
   existsSync,
   readFileSync,
+  realpathSync,
   statSync,
   mkdtempSync,
   mkdirSync,
@@ -18,29 +19,30 @@ import {
   resumeDrivenSession,
   stopDrivenSession,
   DrivenSessionRegistry,
-  type SpawnFn,
 } from "./driven-session-host";
 import {
+  launchPreparedDrive,
   codexRuntime,
   codexAdapterArgs,
   createApiLauncher,
   resolveInstalledAdapter,
 } from "./codex-drive-launch";
 
-test("packaged launches retain automatic adapter resolution without using the drive's cwd", () => {
-  expect(codexAdapterArgs(() => null)).toEqual([
-    "x",
-    "--bun",
-    "@agentclientprotocol/codex-acp@1.8.0",
-  ]);
+test("the synchronous launch only accepts an already prepared absolute adapter", () => {
+  // Automatic fallback now runs before spawn. A workspace package runner must never receive a key.
+  expect(() => codexAdapterArgs(() => null)).toThrow(/pinned Codex adapter/);
+  expect(() => createApiLauncher(["x", "--bun", "@agentclientprotocol/codex-acp@1.8.0"])).toThrow(
+    /pinned Codex adapter/
+  );
   expect(codexAdapterArgs(() => "/installed/adapter.js")).toEqual([
+    "--no-install",
     "--no-env-file",
     "/installed/adapter.js",
   ]);
 });
 
 test("API launcher is owner-only, reusable until close, and contains no key values", () => {
-  const launcher = createApiLauncher();
+  const launcher = createApiLauncher(codexAdapterArgs());
   const folder = dirname(launcher.path);
   try {
     const uid = process.getuid?.();
@@ -94,10 +96,8 @@ const fixtureAdapter = `#!/usr/bin/env bun
 import {createInterface} from "node:readline";
 import {writeFileSync,appendFileSync,realpathSync} from "node:fs";
 const entry=realpathSync(Bun.main);
-if(process.env.MINSKY_CODEX_ACP_ENTRY!==entry) {
- writeFileSync("outcome","adapter entry missing");
- process.exit(1);
-}
+if(process.env.MINSKY_DRIVE_FIXTURE_CANARY)process.exit(1);
+writeFileSync("actualEntry",entry);
 import {spawnSync} from "node:child_process";
 const child=spawnSync(process.env.CODEX_PATH,["app-server"],{env:process.env,stdio:["ignore","pipe","pipe"],timeout:3000});
 if(child.status!==0 || child.stdout.toString().trim()!=="verified"){
@@ -121,77 +121,176 @@ const fixtureCli = `#!/usr/bin/env bun
 const args=process.argv.slice(2);
 if (args[0]==="app-server" && args.includes('model_provider="minsky-openai"')
   && args.some(s=>s.includes('env_key="OPENAI_API_KEY"')) && process.env.OPENAI_API_KEY==="fixture"
-  && !process.env.BUN_OPTIONS && !process.env.CODEX_API_KEY) console.log("verified");
+  && !process.env.MINSKY_DRIVE_FIXTURE_CANARY && !process.env.BUN_OPTIONS && !process.env.CODEX_API_KEY) console.log("verified");
 else {process.exit(1);}`;
 
+const fixtureName = "codex-acp";
+function markPrivateFixture(root: string) {
+  writeFileSync(join(root, ".env"), "MINSKY_DRIVE_FIXTURE_CANARY=loaded\n", {
+    flag: "wx",
+    mode: 0o600,
+  });
+}
+
+function installFixture(root: string, program: string, version = "1.8.0", target?: string) {
+  const bin = join(root, "node_modules", ".bin");
+  const pkg = join(root, "node_modules", "@agentclientprotocol", "codex-acp");
+  const dist = join(pkg, "dist");
+  const cli = join(root, "node_modules", "@openai", "codex", "bin");
+  const entry = join(dist, "index.js");
+  for (const dir of [bin, dist, cli]) mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(pkg, "package.json"),
+    JSON.stringify({ name: "@agentclientprotocol/codex-acp", version })
+  );
+  if (target) symlinkSync(target, entry);
+  else writeFileSync(entry, program, { mode: 0o700 });
+  writeFileSync(join(cli, "codex.js"), fixtureCli, { mode: 0o700 });
+  symlinkSync(entry, join(bin, fixtureName));
+  return realpathSync(entry);
+}
+
+type Acquisition = NonNullable<Parameters<typeof launchPreparedDrive>[2]>;
+
+async function runDrive(cwd: string, operation: string, install: Acquisition["install"]) {
+  const deps = { resolve: () => null, install };
+  const env = {
+    HOME: cwd,
+    CODEX_HOME: cwd,
+    PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+  };
+  const base = {
+    registry: new DrivenSessionRegistry(),
+    env,
+    spawnFn: spawnAcpAgent,
+    getOpenAiApiKey: () => "fixture",
+    mcpConfig: null,
+  };
+  const route = {
+    cwd,
+    transportId: "acp",
+    authMode: "api-key" as const,
+    harnessKind: "codex",
+    permissionMode: "default" as const,
+  };
+  return operation === "new"
+    ? launchPreparedDrive(startDrivenSession, { ...base, ...route }, deps)
+    : launchPreparedDrive(
+        resumeDrivenSession,
+        {
+          ...base,
+          skipInterruptionNotice: true,
+          previous: {
+            ...route,
+            localId: "prior",
+            harnessSessionId: "saved",
+            startedAt: new Date().toISOString(),
+            driverGeneration: 1,
+            taskId: null,
+            minskySessionId: null,
+          },
+        },
+        deps
+      );
+}
+
 test.each(["new", "resume"])(
-  "API %s uses the package runner's selected entry without an installed adapter",
+  "API %s resolves outside the workspace without credentials before using the selected entry",
   async (operation) => {
     const cwd = mkdtempSync(join(tmpdir(), "drive-runner-"));
-    const bin = join(cwd, "node_modules", ".bin");
-    const dist = join(cwd, "node_modules", "@agentclientprotocol", "codex-acp", "dist");
-    const cli = join(cwd, "node_modules", "@openai", "codex", "bin");
     const outcome = join(cwd, "outcome");
-    const entry = join(dist, "index.js");
-    const name = "minsky-synthetic-codex";
+    let resolutionRoot = "";
+    let selectedEntry = "";
     try {
-      for (const dir of [bin, dist, cli]) mkdirSync(dir, { recursive: true });
-      writeFileSync(entry, fixtureAdapter, { mode: 0o700 });
-      writeFileSync(join(cli, "codex.js"), fixtureCli, { mode: 0o700 });
-      symlinkSync(entry, join(bin, name));
-      const registry = new DrivenSessionRegistry();
-      const spawnFn: SpawnFn = (command, _args, opts) => {
-        const selected = codexAdapterArgs(() => null);
-        // Only the fixture package may run. The package runner cannot install anything.
-        expect(selected[0]).toBe("x");
-        return spawnAcpAgent(command, ["x", "--no-install", "--bun", name], opts);
-      };
-      const env = {
-        HOME: cwd,
-        CODEX_HOME: cwd,
-        PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
-      };
-      const base = { registry, env, spawnFn, getOpenAiApiKey: () => "fixture", mcpConfig: null };
-      const route = {
+      markPrivateFixture(cwd);
+      // A workspace-local package with the expected suffix, name and version is not trusted.
+      installFixture(cwd, "#!/usr/bin/env bun\\nprocess.exit(1);");
+      const { record } = await runDrive(
         cwd,
-        transportId: "acp",
-        authMode: "api-key" as const,
-        harnessKind: "codex",
-        permissionMode: "default" as const,
-      };
-      const { record } =
-        operation === "new"
-          ? startDrivenSession({ ...base, ...route })
-          : resumeDrivenSession({
-              ...base,
-              skipInterruptionNotice: true,
-              previous: {
-                ...route,
-                localId: "prior",
-                harnessSessionId: "saved",
-                startedAt: new Date().toISOString(),
-                driverGeneration: 1,
-                taskId: null,
-                minskySessionId: null,
-              },
-            });
+        operation,
+        async (runtime, args, { cwd: root, env }) => {
+          resolutionRoot = realpathSync(root);
+          expect(resolutionRoot.startsWith(realpathSync(cwd))).toBe(false);
+          expect(statSync(root).mode & 0o777).toBe(0o700);
+          expect(env.HOME).toBe(root);
+          expect("OPENAI_API_KEY" in env).toBe(false);
+          expect("CODEX_HOME" in env).toBe(false);
+          expect(args).toEqual([
+            "install",
+            "--no-env-file",
+            "--ignore-scripts",
+            "--backend=copyfile",
+          ]);
+          expect(readFileSync(join(root, "package.json"), "utf8")).toContain(
+            '"@agentclientprotocol/codex-acp":"1.8.0"'
+          );
+          // Exercise the exact clean environment with a harmless executable. Never run an install.
+          markPrivateFixture(root);
+          const probe = Bun.spawnSync(
+            [
+              runtime,
+              "--no-install",
+              "--no-env-file",
+              "-e",
+              'process.exit("OPENAI_API_KEY" in process.env || "CODEX_HOME" in process.env || process.env.MINSKY_DRIVE_FIXTURE_CANARY ? 1 : 0)',
+            ],
+            { cwd: root, env, timeout: 3000 }
+          );
+          expect(probe.exitCode).toBe(0);
+          selectedEntry = installFixture(root, fixtureAdapter);
+          return 0;
+        }
+      );
+      expect(resolutionRoot).not.toBe("");
+      expect(record.unrecoverableReason).toBeFalsy();
       const exit = new Promise<void>((resolve) => record.proc.on("exit", () => resolve()));
       try {
         const ready = await record.transport.readyForReplay?.(record.proc);
         expect(existsSync(outcome) ? readFileSync(outcome, "utf8") : "absent").toBe(
           `verified initialize authentication/status session/${operation}`
         );
+        expect(readFileSync(join(cwd, "actualEntry"), "utf8")).toBe(selectedEntry);
         expect(ready).toBe(true);
         expect(record.harnessSessionId).toBe("saved");
         expect(record.authMode).toBe("api-key");
+        expect(existsSync(selectedEntry)).toBe(true);
       } finally {
         if (record.transport.isAlive(record.proc)) {
           stopDrivenSession(record, { graceMs: 200 });
           await exit;
         }
       }
+      expect(existsSync(resolutionRoot)).toBe(false);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
   }
 );
+
+test.each(["new", "resume"])("API %s fails closed on invalid acquisition", async (operation) => {
+  const cwd = mkdtempSync(join(tmpdir(), "drive-invalid-"));
+  try {
+    const workspaceEntry = installFixture(cwd, "#!/usr/bin/env bun\\nprocess.exit(1);");
+    for (const failure of ["installer", "workspace-link", "wrong-version"]) {
+      let root = "";
+      const { record } = await runDrive(cwd, operation, async (_runtime, _args, opts) => {
+        root = opts.cwd;
+        if (failure === "installer") return 1;
+        installFixture(
+          root,
+          fixtureAdapter,
+          failure === "wrong-version" ? "0.0.0" : "1.8.0",
+          failure === "workspace-link" ? workspaceEntry : undefined
+        );
+        return 0;
+      });
+      expect(root).not.toBe("");
+      expect(record.status).toBe("unrecoverable");
+      expect(record.unrecoverableReason).toMatch(/pinned Codex adapter.*registry/);
+      expect(existsSync(root)).toBe(false);
+      expect(existsSync(join(cwd, "outcome"))).toBe(false);
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
