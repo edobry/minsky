@@ -29,7 +29,7 @@ export function previewAreaGroups(input: AreaGroups, registered: readonly string
   }
   const ranked = groups.map((group) => {
     unresolved.push(...group.unresolved);
-    for (const name of group.unresolved) remaining.delete(name);
+    // A matching register key remains an ordinary peer until explicitly ranked or excluded.
     return group.areas
       .filter((name) => {
         if (!known.has(name)) unresolved.push(name);

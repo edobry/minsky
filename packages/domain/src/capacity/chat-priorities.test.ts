@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { Area } from "../watch/supervisor-register";
 import {
   assessWork,
+  canProposePolicy,
   policySchema,
   previewPolicy,
   previewWorkShares,
@@ -210,9 +211,29 @@ test("no malformed, contradictory, duplicated or nonrepresentable direction ente
     expect(policySchema.safeParse({ ...tied, chats }).success).toBe(false);
   expect(policySchema.safeParse({ ...tied, excluded: ["core"] }).success).toBe(false);
   expect(policySchema.safeParse({ ...tied, groups: [], excluded: ["core"] }).success).toBe(false);
+  // An unresolved label cannot verify a chat. The host must verify its own registered key.
+  const unresolved = { ...tied, groups: [{ areas: [], unresolved: ["core"] }] };
   expect(
-    policySchema.safeParse({ ...tied, groups: [{ areas: [], unresolved: ["core"] }] }).success
+    canProposePolicy({ ...unresolved, chats: [] }, unresolved, { ...facts, register: null })
   ).toBe(false);
+  expect(
+    previewPolicy(unresolved, { ...facts, register: null }).chats.every((c) => !c.verified)
+  ).toBe(true);
+});
+
+test("an independent registered key keeps its ordinary share despite an unresolved label", () => {
+  const input = { ...tied, groups: [{ areas: ["web"], unresolved: ["core"] }] };
+  const offers = [work, { ...work, ...second }, { ...work, ...second, scope: "unrelated" }];
+  const ordinary = previewWorkShares({ ...input, chats: [] }, facts, offers);
+  expect(ordinary.shares.map((s) => s.fraction)).toEqual([0.5, 0.5]);
+  expect(canProposePolicy({ ...input, chats: [] }, input, facts)).toBe(true);
+  const preview = previewPolicy(input, facts);
+  expect(preview.ranked).toEqual([["web"], ["core"]]);
+  expect(preview.unresolved).toEqual(["core"]);
+  const weighted = previewWorkShares(input, facts, offers);
+  expect(weighted.rows[2]?.verified).toBe(false);
+  expect(weighted.shares.map((s) => s.fraction)).toEqual([1 / 3, 2 / 3]);
+  expect(previewWorkShares(input, facts, [...offers].reverse()).shares).toEqual(weighted.shares);
 });
 
 test("a direct helper keeps only the requested work and returns to its own pause", () => {
@@ -266,6 +287,31 @@ test("effective exceptions never consume the remaining ordinary share in that ar
     pacing: "paced",
     weight: null,
   });
+});
+
+test("an unrepresentable split with new competitors keeps every row and other areas", () => {
+  const extra = ["4", "5", "6"].map((suffix) => ({
+    ...second,
+    projectId: PROJECT,
+    area: suffix === "6" ? "web" : "core",
+    conversation: `00000000-0000-4000-8000-00000000000${suffix}`,
+    binding: { kind: "direct" as const, reference: `extra-${suffix}` },
+    scope: work.scope,
+    verifiedAt: NOW,
+    validUntil: NOW + 100,
+  }));
+  const evidence = { ...facts, direct: [...facts.direct, ...extra] };
+  const input = policySchema.parse({ ...tied, chats: [{ ...first, weight: Number.MIN_VALUE }] });
+  const offers = [work, { ...work, ...second }, ...extra.map((d) => ({ ...work, ...d }))];
+  const preview = previewWorkShares(input, evidence, offers);
+  expect(preview.rows.map((r) => r.offer)).toEqual(offers);
+  expect(preview.issues).toEqual([{ area: "core", reason: "unrepresentable-share" }]);
+  expect(preview.shares).toEqual([
+    { area: "web", conversation: "00000000-0000-4000-8000-000000000006", fraction: 1 },
+  ]);
+  const alone = previewWorkShares(input, evidence, [work]);
+  expect(alone.issues).toEqual([]);
+  expect(alone.shares).toEqual([{ area: "core", conversation: HOLDER, fraction: 1 }]);
 });
 
 test("one area share covers eligible chats and keeps all native usage even after a helper returns", () => {

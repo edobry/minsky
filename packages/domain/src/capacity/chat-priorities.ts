@@ -45,20 +45,19 @@ const direction = subject
 type Subject = z.infer<typeof subject>;
 type Direction = z.infer<typeof direction>;
 
-function representable(weights: (number | undefined)[]) {
+function checkedShares(weights: (number | undefined)[]) {
   try {
-    splitAreaShare(weights);
-    return true;
-  } catch {
-    // intentional-swallow: return a validation issue on invalid or unrepresentable input.
-    return false;
+    return splitAreaShare(weights);
+  } catch (error) {
+    if (error instanceof RangeError || error instanceof z.ZodError) return null;
+    throw error;
   }
 }
 
 export const policySchema = areaGroupsSchema
   .safeExtend({ version: z.literal(2), projectId: identity, chats: z.array(direction) })
-  .refine(({ groups, excluded, chats }) => {
-    const blocked = new Set([...excluded, ...groups.flatMap((g) => g.unresolved)]);
+  .refine(({ excluded, chats }) => {
+    const blocked = new Set(excluded);
     const seen = new Set<string>();
     for (const chat of chats) {
       if (blocked.has(chat.area) || seen.has(chat.conversation)) return false;
@@ -69,7 +68,7 @@ export const policySchema = areaGroupsSchema
   .refine(({ chats }) => {
     // Validate them together even if an exemption would hide a bad ratio today.
     const areas = Map.groupBy(chats, (chat) => chat.area);
-    return [...areas.values()].every((group) => representable(group.map((c) => c.weight)));
+    return [...areas.values()].every((group) => checkedShares(group.map((c) => c.weight)) !== null);
   }, "Cannot represent every positive chat share");
 
 export type PriorityPolicy = z.infer<typeof policySchema>;
@@ -305,7 +304,7 @@ export function previewWorkShares(
   offers: readonly WorkOffer[]
 ) {
   const policy = checked(input, facts);
-  const excluded = new Set([...policy.excluded, ...policy.groups.flatMap((g) => g.unresolved)]);
+  const excluded = new Set(policy.excluded);
   const rows = offers.map((offer) => ({
     offer,
     ...classify(policy, facts, offer),
@@ -328,13 +327,20 @@ export function previewWorkShares(
       a.offer.conversation.localeCompare(b.offer.conversation)
   );
   const shares: { area: string; conversation: string; fraction: number }[] = [];
+  const issues: { area: string; reason: "unrepresentable-share" }[] = [];
   for (const [area, group] of Map.groupBy(chats, (row) => row.offer.area)) {
-    const fractions = splitAreaShare(group.map((row) => row.weight ?? undefined));
+    // A newly eligible, unweighted chat can change the denominator after a valid save.
+    // Preserve the whole area's demand rather than award a share to only some peers.
+    const fractions = checkedShares(group.map((row) => row.weight ?? undefined));
+    if (fractions === null) {
+      issues.push({ area, reason: "unrepresentable-share" });
+      continue;
+    }
     for (const [i, row] of group.entries()) {
       const fraction = fractions[i];
       if (fraction === undefined) throw new RangeError("Missing chat share");
       shares.push({ area, conversation: row.offer.conversation, fraction });
     }
   }
-  return { rows, shares };
+  return { rows, shares, issues };
 }

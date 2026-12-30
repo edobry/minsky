@@ -55,7 +55,8 @@ test("a matching label cannot silently turn unresolved evidence into an area", (
   const groups = [{ areas: ["web"], unresolved: ["core"] }];
   expect(previewAreaGroups({ groups, excluded: ["blocked"] }, roster)).toEqual({
     groups,
-    ranked: [["web"], ["other", "tools"]],
+    // An unresolved label neither promotes nor excludes the independent registered key.
+    ranked: [["web"], ["core", "other", "tools"]],
     unresolved: ["core"],
     excluded: ["blocked"],
   });
