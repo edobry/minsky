@@ -201,8 +201,9 @@ export const returned = {
   identity: { issuer: "chat", generation: "c", tenure: "three" },
 };
 
-export function mailStore() {
+export function mailStore(current: CoordinationAppointment | null = incumbent) {
   return {
+    current,
     ledger: new Map<string, StoredMessage>(),
     writes: [] as [string, string, string, number][],
   };

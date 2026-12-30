@@ -2,7 +2,7 @@
  * requests, verifies current recipients and projects private messages. */
 import { Database } from "bun:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import { compareCoordination, type CoordinationInput } from "./coordination-cycle";
+import { compareCoordination } from "./coordination-cycle";
 import { readAdmission } from "./work-admission-journal";
 import {
   mailStore,
@@ -11,8 +11,6 @@ import {
   sender,
   open,
   origin,
-  frame,
-  minute,
   incumbent,
   proposed,
   returned,
@@ -103,15 +101,22 @@ export function mailbox(
     scope: request.scope,
     area: request.area,
   };
-  function port(now: number, current: InterchatAppointment | null, loseReply = false) {
+  function port(
+    now: number | (() => number),
+    current: InterchatAppointment | null,
+    loseReply = false
+  ) {
+    // The old port retains the original proof. Check it against the same
+    // active appointment used for the journal, including after rollback.
+    const currentGrant = () => (isDeepStrictEqual(store.current, owner) ? grant : undefined);
     return createInterchatPort({
-      nowMs: () => now,
-      currentGrant: () => grant,
+      nowMs: typeof now === "number" ? () => now : now,
+      currentGrant,
       currentOwner: () => current ?? undefined,
       repository: {
         async insertOrRead(data, proof) {
           submissions++;
-          if (!isDeepStrictEqual(data, request) || !isDeepStrictEqual(proof, grant))
+          if (!isDeepStrictEqual(data, request) || !isDeepStrictEqual(proof, currentGrant()))
             return "conflict";
           writes.push([proof.principal.kind, proof.generation, proof.revision, serial]);
           if (!ledger.has(requestId)) ledger.set(requestId, waiting);
@@ -187,7 +192,10 @@ export async function rehearseHandoff() {
     holds: [hold],
   };
   const saved = recorded(
-    await compareCoordination({ journal: open(db, incumbent, incumbent), interchat: null }, input)
+    await compareCoordination(
+      { journal: open(db, incumbent, store.current), interchat: null },
+      input
+    )
   );
   if (saved.pending !== 1) throw new Error("Cannot send without the original duty");
   const transport = item.port(origin, appointment, true);
@@ -196,18 +204,45 @@ export async function rehearseHandoff() {
   const recovery = { ...paused(origin + 1, "recovery", incumbent), current, holds: [hold] };
   const afterLoss = recorded(
     await compareCoordination(
-      { journal: open(db, incumbent, incumbent), interchat: item.port(origin + 1, appointment) },
+      {
+        journal: open(db, incumbent, store.current),
+        interchat: item.port(origin + 1, appointment),
+      },
       recovery
     )
   );
+  // Capture separate ports while authorized, then submit *new* requests
+  // after losing authority. Neither a duplicate ID nor expiry can mask a grant.
+  const revoked: [string, string, string, number][] = [];
+  let clock = origin + 1;
+  function former(owner: typeof incumbent, serial: number) {
+    const target = mailbox(clock, serial, { store, owner, target: appointment });
+    const retained = target.port(() => clock, appointment);
+    return async (stage: string, at: number) => {
+      clock = at;
+      if (store.ledger.has(target.request.requestId) || at >= target.request.expiresAtMs)
+        throw new Error("Invalid stale grant control");
+      const result = await retained.submit(target.request);
+      revoked.push([stage, owner.identity.issuer, result.state, target.stats().submissions]);
+    };
+  }
+  const duringGap = former(incumbent, 4),
+    afterMove = former(incumbent, 5),
+    sameHolder = former(incumbent, 6);
+  store.current = null;
+  await duringGap("vacant", origin + 2);
   const gap = paused(origin + 2, "during-transfer", incumbent);
   const noIssuer = await compareCoordination(
-    { journal: open(db, incumbent, null), interchat: null },
+    { journal: open(db, incumbent, store.current), interchat: null },
     gap
   );
+  store.current = proposed;
+  await afterMove("service", origin + 3);
+  const rollbackGap = former(proposed, 7),
+    afterRollback = former(proposed, 8);
   const staleIssuer = await compareCoordination(
     {
-      journal: open(db, incumbent, proposed),
+      journal: open(db, incumbent, store.current),
       interchat: null,
     },
     gap
@@ -226,14 +261,14 @@ export async function rehearseHandoff() {
   );
   const lateReceipt = recorded(
     await compareCoordination(
-      { journal: open(db, proposed, proposed), interchat },
+      { journal: open(db, proposed, store.current), interchat },
       { ...paused(origin + 4, "new-owner", proposed), ...late }
     )
   );
   const foreign: string[] = [];
   async function deliver(owner: typeof incumbent, serial: number, at: number) {
     const next = mailbox(at, serial, { owner, store, target: reacquisition });
-    const journal = open(db, owner, owner);
+    const journal = open(db, owner, store.current);
     const proof = { current: [reacquisition], holds: [next.hold] };
     const created = recorded(
       await compareCoordination(
@@ -273,7 +308,12 @@ export async function rehearseHandoff() {
     };
   }
   const byService = await deliver(proposed, 2, origin + 5);
-  const journal = open(db, returned, returned);
+  store.current = null;
+  await rollbackGap("rollback-gap", origin + 9);
+  store.current = returned;
+  await afterRollback("returned", origin + 9);
+  await sameHolder("returned", origin + 9);
+  const journal = open(db, returned, store.current);
   const back = mailbox(origin + 9, 3, { store, owner: returned, target: reacquisition }).port(
     origin + 9,
     reacquisition
@@ -289,6 +329,7 @@ export async function rehearseHandoff() {
   const final = readAdmission(journal);
   if (!final) throw new Error("Missing rehearsal state");
   return {
+    revoked,
     writes: store.writes,
     successors: [byService, byChat],
     foreign,
@@ -303,96 +344,5 @@ export async function rehearseHandoff() {
     remaining: final.state.pending.map((row) => row.requestId),
     starts: final.state.schedule.uses.filter((u) => u.history.some((e) => e.kind === "started"))
       .length,
-  };
-}
-
-export async function rehearseDelivery(outcome: "applied" | "held") {
-  using db = new Database(":memory:");
-  const item = mailbox(origin);
-  const { appointment, duty, request, decision: source } = item;
-  const { requestId } = request;
-  const independent = { ...item.hold.hold, reference: "other", reason: "independent" };
-  const holds =
-    outcome === "held"
-      ? [item.hold, { conversation: duty.conversation, hold: independent }]
-      : [item.hold];
-  const reports: ReturnType<typeof recorded>[] = [];
-  async function observeAt(offset: number, evidence: CoordinationInput["evidence"] = []) {
-    const now = origin + offset;
-    const report = recorded(
-      await compareCoordination(
-        {
-          journal: open(db, incumbent, incumbent),
-          interchat: offset === 0 ? null : item.port(now, appointment),
-        },
-        {
-          ...frame(incumbent.identity, `observe-${offset}`, now),
-          // Operators can go idle. Omit the roster duty during recovery and
-          // resupply the old request after settlement to check deduplication.
-          current: [appointment],
-          duties: offset === 0 || offset >= 9 ? [duty] : [],
-          holds,
-          evidence,
-        }
-      )
-    );
-    reports.push(report);
-    return report;
-  }
-  const unavailable = await observeAt(0);
-  const result = await item.port(origin + 1, appointment).submit(request);
-  if (result.state !== "recorded" || result.delivery !== "waiting")
-    throw new Error("Expected one commitment");
-  item.accept();
-  const acceptance = await observeAt(2);
-  item.receive(false);
-  const insertion = await observeAt(3);
-  item.receive();
-  const acknowledgment = await observeAt(4);
-  const applied = {
-    ...source,
-    at: origin + 5,
-    outcome,
-    ...(outcome === "held" ? { retainedHold: independent } : {}),
-  };
-  const mismatch = await observeAt(5, [
-    { requestId, decision: { ...applied, attemptId: "other" } },
-  ]);
-  const decision = await observeAt(6, [{ requestId, decision: applied }]);
-  const start = {
-    requestId,
-    appointment,
-    attemptId: source.attemptId,
-    kind: "started" as const,
-    at: origin + 7,
-    evidenceId: "process",
-    workId: "same-operation",
-    operation: "check",
-  };
-  const end = { ...start, kind: "returned" as const, at: origin + 8, evidenceId: "exit" };
-  const started = await observeAt(7, [{ requestId, decision: applied, work: [start] }]);
-  const ended = await observeAt(8, [{ requestId, decision: applied, work: [start, end] }]);
-  await observeAt(9);
-  const stats = item.stats();
-  const overnight = { proposals: 0, changes: 0, lookups: 0, remaining: 0 };
-  for (let hour = 1; hour <= 8; hour++) {
-    const tick = await observeAt(hour * 60 * minute);
-    overnight.proposals += tick.proposals;
-    overnight.changes += tick.changed;
-    overnight.remaining += tick.pending;
-  }
-  overnight.lookups = item.stats().reads - stats.reads;
-  return {
-    unavailable: evidence(unavailable),
-    acceptance: evidence(acceptance),
-    insertion: evidence(insertion),
-    acknowledgment: evidence(acknowledgment),
-    mismatch: evidence(mismatch),
-    decision: evidence(decision),
-    worked: started.recipients.some((r) => r.worked),
-    returned: ended.recipients.some((r) => r.returned),
-    settled: reports.reduce((s, r) => s + r.settled, 0),
-    stats,
-    overnight,
   };
 }

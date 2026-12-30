@@ -5,6 +5,9 @@ import { isDeepStrictEqual } from "node:util";
 import { compareCoordination, type CoordinationInput } from "./coordination-cycle";
 import {
   mailStore,
+  frame,
+  incumbent,
+  evidence,
   addressed,
   audience,
   observationAt,
@@ -159,7 +162,7 @@ async function notify(
 export async function rehearsePace(rate: number | null = null) {
   using db = new Database(":memory:");
   const log = recordPace(db);
-  const store = mailStore();
+  const store = mailStore(proposed);
   const tick = period.bind(null, proposed.identity);
   const active = origin + 4 * minute;
   const valid = { observedAt: origin + minute, expiresAt: active + minute };
@@ -288,5 +291,96 @@ export async function rehearsePace(rate: number | null = null) {
     proposals: state.schedule.uses.map((r) => r.requirement.jobId),
     eligible: report.guidance,
     incumbentTokens: report.tokens,
+  };
+}
+
+export async function rehearseDelivery(outcome: "applied" | "held") {
+  using db = new Database(":memory:");
+  const item = mailbox(origin);
+  const { appointment, duty, request, decision: source } = item;
+  const { requestId } = request;
+  const independent = { ...item.hold.hold, reference: "other", reason: "independent" };
+  const holds =
+    outcome === "held"
+      ? [item.hold, { conversation: duty.conversation, hold: independent }]
+      : [item.hold];
+  const reports: ReturnType<typeof recorded>[] = [];
+  async function observeAt(offset: number, evidence: CoordinationInput["evidence"] = []) {
+    const now = origin + offset;
+    const report = recorded(
+      await compareCoordination(
+        {
+          journal: open(db, incumbent, incumbent),
+          interchat: offset === 0 ? null : item.port(now, appointment),
+        },
+        {
+          ...frame(incumbent.identity, `observe-${offset}`, now),
+          // Operators can go idle. Omit the roster duty during recovery and
+          // resupply the old request after settlement to check deduplication.
+          current: [appointment],
+          duties: offset === 0 || offset >= 9 ? [duty] : [],
+          holds,
+          evidence,
+        }
+      )
+    );
+    reports.push(report);
+    return report;
+  }
+  const unavailable = await observeAt(0);
+  const result = await item.port(origin + 1, appointment).submit(request);
+  if (result.state !== "recorded" || result.delivery !== "waiting")
+    throw new Error("Expected one commitment");
+  item.accept();
+  const acceptance = await observeAt(2);
+  item.receive(false);
+  const insertion = await observeAt(3);
+  item.receive();
+  const acknowledgment = await observeAt(4);
+  const applied = {
+    ...source,
+    at: origin + 5,
+    outcome,
+    ...(outcome === "held" ? { retainedHold: independent } : {}),
+  };
+  const mismatch = await observeAt(5, [
+    { requestId, decision: { ...applied, attemptId: "other" } },
+  ]);
+  const decision = await observeAt(6, [{ requestId, decision: applied }]);
+  const start = {
+    requestId,
+    appointment,
+    attemptId: source.attemptId,
+    kind: "started" as const,
+    at: origin + 7,
+    evidenceId: "process",
+    workId: "same-operation",
+    operation: "check",
+  };
+  const end = { ...start, kind: "returned" as const, at: origin + 8, evidenceId: "exit" };
+  const started = await observeAt(7, [{ requestId, decision: applied, work: [start] }]);
+  const ended = await observeAt(8, [{ requestId, decision: applied, work: [start, end] }]);
+  await observeAt(9);
+  const stats = item.stats();
+  const overnight = { proposals: 0, changes: 0, lookups: 0, remaining: 0 };
+  for (let hour = 1; hour <= 8; hour++) {
+    const tick = await observeAt(hour * 60 * minute);
+    overnight.proposals += tick.proposals;
+    overnight.changes += tick.changed;
+    overnight.remaining += tick.pending;
+  }
+  overnight.lookups = item.stats().reads - stats.reads;
+  return {
+    unavailable: evidence(unavailable),
+    acceptance: evidence(acceptance),
+    insertion: evidence(insertion),
+    acknowledgment: evidence(acknowledgment),
+    mismatch: evidence(mismatch),
+    decision: evidence(decision),
+    worked: started.recipients.some((r) => r.worked),
+    returned: ended.recipients.some((r) => r.returned),
+    settled: reports.reduce((s, r) => s + r.settled, 0),
+    stats,
+    overnight,
   };
 }

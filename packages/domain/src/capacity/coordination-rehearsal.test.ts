@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { rehearsePace } from "./coordination-rehearsal-pace";
-import { rehearseHandoff, rehearseDelivery } from "./coordination-rehearsal-receipts";
+import { rehearsePace, rehearseDelivery } from "./coordination-rehearsal-pace";
+import { rehearseHandoff } from "./coordination-rehearsal-receipts";
 import { rehearseTransfer, replayOperations, contestSlot } from "./coordination-rehearsal";
 
 test("a lost commit reply stays pending across transfer, with no resend or inherited receipt", async () => {
@@ -200,4 +200,17 @@ test("the dated openings compare competing jobs and expose disagreement on chang
   ]);
   expect(trial.duplicates).toBe(0);
   expect(trial.outstanding).toEqual([]);
+});
+
+test("revoked senders cannot reach the repository during either vacancy or after reacquisition", async () => {
+  const trace = await rehearseHandoff();
+  expect(trace.revoked).toEqual([
+    ["vacant", "chat", "unavailable", 0],
+    ["service", "chat", "unavailable", 0],
+    ["rollback-gap", "service", "unavailable", 0],
+    ["returned", "service", "unavailable", 0],
+    ["returned", "chat", "unavailable", 0],
+  ]);
+  expect(trace.writes.length).toBe(3);
+  expect(trace.remaining).toEqual([trace.originalRequest]);
 });
