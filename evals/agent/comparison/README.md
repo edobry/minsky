@@ -329,7 +329,7 @@ not committed cannot reach an arm.
 - **today**: the commit's `CLAUDE.md`, `.claude/settings.json`, and the folders `.minsky/rules`,
   `.minsky/skills`, `.claude/agents`, `.claude/skills` and `.claude/rules`, untouched.
 - **short**: the same, with two changes.
-  - `CLAUDE.md` is the common part and the Claude Code section of a listed short text (below),
+  - `CLAUDE.md` is the common part and the Claude Code section of a listed short text (below);
     its Codex section is for Codex sessions only. `--short-source` names the whole file of the text. `arms.py` checks
     its SHA-256, cuts it at the `BASE` and `CLAUDE` markers, and checks the size and SHA-256 of
     the result. A file with one changed byte is refused.
