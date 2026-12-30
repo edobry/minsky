@@ -98,8 +98,17 @@ const NEXT_ACT = new RegExp(
     `(${DO})\\b`,
   "gi"
 );
-/** The way to the next act, and no act of its own: "open the app and tap Allow". */
-const WAY_THERE = /^(?:open|go\s+to|visit|navigate|switch)$/i;
+/** What one opens to look at, or by its name: "open the app", "open Safari". */
+const OPENS_A_VIEW =
+  /\bopen\s+(?:\S+\s+){0,2}?(?:app|application|page|tab|site|website|settings|preferences|menu|link|browser|window|panel|pane|dialog|dashboard|console|screen|list|chat|message|e?mail|inbox|card|prompt|form|file|folder|document)\b/i;
+const OPENS_BY_NAME = /\b[Oo]pen\s+(?:the\s+)?[A-Z][a-z]/;
+/**
+ * The way to the next act is no act of its own: "open the app and tap Allow". To open a port, a
+ * ticket or an account is work.
+ */
+const isTheWay = ({ verb, words }: Act): boolean =>
+  /^(?:go\s+to|visit|navigate)$/i.test(verb) ||
+  (/^open$/i.test(verb) && (OPENS_A_VIEW.test(words) || OPENS_BY_NAME.test(words)));
 /** "In the settings, …" says where the acts of a clause are done. "Once it is open, …" says when. */
 const PLACE = /^\s*(?:in|at|on|under|from|to|there)\b/i;
 
@@ -124,11 +133,17 @@ const ANSWER_HERE =
 
 /** An offer, or how to undo something. */
 const OPTIONAL =
-  /\b(?:if|when(?:ever)?)\s+you(?:'d|\s+would|\s+don't|\s+do\s+not)?\s+(?:want|like|prefer|rather|ever|care)\b|\b(?:to|if\s+you)\s+(?:undo|revert|restore|bring\s+(?:it|them)\s+back|roll\s+(?:it\s+)?back|turn\s+(?:it|this)\s+(?:back\s+)?(?:off|on))\b|\boptional(?:ly)?\b/i;
+  /\b(?:if|when(?:ever)?)\s+you(?:'d|\s+would|\s+don't|\s+do\s+not)?\s+(?:want|like|prefer|rather|ever|care)\b|\b(?:to|if\s+you)\s+(?:undo|revert|restore|bring\s+(?:it|them)\s+back|roll\s+(?:it\s+)?back|turn\s+(?:it|this)\s+(?:(?:back\s+)?off|back\s+on))\b|^\W*to\s+turn\s+(?:it|this)\s+on\b|\boptional(?:ly)?\b/i;
 /** A pointer to a result: "Open the preview to see it". */
-const LOOK_VERB = /^(?:open|visit|go\s+to|try|refresh|reload|check)$/i;
-const LOOK_ONLY =
-  /\b(?:to\s+(?:see|look|read|view|watch|try|compare|play)|and\s+(?:look|see|read|compare)|preview|prototype|page|report|artifact|demo|video|screenshot|result)s?\b/i;
+const LOOKS = "(?:open|visit|go\\s+to|try|refresh|reload|check)";
+const A_RESULT = "(?:preview|prototype|page|report|artifact|demo|video|screenshot|result)s?";
+const LOOK_VERB = new RegExp(`^${LOOKS}$`, "i");
+const LOOK_ONLY = new RegExp(
+  "\\b(?:to\\s+(?:see|look|read|view|watch|try|compare|play)|and\\s+(?:look|see|read|compare)|" +
+    `${LOOKS}\\s+(?:\\S+\\s+){0,2}?${A_RESULT})\\b`,
+  "i"
+);
+const isALook = ({ verb, words }: Act): boolean => LOOK_VERB.test(verb) && LOOK_ONLY.test(words);
 /** The writer is the subject: "Once it finishes, I'll …". */
 const WRITER = /\b(?:I|we)\b/;
 /** What is left to the reader is a judgement or a yes, not a step. */
@@ -148,8 +163,13 @@ const PERSON_ONLY =
 const MONEY_OR_USAGE =
   /\b(?:pay|payment|buy|purchase|billing|invoice|subscri\w+|credit\s+card|spending\s+limit|(?:to|upgrade)\s+(?:GitHub\s+)?Pro\b|(?:usage|quota|limit|Fable|Opus|weekly)\s+resets?|resets?\s+(?:is|are)\s+yours|top\s+up)\b/i;
 /** "tap Allow": a yes given on a button. */
+const PRESSES = /^(?:tap|click|press|select)$/i;
 const YES_BUTTON =
-  /\b(?:tap|click|press|choose|select)\s+(?:on\s+)?(?:the\s+)?(?:allow|approve|accept|confirm|ok|yes)\b/i;
+  /\b(?:tap|click|press|select)\s+(?:on\s+)?(?:the\s+)?(?:allow|approve|accept|confirm|ok|yes)\b/i;
+/** Beside the act, so no reason to pass it: "… so that your phone reconnects". */
+const ASIDE = "(?:so(?:\\s+that)?|because|since|until|before|after|once|when|while)\\b";
+const SIDE_CLAUSE = new RegExp(`[,;]?\\s${ASIDE}[^,;]*`, "gi");
+const OPENS_ASIDE = new RegExp(`^\\s*${ASIDE}`, "i");
 
 /** After the verb: a small word that opens an object or a place … */
 const OBJECT_WORD =
@@ -160,6 +180,8 @@ const NAMED_OBJECT = /^\s+(?:[A-Z(<*\u00b7]|\w+\s+(?:in|on|at|to|from|into)\b)/;
 const IS_A_STATE = /^(?:set\s+(?:to|for)|open\s+(?:for|from|on|since|until|with|and|or))\b/i;
 
 const ONLY_APPROVAL = new RegExp(`^(?:${APPROVAL})$`, "i");
+/** "Confirm whether it still runs" is a look somebody has to take, not a yes. */
+const ASKS_FOR_A_FACT = /\bconfirm\s+(?:whether|if)\b/i;
 /** Said without an object: "approve the card, log in". */
 const SIGNS_IN = /^(?:sign|log)\s+(?:in|out|up)$/i;
 const objectFollows = (rest: string): boolean => OBJECT_WORD.test(rest) || NAMED_OBJECT.test(rest);
@@ -264,8 +286,7 @@ type FoundStep = Omit<HandedOverStep, "quote">;
  * the work beside it. Left out are the way to the next act and a mere look at a result.
  */
 function actsOf(first: Act, rest: string, before: string): Act[] {
-  const place = PLACE.test(before) ? before : "";
-  let current: Act = { verb: first.verb, words: `${place}${first.words}` };
+  let current = { ...first };
   const acts = [current];
   let from = 0;
   for (const next of rest.matchAll(NEXT_ACT)) {
@@ -273,16 +294,16 @@ function actsOf(first: Act, rest: string, before: string): Act[] {
     const end = next.index + next[0].length;
     if (!SIGNS_IN.test(verb) && !objectFollows(rest.slice(end))) continue;
     current.words += rest.slice(from, next.index);
-    current = { verb, words: `${place}${verb}` };
+    current = { verb, words: verb };
     acts.push(current);
     from = end;
   }
   current.words += rest.slice(from);
-  return acts.filter(
-    (act) =>
-      !(act !== current && WAY_THERE.test(act.verb)) &&
-      !(LOOK_VERB.test(act.verb) && LOOK_ONLY.test(act.words))
-  );
+  const last = current;
+  const place = PLACE.test(before) ? before : "";
+  return acts
+    .filter((act) => !(act !== last && isTheWay(act)) && !isALook(act))
+    .map(({ verb, words }) => ({ verb, words: `${place}${words}` }));
 }
 
 /** "Please open …" and "yours to run": addressed by their own wording. A mere look has no acts. */
@@ -301,10 +322,15 @@ function addressedStep(clause: string): FoundStep | undefined {
   const owned = OWNED_ACT.exec(clause);
   const verb = owned?.slice(1).find((group) => group !== undefined);
   if (owned && verb && !deniedBefore(clause, owned.index) && !JUDGEMENT.test(clause)) {
-    // What it is done to may stand before the verb: "the reset is yours to press".
+    // What it is done to may stand before the verb: "At 95%, the reset is yours to press."
+    const from = clause.lastIndexOf(",", owned.index) + 1;
     const end = owned.index + owned[0].length;
-    const first = { verb, words: clause.slice(0, end) };
-    return { kind: "owned", clause, acts: actsOf(first, clause.slice(end), "") };
+    const first = { verb, words: clause.slice(from, end).replace(OPENS_ASIDE, "") };
+    return {
+      kind: "owned",
+      clause,
+      acts: actsOf(first, clause.slice(end), clause.slice(0, from)),
+    };
   }
   return undefined;
 }
@@ -323,10 +349,12 @@ function toldStep(clause: string): FoundStep | undefined {
   return { kind: "told", clause, acts: actsOf({ verb, words: verb }, rest, before) };
 }
 
-function reasonToPass(act: Act): StepPassReason | undefined {
-  if (ONLY_APPROVAL.test(act.verb) || YES_BUTTON.test(act.words)) return "approval";
-  if (PERSON_ONLY.test(act.words)) return "person-only";
-  if (MONEY_OR_USAGE.test(act.words)) return "money-or-usage";
+function reasonToPass({ verb, words }: Act): StepPassReason | undefined {
+  const own = words.replace(SIDE_CLAUSE, " ");
+  if (ONLY_APPROVAL.test(verb) && !ASKS_FOR_A_FACT.test(own)) return "approval";
+  if (PRESSES.test(verb) && YES_BUTTON.test(own)) return "approval";
+  if (PERSON_ONLY.test(own)) return "person-only";
+  if (MONEY_OR_USAGE.test(own)) return "money-or-usage";
   return undefined;
 }
 

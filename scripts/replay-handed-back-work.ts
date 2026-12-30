@@ -18,11 +18,12 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
-import { calibrationLogPath } from "../.minsky/hooks/dispatcher";
+import { evaluationLogPath } from "../.minsky/hooks/dispatcher";
 import { run } from "../.minsky/hooks/handed-back-work-check";
 import type { AfterHold, HoldStore, LastHold } from "../.minsky/hooks/handed-back-work-check";
-import { parseTranscript, textFromContent } from "../.minsky/hooks/transcript";
+import { isRealUserPrompt, parseTranscript, textFromContent } from "../.minsky/hooks/transcript";
 import type { TranscriptLine } from "../.minsky/hooks/transcript";
+import { queuedPrincipalText } from "../packages/domain/src/transcripts/queued-message";
 
 type RawLine = TranscriptLine & { subtype?: string; entrypoint?: string };
 
@@ -44,10 +45,15 @@ function memoryStore(): HoldStore {
   };
 }
 
-/** The text that ended the turn: the last assistant text after the previous stop. */
+/** A prompt of any sender, or a message typed while the agent was working. */
+const isPrompt = (line: RawLine): boolean =>
+  isRealUserPrompt(line) || queuedPrincipalText(line) !== null;
+
+/** The text that ended the turn: the last assistant text since the prompt and the previous stop. */
 function closingTextBefore(lines: RawLine[], stop: number, previousStop: number): string {
   for (let index = stop - 1; index > previousStop; index--) {
     const line = lines[index];
+    if (line && isPrompt(line)) return "";
     if (line?.type !== "assistant") continue;
     const text = textFromContent(line.message?.content).join("\n").trim();
     if (text) return text;
@@ -116,6 +122,10 @@ export interface LiveCounts {
   /** Lines that are no record, for example one cut off by an interrupted write. */
   unreadable: number;
 }
+
+/** The log with a line for every closing message. The calibration log is only a part of it. */
+export const liveLogPath = (): string =>
+  evaluationLogPath("handed-back-work", { fallbackCwd: process.cwd() });
 
 /** What the live log says about the holds given so far. */
 export function countLiveLog(content: string): LiveCounts {
@@ -186,7 +196,7 @@ function main(): void {
   console.log(`${new Set(stops.map((stop) => stop.chat)).size}\tchats`);
   for (const [key, count] of [...tally].sort()) console.log(`${count}\t${key}`);
 
-  const log = calibrationLogPath("handed-back-work", { fallbackCwd: process.cwd() });
+  const log = liveLogPath();
   if (existsSync(log)) {
     const live = countLiveLog(readFileSync(log, "utf8"));
     console.log(`${live.holds}\tholds in the live log`);

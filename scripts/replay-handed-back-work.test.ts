@@ -1,7 +1,7 @@
 // Tests for the replay of the Stop check on work handed back to the person (mt#5635).
 import { describe, expect, test } from "bun:test";
 import type { TranscriptLine } from "../.minsky/hooks/transcript";
-import { countLiveLog, replayChat } from "./replay-handed-back-work";
+import { countLiveLog, liveLogPath, replayChat } from "./replay-handed-back-work";
 
 const CHAT = "11111111-1111-4111-8111-111111111111";
 const A_STEP = "Please open Terminal and run the installer.";
@@ -14,6 +14,16 @@ const typed = (text: string, minute: number) =>
     timestamp: at(minute),
     origin: { kind: "human" },
     message: { role: "user", content: text },
+  }) as TranscriptLine;
+const typedMeanwhile = (text: string) =>
+  ({
+    type: "attachment",
+    attachment: {
+      type: "queued_command",
+      commandMode: "prompt",
+      origin: { kind: "human" },
+      prompt: text,
+    },
   }) as TranscriptLine;
 const said = (text: string): TranscriptLine => ({
   type: "assistant",
@@ -61,6 +71,14 @@ describe("replayChat", () => {
     expect(stops.map((stop) => stop.outcome)).toEqual(["hold", "silent"]);
   });
 
+  test.each([
+    ["typed", typed("Go on.", 2)],
+    ["typed while the agent worked", typedMeanwhile("Go on.")],
+  ])("nor when the earlier turn has no recorded stop: a message %s", (_how, next) => {
+    const stops = replayChat(CHAT, [typed("Install it.", 0), said(A_STEP), next, stopped(3)], ALL);
+    expect(stops.map((stop) => stop.outcome)).toEqual(["silent"]);
+  });
+
   test("a hold before the range is not listed, and counts for the rest of its stretch", () => {
     const lines = [typed("Install it.", 0), said(A_STEP), stopped(1), said(A_STEP), stopped(9)];
     const stops = replayChat(CHAT, lines, { since: Date.parse(at(5)), until: Infinity });
@@ -84,6 +102,10 @@ describe("countLiveLog", () => {
   ];
   const content = `${log.map((record) => JSON.stringify(record)).join("\n")}\n`;
   const counted = { holds: 3, followedUp: 2, still: 1, typedSince: 1 };
+
+  test("reads the log that has a line for every closing message", () => {
+    expect(liveLogPath()).toEndWith("/handed-back-work-evaluations.jsonl");
+  });
 
   test("counts the holds, the messages after them, and those that still hand work back", () => {
     expect(countLiveLog(content)).toEqual({ ...counted, unreadable: 0 });

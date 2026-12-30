@@ -543,8 +543,8 @@ export const TURN_END_GUARDS: readonly GuardRegistration[] = [
     denyCapable: false,
     needsTranscript: true,
     contextPriority: 20,
-    // Measured with `worstCaseCanary`: 841.
-    attentionCost: { denialMessageSizeChars: 845, optionCount: 2 },
+    // Measured with `worstCaseCanary`: 830.
+    attentionCost: { denialMessageSizeChars: 835, optionCount: 2 },
     canary: {
       input: {
         session_id: "mt5635-handed-back-work-canary",

@@ -192,8 +192,8 @@ export function decide({ message, last, continued }: DecideParams): Decision {
  */
 const ABOUT_STEPS = [
   "For each step: have you tested that it is needed? Is there a way to the goal without it, " +
-    "inside your limits? Would their yes be enough for you to do it yourself? Without that yes, " +
-    "what was refused to you stays refused, by any route.",
+    "inside your limits? Is their yes all that is missing for you to do it yourself? What was " +
+    "refused to you stays refused, by any route.",
   "If a step is still needed from them, or they asked for these steps, say in a line what you " +
     "tried. Your message is already on their screen: close with one that stands on its own and " +
     "says which steps have fallen away, if any.",
@@ -249,7 +249,7 @@ function typedText(line: TranscriptLine): string | null {
  * no verdict, the person declined it, or a rule forbids it. Read from recorded chats.
  */
 const NEVER_RAN =
-  /^\s*(?:PreToolUse:\S+ hook error|Permission (?:for this (?:action|command) was denied|to use \S+ )|The server-side auto mode classifier gave no verdict|The user doesn['’]t want to proceed with this tool use)/;
+  /^\s*(?:PreToolUse:\S+ hook error|Permission (?:for this (?:action|command) was|to use \S+\s[\s\S]*?has been) denied|The server-side auto mode classifier gave no verdict|The user doesn['’]t want to proceed with this tool use)/;
 
 /** What the person typed last and which tools ran since, or null in a chat they never typed in. */
 export function readSinceLastTyped(
@@ -270,9 +270,17 @@ export function readSinceLastTyped(
   return null;
 }
 
-/** What the person reads at the end of the turn: the closing text and the wrap-up card's words. */
+const isStopSummary = (line: TranscriptLine): boolean =>
+  (line as { subtype?: unknown }).subtype === "stop_hook_summary";
+
+/**
+ * What the person reads at the end of the turn: the closing text and the wrap-up card's words. A
+ * card from before an earlier stop of the same turn was judged there.
+ */
 export function readClosingText(input: StopHookInput, lines: TranscriptLine[]): string {
-  const card = findToolUseInputs(extractFinalTurn(lines).turnLines, WRAP_UP_TOOL).at(-1);
+  const turn = extractFinalTurn(lines).turnLines;
+  const sinceLastStop = turn.slice(turn.findLastIndex(isStopSummary) + 1);
+  const card = findToolUseInputs(sinceLastStop, WRAP_UP_TOOL).at(-1);
   return [input.last_assistant_message, card?.["recap"], card?.["ask"]]
     .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
     .join("\n\n");

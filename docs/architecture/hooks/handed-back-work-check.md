@@ -37,7 +37,7 @@ agent had tried, and turned the refusal into a request.
 
 `judgeMessage` gets three plain values: the closing text, what the person typed last, and the tool
 calls since then. The text is the last message of the turn together with the words on the desktop
-app's wrap-up card.
+app's wrap-up card, if the card came after the turn's last stop.
 
 **A step** (`handed-over-step.ts`) is one of these:
 
@@ -74,7 +74,9 @@ it. A look that ran and found nothing is one.
 | `asked-for`      | the person typed "how do I …" or "give me the steps"        |
 
 Each act of a sentence needs a reason of its own: "approve the card and restart the service" is
-held for the restart. The way to an act is no act: "open the app and tap Allow" passes.
+held for the restart. The way to an act is no act: "open the app and tap Allow" passes. Words
+beside the act give no reason: "restart the daemon so that your phone reconnects" is held.
+"Confirm whether it still runs" asks for a look, not for a yes, and is held too.
 
 ## One hold between two typed messages
 
@@ -90,7 +92,7 @@ cannot cause a loop.
 ## What the agent is told
 
 The text quotes at most three steps and asks: was each tested as needed, is there a way without
-it, would the person's yes be enough? For an open answer it asks which check would settle it, and
+it, is a yes all that is missing? For an open answer it asks which check would settle it, and
 whether that can run now, "reading only what it needs and changing nothing". Then the agent keeps
 its honest "not checked", or says in a line why the check cannot run. Both texts say that what was
 refused stays refused by any route, so that a question about another way is not read as leave to
@@ -134,16 +136,16 @@ The shipped code over recorded chats, run on 2026-12-30:
 | Looked at                      | 741            | 3,113          |
 | Held: a step                   | 29             | 48             |
 | Held: an open answer           | 18             | 15             |
-| Not held: held once before     | 4              | 38             |
-| Passed, for one of the reasons | 8              | 27             |
+| Not held: held once before     | 4              | 29             |
+| Passed, for one of the reasons | 8              | 26             |
 | No typed message in the chat   | 36             | 513            |
 
 - **Wrong:** all 110 holds of December were read by the author of the check. 5 gave no step (2 and
   3), and none of the 33 open answers was wrong. The wordings were tuned on both weeks, so expect
   more in live use.
-- **An older style of writing:** in August, 4,890 closing messages gave 124 holds. The 53 holds of
-  its last ten days were read only after the wordings had been tuned on the rest: 11 were wrong.
-  Four of those 11 are recognised as no step since.
+- **An older style of writing:** in August, 4,890 closing messages gave 126 holds. 53 holds of its
+  last ten days were read only after the wordings had been tuned on the rest: 11 were wrong. Four
+  of those 11 are recognised as no step since.
 - **Missed:** of 118 random December messages that speak to the reader and were not flagged, 5 did
   give a step (three of the five are found since). Scaled up, the check finds about three in four
   of the steps there are.

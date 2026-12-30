@@ -65,6 +65,9 @@ const said = (text: string): TranscriptLine => ({
   message: { role: "assistant", content: [{ type: "text", text }] },
 });
 
+/** The line Claude Code writes once the Stop hooks have run. */
+const stopped = () => ({ type: "system", subtype: "stop_hook_summary" }) as TranscriptLine;
+
 function memoryStore(): HoldStore & { holds: Map<string, LastHold> } {
   const holds = new Map<string, LastHold>();
   return {
@@ -118,7 +121,7 @@ function chat(over: Partial<HandedBackWorkDeps> = {}) {
         { transcriptLines: [...lines] },
         deps
       );
-      lines.push(said(text));
+      lines.push(said(text), stopped());
       if (outcome?.calibration) calibrated.push(outcome.calibration);
       return outcome?.additionalContext;
     },
@@ -240,6 +243,9 @@ describe("what is held", () => {
     const one = chat();
     one.add(typed("go on"), ...card);
     expect(one.closes("The script is ready.")).toContain('- "Will you run it in your terminal?"');
+    // The card was judged. What counts now is the message that follows it.
+    one.closes("I ran it myself, and it worked.");
+    expect(one.last()?.afterHold).toEqual({ kind: "step", still: false, typedSince: false });
   });
 });
 
@@ -399,14 +405,15 @@ describe("the text of a hold", () => {
       quotes: Array.from({ length: count }, (_unused, i) => `Open page ${i + 1}`),
     });
 
-  const REFUSAL = "what was refused to you stays refused, by any route.";
+  // A sentence of its own, with no condition: a yes does not lift every refusal.
+  const REFUSAL = "? What was refused to you stays refused, by any route.";
 
   test("about steps it asks: is each needed, is there another way, is only a yes missing", () => {
     const text = steps(1);
     expect(text).toContain("have you tested that it is needed?");
     expect(text).toContain("Is there a way to the goal without it, inside your limits?");
-    expect(text).toContain("Would their yes be enough for you to do it yourself?");
-    expect(text).toContain(`Without that yes, ${REFUSAL}`);
+    expect(text).toContain("Is their yes all that is missing for you to do it yourself?");
+    expect(text).toContain(REFUSAL);
     expect(text).toContain("If a step is still needed from them");
   });
 
@@ -414,7 +421,7 @@ describe("the text of a hold", () => {
     const text = renderHold({ kind: "not-checked", phrases: [], quotes: ["I haven't checked X"] });
     expect(text).toContain("Which check would settle it? Can you run it now, inside your limits,");
     expect(text).toContain("reading only what it needs and changing nothing?");
-    expect(text.toLowerCase()).toContain(REFUSAL);
+    expect(text).toContain(REFUSAL);
     expect(text).toContain('Keep an honest "not checked"');
   });
 
