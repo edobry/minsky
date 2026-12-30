@@ -248,6 +248,12 @@ The terms say nothing about peak hours and give no complete list of surfaces, an
 measured on this account, so those stay `unknown` / `null`. The pre-existing Fable resets and the
 natural renewal at 02:00 EST on Tue 22 Dec are separate and are not entered here.
 
+The [pace forecast](conductor-pace.md#when-an-offer-ends) can show how fast the meter may
+move after expiry. For example, at one measured point per hour with ten points to the stop
+and four hours of the offer left, an account showing up to 2× could reach the stop in seven
+to ten hours. The displayed balance stays unchanged. A public announcement alone does not
+establish that the offer applies to this account.
+
 The boost, as a candidate from the announcement:
 
 ```bash

@@ -470,7 +470,7 @@ describe("claudeMeterOffers", () => {
   const span = { now: NOW, from: NOW - HOUR, renewsAt: BOOST_END + HOUR };
   const covering = {
     models: ["all"],
-    surfaces: ["cli", "desktop-app", "web-app", "mobile-app"],
+    surfaces: ["cli", "desktop-app", "web-app", "mobile-app", "ide"],
     meterBasis: "includes-boost",
   };
   const offers = (
@@ -482,6 +482,28 @@ describe("claudeMeterOffers", () => {
     const events = replay(shown ? [...steps, confirm("p", NOW)] : steps);
     return claudeMeterOffers(foldPromotions(events), scope, given);
   };
+
+  test("a notice shown before a possible start cannot prove a later discount", () => {
+    const given = { ...span, now: NOW + 4 * HOUR, from: NOW + 3 * HOUR };
+    const starts = [
+      { exact: NOW + HOUR, notBefore: null, notAfter: null },
+      { exact: null, notBefore: NOW + HOUR, notAfter: NOW + 2 * HOUR },
+    ];
+    for (const start of starts) expect(offers({}, { over: { start }, given })).toEqual([]);
+    const bounded = { exact: null, notBefore: NOW - HOUR, notAfter: NOW + HOUR };
+    expect(offers({}, { over: { start: bounded }, given })[0]?.proven).toBeNull();
+    for (const start of [
+      { exact: NOW, notBefore: null, notAfter: null },
+      { exact: null, notBefore: NOW - HOUR, notAfter: NOW },
+    ])
+      expect(offers({}, { over: { start }, given })[0]?.proven).toMatchObject({ factor: 2 });
+  });
+
+  test("every supported subscription surface must be covered for a proven aggregate effect", () => {
+    expect(offers({ surfaces: ["cli", "desktop-app", "web-app", "mobile-app"] })).toMatchObject([
+      { proven: null, uncertain: ["surfaces-unproven"] },
+    ]);
+  });
 
   test("terms that cover all subscription use prove the factor for both weekly levels", () => {
     for (const scope of [SHARED, FABLE]) {

@@ -33,6 +33,7 @@ const level = (usedPercent: number, renewsInHours = 72): { value: LevelNow } => 
 const pace = (slow: number, fast = slow) => ({ value: { slow, fast } });
 const LINES: Lines = { todayLimit: known(52), stopLine: known(70) };
 const noTime = (reason: string): When => ({ state: "unknown", reason });
+const EFFECT_UNPROVEN = "offer-effect-unproven";
 const TOO_FEW = "too-few-readings";
 const measured = (perHour: number): PaceMeasure => ({
   known: true,
@@ -137,13 +138,96 @@ describe("paceRange with an offer the meter includes", () => {
     expect(paceRange([measured(1)], [proven, unproven])).toEqual({ reason: "offers-overlap" });
   });
 
+  test("adjacent discounts apply only to their own part of the measured interval", () => {
+    const older = {
+      ...proven,
+      endsAt: hours(-0.5),
+      mostFactor: 4,
+      proven: { startsAt: hours(-6), endsAt: hours(-0.5), factor: 4 },
+    };
+    const current = { ...proven, proven: { ...discount, startsAt: older.endsAt } };
+    // At four points per ordinary hour, the two half hours cost 0.5 and 1 point.
+    // Four more hours cost eight and the remaining two points take half an hour.
+    const input = [measured(1.5)];
+    const forward = paceRange(input, [older, current]);
+    expect(forward).toEqual(paceRange(input, [current, older]));
+    expect(reach(NOW, level(85).value, 95, forward)).toEqual({
+      state: "at",
+      earliest: hours(4.5),
+      latest: hours(4.5),
+      open: false,
+    });
+    expect(unusedAtRenewal(level(85, 5), forward)).toEqual(
+      known({ leastPoints: 3, mostPoints: 3 })
+    );
+    const overlap = { ...current, proven: { ...discount, startsAt: older.endsAt - 1 } };
+    expect(paceRange(input, [older, overlap])).toEqual({ reason: "offers-overlap" });
+    const maybe = {
+      ...current,
+      proven: null,
+      hypothetical: [current.proven],
+      uncertain: ["factor-unproven"],
+    };
+    const range = reach(NOW, level(85).value, 95, paceRange(input, [older, maybe]));
+    expect(range).toMatchObject({ state: "at", earliest: hours(10 / 2.4), latest: hours(4.5) });
+  });
+
+  test("a reset crossing inside an offer range must not get an endpoint-only deadline", () => {
+    const scenario = (offer: MeterOffer) =>
+      measuredWithReset({
+        now: NOW,
+        shared: level(87, 120),
+        fable: level(85, 120),
+        sharedPace: pace(1),
+        fablePace: paceRange([measured(1)], [offer]),
+        lines: { todayLimit: known(94.5), stopLine: known(95) },
+        reset: { value: { clears: "whole-week", expiresAt: hours(240), share: 0.5 } },
+        due: { state: "later" },
+      });
+    const interior = scenario({ ...proven, proven: { ...discount, factor: 12 / 7 } });
+    expect(interior.scenario.todayLimit).toMatchObject({ state: "at", latest: hours(102) });
+    const conditional = scenario(unproven);
+    expect(conditional.scenario.todayLimit).toEqual(noTime(EFFECT_UNPROVEN));
+    expect(conditional.moment.when).toMatchObject({
+      state: "at",
+      earliest: hours(7),
+      latest: hours(8),
+    });
+  });
+
+  test("a proven change in pace can overtake the old constant-rate keep decision", () => {
+    const compare = (offer: MeterOffer) =>
+      measuredWithReset({
+        now: NOW,
+        shared: level(95, 4),
+        fable: level(20, 4),
+        sharedPace: paceRange([measured(1)], [offer]),
+        fablePace: pace(0),
+        lines: { todayLimit: unknown("no-plan"), stopLine: known(95) },
+        reset: { value: { clears: "whole-week", expiresAt: hours(8), share: 0.5 } },
+        due: { state: "kept-for-renewal" },
+      });
+    const endsAt = hours(1);
+    const active = { ...discount, endsAt };
+    const result = compare({ ...proven, endsAt, proven: active });
+    expect(result.moment.when).toEqual({ state: "reached" });
+    expect(result.scenario.empty).toEqual({ state: "renews-first", renewsAt: hours(4) });
+    const possible = compare({ ...unproven, endsAt, hypothetical: [active] });
+    expect(possible.moment.when).toMatchObject({
+      state: "at",
+      earliest: NOW,
+      open: true,
+      latest: hours(4),
+    });
+  });
+
   test("whether a level fills is known when every case agrees, and unknown when they differ", () => {
     const offered = paceRange([measured(1)], [unproven]);
     // From 85 the level fills after 9.5 hours at the greatest factor and after 15 at none.
     const fills = (renewsInHours: number) =>
       allowanceForecast("shared-week", NOW, level(85, renewsInHours), offered).fillsBeforeRenewal;
     expect(fills(9)).toEqual(known("no"));
-    expect(fills(12)).toEqual(unknown("offer-effect-unproven"));
+    expect(fills(12)).toEqual(unknown(EFFECT_UNPROVEN));
     expect(fills(16)).toEqual(known("yes"));
   });
 
@@ -165,7 +249,7 @@ describe("paceRange with an offer the meter includes", () => {
       latest: hours(8),
       open: false,
     });
-    expect(moment.rule).toEqual(unknown("offer-effect-unproven"));
+    expect(moment.rule).toEqual(unknown(EFFECT_UNPROVEN));
   });
 
   test("the reset is timed over the same range", () => {

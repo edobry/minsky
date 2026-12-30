@@ -335,9 +335,9 @@ export type ResetBlock =
        * `now` exactly when `moment.when` is `reached`: both follow one rule. The reset is due when
        * `capacity recommend` says so (Fable or the shared week at the rule level, unless the week
        * renews first and the reset is valid after it) or when the shared week is at the stop line
-       * of the plan in force. Whether the week renews first is judged with the pace
-       * `capacity recommend` uses, over the stored readings of the last six hours, not with the
-       * paces of `levels`. `used`: the readings show a fall that looks like its use; that holds
+       * of the plan in force. A normal renewal comparison uses the recent pace from
+       * `capacity recommend`. If a subscription offer changes the timing, the comparison
+       * accounts for expiry before deciding whether the rule level has been reached. `used`: the readings show a fall that looks like its use; that holds
        * for a reset that has run out since as well (`validUntil` is then past and `recorded` is
        * empty), and for one whose record was withdrawn after a use seen this week (`recorded` is
        * empty, and `validUntil`, `givesBackNow` and `sharedPercentAfter` are unknown with
@@ -451,6 +451,8 @@ export interface ForecastOffer {
 }
 
 export interface PaceRead {
+  /** A successful empty history permits an ordinary forecast. Older payloads omit this field. */
+  readonly forecastOfferBasis?: Known<"recorded-history">;
   /** Absent when no confirmed offer applies to a measured subscription allowance. */
   readonly forecastOffers?: readonly ForecastOffer[];
   readonly kind: "pace";

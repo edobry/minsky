@@ -470,7 +470,7 @@ export interface MeterOffer {
   readonly changesForecast: boolean;
 }
 
-const SUBSCRIPTION_SURFACES = ["cli", "desktop-app", "mobile-app", "web-app"] as const;
+const SUBSCRIPTION_SURFACES = ["cli", "desktop-app", "mobile-app", "web-app", "ide"] as const;
 const MODEL_SCOPE = "model:";
 
 /** What one offer's terms leave open about the use a level counts. */
@@ -528,7 +528,7 @@ export function claudeMeterOffers(
       confirmation.confirmedAt > now ||
       confirmation.confirmedAt < record.observedAt ||
       confirmation.confirmedAt >= endsAt ||
-      (start.exact ?? start.notBefore ?? now) > now
+      (start.exact ?? start.notBefore ?? confirmation.confirmedAt) > confirmation.confirmedAt
     ) {
       return [];
     }
@@ -537,11 +537,12 @@ export function claudeMeterOffers(
       terms.models !== null &&
       !terms.models.some((m) => m === ALL_POOLS || `${MODEL_SCOPE}${m}` === scope);
     if (!intersects(terms.pools, [scope]) || otherModelsOnly) return [];
-    // Seen on the account, the offer was running by then, whenever it began.
-    const latestStart =
-      start.exact ?? Math.min(start.notAfter ?? confirmation.confirmedAt, confirmation.confirmedAt);
+    // A preview may be shown before activation. Keep an uncertain start conditional
+    // until the account has confirmed it at or after the latest possible start.
+    const latestStart = start.exact ?? start.notAfter ?? confirmation.confirmedAt;
     const earliest = start.exact ?? start.notBefore ?? Number.NEGATIVE_INFINITY;
     const uncertain = openTerms(terms, scope);
+    if (confirmation.confirmedAt < latestStart) uncertain.push("activation-unconfirmed");
     if (earliest < latestStart && from < latestStart) uncertain.push("start-unknown");
     const mostFactor = terms.provenFactor ?? terms.maxFactor;
     const at = (startsAt: number): MeterDiscount => ({ startsAt, endsAt, factor: mostFactor });

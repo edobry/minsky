@@ -17,6 +17,7 @@ import {
   measuredScenario,
   measuredWithReset,
   paceCases,
+  overlappingOffers,
   paceRange,
   planForecast,
   reach,
@@ -146,7 +147,7 @@ function readLevel(
   id: LevelId,
   now: number,
   today: PaceWindow,
-  promotions: ReturnType<typeof foldPromotions>
+  promotions: ReturnType<typeof foldPromotions> | null
 ): LevelRead {
   const none = (reason: string, read: Partial<LevelRead> = {}): LevelRead => {
     const pace: PaceMeasure = { known: false, reason: "no-readings", windowMs: HOUR_MS };
@@ -188,9 +189,10 @@ function readLevel(
       r.durationMinutes === allowance.durationMinutes &&
       r.limitId !== "claude"
   );
-  const offers = otherMeter
-    ? []
-    : claudeMeterOffers(promotions, allowance.scope, { now, from, renewsAt: newest.renewsAt });
+  const offers =
+    otherMeter || promotions === null
+      ? []
+      : claudeMeterOffers(promotions, allowance.scope, { now, from, renewsAt: newest.renewsAt });
   return {
     samples,
     all,
@@ -200,7 +202,7 @@ function readLevel(
     },
     lastHour,
     today: overToday,
-    pace: paceRange(measures, offers),
+    pace: promotions === null ? { reason: "promotions-unreadable" } : paceRange(measures, offers),
     offers,
   };
 }
@@ -209,7 +211,7 @@ function forecastOffers(level: LevelId, offers: readonly MeterOffer[]): Forecast
   const changes = offers.some((o) => o.changesForecast);
   const basisOf = (offer: MeterOffer): ForecastOffer["basis"] => {
     if (!changes) return "measured-pace";
-    if (offers.length > 1) return "unknown";
+    if (overlappingOffers(offers)) return "unknown";
     return offer.proven === null ? "conditional-range" : "proven-discount";
   };
   return offers.map((offer) => ({
@@ -401,6 +403,14 @@ function needsPrincipalOf(
 function endsFirstOf(allowances: PaceRead["forecast"]["allowances"]): Known<LevelId> {
   const reached = allowances.find((a) => a.fillsAt.state === "reached");
   if (reached !== undefined) return known(reached.level);
+  for (const allowance of allowances) {
+    const timing = allowance.fillsAt;
+    if (
+      timing.state === "unknown" &&
+      (timing.reason === "offers-overlap" || timing.reason === "promotions-unreadable")
+    )
+      return unknown(timing.reason);
+  }
   const timed = allowances
     .flatMap((a) => (a.fillsAt.state === "at" ? [{ level: a.level, at: a.fillsAt.earliest }] : []))
     .sort((a, b) => a.at - b.at);
@@ -461,9 +471,10 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
   const day = plan === null ? null : planDayAt(plan, now);
   const today: PaceWindow =
     day === null ? { ms: DAY_MS } : { ms: now - day.startsAt, from: day.startsAt };
-  const promotions = foldPromotions(
-    (input.promotionEvents ?? []).filter((e) => e.appliedAt <= now)
-  );
+  const promotions =
+    input.promotionEvents === null
+      ? null
+      : foldPromotions(input.promotionEvents.filter((e) => e.appliedAt <= now));
   const reads: Readonly<Record<LevelId, LevelRead>> = {
     "shared-week": readLevel(input.weekly, "shared-week", now, today, promotions),
     "fable-week": readLevel(input.weekly, "fable-week", now, today, promotions),
@@ -509,6 +520,10 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
       ? facts.block
       : {
           ...facts.block,
+          state:
+            facts.block.state === "not-yet" && withReset.moment.when.state === "reached"
+              ? "now"
+              : facts.block.state,
           moment: withReset.moment,
           // Of the reset the forecast is made with; with none to use, the reason there is none.
           lostIfUsedNow:
@@ -519,6 +534,8 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
   const offers = LEVEL_IDS.flatMap((id) => forecastOffers(id, reads[id].offers));
   return {
     kind: "pace",
+    forecastOfferBasis:
+      promotions === null ? unknown("promotions-unreadable") : known("recorded-history" as const),
     ...(offers.length === 0 ? {} : { forecastOffers: offers }),
     assembledAt: now,
     plan: planBlock(inForce, planPaceNow(inForce, line, now, input.fableShare), input.linkFor),

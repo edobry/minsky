@@ -27,6 +27,7 @@ import { resetStrategy } from "./reset-strategy";
 
 const MINUTE = 60_000;
 const WEEK = 10_080;
+const PROMOTIONS_UNREADABLE = "promotions-unreadable";
 const SHARED = "all";
 const FABLE = "model:fable";
 const NOW = Date.parse("2026-03-10T12:00:00Z");
@@ -181,7 +182,7 @@ describe("measured Claude subscription use across a promotion", () => {
     provenFactor: 2,
     pools: [SHARED],
     models: ["all"],
-    surfaces: ["cli", "desktop-app", "web-app", "mobile-app"],
+    surfaces: ["cli", "desktop-app", "web-app", "mobile-app", "ide"],
     peakExceptions: "none",
     meterBasis: "includes-boost",
   };
@@ -289,6 +290,59 @@ describe("measured Claude subscription use across a promotion", () => {
     expect(api.forecast).toEqual(ordinary.forecast);
     expect(api.behindPlan).toEqual(ordinary.behindPlan);
     expect(api.endsFirst).toEqual(ordinary.endsFirst);
+  });
+
+  test("failure to read offers preserves the reported level but withholds affected times", () => {
+    const unread = read({ promotionEvents: null });
+    const ordinary = read({ promotionEvents: [] });
+    expect(ordinary.forecastOfferBasis).toEqual(known("recorded-history"));
+    expect(unread.forecastOfferBasis).toEqual(unknown(PROMOTIONS_UNREADABLE));
+    expect(unread.forecast.inputs.usedPercent).toEqual(ordinary.forecast.inputs.usedPercent);
+    expect(unread.forecast.measured.withoutReset.empty).toEqual({
+      state: "unknown",
+      reason: PROMOTIONS_UNREADABLE,
+    });
+    expect(unread.behindPlan).toEqual(unknown(PROMOTIONS_UNREADABLE));
+    expect(unread.endsFirst).toEqual(unknown(PROMOTIONS_UNREADABLE));
+    expect(ordinary.forecast.measured.withoutReset.empty.state).toBe("at");
+  });
+
+  test("conflicting shared terms cannot give first place to a timed Fable week", () => {
+    const sharedOnly = offer({ models: ["opus"], pools: ["all"] });
+    const second = sharedOnly.map(({ change, ...event }) => ({
+      ...event,
+      seq: event.seq + 2,
+      change: promotionChangeSchema.parse(
+        change.action === "record"
+          ? { ...change, record: { ...change.record, id: "second-winter" } }
+          : { ...change, id: "second-winter" }
+      ),
+    }));
+    const evidence = [...offer(), ...second];
+    const result = forecast(beforeExpiry, undefined, evidence, undefined, [85, 85.5, 86]);
+    expect(levelOf(result, SHARED_WEEK)).toMatchObject({
+      emptyAt: { state: "unknown", reason: "offers-overlap" },
+    });
+    expect(levelOf(result, FABLE_WEEK)).toMatchObject({ emptyAt: { state: "at" } });
+    expect(result.endsFirst).toEqual(unknown("offers-overlap"));
+  });
+
+  test("a reset kept by a constant rate is due when proven expiry makes the week fill first", () => {
+    const now = end - HOUR_MS;
+    const grant = resetConfirmed(now - HOUR_MS * 4, now + 8 * HOUR_MS);
+    const events = [...offer(), ...grant.map((e) => ({ ...e, seq: e.seq + 2 }))];
+    const levels = [94, 94.5, 95];
+    const fable = [20, 20, 20];
+    const renews = now + 4 * HOUR_MS;
+    const ordinary = forecast(now, levels, grant, renews, fable);
+    expect(ordinary.reset).toMatchObject({
+      state: NOT_YET,
+      moment: { when: { state: RENEWS_FIRST } },
+    });
+    const proven = forecast(now, levels, events, renews, fable);
+    expect(proven.reset).toMatchObject({ state: "now", moment: { when: { state: "reached" } } });
+    expect(proven.forecast.measured.resetMoment.when).toEqual({ state: "reached" });
+    expect(proven.needsPrincipal).toMatchObject({ state: "item", item: PRESS_RESET });
   });
 
   test("a changed or withdrawn offer cannot reuse its earlier confirmation", () => {
@@ -708,7 +762,7 @@ describe("buildPaceRead around a reset", () => {
   test("a promotion history that cannot be read leaves the reset unknown with its reason", () => {
     expect(read({ promotionEvents: null }).reset).toEqual({
       state: "none",
-      reason: "promotions-unreadable",
+      reason: PROMOTIONS_UNREADABLE,
     });
   });
 

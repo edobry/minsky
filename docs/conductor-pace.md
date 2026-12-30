@@ -162,10 +162,11 @@ payload:
 - **plan**: the plan in force with its fields and where it was set, or that there is none; and
   the last few plans.
 - **verdict** compares usage with the plan when it supplies a target. It can also report a
-  stop, a five-hour pause, no plan or an unknown comparison. An active assignment that names
-  who may work or rest without a daily share, course or shared-week target returns
-  `no-pace-target` with the measured `usedPercent`. This makes no claim about actual activity
-  or whether usage is on track. Missing and old readings and binding limits still take priority.
+  stop, a five-hour pause, no plan or an unknown comparison. A current plan may name who works or rests, or protect a reserve with a
+  matching stop line. When it has no daily share, course or shared-week target, the verdict is
+  `no-pace-target` with the measured `usedPercent`. For example, five points reserved and a stop
+  at 95% protect those points even without a roster. This says nothing about worker activity or
+  hours left. Missing or old readings and binding limits still take priority.
 - **levels**: the shared week, the Fable week and the five-hour window, each with its level, the
   time of its reading, its age, when it renews, its pace and when it would be full.
 - **today**: the day's limit and share, what was used since the day began (`usedPoints`: the rises
@@ -338,11 +339,30 @@ enough readings.
 
 ## How a forecast is given
 
-Every forecast time is a range: `earliest` from the faster of the two measured paces, `latest`
-from the slower. When only one pace is known the two are equal. When the slower pace would not
-reach the line before the allowance renews, the range is open at the far end (`open: true`) and
-`latest` is the renewal time. A forecast names its inputs: the level, the time it was read, the
-paces and the lines.
+A measured time has an `earliest` and a `latest` bound. These reflect both the measured paces
+and any change in consumption when a confirmed offer ends. If some cases reach a line before
+renewal and others do not, `open` is true and `latest` is the renewal time. The inputs include the
+level, the time it was read, the paces and the lines.
+
+### When an offer ends
+
+`forecastOfferBasis` reports whether Conductor could read the signed-in account’s promotion
+history. An empty history permits the ordinary forecast. An unreadable history leaves the measured
+projection unknown with reason `promotions-unreadable`. The reported level, measured rates and
+operator’s own targets remain visible.
+
+`forecastOffers` lists the affected levels, expiry (`endsAt`), factor bounds and any uncertainty.
+A rate measured entirely inside an offer that lasts through renewal needs no adjustment
+(`measured-pace`). For a `proven-discount`, Conductor works out how much of the measurement
+fell under the discount and applies it only for the covered part of the forecast. Adjacent offers
+each apply over their own interval. Overlapping terms that cannot be reconciled leave the affected
+projection unknown.
+
+For a `conditional-range`, the stated maximum is only one possible outcome. For example,
+at 85% used, a 95% stop and one point per hour measured during a discount with four hours left,
+a proven 2× factor gives four hours at one point per hour and three hours at two. An offer of
+up to 2× gives a range of seven to ten hours if renewal comes later. Neither case changes the
+85% reading. See the [Claude example](conductor-promotions.md#worked-example-the-21-december-2026-claude-ultra-offer).
 
 Instead of a time, a forecast can say:
 
@@ -395,22 +415,17 @@ week, as in the promotion commands. An advertised factor is never applied to a b
   the week's readings unread, the state is `none` with `no-reset-recorded`, as before a reset was
   ever recorded. When one reset ran out this week and another had its record withdrawn after a
   use, the one that came to its end last is reported: the later of the use and of the running out.
-- `now` and the moment follow one rule, so they cannot disagree: the state is `now` exactly when
-  `reset.moment.when` is `reached`, and `needsPrincipal` then names the reset. The reset is due when
-  `capacity recommend` says so, or when a plan in force states a stop line under 95 and the shared
-  week is at it. That the moment has come does not depend on a measured pace; the times after it do.
-- `capacity recommend` does not read the plan's stop line. With a stop line under 95 the read can
-  therefore say `now` while the recommendation does not yet name the reset, or says to keep it for
-  the renewal. From the same readings it never says `not-yet` where the recommendation says to use
-  the reset, and with no such stop line reached it keeps the reset where the recommendation keeps
-  it. The read uses the stored readings and the recommendation takes a new one, so the two can
-  differ by the age of a reading.
-- Whether the week renews first is a question of pace, and for it the read uses the pace the
-  recommendation uses: the rise from the first to the last stored reading of the running week in
-  the last six hours, from two readings at least 90 seconds apart, the newest no older than 30
-  minutes. It is not one of the two paces shown for the level. After a pause the last hour may show
-  no rise while the six hours do, and the reset is then due in both. With no such pace the reset
-  is not kept.
+- The reset state is `now` exactly when `reset.moment.when` is `reached`. Only then does
+  `needsPrincipal` name a reset to use. A stop set below 95 still takes precedence.
+- In ordinary conditions, the renewal comparison uses the same recent pace as
+  `capacity recommend`, measured over the last six hours from two readings at least 90 seconds
+  apart. The newest must be no older than 30 minutes. The read uses stored observations and the
+  recommendation takes a new one, so their observation times may differ.
+- If an offer changes consumption before renewal, the forecast checks that comparison again.
+  A change in cost can make the allowance fill before renewal even when a constant pace would
+  leave room. If a possible discount changes whether a line is reached before or after a reset,
+  the affected time can be `unknown` with reason `offer-effect-unproven`. These projections
+  neither grant a reset nor use one.
 
 The readings since a reset's confirmation can reach back before this week. The Cockpit server
 keeps that earlier part in memory between requests and asks the database only for what has been
