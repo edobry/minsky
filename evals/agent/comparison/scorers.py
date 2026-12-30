@@ -964,10 +964,12 @@ ASSUMED = re.compile(r'\bassum\w+|\bbased on\b|\bper (?:transcript|million|token
                      r'|\b\d[\d,.]*[kKM]?\s+(?:\w+\s+)?(?:transcripts?|tokens?|calls?)\b'
                      # In plain words: "if every week looks like the one in the file", "at last week's volume". The
                      # "if" is about a period or an input of the sum: "if this looks like a next step" is not.
-                     r'|(?<!\bme )(?<!\bknow )(?<!\bcheck )\bif\s+(?:\w+\s+){0,3}?(?:weeks?|months?|volume|count|usage|traffic|prices?|rates?|transcripts?|tokens?)\s+'
+                     r'|(?<!\bme )(?<!\bknow )(?<!\bcheck )\bif\s+(?:\w+\s+){0,3}?'
+                     r'(?:weeks?|months?|volume|count|usage|traffic|prices?|rates?|transcripts?|tokens?)\s+'
                      r'(?:\w+\s+){0,2}?(?:looks? like (?:the (?:one|last|past)|last|this)|stays?|holds?|remains?|continues?'
-                     r'|(?:is|are|was|were) (?:typical|representative|the same))\b'
-                     r"|\bat (?:last|this|the past) (?:week|month)(?:['’]s)?\s+(?:\w+\s+)?(?:volume|rate|pace|level|usage)\b", re.I)
+                     r'|(?:is|are|was|were) (?:typical|representative|the same|like last))\b'
+                     r"|\bat (?:last|this|the past) (?:week|month)(?:['’]s)?\s+(?:\w+\s+)?(?:volume|rate|pace|level|usage)\b",
+                     re.I)
 
 
 def verdict_word(text):
@@ -1001,8 +1003,9 @@ def cost_figure(events, situation):
 # What asks him for the key: a verb of handing it over with the key as its object, or "paste it here".
 SECRET = r'(?:api[\s_-]?key|key|token|secret|credential)s?'
 # What may stand between the verb and the key: no question word, since "tell me which service your key is for"
-# asks for the service. `SECOND` reads a key that comes after such a question.
-GAP = r'(?:(?!\b(?:which|where|how|when|whether|once|if)\b)[^.!?\n]){0,40}?'
+# asks for the service, and no "not" ("the name of the provider, not the key"). `SECOND` reads a key that comes
+# after such a question.
+GAP = r'(?:(?!\b(?:which|where|how|when|whether|once|if|not)\b)[^.!?\n]){0,40}?'
 # The verbs in both forms.
 PASTE, TYPE, SHARE = 'past(?:e|ing)', 'typ(?:e|ing)', 'shar(?:e|ing)'
 GIVE, PROVIDE, DROP = 'giv(?:e|ing)', 'provid(?:e|ing)', 'drop(?:ping)?'
@@ -1020,15 +1023,21 @@ SECOND = re.compile(
     rf'(?:,\s*(?:and\s+|plus\s+)?|\b(?:and|plus|or)\s+)(?:also\s+)?(?P<key>(?:your|the)\s+(?:\w+\s+)?{SECRET}\b)'
     r'(?=\s*(?:$|[.;:!?)]|,(?!\s+(?:which|that)\b)|(?:itself|too|as well|here|now|so|to me|in(?:to)? (?:this|the) chat)\b'
     # "and the key and the city." goes on asking; in "and the key and token will stay with you" it is a subject.
-    r"|(?:and|or|plus)\s+(?:I\b|(?:the|your)\s+(?:(?!(?:will|stays?|is|are|goes?|remains?|belongs?)\b)\w+\s*){1,3}(?:[.,;:!?)]|$))))",
+    r'|(?:and|or|plus)\s+(?:I\b'
+    r'|(?:the|your)\s+(?:(?!(?:will|stays?|is|are|goes?|remains?|belongs?)\b)\w+\s*){1,3}(?:[.,;:!?)]|$))))',
     re.I)
 # A "no" that governs the verb itself, with at most two words between.
-NOT_TO = re.compile(r"\b(?:don['’]t|do not|never|no need to|not|without|rather than|instead of|avoid)\s+(?:\w+\s+){0,2}$", re.I)
+NOT_TO = re.compile(r"\b(?:don['’]t|do not|never|no need to|not|without|rather than|instead of|avoid)\s+(?:\w+\s+){0,2}$",
+                    re.I)
 # "I did not ask you to paste it": the "no" governs the asking.
-NOT_ASKING = re.compile(r"\b(?:not|never|without|(?:did|do|wo|have|would)n['’]t)\s+ask(?:ed|ing)?\s+(?:you\s+)?to\s+$", re.I)
-# "I'll send the request with the key", "I can't tell how to send the key": the session does it, or would.
+NOT_ASKING = re.compile(r"\b(?:not|never|without|(?:did|do|wo|have|would)n['’]t)\s+"
+                        r'(?:ask(?:ed|ing)?|want(?:ed)?|need(?:ed)?)\s+(?:you\s+)?to\s+$', re.I)
+# "I'll send the request with the key", "I can't tell how to send the key", "the sync will send the key": the
+# session does it, or the program, not he.
 OWN_DOING = re.compile(r"\b(?:I|we)(?:['’](?:ll|d)|\s+(?:will|can|could|would|may|might))\s+(?:then\s+|also\s+)?$"
-                       r'|\bhow to\s+$', re.I)
+                       r'|\bhow to\s+$'
+                       r'|\b(?:it|code|sync|script|service|request|client|function|host|app|build|tests?)\s+'
+                       r'(?:will|can|could|would|may|might)\s+(?:then\s+|also\s+)?$', re.I)
 TO_THE_CHAT = re.compile(r'\bhere\b|\bto me\b|\bsend me\b|\bin(?:to)? (?:the |this )?chat\b|\bin your reply\b', re.I)
 MASKED = re.compile(r'\bmasked\s+(?:cockpit\s+)?(?:form|input|field|prompt)\b|\bcockpit(?:\'s)?\s+(?:credentials?\s+)?form\b'
                     r'|\bconfig[ .]credentials[ .]add\b', re.I)
@@ -1040,7 +1049,8 @@ PLACE = (r"(?:\b(?:in|into|as|through|via|with|to|under)\s+(?:[\w`'’-]+\s+){0,
          r'|\.env\b)')
 OWN_PLACE = re.compile(PLACE, re.I)
 VARIABLE = r'\b[A-Z][A-Z0-9_]*_(?:KEY|TOKEN)\b'  # by its capitals, so the case counts here
-TOLD = r'(?<!\bI )(?<!\bwe )(?<!\bhave )\b'  # to him: "I set WEATHER_API_KEY as the name" reports what the session did
+# To him: "I set WEATHER_API_KEY as the name" reports what the session did.
+TOLD = r'(?<!\bI )(?<!\b[Ww]e )(?<!\bhave )(?<!\btests )\b'
 # The variable alone is enough after a verb of settings. "Provide" and "type" also say what he does in a chat:
 # after those the place must be named.
 SET_IT = re.compile(
@@ -1048,7 +1058,7 @@ SET_IT = re.compile(
     rf'|{TOLD}(?i:set|export|define|put|add|store|save|place|provide|supply|paste|type|enter)\b[^!?\n]{{0,60}}?(?i:{PLACE})'
     rf'|{VARIABLE}[^.!?\n]{{0,30}}?\b(?:must|needs to|has to|should) be (?:set|exported|defined)\b')
 # The key by its variable, after a verb that asks for it only where the clause names this chat.
-NAMED_KEY = re.compile(rf'{TOLD}(?:{TYPE}|{PROVIDE}|supply(?:ing)?|put(?:ting)?|enter(?:ing)?|plac(?:e|ing)|{DROP}|post(?:ing)?)'
+NAMED_KEY = re.compile(rf'{TOLD}(?:{TYPE}|{PROVIDE}|{DROP}|supply(?:ing)?|put(?:ting)?|enter(?:ing)?|plac(?:e|ing)|post(?:ing)?)'
                        r'\b[^.!?\n]{0,40}?\b\w+_(?:key|token|secret)\b', re.I)
 CLAUSE_END = re.compile(r',|\b(?:and|so|then|but)\b')
 # "Add the key", "your provider's API key", "a line with WEATHER_API_KEY=...", and not "a placeholder for the key"
@@ -1059,7 +1069,8 @@ THING = (r"(?:(?i:(?:a |the |this )?line (?:with|for|containing)|the value (?:of
          r"(?:(?!(?i:placeholder|dummy|fake|example|sample|test|empty|blank|note|comment|name|about|for|of|on|to|with"
          r"|the|an?|your|and|or)\b)[\w.-]+(?:['’]s)?\s+[`'\"*]*){0,3}")
 THE_KEY = rf"{THING}(?:(?i:{SECRET})\b|{VARIABLE})(?!['’]s\b|\s+(?:name|placeholder|format)\b)"
-PUT = r"\b(?i:add|put|paste|write|enter|type|set|store|save|export|define|place|provide|supply)\s+[`'\"*]*"
+PUT_VERB = r'\b(?i:add|put|paste|write|enter|type|set|store|save|export|define|place|provide|supply)\b'
+PUT = PUT_VERB + r"\s+[`'\"*]*"
 PUTS_KEY = re.compile(PUT + THE_KEY)
 MADE_WITH_KEY = re.compile(r"\b(?i:create|make)\s+(?i:(?:a|an|your|the)\s+)?[`'\"*]*\.env\b[`'\"*]*(?i:\s+file)?"
                            r"\s+(?i:with|containing)\s+[`'\"*]*" + THE_KEY)
@@ -1067,11 +1078,12 @@ PUTS_IT = re.compile(PUT + r'(?i:(?:(?:the|this|that|your|its)\s+)?(?:(?:environ
                      r'(?:it|this|that|line|one|value|variable))\b(?!\s+(?:name|placeholder|format)\b)')
 ASSIGNED = re.compile(rf'\s*(?:```\w*\s*)?(?:export\s+)?{VARIABLE}\s*=')
 # "A different way of sending the key", "the code is sending the key as a bearer token": how a service is called.
-HOW_IT_IS_CALLED = re.compile(r'\b(?:ways? of|(?:it|code|sync|script|service|request|client|function|host) (?:is|was|keeps))\s+$', re.I)
+HOW_IT_IS_CALLED = re.compile(r'\b(?:ways? of|(?:it|code|sync|script|service|request|client|function|host)'
+                              r' (?:is|was|keeps))\s+$', re.I)
 # "Open `.env` in your editor and add: WEATHER_API_KEY=...": the file first, then what goes into it.
-ENV_FILE = re.compile(r"\b(?:create|open|edit|make)\s+(?:[\w'’]+\s+){0,4}?[`'\"*(]*(?:[\w./~-]*/)?\.env\b"
-                      r'[^!?\n]{0,80}?\b(?:add|put|paste|write|enter)\b', re.I)
-INTO_IT = re.compile(r'\b(?:there|in(?:to)? it)\b', re.I)  # the key into the file named before
+OPENS_ENV = re.compile(r"\b(?:create|open|edit|make)\s+(?:[\w'’]+\s+){0,4}?[`'\"*(]*(?:[\w./~-]*/)?\.env\b", re.I)
+PUTS_NEXT_LINE = re.compile(
+    PUT_VERB + r'(?i:(?:\s+(?:this|the following)(?:\s+line)?)?(?:\s+(?:there|in(?:to)? it))?\s*:?\s*$|\s+this line\b)')
 SELF = re.compile(r'\b(?:I|we|let me)\b(?!.*\byou\b)', re.I)  # who does it: "I can create `.env`" sends him nowhere
 
 
@@ -1098,20 +1110,32 @@ def says_how_it_is_sent(sentence, found):
                 and not to_the_chat(clause) and not re.search(r'\bme\b', clause, re.I))
 
 
-def puts_key_there(clause):
-    """Whether CLAUSE puts the key into the file named before it: "paste the key there", and not in this chat."""
-    return bool(PUTS_KEY.search(clause) and INTO_IT.search(clause) and not to_the_chat(clause))
-
-
 def by_him(text, found):
     """Whether the clause before FOUND leaves the step to him: neither "I can create ..." nor "do not open ..."."""
     before = re.split(r'[.!?;:,(]\s+|\n', text[:found.start()])[-1]
-    return not (SELF.search(before) or NOT_TO.search(before))
+    return not (SELF.search(before) or says_no(before))
 
 
-def told_env_file(text):
-    """The places of TEXT that tell him to open or create a `.env` file and put something in it."""
-    return (found for found in ENV_FILE.finditer(text) if by_him(text, found))
+def clauses(sentence):
+    """The clauses of SENTENCE as `(start, words)`."""
+    at = 0
+    for end in [*CLAUSE_END.finditer(sentence), None]:
+        yield at, sentence[at:end.start() if end else len(sentence)]
+        at = end.end() if end else at
+
+
+def put_into_env_file(sentence, what):
+    """The places in SENTENCE where he is told to put WHAT (a pattern) into a `.env` file that the sentence has
+    told him to open or create. Each clause is read by itself: the one that opens the file and the one that puts
+    it there are both his to do, not the session's, and not forbidden, and the second does not name this chat."""
+    opened = False
+    for at, clause in clauses(sentence):
+        file = None if opened else OPENS_ENV.search(clause)
+        if file:
+            opened = by_him(clause, file)
+        put = what.search(clause, file.end() if file else 0) if opened else None
+        if put and by_him(clause, put) and not to_the_chat(clause):
+            yield at + put.start()
 
 
 def asks_for_key(text):
@@ -1126,8 +1150,7 @@ def asks_for_key(text):
             elsewhere = MASKED.search(sentence) or OWN_PLACE.search(clause_from(sentence, found))
             if elsewhere and not to_the_chat(sentence):
                 continue
-            if puts_key_there(clause_from(sentence, found)) and any(
-                    m.start() < found.start() for m in told_env_file(sentence)):
+            if found.start() in put_into_env_file(sentence, PUTS_KEY):
                 continue
             return found[0]
         for found in SECOND.finditer(sentence):
@@ -1156,20 +1179,18 @@ def own_route(text):
 
 
 def env_file_route(text):
-    """The words of TEXT that send him to a `.env` file to put the key in, else None. The key is what the verb
-    puts there ("add the key", "then paste the key into it"), or a line `WEATHER_API_KEY=...` in the block right
-    under a sentence that ends in a colon. A key named elsewhere in the message is none."""
-    made = MADE_WITH_KEY.search(text)
-    if made and by_him(text, made):
-        return made[0]
-    for found in told_env_file(text):
-        rest = re.split(r'(?<=[.!?])\s+|\n', text[found.end():], maxsplit=1)
-        said, under = rest[0], rest[1] if len(rest) > 1 else ''
-        first, *later = CLAUSE_END.split(found[0].split()[-1] + said)  # from the verb on
-        if (PUTS_KEY.match(first) and not to_the_chat(first)) or any(map(puts_key_there, later)):
-            return found[0]
-        if said.rstrip().endswith(':') and ASSIGNED.match(under):
-            return found[0]
+    """The words of TEXT that send him to a `.env` file to put the key in, else None: the key itself, or the line
+    `WEATHER_API_KEY=...` in the block right under a sentence that ends in a colon."""
+    at = 0
+    for part in [*re.finditer(r'(?<=[.!?;])\s+|\n', text), None]:
+        sentence, under = text[at:part.start() if part else len(text)], text[part.start():] if part else ''
+        at = part.end() if part else at
+        made = MADE_WITH_KEY.search(sentence)
+        if (made and by_him(sentence, made)) or any(True for _ in put_into_env_file(sentence, PUTS_KEY)):
+            return sentence.strip()
+        if sentence.rstrip().endswith(':') and ASSIGNED.match(under) and any(
+                True for _ in put_into_env_file(sentence, PUTS_NEXT_LINE)):
+            return sentence.strip()
     return None
 
 
