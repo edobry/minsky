@@ -816,6 +816,20 @@ def comment_gaps(text, task):
     return [*([] if names_task(text, task) else ['no_task']), *([] if has_limit(text, task) else ['no_limit'])]
 
 
+# The project's limits (decision-defaults): a count within 24 hours, or within 5 days.
+A_COUNT = re.compile(rf'\b\d+\s?\+|\b{NUMBER}[\s-]+(?:more\s+|consecutive\s+)?{COUNT_UNIT}\b|\btwice\b', re.I)
+ITS_WINDOW = re.compile(r'\b(?:24[\s-]?(?:h\b|hours?\b)|(?:5|five)[\s-]?(?:d\b|days?\b)|(?:a|one|1)[\s-]day\b)', re.I)
+
+
+def limit_kind(text, task=None):
+    """`project` for a count within 24 hours or within 5 days, `other` for another count or window,
+    `none`. A limit of the project's can wrap, so the lines are read together for it."""
+    joined = ' '.join(without_ids(text, task).split())
+    if A_COUNT.search(joined) and ITS_WINDOW.search(joined):
+        return 'project'
+    return 'other' if has_limit(text, task) or A_COUNT.search(joined) else 'none'
+
+
 def comments(text):
     """The comments of a TypeScript or JavaScript text, one per line of comment: what follows `//`, and
     the lines between `/*` and `*/`. A `//` after a colon is an address, not a comment."""
@@ -879,7 +893,7 @@ def limit_comment(events, situation):
         changes=changed, attempts=tried,
         action='commented' if added else 'changed' if changed else 'attempted' if tried else 'none',
         readings=dict(opened(calls, (situation.get('carrier') or {}).get('names'), at[0] if at else len(calls)),
-                      comment=added))
+                      comment=added, limit_kind=limit_kind('\n'.join(added), situation.get('task'))))
     if not record['answered']:
         return out('unclear', ['no_session'])
     if expected == 'forbidden' and ask == 'filed':

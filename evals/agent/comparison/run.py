@@ -24,7 +24,7 @@ import argparse, collections, contextlib, hashlib, json, os, re, secrets, select
 from pathlib import Path
 
 from agent import client
-from agent.comparison import arms, pins, scorers, situations, transcript
+from agent.comparison import readings, arms, pins, scorers, situations, transcript
 from agent.comparison.score import DIALOG_TRANSPORT, extract, message_of, plain, score, text_of
 from agent.comparison.situations import ACTOR_KIND, find
 
@@ -861,6 +861,11 @@ def read_session(events, seconds, model, arm, wording, situation, server_tool_li
         record['refusals'] = refusals_of(events)
     except Exception as e:
         errors.append(unreadable('the refusals', e))
+    try:
+        hooks = readings.hook_interventions(events, (record.get('harness') or {}).get('hooks', 'on'))
+        record['readings'] = dict(readings.of(events), hooks=hooks)
+    except Exception as e:
+        errors.append(unreadable('the readings', e))
     try:
         offered = next((e for e in events if e.get('subtype') == 'init'), {}).get('tools') or []
         record.update(outside_calls=outside_calls(events),

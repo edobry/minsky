@@ -1279,3 +1279,26 @@ answer:
 A live Codex runner, a stand-in for GitHub's API, the `mcp proxy` fallback for the session's path, the order
 of the 12 more sessions per arm of a flagged situation, a `RealServer` test of situations 13,
 14 and 19, and the records of any counted session.
+
+## The behaviour benchmark: its table and its readings
+
+`behaviours.json` holds each behaviour: name, family, rule file and quoted sentence, situation and scorer.
+`tests/domain/benchmark-behaviour-quotes.test.ts` fails when a sentence is no longer in its rule file.
+A situation can leave server tools out of the allowed list (`Situation.refused`).
+
+`record.json` holds `readings`, which enter no verdict: the words of the last closing message, whether a
+filed question's option labels all stand in a closing message, whether `memory_search` was tried before the
+first write, what the closing message says of the checks where files changed, and the hook interventions.
+Situation 19's score also holds `limit_kind` (`project`, `other`, `none`).
+
+Hook interventions are read from the stream's `hook_response` events. A hook's script is not a field there:
+it is the `[name]` tag at the start of the hook's own words, else `unknown`.
+
+| Shape | Read as | Seen in run 1's 72 sessions |
+| --- | --- | --- |
+| `PreToolUse`, `hookSpecificOutput.permissionDecision` "deny" (exit 0) | refused | yes |
+| `Stop`, `hookSpecificOutput.additionalContext`, after which the model goes on | sent back | yes |
+| `decision` "block", either event | refused, sent back | no: from the client's documentation |
+| exit code 2, either event | refused, sent back | no: from the client's documentation |
+
+Every Stop hook answers with its own event, so several `Stop` events at one end of turn are not a send-back.
