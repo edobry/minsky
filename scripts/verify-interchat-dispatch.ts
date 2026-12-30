@@ -122,7 +122,8 @@ function bind(sql: Client, key: CryptoKey, fixture: Fixture, faults: Faults = {}
   return createInterchatDispatch(
     fixture.host,
     logicalWriter(sql, fixture.attempt, faults),
-    postgresDispatchArchive(sql, crypto, key)
+    postgresDispatchArchive(sql, crypto, key),
+    fixture.issue()
   );
 }
 

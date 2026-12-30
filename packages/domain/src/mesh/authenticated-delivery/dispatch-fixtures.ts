@@ -120,7 +120,7 @@ class DispatchFixture {
   readonly host: DispatchHost = {
     generation: GENERATION,
     nowMs: () => this.now,
-    current: () => (this.active ? structuredClone(this.permission) : undefined),
+    current: () => (this.active ? this.permission : undefined),
     receiver: {
       threadId: TO,
       call: async (method, input) => {
@@ -194,8 +194,14 @@ class DispatchFixture {
     return message.parse(JSON.parse(this.output()));
   }
 
+  /** Model an independent issuer. Reissuing invalidates prior operations, even at equal values. */
+  issue() {
+    this.permission = structuredClone(this.permission);
+    return this.permission;
+  }
+
   port() {
-    return createInterchatDispatch(this.host, this.writer, this.archive);
+    return createInterchatDispatch(this.host, this.writer, this.archive, this.issue());
   }
 }
 

@@ -11,7 +11,7 @@ describe("the protected writer and the first receiver write", () => {
   for (const kind of ["service", "chat"] as const) {
     test(`binds one ${kind} message to one committed pair and denies re-entry`, async () => {
       const f = dispatchFixture(kind);
-      const port = createInterchatDispatch(f.host, f.writer, f.archive);
+      const port = createInterchatDispatch(f.host, f.writer, f.archive, f.permission);
       let nested: Promise<string> | undefined;
       f.onWrite = () => {
         nested = port.dispatch();

@@ -78,14 +78,15 @@ describe("committed reservations never become reusable authorizations", () => {
 
   test("a public description or a copied host snapshot cannot be an admission argument", async () => {
     const f = dispatchFixture();
-    const port = f.port();
     for (const supplied of [
       structuredClone(f.permission),
       f.attempt.submission,
       { delivery: INSERTED, requestId: f.attempt.submission.requestId },
     ]) {
-      expect(await Reflect.apply(port.dispatch, undefined, [supplied])).toBe(DENIED);
-      expect(await Reflect.apply(port.reconcile, undefined, [supplied])).toBe(DENIED);
+      f.permission.action = "dispatch";
+      expect(await Reflect.apply(f.port().dispatch, undefined, [supplied])).toBe(DENIED);
+      f.permission.action = "reconcile";
+      expect(await Reflect.apply(f.port().reconcile, undefined, [supplied])).toBe(DENIED);
     }
     expect(f.sequence).toEqual([]);
     expect(f.writes).toHaveLength(0);
@@ -168,7 +169,7 @@ describe("reconciliation uses observations independent of the admission result",
     provideReceipt(f);
     const generation = FROM;
     const restart = { ...f.host, generation };
-    const cold = () => createInterchatDispatch(restart, f.writer, f.archive);
+    const cold = () => createInterchatDispatch(restart, f.writer, f.archive, f.issue());
     expect(await cold().reconcile()).toBe(DENIED);
     f.permission.generation = generation;
     f.permission.revision = "historical-only";
@@ -197,5 +198,138 @@ describe("reconciliation uses observations independent of the admission result",
       expect(f.committed.record?.evidence).toEqual({ state: ACCEPTED, turnId: TURN });
       expect(f.writes).toHaveLength(1);
     }
+  });
+});
+
+describe("one trusted operation per delivery handle", () => {
+  for (const action of ["dispatch", "reconcile"] as const) {
+    test(`a retained ${action} cannot follow a new pair for the same request`, async () => {
+      const f = dispatchFixture();
+      f.permission.action = action;
+      const old = f.port();
+      f.attempt = {
+        ...f.attempt,
+        deliveryId: "20101010-0000-4000-8000-000000000017",
+        attemptId: "20101010-0000-4000-8000-000000000018",
+      };
+      // Keep the writer valid for B, including the independently committed link.
+      f.permission.action = "dispatch";
+      f.permission.attempt = structuredClone(f.attempt);
+      if (action === "reconcile") {
+        expect(await f.port().dispatch()).toBe(ACCEPTED);
+        provideReceipt(f);
+      }
+      const before = [...f.sequence];
+      expect(await old[action]()).toBe(DENIED);
+      expect(f.sequence).toEqual(before);
+      expect(await f.port()[action]()).toBe(action === "dispatch" ? ACCEPTED : INSERTED);
+      expect(f.writes).toHaveLength(1);
+    });
+  }
+
+  test("a handle cannot adopt a new tenure for the same sender, holder and pair", async () => {
+    const f = dispatchFixture("chat");
+    const old = f.port();
+    f.attempt.appointment.recipient.tenure++;
+    f.permission.attempt.appointment.recipient.tenure++;
+    expect(await old.dispatch()).toBe(DENIED);
+    expect(f.sequence).toEqual([]);
+    expect(await f.port().dispatch()).toBe(ACCEPTED);
+    expect(f.writes).toHaveLength(1);
+  });
+
+  test("the independently issued operation must match at bind time", async () => {
+    const f = dispatchFixture();
+    const different = structuredClone(f.permission);
+    different.attempt.grant.revision = "other";
+    const stale = createInterchatDispatch(f.host, f.writer, f.archive, different);
+    expect(await stale.dispatch()).toBe(DENIED);
+    expect(f.sequence).toEqual([]);
+    expect(await f.port().dispatch()).toBe(ACCEPTED);
+  });
+
+  test("a copied operation cannot bind even before first use", async () => {
+    const f = dispatchFixture();
+    const copy = structuredClone(f.permission);
+    const forged = createInterchatDispatch(f.host, f.writer, f.archive, copy);
+    expect(await forged.dispatch()).toBe(DENIED);
+    expect(f.sequence).toEqual([]);
+    const real = createInterchatDispatch(f.host, f.writer, f.archive, f.permission);
+    expect(await real.dispatch()).toBe(ACCEPTED);
+  });
+
+  test("a second handle cannot borrow the first operation, including after a wrong action", async () => {
+    const f = dispatchFixture();
+    const operation = f.permission;
+    const handle = () => createInterchatDispatch(f.host, f.writer, f.archive, operation);
+    const bound = handle();
+    expect(await handle().dispatch()).toBe(DENIED);
+    expect(await bound.reconcile()).toBe(DENIED);
+    expect(await bound.dispatch()).toBe(DENIED);
+    expect(await handle().dispatch()).toBe(DENIED);
+    expect(f.sequence).toEqual([]);
+    expect(await f.port().dispatch()).toBe(ACCEPTED);
+  });
+
+  test("equal replacement cannot authorize a saved reconciliation handle", async () => {
+    const f = dispatchFixture();
+    expect(await f.port().dispatch()).toBe(ACCEPTED);
+    provideReceipt(f);
+    const saved = f.port();
+    f.permission = structuredClone(f.permission);
+    expect(await saved.reconcile()).toBe(DENIED);
+    expect(f.sequence).not.toContain("history");
+    const read = () => createInterchatDispatch(f.host, f.writer, f.archive, f.permission);
+    const first = read();
+    expect(await read().reconcile()).toBe(DENIED);
+    expect(await first.reconcile()).toBe(INSERTED);
+    expect(await read().reconcile()).toBe(DENIED);
+    expect(f.sequence.filter((step) => step === "history")).toHaveLength(1);
+  });
+
+  test("the winning dispatch handle cannot turn into a receipt reader", async () => {
+    const f = dispatchFixture("chat");
+    const old = f.port();
+    expect(await old.dispatch()).toBe(ACCEPTED);
+    provideReceipt(f);
+    expect(await old.reconcile()).toBe(DENIED);
+    expect(f.sequence).not.toContain("history");
+    expect(await f.port().reconcile()).toBe(INSERTED);
+  });
+
+  test("an unused handle cannot switch actions, and an invalid call consumes it", async () => {
+    const f = dispatchFixture();
+    f.permission.action = "reconcile";
+    const old = f.port();
+    f.permission.action = "dispatch";
+    expect(await old.dispatch()).toBe(DENIED);
+    expect(f.sequence).toEqual([]);
+    const next = f.port();
+    expect(await next.reconcile()).toBe(DENIED);
+    expect(await next.dispatch()).toBe(DENIED);
+    expect(await f.port().dispatch()).toBe(ACCEPTED);
+  });
+
+  test("a missing lease at binding cannot be supplied after the fact", async () => {
+    const f = dispatchFixture();
+    f.active = false;
+    const old = f.port();
+    f.active = true;
+    expect(await old.dispatch()).toBe(DENIED);
+    expect(f.sequence).toEqual([]);
+    expect(await f.port().dispatch()).toBe(ACCEPTED);
+  });
+
+  test("reconciliation consumes the handle before its first asynchronous read", async () => {
+    const f = dispatchFixture();
+    expect(await f.port().dispatch()).toBe(ACCEPTED);
+    provideReceipt(f);
+    const old = f.port();
+    const pending = old.reconcile();
+    expect(await old.reconcile()).toBe(DENIED);
+    expect(await pending).toBe(INSERTED);
+    expect(await old.reconcile()).toBe(DENIED);
+    expect(f.sequence.filter((item) => item === "linked")).toHaveLength(2);
+    expect(await f.port().reconcile()).toBe(INSERTED);
   });
 });

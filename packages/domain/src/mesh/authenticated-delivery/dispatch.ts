@@ -35,10 +35,10 @@ export interface ProtectedArchive<Tx> {
 }
 
 /**
- * The enrolled host returns a fresh, independently authorized snapshot for
- * exactly this attempt. Return undefined unless the exclusive fence, grant,
- * audience, generation and receiver output evidence all remain valid. Invalidate
- * synchronously on revocation, even when the same holder is later reappointed.
+ * The enrolled host rechecks its exclusive fence, grant, audience, generation
+ * and receiver output evidence on every call to current(). Return the original
+ * permit object only while all conditions still hold, otherwise undefined.
+ * Revoke synchronously even when the same holder is later reappointed.
  * The receiver must synchronously begin the write before its first await.
  */
 export interface DispatchHost {
@@ -79,32 +79,38 @@ function sample(host: DispatchHost) {
   return now;
 }
 
-function admit(host: DispatchHost, action: DispatchPermit["action"]) {
-  if (sample(host) === undefined) return undefined;
-  const initial = dispatchPermit.safeParse(host.current());
-  if (!initial.success) return undefined;
+// Consume each issued object before invoking any callbacks. The durable
+// reservation prevents duplicate sends across hosts and restarts.
+const boundOperations = new WeakSet<DispatchPermit>();
+
+function bindOperation(host: DispatchHost, operation: DispatchPermit) {
+  if (boundOperations.has(operation)) return undefined;
+  boundOperations.add(operation);
+  const initial = dispatchPermit.safeParse(operation);
+  if (!initial.success || sample(host) === undefined) return undefined;
   const permission = initial.data;
-  const { attempt, revision, generation, expiresAtMs } = permission;
+  const { action, attempt, revision, generation, expiresAtMs } = permission;
   const { receiver, signal } = host;
   const { recipient } = attempt.appointment;
   const { principal } = attempt.grant;
   const threadId = recipient.holder;
   const input = outputInput(threadId, interchatEnvelope(attempt));
   if (
-    action !== permission.action ||
-    (action === "dispatch" &&
-      (attempt.hostGeneration !== generation ||
-        attempt.transportRevision !== revision ||
-        !withinLimit(input.toolOutput.output, permission.maxOutputBytes)))
+    action === "dispatch" &&
+    (attempt.hostGeneration !== generation ||
+      attempt.transportRevision !== revision ||
+      !withinLimit(input.toolOutput.output, permission.maxOutputBytes))
   )
     return undefined;
 
   let revoked = false;
   function fresh(): boolean {
     if (revoked) return false;
-    const current = dispatchPermit.safeParse(host.current());
+    const live = host.current();
+    const current = dispatchPermit.safeParse(live);
     const now = sample(host);
     revoked =
+      live !== operation ||
       !current.success ||
       !isDeepStrictEqual(current.data, permission) ||
       host.receiver !== receiver ||
@@ -119,10 +125,10 @@ function admit(host: DispatchHost, action: DispatchPermit["action"]) {
       (action === "dispatch" && now >= attempt.submission.expiresAtMs);
     return !revoked;
   }
-  return fresh() ? { attempt, input, receiver, fresh } : undefined;
+  return fresh() ? { action, attempt, input, receiver, fresh } : undefined;
 }
 
-type Admission = NonNullable<ReturnType<typeof admit>>;
+type Admission = NonNullable<ReturnType<typeof bindOperation>>;
 
 /** Every failure inside transaction must throw so an unlinked insert rolls back. */
 function requireMatch(condition: boolean): asserts condition {
@@ -172,7 +178,8 @@ async function reconcile<Tx>(
 }
 
 /**
- * Bind once to a private lease. A rejection consumes this local opportunity too.
+ * Bind before handing the handle to the writer. See INTERCHAT.md for the protected contract.
+ * The trusted operation is issued independently. current() may only revalidate it.
  * A copied message, permit, callback result or restart cannot recreate a winning commit.
  *
  * Installation is opt-in. Bind the receiver to its enrolled controller and
@@ -186,18 +193,31 @@ async function reconcile<Tx>(
 export function createInterchatDispatch<Tx>(
   host: DispatchHost,
   writer: ProtectedWriter<Tx>,
-  archive: ProtectedArchive<Tx>
+  archive: ProtectedArchive<Tx>,
+  operation: DispatchPermit
 ) {
-  let used = false;
+  let bound: Admission | undefined;
+  try {
+    bound = bindOperation(host, operation);
+  } catch {
+    // intentional-swallow: an unreadable lease creates an inert handle, even if the host recovers.
+    bound = undefined;
+  }
+
+  function take(action: DispatchPermit["action"], unexpected: never[]) {
+    const lease = bound;
+    bound = undefined;
+    if (!lease || unexpected.length || lease.action !== action || !lease.fresh()) return undefined;
+    return lease;
+  }
+
   return {
     async dispatch(...unexpected: never[]): Promise<Outcome> {
-      if (used || unexpected.length) return UNAVAILABLE;
-      used = true;
       let voted = false;
       let callbacks = 0;
       let closed = false;
       try {
-        const admission = admit(host, "dispatch");
+        const admission = take("dispatch", unexpected);
         if (!admission) return UNAVAILABLE;
         const { attempt, input, receiver } = admission;
         // Count a second entry even if the transaction wrapper catches its error
@@ -238,9 +258,8 @@ export function createInterchatDispatch<Tx>(
     },
 
     async reconcile(...unexpected: never[]): Promise<Outcome> {
-      if (unexpected.length) return UNAVAILABLE;
       try {
-        const admission = admit(host, "reconcile");
+        const admission = take("reconcile", unexpected);
         if (!admission) return UNAVAILABLE;
         const saved = await committed(writer, archive, admission);
         if (!saved) return UNAVAILABLE;
