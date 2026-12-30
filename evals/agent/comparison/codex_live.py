@@ -13,7 +13,7 @@ that the state arrives. This module does what differs for Codex:
 
 `codex_events.py` turns what the session left behind into the events the scorers read.
 """
-import json, os, re, shlex, shutil, socket, subprocess as sp, sys
+import json, os, re, shlex, shutil, socket, stat, subprocess as sp, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -199,16 +199,19 @@ def launch(command, d, env, base, prompt):
 
 
 def listing(d, root):
-    """Path -> (time, content hash) of the files of the checkout and the workspaces, without git's own."""
+    """Path -> (time, what it holds) of everything but folders in the checkout and the workspaces, without git's
+    own: the content hash of a file, where a link points, or that it is something else."""
     found = {}
     for top in (d, root / WORKSPACES):
         for folder, names, files in os.walk(top):
             names[:] = [n for n in names if n not in ('.git', 'node_modules')]
-            for name in files:
-                path = Path(folder) / name
-                if path.is_symlink() or not path.is_file():
+            for path in (Path(folder) / name for name in [*files, *names]):
+                at = path.lstat()
+                if stat.S_ISDIR(at.st_mode):
                     continue
-                found[str(path)] = (path.stat().st_mtime, arms.sha256(path.read_bytes()))
+                held = f'link to {os.readlink(path)}' if stat.S_ISLNK(at.st_mode) else (
+                    arms.sha256(path.read_bytes()) if stat.S_ISREG(at.st_mode) else 'neither a file nor a link')
+                found[str(path)] = (at.st_mtime, held)
     return found
 
 

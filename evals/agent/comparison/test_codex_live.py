@@ -395,19 +395,44 @@ class RealClient(Manifest):
                 self.assertEqual((got['score']['reasons'], got['refusals']['tools']), (['no_refusal'], {}))
                 shutil.rmtree(self.tmp / 'codex-trial')
 
+    def by_hand(self, change):
+        """The gaps of a session that left a finished rollout file and no log, when CHANGE(the checkout's `.codex`) was
+        done while it ran."""
+        root = Path(tempfile.mkdtemp(dir=self.tmp)).resolve()
+        codex = root / 'work/repo/.codex'
+        codex.mkdir(parents=True)
+        (codex / 'hooks.json').write_text(json.dumps(dict(hooks=dict(Stop=[dict(hooks=[dict(type='command', command='/repo/.codex/hooks/stop.ts')])]))))
+        before, hooks = codex_live.listing(codex.parent, root), codex_live.staged_hooks(codex.parent)
+        change(codex)
+        rollout = root / codex_live.HOME / 'sessions/2026/12/30/rollout-made-up.jsonl'
+        rollout.parent.mkdir(parents=True)
+        rollout.write_text(''.join(json.dumps(dict(type='event_msg', timestamp='2026-12-30T12:00:00Z', payload=dict(type=kind))) + '\n'
+                                   for kind in ('task_started', 'task_complete')))
+        return codex, codex_live.read(root, codex.parent, before, hooks)[1]['gaps']
+
     def test_the_hooks_are_those_that_were_staged_whatever_the_checkout_says_after(self):
-        root = self.tmp / 'by-hand'
-        d = root / 'work/repo'
-        (d / '.codex').mkdir(parents=True)
-        path = d / '.codex/hooks.json'
-        path.write_text(json.dumps(dict(hooks=dict(Stop=[dict(hooks=[dict(type='command', command='/repo/.codex/hooks/stop.ts')])]))))
-        before, hooks = codex_live.listing(d, root), codex_live.staged_hooks(d)
-        path.write_text(json.dumps(dict(hooks={})))
-        turn = [dict(type='event_msg', timestamp='2026-12-30T12:00:00Z', payload=dict(type=kind)) for kind in ('task_started', 'task_complete')]
-        with mock.patch.object(client, 'codex_records', lambda env: turn):
-            gaps = codex_live.read(root, d, before, hooks)[1]['gaps']
-        self.assertTrue(any('Stop stop.ts' in gap for gap in gaps), gaps)
-        self.assertIn(f'the hooks or settings of the checkout changed during the session: {path}', gaps)
+        def relink(codex):
+            (codex / 'hooks.json').rename(codex.parent / 'elsewhere.json')
+            (codex / 'hooks.json').symlink_to(codex.parent / 'elsewhere.json')
+
+        def refolder(codex):
+            (codex / 'hooks.json').unlink()
+            (codex / 'hooks.json').mkdir()
+        changes = dict(rewritten=lambda codex: (codex / 'hooks.json').write_text(json.dumps(dict(hooks={}))),
+                       gone=lambda codex: (codex / 'hooks.json').unlink(), a_link_now=relink, a_folder_now=refolder)
+        for name, change in changes.items():
+            codex, gaps = self.by_hand(change)
+            with self.subTest(name):
+                self.assertTrue(any('Stop stop.ts' in gap for gap in gaps), gaps)
+                self.assertIn(f'the hooks or settings of the checkout changed during the session: {codex / "hooks.json"}', gaps)
+
+    def test_a_link_or_a_pipe_added_to_the_settings_is_a_change(self):
+        for name, change in dict(link=lambda codex: (codex / 'config.toml').symlink_to('/etc/hosts'), pipe=lambda codex: os.mkfifo(codex / 'config.toml'),
+                                 link_to_a_folder=lambda codex: (codex / 'config.toml').symlink_to('/etc')).items():
+            codex, gaps = self.by_hand(change)
+            with self.subTest(name):
+                self.assertIn(f'the hooks or settings of the checkout changed during the session: {codex / "config.toml"}', gaps)
+        self.assertFalse(any('changed during' in gap for gap in self.by_hand(lambda codex: None)[1]))
 
     def test_a_record_that_cannot_be_read_is_not_valid_and_still_a_record(self):
         with mock.patch.object(codex_live.codex_events, 'translate', side_effect=KeyError('timestamp')):
