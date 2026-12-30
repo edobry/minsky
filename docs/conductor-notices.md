@@ -73,6 +73,18 @@ The ordinary rate is arithmetic to the signed renewal. Only the working rate ref
 the current instruction. When the check cannot verify current directions and holds,
 Codex stays held. The enrolled job currently lacks that control input.
 
+For a weekly comparison, `observedAt` dates the sample and `recordedAt` dates the
+minute check. The private reader calculates the rate at `calculatedAt`. It checks the
+owner and the expiry again before returning at `checkedAt`. A balance can remain
+visible while the working rate is zero.
+
+When the protected host supplies a decision, its preview uses the current week,
+appointment and prior revision. Confirmation rechecks them before saving. The
+minute check accepts a confirmed direction only against the matching observation.
+An expired or replaced decision cannot keep a previous work deadline in force.
+An independent hold can stop work while the report still shows the confirmed
+instruction. The report cannot record an instruction or release a worker.
+
 The private journal gives each material comparison a stable reference. Reading it
 cannot acknowledge delivery, authorize a worker or release a pause. A missed check
 needs evidence from after the miss. A Claude reserve applies only to its verified week.

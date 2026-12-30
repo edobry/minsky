@@ -1,6 +1,10 @@
 /** The enrolled notice check also updates the owner's private comparison.
  * There is no second provider poll, worker grant or notification path here. */
-import { parseCodexPage } from "@minsky/domain/capacity/codex-observation";
+import { isDeepStrictEqual } from "node:util";
+import type { Database } from "bun:sqlite";
+import { latestWorkPace, workPaceHistory } from "@minsky/domain/capacity/work-pace-history";
+import { workEvidenceSchema } from "@minsky/domain/capacity/work-pace-instruction";
+import { codexObservationView, parseCodexPage } from "@minsky/domain/capacity/codex-observation";
 import { NOTICE_OUTBOX_FILE_NAME } from "@minsky/domain/capacity/notice-outbox";
 import { HOUR_MS } from "@minsky/domain/capacity/pace-measure";
 import { createFilePacePlanStore } from "@minsky/domain/capacity/pace-plan-store";
@@ -14,7 +18,10 @@ import type { ResetBasis } from "@minsky/domain/capacity/service-pace-guide";
 import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { WEEK_MINUTES } from "@minsky/domain/capacity/reset-use";
 import { collectNoticeAndPace } from "@minsky/domain/capacity/service-pace-collector";
-import { PACE_CHECKPOINT_SCHEMA } from "@minsky/domain/capacity/service-pace-journal";
+import {
+  PACE_CHECKPOINT_SCHEMA,
+  readPaceCheckpoint,
+} from "@minsky/domain/capacity/service-pace-journal";
 import { readStoredAccounts } from "@minsky/domain/capacity/service-pace-inputs";
 import { readServicePace } from "@minsky/domain/capacity/service-pace-reader";
 import { checkStoredPace, type PaceTick } from "@minsky/domain/capacity/service-pace-tick";
@@ -119,6 +126,23 @@ export async function savedAnnouncement(
 const checkpointFile = (dir: string) =>
   privateSqliteFile(dir, NOTICE_OUTBOX_FILE_NAME, PACE_CHECKPOINT_SCHEMA);
 
+type ProtectedHost = Parameters<typeof workPaceHistory>[1] & { stateDir: string };
+
+/** Private in-process operations. The host supplies the current decision, never the caller. */
+export async function previewWorkPace(host: ProtectedHost) {
+  const file = checkpointFile(host.stateDir);
+  if (!(await file.exists())) return null;
+  using db = file.openReadOnly();
+  return workPaceHistory(db, host).preview();
+}
+
+export async function confirmWorkPace(host: ProtectedHost, confirmation: string) {
+  const file = checkpointFile(host.stateDir);
+  if (!(await file.exists())) return { state: "unavailable" } as const;
+  using db = file.open();
+  return workPaceHistory(db, host).confirm(confirmation);
+}
+
 interface NoticeJob extends Pick<Job, "now" | "outbox" | "recent" | "readWeekly"> {
   stateDir: string;
   accounts: Accounts;
@@ -130,10 +154,17 @@ interface NoticeJob extends Pick<Job, "now" | "outbox" | "recent" | "readWeekly"
     holds: readonly string[];
     directions: PaceTick["directions"];
     duties: PaceTick["duties"];
+    work?: ProtectedHost["current"];
   } | null>;
 }
 
-async function verifiedControls(job: NoticeJob, owner: string | null) {
+async function verifiedControls(
+  job: NoticeJob,
+  codex: Awaited<ReturnType<typeof readStoredAccounts>>["codex"],
+  notice: ResetBasis | null,
+  db: Database | null
+) {
+  const owner = codex?.owner;
   try {
     const current = await job.controls?.();
     if (
@@ -150,7 +181,39 @@ async function verifiedControls(job: NoticeJob, owner: string | null) {
       !Array.isArray(current.duties)
     )
       return null;
-    return current;
+    if (!db || !codex) return null;
+    if (!current.work) return latestWorkPace(db, owner) ? null : current;
+    // An active work source must match both the protected receipt and this tick's native window.
+    const proof = workEvidenceSchema.safeParse(current.work());
+    if (!proof.success || current.directions.some((d) => d.program === "codex")) return null;
+    const applied = workPaceHistory(db, {
+      now: () => job.now,
+      current: () => proof.data,
+    }).current();
+    const sample = codexObservationView(codex.page, owner, job.now).current;
+    const weeks = sample?.windows.filter((w) => w.durationMinutes === WEEK_MINUTES);
+    if (!sample?.plan || !weeks || weeks.length !== 1 || !applied) return null;
+    const { direction, reading, holds, evidenceUntil } = applied;
+    const week = weeks[0];
+    if (
+      !week ||
+      reading.owner !== owner ||
+      reading.resetAt !== week.resetAt ||
+      reading.usedPercent !== week.usedPercent ||
+      reading.observedAt !== sample.observedAt ||
+      reading.receivedAt !== sample.checkedAt ||
+      (direction.estimate && !isDeepStrictEqual(proof.data.announcement, notice))
+    )
+      return null;
+    const stopped = sample.windows.some(
+      (w) => w.durationMinutes !== WEEK_MINUTES && (w.usedPercent >= 100 || w.resetAt <= job.now)
+    );
+    return {
+      ...current,
+      expiresAt: Math.min(current.expiresAt, evidenceUntil),
+      directions: [...current.directions, direction],
+      holds: [...new Set([...current.holds, ...holds, ...(stopped ? ["short-window"] : [])])],
+    };
   } catch {
     // intentional-swallow: a missing private control source must withhold positive advice.
     return null;
@@ -175,7 +238,7 @@ export async function compareOnNoticeTick(job: NoticeJob) {
       readPace: async () => {
         const notice = (await job.announcement?.(job.now)) ?? null;
         const accounts = await readStoredAccounts(job.accounts);
-        const controls = await verifiedControls(job, accounts.codex?.owner ?? null);
+        const controls = await verifiedControls(job, accounts.codex, notice, db);
         return {
           ...accounts,
           codex: accounts.codex
@@ -236,11 +299,22 @@ export async function readCodexPaceReport(source: ReportSource, goal?: WorkingWi
   if (!(await file.exists())) return null;
   using db = file.openReadOnly();
   const at = source.now();
-  const report = readServicePace(
-    db,
-    () => ({ program: "codex", subject: owner }),
-    () => at
-  );
+  const { report, decision, compared } = db.transaction(() => {
+    const report = readServicePace(
+      db,
+      () => ({ program: "codex", subject: owner }),
+      () => at
+    );
+    const decision = latestWorkPace(db, owner);
+    const compared = decision
+      ? readPaceCheckpoint(db)?.comparison.anchors.some(
+          (a) =>
+            isDeepStrictEqual(a.policy, decision.direction) &&
+            !a.window.holds.includes("controls-unverified")
+        )
+      : false;
+    return { report, decision, compared };
+  })();
   if (!report || (await source.owner()) !== owner) return null;
   const checkedAt = source.now();
   if (!Number.isSafeInteger(checkedAt) || checkedAt < at) return null;
@@ -252,7 +326,23 @@ export async function readCodexPaceReport(source: ReportSource, goal?: WorkingWi
     return null;
   const weekly = report.windows.filter((w) => w.durationMinutes === WEEK_MINUTES);
   const week = weekly.length === 1 ? weekly[0] : null;
+  // The receipt can advance before the next minute tick. Never show the old guidance
+  // as effective while its replacement is waiting for a fresh comparison.
+  const instruction =
+    decision &&
+    compared &&
+    week?.coverage === "current" &&
+    week.resetAt === decision.resetAt &&
+    week.expiresAt !== null &&
+    week.expiresAt > checkedAt &&
+    decision.until > checkedAt &&
+    decision.recordedAt <= report.recordedAt &&
+    !["unverified", "observe"].includes(week.mode)
+      ? decision.summary
+      : null;
+  const pending = decision !== null && !instruction;
   const work =
+    !pending &&
     goal &&
     week?.resetAt === goal.resetAt &&
     week.coverage === "current" &&
@@ -265,5 +355,18 @@ export async function readCodexPaceReport(source: ReportSource, goal?: WorkingWi
     goal.at <= goal.resetAt
       ? { until: goal.at, pointsPerHour: (week.remaining * HOUR_MS) / (goal.at - checkedAt) }
       : null;
-  return { ...report, checkedAt, work };
+  if (pending) {
+    if (!report.coverage.manual.includes("direction")) report.coverage.manual.push("direction");
+    for (const window of report.windows) {
+      if (window.basis === "work-deadline" || window.basis === "operator-estimate") {
+        window.basis = "renewal";
+        window.until = window.resetAt;
+      }
+      if (window.mode === "paused") continue;
+      window.mode = "held";
+      window.pointsPerHour = 0;
+      window.band = null;
+    }
+  }
+  return { ...report, calculatedAt: at, checkedAt, work, instruction };
 }

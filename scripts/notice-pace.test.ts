@@ -5,12 +5,17 @@ import { parseCodexPage } from "@minsky/domain/capacity/codex-observation";
 import { openNoticeOutbox } from "@minsky/domain/capacity/notice-outbox";
 import { WEEK_MINUTES } from "@minsky/domain/capacity/reset-use";
 import type { ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
-import {
+import type { WorkEvidence } from "@minsky/domain/capacity/work-pace-instruction";
+import * as noticePace from "./notice-pace";
+
+const {
+  previewWorkPace,
+  confirmWorkPace,
   savedAnnouncement,
   compareOnNoticeTick,
   readCodexPaceReport,
   parseWorkDeadline,
-} from "./notice-pace";
+} = noticePace;
 
 const binding = "a".repeat(64);
 const at = Date.UTC(2026, 11, 29, 19, 53, 51, 42);
@@ -249,4 +254,205 @@ test("the installed cache adapter distinguishes a verified absence, a withdrawal
       await read({ ...updated, notice: { ...updated.notice, sourceUrl: "wrong" } })
     ).toBeNull();
   }
+});
+
+test("only a confirmed instruction for this observation can guide the notice job", async () => {
+  await fixture(async (stateDir) => {
+    const outbox = await openNoticeOutbox(stateDir);
+    const hour = 3_600_000;
+    const reset = at + 160 * hour;
+    const end = at + 40 * hour;
+    let clock = at;
+    const proof: WorkEvidence = {
+      issuer: {
+        serviceId: "test",
+        tenure: "first",
+        generation: 2,
+        since: at - 500,
+        expiresAt: end,
+      },
+      instruction: {
+        owner: binding,
+        resetAt: reset,
+        effectiveAt: at - 20,
+        validUntil: end,
+        sourceRef: "first-pause",
+        confirmedBy: "operator",
+        target: { kind: "pause" },
+        guideMs: 4 * hour,
+        tolerancePoints: 2,
+        reservePoints: 0,
+        stopLinePercent: 100,
+        priority: [],
+      },
+      reading: {
+        owner: binding,
+        resetAt: reset,
+        observedAt: at,
+        receivedAt: at,
+        usedPercent: 20,
+        expiresAt: at + 60_000,
+      },
+      holds: [],
+      announcement: null,
+    };
+    let short: number | undefined;
+    let notice: WorkEvidence["announcement"] = null;
+    const report = () => readCodexPaceReport({ stateDir, owner: account, now: () => clock });
+    const source = { stateDir, now: () => clock, current: () => proof };
+    const control = { owner: binding, observedAt: at, expiresAt: end, directions: [], duties: [] };
+    async function tick(used = proof.reading.usedPercent, newEnd = reset, extra: string[] = []) {
+      outbox.noteDatabaseRead(clock - 10_000);
+      const { observedAt, receivedAt } = proof.reading;
+      const result = await compareOnNoticeTick({
+        outbox,
+        stateDir,
+        now: clock,
+        recent: [],
+        controls: async () => ({ ...control, holds: extra, work: source.current }),
+        announcement: async () => notice,
+        readWeekly: async () => {
+          throw new Error("not due");
+        },
+        accounts: {
+          claudeOwner: async () => null,
+          codexOwner: account,
+          plans: async () => [],
+          observations: async () =>
+            parseCodexPage({
+              index: 0,
+              prior: null,
+              references: [],
+              records: [
+                {
+                  kind: "observed",
+                  source: "codex-app-server",
+                  binding,
+                  plan: "promax",
+                  availableResetCredits: 0,
+                  observedAt,
+                  checkedAt: receivedAt,
+                  windows: [
+                    { durationMinutes: WEEK_MINUTES, usedPercent: used, resetAt: newEnd },
+                    ...(short === undefined
+                      ? []
+                      : [{ durationMinutes: 300, usedPercent: short, resetAt: clock + 2 * hour }]),
+                  ],
+                },
+              ],
+            }),
+        },
+      });
+      expect(result).toBe(0);
+      return report();
+    }
+    async function issue(revision: number) {
+      const preview = await previewWorkPace(source);
+      if (!preview) throw new Error("Missing private preview");
+      const write = () => confirmWorkPace(source, preview.confirmation);
+      expect(await write()).toEqual({ state: "recorded", revision });
+      expect(await write()).toEqual({ state: "already-recorded", revision });
+    }
+    try {
+      expect((await tick())?.windows[0]?.mode).toBe("held");
+      expect(await previewWorkPace(source)).toMatchObject({ priorRevision: 0 });
+      await issue(1);
+      expect((await tick())?.windows[0]).toMatchObject({ mode: "paused", pointsPerHour: 0 });
+      proof.instruction = {
+        ...proof.instruction,
+        sourceRef: "work-deadline",
+        target: { kind: "work-deadline", at: end },
+        effectiveAt: at,
+      };
+      expect((await tick())?.windows[0]?.pointsPerHour).toBe(0);
+      await issue(2);
+      const maintenance = await tick(20, reset, ["maintenance"]);
+      expect(maintenance?.windows[0]).toMatchObject({ mode: "held", pointsPerHour: 0 });
+      expect(maintenance?.instruction).toMatchObject({ revision: 2, kind: "work-deadline" });
+      const applied = await tick();
+      expect(applied?.windows[0]).toMatchObject({
+        mode: "paced",
+        basis: "work-deadline",
+        pointsPerHour: 2,
+        ordinaryPerHour: 0.5,
+        band: { min: 6, max: 10 },
+      });
+      expect(applied?.instruction).toMatchObject({ revision: 2, effectiveAt: at, validUntil: end });
+      expect(applied?.calculatedAt).toBe(clock);
+      expect(JSON.stringify(applied)).not.toContain(binding);
+      expect(await report()).toEqual(applied);
+      clock += 4 * hour;
+      proof.reading = {
+        ...proof.reading,
+        observedAt: clock,
+        receivedAt: clock,
+        usedPercent: 32,
+        expiresAt: clock + 60_000,
+      };
+      const later = await tick();
+      expect(later?.windows[0]?.pointsPerHour).toBeCloseTo(68 / 36);
+      expect(later?.windows[0]?.ordinaryPerHour).toBeCloseTo(68 / 156);
+      proof.instruction = {
+        ...proof.instruction,
+        effectiveAt: clock,
+        sourceRef: "another-pause",
+        target: { kind: "pause" },
+      };
+      await issue(3);
+      const pending = await report();
+      expect(pending?.instruction).toBeNull();
+      expect(pending?.windows[0]?.pointsPerHour).toBe(0);
+      expect(pending?.windows[0]).toMatchObject({ basis: "renewal", until: reset });
+      expect((await tick())?.windows[0]?.mode).toBe("paused");
+      clock += 1;
+      proof.announcement = notice = {
+        kind: "none",
+        observedAt: clock,
+        expiresAt: clock + 30_000,
+      };
+      proof.instruction = {
+        ...proof.instruction,
+        sourceRef: "guess",
+        effectiveAt: clock,
+        validUntil: deadline,
+        target: {
+          kind: "estimate",
+          at: deadline,
+          zone: "America/Los_Angeles",
+          localTime: "16:00",
+          localDate: "2026-12-29",
+          noticeRevision: null,
+        },
+      };
+      await issue(4);
+      const estimate = await tick();
+      expect(estimate?.windows[0]).toMatchObject({ basis: "operator-estimate", until: deadline });
+      expect(estimate?.instruction).toMatchObject({
+        kind: "estimate",
+        zone: "America/Los_Angeles",
+      });
+      short = 100;
+      const bounded = await tick();
+      expect(bounded?.windows.find((w) => w.durationMinutes === WEEK_MINUTES)).toMatchObject({
+        mode: "held",
+        pointsPerHour: 0,
+      });
+      short = undefined;
+      notice = {
+        kind: "withdrawn",
+        revision: "changed",
+        observedAt: clock,
+        expiresAt: clock + 30_000,
+      };
+      expect((await tick())?.instruction).toBeNull();
+      notice = proof.announcement;
+      expect((await tick(31))?.instruction).toBeNull();
+      expect((await tick(0, reset + 7 * 24 * hour))?.instruction).toBeNull();
+      clock = deadline;
+      expect((await report())?.instruction).toBeNull();
+      expect(outbox.since(0)).toEqual([]);
+    } finally {
+      outbox.close();
+    }
+  });
 });
