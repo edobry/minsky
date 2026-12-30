@@ -82,6 +82,19 @@ describe("a text that gives the reader a step", () => {
     ["the same beside an approval", "Please grant access and share the link."],
     ["work joined by a sign", "Please approve the card & restart the service."],
     ["work that comes last", "Please approve the card, finally restart the service."],
+    ["work after the approved plan", "Please approve the plan. Then restart your Mac."],
+    [
+      "work after an approved row",
+      "Please approve these steps: merge the branch. Then restart it.",
+    ],
+    [
+      "work after an approved list",
+      "Please approve this list:\n- Merge the branch\nThen restart it.",
+    ],
+    [
+      "work beside an item with an approved list",
+      "**What I need from you**\n1. Please approve these:\n   - Merge the branch\n2. Restart it.",
+    ],
     ["work in a row with it", "Please approve the merge, close the task, and delete the branch."],
     [
       "work in a list after an approval",

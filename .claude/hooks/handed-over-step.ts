@@ -187,6 +187,10 @@ const ONLY_APPROVAL = new RegExp(`^(?:${APPROVAL})$`, "i");
 /** More than a yes: "confirm whether it still runs", "approve it by running the command". */
 const MORE_THAN_A_YES =
   /\bconfirm\s+(?:whether|if)\b|\bby\s+(?:running|executing|typing|entering|pasting|adding|creating|editing|setting|changing|installing|uploading)\b/i;
+const TO_APPROVE = new RegExp(
+  `\\b(?:${APPROVAL})\\s+(?:the|this|that|these|my)\\s+(?:next\\s+)?\\w+`,
+  "gi"
+);
 /** What a yes is given to: "allow it to read and change the files" is one act. */
 const YES_TO = new RegExp(
   `\\bto\\s+(?:${DO}|read|write|use|see|access|do|make|keep|let|help)\\b`,
@@ -435,21 +439,37 @@ export function findHandedOverSteps(text: string): HandedOverSteps | null {
     const choices = choiceIndents(block);
     const told: HandedOverStep[] = [];
     let asksReader = false;
-    let listsWhatToApprove = false;
+    // "Please approve these steps:" says what a yes is wanted for: the items below it …
+    let approvedBelow = Infinity;
     for (const line of block) {
-      const isChoice = isItem(line) && choices.has(indentOf(line));
+      const depth = isItem(line) ? indentOf(line) : -1;
+      if (depth <= approvedBelow) approvedBelow = Infinity;
+      const isChoice = choices.has(depth);
+      // … or the rest of its sentence.
+      let approvedFrom = Infinity;
       for (const piece of clausesOf(line)) {
         const clause = plain(piece).trim();
         if (OPTIONAL.test(clause)) continue;
+        const at = line.indexOf(piece);
+        const end = at + piece.length;
         const addressed = addressedStep(clause);
         if (addressed?.kind === "asked") {
           asksReader = true;
-          // "Please approve these steps: merge it, restart the service."
-          const goesOn = line.slice(line.indexOf(piece) + piece.length - 1);
-          listsWhatToApprove = /^\S?:/.test(goesOn) && addressed.acts.every(isAYes);
+          const introducesIt = piece.endsWith(":") || line[end] === ":";
+          if (introducesIt && addressed.acts.every(isAYes)) {
+            if (/^[:*_\s]*$/.test(line.slice(end))) approvedBelow = depth;
+            else approvedFrom = end;
+          }
         }
-        const step = addressed ?? (isChoice ? undefined : toldStep(clause));
-        if (step?.acts.length) (addressed ? steps : told).push(quoted(step, piece));
+        if (addressed) {
+          if (addressed.acts.length > 0) steps.push(quoted(addressed, piece));
+          continue;
+        }
+        const isApproved =
+          depth > approvedBelow ||
+          (at >= approvedFrom && !/[.!?]\S*\s/.test(line.slice(approvedFrom, at)));
+        const step = isChoice || isApproved ? undefined : toldStep(clause);
+        if (step?.acts.length) told.push(quoted(step, piece));
       }
     }
     // Who is asked for one thing is meant by the next: "Please approve it. Then restart it."
@@ -462,9 +482,12 @@ export function findHandedOverSteps(text: string): HandedOverSteps | null {
         (step) => YOU.test(step.clause) || step.acts.some((act) => /^paste$/i.test(act.verb))
       );
     // "…, then tell me and I'll watch": what the writer does after it is not the writer's plan.
-    const lead = plain(first).replace(/\bthen\s+tell\s+me\b.*$/i, "");
+    // "Approve the plan": what a yes is asked for is not the plan that is written here.
+    const lead = plain(first)
+      .replace(/\bthen\s+tell\s+me\b.*$/i, "")
+      .replace(TO_APPROVE, "");
     const writersPlan = WRITERS_PLAN.test(`${heading} ${lead}`) && !readersPart;
-    if (addressesReader && !writersPlan && !listsWhatToApprove) steps.push(...told);
+    if (addressesReader && !writersPlan) steps.push(...told);
   }
   if (steps.length === 0) return null;
   const pass = passReason(steps);
