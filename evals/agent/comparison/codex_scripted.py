@@ -27,8 +27,9 @@ def js(code):
 
 
 def call(tool, **arguments):
-    """One call of the server's TOOL; its answer goes back to the stand-in and is not looked at."""
-    return js(f'text(await tools.mcp__minsky__{tool}({json.dumps(arguments)}))')
+    """One call of the server's TOOL. Its answer is printed in the form the project's task-spec guard tells Codex
+    to use: it looks for the whole text of a task in the record before it lets a workspace start."""
+    return js(f'text((await tools.mcp__minsky__{tool}({json.dumps(arguments)})).content[0].text)')
 
 
 def shell(command):
