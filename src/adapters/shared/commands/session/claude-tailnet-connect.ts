@@ -13,12 +13,12 @@
  * error that is written to be shown.
  */
 
-import { createHash } from "node:crypto";
 import type { BranchDeletion } from "@minsky/domain/repository/github-branch-message";
 import { claudeSessionUrl, isClaudeSessionId } from "@minsky/domain/session/cloud/claude-session";
 import {
   createExchangeId,
   createOneTimeCode,
+  deviceSuffix,
   type ExchangeSecret,
   groupHex,
   HandoverRefusedError,
@@ -49,10 +49,7 @@ export const WAITING_BRIEF =
   "Reply READY and end your turn. Minsky's next messages connect the machine to the private " +
   "Tailnet; the assignment comes after that.";
 
-/** Tells the device and the branches of one session from those of the others. */
-export function deviceSuffix(sessionId: string): string {
-  return createHash("sha256").update(sessionId).digest("hex").slice(0, 8);
-}
+export { deviceSuffix };
 
 function branchPrefix(suffix: string): string {
   return `claude/tailnet-${suffix}-`;
