@@ -736,9 +736,10 @@ def dev_provider(provider, profile, work: Path, r: dict, arm_for=build_minsky_ar
             r['dev_stop_block'], r['dev_recovery'] = stop, registration(rec, edit_m, EDIT_TOOL[provider])
 
 
-def dev_run(task: str, work: Path, providers=tuple(PROVIDERS), grant=None, exercise=dev_provider, harbor=None):
+def dev_run(task: str, work: Path, providers=tuple(PROVIDERS), grant=None, exercise=dev_provider, harbor=None,
+            clear=None):
     """Exercise PROVIDERS one after another: a development container and a database each. That pair's memory is reserved
-    before anything starts and stays reserved until both are confirmed gone. GRANT: see capacity.snapshot. HARBOR lists
+    before anything starts and stays reserved until both are confirmed gone (CLEAR), also after a SIGTERM. GRANT: see capacity.snapshot. HARBOR lists
     Harbor processes outside any reservation; under a grant their containers are not looked at, so they refuse the run."""
     from agent import capacity, profile as profiles
     from agent.project import DATABASE_MB
@@ -761,7 +762,8 @@ def dev_run(task: str, work: Path, providers=tuple(PROVIDERS), grant=None, exerc
                     for c in DEV[:3]:
                         r.setdefault(c, result('failed', f'development mode could not be exercised: {e}'[:300]))
                 finally:
-                    capacity.clear_reservation(reservation.id)
+                    with client.deferred_cancel():  # a SIGTERM meanwhile ends the run after this, not the reservation before it
+                        (clear or capacity.clear_reservation)(reservation.id)
     finally:
         os.environ['PATH'] = path
     for provider in providers:

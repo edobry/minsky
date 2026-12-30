@@ -812,11 +812,15 @@ def admitted(need_mb, lockfile, wait_s=900, poll_s=5, observe=None, sleep=time.s
             sleep(max(0.0, min(poll_s, deadline - clock())))
 
 
+def admit_companion(mb, trial):
+    return admitted(mb, admission_lock_path(), trial=trial)
+
+
 def companion(mb, trial=None):
     """How to start a container of MB MiB that serves a development container: the `docker run` arguments that charge it
     to TRIAL or to the current reservation, and its admission, a context to create it in (see admitted())."""
     labels = ['--label', f'{TRIAL_LABEL}={trial}'] if trial else reservation_labels()
-    return dict(labels=labels, admission=lambda: admitted(mb, admission_lock_path(), trial=trial))
+    return dict(labels=labels, admission=functools.partial(admit_companion, mb, trial))
 
 
 def _harbor_processes(run=sp.run):

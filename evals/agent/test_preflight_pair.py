@@ -1,7 +1,7 @@
 """The development preflight's two containers as one admitted pair (mt#7057).
 
 A stand-in `docker` on PATH keeps its own list of containers and records every call. No real Docker is asked."""
-import contextlib, datetime, json, os, subprocess, sys, tempfile, unittest
+import contextlib, datetime, functools, json, os, signal, subprocess, sys, tempfile, unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -93,7 +93,7 @@ class Pair(unittest.TestCase):
         rows = [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
         return [r for r in rows if name in (None, r[0])]
 
-    def run_pair(self, grant=None, providers=('claude',), harbor=lambda: [], during=lambda: None):
+    def run_pair(self, grant=None, providers=('claude',), harbor=lambda: [], during=lambda: None, **kw):
         """The whole dev run, with an arm that configures no hooks and a project that is only its database."""
         @contextlib.contextmanager
         def started(d, level, env, **given):
@@ -104,7 +104,7 @@ class Pair(unittest.TestCase):
             hp.dev_provider(provider, replace(profile, mounts=[], baseline=''), work, report,  # no tools to mount, no compiler
                             arm_for=lambda *a, **kw: dict(level='haiku', env=dict(os.environ), hooks={}), project=started)
         work = Path(tempfile.mkdtemp(dir=self.home))
-        ran = hp.dev_run(TASK, work, providers=providers, grant=grant, exercise=exercise, harbor=harbor)
+        ran = hp.dev_run(TASK, work, providers=providers, grant=grant, exercise=exercise, harbor=harbor, **kw)
         for checks in ran[1].values():  # it got as far as looking for the hooks, so nothing before that failed
             self.assertIn('configures no typecheck-on-edit', checks['dev_edit_feedback']['detail'])
         return ran
@@ -124,12 +124,11 @@ class Pair(unittest.TestCase):
         self.assertNotIn('secret', ' '.join(db))
 
     def test_the_database_is_admitted_too(self):
-        """Under the reservation the admission sees only the pair, so it passes; it must still have been asked."""
-        asked = []
-        real = capacity.admitted
-        with mock.patch.object(capacity, 'admitted', lambda mb, *a, **kw: asked.append(mb) or real(mb, *a, **kw)):
-            self.run_pair()
-        self.assertEqual(asked, [5120, 512])
+        """Every admission reads the memory of the Docker VM, so one reading lies between the two starts."""
+        self.run_pair()
+        calls = self.calls()
+        dev, db = [i for i, c in enumerate(calls) if c[0] == 'run']
+        self.assertIn(['info', '--format', '{{.MemTotal}}'], calls[dev:db])
 
     def test_the_whole_pair_is_reserved_first_and_charged_once(self):
         seen = {}
@@ -150,6 +149,27 @@ class Pair(unittest.TestCase):
         self.assertEqual(self.containers(), {})
         self.assertEqual([r['event'] for r in map(json.loads, next(self.home.rglob('activity.jsonl')).read_text().splitlines())],
                          ['acquire', 'release'])
+
+    def test_a_stop_signal_during_the_cleanup_waits_until_it_is_done(self):
+        """Docker refuses the removal, then SIGTERM arrives, then Docker removes the containers."""
+        previous = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+        hp.client.cancel_on_sigterm()  # as hp.main does for dev
+        held = []
+        def refuse():
+            state = json.loads((self.home/'state.json').read_text())
+            (self.home/'state.json').write_text(json.dumps(dict(state, stubborn=True)))
+        def sleep(s):
+            held.append(len(capacity.observe_view().reservations))
+            if len(held) == 1:
+                os.kill(os.getpid(), signal.SIGTERM)
+            else:
+                state = json.loads((self.home/'state.json').read_text())
+                (self.home/'state.json').write_text(json.dumps(dict(state, stubborn=False)))
+        with self.assertRaises(hp.client.Cancelled):
+            self.run_pair(during=refuse, clear=functools.partial(capacity.clear_reservation, sleep=sleep))
+        self.assertEqual(held, [1, 1, 1])  # reserved when the signal came, after it, and until the removal was confirmed
+        self.assertEqual((self.containers(), capacity.observe_view().reservations), ({}, {}))
 
     def test_a_grant_that_is_one_mib_short_starts_nothing(self):
         with self.assertRaises(capacity.CapacityError):

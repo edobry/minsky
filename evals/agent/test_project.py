@@ -122,9 +122,7 @@ class DatabaseInTheTrialRecord(unittest.TestCase):
         error, _ = self.trial(healthy, dev_task='task', trial='trial-a', develop=lambda *a: bridge)
         self.assertIsNone(error)
         self.assertEqual((self.given['labels'], self.given['until']), (['--label', f'{capacity.TRIAL_LABEL}=trial-a'], 2400))
-        with mock.patch.object(capacity, 'admitted') as admitted, mock.patch.object(capacity, 'admission_lock_path'):
-            self.given['admission']()
-        self.assertEqual((admitted.call_args.args[0], admitted.call_args.kwargs), (512, dict(trial='trial-a')))
+        self.assertEqual((self.given['admission'].func, self.given['admission'].args), (capacity.admit_companion, (512, 'trial-a')))
         self.trial(healthy)
         self.assertEqual(self.given, {})
 
