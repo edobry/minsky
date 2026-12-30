@@ -395,6 +395,7 @@ function Provider({
 }
 
 export function ConductorAllowance({
+  executive,
   snapshots,
   nowMs,
   load,
@@ -414,6 +415,7 @@ export function ConductorAllowance({
   snapshots: Snapshot[];
   resetOutlook?: ResetView;
   paceHistory?: PaceHistory;
+  executive?: boolean;
   timings?: Timings;
   plan?: PlanReading | null;
   refresh?: Refresh;
@@ -506,6 +508,7 @@ export function ConductorAllowance({
   });
   return (
     <ConductorOutlook
+      executive={executive}
       pools={[...entries.map((pair) => pair.entry), ...groups, ...(grok ? [grok] : [])]}
       plan={plan}
       resetOutlook={resetOutlook}
