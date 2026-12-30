@@ -86,6 +86,63 @@ Without a model, in this order, until five are reached:
    the newest first on a tie, then by number. Words of fewer than four letters and words that
    say nothing about a subject ("that", "with", "should") do not count.
 
+## A new task that is linked to no list
+
+A task filed without a parent and without a `serves:` tag serves no list, and was shown none,
+also when its area keeps one. `tasks_create` now looks for that list and adds a field
+`areaDirections` to its answer:
+
+```json
+{
+  "home": "ex#100",
+  "tag": "harbour",
+  "total": 7,
+  "lines": ["D5 [decided] \"the crane on the east quay is repaired first\" — Mar 2"],
+  "more": 2,
+  "notShown": ["D1 Boats are painted before launch", "D6 Sail lofts"],
+  "otherLists": [{ "home": "ex#300", "tag": "harbour", "total": 1 }],
+  "link": "parent ex#100, or the tag serves:ex#100#D<n>"
+}
+```
+
+**Linked.** A task is linked when a task above it holds a list, or it carries a tag
+`serves:<home>#D<n>`. A linked task gets `directions` as before and no `areaDirections`: the
+list is shown once. A list in the new task's own text does not link it.
+
+**The area's list.** For a task that is not linked, it is the list held by an open umbrella
+task of the same project that carries one of the task's tags:
+
+1. the task's `area:<key>` tag, where an umbrella that holds a list carries the same tag;
+2. otherwise any of its plain tags. A tag with a colon that is not an area tag (`family:…`)
+   names something other than an area and is not used.
+
+When several umbrellas qualify, the one whose list has the most lines is shown, the lowest
+task number on a tie, and the others are named in `otherLists`. A list that could not be read
+counts as one of no lines and is marked `unread`. Tags are compared without regard to case.
+
+Only umbrellas are looked at. A single task that holds a list records a decision about itself,
+and most lists are of that kind.
+
+**What is shown.**
+
+- `lines`: up to five lines, picked and printed as above. The new task carries no `serves:`
+  tag, so the order is: lines nobody carries, then the words the task shares with a line.
+- `notShown`: the number and title of every other line, in the list's order. No order by
+  words reaches a line whose subject the new task's text does not name, and the tag that
+  links a task needs the line's number.
+- `link`: the parent, and the form of the tag, that would link the task. Setting either is
+  left to the filer; nothing is refused and no field is required.
+- A list that is there and could not be read gives `couldNotLook` with its `home`, and a read
+  that failed gives `couldNotLook` with `home: null`. Neither fails the create.
+
+A task without a tag that can name an area costs no read. Any other costs three: the tasks
+above it, the umbrellas of its project, and the texts of the umbrellas that share a tag.
+
+`packages/domain/src/tasks/area-direction-lines.ts` holds the rule.
+`bun scripts/measure-area-direction-lists.ts` counts, over the tasks created in a window, how
+many the rule gives lines, and replays one filing. On 2026-12-29, over the 558 tasks created in
+the five days before, it gave lines to 45 (8.1%).
+
 ## Looking on purpose
 
 ```
@@ -159,3 +216,11 @@ reported as one that could not be read; see above.
 - In a list of bold items every quote of four words or more is taken as the principal's. The
   text around it is not read.
 - Nothing checks that the words in a list were said by the principal.
+- An area's list is found through a tag. An umbrella that carries no tag is found by no new
+  task, and a new task without a tag (two of three, when this was measured) is shown no
+  area's list.
+- A general tag on one umbrella shows that umbrella's lines on every unlinked task with the
+  tag, whether or not the task is about them.
+- The area's list is shown when a task is created, not when it is opened or started later.
+- A printed line shows the principal's words and not the line's title; the lines not shown are
+  named by title. So a line among the five can be harder to recognise than one that is not.
