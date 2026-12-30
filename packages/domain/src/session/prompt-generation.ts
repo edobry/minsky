@@ -766,6 +766,12 @@ function generateSinglePrompt(
     sections.push(
       [
         `Read ${instructionsFile} in this workspace and confirm the tools actually supplied to this worker.`,
+        ...(params.workerTarget === "claude-code" && !readOnlyIntent
+          ? [
+              "For the first status and history checks use Minsky git_status and git_log. Do not run git or gh through session_exec.",
+              "Use the verified workspace guide. For nested guides and new paths, confirm existence with session_list_directory before session_read_file. Do not guess filenames or read missing files.",
+            ]
+          : []),
         "Verify memory_search and memory_get for any assigned memory lookup.",
         "Report missing access to the parent and keep the task scope and review requirements.",
         "A prepared prompt grants no additional permissions.",

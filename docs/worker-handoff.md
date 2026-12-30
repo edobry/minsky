@@ -14,8 +14,12 @@ Preparing an explicit handoff neither declares a workspace read-only nor signals
 of a worker. Verify the scoped rules for the assigned files on the target host at launch.
 For a read-only assignment, verify the active declaration and trusted enforcement or an
 independently enforced read-only boundary. If the host cannot enforce it, withhold launch.
-A review or audit defaults to read-only on this path. An explicit `intent` sets the requested
-capability. It does not change what the assignment or the project permits.
+For ordinary Claude Code reviews and audits, use the matching type and
+`intent: "implementation"` for normal project access and findings only. With
+omitted intent, Claude project reviews and audits keep normal permissions.
+Other targets retain their read-only default for these roles. Follow
+[Deliver a Claude Code assignment from Codex](claude-agent-handoff.md) for
+Agent delivery and verification. Preserve explicit restrictions.
 
 ## Choose the destination
 

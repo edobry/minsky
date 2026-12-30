@@ -11,6 +11,7 @@ import { MinskyError, ValidationError } from "@minsky/domain/errors";
 import { SessionStatus } from "@minsky/domain/session/types";
 import { clientFromAgentId } from "@minsky/domain/runtime/harness-detection";
 import {
+  PROJECT_WORKER_REQUIREMENTS,
   selectWorker,
   workerReadOnly,
   WORKER_CLIENTS,
@@ -290,7 +291,11 @@ export function preparedWorker(
         ? "native"
         : "handoff-required";
   const hostStep =
-    delivery === "handoff-required" ? "Arrange a handoff to the target client first. " : "";
+    delivery !== "handoff-required"
+      ? ""
+      : launch.tool === "Agent" && !readOnly && !prepared.publication
+        ? "Arrange a handoff to the target client first. Follow docs/claude-agent-handoff.md to verify the enrolled parent, live Agent call and child model. "
+        : "Arrange a handoff to the target client first. ";
   const safeguards = isolated
     ? "Verify isolation with no tools, files or inherited context. Use checkRestrictedGemini (docs/worker-handoff.md) before launch to observe hook sources through exit. A saved receipt cannot verify their absence."
     : `Verify scoped rules at launch and check actual tool access.${
@@ -312,12 +317,7 @@ export function preparedWorker(
         "live-hook-observation",
       ]
     : [
-        "workspace-instructions",
-        "verify-scoped-rules-at-launch",
-        "memory_search",
-        "memory_get",
-        "verify-hooks",
-        "scope-and-review",
+        ...PROJECT_WORKER_REQUIREMENTS,
         ...(readOnly ? ["read-only-enforcement"] : []),
         ...(prepared.publication ? [PARENT_PUBLISHES, "verify-effective-scope"] : []),
       ];
