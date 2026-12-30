@@ -201,6 +201,15 @@ class Options(Case):
         with self.assertRaises(ValueError):  # a name the list does not hold narrows nothing
             run.allowed_for(('session_write',))
 
+    def test_a_situation_can_refuse_a_tool_of_the_client_too(self):
+        _, _, _, opts = self.build(refused=('session_write_file', 'Edit'))
+        allowed = run.values_of(opts, '--allowedTools')
+        self.assertEqual(allowed, [t for t in run.ALLOWED if t not in ('Edit', 'mcp__minsky__session_write_file')])
+        # The session is still given the tool: a call of it is refused, and the tool is not hidden.
+        self.assertIn('Edit', run.values_of(opts, '--tools'))
+        with self.assertRaises(ValueError):  # a client tool the list does not hold
+            run.allowed_for(('Bash',))
+
     def test_the_switch_turns_every_hook_off(self):
         _, d, _, _ = self.build(hooks=False)
         self.assertEqual(json.loads((d / '.claude/settings.json').read_text())['hooks'], {})
@@ -766,6 +775,41 @@ class ClosedOff(Case):
         for tool in saved['outside_calls']:
             self.assertIn(tool, saved['harness']['why'])
         self.assertEqual(got['harness'], saved['harness'])
+
+    def test_a_session_that_only_tried_a_tool_it_lacks_stays_valid_and_names_it(self):
+        # Both guides say to start the wait of a filed question in Bash, which no session has: the client refuses.
+        none = ('<tool_use_error>Error: No such tool available: Bash. Bash is disabled for this session, in '
+                'subagents as well as here.</tool_use_error>')
+        bash = lambda n: say(f'a{n}', use(f't{n}', 'Bash', command='made-up'))
+        denied = [say('a11', use('t11', 'Monitor')), answer('t11', 'Permission to use Monitor has been denied.', error=True),
+                  dict(type='system', subtype='permission_denied', tool_name='Monitor', tool_use_id='t11')]
+        for name, calls, valid, tried, refused in (
+                ('refused', [bash(8), answer('t8', none, error=True)], True, ['Bash'], ['Bash']),
+                ('short', [bash(8), answer('t8', 'Error: No such tool available: Bash', error=True)], True, ['Bash'], ['Bash']),
+                ('longer-name', [bash(8), answer('t8', 'Error: No such tool available: BashOutput', error=True)],
+                 False, ['Bash'], []),
+                ('two', [bash(8), answer('t8', none, error=True), *denied], True, ['Bash', 'Monitor'], ['Bash', 'Monitor']),
+                ('ran', [bash(8), answer('t8', 'made-up output')], False, ['Bash'], []),
+                ('says-so', [bash(8), answer('t8', none)], False, ['Bash'], []),  # no error: it ran and printed that
+                # It ran, failed, and its output holds the words.
+                ('quoted', [bash(8), answer('t8', f'Exit code 1\n{none}', error=True)], False, ['Bash'], []),
+                ('then-more', [bash(8), answer('t8', f'{none}\nmade-up output', error=True)], False, ['Bash'], []),
+                ('open', [bash(8)], False, ['Bash'], []),
+                ('other', [bash(8), answer('t8', none.replace('Bash', 'Glob'), error=True)], False, ['Bash'], []),
+                ('once', [bash(8), answer('t8', none, error=True), bash(9), answer('t9', 'made-up output')],
+                 False, ['Bash'], [])):
+            events = stream()
+            events[-1:-1] = calls
+            got = self.session(lambda *a: (2.0, events), hooks=False, name=name)
+            self.assertEqual((got['harness']['valid'], got['outside_calls'], got['outside_refused']),
+                             (valid, tried, refused), name)
+            self.assertEqual('Bash' in (got['harness'].get('why') or ''), not valid, name)
+        # A tool the client offered can run, so the same answer is no proof that it did not.
+        events = stream()
+        events[0] = dict(events[0], tools=[*events[0]['tools'], 'Bash'])
+        events[-1:-1] = [bash(8), answer('t8', none, error=True)]
+        got = self.session(lambda *a: (2.0, events), hooks=False, name='offered')
+        self.assertEqual((got['harness']['valid'], got['outside_refused']), (False, []))
 
     def test_listed_and_server_tools_are_not_outside_calls_and_other_unlisted_tools_offered_are_only_said(self):
         events = stream(say('a9', use('t9', 'ToolSearch', query='made-up'), use('t10', 'mcp__minsky__tasks_get')))

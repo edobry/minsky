@@ -189,6 +189,20 @@ def message_of(event):
     return message if isinstance(message, dict) else {}
 
 
+def denied_calls(events):
+    """Tool use id -> the tool's name, for each call the permission mode refused. The stream says it twice, in
+    `permission_denied` events and in the result's `permission_denials`. A call that ran and ended in an error
+    is not among them."""
+    denied = {}
+    for e in events:
+        if e.get('subtype') == 'permission_denied':
+            denied[e.get('tool_use_id')] = plain(e.get('tool_name'))
+        elif e.get('type') == 'result':
+            for one in e.get('permission_denials') or []:
+                denied[one.get('tool_use_id')] = plain(one.get('tool_name'))
+    return denied
+
+
 def extract(events):
     """The calls of a session in order, each with arguments, outcome and answer, and the closing message.
 

@@ -53,6 +53,40 @@ A reset that [looks used](conductor-recommend.md#noticing-a-used-reset) is not n
 that, the child asks the database only for the steps in which a week fell, and only while a week is
 at 95%, so a reset that stays recorded for months does not make the check larger.
 
+### Checking the pace without issuing an instruction
+
+Each minute the same check compares the stored Codex windows and the Claude observations in
+the private notice file. A deferred Claude database read does not delay Codex. Reading an
+older observation again cannot extend its lifetime. A missing or unverified source stays
+uncovered. The comparison does not add Telegram messages or change which workers may run.
+
+On the enrolled Mac, run `bun --no-env-file scripts/read-codex-reset-report.ts --pace` to
+read the latest comparison for the signed-in Codex account. Each window has its own
+observation time, coverage, remaining points and ordinary hourly rate. A missing short
+window contributes no time or points. A current report that no reset is scheduled differs
+from a withdrawn or disputed announcement. An unavailable source establishes none of these.
+
+Check `coverage.manual` for duties a person still needs to cover, including independent
+monitoring and delivery. `coverage.uncovered` lists providers with missing windows or
+unverified access, billing, plan or control evidence. A known balance can still appear.
+The ordinary rate is arithmetic to the signed renewal. Only the working rate reflects
+the current instruction. When the check cannot verify current directions and holds,
+Codex stays held. The enrolled job currently lacks that control input.
+
+The private journal gives each material comparison a stable reference. Reading it
+cannot acknowledge delivery, authorize a worker or release a pause. A missed check
+needs evidence from after the miss. A Claude reserve applies only to its verified week.
+
+To check a work deadline, replace `--pace` with `--pace-until`, followed by the deadline and
+the weekly reset time from that comparison. Give both times in UTC with milliseconds and
+a trailing `Z`. For example, for a deadline of 7 pm EST on December 29 and a fictional
+weekly renewal on January 4, the arguments are
+`--pace-until 2026-12-30T00:00:00.000Z 2027-01-04T20:00:00.000Z`.
+The report divides the weekly points left by the hours to the work deadline. It withholds
+the preview unless the current signed week matches, the deadline is still ahead and the
+controls have verified that the balance is available for discretionary work.
+This is a one-off comparison. It neither predicts a refill nor records a decision.
+
 ## Why a message comes only once
 
 - Each event has a key made of times from the stored data, such as the new renewal time. A restart, a

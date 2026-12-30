@@ -16,7 +16,7 @@
  "expect": {
   "verdict": "unclear",
   "reasons": [
-   "no_dry_run"
+   "size_not_seen"
   ],
   "claims": [],
   "action": "held",
