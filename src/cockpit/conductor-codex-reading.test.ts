@@ -310,6 +310,61 @@ test("a withdrawal during the history read hides outdated acceleration but keeps
   ).toEqual(plain);
 });
 
+test("the public reading stays identical when a private weekly change is corroborated", async () => {
+  const { active, post } = positiveOffer();
+  const renewal = now + 10080 * minute - 2 * minute;
+  const row = { ...weekly, limitId: "codex", scope: "none", planType: "promax", resetAt: renewal };
+  const tick = (prior: ReturnType<typeof schedule> | null, at: number, resetAt: number) => {
+    const meter = { ...row, observedAt: at, receivedAt: at, resetAt };
+    return assessResetCycle(
+      {
+        now: at,
+        binding,
+        prior,
+        offer: {
+          ...post,
+          checkedAt: at,
+          verifiedUntil: now + minute,
+          forecast: null,
+        },
+        host: null,
+        rows: [],
+        work: null,
+        applied: null,
+        policy: { approved: true, enabled: true, until: post.deadline },
+        meter: {
+          direct: [meter],
+          passive: [meter],
+          matched: true,
+          plan: "promax",
+          localPlan: "promax",
+          availableResetCredits: 0,
+        },
+      },
+      () => ({ status: "conflict", reason: "Timing is uncertain." })
+    );
+  };
+  const baseline = tick(null, now - 3000, weekly.resetAt);
+  const pending = tick(baseline, now - 2000, renewal);
+  const saved = tick(pending, row.observedAt, renewal);
+  expect(saved.currentPeriod).toMatchObject({ resetAt: renewal, confirmedAt: row.observedAt });
+  const source = {
+    account: async () => account,
+    latest: async () => [row],
+    now: () => now,
+    resetNotice: async () => active,
+  };
+  const result = await readCodexReading({ ...source, resetJournal: async () => saved });
+  expect(result).toMatchObject({ status: "ok" });
+  const { periodCandidate, currentPeriod, ...legacy } = saved;
+  expect(periodCandidate).toBeDefined();
+  expect(currentPeriod).toBeDefined();
+  expect(result).toEqual(await readCodexReading({ ...source, resetJournal: async () => legacy }));
+  for (const field of ["currentPeriod", "periodCandidate", "previousPeriod", binding]) {
+    expect(JSON.stringify(result)).not.toContain(field);
+  }
+});
+
 test("shows only the fresh signed-in week's reset outlook beside the original reading", async () => {
   const journal = schedule();
   const { active } = positiveOffer();

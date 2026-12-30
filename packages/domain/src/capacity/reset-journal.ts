@@ -3,6 +3,7 @@ import { codexRunout } from "./reset-meters";
 import type { ResetHistoryReading } from "./reset-history";
 import { WEEK_MINUTES } from "./reset-use";
 import { RESET_PACES, type ResetOffer } from "./reset-pace";
+import { currentPeriodView, periodFields, validPeriodEvidence } from "./reset-period";
 import type { ResetJournal } from "./reset-cycle";
 
 const MINUTE = 60_000;
@@ -67,6 +68,7 @@ const outlook = z.strictObject({
 });
 
 const schema = z.strictObject({
+  ...periodFields,
   binding: key,
   post: id.nullable(),
   noticeStatus: z.enum(["scheduled", "uncertain", "confirmed", "cancelled"]).nullable().optional(),
@@ -102,6 +104,7 @@ export function parseResetJournal(raw: unknown): ResetJournal {
   const { asOf } = summary;
   const source = post === null ? null : `https://x.com/thsottiaux/status/${post}`;
   if (
+    !validPeriodEvidence(value) ||
     summary.sourceUrl !== source ||
     deadline !== summary.deadline ||
     (post === null) !== (deadline === null) ||
@@ -349,11 +352,20 @@ export function supervisorOutlook(
   now: number,
   offer: ResetOffer | null,
   history: readonly ResetHistoryReading[] | null,
-  livePlan: string | null
-) {
+  livePlan: string | null,
+  credits: number | null = null
+):
+  | (ResetJournal["decision"]["outlook"] & {
+      currentPeriod?: NonNullable<ReturnType<typeof currentPeriodView>>;
+    })
+  | undefined {
   if (!livePlan || journal.frames.at(-1)?.plan !== livePlan) return undefined;
   const view = projectResetOutlook(journal, binding, rows, now, offer);
-  if (view?.recommended !== "elevated" && view?.recommended !== "push") return view;
+  if (view?.recommended !== "elevated" && view?.recommended !== "push") {
+    if (!view || !journal.currentPeriod) return view;
+    const currentPeriod = currentPeriodView(journal, rows, history, livePlan, credits, now);
+    return currentPeriod ? { ...view, currentPeriod } : view;
+  }
   if (!history?.length || view.status !== "scheduled" || !view.usablePoints) return undefined;
   const latest = history.reduce((at, r) => Math.max(at, r.observedAt), 0);
   const batch = history.filter((r) => r.observedAt === latest);
