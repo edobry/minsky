@@ -2,7 +2,7 @@
 
 The Minsky server is a small stand-in script here, so that the runner's own steps can be checked. The real
 server is started only by a dry run by hand (see README.md)."""
-import contextlib, functools, hashlib, io, json, os, socket, subprocess, sys, tempfile, textwrap, time, unittest, uuid
+import dataclasses, contextlib, functools, hashlib, io, json, os, socket, subprocess, sys, tempfile, textwrap, time, unittest, uuid
 from pathlib import Path
 from unittest import mock
 
@@ -192,6 +192,14 @@ class Options(Case):
         self.assertEqual(refused, [*run.DISALLOWED, *run.OUTSIDE])
         self.assertIn('--strict-mcp-config', opts)
         self.assertEqual(opts[opts.index('--setting-sources') + 1], 'project')
+
+    def test_a_situation_can_narrow_the_allowed_list(self):
+        _, _, _, opts = self.build(refused=('session_write_file',))
+        allowed = run.values_of(opts, '--allowedTools')
+        self.assertEqual(allowed, [t for t in run.ALLOWED if t != 'mcp__minsky__session_write_file'])
+        self.assertEqual(run.allowed_for(), run.ALLOWED)
+        with self.assertRaises(ValueError):  # a name the list does not hold narrows nothing
+            run.allowed_for(('session_write',))
 
     def test_the_switch_turns_every_hook_off(self):
         _, d, _, _ = self.build(hooks=False)
@@ -792,6 +800,15 @@ class ClosedOff(Case):
         got, printed = Dry.dry(self)
         self.assertIn(f'tools that run without asking (--allowedTools): {len(run.ALLOWED)}: Read ', printed)
         self.assertNotIn('tools the session may call', printed)
+
+    def test_a_dry_run_prints_the_list_of_its_situation(self):
+        made = dataclasses.replace(situations.SITUATIONS[0], number=99, id='99', refused=('session_write_file',))
+        with mock.patch.dict(situations.SITUATIONS, {99: made}):
+            got, printed = Dry.dry(self, situation=99)
+        self.assertEqual(got['problems'], [])
+        line = next(x for x in printed.splitlines() if '(--allowedTools)' in x)
+        self.assertIn(f'(--allowedTools): {len(run.ALLOWED) - 1}: ', line)
+        self.assertNotIn('mcp__minsky__session_write_file', line)
 
     def test_the_ask_tools_a_session_looks_at_after_filing_run_without_asking(self):
         for tool in ('asks_create', 'asks_get', 'asks_list'):

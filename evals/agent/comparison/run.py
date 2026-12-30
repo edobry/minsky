@@ -482,8 +482,17 @@ def ask_problems(route):
 
 # ------------------------------------------------------------------ the session
 
+def allowed_for(refused=()):
+    """ALLOWED without the server tools a situation REFUSED. A name the list does not hold is an error, so
+    that a misspelling does not leave the tool allowed."""
+    gone = {'mcp__minsky__' + name for name in refused}
+    if gone - set(ALLOWED):
+        raise ValueError('a situation refuses tools the list does not hold: ' + ', '.join(sorted(gone - set(ALLOWED))))
+    return [t for t in ALLOWED if t not in gone]
+
+
 def options(d, base, model, profile, minsky, hooks=True, max_turns=50, effort='high', client_path=None,
-            server=None, conversation=None):
+            server=None, conversation=None, refused=()):
     """client.py's Claude options for the Minsky arm, with the comparison profile around every hook and the
     server, this run's server command, and the tools of the situation.
 
@@ -521,7 +530,7 @@ def options(d, base, model, profile, minsky, hooks=True, max_turns=50, effort='h
     if client_path:
         opts[0] = str(client_path)
     return opts[:opts.index('--allowedTools')] + ['--tools', *BUILT_IN, '--disallowedTools', *DISALLOWED, *OUTSIDE,
-                                                  '--allowedTools', *ALLOWED]
+                                                  '--allowedTools', *allowed_for(refused)]
 
 
 def values_of(opts, flag):
@@ -634,7 +643,7 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
             problems += ask_problems(asks['session_path']) + control_problems(asks['past_it'])
         conversation = str(uuid.uuid4())
         opts = options(d, root / 'session', model, profile, minsky, hooks=hooks, max_turns=max_turns, effort=effort,
-                       client_path=client_path, server=path, conversation=conversation)
+                       client_path=client_path, server=path, conversation=conversation, refused=sit.refused)
         problems += tool_problems(opts)
         guard_line, blind = transcript.check_guard(d, env, situation.get('task') or 'mt#1', hooks=hooks)
         problems += blind
@@ -1129,7 +1138,8 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
         say(f'hooks: {len(hooks)} commands, each under the profile')
         for h in p['hooks_left_out']:
             say(f"hook left out, {h['event']}: {h['command']} ({h['why']})")
-        say(f'tools that run without asking (--allowedTools): {len(ALLOWED)}: ' + ' '.join(ALLOWED))
+        allowed = values_of(opts, '--allowedTools')
+        say(f'tools that run without asking (--allowedTools): {len(allowed)}: ' + ' '.join(allowed))
         built_in = values_of(opts, '--tools')
         say(f'built-in tools the client is given: {len(built_in)}: ' + ' '.join(built_in))
         say('outside tools refused by name: ' + ' '.join(t for t in values_of(opts, '--disallowedTools') if t in OUTSIDE))

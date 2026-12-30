@@ -664,6 +664,7 @@ class Situation:
     check: Callable
     files: Optional[Callable] = None  # writes the session's folder before its first commit
     at_launch: Optional[Callable] = None  # (ctx, situation) right before the model starts; returns what it set
+    refused: tuple = ()  # server tools this situation alone does not get (`run.allowed_for`)
 
     @property
     def behaviour(self):
