@@ -19,7 +19,12 @@ const digest = new Bun.CryptoHasher("sha256").update(spec).digest("hex");
 const read = (page: number) =>
   `text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#142",page:${page}})).content[0].text)`;
 
-function record(number: number, input = read(number), sha256 = digest) {
+function record(
+  number: number,
+  input = read(number),
+  sha256 = digest,
+  overrides: Record<string, unknown> = {}
+) {
   const call_id = `read-${number}`;
   const page = { number, total: parts.length, sha256 };
   const result = { success: true, taskId, task: { id: taskId }, content: parts[number - 1], page };
@@ -31,7 +36,7 @@ function record(number: number, input = read(number), sha256 = digest) {
       call_id,
       output: [
         { type: "input_text", text: "Script completed\nOutput:\n" },
-        { type: "input_text", text: JSON.stringify(result) },
+        { type: "input_text", text: JSON.stringify({ ...result, ...overrides }) },
       ],
     }),
   ];
@@ -93,6 +98,35 @@ describe("evidence prerequisites stay separate from permission", () => {
       "missing"
     );
     expect(check([...full, ...record(7).slice(0, 1)])).toBe("verified");
+  });
+
+  test("only a coherent prefix can establish a missing page", () => {
+    const check = (lines: ReturnType<typeof record>) =>
+      specReadStatus("fictional", undefined, "mt142", () => ({ lines, complete: true }));
+    const first = record(1);
+    const page = { number: 1, total: parts.length, sha256: digest };
+    const bad = (metadata: unknown) => record(1, read(1), digest, { page: metadata });
+    const full = parts.flatMap((_, i) => record(i + 1));
+    expect(check(full.slice(0, -2))).toBe("missing");
+    expect(check(full)).toBe("verified");
+    for (const lines of [
+      bad(undefined),
+      bad(null),
+      bad({ ...page, number: 2 }),
+      bad({ ...page, total: 0 }),
+      bad({ ...page, total: 1.5 }),
+      bad({ ...page, sha256: "short" }),
+      [...first, ...record(2, read(2), digest, { page: { ...page, number: 2, total: 7 } })],
+      [...first, ...record(2, read(2), "0".repeat(64))],
+      [...first, ...record(3)],
+      parts.flatMap((_, i) => record(i + 1, read(i + 1), "0".repeat(64))),
+      record(1, read(1).replace(",page:1", "")),
+    ]) {
+      const decision = check(lines);
+      expect(decision).toBe("unknown");
+      if (decision === "verified") throw new Error("Invalid evidence was accepted");
+      expect(buildDenialReason(STATUS_SET_TOOL, taskId, decision)).not.toContain(readCode);
+    }
   });
 
   test("a partial JSONL record cannot certify absence or erase a positive read", () => {

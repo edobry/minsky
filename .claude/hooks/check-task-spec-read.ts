@@ -265,23 +265,21 @@ function uniqueReplies(lines: TranscriptLine[]) {
 // so they also work on a specification discussing the omission marker itself.
 const OMITTED = /…\s*\d+ tokens? truncated\s*…|\[omitted \d+ text items? \.\.\.\]/;
 
+// Only two observations are conclusive. Any other path leaves the request unresolved.
+type ReadEvidence = { kind: "prefix" } | { kind: "complete"; content: string };
+
 function verifiedBody(
   read: RequestedSpec,
   reply: SpecReply | null | undefined,
-  partial: Map<string, PartialSpec>,
-  unresolved: Set<string>
-): string | undefined {
-  const unknown = () => {
-    unresolved.add(normalizeTaskId(read.id));
-    return undefined;
-  };
+  partial: Map<string, PartialSpec>
+): ReadEvidence | undefined {
   // An invalid next page breaks the sequence. Hold only pieces actually returned, never
   // allocate storage based on the declared total.
   const previous = read.page === 1 ? undefined : partial.get(read.id);
   if (read.page !== undefined) partial.delete(read.id);
-  if (!reply || (previous && previous.receivedAt >= read.requestedAt)) return unknown();
+  if (!reply || (previous && previous.receivedAt >= read.requestedAt)) return;
   const { output, receivedAt } = reply;
-  if (!Array.isArray(output) || output.length !== 2) return unknown();
+  if (!Array.isArray(output) || output.length !== 2) return;
   const [header, body] = output;
   if (
     header?.type !== "input_text" ||
@@ -290,11 +288,10 @@ function verifiedBody(
     body?.type !== "input_text" ||
     typeof body.text !== "string"
   )
-    return unknown();
+    return;
   try {
     const response = JSON.parse(body.text);
-    if (read.cli && (response?.exit_code !== 0 || typeof response.output !== "string"))
-      return unknown();
+    if (read.cli && (response?.exit_code !== 0 || typeof response.output !== "string")) return;
     const spec = read.cli ? JSON.parse(response.output) : response;
     if (
       spec?.success !== true ||
@@ -304,9 +301,11 @@ function verifiedBody(
       typeof spec.content !== "string" ||
       !spec.content.length
     )
-      return unknown();
+      return;
     if (read.page === undefined) {
-      if (spec.page === undefined && !OMITTED.test(spec.content)) return spec.content;
+      if (spec.page === undefined && !OMITTED.test(spec.content)) {
+        return { kind: "complete", content: spec.content };
+      }
       return;
     }
     const page = spec.page;
@@ -333,13 +332,15 @@ function verifiedBody(
     sequence.parts.push(spec.content);
     if (sequence.parts.length < sequence.total) {
       partial.set(read.id, { ...sequence, receivedAt });
-      return;
+      return { kind: "prefix" };
     }
     const full = sequence.parts.join("");
-    if (new Bun.CryptoHasher("sha256").update(full).digest("hex") === sequence.sha256) return full;
+    if (new Bun.CryptoHasher("sha256").update(full).digest("hex") === sequence.sha256) {
+      return { kind: "complete", content: full };
+    }
   } catch {
     // intentional-swallow: malformed or truncated output cannot prove a read.
-    return unknown();
+    return;
   }
 }
 
@@ -374,13 +375,11 @@ function inspectCodexSpecReads(lines: TranscriptLine[]) {
       payload.status === "completed" && typeof payload.call_id === "string"
         ? replies.get(payload.call_id)
         : undefined;
-    const content = verifiedBody(
-      { id, page, cli: !direct, requestedAt },
-      reply,
-      partial,
-      unresolved
-    );
-    if (content?.trim()) reads.push({ id: normalizeTaskId(id), content });
+    const evidence = verifiedBody({ id, page, cli: !direct, requestedAt }, reply, partial);
+    const target = normalizeTaskId(id);
+    if (evidence?.kind === "prefix") continue;
+    if (!evidence?.content.trim()) unresolved.add(target);
+    else reads.push({ id: target, content: evidence.content });
   }
   return { reads, unresolved };
 }
