@@ -27,6 +27,7 @@
 // See `registry-task-create-guards.ts`'s header for the `max-lines` history
 // this split resolves (mt#4115).
 
+import { userPromptLine } from "./canary-transcript";
 import { advisoryEffect, recorderEffect } from "./registry-effects";
 import type { GuardRegistration } from "./registry";
 
@@ -522,6 +523,49 @@ export const TURN_END_GUARDS: readonly GuardRegistration[] = [
       },
       transcriptLines: [],
       expects: "calibration",
+    },
+  },
+  // -------------------------------------------------------------------------
+  // mt#5635 — the closing message gives the person a step, or answers their
+  // question with "I haven't checked". Phrase-keyed on the REQUEST, live from
+  // the first day: `operator-deferral-detector` keys on the reason given, runs
+  // after the person's answer and only logs.
+  // -------------------------------------------------------------------------
+  {
+    name: "handed-back-work-check",
+    effects: [advisoryEffect(), recorderEffect()],
+    tuningOwnership: "preference",
+    event: "Stop",
+    module: () => import("./handed-back-work-check").then((m) => ({ run: m.run })),
+    // Text only: the lines are parsed already, and the record of holds is one small file.
+    timeoutMs: 2000,
+    calibrationLog: "handed-back-work",
+    denyCapable: false,
+    needsTranscript: true,
+    contextPriority: 20,
+    // Measured with `worstCaseCanary`: 830.
+    attentionCost: { denialMessageSizeChars: 835, optionCount: 2 },
+    canary: {
+      input: {
+        session_id: "mt5635-handed-back-work-canary",
+        transcript_path: "/nonexistent/mt5635-canary.jsonl",
+        last_assistant_message: "Please open Terminal yourself and run the installer.",
+      },
+      transcriptLines: [userPromptLine("Install it.")],
+      expects: "warn",
+    },
+    worstCaseCanary: {
+      // More steps than are quoted, each longer than a quote may be.
+      input: {
+        session_id: "mt5635-handed-back-work-worst-case",
+        transcript_path: "/nonexistent/mt5635-canary.jsonl",
+        last_assistant_message: Array.from(
+          { length: 99 },
+          (_unused, step) => `- Please open page ${step} ${"of the long manual ".repeat(6)}.`
+        ).join("\n"),
+      },
+      transcriptLines: [userPromptLine("Install it.")],
+      expects: "warn",
     },
   },
   // -------------------------------------------------------------------------

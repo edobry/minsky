@@ -177,6 +177,9 @@ bootstrap requirement.
 | `check-task-spec-read.ts`                       | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | decides-only (derived: no fs write, no spawn)                 | plant | —          |
 | `claim-provenance-scan.ts`                      | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (recorder)                                     | plant | advisory   |
 | `context-fill-gauge.ts`                         | dispatcher-guard | findLastUsage, measureFill                                                                      | side-effecting (injector+recorder)                            | plant | preference |
+| `handed-back-work-check.ts`                     | dispatcher-guard | judgeMessage, decide                                                                            | side-effecting (injector+recorder)                            | plant | preference |
+| `handed-over-step.ts`                           | library          | findHandedOverSteps                                                                             | decides-only (pure)                                           | plant | preference |
+| `open-answer.ts`                                | library          | asksAQuestion, findOpenAnswer                                                                   | decides-only (pure)                                           | plant | preference |
 | `handoff-at-work-boundary.ts`                   | standalone-hook  | classifyBoundary, decideBoundaryReading                                                         | decides-only (derived: no fs write, no spawn)                 | plant | preference |
 | `pr-wait-by-timer.ts`                           | standalone-hook  | longestSleepSeconds, run                                                                        | side-effecting (injector+recorder)                            | plant | advisory   |
 | `coverage-claim-path.ts`                        | library          | findUnresolvedCoverageClaims                                                                    | decides-only (pure; existence check is an injected parameter) | plant | preference |
@@ -452,6 +455,8 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `duplicate-signature-scan.ts`                 | movable        | yes         |
 | `flakiness-control-detector.ts`               | already-domain | —           |
 | `gate-walk-provenance.ts`                     | movable        | yes         |
+| `handed-back-work-check.ts`                   | movable        | no          |
+| `handed-over-step.ts`                         | movable        | no          |
 | `knowledge-acquisition-detector.ts`           | movable        | yes         |
 | `memory-search.ts`                            | movable        | no          |
 | `negative-existence-claim-detector.ts`        | already-domain | —           |

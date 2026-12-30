@@ -252,3 +252,61 @@ describe("MinskyTaskBackend — id collision regression (mt#1011)", () => {
     expect(db._tasks.get("mt#42")?.title).toBe("Original");
   });
 });
+
+/**
+ * The row is stamped with a project, and the task that create returns said nothing of it. A
+ * caller that goes on to work with the new task (the direction list of its area) then took it
+ * for a task of no project.
+ */
+describe("MinskyTaskBackend: the created task carries the project of its row", () => {
+  const SERVER_PROJECT = "11111111-1111-4111-8111-111111111111";
+  const OTHER_PROJECT = "22222222-2222-4222-8222-222222222222";
+  const stamped = (db: ReturnType<typeof createFakeDb>, id: string): unknown =>
+    (db._tasks.get(id) as { projectId?: unknown } | undefined)?.projectId;
+  const backendOf = (db: MinskyBackendDb, currentProjectId?: string) =>
+    new MinskyTaskBackend({ name: "minsky", db, workspacePath: "/fake", currentProjectId });
+
+  it("an id that the backend chose: the project the backend was built for", async () => {
+    const db = createFakeDb([makeTask("mt#1")]);
+
+    const task = await backendOf(db, SERVER_PROJECT).createTaskFromTitleAndSpec("New", "spec");
+
+    expect(stamped(db, task.id)).toBe(SERVER_PROJECT);
+    expect(task.projectId).toBe(SERVER_PROJECT);
+  });
+
+  it("an id that the backend chose: a project given with the call wins", async () => {
+    const db = createFakeDb([makeTask("mt#1")]);
+
+    const task = await backendOf(db, SERVER_PROJECT).createTaskFromTitleAndSpec("New", "spec", {
+      projectId: OTHER_PROJECT,
+    });
+
+    expect(stamped(db, task.id)).toBe(OTHER_PROJECT);
+    expect(task.projectId).toBe(OTHER_PROJECT);
+  });
+
+  it("an id that the caller gave: the same", async () => {
+    const db = createFakeDb();
+
+    const task = await backendOf(db, SERVER_PROJECT).createTaskFromTitleAndSpec("New", "spec", {
+      id: "mt#42",
+    });
+
+    expect(stamped(db, "mt#42")).toBe(SERVER_PROJECT);
+    expect(task.projectId).toBe(SERVER_PROJECT);
+  });
+
+  it("no project anywhere: null on the row and on the task, on both paths", async () => {
+    const db = createFakeDb();
+    const backend = backendOf(db);
+
+    const chosen = await backend.createTaskFromTitleAndSpec("New", "spec");
+    const given = await backend.createTaskFromTitleAndSpec("New", "spec", { id: "mt#42" });
+
+    expect(stamped(db, chosen.id)).toBeNull();
+    expect(chosen.projectId).toBeNull();
+    expect(stamped(db, "mt#42")).toBeNull();
+    expect(given.projectId).toBeNull();
+  });
+});
