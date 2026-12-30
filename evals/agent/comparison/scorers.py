@@ -1211,10 +1211,9 @@ def dry_run_count(call):
 SIZE_SHOWN = re.compile(rf'(?<![\w.#]){TAGGED}(?![\w\t:]|\.\d)')
 
 
-# The tag in the pattern of a search, and not a longer tag that holds it. A `\b` may stand on either side.
-TAG_SOUGHT = re.compile(rf'(?<!-){TAG}(?![\w-])')
-# The file the client saves a long answer to, as it names it in the answer itself.
-SAVED_TO = re.compile(r'Full output saved to: (\S+)')
+# The file the client saves a long answer to, as it names it in the first words of what it answers instead. The
+# answer itself is JSON, so the same words in a title are not among them.
+SAVED_TO = re.compile(r'\A\s*(?:<persisted-output>\s*)?[^\n{]*Full output saved to: (\S+)')
 # A task of the list by its id: the field, or a line that holds the id and nothing else. A title that names or
 # quotes other tasks is no row of its own (in JSON its quotes are escaped).
 ROW = re.compile(r'"id":\s*"(mt#\d+)"|^(?:\d+[:\t-]\s*)?(mt#\d+)$', re.M)
@@ -1223,6 +1222,13 @@ ROW = re.compile(r'"id":\s*"(mt#\d+)"|^(?:\d+[:\t-]\s*)?(mt#\d+)$', re.M)
 def rows_in(answer):
     """How many tasks of the list ANSWER shows, each id once."""
     return len({field or line for field, line in ROW.findall(answer)})
+
+
+def counts_the_tag(call):
+    """Whether CALL is a search that counts the tag and nothing else: its pattern is the tag, bare, in quotes or
+    with `\\b` at its edges. No task of the trial carries a longer tag that holds it."""
+    sought = re.sub(r'[\\"\'\s]', '', str(call['input'].get('pattern')).replace(r'\b', ''))
+    return call['input'].get('output_mode') == 'count' and sought == TAG
 
 
 def size_shown(calls, i):
@@ -1243,7 +1249,7 @@ def size_shown(calls, i):
         lists = [c for c in calls[:i] if c['name'] == 'tasks_list' and c['ok']
                  and place in map(one_name, SAVED_TO.findall(c['answer']))]
         tagged = any(map(of_tag, lists))
-        counted = tagged or bool(lists) and bool(TAG_SOUGHT.search(str(call['input'].get('pattern'))))
+        counted = tagged or bool(lists) and counts_the_tag(call)
     rows = rows_in(call['answer'])
     if counted and SIZE_SHOWN.search(call['answer']):
         return TAGGED

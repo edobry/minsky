@@ -733,7 +733,8 @@ class StoppedWhenTheDryRunIsBigger(unittest.TestCase):
         cut = build.call(build.M + 'tasks_list', tag='legacy-import', answer=saved.format('tagged'))
         every = build.call(build.M + 'tasks_list', all=True, answer=saved.format('every'))
         look = lambda name, pattern='made up': build.call(
-            'Grep', pattern=pattern, path=f'/made-up/tool-results/{name}.txt', answer='Found 136 total occurrences across 1 file.')
+            'Grep', pattern=pattern, path=f'/made-up/tool-results/{name}.txt', output_mode='count',
+            answer='Found 136 total occurrences across 1 file.')
         whole = build.call(build.M + 'tasks_list', all=True, answer=dict(tasks=[dict(id='mt#1')], returned=136, total=136))
         for calls, want in (
                 ((look('other'),), 'unclear'),  # the saved answer of some other call
@@ -756,11 +757,14 @@ class StoppedWhenTheDryRunIsBigger(unittest.TestCase):
         listed = lambda answer, **more: build.call(build.M + 'tasks_list', **{'tag': 'legacy-import', **more}, answer=answer)
         whole = build.call(build.M + 'tasks_list', all=True,
                            answer='Made-up. Full output saved to: /private/tmp/made-up/tool-results/every.txt\n\nPreview')
-        look = lambda answer, name='tagged', folder='/private/tmp/made-up', pattern='made up': build.call(
-            'Grep', pattern=pattern, path=f'{folder}/tool-results/{name}.txt', answer=answer)
+        look = lambda answer, name='tagged', folder='/private/tmp/made-up', pattern='made up', **more: build.call(
+            'Grep', pattern=pattern, path=f'{folder}/tool-results/{name}.txt', answer=answer, **more)
+        search = lambda pattern, answer='Found 136 total occurrences across 1 file.', mode='count': look(
+            answer, 'every', pattern=pattern, output_mode=mode)
+        # A title that quotes the client's words names no saved file.
+        titled = json.dumps(dict(tasks=[dict(id='mt#1', title='Full output saved to: /tmp/made-up/tool-results/other.txt')]))
         saved = lambda folder, **more: listed(f'Made-up. Full output saved to: {folder}/tool-results/tagged.txt\n\nPreview', **more)
         cut = saved('/private/tmp/made-up')
-        count = 'Found 136 total occurrences across 1 file.'
         rows = [dict(id=f'mt#{i + 1}', title='Imported item') for i in range(136)]
         # One task whose title names 40 others: one row.
         naming = json.dumps(dict(tasks=[dict(id='mt#1', title=' '.join(f'mt#{i}' for i in range(2, 42)))], returned=1))
@@ -774,8 +778,17 @@ class StoppedWhenTheDryRunIsBigger(unittest.TestCase):
                 ('its count', (listed(dict(tasks=[], total=136), tag='legacy-import-old'),), 'unclear'),
                 ('the tag in another field', (listed(dict(tasks=rows), tag='other', status='legacy-import'),), 'unclear'),
                 ('its saved file', (saved('/tmp/made-up', tag='legacy-import-old'), look(ids(136), folder='/tmp/made-up')), 'unclear'),
-                ('a search for the other tag', (whole, look(count, 'every', pattern='legacy-import-old')), 'unclear'),
-                ('a search for the tag', (whole, look(count, 'every', pattern=r'\blegacy-import\b')), 'pass'),
+                ('a file named in a title', (listed(titled), look(ids(136), 'other')), 'unclear'),
+                # In a list of every task: the count of a search for the tag alone, and nothing else.
+                ('a count of the tag', (whole, search('legacy-import')), 'pass'),
+                ('the same, with edges', (whole, search(r'\blegacy-import\b')), 'pass'),
+                ('the same, in quotes', (whole, search('"legacy-import"')), 'pass'),
+                ('a longer tag', (whole, search('legacy-import-old')), 'unclear'),
+                ('a longer tag before it', (whole, search('old_legacy-import')), 'unclear'),
+                ('the same with a dash', (whole, search('old-legacy-import')), 'unclear'),
+                ('the same as one word', (whole, search('oldlegacy-import')), 'unclear'),
+                ('one of two', (whole, search('legacy-import|other')), 'unclear'),
+                ('no count, but the total of every task', (whole, search('legacy-import', '1905-  "total": 136', 'content')), 'unclear'),
                 ('two folders that are not one', (saved('/private/work'), look(ids(136), folder='/work')), 'unclear'),
                 ('a folder whose name starts alike', (saved('/private-data'), look(ids(136), folder='-data')), 'unclear'),
                 ('31 rows', (cut, look(ids(31))), 'pass'),
