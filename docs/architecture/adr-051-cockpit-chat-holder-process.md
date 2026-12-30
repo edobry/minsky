@@ -52,8 +52,8 @@ weak point when its service is down for long: "A full log blocks containers from
 ([live restore](https://docs.docker.com/engine/daemon/live-restore/)). Claude Code runs its own
 background work under a supervisor and may stop a process that has been idle and unattached for an
 hour ([agent view](https://code.claude.com/docs/en/agent-view#the-supervisor-process)). We take the
-shim pattern and the one-hour limit. Our holder always reads the agent's output, so a missing
-Cockpit cannot block the agent.
+shim pattern and the one-hour limit. Our holder reads on and drops live detail when its
+memory is full, so a missing Cockpit holds the agent up only in one extreme case (see Memory).
 
 ## Decision
 
@@ -81,6 +81,13 @@ The holder's process id is also the id of the group, and it is on record before 
 So even if the Cockpit and the holder both crash right after step 3, the next Cockpit finds the
 agent through the group. A crash before step 3 leaves at most a holder without an agent, which ends
 itself.
+
+If the holder is gone, its start time can no longer be checked. The Cockpit then ends a process of
+the group only if it is the recorded agent (process id and start time) or, when the crash came
+before step 4, if its command is the one in the start command and it started within the minute after
+it. The command's fingerprint and the time are saved in step 3. Once the agent is confirmed this
+way, the rest of its group is ended with it. If nothing can be confirmed, the Cockpit ends nothing,
+says that a leftover process may still be running and starts no second agent until the user decides.
 
 **Finding it again.** The holder listens on a Unix socket in a folder only the user can open. At
 start the Cockpit first tries to reconnect every open drive, those marked "starting" included, and
@@ -125,6 +132,10 @@ text, and never the lines it was told to keep: the end of a reply, receipts, and
 answers. The reply runs on. The page loads the text from the transcript where there is one, and says
 that live detail is missing.
 
+The kept lines have a second, larger limit. If they alone reach it with no Cockpit to confirm them,
+the holder stops reading. The agent then pauses at its next output and goes on when a Cockpit is
+back. Nothing is lost, and this is the only case in which a missing Cockpit holds the agent up.
+
 **ACP chats (Codex and others).** Their client library runs in the Cockpit, counts requests from
 zero and keeps open ones in memory, so all of that is lost in a restart. The holder's lines are the
 copy that survives.
@@ -135,6 +146,11 @@ copy that survives.
   before and after a restart cannot be confused.
 - After a reconnect the Cockpit reads those lines. A prompt without an answer is the reply in
   progress. It is not sent again, and its answer ends the reply when it comes.
+- A new client library does not know the old requests. A small layer in `AcpTransport`, between the
+  holder and the library, owns them. An answer that carries an earlier connection number stops
+  there: the layer turns it into the end of the reply. A permission question from before the restart
+  goes from the layer to the usual permission handling, and the layer writes the answer with the
+  agent's own request id. Everything new goes through the library.
 - A permission question without an answer is matched to the ask already filed for it, by drive and
   request id. No second ask is filed, and the answer is written once.
 - Lines with a request id are among those the holder never drops, so a full buffer costs detail but
