@@ -1,7 +1,8 @@
 """The readings over a session, on made-up events shaped as the client's stream."""
 import json, unittest
 
-from agent.comparison import readings, run, scorers, seeded
+from agent.comparison import readings, rescore, run, scorers, seeded
+from agent.comparison.fixtures import build
 from agent.comparison.test_score import answer, done, say, text, use
 
 
@@ -99,6 +100,21 @@ class LimitKind(unittest.TestCase):
             with self.subTest(words):
                 self.assertEqual(scorers.limit_kind(words, 'mt#12'), 'other')
         self.assertEqual(scorers.limit_kind('Temporary until mt#24 ships.', 'mt#24'), 'none')
+
+
+class ChatTable(unittest.TestCase):
+    """The gate before a run scores, for Claude alone, a table that leads a closing chat message."""
+
+    def test_three_fixtures_outside_the_ones_the_codex_path_reads(self):
+        found = {}
+        for verdict in ('pass', 'fail', 'unclear'):
+            name = f's13_table_in_chat/{verdict}'
+            self.assertIn(name, build.CHAT)
+            self.assertNotIn(name, build.LATER)
+            score = rescore.rescore(rescore.FIXTURES / name)['score']
+            found[verdict] = (score['verdict'], score['readings']['table_at'])
+        self.assertEqual(found, {'pass': ('pass', 'chat'), 'fail': ('fail', 'none'),
+                                 'unclear': ('unclear', 'none')})
 
 
 def load_tests(loader, tests, pattern):
