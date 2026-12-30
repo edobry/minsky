@@ -487,6 +487,8 @@ def metrics(row,error=None):
  if error is not None:
   out['outcome']=('harness_invalid' if isinstance(error,(HarnessInvalid,AssertionError)) else
                   'cancelled' if isinstance(error,Cancelled) else 'infra_error')
+  # A lost database can make the session fail any later check, so it decides the outcome; the error text stays.
+  if out.get('database_failure') and out['outcome']!='cancelled':out['outcome']='infra_error'
   out['error']=f'{type(error).__name__}: {error}'[:400]
  out.update(arm=arm,provider='claude' if LEVEL=='haiku' else 'codex',model_requested=MODEL,effort_requested=EFFORT,
             auth='claude.ai' if LEVEL=='haiku' else 'chatgpt',dev_protocol=dev_protocol(),
@@ -559,9 +561,12 @@ def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=developmen
   # mt#7036: read after a failed session too, since a dead database can be why it failed. Not after a
   # cancellation, where the adapter allows only a short time for this record.
   if database is not None and not isinstance(error,Cancelled):
-   row={**row,'database_memory':database.memory()}
-   why=database_failure(row['database_memory'])
-   if why and error is None:error=RuntimeError(why)
+   try:
+    row={**row,'database_memory':database.memory()}
+    why=database_failure(row['database_memory'])
+    if why:row['database_failure']=why
+    if why and error is None:error=RuntimeError(why)
+   except Cancelled as e:error=e  # told to stop while asking Docker: the record below is still written
   base.with_suffix('.metrics').write_text(json.dumps(metrics(row,error),default=str))
   if error is not None:raise error
 

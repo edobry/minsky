@@ -8,6 +8,7 @@ F=Path(__file__).resolve().parent
 # Limit of the disposable database, swap included. Its files are on tmpfs, which counts against the same limit.
 # The paired client's database for the same image has this limit too (agent/paired_client_service.py).
 DATABASE_MB=512
+COUNTERS=('oom_kill','peak_bytes','limit_bytes')
 
 class Database:
     """The running disposable database. A trial asks it, after the session, whether the limit was reached."""
@@ -15,14 +16,17 @@ class Database:
         self.cid,self.run=cid,run
 
     def memory(self):
-        """Its memory counters. A container that is gone has container_running 0; one that runs but cannot be read
-        says unreadable, never zeros."""
+        """Its memory counters. A container that is gone has container_running 0. Of one that still runs, `unreadable`
+        names the counters that could not be read, beside those that could; a missing one is never shown as zero."""
         found=cgroup(self.cid,self.run)
-        if found:return found
-        # --rm removes a dead container at once, so there is no final state left to inspect.
-        try:p=self.run(['docker','ps','-q','--no-trunc','--filter',f'id={self.cid}'],capture_output=True,text=True,timeout=20)
-        except (OSError,sp.SubprocessError):return dict(unreadable=True)
-        return dict(container_running=0) if p.returncode==0 and not p.stdout.strip() else dict(unreadable=True)
+        if 'container_running' in found:return found
+        if not found:
+            # --rm removes a dead container at once, so there is no final state left to inspect.
+            try:p=self.run(['docker','ps','-q','--no-trunc','--filter',f'id={self.cid}'],capture_output=True,text=True,timeout=20)
+            except (OSError,sp.SubprocessError):p=None
+            if p and p.returncode==0 and not p.stdout.strip():return dict(container_running=0)
+        missing=[k for k in COUNTERS if k not in found]
+        return {**found,'unreadable':missing} if missing else found
 
 def database_failure(memory):
     """Why the session's database counts as an infrastructure failure, or None."""

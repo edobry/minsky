@@ -23,20 +23,19 @@ UNREADABLE = answers(exec=(1, ''), inspect=(1, ''), ps=(0, CID + '\n'))
 
 class DatabaseLimit(unittest.TestCase):
     def test_the_container_starts_with_one_limit_for_memory_and_swap(self):
-        started = []
-
-        def docker(args, **_):
-            started.append(args)
-            raise InterruptedError  # nothing after the start matters here
-
-        with tempfile.TemporaryDirectory() as td, mock.patch.object(project.sp, 'check_output', docker):
-            d = Path(td)/'sessions/task'
+        with tempfile.TemporaryDirectory() as td:
+            d, docker = Path(td)/'sessions/task', Path(td)/'bin/docker'
             d.mkdir(parents=True)
-            with self.assertRaises(InterruptedError), project.project(d, 'haiku', {}):
+            docker.parent.mkdir()
+            # Records its arguments and refuses, so nothing after the start runs.
+            docker.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >>"{td}/argv"\nexit 1\n')
+            docker.chmod(0o755)
+            with self.assertRaises(sp.CalledProcessError), project.project(d, 'haiku', {'PATH': str(docker.parent)}):
                 pass
-        self.assertEqual(started, [['docker', 'run', '--pull', 'never', '-d', '--rm', '--label', 'minsky.harbor=pilot',
-                                    '--memory=512m', '--memory-swap=512m', '--tmpfs', '/var/lib/postgresql/data',
-                                    '-e', 'POSTGRES_PASSWORD', '-p', '127.0.0.1::5432', 'pgvector/pgvector:pg17']])
+            started = (Path(td)/'argv').read_text().splitlines()
+        self.assertEqual(started, ['run', '--pull', 'never', '-d', '--rm', '--label', 'minsky.harbor=pilot',
+                                   '--memory=512m', '--memory-swap=512m', '--tmpfs', '/var/lib/postgresql/data',
+                                   '-e', 'POSTGRES_PASSWORD', '-p', '127.0.0.1::5432', 'pgvector/pgvector:pg17'])
 
     def test_the_module_loads_where_only_its_own_folder_is_importable(self):
         """client.py runs as a plain script. Without PYTHONPATH the agent package is not importable there."""
@@ -91,7 +90,21 @@ class DatabaseInTheTrialRecord(unittest.TestCase):
                 client.RECORD.clear()
                 error, row = self.trial(run)
                 self.assertIsNone(error)
-                self.assertEqual((row['outcome'], row['database_memory']), ('completed', {'unreadable': True}))
+                self.assertEqual((row['outcome'], row['database_memory']),
+                                 ('completed', {'unreadable': ['oom_kill', 'peak_bytes', 'limit_bytes']}))
+
+    def test_a_partial_reading_names_what_is_missing_and_keeps_the_rest(self):
+        """The reading command ends with an echo, so it exits 0 even when one of its files could not be read."""
+        kill = EVENTS.format(kills=1)
+        for label, out, missing, outcome in (
+                ('no peak', EVENTS.format(kills=0).replace('peak_bytes 201326592', 'peak_bytes'), ['peak_bytes'], 'completed'),
+                ('no events', 'peak_bytes 201326592\nlimit_bytes 536870912\n', ['oom_kill'], 'completed'),
+                ('no peak, but a kill', kill.replace('peak_bytes 201326592', 'peak_bytes'), ['peak_bytes'], 'infra_error')):
+            with self.subTest(label):
+                client.RECORD.clear()
+                _, row = self.trial(answers(exec=(0, out)))
+                self.assertEqual((row['outcome'], row['database_memory']['unreadable']), (outcome, missing))
+                self.assertEqual(row['database_memory']['limit_bytes'], 512 << 20)
 
     def test_a_failed_session_keeps_its_own_error_beside_the_counters(self):
         def fails(*_):
@@ -101,6 +114,35 @@ class DatabaseInTheTrialRecord(unittest.TestCase):
         self.assertIsInstance(error, ValueError)
         self.assertIn('session broke', row['error'])
         self.assertEqual(row['database_memory'], {'container_running': 0})
+        self.assertIn('no longer running', row['database_failure'])
+
+    def test_a_lost_database_decides_the_outcome_over_a_failed_activation_check(self):
+        def not_activated(*_):
+            raise client.HarnessInvalid('MCP tools missing')
+
+        for label, run, outcome in (('lost', GONE, 'infra_error'),
+                                    ('healthy', answers(exec=(0, EVENTS.format(kills=0))), 'harness_invalid')):
+            with self.subTest(label):
+                client.RECORD.clear()
+                error, row = self.trial(run, not_activated)
+                self.assertIsInstance(error, client.HarnessInvalid)
+                self.assertEqual((row['outcome'], 'database_failure' in row), (outcome, label == 'lost'))
+                self.assertIn('MCP tools missing', row['error'])
+
+    def test_a_cancellation_while_asking_docker_still_writes_the_record(self):
+        def told_to_stop(args, **_):
+            raise client.Cancelled('SIGTERM')
+
+        for label, session in (('after a good session', lambda *a: dict(outcome='completed', input_tokens=7)),
+                               ('after a failed session', mock.Mock(side_effect=ValueError('session broke')))):
+            with self.subTest(label):
+                client.RECORD.clear()
+                error, row = self.trial(told_to_stop, session)
+                self.assertIsInstance(error, client.Cancelled)
+                self.assertEqual(row['outcome'], 'cancelled')
+                self.assertNotIn('database_memory', row)
+                if label == 'after a good session':
+                    self.assertEqual(row['input_tokens'], 7)
 
     def test_a_cancelled_trial_does_not_ask_docker(self):
         def cancelled(*_):
