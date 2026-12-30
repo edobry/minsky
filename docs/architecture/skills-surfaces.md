@@ -83,12 +83,13 @@ procedure), sourced from upstream repos (e.g. `anthropics/skills`,
 `vercel-labs/agent-skills`). These remain
 **upstream-canonical** for content — update them by refetching from the
 upstream source URL into `.minsky/skills/<name>/SKILL.md`, re-applying any
-documented local strip, and running `minsky compile`. Placing vendored sources
-in `.minsky/skills/` keeps `.claude/skills/` and `.agents/skills/` strictly
-compile-output-only (0 sourceless orphans) and compiles vendored skills for
-both Claude Code and Codex while preserving arbitrary upstream frontmatter
-(`license`, `version`, `metadata`, `triggers`, `argument-hint`) and folder
-names. The `_VENDORED.md` marker stays beside the source in `.minsky/skills/`
+documented local strip, and running `minsky compile`. Placing vendored sources in `.minsky/skills/` keeps `.claude/skills/` strictly
+compile-output-only (0 sourceless orphans, enforced by
+`packages/domain/src/compile/skill-source-coverage.test.ts`) and compiles
+vendored skills into both `.claude/skills/` and `.agents/skills/` (where
+Minsky-managed compiled copies coexist with any unrelated or linked third-party
+installations) while preserving arbitrary upstream frontmatter (`license`,
+`version`, `metadata`, `triggers`, `argument-hint`) and folder names. The `_VENDORED.md` marker stays beside the source in `.minsky/skills/`
 (not emitted into output) and classifies the skill as `[vendored]` for the
 listing-description budget (counted in the listing total, exempt from the
 owned per-description cap). See ADR-015 for the amended policy.
@@ -211,13 +212,13 @@ Not handled yet:
 
 ## Quick reference
 
-| Question                              | `.minsky/skills/`                            | `.claude/skills/`                              | `.agents/skills/`                                      |
-| ------------------------------------- | -------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------ |
-| Canonical authoring location?         | Yes (Minsky-owned + vendored `_VENDORED.md`) | No (compile output only; 0 sourceless orphans) | No (compile output only)                               |
-| Compiled by `bun run minsky compile`? | Used as input                                | Yes (`claude-skills`, all 62 skills)           | Yes (`codex-skills`, all 62 skills in this repository) |
-| Checked into git?                     | Yes                                          | Yes (until untracked)                          | No (gitignored)                                        |
-| Active?                               | Yes                                          | Yes                                            | Yes                                                    |
-| Read by any agent surface?            | Yes (via compiled output)                    | Claude Code                                    | Codex, including staged evals                          |
+| Question                              | `.minsky/skills/`                            | `.claude/skills/`                              | `.agents/skills/`                                                            |
+| ------------------------------------- | -------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------- |
+| Canonical authoring location?         | Yes (Minsky-owned + vendored `_VENDORED.md`) | No (compile output only; 0 sourceless orphans) | No (Minsky compile outputs; unrelated/linked third-party skills may coexist) |
+| Compiled by `bun run minsky compile`? | Used as input                                | Yes (`claude-skills`, all 62 skills)           | Yes (`codex-skills`, all 62 skills in this repository)                       |
+| Checked into git?                     | Yes                                          | Yes (until untracked)                          | No (gitignored)                                                              |
+| Active?                               | Yes                                          | Yes                                            | Yes                                                                          |
+| Read by any agent surface?            | Yes (via compiled output)                    | Claude Code                                    | Codex, including staged evals                                                |
 
 ## Cross-references
 
