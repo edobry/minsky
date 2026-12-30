@@ -284,13 +284,17 @@ See `lib/helpers.js` for full list.
 
 ## Custom HTTP Headers
 
-Configure custom headers for all HTTP requests via environment variables. Useful for:
+Configure custom non-secret headers for HTTP requests via environment variables. Useful for:
 
 - Identifying automated traffic to your backend
 - Getting LLM-optimized responses (e.g., plain text errors instead of styled HTML)
-- Adding authentication tokens globally
+- Passing non-secret diagnostic or tracing flags
 
-### Configuration
+**Security restriction:** Never pass bearer tokens, session cookies, or other secrets via global
+`PW_HEADER_NAME` / `PW_EXTRA_HEADERS` (or Playwright `extraHTTPHeaders`). Global context headers
+are attached to every outbound request, including third-party assets and cross-origin navigations.
+
+### Configuration (non-secret headers only)
 
 **Single header (common case):**
 
@@ -308,12 +312,35 @@ PW_EXTRA_HEADERS='{"X-Automated-By":"playwright-skill","X-Debug":"true"}' \
 
 ### How It Works
 
-Headers are automatically applied when using `helpers.createContext()`:
+Non-secret global headers are applied when using `helpers.createContext()`:
 
 ```javascript
 const context = await helpers.createContext(browser);
 const page = await context.newPage();
-// All requests from this page include your custom headers
+// All requests from this page include your non-secret custom headers
+```
+
+### Origin-Scoped Authentication Headers
+
+When a test needs an `Authorization` header or other credential, attach it only to requests
+matching the intended origin via `page.route()` so secrets never leak to third-party origins:
+
+```javascript
+const ALLOWED_ORIGIN = new URL(TARGET_URL).origin;
+
+await page.route("**/*", async (route) => {
+  const request = route.request();
+  if (new URL(request.url()).origin === ALLOWED_ORIGIN) {
+    await route.continue({
+      headers: {
+        ...request.headers(),
+        Authorization: `Bearer ${process.env.TEST_AUTH_TOKEN}`,
+      },
+    });
+    return;
+  }
+  await route.continue();
+});
 ```
 
 ## Tips

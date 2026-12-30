@@ -13,8 +13,10 @@ template (28KB), which is the authoring source. Template placeholders ({{PREAMBL
 {{BASE_BRANCH_DETECT}}, etc.) referencing gstack-specific infrastructure have been removed
 as they depend on the gstack toolchain. The core design review methodology is preserved intact.
 
-To update: fetch `SKILL.md.tmpl` from the source URL above, regenerate
-`.minsky/skills/plan-design-review/SKILL.md`, re-apply the strip below, and run `minsky compile`.
+To update: fetch `SKILL.md.tmpl` from the source URL above, re-apply both local modifications
+(remove gstack-specific template placeholders such as `{{PREAMBLE}}` / `{{BASE_BRANCH_DETECT}}`,
+and strip `allowed-tools` from frontmatter per below), replace
+`.minsky/skills/plan-design-review/SKILL.md`, and run `minsky compile`.
 
 **Modification from upstream:** Stripped `allowed-tools` from frontmatter — vendored as
 documentation-only per mt#1777 R1 review

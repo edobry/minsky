@@ -155,8 +155,7 @@ Codex looks for repository skills in `.agents/skills/`. So the Harbor eval's
 Codex Minsky arm (`evals/agent/client.py`) creates that directory inside each
 disposable trial checkout. It fills it with a copy of the compiled
 `.claude/skills/`, the same set the Claude arm gets. That copy lives only in the
-trial. It does not read the checkout's ignored `.agents/` directory. The
-trial can include vendored skills that have no Minsky source.
+trial. It does not read the checkout's ignored `.agents/` directory.
 
 ## Skills in a project Minsky manages
 

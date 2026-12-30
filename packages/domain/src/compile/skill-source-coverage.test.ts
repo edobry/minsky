@@ -1,18 +1,31 @@
-/* eslint-disable custom/no-real-fs-in-tests -- Real-repo coverage checks the actual `.claude/skills/` and `.minsky/skills/` trees on disk (AT1); negative controls (AT2) test the pure coverage function on in-memory inputs. */
+/* eslint-disable custom/no-real-fs-in-tests -- Real-repo coverage inspects the actual `.claude/skills/` and `.minsky/skills/` trees on disk (AT1), and AT2 exercises the same `lstat`-based directory scanner on temporary fixture directories. */
 /**
- * mt#4514 — Anti-regrowth guard: every file under `.claude/skills/` must be
+ * mt#4514 — Anti-regrowth guard: every entry under `.claude/skills/` must be
  * backed by a canonical source under `.minsky/skills/`.
  *
- * AT1: enumerates `.claude/skills/**` on the live checkout and asserts zero
- * sourceless skill directories AND zero sourceless reference/extra files.
- * AT2: negative controls prove the same checker fails on a fixture sourceless
- * skill directory, a fixture sourceless reference file, and a stray provenance
- * file left in `.claude/skills/`.
+ * AT1: scans `.claude/skills/` on the live checkout via `lstat` (without
+ * following symlinks) and asserts zero sourceless skill directories, zero
+ * empty orphan directories, zero symlinks, and zero sourceless reference or
+ * extra files.
+ * AT2: negative controls exercise the real directory scanner on temporary
+ * fixture directories covering a sourceless skill directory with `SKILL.md`,
+ * an empty sourceless directory, a symlinked skill directory, a sourceless
+ * reference file, and a stray `_VENDORED.md` left in `.claude/skills/`.
  */
 
-import { describe, expect, test } from "bun:test";
-import { existsSync, readdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
 import { SKILL_SOURCE_FILENAMES, VENDORED_SKILL_MARKER } from "./skill-listing-budget";
 import { SKILL_MD_SOURCE, SKILL_REFERENCES_DIR } from "./targets/claude-skills";
 
@@ -21,6 +34,11 @@ const REPO_ROOT = join(import.meta.dir, "..", "..", "..", "..");
 const COMPILED_SKILLS_DIR = join(REPO_ROOT, "./.claude/skills");
 const SOURCE_SKILLS_DIR = join(REPO_ROOT, "./.minsky/skills");
 
+export type CompiledSkillTreeEntry =
+  | { path: string; kind: "file" }
+  | { path: string; kind: "symlink" }
+  | { path: string; kind: "empty-dir" };
+
 export interface SkillSourceCoverageResult {
   checkedSkills: number;
   checkedReferences: number;
@@ -28,20 +46,69 @@ export interface SkillSourceCoverageResult {
 }
 
 /**
- * Given all relative file paths under `.claude/skills/` (POSIX-separated) and a
- * predicate checking whether a relative path exists under `.minsky/skills/`,
- * return every compiled file that lacks a canonical `.minsky/skills/` source.
+ * Recursively scan a compiled `.claude/skills/` directory using `lstat` so
+ * symlinked skill entries are never followed and both symlinks and empty
+ * directories are surfaced to the coverage checker.
  */
-export function findSourcelessCompiledSkillFiles(
-  compiledRelPaths: readonly string[],
+export function scanCompiledSkillsTree(
+  rootDir: string,
+  currentDir: string = rootDir
+): CompiledSkillTreeEntry[] {
+  if (!existsSync(currentDir)) return [];
+  const names = readdirSync(currentDir).sort();
+  if (names.length === 0) {
+    if (currentDir === rootDir) return [];
+    const relDir = `${relative(rootDir, currentDir).replace(/\\/g, "/")}/`;
+    return [{ path: relDir, kind: "empty-dir" }];
+  }
+
+  const entries: CompiledSkillTreeEntry[] = [];
+  for (const name of names) {
+    const fullPath = join(currentDir, name);
+    const relPath = relative(rootDir, fullPath).replace(/\\/g, "/");
+    const stat = lstatSync(fullPath);
+
+    if (stat.isSymbolicLink()) {
+      entries.push({ path: relPath, kind: "symlink" });
+      continue;
+    }
+
+    if (stat.isDirectory()) {
+      entries.push(...scanCompiledSkillsTree(rootDir, fullPath));
+      continue;
+    }
+
+    if (stat.isFile()) {
+      entries.push({ path: relPath, kind: "file" });
+      continue;
+    }
+
+    // Any unexpected non-file entry (FIFO, socket, etc.) is also unbacked.
+    entries.push({ path: relPath, kind: "file" });
+  }
+  return entries;
+}
+
+/**
+ * Classify scanned `.claude/skills/` entries against a predicate checking
+ * whether a relative path exists under `.minsky/skills/`.
+ */
+export function findSourcelessCompiledSkillEntries(
+  compiledEntries: readonly CompiledSkillTreeEntry[],
   hasSourceFile: (minskyRelPath: string) => boolean
 ): SkillSourceCoverageResult {
   let checkedSkills = 0;
   let checkedReferences = 0;
   const orphans: string[] = [];
 
-  for (const relPath of compiledRelPaths) {
-    const normalized = relPath.replace(/\\/g, "/");
+  for (const entry of compiledEntries) {
+    const normalized = entry.path.replace(/\\/g, "/");
+
+    if (entry.kind === "symlink" || entry.kind === "empty-dir") {
+      orphans.push(normalized);
+      continue;
+    }
+
     const parts = normalized.split("/");
 
     if (parts.length === 2 && parts[1] === SKILL_MD_SOURCE) {
@@ -84,94 +151,129 @@ export function findSourcelessCompiledSkillFiles(
   };
 }
 
-function listFilesRecursive(rootDir: string, currentDir: string = rootDir): string[] {
-  if (!existsSync(currentDir)) return [];
-  const results: string[] = [];
-  for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
-    const fullPath = join(currentDir, entry.name);
-    if (entry.isDirectory()) {
-      results.push(...listFilesRecursive(rootDir, fullPath));
-    } else if (entry.isFile()) {
-      results.push(relative(rootDir, fullPath).replace(/\\/g, "/"));
-    }
-  }
-  return results.sort();
+/** Scan a real compiled skills directory against its `.minsky/skills/` source directory. */
+export function checkCompiledSkillCoverage(
+  compiledSkillsDir: string,
+  sourceSkillsDir: string
+): SkillSourceCoverageResult {
+  const entries = scanCompiledSkillsTree(compiledSkillsDir);
+  const hasSourceFile = (relPath: string) => {
+    const target = join(sourceSkillsDir, relPath);
+    if (!existsSync(target)) return false;
+    return lstatSync(target).isFile();
+  };
+  return findSourcelessCompiledSkillEntries(entries, hasSourceFile);
 }
 
-describe("mt#4514 AT2: sourceless skill coverage negative controls", () => {
+describe("mt#4514 AT2: directory scanner negative controls on real temp fixtures", () => {
+  const tempRoots: string[] = [];
   const BACKED_SKILL = "backed-skill/SKILL.md";
   const ORPHAN_SKILL = "orphan-skill/SKILL.md";
   const STRAY_REF = "backed-skill/references/stray-guide.md";
+  const STRAY_MARKER = `backed-skill/${VENDORED_SKILL_MARKER}`;
 
-  const makeHasSource = (paths: string[]) => {
-    const set = new Set(paths);
-    return (relPath: string) => set.has(relPath);
-  };
+  function createFixtureWorkspace(): { root: string; compiledDir: string; sourceDir: string } {
+    const root = mkdtempSync(join(tmpdir(), "mt4514-skill-coverage-"));
+    tempRoots.push(root);
+    const compiledDir = join(root, ".claude", "skills");
+    const sourceDir = join(root, ".minsky", "skills");
+    mkdirSync(compiledDir, { recursive: true });
+    mkdirSync(sourceDir, { recursive: true });
+    return { root, compiledDir, sourceDir };
+  }
 
-  test("reports a fixture sourceless skill directory and clears once removed or backed", () => {
-    const hasSource = makeHasSource([BACKED_SKILL]);
-    const withOrphanSkill = findSourcelessCompiledSkillFiles(
-      [BACKED_SKILL, ORPHAN_SKILL],
-      hasSource
-    );
-    expect(withOrphanSkill.checkedSkills).toBe(2);
-    expect(withOrphanSkill.orphans).toEqual([ORPHAN_SKILL]);
+  function writeFixture(baseDir: string, relPath: string, content: string): void {
+    const fullPath = join(baseDir, relPath);
+    mkdirSync(dirname(fullPath), { recursive: true });
+    writeFileSync(fullPath, content, "utf-8");
+  }
 
-    const withoutOrphan = findSourcelessCompiledSkillFiles([BACKED_SKILL], hasSource);
-    expect(withoutOrphan.orphans).toEqual([]);
+  afterEach(() => {
+    while (tempRoots.length > 0) {
+      const dir = tempRoots.pop();
+      if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
+    }
   });
 
-  test("reports a fixture sourceless reference file and clears once backed in .minsky/skills/", () => {
-    const withoutRefSource = makeHasSource([BACKED_SKILL]);
-    const withOrphanRef = findSourcelessCompiledSkillFiles(
-      [BACKED_SKILL, STRAY_REF],
-      withoutRefSource
-    );
+  test("reports a sourceless skill directory with SKILL.md and clears once removed or backed", () => {
+    const { compiledDir, sourceDir } = createFixtureWorkspace();
+    writeFixture(sourceDir, BACKED_SKILL, "# backed\n");
+    writeFixture(compiledDir, BACKED_SKILL, "# backed\n");
+    writeFixture(compiledDir, ORPHAN_SKILL, "# orphan\n");
+
+    const withOrphan = checkCompiledSkillCoverage(compiledDir, sourceDir);
+    expect(withOrphan.checkedSkills).toBe(2);
+    expect(withOrphan.orphans).toEqual([ORPHAN_SKILL]);
+
+    rmSync(join(compiledDir, "orphan-skill"), { recursive: true, force: true });
+    const cleared = checkCompiledSkillCoverage(compiledDir, sourceDir);
+    expect(cleared.checkedSkills).toBe(1);
+    expect(cleared.orphans).toEqual([]);
+  });
+
+  test("reports an empty sourceless directory under .claude/skills/", () => {
+    const { compiledDir, sourceDir } = createFixtureWorkspace();
+    writeFixture(sourceDir, BACKED_SKILL, "# backed\n");
+    writeFixture(compiledDir, BACKED_SKILL, "# backed\n");
+    mkdirSync(join(compiledDir, "empty-orphan"), { recursive: true });
+
+    const result = checkCompiledSkillCoverage(compiledDir, sourceDir);
+    expect(result.orphans).toEqual(["empty-orphan/"]);
+
+    rmSync(join(compiledDir, "empty-orphan"), { recursive: true, force: true });
+    expect(checkCompiledSkillCoverage(compiledDir, sourceDir).orphans).toEqual([]);
+  });
+
+  test("reports a symlinked skill directory without following the symlink", () => {
+    const { root, compiledDir, sourceDir } = createFixtureWorkspace();
+    writeFixture(sourceDir, BACKED_SKILL, "# backed\n");
+    writeFixture(compiledDir, BACKED_SKILL, "# backed\n");
+
+    // Even if the symlink points to a real directory containing a SKILL.md,
+    // `claude-skills` never emits symlinks so the link entry itself is an orphan.
+    const externalDir = join(root, "external-skill");
+    writeFixture(externalDir, SKILL_MD_SOURCE, "# external\n");
+    symlinkSync(externalDir, join(compiledDir, "linked-skill"));
+
+    const result = checkCompiledSkillCoverage(compiledDir, sourceDir);
+    expect(result.orphans).toEqual(["linked-skill"]);
+    expect(result.checkedSkills).toBe(1);
+  });
+
+  test("reports a sourceless reference file and clears once backed in .minsky/skills/", () => {
+    const { compiledDir, sourceDir } = createFixtureWorkspace();
+    writeFixture(sourceDir, BACKED_SKILL, "# backed\n");
+    writeFixture(compiledDir, BACKED_SKILL, "# backed\n");
+    writeFixture(compiledDir, STRAY_REF, "# stray ref\n");
+
+    const withOrphanRef = checkCompiledSkillCoverage(compiledDir, sourceDir);
     expect(withOrphanRef.checkedReferences).toBe(1);
     expect(withOrphanRef.orphans).toEqual([STRAY_REF]);
 
-    const withRefSource = makeHasSource([BACKED_SKILL, STRAY_REF]);
-    const cleared = findSourcelessCompiledSkillFiles([BACKED_SKILL, STRAY_REF], withRefSource);
+    writeFixture(sourceDir, STRAY_REF, "# backed ref\n");
+    const cleared = checkCompiledSkillCoverage(compiledDir, sourceDir);
     expect(cleared.orphans).toEqual([]);
   });
 
   test("reports a stray _VENDORED.md left in .claude/skills/", () => {
-    const hasSource = makeHasSource([
-      "vendored-skill/SKILL.md",
-      `vendored-skill/${VENDORED_SKILL_MARKER}`,
-    ]);
-    const withStrayMarker = findSourcelessCompiledSkillFiles(
-      ["vendored-skill/SKILL.md", `vendored-skill/${VENDORED_SKILL_MARKER}`],
-      hasSource
-    );
-    expect(withStrayMarker.orphans).toEqual([`vendored-skill/${VENDORED_SKILL_MARKER}`]);
+    const { compiledDir, sourceDir } = createFixtureWorkspace();
+    writeFixture(sourceDir, BACKED_SKILL, "# backed\n");
+    writeFixture(sourceDir, STRAY_MARKER, "# vendored\n");
+    writeFixture(compiledDir, BACKED_SKILL, "# backed\n");
+    writeFixture(compiledDir, STRAY_MARKER, "# stray vendored\n");
+
+    const result = checkCompiledSkillCoverage(compiledDir, sourceDir);
+    expect(result.orphans).toEqual([STRAY_MARKER]);
   });
 });
 
 describe("mt#4514 AT1: live repository .claude/skills/ source coverage", () => {
-  test("every skill and reference under .claude/skills/ is backed by .minsky/skills/ (0 orphans)", () => {
-    const compiledFiles = listFilesRecursive(COMPILED_SKILLS_DIR);
-    const hasRepoSource = (relPath: string) => existsSync(join(SOURCE_SKILLS_DIR, relPath));
-
-    const result = findSourcelessCompiledSkillFiles(compiledFiles, hasRepoSource);
+  test("every entry under .claude/skills/ is backed by .minsky/skills/ (0 orphans)", () => {
+    const result = checkCompiledSkillCoverage(COMPILED_SKILLS_DIR, SOURCE_SKILLS_DIR);
 
     // Guard against vacuous pass if the compiled tree were empty or missing.
     expect(result.checkedSkills).toBeGreaterThanOrEqual(62);
     expect(result.checkedReferences).toBeGreaterThanOrEqual(3);
     expect(result.orphans).toEqual([]);
-
-    // Live-predicate negative control: prove `hasRepoSource` itself rejects synthetic orphans.
-    const probe = findSourcelessCompiledSkillFiles(
-      [
-        ...compiledFiles,
-        "__mt4514-nonexistent-skill__/SKILL.md",
-        "implement-task/references/__mt4514-nonexistent-ref__.md",
-      ],
-      hasRepoSource
-    );
-    expect(probe.orphans).toEqual([
-      "__mt4514-nonexistent-skill__/SKILL.md",
-      "implement-task/references/__mt4514-nonexistent-ref__.md",
-    ]);
   });
 });

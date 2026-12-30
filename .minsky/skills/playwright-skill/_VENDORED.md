@@ -7,6 +7,14 @@
 - **Task:** mt#1777
 - **Bundle:** mt#1768 (Cockpit design + engineering bundle)
 
-This skill is vendored as-is from the upstream repo. To update, refetch from the source URL,
-replace `.minsky/skills/playwright-skill/SKILL.md` (preserving frontmatter), and run
-`minsky compile`.
+This skill is vendored from the upstream repo with one local security modification below. To
+update, refetch from the source URL, replace `.minsky/skills/playwright-skill/SKILL.md` (preserving
+frontmatter), re-apply the security modification below, and run `minsky compile`.
+
+## Modification 1 (mt#4514): origin-scope auth headers instead of global `PW_EXTRA_HEADERS`
+
+In `## Custom HTTP Headers`, removed guidance to pass authentication tokens globally via
+`PW_HEADER_NAME` / `PW_EXTRA_HEADERS` (which Playwright attaches to every outbound request,
+including third-party assets and cross-origin navigations). Restricted global headers to
+non-secret diagnostic/identification headers and added an origin-checked `page.route()` pattern for
+attaching `Authorization` headers only to `new URL(TARGET_URL).origin`.
