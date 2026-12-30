@@ -2,9 +2,11 @@
 // SessionStart hook: record this conversation's identity, after a compaction
 // hand the chat its goal and limits again, then bootstrap the remote session
 // environment and join it to the private Tailnet (the last two only in
-// remote/web sessions).
+// remote/web sessions). A machine with no Tailnet key asks the Mac for one in
+// the background.
 
-import { existsSync } from "fs";
+import { closeSync, existsSync, openSync } from "fs";
+import { join } from "path";
 import { type TailnetResult } from "../../scripts/cloud-workspace/claude-tailnet";
 import { type ExecResult, execSync, readInput, writeOutput } from "./types";
 import {
@@ -96,7 +98,15 @@ export interface CloudBootstrapDeps {
   exists(path: string): boolean;
   exec(command: string[], timeoutMs: number): ExecResult;
   joinTailnet(): Promise<TailnetResult>;
+  env: Record<string, string | undefined>;
+  /** Start asking the Mac for a key, in a process that goes on after the hook ends. */
+  startEnrollment(): Promise<void>;
 }
+
+const EXCHANGE_SCRIPT = join(
+  import.meta.dir,
+  "../../scripts/cloud-workspace/claude-tailnet-exchange.ts"
+);
 
 const realCloudDeps: CloudBootstrapDeps = {
   exists: existsSync,
@@ -104,6 +114,24 @@ const realCloudDeps: CloudBootstrapDeps = {
   // Loaded only here: a local start has no use for the Tailnet code.
   joinTailnet: async () =>
     (await import("../../scripts/cloud-workspace/claude-tailnet")).joinTailnet(),
+  env: process.env,
+  startEnrollment: async () => {
+    const { realTailnetDeps } = await import("../../scripts/cloud-workspace/claude-tailnet");
+    const { files, stateDir } = realTailnetDeps();
+    files.makePrivateDir(stateDir);
+    const log = openSync(join(stateDir, "enroll.log"), "w", 0o600);
+    try {
+      // In a session of its own, like the daemon, so the end of the hook does not end it.
+      Bun.spawn(["setsid", process.execPath, EXCHANGE_SCRIPT, "enroll"], {
+        env: process.env,
+        stdin: "ignore",
+        stdout: log,
+        stderr: log,
+      }).unref();
+    } finally {
+      closeSync(log);
+    }
+  },
 };
 
 // Together with the Tailnet's own limits these stay below the 600 seconds that
@@ -139,6 +167,20 @@ function gitleaksFailure(deps: CloudBootstrapDeps): string | null {
   return failure;
 }
 
+/** Not waited for: the answer can take minutes. Says which of the two happened. */
+async function askForKey(deps: CloudBootstrapDeps): Promise<string> {
+  try {
+    await deps.startEnrollment();
+  } catch {
+    // The error is not passed on: it may quote the environment.
+    return "This machine could not start asking the Mac for a Tailnet key.";
+  }
+  return (
+    "This machine is now asking the Mac for a Tailnet key in the background; " +
+    "what became of it is written to ~/.cache/minsky-cloud-tailnet/enroll-status.json."
+  );
+}
+
 /**
  * Prepare a cloud machine and say what the worker has to know: every step that
  * failed, and whether live Minsky can be reached. Command output is not
@@ -161,11 +203,19 @@ export async function bootstrapCloudMachine(
   const gitleaks = gitleaksFailure(deps);
   if (gitleaks !== null) lines.push(gitleaks);
 
+  let noKey = false;
   try {
-    lines.push((await deps.joinTailnet()).message);
+    const tailnet = await deps.joinTailnet();
+    lines.push(tailnet.message);
+    noKey = tailnet.status === "no-key";
   } catch {
     // The error is not passed on: this step works with a key.
     lines.push("The Tailnet step broke off with an error, so live Minsky is not available.");
+  }
+  // Only where the Cockpit's address is set: a checkout of this public repository in somebody
+  // else's environment never asks.
+  if (noKey && deps.env["MINSKY_CLOUD_COCKPIT_URL"]?.trim()) {
+    lines.push(await askForKey(deps));
   }
   return lines.join("\n");
 }
