@@ -1,0 +1,36 @@
+{"schema":2,"target":{"module":"parity.profile_adapter","fn":"host"},"source":{"path":"agent/profile.py","sha256":"d168bc7cfbb26077c641f06a05d619f7c7f6b7fa7f96e9811c62667599815cb0"},"adapter":{"path":"parity/profile_adapter.py","sha256":"072edcca01dd93fe138ef2934f8a207af6f9783b25a1181f1a17a1f250c05ce3","enters":"host"},"python":"3.13.18","inputs":"5 hand-picked, then 30 generated (fast-check, seed 914547777)","coverage":{"coveredFunctions":["host"],"uncoveredLines":[],"unenteredFunctions":{"Profile.path":[205,206],"Profile.to_json":[208,208],"colocated_test":[246,250],"dev_memory_mb":[160,162],"load":[291,301],"patch_files":[210,217],"py_compile_roots":[38,44],"record_path":[289,289],"repository":[219,222],"resolve":[263,287],"stale_field":[303,311],"synced":[259,261],"task_dev_memory_mb":[164,168],"task_memory_mb":[170,173],"under":[241,244]}}}
+{"args":["pilot/dev/bun"],"outcome":{"ok":true,"value":"evals/pilot/dev/bun"}}
+{"args":["pilot/allocator/compose.yaml"],"outcome":{"ok":true,"value":"evals/pilot/allocator/compose.yaml"}}
+{"args":["a//b/./c/"],"outcome":{"ok":true,"value":"evals/a/b/c"}}
+{"args":[""],"outcome":{"ok":true,"value":"evals"}}
+{"args":["../x"],"outcome":{"ok":true,"value":"x"}}
+{"args":[".//."],"outcome":{"ok":true,"value":"evals"}}
+{"args":["pilot/\u00e9"],"outcome":{"ok":true,"value":"evals/pilot/\u00e9"}}
+{"args":["../pilot"],"outcome":{"ok":true,"value":"pilot"}}
+{"args":["dev/../.."],"outcome":{"ok":true,"value":"."}}
+{"args":["dev"],"outcome":{"ok":true,"value":"evals/dev"}}
+{"args":["a b/pilot/pilot"],"outcome":{"ok":true,"value":"evals/a b/pilot/pilot"}}
+{"args":["a b"],"outcome":{"ok":true,"value":"evals/a b"}}
+{"args":["dev/./pilot/."],"outcome":{"ok":true,"value":"evals/dev/pilot"}}
+{"args":["./a b"],"outcome":{"ok":true,"value":"evals/a b"}}
+{"args":[""],"outcome":{"ok":true,"value":"evals"}}
+{"args":["../.."],"outcome":{"ok":true,"value":".."}}
+{"args":["."],"outcome":{"ok":true,"value":"evals"}}
+{"args":["a b/pilot/\u00e9"],"outcome":{"ok":true,"value":"evals/a b/pilot/\u00e9"}}
+{"args":["\u00e9"],"outcome":{"ok":true,"value":"evals/\u00e9"}}
+{"args":["../pilot"],"outcome":{"ok":true,"value":"pilot"}}
+{"args":["\u00e9/."],"outcome":{"ok":true,"value":"evals/\u00e9"}}
+{"args":["./dev"],"outcome":{"ok":true,"value":"evals/dev"}}
+{"args":["./\u00e9/pilot/dev"],"outcome":{"ok":true,"value":"evals/\u00e9/pilot/dev"}}
+{"args":["\u00e9"],"outcome":{"ok":true,"value":"evals/\u00e9"}}
+{"args":["./dev//pilot"],"outcome":{"ok":true,"value":"evals/dev/pilot"}}
+{"args":["\u00e9/pilot/.."],"outcome":{"ok":true,"value":"evals/\u00e9"}}
+{"args":["a b/"],"outcome":{"ok":true,"value":"evals/a b"}}
+{"args":["\u00e9/./a b/."],"outcome":{"ok":true,"value":"evals/\u00e9/a b"}}
+{"args":["../.."],"outcome":{"ok":true,"value":".."}}
+{"args":["dev/\u00e9"],"outcome":{"ok":true,"value":"evals/dev/\u00e9"}}
+{"args":["\u00e9/.."],"outcome":{"ok":true,"value":"evals"}}
+{"args":["dev/\u00e9/\u00e9"],"outcome":{"ok":true,"value":"evals/dev/\u00e9/\u00e9"}}
+{"args":["dev/../.."],"outcome":{"ok":true,"value":"."}}
+{"args":["\u00e9"],"outcome":{"ok":true,"value":"evals/\u00e9"}}
+{"args":["\u00e9/\u00e9"],"outcome":{"ok":true,"value":"evals/\u00e9/\u00e9"}}

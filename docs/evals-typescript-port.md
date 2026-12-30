@@ -63,26 +63,28 @@ other, which is the mistake that would print `3.0` where Python prints `3`.
 Helpers that reproduce Python's own behaviour live in `evals/parity/py/` and are checked against
 Python like any ported function:
 
-| Helper                                                                                       | Stands for                                                                                                                  |
-| -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `pyRound`, `pyFloatRepr` (`float.ts`)                                                        | `round(x, n)` with ties to even on the exact binary value; the text of a float                                              |
-| `pyTruthy`, `pyEq` (`values.ts`)                                                             | `bool(x)`; `a == b`                                                                                                         |
-| `pyAdd`, `pySub`, `pyMul`, `pyTrueDiv`, `pySum` (`arith.ts`)                                 | `a + b`, `a - b`, `a * b`, `a / b` and `sum(items)`, with Python's results for mixed types and its type errors              |
-| `pyGet`, `pyGetItem`, `pyContains`, `pyDictMethod` (`access.ts`)                             | `x.get(key, default)`, `x[key]`, `key in x` and the dict methods, with the error a value of the wrong type raises           |
-| `pyIter`, `pyReversed` (`access.ts`)                                                         | `list(x)` and `reversed(x)`: what a `for` loop goes through                                                                 |
-| `compareStr`, `compareNumbers`, `pyLessThan`, `pySorted` (`order.ts`)                        | `a < b`, for any two values, and `sorted(items)`, with `key` and `reverse`                                                  |
-| `pyStr`, `pyLen`, `pyStrip`, `pySplitLines`, `pyEncodeUtf8`, `pyReadText` (`text.ts`)        | `str(x)`, `len(text)`, `text.strip()`, `text.splitlines()`, `text.encode()` and `path.read_text(encoding='utf-8')` of bytes |
-| `pyRepr` (`repr.ts`)                                                                         | `repr(x)` of every value the value model holds, except a set of several items                                               |
-| `pyInt` (`int.ts`)                                                                           | `int(x)` of a bool, an int, a float, a str or bytes                                                                         |
-| `pyRegex` (`regex.ts`)                                                                       | `re.compile(pattern, flags)` with `match`, `search`, `fullmatch`, `findall`, `sub` and `split` (below)                      |
-| `pyTomlLoads` (`toml.ts`)                                                                    | `tomllib.loads`, with ints and floats kept apart                                                                            |
-| `posixPath`, `posixName`, `posixRelativeTo`, `comparePosixPaths` (`posix-path.ts`)           | `Path(a) / b`, `path.name`, `path.relative_to(root)` and the order of two paths                                             |
-| `pathIsDir`, `pathIsFile`, `pathExists`, `pathEntriesBelow`, `pathReadBytes` (`posix-fs.ts`) | `is_dir()`, `is_file()`, `exists()`, `rglob('*')` and `read_bytes()`                                                        |
-| `pyJsonDumps` (`json-dumps.ts`)                                                              | `json.dumps` with `sort_keys`, `ensure_ascii`, `indent`, `separators`, `allow_nan`                                          |
-| `pyJsonLoads` (`json-loads.ts`)                                                              | `json.loads` of a str, with Python's error messages and positions                                                           |
-| `PyDict.has`, `PyDict.get` (`values.ts`)                                                     | `k in d` and `d.get(k, default)`, where `1`, `1.0` and `True` are one key                                                   |
-| `PySet.has`, `PySet.delete` (`values.ts`)                                                    | `x in s` and `s.discard(x)`, where a set is looked up as the frozenset it equals                                            |
-| `pyErrorBases`, `pyIsInstance` (`values.ts`)                                                 | The base classes of an exception class; whether `except <class>` catches an error                                           |
+| Helper                                                                                          | Stands for                                                                                                                                        |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pyRound`, `pyFloatRepr` (`float.ts`)                                                           | `round(x, n)` with ties to even on the exact binary value; the text of a float                                                                    |
+| `pyTruthy`, `pyEq` (`values.ts`)                                                                | `bool(x)`; `a == b`                                                                                                                               |
+| `pyAdd`, `pySub`, `pyMul`, `pyTrueDiv`, `pySum` (`arith.ts`)                                    | `a + b`, `a - b`, `a * b`, `a / b` and `sum(items)`, with Python's results for mixed types and its type errors                                    |
+| `pyGet`, `pyGetItem`, `pyContains`, `pyDictMethod` (`access.ts`)                                | `x.get(key, default)`, `x[key]`, `key in x` and the dict methods, with the error a value of the wrong type raises                                 |
+| `pyIter`, `pyReversed` (`access.ts`)                                                            | `list(x)` and `reversed(x)`: what a `for` loop goes through                                                                                       |
+| `compareStr`, `compareNumbers`, `pyLessThan`, `pySorted` (`order.ts`)                           | `a < b`, for any two values, and `sorted(items)`, with `key` and `reverse`                                                                        |
+| `pyStr`, `pyLen`, `pyStrip`, `pyJoin`, `pySplitLines`, `pyEncodeUtf8`, `pyReadText` (`text.ts`) | `str(x)`, `len(text)`, `text.strip()`, `text.join(items)`, `text.splitlines()`, `text.encode()` and `path.read_text(encoding='utf-8')` of bytes   |
+| `pyRepr` (`repr.ts`)                                                                            | `repr(x)` of every value the value model holds, except a set of several items                                                                     |
+| `pyInt` (`int.ts`)                                                                              | `int(x)` of a bool, an int, a float, a str or bytes                                                                                               |
+| `pyRegex` (`regex.ts`)                                                                          | `re.compile(pattern, flags)` with `match`, `search`, `fullmatch`, `findall`, `sub` and `split` (below)                                            |
+| `pyTomlLoads` (`toml.ts`)                                                                       | `tomllib.loads`, with ints and floats kept apart                                                                                                  |
+| `posixPath`, `posixName`, `posixRelativeTo`, `comparePosixPaths` (`posix-path.ts`)              | `Path(a) / b`, `path.name`, `path.relative_to(root)` and the order of two paths                                                                   |
+| `pathIsDir`, `pathIsFile`, `pathExists`, `pathEntriesBelow`, `pathReadBytes` (`posix-fs.ts`)    | `is_dir()`, `is_file()`, `exists()`, `rglob('*')` and `read_bytes()`                                                                              |
+| `pathReadText`, `pathResolve`, `pathExpandUser` (`posix-fs.ts`)                                 | `read_text()` with the class of error Python raises, `resolve()` and `expanduser()`; checked through `profile.resolve` and `profile.suite_folder` |
+| `pyMissingArguments` (`arguments.ts`)                                                           | The TypeError of a call that leaves out arguments; checked through `profile.load`                                                                 |
+| `pyJsonDumps` (`json-dumps.ts`)                                                                 | `json.dumps` with `sort_keys`, `ensure_ascii`, `indent`, `separators`, `allow_nan`                                                                |
+| `pyJsonLoads` (`json-loads.ts`)                                                                 | `json.loads` of a str, with Python's error messages and positions                                                                                 |
+| `PyDict.has`, `PyDict.get` (`values.ts`)                                                        | `k in d` and `d.get(k, default)`, where `1`, `1.0` and `True` are one key                                                                         |
+| `PySet.has`, `PySet.delete` (`values.ts`)                                                       | `x in s` and `s.discard(x)`, where a set is looked up as the frozenset it equals                                                                  |
+| `pyErrorBases`, `pyIsInstance` (`values.ts`)                                                    | The base classes of an exception class; whether `except <class>` catches an error                                                                 |
 
 A helper that does not reproduce some Python behaviour throws an ordinary `Error` that says so.
 It never returns an approximation. An exception class missing from the table of base classes is
@@ -284,6 +286,9 @@ Properties of the recorded files worth knowing:
   source's, and has to enter the benchmark function the check is about.
 - A test can read one recorded answer (`recordedAnswer`). The tests of the ledger's findings do:
   what they say Python does is Python's own recorded answer, not the port's.
+- A line that holds a command the repository keeps out of new source lines (`npx`, for one) ends in
+  a `// node-shim-allow:` note after its JSON. The recorder adds the note and the reader takes it off.
+  A tool that expects plain JSON lines, such as `jq`, stops at such a line.
 - A recording is ASCII. A character outside printable ASCII is written as `\u` and exactly four
   hex digits (two such escapes for a character above U+FFFF), so a hex digit that follows an
   escape is the next character: `\u0f6ad` is U+0F6A and then `d`, two characters. Count
@@ -299,13 +304,18 @@ Properties of the recorded files worth knowing:
    wrong-on-purpose port. The checks of a benchmark module go in
    `evals/parity/<folder>/<module>/`, so that the port's own folder holds only the port and its
    unit tests. `evals/parity/agent/accounting/` is a worked example, written up in
-   [its specification](architecture/evals/accounting.md).
+   [its specification](architecture/evals/accounting.md). The other modules ported so far are
+   [`golang.py`](architecture/evals/golang.md),
+   [`js_profiles.py`](architecture/evals/js-profiles.md) and
+   [`profile.py`](architecture/evals/profile.md).
 3. Record, then read the list of unreached lines and add inputs until it is empty or explained.
    Add one `parityModule({...})` declaration for the Python file, and name there each function no
    recording enters, with the reason.
 4. Write the port until the replay and the live comparison pass. Where the Python does something
    that looks wrong, reproduce it and add a ledger entry.
-5. Port the module's Python unit tests to `bun test`.
+5. Port the module's Python unit tests to `bun test`. A test that runs a program of the machine
+   (`go`, `python3`) is a `liveTest`: it runs only with `PARITY_LIVE=1` and fails there when the
+   program is missing.
 6. Where the module reads trial records, replay real records through both sides. Real records
    stay outside version control.
 7. Commit the recorded files with the port.
@@ -378,7 +388,7 @@ run from any new pinned copy does; that report makes a few live model calls.
   truthiness, equality, order and `sorted`, the four arithmetic operators and `sum` with
   Python's type errors, `x.get`, `x[key]` and `in`, iteration, `str()`, `repr`,
   `int()`, `len` of a str, `strip`, `splitlines`, regular expressions within the limits above,
-  `tomllib.loads`, and the part of `pathlib` that joins, compares and reads paths. Not yet built:
+  `tomllib.loads`, `str.join`, and the part of `pathlib` that joins, compares, resolves and reads paths. Not yet built:
   slicing, `min`, `max`, the other str methods, bytes methods, decoding with
   `errors='replace'`, `%` and f-string formatting, float `//`, `re.escape`, `shlex`, time
   formatting, SHA-1 and HMAC, dataclasses, `tarfile`, the rest of `pathlib`, seeded `random`. Each is added with the first module that needs it and checked the

@@ -1,0 +1,25 @@
+{"schema":2,"target":{"module":"parity.profile_adapter","fn":"dev_memory_mb"},"source":{"path":"agent/profile.py","sha256":"d168bc7cfbb26077c641f06a05d619f7c7f6b7fa7f96e9811c62667599815cb0"},"adapter":{"path":"parity/profile_adapter.py","sha256":"072edcca01dd93fe138ef2934f8a207af6f9783b25a1181f1a17a1f250c05ce3","enters":"dev_memory_mb"},"python":"3.13.18","inputs":"14 hand-picked, then 10 generated (fast-check, seed 1130063351)","coverage":{"coveredFunctions":["dev_memory_mb"],"uncoveredLines":[],"unenteredFunctions":{"Profile.path":[205,206],"Profile.to_json":[208,208],"colocated_test":[246,250],"host":[24,26],"load":[291,301],"patch_files":[210,217],"py_compile_roots":[38,44],"record_path":[289,289],"repository":[219,222],"resolve":[263,287],"stale_field":[303,311],"synced":[259,261],"task_dev_memory_mb":[164,168],"task_memory_mb":[170,173],"under":[241,244]}}}
+{"args":["element-web"],"outcome":{"ok":true,"value":{"i":"5120"}}}
+{"args":["NodeBB"],"outcome":{"ok":true,"value":{"i":"3072"}}}
+{"args":["ansible"],"outcome":{"ok":true,"value":{"i":"3072"}}}
+{"args":["flipt"],"outcome":{"ok":true,"value":{"i":"4096"}}}
+{"args":["navidrome"],"outcome":{"ok":true,"value":{"i":"4096"}}}
+{"args":["vuls"],"outcome":{"ok":true,"value":{"i":"4096"}}}
+{"args":["teleport"],"outcome":{"ok":true,"value":{"i":"6144"}}}
+{"args":["openlibrary"],"outcome":{"ok":true,"value":{"i":"3072"}}}
+{"args":["qutebrowser"],"outcome":{"ok":true,"value":{"i":"3072"}}}
+{"args":["webclients"],"outcome":{"ok":true,"value":{"i":"4096"}}}
+{"args":["tutanota"],"outcome":{"ok":true,"value":{"i":"5120"}}}
+{"args":["constructor"],"outcome":{"ok":false,"error":{"type":"KeyError","message":"'constructor'","mro":["KeyError","LookupError","Exception","BaseException"]}}}
+{"args":["unknown"],"outcome":{"ok":false,"error":{"type":"KeyError","message":"'unknown'","mro":["KeyError","LookupError","Exception","BaseException"]}}}
+{"args":[""],"outcome":{"ok":false,"error":{"type":"KeyError","message":"''","mro":["KeyError","LookupError","Exception","BaseException"]}}}
+{"args":["qutebrowser"],"outcome":{"ok":true,"value":{"i":"3072"}}}
+{"args":["ansible"],"outcome":{"ok":true,"value":{"i":"3072"}}}
+{"args":["flipt"],"outcome":{"ok":true,"value":{"i":"4096"}}}
+{"args":["teleport"],"outcome":{"ok":true,"value":{"i":"6144"}}}
+{"args":["element-web"],"outcome":{"ok":true,"value":{"i":"5120"}}}
+{"args":["qutebrowser"],"outcome":{"ok":true,"value":{"i":"3072"}}}
+{"args":["tutanota"],"outcome":{"ok":true,"value":{"i":"5120"}}}
+{"args":["ansible"],"outcome":{"ok":true,"value":{"i":"3072"}}}
+{"args":["flipt"],"outcome":{"ok":true,"value":{"i":"4096"}}}
+{"args":["ansible"],"outcome":{"ok":true,"value":{"i":"3072"}}}

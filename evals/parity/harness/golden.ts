@@ -2,7 +2,7 @@
  * Recorded answers of the Python code ("golden files"), one file per function.
  *
  * A file is JSON lines under `evals/parity/golden/`: the first line is a header, every later line
- * one case. The header names the Python source the answers came from and its SHA-256, so a test
+ * one case. A line may end in a note (`goldenLine`). The header names the Python source the answers came from and its SHA-256, so a test
  * without Python can still tell that the reference changed after the answers were recorded.
  *
  * Test files do not touch the file system themselves; they call the functions here.
@@ -98,16 +98,35 @@ function sameNamedValues(a: Record<string, Wire>, b: Record<string, Wire>): bool
   );
 }
 
+/**
+ * The commands `docs/architecture/hooks/node-shim-precommit-check.md` keeps out of new source
+ * lines, unless the line says why it holds one. A recorded answer is Python's and stays as it is,
+ * so its line ends in that note. The note follows the JSON and is no part of the case.
+ */
+const NOTED_COMMAND = /\bnpx |npm run /; // node-shim-allow: the commands a recorded answer may hold
+const NOTE = " // node-shim-allow: an answer recorded from Python, kept as it is";
+
+/** One line of a recording. */
+export function goldenLine(entry: unknown): string {
+  const json = asciiJson(entry);
+  return NOTED_COMMAND.test(json) ? json + NOTE : json;
+}
+
+/** What a line of a recording holds. */
+export function parseGoldenLine(line: string): unknown {
+  return JSON.parse(line.endsWith(NOTE) ? line.slice(0, -NOTE.length) : line);
+}
+
 export function readGolden(name: string): Golden {
   const lines = readFileSync(pathOf(name), "utf8").split("\n").filter(Boolean);
   const first = lines[0];
   if (first === undefined) throw new Error(`golden file ${name} is empty`);
-  const header = JSON.parse(first) as GoldenHeader;
+  const header = parseGoldenLine(first) as GoldenHeader;
   if (header.schema !== 2) {
     throw new Error(`golden file ${name} has another schema: record it again (PARITY_RECORD=1)`);
   }
   const cases = lines.slice(1).map((line): GoldenCase => {
-    const stored = JSON.parse(line) as StoredCase;
+    const stored = parseGoldenLine(line) as StoredCase;
     return {
       ...stored,
       argsAfter: stored.argsAfter ?? stored.args,
@@ -159,7 +178,7 @@ export function writeGolden(name: string, golden: Golden): void {
       ...(sameNamedValues(entry.kwargs ?? {}, kwargsAfter) ? {} : { kwargsAfter }),
     };
   });
-  const lines = [asciiJson(golden.header), ...cases.map((entry) => asciiJson(entry))];
+  const lines = [goldenLine(golden.header), ...cases.map(goldenLine)];
   writeFileSync(path, `${lines.join("\n")}\n`);
 }
 

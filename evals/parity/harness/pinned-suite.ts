@@ -33,6 +33,21 @@ export function taskFiles(name: string): TaskFile[] {
     .map(({ task, path }) => ({ task, text: readFileSync(path, "utf8") }));
 }
 
+/** The folder of the task folders, and their names in order. */
+export function suiteTasks(): { folder: string; names: string[] } {
+  return { folder: TASKS, names: readdirSync(TASKS).sort() };
+}
+
+const RECORDS = resolve(import.meta.dir, "..", "..", "pilot", "preflight");
+
+/** The preflight records that lie in the repository, in the order of their names. */
+export function preflightRecords(): { name: string; text: string }[] {
+  return readdirSync(RECORDS)
+    .filter((name) => name.endsWith(".json"))
+    .sort()
+    .map((name) => ({ name, text: readFileSync(join(RECORDS, name), "utf8") }));
+}
+
 export function suiteTest(name: string, run: () => Promise<void>): void {
   if (liveRequested() && existsSync(TASKS)) test(name, run, LIVE_TIMEOUT_MS);
   else test.skip(`${name} (${NEEDS})`, () => {});
