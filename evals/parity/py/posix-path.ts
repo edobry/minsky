@@ -1,6 +1,7 @@
 /**
  * The path arithmetic of Python's `pathlib` on POSIX, for the operations the benchmark uses:
- * `Path(a) / b`, `str(path)`, `path.relative_to(other)` and the order `sorted` puts paths in.
+ * `Path(a) / b`, `str(path)`, `path.name`, `path.relative_to(other)` and the order `sorted` puts
+ * paths in.
  *
  * All of it works on the text of a path and never looks at the disk. What differs from joining
  * strings: `a//b`, `a/./b` and `a/b/` are all `a/b`; a second part that starts with `/` replaces
@@ -64,6 +65,11 @@ export function posixPath(...segments: PyValue[]): PosixPath {
 export function posixPathText(path: PosixPath): string {
   const text = path.root + path.tail.join(SEP);
   return text === "" ? "." : text;
+}
+
+/** `path.name`: the last part, which can be `..`, or an empty str for a path without parts. */
+export function posixName(path: PosixPath): string {
+  return path.tail.at(-1) ?? "";
 }
 
 /** The path of an entry directly inside a folder. */
