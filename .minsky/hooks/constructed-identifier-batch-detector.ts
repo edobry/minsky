@@ -51,7 +51,7 @@
 // @see mem#511 — feedback_never_guess_session_path_or_prenarrate_tool_outcomes
 // @see mt#2195 — sibling guessed-session-path guard (symptom: fs path)
 // @see mt#2197 — sibling pre-narration detector (symptom: narrated prose)
-// @see mt#2199 — always-injected root rule (CLAUDE.md §Sequence Dependent Tool Calls)
+// @see mt#2199 — always-injected root rule (`sequence-dependent-tool-calls.mdc`)
 // @see .claude/hooks/causal-premise-detector.ts — calibration-first (INJECTION_ENABLED) template
 // @see .claude/hooks/pre-narration-detector.ts — sibling structure + calibration-log pattern
 // @see mt#2652 — ADR-028 Phase 2a: this file's exported `run()` is the
@@ -598,7 +598,7 @@ export function buildReminder(matches: BatchMatch[]): string {
     "The prior assistant turn batched an id-MINTING tool call together with a call whose",
     "free-text input is likely to reference that id, in the SAME parallel tool-call batch.",
     "Step N+1 cannot know step N's minted id until step N's real result is read — a batched",
-    "dependent chain forces guessing the id (mem#511; CLAUDE.md §Sequence Dependent Tool Calls).",
+    "dependent chain forces guessing the id (mem#511; `rules_get sequence-dependent-tool-calls`).",
     "",
     "Matched pairs:",
     lines,
@@ -641,8 +641,8 @@ export function buildConsumeBeforeMintReminder(matches: ConsumeBeforeMintMatch[]
     "",
     "Required: mint FIRST, then write the reference using the id the minting call returned.",
     "Writing a reference and repairing it after the fact only works if you remember to — and",
-    "in a source file the wrong id ships and is read as fact (mem#511; CLAUDE.md §Sequence",
-    "Dependent Tool Calls).",
+    "in a source file the wrong id ships and is read as fact (mem#511;",
+    "`rules_get sequence-dependent-tool-calls`).",
     "",
     "If the id was legitimately known from outside this transcript, say so rather",
     "than complying.",

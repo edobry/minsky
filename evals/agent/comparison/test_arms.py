@@ -168,8 +168,8 @@ class ShortText(Case):
         self.assertIn('is not a listed short text', self.refusal(self.short, None))
 
     def test_a_listed_text_whose_hashes_are_not_entered_is_refused(self):
-        with mock.patch.dict(arms.TEXTS, {'v4': arms.Text(True)}):
-            self.assertIn('hashes are not entered', self.refusal(self.short, 'v4'))
+        with mock.patch.dict(arms.TEXTS, {'unfilled': arms.Text(True)}):
+            self.assertIn('hashes are not entered', self.refusal(self.short, 'unfilled'))
 
     def test_a_text_is_chosen_by_name_and_only_its_own_file_passes(self):
         second = other_text(self, self.tmp)
@@ -233,11 +233,15 @@ class ListedTexts(unittest.TestCase):
             'v2-ask-line': arms.Text(False, '9488ee582585cf7ba70e71e7bde2b1055f625b88eb35086e4b09a7fff6a09d5d', 31064,
                                      '496ac4dcc64e40b9cc425b955a44a1b78073cc4b98e166a5f62ed4f5fe830a59'),
             'v3': arms.Text(True, '8ba53ca4d5180881d5216f480c1aa4eb917ca69720f656056fee046c9e0ba74b', 31600,
-                            'ce9633040a372808b9f9ab2e2b1a1726191d53c120d12a642cc6e8bf9833eb2c')})
+                            'ce9633040a372808b9f9ab2e2b1a1726191d53c120d12a642cc6e8bf9833eb2c'),
+            'v4': arms.Text(True, 'fbe62c1ecb24a01c5ad34197c1c362727277e24d28ac29d97c3c8642500f1bc7', 32535,
+                            '70f51ee1da4caf32a5bc62be58e80c791a43f32802b6acdc2bd32b46acbabc2a')})
         self.assertEqual(arms.DEFAULT_TEXT, 'v3')
 
-    def test_the_counted_batch_takes_version_3_and_no_earlier_version_or_variant(self):
-        arms.require_counted('v3')
+    def test_the_counted_batch_takes_versions_3_and_4_and_no_earlier_version_or_variant(self):
+        for name in ('v3', 'v4'):
+            with self.subTest(name=name):
+                arms.require_counted(name)
         for name, why in (('v1', 'does not accept'), ('v2', 'does not accept'), ('v2-ask-line', 'does not accept'),
                           ('v9', 'not a listed short text'), (None, 'not a listed')):
             with self.subTest(name=name), self.assertRaises(client.HarnessInvalid) as caught:

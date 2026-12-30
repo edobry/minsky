@@ -1,7 +1,7 @@
 /**
  * Truncated-outcome-read detector (mt#4096).
  *
- * `CLAUDE.md §Sequence Dependent Tool Calls` requires reading a push's confirmation fields —
+ * `sequence-dependent-tool-calls.mdc` requires reading a push's confirmation fields —
  * `pushed`, `pushUnconfirmed`, `pushConfirmedVia` — before reporting it done. Those fields are
  * returned (`src/adapters/shared/commands/session/workflow-commands.ts:427-428`). This detector
  * exists because a shell habit can discard them before anyone reads them.
@@ -190,7 +190,8 @@ function buildWarning(result: TruncatedOutcomeScanResult): string {
   return (
     `This pipes \`${result.mutatingCommand}\` through \`${result.filter}\`, which discards the ` +
     `outcome fields by position. \`pushed\`, \`pushUnconfirmed\` and \`pushConfirmedVia\` are what ` +
-    `CLAUDE.md §Sequence Dependent Tool Calls requires you to read before reporting the result — ` +
+    `the \`sequence-dependent-tool-calls\` rule (\`rules_get sequence-dependent-tool-calls\`, or ` +
+    `.minsky/rules/sequence-dependent-tool-calls.mdc) requires you to read before reporting the result — ` +
     `and a truncated run looks exactly like one you read, so their absence produces no error to ` +
     `notice. Re-run with \`--json\` and read the field (\`| jq -r '.pushed, .pushUnconfirmed'\`), ` +
     `or read the untruncated output. (mt#4096)`
@@ -252,7 +253,7 @@ export async function run(
  * Worst-case rendering for the registry's `attentionCost` probe (mt#4002).
  *
  * Posed on the `outcome` arm deliberately: with the same command interpolated, its body is the
- * longer of the two — measured 508 vs 352 chars on 2026-08-16 — so adding the enumeration arm
+ * longer of the two, so adding the enumeration arm
  * does not move this guard's ceiling. The command string is the only unbounded axis, which is why
  * `guard-feedback-shape.test.ts` classifies this probe a saturated SAMPLE rather than a proved
  * ceiling; that was already true before the second arm.

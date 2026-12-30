@@ -312,6 +312,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "duplicate-check-candidate-read",
         "flakiness-control-detector",
         "guard-health-escalation-detector",
+        "handed-back-work-check",
         "inject-ask-responses",
         "inject-current-time",
         "inject-dispatch-watchdog",
@@ -444,6 +445,7 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   "knowledge-acquisition-detector": RENDER_PROBE_SAMPLE, // researchTools joined, uncapped
   "turn-end-own-work-check": "capped", // at most 3 tasks, titles and question clipped
   "turn-end-unwaited-ask-check": "capped", // at most 5 asks (MAX_NAMED_ASKS), fixed-length commands
+  "handed-back-work-check": WORST_CASE_CANARY, // at most 3 quotes, each cut at MAX_QUOTE_CHARS
   "operator-deferral-detector": "capped", // <=3 matches x 240-char contexts
   "operator-deferral-ask-surface": "capped", // same module, same renderer
   "operator-deferral-artifact-surface-pr": "capped", // same module, same renderer

@@ -5433,7 +5433,7 @@
                 {
                   "name": "provider",
                   "required": true,
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale)"
                 }
               ],
               "commandId": "config.credentials.add"
@@ -5462,7 +5462,7 @@
                 {
                   "name": "provider",
                   "required": true,
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale)"
                 }
               ],
               "commandId": "config.credentials.remove"
@@ -5477,7 +5477,7 @@
                 },
                 {
                   "flags": ["--provider"],
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia). Omit to recheck all configured providers.",
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale). Omit to recheck all configured providers.",
                   "takesValue": true
                 }
               ],
@@ -5506,7 +5506,7 @@
                 {
                   "name": "provider",
                   "required": true,
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale)"
                 }
               ],
               "commandId": "credentials.request"
@@ -6139,6 +6139,16 @@
                 {
                   "flags": ["--context-refs"],
                   "description": "Pointers to artifacts the responder may need",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--why-operator"],
+                  "description": "For direction.decide and authorization.approve, say what only the operator can decide or authorize. Handle ordinary work such as filing a task, scheduling disposable checks and cleaning up your own fixtures within existing limits. Explain any material downside. Incidents are exempt.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--why-now"],
+                  "description": "For the same decisions, state what current work changes or waits for this answer. Check the source first. Leave future questions and missing evidence with the owner.",
                   "takesValue": true
                 },
                 {
