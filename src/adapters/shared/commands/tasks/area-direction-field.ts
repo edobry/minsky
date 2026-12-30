@@ -3,9 +3,11 @@
  *
  * A new task that is linked to no direction list is shown up to five lines of
  * the list its area keeps, the lines that are not shown by number and title,
- * and the parent and the tag that would link the task. The lookup is in
- * `@minsky/domain/tasks/area-direction-lines`; this module decides when it
- * runs, prints the result, and never lets a failed lookup fail the create.
+ * and the parent and the tag that would link the task. A new task that is
+ * linked, and is shown the list in its own text, gets the list it serves the
+ * same way. The lookup is in `@minsky/domain/tasks/area-direction-lines`; this
+ * module decides when it runs, prints the result, and never lets a failed
+ * lookup fail the create.
  */
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import {
@@ -50,7 +52,8 @@ function resolved<T>(get: (() => T) | undefined): T {
  * The field for a task that was just created, or `undefined` when there is nothing to add:
  * the answer already shows the list of another task (the task is linked, and is shown that
  * list once), the lookup for it already failed and said so, or the task's area keeps no
- * list. A list of the task's own does not count as a link. Never throws.
+ * list. A list of the task's own does not count as a link, and where the answer shows that
+ * one, the list the task serves is given here. Never throws.
  */
 export async function areaDirectionsField(
   task: AreaTaskFacts,
@@ -78,7 +81,8 @@ export async function areaDirectionsField(
       { max, now }
     );
     if (found === null) return undefined;
-    if (found.home === null) return found;
+    // A failed lookup has no list to link to, and a linked task needs no link.
+    if (found.home === null || found.linkedBy !== undefined) return found;
     const parent = `parent ${found.home}`;
     return {
       ...found,
@@ -133,16 +137,26 @@ export function renderAreaDirectionsField(field: AreaDirectionsField): string {
     ...(field.link ? [`${INDENT}to link this task: ${field.link}`] : []),
     ...(others.length > 0 ? wrapped("also sharing a tag: ", others) : []),
   ];
+  // A linked task is shown the list in its own text as its directions; this is the list it serves.
+  const serves =
+    field.linkedBy === undefined
+      ? undefined
+      : `Also serves the direction list of ${field.home}, through ` +
+        `${field.linkedBy === "parent" ? "a task above it" : "its tag"}`;
   if (field.couldNotLook !== undefined) {
     return [
-      `Not linked to a direction list. The tag "${field.tag}" leads to one that cannot be shown:`,
+      serves === undefined
+        ? `Not linked to a direction list. The tag "${field.tag}" leads to one that cannot be shown:`
+        : `${serves}. It cannot be shown:`,
       `${INDENT}${field.couldNotLook}`,
       ...tail,
     ].join("\n");
   }
   return [
-    `Not linked to a direction list. ${field.home} shares the tag "${field.tag}" and holds one ` +
-      `(${countOf(field.total)}):`,
+    serves === undefined
+      ? `Not linked to a direction list. ${field.home} shares the tag "${field.tag}" and holds ` +
+        `one (${countOf(field.total)}):`
+      : `${serves} (${countOf(field.total)}):`,
     ...field.lines.map((line) => `${INDENT}${line}`),
     ...(field.notShown.length > 0
       ? [

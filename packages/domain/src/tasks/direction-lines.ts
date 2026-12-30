@@ -237,6 +237,16 @@ export function listNotRead(home: string): DirectionLines {
   };
 }
 
+/** The answer for a task whose tag names a task where no list is found. */
+export function noListAt(home: string): DirectionLines {
+  return {
+    home,
+    lines: [],
+    more: 0,
+    couldNotLook: `${home} holds no direction list that could be read`,
+  };
+}
+
 /**
  * The lines of the direction list that a task serves, ready to print.
  *
@@ -288,14 +298,7 @@ export async function directionLinesFor(
       const reading = readDirections((await specTexts(taskService, [home]))[home] ?? "");
       if (reading.unread) return listNotRead(home);
       list = reading.lines;
-      if (list.length === 0) {
-        return {
-          home,
-          lines: [],
-          more: 0,
-          couldNotLook: `${home} holds no direction list that could be read`,
-        };
-      }
+      if (list.length === 0) return noListAt(home);
     }
 
     const ancestorTags = tasks

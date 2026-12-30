@@ -109,6 +109,13 @@ also when its area keeps one. `tasks_create` now looks for that list and adds a 
 `serves:<home>#D<n>`. A linked task gets `directions` as before and no `areaDirections`: the
 list is shown once. A list in the new task's own text does not link it.
 
+**Linked, with a list of its own.** The home of such a task is the task itself, so
+`directions` shows its own list and the list it serves would be hidden. That list is then
+given in `areaDirections`, with `"linkedBy": "parent"` or `"linkedBy": "tag"`, `"tag": null`
+and no `link`. The nearest task above that holds a list comes before the tag, and the lines
+are picked as for any linked task: lines named by a tag of the task or of a task above it come
+first. Where no list can be read at that task, `couldNotLook` says so.
+
 **The area's list.** For a task that is not linked, it is the list held by an open umbrella
 task of the same project that carries one of the task's tags:
 
@@ -135,12 +142,16 @@ and most lists are of that kind.
 - A list that is there and could not be read gives `couldNotLook` with its `home`, and a read
   that failed gives `couldNotLook` with `home: null`. Neither fails the create.
 
-A task without a tag that can name an area costs no read. Any other costs three: the tasks
-above it, the umbrellas of its project, and the texts of the umbrellas that share a tag. A
-task with a parent costs a fourth, the texts of the tasks above it.
+A task without a list of its own costs no read when it carries no tag that can name an area,
+or is linked by its tag. Any other task costs three reads: the tasks above it, the umbrellas of
+its project, and the texts of the umbrellas that share a tag. A task with a parent costs a
+fourth, the texts of the tasks above it. A task with a list of its own is always asked for the
+tasks above it; when it is linked, the umbrellas are not listed, and it costs the text of the
+list it serves and, with a parent, the tags of the tasks above it.
 
-The project is the one the new task was stamped with. A task without a project is compared
-with the umbrellas of every project.
+The project is the one the new task was stamped with, and only umbrellas of that project are
+looked at. A task without a project is compared with the umbrellas that have no project
+either, never with those of a project.
 
 `packages/domain/src/tasks/area-direction-lines.ts` holds the rule.
 `bun scripts/measure-area-direction-lists.ts` counts, over the tasks created in a window, how
@@ -224,8 +235,12 @@ reported as one that could not be read; see above.
 - An area's list is found through a tag. An umbrella that carries no tag is found by no new
   task, and a new task without a tag (two of three, when this was measured) is shown no
   area's list.
+- A task filed where its project cannot be told is stored without one, and is shown no list
+  of any project's umbrella.
 - A general tag on one umbrella shows that umbrella's lines on every unlinked task with the
   tag, whether or not the task is about them.
 - The area's list is shown when a task is created, not when it is opened or started later.
+  The same holds for a linked task with a list of its own: reading it later shows its own list
+  only.
 - A printed line shows the principal's words and not the line's title; the lines not shown are
   named by title. So a line among the five can be harder to recognise than one that is not.

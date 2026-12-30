@@ -114,6 +114,14 @@ const newTask = {
   ].join("\n"),
 };
 
+/** The same task filed without a list in its text. */
+const withoutList = { ...newTask, spec: "## Summary\n\nCompare the two on the east quay.\n" };
+/** A task above the new one that holds a list of one line. */
+const yard: Task = { ...lighthouse, id: "mt#450", tags: [] };
+const YARD_READ = "texts mt#450";
+/** The tag that names the first line of the lighthouse list. */
+const SERVES_LIGHTHOUSE = "serves:mt#400#D1";
+
 const NOT_SHOWN = [
   "D1 Boats are painted before launch",
   "D6 Sail lofts",
@@ -137,6 +145,10 @@ function store(tasks: Task[], ancestors: Record<string, string[]> = {}) {
       listTasks: async (options) => {
         reads.push(`list ${options?.kind ?? "any kind"}`);
         return tasks;
+      },
+      getTasks: async (ids) => {
+        reads.push(`tasks ${ids.join(",")}`);
+        return ids.flatMap((id) => byId.get(id) ?? []);
       },
       getTaskSpecContent: async () => {
         throw new Error("the single read must not be used");
@@ -287,11 +299,73 @@ describe("areaDirectionLinesFor", () => {
   });
 
   test("a task under a parent that holds a list is linked: nothing is added", async () => {
-    const parent: Task = { ...lighthouse, id: "mt#450" };
-    const { deps, reads } = store([harbour, parent], { "mt#900": ["mt#450"] });
-    expect(await areaDirectionLinesFor(newTask, deps, { now: NOW })).toBeNull();
+    const { deps, reads } = store([harbour, yard], { "mt#900": ["mt#450"] });
+    expect(await areaDirectionLinesFor(withoutList, deps, { now: NOW })).toBeNull();
     // The umbrellas are not listed for a task that is linked.
-    expect(reads).toEqual([PARENTS_READ, "texts mt#450"]);
+    expect(reads).toEqual([PARENTS_READ, YARD_READ]);
+  });
+
+  test("a list of the task's own hides its parent's list, so the parent's is given here", async () => {
+    const { deps, reads } = store([harbour, yard], { "mt#900": ["mt#450"] });
+    const found = await areaDirectionLinesFor(newTask, deps, { now: NOW });
+
+    expect(found).toMatchObject({
+      home: "mt#450",
+      linkedBy: "parent",
+      tag: null,
+      total: 1,
+      more: 0,
+      notShown: [],
+      otherLists: [],
+    });
+    expect(idsOf(found?.lines ?? [])).toEqual(["D1"]);
+    // The umbrellas are not listed: the task is linked, and the list it serves is known.
+    expect(reads).toEqual([PARENTS_READ, YARD_READ, "tasks mt#450"]);
+  });
+
+  test("a list of the task's own hides the list its tag names, so that one is given here", async () => {
+    const { deps, reads } = store([harbour, lighthouse]);
+    const tagged = { ...newTask, tags: [HARBOUR, SERVES_LIGHTHOUSE] };
+    const found = await areaDirectionLinesFor(tagged, deps, { now: NOW });
+
+    expect(found).toMatchObject({ home: "mt#400", linkedBy: "tag", tag: null, total: 1 });
+    expect(idsOf(found?.lines ?? [])).toEqual(["D1"]);
+    expect(reads).toEqual([PARENTS_READ, "texts mt#400"]);
+  });
+
+  test("the line that a tag of the task above names comes first", async () => {
+    const above: Task = { ...harbour, id: "mt#450", tags: [] };
+    const between: Task = {
+      id: "mt#460",
+      title: "Winter work",
+      status: "TODO",
+      tags: ["serves:mt#450#D13"],
+      spec: "## Summary\n",
+    };
+    const { deps } = store([above, between], { "mt#900": ["mt#460", "mt#450"] });
+    const found = await areaDirectionLinesFor(newTask, deps, { now: NOW });
+
+    expect(found).toMatchObject({ home: "mt#450", linkedBy: "parent", total: 14 });
+    expect(idsOf(found?.lines ?? [])[0]).toBe("D13");
+  });
+
+  test("the nearest task above that holds a list comes before the tag", async () => {
+    const { deps } = store([harbour, yard, lighthouse], { "mt#900": ["mt#450"] });
+    const both = { ...newTask, tags: [SERVES_LIGHTHOUSE] };
+    expect(await areaDirectionLinesFor(both, deps, { now: NOW })).toMatchObject({
+      home: "mt#450",
+      linkedBy: "parent",
+    });
+  });
+
+  test("a tag that names a task without a list is said so", async () => {
+    const bare: Task = { ...lighthouse, spec: "## Summary\n" };
+    const { deps } = store([bare]);
+    const tagged = { ...newTask, tags: [SERVES_LIGHTHOUSE] };
+    const found = await areaDirectionLinesFor(tagged, deps, { now: NOW });
+
+    expect(found).toMatchObject({ home: "mt#400", linkedBy: "tag", lines: [], total: 0 });
+    expect(found?.couldNotLook).toContain("mt#400 holds no direction list");
   });
 
   test("a parent without a list does not link the task", async () => {
@@ -313,12 +387,17 @@ describe("areaDirectionLinesFor", () => {
       spec: [LIST_HEADING, "", '- "paint the dinghies before the big boats"'].join("\n"),
     };
     const { deps } = store([harbour, parent], { "mt#900": ["mt#450"] });
-    expect(await areaDirectionLinesFor(newTask, deps, { now: NOW })).toBeNull();
+    expect(await areaDirectionLinesFor(withoutList, deps, { now: NOW })).toBeNull();
+
+    // With a list of its own the task is told that the list it serves cannot be shown.
+    const hidden = await areaDirectionLinesFor(newTask, deps, { now: NOW });
+    expect(hidden).toMatchObject({ home: "mt#450", linkedBy: "parent", lines: [], total: 0 });
+    expect(hidden?.couldNotLook).toContain("could not be read");
   });
 
   test("a task with the tag that names a line is linked, and nothing is read", async () => {
     const { deps, reads } = store([harbour]);
-    const tagged = { ...newTask, tags: [HARBOUR, "serves:mt#400#D1"] };
+    const tagged = { ...withoutList, tags: [HARBOUR, SERVES_LIGHTHOUSE] };
     expect(await areaDirectionLinesFor(tagged, deps, { now: NOW })).toBeNull();
     expect(reads).toEqual([]);
   });
@@ -326,9 +405,42 @@ describe("areaDirectionLinesFor", () => {
   test("a task without a tag that can name an area costs no read", async () => {
     const { deps, reads } = store([harbour]);
     for (const tags of [[], [FAMILY]]) {
-      expect(await areaDirectionLinesFor({ ...newTask, tags }, deps, { now: NOW })).toBeNull();
+      expect(await areaDirectionLinesFor({ ...withoutList, tags }, deps, { now: NOW })).toBeNull();
     }
     expect(reads).toEqual([]);
+  });
+
+  test("with a list of its own, such a task costs one read: whether a task above holds a list", async () => {
+    const { deps, reads } = store([harbour]);
+    expect(
+      await areaDirectionLinesFor({ ...newTask, tags: [FAMILY] }, deps, { now: NOW })
+    ).toBeNull();
+    expect(reads).toEqual([PARENTS_READ]);
+  });
+
+  test("a task without a project is not shown the list of a project's umbrella", async () => {
+    const asked: unknown[] = [];
+    const { deps } = store([{ ...harbour, projectId: "project-b" }]);
+    const listed = deps.taskService.listTasks;
+    deps.taskService.listTasks = async (options) => {
+      asked.push(options);
+      return listed(options);
+    };
+    for (const projectId of [null, undefined]) {
+      const found = await areaDirectionLinesFor({ ...newTask, projectId }, deps, { now: NOW });
+      expect(found).toBeNull();
+    }
+    expect(asked).toEqual([{ kind: UMBRELLA }, { kind: UMBRELLA }]);
+  });
+
+  test("a task without a project is shown the list of an umbrella that has none either", async () => {
+    const { deps } = store([
+      { ...harbour, projectId: null },
+      { ...ferryPort, projectId: "project-b" },
+    ]);
+    const found = await areaDirectionLinesFor({ ...newTask, projectId: null }, deps, { now: NOW });
+    expect(found?.home).toBe("mt#100");
+    expect(found?.otherLists).toEqual([]);
   });
 
   test("an area without a list shows nothing, and no text is read", async () => {
@@ -427,6 +539,7 @@ describe("areaDirectionLinesFor", () => {
         graph: deps.graph,
         taskService: {
           listTasks: deps.taskService.listTasks,
+          getTasks: deps.taskService.getTasks,
           getTaskSpecContent: async (id) => {
             single.push(id);
             const task = id === harbour.id ? harbour : ferryPort;

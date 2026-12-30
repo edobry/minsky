@@ -7,7 +7,9 @@
  * `tasks.create` shows a task that is linked to no direction list the list of its area
  * (`packages/domain/src/tasks/area-direction-lines.ts`). A rule that fires on most creations is
  * noise, and one that never fires is dead. This script runs the shipped rule over the tasks
- * created in a recent window and counts how many it gives lines, and for which list.
+ * created in a recent window and counts how many it gives lines, and for which list. A task
+ * that is linked, and is given the list it serves because a list in its own text is shown
+ * first, is counted apart.
  *
  * The rule decides; this script only loads the data once and hands it over in memory. It is
  * wired into nothing.
@@ -18,8 +20,10 @@
  * stored, so a task that was linked or tagged later is counted by its present state.
  *
  * `--replay` answers for one filing that never has to exist: a title, tags and a text, with no
- * parent. `--list <task>=<file>` puts the text of a file in place of a task's stored text, to
- * replay against a list as it was on another day.
+ * parent. `--project-of <task>` gives it the project of that task; without it the filing has no
+ * project and is compared only with umbrellas that have none either. `--list <task>=<file>`
+ * puts the text of a file in place of a task's stored text, to replay against a list as it was
+ * on another day.
  *
  * `--through-services` answers the replay through the task service and the task graph of the
  * container, which are what `tasks.create` is wired to, where the other runs answer from one
@@ -241,6 +245,7 @@ function servicesOver(corpus: Corpus, replaced: Map<string, string>): AreaDirect
               options.projectScope === ALL_PROJECTS ||
               task.projectId === options.projectScope)
         ),
+      getTasks: async (ids) => corpus.tasks.filter((task) => ids.includes(task.id)),
       getTaskSpecContent: async (id) => fail(`the text of ${id} was asked for one by one`),
       getTaskSpecTexts: async (ids) =>
         Object.fromEntries(
@@ -269,6 +274,7 @@ async function count(args: Args, corpus: Corpus, since: Date): Promise<void> {
   let shown = 0;
   let unread = 0;
   let failed = 0;
+  let behindOwnList = 0;
   let severalLists = 0;
   for (const task of created) {
     const facts: AreaTaskFacts = {
@@ -281,6 +287,7 @@ async function count(args: Args, corpus: Corpus, since: Date): Promise<void> {
     const found = await areaDirectionLinesFor(facts, deps, { now: args.until });
     if (found === null) continue;
     if (found.home === null) failed++;
+    else if (found.linkedBy !== undefined) behindOwnList++;
     else if (found.lines.length === 0) unread++;
     else {
       shown++;
@@ -302,6 +309,7 @@ async function count(args: Args, corpus: Corpus, since: Date): Promise<void> {
     withSeveralLists: severalLists,
     listCouldNotBeRead: unread,
     lookupFailed: failed,
+    linkedBehindOwnList: behindOwnList,
     homes,
   };
   if (args.json) {
@@ -316,6 +324,7 @@ async function count(args: Args, corpus: Corpus, since: Date): Promise<void> {
       ...homes.map((home) => `  ${home.home}: ${home.shown} (tag "${home.tag}")`),
       `with more than one list sharing a tag: ${severalLists}`,
       `list there and not readable: ${unread}; lookup failed: ${failed}`,
+      `linked, and shown the list in their own text before the one they serve: ${behindOwnList}`,
       "tags and parents are read as they are now, not as they were at creation",
       "",
     ].join("\n")
@@ -384,6 +393,7 @@ async function replay(args: Args, source: ReplaySource, now: Date): Promise<void
     replacedLists: source.replaced,
     home: field?.home ?? null,
     tag: field?.tag ?? null,
+    linkedBy: field?.linkedBy ?? null,
     total: field?.total ?? 0,
     shown: (field?.lines ?? []).map(numberOf),
     notShown: (field?.notShown ?? []).map(numberOf),
@@ -396,12 +406,13 @@ async function replay(args: Args, source: ReplaySource, now: Date): Promise<void
     const replacedNote =
       source.replaced.length > 0 ? `; text replaced for ${source.replaced.join(", ")}` : "";
     const tagList = args.tags.join(", ") || "(none)";
+    const reached = answer.linkedBy ? `linked by ${answer.linkedBy}` : `tag "${answer.tag}"`;
     process.stdout.write(
       [
         `replay through ${source.through}: tags ${tagList}; no parent${replacedNote}`,
         field === undefined
           ? "nothing is added to the answer"
-          : `home: ${answer.home} (tag "${answer.tag}", ${answer.total} lines)`,
+          : `home: ${answer.home} (${reached}, ${answer.total} lines)`,
         `shown: ${answer.shown.join(" ") || "-"}`,
         `not shown, named by number and title: ${answer.notShown.join(" ") || "-"}`,
         `other lists: ${answer.otherLists.map((other) => `${other.home} (${other.total})`).join(", ") || "-"}`,

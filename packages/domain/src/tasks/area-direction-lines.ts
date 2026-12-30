@@ -1,12 +1,14 @@
 /**
- * The direction list of a task's area, for a task that is linked to none (mt#7007).
+ * The direction list of a task's area, where the task's answer does not show it (mt#7007).
  *
  * A task under an umbrella that holds a direction list, or with a tag
- * `serves:<home>#D<n>`, is shown lines of that list (`direction-lines.ts`). A
- * task filed with neither was shown nothing, also when its area keeps a list.
- * This module finds that list by the task's tags, picks lines in the same order
- * and names every line it does not show, so that a line the task's own words do
- * not reach can still be seen. It writes nothing and refuses nothing.
+ * `serves:<home>#D<n>`, is shown lines of that list (`direction-lines.ts`). Two
+ * tasks were not: one filed with neither, also when its area keeps a list, and
+ * one that is linked and holds a list in its own text, which is then the list
+ * it is shown. This module finds the area's list for both, by the task's tags
+ * for the first and by its link for the second. It picks lines in the same
+ * order and names every line it does not show, so that a line the task's own
+ * words do not reach can still be seen. It writes nothing and refuses nothing.
  *
  * The rule, with what it was measured against: `docs/direction-lines.md`.
  */
@@ -14,6 +16,7 @@ import { getLoggableErrorSummary } from "../errors/index";
 import {
   cutAtWord,
   listNotRead,
+  noListAt,
   parseServesTag,
   pickDirectionLines,
   readDirections,
@@ -73,8 +76,13 @@ export interface OtherAreaList {
 }
 
 export interface AreaDirectionLines extends DirectionLines {
-  /** The tag the task shares with `home`. */
+  /** The tag the task shares with `home`; null for a list the task is linked to. */
   tag: string | null;
+  /**
+   * Set when the task is linked to the list of `home`, by a task above it or by its tag, and
+   * a list in its own text is what its answer shows.
+   */
+  linkedBy?: "parent" | "tag";
   /** How many lines the list of `home` has. */
   total: number;
   /** Number and title of every line that is not shown, in the list's order. */
@@ -84,7 +92,10 @@ export interface AreaDirectionLines extends DirectionLines {
 }
 
 export interface AreaDirectionDeps {
-  taskService: Pick<TaskServiceInterface, "listTasks" | "getTaskSpecContent" | "getTaskSpecTexts">;
+  taskService: Pick<
+    TaskServiceInterface,
+    "listTasks" | "getTasks" | "getTaskSpecContent" | "getTaskSpecTexts"
+  >;
   graph: Pick<TaskGraphService, "getAncestors">;
 }
 
@@ -142,16 +153,54 @@ function holdsList(spec: string): boolean {
 const nameOf = (line: DirectionLine): string =>
   `${line.id} ${cutAtWord(line.title, NOT_SHOWN_TITLE_MAX_CHARS)}`.trim();
 
+type Shown = Pick<AreaDirectionLines, "home" | "total" | "lines" | "more" | "notShown">;
+
+/** Up to `max` lines of one list in the order of `pickDirectionLines`, and the rest by name. */
+function shownOf(
+  home: string,
+  list: DirectionLine[],
+  task: AreaTaskFacts,
+  ancestorTags: string[],
+  opts: { max?: number; now?: Date }
+): Shown {
+  const { shown, more } = pickDirectionLines(
+    list,
+    {
+      title: task.title,
+      summary: summaryOf(task.spec),
+      tags: [...task.tags],
+      ancestorTags,
+      home,
+    },
+    opts.max
+  );
+  return {
+    home,
+    total: list.length,
+    lines: shown.map((line) => renderDirectionLine(line, opts.now)),
+    more,
+    notShown: list.filter((line) => !shown.includes(line)).map(nameOf),
+  };
+}
+
 /**
- * Lines of the direction list of a task's area, for a task that is linked to no list.
+ * Lines of the direction list of a task's area, where the answer for the task does not show
+ * that list already.
  *
- * `null` when there is nothing to add: the task is linked (a task above it holds a list, or
- * it carries a tag `serves:<home>#D<n>`), it carries no tag that can name an area, or no open
- * umbrella of its project that carries such a tag holds a list. A list of its own does not
- * link a task.
+ * A task is linked when a task above it holds a list, or it carries a tag
+ * `serves:<home>#D<n>`; the nearest such task above comes before the tag, as in
+ * `directionLinesFor`. A list in the task's own text does not link it.
  *
- * A task without a usable tag costs no read. Any other costs the parents, the umbrellas of
- * the project, and the texts of those that share a tag.
+ * - Linked, no list of its own: `null`. Its answer shows the list it serves.
+ * - Linked, with a list of its own: that own list is what its answer shows, so the list it
+ *   serves is given here, with `linkedBy`.
+ * - Not linked: the list of an open umbrella of the same project that carries the task's area
+ *   tag, else one of its plain tags; `null` when the task carries no such tag or no such
+ *   umbrella holds a list. A task without a project is compared with umbrellas without one.
+ *
+ * A task without a list of its own that is linked by tag, or carries no usable tag, costs no
+ * read. Any other costs the tasks above it and their texts, then the umbrellas of the project
+ * and the texts of those that share a tag.
  *
  * A read that fails gives `couldNotLook` and `home: null`; a list that is there and could
  * not be read gives `couldNotLook` with its `home`. It never throws.
@@ -161,30 +210,53 @@ export async function areaDirectionLinesFor(
   deps: AreaDirectionDeps,
   opts: { max?: number; now?: Date } = {}
 ): Promise<AreaDirectionLines | null> {
-  if (task.tags.some((tag) => parseServesTag(tag) !== null)) return null;
+  const own = holdsList(task.spec);
+  const served = task.tags.map(parseServesTag).find((tag) => tag !== null) ?? null;
   const { area, plain } = areaTagsOf(task.tags);
   const usable = new Set([...area, ...plain]);
-  if (usable.size === 0) return null;
+  if (!own && (served !== null || usable.size === 0)) return null;
   try {
     const { taskService, graph } = deps;
     const ancestors = await graph.getAncestors(task.id);
-    if (ancestors.length > 0) {
-      const above = await specTexts(taskService, ancestors);
-      if (ancestors.some((id) => holdsList(above[id] ?? ""))) return null;
+    const above = ancestors.length > 0 ? await specTexts(taskService, ancestors) : {};
+    const holder = ancestors.find((id) => holdsList(above[id] ?? ""));
+    const home = holder ?? served?.home;
+    if (home !== undefined) {
+      if (!own) return null;
+      const linked = {
+        tag: null,
+        linkedBy: holder === undefined ? ("tag" as const) : ("parent" as const),
+        otherLists: [],
+      };
+      const text =
+        holder === undefined ? (await specTexts(taskService, [home]))[home] : above[home];
+      const reading = readDirections(text ?? "");
+      if (reading.lines.length === 0) {
+        const none = reading.unread ? listNotRead(home) : noListAt(home);
+        return { ...none, ...linked, total: 0, notShown: [] };
+      }
+      const ancestorTags =
+        ancestors.length > 0
+          ? (await taskService.getTasks(ancestors)).flatMap((candidate) => candidate.tags ?? [])
+          : [];
+      return { ...shownOf(home, reading.lines, task, ancestorTags, opts), ...linked };
     }
+    if (usable.size === 0) return null;
 
+    const project = task.projectId ?? null;
     const umbrellas = await taskService.listTasks({
       kind: AREA_HOME_KIND,
-      ...(task.projectId ? { projectScope: task.projectId } : {}),
+      ...(project ? { projectScope: project } : {}),
     });
     const chain = new Set([task.id, ...ancestors].map((id) => id.toLowerCase()));
-    // Checked here as well as asked for: a service may not filter by kind, state or project.
+    // Checked here as well as asked for: a service may not filter by kind, state or project,
+    // and no scope asks for the umbrellas that have no project.
     const sharing = umbrellas.filter(
       (candidate) =>
         candidate.kind === AREA_HOME_KIND &&
         !isHiddenByDefaultStatus(candidate.status) &&
         !chain.has(candidate.id.toLowerCase()) &&
-        (!task.projectId || candidate.projectId === task.projectId) &&
+        (candidate.projectId ?? null) === project &&
         (candidate.tags ?? []).some((tag) => usable.has(normalTag(tag)))
     );
     if (sharing.length === 0) return null;
@@ -203,36 +275,17 @@ export async function areaDirectionLinesFor(
     );
     if (!choice) return null;
 
-    const { home, tag } = choice;
+    const { home: umbrella, tag } = choice;
     const otherLists = choice.others.map((other) => ({
       home: other.home.id,
       tag: other.tag,
       total: other.home.lines.length,
       ...(other.home.unread ? { unread: true as const } : {}),
     }));
-    if (home.lines.length === 0) {
-      return { ...listNotRead(home.id), tag, total: 0, notShown: [], otherLists };
+    if (umbrella.lines.length === 0) {
+      return { ...listNotRead(umbrella.id), tag, total: 0, notShown: [], otherLists };
     }
-    const { shown, more } = pickDirectionLines(
-      home.lines,
-      {
-        title: task.title,
-        summary: summaryOf(task.spec),
-        tags: [...task.tags],
-        ancestorTags: [],
-        home: home.id,
-      },
-      opts.max
-    );
-    return {
-      home: home.id,
-      tag,
-      total: home.lines.length,
-      lines: shown.map((line) => renderDirectionLine(line, opts.now)),
-      more,
-      notShown: home.lines.filter((line) => !shown.includes(line)).map(nameOf),
-      otherLists,
-    };
+    return { ...shownOf(umbrella.id, umbrella.lines, task, [], opts), tag, otherLists };
   } catch (error) {
     return {
       home: null,

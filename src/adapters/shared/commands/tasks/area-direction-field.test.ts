@@ -18,13 +18,16 @@ import { tasksCreateParams } from "./task-parameters";
 
 const HEADING = "## Direction (Eugene's words)";
 
+/** The words of line D5, which every answer below shows once. */
+const EAST_QUAY = "the crane on the east quay is repaired first";
+
 /** Seven lines. D1 and D6 share no word with the new task, so they are not among the five. */
 const LINES: Array<[title: string, words: string]> = [
   ["Boats are painted before launch", "paint every boat before it goes into the water"],
   ["The crane is serviced in spring", "service the crane before the season opens"],
   ["One winch per slipway", "every slipway keeps a winch of its own"],
   ["The quay stays clear at night", "nothing is stored on the quay after dark"],
-  ["East quay first", "the crane on the east quay is repaired first"],
+  ["East quay first", EAST_QUAY],
   ["Sail lofts", "we measured the sail lofts for a whole season; what changed?"],
   ["Old gear is kept one winter", "do not replace old gear until it has stood one winter"],
 ];
@@ -236,6 +239,27 @@ describe("renderAreaDirectionsField", () => {
     });
     expect(printed).toBe(`Area direction: could not look (${NOT_AVAILABLE})`);
   });
+
+  test("a list the task is linked to and that cannot be read is said so, without a way to link", () => {
+    const reason = "mt#100 holds a direction list that could not be read";
+    const printed = renderAreaDirectionsField({
+      home: "mt#100",
+      tag: null,
+      linkedBy: "parent",
+      total: 0,
+      lines: [],
+      more: 0,
+      notShown: [],
+      otherLists: [],
+      couldNotLook: reason,
+    });
+    expect(printed).toBe(
+      [
+        "Also serves the direction list of mt#100, through a task above it. It cannot be shown:",
+        `  ${reason}`,
+      ].join("\n")
+    );
+  });
 });
 
 describe("tasks.create and the direction list of the new task's area", () => {
@@ -283,7 +307,7 @@ describe("tasks.create and the direction list of the new task's area", () => {
     expect(answer).toMatchObject({ success: true, directions: { home: "mt#100" } });
     expect(answer).not.toHaveProperty("areaDirections");
     const message = String((answer as { message: unknown }).message);
-    expect(message.split("the crane on the east quay is repaired first")).toHaveLength(2);
+    expect(message.split(EAST_QUAY)).toHaveLength(2);
     expect(message).not.toContain("Not linked");
   });
 
@@ -297,6 +321,90 @@ describe("tasks.create and the direction list of the new task's area", () => {
       expect(answer).toEqual(before);
       expect(answer).toMatchObject({ success: true, task: { id: "mt#1", title: TITLE } });
     }
+  });
+
+  describe("a task filed with a list in its own text, which is what the answer shows as its directions", () => {
+    const OWN_LIST = [
+      SPEC,
+      HEADING,
+      "",
+      "### D1. The old one stays for now",
+      "> keep the old winch for now",
+      "— 2026-06-01 09:00 EST, chat harbour-9",
+      "State: leaning.",
+    ].join("\n");
+
+    /** The made-up store drops the text and tags of a new task; the real one keeps them. */
+    class StoreThatKeepsTheText extends FakeTaskService {
+      override async createTaskFromTitleAndSpec(
+        ...args: Parameters<FakeTaskService["createTaskFromTitleAndSpec"]>
+      ): Promise<Task> {
+        const [, spec, options] = args;
+        const task = await super.createTaskFromTitleAndSpec(...args);
+        return Object.assign(task, { spec, tags: options?.tags ?? [] });
+      }
+    }
+
+    function create(args: Partial<CreateParams>) {
+      const taskService = new StoreThatKeepsTheText({
+        initialTasks: [harbour, ferryPort],
+        idPrefix: "mt#",
+      });
+      const graph = graphOf();
+      const command = new TasksCreateCommand(
+        undefined,
+        () => graph,
+        () => taskService
+      );
+      return command.execute(
+        { title: TITLE, spec: OWN_LIST, json: true, ...args } as CreateParams,
+        context
+      );
+    }
+
+    test("under a parent that holds a list: the parent's list is shown as well", async () => {
+      const answer = await create({ parent: "mt#100" });
+
+      expect(answer).toMatchObject({
+        success: true,
+        directions: { home: "mt#1" },
+        areaDirections: { home: "mt#100", linkedBy: "parent", tag: null, total: 7 },
+      });
+      expect(answer).not.toHaveProperty("areaDirections.link");
+      const message = String((answer as { message: unknown }).message);
+      expect(message).toContain("keep the old winch for now");
+      expect(message.split(EAST_QUAY)).toHaveLength(2);
+      expect(message).toContain(
+        "Also serves the direction list of mt#100, through a task above it"
+      );
+      expect(message).not.toContain("Not linked");
+    });
+
+    test("with the tag that names a line of another list: that list is shown as well", async () => {
+      const answer = await create({ tag: ["serves:mt#100#D6"] });
+
+      expect(answer).toMatchObject({
+        success: true,
+        directions: { home: "mt#1" },
+        areaDirections: { home: "mt#100", linkedBy: "tag", tag: null, total: 7 },
+      });
+      const shown = (answer as { areaDirections: { lines: string[] } }).areaDirections.lines;
+      expect(shown[0]).toStartWith("D6 ");
+      const message = String((answer as { message: unknown }).message);
+      expect(message).toContain("Also serves the direction list of mt#100, through its tag");
+      expect(message).not.toContain("Not linked");
+    });
+
+    test("linked to nothing: the area's list, and how to link", async () => {
+      const answer = await create({ tag: [HARBOUR] });
+
+      expect(answer).toMatchObject({
+        success: true,
+        directions: { home: "mt#1" },
+        areaDirections: { home: "mt#100", tag: HARBOUR, link: LINK },
+      });
+      expect(answer).not.toHaveProperty("areaDirections.linkedBy");
+    });
   });
 
   test("the project of the created task limits the lookup to that project's umbrellas", async () => {
