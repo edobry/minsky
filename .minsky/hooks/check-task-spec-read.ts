@@ -101,6 +101,7 @@ import { BIND_ADVANCE_SEAM_STATUS } from "../../packages/domain/src/tasks/workfl
 import {
   parseTranscript,
   readTranscriptSnapshot,
+  discoverTranscriptCandidates,
   findToolUseInputs,
   findCreatedResourceIds,
   findToolCallsWithResults,
@@ -264,15 +265,20 @@ const OMITTED = /…\s*\d+ tokens? truncated\s*…|\[omitted \d+ text items? \.\
 function verifiedBody(
   read: RequestedSpec,
   reply: SpecReply | null | undefined,
-  partial: Map<string, PartialSpec>
+  partial: Map<string, PartialSpec>,
+  unresolved: Set<string>
 ): string | undefined {
+  const unknown = () => {
+    unresolved.add(normalizeTaskId(read.id));
+    return undefined;
+  };
   // An invalid next page breaks the sequence. Hold only pieces actually returned, never
   // allocate storage based on the declared total.
   const previous = read.page === 1 ? undefined : partial.get(read.id);
   if (read.page !== undefined) partial.delete(read.id);
-  if (!reply || (previous && previous.receivedAt >= read.requestedAt)) return;
+  if (!reply || (previous && previous.receivedAt >= read.requestedAt)) return unknown();
   const { output, receivedAt } = reply;
-  if (!Array.isArray(output) || output.length !== 2) return;
+  if (!Array.isArray(output) || output.length !== 2) return unknown();
   const [header, body] = output;
   if (
     header?.type !== "input_text" ||
@@ -281,10 +287,11 @@ function verifiedBody(
     body?.type !== "input_text" ||
     typeof body.text !== "string"
   )
-    return;
+    return unknown();
   try {
     const response = JSON.parse(body.text);
-    if (read.cli && (response?.exit_code !== 0 || typeof response.output !== "string")) return;
+    if (read.cli && (response?.exit_code !== 0 || typeof response.output !== "string"))
+      return unknown();
     const spec = read.cli ? JSON.parse(response.output) : response;
     if (
       spec?.success !== true ||
@@ -294,7 +301,7 @@ function verifiedBody(
       typeof spec.content !== "string" ||
       !spec.content.length
     )
-      return;
+      return unknown();
     if (read.page === undefined) {
       if (spec.page === undefined && !OMITTED.test(spec.content)) return spec.content;
       return;
@@ -329,6 +336,7 @@ function verifiedBody(
     if (new Bun.CryptoHasher("sha256").update(full).digest("hex") === sequence.sha256) return full;
   } catch {
     // intentional-swallow: malformed or truncated output cannot prove a read.
+    return unknown();
   }
 }
 
@@ -337,6 +345,11 @@ function verifiedBody(
  * advisories and every guarded action consume exactly the same completed bodies.
  */
 export function codexSpecReads(lines: TranscriptLine[]): Array<{ id: string; content: string }> {
+  return inspectCodexSpecReads(lines).reads;
+}
+
+function inspectCodexSpecReads(lines: TranscriptLine[]) {
+  const unresolved = new Set<string>();
   const reads: Array<{ id: string; content: string }> = [];
   const replies = uniqueReplies(lines);
   const partial = new Map<string, PartialSpec>();
@@ -358,14 +371,15 @@ export function codexSpecReads(lines: TranscriptLine[]): Array<{ id: string; con
       payload.status === "completed" && typeof payload.call_id === "string"
         ? replies.get(payload.call_id)
         : undefined;
-    const content = verifiedBody({ id, page, cli: !direct, requestedAt }, reply, partial);
+    const content = verifiedBody(
+      { id, page, cli: !direct, requestedAt },
+      reply,
+      partial,
+      unresolved
+    );
     if (content?.trim()) reads.push({ id: normalizeTaskId(id), content });
   }
-  return reads;
-}
-
-function codexSpecRead(lines: TranscriptLine[], target: string): boolean {
-  return codexSpecReads(lines).some((read) => read.id === target);
+  return { reads, unresolved };
 }
 
 /**
@@ -374,19 +388,32 @@ function codexSpecRead(lines: TranscriptLine[], target: string): boolean {
  * `includeSpec: true` for the task.
  */
 export function specWasSurfaced(lines: TranscriptLine[], targetId: string): boolean {
-  if (!targetId) return false;
+  return observedSpecRead(lines, targetId) === "verified";
+}
+
+function observedSpecRead(
+  lines: TranscriptLine[],
+  targetId: string
+): "verified" | "missing" | "unknown" {
+  if (!targetId) return "unknown";
   for (const input of findToolUseInputs(lines, SPEC_GET_TOOL)) {
     // A single page request never proves delivery of an entire spec.
     if ("page" in input) continue;
-    if (normalizeTaskId(input["taskId"]) === targetId) return true;
+    if (normalizeTaskId(input["taskId"]) === targetId) return "verified";
   }
   for (const input of findToolUseInputs(lines, TASKS_GET_TOOL)) {
     if (input["includeSpec"] === true && normalizeTaskId(input["taskId"]) === targetId) {
-      return true;
+      return "verified";
     }
   }
   // The CLI spelling of the same two reads (mt#4380), checked last so the MCP path stays free.
-  return codexSpecRead(lines, targetId) || cliEngagementInTranscript(lines, targetId, "read");
+  const { reads, unresolved } = inspectCodexSpecReads(lines);
+  if (
+    reads.some((read) => read.id === targetId) ||
+    cliEngagementInTranscript(lines, targetId, "read")
+  )
+    return "verified";
+  return unresolved.has(targetId) ? "unknown" : "missing";
 }
 
 // ---------------------------------------------------------------------------
@@ -641,13 +668,16 @@ export function specReadStatus(
   transcriptPath: string,
   agentId: string | undefined,
   targetId: string,
-  read = readTranscriptSnapshot
+  read = readTranscriptSnapshot,
+  list?: (dir: string) => string[]
 ): "verified" | "missing" | "unknown" {
-  let readable = true;
-  for (const candidate of resolveTranscriptCandidates(transcriptPath, agentId)) {
+  const discovery = discoverTranscriptCandidates(transcriptPath, agentId, list);
+  let readable = discovery.complete;
+  for (const candidate of discovery.candidates) {
     const { lines, complete } = read(candidate);
-    if (specWasSurfaced(lines, targetId) || specWasAuthored(lines, targetId)) return "verified";
-    if (!complete || !lines.length) readable = false;
+    const observed = observedSpecRead(lines, targetId);
+    if (observed === "verified" || specWasAuthored(lines, targetId)) return "verified";
+    if (!complete || !lines.length || observed === "unknown") readable = false;
   }
   return readable ? "missing" : "unknown";
 }

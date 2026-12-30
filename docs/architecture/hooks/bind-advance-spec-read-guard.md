@@ -277,7 +277,9 @@ well within the 10s PreToolUse budget.
 **On hit** the hook returns `permissionDecision: "deny"`. Only a missing
 recorded READY read in a readable transcript for an identified task carries
 `READY_SPEC_READ`. A bind, dispatch, missing transcript or permission denial
-cannot use this path. The code grants nothing.
+cannot use this path. Failed sibling discovery, a malformed record or an
+unanswered read for that task cannot establish absence. A verified complete
+read still counts. The code grants nothing.
 
 Read the whole final spec as above. Verify each file and line reference, approach,
 owner, scope and blockers. A coherent set of pages can be stale. Immediately

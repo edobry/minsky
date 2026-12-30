@@ -25,7 +25,8 @@ the returned `preflightLine` as the first input line, followed by a newline and
 the exact checked body. After the last push the GitHub adapter compares both
 live refs, repository, branch names, final title, description and draft flag.
 It rejects drift before sending a creation request and strips the local line
-on a match. Legacy callers without the line retain their existing behavior.
+on a match. The successful create result and the review Ask also carry the
+clean description. Legacy callers without the line retain their existing behavior.
 The check does not lock either remote branch. Reconcile the actual PR after
 creation. Changed inputs confer no exception and a failed lookup proves nothing.
 

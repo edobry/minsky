@@ -182,8 +182,17 @@ export function parseTranscriptRecords(raw: string, retainValues = false): Trans
  * on any read error. Never throws.
  */
 export function resolveTranscriptCandidates(transcriptPath: string, agentId?: string): string[] {
+  return discoverTranscriptCandidates(transcriptPath, agentId).candidates;
+}
+
+/** A failed directory read cannot rule out a sibling that recorded the missing evidence. */
+export function discoverTranscriptCandidates(
+  transcriptPath: string,
+  agentId?: string,
+  list: (dir: string) => string[] = readdirSync
+) {
   const candidates: string[] = [transcriptPath];
-  if (!transcriptPath.endsWith(".jsonl")) return candidates;
+  if (!transcriptPath.endsWith(".jsonl")) return { candidates, complete: true };
 
   const pushUnique = (p: string): void => {
     if (!candidates.includes(p)) candidates.push(p);
@@ -208,13 +217,15 @@ export function resolveTranscriptCandidates(transcriptPath: string, agentId?: st
   }
 
   try {
-    for (const entry of readdirSync(subagentsDir)) {
+    for (const entry of list(subagentsDir)) {
       if (!entry.startsWith("agent-") || !entry.endsWith(".jsonl")) continue;
       pushUnique(join(subagentsDir, entry));
     }
-  } catch {
-    // no subagents dir — a session with no background dispatches
+  } catch (error) {
+    // A conversation without background dispatches normally has no directory.
+    const absent = error instanceof Error && "code" in error && error.code === "ENOENT";
+    return { candidates, complete: absent };
   }
 
-  return candidates;
+  return { candidates, complete: true };
 }

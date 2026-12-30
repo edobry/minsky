@@ -39,6 +39,14 @@ export function preflightLine(input: Submission, headSha: string, baseSha: strin
   return `${PREFIX + createHash("sha256").update(JSON.stringify(values)).digest("hex")} -->`;
 }
 
+/** Return the description only for a complete local envelope. Ordinary PRs are untouched. */
+export function preflightDescription(body?: string): string | undefined {
+  if (!body?.startsWith(PREFIX)) return;
+  const end = body.indexOf("\n");
+  if (end < 0 || !/^[a-f0-9]{64} -->$/.test(body.slice(PREFIX.length, end))) return;
+  return body.slice(end + 1);
+}
+
 /** Called after the last push. A read failure or mismatch never calls create. */
 export async function publishChecked<T>(
   input: Submission,
@@ -46,11 +54,11 @@ export async function publishChecked<T>(
   create: (proposal: Submission) => Promise<T>
 ): Promise<T> {
   if (!input.body.includes(PREFIX)) return create(input);
-  const end = input.body.indexOf("\n");
-  if (end < 0 || !input.body.startsWith(PREFIX)) throw new Error("Malformed PR preflight line.");
-  const proposal = { ...input, body: input.body.slice(end + 1) };
+  const body = preflightDescription(input.body);
+  if (body === undefined) throw new Error("Malformed PR preflight line.");
+  const proposal = { ...input, body };
   const [head, base] = await Promise.all([readBranch(input.head), readBranch(input.base)]);
-  if (input.body.slice(0, end) !== preflightLine(proposal, head, base)) {
+  if (input.body !== `${preflightLine(proposal, head, base)}\n${body}`) {
     throw new Error(
       "PR inputs changed after the execution evidence check. No PR was created. Check the pushed branch, base and final description again."
     );

@@ -30,7 +30,11 @@ import {
 } from "./transcript-reader";
 
 export { parseTranscript, resolveTranscriptCandidates, type TranscriptLine };
-export { parseTranscriptRecords, readTranscriptSnapshot } from "./transcript-reader";
+export {
+  discoverTranscriptCandidates,
+  parseTranscriptRecords,
+  readTranscriptSnapshot,
+} from "./transcript-reader";
 
 // ---------------------------------------------------------------------------
 // Parent-scoped turn resolution (mt#3003 — shared anchoring fix)

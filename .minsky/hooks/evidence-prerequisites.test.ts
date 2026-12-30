@@ -61,12 +61,48 @@ describe("evidence prerequisites stay separate from permission", () => {
     expect(check(parts.flatMap((_, index) => record(index + 1)))).toBe("verified");
   });
 
+  test("candidate discovery distinguishes an absent directory from failed enumeration", () => {
+    const seen = record(1);
+    const positive = parts.flatMap((_, index) => record(index + 1));
+    const status = (lines: typeof seen, code: string) =>
+      specReadStatus(
+        "fictional.jsonl",
+        undefined,
+        "mt142",
+        () => ({ lines, complete: true }),
+        () => {
+          throw Object.assign(new Error("listing unavailable"), { code });
+        }
+      );
+    expect(status(seen, "ENOENT")).toBe("missing");
+    expect(status(seen, "EACCES")).toBe("unknown");
+    expect(status(seen, "EIO")).toBe("unknown");
+    expect(status(positive, "EIO")).toBe("verified");
+  });
+
+  test("a pending or ambiguous result is unknown only for the task it could prove", () => {
+    const full = parts.flatMap((_, index) => record(index + 1));
+    const prefix = full.slice(0, -2);
+    const last = full.slice(-2);
+    const check = (lines: typeof full) =>
+      specReadStatus("fictional", undefined, "mt142", () => ({ lines, complete: true }));
+    expect(check(prefix)).toBe("missing");
+    expect(check(full.slice(0, -1))).toBe("unknown");
+    expect(check([...full, ...last.slice(1)])).toBe("unknown");
+    expect(check([...prefix, ...record(6, read(6).replace("mt#142", "mt#143")).slice(0, 1)])).toBe(
+      "missing"
+    );
+    expect(check([...full, ...record(7).slice(0, 1)])).toBe("verified");
+  });
+
   test("a partial JSONL record cannot certify absence or erase a positive read", () => {
     const lines = parts.flatMap((_, index) => record(index + 1)).map((r) => JSON.stringify(r));
     const partial = lines.slice(0, -1).join("\n");
     const status = (raw: string) =>
       specReadStatus("fictional", undefined, "mt142", () => parseTranscriptRecords(raw));
-    expect(status(partial)).toBe("missing");
+    // Five complete pairs establish a genuinely absent sixth page. An unmatched call does not.
+    expect(status(lines.slice(0, -2).join("\n"))).toBe("missing");
+    expect(status(partial)).toBe("unknown");
     for (const bad of ['{"truncated":', "null", "[1]", '"bad"']) {
       const result = status(`${partial}\n${bad}`);
       expect(result).toBe("unknown");
