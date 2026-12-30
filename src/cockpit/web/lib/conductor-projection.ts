@@ -75,14 +75,15 @@ export function conditionalProjection(
   )
     return;
 
+  // A matching passive sample may follow the saved decision. matchesEvidence
+  // checks its timestamp against the current rows and the render clock.
   const { before, after, deadline, windows } = scenario;
   const week = windows.find((w) => w.durationMinutes === WEEK);
   if (
     !week ||
     week.resetAt !== basis.resetAt ||
     week.usedPercent !== basis.usedPercent ||
-    week.resetAt < deadline ||
-    windows.some((w) => w.observedAt > view.asOf)
+    week.resetAt < deadline
   )
     return;
 

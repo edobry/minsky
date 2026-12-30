@@ -582,17 +582,25 @@ lack estimates. The chart assumes each keeps its own recent workload. For
 example, if two allowances last two and eight hours, they support two hours
 together, followed by six hours on the second one. It assumes no job moves.
 
-When the service supplies a matching projection, **If Codex resets** shows
-what would change if a full Codex week replaced the current week at the
-announced time. The dashed forecast uses the same recent pace. It keeps
-any interruption before the announcement, and a five-hour limit can still
-stop work. The regular weekly renewal belongs to the ordinary forecast
-only. Actual readings supersede this scenario.
+**If Codex resets** shows what would change if a full week replaced the
+current week at the announced time. The dashed line uses the same recent
+pace. **Scheduled for** gives a specific time. **Due by** gives a deadline.
+The reset could happen earlier, so a gap before the deadline is possible.
+Gaps shorter than a minute show as **<1 min**.
+
+If the five-hour limit renews first, check it again at the time shown.
+A new reading is needed to tell whether Codex can keep going through the
+deadline. There is no dashed extension in this case. When a comparison
+expires, the extension disappears. If the ordinary end time stays the same,
+the overview keeps its time scale so the solid bar does not grow. The
+ordinary forecast still uses the regular weekly renewal. New readings
+supersede the comparison.
 
 **Pace and decisions** shows recorded history on the left of Now. Choose an
 allowance and switch between **Pace**, in percentage points of that allowance
-per hour, and **Balance**, the percentage left. Gaps can mean there is too
-little evidence. Dated markers include changes to targets, budget choices,
+per hour, and **Balance**, the percentage left. A dashed target can appear
+even when there is no measured pace history in the selected range. A recent
+measurement in the reset estimate can still be available. Dated markers include changes to targets, budget choices,
 recommendations, issued instructions, planned resets and observed refills.
 Select a marker to inspect the evidence. If it contains several changes,
 select it again to cycle through them, or open **All changes** for the list.

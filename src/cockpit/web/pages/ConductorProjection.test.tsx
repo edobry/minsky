@@ -52,6 +52,16 @@ const row = (w: typeof week) => ({
   run: null,
   review: null,
 });
+const timing = (route: RouteTiming["route"], h: number, rows: (typeof week)[]): RouteTiming => ({
+  route,
+  assessedAt: now,
+  windows: rows.map((w) => ({
+    ...w,
+    kind: w.durationMinutes === 300 ? "on-pace" : "runs-out",
+    runsOutAt: w.durationMinutes === 300 ? null : at(h),
+  })),
+});
+
 function page(
   input: unknown,
   otherHours = 6,
@@ -60,15 +70,6 @@ function page(
   clock = now,
   executive = false
 ) {
-  const t = (route: RouteTiming["route"], h: number, rows: (typeof week)[]): RouteTiming => ({
-    route,
-    assessedAt: now,
-    windows: rows.map((w) => ({
-      ...w,
-      kind: w.durationMinutes === 300 ? "on-pace" : "runs-out",
-      runsOutAt: w.durationMinutes === 300 ? null : at(h),
-    })),
-  });
   return (
     <ConductorOutlook
       now={clock}
@@ -78,7 +79,10 @@ function page(
         { name: "Claude", rows: [row(week)] },
         { name: "Codex", rows: windows.map(row) },
       ]}
-      timings={{ claude: t("claude", otherHours, [week]), codex: t("codex", out, windows) }}
+      timings={{
+        claude: timing("claude", otherHours, [week]),
+        codex: timing("codex", out, windows),
+      }}
       resetOutlook={resetSchema.parse(input)}
     />
   );
@@ -176,19 +180,21 @@ test("unsupported or superseded coverage never removes an ordinary balance", () 
   }
 });
 
-test("a one millisecond deadline gap is conditional and has no zero-length clock range", () => {
-  const end = deadline + 1;
+// Check both sides of a minute label. A 1 ms gap must never look a minute long.
+test.each([-1, 0])("a 1 ms gap starting %i ms from the minute is conditional", (offset) => {
+  const limit = deadline + offset;
+  const end = limit + 1;
   const split = {
     ...notice,
     deadline: end,
     conditionalCoverage: {
       ...scenario,
       deadline: end,
-      before: { ...before, endCause: "runs-out" },
+      before: { ...before, endAt: limit, endCause: "runs-out" },
       after: { ...after, startAt: end },
     },
   };
-  const { rerender } = render(page(split, 1, [week], 2));
+  const { rerender } = render(page(split, 1, [week], (limit - now) / hour));
   const summary = comparison()?.textContent;
   expect(summary).toContain("Possible <1 min gap on Codex");
   expect(summary).toContain("could reset earlier");
@@ -204,41 +210,43 @@ test("a one millisecond deadline gap is conditional and has no zero-length clock
   }
 });
 
-test("a gap across the clock minute still shows the sub-minute duration", () => {
-  const limit = deadline - 1;
-  const split = {
-    ...notice,
-    conditionalCoverage: {
-      ...scenario,
-      before: { ...before, endAt: limit, endCause: "runs-out" },
-    },
-  };
-  render(page(split, 1, [week], (limit - now) / hour));
-  expect(comparison()?.textContent).toContain("Possible <1 min gap on Codex");
-  expect(comparison()?.querySelector("details")?.textContent).toContain(
-    "<1 min · No measured coverage"
+test("a newer matching passive sample may follow the saved reset decision", () => {
+  const asOf = now - 1;
+  const coverage = { ...scenario, before: { ...before, startAt: asOf } };
+  const saved = { ...notice, asOf, conditionalCoverage: coverage };
+  const { rerender } = render(page(saved));
+  expect(comparison()?.textContent).toContain("Codex for 12h");
+  const future = { ...week, observedAt: now + 1 };
+  rerender(
+    page({ ...saved, conditionalCoverage: { ...coverage, windows: [future] } }, 6, [future])
   );
+  expect(comparison()).toBeNull();
 });
 
 test("a direct reset measurement does not imply a saved series of rates", () => {
   const { rerender } = render(page(notice));
   expect(comparison()?.textContent).toContain("Measured 10 points");
   expect(comparison()?.textContent).toContain("9–11");
-  rerender(
+  const showHistory = (target: boolean) => (
     <ConductorOutlook
       now={now}
-      pools={[{ name: "Codex", rows: [row(week)] }]}
-      timings={{
-        codex: {
-          route: "codex",
-          assessedAt: now,
-          windows: [{ ...week, kind: "runs-out", runsOutAt: at(4) }],
-        },
+      paceHistory={{
+        from: now - hour,
+        asOf: now,
+        truncated: false,
+        targets: target ? [{ at: now - hour, until: at(1), pointsPerHour: 5 }] : [],
       }}
+      pools={[{ name: "Codex", rows: [row(week)] }]}
+      timings={{ codex: timing("codex", 4, [week]) }}
       resetOutlook={resetSchema.parse(notice)}
     />
   );
+  rerender(showHistory(false));
   const history = screen.getByRole("region", { name: "Pace and decisions" });
+  expect(history.textContent).toContain("No pace history in this range");
+  expect(history.querySelector("[data-rate]")).toBeNull();
+  rerender(showHistory(true));
+  expect(history.querySelector("[data-target]")).toBeTruthy();
   expect(history.textContent).toContain("No pace history in this range");
   expect(history.querySelector("[data-rate]")).toBeNull();
   expect(comparison()?.textContent).toContain("Measured 10 points");

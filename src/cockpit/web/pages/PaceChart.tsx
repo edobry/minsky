@@ -63,7 +63,7 @@ function Observations({
   const y = (value: number) => 98 - (value / max) * 94;
   const projection = series.projection;
   const measured = balance ? points.length : rates.length;
-  return (
+  const plot = (
     <div className="relative h-28">
       <div className="absolute inset-y-0 left-1/2 right-0 bg-foreground/[0.025]" />
       <div className="absolute inset-y-0 left-1/2 border-l border-foreground/40" />
@@ -151,11 +151,22 @@ function Observations({
         {balance ? "%" : ""}
       </span>
       <span className="absolute -left-1 bottom-0 -translate-x-full">0</span>
-      {measured === 0 && !targets.length && (
-        <span className="absolute inset-y-0 left-1 flex w-[43%] items-center">
-          No {balance ? "earlier balances" : "pace history"} in this range
-        </span>
-      )}
+    </div>
+  );
+  if (measured) return plot;
+  // A target is still useful on its own. Keep the empty notice clear of its line.
+  return (
+    <div className="relative">
+      {plot}
+      <p
+        className={
+          !balance && targets.length
+            ? "mt-1"
+            : "absolute inset-y-0 left-1 flex w-[43%] items-center"
+        }
+      >
+        No {balance ? "earlier balances" : "pace history"} in this range
+      </p>
     </div>
   );
 }
