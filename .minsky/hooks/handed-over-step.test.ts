@@ -174,6 +174,8 @@ describe("a text that gives the reader a step", () => {
       "a request after an approved list",
       "Please approve this list:\n- Please merge the branch.\nPlease restart the service.",
     ],
+    ["a request in a list below a look", "Please open the report:\n- Please restart the service."],
+    ["work in a list below a look", "Please open the report:\n- Restart the service."],
   ];
   test.each(held)("%s", (_shape, text) => {
     expect(verdict(text)).toBe("held");

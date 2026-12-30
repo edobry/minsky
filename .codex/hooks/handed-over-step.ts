@@ -460,7 +460,9 @@ export function findHandedOverSteps(text: string): HandedOverSteps | null {
         if (addressed?.kind === "asked") {
           asksReader = true;
           const introducesIt = /:(?:\*\*|__)?$/.test(piece) || line[end] === ":";
-          if (introducesIt && addressed.acts.every(isAYes)) {
+          // A mere look has no acts, and asks for no yes.
+          const isOnlyAYes = addressed.acts.length > 0 && addressed.acts.every(isAYes);
+          if (introducesIt && isOnlyAYes) {
             if (/^[:*_\s]*$/.test(line.slice(end))) approvedBelow = depth;
             else approvedFrom = end;
           }
