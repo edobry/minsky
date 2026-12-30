@@ -400,6 +400,24 @@ describe("enrolled private reset assessment", () => {
     return { read, writes, books, failure, rollover };
   }
 
+  test("a settled week survives restart after contradictory readings without dating a refill", async () => {
+    const { read, rollover, writes } = correctionReplay(10080, deadline);
+    await read(now, now);
+    const changed = now + minute;
+    rollover.at = changed;
+    await read(changed, changed);
+    rollover.at = Infinity;
+    await read(changed + minute, changed + minute);
+    rollover.at = changed;
+    const settled = deadline + 4 * minute;
+    await read(settled, settled);
+    expect(writes.at(-1)).not.toHaveProperty("currentPeriod");
+    await read(settled + minute, settled + minute);
+    const last = writes.at(-1);
+    expect(last?.decision).toMatchObject({ starts: 0, end: null, outlook: { status: "expired" } });
+    expect(last).toHaveProperty("currentPeriod.confirmedAt", settled + minute);
+  });
+
   test.each([10080, 1440, 300])(
     "a correction at a deadline edit withdraws a published %i minute gain",
     async (duration) => {
