@@ -93,6 +93,7 @@ No step uses GitHub.
 
 A marker line, one line of JSON with a version, the key and the device's suffix (8 hex
 characters), and a sentence for a model that sees the message. The key stands there as it is.
+The machine leaves out a field that it does not know.
 
 The session's owner on claude.ai can read it, and it can stay in the machine's local
 transcript. The key works for one join only, is used seconds after it was sent and ends

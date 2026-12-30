@@ -35,7 +35,6 @@ const FORMAT_VERSION = 1;
 const MAX_KEY_LENGTH = 200;
 const KEY = /^tskey-auth-[A-Za-z0-9-]+$/;
 const SUFFIX = /^[0-9a-f]{8}$/;
-const FIELDS = ["version", "key", "suffix"];
 
 export interface JoinRequest {
   /** A Tailscale auth key. */
@@ -82,11 +81,9 @@ function readJoinLine(line: string): CloudMessage {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return unreadable(WRONG_SHAPE);
   }
-  const request = value as Record<string, unknown>;
-  if (Object.keys(request).some((field) => !FIELDS.includes(field))) {
-    return unreadable("The join request has a field that this checkout does not know.");
-  }
-  const { version, key, suffix } = request;
+  // Other fields are left unread: a later Minsky may send more, and the key of its
+  // message has to work on a checkout that has this reader.
+  const { version, key, suffix } = value as Record<string, unknown>;
   if (version !== FORMAT_VERSION) {
     return unreadable("The join request has a version that this checkout does not know.");
   }

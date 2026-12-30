@@ -57,6 +57,12 @@ describe("writing and reading", () => {
     expect(readCloudMessage(text)).toEqual({ kind: "none" });
   });
 
+  // A later Minsky may send more, and a checkout with this reader must still take its key.
+  test("a field that this reader does not know is ignored", () => {
+    const later = { ...GOOD, cockpitUrl: "https://cockpit.example.invalid", relays: [KEY] };
+    expect(readCloudMessage(message(later))).toEqual({ kind: "join", key: KEY, suffix: SUFFIX });
+  });
+
   test.each([
     ["a start message without the sentence", START_MARKER],
     ["a marker of another version", `minsky-cloud-join v2\n${JSON.stringify(GOOD)}`],
@@ -71,7 +77,6 @@ describe("writing and reading", () => {
     ["a marker line with a carriage return", message(GOOD).replaceAll("\n", "\r\n")],
     ["a line that is not JSON", message(`{"key":"${KEY}"`)],
     ["a list", message([KEY])],
-    ["an unknown field", message({ ...GOOD, [KEY]: true })],
     ["a wrong version", message({ ...GOOD, version: 2 })],
     ["no version", message({ key: KEY, suffix: SUFFIX })],
     ["a key of another kind", message({ ...GOOD, key: `tskey-api-${SECRET_PART}` })],
@@ -79,7 +84,6 @@ describe("writing and reading", () => {
     ["a key with a space", message({ ...GOOD, key: `${KEY} x` })],
     ["a suffix in upper case", message({ ...GOOD, suffix: "AB12CD34" })],
     ["a suffix that is too short", message({ ...GOOD, suffix: "ab12" })],
-    ["a Cockpit address", message({ ...GOOD, cockpitUrl: "https://cockpit.example.invalid" })],
   ])("%s is refused, and the reason repeats nothing from it", (_name, text) => {
     const read = readCloudMessage(text);
     expect(read.kind).toBe("unreadable");
