@@ -91,6 +91,19 @@ function latestCapture(a: Capture, b: Capture) {
   return a.recheckResult === "changed" || b.lastRecheckAt === null ? a : b;
 }
 
+function savedCapture(book: ResetBulletin, row: Capture) {
+  const saved = book.versions?.find((v) => v.post === row.sourceId);
+  if (
+    saved?.version === row.version &&
+    saved.captureId === row.id &&
+    saved.capturedAt === row.capturedAt &&
+    saved.publishedAt === row.sourceTimestamp &&
+    saved.bodyHash === createHash("sha256").update(row.textFull).digest("hex")
+  )
+    return saved;
+  return undefined;
+}
+
 function recent(input: Report, now: number, book: ResetBulletin, activePost?: string) {
   const parsed = page.safeParse(input.kind === "ok" ? input.payload : null);
   if (!parsed.success) return null;
@@ -111,17 +124,8 @@ function recent(input: Report, now: number, book: ResetBulletin, activePost?: st
     // A cached removal can travel beside the proof that superseded it.
     // Filter it before comparing the page, using only the same saved capture.
     if (row.unreachableAt !== null) {
-      const saved = book.versions?.find((v) => v.post === row.sourceId);
-      if (
-        saved?.version === row.version &&
-        saved.captureId === row.id &&
-        saved.capturedAt === row.capturedAt &&
-        saved.publishedAt === row.sourceTimestamp &&
-        saved.recheck &&
-        time(row) < saved.recheck.at &&
-        saved.bodyHash === createHash("sha256").update(row.textFull).digest("hex")
-      )
-        continue;
+      const check = savedCapture(book, row)?.recheck;
+      if (check && time(row) < check.at) continue;
     }
     groups.set(row.sourceId, [...(groups.get(row.sourceId) ?? []), row]);
   }
@@ -161,12 +165,19 @@ function recent(input: Report, now: number, book: ResetBulletin, activePost?: st
     }, latest);
     // A later unchanged check of the predecessor cannot verify an edit.
     // Report the contradictory evidence without applying either version.
+    // On restart the same capture may have been rechecked after this entire
+    // page. Only that exact, still valid proof can supersede a predecessor.
+    const saved = savedCapture(book, selected);
+    const checkedAt =
+      saved?.recheck && !saved.recheck.changed && !saved.removed
+        ? Math.max(time(selected), saved.recheck.at)
+        : time(selected);
     const contraryChecks = group.filter(
       (copy) =>
         copy.version < selected.version &&
         copy.recheckResult === "unchanged" &&
         copy.unreachableAt === null &&
-        time(copy) >= time(selected)
+        time(copy) >= checkedAt
     );
     if (currentBody(selected) && contraryChecks.length) {
       // Keep the live offer on hold from discovery. For a linked reply,
@@ -349,9 +360,10 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost
   const removed = row.unreachableAt !== null;
   if (last && row.sourceTimestamp !== last.publishedAt) return false;
   if (last && row.version < last.version) {
-    // A removal dates the post even if it arrived on an older capture.
-    // Keep the newer body and require proof strictly after the removal.
-    if (row.unreachableAt !== null && row.unreachableAt >= (last.recheck?.at ?? last.capturedAt))
+    // A removal or a check asserting that the predecessor still stands
+    // dates the post, even if it arrives alone after a restart.
+    const contradicted = removed || row.recheckResult === "unchanged";
+    if (contradicted && time(row) >= (last.recheck?.at ?? last.capturedAt))
       notePageConflict(book, row.sourceId, [row], activePost, now);
     return false;
   }

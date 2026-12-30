@@ -100,12 +100,8 @@ describe("changes between schedule checks", () => {
     return state.bulletin.events;
   }
 
-  function evidenceOnly(
-    previous: ResetNoticeState,
-    capture: unknown,
-    at = seen,
-    expectedAt = checked
-  ) {
+  type State = ResetNoticeState;
+  function evidenceOnly(previous: State, capture: unknown, at = seen, expectedAt = checked) {
     const state = resetNoticeStateSchema.parse(previous);
     const input = Array.isArray(capture)
       ? { kind: "ok" as const, payload: { items: capture } }
@@ -155,9 +151,7 @@ describe("changes between schedule checks", () => {
   });
 
   const conflictingText = "An unrelated update.";
-  function restart(state: ResetNoticeState) {
-    return resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(state)));
-  }
+  const restart = (state: State) => resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(state)));
 
   function checkBoth(
     previous: ResetNoticeState,
@@ -167,11 +161,9 @@ describe("changes between schedule checks", () => {
     companion?: { row: unknown; first: boolean }
   ) {
     const match = { ...capture, ...rechecked(verifiedAt) };
-    const items = companion
-      ? companion.first
-        ? [companion.row, match]
-        : [match, companion.row]
-      : [match];
+    const items: unknown[] = [match];
+    if (companion?.first) items.unshift(companion.row);
+    else if (companion) items.push(companion.row);
     return restart(matchPage(items, previous, now));
   }
 
@@ -542,6 +534,19 @@ describe("changes between schedule checks", () => {
       expect(events(restored).at(-1)?.kind).toBe("restored");
     }
   );
+
+  test.each([-1, 0, 1])("a cached edit respects its saved verification (offset %i)", (offset) => {
+    const at = seen + 5;
+    const saved = checkBoth(agreed(original), at, at + 1, revision);
+    const old = { ...original, ...rechecked(at + offset) };
+    for (const pair of [[old, revision], [revision, old], [old]]) {
+      const read = evidenceOnly(restart(saved), pair, at + MINUTE, at + 1);
+      if (offset < 0) {
+        expect(read.bulletin?.withheld).toBeUndefined();
+        expect(events(read)).toEqual(events(saved));
+      } else expect(read.bulletin?.withheld).toBe(first.id);
+    }
+  });
 
   function disputedReply() {
     const saved = cancellation("reply");
