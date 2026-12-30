@@ -50,6 +50,7 @@
     "./changeset-id": "./src/changeset-id.ts",
     "./ask-closure": "./src/ask-closure.ts",
     "./ask-option-label": "./src/ask-option-label.ts",
+    "./ask-operator-need": "./src/ask-operator-need.ts",
     "./resolve-proposal": "./src/resolve-proposal.ts",
     "./entity-thread-types": "./src/entity-thread-types.ts",
     "./tool-effect": "./src/tool-effect.ts",

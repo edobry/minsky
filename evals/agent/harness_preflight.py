@@ -40,6 +40,7 @@ EVALS = HERE.parent
 OUT = EVALS/'pilot/harness'
 sys.path.insert(0, str(HERE))
 import client  # noqa: E402  (client reads argv only when run directly)
+from agent.development import hook_compiler  # noqa: E402
 
 ROOT = client.ROOT
 PROVIDERS = {'claude': 'haiku', 'codex': 'luna'}
@@ -266,9 +267,8 @@ def fixture(d: Path, tsgo: Path):
     (d/'tsconfig.json').write_text(json.dumps(dict(compilerOptions=dict(strict=True, noEmit=True), include=['src'])))
     (d/'src/probe.ts').write_text(GOOD)
     calls = d/'.compiler-calls'
-    bin_ = d/'node_modules/.bin'
-    bin_.mkdir(parents=True, exist_ok=True)
-    w = bin_/'tsgo'
+    w = d/hook_compiler()
+    w.parent.mkdir(parents=True, exist_ok=True)
     w.write_text(f'#!/bin/sh\necho "$PWD $*" >> {shlex.quote(str(calls))}\nexec {shlex.quote(str(tsgo))} "$@"\n')
     w.chmod(0o755)
     return calls

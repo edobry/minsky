@@ -90,6 +90,40 @@ function splitSentences(paragraph: string): string[] {
     .filter((s) => s.length > 0);
 }
 
+/** Whether the text around a phrase excuses it. `window` is the sentence with its neighbours. */
+export type Excuse = (sentence: string, window: string) => boolean;
+
+export const liesInTheFuture: Excuse = (sentence) => FUTURE_PATTERN.test(sentence);
+export const isAboutThePrincipalsWish: Excuse = (sentence) =>
+  WISH_PATTERNS.some((pattern) => pattern.test(sentence));
+export const saysWhatWasChecked: Excuse = (_sentence, window) => reportsACheck(window);
+
+/** The text with quotes and code blanked. Every character keeps its position. */
+export const withQuotesBlanked = (text: string): string =>
+  elideDoubleQuotedSpans(elideQuotedContexts(text.replace(/’/g, "'")));
+
+/** Every match of `patterns` in `text`, quotes and code aside, that no excuse covers. */
+export function findUnexcusedPhrases<Kind extends string>(
+  text: string,
+  patterns: ReadonlyArray<{ kind: Kind; pattern: RegExp }>,
+  excuses: readonly Excuse[]
+): Array<{ kind: Kind; phrase: string }> {
+  const found: Array<{ kind: Kind; phrase: string }> = [];
+  for (const paragraph of withQuotesBlanked(text).split(/\n\s*\n/)) {
+    const sentences = splitSentences(paragraph);
+    for (let i = 0; i < sentences.length; i++) {
+      const sentence = sentences[i] ?? "";
+      const window = sentences.slice(Math.max(0, i - 1), i + 2).join(" ");
+      for (const { kind, pattern } of patterns) {
+        const m = pattern.exec(sentence);
+        if (!m || excuses.some((excused) => excused(sentence, window))) continue;
+        found.push({ kind, phrase: m[0] });
+      }
+    }
+  }
+  return found;
+}
+
 export interface UncertaintyPhrase {
   kind: ClaimKind;
   phrase: string;
@@ -100,26 +134,14 @@ export interface UncertaintyPhrase {
  * Says nothing about tool calls.
  */
 export function findUncertaintyPhrases(text: string): UncertaintyPhrase[] {
-  const scanned = elideDoubleQuotedSpans(elideQuotedContexts(text.replace(/’/g, "'")));
-  const found: UncertaintyPhrase[] = [];
-  for (const paragraph of scanned.split(/\n\s*\n/)) {
-    const sentences = splitSentences(paragraph);
-    for (let i = 0; i < sentences.length; i++) {
-      const sentence = sentences[i] ?? "";
-      for (const { kind, pattern } of CLAIM_PATTERNS) {
-        const m = pattern.exec(sentence);
-        if (!m) continue;
-        if (FUTURE_PATTERN.test(sentence)) continue;
-        if (WISH_PATTERNS.some((p) => p.test(sentence))) continue;
-        if (reportsACheck(sentences.slice(Math.max(0, i - 1), i + 2).join(" "))) continue;
-        found.push({ kind, phrase: m[0] });
-      }
-    }
-  }
-  return found;
+  return findUnexcusedPhrases(text, CLAIM_PATTERNS, [
+    liesInTheFuture,
+    isAboutThePrincipalsWish,
+    saysWhatWasChecked,
+  ]);
 }
 
-interface ToolCall {
+export interface ToolCall {
   name: string;
   input: Record<string, unknown>;
 }

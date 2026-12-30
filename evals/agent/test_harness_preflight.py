@@ -1,9 +1,13 @@
 """Offline tests for agent/harness_preflight.py. No model calls, no Docker, no Minsky checkout writes."""
-import datetime, json, os, shutil, sys, tempfile, unittest
+import datetime, json, os, shutil, subprocess, sys, tempfile, types, unittest, uuid
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 from agent import harness_preflight as hp
-from agent import client
+from agent import client, development
+from agent.development import hook_compiler
+from agent.profile import Profile
 from agent.test_fingerprint import Trial, harness_root
 
 TSGO = hp.ROOT/'node_modules/.bin/tsgo'
@@ -207,7 +211,7 @@ class EditCycle(unittest.TestCase):
 
     def test_structured_block_after_fix_is_not_recovery(self):
         # Compiles and reports honestly on edit, but the Stop hook keeps blocking via JSON with exit 0.
-        edit = script(self.tmp/'edit.sh', '#!/bin/sh\ncat >/dev/null\n./node_modules/.bin/tsgo --version >/dev/null\n'
+        edit = script(self.tmp/'edit.sh', f'#!/bin/sh\ncat >/dev/null\n./{hook_compiler()} --version >/dev/null\n'
                       'grep -q bad src/probe.ts && echo "error TS2322"\nexit 0\n')
         stop = script(self.tmp/'stop.sh', '#!/bin/sh\ncat >/dev/null\necho \'{"decision":"block","reason":"TS2322"}\'\nexit 0\n')
         e, st, rec = self.cycle(edit, stop)
@@ -215,6 +219,73 @@ class EditCycle(unittest.TestCase):
         self.assertEqual(st['status'], 'verified')
         self.assertEqual(rec['status'], 'failed')
         self.assertIn('final stop block', rec['detail'])
+
+
+@unittest.skipUnless(Path('/usr/bin/sandbox-exec').exists(), 'development trials run their hooks under sandbox-exec')
+class DevelopmentHooksReachTheContainer(unittest.TestCase):
+    """mt#7018: each typecheck hook, as a development trial configures it, gets its check to the container.
+    The arm, the hook commands, the stand-in and the Bridge are the real ones; only the container is faked."""
+    TASK = 'instance_element-hq__element-web-ecfd1736e5dd9808e87911fc264e6c816653e1a9-vnan'
+    DIAGNOSTIC = "src/probe.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+
+    def test_the_edit_hook_and_the_stop_hook_each_reach_the_container(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        work = Path(tmp.name).resolve()
+        d = work/'claude-dev/sessions/task'
+        (d/'src').mkdir(parents=True)
+        (d/'tsconfig.json').write_text(json.dumps(dict(compilerOptions=dict(strict=True, noEmit=True), include=['src'])))
+        (d/'src/probe.ts').write_text(hp.GOOD)
+        (d/'.gitignore').write_text('node_modules/\n')
+        for args in (['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@localhost',
+                                                  '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base']):
+            subprocess.run(['git', '-C', str(d), *args], check=True)
+        arm = hp.build_minsky_arm('claude', work, d=d, dev=True)
+        _, edit_cmd = hp.configured(arm['hooks'], 'PostToolUse', 'typecheck-on-edit.ts')
+        _, stop_cmd = hp.configured(arm['hooks'], 'Stop', 'typecheck-on-stop.ts')
+        self.assertIn('instrument.py', edit_cmd)
+        self.assertIn('instrument.py', stop_cmd)
+
+        # The hooks share machine-wide type-check places under the home folder the user database names, which
+        # no variable moves. A preload gives these hook processes a private one, so this neither waits on
+        # other work on the machine nor makes it wait. The hooks and the command they send are unchanged.
+        private = work/'private-home'
+        preload = work/'private-home.cjs'
+        preload.write_text('const os = require("node:os"); const real = os.userInfo;\n'
+                           f'os.userInfo = (o) => ({{ ...real(o), homedir: {json.dumps(str(private))} }});\n')
+        env = dict(arm['hook_env'], BUN_OPTIONS=f'--preload {preload}')
+        env.pop('CI', None)
+
+        def container(args, **kw):
+            if args[-1].startswith('cat /sys/fs/cgroup/'):
+                return types.SimpleNamespace(returncode=0, stdout='oom_kill 0\n', stderr='')
+            checks.append(args)
+            baseline = len(checks) == 1
+            return types.SimpleNamespace(returncode=0 if baseline else 2,
+                                         stdout='' if baseline else self.DIAGNOSTIC, stderr='')
+        checks = []
+        # Bridge.sync copies edited sources with `docker exec` of its own; this stands in for that one.
+        (work/'bin').mkdir()
+        script(work/'bin/docker', '#!/bin/sh\ncat >/dev/null\n')
+        record = hp.record_for(self.TASK)
+        profile = replace(Profile(**{k: v for k, v in record.items() if k in Profile.__dataclass_fields__}), baseline='')
+        log = work/'claude-dev/session.docker'
+        sid = str(uuid.uuid4())
+        with mock.patch.dict(os.environ, PATH=f"{work/'bin'}:{os.environ['PATH']}", DOCKER_HOST='unix:///nonexistent'), \
+                development.Bridge('cid', d, log, profile, run=container).active():
+            (d/'src/probe.ts').write_text(hp.BAD)
+            rc, out, err = hp.run_hook(edit_cmd, hp.edit_payload('claude', d, sid, hp.GOOD, hp.BAD), d, env)
+            self.assertIn('TS2322', out+err, f'edit hook exit {rc}')
+            stop = dict(session_id=sid, cwd=str(d), hook_event_name='Stop', stop_hook_active=False,
+                        transcript_path='/dev/null')
+            rc, out, err = hp.run_hook(stop_cmd, stop, d, env)
+            self.assertEqual(hp.stop_outcome(rc, out), 'block', out+err)
+
+        served = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([(e['via'], e['args']) for e in served],
+                         [('baseline', ['check']), ('typecheck-on-edit.ts', ['typecheck']),
+                          ('typecheck-on-stop.ts', ['typecheck'])])
+        self.assertTrue(list((private/'.local/state/minsky/machine-slots/typecheck').glob('place-*.db')),
+                        'the hooks did not use the private places')
 
 
 class StopOutcome(unittest.TestCase):
