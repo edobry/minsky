@@ -6,6 +6,7 @@ import {
   startContext,
 } from "../../.minsky/hooks/session-start";
 import { TEXT_LIMIT } from "../../packages/domain/src/compact-note/after-compaction";
+import { JOIN_WAIT_MS } from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
 import {
   type CommandResult,
   joinTailnet,
@@ -147,7 +148,13 @@ function expectKeyNowhere(m: ReturnType<typeof machine>, result: TailnetResult):
 }
 
 const failures: [string, Faults, string, string][] = [
-  ["a blocked host", { download: failed(56, "CONNECT 403") }, "download", "*.tailscale.com"],
+  // The exact host is enough, as the documentation says; the pattern "*.tailscale.com" is not needed.
+  [
+    "a blocked host",
+    { download: failed(56, "CONNECT 403") },
+    "download",
+    "allow pkgs.tailscale.com",
+  ],
   ["a download that takes too long", { download: expired }, "download", "time limit"],
   ["a wrong checksum", { checksum: "0".repeat(64) }, "checksum", "checksum"],
   ["an archive that does not open", { unpack: failed(2) }, "checksum", "unpack"],
@@ -249,6 +256,13 @@ describe("joinTailnet", () => {
     });
   }
 
+  test("a refused key is not blamed on TS_AUTHKEY alone, since Minsky hands out keys too", async () => {
+    const m = machine({ faults: { join: failed(1, "invalid key: already used") } });
+    const { message } = await joinTailnet(m.deps);
+    expect(message).toContain("TS_AUTHKEY");
+    expect(message).toContain("Minsky (");
+  });
+
   test("certificate trouble never tells the operator to replace the key", async () => {
     for (const stderr of [
       "tls: failed to verify certificate: x509: certificate signed by unknown authority",
@@ -291,6 +305,12 @@ describe("joinTailnet", () => {
     await joinTailnet(silent.deps);
     expect(silent.deps.now()).toBeLessThanOrEqual(60_000);
   });
+});
+
+test("Minsky on the Mac waits longer for a join than the longest join takes", async () => {
+  const slowest = machine({ slow: true, faults: { minsky: [failed(28)] } });
+  expect((await joinTailnet(slowest.deps)).failedStep).toBe("minsky");
+  expect(slowest.deps.now()).toBeLessThan(JOIN_WAIT_MS);
 });
 
 describe("the start hook in the cloud", () => {
