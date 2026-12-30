@@ -8,7 +8,9 @@
  * All tests are hermetic: no real DB, no real git, no real GitHub API.
  */
 import { describe, expect, test, beforeEach } from "bun:test";
-import { parsePrNumber } from "./pr-create-subcommand";
+import { parsePrNumber, sessionPrCreate } from "./pr-create-subcommand";
+import { FakeSessionProvider } from "../fake-session-provider";
+import { preflightLine, publishChecked } from "../../repository/pr-publication-check";
 import { FakeAskRepository } from "../../ask/repository";
 
 // ---------------------------------------------------------------------------
@@ -50,6 +52,49 @@ describe("sessionPrCreate Ask integration", () => {
 
   beforeEach(() => {
     fakeAskRepo = new FakeAskRepository();
+  });
+
+  test("a checked create sends the same clean body to GitHub, the Ask and the caller", async () => {
+    const body = "## Execution evidence\nFirst line.\nSecond line.\n";
+    const proposal = {
+      owner: "owner",
+      repo: "repo",
+      title: "Example",
+      body,
+      head: "task/example",
+      base: "main",
+      draft: false,
+    };
+    const head = "a".repeat(40);
+    const base = "b".repeat(40);
+    const request = `${preflightLine(proposal, head, base)}\n${body}`;
+    const sent: string[] = [];
+    const result = await sessionPrCreate(
+      { sessionId: SESSION_ID, title: proposal.title, body: request },
+      {
+        sessionDB: new FakeSessionProvider(),
+        askRepository: fakeAskRepo,
+        sessionPr: async (params) => {
+          if (!params.body) throw new Error("Missing submission");
+          await publishChecked(
+            { ...proposal, body: params.body },
+            async (branch) => (branch === proposal.head ? head : base),
+            async (input) => sent.push(input.body)
+          );
+          return {
+            url: PR_URL,
+            body: params.body,
+            prBranch: proposal.head,
+            baseBranch: proposal.base,
+            statusTransition: { from: null, to: null, succeeded: false },
+          };
+        },
+      }
+    );
+    expect(sent).toEqual([body]);
+    expect(fakeAskRepo.all).toHaveLength(1);
+    expect(fakeAskRepo.all[0]?.question).toBe(body);
+    expect(result.body).toBe(body);
   });
 
   test("files a quality.review Ask with correct fields when PR creation succeeds", async () => {

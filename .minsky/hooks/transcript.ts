@@ -1,26 +1,6 @@
-// Shared turn-extraction helpers for UserPromptSubmit detector hooks.
-//
-// Claude Code records `tool_result` blocks as USER-ROLE transcript lines. A
-// naive "last assistant turn" that keys on every user-role line therefore
-// SPLITS any turn that spans multiple tool round-trips at each tool_result,
-// leaving only the trailing assistant segment after the final tool_result.
-// That both false-positives (a completion claim in a later segment whose
-// minting tool ran in an earlier segment looks tool-less — mt#2197) and
-// under-detects (a trigger phrase in a non-final assistant segment is never
-// scanned — substrate-bypass / retrospective scanners).
-//
-// The fix: bound the "just-completed turn" on REAL USER PROMPTS, not on every
-// user-role line. A real prompt carries text content (a string, or a content
-// array containing a `text` block); a tool_result line is a user-role content
-// array of only `tool_result` blocks. Keying on real prompts makes the span
-// from the prior real prompt through ALL interleaved assistant + tool_result
-// lines — a full logical turn.
-//
-// This module is the single definition of the turn-boundary logic. Eleven
-// detector hooks and their tests import from here — see ADR-031's
-// classification table for the full caller list (the original comment here
-// named three, which was accurate at mt#2255 and has not been true for a while).
-//
+// Shared turn extraction for detector hooks. A user-role tool_result can split a
+// single assistant turn, hiding earlier tool use or evidence. Only a real user
+// prompt (a string or text block) begins a new turn. See ADR-031 for the callers.
 // WHY THIS READS A FILE THE VENDOR WARNS MAY LAG. Claude Code's hooks
 // reference says hooks needing the final assistant text of the current turn
 // should use `last_assistant_message` on Stop rather than reading
@@ -40,213 +20,21 @@
 // @see mt#2255 — this task
 // @see .claude/hooks/types.ts — sibling cross-hook util home (readInput, readHostCap, deriveBudgets)
 
-import {
-  readFileSync,
-  readdirSync,
-  existsSync,
-  statSync,
-  openSync,
-  readSync,
-  closeSync,
-} from "node:fs";
+import { readFileSync, existsSync, statSync, openSync, readSync, closeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { UUID_RE } from "@minsky/shared/constants";
-import { canonicalMinskyToolName } from "./types";
+import {
+  parseTranscript,
+  resolveTranscriptCandidates,
+  type TranscriptLine,
+} from "./transcript-reader";
 
-// ---------------------------------------------------------------------------
-// Transcript JSONL types (minimal subset the detectors use)
-// ---------------------------------------------------------------------------
-
-export interface TranscriptLine {
-  payload?: Record<string, unknown>;
-  type?: string;
-  message?: {
-    role?: string;
-    content?: unknown;
-  };
-  // tool_use lines may carry name/input at top level OR inside message.content
-  name?: string;
-  tool_name?: string;
-  input?: Record<string, unknown>;
-  /**
-   * ISO-8601 wall-clock timestamp Claude Code stamps on every transcript
-   * line (user/assistant/tool_result alike). Optional here because not
-   * every caller-constructed synthetic TranscriptLine in tests sets it, but
-   * real on-disk transcripts always carry it. Added for mt#2824 (silent-
-   * stretch detector) — the first consumer that needs wall-clock gap
-   * measurement rather than just line-order/content.
-   */
-  timestamp?: string;
-  /**
-   * Harness-synthetic-message marker (mt#2357). Claude Code stamps
-   * `isMeta: true` on user-role lines it synthesizes itself — Skill-tool
-   * invocation bodies ("Base directory for this skill: ..."), skill
-   * re-invocation notices, and some local-command caveat lines. Verified
-   * across recent live transcripts (2026-07-21): all 31 skill-body lines
-   * sampled carry `isMeta: true`; typed and queued human prompts never do.
-   * Excluded from {@link isRealUserPrompt} so a skill launch does not split
-   * the logical turn.
-   */
-  isMeta?: boolean;
-  /**
-   * Auto-compaction-boundary marker (mt#4289). Claude Code stamps
-   * `isCompactSummary: true` on the ~15KB model-written summary it appends as a
-   * `user`-role line when it compacts a conversation.
-   *
-   * It is a SEPARATE marker from `isMeta`, not a special case of it: the
-   * boundary record carries no `isMeta` at all (verified 2026-08-19 — its key
-   * set is `cwd, entrypoint, gitBranch, isCompactSummary, isSidechain,
-   * isVisibleInTranscriptOnly, message, parentUuid, promptId, sessionId,
-   * session_id, slug, timestamp, type, userType, uuid, version`). And its
-   * `message.content` is a plain STRING, so it takes {@link isRealUserPrompt}'s
-   * string branch, which until mt#4289 excluded only interrupt-marker and
-   * skill-body text — meaning every detector downstream read a compaction
-   * boundary as an operator prompt, i.e. as a turn boundary the operator never
-   * created.
-   */
-  isCompactSummary?: boolean;
-  /** Line identity stamped by Claude Code; used for stable turn keying (mt#2357). */
-  uuid?: string;
-}
-
-// ---------------------------------------------------------------------------
-// Parsing
-// ---------------------------------------------------------------------------
-
-/**
- * Gives the calls of Minsky tools in `line` the names that `readInput` gives them. Without this, a
- * guard that asks whether a tool ran would miss a call made under another server name, and refuse
- * somebody who did what it asks for.
- */
-function canonicalizeToolCalls(line: TranscriptLine | null): void {
-  if (line?.type === "tool_use") {
-    if (typeof line.name === "string") line.name = canonicalMinskyToolName(line.name);
-    if (typeof line.tool_name === "string")
-      line.tool_name = canonicalMinskyToolName(line.tool_name);
-  }
-  const content = line?.message?.content;
-  if (!Array.isArray(content)) return;
-  for (const block of content as Array<Record<string, unknown> | null>) {
-    if (block?.["type"] === "tool_use" && typeof block["name"] === "string") {
-      block["name"] = canonicalMinskyToolName(block["name"]);
-    }
-  }
-}
-
-/**
- * True for a line that holds a `message` but is not part of the conversation. The line's type
- * decides that; a role alone proves nothing.
- *
- * Claude Code also logs a copy of each message it sends to the API, as a line of type
- * `api-request-blob` (first seen 2026-11-15, version 2.1.322). A copy has the role user, assistant
- * or system and the full content, but no uuid and no timestamp. Taken by role, it passed for a
- * typed prompt, so the turn seemed to start after it, and its tool calls and results counted twice.
- * The two types that count are named here, so a type added later stays out as well.
- */
-function holdsForeignMessage(line: TranscriptLine | null): boolean {
-  return line?.message !== undefined && line.type !== "user" && line.type !== "assistant";
-}
-
-/**
- * Parse a JSONL transcript file. Returns one object per non-blank line,
- * skipping malformed lines and copies of messages ({@link holdsForeignMessage}).
- * Never throws — returns [] on any read error.
- * Calls of Minsky tools carry the name `mcp__minsky__<tool>`, whatever the server is called.
- */
-export function parseTranscript(transcriptPath: string): TranscriptLine[] {
-  let raw: string;
-  try {
-    raw = readFileSync(transcriptPath, "utf8");
-  } catch {
-    return [];
-  }
-
-  const result: TranscriptLine[] = [];
-  for (const line of raw.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const parsed = JSON.parse(trimmed) as TranscriptLine;
-      if (holdsForeignMessage(parsed)) continue;
-      canonicalizeToolCalls(parsed);
-      result.push(parsed);
-    } catch {
-      // skip malformed line, continue
-    }
-  }
-  return result;
-}
-
-// ---------------------------------------------------------------------------
-// Transcript-candidate resolution (subagent-aware, mt#2637)
-// ---------------------------------------------------------------------------
-
-/**
- * Resolve the ordered list of transcript files that may record the ACTIVE
- * agent's tool calls, from the hook-input `transcript_path` and (for subagent
- * calls) `agent_id`.
- *
- * Background-Agent-dispatched subagents receive a `transcript_path` pointing
- * at the PARENT session's top-level `<session-id>.jsonl`, while their own
- * tool_use lines are recorded at
- * `<dir>/<session-id>/subagents/agent-<agentId>.jsonl` (mt#2637 — confirmed
- * by natural experiment across the mt#2607 burndown waves). The upstream
- * hooks reference documents `agent_id` ("present only when the hook fires
- * inside a subagent call") but is silent on per-agent transcript_path
- * semantics, so hooks must resolve the candidates themselves.
- *
- * Candidates, in scan order:
- *   1. the given `transcript_path` — main-thread behavior, and also covers
- *      the orchestrator-pre-read pattern (the PARENT surfaced the content);
- *   2. when the given path is itself a per-agent file, the PARENT session's
- *      top-level transcript (tree semantics in the other direction);
- *   3. when `agentId` is provided, the precise per-agent file;
- *   4. every sibling `agent-*.jsonl` under the session's `subagents/` dir —
- *      a fallback that does not depend on the (undocumented) correspondence
- *      between the hook-input agent_id and the on-disk filename id. The
- *      session is treated as one conversation TREE: content surfaced by the
- *      parent or any dispatched agent counts for the whole tree.
- *
- * Nonexistent candidates are harmless — {@link parseTranscript} returns []
- * on any read error. Never throws.
- */
-export function resolveTranscriptCandidates(transcriptPath: string, agentId?: string): string[] {
-  const candidates: string[] = [transcriptPath];
-  if (!transcriptPath.endsWith(".jsonl")) return candidates;
-
-  const pushUnique = (p: string): void => {
-    if (!candidates.includes(p)) candidates.push(p);
-  };
-
-  // Derive the session's subagents/ dir from either input shape:
-  //   - top-level `<dir>/<session-id>.jsonl` (main thread; also what
-  //     background subagents currently receive) -> `<dir>/<session-id>/subagents`
-  //   - already a per-agent file `<dir>/<session-id>/subagents/agent-<id>.jsonl`
-  //     -> its own directory; also add the parent `<dir>/<session-id>.jsonl`
-  let subagentsDir: string;
-  const base = basename(transcriptPath);
-  if (base.startsWith("agent-") && basename(dirname(transcriptPath)) === "subagents") {
-    subagentsDir = dirname(transcriptPath);
-    pushUnique(`${dirname(subagentsDir)}.jsonl`); // parent session transcript
-  } else {
-    subagentsDir = join(transcriptPath.slice(0, -".jsonl".length), "subagents");
-  }
-
-  if (agentId) {
-    pushUnique(join(subagentsDir, `agent-${agentId}.jsonl`));
-  }
-
-  try {
-    for (const entry of readdirSync(subagentsDir)) {
-      if (!entry.startsWith("agent-") || !entry.endsWith(".jsonl")) continue;
-      pushUnique(join(subagentsDir, entry));
-    }
-  } catch {
-    // no subagents dir — a session with no background dispatches
-  }
-
-  return candidates;
-}
+export { parseTranscript, resolveTranscriptCandidates, type TranscriptLine };
+export {
+  discoverTranscriptCandidates,
+  parseTranscriptRecords,
+  readTranscriptSnapshot,
+} from "./transcript-reader";
 
 // ---------------------------------------------------------------------------
 // Parent-scoped turn resolution (mt#3003 — shared anchoring fix)
