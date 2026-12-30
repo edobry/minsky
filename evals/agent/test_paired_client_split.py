@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 
 import client
-from paired_client_boundary import BUN, SANDBOX, Invalid
+from paired_client_boundary import BUN, SANDBOX, Invalid, sandbox
 from paired_client_hooks import Relay
 from paired_client_layout import protected
 from paired_client_options import stage
@@ -246,6 +246,20 @@ class OtherSessions(unittest.TestCase):
                 relay.service.accept = True
                 with self.assertRaisesRegex(Invalid, "wrong id accepted"):
                     relay.rpc(dict(method="notifications/initialized"))
+
+
+@unittest.skipUnless(Path(SANDBOX).is_file(), "needs macOS sandbox-exec")
+class DeveloperTools(unittest.TestCase):
+    def test_a_launcher_in_usr_bin_finds_the_developer_directory(self):
+        # git, cc and make in /usr/bin are one launcher, and every hook here gets /usr/bin on its search path. A
+        # launcher that cannot find the directory asks macOS to install the tools: a window on the operator's screen.
+        # xcode-select does the same lookup and only reports, so a failure of this test opens no window.
+        ask = ["/usr/bin/xcode-select", "-p"]
+        outside = sp.run(ask, capture_output=True, text=True, timeout=30, env=dict(PATH="/usr/bin:/bin"))
+        if outside.returncode or outside.stdout.strip() != "/Library/Developer/CommandLineTools":
+            self.skipTest("the active developer directory is not the Command Line Tools")
+        inside = sp.run([*sandbox([], []), *ask], capture_output=True, text=True, timeout=30, env=dict(PATH="/usr/bin:/bin"))
+        self.assertEqual((inside.returncode, inside.stdout), (0, outside.stdout), inside.stderr)
 
 
 class ProtectedNames(unittest.TestCase):
