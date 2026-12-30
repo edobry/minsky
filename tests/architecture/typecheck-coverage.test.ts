@@ -16,6 +16,9 @@ import {
   isAllowlisted,
   pathFilterCovers,
   pullRequestPathFilter,
+  resolveCiProjects,
+  resolveRunProjects,
+  resolveStandaloneProjects,
   resolveWorkflowTypecheckProjects,
   treeOf,
   validateAllowlist,
@@ -322,6 +325,22 @@ describe("resolveWorkflowTypecheckProjects", () => {
       scripts({ "pkg/a": "tsgo --noEmit -p tsconfig.build.json" })
     );
     expect(found).toEqual(["pkg/a/tsconfig.build.json"]);
+  });
+});
+
+// The one test here that reads this repository itself, through the script's own functions.
+// `resolveCiProjects` is the discovery as it was before workflow folders were counted, so
+// this compares the list before and after: a change to the new source that added or
+// dropped any other project would fail here.
+describe("the projects counted for this repository", () => {
+  const BENCHMARK_PACKAGE = "deploy/benchmarks/tsconfig.json";
+
+  test("are the ones ci.yml runs, plus the benchmark package and nothing else", () => {
+    const fromCi = resolveCiProjects();
+    expect(fromCi.length).toBeGreaterThan(0);
+    expect(fromCi).not.toContain(BENCHMARK_PACKAGE);
+    expect(resolveStandaloneProjects()).toEqual([BENCHMARK_PACKAGE]);
+    expect(resolveRunProjects()).toEqual([...fromCi, BENCHMARK_PACKAGE].sort());
   });
 });
 

@@ -219,21 +219,30 @@ function tsgoBinary(repoRoot: string): string {
  * editing this script, which is the same dynamic-discovery property
  * `validate_typecheck` relies on (mt#2256).
  *
- * Three sources:
+ * Two kinds of source: the projects `ci.yml` runs (`resolveCiProjects`) and
+ * the folders a pull-request workflow of their own type-checks
+ * (`resolveStandaloneProjects`). The second only ever adds to the first.
+ */
+export function resolveRunProjects(repoRoot: string = REPO_ROOT): string[] {
+  return [
+    ...new Set([...resolveCiProjects(repoRoot), ...resolveStandaloneProjects(repoRoot)]),
+  ].sort();
+}
+
+/**
+ * The projects that `ci.yml` runs.
+ *
+ * Two sources:
  *  1. Root `package.json` `typecheck*` scripts — `-p <path>` names a project;
  *     a bare `tsgo --noEmit` with no `-p` means the ROOT tsconfig.
  *  2. Workspace `package.json` files declaring their own `typecheck` script,
  *     which CI runs via a `working-directory:` step.
- *  3. A folder that a pull-request workflow enters to run its own `typecheck`
- *     script: `resolveWorkflowTypecheckProjects`, below. It reads every
- *     workflow file, because such a folder has its own lockfile and its check
- *     lives in its own workflow, not in `ci.yml`.
  *
  * A root script is only counted when a CI `run:` line reaches it, directly or
  * through a `bun run <name>` chain — a `typecheck:*` script nothing invokes is
  * not coverage either.
  */
-export function resolveRunProjects(repoRoot: string = REPO_ROOT): string[] {
+export function resolveCiProjects(repoRoot: string = REPO_ROOT): string[] {
   // `String(...)`: under this repo's `types: ["bun"]` config, readFileSync's
   // second-arg-encoding overload resolves to `string | Buffer`, which makes
   // every downstream string method see a union.
@@ -293,7 +302,16 @@ export function resolveRunProjects(repoRoot: string = REPO_ROOT): string[] {
     projects.add(`${dir}/tsconfig.json`);
   }
 
-  // Folders a pull-request workflow enters to run their own type check.
+  return [...projects].sort();
+}
+
+/**
+ * The folders a pull-request workflow enters to run their own type check, read
+ * from every workflow file: such a folder has its own lockfile and its check
+ * lives in its own workflow, not in `ci.yml`. The rule itself is
+ * `resolveWorkflowTypecheckProjects`, below.
+ */
+export function resolveStandaloneProjects(repoRoot: string = REPO_ROOT): string[] {
   const workflowDir = join(repoRoot, ".github/workflows");
   const workflowTexts = readdirSync(workflowDir)
     .filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"))
@@ -309,11 +327,7 @@ export function resolveRunProjects(repoRoot: string = REPO_ROOT): string[] {
       return undefined; // No package.json, or unreadable: no type check to count.
     }
   };
-  for (const project of resolveWorkflowTypecheckProjects(workflowTexts, typecheckScriptOf)) {
-    projects.add(project);
-  }
-
-  return [...projects].sort();
+  return resolveWorkflowTypecheckProjects(workflowTexts, typecheckScriptOf);
 }
 
 function normalizeProject(target: string): string {
