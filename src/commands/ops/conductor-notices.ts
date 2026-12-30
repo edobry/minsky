@@ -3,6 +3,9 @@
  * and sends each to the account owner's own channel. It runs in the Ops process, so the child that
  * reads the database and decides never has the channel's settings.
  */
+import { localAccount } from "./codex-identity";
+import { readPrivateReset, resetBinding } from "./reset-store";
+import { parseCodexPage } from "../../../packages/domain/src/capacity/codex-observation";
 import { defaultCapacityStateDir } from "../../../packages/domain/src/capacity/live";
 import {
   openNoticeOutbox,
@@ -14,6 +17,22 @@ import {
   notifyPrincipal,
   type PrincipalChannelDeps,
 } from "../../../packages/domain/src/notify/principal-channel";
+
+type CodexSource = Pick<
+  Parameters<NoticeOutbox["codex"]["record"]>[0],
+  "owner" | "read" | "requestId"
+> & { allowsPersonal?: (owner: string, now: number) => boolean };
+// Current page and at most two sealed predecessors. Never jump an unread range.
+const MAX_OBSERVATION_PAGES = 3;
+
+function recordCodex(outbox: NoticeOutbox, source: CodexSource, now: () => number) {
+  return outbox.codex.record({
+    ...source,
+    now,
+    scheduled: { allowsPersonal: source.allowsPersonal },
+    maxPages: MAX_OBSERVATION_PAGES,
+  });
+}
 
 const SEND_TIMEOUT_MS = 20_000;
 /** Failures from before a connection existed: the request cannot have arrived. */
@@ -64,22 +83,67 @@ async function send(
 export async function sendNotices(
   outbox: NoticeOutbox,
   deps: PrincipalChannelDeps,
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  codex?: CodexSource
 ): Promise<void> {
-  for (let next = outbox.claim(now()); next !== null; next = outbox.claim(now())) {
+  // Verification belongs to this connection and expires across a channel await.
+  let failure: string | undefined;
+  for (;;) {
+    if (codex) {
+      const scan = await recordCodex(outbox, codex, now);
+      // Normal absence of a Codex account or current sample must not fail
+      // a Claude-only tick. Never print a parser, SQLite or channel error.
+      if (
+        scan.state === "unavailable" &&
+        !["account", "client", "missing", "stale"].includes(scan.reason)
+      ) {
+        failure ??= scan.reason;
+      }
+    }
+    const next = outbox.claim(now());
+    if (next === null) break;
     const { result, reason } = await send(next, deps);
     outbox.settle(next.key, result);
     // The channel does not work now, so the others wait for the next tick.
     if (result !== "sent") throw new Error(`Conductor notice ${result}: ${reason}`);
   }
+  if (failure) throw new Error(`Conductor Codex notice unavailable: ${failure}`);
 }
 
-/** Production wiring: the real outbox and the real channel. */
-export async function sendWaitingNotices(): Promise<void> {
-  const outbox = await openNoticeOutbox(defaultCapacityStateDir());
-  try {
-    await sendNotices(outbox, createRealPrincipalChannelDeps());
-  } finally {
-    outbox.close();
+/** A scan beside the sender, never a claim against a previous connection. */
+export function createNoticeSender(input: {
+  open(): Promise<NoticeOutbox>;
+  now(): number;
+  channel(): PrincipalChannelDeps;
+  source: CodexSource;
+}) {
+  async function run(deliver: boolean) {
+    const outbox = await input.open();
+    try {
+      if (deliver) await sendNotices(outbox, input.channel(), input.now, input.source);
+      else await recordCodex(outbox, input.source, input.now);
+    } finally {
+      outbox.close();
+    }
   }
+  return { deliver: () => run(true), recordOnly: () => run(false) };
+}
+
+/** The existing Mac enrollment includes Claude messages. It supplies no
+ * independent permission for sending personal Codex changes. Keep them pending. */
+export function localNoticeSender() {
+  return createNoticeSender({
+    open: () => openNoticeOutbox(defaultCapacityStateDir()),
+    channel: createRealPrincipalChannelDeps,
+    now: Date.now,
+    source: {
+      async owner() {
+        const id = await localAccount();
+        return id ? resetBinding(id) : null;
+      },
+      read: (page) =>
+        readPrivateReset(page === undefined ? "observations" : { page }, parseCodexPage),
+      requestId: () => crypto.randomUUID(),
+    },
+  });
 }

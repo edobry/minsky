@@ -94,6 +94,7 @@ describe("Codex notice evidence", () => {
     expect(view.changes.map(({ from, to }) => [from, to])).toEqual([[start, changed]]);
     expect(view).toEqual({
       state: "current",
+      validUntil: now + CODEX_FRESH_MS,
       position: { page: 1, offset: 1, observedAt: now },
       changes: [
         {
@@ -131,6 +132,7 @@ describe("Codex notice evidence", () => {
     const base = await h.read(at, null);
     expect(base).toEqual({
       state: "baseline",
+      validUntil: at + CODEX_FRESH_MS,
       position: { page: 0, offset: 2, observedAt: at },
       changes: [],
     });
@@ -146,6 +148,7 @@ describe("Codex notice evidence", () => {
     const quiet = await h.read(now, base.position);
     expect(quiet).toEqual({
       state: "current",
+      validUntil: now + CODEX_FRESH_MS,
       position: { page: 0, offset: 3, observedAt: now },
       changes: [],
     });

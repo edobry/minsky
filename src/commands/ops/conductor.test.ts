@@ -265,6 +265,29 @@ describe("the notices tick", () => {
     expect(await run(unspawned)).toEqual({ deliveries: 0, failure: childFailed });
   });
 
+  test("a failed job still captures local evidence without delivery or a scheduling comparison", async () => {
+    const failedSpawn = () => {
+      throw new Error(sensitive);
+    };
+    for (const spawn of [() => exiting(1), failedSpawn]) {
+      const work: string[] = [];
+      const tick = createNoticesTick(
+        spawn,
+        async () => {
+          work.push("send");
+        },
+        async () => {
+          work.push("compare");
+        },
+        async () => {
+          work.push("record");
+        }
+      );
+      await expect(tick()).rejects.toThrow(/^Conductor child failed$/);
+      expect(work).toEqual(["record"]);
+    }
+  });
+
   test("an undelivered message fails the tick", async () => {
     const failure = "Conductor notice retry: not-configured";
     const deliver = () => Promise.reject(new Error(failure));

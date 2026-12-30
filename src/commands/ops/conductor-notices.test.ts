@@ -1,13 +1,24 @@
 /** Sending plan notices (mt#6091). The channel is always a fake; nothing here reaches a network. */
 import { Database } from "bun:sqlite";
 import { beforeEach, expect, test } from "bun:test";
-import { noticeOutbox } from "../../../packages/domain/src/capacity/notice-outbox";
+import {
+  noticeOutbox,
+  NOTICES_INCOMPLETE_EXIT,
+} from "../../../packages/domain/src/capacity/notice-outbox";
 import type { PlanNotice } from "../../../packages/domain/src/capacity/plan-notices";
 import {
   clearPrincipalChannelCache,
   type PrincipalChannelDeps,
 } from "../../../packages/domain/src/notify/principal-channel";
-import { sendNotices } from "./conductor-notices";
+import {
+  parseCodexPage,
+  type CodexObservation,
+} from "../../../packages/domain/src/capacity/codex-observation";
+import { WEEK_MINUTES } from "../../../packages/domain/src/capacity/reset-use";
+import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { OPS_LOCAL_DAEMON_PORT } from "./local-daemon";
+import { conductorLoops, createNoticesTick } from "./conductor";
+import { createNoticeSender, sendNotices } from "./conductor-notices";
 
 const NOW = Date.parse("2026-12-25T12:00:00-05:00");
 const MINUTE = 60_000;
@@ -108,3 +119,241 @@ test.each([
   await sendNotices(outbox, working.deps, () => NOW + 5 * MINUTE);
   expect(working.requests).toEqual([]);
 });
+
+const owner = "c".repeat(64);
+const requestId = "731dc76b-bc60-41c8-b468-000000000001";
+const end = NOW + 24 * 60 * MINUTE;
+type Observed = Extract<CodexObservation, { kind: "observed" }>;
+const sample = (at: number, credits: number): Observed => ({
+  kind: "observed",
+  source: "codex-app-server",
+  binding: owner,
+  checkedAt: at,
+  observedAt: at,
+  plan: "promax",
+  availableResetCredits: credits,
+  windows: [{ durationMinutes: WEEK_MINUTES, usedPercent: 94, resetAt: end }],
+});
+
+function privateHistory() {
+  const records = [sample(NOW, 2)];
+  const now = () => records.at(-1)?.checkedAt ?? NOW;
+  return {
+    records,
+    now,
+    source: {
+      owner: async (): Promise<string | null> => owner,
+      allowsPersonal: (binding: string, _now: number) => binding === owner,
+      read: async () => parseCodexPage({ index: 0, prior: null, references: [], records }),
+      requestId: () => requestId,
+    },
+  };
+}
+
+const exiting = (code: number) => ({ exited: Promise.resolve(code), kill() {}, send() {} });
+
+test("the scheduled sender records the change and preserves the coordinator request after personal delivery", async () => {
+  using db = new Database(":memory:");
+  const box = noticeOutbox(db);
+  const { records, source, now } = privateHistory();
+  const { deps, requests } = channel(delivered);
+  const tick = createNoticesTick(
+    () => exiting(0),
+    () => sendNotices(box, deps, now, source)
+  );
+  await tick();
+  expect(box.since(0)).toEqual([]);
+  records.push(sample(NOW + MINUTE, 1));
+  await tick();
+  await tick();
+  expect(box.codex.since(0)).toEqual([
+    {
+      requestId,
+      lookupOnly: false,
+      personal: "sent",
+      change: {
+        key: `codex:${NOW}:${NOW + MINUTE}`,
+        from: NOW,
+        to: NOW + MINUTE,
+        planChanged: false,
+        resetCountChanged: true,
+        periods: [],
+      },
+    },
+  ]);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.text).toContain("available reset count changed");
+  expect(requests[0]?.disable_notification).toBe(true);
+});
+
+// Same minute pattern as the reset-cycle fixture. Only the signed history is
+// available here. A settled date is not permission to resume or proof of cause.
+const start = Date.parse("2026-12-30T01:35:26.980Z");
+const oldEnd = Date.parse("2027-01-04T23:33:53Z");
+const settledEnd = Date.parse("2027-01-06T01:56:05Z");
+function replacement(i: number): Observed {
+  const at = start + i * MINUTE;
+  const usedPercent = [6, 8, 10, 11].includes(i) || i >= 14 ? 0 : 100;
+  const resetAt =
+    usedPercent === 100 ? oldEnd : Math.min(settledEnd, at - 21_980 + WEEK_MINUTES * MINUTE);
+  return { ...sample(at, 2), windows: [{ durationMinutes: WEEK_MINUTES, usedPercent, resetAt }] };
+}
+
+test.each(["continuous", "restart", "late"])(
+  "%s scan records only the settled weekly date across 33 observations",
+  async (mode) => {
+    using db = new Database(":memory:");
+    let box = noticeOutbox(db);
+    const { records, now, source } = privateHistory();
+    source.requestId = () => crypto.randomUUID();
+    const { deps, requests } = channel(delivered);
+    records.length = 0;
+    const tick = createNoticesTick(
+      () => exiting(0),
+      () => sendNotices(box, deps, now, source)
+    );
+    for (let i = 0; i < 33; i++) {
+      records.push(replacement(i));
+      if (i === 0 || i === 32 || mode !== "late") await tick();
+      if (mode === "restart" && i === 10) box = noticeOutbox(db);
+      if (i < 22) expect(box.codex.since(0)).toEqual([]);
+    }
+    const saved = box.codex.since(0);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({
+      change: {
+        planChanged: false,
+        resetCountChanged: false,
+        periods: [
+          {
+            durationMinutes: WEEK_MINUTES,
+            previousResetAt: oldEnd,
+            resetAt: settledEnd,
+            timing: "before-end",
+          },
+        ],
+      },
+      personal: "sent",
+      lookupOnly: false,
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.text).not.toMatch(/refill|restart|resume|credits/i);
+    await tick();
+    expect(box.codex.since(0)).toEqual(saved);
+  }
+);
+
+test("a private record cannot use a missing or expired personal grant or delay Claude", async () => {
+  using db = new Database(":memory:");
+  const box = noticeOutbox(db);
+  const { source, records, now } = privateHistory();
+  const { deps, requests } = channel(delivered);
+  const held = { ...source, allowsPersonal: undefined };
+  await sendNotices(box, deps, now, held);
+  records.push(sample(NOW + MINUTE, 1));
+  box.record({ notices: [], judged: ["renewed"], incomplete: false }, NOW);
+  box.record({ notices: [notice("claude", false)], judged: ["renewed"], incomplete: false }, now());
+  await sendNotices(box, deps, now, held);
+  await sendNotices(box, deps, now, { ...source, allowsPersonal: (_who, at) => at < NOW + MINUTE });
+  expect(requests.map((r) => r.text)).toEqual(["text of claude"]);
+  expect(box.codex.since(0)).toMatchObject([{ requestId, personal: null, lookupOnly: false }]);
+  await sendNotices(box, deps, now, source);
+  expect(box.codex.since(0)).toMatchObject([{ requestId, personal: "sent", lookupOnly: false }]);
+  expect(requests).toHaveLength(2);
+});
+
+test("the enrolled loop retains a failed check, sends nothing and resumes just the pending channel", async () => {
+  using db = new Database(":memory:");
+  const { records, source, now } = privateHistory();
+  const { requests, deps } = channel(delivered);
+  let code = 0;
+  let opens = 0;
+  let closes = 0;
+  const sender = createNoticeSender({
+    now,
+    source,
+    open: async () => {
+      opens++;
+      return {
+        ...noticeOutbox(db),
+        close: () => {
+          closes++;
+        },
+      };
+    },
+    channel: () => deps,
+  });
+  const jobs = conductorLoops(
+    { port: OPS_LOCAL_DAEMON_PORT, statePath: null },
+    () => JSON.stringify({ enabled: true, disabled: "client-missing" }),
+    () => false,
+    () => ({}),
+    () => exiting(code),
+    now,
+    sender
+  );
+  const job = jobs.find((j) => j.name === "capacity-notices");
+  if (!job) throw new Error("Missing notice job");
+  const tick = () => job.tick({} as AppContainerInterface);
+  await tick();
+  records.push(sample(NOW + MINUTE, 1));
+  code = 1;
+  await expect(tick()).rejects.toThrow(/^Conductor child failed$/);
+  const evidence = () => noticeOutbox(db).codex.since(0);
+  expect(evidence()).toMatchObject([{ requestId, personal: null, lookupOnly: false }]);
+  expect(requests).toHaveLength(0);
+  code = NOTICES_INCOMPLETE_EXIT;
+  await expect(tick()).rejects.toThrow(/^Conductor child failed$/);
+  expect(evidence()).toMatchObject([{ requestId, personal: "sent", lookupOnly: false }]);
+  code = 0;
+  await tick();
+  expect(requests).toHaveLength(1);
+  expect([opens, closes]).toEqual([4, 4]);
+});
+
+test("unreadable Codex history reports a bounded failure after ordinary Claude delivery", async () => {
+  const { outbox, states } = waiting(notice("claude", false));
+  const { deps, requests } = channel(delivered);
+  const { source, now } = privateHistory();
+  const broken = {
+    ...source,
+    read: async () => {
+      throw new Error("private sample details");
+    },
+  };
+  await expect(sendNotices(outbox, deps, now, broken)).rejects.toThrow(
+    /^Conductor Codex notice unavailable: unreadable$/
+  );
+  expect(states()).toEqual(["sent"]);
+  expect(requests.map((r) => r.text)).toEqual(["text of claude"]);
+  expect(outbox.codex.since(0)).toEqual([]);
+  outbox.close();
+});
+
+test.each(["different owner", "lost owner", "stale evidence"] as const)(
+  "a Claude send cannot carry Codex verification across %s",
+  async (risk) => {
+    const { outbox } = waiting(notice("claude", true));
+    const { records, source, now } = privateHistory();
+    let current: string | null = owner;
+    let delay = 0;
+    source.owner = async () => current;
+    const { deps, requests } = channel(() => {
+      if (risk === "stale evidence") delay = 10 * MINUTE;
+      else current = risk === "lost owner" ? null : "d".repeat(64);
+      return delivered();
+    });
+    const record = () => outbox.codex.record({ ...source, now, maxPages: 1, scheduled: {} });
+    expect(await record()).toMatchObject({ state: "baseline" });
+    records.push(sample(NOW + MINUTE, 1));
+    const tick = sendNotices(outbox, deps, () => now() + delay, source);
+    if (risk === "different owner") await expect(tick).rejects.toThrow(/unavailable: changed$/);
+    else await tick;
+    expect(requests.map((r) => r.text)).toEqual(["text of claude"]);
+    expect(outbox.codex.since(0)).toMatchObject([{ requestId, personal: null, lookupOnly: false }]);
+    expect(outbox.codex.reserve(requestId, now() + delay, now() + delay + MINUTE)).toEqual({
+      action: "waiting",
+    });
+    outbox.close();
+  }
+);

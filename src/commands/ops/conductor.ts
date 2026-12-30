@@ -19,7 +19,7 @@ import {
   compareCoordination,
   type CoordinationInput,
 } from "../../../packages/domain/src/capacity/coordination-cycle";
-import { sendWaitingNotices } from "./conductor-notices";
+import { localNoticeSender } from "./conductor-notices";
 import { OPS_LOCAL_DAEMON_PORT, type OpsDaemonSettings } from "./local-daemon";
 import type { HostedLoopDefinition, LoopTickContext } from "./loop-host";
 
@@ -141,7 +141,8 @@ const NOTICE_CHILD_MS = 30_000;
 export function createNoticesTick(
   spawn: () => Child,
   deliver: () => Promise<void>,
-  compare?: () => Promise<void>
+  compare?: () => Promise<void>,
+  recordOnly?: () => Promise<void>
 ) {
   let exitCode: number | undefined;
   const decide = createConductorTick(() => {
@@ -158,7 +159,12 @@ export function createNoticesTick(
     try {
       await decide();
     } catch (error) {
-      if (exitCode !== NOTICES_INCOMPLETE_EXIT) throw error;
+      if (exitCode !== NOTICES_INCOMPLETE_EXIT) {
+        // The verified Codex history is local. A failed child must not release
+        // any send, nor prevent the next successful tick finding that change.
+        await recordOnly?.();
+        throw error;
+      }
       incomplete = error;
     }
     await deliver();
@@ -210,8 +216,8 @@ export function conductorLoops(
   now: () => number = Date.now,
   // Real messages only beside the real enrollment. A caller that injects its own marker, as every
   // test does, must inject the sending too.
-  deliver: () => Promise<void> = read === readMarker
-    ? sendWaitingNotices
+  deliver: (() => Promise<void>) | ReturnType<typeof localNoticeSender> = read === readMarker
+    ? localNoticeSender()
     : () => Promise.reject(new Error("no notice delivery injected")),
   release: string | null = macServiceCommit,
   // Only the isolated host supplies this comparison. Enrollment never opts a caller in.
@@ -302,8 +308,9 @@ export function conductorLoops(
             env: capacityEnvironment(),
             ipc: () => {},
           }),
-        deliver,
-        comparisonTick(compare)
+        typeof deliver === "function" ? deliver : deliver.deliver,
+        comparisonTick(compare),
+        typeof deliver === "function" ? undefined : deliver.recordOnly
       ),
     },
     {

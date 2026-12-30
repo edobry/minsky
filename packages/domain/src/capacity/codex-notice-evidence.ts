@@ -7,7 +7,8 @@ import {
   type CodexObservations,
   type CodexPage,
 } from "./codex-observation";
-import { SAME_RENEWAL_MS } from "./reset-use";
+import { CODEX_FRESH_MS } from "./reset-meters";
+import { SAME_RENEWAL_MS, WEEK_MINUTES } from "./reset-use";
 
 /** Stored privately alongside the account binding. The offset counts consumed records. */
 export interface CodexNoticePosition {
@@ -22,6 +23,8 @@ interface Inputs {
   now(): number;
   after: CodexNoticePosition | null;
   maxPages: number;
+  /** Omitted for the raw evidence reader, null when no previous week is held. */
+  weeklyAfter?: CodexNoticePosition | null;
 }
 
 type Timing = "before-end" | "at-or-after-end" | "correction";
@@ -66,6 +69,9 @@ type Evidence =
   | {
       state: "baseline" | "current";
       position: CodexNoticePosition;
+      /** Earliest exclusive limit on this scan, including every observed window. */
+      validUntil: number;
+      weeklyAfter?: CodexNoticePosition;
       changes: NonNullable<ReturnType<typeof event>>[];
     };
 
@@ -95,19 +101,102 @@ async function range(input: Inputs, head: CodexPage, after: CodexNoticePosition)
     after.offset < 1
   )
     return "gap";
-  if (head.index - after.page >= input.maxPages) return "budget";
+  const start = input.weeklyAfter ?? after;
+  if (start.page > after.page || start.observedAt > after.observedAt) return "gap";
+  if (head.index - start.page >= input.maxPages) return "budget";
   const pages = [head];
   let next = head;
-  for (let i = head.index - 1; i >= after.page; i--) {
+  for (let i = head.index - 1; i >= start.page; i--) {
     const page = await readPage(input.read, i);
     if (!page || page.index !== i || !continuesCodexPage(page, next)) return "gap";
     pages.push(page);
     next = page;
   }
-  const anchor = next.records[after.offset - 1];
-  if (anchor?.kind !== "observed" || anchor.observedAt !== after.observedAt) return "gap";
+  for (const point of [start, after]) {
+    const anchor = pages.find((p) => p.index === point.page)?.records[point.offset - 1];
+    if (anchor?.kind !== "observed" || anchor.observedAt !== point.observedAt) return "gap";
+  }
   // Reconstruct one verified range. This keeps sparse fields whose last value preceded the cursor.
-  return parseCodexPage({ ...next, records: pages.reverse().flatMap((p) => p.records) });
+  pages.reverse();
+  return { history: parseCodexPage({ ...next, records: pages.flatMap((p) => p.records) }), pages };
+}
+
+type Observed = Extract<CodexObservation, { kind: "observed" }>;
+type WeeklyPoint = { position: CodexNoticePosition; end: number };
+
+function weeklyPoint(row: Observed, page: number, offset: number): WeeklyPoint | null {
+  const week = row.windows.find((w) => w.durationMinutes === WEEK_MINUTES);
+  return week
+    ? { position: { page, offset, observedAt: row.observedAt }, end: week.resetAt }
+    : null;
+}
+
+/**
+ * The displayed end can move with every reading while the service is depleted.
+ * Keep the previous settled sample until two distinct consecutive fresh readings
+ * agree on the exact new end. This is evidence of a date, never of a refill.
+ * The separate anchor lets other changes progress in the meantime.
+ */
+function scheduledChanges(
+  pages: CodexPage[],
+  start: CodexNoticePosition,
+  after: CodexNoticePosition,
+  changes: CodexChange[]
+) {
+  const independent = changes.map((c) => ({
+    ...c,
+    periods: c.periods.filter((p) => p.durationMinutes !== WEEK_MINUTES),
+  }));
+  let basis: WeeklyPoint | null = null;
+  let candidate: WeeklyPoint | null = null;
+  for (const page of pages) {
+    for (const [i, row] of page.records.entries()) {
+      if (page.index === start.page && i + 1 < start.offset) continue;
+      const point = row.kind === "observed" ? weeklyPoint(row, page.index, i + 1) : null;
+      if (!point) {
+        candidate = null;
+        continue;
+      }
+      if (!basis || Math.abs(basis.end - point.end) <= SAME_RENEWAL_MS) {
+        basis = point;
+        candidate = null;
+        continue;
+      }
+      const to = point.position.observedAt;
+      if (
+        !candidate ||
+        candidate.end !== point.end ||
+        to - candidate.position.observedAt >= CODEX_FRESH_MS
+      ) {
+        candidate = point;
+        continue;
+      }
+      const from = basis.position.observedAt;
+      if (to > after.observedAt) {
+        const period = {
+          durationMinutes: WEEK_MINUTES,
+          previousResetAt: basis.end,
+          resetAt: point.end,
+        };
+        const same = independent.find((c) => c.from === from && c.to === to);
+        if (same) same.periods.push(period);
+        else
+          independent.push({
+            from,
+            to,
+            planChanged: false,
+            resetCountChanged: false,
+            periods: [period],
+          });
+      }
+      basis = point;
+      candidate = null;
+    }
+  }
+  return {
+    basis: basis?.position,
+    changes: independent.sort((a, b) => a.to - b.to || a.from - b.from),
+  };
 }
 
 /** Only the active account can resume. A missing position establishes a quiet baseline.
@@ -120,8 +209,9 @@ export async function readCodexNoticeEvidence(input: Inputs): Promise<Evidence> 
     if (!owner) return unavailable("account");
     const head = await readPage(input.read);
     if (!head) return unavailable("missing");
-    const history = after ? await range(input, head, after) : head;
-    if (typeof history === "string") return unavailable(history);
+    const scan = after ? await range(input, head, after) : { history: head, pages: [head] };
+    if (typeof scan === "string") return unavailable(scan);
+    const { history, pages } = scan;
     if (history.index === 0 && history.prior !== null) return unavailable("gap");
     if ((await input.owner()) !== owner) return unavailable("changed");
     const last = head.records.at(-1);
@@ -131,7 +221,7 @@ export async function readCodexNoticeEvidence(input: Inputs): Promise<Evidence> 
     const now = input.now();
     if (!Number.isSafeInteger(now) || now < last.checkedAt) return unavailable("clock");
     if (after) {
-      for (const row of history.records.slice(after.offset - 1)) {
+      for (const row of history.records.slice((input.weeklyAfter ?? after).offset - 1)) {
         const issue = observationIssue(row, owner);
         if (issue && issue !== "client") return unavailable(issue);
       }
@@ -143,12 +233,25 @@ export async function readCodexNoticeEvidence(input: Inputs): Promise<Evidence> 
       offset: head.records.length,
       observedAt: view.current.observedAt,
     };
-    if (!after) return { state: "baseline", position, changes: [] };
-    const changes = view.changes
-      .filter((change) => change.to > after.observedAt)
-      .map(event)
-      .filter((change) => change !== null);
-    return { state: "current", position, changes };
+    const validUntil = Math.min(
+      position.observedAt + CODEX_FRESH_MS,
+      ...view.current.windows.map((w) => w.resetAt)
+    );
+    if (!after) return { state: "baseline", position, validUntil, changes: [] };
+    const recent = view.changes.filter((change) => change.to > after.observedAt);
+    const scheduled =
+      input.weeklyAfter === undefined
+        ? undefined
+        : scheduledChanges(pages, input.weeklyAfter ?? after, after, recent);
+    const changes = (scheduled?.changes ?? recent).map(event).filter((change) => change !== null);
+    const basis = scheduled?.basis;
+    return {
+      state: "current",
+      position,
+      validUntil,
+      changes,
+      ...(basis && basis.observedAt < position.observedAt ? { weeklyAfter: basis } : {}),
+    };
   } catch {
     // intentional-swallow: a reader or validation error can contain private account details.
     return unavailable("unreadable");

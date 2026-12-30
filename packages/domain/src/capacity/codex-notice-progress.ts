@@ -3,10 +3,10 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { readCodexNoticeEvidence, type CodexNoticePosition } from "./codex-notice-evidence";
 import type { NoticeOutcome } from "./notice-outbox";
-import { CODEX_FRESH_MS } from "./reset-meters";
 import { WEEK_MINUTES } from "./reset-use";
 
 const POSITION = "codex-position";
+const WEEKLY_POSITION = "codex-weekly-position";
 const REVOCATION = "codex-revocation";
 const revision = z.int().nonnegative();
 const stamp = z.int().positive().max(8.64e15);
@@ -39,7 +39,11 @@ const facts = z
   );
 type Change = z.infer<typeof facts>;
 type Reader = Parameters<typeof readCodexNoticeEvidence>[0];
-type Inputs = Omit<Reader, "after"> & { requestId(): string };
+type PersonalGrant = (owner: string, now: number) => boolean;
+type Inputs = Omit<Reader, "after" | "weeklyAfter"> & {
+  scheduled?: { allowsPersonal?: PersonalGrant };
+  requestId(): string;
+};
 type Scan = Awaited<ReturnType<typeof readCodexNoticeEvidence>>;
 type Result =
   | { state: "baseline" | "current"; recorded: number }
@@ -56,11 +60,19 @@ type Reservation =
 // Pair a position with its own observation source. A replacement history can have the very
 // same times. Neither the account nor a reusable account identifier belongs in the outbox.
 const checkpoint = z.strictObject({ position, seal: z.string().regex(/^[0-9a-f]{64}$/) });
-type Checkpoint = z.infer<typeof checkpoint> & { revision: number };
+type Checkpoint = z.infer<typeof checkpoint> & {
+  revision: number;
+  weeklyAfter: CodexNoticePosition | null;
+};
 
-function seal(owner: string, { page, offset, observedAt }: CodexNoticePosition) {
+function seal(
+  owner: string,
+  { page, offset, observedAt }: CodexNoticePosition,
+  held: CodexNoticePosition | null
+) {
+  const extra = held ? `:${held.page}:${held.offset}:${held.observedAt}` : "";
   return createHash("sha256")
-    .update(`notice:${page}:${offset}:${observedAt}:${owner}`)
+    .update(`notice:${page}:${offset}:${observedAt}:${owner}${extra}`)
     .digest("hex");
 }
 
@@ -69,13 +81,17 @@ function cursor(db: Database): Checkpoint | null {
   // moving the position or consuming an outstanding reference.
   const row = db
     .query<
-      { value: string; revoked: string | null },
-      [string, string]
-    >("SELECT value, (SELECT value FROM kept WHERE name = ?2) AS revoked FROM kept WHERE name = ?1")
-    .get(POSITION, REVOCATION);
+      { value: string; revoked: string | null; held: string | null },
+      [string, string, string]
+    >(
+      `SELECT value, (SELECT value FROM kept WHERE name = ?2) AS revoked,
+      (SELECT value FROM kept WHERE name = ?3) AS held FROM kept WHERE name = ?1`
+    )
+    .get(POSITION, REVOCATION, WEEKLY_POSITION);
   if (row)
     return {
       ...checkpoint.parse(JSON.parse(row.value)),
+      weeklyAfter: row.held === null ? null : position.parse(JSON.parse(row.held)),
       revision: row.revoked === null ? 0 : revision.parse(JSON.parse(row.revoked)),
     };
   // The table and initial checkpoint are committed together. Finding only one is corruption.
@@ -182,19 +198,26 @@ function immediate<T>(db: Database, work: () => T): T {
 /** Only a successful read on this connection can release new work. A restart or failure
  * requires a fresh same-owner scan. A previously reserved ID is safe for passive status. */
 export function codexProgress(db: Database, readOutcome: ReadOutcome) {
-  let verified: { checkpoint: Checkpoint; checkedAt: number } | null = null;
+  let verified: {
+    checkpoint: Checkpoint;
+    checkedAt: number;
+    validUntil: number;
+    personal: (now: number) => boolean;
+  } | null = null;
   let generation = 0;
 
-  function current(now: number) {
+  function current(now: number, forPersonal = true) {
     if (
       !verified ||
       !Number.isSafeInteger(now) ||
       now < verified.checkedAt ||
-      now - verified.checkpoint.position.observedAt >= CODEX_FRESH_MS
+      now >= verified.validUntil
     )
       return false;
     try {
-      return Bun.deepEquals(verified.checkpoint, cursor(db));
+      return (
+        (!forPersonal || verified.personal(now)) && Bun.deepEquals(verified.checkpoint, cursor(db))
+      );
     } catch {
       // intentional-swallow: damaged private progress must not interrupt Claude notices.
       verified = null;
@@ -214,12 +237,15 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
       let readAt = 0;
       const evidence = await readCodexNoticeEvidence({
         after,
+        ...(input.scheduled || saved?.weeklyAfter
+          ? { weeklyAfter: saved?.weeklyAfter ?? null }
+          : {}),
         read: input.read,
         maxPages: input.maxPages,
         now: () => (readAt = input.now()),
         async owner() {
           const owner = await input.owner();
-          if (owner && saved && seal(owner, saved.position) !== saved.seal) {
+          if (owner && saved && seal(owner, saved.position, saved.weeklyAfter) !== saved.seal) {
             mismatch = true;
             return null;
           }
@@ -235,20 +261,35 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
         const { position: next, changes } = evidence;
         const now = input.now();
         if (!Number.isSafeInteger(now) || now < readAt) return invalidate(db, saved, "clock");
-        if (now - next.observedAt >= CODEX_FRESH_MS) return invalidate(db, saved, "stale");
-        const progress = { position: next, seal: seal(binding, next) };
+        if (now >= evidence.validUntil) return invalidate(db, saved, "stale");
+        const weeklyAfter = evidence.weeklyAfter ?? null;
+        const progress = { position: next, seal: seal(binding, next, weeklyAfter) };
         if (!after) initialize(db);
         if (changes.length) file(db, changes, input, now);
-        if (!Bun.deepEquals(after, next)) {
+        const moved = !Bun.deepEquals(saved?.weeklyAfter ?? null, weeklyAfter);
+        if (moved) {
+          if (weeklyAfter)
+            db.run(
+              "INSERT INTO kept (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+              [WEEKLY_POSITION, JSON.stringify(weeklyAfter)]
+            );
+          else db.run("DELETE FROM kept WHERE name = ?", [WEEKLY_POSITION]);
+        }
+        if (moved || !Bun.deepEquals(after, next)) {
           db.run(
             `INSERT INTO kept (name, value) VALUES (?, ?)
              ON CONFLICT(name) DO UPDATE SET value = excluded.value`,
             [POSITION, JSON.stringify(progress)]
           );
         }
+        // Enrollment to record evidence grants neither personal delivery nor
+        // coordinator dispatch. Check the channel's independent grant at claim.
+        const scheduled = input.scheduled;
         verified = {
-          checkpoint: { ...progress, revision: saved?.revision ?? 0 },
+          personal: (at) => !scheduled || scheduled.allowsPersonal?.(binding, at) === true,
+          checkpoint: { ...progress, weeklyAfter, revision: saved?.revision ?? 0 },
           checkedAt: now,
+          validUntil: evidence.validUntil,
         };
         return { state: evidence.state, recorded: changes.length };
       });
@@ -296,7 +337,7 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
         if (!row) return { action: "unavailable" };
         const { lookupOnly, change } = parseReference(row, readOutcome);
         if (lookupOnly) return { action: "status", requestId };
-        if (!current(now) || !stamp.safeParse(expiresAtMs).success || expiresAtMs <= now)
+        if (!current(now, false) || !stamp.safeParse(expiresAtMs).success || expiresAtMs <= now)
           return { action: "waiting" };
         db.run("UPDATE codex_reference SET lookup_only = 1 WHERE request_id = ?", [requestId]);
         return { action: "submit", requestId, change, expiresAtMs };

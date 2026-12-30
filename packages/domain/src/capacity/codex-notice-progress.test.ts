@@ -517,6 +517,166 @@ describe("private Codex notice progress", () => {
     }
   });
 
+  test("an unresolved week survives disk restart, page rotation and interrupted storage beside a credit change", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-pending-"));
+    const h = history();
+    const source = { ...h.source, scheduled: {} };
+    const once = async (requestId = source.requestId) => {
+      const box = await openNoticeOutbox(dir);
+      try {
+        const result = await box.codex.record({ ...source, requestId });
+        return { result, records: box.codex.since(0) };
+      } finally {
+        box.close();
+      }
+    };
+    try {
+      await h.sample(start);
+      expect((await once()).result).toMatchObject({ state: "baseline" });
+      await h.seal();
+      await h.sample(at, replacement, { availableResetCredits: 15 });
+      const first = await once();
+      expect(first.records).toMatchObject([
+        {
+          requestId: id(1),
+          personal: null,
+          lookupOnly: false,
+          change: { resetCountChanged: true, periods: [] },
+        },
+      ]);
+      await h.seal();
+      await h.sample(later, replacement, { availableResetCredits: 15 });
+      const collision = await once(() => id(1));
+      expect(collision.result).toEqual({ state: "unavailable", reason: "storage" });
+      expect(collision.records).toEqual(first.records);
+      const next = await once();
+      expect(next.result).toEqual({ state: "current", recorded: 1 });
+      expect(next.records).toMatchObject([
+        first.records[0],
+        {
+          requestId: id(2),
+          personal: null,
+          lookupOnly: false,
+          change: {
+            from: start,
+            to: later,
+            resetCountChanged: false,
+            periods: [
+              {
+                durationMinutes: WEEK_MINUTES,
+                previousResetAt: week,
+                resetAt: replacement,
+              },
+            ],
+          },
+        },
+      ]);
+      expect((await once()).records).toEqual(next.records);
+      expect(readNoticesForWait(dir)?.notices).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each(["record", "claim"] as const)(
+    "a shorter window expiring at %s stops both recipients",
+    async (where) => {
+      using db = new Database(":memory:");
+      const box = noticeOutbox(db);
+      const h = history();
+      const scheduled = { allowsPersonal: () => true };
+      await h.sample(start);
+      expect(await box.codex.record({ ...h.source, scheduled })).toMatchObject({
+        state: "baseline",
+      });
+      const cutoff = at + 1000;
+      await h.sample(at, week, {
+        availableResetCredits: 12,
+        windows: [
+          { durationMinutes: WEEK_MINUTES, usedPercent: 65, resetAt: week },
+          { durationMinutes: 300, usedPercent: 4, resetAt: cutoff },
+        ],
+      });
+      let reads = 0;
+      const now = () => (where === "record" && reads++ > 0 ? cutoff : cutoff - 1);
+      const result = await box.codex.record({ ...h.source, now, scheduled });
+      if (where === "record") {
+        expect(result).toEqual({ state: "unavailable", reason: "stale" });
+        expect(box.codex.since(0)).toEqual([]);
+        return;
+      }
+      expect(result).toEqual({ state: "current", recorded: 1 });
+      expect(box.codex.reserve(id(1), cutoff, expires)).toEqual({ action: "waiting" });
+      expect(box.claim(cutoff)).toBeNull();
+      expect(box.codex.since(0)).toMatchObject([
+        { requestId: id(1), lookupOnly: false, personal: null },
+      ]);
+    }
+  );
+
+  test("the weekly confirmation clock cannot delay or repeat plan and short-window changes", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    const source = { ...h.source, scheduled: {} };
+    const periods = (resetAt: number, short: number) => [
+      { durationMinutes: WEEK_MINUTES, usedPercent: 91, resetAt },
+      { durationMinutes: 300, usedPercent: 7, resetAt: short },
+    ];
+    const first = start + 60 * minute;
+    const second = first + 30 * minute;
+    await h.sample(start, week, { windows: periods(week, first) });
+    await box.codex.record(source);
+    await h.sample(at, replacement, { plan: "pro", windows: periods(replacement, second) });
+    expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 1 });
+    const initial = box.codex.since(0);
+    expect(initial).toMatchObject([
+      {
+        change: {
+          from: start,
+          to: at,
+          planChanged: true,
+          periods: [
+            {
+              durationMinutes: 300,
+              previousResetAt: first,
+              resetAt: second,
+            },
+          ],
+        },
+      },
+    ]);
+    // At the exact freshness boundary the earlier reading is too old to corroborate.
+    await h.sample(at + 2 * minute, replacement, {
+      plan: "pro",
+      windows: periods(replacement, second),
+    });
+    expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+    await h.sample(at + 3 * minute, replacement, {
+      plan: "pro",
+      windows: periods(replacement, second),
+    });
+    expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 1 });
+    expect(box.codex.since(0)).toMatchObject([
+      initial[0],
+      {
+        change: {
+          from: start,
+          to: at + 3 * minute,
+          planChanged: false,
+          periods: [
+            {
+              durationMinutes: WEEK_MINUTES,
+              previousResetAt: week,
+              resetAt: replacement,
+            },
+          ],
+        },
+      },
+    ]);
+    expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+  });
+
   test("one new change costs the same writes and statements after a long history", async () => {
     async function run(prior: number) {
       using db = new Database(":memory:");
