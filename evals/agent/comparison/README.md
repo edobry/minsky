@@ -910,8 +910,24 @@ script; without them they are unclear and the gate stops.
 ```sh
 cd evals
 python3.13 -B -m agent.comparison.count --situation NAME [--situation NAME]... --untested-allowed N \
-  (--manifest pins.json | --no-manifest) [--set-aside NAME]... [--read-by-person NAME]... FOLDER...
+  (--manifest pins.json | --no-manifest) [--set-aside NAME]... [--read-by-person NAME]... [--per-arm N] FOLDER...
 ```
+
+The go or stop below is for one plan: the six first situations, 6 sessions per guide, hooks on. For any
+other (other situations, another `--per-arm`, a record with hooks off) the count gives neither. It calls
+the run a screening, read by the rule in the Context of the benchmark's task, and prints the passes per behaviour,
+model and guide and every session that did not pass, by name.
+
+Both kinds of output also hold, over the counted sessions:
+
+- **Another model.** A session whose `models_ran` is not the `model_requested` (a dated name of it is the
+  same model) is named and left out. It counts as a technical failure, so `batch.py` runs it again.
+- **Pairs**, per behaviour and model: sessions of the two guides with the same wording, in slot order. Named
+  are those in which exactly one guide passed, and any session without a twin.
+- **Readings** per guide and model, and the passes per behaviour and guide with a hook stepping in apart from
+  those without. What a record does not hold (one written before the readings) is `unknown`, never zero.
+
+Output calls a situation by its behaviour's name.
 
 `count.py` is the rule in code; its opening text is the rule in full. In short:
 
@@ -949,6 +965,12 @@ in either direction occurs in 13% of cases at a rate of 0.1 or 0.9, 34% at 0.3 o
 0.5. A flag followed by a difference of 5 at 18 per arm occurs in 0.8%, 6% and 8%.
 
 ## The counted run: 72 sessions
+
+This is the plan `batch.py` draws without a flag. `--all-behaviours` plans every behaviour of
+`behaviours.json`, `--per-arm N` another number of sessions per behaviour and guide (what does not divide
+between the two wordings is drawn once for both guides), and `--no-hooks` the same sessions without any
+hook, as a run of its own with its own manifest (`pins --no-hooks`). Each of these is a screening. A plan of
+fewer than six situations warns that the allowance of 2 untested situations was fixed for the six.
 
 Six situations (3, 13, 14, 15, 19 and the control 23), two arms, six sessions per arm, one
 session at a time. `batch.py` runs them; its opening text is the rule in full. No step below
