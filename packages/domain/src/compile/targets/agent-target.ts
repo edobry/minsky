@@ -20,7 +20,7 @@
  * @see mt#2280 / ADR-016 — compile pipeline convergence
  */
 
-import { join } from "path";
+import { basename, join } from "path";
 import realFs from "fs/promises";
 import { agentDefinitionSchema } from "../../definitions/schemas";
 import type { AgentDefinition } from "../../definitions/types";
@@ -140,6 +140,50 @@ export interface AgentTargetConfig {
    * agent's leftover file; without it, nothing is ever deleted.
    */
   isOwnOutput?(content: string, agent: AgentDefinition): boolean;
+  /**
+   * True when `content` carries this target's generation banner, independent
+   * of any surviving agent definition. Consulted to report obsolete generated
+   * profiles via `listLeftoverFiles` and unlink them on a clean compile
+   * (mt#7032). Without it, obsolete-profile cleanup does not run.
+   */
+  isOwnBannerOutput?(content: string): boolean;
+}
+
+/**
+ * Find generated profiles in `dir` whose source is no longer in `expected`.
+ * Only files ending in `extension` and matching `isOwnBannerOutput` qualify;
+ * hand-authored files without the banner are never reported or removed.
+ */
+async function listObsoleteBannerOutputs(
+  expected: readonly string[],
+  dir: string,
+  extension: string,
+  fs: MinskyCompileFsDeps,
+  isOwnBannerOutput: (content: string) => boolean
+): Promise<string[]> {
+  let entries: string[];
+  try {
+    entries = await fs.readdir(dir);
+  } catch {
+    // intentional-swallow: absent or unreadable output dir has no scanable leftovers;
+    // expected-file reads report directory errors directly.
+    return [];
+  }
+  const expectedBasenames = new Set(expected.map((p) => basename(p)));
+  const leftovers: string[] = [];
+  for (const entry of entries) {
+    if (!entry.endsWith(extension) || expectedBasenames.has(entry)) continue;
+    const entryPath = join(dir, entry);
+    let existing: string;
+    try {
+      existing = String(await fs.readFile(entryPath, "utf-8"));
+    } catch {
+      // intentional-swallow: skip unreadable entries (e.g. subdirectories) rather than acting blind.
+      continue;
+    }
+    if (isOwnBannerOutput(existing)) leftovers.push(entryPath);
+  }
+  return leftovers.sort();
 }
 
 /**
@@ -237,6 +281,27 @@ export function makeAgentTarget(
       return expected;
     },
 
+    ...(config.isOwnBannerOutput
+      ? {
+          async listLeftoverFiles(
+            expected: readonly string[],
+            _options: MinskyTargetOptions,
+            workspacePath: string,
+            fsDeps: MinskyCompileFsDeps
+          ): Promise<string[]> {
+            const isOwnBanner = config.isOwnBannerOutput;
+            if (!isOwnBanner) return [];
+            return listObsoleteBannerOutputs(
+              expected,
+              outputDir(workspacePath),
+              config.outputExtension,
+              fsDeps,
+              isOwnBanner
+            );
+          },
+        }
+      : {}),
+
     async compile(
       options: MinskyTargetOptions,
       workspacePath: string,
@@ -324,6 +389,19 @@ export function makeAgentTarget(
 
         filesWritten.push(target);
         definitionsIncluded.push(agent.name);
+      }
+
+      if (!options.dryRun && config.isOwnBannerOutput && definitionsSkipped.length === 0) {
+        const leftovers = await listObsoleteBannerOutputs(
+          filesWritten,
+          outputDir(workspacePath),
+          config.outputExtension,
+          fs,
+          config.isOwnBannerOutput
+        );
+        for (const leftoverPath of leftovers) {
+          await fs.unlink?.(leftoverPath);
+        }
       }
 
       return {

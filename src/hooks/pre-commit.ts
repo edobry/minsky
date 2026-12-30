@@ -105,8 +105,10 @@ import { runTypecheckTargets, selectTypecheckTargets } from "./pre-commit-typech
 import { machineTypecheckPlaces, type MachinePlaces } from "../utils/machine-slots";
 import {
   allTargetsUpToDate,
+  assertStagedCompileInputsMatchWorktree,
   commitCanChangeOutputs,
   commitCompileTargets,
+  partitionIgnoredUntrackedTargets,
 } from "./compile-check-scope";
 
 /**
@@ -547,16 +549,6 @@ export class PreCommitHook {
       );
       if (!migrationGuardResult.success) return migrationGuardResult;
 
-      // Step 3g (mt#3299): duplicate-generated-content — a repeated
-      // top-level block in staged AGENTS.md/CLAUDE.md/compiled
-      // skills/completion-manifest.json.
-      const dupContentResult = await this.instrumented(
-        "duplicate-generated-content-check",
-        () => runDuplicateGeneratedContentCheckImpl(this.projectRoot),
-        DUPLICATE_GENERATED_CONTENT_CHECK_OVERRIDE_ENV
-      );
-      if (!dupContentResult.success) return dupContentResult;
-
       // Step 3h (mt#3613): ADR-numbering-collision — a new/renamed
       // `docs/architecture/adr-NNN-*.md` file reusing a number an existing
       // ADR already holds. Nothing in pre-commit inspected `docs/architecture/`
@@ -691,6 +683,17 @@ export class PreCommitHook {
       if (!compileCheckResult.success) {
         return compileCheckResult;
       }
+
+      // Step 9b (moved after compile-check in mt#7032): duplicate-generated-content —
+      // runs AFTER runCompileCheck so freshly regenerated on-disk (gitignored)
+      // CLAUDE.md and AGENTS.md are scanned in the same commit run alongside
+      // staged compiled skills and completion-manifest.json.
+      const dupContentResult = await this.instrumented(
+        "duplicate-generated-content-check",
+        () => runDuplicateGeneratedContentCheckImpl(this.projectRoot),
+        DUPLICATE_GENERATED_CONTENT_CHECK_OVERRIDE_ENV
+      );
+      if (!dupContentResult.success) return dupContentResult;
 
       log.cli("✅ All checks passed! Commit proceeding...");
       return {
@@ -2289,13 +2292,12 @@ export class PreCommitHook {
 
     let selection: Awaited<ReturnType<typeof selectTargets>>;
     let targetsToCheck: string[];
+    const inspectPath = (path: string) => fsp.lstat(`${this.projectRoot}/${path}`);
+    const runGit = (args: string[]) => this.runGitArgv(args);
     try {
+      await assertStagedCompileInputsMatchWorktree(inspectPath, runGit);
       selection = await selectTargets();
-      targetsToCheck = await commitCompileTargets(
-        selection.targets,
-        (path) => fsp.lstat(`${this.projectRoot}/${path}`),
-        (args) => this.runGitArgv(args)
-      );
+      targetsToCheck = await commitCompileTargets(selection.targets, inspectPath, runGit);
     } catch (error) {
       const message = getErrorMessage(error);
       log.cli(`❌ ${message}`);
@@ -2329,8 +2331,9 @@ export class PreCommitHook {
     }
 
     // One process for all targets (mt#5934). Every process loads the whole CLI, which is most
-    // of the cost. A refusal is never decided here: the loop below repeats the check target by
-    // target, so the messages, the per-rule scoping and the override stay as they were.
+    // of the cost. A refusal is never decided here: if anything is stale or over budget,
+    // untracked targets are compiled in place on disk below and the per-target loop checks every
+    // target so error messages, per-rule scoping, and MINSKY_SKIP_SIZE_BUDGET stay unchanged.
     if (
       await allTargetsUpToDate(
         targetsToCheck,
@@ -2341,6 +2344,41 @@ export class PreCommitHook {
     ) {
       log.cli(`✅ All compile outputs are up-to-date (${targetsToCheck.join(", ")}).`);
       return { success: true, message: "Compile check passed", exitCode: 0 };
+    }
+
+    // mt#7032: regenerate untracked, gitignored rules/agent targets on disk without staging them,
+    // then re-check all targets so broken rule sources (mt#6318), size budgets, and still-tracked
+    // targets remain strictly enforced.
+    const { inPlaceTargets } = await partitionIgnoredUntrackedTargets(targetsToCheck, runGit);
+    if (inPlaceTargets.length > 0) {
+      log.cli(
+        `🔄 Regenerating untracked compile outputs on disk (${inPlaceTargets.join(", ")})...`
+      );
+      for (const target of inPlaceTargets) {
+        try {
+          await this.exec(`bun run src/cli.ts compile --target ${target}`, {
+            cwd: this.projectRoot,
+            timeout: COMPILE_CHECK_TIMEOUT_MS,
+          });
+        } catch (error) {
+          const result = classifyCompileCheckError(error, target);
+          for (const line of result.logLines) {
+            log.cli(line);
+          }
+          return { success: false, message: result.message, exitCode: 1 };
+        }
+      }
+      if (
+        await allTargetsUpToDate(
+          targetsToCheck,
+          this.projectRoot,
+          this.exec,
+          COMPILE_CHECK_TIMEOUT_MS
+        )
+      ) {
+        log.cli(`✅ All compile outputs are up-to-date (${targetsToCheck.join(", ")}).`);
+        return { success: true, message: "Compile check passed", exitCode: 0 };
+      }
     }
 
     // mt#3058: the size-budget-bearing targets (claude.md/agents.md) moved onto

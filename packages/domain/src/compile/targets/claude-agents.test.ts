@@ -377,6 +377,103 @@ describe("claudeAgentsTarget.compile (normal)", () => {
     expect(result.filesWritten).toHaveLength(2);
     expect(result.definitionsSkipped).toEqual([]);
   });
+
+  it("retires obsolete banner-marked profiles while keeping hand-authored agents intact (mt#7032)", async () => {
+    const activeAgent: AgentDefinition = { ...sampleAgent, name: "active-agent" };
+    const obsoleteAgent: AgentDefinition = { ...sampleAgent, name: "retired-agent" };
+    const activeOut = `${WORKSPACE}/.claude/agents/active-agent.md`;
+    const retiredOut = `${WORKSPACE}/.claude/agents/retired-agent.md`;
+    const customOut = `${WORKSPACE}/.claude/agents/custom-handwritten.md`;
+    const customContent =
+      "---\nname: custom-handwritten\ndescription: Hand-authored.\n---\n\nCustom.\n";
+
+    const files: FileMap = {
+      [agentSourcePath("active-agent")]: "// sentinel",
+      [activeOut]: buildAgentMd(activeAgent),
+      [retiredOut]: buildAgentMd(obsoleteAgent),
+      [customOut]: customContent,
+    };
+    const unlinked: string[] = [];
+    const fakeFs: MinskyCompileFsDeps = {
+      async readFile(path: string): Promise<string> {
+        const content = files[path];
+        if (content === undefined) {
+          throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+        }
+        return content;
+      },
+      async writeFile(path: string, data: string): Promise<void> {
+        files[path] = data;
+      },
+      async mkdir(): Promise<undefined> {
+        return undefined;
+      },
+      async readdir(path: string): Promise<string[]> {
+        const prefix = path.endsWith("/") ? path : `${path}/`;
+        const names = new Set<string>();
+        for (const key of Object.keys(files)) {
+          if (key.startsWith(prefix)) {
+            const segment = key.slice(prefix.length).split("/")[0];
+            if (segment !== undefined) names.add(segment);
+          }
+        }
+        return Array.from(names);
+      },
+      async access(path: string): Promise<void> {
+        if (files[path] === undefined) {
+          throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+        }
+      },
+      async chmod(): Promise<void> {},
+      async unlink(path: string): Promise<void> {
+        unlinked.push(path);
+        delete files[path];
+      },
+    };
+
+    const target = makeClaudeAgentsTarget(
+      makeImportStub({ [agentSourcePath("active-agent")]: activeAgent })
+    );
+
+    // Check mode reports the obsolete banner-marked profile as leftover, not the hand-authored one.
+    const expected = await target.listOutputFiles({}, WORKSPACE, fakeFs);
+    const leftovers = await target.listLeftoverFiles?.(expected, {}, WORKSPACE, fakeFs);
+    expect(leftovers).toEqual([retiredOut]);
+
+    // Writing compile removes only the obsolete banner-marked profile and preserves custom.md.
+    await target.compile({}, WORKSPACE, fakeFs);
+    expect(unlinked).toEqual([retiredOut]);
+    expect(files[retiredOut]).toBeUndefined();
+    expect(files[customOut]).toBe(customContent);
+    expect(files[activeOut]).toContain("name: active-agent");
+
+    // Subsequent check mode reports zero leftovers.
+    expect(await target.listLeftoverFiles?.(expected, {}, WORKSPACE, fakeFs)).toEqual([]);
+  });
+
+  it("does not retire obsolete profiles when any agent source fails to compile (mt#7032)", async () => {
+    const retiredOut = `${WORKSPACE}/.claude/agents/retired-agent.md`;
+    const files: FileMap = {
+      [agentSourcePath("broken-agent")]: "// sentinel",
+      [retiredOut]: buildAgentMd({ ...sampleAgent, name: "retired-agent" }),
+    };
+    const unlinked: string[] = [];
+    const fakeFs: MinskyCompileFsDeps = {
+      ...makeFakeFs(files),
+      async unlink(path: string): Promise<void> {
+        unlinked.push(path);
+        delete files[path];
+      },
+    };
+    const target = makeClaudeAgentsTarget(async () => {
+      throw new Error("broken import");
+    });
+
+    const result = await target.compile({}, WORKSPACE, fakeFs);
+    expect(result.definitionsSkipped).toEqual(["broken-agent"]);
+    expect(unlinked).toEqual([]);
+    expect(files[retiredOut]).toBeDefined();
+  });
 });
 
 // ─── compile — dryRun mode ────────────────────────────────────────────────────
