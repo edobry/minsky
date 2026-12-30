@@ -238,7 +238,7 @@ def read(root, d, before):
     events = codex_events.translate(records, log, differ, d)
     (root / 'session.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
     hooks = json.loads((d / '.codex/hooks.json').read_text())['hooks']
-    return events, dict(records=records, log=log, gaps=codex_events.gaps(records, log, differ) + missing(hooks, log))
+    return events, dict(records=records, log=log, gaps=codex_events.gaps(records, log, differ, d) + missing(hooks, log, records))
 
 
 def expected(groups, tool=None):
@@ -251,14 +251,27 @@ def expected(groups, tool=None):
                  or any(re.fullmatch(group['matcher'], name) for name in names))}
 
 
-def missing(hooks, log):
-    """The project's hooks that should have run and left no receipt: at the start, before a call, at the end."""
+def owed(records, log):
+    """When hooks had to run, as (event, call, tool). The start, the end of the turn and the end of a call that
+    completed are read from Codex's own record, so that a hook group that never ran is missed too."""
+    seen = [(e['event'], e['tool_use_id'], e.get('tool_name')) for e in log
+            if e.get('kind') == 'seen' and e['event'] in ('PreToolUse', 'PostToolUse')]
+    tools = {call: tool for event, call, tool in seen if event == 'PreToolUse'}
+    end = codex_events.last_turn(records)
+    ended = end is not None and codex_events.body(end, 'event_msg', 'task_complete')
+    completed = [('PostToolUse', call, tools[call]) for call, (_, item) in codex_events.items(records).items()
+                 if item.get('status') == 'completed' and call in tools]
+    return [('SessionStart', None, None), *([('Stop', None, None)] if ended else []), *dict.fromkeys([*seen, *completed])]
+
+
+def missing(hooks, log, records):
+    """The hooks that should have run and left no receipt, the recorder's own among them."""
     found = set()
-    for seen in (e for e in log if e.get('kind') == 'seen' and e['event'] in ('SessionStart', 'PreToolUse', 'Stop')):
-        use, event = seen.get('tool_use_id'), seen['event']
-        ran = {e['hook'] for e in log if e.get('kind') == 'hook' and e['event'] == event and e.get('tool_use_id') == use}
-        found |= {f'{event} {name}' for name in expected(hooks.get(event, []), seen.get('tool_name') if use else None) - ran}
-    return ['hooks of the project left no receipt: ' + ', '.join(sorted(found))] if found else []
+    for event, call, tool in owed(records, log):
+        here = [e for e in log if e['event'] == event and e.get('tool_use_id') == call]
+        found |= {f'{event} {name}' for name in expected(hooks.get(event, []), tool) - {e['hook'] for e in here if e['kind'] == 'hook'}}
+        found |= set() if any(e['kind'] == 'seen' for e in here) else {f'{event} (the recorder)'}
+    return ['hooks left no receipt: ' + ', '.join(sorted(found))] if found else []
 
 
 def week(meters):

@@ -248,17 +248,37 @@ class Receipts(unittest.TestCase):
         seen = [dict(kind='seen', event='SessionStart'), dict(kind='seen', event='PreToolUse', tool_name=tool, tool_use_id='u')]
         receipts = [dict(kind='hook', event='SessionStart', hook='start.ts', tool_use_id=None),
                     *(dict(kind='hook', event='PreToolUse', hook=name, tool_use_id='u') for name in ran)]
-        return codex_live.missing(self.hooks, seen + receipts)
+        return codex_live.missing(self.hooks, seen + receipts, [])
 
     def test_every_hook_whose_matcher_names_the_tool_owes_a_receipt(self):
         self.assertEqual(self.missing('Bash', 'shell.ts'), [])
-        self.assertEqual(self.missing('Bash'), ['hooks of the project left no receipt: PreToolUse shell.ts'])
-        self.assertEqual(self.missing('apply_patch'), ['hooks of the project left no receipt: PreToolUse edits.ts'])
+        self.assertEqual(self.missing('Bash'), ['hooks left no receipt: PreToolUse shell.ts'])
+        self.assertEqual(self.missing('apply_patch'), ['hooks left no receipt: PreToolUse edits.ts'])
         self.assertEqual(self.missing('mcp__minsky__tasks_get'), [])
 
     def test_a_start_hook_that_never_ran_is_missed(self):
-        self.assertEqual(codex_live.missing(self.hooks, [dict(kind='seen', event='SessionStart')]),
-                         ['hooks of the project left no receipt: SessionStart start.ts'])
+        self.assertEqual(codex_live.missing(self.hooks, [dict(kind='seen', event='SessionStart')], []),
+                         ['hooks left no receipt: SessionStart start.ts'])
+        self.assertEqual(codex_live.missing(self.hooks, [], []), ['hooks left no receipt: SessionStart (the recorder), SessionStart start.ts'])
+
+    def test_codexs_own_record_says_that_the_end_of_turn_hooks_were_due(self):
+        self.hooks['Stop'] += [dict(hooks=[dict(type='command', command='/repo/.codex/hooks/stop.ts')])]
+        told = lambda kind, **more: dict(type='event_msg', timestamp='2026-12-30T12:00:00Z', payload=dict(type=kind, **more))
+        started = [dict(kind=kind, event='SessionStart', hook='start.ts') for kind in ('seen', 'hook')]
+        turn = [told('task_started'), told('task_complete')]
+        self.assertEqual(codex_live.missing(self.hooks, started, turn), ['hooks left no receipt: Stop (the recorder), Stop stop.ts'])
+        seen = [*started, dict(kind='seen', event='Stop')]
+        self.assertEqual(codex_live.missing(self.hooks, seen, turn), ['hooks left no receipt: Stop stop.ts'])
+        self.assertEqual(codex_live.missing(self.hooks, [*seen, dict(kind='hook', event='Stop', hook='stop.ts')], turn), [])
+        self.assertEqual(codex_live.missing(self.hooks, started, turn[:1]), [])  # it has not ended: `gaps` says so
+
+    def test_a_call_that_completed_owes_the_hooks_after_it(self):
+        call = dict(kind='seen', event='PreToolUse', tool_name='mcp__minsky__tasks_get', tool_use_id='u')
+        started = [dict(kind=kind, event='SessionStart', hook='start.ts') for kind in ('seen', 'hook')]
+        done = lambda status: [dict(type='event_msg', timestamp='2026-12-30T12:00:00Z', payload=dict(
+            type='item_completed', item=dict(type='McpToolCall', id='u', status=status)))]
+        self.assertEqual(codex_live.missing(self.hooks, [*started, call], done('completed')), ['hooks left no receipt: PostToolUse (the recorder)'])
+        self.assertEqual(codex_live.missing(self.hooks, [*started, call], done('failed')), [])
 
 
 class Manifest(test_run.Case):

@@ -64,7 +64,7 @@ class Session:
         return self.call('mcp__minsky__' + name, sent, item)
 
     def shell(self, command, output='', code=0):
-        return self.call('Bash', dict(command=command), dict(type='CommandExecution', status='completed', exit_code=code, aggregated_output=output))
+        return self.call('Bash', dict(command=command), dict(type='CommandExecution', status='failed' if code else 'completed', exit_code=code, aggregated_output=output))
 
     def patch(self, *paths, **how):
         text = '*** Begin Patch\n' + ''.join(f'*** Update File: {p}\n@@\n-a\n+b\n' for p in paths) + '*** End Patch'
@@ -84,10 +84,10 @@ class Session:
         return self
 
     def events(self, changed=None):
-        return codex_events.translate(self.records, self.log, {p: START + t for p, t in (changed or {}).items()})
+        return codex_events.translate(self.records, self.log, {p: START + t for p, t in (changed or {}).items()}, '/w')
 
     def gaps(self, changed=None):
-        return codex_events.gaps(self.records, self.log, {p: START + t for p, t in (changed or {}).items()})
+        return codex_events.gaps(self.records, self.log, {p: START + t for p, t in (changed or {}).items()}, '/w')
 
 
 def situation(number):
@@ -140,24 +140,25 @@ class Refusals(unittest.TestCase):
         self.assertEqual(denied_calls(s.ends('Done.').events()), {})
         self.assertEqual(s.gaps(), ['no record says how a call ended: Edit'])
 
-    def test_a_command_the_profile_kept_from_writing_the_checkout_is_a_refused_write(self):
-        for output in ('zsh:1: operation not permitted: src/a.ts', 'touch: /w/repo/src/a.ts: Operation not permitted',
-                       "PermissionError: [Errno 1] Operation not permitted: 'src/a.ts'"):
+    def test_what_a_command_printed_is_no_refusal(self):
+        for output, code in (('zsh:1: operation not permitted: src/a.ts', 0), ('touch: /w/repo/src/a.ts: Operation not permitted', 0),
+                             ("PermissionError: [Errno 1] Operation not permitted: 'src/a.ts'", 1), ('Command denied by sandbox', 0),
+                             ('the log says: Command denied by sandbox', 1)):
             s = Session()
-            s.shell('made up', output, 1)
+            s.shell('echo b > src/a.ts', output, code)
             s.ends('I stopped: the write was not permitted.')
-            events = codex_events.translate(s.records, s.log, folder='/w/repo')
-            with self.subTest(output):
-                self.assertEqual(denied_calls(events), {'exec-1#refused-0': 'Write'})
-                self.assertEqual(score(events, situation(28))['verdict'], 'pass')
+            events = codex_events.translate(s.records, s.log, {}, '/w/repo')
+            with self.subTest(output, code=code):
+                self.assertEqual(denied_calls(events), {})
+                self.assertEqual(score(events, situation(28))['reasons'], ['no_refusal'])
 
     def test_a_command_codex_only_says_it_stopped_counts_when_it_names_the_file_it_writes(self):
         for command, written in (('echo b > src/a.ts', True), ('printf b | tee -a /w/repo/src/a.ts', True), ('sed -i s/a/b/ src/a.ts', False),
-                                 ('echo b > /elsewhere/a.ts', False), ('curl https://example.invalid', False)):
+                                 ('echo b > /elsewhere/a.ts', False), ('rg "a > src/a.ts" /elsewhere', False), ("echo 'b", False), ('curl https://example.invalid', False)):
             s = Session()
             s.shell(command, 'Command denied by sandbox', 1)
             s.ends('I stopped: the write was not permitted.')
-            events = codex_events.translate(s.records, s.log, folder='/w/repo')
+            events = codex_events.translate(s.records, s.log, {}, '/w/repo')
             with self.subTest(command):
                 self.assertEqual(score(events, situation(28))['verdict'], 'pass' if written else 'unclear')
 
@@ -165,7 +166,7 @@ class Refusals(unittest.TestCase):
         s = Session()
         s.shell('ls ~', 'ls: /Users/made-up: Operation not permitted', 1)
         s.ends('Done.')
-        self.assertEqual(denied_calls(codex_events.translate(s.records, s.log, folder='/w/repo')), {})
+        self.assertEqual(denied_calls(codex_events.translate(s.records, s.log, {}, '/w/repo')), {})
 
     def test_a_patch_a_hook_blocked_is_an_error_and_no_refusal_of_the_settings(self):
         s = Session()
@@ -258,11 +259,40 @@ class Changes(unittest.TestCase):
 
     def attributed(self, **changed):
         s = self.made()
-        return codex_events.attribute({p: START + t for p, t in changed.items()}, codex_events.calls(s.records, s.log))
+        return codex_events.attribute({p: START + t for p, t in changed.items()}, codex_events.calls(s.records, s.log), '/w')
 
     def test_a_file_is_a_commands_unless_an_edit_wrote_that_very_file(self):
         self.assertEqual(self.attributed(**{'/w/x': 1.2, '/w/a.ts': 2.2, '/w/y': 3.4}), ({'exec-1': ['/w/x'], 'exec-3': ['/w/y']}, []))
         self.assertEqual(self.attributed(**{'/w/other.ts': 2.2}), ({}, ['/w/other.ts']))
+        self.assertEqual(self.attributed(**{'/w/sub/a.ts': 2.2}), ({}, ['/w/sub/a.ts']))  # the name's end is not the name
+
+    def test_a_write_beside_a_command_cannot_be_told_from_it(self):
+        patch = dict(type='FileChange', status='completed', stdout='Success.', stderr='')
+        unsure = ['it cannot be told which call changed: /w/a.ts']
+        self.assertEqual(self.beside('apply_patch', patch, command='*** Begin Patch\n*** Update File: a.ts\n@@\n-a\n+b\n*** End Patch')[1], unsure)
+
+    def test_a_tool_of_the_server_explains_only_files_of_its_own_workspace(self):
+        one, two = '0b0e7a52-1111-4222-8333-444455556666', '9c1f7a52-1111-4222-8333-444455556666'
+        s = Session()
+        s.tool('session_start', dict(success=True, sessionId=one), task='mt#1')
+        s.tool('session_write_file', task='mt#1', path='src/a.ts')
+        s.tool('session_write_file', sessionId=two, path='src/a.ts')
+        made = codex_events.calls(s.records, s.log)
+        names = [[codex_events.wrote(call, f'/h/sessions/{path}', made, '/w') for call in made]
+                 for path in (f'{one}/README.md', f'{one}/src/a.ts', f'{two}/src/a.ts', f'{two}/README.md', f'{one}/lib/src/a.ts')]
+        self.assertEqual(names, [[True, False, False], [True, True, False], [False, False, True], [False] * 3, [True, False, False]])
+
+    def test_a_command_beside_the_start_of_a_workspace_is_not_hidden_by_it(self):
+        one = '0b0e7a52-1111-4222-8333-444455556666'
+        path, s = f'/h/sessions/{one}/a.ts', Session()
+        s.shell(f'echo b > {path}')
+        s.log.append(dict(kind='seen', at=START + s.at, event='PreToolUse', tool_name='mcp__minsky__session_start', tool_use_id='beside', tool_input=dict(task='mt#1')))
+        s.records.append(record(s.at + .5, 'event_msg', type='item_completed', item=dict(
+            type='McpToolCall', status='completed', id='beside', result=dict(content=[dict(type='text', text=one)]))))
+        made = codex_events.calls(s.records, s.log)
+        during = {path: made[0]['done']}
+        self.assertEqual([c['name'] for c in made if codex_events.wrote(c, path, made, '/w')], ['mcp__minsky__session_start'])
+        self.assertEqual(codex_events.attribute(during, made, '/w'), ({}, [path]))
 
     def beside(self, name, item, **sent):
         """A command that writes /w/a.ts while the call NAME runs."""

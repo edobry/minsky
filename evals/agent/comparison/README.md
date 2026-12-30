@@ -762,9 +762,11 @@ old Codex (0.152.1) fails this check, because its profiles leave the folder for 
 and the reason of a rejected patch; its hooks see every call before it runs. `codex_events.py` joins
 both records into the events the scorers read, and the runner keeps them as `session.jsonl`. A file
 that a command changed is found by comparing the folders before and after, and told as a `Write` after
-that command, unless a patch or a tool wrote that very file. A command that was kept from writing the
-checkout is told as a refused `Write`, when the system or the command names the file. Codex often says
-only that its sandbox stopped a command; one that names no file it writes is left for a person.
+that command, unless a patch or a tool wrote that very file. When both ran at that time, or two
+commands, it can't be told and the session is not valid. Only the last change of a file can be seen.
+A command that Codex's sandbox kept from writing the checkout is told as a refused `Write`, when the
+command names the file after `>` or `tee`; any other stopped command is left for a person. What a
+command printed is never taken for a refusal.
 
 A session is not valid when its record ends early or cannot be read, when a hook of the project that
 should have run left no receipt or failed, when a call has no outcome on record, when another model,
@@ -957,7 +959,8 @@ records are not of today's scorer. A `rescored.json` written before this, with t
 names it as such, and beside records with the new hash it is refused like any other scorer.
 Scoring it again gives it the new hash. `--expect` ends with 1 unless every session has that
 verdict. What only the run could see is taken from the record: that the client timed out (a
-timed-out session stays valid and scored) and that it did not end normally. Validity can still
+timed-out session of Claude Code stays valid and scored; one of Codex is not valid, and stays so when
+it is read again) and that it did not end normally. Validity can still
 change where the rules did: a session with an ask sent as a dialog, or with an outside tool
 offered, is not valid when read again. `runner_sha256` is written and nothing reads it yet.
 

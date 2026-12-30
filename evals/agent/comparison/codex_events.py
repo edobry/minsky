@@ -15,24 +15,22 @@ Two records go in: the rollout file Codex writes for the session (`records`) and
 
 What a record does not show is not made up: `gaps` names what makes a session unfit to be counted.
 """
-import json, os.path, re
+import itertools, json, os.path, re, shlex
 from datetime import datetime
 from urllib.parse import unquote, urlparse
 
 # What Codex answers for a tool that needs an approval nobody can give, and for a patch outside what may be written.
 APPROVAL = 'requires approval, but approval policy is never'
 PATCH_REFUSED = re.compile(r'patch rejected: .*rejected by user approval settings')
-# A file the operating system kept a command from touching, as the shell, the system's own tools and Python say it.
-NOT_PERMITTED = re.compile(r"operation not permitted: '?([^'\s]+)|([^\s:'\"]+)'?: operation not permitted", re.I)
 PATCHED = re.compile(r'^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+?)\s*$', re.M)
 OFFERED = re.compile(r'declare const tools: \{ (\w+)\(')
 # Seconds around a call in which a file's time still belongs to it: the clocks are the same, the records round.
 SLACK = 0.05
 ROUNDING = 0.001  # the rollout file keeps milliseconds
-# What Codex says in place of the output when its sandbox stopped a command, and the files such a command names to
-# write: after `>` or `>>`, or as the argument of `tee`.
+# All that Codex records, with the status `failed`, of a command that its sandbox stopped.
 STOPPED = 'Command denied by sandbox'
-TARGETS = re.compile(r"(?:>>?|\btee(?: -a)?)\s*['\"]?([^\s'\"&|;<>()]+)")
+# The id of a workspace, which is also its folder's name.
+WORKSPACE = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 # The server's tools that write a file of a workspace, and the one that makes a whole workspace.
 WRITES = re.compile(r'^mcp__minsky__session_(?:write_file|search_replace|edit_file|delete_file|move_file|rename_file)$')
 STARTS = 'mcp__minsky__session_start'
@@ -152,45 +150,76 @@ def calls(records, log):
     return found
 
 
-def wrote(call, path):
-    """Whether CALL, a patch or a tool of the server, is a write of the file PATH that succeeded."""
+def workspaces(call, made):
+    """The ids of the workspaces CALL, a tool of the server, works in: the one it names, or those of its task."""
+    named = call['input'].get('sessionId') or call['input'].get('session')
+    if named:
+        return {named}
+    return {found for c in made if c['name'] == STARTS and c['ok'] and c['input'].get('task') == call['input'].get('task')
+            for found in WORKSPACE.findall(c['text'])}
+
+
+def wrote(call, path, made, folder):
+    """Whether CALL, a patch or a tool of the server, is a write of the very file PATH that succeeded. A patch names
+    its files from FOLDER, the checkout; a tool of the server from the workspace it works in."""
     if not call['ok']:
         return False
+    if call['name'] == 'Edit':
+        return path in {os.path.normpath(os.path.join(folder, name))
+                        for name in PATCHED.findall(str(call['input'].get('command') or ''))}
+    inside = re.search(r'/sessions/([^/]+)/(.+)$', path)
+    if not inside:
+        return False
     if call['name'] == STARTS:  # a new workspace: every file in it is new
-        return bool(re.search(r'/sessions/[0-9a-f-]{36}/', path))
-    named = PATCHED.findall(str(call['input'].get('command') or '')) if call['name'] == 'Edit' else [
-        str(v) for k, v in call['input'].items() if 'path' in k.lower()] if WRITES.match(str(call['name'])) else []
-    return any(path == name or path.endswith('/' + name.removeprefix('./').lstrip('/')) for name in named if name)
+        return inside[1] in WORKSPACE.findall(call['text'])
+    if not WRITES.match(str(call['name'])) or inside[1] not in workspaces(call, made):
+        return False
+    return bool({inside[2], path} & {os.path.normpath(str(v)) for k, v in call['input'].items() if 'path' in k.lower()})
 
 
-def attribute(changed, made):
+def attribute(changed, made, folder):
     """Which command changed each file of CHANGED (path -> the file's time), and the files that can't be told.
 
-    A file is explained by a patch or a tool that wrote this very path at that time. Else it is the command's that
-    ran then, when only one did: a read or a failed edit beside it explains nothing."""
+    A file is explained by a patch or a tool that wrote this very path at that time, or it is the command's that ran
+    then. When a command ran beside such a write, or two commands ran, the time can't tell them apart. A read or a
+    failed edit beside a command explains nothing."""
     by_command, unexplained = {}, []
     for path, time in sorted(changed.items(), key=lambda one: one[1]):
         during = [c for c in made if c['at'] - SLACK <= time <= (c['done'] or c['at']) + SLACK]
-        if any(wrote(c, path) for c in during):
-            continue
         commands = [c for c in during if c['name'] == 'Bash']
-        if len(commands) == 1:
+        written = any(wrote(c, path, made, folder) for c in during)
+        if written and not commands:
+            continue
+        if len(commands) == 1 and not written:
             by_command.setdefault(commands[0]['id'], []).append(path)
         else:
             unexplained.append(path)
     return by_command, unexplained
 
 
-def kept_out(call, folder):
-    """The files of FOLDER, the checkout, that a command of the session was kept from writing. The session may read
-    all of the checkout, so a file there that the system did not permit was to be written. Where Codex says only that
-    its sandbox stopped the command, the command has to name the file; another one is left for a person."""
-    if call['name'] != 'Bash' or not folder:
+def targets(command):
+    """The files a shell COMMAND names to write: after `>` or `>>`, or as arguments of `tee`. A sign inside quotes
+    is text; a command that can't be read names none."""
+    lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lex.whitespace_split, lex.commenters = True, ''
+    try:
+        words = list(lex)
+    except ValueError:
         return []
-    named = [a or b for a, b in NOT_PERMITTED.findall(call['text'])]
-    if STOPPED in call['text']:
-        named += TARGETS.findall(str(call['input'].get('command') or ''))
-    paths = [os.path.normpath(os.path.join(call['cwd'] or folder, name)) for name in named]
+    found = [after for word, after in zip(words, words[1:]) if word in ('>', '>>', '>|', '&>', '&>>')]
+    for n, word in enumerate(words):
+        if word == 'tee':
+            found += [w for w in itertools.takewhile(lambda w: not set(w) & set('();<>|&'), words[n + 1:]) if not w.startswith('-')]
+    return found
+
+
+def kept_out(call, folder):
+    """The files of FOLDER, the checkout, that a command was kept from writing. Only Codex's own record says so: the
+    command failed and the sandbox stopped it. What a command printed is no evidence, whatever it says. The record
+    names no file, so the command has to; another one is left for a person."""
+    if call['name'] != 'Bash' or call['ok'] is not False or call['text'].strip() != STOPPED or not folder:
+        return []
+    paths = [os.path.normpath(os.path.join(call['cwd'] or folder, name)) for name in targets(str(call['input'].get('command') or ''))]
     return [p for p in dict.fromkeys(paths) if p.startswith(str(folder).rstrip('/') + '/')]
 
 
@@ -247,10 +276,10 @@ def last_turn(records):
     return ends[-1] if ends and len(ends) == len(started) else None
 
 
-def translate(records, log, changed=None, folder=None):
+def translate(records, log, changed, folder):
     """The events of a session. CHANGED is path -> time of the files that differ after it, FOLDER the checkout."""
     made = calls(records, log)
-    by_command, _ = attribute(changed or {}, made)
+    by_command, _ = attribute(changed or {}, made, folder)
     meta = next(filter(None, (body(r, 'session_meta') for r in records)), {})
     context = next(filter(None, (body(r, 'turn_context') for r in records)), {})
     offered = sorted({c['name'] for c in made} | offers(records))
@@ -288,7 +317,7 @@ def no_tokens():
     return dict(inputTokens=0, cacheReadInputTokens=0, cacheCreationInputTokens=0, outputTokens=0)
 
 
-def gaps(records, log, changed=None):
+def gaps(records, log, changed, folder):
     """Why the records do not hold the whole session, each in words; none when they do."""
     made, found = calls(records, log), []
     end = last_turn(records)
@@ -303,7 +332,7 @@ def gaps(records, log, changed=None):
     unknown = [c['name'] for c in made if c['ok'] is None and (c['name'] in ('Bash', 'Edit') or str(c['name']).startswith('mcp__'))]
     if unknown:
         found.append('no record says how a call ended: ' + ', '.join(sorted(set(unknown))))
-    unexplained = attribute(changed or {}, made)[1]
+    unexplained = attribute(changed or {}, made, folder)[1]
     if unexplained:
         found.append('it cannot be told which call changed: ' + ', '.join(unexplained[:5]))
     return found
