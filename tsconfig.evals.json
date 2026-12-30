@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["bun", "node"]
+  },
+  // The TypeScript that replaces the Python benchmark harness under evals/, and the code that
+  // checks it against the Python it replaces. Only the folders listed here are checked: the rest
+  // of evals/ is Python, or older Bun scripts in the folders scripts/typecheck-coverage.ts names
+  // one by one. Add a folder here when its port lands: that check fails for a TypeScript file
+  // under evals/ that neither list covers.
+  "include": ["evals/parity"],
+  "exclude": []
+}

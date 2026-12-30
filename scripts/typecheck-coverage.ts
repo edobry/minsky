@@ -87,11 +87,31 @@ export const COVERAGE_ALLOWLIST: readonly AllowlistEntry[] = [
       "Rule-test fixtures. The `invalid.ts` files are invalid BY DESIGN — they exist so the " +
       "custom ESLint rules have something to flag — so they must not be typechecked.",
   },
+  // The benchmark harness under evals/ is a Python project run through uv. These folders hold
+  // the Bun scripts that grew beside it, outside Minsky's TypeScript build. They are named one
+  // by one, so that the TypeScript port of the harness (tsconfig.evals.json) is not left out
+  // with them: a new file under evals/ is unchecked only if it lands in one of these.
   {
-    prefix: "evals/",
+    prefix: "evals/agent/comparison/",
     reason:
-      "Excluded by design: the Harbor benchmark harness is a Python project run through uv, " +
-      "with one loosely typed Bun report script (pilot/summary.ts) outside Minsky's TS build.",
+      "Excluded by design: Bun scripts of the comparison experiment, run by " +
+      "test:evals-comparison only.",
+  },
+  {
+    prefix: "evals/feasibility/",
+    reason:
+      "Excluded by design: Bun probes of the Vercel sandbox feasibility studies, run by " +
+      "test:evals-vercel* only.",
+  },
+  {
+    prefix: "evals/instructions/",
+    reason:
+      "Excluded by design: Bun scripts of the scoped-rule trial, run by " +
+      "test:evals-scoped-rule only.",
+  },
+  {
+    prefix: "evals/pilot/",
+    reason: "Excluded by design: one loosely typed Bun report script (pilot/summary.ts).",
   },
 ];
 
