@@ -66,10 +66,12 @@ function example(): PrivateFleetInput {
     outlook: [
       {
         startAt: asOf,
+        shared: { observedAt: asOf, validUntil: endAt, limits: [] },
         endAt,
         sources: [budget("claude"), budget("codex")],
         setting: {
           kind: "applied",
+          evidence: { source: "private-instruction", dependsOn: [], exceptions: [] },
           ...exact(6),
           mixId,
           observedAt: asOf - HOUR_MS,
@@ -77,7 +79,18 @@ function example(): PrivateFleetInput {
         },
         measured: null,
         demand: {
-          machines: [{ id: "secret-host", rate: 9 }],
+          observedAt: asOf,
+          validUntil: endAt,
+          active: [
+            {
+              id: "running",
+              route: "claude",
+              eligible: ["claude"],
+              machine: "secret-host",
+              rate: exact(1),
+            },
+          ],
+          machines: [{ id: "secret-host", rate: 9, occupied: 1 }],
           offers: [
             { id: "secret-job", machine: "secret-host", eligible: ["claude", "codex"], rate: 9 },
           ],
@@ -348,6 +361,7 @@ function ownerEvidence() {
     outlook: [
       {
         startAt: now,
+        shared: { observedAt: now, validUntil: after, limits: [] },
         endAt: after,
         sources: [source],
         demand: null,
@@ -377,5 +391,46 @@ test("verified receipt prices reach the private reader under the same working gu
     const result = privateFleet(native, { ...input, codex: modified });
     expect(result?.outlook[0]?.availableRate).toBeNull();
     expect(result?.outlook[0]?.sources[0]?.reason).toBe("conflict");
+  }
+});
+
+test("a fallback needs independent evidence for both the setting and each exception", () => {
+  const data = example();
+  const row = data.outlook[0];
+  if (!row?.setting) throw new Error("Missing applied setting");
+  const independent = { source: "private-instruction", dependsOn: [], exceptions: [] };
+  const exception = {
+    source: "private-exception",
+    dependsOn: [],
+    observedAt: asOf,
+    validUntil: endAt,
+  };
+  for (const reason of ["not-signed-in", "store-unavailable"] as const) {
+    for (const evidence of [
+      undefined,
+      { ...independent, dependsOn: ["claude" as const] },
+      { ...independent, exceptions: [{ ...exception, dependsOn: ["claude" as const] }] },
+      { ...independent, exceptions: [{ ...exception, validUntil: asOf }] },
+      { ...independent, exceptions: [{ ...exception, observedAt: asOf + 1 }] },
+    ]) {
+      const setting = { ...row.setting, evidence };
+      const fleet = privateFleet(
+        { kind: "unknown", reason, assembledAt: asOf },
+        { ...data, outlook: [{ ...row, setting }] }
+      );
+      expect(fleet?.outlook[0]?.effectivePace).toBeNull();
+      expect(fleet?.outlook[0]?.coverage.knownSubtotal?.value).toBe(3);
+    }
+    const setting = { ...row.setting, evidence: { ...independent, exceptions: [exception] } };
+    const valid = privateFleet(
+      { kind: "unknown", reason, assembledAt: asOf },
+      { ...data, outlook: [{ ...row, setting }] }
+    );
+    expect(valid?.outlook[0]?.effectivePace).toMatchObject({
+      value: 6,
+      observedAt: asOf,
+      validUntil: endAt,
+    });
+    expect(JSON.stringify(valid)).not.toContain("private-");
   }
 });

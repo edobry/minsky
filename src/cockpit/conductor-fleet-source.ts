@@ -135,7 +135,8 @@ function checkedBudget(
       w.pointsPerHour < 0
     )
       held = true;
-    if (w.pointsPerHour === 0 && s.available?.upper) held = true;
+    if (w.pointsPerHour === 0 && s.available?.upper && !(funding && w.mode === "exhausted"))
+      held = true;
     if (funding && s.available && !held && !stale) {
       const guide = funding.find(
         (f) => f.guide.window.allowance.durationMinutes === minutes
@@ -172,8 +173,19 @@ export function privateFleet(native: NativeClock, reading: FleetReading | null) 
     return undefined;
   const input: PrivateFleetInput =
     "mix" in reading ? { ...priceFleet(reading).input, codex: reading.codex } : reading;
+  function independent(setting: FleetIntervalInput["setting"]) {
+    if (native.kind !== "unknown" || setting?.kind !== "applied") return setting;
+    const e = setting.evidence;
+    if (!e || !Array.isArray(e.exceptions)) return null;
+    return [e, ...e.exceptions].every(
+      (proof) => Array.isArray(proof.dependsOn) && !proof.dependsOn.includes("claude")
+    )
+      ? setting
+      : null;
+  }
   const checked = (row: FleetIntervalInput, index: number): FleetIntervalInput => ({
     ...row,
+    setting: independent(row.setting),
     sources: row.sources.map((s) => {
       if (s.route === "claude" && native.kind === "unknown") return unavailable(s, "missing");
       if (s.route !== "codex") return s;

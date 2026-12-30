@@ -218,16 +218,21 @@ Each interval in `history` and `outlook` includes its start and excludes its end
 milliseconds. Each supported rate includes a central value, bounds, a basis, an observation time
 and a validity limit. An unknown rate is null with a reason.
 
-- `availableRate` sums independent provider capacity. Each provider keeps its own limits,
+- `availableRate` combines independent provider capacity under any shared limits. Those limits
+  have their own observation and expiry, even when the queue is empty. Each provider keeps its
   reserves, renewal times and observations. A renewal time alone supplies no new balance.
 - `feasibleCeiling` accounts for eligible demand, machine capacity, commitments and exempt work.
-  A flexible job can use only one share of capacity across its eligible providers.
-- `effectivePace` requires an applied setting. A proposed plan alone leaves it unknown.
+  A flexible job can use only one share of capacity across its eligible providers. A reservation
+  reduces the capacity available for new work. Only verified running work on an occupied machine
+  contributes to the current pace alongside feasible new assignments.
+- `effectivePace` requires an applied setting and dated evidence for any exceptions. On a private
+  503 the evidence must be independent of Claude. A proposed plan alone leaves it unknown.
 - `observedRate` uses measured history. It is always null in the outlook.
 
 If a provider lacks a conversion, `coverage.knownSubtotal` reports only the supported part.
 Both combined capacity figures stay null. Each source keeps its dated periods where available.
 `firstConstraint` names a provider and the limit that first reduces its available rate.
+Overlapping estimates alone cannot establish when that reduction took place.
 `firstUncoveredAt` marks the start of a sustained shortfall after eligible substitutions.
 For example, an applied rate of 6 jobs per hour can survive a fall from 8 to 7. A later fall to
 4 leaves 2 jobs per hour uncovered. A null event alone gives no assurance about future supply.

@@ -63,12 +63,31 @@ function interval(index: number): FleetIntervalInput {
         reason: null,
       },
     ],
-    setting: { kind: "applied", mixId, observedAt: earlier, validUntil: end, ...exact(6) },
+    shared: { observedAt, validUntil: endAt, limits: [] },
+    setting: {
+      kind: "applied",
+      evidence: { source: "private-instruction", dependsOn: [], exceptions: [] },
+      mixId,
+      observedAt: earlier,
+      validUntil: end,
+      ...exact(6),
+    },
     measured: history
       ? { mixId, ...exact(5.5), observedAt: asOf, validUntil: asOf + HOUR_MS }
       : null,
     demand: {
-      machines: [{ id: "private-host", rate: 9 }],
+      observedAt,
+      validUntil: endAt,
+      active: [
+        {
+          id: "running",
+          route: "claude",
+          eligible: ["claude"],
+          machine: "private-host",
+          rate: exact(1),
+        },
+      ],
+      machines: [{ id: "private-host", rate: 9, occupied: 1 }],
       offers: [
         { id: "flexible", machine: "private-host", rate: 8, eligible: ["claude", "codex"] },
         { id: "pinned", machine: "private-host", rate: 1, eligible: ["claude"] },
@@ -228,7 +247,11 @@ test("a recovery separates a brief deficit from a sustained one and gaps hide it
 test("free machine slots limit ordinary work, with exempt uncertainty in the correct direction", () => {
   const point = interval(0);
   if (!point.demand) throw new Error("Missing demand");
-  const demand = { ...point.demand, machines: [{ id: "private-host", rate: 1 }] };
+  const demand = {
+    ...point.demand,
+    active: point.demand.active.map((a) => ({ ...a, rate: { lower: 0.5, value: 1, upper: 1.5 } })),
+    machines: [{ id: "private-host", rate: 1, occupied: 1.5 }],
+  };
   const sources = point.sources.map((s) =>
     s.route === "claude"
       ? {
@@ -248,7 +271,7 @@ test("free machine slots limit ordinary work, with exempt uncertainty in the cor
   expect(missing?.reasons.feasibleCeiling).toBe("missing");
   const blocked = one({
     ...point,
-    demand: { ...demand, machines: [{ id: "private-host", rate: 0 }] },
+    demand: { ...demand, machines: [{ id: "private-host", rate: 0, occupied: 1.5 }] },
   });
   expect(blocked?.feasibleCeiling?.value).toBe(1);
 });
@@ -412,8 +435,131 @@ test("a residual cannot reassign work already funded on the same route", () => {
     expect(point?.sources[0]).toMatchObject({ reason: "conflict", residualRate: null });
   }
   const over = { ...source, exempt: exact(7), residual: exact(0) };
-  const point = one({ ...row, sources: [over, ...rest] });
+  if (!row.demand) throw new Error("Missing demand");
+  const demand = {
+    ...row.demand,
+    active: row.demand.active.map((a) => ({ ...a, rate: exact(7) })),
+    machines: row.demand.machines.map((m) => ({ ...m, occupied: 7 })),
+  };
+  const point = one({ ...row, demand, sources: [over, ...rest] });
   expect(point?.sources[0]?.exemptRate?.value).toBe(7);
   expect(point?.sources[0]?.residualRate?.value).toBe(0);
   expect(point?.feasibleCeiling?.value).toBe(8);
+});
+
+test("a joint supply limit survives an absent queue and binds both totals", () => {
+  const row = interval(0);
+  const shared = {
+    observedAt: asOf,
+    validUntil: row.endAt,
+    limits: [{ id: "joint", routes: ["claude" as const, "codex" as const], rate: 0.5 }],
+  };
+  const sources = row.sources.map((s) => ({
+    ...s,
+    available: exact(1),
+    residual: exact(1),
+    exempt: exact(0),
+  }));
+  const combined = { ...row, sources, shared };
+  const current = one(combined);
+  expect(current?.coverage.knownSubtotal?.value).toBe(0.5);
+  expect(current?.availableRate?.value).toBe(0.5);
+  expect(current?.feasibleCeiling?.value).toBe(0.5);
+  expect(one({ ...combined, demand: null })?.availableRate?.value).toBe(0.5);
+  for (const unavailable of [
+    null,
+    { ...shared, observedAt: asOf + 1 },
+    { ...shared, validUntil: asOf },
+  ]) {
+    const point = one({ ...combined, shared: unavailable });
+    expect(point?.coverage.knownSubtotal).toBeNull();
+    expect(point?.availableRate).toBeNull();
+    expect(point?.feasibleCeiling).toBeNull();
+  }
+});
+
+test("a later machine snapshot cannot reconstruct an earlier ceiling", () => {
+  const row = interval(-1);
+  if (!row.demand) throw new Error("Missing placement");
+  const snapshot = row.demand;
+  const history = (observedAt: number, validUntil: number) =>
+    projectFleet({
+      ...complete(),
+      history: [
+        {
+          ...row,
+          demand: { ...snapshot, observedAt, validUntil },
+        },
+      ],
+    })?.fleetPace.history[0];
+  expect(history(asOf + 1, end)?.feasibleCeiling).toBeNull();
+  expect(history(earlier, asOf - 1)?.feasibleCeiling).toBeNull();
+  expect(history(earlier + 1, asOf + 1)?.feasibleCeiling).toMatchObject({
+    observedAt: earlier + 1,
+    validUntil: asOf,
+  });
+  expect(history(asOf + 1, end)?.availableRate?.value).toBe(8);
+});
+
+test("an overlapping provider estimate cannot establish the first constraint", () => {
+  const row = (index: number, value: number, lower: number, upper: number) => {
+    const point = interval(index);
+    return {
+      ...point,
+      sources: point.sources.map((s) =>
+        s.route === "claude"
+          ? {
+              ...s,
+              available: { value, lower, upper },
+              residual: { value: value - 1, lower: lower - 1, upper: upper - 1 },
+            }
+          : s
+      ),
+    };
+  };
+  const first = row(0, 5, 3, 7),
+    next = row(1, 4, 3, 7),
+    last = row(2, 2, 1, 2);
+  const event = (outlook: FleetIntervalInput[]) =>
+    projectFleet({ ...complete(), outlook })?.fleetPace.firstConstraint;
+  expect(event([first, next])).toBeNull();
+  expect(event([first, next, last])).toBeNull();
+  expect(event([first, row(1, 3, 2, 3)])).toBeNull();
+  expect(event([first, row(1, 2, 1, 2)])?.at).toBe(next.startAt);
+});
+
+test("separate clocks constrain supply and the placement based on it", () => {
+  const p = interval(0);
+  if (!p.demand) throw new Error("Missing demand fixture");
+  const sources = p.sources.map((s) => ({ ...s, observedAt: earlier, validUntil: end }));
+  const shared = {
+    observedAt: earlier + 1,
+    validUntil: end - 1,
+    limits: [{ id: "pool", routes: ["claude" as const, "codex" as const], rate: 4 }],
+  };
+  const demand = { ...p.demand, observedAt: earlier + 2, validUntil: end - 2 };
+  const row = { ...p, sources, shared, demand };
+  const point = one(row);
+  expect(point?.availableRate).toMatchObject({
+    value: 4,
+    observedAt: earlier + 1,
+    validUntil: end - 1,
+  });
+  expect(point?.feasibleCeiling).toMatchObject({
+    value: 4,
+    observedAt: earlier + 2,
+    validUntil: end - 2,
+  });
+  const stale = one({ ...row, shared: { ...shared, validUntil: asOf } });
+  expect(stale?.reasons.availableRate).toBe("stale");
+  expect(stale?.reasons.feasibleCeiling).toBe("stale");
+  expect(one({ ...row, demand: { ...demand, validUntil: asOf } })?.reasons.feasibleCeiling).toBe(
+    "stale"
+  );
+  const disputed = one({
+    ...row,
+    shared: { ...shared, limits: [...shared.limits, ...shared.limits] },
+  });
+  expect(disputed?.reasons.availableRate).toBe("conflict");
+  expect(disputed?.availableRate).toBeNull();
 });

@@ -1,6 +1,11 @@
 import type { WorkRoute } from "@minsky/shared/work-outlook";
 import { priceRoute, type PricedRouteInput, type Bounds } from "./fleet-evidence";
-import { placeFleetWork, type PlacementInput } from "./fleet-placement";
+import {
+  jointSupply,
+  placeSnapshot,
+  type PlacementSnapshot,
+  type JointLimits,
+} from "./fleet-placement";
 
 export const UNCONVERTED = "unconverted";
 type Limit = "short" | "week" | "reserve" | "eligibility";
@@ -41,11 +46,19 @@ export interface RouteBudget extends Clock {
   reason: Reason | null;
 }
 
+export type EvidenceSource = {
+  source: string;
+  /** An explicit empty list attests independent evidence. */
+  dependsOn: readonly WorkRoute[];
+};
+export type SettingEvidence = EvidenceSource & { exceptions: readonly (Clock & EvidenceSource)[] };
 export interface FleetIntervalInput extends Span {
   sources: readonly RouteBudget[];
-  /** Free capacity after work already in progress. No placement is an admission. */
-  demand: Omit<PlacementInput, "routes"> | null;
-  setting: (Fact & { kind: "applied" | "plan" }) | null;
+  /** Gross joint limits, even when there are no ready offers. */
+  shared: (Clock & { limits: JointLimits }) | null;
+  /** Observation is the latest contributor, validity ends at the earliest expiry. */
+  demand: (Clock & PlacementSnapshot) | null;
+  setting: (Fact & { kind: "applied" | "plan"; evidence?: SettingEvidence | undefined }) | null;
   measured: Fact | null;
 }
 
@@ -203,22 +216,70 @@ function source(row: RouteBudget, at: Context, duplicate: boolean) {
 
 type Source = ReturnType<typeof source>;
 
-function combine(values: Rate[], past: boolean) {
-  if (!values.length) return null;
-  const sum = (k: Key) => values.reduce((n, v) => n + v[k], 0);
-  const observedAt = Math.max(...values.map((v) => v.observedAt));
-  const validUntil = Math.min(...values.map((v) => v.validUntil));
-  return rate({ observedAt, validUntil }, past ? "estimate" : "projection", {
-    value: sum("value"),
-    lower: sum("lower"),
-    upper: sum("upper"),
+function intersect(a: Clock, b: Clock): Clock {
+  return {
+    observedAt: Math.max(a.observedAt, b.observedAt),
+    validUntil: Math.min(a.validUntil, b.validUntil),
+  };
+}
+
+function combine(sources: Source[], past: boolean, shared: FleetIntervalInput["shared"]) {
+  if (!shared) return null;
+  const supported = sources.flatMap((s) =>
+    s.availableRate ? [{ route: s.route, amount: s.availableRate }] : []
+  );
+  if (!supported.length) return null;
+  const capacity = (key: Key) =>
+    jointSupply(
+      supported.map((s) => ({ route: s.route, rate: s.amount[key] })),
+      shared.limits
+    ) ?? NaN;
+  const clock = supported.reduce<Clock>((current, s) => intersect(current, s.amount), shared);
+  return rate(clock, past ? "estimate" : "projection", {
+    lower: capacity("lower"),
+    value: capacity("value"),
+    upper: capacity("upper"),
   });
 }
 
-function place(demand: FleetIntervalInput["demand"], sources: Source[], key: Key) {
-  if (!demand || sources.some((s) => !s.residualRate || !s.exemptRate)) return null;
-  const routes = sources.map((s) => ({ route: s.route, rate: s.residualRate?.[key] ?? 0 }));
-  return placeFleetWork({ ...demand, routes });
+function place(
+  demand: FleetIntervalInput["demand"],
+  shared: FleetIntervalInput["shared"],
+  sources: Source[],
+  key: Key
+) {
+  if (!demand || !shared) return null;
+  const opposite = key === "lower" ? "upper" : key === "upper" ? "lower" : "value";
+  const budgets = sources.flatMap(({ route, availableRate: a, residualRate: r, exemptRate: e }) =>
+    a && r && e
+      ? [
+          {
+            route,
+            available: a[key],
+            free: r[key],
+            held: Math.max(0, a[opposite] - r[key]),
+            inUseLimit: Math.min(a[key], Math.max(e[key], a[key] - r[opposite])),
+          },
+        ]
+      : []
+  );
+  return budgets.length === sources.length
+    ? placeSnapshot(demand, shared.limits, budgets, key)
+    : null;
+}
+
+function applied(setting: FleetIntervalInput["setting"], context: Context) {
+  if (!setting || setting.kind !== "applied" || !setting.evidence) return null;
+  const { evidence } = setting;
+  const verified = (e: EvidenceSource) => Boolean(e.source.trim() && Array.isArray(e.dependsOn));
+  if (!verified(evidence) || !Array.isArray(evidence.exceptions)) return null;
+  let clock: Clock = setting;
+  for (const exception of evidence.exceptions) {
+    if (!verified(exception) || unsupported({ ...exception, mixId: setting.mixId }, context))
+      return null;
+    clock = intersect(clock, exception);
+  }
+  return rate(clock, "setting", setting);
 }
 
 function slice(input: FleetIntervalInput, past: boolean, fleet: FleetInput) {
@@ -240,30 +301,24 @@ function slice(input: FleetIntervalInput, past: boolean, fleet: FleetInput) {
   const missing = sources.flatMap((s) =>
     s.availableRate ? [] : [{ route: s.route, reason: s.reason ?? "missing" }]
   );
-  const knownSubtotal = combine(
-    sources.flatMap((s) => (s.availableRate ? [s.availableRate] : [])),
-    past
-  );
+  const issue = (clock: Clock | null): Reason | null =>
+    clock ? unsupported({ ...clock, mixId: fleet.mixId }, context) : "missing";
+  const supplyIssue = issue(input.shared);
+  const demandIssue = issue(demand);
+  const shared = supplyIssue ? null : input.shared;
+  const knownSubtotal = combine(sources, past, shared);
   const availableRate = missing.length ? null : knownSubtotal;
-  const assignments = availableRate ? place(demand, sources, "value") : null;
-  // A provider's ongoing obligations have already been removed from its
-  // residual. Count funded work once in the fleet ceiling, never twice.
-  function ceiling(k: Key) {
-    const plan = k === "value" ? assignments : place(demand, sources, k);
-    if (!plan) return NaN;
-    // Subtract the opposite endpoint of a range. Adding the smallest
-    // residual to the largest ongoing amount would invert the bounds.
-    const opposite = k === "lower" ? "upper" : k === "upper" ? "lower" : "value";
-    let total = plan.ceiling;
-    for (const { availableRate: available, residualRate: free, exemptRate: exempt } of sources) {
-      if (!available || !free || !exempt) return NaN;
-      total += Math.min(available[k], Math.max(exempt[k], available[k] - free[opposite]));
-    }
-    return availableRate ? Math.min(availableRate[k], total) : NaN;
+  const snapshot = demandIssue ? null : demand;
+  const assignments = availableRate ? place(snapshot, shared, sources, "value") : null;
+  function ceiling(key: Key) {
+    const result = key === "value" ? assignments : place(snapshot, shared, sources, key);
+    return result && availableRate
+      ? Math.min(availableRate[key], result.ceiling + result.ongoing.ceiling)
+      : NaN;
   }
   const feasibleCeiling =
-    availableRate && assignments
-      ? rate(availableRate, availableRate.basis, {
+    availableRate && assignments && snapshot
+      ? rate(intersect(availableRate, snapshot), availableRate.basis, {
           value: ceiling("value"),
           lower: ceiling("lower"),
           upper: ceiling("upper"),
@@ -271,18 +326,19 @@ function slice(input: FleetIntervalInput, past: boolean, fleet: FleetInput) {
       : null;
   const settingIssue = setting ? unsupported(setting, context) : null;
   const measuredIssue = measured ? unsupported(measured, context) : null;
-  const effectivePace =
-    setting?.kind === "applied" && !settingIssue ? rate(setting, "setting", setting) : null;
+  const effectivePace = settingIssue ? null : applied(setting, context);
   const observedRate =
     past && measured && !measuredIssue ? rate(measured, "measured", measured) : null;
   const reasons: Partial<
     Record<"availableRate" | "feasibleCeiling" | "effectivePace" | "observedRate", Reason>
   > = {};
-  const incomplete = identified ? "partial" : UNCONVERTED;
+  const incomplete: Reason = !identified
+    ? UNCONVERTED
+    : (supplyIssue ?? (missing.length ? "partial" : "conflict"));
   if (!availableRate) reasons.availableRate = incomplete;
   if (!feasibleCeiling)
     reasons.feasibleCeiling = availableRate
-      ? (sources.find((s) => !s.residualRate)?.reason ?? "missing")
+      ? (sources.find((s) => !s.residualRate)?.reason ?? demandIssue ?? "conflict")
       : incomplete;
   if (!effectivePace)
     reasons.effectivePace = setting?.kind === "plan" ? "plan-only" : (settingIssue ?? "no-setting");
@@ -317,18 +373,32 @@ function events(outlook: Slice[], asOf: number) {
       break;
     }
     if (!point.availableRate) allSuppliesKnown = false;
+    let uncertain = false;
     for (const s of point.sources) {
       const prior = previous?.sources.find((p) => p.route === s.route);
+      const before = prior?.availableRate,
+        current = s.availableRate;
+      if (
+        before &&
+        current &&
+        current.lower < before.upper &&
+        current.upper >= before.lower &&
+        (before.lower !== current.lower ||
+          before.value !== current.value ||
+          before.upper !== current.upper)
+      )
+        uncertain = true;
       if (
         allSuppliesKnown &&
         !firstConstraint &&
         s.bindingLimit &&
         s.availableRate &&
         prior?.availableRate &&
-        s.availableRate.value < prior.availableRate.value
+        s.availableRate.upper < prior.availableRate.lower
       )
         firstConstraint = { at: point.startAt, route: s.route, limit: s.bindingLimit };
     }
+    if (uncertain) allSuppliesKnown = false;
     // A sustained shortfall needs a contiguous run of supported intervals.
     // Overlapping ranges establish neither shortfall nor recovery.
     const { feasibleCeiling, effectivePace } = point;

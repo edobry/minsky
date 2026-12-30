@@ -78,6 +78,15 @@ export function fundWindow(input: FundingInput) {
   return fund(input, null);
 }
 
+function protectedPoints({ window, policy }: PaceGuide) {
+  const stop = Math.min(
+    window.plan?.limitPercent ?? 100,
+    policy?.stopLinePercent ?? 100,
+    100 - (policy?.reservePoints ?? 0)
+  );
+  return 100 - stop;
+}
+
 // The displayed balance and ordinary guide stay native. Funding and
 // overage share the intersection of all supported meter readings.
 function fund(input: FundingInput, reconciled: Bounds | null): WindowFunding {
@@ -120,11 +129,11 @@ function fund(input: FundingInput, reconciled: Bounds | null): WindowFunding {
     };
   }
   const hours = (until - asOf) / HOUR_MS;
-  const reserve = remainingPoints - remaining;
+  const reserve = protectedPoints(guide);
   const use = (key: keyof Bounds) =>
     reconciled === null
       ? Math.min(remaining, pointsPerHour * hours)
-      : pointsPerHour === 0
+      : guide.mode === "held" || guide.mode === "paused" || guide.mode === "observe"
         ? 0
         : Math.max(0, reconciled[key] - reserve);
   const native = {
@@ -247,7 +256,7 @@ function priceWindow(input: FundingInput, native: WindowFunding, price: Bounds) 
   )
     return null;
   const hours = (until - input.asOf) / HOUR_MS;
-  const reserve = native.remainingPoints - remaining;
+  const reserve = protectedPoints(guide);
   return {
     available: units(native.availablePerHour, price),
     residual: native.residualPerHour && units(native.residualPerHour, price),

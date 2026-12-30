@@ -560,6 +560,7 @@ function measuredFleet() {
   const setting = {
     ...noExempt,
     kind: "applied" as const,
+    evidence: { source: "private-instruction", dependsOn: [], exceptions: [] },
     lower: 4,
     value: 4,
     upper: 4,
@@ -569,12 +570,16 @@ function measuredFleet() {
   };
   const interval = {
     startAt: now,
+    shared: { observedAt: now, validUntil: now + 60_000, limits: [] },
     endAt: now + 60_000,
     sources: [claude, codex],
     setting,
     measured: null,
     demand: {
-      machines: [{ id: "single", rate: 5 }],
+      observedAt: now,
+      validUntil: now + 60_000,
+      active: [],
+      machines: [{ id: "single", rate: 5, occupied: 0 }],
       offers: [
         {
           id: "private-offer",
@@ -801,7 +806,10 @@ test("one exempt supervisor and two paced chats share a single funded balance", 
     ];
     const source = priceRoute({ ...raw, windows }).source;
     const demand = {
-      machines: [{ id: "pool", rate: 4 }],
+      observedAt: now,
+      validUntil: now + 60_000,
+      active: [],
+      machines: [{ id: "pool", rate: 4, occupied: 0 }],
       offers: ["chat-one", "chat-two"].map((id) => ({
         id,
         machine: "pool",
@@ -816,6 +824,7 @@ test("one exempt supervisor and two paced chats share a single funded balance", 
       outlook: [
         {
           startAt: now,
+          shared: { observedAt: now, validUntil: now + 60_000, limits: [] },
           endAt: now + 60_000,
           sources: [source],
           setting: null,
@@ -836,4 +845,93 @@ test("one exempt supervisor and two paced chats share a single funded balance", 
   expect(recalculate(11, false).ceiling).toBeCloseTo(3);
   expect(recalculate(0, false).ceiling).toBeCloseTo(47 / 12);
   expect(recalculate(48, false).ceiling).toBe(0);
+});
+
+test("apply the absolute stop line after reconciling a rounded balance", () => {
+  const raw = measuredRoute("claude", 0.5);
+  function quote(displayed: number, used: number, held = false) {
+    const current = weekly(displayed);
+    const guide = held
+      ? paceGuide({
+          now,
+          window: { ...current.window, holds: ["held"] },
+          direction: current.policy,
+          notice: null,
+        })
+      : current;
+    const query = {
+      ...raw.query,
+      limits: raw.query.limits.map((l) => ({
+        ...l,
+        stepPoints: 1,
+        remainingPoints: 100 - displayed,
+      })),
+    };
+    const [previous] = raw.receipts;
+    if (!previous) throw new Error("Missing source reading");
+    const exact = {
+      ...previous,
+      id: "endpoint",
+      startedAt: now - 1,
+      endedAt: now,
+      knownAt: now,
+      jobs: [],
+      readings: previous.readings.map((p) => ({
+        ...p,
+        before: { ...p.before, observedAt: now - 1, value: used - 0.25 },
+        after: { ...p.after, observedAt: now, value: used },
+      })),
+    };
+    return priceRoute({
+      ...raw,
+      query,
+      receipts: [...raw.receipts, exact],
+      windows: raw.windows.map((w) => ({ ...w, guide })),
+    });
+  }
+  const below = quote(95, 94.75);
+  expect(below.comparison?.stocks[0]?.value).toBe(5.25);
+  expect(below.source.periods[0]?.remainingPoints).toBe(5);
+  expect(below.source.available?.value).toBeCloseTo(0.25 / 12);
+  expect(below.source.bindingLimit).toBe("reserve");
+  expect(quote(96, 95.75).source.available).toEqual(noExempt);
+  expect(quote(95, 94.75, true).source.available).toEqual(noExempt);
+});
+
+test("a future reservation cannot substitute for a running job on a busy machine", () => {
+  const fleet = measuredFleet();
+  const current = fleet.outlook[0];
+  const raw = measuredRoute("claude", 0.5);
+  const claim = { id: "later", reserved: 24, metered: 0, includedInExempt: 0, resetAt: tomorrow };
+  const sources = [{ ...raw, windows: raw.windows.map((w) => ({ ...w, commitments: [claim] })) }];
+  const demand = {
+    ...current.demand,
+    machines: [{ id: "single", rate: 0, occupied: 2 }],
+    offers: [],
+    active: [],
+  };
+  const forecast = priceFleet({ ...fleet, outlook: [{ ...current, sources, demand }] });
+  const result = projectFleet(forecast.input);
+  expect(result?.placements[0]?.assignments).toEqual([]);
+  expect(result?.fleetPace.outlook[0]?.feasibleCeiling?.value).toBe(0);
+  const job = {
+    id: claim.id,
+    machine: "single",
+    route: "claude" as const,
+    eligible: ["claude" as const],
+    rate: { lower: 2, value: 2, upper: 2 },
+  };
+  const withActive = (active: (typeof job)[]) => {
+    const projected = priceFleet({
+      ...fleet,
+      outlook: [{ ...current, sources, demand: { ...demand, active } }],
+    });
+    return projectFleet(projected.input);
+  };
+  const verified = withActive([job]);
+  expect(verified?.fleetPace.outlook[0]?.feasibleCeiling?.value).toBeCloseTo(2);
+  expect(verified?.placements[0]?.ongoing.assignments[0]?.offer).toBe(job.id);
+  for (const invalid of [[{ ...job, eligible: [] }], [{ ...job, machine: "absent" }], [job, job]]) {
+    expect(withActive(invalid)?.fleetPace.outlook[0]?.feasibleCeiling).toBeNull();
+  }
 });

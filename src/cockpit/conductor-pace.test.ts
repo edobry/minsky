@@ -161,6 +161,7 @@ function knownFleet(at: number): PrivateFleetInput {
       {
         startAt: at,
         endAt,
+        shared: { observedAt: at, validUntil: at + HOUR_MS, limits: [] },
         demand: null,
         measured: null,
         setting: null,
@@ -277,6 +278,7 @@ test("unpriced evidence retains its named mix and missing route on the private r
       {
         startAt: at,
         endAt: at + HOUR_MS,
+        shared: { observedAt: at, validUntil: at + HOUR_MS, limits: [] },
         demand: null,
         setting: null,
         measured: null,

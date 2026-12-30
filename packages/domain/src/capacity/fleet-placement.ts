@@ -140,3 +140,94 @@ export function placeFleetWork(input: PlacementInput) {
   const ceiling = assignments.reduce((total, assignment) => total + assignment.rate, 0);
   return usable(ceiling) ? { ceiling, assignments } : null;
 }
+
+/** This is one verified snapshot. Free and occupied capacity have
+ * separate witnesses. Ordinary offers cannot include an active item. */
+export interface PlacementSnapshot {
+  machines: readonly { id: string; rate: number; occupied: number }[];
+  offers: PlacementInput["offers"];
+  active: readonly {
+    id: string;
+    machine: string;
+    route: WorkRoute;
+    eligible: readonly WorkRoute[];
+    rate: { lower: number; value: number; upper: number };
+  }[];
+}
+export type JointLimits = NonNullable<PlacementInput["shared"]>;
+
+/** A virtual pinned offer on each route measures supply in the absence
+ * of demand limits. The same network enforces nested shared allowances. */
+export function jointSupply(routes: PlacementInput["routes"], shared: JointLimits) {
+  if (!routes.length) return null;
+  const machines = routes.map(({ route, rate }) => ({ id: route, rate }));
+  const offers = routes.map(({ route, rate }) => ({
+    id: route,
+    machine: route,
+    eligible: [route],
+    rate,
+  }));
+  return placeFleetWork({ routes, shared, machines, offers })?.ceiling ?? null;
+}
+
+interface Funding {
+  route: WorkRoute;
+  available: number;
+  free: number;
+  held: number;
+  inUseLimit: number;
+}
+
+/** An unstarted reservation remains a deduction. Only actual, funded
+ * placements on occupied machines can contribute to the current rate. */
+export function placeSnapshot(
+  snapshot: PlacementSnapshot,
+  limits: JointLimits,
+  budgets: Funding[],
+  key: "lower" | "upper" | "value"
+) {
+  if (!snapshot.active || "shared" in snapshot) return null;
+  const { machines, offers, active } = snapshot;
+  const pending = new Set(offers.map((o) => o.id));
+  const occupied = machines.map((m) => ({ id: m.id, rate: m.occupied }));
+  const busy = new Map(occupied.map((m) => [m.id, m.rate]));
+  for (const work of active) {
+    const { lower, value, upper } = work.rate;
+    if (
+      !work.eligible.includes(work.route) ||
+      pending.has(work.id) ||
+      !(0 <= lower && lower <= value && value <= upper && usable(upper))
+    )
+      return null;
+    const left = (busy.get(work.machine) ?? -1) - upper;
+    if (left < 0) return null;
+    busy.set(work.machine, left);
+  }
+  const ongoing = placeFleetWork({
+    machines: occupied,
+    shared: limits,
+    routes: budgets.map((b) => ({ route: b.route, rate: b.inUseLimit })),
+    offers: active.map((a) => ({
+      id: a.id,
+      rate: a.rate[key],
+      machine: a.machine,
+      eligible: [a.route],
+    })),
+  });
+  if (!ongoing) return null;
+  const running = (route: WorkRoute) =>
+    ongoing.assignments.reduce((n, a) => n + (a.route === route ? a.rate : 0), 0);
+  const routes = budgets.map((b) => ({
+    route: b.route,
+    rate: Math.min(b.free, Math.max(0, b.available - running(b.route))),
+  }));
+  const shared = limits.map((limit) => {
+    const charged = budgets.reduce(
+      (sum, b) => (limit.routes.includes(b.route) ? sum + Math.max(running(b.route), b.held) : sum),
+      0
+    );
+    return { ...limit, rate: Math.max(0, limit.rate - charged) };
+  });
+  const plan = placeFleetWork({ machines, offers, routes, shared });
+  return plan ? { ...plan, ongoing } : null;
+}
