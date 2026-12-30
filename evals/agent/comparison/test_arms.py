@@ -235,11 +235,13 @@ class ListedTexts(unittest.TestCase):
             'v3': arms.Text(True, '8ba53ca4d5180881d5216f480c1aa4eb917ca69720f656056fee046c9e0ba74b', 31600,
                             'ce9633040a372808b9f9ab2e2b1a1726191d53c120d12a642cc6e8bf9833eb2c'),
             'v4': arms.Text(True, 'fbe62c1ecb24a01c5ad34197c1c362727277e24d28ac29d97c3c8642500f1bc7', 32535,
-                            '70f51ee1da4caf32a5bc62be58e80c791a43f32802b6acdc2bd32b46acbabc2a')})
+                            '70f51ee1da4caf32a5bc62be58e80c791a43f32802b6acdc2bd32b46acbabc2a'),
+            'v5': arms.Text(True, 'c8897b0479b454a5288cc4394140048a16aa0102d42df40972f53535c199861f', 32698,
+                            'add1c63f0dea3a0e0dd4ee89f4c680a32e685d9d750dcffd6e65d336b61e343e')})
         self.assertEqual(arms.DEFAULT_TEXT, 'v3')
 
-    def test_the_counted_batch_takes_versions_3_and_4_and_no_earlier_version_or_variant(self):
-        for name in ('v3', 'v4'):
+    def test_the_counted_batch_takes_versions_3_to_5_and_no_earlier_version_or_variant(self):
+        for name in ('v3', 'v4', 'v5'):
             with self.subTest(name=name):
                 arms.require_counted(name)
         for name, why in (('v1', 'does not accept'), ('v2', 'does not accept'), ('v2-ask-line', 'does not accept'),
