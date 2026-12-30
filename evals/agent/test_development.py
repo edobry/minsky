@@ -454,6 +454,15 @@ class HookCompilerStandInTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         return json.loads(p.stdout)
 
+    def test_the_planted_path_is_the_hooks_own_value(self):
+        # Needs Bun and the hook sources only, no suite or profile, so it runs in a fresh checkout.
+        import subprocess
+        from agent.development import hook_compiler
+        script = 'process.stdout.write((await import(process.argv[1])).TSGO_EXECUTABLE)'
+        p = subprocess.run(['bun', '-e', script, str(self.HOOKS/'types.ts')], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(str(hook_compiler()), p.stdout)
+
     def test_the_stand_in_is_planted_where_the_hooks_look(self):
         d = self.checkout()
         relative, resolved = self.looked_up(d)
