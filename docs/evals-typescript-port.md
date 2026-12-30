@@ -63,15 +63,21 @@ other, which is the mistake that would print `3.0` where Python prints `3`.
 Helpers that reproduce Python's own behaviour live in `evals/parity/py/` and are checked against
 Python like any ported function:
 
-| Helper                                       | Stands for                                                                         |
-| -------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `pyRound`, `pyFloatRepr` (`float.ts`)        | `round(x, n)` with ties to even on the exact binary value; the text of a float     |
-| `pyTruthy`, `pyEq` (`values.ts`)             | `bool(x)`; `a == b`                                                                |
-| `compareStr`, `compareNumbers` (`order.ts`)  | `a < b` for two str values or two numbers                                          |
-| `pyJsonDumps` (`json-dumps.ts`)              | `json.dumps` with `sort_keys`, `ensure_ascii`, `indent`, `separators`, `allow_nan` |
-| `pyJsonLoads` (`json-loads.ts`)              | `json.loads` of a str, with Python's error messages and positions                  |
-| `PySet.has`, `PySet.delete` (`values.ts`)    | `x in s` and `s.discard(x)`, where a set is looked up as the frozenset it equals   |
-| `pyErrorBases`, `pyIsInstance` (`values.ts`) | The base classes of an exception class; whether `except <class>` catches an error  |
+| Helper                                                                                       | Stands for                                                                                                        |
+| -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `pyRound`, `pyFloatRepr` (`float.ts`)                                                        | `round(x, n)` with ties to even on the exact binary value; the text of a float                                    |
+| `pyTruthy`, `pyEq` (`values.ts`)                                                             | `bool(x)`; `a == b`                                                                                               |
+| `pyAdd`, `pySub`, `pyMul`, `pyTrueDiv`, `pySum` (`arith.ts`)                                 | `a + b`, `a - b`, `a * b`, `a / b` and `sum(items)`, with Python's results for mixed types and its type errors    |
+| `pyGet`, `pyGetItem`, `pyContains`, `pyDictMethod` (`access.ts`)                             | `x.get(key, default)`, `x[key]`, `key in x` and the dict methods, with the error a value of the wrong type raises |
+| `pyIter`, `pyReversed` (`access.ts`)                                                         | `list(x)` and `reversed(x)`: what a `for` loop goes through                                                       |
+| `compareStr`, `compareNumbers`, `pyLessThan`, `pySorted` (`order.ts`)                        | `a < b`, for any two values, and `sorted(items)`                                                                  |
+| `pyStr`, `pyEncodeUtf8`, `pySplitLines` (`text.ts`)                                          | `str(x)` of a scalar, `text.encode()` and `text.splitlines()`                                                     |
+| `posixPath`, `posixRelativeTo`, `comparePosixPaths` (`posix-path.ts`)                        | `Path(a) / b`, `path.relative_to(root)` and the order of two paths                                                |
+| `pathIsDir`, `pathIsFile`, `pathExists`, `pathEntriesBelow`, `pathReadBytes` (`posix-fs.ts`) | `is_dir()`, `is_file()`, `exists()`, `rglob('*')` and `read_bytes()`                                              |
+| `pyJsonDumps` (`json-dumps.ts`)                                                              | `json.dumps` with `sort_keys`, `ensure_ascii`, `indent`, `separators`, `allow_nan`                                |
+| `pyJsonLoads` (`json-loads.ts`)                                                              | `json.loads` of a str, with Python's error messages and positions                                                 |
+| `PySet.has`, `PySet.delete` (`values.ts`)                                                    | `x in s` and `s.discard(x)`, where a set is looked up as the frozenset it equals                                  |
+| `pyErrorBases`, `pyIsInstance` (`values.ts`)                                                 | The base classes of an exception class; whether `except <class>` catches an error                                 |
 
 A helper that does not reproduce some Python behaviour throws an ordinary `Error` that says so.
 It never returns an approximation. An exception class missing from the table of base classes is
@@ -86,8 +92,9 @@ From the repository root:
 bun run test:evals-parity
 ```
 
-This is what CI runs. It replays the recorded answers through the ports and needs no Python. The
-tests that need live Python are listed as skipped, each with what it needs.
+This is what CI runs. It replays the recorded answers through the ports, runs the unit tests of
+the ported modules, and needs no Python. The tests that need live Python are listed as skipped,
+each with what it needs.
 
 ```bash
 PARITY_LIVE=1 bun run test:evals-parity
@@ -95,9 +102,20 @@ PARITY_LIVE=1 bun run test:evals-parity
 
 This also starts the oracle (`uv run --locked python -m parity.oracle` in `evals/`) and, for
 every function, asks live Python for the recorded answers again and compares the port with it on
-2,000 fresh inputs. It needs `uv`; the first run builds the locked environment of `evals/`. With
-`PARITY_LIVE=1` a missing `uv` is a failure, not a skip. Run this before opening a pull request
-that touches a port or a helper.
+fresh inputs: 2,000 for each function, unless its check names another number (a function without
+arguments is asked once). It needs `uv`; the first run builds the locked environment of `evals/`.
+With `PARITY_LIVE=1` a missing `uv` is a failure, not a skip. Run this before opening a pull
+request that touches a port or a helper.
+
+```bash
+PARITY_LIVE=1 PARITY_RECORDS=<folder>:<folder> bun run test:evals-parity
+```
+
+This also replays real trial records: every `agent/session.jsonl` below the folders named, which
+are folders of jobs such as `evals/jobs`. Python and the port each read a record and each hash
+what they make of it; only hashes and counts are compared, and a difference is reported by the
+record's position in the sorted list and the name of what differs. Nothing of a record is printed
+or written. Without `PARITY_RECORDS` this test is listed as skipped.
 
 ```bash
 PARITY_RECORD=1 PARITY_LIVE=1 bun test --preload ./tests/setup.ts --timeout=15000 ./evals/parity/py/json.test.ts
@@ -127,19 +145,32 @@ Properties of the recorded files worth knowing:
   names the Python version instead, its `coverage` is `null` because the lines of Python's own
   code are not measured, and the live run asks Python for its answers again.
 - At recording time every answer is asked for a second time under another hash seed, and the file
-  is written only when both agree on the result, its message and the arguments after the call. A
-  function whose answer depends on the order a Python set happens to iterate in is refused there,
-  because no fixed recording of it would be true. A refused recording leaves the file as it was.
+  is written only when both agree on the result and the arguments after the call. A function
+  whose answer depends on the order a Python set happens to iterate in is refused there, because
+  no fixed recording of it would be true. A refused recording leaves the file as it was. The
+  message of an exception has to agree as well when the check compares messages. Otherwise it
+  may differ: sorting a set that holds an int and a str fails with a message that names the two
+  types in the order the set happened to give them.
 - A call is compared on what it returns or raises and on what it leaves in its arguments, those
   passed by position and those passed by keyword.
+- A function that needs more than values goes through an adapter: a Python function under
+  `evals/parity/` that builds what the wire cannot carry and then calls the benchmark. The check
+  of a function that reads files hands both sides the description of a tree, and each builds it
+  in a temporary folder of its own. The recording names the adapter's file and hash beside the
+  source's, and has to enter the benchmark function the check is about.
+- A test can read one recorded answer (`recordedAnswer`). The tests of the ledger's findings do:
+  what they say Python does is Python's own recorded answer, not the port's.
 
 ## Adding a module
 
 1. Read the Python module and write down what it does: the functions other code calls, their
    inputs and outputs, every side effect, and the evidence for each statement (a test, a line).
-2. For each function, write a `parity({...})` declaration next to the port: the Python function,
-   its source file, a generator of inputs, hand-picked examples for the known traps, and at least
-   one wrong-on-purpose port. `evals/parity/py/json.test.ts` is a worked example.
+2. For each function, write a `parity({...})` declaration: the Python function, its source file,
+   a generator of inputs, hand-picked examples for the known traps, and at least one
+   wrong-on-purpose port. The checks of a benchmark module go in
+   `evals/parity/<folder>/<module>/`, so that the port's own folder holds only the port and its
+   unit tests. `evals/parity/agent/accounting/` is a worked example, written up in
+   [its specification](architecture/evals/accounting.md).
 3. Record, then read the list of unreached lines and add inputs until it is empty or explained.
    Add one `parityModule({...})` declaration for the Python file, and name there each function no
    recording enters, with the reason.
@@ -215,12 +246,13 @@ run from any new pinned copy does; that report makes a few live model calls.
 - **Code with side effects.** Comparing commands, environments and written files against fake
   programs is described above and not built yet.
 - **Most of Python's built-in behaviour.** There are helpers for JSON, rounding, float text,
-  truthiness, equality and the order of two str values or two numbers. Not yet built: the
-  operators with Python's type errors, `d[key]` with its `KeyError`, slicing, `sorted`, `min`,
-  `max`, `sum`, str methods,
-  `repr`, `%` and f-string formatting, regular expressions, `shlex`, time formatting, `tomllib`,
-  `tarfile`, `pathlib`, seeded `random`. Each is added with the first module that needs it and
-  checked the same way.
+  truthiness, equality, order and `sorted`, the four arithmetic operators and `sum` with
+  Python's type errors, `x.get`, `x[key]` and `in`, iteration, `str()` of a scalar,
+  `splitlines`, and the part of `pathlib` that joins, compares and reads paths. Not yet built:
+  slicing, `min`, `max`, the other str methods, `repr` of anything but a float, `%` and f-string
+  formatting, regular expressions, `shlex`, time formatting, `tomllib`, `tarfile`, the rest of
+  `pathlib`, seeded `random`. Each is added with the first module that needs it and checked the
+  same way.
 - **Behaviour the value model cannot express.** Object identity (`is`, `id()`), and with it
   whether two arguments, or an argument and the result, are one object; NaN as a dictionary key
   or set member; a str holding the two halves of a surrogate pair as separate characters; an int
@@ -234,9 +266,9 @@ run from any new pinned copy does; that report makes a few live model calls.
   in the module's own checks about what is compared.
 - **Timing, threads and signals.**
 - **Safety of the oracle.** It calls a function only when the module is a file of the benchmark
-  or one of four standard-library modules, the function is defined in that module and reached
-  without passing through another module, and it is not one of the built-ins that run or load what
-  they are handed. It serves one file per module name: a request for a second file under a name
+  or one of four standard-library modules, the function is reached without passing through
+  another module and, in a benchmark module, is defined in the module named, and it is not one
+  of the built-ins that run or load what they are handed. It serves one file per module name: a request for a second file under a name
   it has already loaded is refused, and needs an oracle of its own. All this guards against a
   mistyped target. It is not a sandbox: a benchmark function is called as it is. No check may name
   a function that starts a model, a container or a benchmark run.

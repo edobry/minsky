@@ -215,22 +215,43 @@ export interface RecordRequest {
   /** How the inputs were chosen, for the header. */
   inputs: string;
   cases: { args: PyValue[]; kwargs?: Record<string, PyValue> }[];
+  /** Set when the target is an adapter that calls into `source`: see `Adapter`. */
+  adapter?: Adapter;
+}
+
+/**
+ * A target that is not itself the function compared. It lives in another file under `evals/`,
+ * builds what the wire cannot carry (a tree of files, say), and then calls a function of
+ * `source`. The recording is still taken from `source`: its lines are measured there.
+ */
+export interface Adapter {
+  /** The file the target is defined in, relative to `evals/`. */
+  file: string;
+  /** The function of `source` every recording through the adapter has to enter. */
+  enters: string;
 }
 
 /**
  * Asks the oracle about every input and measures which Python lines the inputs reached. Writes
  * nothing: the caller decides whether the answers are fit to keep. Needs the live oracle.
  *
- * Throws when an answer came from another file than `source`, or when no input entered the
- * target function in that file: the recording would then name a reference it was not taken from.
+ * Throws when an answer came from another file than `source` (or than the adapter, when one is
+ * named), or when no input entered the compared function in `source`: the recording would then
+ * name a reference it was not taken from.
  */
 export async function collectGolden(
   oracle: RecordingOracle,
   request: RecordRequest
 ): Promise<Golden> {
   const { python } = await oracle.hello();
-  const { source, target } = request;
+  const { source, target, adapter } = request;
+  if (adapter && source === null) {
+    throw new OracleFault(`${request.name}: an adapter needs the file it calls into as source`);
+  }
+  const answeredFrom = adapter?.file ?? source;
+  const entered = adapter?.enters ?? target.fn;
   const sha256 = source === null ? null : await oracle.sha256(source);
+  const adapterSha256 = adapter ? await oracle.sha256(adapter.file) : null;
   if (source !== null) await oracle.cover(source);
   const cases: GoldenCase[] = [];
   for (const input of request.cases) {
@@ -240,10 +261,10 @@ export async function collectGolden(
       kwargs[name] = encodeWire(value);
     }
     const reply = await oracle.callWire(target, args, kwargs);
-    if (reply.file !== source) {
+    if (reply.file !== answeredFrom) {
       throw new OracleFault(
         `${request.name}: ${target.module}.${target.fn} was answered from ` +
-          `${reply.file ?? "Python itself"}, and the recording names ${source ?? "no file"}`
+          `${reply.file ?? "Python itself"}, and the recording names ${answeredFrom ?? "no file"}`
       );
     }
     cases.push({
@@ -255,9 +276,9 @@ export async function collectGolden(
     });
   }
   const coverage = source === null ? null : summarizeCoverage(await oracle.covered());
-  if (coverage !== null && !coverage.coveredFunctions.includes(target.fn)) {
+  if (coverage !== null && !coverage.coveredFunctions.includes(entered)) {
     throw new OracleFault(
-      `${request.name}: no recorded case entered ${target.fn} in ${source} ` +
+      `${request.name}: no recorded case entered ${entered} in ${source} ` +
         `(entered: ${coverage.coveredFunctions.join(", ") || "nothing"})`
     );
   }
@@ -266,6 +287,9 @@ export async function collectGolden(
       schema: 2,
       target,
       source: source === null || sha256 === null ? null : { path: source, sha256 },
+      ...(adapter && adapterSha256 !== null
+        ? { adapter: { path: adapter.file, sha256: adapterSha256, enters: adapter.enters } }
+        : {}),
       python,
       inputs: request.inputs,
       coverage,
@@ -276,16 +300,18 @@ export async function collectGolden(
 
 /**
  * Asks an oracle about every recorded case again and throws on the first answer that changed:
- * the result, its message, or what the call left in its arguments.
+ * the result, what the call left in its arguments, and the message of an exception unless
+ * `options` leaves messages out.
  */
 export async function assertStillAnswered(
   golden: Golden,
   oracle: Pick<Oracle, "callWire">,
-  when: string
+  when: string,
+  options: CompareOptions = { messages: true }
 ): Promise<void> {
   for (const [index, entry] of golden.cases.entries()) {
     const reply = await oracle.callWire(golden.header.target, entry.args, entry.kwargs ?? {});
-    const difference = compareAnswers(entry, reply, { messages: true });
+    const difference = compareAnswers(entry, reply, options);
     if (difference) {
       throw new ParityMismatch(
         `Python gives another answer ${when} for recorded case ${index} at ${difference.path}\n` +
@@ -302,15 +328,22 @@ export async function assertStillAnswered(
  * Takes a recording from `first` and hands it to `keep` only when `second`, a Python process
  * with another hash seed, gives the same answers. A function whose answer depends on Python's
  * string hashing fails here, before anything is kept.
+ *
+ * The message of an exception is part of the answer unless `options` leaves messages out, which
+ * a check that compares exception classes only does. Python words some messages by the order a
+ * set happens to be in: sorting `{1, 'a'}` fails with "'<' not supported between instances of
+ * 'str' and 'int'" under one seed and "... of 'int' and 'str'" under another. Such a message is
+ * recorded as the first process gave it, and nothing compares the port against it.
  */
 export async function recordChecked(
   request: RecordRequest,
   first: RecordingOracle,
   second: Pick<Oracle, "callWire">,
-  keep: (golden: Golden) => void
+  keep: (golden: Golden) => void,
+  options: CompareOptions = { messages: true }
 ): Promise<Golden> {
   const golden = await collectGolden(first, request);
-  await assertStillAnswered(golden, second, "under a second hash seed");
+  await assertStillAnswered(golden, second, "under a second hash seed", options);
   keep(golden);
   return golden;
 }

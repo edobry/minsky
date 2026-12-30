@@ -20,6 +20,7 @@
  * With PARITY_RECORD=1 PARITY_LIVE=1 the recorded answers are taken first, from live Python. They
  * are asked for again under a second hash seed and written only when both agree: a function
  * whose answer changes with Python's string hashing is refused, and its file is left as it was.
+ * The message of an exception counts as part of the answer only with `messages`.
  *
  *   parityModule({ source, unentered })
  *
@@ -30,6 +31,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type * as fc from "fast-check";
 import type { PyValue } from "../py/values";
 import {
+  type Adapter,
   assertParity,
   assertStillAnswered,
   describeMismatches,
@@ -75,6 +77,11 @@ export interface ParitySpec {
   mutants?: Record<string, Port>;
   /** Python lines no recorded case reaches, each with the reason that is accepted. */
   unreached?: Record<number, string>;
+  /**
+   * For a target that is an adapter: the file it is defined in and the function of `source` it
+   * calls. The checks then ask that the cases enter that function instead of `target.fn`.
+   */
+  adapter?: Adapter;
 }
 
 /** A stable 31-bit number from a name, so that each function gets its own input sequence. */
@@ -98,13 +105,15 @@ async function record(spec: Required<Pick<ParitySpec, "recorded" | "seed">> & Pa
       `${spec.examples?.length ?? 0} hand-picked, then ${spec.recorded} generated ` +
       `(fast-check, seed ${spec.seed})`,
     cases,
+    adapter: spec.adapter,
   };
   // Written only after the second hash seed agreed: a refused recording leaves no file behind.
   await recordChecked(
     request,
     await sharedOracle(),
     await sharedOracle(SECOND_HASH_SEED),
-    (golden) => writeGolden(spec.name, golden)
+    (golden) => writeGolden(spec.name, golden),
+    { messages: spec.messages === true }
   );
 }
 
@@ -139,13 +148,14 @@ export function parity(input: ParitySpec): void {
       // Lines are measured for a file of the benchmark and never for Python's own code.
       expect(result.golden.header.source?.path ?? null).toBe(spec.source);
       expect(result.golden.header.coverage === null).toBe(spec.source === null);
+      expect(result.golden.header.adapter?.path ?? null).toBe(spec.adapter?.file ?? null);
     });
 
     if (spec.source !== null) {
       test("the recorded cases enter the function, and every line they could reach is reached or named", () => {
         const { coverage } = readGolden(spec.name).header;
         if (coverage === null) throw new Error(`${spec.name} was recorded without coverage`);
-        expect(coverage.coveredFunctions).toContain(spec.target.fn);
+        expect(coverage.coveredFunctions).toContain(spec.adapter?.enters ?? spec.target.fn);
         const named = new Set(Object.keys(spec.unreached ?? {}).map(Number));
         expect(coverage.uncoveredLines.filter((line) => !named.has(line))).toEqual([]);
         expect([...named].filter((line) => !coverage.uncoveredLines.includes(line))).toEqual([]);

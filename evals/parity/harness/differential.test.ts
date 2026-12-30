@@ -18,6 +18,7 @@ import { encodeWire, type Wire } from "./wire";
 
 const TARGET = { module: "accounting", fn: "target", sysPath: ["agent"] };
 const SOURCE = "agent/accounting.py";
+const ADAPTER = { file: "parity/accounting_adapter.py", enters: "tree_digest" };
 
 function returning(value: PyValue, argsAfter: Wire[] = ["a"]): Answer {
   return { outcome: { ok: true, value: encodeWire(value) }, argsAfter, kwargsAfter: {} };
@@ -122,6 +123,48 @@ describe("taking a recording", () => {
       uncoveredLines: [4],
       unenteredFunctions: { other: [7, 8] },
     });
+  });
+
+  test("a recording through an adapter names the adapter and is measured in the source", async () => {
+    const coverage = { tree_digest: { lines: [3, 4], hit: [3, 4] } };
+    const golden = await collectGolden(standIn(returning(1n), ADAPTER.file, coverage), {
+      ...request(SOURCE),
+      adapter: ADAPTER,
+    });
+    expect(golden.header.source?.path).toBe(SOURCE);
+    expect(golden.header.adapter).toEqual({
+      path: ADAPTER.file,
+      sha256: "0".repeat(64),
+      enters: "tree_digest",
+    });
+    expect(golden.header.coverage?.coveredFunctions).toEqual(["tree_digest"]);
+  });
+
+  test("an adapter recording answered from the source itself is refused", async () => {
+    const coverage = { tree_digest: { lines: [3], hit: [3] } };
+    const attempt = collectGolden(standIn(returning(1n), SOURCE, coverage), {
+      ...request(SOURCE),
+      adapter: ADAPTER,
+    });
+    const thrown = await rejection(attempt);
+    expect(thrown).toBeInstanceOf(OracleFault);
+    expect(String(thrown)).toContain(`the recording names ${ADAPTER.file}`);
+  });
+
+  test("an adapter recording that never enters the function it is about is refused", async () => {
+    const coverage = { tree_digest: { lines: [3], hit: [] }, digest: { lines: [9], hit: [9] } };
+    const attempt = collectGolden(standIn(returning(1n), ADAPTER.file, coverage), {
+      ...request(SOURCE),
+      adapter: ADAPTER,
+    });
+    const thrown = await rejection(attempt);
+    expect(thrown).toBeInstanceOf(OracleFault);
+    expect(String(thrown)).toContain("no recorded case entered tree_digest");
+  });
+
+  test("an adapter without a source file to call into is refused", async () => {
+    const attempt = collectGolden(standIn(returning(1n)), { ...request(null), adapter: ADAPTER });
+    expect(String(await rejection(attempt))).toContain("an adapter needs the file it calls into");
   });
 });
 

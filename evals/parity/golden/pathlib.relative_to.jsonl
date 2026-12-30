@@ -1,0 +1,120 @@
+{"schema":2,"target":{"module":"parity.expressions","fn":"relative_path"},"source":{"path":"parity/expressions.py","sha256":"5364fb3ca73f61abac3a3811ff5d65a2767fa52b0870810eccc15c680f06b039"},"python":"3.13.18","inputs":"19 hand-picked, then 100 generated (fast-check, seed 568734284)","coverage":{"coveredFunctions":["relative_path"],"uncoveredLines":[],"unenteredFunctions":{"joined_path":[17,19],"reversed_list":[12,14],"sorted_paths":[27,29]}}}
+{"args":["/root/sub/a.txt","/root"],"outcome":{"ok":true,"value":"sub/a.txt"}}
+{"args":["/root/sub/a.txt","/root/"],"outcome":{"ok":true,"value":"sub/a.txt"}}
+{"args":["/root/sub/a.txt","/root/sub/a.txt"],"outcome":{"ok":true,"value":"."}}
+{"args":["/root/sub","/root/sub/a.txt"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/root/sub' is not in the subpath of '/root/sub/a.txt'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["/rootx/a","/root"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/rootx/a' is not in the subpath of '/root'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["/root/../x","/root"],"outcome":{"ok":true,"value":"../x"}}
+{"args":["/root/sub/../a","/root/sub/.."],"outcome":{"ok":true,"value":"a"}}
+{"args":["/root/a","/root/sub/.."],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/root/a' is not in the subpath of '/root/sub/..'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["a/b",""],"outcome":{"ok":true,"value":"a/b"}}
+{"args":["a/b","."],"outcome":{"ok":true,"value":"a/b"}}
+{"args":["/a",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/a' is not in the subpath of '.'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["a","/"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'a' is not in the subpath of '/'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["//a","/"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'//a' is not in the subpath of '/'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["//a","//"],"outcome":{"ok":true,"value":"a"}}
+{"args":["///a","/"],"outcome":{"ok":true,"value":"a"}}
+{"args":["a","a"],"outcome":{"ok":true,"value":"."}}
+{"args":["",""],"outcome":{"ok":true,"value":"."}}
+{"args":["a",null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"},"a"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\u00e9/","//"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'\u00e9' is not in the subpath of '//'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["a.b// ","..//a.b"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'a.b/ ' is not in the subpath of '../a.b'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["sub/sub-/ //sub-/b/sub","sub"],"outcome":{"ok":true,"value":"sub-/ /sub-/b/sub"}}
+{"args":["/\uff5a/////..// ","/\uff5a/"],"outcome":{"ok":true,"value":"../ "}}
+{"args":["\uff5a/b///\ud83d\ude00/./","\uff5a/b///\ud83d\ude00"],"outcome":{"ok":true,"value":"."}}
+{"args":["//a/\u00e9//\uff5a/sub.a/\ud83d\ude00","//a/\u00e9"],"outcome":{"ok":true,"value":"\uff5a/sub.a/\ud83d\ude00"}}
+{"args":["////sub","//\uff5a/."],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/sub' is not in the subpath of '//\uff5a'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["\ud83d\ude00/\uff5a","///// /sub-///sub.a/a/"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'\ud83d\ude00/\uff5a' is not in the subpath of '/ /sub-/sub.a/a'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["b/\ud83d\ude00///\uff5a/sub/","/a"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'b/\ud83d\ude00/\uff5a/sub' is not in the subpath of '/a'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["/","/sub///a.b/a.b//b"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/' is not in the subpath of '/sub/a.b/a.b/b'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":[{"t":[{"f":"938.962890625"},{"z":[false,null]},{"i":"9007199254740994"}]},"\uff5a"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/a/","//sub-/"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/a' is not in the subpath of '//sub-'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["/ ///sub//sub","/ /"],"outcome":{"ok":true,"value":"sub/sub"}}
+{"args":["\udb74\udd73","///..// /sub.a///sub/"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'\\U000ed173' is not in the subpath of '/../ /sub.a/sub'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["/////.///a//\ud83d\ude00","////"],"outcome":{"ok":true,"value":"a/\ud83d\ude00"}}
+{"args":["\u00e9//a///\u00e9//","///a"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'\u00e9/a/\u00e9' is not in the subpath of '/a'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":[{"t":[]},"\ud805\ude61\ud80d\udc11\u226f"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["a/b","sub.a/b"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'a/b' is not in the subpath of 'sub.a/b'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["!e Y","///sub-/"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'!e Y' is not in the subpath of '/sub-'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["/./",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/' is not in the subpath of '.'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["///sub/ //sub","///sub/ /"],"outcome":{"ok":true,"value":"sub"}}
+{"args":["sub.a/../sub.a//\uff5a//\u00e9","///..//b//.//\uff5a//\u00e9"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'sub.a/../sub.a/\uff5a/\u00e9' is not in the subpath of '/../b/\uff5a/\u00e9'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":[".//./sub-//..//b/sub-",".//./sub-//..//b"],"outcome":{"ok":true,"value":"sub-"}}
+{"args":["////","sub-"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/' is not in the subpath of 'sub-'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["\u31f3\u2701/\ud83d\ude00///sub","\u31f3\u2701"],"outcome":{"ok":true,"value":"\ud83d\ude00/sub"}}
+{"args":["///a.b/sub/a.b","/"],"outcome":{"ok":true,"value":"a.b/sub/a.b"}}
+{"args":["//\ud83d\ude00/ /a.b/ ","//\ud83d\ude00/ "],"outcome":{"ok":true,"value":"a.b/ "}}
+{"args":["//\ud83d\ude00","///a.b//"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'//\ud83d\ude00' is not in the subpath of '/a.b'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":[{"d":[[{"b":"0786fbeec9"},{"t":[{"s":[null,true]},{"z":[null,{"f":"-1.2457907862345203e+102"},{"f":"-2865.453125"}]},{"d":[]},null]}],[true,[[{"i":"-9007199254740992"},{"b":""}],false,{"d":[[{"i":"119411161331"},{"b":"bd1454"}],[{"b":"9f68e7faa2"},{"b":"b7b736"}],[{"f":"-170561"},false]]}]],[false,null],[null,{"t":[]}]]},"//a.b/"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/sub/","//sub//sub// /"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/sub' is not in the subpath of '//sub/sub/ '","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["///",null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/./",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/' is not in the subpath of '.'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":[null,"///\ud83d\ude00"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/ /sub-//sub-///b/","/.///\ud83d\ude00//a/b"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/ /sub-/sub-/b' is not in the subpath of '/\ud83d\ude00/a/b'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["a.b//..///../a.b//b","a.b//..///../a.b/"],"outcome":{"ok":true,"value":"b"}}
+{"args":["//sub.a/b/a/./","//sub.a/b/a"],"outcome":{"ok":true,"value":"."}}
+{"args":["/\ud83d\ude00/// /b",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/\ud83d\ude00/ /b' is not in the subpath of '.'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":[{"i":"0"},"///sub.a///\uff5a"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[".//sub-///\u00e9////a.b//\u00e9//.",".//sub-///\u00e9/"],"outcome":{"ok":true,"value":"a.b/\u00e9"}}
+{"args":["/ ","//sub-/ "],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/ ' is not in the subpath of '//sub-/ '","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["\u00e9///\ud83d\ude00//sub-//./\uff5a/a.b/\u00e9//sub-","\u00e9///\ud83d\ude00//sub-/"],"outcome":{"ok":true,"value":"\uff5a/a.b/\u00e9/sub-"}}
+{"args":["b/////","//.."],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'b' is not in the subpath of '//..'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":[" /b///\ud83d\ude00/b/\u00e9/sub-//a///.."," /b///\ud83d\ude00/b"],"outcome":{"ok":true,"value":"\u00e9/sub-/a/.."}}
+{"args":["///\u00e9/\u00e9//","///\u00e9/\u00e9/"],"outcome":{"ok":true,"value":"."}}
+{"args":["///a.b///\ud83d\ude00/sub.a/// ","///a.b///\ud83d\ude00"],"outcome":{"ok":true,"value":"sub.a/ "}}
+{"args":["/a.b/sub.a///sub-//a.b//\uff5a//./a/a.b///sub.a/// ","/a.b/sub.a///sub-//a.b//\uff5a/"],"outcome":{"ok":true,"value":"a/a.b/sub.a/ "}}
+{"args":[{"s":[true,{"f":"0"}]},"/\ud83d\ude00///\ud83d\ude00/\uff5a/"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'set'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["//","///./\ud83d\ude00///\ud83d\ude00///.."],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'//' is not in the subpath of '/\ud83d\ude00/\ud83d\ude00/..'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["\ud8ce\udc5e\ud92f\udef4\udb87\udf1f\ud96f\udff6","// //b/.//sub/\uff5a"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'\\U0004385e\\U0005bef4\\U000f1f1f\\U0006bff6' is not in the subpath of '// /b/sub/\uff5a'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":[{"t":[{"b":"18b1845ce92a8d64"}]},"////"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["//\uff5a/b/\ud83d\ude00//./a.b// /// ","//\uff5a/b/\ud83d\ude00/"],"outcome":{"ok":true,"value":"a.b/ / "}}
+{"args":["\u00e9//.////sub-//./sub-//sub-/ ///b/sub.a","\u00e9//.////sub-/"],"outcome":{"ok":true,"value":"sub-/sub-/ /b/sub.a"}}
+{"args":["/sub.a///b/a.b/\ud83d\ude00","/sub.a//"],"outcome":{"ok":true,"value":"b/a.b/\ud83d\ude00"}}
+{"args":["b/sub",{"d":[[null,{"d":[[{"i":"-728993682216078650809107125600334522708"},null]]}]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["///",{"t":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["//","/"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'//' is not in the subpath of '/'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["/////./a// ","///"],"outcome":{"ok":true,"value":"a/ "}}
+{"args":["sub-/sub-/a.b/\u00e9//sub-///\uff5a/\u00e9","sub-/sub-/a.b/\u00e9//sub-/"],"outcome":{"ok":true,"value":"\uff5a/\u00e9"}}
+{"args":["/\u00e9/sub.a///sub.a///sub/./b///\uff5a","/\u00e9/sub.a///sub.a///sub"],"outcome":{"ok":true,"value":"b/\uff5a"}}
+{"args":["/\ud83d\ude00//..///..///sub/././/\uff5a","/\ud83d\ude00//..///..///sub"],"outcome":{"ok":true,"value":"\uff5a"}}
+{"args":["\ud83d\ude00/..///a.b//./\ud83d\ude00///sub.a///..","\ud83d\ude00/..///a.b/"],"outcome":{"ok":true,"value":"\ud83d\ude00/sub.a/.."}}
+{"args":["///","//"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/' is not in the subpath of '//'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["\uff5a///.///..","\uff5a///./"],"outcome":{"ok":true,"value":".."}}
+{"args":["//.//a.b///sub-///..//sub-/sub","//.//a.b///sub-/"],"outcome":{"ok":true,"value":"../sub-/sub"}}
+{"args":["/sub.a///a///sub.a/// ","\uff5a/\uff5a///sub/sub-///\uff5a"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/sub.a/a/sub.a/ ' is not in the subpath of '\uff5a/\uff5a/sub/sub-/\uff5a'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["////./","///"],"outcome":{"ok":true,"value":"."}}
+{"args":["\ud83d\ude00///\u00e9/","///b"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'\ud83d\ude00/\u00e9' is not in the subpath of '/b'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["true","///b///.///sub-"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'true' is not in the subpath of '/b/sub-'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":[{"t":[{"d":[[{"b":"59b478f6"},[{"b":"424685b6"}]]]},[{"f":"3.467234445815973e-225"},{"f":"5253.6"},{"b":"d1b678f0adffd60c6b42"}],false]},"///a/a"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/","///"],"outcome":{"ok":true,"value":"."}}
+{"args":["//sub/.//.// /a/b/a.b","//sub/.//."],"outcome":{"ok":true,"value":" /a/b/a.b"}}
+{"args":["//sub-///sub.a","/sub.a///\ud83d\ude00/\uff5a///../"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'//sub-/sub.a' is not in the subpath of '/sub.a/\ud83d\ude00/\uff5a/..'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["sub-///b///\u00e9///sub-/\uff5a/../a.b// ","sub-///b///\u00e9///sub-/\uff5a"],"outcome":{"ok":true,"value":"../a.b/ "}}
+{"args":["/",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/' is not in the subpath of '.'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["//\ud83d\ude00///sub////a/\ud83d\ude00//\ud83d\ude00///\uff5a/\ud83d\ude00","//\ud83d\ude00///sub////a/\ud83d\ude00"],"outcome":{"ok":true,"value":"\ud83d\ude00/\uff5a/\ud83d\ude00"}}
+{"args":["//\ud83d\ude00/\ud83d\ude00//sub.a///","//\ud83d\ude00/\ud83d\ude00//sub.a/"],"outcome":{"ok":true,"value":"."}}
+{"args":["b/a.b/sub/./\uff5a/sub.a/\uff5a/sub///","b/a.b/sub"],"outcome":{"ok":true,"value":"\uff5a/sub.a/\uff5a/sub"}}
+{"args":["8ARl3/./sub","8ARl3"],"outcome":{"ok":true,"value":"sub"}}
+{"args":["///./sub-","//"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/sub-' is not in the subpath of '//'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["///b///.",{"t":[["="],{"d":[[null,[{"s":[{"i":"-643"}]},{"b":""},{"b":"d4493b4eeda430bd2d"}]],[{"t":[{"i":"992727854918"}]},{"i":"524"}],[false,null],[{"t":[]},{"i":"942266643228"}]]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["///a","/\uff5a///a/"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/a' is not in the subpath of '/\uff5a/a'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["\u65e5\u672c\u8a9e\"\u007f/./\u00e9/\uff5a////.","\u65e5\u672c\u8a9e\"\u007f"],"outcome":{"ok":true,"value":"\u00e9/\uff5a"}}
+{"args":["","///"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'.' is not in the subpath of '/'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["//a.b///../////a/./sub-/\ud83d\ude00","//a.b///../////a"],"outcome":{"ok":true,"value":"sub-/\ud83d\ude00"}}
+{"args":["//../..///\u00e9///\ud83d\ude00","/"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'//../../\u00e9/\ud83d\ude00' is not in the subpath of '/'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["/////./","////"],"outcome":{"ok":true,"value":"."}}
+{"args":["b//a/\ud83d\ude00/\u00e9///a.b/",{"z":[null,{"b":"b9a1d2"},{"i":"-498512528654"}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'frozenset'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["sub.a/\u00e9/\ud83d\ude00/../\ud83d\ude00/sub////sub","sub.a/\u00e9/\ud83d\ude00"],"outcome":{"ok":true,"value":"../\ud83d\ude00/sub/sub"}}
+{"args":["a///..","a"],"outcome":{"ok":true,"value":".."}}
+{"args":[[{"d":[[{"i":"-859"},[true]]]}],"a/..//a////\uff5a"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["///a/\u00e9//b/././b","///a/\u00e9//b/."],"outcome":{"ok":true,"value":"b"}}
+{"args":["///b/a.b///sub///\uff5a//sub///b/sub.a///.","///b/a.b///sub///\uff5a"],"outcome":{"ok":true,"value":"sub/b/sub.a"}}
+{"args":["//../\u00e9","//\ud83d\ude00/\uff5a//a.b//sub-/sub.a"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'//../\u00e9' is not in the subpath of '//\ud83d\ude00/\uff5a/a.b/sub-/sub.a'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["/// ","../////sub"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/ ' is not in the subpath of '../sub'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["///a","/a///////a.b"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/a' is not in the subpath of '/a/a.b'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["///\uff5a///sub.a/sub-","//sub-"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/\uff5a/sub.a/sub-' is not in the subpath of '//sub-'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["../../\uff5a//sub","sub/sub-///a.b"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'../../\uff5a/sub' is not in the subpath of 'sub/sub-/a.b'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["sub-///","sub-/"],"outcome":{"ok":true,"value":"."}}
+{"args":["/.//..///\ud83d\ude00","/sub"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"'/../\ud83d\ude00' is not in the subpath of '/sub'","mro":["ValueError","Exception","BaseException"]}}}
+{"args":[".//../ //././sub///\u00e9/sub-",".//../ //."],"outcome":{"ok":true,"value":"sub/\u00e9/sub-"}}

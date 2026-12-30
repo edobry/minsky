@@ -1,0 +1,108 @@
+{"schema":2,"target":{"module":"accounting","fn":"tree_digest","sysPath":["agent"]},"source":{"path":"agent/accounting.py","sha256":"358ee737aa203af76bd97d9f3ef2abb4a1cb373ef355904befeb612a801677b0"},"python":"3.13.18","inputs":"7 hand-picked, then 100 generated (fast-check, seed 2087945070)","coverage":{"coveredFunctions":["tree_digest"],"uncoveredLines":[290,293,294],"unenteredFunctions":{"_claude_norm":[184,194],"_message_ids":[150,151],"_messages_usage":[154,167],"_model_usage_total":[173,181],"_parse_lines":[25,32],"_sum":[142,147],"classify_claude":[233,246],"classify_codex":[249,254],"claude_observed":[197,209],"claude_overage_ok":[223,230],"claude_usage":[101,139],"codex_api_equivalent":[266,274],"codex_observed":[61,75],"codex_paid_credits":[78,96],"codex_usage":[37,58],"digest":[279,282],"harness_fingerprint":[298,300],"model_fallback":[212,220]}}}
+{"args":["/parity-no-such-root",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["/parity-no-such-root",["b","a","B"]],"outcome":{"ok":true,"value":"15419b3d8a6a2b90c2e41ed5292eeeb35fddd6f01a75b277163d126ad43cb470"}}
+{"args":["/parity-no-such-root",["\uff5a","\ud83d\ude00","\u00e9"]],"outcome":{"ok":true,"value":"7bb913399ce87c359a33895465534d62425efe45bb42d8378fbdb3bb998f3c95"}}
+{"args":["/parity-no-such-root",["10","9"]],"outcome":{"ok":true,"value":"12ed5a2d32e987d79706cae6b80f984896ecc4f1d3bca8ad9344aac29c9f211b"}}
+{"args":[null,[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[null,["a"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'NoneType' object is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",{"d":[["b",{"i":"1"}],["a",{"i":"2"}]]}],"outcome":{"ok":true,"value":"9059e8a0117e9caaf3c6c4208c1de91f8c658f160ded71ca4920f93bb590a64c"}}
+{"args":["/parity-no-such-root",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[null,{"t":["10","a/b",".","a\u0000b","a\u0000b"]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"},["a\u0000b","\ud83d\ude00"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"},["a\u0000b","B","\u00e9","a/b","B"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",[".","b","\uff5a","b","10"]],"outcome":{"ok":true,"value":"31a1d6c334e9cd17bcba6554fc28a359df7b422fb127b74f0eeb9feed423b744"}}
+{"args":["/parity-no-such-root",{"t":["9","B","a","9"]}],"outcome":{"ok":true,"value":"bd30ab6b7b9b514541359cb555e220c0ae8591d1228ad3a17d1b211fcae03706"}}
+{"args":[null,["B"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"},["\uff5a","\ud83d\ude00"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"2f"},{"i":"5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'int' object is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[null,["10","\ud83d\ude00","B","."]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"},["a","","b"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"b":"2f"},"ab"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",["a"]],"outcome":{"ok":true,"value":"23623d738454cc73f18c462643caee44d860cfae8a5a5c3e0392cd39e4cb1492"}}
+{"args":["/parity-no-such-root/deeper",[{"i":"1"},"a"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'str' and 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",["a/b","a/b","10","10","\ud83d\ude00"]],"outcome":{"ok":true,"value":"8a5df7b947161d37533fb938b171cb3de800c401913c1c1a9ec2fcb3752abd1d"}}
+{"args":[{"b":"2f"},["a",".","B"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[null,["10","","a/b","","\u00e9"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"},[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["/parity-no-such-root",[{"b":"61"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for /: 'PosixPath' and 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"2f"},["B",""]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"2f"},{"t":["B","b"]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"},["a\u0000b","a/b","",".","b"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[null,{"t":["a\u0000b","10","b"]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",["a\u0000b"]],"outcome":{"ok":true,"value":"40c6edcb9e7a98cd185817ea5380a272d7f0981695e95a52984b5f57d3ae40dd"}}
+{"args":[{"i":"5"},["\ud83d\ude00","."]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"},["B","b","\uff5a"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"},[["a"]]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root/deeper",["\uff5a","\ud83d\ude00","\ud83d\ude00",""]],"outcome":{"ok":true,"value":"12d2715772b0e37a9bbc1c3dcfd2275d733e6b7471ed88923ea5ea41a05bbcc2"}}
+{"args":["/parity-no-such-root","ab"],"outcome":{"ok":true,"value":"9059e8a0117e9caaf3c6c4208c1de91f8c658f160ded71ca4920f93bb590a64c"}}
+{"args":["/parity-no-such-root",{"i":"5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'int' object is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["/parity-no-such-root",["b","\u00e9"]],"outcome":{"ok":true,"value":"b5dbcd854562ac33b506c5b2ab3c129c6c49343bfa2214ca6785ea15940b62ea"}}
+{"args":[{"i":"5"},["a/b","9","B","B","a/b","a\u0000b"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["/parity-no-such-root/deeper",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["/parity-no-such-root",["9","a","B","b"]],"outcome":{"ok":true,"value":"43c57cbe89cb500cd49f2dddb2acf83b7d4f2293c5d558351a5b556c4e131793"}}
+{"args":["/parity-no-such-root/deeper",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["/parity-no-such-root",["\ud83d"]],"outcome":{"ok":false,"error":{"type":"UnicodeEncodeError","message":"'utf-8' codec can't encode character '\\ud83d' in position 6: surrogates not allowed","mro":["UnicodeEncodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[null,["10","a","\ud83d\ude00","\uff5a","9"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"2f"},[{"i":"5"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"},["a\u0000b"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"},[".","a",".","\ud83d\ude00"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[null,{"t":["a\u0000b","a/b","\u00e9","9",""]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",["\u00e9","\uff5a","a\u0000b",""]],"outcome":{"ok":true,"value":"1e64e31fb0defb54f0202868cb94cc0870c7cda5b849f1a356b62f70afffcf5a"}}
+{"args":[{"i":"5"},["10","a/b","\u00e9","\u00e9","9","."]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",["\ud83d\ude00",".","\ud83d\ude00","9","a"]],"outcome":{"ok":true,"value":"6b86c07e12bd7121fa23657c2f2a33efd90802767402a777e04f9a97a654ce0d"}}
+{"args":["/parity-no-such-root/deeper",["."]],"outcome":{"ok":true,"value":"eccdb7937acf5b84ea22a990c7cca260dffc0c734cc76783e308e80bff602192"}}
+{"args":["/parity-no-such-root",["\ud83d\ude00","a/b"]],"outcome":{"ok":true,"value":"def03138c270b64b90bc47f7321eddbf1f836620bcfd87683e921e26bf575c65"}}
+{"args":["/parity-no-such-root",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"i":"5"},["b","\uff5a"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[null,[".",".","B",".","\uff5a"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",["9"]],"outcome":{"ok":true,"value":"bd0c5a1c0ac4883863fd0e4cba91d07670e815f42a94951a656258c23cf890bc"}}
+{"args":["/parity-no-such-root",["a"]],"outcome":{"ok":true,"value":"23623d738454cc73f18c462643caee44d860cfae8a5a5c3e0392cd39e4cb1492"}}
+{"args":[null,[{"b":"61"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",["B","B","\uff5a","a","10"]],"outcome":{"ok":true,"value":"a4fd8c936a636ceaa6d8db983a3e506f19319dbe16e7baa5e96004c5ee382c96"}}
+{"args":["/parity-no-such-root",["\uff5a"]],"outcome":{"ok":true,"value":"79b101c1beaa8845bef23a47bf344b3ca5589c4453bb065f57ba15cc5379f994"}}
+{"args":["/parity-no-such-root",["a\u0000b"]],"outcome":{"ok":true,"value":"40c6edcb9e7a98cd185817ea5380a272d7f0981695e95a52984b5f57d3ae40dd"}}
+{"args":["/parity-no-such-root/deeper",["\ud83d\ude00","\uff5a","a","a\u0000b","a\u0000b"]],"outcome":{"ok":true,"value":"7c8575cbdf428d94abb5765bda24011cba60b25a64b63d960677020cd5ade9bd"}}
+{"args":["/parity-no-such-root",["\uff5a"]],"outcome":{"ok":true,"value":"79b101c1beaa8845bef23a47bf344b3ca5589c4453bb065f57ba15cc5379f994"}}
+{"args":[null,{"t":["a\u0000b",".","a/b","9"]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"},["\u00e9","a","a\u0000b","B","a"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"},{"t":[]}],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["/parity-no-such-root",["\u00e9","\u00e9","\u00e9","b","10","\ud83d\ude00"]],"outcome":{"ok":true,"value":"f12b6847101006ba0fc1742a6d2f4a78756c2617377b1dc8d2672e27817b84ca"}}
+{"args":["/parity-no-such-root",["B","9"]],"outcome":{"ok":true,"value":"0db968c7e1fabb79feef6a817f8bcc7132a392d0d51d2c3daec271858f952020"}}
+{"args":[{"i":"5"},["b","","b","a"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",["\ud83d"]],"outcome":{"ok":false,"error":{"type":"UnicodeEncodeError","message":"'utf-8' codec can't encode character '\\ud83d' in position 6: surrogates not allowed","mro":["UnicodeEncodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[null,["\uff5a"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",["10","\uff5a","a","a"]],"outcome":{"ok":true,"value":"ca5f9ae9759008379e9e4f65bde5dfa79e1156f1710c7c029da63304e2e2daa9"}}
+{"args":["/parity-no-such-root",{"s":["a","b"]}],"outcome":{"ok":true,"value":"9059e8a0117e9caaf3c6c4208c1de91f8c658f160ded71ca4920f93bb590a64c"}}
+{"args":["/parity-no-such-root",["B","b","a","b"]],"outcome":{"ok":true,"value":"8230c12c5e6e21b492b5bf0f6b556a9d3e344e51ccf3fbe9fb7ccf6423a4b409"}}
+{"args":["/parity-no-such-root",[".","\ud83d\ude00","\uff5a",".","\u00e9","9"]],"outcome":{"ok":true,"value":"f57b4f492d09c41d8ca1ae1f01b97b0718e94fe358a50d3fd63cc8626872bbe3"}}
+{"args":["/parity-no-such-root",["B"]],"outcome":{"ok":true,"value":"6efa9beedfcbb31075ebea1bc32d3a4b5907037d40720244d58e6ab5b0383831"}}
+{"args":[{"b":"2f"},[["a"]]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",["a\u0000b","\uff5a"]],"outcome":{"ok":true,"value":"e96703eecf7558fd89c90daf124667cb676849bbd0113dabfbadc4869eb73199"}}
+{"args":[null,["B","10","a/b","b","b"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",["\ud83d\ude00","a/b","b","10","\ud83d\ude00","\u00e9"]],"outcome":{"ok":true,"value":"0f9bb8d3ee202630d4bb04f46bfefe0032e151a9a6908158b6796b9d710fee37"}}
+{"args":["/parity-no-such-root",["9","a/b","B","\ud83d\ude00","10",""]],"outcome":{"ok":true,"value":"7ff6c201a5cd81ce6a083dfce56a377c477231a04b9eb637760d9e2eb3bae8e6"}}
+{"args":[{"b":"2f"},[["a"]]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[null,{"t":["b","a"]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",["\uff5a","."]],"outcome":{"ok":true,"value":"cd56ebef3fead04a5a02e1394b4887feda6be0fe2efd9ef097280288469a2124"}}
+{"args":["/parity-no-such-root",["9"]],"outcome":{"ok":true,"value":"bd0c5a1c0ac4883863fd0e4cba91d07670e815f42a94951a656258c23cf890bc"}}
+{"args":[null,["a","."]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",{"t":[]}],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["/parity-no-such-root",["\u00e9","\uff5a","9","\uff5a","b"]],"outcome":{"ok":true,"value":"a8962329ccca4a5cacc29aa595eea849bb4faca653db08c52526bed06f319421"}}
+{"args":["/parity-no-such-root",["a",null]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'NoneType' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root/deeper",["\ud83d\ude00","B"]],"outcome":{"ok":true,"value":"335bd559d2bb1f2393cc3b1b6151ad37b99c70b8ac42162916c70a367d958389"}}
+{"args":[{"b":"2f"},["10"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[null,["\u00e9",".","a","\uff5a","a"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",["\u00e9","\u00e9"]],"outcome":{"ok":true,"value":"5671713e14385af4c919f7b3e964ab53c37e59b5527a4009030a3f93ad41f74f"}}
+{"args":[{"b":"2f"},["a","a","\u00e9","\uff5a"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"b":"2f"},{"i":"5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'int' object is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"2f"},["10"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[null,["b","\ud83d\ude00",".","9"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["/parity-no-such-root/deeper",["\ud83d\ude00"]],"outcome":{"ok":true,"value":"8e834caf546ca537eb2fec12d5ff443836dcf868a076aafb1569b24202261603"}}
+{"args":[null,[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"i":"5"},[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
