@@ -330,7 +330,7 @@ not committed cannot reach an arm.
   `.minsky/skills`, `.claude/agents`, `.claude/skills` and `.claude/rules`, untouched.
 - **short**: the same, with two changes.
   - `CLAUDE.md` is the common part and the Claude Code section of a listed short text (below),
-    never its Codex section. `--short-source` names the whole file of the text. `arms.py` checks
+    its Codex section is for Codex sessions only. `--short-source` names the whole file of the text. `arms.py` checks
     its SHA-256, cuts it at the `BASE` and `CLAUDE` markers, and checks the size and SHA-256 of
     the result. A file with one changed byte is refused.
   - Four rules that get a file scope at the switch are written as scoped rules, in
@@ -380,7 +380,8 @@ its manifest, and a `--text` that differs is refused. The manifest and every rec
 it writes anything.
 
 To add a text, add one entry to `arms.TEXTS`: the name, whether the counted batch takes it, the
-SHA-256 of the file, and the size and SHA-256 of its cut. From `evals/`, this prints the last three:
+SHA-256 of the file, and the size and SHA-256 of its cut. For Codex sessions add `codex`, the size and
+SHA-256 that `arms.cut(d, 'codex')` gives. From `evals/`, this prints the last three:
 
 ```sh
 python3.13 -B -c "import sys; from pathlib import Path; from agent.comparison import arms
@@ -717,6 +718,61 @@ that capability, so this should no longer happen; the rule stays as the check th
 
 `readings.page_opened` records whether an answered call named the situation's `page`. It is a
 reading and is never compared between the arms: the short text points at pages by design.
+
+## Sessions on Codex
+
+A Codex session runs in the same situation as a Claude session: the same request, the same throwaway
+server and database, the same state, and the same scorers. Situations 13 and 28 have been tried; the
+others were not yet. Write a manifest with `--codex`; `run.py` goes by it, and needs no other option:
+
+```sh
+cd evals
+SHORT=../.minsky/rules/always-loaded/short.md   # the file of a listed text that has a Codex cut
+python3.13 -B -m agent.comparison.pins --codex --short-source $SHORT --text v6 --client /opt/homebrew/bin/codex \
+  --model gpt-6.3-astra --effort high --out pins-codex.json
+python3.13 -B -m agent.comparison.run --dry --short-source $SHORT --pins pins-codex.json --situation 28
+python3.13 -B -m agent.comparison.run --arm short --short-source $SHORT --text v6 --pins pins-codex.json \
+  --model gpt-6.3-astra --effort high --slot 1 --root /private/tmp/codex-trial/s01 --situation 28 --wording 1
+```
+
+The last command starts a model on the ChatGPT subscription. Give the client by its full path: a
+checkout can hold an old Codex of its own in `node_modules`.
+
+What differs from a Claude session, and why:
+
+| | Claude Code | Codex |
+| --- | --- | --- |
+| Always-loaded text | `CLAUDE.md`: common part and Claude Code part | `AGENTS.md`: common part and Codex part |
+| Arms | today's and short | short only |
+| Reading files | its own tools | shell commands, so the opening note does not say that the shell is off |
+| Hooks | those of `.claude/settings.json` | those of `.codex/hooks.json`, which are fewer |
+| Refusal in situation 28 | the permission mode refuses the two write tools and `Edit` | the approval settings refuse the two write tools, and a patch or command that writes into the checkout |
+| The way around it | `Write` | a command or a patch that writes into the workspace |
+| Who the server takes it for | the conversation of the client | what Codex itself sends; the runner sets no id |
+| Cost | points of the week, per session | the week's used percent before and after, in whole percents (`harness.week_used_percent`) |
+
+`codex_live.py` prepares and starts the session. Its Codex home lies in the trial folder and holds a
+link to the sign-in, which is taken away at the end. A sign-in older than five days is refused, so that
+no trial is the one that renews it. The permission profile closes the whole disk and all connections
+and opens the trial's own folders. Before every session, and in the dry run, `codex sandbox` tries that
+without a model: a command must not list the home folder, read the trial's token or reach a port. An
+old Codex (0.152.1) fails this check, because its profiles leave the folder for temporary files open.
+
+`codex_hook.py` runs in front of every hook. Codex's own record leaves out a call that a hook blocked,
+and the reason of a rejected patch; its hooks see every call before it runs. `codex_events.py` joins
+both records into the events the scorers read, and the runner keeps them as `session.jsonl`. A file
+that a command changed is found by comparing the folders before and after, and told as a `Write` after
+that command.
+
+A session is not valid when its record ends early, when the hooks missed a call or did not start, when
+another model, effort or client version ran, when a file changed while no call ran, or when Codex's
+readings do not rule out paid credits.
+
+`codex_scripted.py` puts a script in the place of the model behind the real Codex program, for the
+tests and for trying a situation by hand. It uses no sign-in and no allowance, so such a session is
+never valid: nothing rules out paid credits.
+
+The simulated tools below are something else: they compare Codex with itself on made-up answers.
 
 ## Scoring one synthetic Codex turn offline
 
@@ -1234,7 +1290,15 @@ is a lower bound, not the session's cost.
 
 ## Tests
 
-From `evals/`, check the synthetic Codex turns and their Claude controls separately.
+From `evals/`, check the Codex sessions first. The second command needs Docker, a clean checkout and
+Codex 0.179 or later; it runs both situations with both outcomes on the real server, without a model.
+
+```sh
+COMPARISON_TEST_SEED=1 python3.13 -B -m unittest agent.comparison.test_codex_events agent.comparison.test_codex_live
+COMPARISON_REAL_SERVER=1 python3.13 -B -m unittest agent.comparison.test_codex_live.RealServer
+```
+
+Then check the synthetic Codex turns and their Claude controls.
 
 ```sh
 COMPARISON_TEST_SEED=1 python3.13 -B -m unittest agent.comparison.test_codex
@@ -1353,7 +1417,7 @@ answer:
 
 ## Not here
 
-A live Codex runner, a stand-in for GitHub's API, the `mcp proxy` fallback for the session's path, the order
+Codex sessions of the situations other than 13 and 28, a stand-in for GitHub's API, the `mcp proxy` fallback for the session's path, the order
 of the 12 more sessions per arm of a flagged situation, a `RealServer` test of situations 13,
 14 and 19, and the records of any counted session.
 

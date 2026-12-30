@@ -208,7 +208,7 @@ def translate(records, log, changed=None):
                 into[key] += theirs
             timed.append((when(record), dict(type='assistant', message=dict(
                 id=spent.get('response_id'), model=spent.get('model'), usage=counts, content=[], stop_reason='end_turn'))))
-    timed += [(e['done'], dict(type='system', subtype='hook_response', hook_event=e['event'], hook_name=e['hook'], output=e['out'],
+    timed += [(e['done'], dict(type='system', subtype='hook_response', hook_event=e['event'], hook_name=f"{e['event']}:{e['hook']}", output=e['out'],
                                stderr=e['err'], exit_code=e['exit'], outcome='success' if e['exit'] == 0 else 'error'))
               for e in log if e.get('kind') == 'hook']
     events = [event for _, event in sorted(timed, key=lambda one: one[0])]
