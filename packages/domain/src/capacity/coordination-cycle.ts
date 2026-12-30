@@ -92,6 +92,12 @@ interface Report {
   readonly proposals: number;
   readonly refusedEvents: number;
   readonly returns: number;
+  /** Current calculation before admission limits. Absent on historical
+   * reports. The last actionable anchor is separate from this clock. */
+  readonly paceGuides?: readonly (Pick<
+    PaceResult["guides"][number],
+    "basis" | "mode" | "until" | "expiresAt" | "pointsPerHour" | "ordinaryPerHour"
+  > & { readonly asOf: number; readonly windowIndex: number })[];
   readonly paceChanges: PaceResult["changes"];
   readonly manual: PaceResult["manual"];
   readonly pending: number;
@@ -643,6 +649,18 @@ export async function compareCoordination(
     recipients: observed.observations,
     guidance,
     changed,
+    paceGuides: paceResult.guides.map(
+      ({ basis, mode, until, expiresAt, pointsPerHour, ordinaryPerHour }, windowIndex) => ({
+        asOf: pace.now,
+        windowIndex,
+        basis,
+        mode,
+        until,
+        expiresAt,
+        pointsPerHour,
+        ordinaryPerHour,
+      })
+    ),
     paceChanges: paceResult.changes,
     manual: paceResult.manual,
     admission: decision.kind,

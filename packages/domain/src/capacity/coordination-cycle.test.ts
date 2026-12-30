@@ -1087,11 +1087,20 @@ test.each([null, 11.5])(
       kind: "recorded",
       report: { proposals: 0 },
     });
-    expect(await submit(acceptance)).toMatchObject({
+    const calculated = (69 * HOUR_MS) / (6 * HOUR_MS - 4);
+    const guide = { windowIndex: 0, asOf: start + 4, pointsPerHour: calculated, mode: "paced" };
+    const decision = await submit(acceptance);
+    expect(decision).toMatchObject({
       kind: "recorded",
-      report: { refusedEvents: 0, proposals: 0 },
+      report: { refusedEvents: 0, proposals: 0, paceGuides: [guide], paceChanges: [] },
     });
-    expect(await submit(acceptance)).toMatchObject({ kind: "replayed" });
+    const snapshot = readAdmission(open(db))?.state;
+    expect(snapshot?.comparison?.anchors[0]?.pointsPerHour).toBe(11.5);
+    expect(snapshot?.report?.paceGuides).toMatchObject([guide]);
+    expect(await submit(acceptance)).toMatchObject({
+      kind: "replayed",
+      report: { paceGuides: [guide] },
+    });
     expect(
       await submit({
         ...later(input, "return", start + 5),
