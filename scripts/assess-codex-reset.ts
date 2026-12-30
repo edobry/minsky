@@ -87,7 +87,15 @@ export function privateInputs(source: PrivateSource = liveSource()): ResetInputs
     passive,
     match: matchResetInterval,
     host,
-    save: (record) => writePrivateReset("pace", record, parseResetJournal, cache),
+    save: (record) => {
+      // Strict older readers reject unknown keys. Keep the stored shape intact
+      // until the scheduled check, Cockpit and recommendation readers have all updated.
+      const compatible = parseResetJournal(record);
+      delete compatible.periodCandidate;
+      delete compatible.currentPeriod;
+      delete compatible.previousPeriod;
+      return writePrivateReset("pace", compatible, parseResetJournal, cache);
+    },
     reports: {
       limit: RESET_CACHE_LIMIT,
       book: () => readPrivateReset("reports", parseReportBook, cache),

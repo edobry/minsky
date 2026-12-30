@@ -215,6 +215,7 @@ describe("the supervisor's read-only Codex announcement", () => {
           observedAt: NOW - 500,
           usedPercent: 0,
           timing: "overlap" as const,
+          timingReason: "The reported new week began before the old reading." as const,
           exhausted: false,
           expiresAt,
         };

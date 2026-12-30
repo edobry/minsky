@@ -416,6 +416,21 @@ describe("enrolled private reset assessment", () => {
     const last = writes.at(-1);
     expect(last?.decision).toMatchObject({ starts: 0, end: null, outlook: { status: "expired" } });
     expect(last).toHaveProperty("currentPeriod.confirmedAt", settled + minute);
+    if (!last) throw new Error("Missing corroboration");
+    const unused = async (): Promise<never> => {
+      throw new Error("Unexpected client read");
+    };
+    const io = privateInputs({
+      ...example().io,
+      cache: new FakeResetCache(),
+      client: { read: unused, readMeta: unused, deadlineMs: 5000 },
+      readPlan: unused,
+    });
+    await io.save(last);
+    const saved = await io.previous();
+    expect(saved?.decision).toEqual(last.decision);
+    for (const field of ["currentPeriod", "periodCandidate", "previousPeriod"])
+      expect(saved).not.toHaveProperty(field);
   });
 
   test.each([10080, 1440, 300])(

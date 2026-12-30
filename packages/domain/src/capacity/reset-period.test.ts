@@ -147,6 +147,7 @@ test("the private observation expires, respects shorter limits and leaves public
       usedPercent: 0,
       exhausted: true,
       timing: "overlap",
+      timingReason: "The reported new week began before the old reading.",
     },
   });
   expect(read()?.currentPeriod).not.toHaveProperty("previous");
@@ -218,4 +219,42 @@ test("restored corroboration must agree with the retained pair on both clocks", 
     );
   }
   expect(parseResetJournal(saved).currentPeriod).toEqual(current);
+});
+
+test("a genuinely later week can replace a confirmation, but cannot roll back", () => {
+  const base = tick(null, 0, original);
+  const first = tick(tick(base, 1), 2);
+  const later = renewal + 4 * minute;
+  const one = tick(first, 6, later);
+  expect(one.currentPeriod).toBeUndefined();
+  const two = tick(one, 7, later);
+  expect(two.currentPeriod).toMatchObject({ resetAt: later, confirmedAt: now + 7 * minute });
+  const rollback = tick(tick(two, 8), 9);
+  expect(rollback.currentPeriod).toBeUndefined();
+  const again = tick(tick(rollback, 10, later), 11, later);
+  expect(again.currentPeriod?.confirmedAt).toBe(now + 7 * minute);
+});
+
+test("the old weekly expiry does not conceal a previously established replacement", () => {
+  const close = now + 5 * minute;
+  const first = tick(tick(tick(null, 0, close), 1), 2);
+  expect(first.currentPeriod).toBeDefined();
+  let latest = first;
+  for (const i of [3, 4, 5, 6]) {
+    latest = tick(latest, i);
+    expect(latest.currentPeriod).toMatchObject({ resetAt: renewal, confirmedAt: now + 2 * minute });
+  }
+  const natural = tick(tick(tick(null, 0, close), 5), 6);
+  expect(natural.currentPeriod).toBeUndefined();
+});
+
+test("the reason for an uncertain transition survives the deadline without inventing overlap", () => {
+  const old = tick(null, 0, original);
+  const backwards = tick(old, 1, original - 3 * minute);
+  const next = tick(tick(backwards, 13), 14);
+  expect(next.decision.outlook.status).toBe("expired");
+  expect(next.currentPeriod).toMatchObject({
+    timing: "uncertain",
+    timingReason: "Weekly expiry moved backwards.",
+  });
 });

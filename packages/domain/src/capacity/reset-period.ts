@@ -16,10 +16,41 @@ const point = z.strictObject({
 });
 const confirmed = z.strictObject({ resetAt: instant, confirmedAt: instant });
 
+// The period summary can outlive the announcement. Keep only known explanations
+// from the interval matcher, never an arbitrary provider or journal string.
+const overlapReason = "The reported new week began before the old reading.";
+const timingReason = z.enum([
+  "Invalid timestamp.",
+  "Observation follows its own receipt.",
+  "Incomplete weekly reading or unverified plan.",
+  "Weekly readings disagree at the same instant.",
+  "Weekly reading was stale on receipt.",
+  "Weekly expiry is more than one period ahead.",
+  "No weekly reading.",
+  "Subscription plan changed.",
+  "Invalid time on a later observation.",
+  "A later reading contradicts the new weekly expiry.",
+  "A later reading contradicts usage in the new week.",
+  "The changed weekly expiry lacks a clear fall to near zero.",
+  "The next observation does not corroborate the new week.",
+  "The gap between observations is too long to confirm the change.",
+  "Missing account binding or invalid timing.",
+  "Deadline precedes the announcement.",
+  "Announcement not yet known.",
+  "Weekly expiry moved backwards.",
+  overlapReason,
+  "Usage fell without a clearly changed weekly expiry.",
+  "Awaiting a second observation of the new week.",
+  "No fresh weekly baseline.",
+  "No change confirmed by the deadline.",
+  "Awaiting a change to the current week.",
+  "Transition timing is unconfirmed.",
+]);
+
 export const periodFields = {
   periodCandidate: point.optional(),
   currentPeriod: confirmed
-    .extend({ previous: point, timing: z.enum(["overlap", "uncertain"]) })
+    .extend({ previous: point, timing: z.enum(["overlap", "uncertain"]), timingReason })
     .optional(),
   previousPeriod: confirmed.optional(),
 };
@@ -45,10 +76,16 @@ function compatible(base: Pair, pair: Pair) {
   );
 }
 
-function later(base: Pair, p: Point, now: number) {
+function later(base: Pair, p: Point, now: number, established?: number) {
+  // Prove an early transition against its predecessor only on first sight.
+  // Once established, the current week's own expiry bounds its observation.
+  const previous = established ?? base.resetAt;
   return (
     base.resetAt !== null &&
-    now < base.resetAt - SAME_RENEWAL_MS &&
+    previous !== null &&
+    p.resetAt > now &&
+    (p.resetAt === established ||
+      (now < previous - SAME_RENEWAL_MS && p.resetAt > previous + SAME_RENEWAL_MS)) &&
     p.resetAt > base.resetAt + SAME_RENEWAL_MS &&
     p.observedAt > base.observedAt &&
     p.passiveAt > base.passiveAt &&
@@ -99,22 +136,22 @@ export function comparePeriod(
   )
     return withheld;
   const current = asPoint(last);
-  if (
-    !current ||
-    !later(base, current, now) ||
-    (remembered && remembered.resetAt !== current.resetAt)
-  )
-    return withheld;
+  if (!current || !later(base, current, now, remembered?.resetAt)) return withheld;
   const previous = prior?.periodCandidate;
   if (!previous || !agrees(previous, current, now))
     return { ...withheld, periodCandidate: current };
+  const parsed = timingReason.safeParse(
+    interval.status === "observed" ? undefined : interval.reason
+  );
+  const reason = parsed.success ? parsed.data : "Transition timing is unconfirmed.";
   return {
     periodCandidate: current,
     currentPeriod: {
       resetAt: current.resetAt,
-      confirmedAt: remembered?.confirmedAt ?? now,
+      confirmedAt: remembered?.resetAt === current.resetAt ? remembered.confirmedAt : now,
       previous,
-      timing: interval.status === "conflict" ? "overlap" : "uncertain",
+      timing: reason === overlapReason ? "overlap" : "uncertain",
+      timingReason: reason,
     },
   };
 }
@@ -156,7 +193,7 @@ export function validPeriodEvidence(journal: ResetJournal) {
     !base ||
     !latest ||
     !compatible(base, latest) ||
-    !later(base, sample, now) ||
+    !later(base, sample, now, known?.resetAt) ||
     decision.end ||
     !journal.post ||
     journal.noticeStatus === "cancelled" ||
@@ -164,7 +201,7 @@ export function validPeriodEvidence(journal: ResetJournal) {
     sample.passiveAt !== latest.passiveAt ||
     sample.usedPercent !== latest.usedPercent ||
     sample.resetAt !== latest.resetAt ||
-    (known && sample.resetAt !== known.resetAt) ||
+    (currentPeriod && sample.resetAt !== currentPeriod.resetAt) ||
     (latest.shorter?.length ?? 0) + 1 !== journal.windows.length ||
     latest.shorter?.some(
       (point) =>
@@ -192,7 +229,8 @@ export function validPeriodEvidence(journal: ResetJournal) {
   return (
     !currentPeriod ||
     (!previousPeriod &&
-      later(base, currentPeriod.previous, now) &&
+      (currentPeriod.timing === "overlap") === (currentPeriod.timingReason === overlapReason) &&
+      later(base, currentPeriod.previous, now, currentPeriod.resetAt) &&
       matchesHistory(frames, currentPeriod.previous) &&
       agrees(currentPeriod.previous, sample, now))
   );
@@ -274,5 +312,6 @@ export function currentPeriodView(
     usedPercent: frame.usedPercent,
     exhausted: !!pair.exhausted,
     timing: proof.timing,
+    timingReason: proof.timingReason,
   };
 }

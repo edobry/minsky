@@ -156,6 +156,25 @@ Use the existing private capacity recommendation with Codex enabled. The optiona
 stated deadline. Missing or expired advice gives no reason to add work. Leave
 ordinary work and its existing safeguards in place.
 
+The private recommendation can also carry `resetOutlook.currentPeriod`.
+It reports the current week when two consecutive fresh readings from both
+account sources agree, even if the time of the change is unclear. The scheduled
+check keeps writing the earlier record format until all readers support the
+extra fields. During that rollout the observation can be absent.
+
+Use `observedAt` for the reading time and `usedPercent` for weekly use.
+`resetAt` is the current week's reported end. `confirmedAt` marks the first
+corroboration of this week. It cannot date the refill. All four times, including
+the observation's own `expiresAt`, use epoch milliseconds. Discard the observation
+at expiry or sooner if the account sources disagree. A missing observation
+leaves the transition unverified.
+
+`timing` distinguishes an overlap from other uncertainty. `timingReason`
+explains the unresolved evidence even after the announcement deadline.
+This observation cannot confirm a cause, show that a credit was spent or
+release work. Check `exhausted` and every shorter limit. A spent short window
+still blocks work even with an entire week left.
+
 The Conductor supervisor decides whether to change pace. A recommendation alone
 cannot show that anyone applied it. The check starts no new agent, sends no Desktop
 message and installs no timer. A supervisor that is not running sees the advice
