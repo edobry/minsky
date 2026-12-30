@@ -2,7 +2,14 @@
  * There is no second provider poll, worker grant or notification path here. */
 import { isDeepStrictEqual } from "node:util";
 import type { Database } from "bun:sqlite";
-import { latestWorkPace, workPaceHistory } from "@minsky/domain/capacity/work-pace-history";
+import { CODEX_FRESH_MS } from "@minsky/domain/capacity/reset-meters";
+import {
+  latestWorkPace,
+  workPaceHistory,
+  readWorkComparison,
+  recordWorkComparison,
+  type WorkAssessment,
+} from "@minsky/domain/capacity/work-pace-history";
 import { workEvidenceSchema } from "@minsky/domain/capacity/work-pace-instruction";
 import { codexObservationView, parseCodexPage } from "@minsky/domain/capacity/codex-observation";
 import { NOTICE_OUTBOX_FILE_NAME } from "@minsky/domain/capacity/notice-outbox";
@@ -158,6 +165,8 @@ interface NoticeJob extends Pick<Job, "now" | "outbox" | "recent" | "readWeekly"
   } | null>;
 }
 
+type ControlSource = NonNullable<Awaited<ReturnType<NonNullable<NoticeJob["controls"]>>>>;
+
 async function verifiedControls(
   job: NoticeJob,
   codex: Awaited<ReturnType<typeof readStoredAccounts>>["codex"],
@@ -165,6 +174,23 @@ async function verifiedControls(
   db: Database | null
 ) {
   const owner = codex?.owner;
+  const decision = db && owner ? latestWorkPace(db, owner) : null;
+  function hold(reason: WorkAssessment["reason"], source?: ControlSource) {
+    return {
+      holds: ["controls-unverified", ...(source?.holds ?? [])],
+      directions: source?.directions ?? [],
+      duties: source?.duties ?? [],
+      expiresAt: undefined,
+      assessment: decision
+        ? {
+            revision: decision.summary.revision,
+            reason,
+            expiresAt: job.now,
+            meterUntil: null,
+          }
+        : null,
+    };
+  }
   try {
     const current = await job.controls?.();
     if (
@@ -178,45 +204,77 @@ async function verifiedControls(
       current.expiresAt <= job.now ||
       !Array.isArray(current.holds) ||
       !Array.isArray(current.directions) ||
-      !Array.isArray(current.duties)
+      !Array.isArray(current.duties) ||
+      !db ||
+      !codex
     )
-      return null;
-    if (!db || !codex) return null;
-    if (!current.work) return latestWorkPace(db, owner) ? null : current;
-    // An active work source must match both the protected receipt and this tick's native window.
+      return hold("controls-unverified");
+    if (!current.work)
+      return decision ? hold("controls-unverified", current) : { ...current, assessment: null };
     const proof = workEvidenceSchema.safeParse(current.work());
-    if (!proof.success || current.directions.some((d) => d.program === "codex")) return null;
-    const applied = workPaceHistory(db, {
-      now: () => job.now,
-      current: () => proof.data,
-    }).current();
+    if (!decision || !proof.success) return hold("controls-unverified", current);
     const sample = codexObservationView(codex.page, owner, job.now).current;
-    const weeks = sample?.windows.filter((w) => w.durationMinutes === WEEK_MINUTES);
-    if (!sample?.plan || !weeks || weeks.length !== 1 || !applied) return null;
-    const { direction, reading, holds, evidenceUntil } = applied;
-    const week = weeks[0];
+    const week = sample?.windows.find((w) => w.durationMinutes === WEEK_MINUTES);
+    if (!sample?.plan || !week) return hold("observation-changed", current);
+    if (decision.resetAt !== week.resetAt) return hold("week-changed", current);
+    const { reading, instruction } = proof.data;
+    if (decision.until <= job.now || reading.expiresAt <= job.now) return hold("expired", current);
+    const short = sample.windows.filter((w) => w.durationMinutes !== WEEK_MINUTES);
     if (
-      !week ||
       reading.owner !== owner ||
       reading.resetAt !== week.resetAt ||
       reading.usedPercent !== week.usedPercent ||
       reading.observedAt !== sample.observedAt ||
       reading.receivedAt !== sample.checkedAt ||
-      (direction.estimate && !isDeepStrictEqual(proof.data.announcement, notice))
+      !isDeepStrictEqual(reading.shortWindows, short)
     )
-      return null;
-    const stopped = sample.windows.some(
-      (w) => w.durationMinutes !== WEEK_MINUTES && (w.usedPercent >= 100 || w.resetAt <= job.now)
-    );
+      return hold("observation-changed", current);
+    if (
+      instruction.target.kind === "estimate" &&
+      (!isDeepStrictEqual(proof.data.announcement, notice) ||
+        !notice ||
+        notice.kind === "withdrawn" ||
+        notice.kind === "disputed" ||
+        notice.kind === "deadline" ||
+        notice.expiresAt <= job.now ||
+        (notice.kind === "day" ? notice.revision : null) !== instruction.target.noticeRevision)
+    )
+      return hold("notice-changed", current);
+    const applied = workPaceHistory(db, {
+      now: () => job.now,
+      current: () => proof.data,
+    }).current();
+    if (!applied || !isDeepStrictEqual(applied.direction, decision.direction))
+      return hold("controls-unverified", current);
+    const { direction, holds, evidenceUntil } = applied;
+    const existing = current.directions.filter((d) => d.program === "codex");
+    if (
+      existing.length > 1 ||
+      existing.some((d) => !applied.replaces(d) && !isDeepStrictEqual(d, direction))
+    ) {
+      return hold("controls-unverified", current);
+    }
+    const stopped = short.some((w) => w.usedPercent >= 100);
+    const expiresAt = Math.min(current.expiresAt, evidenceUntil);
     return {
-      ...current,
-      expiresAt: Math.min(current.expiresAt, evidenceUntil),
-      directions: [...current.directions, direction],
+      expiresAt,
+      duties: current.duties,
+      directions: [...current.directions.filter((d) => d.program !== "codex"), direction],
       holds: [...new Set([...current.holds, ...holds, ...(stopped ? ["short-window"] : [])])],
+      assessment: {
+        revision: direction.revision,
+        reason: null,
+        expiresAt,
+        meterUntil: Math.min(
+          reading.expiresAt,
+          reading.observedAt + CODEX_FRESH_MS,
+          reading.resetAt
+        ),
+      },
     };
   } catch {
     // intentional-swallow: a missing private control source must withhold positive advice.
-    return null;
+    return hold("controls-unverified");
   }
 }
 
@@ -233,31 +291,33 @@ export async function compareOnNoticeTick(job: NoticeJob) {
     }
   })();
   try {
+    let assessment: WorkAssessment | null = null;
     const result = await collectNoticeAndPace({
       ...job,
       readPace: async () => {
         const notice = (await job.announcement?.(job.now)) ?? null;
         const accounts = await readStoredAccounts(job.accounts);
         const controls = await verifiedControls(job, accounts.codex, notice, db);
+        assessment = controls.assessment;
         return {
           ...accounts,
           codex: accounts.codex
             ? {
                 ...accounts.codex,
-                holds: controls?.holds ?? ["controls-unverified"],
-                controlsExpireAt: controls?.expiresAt,
+                holds: controls.holds,
+                controlsExpireAt: controls.expiresAt,
               }
             : null,
           notice,
           antigravity: null,
           grok: null,
-          directions: controls?.directions ?? [],
-          duties: controls?.duties ?? [],
+          directions: controls.directions,
+          duties: controls.duties,
         };
       },
       compare: (tick) => {
         if (!db) throw new Error("Private comparison unavailable");
-        return checkStoredPace(db, tick);
+        return recordWorkComparison(db, assessment, () => checkStoredPace(db, tick));
       },
     });
     return result.exit;
@@ -297,50 +357,86 @@ export async function readCodexPaceReport(source: ReportSource, goal?: WorkingWi
   if (!owner || !/^[a-f0-9]{64}$/.test(owner)) return null;
   const file = checkpointFile(source.stateDir);
   if (!(await file.exists())) return null;
+  const started = source.now();
+  // A newer decision can commit during the identity check. Take the entire synchronous
+  // snapshot after the last await, including when the owner stays the same.
+  if ((await source.owner()) !== owner) return null;
   using db = file.openReadOnly();
   const at = source.now();
-  const { report, decision, compared } = db.transaction(() => {
+  if (!Number.isSafeInteger(started) || at < started) return null;
+  const { report, decision, assessment, compared, row } = db.transaction(() => {
     const report = readServicePace(
       db,
       () => ({ program: "codex", subject: owner }),
       () => at
     );
     const decision = latestWorkPace(db, owner);
-    const compared = decision
-      ? readPaceCheckpoint(db)?.comparison.anchors.some(
-          (a) =>
-            isDeepStrictEqual(a.policy, decision.direction) &&
-            !a.window.holds.includes("controls-unverified")
-        )
-      : false;
-    return { report, decision, compared };
+    const state = decision && readPaceCheckpoint(db);
+    const assessment =
+      decision && state && readWorkComparison(db, state.revision, decision.summary.revision);
+    const compared =
+      decision &&
+      state?.comparison.anchors.some(
+        (a) =>
+          isDeepStrictEqual(a.policy, decision.direction) &&
+          !a.window.holds.includes("controls-unverified")
+      );
+    const row = state?.comparison.readings.entries.find(
+      ({ row: r }) =>
+        r.program === "codex" && r.subject === owner && r.allowance.durationMinutes === WEEK_MINUTES
+    )?.row;
+    return { report, decision, assessment, compared, row };
   })();
-  if (!report || (await source.owner()) !== owner) return null;
+  if (!report) return null;
   const checkedAt = source.now();
   if (!Number.isSafeInteger(checkedAt) || checkedAt < at) return null;
+  const weekly = report.windows.filter((w) => w.durationMinutes === WEEK_MINUTES);
+  const week = weekly.length === 1 ? weekly[0] : null;
+  function reason() {
+    if (!decision || !report) return null;
+    if (!assessment || decision.recordedAt > report.recordedAt) return "pending-comparison";
+    if (assessment.reason) return assessment.reason;
+    if (week?.resetAt != null && decision.resetAt !== week.resetAt) return "week-changed";
+    if (checkedAt >= decision.until || checkedAt >= assessment.expiresAt) return "expired";
+    if (!week || week.coverage !== "current" || !week.expiresAt || checkedAt >= week.expiresAt)
+      return "observation-changed";
+    if (!compared || ["unverified", "observe"].includes(week.mode)) return "controls-unverified";
+    return null;
+  }
+  const withdrawalReason = reason();
+  const pending = withdrawalReason !== null;
+  const instruction = pending ? null : (decision?.summary ?? null);
   if (
+    !pending &&
     report.windows.some(
       (w) => w.coverage === "current" && (!w.expiresAt || checkedAt >= w.expiresAt)
     )
   )
     return null;
-  const weekly = report.windows.filter((w) => w.durationMinutes === WEEK_MINUTES);
-  const week = weekly.length === 1 ? weekly[0] : null;
-  // The receipt can advance before the next minute tick. Never show the old guidance
-  // as effective while its replacement is waiting for a fresh comparison.
-  const instruction =
+  // The comparison conservatively uses the shorter of the control and observation leases.
+  // Only recover arithmetic for a still-valid meter. Never restore the working direction.
+  if (
+    pending &&
+    assessment?.meterUntil &&
+    checkedAt < assessment.meterUntil &&
+    week &&
     decision &&
-    compared &&
-    week?.coverage === "current" &&
+    row?.coverage === "current" &&
+    row.usedPercent !== null &&
+    row.observedAt === week.observedAt &&
+    row.resetAt === decision.resetAt &&
     week.resetAt === decision.resetAt &&
-    week.expiresAt !== null &&
-    week.expiresAt > checkedAt &&
-    decision.until > checkedAt &&
-    decision.recordedAt <= report.recordedAt &&
-    !["unverified", "observe"].includes(week.mode)
-      ? decision.summary
-      : null;
-  const pending = decision !== null && !instruction;
+    checkedAt < decision.resetAt
+  ) {
+    const balance = 100 - row.usedPercent;
+    const { reservePoints, stopLinePercent } = decision.direction;
+    const remaining = Math.max(0, Math.min(100 - reservePoints, stopLinePercent) - row.usedPercent);
+    week.coverage = "current";
+    week.expiresAt = assessment.meterUntil;
+    week.balancePoints = balance;
+    week.remaining = remaining;
+    week.ordinaryPerHour = (remaining * HOUR_MS) / (decision.resetAt - at);
+  }
   const work =
     !pending &&
     goal &&
@@ -368,5 +464,5 @@ export async function readCodexPaceReport(source: ReportSource, goal?: WorkingWi
       window.band = null;
     }
   }
-  return { ...report, calculatedAt: at, checkedAt, work, instruction };
+  return { ...report, calculatedAt: at, checkedAt, work, instruction, withdrawalReason };
 }

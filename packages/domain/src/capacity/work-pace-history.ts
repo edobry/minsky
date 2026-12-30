@@ -3,7 +3,14 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
-import { projectWorkInstruction, workEvidenceSchema } from "./work-pace-instruction";
+import { sameWindow, type PaceDirection } from "./service-pace-guide";
+import { readPaceCheckpoint } from "./service-pace-journal";
+import { WEEK_MINUTES } from "./reset-use";
+import {
+  projectWorkInstruction,
+  workEvidenceSchema,
+  type WorkEvidence,
+} from "./work-pace-instruction";
 
 interface Host {
   now(): number;
@@ -20,6 +27,7 @@ const stored = z.strictObject({
   evidence: workEvidenceSchema,
   previous: z.string().nullable(),
   confirmation: z.string(),
+  replacedPause: z.string().nullable(),
 });
 type Entry = z.infer<typeof stored>;
 type Row = { name: string; value: string };
@@ -27,11 +35,50 @@ type Result =
   | { state: "unavailable" }
   | { state: "already-recorded" | "recorded"; revision: number };
 
-function reference(entry: Pick<Entry, "revision" | "previous" | "evidence">) {
-  const payload = JSON.stringify([entry.revision, entry.previous, entry.evidence]);
+function reference(entry: Pick<Entry, "revision" | "previous" | "evidence" | "replacedPause">) {
+  const payload = JSON.stringify([
+    entry.revision,
+    entry.previous,
+    entry.evidence,
+    entry.replacedPause,
+  ]);
   // A preview is only an equality check. Authority must still be present at commit.
   const digest = createHash("sha256").update(payload).digest("hex");
   return `${entry.revision}.${digest}`;
+}
+
+// A legacy pause can be retired only if it was actually checkpointed. Keep its exact
+// terms through later comparisons, including when the older source still publishes it.
+function pauseReference(pause: PaceDirection) {
+  return createHash("sha256").update(JSON.stringify(pause)).digest("hex");
+}
+
+function predecessor(db: Database, prior: Entry | null, evidence: WorkEvidence, now: number) {
+  const state = readPaceCheckpoint(db);
+  const { instruction } = evidence;
+  const subject = instruction.owner;
+  const allowance = { limitId: "codex", scope: "none", durationMinutes: WEEK_MINUTES } as const;
+  const existing = state?.comparison.lastDirections.find((d) =>
+    sameWindow({ program: "codex", subject, allowance }, d)
+  );
+  if (state && state.recordedAt > now) return null;
+  const sameWeek =
+    prior !== null &&
+    prior.evidence.instruction.owner === subject &&
+    prior.evidence.instruction.resetAt === instruction.resetAt;
+  let replacedPause = sameWeek ? prior.replacedPause : null;
+  if (existing) {
+    if (existing.recordedAt >= instruction.effectiveAt) return null;
+    const previous =
+      prior && projectWorkInstruction(prior.evidence, prior.recordedAt, prior.revision);
+    // The old period's own direction still provides the ordering floor, never its authority.
+    if (!isDeepStrictEqual(existing, previous?.direction)) {
+      // Never silently erase an unrelated pace, reserve or model-specific direction.
+      if (existing.mode !== "pause") return null;
+      replacedPause = pauseReference(existing);
+    }
+  }
+  return { revision: Math.max(existing?.revision ?? 0, prior?.revision ?? 0) + 1, replacedPause };
 }
 
 function decode(row: Row | null) {
@@ -55,7 +102,9 @@ function consistentReading(
   return (
     after.receivedAt >= before.receivedAt &&
     (after.observedAt > before.observedAt ||
-      (after.observedAt === before.observedAt && after.usedPercent === before.usedPercent))
+      (after.observedAt === before.observedAt &&
+        after.usedPercent === before.usedPercent &&
+        isDeepStrictEqual(after.shortWindows, before.shortWindows)))
   );
 }
 
@@ -91,17 +140,17 @@ export function latestWorkPace(db: Database, owner: string) {
   const { evidence, recordedAt, revision } = entry;
   const issued = projectWorkInstruction(evidence, recordedAt, revision);
   if (!issued) throw new Error("Invalid work decision");
-  const { target, effectiveAt, validUntil, guideMs, tolerancePoints, resetAt } =
-    evidence.instruction;
+  const { target, effectiveAt, guideMs, tolerancePoints, resetAt } = evidence.instruction;
   return {
     direction: issued.direction,
     resetAt,
     recordedAt,
-    until: Math.min(validUntil, evidence.issuer.expiresAt),
+    until: Math.min(issued.direction.validUntil, evidence.issuer.expiresAt),
     summary: {
       revision,
       effectiveAt,
-      validUntil,
+      validUntil: issued.direction.validUntil,
+      ...(target.kind === "pause" ? {} : { targetAt: target.at }),
       guideMs,
       tolerancePoints,
       kind: target.kind,
@@ -132,12 +181,14 @@ export function workPaceHistory(db: Database, host: Host) {
 
   function candidate() {
     const prior = latestEntry(db);
-    const revision = (prior?.revision ?? 0) + 1;
     const input = workEvidenceSchema.safeParse(host.current());
     if (!input.success) return null;
     const evidence = input.data;
     const { instruction } = evidence;
     const now = host.now();
+    const previous = predecessor(db, prior, evidence, now);
+    if (!previous) return null;
+    const { revision, replacedPause } = previous;
     const projection = projectWorkInstruction(evidence, now, revision);
     if (!projection) return null;
     if (
@@ -148,7 +199,13 @@ export function workPaceHistory(db: Database, host: Host) {
         alreadyRecorded(instruction.sourceRef))
     )
       return null;
-    const entry = { revision, previous: prior?.confirmation ?? null, recordedAt: now, evidence };
+    const entry = {
+      revision,
+      replacedPause,
+      previous: prior?.confirmation ?? null,
+      recordedAt: now,
+      evidence,
+    };
     return { entry: { ...entry, confirmation: reference(entry) }, projection };
   }
 
@@ -162,10 +219,11 @@ export function workPaceHistory(db: Database, host: Host) {
       priorRevision: entry.revision - 1,
       target: instruction.target,
       effectiveAt: instruction.effectiveAt,
-      validUntil: instruction.validUntil,
+      validUntil: projection.direction.validUntil,
       observedAt: reading.observedAt,
       resetAt: reading.resetAt,
       usedPercent: reading.usedPercent,
+      shortWindows: reading.shortWindows,
       generation: issuer.generation,
       tenure: issuer.tenure,
       guideMs: instruction.guideMs,
@@ -236,7 +294,66 @@ export function workPaceHistory(db: Database, host: Host) {
       !consistentReading(prior.reading, reading)
     )
       return null;
-    return projectWorkInstruction(input.data, now, last.revision);
+    const applied = projectWorkInstruction(input.data, now, last.revision);
+    if (!applied) return null;
+    return {
+      ...applied,
+      replaces: (d: PaceDirection) =>
+        d.mode === "pause" &&
+        d.revision < last.revision &&
+        d.recordedAt < instruction.effectiveAt &&
+        last.replacedPause === pauseReference(d),
+    };
   }
   return { preview, confirm, current };
+}
+
+const comparisonKey = "work-pace:comparison";
+const assessment = z.strictObject({
+  revision: z.int().positive(),
+  expiresAt: z.int().positive(),
+  meterUntil: z.int().positive().nullable(),
+  reason: z
+    .enum([
+      "controls-unverified",
+      "observation-changed",
+      "week-changed",
+      "notice-changed",
+      "expired",
+    ])
+    .nullable(),
+});
+export type WorkAssessment = z.infer<typeof assessment>;
+const compared = assessment.extend({ checkpoint: z.int().positive() });
+
+/** Save the reason or control lifetime alongside the same checked observation. The
+ * existing journal transaction nests here, so failure cannot leave a partial result. */
+export function recordWorkComparison<T extends { state: string }>(
+  db: Database,
+  work: WorkAssessment | null,
+  record: () => T
+): T {
+  if (!work) return record();
+  let result: T | undefined;
+  db.transaction(() => {
+    result = record();
+    // The same meter may have a shorter control lifetime without changing the anchor.
+    if (result.state !== "recorded" && result.state !== "unchanged") return;
+    const checkpoint = readPaceCheckpoint(db)?.revision;
+    const value = compared.parse({ ...work, checkpoint });
+    db.query(
+      "INSERT INTO kept(name,value) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value WHERE kept.value<>excluded.value"
+    ).run(comparisonKey, JSON.stringify(value));
+  }).immediate();
+  if (!result) throw new Error("Incomplete work comparison");
+  return result;
+}
+
+export function readWorkComparison(db: Database, checkpoint: number, revision: number) {
+  const row = db
+    .query<{ value: string }, [string]>("SELECT value FROM kept WHERE name=?")
+    .get(comparisonKey);
+  if (!row) return null;
+  const value = compared.parse(JSON.parse(row.value));
+  return value.checkpoint === checkpoint && value.revision === revision ? value : null;
 }

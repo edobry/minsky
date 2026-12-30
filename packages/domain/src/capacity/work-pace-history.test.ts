@@ -32,6 +32,7 @@ function fixture(db: Database) {
       expiresAt: at + 50000,
     },
     reading: {
+      shortWindows: [],
       owner,
       resetAt,
       usedPercent: 20,
@@ -207,4 +208,48 @@ test("a concurrent change at the last authority read leaves no instruction", () 
   expect(changed.confirm(preview.confirmation).state).toBe("unavailable");
   expect(read().current()).toBeNull();
   expect(db.query("SELECT name FROM sqlite_master WHERE type='table'").all()).toEqual([]);
+});
+
+test("confirmation rechecks even nonbinding changes to the limits of the preview", () => {
+  const short = { durationMinutes: 300, resetAt: at + 40_000, usedPercent: 5 };
+  for (const changed of [
+    [],
+    [{ ...short, usedPercent: 6 }],
+    [{ ...short, usedPercent: 100 }],
+    [{ ...short, resetAt: short.resetAt + 1 }],
+    [short, { ...short, durationMinutes: 60 }],
+  ]) {
+    using db = new Database(":memory:");
+    const { proof, read } = fixture(db);
+    proof.reading.shortWindows = [short];
+    const preview = read().preview();
+    if (!preview) throw new Error("missing short-window preview");
+    expect(preview).toMatchObject({ shortWindows: [short], expiresAt: short.resetAt });
+    proof.reading.shortWindows = changed;
+    expect(read().confirm(preview.confirmation).state).toBe("unavailable");
+    expect(read().current()).toBeNull();
+  }
+});
+
+test("a changed short limit inside the writer transaction cannot issue a direction", () => {
+  using db = new Database(":memory:");
+  const { proof, read } = fixture(db);
+  const preview = read().preview();
+  if (!preview) throw new Error("missing preview");
+  let count = 0;
+  const concurrent = workPaceHistory(db, {
+    now: () => at,
+    current: () =>
+      ++count === 1
+        ? proof
+        : {
+            ...proof,
+            reading: {
+              ...proof.reading,
+              shortWindows: [{ durationMinutes: 300, resetAt: at + 10_000, usedPercent: 9 }],
+            },
+          },
+  });
+  expect(concurrent.confirm(preview.confirmation).state).toBe("unavailable");
+  expect(read().current()).toBeNull();
 });

@@ -22,6 +22,7 @@ const instruction = {
   stopLinePercent: 100,
 };
 const reading = {
+  shortWindows: [],
   owner,
   resetAt,
   observedAt: at - 1200,
@@ -148,4 +149,57 @@ test("unknown, late, crossed or contradictory evidence never carries the chosen 
   ])
     expect(proposal({ ...basis, ...change })).toBeNull();
   expect(projectWorkInstruction(basis, at, 0)).toBeNull();
+});
+
+test("planning targets at and beyond the signed end use only this week's hours", () => {
+  const target = {
+    kind: "estimate",
+    at: until,
+    zone: "America/Los_Angeles",
+    localDate: "2026-12-29",
+    localTime: "16:00",
+    noticeRevision: null,
+  };
+  const announcement = { kind: "none", observedAt: at - 10, expiresAt: at + 1000 };
+  for (const end of [until, at + 30 * HOUR_MS]) {
+    const data = {
+      ...basis,
+      reading: { ...reading, resetAt: end },
+      instruction: { ...instruction, resetAt: end, target },
+      announcement,
+    };
+    const result = proposal(data);
+    expect(result?.direction).toMatchObject({
+      mode: "pace",
+      validUntil: end,
+      estimate: { at: end, resetAt: end, noticeRevision: null },
+    });
+    const deadline = proposal({
+      ...data,
+      instruction: {
+        ...instruction,
+        resetAt: end,
+        target: { kind: "work-deadline", at: until },
+      },
+    });
+    expect(deadline?.direction.workingHorizon).toEqual({ at: end, resetAt: end });
+    expect(deadline?.direction.validUntil).toBe(end);
+    expect(proposal(data, end)).toBeNull();
+  }
+});
+
+test("the signed observation must explicitly cover every live short limit once", () => {
+  const short = { durationMinutes: 300, usedPercent: 23.5, resetAt: at + 9000 };
+  const input = (shortWindows: unknown) => ({ ...basis, reading: { ...reading, shortWindows } });
+  expect(proposal(input([short]))?.evidenceUntil).toBe(short.resetAt);
+  for (const bad of [
+    undefined,
+    [short, short],
+    [{ ...short, usedPercent: 101 }],
+    [{ ...short, resetAt: at }],
+    [{ ...short, durationMinutes: WEEK_MINUTES }],
+    [{ ...short, durationMinutes: 0 }],
+    [{ ...short, resetAt: at + 6 * HOUR_MS }],
+  ])
+    expect(proposal(input(bad))).toBeNull();
 });

@@ -4,7 +4,7 @@
  * no influence on the availability of a public reset.
  */
 import { z } from "zod";
-import { CODEX_FRESH_MS } from "./reset-meters";
+import { CODEX_FRESH_MS, codexWindows } from "./reset-meters";
 import { WEEK_MINUTES } from "./reset-use";
 
 const instant = z.int().positive().max(8.64e15);
@@ -54,7 +54,22 @@ export const workEvidenceSchema = z.strictObject({
     reservePoints: percent,
     stopLinePercent: percent,
   }),
-  reading: z.strictObject({ ...common, ...lease, receivedAt: instant, usedPercent: percent }),
+  // Every window originates in this same signed observation. An absent list is unknown.
+  reading: z.strictObject({
+    ...common,
+    ...lease,
+    receivedAt: instant,
+    usedPercent: percent,
+    shortWindows: z
+      .array(
+        z.strictObject({
+          durationMinutes: z.int().positive().lt(WEEK_MINUTES),
+          usedPercent: percent,
+          resetAt: instant,
+        })
+      )
+      .max(15),
+  }),
   issuer: z.strictObject({
     serviceId: label,
     tenure: label,
@@ -126,7 +141,7 @@ export function projectWorkInstruction(value: unknown, now: number, revision: nu
     owner,
     resetAt,
     effectiveAt,
-    validUntil,
+    validUntil: requestedUntil,
     target,
     priority,
     guideMs,
@@ -134,26 +149,27 @@ export function projectWorkInstruction(value: unknown, now: number, revision: nu
     reservePoints,
     stopLinePercent,
   } = instruction;
+  const validUntil = Math.min(requestedUntil, resetAt);
+  const { shortWindows, observedAt, receivedAt, usedPercent } = reading;
+  const windows = [{ durationMinutes: WEEK_MINUTES, resetAt, usedPercent }, ...shortWindows];
   if (
+    !codexWindows(
+      windows.map((w) => ({ ...w, limitId: "codex", scope: "none", observedAt, receivedAt })),
+      now
+    ) ||
     owner !== reading.owner ||
     resetAt !== reading.resetAt ||
     effectiveAt > now ||
     effectiveAt < issuer.since ||
     issuer.expiresAt <= now ||
-    reading.observedAt > reading.receivedAt ||
-    reading.receivedAt > now ||
     validUntil <= now ||
-    validUntil > resetAt ||
-    reading.expiresAt <= now ||
-    now - reading.observedAt >= CODEX_FRESH_MS
+    reading.expiresAt <= now
   )
     return null;
-  if (target.kind !== "pause" && (target.at > resetAt || target.at < validUntil)) return null;
-  if (
-    target.kind === "estimate" &&
-    (target.at >= resetAt || !supportsEstimate(now, target, notice))
-  )
-    return null;
+  if (target.kind !== "pause" && target.at < requestedUntil) return null;
+  if (target.kind === "estimate" && !supportsEstimate(now, target, notice)) return null;
+  // Keep the original clock and date in the decision. Only bound this period's arithmetic.
+  const horizon = target.kind === "pause" ? null : Math.min(target.at, resetAt);
   const direction = {
     program: "codex",
     subject: owner,
@@ -167,10 +183,12 @@ export function projectWorkInstruction(value: unknown, now: number, revision: nu
     tolerancePoints,
     reservePoints,
     stopLinePercent,
-    ...(target.kind === "work-deadline" ? { workingHorizon: { at: target.at, resetAt } } : {}),
+    ...(target.kind === "work-deadline" && horizon
+      ? { workingHorizon: { at: horizon, resetAt } }
+      : {}),
     estimate:
-      target.kind === "estimate"
-        ? { at: target.at, resetAt, noticeRevision: target.noticeRevision }
+      target.kind === "estimate" && horizon
+        ? { at: horizon, resetAt, noticeRevision: target.noticeRevision }
         : null,
   } as const;
   const evidenceUntil = Math.min(
@@ -178,6 +196,7 @@ export function projectWorkInstruction(value: unknown, now: number, revision: nu
     issuer.expiresAt,
     reading.expiresAt,
     reading.observedAt + CODEX_FRESH_MS,
+    ...shortWindows.map((w) => w.resetAt),
     target.kind === "estimate" && notice ? notice.expiresAt : Infinity
   );
   return { direction, holds, reading, evidenceUntil };

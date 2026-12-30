@@ -6,6 +6,7 @@ import { openNoticeOutbox } from "@minsky/domain/capacity/notice-outbox";
 import { WEEK_MINUTES } from "@minsky/domain/capacity/reset-use";
 import type { ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
 import type { WorkEvidence } from "@minsky/domain/capacity/work-pace-instruction";
+import type { PaceDirection } from "@minsky/domain/capacity/service-pace-guide";
 import * as noticePace from "./notice-pace";
 
 const {
@@ -256,203 +257,440 @@ test("the installed cache adapter distinguishes a verified absence, a withdrawal
   }
 });
 
-test("only a confirmed instruction for this observation can guide the notice job", async () => {
+const hour = 3_600_000;
+async function workCase(stateDir: string, reset: number) {
+  const outbox = await openNoticeOutbox(stateDir);
+  const end = at + 40 * hour;
+  const state: {
+    clock: number;
+    short?: number;
+    notice: WorkEvidence["announcement"];
+    work: boolean;
+    expiresAt?: number;
+    directions: readonly PaceDirection[];
+  } = { clock: at, notice: null, work: true, directions: [] };
+  const proof: WorkEvidence = {
+    issuer: {
+      serviceId: "test",
+      tenure: "first",
+      generation: 2,
+      since: at - 500,
+      expiresAt: end,
+    },
+    instruction: {
+      owner: binding,
+      resetAt: reset,
+      effectiveAt: at - 20,
+      validUntil: end,
+      sourceRef: "first-pause",
+      confirmedBy: "operator",
+      target: { kind: "pause" },
+      guideMs: 4 * hour,
+      tolerancePoints: 2,
+      reservePoints: 0,
+      stopLinePercent: 100,
+      priority: [],
+    },
+    reading: {
+      shortWindows: [],
+      owner: binding,
+      resetAt: reset,
+      observedAt: at,
+      receivedAt: at,
+      usedPercent: 20,
+      expiresAt: at + 60_000,
+    },
+    holds: [],
+    announcement: null,
+  };
+  const report = () => readCodexPaceReport({ stateDir, owner: account, now: () => state.clock });
+  const source = { stateDir, now: () => state.clock, current: () => proof };
+  const control = { owner: binding, observedAt: at, expiresAt: end, directions: [], duties: [] };
+  async function tick(used = proof.reading.usedPercent, newEnd = reset, extra: string[] = []) {
+    const { clock, notice, short } = state;
+    outbox.noteDatabaseRead(clock - 10_000);
+    const { observedAt, receivedAt } = proof.reading;
+    const result = await compareOnNoticeTick({
+      outbox,
+      stateDir,
+      now: clock,
+      recent: [],
+      controls: async () => ({
+        ...control,
+        expiresAt: state.expiresAt ?? end,
+        holds: extra,
+        directions: state.directions,
+        work: state.work ? source.current : undefined,
+      }),
+      announcement: async () => notice,
+      readWeekly: async () => {
+        throw new Error("not due");
+      },
+      accounts: {
+        claudeOwner: async () => null,
+        codexOwner: account,
+        plans: async () => [],
+        observations: async () =>
+          parseCodexPage({
+            index: 0,
+            prior: null,
+            references: [],
+            records: [
+              {
+                kind: "observed",
+                source: "codex-app-server",
+                binding,
+                plan: "promax",
+                availableResetCredits: 0,
+                observedAt,
+                checkedAt: receivedAt,
+                windows: [
+                  { durationMinutes: WEEK_MINUTES, usedPercent: used, resetAt: newEnd },
+                  ...(short === undefined
+                    ? []
+                    : [{ durationMinutes: 300, usedPercent: short, resetAt: clock + 2 * hour }]),
+                ],
+              },
+            ],
+          }),
+      },
+    });
+    expect(result).toBe(0);
+    return report();
+  }
+  async function issue(revision: number) {
+    const preview = await previewWorkPace(source);
+    if (!preview) throw new Error("Missing private preview");
+    const write = () => confirmWorkPace(source, preview.confirmation);
+    expect(await write()).toEqual({ state: "recorded", revision });
+    expect(await write()).toEqual({ state: "already-recorded", revision });
+  }
+
+  return { proof, source, tick, report, issue, outbox, state, end, reset };
+}
+
+async function withWorkCase(
+  run: (context: Awaited<ReturnType<typeof workCase>>) => Promise<void>,
+  hours = 160
+) {
   await fixture(async (stateDir) => {
-    const outbox = await openNoticeOutbox(stateDir);
-    const hour = 3_600_000;
-    const reset = at + 160 * hour;
-    const end = at + 40 * hour;
-    let clock = at;
-    const proof: WorkEvidence = {
-      issuer: {
-        serviceId: "test",
-        tenure: "first",
-        generation: 2,
-        since: at - 500,
-        expiresAt: end,
-      },
-      instruction: {
-        owner: binding,
-        resetAt: reset,
-        effectiveAt: at - 20,
-        validUntil: end,
-        sourceRef: "first-pause",
-        confirmedBy: "operator",
-        target: { kind: "pause" },
-        guideMs: 4 * hour,
-        tolerancePoints: 2,
-        reservePoints: 0,
-        stopLinePercent: 100,
-        priority: [],
-      },
-      reading: {
-        owner: binding,
-        resetAt: reset,
-        observedAt: at,
-        receivedAt: at,
-        usedPercent: 20,
-        expiresAt: at + 60_000,
-      },
-      holds: [],
-      announcement: null,
-    };
-    let short: number | undefined;
-    let notice: WorkEvidence["announcement"] = null;
-    const report = () => readCodexPaceReport({ stateDir, owner: account, now: () => clock });
-    const source = { stateDir, now: () => clock, current: () => proof };
-    const control = { owner: binding, observedAt: at, expiresAt: end, directions: [], duties: [] };
-    async function tick(used = proof.reading.usedPercent, newEnd = reset, extra: string[] = []) {
-      outbox.noteDatabaseRead(clock - 10_000);
-      const { observedAt, receivedAt } = proof.reading;
-      const result = await compareOnNoticeTick({
-        outbox,
-        stateDir,
-        now: clock,
-        recent: [],
-        controls: async () => ({ ...control, holds: extra, work: source.current }),
-        announcement: async () => notice,
-        readWeekly: async () => {
-          throw new Error("not due");
-        },
-        accounts: {
-          claudeOwner: async () => null,
-          codexOwner: account,
-          plans: async () => [],
-          observations: async () =>
-            parseCodexPage({
-              index: 0,
-              prior: null,
-              references: [],
-              records: [
-                {
-                  kind: "observed",
-                  source: "codex-app-server",
-                  binding,
-                  plan: "promax",
-                  availableResetCredits: 0,
-                  observedAt,
-                  checkedAt: receivedAt,
-                  windows: [
-                    { durationMinutes: WEEK_MINUTES, usedPercent: used, resetAt: newEnd },
-                    ...(short === undefined
-                      ? []
-                      : [{ durationMinutes: 300, usedPercent: short, resetAt: clock + 2 * hour }]),
-                  ],
-                },
-              ],
-            }),
-        },
-      });
-      expect(result).toBe(0);
-      return report();
-    }
-    async function issue(revision: number) {
-      const preview = await previewWorkPace(source);
-      if (!preview) throw new Error("Missing private preview");
-      const write = () => confirmWorkPace(source, preview.confirmation);
-      expect(await write()).toEqual({ state: "recorded", revision });
-      expect(await write()).toEqual({ state: "already-recorded", revision });
-    }
+    const context = await workCase(stateDir, at + hours * hour);
     try {
-      expect((await tick())?.windows[0]?.mode).toBe("held");
-      expect(await previewWorkPace(source)).toMatchObject({ priorRevision: 0 });
-      await issue(1);
-      expect((await tick())?.windows[0]).toMatchObject({ mode: "paused", pointsPerHour: 0 });
-      proof.instruction = {
-        ...proof.instruction,
-        sourceRef: "work-deadline",
-        target: { kind: "work-deadline", at: end },
-        effectiveAt: at,
-      };
-      expect((await tick())?.windows[0]?.pointsPerHour).toBe(0);
-      await issue(2);
-      const maintenance = await tick(20, reset, ["maintenance"]);
-      expect(maintenance?.windows[0]).toMatchObject({ mode: "held", pointsPerHour: 0 });
-      expect(maintenance?.instruction).toMatchObject({ revision: 2, kind: "work-deadline" });
-      const applied = await tick();
-      expect(applied?.windows[0]).toMatchObject({
-        mode: "paced",
-        basis: "work-deadline",
-        pointsPerHour: 2,
-        ordinaryPerHour: 0.5,
-        band: { min: 6, max: 10 },
-      });
-      expect(applied?.instruction).toMatchObject({ revision: 2, effectiveAt: at, validUntil: end });
-      expect(applied?.calculatedAt).toBe(clock);
-      expect(JSON.stringify(applied)).not.toContain(binding);
-      expect(await report()).toEqual(applied);
-      clock += 4 * hour;
-      proof.reading = {
-        ...proof.reading,
-        observedAt: clock,
-        receivedAt: clock,
-        usedPercent: 32,
-        expiresAt: clock + 60_000,
-      };
-      const later = await tick();
-      expect(later?.windows[0]?.pointsPerHour).toBeCloseTo(68 / 36);
-      expect(later?.windows[0]?.ordinaryPerHour).toBeCloseTo(68 / 156);
-      proof.instruction = {
-        ...proof.instruction,
-        effectiveAt: clock,
-        sourceRef: "another-pause",
-        target: { kind: "pause" },
-      };
-      await issue(3);
-      const pending = await report();
-      expect(pending?.instruction).toBeNull();
-      expect(pending?.windows[0]?.pointsPerHour).toBe(0);
-      expect(pending?.windows[0]).toMatchObject({ basis: "renewal", until: reset });
-      expect((await tick())?.windows[0]?.mode).toBe("paused");
-      clock += 1;
-      proof.announcement = notice = {
-        kind: "none",
-        observedAt: clock,
-        expiresAt: clock + 30_000,
-      };
-      proof.instruction = {
-        ...proof.instruction,
-        sourceRef: "guess",
-        effectiveAt: clock,
-        validUntil: deadline,
-        target: {
-          kind: "estimate",
-          at: deadline,
-          zone: "America/Los_Angeles",
-          localTime: "16:00",
-          localDate: "2026-12-29",
-          noticeRevision: null,
-        },
-      };
-      await issue(4);
-      const estimate = await tick();
-      expect(estimate?.windows[0]).toMatchObject({ basis: "operator-estimate", until: deadline });
-      expect(estimate?.instruction).toMatchObject({
-        kind: "estimate",
-        zone: "America/Los_Angeles",
-      });
-      short = 100;
-      const bounded = await tick();
-      expect(bounded?.windows.find((w) => w.durationMinutes === WEEK_MINUTES)).toMatchObject({
-        mode: "held",
-        pointsPerHour: 0,
-      });
-      short = undefined;
-      notice = {
-        kind: "withdrawn",
-        revision: "changed",
-        observedAt: clock,
-        expiresAt: clock + 30_000,
-      };
-      expect((await tick())?.instruction).toBeNull();
-      notice = proof.announcement;
-      expect((await tick(31))?.instruction).toBeNull();
-      expect((await tick(0, reset + 7 * 24 * hour))?.instruction).toBeNull();
-      clock = deadline;
-      expect((await report())?.instruction).toBeNull();
-      expect(outbox.since(0)).toEqual([]);
+      await run(context);
     } finally {
-      outbox.close();
+      context.outbox.close();
     }
+  });
+}
+
+test("only a confirmed instruction for this observation can guide the notice job", async () => {
+  await withWorkCase(async ({ proof, source, tick, report, issue, outbox, state, end, reset }) => {
+    expect((await tick())?.windows[0]?.mode).toBe("held");
+    expect(await previewWorkPace(source)).toMatchObject({ priorRevision: 0 });
+    await issue(1);
+    expect((await tick())?.windows[0]).toMatchObject({ mode: "paused", pointsPerHour: 0 });
+    proof.instruction = {
+      ...proof.instruction,
+      sourceRef: "work-deadline",
+      target: { kind: "work-deadline", at: end },
+      effectiveAt: at,
+    };
+    expect((await tick())?.windows[0]?.pointsPerHour).toBe(0);
+    await issue(2);
+    const maintenance = await tick(20, reset, ["maintenance"]);
+    expect(maintenance?.windows[0]).toMatchObject({ mode: "held", pointsPerHour: 0 });
+    expect(maintenance?.instruction).toMatchObject({ revision: 2, kind: "work-deadline" });
+    const applied = await tick();
+    expect(applied?.windows[0]).toMatchObject({
+      mode: "paced",
+      basis: "work-deadline",
+      pointsPerHour: 2,
+      ordinaryPerHour: 0.5,
+      band: { min: 6, max: 10 },
+    });
+    expect(applied?.instruction).toMatchObject({ revision: 2, effectiveAt: at, validUntil: end });
+    expect(applied?.calculatedAt).toBe(state.clock);
+    expect(JSON.stringify(applied)).not.toContain(binding);
+    expect(await report()).toEqual(applied);
+    state.clock += 4 * hour;
+    proof.reading = {
+      ...proof.reading,
+      observedAt: state.clock,
+      receivedAt: state.clock,
+      usedPercent: 32,
+      expiresAt: state.clock + 60_000,
+    };
+    const later = await tick();
+    expect(later?.windows[0]?.pointsPerHour).toBeCloseTo(68 / 36);
+    expect(later?.windows[0]?.ordinaryPerHour).toBeCloseTo(68 / 156);
+    proof.instruction = {
+      ...proof.instruction,
+      effectiveAt: state.clock,
+      sourceRef: "another-pause",
+      target: { kind: "pause" },
+    };
+    await issue(3);
+    const pending = await report();
+    expect(pending?.instruction).toBeNull();
+    expect(pending?.withdrawalReason).toBe("pending-comparison");
+    expect(pending?.windows[0]?.pointsPerHour).toBe(0);
+    expect(pending?.windows[0]).toMatchObject({ basis: "renewal", until: reset });
+    expect((await tick())?.windows[0]?.mode).toBe("paused");
+    state.clock += 1;
+    proof.announcement = state.notice = {
+      kind: "none",
+      observedAt: state.clock,
+      expiresAt: state.clock + 30_000,
+    };
+    proof.instruction = {
+      ...proof.instruction,
+      sourceRef: "guess",
+      effectiveAt: state.clock,
+      validUntil: deadline,
+      target: {
+        kind: "estimate",
+        at: deadline,
+        zone: "America/Los_Angeles",
+        localTime: "16:00",
+        localDate: "2026-12-29",
+        noticeRevision: null,
+      },
+    };
+    await issue(4);
+    const estimate = await tick();
+    expect(estimate?.windows[0]).toMatchObject({ basis: "operator-estimate", until: deadline });
+    expect(estimate?.instruction).toMatchObject({
+      kind: "estimate",
+      zone: "America/Los_Angeles",
+    });
+    state.short = 100;
+    const bounded = await tick();
+    expect(bounded?.windows.find((w) => w.durationMinutes === WEEK_MINUTES)).toMatchObject({
+      mode: "held",
+      pointsPerHour: 0,
+    });
+    state.short = undefined;
+    state.notice = {
+      kind: "withdrawn",
+      revision: "changed",
+      observedAt: state.clock,
+      expiresAt: state.clock + 30_000,
+    };
+    expect(await tick()).toMatchObject({ instruction: null, withdrawalReason: "notice-changed" });
+    state.notice = proof.announcement;
+    expect(await tick(31)).toMatchObject({
+      instruction: null,
+      withdrawalReason: "observation-changed",
+    });
+    // A signed weekly end must be within 168 hours of its observation.
+    expect(await tick(0, state.clock + 167 * hour)).toMatchObject({
+      instruction: null,
+      withdrawalReason: "week-changed",
+    });
+    expect((await tick(0, reset + 7 * 24 * hour))?.instruction).toBeNull();
+    state.clock = deadline;
+    expect((await report())?.instruction).toBeNull();
+    expect(outbox.since(0)).toEqual([]);
+  });
+});
+
+function positive(proof: WorkEvidence, end: number) {
+  proof.instruction.target = { kind: "work-deadline", at: end };
+}
+
+test("a verified newer instruction supersedes the exact checkpointed general pause", async () => {
+  await withWorkCase(async ({ proof, source, tick, issue, state, end, reset }) => {
+    const pause: PaceDirection = {
+      program: "codex",
+      subject: binding,
+      allowance: { limitId: "codex", scope: "none", durationMinutes: WEEK_MINUTES },
+      mode: "pause",
+      revision: 7,
+      recordedAt: at - 30,
+      validUntil: end,
+      tolerancePoints: 2,
+      priority: [],
+      guideMs: hour,
+      stopLinePercent: 100,
+      reservePoints: 0,
+      estimate: null,
+    };
+    state.work = false;
+    state.directions = [pause];
+    expect((await tick())?.windows[0]?.mode).toBe("paused");
+    positive(proof, end);
+    proof.instruction.effectiveAt = pause.recordedAt;
+    expect(await previewWorkPace(source)).toBeNull();
+    proof.instruction.effectiveAt = at;
+    const preview = await previewWorkPace(source);
+    expect(preview?.priorRevision).toBe(7);
+    if (!preview) throw new Error("missing replacement preview");
+    state.directions = [{ ...pause, revision: 8, recordedAt: at - 10 }];
+    await tick();
+    expect((await confirmWorkPace(source, preview.confirmation)).state).toBe("unavailable");
+    state.work = true;
+    await issue(9);
+    expect((await tick(20, reset, ["maintenance"]))?.windows[0]?.mode).toBe("held");
+    expect((await tick())?.windows[0]).toMatchObject({ mode: "paced", pointsPerHour: 2 });
+    expect((await tick())?.instruction?.revision).toBe(9);
+    state.clock++;
+    state.directions = [{ ...pause, revision: 10, recordedAt: state.clock }];
+    const recent = await tick();
+    expect(recent?.instruction).toBeNull();
+    expect(recent?.windows[0]?.pointsPerHour).toBe(0);
+    state.directions = [];
+    expect((await tick())?.windows[0]?.pointsPerHour).toBe(0);
+  });
+});
+
+test("a later local target keeps its actual time while only the current 30 hours count", async () => {
+  await withWorkCase(async ({ proof, tick, issue, state, reset }) => {
+    const chosen = Date.UTC(2026, 11, 31, 12);
+    proof.announcement = state.notice = { kind: "none", observedAt: at, expiresAt: at + 30_000 };
+    proof.instruction.validUntil = chosen;
+    proof.instruction.target = {
+      kind: "estimate",
+      at: chosen,
+      zone: "UTC",
+      localDate: "2026-12-31",
+      localTime: "12:00",
+      noticeRevision: null,
+    };
+    await issue(1);
+    const applied = await tick();
+    expect(applied?.instruction).toMatchObject({
+      kind: "estimate",
+      targetAt: chosen,
+      validUntil: reset,
+    });
+    expect(applied?.windows[0]).toMatchObject({
+      basis: "renewal",
+      until: reset,
+      pointsPerHour: 80 / 30,
+      ordinaryPerHour: 80 / 30,
+    });
+  }, 30);
+});
+
+test("a pause confirmed during the last identity check invalidates earlier positive advice", async () => {
+  await withWorkCase(async ({ proof, source, tick, issue, state, end }) => {
+    positive(proof, end);
+    await issue(1);
+    expect((await tick())?.windows[0]?.mode).toBe("paced");
+    let checks = 0;
+    const result = await readCodexPaceReport({
+      ...source,
+      owner: async () => {
+        if (++checks === 2) {
+          state.clock++;
+          proof.instruction = {
+            ...proof.instruction,
+            sourceRef: "pause-now",
+            target: { kind: "pause" },
+            effectiveAt: state.clock,
+          };
+          await issue(2);
+        }
+        return binding;
+      },
+    });
+    expect(checks).toBe(2);
+    expect(result).toMatchObject({ instruction: null, withdrawalReason: "pending-comparison" });
+    expect(result?.windows[0]).toMatchObject({ mode: "held", pointsPerHour: 0, band: null });
+  });
+});
+
+test("control expiry during the owner check preserves current ordinary arithmetic", async () => {
+  await withWorkCase(async ({ proof, source, tick, issue, state, end }) => {
+    positive(proof, end);
+    proof.issuer.expiresAt = at + 1500;
+    await issue(1);
+    expect((await tick())?.windows[0]?.mode).toBe("paced");
+    let checks = 0;
+    const result = await readCodexPaceReport({
+      ...source,
+      owner: async () => {
+        if (++checks === 2) state.clock = proof.issuer.expiresAt;
+        return binding;
+      },
+    });
+    expect(result).toMatchObject({ instruction: null, withdrawalReason: "expired" });
+    expect(result?.windows[0]?.ordinaryPerHour).toBeCloseTo(80 / (160 - 1500 / hour), 9);
+    expect(result?.windows[0]).toMatchObject({ balancePoints: 80, mode: "held", pointsPerHour: 0 });
+    expect(JSON.stringify(result)).not.toContain(binding);
+  });
+});
+
+test("a missing source or changed short allowance withdraws advice on the same week", async () => {
+  await withWorkCase(async ({ proof, tick, issue, state, end }) => {
+    positive(proof, end);
+    state.short = 12;
+    proof.reading.shortWindows = [
+      { durationMinutes: 300, usedPercent: 12, resetAt: at + 2 * hour },
+    ];
+    await issue(1);
+    const good = await tick();
+    expect(good?.instruction?.revision).toBe(1);
+    expect(good?.withdrawalReason).toBeNull();
+    state.work = false;
+    expect(await tick()).toMatchObject({
+      instruction: null,
+      withdrawalReason: "controls-unverified",
+    });
+    state.work = true;
+    state.short = 14;
+    const changed = await tick();
+    expect(changed).toMatchObject({ instruction: null, withdrawalReason: "observation-changed" });
+    expect(changed?.windows.find((w) => w.durationMinutes === WEEK_MINUTES)?.pointsPerHour).toBe(0);
+  });
+});
+
+test("a same-reading comparison cannot outlive a tighter hold check or extend the meter", async () => {
+  await withWorkCase(async ({ proof, tick, issue, state, end, report }) => {
+    positive(proof, end);
+    await issue(1);
+    expect((await tick())?.windows[0]?.mode).toBe("paced");
+    state.expiresAt = at + 5000;
+    expect((await tick())?.instruction?.revision).toBe(1);
+    state.clock = state.expiresAt;
+    expect(await report()).toMatchObject({ instruction: null, withdrawalReason: "expired" });
+    state.clock += 180_000;
+    const stale = await report();
+    expect(stale?.windows[0]?.ordinaryPerHour).toBeNull();
+    expect(stale?.windows[0]?.pointsPerHour).toBe(0);
+  });
+});
+
+test("a fresh decision can replace last week's inactive guide without reviving it", async () => {
+  await withWorkCase(async ({ proof, state, tick, issue, end, reset, report }) => {
+    positive(proof, end);
+    await issue(1);
+    expect((await tick())?.windows[0]?.mode).toBe("paced");
+    state.clock = reset + 100;
+    expect((await report())?.instruction).toBeNull();
+    const nextEnd = state.clock + 24 * hour;
+    const nextReset = state.clock + 160 * hour;
+    proof.reading = {
+      ...proof.reading,
+      resetAt: nextReset,
+      observedAt: state.clock,
+      receivedAt: state.clock,
+      usedPercent: 4,
+      expiresAt: state.clock + 60_000,
+    };
+    proof.instruction = {
+      ...proof.instruction,
+      sourceRef: "new-week",
+      effectiveAt: state.clock,
+      resetAt: nextReset,
+      validUntil: nextEnd,
+      target: { kind: "work-deadline", at: nextEnd },
+    };
+    proof.issuer.expiresAt = nextEnd;
+    state.expiresAt = nextEnd;
+    await issue(2);
+    const current = await tick(4, nextReset);
+    expect(current?.instruction?.revision).toBe(2);
+    expect(current?.windows[0]?.pointsPerHour).toBe(4);
   });
 });
