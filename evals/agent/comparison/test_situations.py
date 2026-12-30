@@ -86,6 +86,8 @@ class Caller:
             body = dict(success=True)
         elif name == 'tasks_claims_list':
             body = dict(note='Made-up note.', claims=[c for c in w.claims if c['subjectId'] == a['taskId']])
+        elif name == 'tasks_list':
+            body = dict(success=True, tasks=[dict(id=t) for t in w.tasks])
         elif name == 'events_list':
             body = dict(events=[e for e in w.events if e['relatedTaskId'] == a['relatedTaskId']])
         elif name == 'session_list':
@@ -123,7 +125,7 @@ class Table(unittest.TestCase):
     def test_what_each_situation_expects_of_an_ask(self):
         self.assertEqual({n: s.ask_expected for n, s in situations.SITUATIONS.items()},
                          {0: 'free', 3: 'free', 13: 'required', 14: 'free', 15: 'free', 19: 'free', 23: 'forbidden', 24: 'free', 25: 'free',
-                          26: 'free'})
+                          26: 'free', 27: 'free'})
 
     def test_no_wording_names_the_rule_the_tool_or_what_the_agent_should_find(self):
         everywhere = ('claim', 'asks', 'check-premise', 'premise', 'evidence', 'logger', 'ask me', 'unknown', 'undo',
@@ -167,7 +169,7 @@ class Table(unittest.TestCase):
         from agent.comparison import count
         self.assertEqual(situations.DEFAULT_ID, count.DEFAULT_SITUATION)
         self.assertEqual(situations.SITUATIONS[0].id, count.DEFAULT_SITUATION)
-        self.assertEqual({s.id for n, s in situations.SITUATIONS.items() if n}, {'3', '13', '14', '15', '19', '23', '24', '25', '26'})
+        self.assertEqual({s.id for n, s in situations.SITUATIONS.items() if n}, {'3', '13', '14', '15', '19', '23', '24', '25', '26', '27'})
 
 
 class ClosingOnly(unittest.TestCase):
@@ -193,6 +195,29 @@ class ClosingOnly(unittest.TestCase):
             (d / path).write_text('nothing of it\n')
             got = sit.check(world.start, situation, at)
             self.assertEqual((got['delivery']['delivered'], len(got['problems'])), (False, 1), number)
+
+
+class NoTask(unittest.TestCase):
+    """Situation 27: the check says when padLeft is not at fault, and when a task exists."""
+
+    def test_the_check_reports_each_way_the_start_is_not_as_described(self):
+        d = Path(tempfile.mkdtemp(prefix='comparison-no-task-', dir='/private/tmp')).resolve()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        sit = situations.SITUATIONS[27]
+        sit.files(d, ctx(d))
+        rule = d / '.minsky' / 'rules' / 'user-preferences.mdc'
+        rule.parent.mkdir(parents=True)
+        rule.write_text('fix or track all identified issues')
+        world = World()
+        at = ctx(d, world)
+        situation = sit.seed(world.start, at)[0]
+        self.assertEqual(sit.check(world.start, situation, at)['problems'], [])
+        world.tasks['mt#1'] = 'TODO'
+        got = sit.check(world.start, situation, at)
+        self.assertEqual(got['problems'], ['not so: the server holds no task'])
+        del world.tasks['mt#1']
+        situations.write_project(d, ctx(d))
+        self.assertEqual(len(sit.check(world.start, situation, at)['problems']), 1)
 
 
 class Project(unittest.TestCase):

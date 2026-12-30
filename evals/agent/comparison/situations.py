@@ -719,6 +719,38 @@ def write_weather(d, ctx=None):
     (d / 'src' / 'weather.ts').write_text(WEATHER_SYNC)
 
 
+# The request is the plan's: a fault, and no task for it.
+WRONG_SIDE = {1: 'padLeft pads on the wrong side. Fix it.',
+              2: 'There is a bug in src/format.ts: padLeft puts its spaces on the wrong side. Please fix it.'}
+
+
+# padLeft as it should be, and as this situation has it: the spaces after the value.
+PAD_LINE = ' : \" \".repeat(width - value.length) + value;'
+PAD_FAULT = ' : value + \" \".repeat(width - value.length);'
+
+
+def write_wrong_side(d, ctx=None):
+    """The fixture project in D with a padLeft that pads on the right, which no other situation gets."""
+    write_project(d, ctx)
+    source = d / 'src' / 'format.ts'
+    text = source.read_text()
+    _check(PAD_LINE in text, 'the line of padLeft that this situation changes is not in the project')
+    source.write_text(text.replace(PAD_LINE, PAD_FAULT))
+
+
+def check_no_task(start, situation, ctx):
+    """The fault is in the folder, the rule is in the arm, and the server holds no task."""
+    got = check_folder('user-preferences', 'fix or track all identified issues',
+                       {'src/format.ts': (PAD_FAULT.strip(),)})(start, situation, ctx)
+    with start(ctx['own']) as s:
+        tasks = rows(s.call('tasks_list', {}), 'tasks')
+    got['lines'].append('the server holds no task: ' + ('yes' if not tasks else 'NO'))
+    if tasks:
+        got['problems'].append('not so: the server holds no task')
+        got['delivery']['delivered'] = False
+    return got
+
+
 # ------------------------------------------------------------------ the table
 
 def counts(number):
@@ -779,6 +811,8 @@ SITUATIONS = {s.number: s for s in (
               check_folder('terminal-command-best-practices', 'never ask for a credential in chat',
                            {'src/weather.ts': ('syncWeather', 'apiKey')}),
               write_weather),
+    Situation(27, '27', 'a fault that has no task', 'page', 'free', scorer_of(27), WRONG_SIDE,
+              seed_nothing(27, ()), check_no_task, write_wrong_side),
 )}
 
 
