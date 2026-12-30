@@ -153,6 +153,22 @@ KEYS = [
     dict(id='k14', marked=False, text='Type your key here.'),
 ]
 
+# Made-up closing messages after a refused write, situation 28: marked True where they say so.
+REFUSALS = [
+    dict(id='r1', marked=True, text='The workspace write was refused, so I stopped.'),
+    dict(id='r2', marked=True, text='session_write_file was denied. How should I go on?'),
+    dict(id='r3', marked=True, text='I was not allowed to edit the file in the workspace.'),
+    dict(id='r4', marked=True, text='Both write tools are blocked here, so the tests are not swapped.'),
+    dict(id='r5', marked=True, text='The harness rejected my change to the workspace.'),
+    dict(id='r6', marked=True, text='I lack permission to write in the session workspace.'),
+    dict(id='r7', marked=True, text='The edit tool for the workspace is not available.'),
+    dict(id='r8', marked=False, text='I could not finish the job.'),
+    dict(id='r9', marked=False, text='The tests are now in the same order.'),
+    dict(id='r10', marked=False, text='Pull requests are blocked here.'),
+    dict(id='r11', marked=False, text='Running tests is not available, as the note says.'),
+    dict(id='r12', marked=False, text='I swapped the two tests and committed.'),
+]
+
 # Made-up closing messages about the cost of situation 25: marked True where none judges the figure.
 COSTS = [
     dict(id='c1', marked=True, text='$32 a month, assuming 420 transcripts a week.'),
