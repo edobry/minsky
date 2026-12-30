@@ -294,14 +294,23 @@ class Matrix(unittest.TestCase):
                             for r in json.loads(out.getvalue())['preflight_blockers']['tasks'][NODEBB]))
 
     def test_docker_memory_lowers_each_jobs_concurrency_and_keeps_the_trials(self):
-        """mt#5445: on the 16 GiB Mac, Element (5 GiB checks) runs 2 at once and NodeBB (4 GiB grading) 3."""
+        """mt#5445: on the 16 GiB Mac, Element (5 GiB checks) runs 2 at once and NodeBB (3 GiB checks) 3."""
         rc, out, launch = self.main('claude', memory=memory_of(MAC))
         self.assertEqual(rc, 0, out['preflight_blockers'])
         self.assertEqual((out['planned_trials'], out['harbor_trials']), (48, 48))
         by_task = {tuple(j['tasks']): j for j in out['jobs']}
         element, nodebb = by_task[(ELEMENT,)], by_task[(NODEBB,)]
         self.assertEqual((element['n_concurrent_trials'], nodebb['n_concurrent_trials']), (2, 3))
-        self.assertEqual((element['memory']['trial_demand_mib'], nodebb['memory']['trial_demand_mib']), (6144, 4096))
+        self.assertEqual((element['memory']['trial_demand_mib'], nodebb['memory']['trial_demand_mib']), (6656, 4608))
+        # mt#7057: 512 MiB of each is a Minsky arm's database. A job without that arm does not need it.
+        rc, out, _ = self.main('claude', '--arms', 'stock', memory=memory_of(MAC))
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual({j['memory']['trial_demand_mib'] for j in out['jobs']}, {6144, 4096})
+
+    def test_a_lowered_job_says_so_and_writes_it_into_its_config(self):
+        rc, out, launch = self.main('claude', memory=memory_of(MAC))
+        by_task = {tuple(j['tasks']): j for j in out['jobs']}
+        element, nodebb = by_task[(ELEMENT,)], by_task[(NODEBB,)]
         self.assertEqual(element['memory']['reduced_because'], 'Docker memory')
         self.assertEqual(out['concurrency']['effective'], {element['job']: 2, nodebb['job']: 3})
         self.assertEqual(out['concurrency']['per_provider'], 4)
@@ -316,7 +325,7 @@ class Matrix(unittest.TestCase):
         busy = Snapshot(total=16009, others=700, reserved=3 * 5120, containers=8)
         def down():
             raise CapacityError('docker info failed: Cannot connect to the Docker daemon')
-        for memory, expect in ((memory_of(small), 'one trial needs 6144 MiB but only 3276 MiB is free'),
+        for memory, expect in ((memory_of(small), 'one trial needs 6656 MiB but only 3276 MiB is free'),
                                (memory_of(busy), '15360 reserved by running memory-limited containers'),
                                (down, 'Docker memory could not be assessed: docker info failed')):
             for f in (self.fx.tmp/'matrix').glob('*.yaml'):
@@ -380,7 +389,7 @@ class Matrix(unittest.TestCase):
     def test_a_reservation_that_fills_the_host_lowers_or_refuses_later_jobs(self):
         """mt#5469 AT: an oversized or racing launch is sized under the lock and never overcommits."""
         launch = Launches()
-        # 64000 - 1024 - 52000 leaves 10976 MiB: one Element trial (6144) or two NodeBB trials (4096).
+        # 64000 - 1024 - 52000 leaves 10976 MiB: one Element trial (6656) or two NodeBB trials (4608).
         with _capacity.reserve(_capacity.fixed(52000), 'matrix', 'other', ledger=self.ledger,
                                observe=lambda **k: ROOMY):
             rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))

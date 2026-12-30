@@ -1,6 +1,7 @@
 /**
  * What `pathlib` on POSIX answers about the disk, for the calls the benchmark makes: `is_dir()`,
- * `exists()`, `is_file()`, `rglob('*')` and `read_bytes()`.
+ * `exists()`, `is_file()`, `rglob('*')`, `read_bytes()`, `read_text()`, `resolve()` and
+ * `expanduser()`.
  *
  * Python answers "no" where the system reports that nothing is there (ENOENT, ENOTDIR, EBADF,
  * ELOOP) and where the path cannot be handed to the system at all (a NUL character, half a
@@ -10,11 +11,15 @@
  *   - a path holding one of U+DC80..U+DCFF. Python turns those back into the raw bytes
  *     0x80..0xFF, a name that is not UTF-8, and what the system says to such a name differs
  *     between macOS and Linux.
+ *   - `resolve()` of a link that leads to itself, and `expanduser()` of `~name`.
  * A failure Python would raise as OSError is thrown as the system error it is, not as a PyError,
- * so it never passes for agreement with Python.
+ * so it never passes for agreement with Python. `pathReadText` alone gives the classes of the
+ * failures the benchmark meets.
  */
-import { readdirSync, readFileSync, type Stats, statSync } from "node:fs";
-import { posixChild, type PosixPath, posixPathText } from "./posix-path";
+import { lstatSync, readdirSync, readFileSync, readlinkSync, type Stats, statSync } from "node:fs";
+import { posixChild, type PosixPath, posixPath, posixPathText } from "./posix-path";
+import { pyReadText } from "./text";
+import { PyError } from "./values";
 
 const NOTHING_THERE = new Set(["ENOENT", "ENOTDIR", "EBADF", "ELOOP"]);
 
@@ -81,4 +86,83 @@ export function pathEntriesBelow(folder: PosixPath): PosixPath[] {
 /** `path.read_bytes()`. */
 export function pathReadBytes(path: PosixPath): Uint8Array {
   return readFileSync(posixPathText(path));
+}
+
+/** The class Python raises for a file that cannot be read. */
+const READ_ERRORS: ReadonlyMap<string, string> = new Map([
+  ["ENOENT", "FileNotFoundError"],
+  ["EISDIR", "IsADirectoryError"],
+  ["ENOTDIR", "NotADirectoryError"],
+  ["EACCES", "PermissionError"],
+]);
+
+/** `path.read_text()` where the locale's encoding is UTF-8. See `pyReadText`. */
+export function pathReadText(path: PosixPath): string {
+  let data: Uint8Array;
+  try {
+    data = pathReadBytes(path);
+  } catch (error) {
+    const kind = READ_ERRORS.get(codeOf(error) ?? "");
+    if (kind === undefined) throw error;
+    throw new PyError(kind, `${String(codeOf(error))}: '${posixPathText(path)}'`);
+  }
+  return pyReadText(data);
+}
+
+/** `path.expanduser()`: a first part `~` becomes the home folder, which `HOME` names. */
+export function pathExpandUser(
+  path: PosixPath,
+  home: string | undefined = process.env.HOME
+): PosixPath {
+  const [first = "", ...rest] = path.tail;
+  if (path.root !== "" || !first.startsWith("~")) return path;
+  if (first !== "~" || home === undefined) {
+    throw new Error(`the home folder of ${first} is not reproduced`);
+  }
+  // Python takes the slashes off the end of HOME, and an empty HOME for the root.
+  const folder = posixPath(home.replace(/\/+$/, "") || "/");
+  return { root: folder.root, tail: [...folder.tail, ...rest] };
+}
+
+const MOST_LINKS = 100;
+
+/** The target of a link, or null for anything that is no link or cannot be looked at. */
+function linkTarget(path: string): string | null {
+  try {
+    return lstatSync(path).isSymbolicLink() ? readlinkSync(path) : null;
+  } catch (error) {
+    if (codeOf(error) === null) throw error;
+    return null;
+  }
+}
+
+/**
+ * `path.resolve()`: the path from the root, with links followed and `..` taken from where they
+ * lead. A part that is not there is kept as it is written, and so is everything after it.
+ */
+export function pathResolve(path: PosixPath, cwd: string = process.cwd()): PosixPath {
+  const text = posixPathText(path);
+  let resolved = "/";
+  // The parts still to go, the next one last.
+  const rest = (text.startsWith("/") ? text : `${cwd}/${text}`).split("/").reverse();
+  for (let links = 0; rest.length > 0; ) {
+    const name = rest.pop() ?? "";
+    if (name === "" || name === ".") continue;
+    if (name === "..") {
+      resolved = resolved.slice(0, resolved.lastIndexOf("/")) || "/";
+      continue;
+    }
+    const next = resolved === "/" ? `/${name}` : `${resolved}/${name}`;
+    const target = linkTarget(next);
+    if (target === null) {
+      resolved = next;
+      continue;
+    }
+    links += 1;
+    if (links > MOST_LINKS)
+      throw new Error("resolving a link that leads to itself is not reproduced");
+    if (target.startsWith("/")) resolved = "/";
+    rest.push(...target.split("/").reverse());
+  }
+  return posixPath(resolved);
 }

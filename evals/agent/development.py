@@ -1,13 +1,15 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
-import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile, platform, sys
+import contextlib, datetime, subprocess as sp, threading, time, json, re, shutil, io, tarfile, platform, sys
 from agent.profile import Profile, ROOT, host, dev_memory_mb, synced, under, colocated_test, PUBLIC_TEST
 from agent import capacity, golang, js_profiles
-from agent.cgroup import cgroup, counters
+from agent.cgroup import cgroup, confirm_removed, counters
 
 # Deadline for one development command, as the agent sees it: invoke() kills the command after this long, the prompt
 # states it, and agent/dev's client gives up 25 s later. task_preflight rejects a task whose public test run needs more.
 COMMAND_SECONDS=300
+# A development container ends by itself after this long, also when nothing is left to remove it.
+CONTAINER_SECONDS=2400
 
 # The development pilot's records: the control probe's logs, latest.job and the hook pin (mt#5457: verify_dev.py
 # and pilot/dev/check_grader_types.py import this name, which no module defined, so both failed at import).
@@ -93,6 +95,13 @@ def pytest_counts(out):
     found=re.findall(r'(\d+) (passed|failed|errors?|skipped|xfailed|xpassed)\b',lines[-1])
     return {('error' if k.startswith('error') else k):int(n) for n,k in found}
 
+class Container(str):
+    """A development container's id. EXPIRES is when it ends by itself, in seconds since 1970 on Docker's clock."""
+    def __new__(cls,cid,expires=None):
+        self=super().__new__(cls,cid)
+        self.expires=expires
+        return self
+
 @contextlib.contextmanager
 def instance(profile:Profile, revision=None, memory=None, trial=None):
     """The task's development container. MEMORY (MiB) overrides the profile's limit for diagnostics only.
@@ -109,19 +118,21 @@ def instance(profile:Profile, revision=None, memory=None, trial=None):
     # mt#5445: admit the container only if its limit fits beside what Docker already holds, so parallel
     # trials (and any other process starting development containers) cannot overcommit the VM.
     labels=['--label',capacity.LABEL]+(['--label',f'{capacity.TRIAL_LABEL}={trial}'] if trial else [])
-    if capacity.current_reservation():   # mt#5469: started under a reservation, so charged to it, not beside it
-        labels+=['--label',f'{capacity.RESERVATION_LABEL}={capacity.current_reservation()}']
+    labels+=capacity.reservation_labels()   # mt#5469: started under a reservation, so charged to it, not beside it
     with capacity.admitted(memory,capacity.admission_lock_path(),trial=trial):
         # No --rm: if the OOM killer takes the whole container, its exit state must survive for Bridge.cgroup to read.
-        cid=sp.check_output(['docker','run','-d','--pull','never','--platform','linux/amd64','--network','none',f'--memory={memory}m','--cpus','2',*labels,'--workdir','/app',*env,'--entrypoint','/bin/sleep',*mounts,profile.image,'2400'],text=True,timeout=120).strip()
+        # Without --memory-swap Docker would let it use as much swap again as its memory limit.
+        cid=sp.check_output(['docker','run','-d','--pull','never','--platform','linux/amd64','--network','none',f'--memory={memory}m',f'--memory-swap={memory}m','--cpus','2',*labels,'--workdir','/app',*env,'--entrypoint','/bin/sleep',*mounts,profile.image,str(CONTAINER_SECONDS)],text=True,timeout=120).strip()
     try:
         head=sp.check_output(['docker','exec',cid,'git','rev-parse','HEAD'],text=True).strip()
         expected=revision or profile.revision
         if expected and head!=expected: raise RuntimeError(f'Mismatched revision: image has {head}, profile records {expected}')
-        yield cid
+        started=sp.check_output(['docker','inspect','--format','{{.State.StartedAt}}',cid],text=True,timeout=30).strip()
+        yield Container(cid,int(datetime.datetime.fromisoformat(started[:19]+'+00:00').timestamp())+CONTAINER_SECONDS)
     finally:
         sp.run(['docker','stop','-t','1',cid],timeout=25,stdout=sp.DEVNULL,stderr=sp.DEVNULL)  # already exited is fine
         sp.run(['docker','rm','-f',cid],check=True,timeout=25,stdout=sp.DEVNULL)
+        confirm_removed(cid)
 
 def hook_compiler():
     """Where the typecheck hooks look for their compiler, relative to a checkout: the hooks' TSGO_EXECUTABLE
@@ -133,6 +144,7 @@ def hook_compiler():
 class Bridge:
     def __init__(self,cid,d,log,profile:Profile,run=sp.run):
         self.cid,self.d,self.log,self.profile=cid,d,log,profile
+        self.expires=getattr(cid,'expires',None)  # what else serves this trial must not outlive the container
         self.run=run  # docker exec of checker commands and cgroup reads; tests pass a fake container
         self.queue=d/'.bench'
         self.previous=set()

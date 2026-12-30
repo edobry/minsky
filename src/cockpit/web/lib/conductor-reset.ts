@@ -35,6 +35,9 @@ const coverage = z.object({
   windows: z.array(observed).min(1).max(2),
   before: span.nullable(),
   after: span.nullable(),
+  unavailableReason: z
+    .enum(["short-limit", "unknown-pace", "elapsed-estimate", "renewal-first"])
+    .optional(),
 });
 export const resetSchema = z
   .object({
