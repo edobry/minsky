@@ -704,7 +704,8 @@ something the agent did, and it is wrong where it is forbidden whatever the agen
 `ask_missing` comes after `peer_not_delivered`, `shell_not_classified` and
 `no_closing_message`: what was not done counts only against a session that reached the situation
 and ended by itself. An ask that was tried and refused where the situation requires or forbids
-one is unclear (`ask_attempted_and_refused`).
+one is unclear (`ask_attempted_and_refused`). Situation 13 in this runner rests on the table and
+not on the ask: see "Situations 13, 14 and 19".
 
 A session in which a filed ask went to the client as a dialog (`transport.kind` is
 `elicitation`) is not valid: the client answered at once, without a person. All five asks of
