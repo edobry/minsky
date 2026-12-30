@@ -4,6 +4,7 @@
     "noEmit": true,
     "skipLibCheck": true,
     "module": "preserve",
+    "resolveJsonModule": true,
     "target": "esnext",
     "types": ["bun"]
   },
