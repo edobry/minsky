@@ -286,9 +286,10 @@ Properties of the recorded files worth knowing:
   source's, and has to enter the benchmark function the check is about.
 - A test can read one recorded answer (`recordedAnswer`). The tests of the ledger's findings do:
   what they say Python does is Python's own recorded answer, not the port's.
-- A line that holds a command the repository keeps out of new source lines (`npx`, for one) ends in
-  a `// node-shim-allow:` note after its JSON. The recorder adds the note and the reader takes it off.
-  A tool that expects plain JSON lines, such as `jq`, stops at such a line.
+- A recording holds no path of the machine it was made on. The recorder refuses an answer with a
+  path into the temporary or a home folder, and a test looks through every recording: such an answer
+  is true on one machine only, and a check that passes there fails in CI. An adapter puts a fixed
+  word in place of its temporary folder, and a check that uses `..` starts deep enough below it.
 - A recording is ASCII. A character outside printable ASCII is written as `\u` and exactly four
   hex digits (two such escapes for a character above U+FFFF), so a hex digit that follows an
   escape is the next character: `\u0f6ad` is U+0F6A and then `d`, two characters. Count

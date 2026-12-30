@@ -10,6 +10,7 @@ of that folder is refused before anything is built.
 """
 
 import contextlib
+import hashlib
 import importlib.util
 import json
 import os
@@ -86,6 +87,17 @@ def stale_now(text):
     return profile.stale_field(data, profile.Profile(**{**fields, **tool}))
 
 
+def stale_record(name, sha256):
+    """`stale_now` of the preflight record of that name in the benchmark's own folder. The caller
+    names the text it means by its hash, so that an answer is never about another text."""
+    if name != Path(name).name:
+        raise ValueError(name)
+    text = (profile.RECORDS/f'{name}.json').read_bytes()
+    if hashlib.sha256(text).hexdigest() != sha256:
+        raise ValueError(f'another text: {name}')
+    return stale_now(text.decode())
+
+
 def load(tree, task):
     """The fields of `profile.load(task)`."""
     with _built(tree, task):
@@ -124,9 +136,9 @@ def host(path):
     return os.path.relpath(profile.host(path), profile.ROOT.parent)
 
 
-def suite_folder(tree, named, home):
-    """`SUITE` of `profile` loaded with `MINSKY_EVALS_SUITE` set to `named`, in the folder of the
-    tree and with `home` as the home folder. `<folder>` stands for that folder in all three."""
+def suite_folder(tree, named, home, cwd):
+    """`SUITE` of `profile` loaded with `MINSKY_EVALS_SUITE` set to `named`, in the folder `cwd` and
+    with `home` as the home folder. `<folder>` stands for the folder of the tree in all of them."""
     word = trees.refusal(tree)
     if word is not None:
         raise trees.TreeRefused(word)
@@ -134,7 +146,7 @@ def suite_folder(tree, named, home):
         folder = os.path.realpath(made)
         trees.build_tree(folder, tree)
         settings = {'MINSKY_EVALS_SUITE': named.replace(FOLDER, folder), 'HOME': home.replace(FOLDER, folder)}
-        with mock.patch.dict(os.environ, settings), contextlib.chdir(folder):
+        with mock.patch.dict(os.environ, settings), contextlib.chdir(cwd.replace(FOLDER, folder)):
             spec = importlib.util.spec_from_file_location('profile_loaded_again', profile.__file__)
             again = importlib.util.module_from_spec(spec)
             with mock.patch.dict('sys.modules', profile_loaded_again=again):

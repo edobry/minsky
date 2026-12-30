@@ -7,6 +7,7 @@
  * live. Without the suite it is registered as skipped, with what it needs in its name.
  */
 import { test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { LIVE_TIMEOUT_MS } from "./live";
@@ -46,6 +47,11 @@ export function preflightRecords(): { name: string; text: string }[] {
     .filter((name) => name.endsWith(".json"))
     .sort()
     .map((name) => ({ name, text: readFileSync(join(RECORDS, name), "utf8") }));
+}
+
+/** The SHA-256 of a text, as hex digits. */
+export function digestOf(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
 }
 
 export function suiteTest(name: string, run: () => Promise<void>): void {

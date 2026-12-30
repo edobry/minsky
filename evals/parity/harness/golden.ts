@@ -2,7 +2,7 @@
  * Recorded answers of the Python code ("golden files"), one file per function.
  *
  * A file is JSON lines under `evals/parity/golden/`: the first line is a header, every later line
- * one case. A line may end in a note (`goldenLine`). The header names the Python source the answers came from and its SHA-256, so a test
+ * one case. The header names the Python source the answers came from and its SHA-256, so a test
  * without Python can still tell that the reference changed after the answers were recorded.
  *
  * Test files do not touch the file system themselves; they call the functions here.
@@ -98,35 +98,16 @@ function sameNamedValues(a: Record<string, Wire>, b: Record<string, Wire>): bool
   );
 }
 
-/**
- * The commands `docs/architecture/hooks/node-shim-precommit-check.md` keeps out of new source
- * lines, unless the line says why it holds one. A recorded answer is Python's and stays as it is,
- * so its line ends in that note. The note follows the JSON and is no part of the case.
- */
-const NOTED_COMMAND = /\bnpx |npm run /; // node-shim-allow: the commands a recorded answer may hold
-const NOTE = " // node-shim-allow: an answer recorded from Python, kept as it is";
-
-/** One line of a recording. */
-export function goldenLine(entry: unknown): string {
-  const json = asciiJson(entry);
-  return NOTED_COMMAND.test(json) ? json + NOTE : json;
-}
-
-/** What a line of a recording holds. */
-export function parseGoldenLine(line: string): unknown {
-  return JSON.parse(line.endsWith(NOTE) ? line.slice(0, -NOTE.length) : line);
-}
-
 export function readGolden(name: string): Golden {
   const lines = readFileSync(pathOf(name), "utf8").split("\n").filter(Boolean);
   const first = lines[0];
   if (first === undefined) throw new Error(`golden file ${name} is empty`);
-  const header = parseGoldenLine(first) as GoldenHeader;
+  const header = JSON.parse(first) as GoldenHeader;
   if (header.schema !== 2) {
     throw new Error(`golden file ${name} has another schema: record it again (PARITY_RECORD=1)`);
   }
   const cases = lines.slice(1).map((line): GoldenCase => {
-    const stored = parseGoldenLine(line) as StoredCase;
+    const stored = JSON.parse(line) as StoredCase;
     return {
       ...stored,
       argsAfter: stored.argsAfter ?? stored.args,
@@ -167,6 +148,20 @@ export function neverEntered(source: string): {
   return { recordings, functions };
 }
 
+/** The start of a path into the temporary or home folder of the machine a text was made on. */
+const MACHINE_PATH =
+  /(?<=^|["'\s=:(,[]|\\[nt])(?:(?:\/private)?\/var\/folders\/|\/Users\/|\/home\/)[^/"'\\\s]+/;
+
+/** A path in the text that names one machine, or null. Such an answer is true there only. */
+export function machinePath(text: string): string | null {
+  return MACHINE_PATH.exec(text)?.[0] ?? null;
+}
+
+/** The first path in a recording that names one machine, or null. */
+export function machinePathIn(name: string): string | null {
+  return machinePath(readFileSync(pathOf(name), "utf8"));
+}
+
 export function writeGolden(name: string, golden: Golden): void {
   const path = pathOf(name);
   mkdirSync(dirname(path), { recursive: true });
@@ -178,8 +173,13 @@ export function writeGolden(name: string, golden: Golden): void {
       ...(sameNamedValues(entry.kwargs ?? {}, kwargsAfter) ? {} : { kwargsAfter }),
     };
   });
-  const lines = [goldenLine(golden.header), ...cases.map(goldenLine)];
-  writeFileSync(path, `${lines.join("\n")}\n`);
+  const lines = [asciiJson(golden.header), ...cases.map((entry) => asciiJson(entry))];
+  const text = `${lines.join("\n")}\n`;
+  const named = machinePath(text);
+  if (named !== null) {
+    throw new Error(`${name} would hold a path of this machine (${named}) and is not recorded`);
+  }
+  writeFileSync(path, text);
 }
 
 /** SHA-256 of a file under `evals/` as it is now, or null when it no longer exists. */

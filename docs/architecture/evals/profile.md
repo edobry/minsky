@@ -143,14 +143,14 @@ fraction, and a str is read as a number.
 
 ## Evidence
 
-| Statement                    | Rests on                                                                                    |
-| ---------------------------- | ------------------------------------------------------------------------------------------- |
-| Every constant and toolchain | the recording `profile.constants`                                                           |
-| Where things are             | `profile.suite_folder`, `profile.host`; `record_path` through `profile.load`                |
-| Patches, names, paths        | `profile.patch_files`, `.repository`, `.under`, `.colocated_test`, `.synced`                |
-| `resolve`                    | `profile.resolve`, with the messages compared; every task of the pinned suite in a live run |
-| `load`, `stale_field`        | `profile.load`, `profile.stale_field`; the tracked preflight records, replayed in CI        |
-| Memory                       | `profile.task_memory_mb`, `.dev_memory_mb`, `.task_dev_memory_mb`                           |
+| Statement                    | Rests on                                                                                                                         |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Every constant and toolchain | the recording `profile.constants`                                                                                                |
+| Where things are             | `profile.suite_folder`, `profile.host`; `record_path` through `profile.load`                                                     |
+| Patches, names, paths        | `profile.patch_files`, `.repository`, `.under`, `.colocated_test`, `.synced`                                                     |
+| `resolve`                    | `profile.resolve`, with the messages compared; every task of the pinned suite in a live run                                      |
+| `load`, `stale_field`        | `profile.load`, `profile.stale_field`; `profile.stale_record`, Python's answer for each tracked preflight record, compared in CI |
+| Memory                       | `profile.task_memory_mb`, `.dev_memory_mb`, `.task_dev_memory_mb`                                                                |
 
 Every line inside a function of `profile.py` is run by a recorded input.
 

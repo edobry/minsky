@@ -1,25 +1,26 @@
-// The form of a line in a recording. What a recording says is the business of the checks.
+// What every recording has to be. What a recording says is the business of the checks.
 import { describe, expect, test } from "bun:test";
-import { goldenLine, parseGoldenLine } from "./golden";
+import { goldenNames, machinePath, machinePathIn } from "./golden";
 
-const NOTE = "// node-shim-allow:";
-const COMMANDS = ["npx mocha", "npm run test"]; // node-shim-allow: what the note is for
-
-describe("a line of a recording", () => {
-  test("is plain JSON", () => {
-    const entry = { args: ["bunx mocha", NOTE], outcome: { ok: true, value: "é" } };
-    const line = goldenLine(entry);
-    expect(JSON.parse(line)).toEqual(entry);
-    expect(parseGoldenLine(line)).toEqual(entry);
+describe("a recording holds no path of the machine it was made on", () => {
+  test("which such paths are", () => {
+    for (const path of [
+      "/var/folders/q/T/x",
+      "/private/var/folders/q",
+      "/Users/me/x",
+      "/home/me",
+    ]) {
+      expect(machinePath(`{"value":"${path}"}`)).not.toBeNull();
+      expect(machinePath(`No such file: '${path}'`)).not.toBeNull();
+      expect(machinePath(JSON.stringify(`two lines\n${path}`))).not.toBeNull();
+    }
+    for (const path of ["<folder>/a/home/suite", "/tmp/dev.tsbuildinfo", "/home//", "a/~/home/x"]) {
+      expect(machinePath(`{"value":"${path}"}`)).toBeNull();
+    }
   });
 
-  test("ends in a note when it holds a command the repository keeps out of source", () => {
-    for (const command of COMMANDS) {
-      const entry = { args: [command], outcome: { ok: true, value: [command, NOTE] } };
-      const line = goldenLine(entry);
-      expect(line.startsWith(JSON.stringify(entry))).toBe(true);
-      expect(line.slice(JSON.stringify(entry).length)).toStartWith(` ${NOTE} `);
-      expect(parseGoldenLine(line)).toEqual(entry);
-    }
+  test("and no recording has one", () => {
+    const named = goldenNames().filter((name) => machinePathIn(name) !== null);
+    expect(named).toEqual([]);
   });
 });
