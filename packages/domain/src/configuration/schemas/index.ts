@@ -47,6 +47,7 @@ import { transcriptArchiveConfigSchema, type TranscriptArchiveConfig } from "./t
 import { railwayConfigSchema, type RailwayConfig } from "./railway";
 import { tailscaleConfigSchema, type TailscaleConfig } from "./tailscale";
 import { reviewerConfigSchema, type ReviewerConfig } from "./reviewer";
+import { claudeCloudConfigSchema, type ClaudeCloudConfig } from "./claude-cloud";
 import {
   oauthConfigSchema,
   oauthProviderSchema,
@@ -154,6 +155,9 @@ export const configurationSchema = z.object({
   // Tailscale credential that creates one-time keys for cloud workers
   tailscale: tailscaleConfigSchema,
 
+  // Claude cloud machines that ask for a Tailnet key
+  claudeCloud: claudeCloudConfigSchema,
+
   // Reviewer webhook-service configuration (mt#2269 — secret + URL for reviewer.retrigger)
   reviewer: reviewerConfigSchema,
 
@@ -240,6 +244,7 @@ export type {
   TranscriptArchiveConfig,
   RailwayConfig,
   TailscaleConfig,
+  ClaudeCloudConfig,
   ReviewerConfig,
   OAuthConfig,
   OAuthProvider,
@@ -276,6 +281,7 @@ export {
   transcriptArchiveConfigSchema,
   railwayConfigSchema,
   tailscaleConfigSchema,
+  claudeCloudConfigSchema,
   reviewerConfigSchema,
   oauthConfigSchema,
   oauthProviderSchema,

@@ -357,6 +357,7 @@ fits it and is refused: a run takes the file from a commit that still holds the 
 | `v2-ask-line` | `base-v2-variant-line29.md` | never: a variant, one sentence changed | 31,064 bytes |
 | `v3` | `base-v3.md` | yes; the one a command takes when none is named | 31,600 bytes |
 | `v4` | `.minsky/rules/always-loaded/short.md` as on 2026-12-29 | yes, with `--text v4` | 32,535 bytes |
+| `v5` | `short-v5.md`: `v4` with two lines added to the Claude Code part and five shortened | yes, with `--text v5` | 32,698 bytes |
 
 `--text NAME` chooses one, for `arms.py`, `pins.py` and the dry mode. A session takes the name from
 its manifest, and a `--text` that differs is refused. The manifest and every record name the text

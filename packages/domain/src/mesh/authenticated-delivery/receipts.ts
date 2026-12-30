@@ -30,15 +30,20 @@ function envelope(input: Original) {
 
 /** Keep an address after compaction even for telemetry. The detailed read is a dynamic tool. */
 export function deliveryInput(original: Original) {
+  return outputInput(original.binding.recipient.holder, JSON.stringify(envelope(original)));
+}
+
+/** Both private transports use the same named tool output and receipt checks. */
+export function outputInput(threadId: string, output: string) {
   return {
-    threadId: original.binding.recipient.holder,
+    threadId,
     input: [],
     toolOutput: {
       name: NAME,
       namespace: NAMESPACE,
       kind: KIND,
       retain: true,
-      output: JSON.stringify(envelope(original)),
+      output,
     },
   };
 }
@@ -88,10 +93,18 @@ export function identifyReceipt(
   response: unknown,
   acceptedTurn?: string
 ): Receipt | undefined {
+  return locateOutput(deliveryInput(original), response, acceptedTurn);
+}
+
+export function locateOutput(
+  input: ReturnType<typeof outputInput>,
+  response: unknown,
+  acceptedTurn?: string
+): Receipt | undefined {
   const history = historyShape.safeParse(response);
   if (!history.success) return undefined;
   const { thread } = history.data;
-  const { threadId, toolOutput } = deliveryInput(original);
+  const { threadId, toolOutput } = input;
   if (thread.id !== threadId) return undefined;
   let found: Receipt | undefined;
   const turns = new Set<string>();
@@ -122,12 +135,14 @@ const itemResult = z.object({
 
 /** Cross-check with thread/items/read on the same protected receiver connection. */
 export function confirmItem(original: Original, receipt: Receipt, response: unknown): boolean {
+  return confirmOutput(deliveryInput(original).toolOutput.output, receipt, response);
+}
+
+export function confirmOutput(output: string, receipt: Receipt, response: unknown): boolean {
   const result = itemResult.safeParse(response);
   if (!result.success) return false;
   const [row] = result.data.data;
   return (
-    row.turnId === receipt.turnId &&
-    row.item.id === receipt.itemId &&
-    matches(row.item, deliveryInput(original).toolOutput.output)
+    row.turnId === receipt.turnId && row.item.id === receipt.itemId && matches(row.item, output)
   );
 }
