@@ -40,8 +40,11 @@ export const ENROLL_SWEEP_MS = 10_000;
 export const ENROLL_KEY_CALL_LIMIT_MS = 5_000;
 /** The longest the GitHub token request of a pass may take. */
 export const ENROLL_TOKEN_LIMIT_MS = 5_000;
-/** How many requests, and then how many other exchanges, are handled at once. */
-export const ENROLL_AT_ONCE = 8;
+/**
+ * The most requests, and then the most other exchanges, that one pass handles, all of
+ * them at once. So a pass lasts no longer than its slowest ones, however many wait.
+ */
+export const ENROLL_PER_PASS = 30;
 /** After this an answer is nobody's to read: the machine has stopped looking. */
 const ANSWER_MAX_AGE_MS = ANSWER_WAIT_MS + 60_000;
 /** How far the machine's clock and the Mac's may differ. */
@@ -78,10 +81,14 @@ export interface EnrollmentState {
   issued: IssuedKey[];
   /** Exchanges that have their answer, so that a request left over gets no second key. */
   answered: { exchangeId: string; at: number }[];
+  /** How many passes had a list of branches to work on. */
+  passes: number;
+  /** The listed exchanges: which pass saw each first, and whether one has looked at it. */
+  known: Map<string, { since: number; looked: boolean }>;
 }
 
 export function createEnrollmentState(): EnrollmentState {
-  return { issued: [], answered: [] };
+  return { issued: [], answered: [], passes: 0, known: new Map() };
 }
 
 export interface EnrollmentDeps {
@@ -198,15 +205,6 @@ function canBeSealedTo(publicKey: string, exchangeId: string): boolean {
   }
 }
 
-/** `run` for every item, at most `ENROLL_AT_ONCE` at a time. */
-async function sideBySide<T>(items: T[], run: (item: T) => Promise<void>): Promise<void> {
-  const queue = [...items];
-  const worker = async () => {
-    for (let item = queue.shift(); item !== undefined; item = queue.shift()) await run(item);
-  };
-  await Promise.all(Array.from({ length: Math.min(ENROLL_AT_ONCE, items.length) }, worker));
-}
-
 /** For a write whose error could repeat what was sent: the HTTP status and nothing else. */
 function statusOf(error: unknown): string {
   const status = (error as { classification?: { status?: number } } | null)?.classification?.status;
@@ -242,14 +240,45 @@ class Pass {
     const exchanges = exchangesOf(listing.branches);
     // A branch that is left needs another look, although the list stays the same.
     if (!dryRun) this.state.etag = exchanges.length === 0 ? listing.etag : undefined;
+    this.remember(exchanges);
     const asking = (exchange: Exchange) =>
       exchange.answer === undefined &&
       !this.state.answered.some((done) => done.exchangeId === exchange.exchangeId);
-    const requests = exchanges.filter(asking);
-    const leftOver = exchanges.filter((exchange) => !asking(exchange));
-    await sideBySide(requests, (exchange) => this.look(exchange));
-    await sideBySide(leftOver, (exchange) => this.look(exchange));
+    const requests = this.pick(exchanges.filter(asking));
+    const leftOver = this.pick(exchanges.filter((exchange) => !asking(exchange)));
+    await Promise.all(requests.map((exchange) => this.look(exchange)));
+    await Promise.all(leftOver.map((exchange) => this.look(exchange)));
     return this.report;
+  }
+
+  private remember(exchanges: Exchange[]): void {
+    const { known } = this.state;
+    this.state.passes += 1;
+    const since = this.state.passes;
+    this.state.known = new Map(
+      exchanges.map(({ exchangeId }) => [
+        exchangeId,
+        known.get(exchangeId) ?? { since, looked: false },
+      ])
+    );
+  }
+
+  /**
+   * What this pass handles: first what no pass has looked at, and of that the latest
+   * arrivals, so that a new request never waits behind older ones.
+   */
+  private pick(exchanges: Exchange[]): Exchange[] {
+    if (this.settings.dryRun) return exchanges;
+    const ranked = exchanges.map((exchange) => ({
+      exchange,
+      entry: this.state.known.get(exchange.exchangeId) ?? { since: 0, looked: false },
+    }));
+    ranked.sort(
+      (a, b) => Number(a.entry.looked) - Number(b.entry.looked) || b.entry.since - a.entry.since
+    );
+    const picked = ranked.slice(0, ENROLL_PER_PASS);
+    for (const { entry } of picked) entry.looked = true;
+    return picked.map(({ exchange }) => exchange);
   }
 
   private forgetOld(): void {

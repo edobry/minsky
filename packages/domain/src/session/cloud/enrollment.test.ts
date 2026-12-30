@@ -5,7 +5,7 @@ import { ENROLL_GITHUB_CALL_LIMIT_MS } from "../../repository/github-branch-mess
 import { WorkerKeyError } from "../../tailscale/worker-keys";
 import {
   createEnrollmentState,
-  ENROLL_AT_ONCE,
+  ENROLL_PER_PASS,
   ENROLL_KEY_CALL_LIMIT_MS,
   ENROLL_SWEEP_MS,
   ENROLL_TOKEN_LIMIT_MS,
@@ -578,11 +578,11 @@ describe("requests side by side", () => {
     expect(w.published.map(({ branch }) => branch)).toEqual([fast.answer, slow.answer]);
   });
 
-  test("no more than the limit are handled at once, and cleaning up comes after them", async () => {
+  test("a pass takes its limit of requests, all at once, and cleaning up comes after them", async () => {
     const w = world();
     const old = `claude/enroll-${SUFFIX}-${"b".repeat(32)}-answer`;
     w.add(old, "hi");
-    for (let index = 1; index <= 2 * ENROLL_AT_ONCE; index += 1) w.ask(other(index));
+    for (let index = 1; index <= ENROLL_PER_PASS + 5; index += 1) w.ask(other(index));
     let running = 0;
     let most = 0;
     const { create } = w.deps.keys;
@@ -594,9 +594,27 @@ describe("requests side by side", () => {
       return create(tag);
     };
     await w.pass();
-    expect(most).toBe(ENROLL_AT_ONCE);
-    expect(w.published).toHaveLength(2 * ENROLL_AT_ONCE);
+    expect(most).toBe(ENROLL_PER_PASS);
+    expect(w.published).toHaveLength(ENROLL_PER_PASS);
     expect(w.removed.at(-1)).toBe(old);
+  });
+
+  test("however many requests wait, one that comes later is answered in the next pass", async () => {
+    const w = world();
+    // Three passes' worth that cannot be answered yet: GitHub lists nobody for them.
+    for (let index = 1; index <= 3 * ENROLL_PER_PASS; index += 1) {
+      w.creators.set(w.ask(other(index)).branch, null);
+    }
+    const first = await w.pass();
+    expect(first.waiting).toHaveLength(ENROLL_PER_PASS);
+
+    const late = w.ask(other(4 * ENROLL_PER_PASS));
+    const second = await w.pass();
+    expect(w.published.map(({ branch }) => branch)).toEqual([late.answer]);
+    // The rest of the pass went to requests that no pass had looked at.
+    const before = new Set(first.waiting.map(({ branch }) => branch));
+    expect(second.waiting).toHaveLength(ENROLL_PER_PASS - 1);
+    expect(second.waiting.some(({ branch }) => before.has(branch))).toBe(false);
   });
 
   test("requests handled together cannot pass a ceiling", async () => {
@@ -631,12 +649,13 @@ describe("the declared limits", () => {
   test("a machine waits longer than a pass that is running, one interval and its own", () => {
     const gitHub = ENROLL_GITHUB_CALL_LIMIT_MS;
     const key = ENROLL_KEY_CALL_LIMIT_MS;
-    // The longest one request: read it, who created it, the token and the key, a
-    // commit and a branch with each of two tokens; then, when somebody else
-    // answered, read that answer, delete the key (token, key) and the request
-    // with each of two tokens.
+    // A pass handles its requests all at once, so it lasts as long as the longest
+    // one: read it, who created it, the token and the key, a commit and a branch
+    // with each of two tokens; then, when somebody else answered, read that answer,
+    // delete the key (token, key) and the request with each of two tokens.
     const otherRequest = 2 * gitHub + 2 * key + 4 * gitHub + gitHub + 2 * key + 2 * gitHub;
-    // After the requests: read an answer and delete two branches, one token each.
+    // Then the cleaning up, all at once too: read an answer and delete two branches,
+    // one token each.
     const cleaningUp = 3 * gitHub;
     // Its own: the GitHub token, the list, the request up to its published answer.
     const own = ENROLL_TOKEN_LIMIT_MS + gitHub + 2 * gitHub + 2 * key + 4 * gitHub;

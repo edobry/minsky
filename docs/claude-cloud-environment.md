@@ -173,9 +173,9 @@ bun scripts/cloud-workspace/claude-enrollment.ts --execute --watch 300 --only <d
 - A request gets a key for 7 minutes after it was written (the 6 minutes a machine can
   wait, and a minute for a wrong clock), and not if it is dated more than a minute ahead.
   Older ones are deleted, as is an answer 4 minutes after it was published.
-- A pass handles requests first and up to 8 at once, so one slow request does not hold up
-  the others, and cleans up afterwards. Every GitHub and Tailscale call of a pass gets 5
-  seconds.
+- A pass handles requests first, at most 30 of them and all at once, and cleans up
+  afterwards. The latest arrivals go first, so no request waits behind a slow or an older
+  one. Every GitHub and Tailscale call of a pass gets 5 seconds.
 - While GitHub does not yet list who created a branch, the request waits for the next pass.
   That takes some seconds after a push.
 - The ceilings count keys within one process. A restart of the Cockpit, or a pass run by
