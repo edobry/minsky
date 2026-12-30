@@ -88,6 +88,15 @@ describe("runClaudeCloudRequest", () => {
     expect(sessions).toEqual([{ launchId: "launch-a", sessionId: SESSION }]);
   });
 
+  test("starts in a named environment through settings for this call only", async () => {
+    const { commands, deps } = fakeDeps(exiting(0, CREATED));
+    const result = await runClaudeCloudRequest({ ...start, environmentId: "env_015Nq" }, deps);
+    expect(commands.map(({ args }) => args)).toEqual([
+      ["--settings", '{"remote":{"defaultEnvironmentId":"env_015Nq"}}', "--cloud", BRIEF],
+    ]);
+    expect(result.outcome).toBe("created");
+  });
+
   test("sends a follow-up to the saved session on standard input", async () => {
     const { commands, deps } = fakeDeps(exiting(0, ACCEPTED.slice(0, 9), ACCEPTED.slice(9)));
 
@@ -143,6 +152,8 @@ describe("runClaudeCloudRequest", () => {
     ],
     ["a brief with a null byte", { ...start, brief: "a\0b" }],
     ["a brief that is too long", { ...start, brief: "é".repeat(50_001) }],
+    ["a self-hosted environment", { ...start, environmentId: "ccpool_015Nq" }],
+    ["an environment that is no id", { ...start, environmentId: 'env_1"}' }],
     ["a blank launch id", { ...start, launchId: " " }],
     ["a relative directory", { ...start, directory: "project" }],
     ["a follow-up without text", { ...followUp, brief: "" }],

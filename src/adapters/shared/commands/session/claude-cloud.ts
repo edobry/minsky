@@ -21,7 +21,14 @@ export type ClaudeCloudRequest = {
    */
   directory: string;
   brief: string;
-} & ({ kind: "start" } | { kind: "follow-up"; sessionId: string });
+} & (
+  | {
+      kind: "start";
+      /** The cloud environment (`env_...`) for this session only. Without it, the user's default. */
+      environmentId?: string;
+    }
+  | { kind: "follow-up"; sessionId: string }
+);
 
 export interface ClaudeCommand {
   program: "claude";
@@ -64,6 +71,7 @@ export type ClaudeCloudResult = ClaudeCloudEvidence & {
 
 // Linux refuses a single argument over 128 KiB, and a new session's brief is an argument.
 const MAX_BRIEF_BYTES = 100_000;
+const ENVIRONMENT_ID = /^env_[A-Za-z0-9]+$/;
 // `claude --cloud <value>` attaches to an existing session when the value names one.
 const NAMES_A_SESSION = /^(?:(?:session|cse)_[A-Za-z0-9]+|https?:\/\/claude\.ai\/\S*)$/;
 
@@ -76,12 +84,29 @@ function isStartBrief(brief: string): boolean {
   );
 }
 
+/**
+ * `--settings` counts for this one call, so the user's saved default stays as it is. The option
+ * `--environment` is no substitute: it takes a self-hosted environment.
+ */
+function environmentArgs(environmentId: string | undefined): string[] {
+  if (environmentId === undefined) return [];
+  return ["--settings", JSON.stringify({ remote: { defaultEnvironmentId: environmentId } })];
+}
+
 function buildCommand(request: ClaudeCloudRequest): ClaudeCommand | undefined {
   const { launchId, directory, brief } = request;
   if (launchId.trim() === "" || brief.trim() === "" || !directory.startsWith("/")) return undefined;
   if (request.kind === "start") {
+    const { environmentId } = request;
     if (!isStartBrief(brief)) return undefined;
-    return { program: "claude", args: ["--cloud", brief], directory, terminal: true, stdin: null };
+    if (environmentId !== undefined && !ENVIRONMENT_ID.test(environmentId)) return undefined;
+    return {
+      program: "claude",
+      args: [...environmentArgs(environmentId), "--cloud", brief],
+      directory,
+      terminal: true,
+      stdin: null,
+    };
   }
   if (!isClaudeSessionId(request.sessionId)) return undefined;
   return {

@@ -1,0 +1,244 @@
+# Porting the benchmark harness from Python to TypeScript
+
+The benchmark harness under `evals/` was written in Python. It is being rewritten in TypeScript
+on Bun, one module at a time, and the rewrite has to behave exactly as the Python does: the
+harness is a measuring instrument, and a port that rounds a cost differently or writes a hash
+input in another key order changes the measurements without anyone noticing.
+
+This guide explains how the port is checked, how to run the checks, how to add a module, and how
+results from before and after the port stay comparable. The code it describes is in
+`evals/parity/`.
+
+## The method in short
+
+"The port matches" is only worth something if a machine can show it. Five things do that.
+
+1. **The Python is the reference.** Nobody decides from reading what the right answer is. The
+   right answer is whatever the Python returns, bugs included.
+2. **Recorded answers.** For a fixed list of inputs, the Python's answers are written to files in
+   `evals/parity/golden/` and committed. Running the port over those inputs and comparing is fast
+   and needs no Python, so it runs on every pull request. (Such tests are called characterization
+   or golden-master tests.)
+3. **A live comparison on generated inputs.** A small Python program, the oracle, answers "what
+   does the Python return for this input?" over a pipe. A generator
+   ([fast-check](https://fast-check.dev/)) produces thousands of inputs aimed at the places where
+   the two languages differ, both sides are asked, and the first disagreement is shrunk to a small
+   input and printed with both answers. (This is differential testing.)
+4. **Ports that are wrong on purpose.** Each check names at least one plausible wrong port, such
+   as "sorts keys by UTF-16 units" or "uses `toFixed`", and the recorded cases have to catch it.
+   A check that cannot tell a wrong port from a right one is not a check. In the live comparison
+   only a disagreement with Python counts as catching it: a harness that could not ask Python
+   fails the test instead.
+5. **A ledger of what was found.** When the Python turns out to do something that looks like a
+   bug, the port reproduces it first and the finding goes into `evals/parity/LEDGER.md`. The fix
+   comes afterwards as its own change, so that "matches the Python" and "fixes the Python" are
+   never mixed in one step.
+
+This technique compares one implementation with another. It does not show that either is
+correct, which is the reason for the ledger.
+
+## Why plain JavaScript values are not enough
+
+Python and JavaScript disagree about values the benchmark's output depends on. Ported code
+therefore works on a small value model (`evals/parity/py/values.ts`) in which every Python type
+has exactly one representation:
+
+| Python             | TypeScript   | Why                                                                    |
+| ------------------ | ------------ | ---------------------------------------------------------------------- |
+| `None`             | `null`       |                                                                        |
+| `bool`             | `boolean`    |                                                                        |
+| `int`              | `bigint`     | No upper limit; `json.dumps` writes `1`, never `1.0`                   |
+| `float`            | `number`     | `json.dumps` writes `1.0`                                              |
+| `str`              | `string`     | Python counts and orders code points, JavaScript UTF-16 units          |
+| `bytes`            | `Uint8Array` |                                                                        |
+| `list`             | `Array`      |                                                                        |
+| `tuple`            | `PyTuple`    | A tuple never equals a list                                            |
+| `dict`             | `PyDict`     | Keeps insertion order for every key; `1`, `1.0` and `True` are one key |
+| `set`, `frozenset` | `PySet`      |                                                                        |
+| an exception       | `PyError`    | Carries the Python class name                                          |
+
+Because an int is a `bigint` and a float a `number`, the type checker refuses to add one to the
+other, which is the mistake that would print `3.0` where Python prints `3`.
+
+Helpers that reproduce Python's own behaviour live in `evals/parity/py/` and are checked against
+Python like any ported function:
+
+| Helper                                       | Stands for                                                                         |
+| -------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `pyRound`, `pyFloatRepr` (`float.ts`)        | `round(x, n)` with ties to even on the exact binary value; the text of a float     |
+| `pyTruthy`, `pyEq` (`values.ts`)             | `bool(x)`; `a == b`                                                                |
+| `compareStr`, `compareNumbers` (`order.ts`)  | `a < b` for two str values or two numbers                                          |
+| `pyJsonDumps` (`json-dumps.ts`)              | `json.dumps` with `sort_keys`, `ensure_ascii`, `indent`, `separators`, `allow_nan` |
+| `pyJsonLoads` (`json-loads.ts`)              | `json.loads` of a str, with Python's error messages and positions                  |
+| `PySet.has`, `PySet.delete` (`values.ts`)    | `x in s` and `s.discard(x)`, where a set is looked up as the frozenset it equals   |
+| `pyErrorBases`, `pyIsInstance` (`values.ts`) | The base classes of an exception class; whether `except <class>` catches an error  |
+
+A helper that does not reproduce some Python behaviour throws an ordinary `Error` that says so.
+It never returns an approximation. An exception class missing from the table of base classes is
+such a case: it is an error until the class is added, or declared with `declarePyError` when the
+benchmark defines it.
+
+## Running the checks
+
+From the repository root:
+
+```bash
+bun run test:evals-parity
+```
+
+This is what CI runs. It replays the recorded answers through the ports and needs no Python. The
+tests that need live Python are listed as skipped, each with what it needs.
+
+```bash
+PARITY_LIVE=1 bun run test:evals-parity
+```
+
+This also starts the oracle (`uv run --locked python -m parity.oracle` in `evals/`) and, for
+every function, asks live Python for the recorded answers again and compares the port with it on
+2,000 fresh inputs. It needs `uv`; the first run builds the locked environment of `evals/`. With
+`PARITY_LIVE=1` a missing `uv` is a failure, not a skip. Run this before opening a pull request
+that touches a port or a helper.
+
+```bash
+PARITY_RECORD=1 PARITY_LIVE=1 bun test --preload ./tests/setup.ts --timeout=15000 ./evals/parity/py/json.test.ts
+```
+
+This takes the recorded answers of one test file again, from live Python, and then runs every
+check of that file. Record again when the inputs of a check change or when the Python source
+changes. One check does not run while recording: the one that looks at all recordings of a
+Python file together (below). Run the tests once more without `PARITY_RECORD` for it.
+
+Properties of the recorded files worth knowing:
+
+- A file recorded from a function of the benchmark names the Python source its answers came from
+  and the SHA-256 of that source. When the source changes, the replay test fails and says so, so
+  an edit to the reference cannot pass unnoticed. The oracle reports which file answered each
+  call, and a recording is refused when that is not the named source: several folders of the
+  benchmark hold a module of the same bare name.
+- Such a file also says which lines of the source its inputs ran (`coverage` in its first line):
+  the functions the inputs entered, the lines of those functions no input reached, and the
+  functions of the file no input entered. A lambda or inner function that never ran counts as
+  unreached lines of the function around it. A check fails until every unreached line is reached
+  by a new input or named in the check with the reason, and a recording whose inputs never enter
+  the function it is about is refused.
+- All recordings taken from one Python file are checked together (`parityModule`): every function
+  of the file has to be entered by one of them or be named with the reason it is not.
+- A file recorded from a function of Python itself (`round`, `json.dumps`) has no source file. It
+  names the Python version instead, its `coverage` is `null` because the lines of Python's own
+  code are not measured, and the live run asks Python for its answers again.
+- At recording time every answer is asked for a second time under another hash seed, and the file
+  is written only when both agree on the result, its message and the arguments after the call. A
+  function whose answer depends on the order a Python set happens to iterate in is refused there,
+  because no fixed recording of it would be true. A refused recording leaves the file as it was.
+- A call is compared on what it returns or raises and on what it leaves in its arguments, those
+  passed by position and those passed by keyword.
+
+## Adding a module
+
+1. Read the Python module and write down what it does: the functions other code calls, their
+   inputs and outputs, every side effect, and the evidence for each statement (a test, a line).
+2. For each function, write a `parity({...})` declaration next to the port: the Python function,
+   its source file, a generator of inputs, hand-picked examples for the known traps, and at least
+   one wrong-on-purpose port. `evals/parity/py/json.test.ts` is a worked example.
+3. Record, then read the list of unreached lines and add inputs until it is empty or explained.
+   Add one `parityModule({...})` declaration for the Python file, and name there each function no
+   recording enters, with the reason.
+4. Write the port until the replay and the live comparison pass. Where the Python does something
+   that looks wrong, reproduce it and add a ledger entry.
+5. Port the module's Python unit tests to `bun test`.
+6. Where the module reads trial records, replay real records through both sides. Real records
+   stay outside version control.
+7. Commit the recorded files with the port.
+
+Code that starts processes or containers, or writes files, cannot be compared by its return value
+alone. For it, both implementations are run against fake programs on `PATH` and the commands,
+environment and files they produce are compared. That part of the harness is built with the first
+module that needs it.
+
+## The baseline of the Python tests
+
+`evals/parity/baseline/python-tests.json` records, for one commit, every Python test module under
+`evals/` with the outcome of each test. A test that fails there is a finding for the ledger, not
+something a port has to turn green. See `evals/parity/baseline/README.md` for the command, the
+conditions of the run and the totals.
+
+## How results stay comparable across the port
+
+The benchmark stamps every trial with a fingerprint and compares results only between trials with
+the same fingerprint. One part of the fingerprint, `runner`, is a hash of the runner's own source:
+`freeze()` in `evals/agent/client.py` hashes every Python file directly in `evals/agent/` plus
+`local.sb`. A port changes those files, so this needs care.
+
+What the hash reads is pinned by a test (`evals/parity/fingerprint.test.ts`), which asks the
+Python:
+
+- Files under `evals/parity/`, TypeScript files anywhere (also next to the Python in
+  `evals/agent/`), and files in subdirectories of `evals/agent/` **do not** change the hash.
+- A Python file directly in `evals/agent/` that is added, edited or removed, and `local.sb` when
+  it is added, edited or removed, **does**. The test makes these changes one at a time and
+  compares each digest with the one before it.
+
+From this follow the rules of the port:
+
+1. **Porting changes no fingerprint.** A ported module and its tests are added beside the Python.
+   The Python stays in place, unedited, and stays the code that runs trials. Results recorded
+   while modules are being ported are comparable with results from before.
+2. **The switch happens per program, not per module.** Python cannot import a TypeScript module,
+   so a ported module is used by nothing but its checks until the program that starts it (the
+   client, the preflight, a script) is itself ported. That program is then switched in one change.
+3. **A switch changes the fingerprint once, and says so.** The change that makes TypeScript the
+   running code and removes the Python changes `runner`, and with it every fingerprint. By the
+   benchmark's own rule, results from before and after are then not pooled automatically. What
+   connects them is a record written at the switch: the two `runner` values, the commit, and the
+   parity run that showed the same behaviour (recorded cases, live comparison, and replay of real
+   trial records giving identical metrics). An analysis that pools across the switch cites that
+   record.
+4. **As few switches as possible, and none during a run.** Each removal of a Python file from
+   `evals/agent/` would be another fingerprint, so removals are gathered into the switch of a
+   whole program. A run in progress works from its own pinned copy and finishes on the code it
+   started with.
+5. **After the switch the hash has to cover the TypeScript.** The ported `freeze()` must hash the
+   files that are then the runner. Which files those are is decided in the specification of the
+   client's port, and is a change of behaviour that the ledger records.
+
+The preflight (`evals/agent/harness_preflight.py`) keeps a second hash, over more: every Python
+file directly in `evals/agent/`, the folders `evals/agent/dev` and `evals/agent/shim` with
+everything in them, and the repository's instruction, hook, skill and rule folders. A benchmark
+run is refused unless a preflight report exists for exactly that hash with every check verified,
+the live checks included. Two things follow. A ported file must not be placed in
+`evals/agent/dev` or `evals/agent/shim` before the program that uses it is switched. And the
+first run after a switch needs a new preflight report from the switched checkout, as the first
+run from any new pinned copy does; that report makes a few live model calls.
+
+## What this does not cover
+
+- **Code with side effects.** Comparing commands, environments and written files against fake
+  programs is described above and not built yet.
+- **Most of Python's built-in behaviour.** There are helpers for JSON, rounding, float text,
+  truthiness, equality and the order of two str values or two numbers. Not yet built: the
+  operators with Python's type errors, `d[key]` with its `KeyError`, slicing, `sorted`, `min`,
+  `max`, `sum`, str methods,
+  `repr`, `%` and f-string formatting, regular expressions, `shlex`, time formatting, `tomllib`,
+  `tarfile`, `pathlib`, seeded `random`. Each is added with the first module that needs it and
+  checked the same way.
+- **Behaviour the value model cannot express.** Object identity (`is`, `id()`), and with it
+  whether two arguments, or an argument and the result, are one object; NaN as a dictionary key
+  or set member; a str holding the two halves of a surrogate pair as separate characters; an int
+  of more than 4300 digits; Python's recursion limit, which the JSON helpers stand in for by
+  refusing more than 500 levels of nesting. The helpers refuse these with an error instead of
+  guessing.
+- **Exception messages**, unless a check asks for them. By default only the exception class is
+  compared.
+- **Values that are not built-in types.** The oracle carries `None`, bool, int, float, str, bytes,
+  list, tuple, dict, set and frozenset. A class instance, a path object or an enum needs a decision
+  in the module's own checks about what is compared.
+- **Timing, threads and signals.**
+- **Safety of the oracle.** It calls a function only when the module is a file of the benchmark
+  or one of four standard-library modules, the function is defined in that module and reached
+  without passing through another module, and it is not one of the built-ins that run or load what
+  they are handed. It serves one file per module name: a request for a second file under a name
+  it has already loaded is refused, and needs an oracle of its own. All this guards against a
+  mistyped target. It is not a sandbox: a benchmark function is called as it is. No check may name
+  a function that starts a model, a container or a benchmark run.
+- **Other machines.** The baseline was recorded on macOS with Python 3.13; recorded answers name
+  the Python version they came from.

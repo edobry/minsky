@@ -139,7 +139,12 @@ target/
 /infra/sdks/
 # The Harbor benchmark harness (Python, run through uv). Its JSON, CSV and
 # Markdown reports are written by the harness itself; Prettier would fight it.
-evals/
+# evals/parity is TypeScript written by hand and is formatted like the rest of
+# the repository; its recorded files are written by its own commands.
+evals/*
+!evals/parity/
+evals/parity/baseline/python-tests.json
+evals/parity/golden/
 # Skill reference files are copied verbatim into .claude/skills/ (mt#5923).
 .minsky/skills/**/references/*.md
 # The short always-loaded text is copied into the compiled output byte for byte.
