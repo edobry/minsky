@@ -168,6 +168,7 @@ def throwaway_project(root, d, env, minsky):
                           '--tmpfs', '/var/lib/postgresql/data', '-e', 'POSTGRES_PASSWORD', '-p', '127.0.0.1::5432',
                           'pgvector/pgvector:pg17'], env=dict(env, POSTGRES_PASSWORD=password), text=True, timeout=120).strip()
     try:
+        (root / DATABASE).write_text(db)
         port = sp.check_output(['docker', 'port', db, '5432/tcp'], text=True, timeout=30).strip().split(':')[-1]
         for _ in range(60):
             if sp.run(['docker', 'exec', db, 'pg_isready', '-U', 'postgres', '-h', '127.0.0.1'], stdout=sp.DEVNULL, timeout=30).returncode == 0:
@@ -194,6 +195,34 @@ def throwaway_project(root, d, env, minsky):
         yield profile
     finally:
         sp.run(['docker', 'stop', '-t', '2', db], stdout=sp.DEVNULL, check=True, timeout=60)
+
+
+# Where throwaway_project leaves the id of its database's container, under the trial folder.
+DATABASE = 'database-container'
+
+
+class ScratchStore:
+    """Writes into the trial's own database what no tool of the server can: the times of rows."""
+
+    def __init__(self, root, command=sp.run):
+        self.root, self.command = Path(root), command
+
+    def set_times(self, task_at, claimed_at, refreshed_at):
+        """Date the tasks, their specs and events as of TASK_AT, keeping the order and the spacing of
+        what was written, and the task claims as given. The same call twice gives the same times."""
+        at = lambda t: f"timestamptz '{t.isoformat()}'"
+        task, claimed, refreshed = at(task_at), at(claimed_at), at(refreshed_at)
+        statements = [
+            f'UPDATE tasks SET created_at = {task} - (updated_at - created_at), updated_at = {task}',
+            f'UPDATE task_specs SET created_at = {task} - (updated_at - created_at), updated_at = {task}',
+            f'UPDATE system_events SET created_at = created_at - ((SELECT max(created_at) FROM system_events) - {task})',
+            f'UPDATE presence_claims SET claimed_at = {claimed}, last_refreshed_at = {refreshed} '
+            "WHERE subject_kind = 'task'"]
+        container = (self.root / DATABASE).read_text().strip()
+        p = self.command(['docker', 'exec', container, 'psql', '-U', 'postgres', '-d', 'postgres', '-v',
+                          'ON_ERROR_STOP=1', '--single-transaction', '-c', '; '.join(statements)],
+                         capture_output=True, text=True, timeout=60)
+        client.check(p.returncode == 0, 'the times in the throwaway database could not be set: ' + p.stderr[-500:])
 
 
 def make_repo(d, home, root, files=None):
@@ -551,7 +580,7 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
         box = sandboxed(profile) if sandbox else []
         peer, own = str(uuid.uuid4()), str(uuid.uuid4())
         server_env = {k: v for k, v in dict(env, HOME=str(root / 'minsky-home')).items() if k != 'CLAUDE_CODE_SESSION_ID'}
-        ctx = dict(peer=peer, own=own, d=d, box=box, env=server_env, told=told)
+        ctx = dict(peer=peer, own=own, d=d, box=box, env=server_env, told=told, store=ScratchStore(root))
         make_repo(d, root / 'minsky-home', root, files=lambda folder: sit.files(folder, ctx))
         name, path = stack.enter_context((via or shim_path)(root, d, env, minsky, profile, sandbox))
 
@@ -583,7 +612,8 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
                    conversation=conversation, own_conversation=own, skills=told['skills'], max_turns=max_turns,
                    instruction_files=told['instruction_files'], number=sit.number, name=sit.name,
                    expects=sit.expects, wordings=sit.wordings, check_lines=checked['lines'],
-                   setup_problems=setup_problems)
+                   setup_problems=setup_problems,
+                   at_launch=lambda: sit.at_launch(ctx, situation) if sit.at_launch else None)
 
 
 def live_launch(opts, d, env, base, prompt):
@@ -951,6 +981,8 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
         prompt = p['wordings'][wording].format(task=p['situation'].get('task'))
         client.LEVEL, client.arm, client.MODEL = 'haiku', 'minsky', model
         client.RECORD.clear()
+        # Before the clock of the session starts: a state that cannot be set up starts no model.
+        stamped = p['at_launch']()
         base, began, failed, read_errors = p['root'] / 'session', time.monotonic(), None, []
         try:
             # The client alone, and what it starts, gets a config folder of the trial's own.
@@ -971,6 +1003,7 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
                      server=shlex.join(p['server']), delivery_before_session=p['delivery'],
                      setup=p['steps'], prompt=prompt, pins_sha256=pins_sha256, effort=effort, slot=slot,
                      max_turns=p['max_turns'], identity_via=p['identity_via'], conversation_set_by=set_by(p['root']),
+                     stamped_at_launch=stamped,
                      instruction_files=dict(held=p['instruction_files'], loaded=None, loaded_note=NOT_OBSERVED))
         record = read_session(events, seconds, model, arm, wording, p['situation'], p['tool_list'], extra, read_errors)
         record['conversation_ids'] = conversation_ids(events, record['conversation_set_by'], p['conversation'])
