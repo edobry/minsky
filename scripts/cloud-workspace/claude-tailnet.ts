@@ -3,8 +3,9 @@
  * reaches live Minsky.
  *
  * The repository's SessionStart hook (`.minsky/hooks/session-start.ts`) calls
- * `joinTailnet` in cloud sessions only, on every start and resume. The settings
- * it needs are described in `docs/claude-cloud-environment.md`.
+ * `joinTailnet` in cloud sessions only, on every start and resume. When Minsky
+ * hands this machine a one-time key, `claude-tailnet-exchange.ts` calls it. The
+ * settings it needs are described in `docs/claude-cloud-environment.md`.
  *
  * The key is a secret. It is written to one file that only its owner can read,
  * for the time of the join. It is in no command argument, no environment of a
@@ -252,7 +253,7 @@ function joinWithKey(
   if (/invalid key|not valid|expired|revoked/i.test(result.stderr)) {
     throw new StepFailure(
       "join",
-      "Tailscale refused the key in TS_AUTHKEY (invalid, expired or revoked)"
+      "Tailscale refused the key, from TS_AUTHKEY or from Minsky (invalid, expired, revoked or already used)"
     );
   }
   const timedOut = result.timedOut || /timeout|timed out|deadline/i.test(result.stderr);
@@ -313,7 +314,7 @@ async function confirmMinsky(deps: TailnetDeps, env: Environment): Promise<void>
   }
 }
 
-export async function joinTailnet(deps: TailnetDeps = realDeps()): Promise<TailnetResult> {
+export async function joinTailnet(deps: TailnetDeps = realTailnetDeps()): Promise<TailnetResult> {
   const steps: TailnetStep[] = [];
   const binDir = join(deps.stateDir, "bin");
   const keyFile = join(deps.stateDir, "join-key");
@@ -378,7 +379,8 @@ export async function joinTailnet(deps: TailnetDeps = realDeps()): Promise<Tailn
   };
 }
 
-function realDeps(): TailnetDeps {
+/** For this machine. `claude-tailnet-exchange.ts` adds a key and the device's name to them. */
+export function realTailnetDeps(): TailnetDeps {
   return {
     env: process.env,
     arch: process.arch,

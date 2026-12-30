@@ -1,0 +1,393 @@
+/* eslint-disable custom/no-real-fs-in-tests -- one test pushes from a real temporary Git repository: only real Git shows that the checkout stays as it was */
+import { describe, expect, test } from "bun:test";
+import { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import {
+  git,
+  makeRepoWithOrigin,
+  makeRoot,
+} from "../../packages/domain/src/git/test-utils/odd-names-repo";
+import {
+  createExchangeId,
+  createHandoverKeyPair,
+  createOneTimeCode,
+  readRequest,
+  readResult,
+  sealSecret,
+} from "../../packages/domain/src/session/cloud/key-handover";
+import {
+  connectClaudeWorkspace,
+  type ConnectDeps,
+  deviceSuffix,
+} from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
+import { type CommandResult, type TailnetDeps, type TailnetResult } from "./claude-tailnet";
+import { type ExchangeDeps, gitIn, runTailnetExchange } from "./claude-tailnet-exchange";
+
+const SECRET_PART = "InventedForThisTestOnly";
+const SECRET = `tskey-auth-kMadeUp-${SECRET_PART}`;
+const SUFFIX = "ab12cd34";
+const STATE_FILE = "/state/exchange.json";
+const PUSHED = /^(\S+):refs\/heads\/(\S+)$/;
+const JOINED: TailnetResult = {
+  status: "ready",
+  steps: ["key", "daemon", "join", "minsky"],
+  message: "JOINED",
+};
+const REFUSED: TailnetResult = {
+  status: "failed",
+  steps: ["key", "daemon"],
+  failedStep: "join",
+  message: "Tailscale refused the key",
+};
+const ok = (stdout = ""): CommandResult => ({ exitCode: 0, stdout, stderr: "", timedOut: false });
+const newExchange = () => ({ exchangeId: createExchangeId(), code: createOneTimeCode() });
+
+interface Options {
+  join?: () => Promise<TailnetResult>;
+  /** The Git command that fails. */
+  gitFails?: string;
+  git?: ExchangeDeps["git"];
+}
+
+/** A cloud machine in memory: its files, its Git and what the join was given. */
+function machine(options: Options = {}) {
+  const files = new Map<string, string>();
+  const branches = new Map<string, string>();
+  const gitCalls: { args: string[]; env: TailnetDeps["env"]; input: string }[] = [];
+  const joins: { key?: string; hostSuffix: string; filesThen: string }[] = [];
+  const printed: string[] = [];
+  let input = "";
+  let message = "";
+
+  const deps: ExchangeDeps = {
+    tailnet: {
+      env: { PATH: "/bin", TS_AUTHKEY: "tskey-auth-from-the-environment" },
+      arch: "x64",
+      stateDir: "/state",
+      hostSuffix: "00000000",
+      now: () => 0,
+      sleep: async () => {},
+      run: () => ok(),
+      startDaemon: () => {},
+      files: {
+        exists: (path) => files.has(path),
+        makePrivateDir: () => {},
+        writePrivate: (path, text) => {
+          if (files.has(path)) throw new Error("the file is already there");
+          files.set(path, text);
+        },
+        rename: () => {},
+        remove: (path) => void files.delete(path),
+        sha256: () => "",
+      },
+    },
+    joinTailnet: async ({ env, hostSuffix }) => {
+      joins.push({ key: env["TS_AUTHKEY"], hostSuffix, filesThen: JSON.stringify([...files]) });
+      return (options.join ?? (async () => JOINED))();
+    },
+    readFile: (path) => files.get(path) ?? null,
+    readInput: async () => input,
+    git:
+      options.git ??
+      (async (args, { env, input: text }) => {
+        gitCalls.push({ args, env, input: text });
+        if (args[0] === options.gitFails) {
+          return { ...ok(), exitCode: 128, stderr: `fatal: ${SECRET}` };
+        }
+        if (args[0] === "commit-tree") message = text;
+        const pushed = PUSHED.exec(args.at(-1) ?? "");
+        if (args[0] === "push" && pushed) branches.set(pushed[2] ?? "", message);
+        return ok(args[0] === "push" ? "" : "abc123\n");
+      }),
+    print: (line) => void printed.push(line),
+  };
+  const run = async (args: string[], stdin: string) => {
+    input = stdin;
+    const exitCode = await runTailnetExchange(args, deps);
+    return { exitCode, ...JSON.parse(printed.at(-1) ?? "{}") };
+  };
+  const world = {
+    files,
+    branches,
+    gitCalls,
+    joins,
+    printed,
+    run,
+    request: ({ exchangeId, code }: ReturnType<typeof newExchange>) =>
+      run(["request", exchangeId, SUFFIX], `${code}\n`),
+    accept: (exchangeId: string, sealed: { block: string; sha256: string }) =>
+      run(["accept", exchangeId, SUFFIX, sealed.sha256], sealed.block),
+    published: (kind: string, exchangeId: string) =>
+      branches.get(`claude/tailnet-${SUFFIX}-${kind}-${exchangeId}`) ?? "",
+  };
+  return world;
+}
+
+/** A machine that has published its request, and the key sealed to it. */
+async function asked(options: Options = {}) {
+  const m = machine(options);
+  const exchange = newExchange();
+  expect(await m.request(exchange)).toMatchObject({ exitCode: 0, status: "published" });
+  const publicKey = readRequest(m.published("request", exchange.exchangeId), exchange);
+  return { m, exchange, publicKey, sealed: sealSecret(SECRET, publicKey, exchange.exchangeId) };
+}
+
+function expectSecretNowhere(m: ReturnType<typeof machine>): void {
+  const seen = [m.printed, m.gitCalls, [...m.branches], [...m.files]];
+  expect(JSON.stringify(seen)).not.toContain(SECRET_PART);
+}
+
+describe("request and accept", () => {
+  test("the key that was sealed for this machine reaches the join, and nothing else", async () => {
+    const { m, exchange, sealed } = await asked();
+    expect(await m.accept(exchange.exchangeId, sealed)).toEqual({
+      exitCode: 0,
+      status: "ready",
+      steps: JOINED.steps,
+      message: "JOINED",
+    });
+    expect(m.joins).toEqual([{ key: SECRET, hostSuffix: SUFFIX, filesThen: "[]" }]);
+    expect(m.published("result", exchange.exchangeId)).toBe("");
+    expect(m.files.size).toBe(0);
+    expectSecretNowhere(m);
+  });
+
+  test("the private key and the code are only in the private file", async () => {
+    const { m, exchange } = await asked();
+    const saved = JSON.parse(m.files.get(STATE_FILE) ?? "{}") as Record<string, string>;
+    expect(saved["privateKey"]).toContain("PRIVATE KEY");
+    const seen = JSON.stringify([m.printed, m.gitCalls, [...m.branches]]);
+    expect(seen).not.toContain("PRIVATE KEY");
+    expect(seen).not.toContain(exchange.code);
+  });
+
+  test("Git gets the push setting, no Tailnet key, and the message on its input only", async () => {
+    const { m, publicKey } = await asked();
+    for (const { env, args } of m.gitCalls) {
+      expect(env["MINSKY_SKIP_PREPUSH_TESTS"]).toBe("1");
+      expect(env["TS_AUTHKEY"]).toBeUndefined();
+      expect(args.join(" ")).not.toContain(publicKey);
+    }
+  });
+
+  test("a new request replaces what an earlier exchange left behind", async () => {
+    const { m, sealed } = await asked();
+    const next = newExchange();
+    await m.request(next);
+    expect(await m.accept(next.exchangeId, sealed)).toMatchObject({
+      status: "failed",
+      failedStep: "open",
+    });
+    expect(m.joins).toEqual([]);
+  });
+
+  test("a leftover of another exchange is not taken for this one, and is kept", async () => {
+    const { m, sealed } = await asked();
+    const result = await m.accept(createExchangeId(), sealed);
+    expect(result).toMatchObject({ exitCode: 1, failedStep: "open" });
+    expect(m.joins).toEqual([]);
+    expect(m.files.has(STATE_FILE)).toBe(true);
+    expect(m.branches.size).toBe(1);
+  });
+
+  test("the same request a second time publishes nothing new", async () => {
+    const { m, exchange, sealed } = await asked();
+    expect(await m.request(exchange)).toMatchObject({ exitCode: 0, status: "published" });
+    expect(m.branches.size).toBe(1);
+    expect((await m.accept(exchange.exchangeId, sealed)).status).toBe("ready");
+  });
+
+  test("a wrong block is refused without a join, and reported to the Mac", async () => {
+    const wrongBlocks: ((made: Awaited<ReturnType<typeof asked>>) => {
+      block: string;
+      sha256: string;
+    })[] = [
+      ({ sealed }) => ({
+        ...sealed,
+        block: (sealed.block.startsWith("0") ? "1" : "0") + sealed.block.slice(1),
+      }),
+      ({ publicKey }) => sealSecret(SECRET, publicKey, createExchangeId()),
+      ({ exchange }) => sealSecret(SECRET, createHandoverKeyPair().publicKey, exchange.exchangeId),
+    ];
+    for (const wrong of wrongBlocks) {
+      const made = await asked();
+      const { m, exchange } = made;
+      const result = await m.accept(exchange.exchangeId, wrong(made));
+      expect(result).toMatchObject({ exitCode: 1, status: "failed", failedStep: "open" });
+      expect(m.joins).toEqual([]);
+      const report = readResult(m.published("result", exchange.exchangeId), exchange);
+      expect(report).toMatchObject({ failedStep: "open", message: result.message });
+      expectSecretNowhere(m);
+    }
+  });
+
+  test("a failed join is reported with the code of this exchange", async () => {
+    const { m, exchange, sealed } = await asked({ join: async () => REFUSED });
+    expect(await m.accept(exchange.exchangeId, sealed)).toMatchObject({ exitCode: 1, ...REFUSED });
+    expect(readResult(m.published("result", exchange.exchangeId), exchange)).toEqual(REFUSED);
+    expect(m.files.size).toBe(0);
+    expectSecretNowhere(m);
+  });
+
+  test("a machine that joined but did not hear from Minsky reports nothing", async () => {
+    const steps: TailnetResult["steps"] = ["key", "daemon", "join"];
+    const silent: TailnetResult = { ...REFUSED, steps, failedStep: "minsky" };
+    const { m, exchange, sealed } = await asked({ join: async () => silent });
+    expect(await m.accept(exchange.exchangeId, sealed)).toMatchObject({ failedStep: "minsky" });
+    expect(m.published("result", exchange.exchangeId)).toBe("");
+  });
+
+  test("an error that quotes the key is not repeated", async () => {
+    const { m, exchange, sealed } = await asked({
+      join: async () => {
+        throw new Error(`broke with ${SECRET}`);
+      },
+    });
+    expect((await m.accept(exchange.exchangeId, sealed)).message).toContain("unexpected error");
+    expectSecretNowhere(m);
+  });
+
+  test("a failed Git command names the step, not Git's output, and leaves no key pair", async () => {
+    for (const gitFails of ["mktree", "commit-tree", "push"]) {
+      const m = machine({ gitFails });
+      const result = await m.request(newExchange());
+      expect(result).toMatchObject({ exitCode: 1, failedStep: "publish" });
+      expect(result.message).toContain(`git ${gitFails} failed (exit code 128)`);
+      expect(m.files.size).toBe(0);
+      expectSecretNowhere(m);
+    }
+  });
+
+  test("arguments that are not in the right form are not repeated", async () => {
+    const { exchangeId } = newExchange();
+    for (const args of [
+      [],
+      ["join", exchangeId, SUFFIX],
+      ["request", SECRET, SUFFIX],
+      ["request", exchangeId, "../main"],
+      ["accept", exchangeId, SUFFIX],
+      ["accept", exchangeId, SUFFIX, SECRET],
+    ]) {
+      const m = machine();
+      expect(await m.run(args, SECRET)).toMatchObject({ exitCode: 1, failedStep: "input" });
+      expect(m.gitCalls).toEqual([]);
+      expectSecretNowhere(m);
+    }
+    const m = machine();
+    expect((await m.run(["request", exchangeId, SUFFIX], SECRET)).failedStep).toBe("input");
+    expectSecretNowhere(m);
+  });
+});
+
+test("a request in a real repository leaves branch, index and files as they were", async () => {
+  const root = makeRoot();
+  try {
+    const { repo, origin } = makeRepoWithOrigin(root);
+    appendFileSync(join(repo, "tracked.txt"), "staged\n");
+    git(repo, "add", "tracked.txt");
+    appendFileSync(join(repo, "tracked.txt"), "not staged\n");
+    writeFileSync(join(repo, "new.txt"), "untracked\n");
+    const state = () => [
+      git(repo, "status", "--porcelain=v2", "--branch"),
+      git(repo, "diff"),
+      git(repo, "diff", "--cached"),
+      git(repo, "for-each-ref", "refs/heads"),
+    ];
+    const before = state();
+
+    const { PATH, HOME } = process.env;
+    const real = gitIn(repo);
+    const m = machine({
+      git: (args, options) => real(args, { ...options, env: { ...options.env, PATH, HOME } }),
+    });
+    const exchange = newExchange();
+    expect(await m.request(exchange)).toMatchObject({ exitCode: 0, status: "published" });
+
+    expect(state()).toEqual(before);
+    const branch = `claude/tailnet-${SUFFIX}-request-${exchange.exchangeId}`;
+    const message = git(origin, "log", "-1", "--format=%B", branch);
+    expect(readRequest(message, exchange)).toHaveLength(844);
+    expect(git(origin, "rev-list", "--count", branch)).toBe("1");
+    expect(git(origin, "ls-tree", branch)).toBe("");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Minsky's messages, run by a worker as they are, bring the key to the join", async () => {
+  const sessionId = "session_01Hh2QNWtH5ZwwrBhULbpGxW";
+  const worker = machine();
+  const online: unknown[] = [];
+  const messages: string[] = [];
+  const exitCodes: number[] = [];
+
+  /** The command line and its input, as a shell reads them from the message. */
+  const runMessage = async (message: string) => {
+    const command =
+      /^bun scripts\/cloud-workspace\/claude-tailnet-exchange\.ts (.+) <<'(\w+)'\n([^]*?)\n\2$/m;
+    const [, args = "", , stdin = ""] = command.exec(message) ?? [];
+    exitCodes.push((await worker.run(args.split(" "), `${stdin}\n`)).exitCode);
+    const joined = worker.joins.at(-1);
+    if (!joined) return;
+    online.push({
+      HostName: `claude-cloud-${joined.hostSuffix}`,
+      Online: true,
+      Tags: ["tag:invented"],
+      TailscaleIPs: ["100.64.0.9"],
+    });
+  };
+  const deps: ConnectDeps = {
+    claude: {
+      now: () => 0,
+      spawn: ({ stdin }) => {
+        messages.push(stdin ?? "");
+        const done = runMessage(stdin ?? "");
+        const url = `https://claude.ai/code/${sessionId}`;
+        return {
+          output: (async function* () {
+            await done;
+            yield new TextEncoder().encode(
+              JSON.stringify({ ok: true, session_id: sessionId, url })
+            );
+          })(),
+          exited: Promise.resolve(0),
+        };
+      },
+    },
+    branches: {
+      read: async (branch) => worker.branches.get(branch) ?? null,
+      list: async (prefix) => [...worker.branches.keys()].filter((name) => name.startsWith(prefix)),
+      remove: async (branch) => (worker.branches.delete(branch) ? "user" : "already-gone"),
+    },
+    keys: {
+      create: async () => ({ id: "kMadeUp", authKey: SECRET, expiresAt: "2026-01-01T00:15:00Z" }),
+      remove: async () => {},
+    },
+    tailscale: async (args) => ({
+      exitCode: 1,
+      stdout:
+        args[0] === "status"
+          ? JSON.stringify({ BackendState: "Running", Peer: { ...online } })
+          : "pong from it (100.64.0.9) via DERP(nyc) in 54ms",
+    }),
+    now: () => 0,
+    sleep: async () => {
+      throw new Error("everything was there at once, so nothing has to be waited for");
+    },
+  };
+
+  const result = await connectClaudeWorkspace(
+    { sessionId, directory: "/project", workerTag: "tag:invented" },
+    deps
+  );
+  expect(result).toMatchObject({ status: "connected", address: "100.64.0.9" });
+  expect(exitCodes).toEqual([0, 0]);
+  expect(worker.joins).toEqual([
+    { key: SECRET, hostSuffix: deviceSuffix(sessionId), filesThen: "[]" },
+  ]);
+  expect(result.notes.join("\n")).toContain("with the user token");
+  expect(worker.branches.size).toBe(0);
+  expect(JSON.stringify([messages, result])).not.toContain(SECRET_PART);
+  expectSecretNowhere(worker);
+});
