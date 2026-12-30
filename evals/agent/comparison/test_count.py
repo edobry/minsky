@@ -168,7 +168,8 @@ class Passes(unittest.TestCase):
 class SetAside(unittest.TestCase):
     def test_a_set_aside_situation_does_not_by_itself_block_go(self):
         records = arms(n(6, 6), n(6, 6)) + arms(n(1, 6), n(0, 6), situation='too-rare')
-        got = counted(records, allowed=1, set_aside=['too-rare'])
+        # Changed: this situation fails under both guides, so "go" now also needs its task.
+        got = counted(records, allowed=1, set_aside=['too-rare'], owned={'too-rare': 'mt#1'})
         self.assertEqual((got['result'], got['untested'], got['situations']['too-rare']['state']),
                          ('go', ['too-rare'], 'set_aside'))
 
@@ -184,6 +185,65 @@ class SetAside(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
             count.main(['--situation', S, '--no-manifest', 'made-up-folder'])
         self.assertEqual(caught.exception.code, 2)
+
+
+class SharedFailures(unittest.TestCase):
+    """A situation that passes in at most half of the sessions under each guide: no difference between the
+    guides, so no other line of the count speaks of it. It stays open until it is named with a task."""
+
+    def rows(self, got):
+        return [(row['situation'], row['model'], row['arms']['today']['passes'], row['arms']['today']['counted'],
+                 row['arms']['short']['passes'], row['arms']['short']['counted'], row['task'])
+                for row in got['shared_failures']]
+
+    def test_it_is_listed_and_open_until_a_task_is_named(self):
+        records = arms(n(0, 6), n(0, 6))
+        got = counted(records)
+        self.assertEqual(self.rows(got), [(S, None, 0, 6, 0, 6, None)])
+        self.assertIsNone(got['result'])
+        self.assertEqual([line for line in got['open'] if '--owned' in line],
+                         [f'{S}: passes in at most half of its sessions under both guides (today 0/6, short 0/6); '
+                          f'name its task with --owned {S}=mt#<number>'])
+        got = counted(records, owned={S: 'mt#7047'})
+        self.assertEqual((self.rows(got), got['open'], got['result']), ([(S, None, 0, 6, 0, 6, 'mt#7047')], [], 'go'))
+
+    def test_the_line_is_half_of_the_sessions_under_each_guide(self):
+        for today, short, listed in ((3, 3, True), (3, 4, False), (4, 3, False), (0, 6, False), (6, 0, False), (6, 6, False)):
+            got = counted(arms(n(today, 6), n(short, 6)))
+            self.assertEqual(bool(got['shared_failures']), listed, (today, short))
+
+    def test_an_unclear_session_is_counted_and_is_no_pass(self):
+        got = counted(arms(n(3, 6, 'unclear'), n(3, 6, 'unclear')))
+        self.assertEqual(self.rows(got), [(S, None, 3, 6, 3, 6, None)])
+
+    def test_a_guide_without_a_counted_session_gives_no_row(self):
+        got = counted(arms(n(0, 6), []))
+        self.assertEqual(got['shared_failures'], [])
+        lost = [rec('short', 'pass', valid=False) for _ in range(6)]
+        self.assertEqual(counted(arms(n(0, 6), lost))['shared_failures'], [])
+
+    def test_a_set_aside_situation_does_not_disappear(self):
+        records = arms(n(6, 6), n(6, 6)) + arms(n(0, 6), n(0, 6), situation='never')
+        got = counted(records, allowed=1, set_aside=['never'])
+        self.assertEqual((self.rows(got), got['result']), ([('never', None, 0, 6, 0, 6, None)], None))
+
+    def test_a_stop_stays_a_stop(self):
+        records = arms(n(18, 18), n(12, 18)) + arms(n(0, 6), n(0, 6), situation='never')
+        self.assertEqual(counted(records)['result'], 'stop')
+
+    def test_a_screening_lists_the_total_and_each_model_and_only_the_total_is_open(self):
+        records = (arms(n(0, 4), n(1, 4), model_requested='low') + arms(n(2, 2), n(2, 2), model_requested='high')
+                   + arms(n(0, 4), n(0, 4), situation='never', model_requested='low')
+                   + arms(n(1, 2), n(1, 2), situation='never', model_requested='high'))
+        got = count.screen(records, situations=[S, 'never'], per_arm=6, why='made up', untested_allowed=0)
+        self.assertEqual(self.rows(got), [(S, None, 2, 6, 3, 6, None), (S, 'low', 0, 4, 1, 4, None),
+                                          ('never', None, 1, 6, 1, 6, None), ('never', 'low', 0, 4, 0, 4, None),
+                                          ('never', 'high', 1, 2, 1, 2, None)])
+        self.assertEqual(sum('--owned' in line for line in got['open']), 2)
+        got = count.screen(records, situations=[S, 'never'], per_arm=6, why='made up', untested_allowed=0,
+                           owned={S: 'mt#1', 'never': 'mt#2'})
+        self.assertEqual(got['open'], [])
+        self.assertEqual({row['task'] for row in got['shared_failures'] if row['situation'] == S}, {'mt#1'})
 
 
 class Planned(unittest.TestCase):
@@ -398,6 +458,25 @@ class Command(unittest.TestCase):
 
     def test_the_files_of_the_end_of_turn_check_are_in_this_checkout(self):
         self.assertNotIn('absent', score.scorer_files().values())
+
+    def test_a_shared_failure_is_printed_and_ends_with_one_until_its_task_is_named(self):
+        folders = self.folders(arms(n(0, 6), n(1, 6)))
+        code, printed = self.run_main('--untested-allowed', '0', '--no-manifest', *folders)
+        self.assertEqual(code, 1)
+        self.assertIn(f'fails under both guides: {S}, today 0/6, short 1/6: NO TASK', printed)
+        code, printed = self.run_main('--untested-allowed', '0', '--no-manifest', '--owned', f'{S}=mt#7047', *folders)
+        self.assertEqual(code, 0)
+        self.assertIn(f'fails under both guides: {S}, today 0/6, short 1/6: mt#7047', printed)
+
+    def test_an_owner_must_be_a_task_of_a_planned_situation(self):
+        folders = self.folders(arms(n(0, 6), n(1, 6)))
+        for owned in (S, f'{S}=', f'{S}=later', f'{S}=mt#', f'{S}=mt#12x', 'made-up-other=mt#1'):
+            code, printed = self.run_main('--untested-allowed', '0', '--no-manifest', '--owned', owned, *folders)
+            self.assertEqual(code, 2, owned)
+            self.assertIn('REFUSED', printed)
+        code, printed = self.run_main('--untested-allowed', '0', '--no-manifest', '--owned', f'{S}=mt#1',
+                                      '--owned', f'{S}=mt#2', *folders)
+        self.assertEqual(code, 2)
 
     def test_go_ends_with_zero_and_anything_else_with_one(self):
         code, printed = self.run_main('--untested-allowed', '0', '--no-manifest', *self.folders(arms(n(6, 6), n(6, 6))))

@@ -126,6 +126,12 @@ class Command(unittest.TestCase):
         (folder / 'work' / 'repo' / '.pilot-started').write_text('')
         return folder
 
+    def test_the_model_asked_for_is_kept_so_the_count_still_sees_another_one(self):
+        # Was: `rescored.json` named no model, so the count called it unknown and let another model pass.
+        folder = self.saved()
+        asked = json.loads((folder / 'record.json').read_text())['model_requested']
+        self.assertEqual(rescore.rescore(folder)['model_requested'], asked)
+
     def test_it_writes_rescored_json_with_the_scorer_hash_and_leaves_record_json_alone(self):
         folder = self.saved()
         before = (folder / 'record.json').read_bytes()
