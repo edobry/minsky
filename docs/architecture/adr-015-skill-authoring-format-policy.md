@@ -6,7 +6,7 @@ Accepted (2026-06-03). Narrows the earlier **TypeScript-first** decision ("TypeS
 
 ## Context
 
-Minsky skills compile from canonical sources in `.minsky/skills/<name>/` to harness outputs at `.claude/skills/<name>/SKILL.md`. Skills come in **three authoring patterns**. Counts below are those when this ADR was decided (2026-06-02); the `.minsky/skills/` tree now holds 9 `skill.ts` and 38 `SKILL.md` directories (counted with `ls .minsky/skills/*/skill.ts | wc -l` and `ls .minsky/skills/*/SKILL.md | wc -l`):
+Minsky skills compile from canonical sources in `.minsky/skills/<name>/` to harness outputs at `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md`. Skills come in **three authoring patterns**. Historical counts below are those when this ADR was decided (2026-06-02); as of the 2026-12-29 amendment below, `.claude/skills/` holds **0** sourceless orphans and `.minsky/skills/` holds 62 skills total — 9 `skill.ts` and 53 `SKILL.md` directories (39 Minsky-owned + 14 vendored with `_VENDORED.md`), plus 3 `references/*.md` files:
 
 1. **TypeScript-sourced skills** (7) — `.minsky/skills/<name>/skill.ts` (via `defineSkill`), type-safe and schema-validated, compiling to SKILL.md.
 2. **Markdown-only skills** (~43 at decision time) — had been written by hand directly as `.claude/skills/<name>/SKILL.md`, inside the harness-OUTPUT directory, with no `.minsky/` source. That is the situation this ADR corrects: such skills belong under `.minsky/skills/` as markdown sources (see Consequences), and prose skills need markdown support because forcing them into TypeScript has no functional payoff.
@@ -47,3 +47,14 @@ TypeScript stays first-class and recommended (type-safety + validation); markdow
 - The earlier TypeScript-first authoring ADR (Notion, linked in Status)
 - RFC: unify compile pipeline + third-party skill installer (vendored category)
 - ADR-016 — two-compile-systems convergence (legacy `rules compile` vs new `compile`)
+
+## Amendment (2026-12-29) — Vendored skills move under `.minsky/skills/<name>/` with `_VENDORED.md`
+
+The principal's decision on `ask#9976` (`generate-at-setup`: stop committing compiled output trees) requires `.claude/skills/` to be 100% regenerable from `.minsky/skills/` with zero sourceless orphans. Leaving vendored skills hand-placed only in `.claude/skills/` would lose their only copy once `.claude/skills/` is untracked.
+
+This amendment updates the vendored-skill location exception now that the skill compiler preserves arbitrary YAML frontmatter and canonical source directory names (PR #5023):
+
+- **Location:** all 14 vendored community skills live under `.minsky/skills/<name>/SKILL.md` alongside a `_VENDORED.md` provenance marker (and the 2 previously sourceless hand-written reference files live under `.minsky/skills/<name>/references/`). `.claude/skills/` holds **0** sourceless orphans (62 compiled skills + 3 compiled reference files, enforced by `packages/domain/src/compile/skill-source-coverage.test.ts`).
+- **Provenance and refresh:** content remains **upstream-canonical**. `_VENDORED.md` stays beside the source in `.minsky/skills/` (never emitted into `.claude/skills/` or `.agents/skills/`), records the upstream URL/SHA and any local strip, and instructs updating `.minsky/skills/<name>/SKILL.md` followed by `minsky compile`.
+- **Listing-budget classification:** `VENDORED_SKILL_MARKER` (`_VENDORED.md`) classifies the skill as `[vendored]` (`owned: false`) in both `claude-skills` compile and `scripts/skill-listing-budget.ts` — still counted toward the 18,500-char listing total, exempt from the 400-char owned description cap.
+- **Future generalization:** manifest-based vendored skill management beyond per-directory `_VENDORED.md` markers remains a separate follow-up.

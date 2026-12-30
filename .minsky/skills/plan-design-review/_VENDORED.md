@@ -13,9 +13,11 @@ template (28KB), which is the authoring source. Template placeholders ({{PREAMBL
 {{BASE_BRANCH_DETECT}}, etc.) referencing gstack-specific infrastructure have been removed
 as they depend on the gstack toolchain. The core design review methodology is preserved intact.
 
-To update: fetch SKILL.md.tmpl from the source URL above and regenerate.
+To update: fetch `SKILL.md.tmpl` from the source URL above, regenerate
+`.minsky/skills/plan-design-review/SKILL.md`, re-apply the strip below, and run `minsky compile`.
 
 **Modification from upstream:** Stripped `allowed-tools` from frontmatter — vendored as
-documentation-only per mt#1777 R1 review (https://github.com/edobry/minsky/pull/1077#pullrequestreview-4275477162).
+documentation-only per mt#1777 R1 review
+(https://github.com/edobry/minsky/pull/1077#pullrequestreview-4275477162).
 If executable capability is needed, add tools explicitly at the agent level
 (`.minsky/agents/cockpit-dev/agent.ts`).
