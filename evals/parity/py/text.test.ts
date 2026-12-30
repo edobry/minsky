@@ -8,6 +8,8 @@
 //     bytes that are no UTF-8 (cut short, overlong, half a surrogate pair) raise
 //     UnicodeDecodeError
 //   - `strip` removes U+001C to U+001F and U+0085 and keeps U+FEFF; `len` counts code points
+//   - `join` takes a str by its characters and a dict by its keys, and refuses any item that is
+//     no str, None included, where JavaScript writes "" for null
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import {
@@ -20,8 +22,16 @@ import {
   pyStr,
 } from "../harness/arbitraries";
 import { parity } from "../harness/suite";
-import { pyEncodeUtf8, pyLen, pyReadText, pySplitLines, pyStr as pyStrOf, pyStrip } from "./text";
-import { PyError, PySet, PyTuple, type PyValue } from "./values";
+import {
+  pyEncodeUtf8,
+  pyJoin,
+  pyLen,
+  pyReadText,
+  pySplitLines,
+  pyStr as pyStrOf,
+  pyStrip,
+} from "./text";
+import { PyDict, PyError, PySet, PyTuple, type PyValue } from "./values";
 
 const BUILTINS = "builtins";
 
@@ -57,6 +67,53 @@ parity({
   ],
   mutants: {
     "prints the JavaScript way": ([value]) => String(value),
+  },
+});
+
+parity({
+  name: "str.join",
+  target: { module: BUILTINS, fn: "str.join" },
+  source: null,
+  messages: true,
+  port: ([separator, items]) => pyJoin(String(separator), items ?? null),
+  inputs: args(
+    fc.oneof(fc.constantFrom("; ", ", ", ""), pyStr()),
+    fc.oneof(
+      { weight: 4, arbitrary: fc.array(pyStr(), { maxLength: 5 }) },
+      { weight: 1, arbitrary: pyStr() },
+      { weight: 1, arbitrary: fc.array(pyScalar(), { maxLength: 4 }) },
+      // The order of a set of several items varies, so joining one is refused.
+      { weight: 1, arbitrary: pyAny().filter((it) => !(it instanceof PySet && it.size > 1)) }
+    )
+  ),
+  examples: [
+    ["; ", ["a", "b"]],
+    ["; ", new PySet(["a"])],
+    ["; ", new PySet()],
+    ["; ", []],
+    ["", ["a", "b"]],
+    [", ", "a😀b"],
+    [", ", "\ud83d"],
+    ["; ", new PyTuple(["x"])],
+    ["; ", new PyDict([["k", 1n]])],
+    ["; ", ["a", null]],
+    ["; ", [1n]],
+    ["; ", [["a"]]],
+    ["; ", 5n],
+    ["; ", 1.5],
+    ["; ", true],
+    ["; ", null],
+    ["; ", new Uint8Array([97])],
+  ],
+  mutants: {
+    "joins the JavaScript way": ([separator, items]) =>
+      Array.isArray(items)
+        ? items.join(String(separator))
+        : pyJoin(String(separator), items ?? null),
+    "takes a str apart by UTF-16 units": ([separator, items]) =>
+      typeof items === "string"
+        ? items.split("").join(String(separator))
+        : pyJoin(String(separator), items ?? null),
   },
 });
 
@@ -255,6 +312,17 @@ for (const [name, fn] of [
 }
 
 describe("what the text helpers refuse", () => {
+  test("joining a set of several items, with an ordinary error", () => {
+    let thrown: unknown = null;
+    try {
+      pyJoin("; ", new PySet(["a", "b"]));
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown).not.toBeInstanceOf(PyError);
+  });
+
   test("str() of a set of several items, with an ordinary error", () => {
     let thrown: unknown = null;
     try {

@@ -136,11 +136,18 @@ describe("scanAddedLine exemptions", () => {
       "package.json",
       "x.yml",
       "services/reviewer/eval/corpus/c.json",
+      "evals/parity/golden/profile.load.jsonl",
     ]) {
       expect(isNodeShimExemptPath(p)).toBe(true);
       expect(scanAddedLine(p, 3, BUILD)).toEqual([]);
     }
-    for (const p of ["src/a.ts", "scripts/x.ts", "evals/agent/profile.py", "nested/README.md.ts"]) {
+    for (const p of [
+      "src/a.ts",
+      "scripts/x.ts",
+      "evals/agent/profile.py",
+      "evals/parity/py/toml.ts",
+      "nested/README.md.ts",
+    ]) {
       expect(isNodeShimExemptPath(p)).toBe(false);
     }
   });
