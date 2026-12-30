@@ -150,7 +150,7 @@ minsky observability capacity pace --json
 ```
 
 Use `capacity_pace` over standalone stdio MCP or the authenticated personal MCP daemon.
-It reads the provider signed in on the Mac. The Cockpit serves the same payload at
+It reads the provider signed in on the Mac. The Cockpit serves the native fields at
 `POST /api/conductor/pace` (body `{}`, `Content-Type: application/json`), under the same rule as the
 Conductor readings: a direct local request or the verified owner over Tailscale, never cached. It
 answers 200 with the read, 503 when the read cannot be put together, 403 when the request is
@@ -206,6 +206,37 @@ payload:
 
 The payload carries numbers, times and state codes. It carries no sentence to show: the words
 belong to the page. It holds no account, subscription or binding identifier.
+
+### Combined pace on the private read
+
+When the service can identify a workload, the private HTTP response can also include
+`fleetPace` version 1. Its `asOf` matches `assembledAt`. The `mixId` identifies the same mix of
+accepted jobs throughout. A percentage point on one account may buy a different amount of work
+on another. The service estimates jobs per hour for that mix before combining provider rates.
+
+Each interval in `history` and `outlook` includes its start and excludes its end. Times are UTC
+milliseconds. Each supported rate includes a central value, bounds, a basis, an observation time
+and a validity limit. An unknown rate is null with a reason.
+
+- `availableRate` sums independent provider capacity. Each provider keeps its own limits,
+  reserves, renewal times and observations. A renewal time alone supplies no new balance.
+- `feasibleCeiling` accounts for eligible demand, machine capacity, commitments and exempt work.
+  A flexible job can use only one share of capacity across its eligible providers.
+- `effectivePace` requires an applied setting. A proposed plan alone leaves it unknown.
+- `observedRate` uses measured history. It is always null in the outlook.
+
+If a provider lacks a conversion, `coverage.knownSubtotal` reports only the supported part.
+Both combined capacity figures stay null. Each source keeps its dated periods where available.
+`firstConstraint` names a provider and the limit that first reduces its available rate.
+`firstUncoveredAt` marks the start of a sustained shortfall after eligible substitutions.
+For example, an applied rate of 6 jobs per hour can survive a fall from 8 to 7. A later fall to
+4 leaves 2 jobs per hour uncovered. A null event alone gives no assurance about future supply.
+
+The service omits `fleetPace` when it cannot identify a mix. Failure of the optional calculation
+leaves the native response intact. A private 503 for `not-signed-in` or `store-unavailable`
+can include independent evidence. It keeps the original reason and includes no Claude readings.
+Neither the assignment details nor account identifiers appear in the projection. This read
+does not start work or change the pace.
 
 ### Unknown is a value
 
