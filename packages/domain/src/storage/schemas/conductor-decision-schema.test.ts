@@ -1,12 +1,30 @@
 import { expect, test } from "bun:test";
 import { getTableName } from "drizzle-orm";
-import { getTableConfig, PgDialect } from "drizzle-orm/pg-core";
-import { projectsTable } from "./projects-schema";
 import {
-  conductorDecisionsTable,
-  conductorWorkEventsTable,
-  conductorMessageRefsTable,
-} from "./conductor-decision-schema";
+  getTableConfig,
+  PgDialect,
+  bigint,
+  pgTable,
+  text,
+  unique,
+  uuid,
+} from "drizzle-orm/pg-core";
+import { projectsTable } from "./projects-schema";
+import { createConductorDecisionTables } from "./conductor-decision-schema";
+
+// Only the immutable key in the test fixture. No live register or current holder.
+const receipts = pgTable(
+  "supervisor_transfer_receipts",
+  {
+    registerId: uuid("register_id").notNull(),
+    area: text("area").notNull(),
+    revision: bigint("revision", { mode: "number" }).notNull(),
+    tenure: bigint("tenure", { mode: "number" }).notNull(),
+  },
+  (t) => [unique("supervisor_position").on(t.registerId, t.area, t.revision, t.tenure)]
+);
+const { conductorDecisionsTable, conductorWorkEventsTable, conductorMessageRefsTable } =
+  createConductorDecisionTables(receipts);
 
 const scope = ["project_id", "register_id", "area"];
 const revision = [...scope, "revision"];
@@ -350,4 +368,24 @@ test("Interchat request identity permits reuse between projects but never betwee
   expect(
     tuple({ ...pending, request_id: "00000000-0000-4000-8000-000000000008" }, requests.columns)
   ).not.toEqual(key);
+});
+
+test("each constructed decision references a specific immutable appointment and tenure", () => {
+  const receipt = decisions.foreignKeys
+    .find((key) => key.getName() === "conductor_appointment")
+    ?.reference();
+  if (!receipt) throw new Error("Missing appointment reference");
+  expect(receipt.foreignTable).toBe(receipts);
+  expect(names(receipt.columns)).toEqual(["register_id", "area", "appointment_revision", "tenure"]);
+  expect(names(receipt.foreignColumns)).toEqual(["register_id", "area", "revision", "tenure"]);
+  // Drizzle's ExtraConfigColumn.getSQLType calls itself. Read each actual
+  // table column in the order specified by the foreign key instead.
+  const types = (table: ReturnType<typeof getTableConfig>, key: readonly { name: string }[]) =>
+    names(key).map((name) => table.columns.find((column) => column.name === name)?.getSQLType());
+  const expected = ["uuid", "text", "bigint", "bigint"];
+  expect(types(decisions, receipt.columns)).toEqual(expected);
+  expect(types(getTableConfig(receipts), receipt.foreignColumns)).toEqual(expected);
+  expect(
+    getTableConfig(receipts).uniqueConstraints.map((key) => names(key.columns))
+  ).toContainEqual(names(receipt.foreignColumns));
 });
