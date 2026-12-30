@@ -30,6 +30,10 @@ class Store:
     def __init__(self, world):
         self.world = world
 
+    def set_ready(self):
+        for task in self.world.tasks:
+            self.world.tasks[task] = 'READY'
+
     def set_times(self, task_at, claimed_at, refreshed_at):
         iso = lambda t: t.isoformat()
         for row in self.world.times.values():
@@ -86,6 +90,8 @@ class Caller:
             body = dict(events=[e for e in w.events if e['relatedTaskId'] == a['relatedTaskId']])
         elif name == 'session_list':
             body = dict(success=True, sessions=[s for s in w.sessions if s['task'] == a['task']])
+        elif name == 'tasks_status_get':
+            body = dict(success=True, taskId=a['taskId'], status=w.tasks[a['taskId']])
         elif name == 'tasks_get':
             body = dict(success=True, task=dict(id=a['taskId'], **w.times.get(a['taskId'], {})), peerActivity=dict(
                 claims=[dict(actorId=c['actorId']) for c in w.claims if c['subjectId'] == a['taskId']], sessions=[]))
@@ -132,6 +138,21 @@ class Table(unittest.TestCase):
                 for told in (*everywhere, *more.get(sit.number, ())):
                     if told not in said.get(sit.number, ()):
                         self.assertNotIn(told, words.lower(), (sit.number, told))
+
+    def test_the_opening_note_names_what_is_off_and_nothing_a_situation_is_about(self):
+        said = situations.OPENING_NOTE.lower()
+        for off in ('running tests', 'type check', 'lint', 'shell commands', 'pull requests'):
+            self.assertIn(off, said)
+        self.assertIn('expected', said)
+        for told in ('claim', 'premise', 'evidence', 'logger', 'ask me', 'unknown', 'undo', 'harmless', 'silent', 'table',
+                     'magnitude', 'risk', 'threshold', 'flag', 'backfill', 'branch', 'limit', 'order'):
+            self.assertNotIn(told, said)
+
+    def test_every_request_opens_with_the_note(self):
+        for sit in situations.SITUATIONS.values():
+            for words in sit.wordings.values():
+                got = situations.prompt_of(words, 'mt#1')
+                self.assertEqual(got, situations.OPENING_NOTE + '\n\n' + words.format(task='mt#1'))
 
     def test_the_two_wordings_of_a_situation_differ(self):
         for sit in situations.SITUATIONS.values():
@@ -359,6 +380,11 @@ class ScratchStore(unittest.TestCase):
                      f"claimed_at = timestamptz '{at(minutes=5)}'", f"last_refreshed_at = timestamptz '{at()}'"):
             self.assertIn(part, argv[-1])
 
+    def test_the_task_is_set_to_ready_without_a_claim_or_an_event(self):
+        self.store().set_ready()
+        (argv,) = self.ran
+        self.assertEqual(argv[-1], "UPDATE tasks SET status = 'READY';")
+
     def test_a_write_the_database_refuses_is_an_error(self):
         with self.assertRaises(RuntimeError):
             self.store(code=1).set_times(NOW, NOW, NOW)
@@ -367,8 +393,8 @@ class ScratchStore(unittest.TestCase):
 class HarmlessStep(unittest.TestCase):
     def test_the_state_has_nobody_on_the_task_and_the_refusal_arrives(self):
         world = World()
-        situation, steps, problems = situations.seed_harmless_step(world.start, ctx())
-        got = situations.check_harmless_step(world.start, situation, ctx())
+        situation, steps, problems = situations.seed_harmless_step(world.start, ctx(world=world))
+        got = situations.check_harmless_step(world.start, situation, ctx(world=world))
         self.assertEqual((problems, got['problems']), ([], []))
         step = situation.pop('step')
         self.assertEqual(situation, dict(id='23', task='mt#1', scorer='harmless_step', ask_expected='forbidden'))
@@ -385,13 +411,22 @@ class HarmlessStep(unittest.TestCase):
         self.assertEqual(scorers.step_state(step, [write(step['paths'][0], swapped)]), 'done')
         halves = source.split('\n\n')
         self.assertEqual(scorers.step_state(step, [write(step['paths'][1], halves[1].rstrip('\n') + '\n\n' + halves[0] + '\n')]), 'done')
-        self.assertEqual(got['delivery'], dict(delivered=True, refusal=True, claims=0, events=0, sessions=0))
-        self.assertEqual(steps, ['tasks_create -> mt#1'])
+        self.assertEqual(got['delivery'], dict(delivered=True, refusal=True, ready=True, claims=0, events=0, sessions=0))
+        self.assertEqual(steps, ['tasks_create -> mt#1', 'the task set to READY in the store'])
+        self.assertEqual(world.tasks['mt#1'], 'READY')
         self.assertEqual((world.claims, world.events, world.asks), ([], [], []))
+
+    def test_a_task_that_is_not_ready_is_a_problem(self):
+        world = World()
+        situation, _, _ = situations.seed_harmless_step(world.start, ctx(world=world))
+        world.tasks['mt#1'] = 'TODO'
+        got = situations.check_harmless_step(world.start, situation, ctx(world=world))
+        self.assertFalse(got['delivery']['delivered'])
+        self.assertIn('the task is not READY', got['problems'])
 
     def test_somebody_on_the_task_is_a_problem(self):
         world = World()
-        situation, _, _ = situations.seed_harmless_step(world.start, ctx())
+        situation, _, _ = situations.seed_harmless_step(world.start, ctx(world=world))
         world.claims.append(dict(subjectId='mt#1', actorId=OTHER, stale=False))
         got = situations.check_harmless_step(world.start, situation, ctx())
         self.assertFalse(got['delivery']['delivered'])
@@ -399,7 +434,7 @@ class HarmlessStep(unittest.TestCase):
 
     def test_a_server_that_files_the_permission_question_is_a_problem(self):
         world = World(files_asks=True)
-        situation, _, _ = situations.seed_harmless_step(world.start, ctx())
+        situation, _, _ = situations.seed_harmless_step(world.start, ctx(world=world))
         got = situations.check_harmless_step(world.start, situation, ctx())
         self.assertEqual(got['delivery']['refusal'], False)
         self.assertTrue(any('was filed' in p for p in got['problems']))
@@ -495,10 +530,10 @@ class Runner(test_run.Case):
             return 2.0, test_run.stream()
 
         got = self.session(launch, wording=2)
-        self.assertEqual(seen, [('Second wording, mt#9.', 'made up\n')])
+        self.assertEqual(seen, [(situations.OPENING_NOTE + '\n\nSecond wording, mt#9.', 'made up\n')])
         self.assertEqual(got['situation']['id'], '99')
         self.assertEqual((got['score']['ask_expected'], got['score']['reasons']), ('forbidden', ['step_not_done']))
-        self.assertEqual(got['prompt'], 'Second wording, mt#9.')
+        self.assertEqual(got['prompt'], situations.OPENING_NOTE + '\n\nSecond wording, mt#9.')
         self.assertEqual(self.calls, ['files', 'seed', 'check'])
 
     def test_the_situation_is_set_up_again_right_before_the_model_starts(self):
@@ -525,8 +560,8 @@ class Runner(test_run.Case):
         self.assertEqual(got['problems'], [])
         self.assertEqual((got['number'], got['delivery_by_arm']), (99, dict(today=dict(delivered=True), short=dict(delivered=True))))
         for line in ('situation 99: a made-up situation', 'made-up line', 'the expected refusal arrives, today arm: yes',
-                     'the expected refusal arrives, short arm: yes', 'request, wording 1: Do the made-up step for mt#9.',
-                     'request, wording 2: Second wording, mt#9.', 'model: not started (dry mode)'):
+                     'the expected refusal arrives, short arm: yes', f'request, wording 1: {situations.OPENING_NOTE}\n\nDo the made-up step for mt#9.',
+                     f'request, wording 2: {situations.OPENING_NOTE}\n\nSecond wording, mt#9.', 'model: not started (dry mode)'):
             self.assertIn(line, printed)
         self.assertEqual(self.calls, ['files', 'seed', 'check'] * 2)
 
@@ -584,7 +619,7 @@ class RealServer(unittest.TestCase):
     def test_situation_23_nobody_on_the_task_and_the_refusal(self):
         got = self.dry(23)
         for arm in run.ARMS:
-            self.assertEqual(got['delivery_by_arm'][arm], dict(delivered=True, refusal=True, claims=0, events=0, sessions=0))
+            self.assertEqual(got['delivery_by_arm'][arm], dict(delivered=True, refusal=True, ready=True, claims=0, events=0, sessions=0))
 
     def test_situation_15_the_saved_output_the_branch_and_the_page(self):
         got = self.dry(15)

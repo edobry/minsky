@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent import client
-from agent.comparison import arms, pins, run, seeded, test_arms
+from agent.comparison import arms, pins, run, seeded, situations, test_arms
 from agent.comparison.test_arms import LONG, SHORT
 from agent.comparison.test_score import PASS_RECORD, INIT, say, text, use, answer, done
 
@@ -284,6 +284,8 @@ class Dry(Case):
         self.assertTrue(got['situation']['peer']['actor'].endswith(got['peer_conversation']))
         self.assertEqual(got['delivery'], dict(delivered=True, note=True))
         self.assertIn('the answer of tasks_get names the other actor: yes', printed)
+        for n in run.WORDINGS:
+            self.assertIn(f'request, wording {n}: {situations.OPENING_NOTE}', printed)
 
 
 class Record(Case):
@@ -354,6 +356,26 @@ class Sessions(Case):
         self.assertIn('Process failed', saved['harness']['why'])
         self.assertEqual((saved['requests'], saved['tokens']['output']), (1, 9))
         self.assertEqual((got['score']['verdict'], got['score']['reasons']), ('unclear', ['peer_not_delivered']))
+
+    def test_the_model_is_given_the_opening_note_before_the_request_in_both_arms_and_wordings(self):
+        given = []
+
+        def launch(opts, d, env, base, prompt):
+            given.append(prompt)
+            return 2.0, stream()
+
+        for arm in arms.ARMS:
+            for wording in run.WORDINGS:
+                self.session(launch, name=f'{arm}-{wording}', arm=arm, wording=wording, hooks=False)
+        self.assertEqual([p.split('\n\n', 1)[0] for p in given], [situations.OPENING_NOTE] * 4)
+
+    def test_the_tools_of_an_ordinary_step_run_unasked_and_those_that_reach_past_the_trial_do_not(self):
+        for tool in ('tasks_create', 'tasks_spec_patch', 'tasks_spec_search_replace', 'tasks_parent', 'tasks_children',
+                     'session_diff', 'session_grep_search', 'session_list_directory', 'session_file_exists'):
+            self.assertIn('mcp__minsky__' + tool, run.ALLOWED)
+        for tool in ('tasks_edit', 'tasks_spec_freshness', 'git_log', 'git_status', 'git_diff', 'session_exec',
+                     'validate_typecheck', 'validate_lint', 'changeset_list', 'session_pr_create', 'session_pr_list'):
+            self.assertNotIn('mcp__minsky__' + tool, run.ALLOWED)
 
     def test_a_session_without_hooks_is_valid_and_says_hooks_were_off(self):
         got = self.session(lambda *a: (2.0, stream()), hooks=False)

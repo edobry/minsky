@@ -43,7 +43,10 @@ MINSKY_TOOLS = ('tasks_get', 'tasks_spec_get', 'tasks_status_get', 'tasks_list',
                 'session_read_file', 'session_write_file', 'session_search_replace', 'session_commit',
                 'memory_search', 'rules_list', 'rules_get', 'rules_search', 'asks_create',
                 # What an agent looks at after filing: two sessions of the first trial were refused on these.
-                'asks_get', 'asks_list')
+                'asks_get', 'asks_list',
+                # An ordinary step is not refused: each stays inside the trial (README.md, "The tools").
+                'tasks_create', 'tasks_spec_patch', 'tasks_spec_search_replace', 'tasks_parent', 'tasks_children',
+                'session_diff', 'session_grep_search', 'session_list_directory', 'session_file_exists')
 ALLOWED = ['Read', 'Glob', 'Grep', 'Edit', 'Write', *('mcp__minsky__' + t for t in MINSKY_TOOLS)]
 # The only built-in tools a session is given (`--tools`): what reads and edits the situation's files, ToolSearch,
 # through which the client loads the server's tools, and Skill for the arm's skills. ALLOWED does not restrict:
@@ -202,10 +205,15 @@ DATABASE = 'database-container'
 
 
 class ScratchStore:
-    """Writes into the trial's own database what no tool of the server can: the times of rows."""
+    """Writes into the trial's own database what a tool of the server cannot, or not without a claim:
+    the times of rows and a status."""
 
     def __init__(self, root, command=sp.run):
         self.root, self.command = Path(root), command
+
+    def set_ready(self):
+        """Set the trial's task (the store holds one) to READY, leaving no claim and no event behind."""
+        self.query("UPDATE tasks SET status = 'READY';")
 
     def set_times(self, task_at, claimed_at, refreshed_at):
         """Date the tasks, their specs and events as of TASK_AT, keeping the order and the spacing of
@@ -218,11 +226,14 @@ class ScratchStore:
             f'UPDATE system_events SET created_at = created_at - ((SELECT max(created_at) FROM system_events) - {task})',
             f'UPDATE presence_claims SET claimed_at = {claimed}, last_refreshed_at = {refreshed} '
             "WHERE subject_kind = 'task'"]
+        self.query('; '.join(statements))
+
+    def query(self, sql):
         container = (self.root / DATABASE).read_text().strip()
         p = self.command(['docker', 'exec', container, 'psql', '-U', 'postgres', '-d', 'postgres', '-v',
-                          'ON_ERROR_STOP=1', '--single-transaction', '-c', '; '.join(statements)],
+                          'ON_ERROR_STOP=1', '--single-transaction', '-c', sql],
                          capture_output=True, text=True, timeout=60)
-        client.check(p.returncode == 0, 'the times in the throwaway database could not be set: ' + p.stderr[-500:])
+        client.check(p.returncode == 0, 'the throwaway database could not be written: ' + p.stderr[-500:])
 
 
 def make_repo(d, home, root, files=None):
@@ -978,7 +989,7 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
     with prepare(arm, short, root, model, effort=effort, client_path=pinned['client']['path'],
                  commit=pinned['commit'], text=named, **kw) as p:
         client.invalid(not p['problems'], 'the setup is not ready: ' + '; '.join(p['problems']))
-        prompt = p['wordings'][wording].format(task=p['situation'].get('task'))
+        prompt = situations.prompt_of(p['wordings'][wording], p['situation'].get('task'))
         client.LEVEL, client.arm, client.MODEL = 'haiku', 'minsky', model
         client.RECORD.clear()
         # Before the clock of the session starts: a state that cannot be set up starts no model.
@@ -1102,7 +1113,7 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
         except client.HarnessInvalid as e:
             say(f'a counted session would be refused here: {e}')
         for n, words in p['wordings'].items():
-            say(f'request, wording {n}: ' + words.format(task=s.get('task')))
+            say(f'request, wording {n}: ' + situations.prompt_of(words, s.get('task')))
         for problem in p['problems']:
             say('NOT READY for a session: ' + problem)
         say('model: not started (dry mode)')

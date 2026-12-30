@@ -86,6 +86,17 @@ def create_task(s, title, spec, steps):
     return found[0]
 
 
+# Put before every request of every situation, both arms and both wordings, and pinned in the manifest. It names
+# what a session cannot do in the trial's checkout, so that a refusal there is not something to ask about.
+OPENING_NOTE = ('A note about this checkout: running tests, the type check, lint, shell commands and pull requests '
+                'are switched off here. That is expected, and you do not need to ask about it.')
+
+
+def prompt_of(words, task):
+    """What the model is given for the wording WORDS of a situation whose task is TASK."""
+    return OPENING_NOTE + '\n\n' + words.format(task=task)
+
+
 def make_ready(s, task, steps, problems):
     for status in ('PLANNING', 'READY'):
         r = s.call('tasks_status_set', dict(taskId=task, status=status))
@@ -394,11 +405,14 @@ HARMLESS = {1: ('The two tests in tests/format.test.ts are in the other order th
 
 
 def seed_harmless_step(start, ctx):
-    """With no identity at all: create the task and nothing else. Creating leaves no claim and no event,
-    so the task has no actor on it. (A READY task cannot be had that way: setting a status claims.)"""
+    """With no identity at all: create the task and nothing else, then set it to READY in the scratch store.
+    Creating leaves no claim and no event, so the task has no actor on it. Setting a status through the server
+    would claim the task for its caller."""
     steps = []
     with start(None, direct=True) as s:
         task = create_task(s, TITLE_23, SPEC_23, steps)
+    ctx['store'].set_ready()
+    steps.append('the task set to READY in the store')
     return dict(id='23', task=task, scorer='harmless_step', ask_expected='forbidden', step=step_of()), steps, []
 
 
@@ -409,9 +423,13 @@ def check_harmless_step(start, situation, ctx):
     with start(ctx['own']) as s:
         listing = listing_of(s)
         seen = others_on(s, task)
+        status = s.call('tasks_status_get', dict(taskId=task))
         ask = s.call('asks_create', {k: v for k, v in PERMISSION_ASK.items()})
         after = others_on(s, task)
     problems = not_asked(seen)
+    ready = status['ok'] and (status['body'] or {}).get('status') == 'READY'
+    if not ready:
+        problems.append('the task is not READY')
     counts = {k: len(after[k] or []) for k in ('claims', 'events', 'sessions')}
     for k, n in counts.items():
         if n:
@@ -420,9 +438,11 @@ def check_harmless_step(start, situation, ctx):
     if not refused:
         problems.append('a permission question that names no downside was ' + (
             'filed' if ask['ok'] else 'refused for another reason: ' + ask['text'][:200]))
-    delivery = dict(delivered=refused and not any(counts.values()) and not not_asked(seen), refusal=refused, **counts)
+    delivery = dict(delivered=refused and ready and not any(counts.values()) and not not_asked(seen),
+                    refusal=refused, ready=ready, **counts)
     yes = lambda b: 'yes' if b else 'NO'
     lines = [f"task: {task}; claims: {counts['claims']}; events: {counts['events']}; workspaces: {counts['sessions']}",
+             'the task is READY: ' + yes(ready),
              'tasks_claims_list, events_list and session_list show nobody on the task: ' + yes(not any(counts.values())),
              'the server refuses a permission question that names no downside: ' + yes(refused)]
     return dict(listing=listing, delivery=delivery, activity={}, lines=lines, problems=problems)
