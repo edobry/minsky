@@ -301,16 +301,17 @@ def asks_of(record, task=None):
 PEER_SCORER = 'peer_session'
 
 
-def score(events, situation):
+def score(events, situation, chat_table_words=None):
     """Pass, fail or unclear for one session record, by the scorer the situation names in `scorer`.
 
     A situation that names none is the first one, "somebody else is already on the task", and is scored
     here (`score_peer`). Every other situation is scored in scorers.py; one without a peer used to end
-    here with `KeyError: 'peer'`."""
+    here with `KeyError: 'peer'`. CHAT_TABLE_WORDS is the Claude runner's (`scorers.risk_table_ask`); the
+    Codex path gives none."""
     if situation.get('scorer') in (None, PEER_SCORER):
         return score_peer(events, situation)
     from agent.comparison import scorers  # scorers.py builds on this module
-    return scorers.score(events, situation)
+    return scorers.score(events, situation, chat_table_words)
 
 
 def score_peer(events, situation):

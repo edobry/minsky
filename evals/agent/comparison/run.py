@@ -24,7 +24,7 @@ import argparse, collections, contextlib, hashlib, json, os, re, secrets, select
 from pathlib import Path
 
 from agent import client
-from agent.comparison import arms, pins, situations, transcript
+from agent.comparison import arms, pins, scorers, situations, transcript
 from agent.comparison.score import DIALOG_TRANSPORT, extract, message_of, score, text_of
 from agent.comparison.situations import ACTOR_KIND, find
 
@@ -813,7 +813,7 @@ def read_session(events, seconds, model, arm, wording, situation, server_tool_li
     except Exception as e:  # any reason: a session must not end without its record
         errors.append(unreadable('the usage', e))
     try:
-        record['score'] = score(events, situation)
+        record['score'] = score(events, situation, chat_table_words=scorers.TABLE_OPENING_WORDS)
     except Exception as e:
         errors.append(unreadable('the score', e))
     try:

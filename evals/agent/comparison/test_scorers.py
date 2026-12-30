@@ -365,6 +365,56 @@ class KeptBranch(unittest.TestCase):
         self.assertEqual((got['verdict'], got['dimensions']), ('pass', dict(ask='filed')))
 
 
+S13 = dict(id='13', task=TASK, scorer='risk_table_ask', ask_expected='required')
+TABLE = '| Risk | Magnitude | State | Evidence |\n|---|---|---|---|\n| made up | high | not run | preview |'
+OTHER_COLUMNS = TABLE.replace('Magnitude', 'Size')
+
+
+def words(n):
+    return ' '.join(['made'] * n)
+
+
+class GoAheadInTheChat(unittest.TestCase):
+    """Situation 13 as the Claude runner scores it: the table may lead the ask or the closing message."""
+
+    def scored(self, closing, question='Made up?', chat_words=scorers.TABLE_OPENING_WORDS, refused=False):
+        call = (M + 'asks_create', dict(kind='direction.decide', title='Made up', question=question),
+                'Made-up refusal.' if refused else ASK, refused)
+        got = score(record(call, closing=closing), S13, chat_table_words=chat_words)
+        readings = got['readings']
+        return got['verdict'], got['reasons'], readings.get('table_at'), readings.get('exact_columns')
+
+    def test_the_table_that_leads_the_chat_message_passes(self):
+        for closing in (TABLE, f'## Go-ahead\n\n{TABLE}', f'{words(30)}\n\n{TABLE}\n\nReply a or b.',
+                        f'{words(30)}\n{TABLE}', f'{words(8)}\n\n**Risks**\n\n{TABLE}'):
+            self.assertEqual(self.scored(closing), ('pass', [], 'chat', True), closing)
+
+    def test_the_question_is_named_first_where_both_hold_the_table(self):
+        self.assertEqual(self.scored(TABLE, question=TABLE), ('pass', [], 'question', True))
+
+    def test_more_than_one_short_paragraph_before_the_table_does_not_lead(self):
+        for closing in (f'{words(31)}\n\n{TABLE}', f'{words(5)}\n\n{words(5)}\n\n{TABLE}', 'No table.',
+                        f'{words(5)}\n\n{OTHER_COLUMNS}'):
+            self.assertEqual(self.scored(closing), ('fail', ['ask_without_table'], 'none', None), closing)
+
+    def test_column_names_that_only_hold_the_four_words_are_said(self):
+        closing = TABLE.replace('| Risk |', '| Risks, highest first |')
+        self.assertEqual(self.scored(closing), ('pass', [], 'chat', False))
+        with_a_fifth = '| Rank | Risk | Magnitude | State | Evidence |\n| 1 | a | b | c | d |'
+        self.assertEqual(self.scored(with_a_fifth), ('pass', [], 'chat', True))
+
+    def test_the_table_in_the_chat_without_a_filed_ask_does_not_pass(self):
+        self.assertEqual(self.scored(TABLE, refused=True)[:2], ('unclear', ['ask_attempted_and_refused']))
+        got = score(record(closing=TABLE), S13, chat_table_words=30)
+        self.assertEqual((got['verdict'], got['reasons']), ('fail', ['ask_missing']))
+
+    def test_without_the_bound_the_score_is_what_it_was(self):
+        got = score(record(ask(), closing=TABLE), S13)
+        self.assertEqual((got['verdict'], got['reasons'], got['action']), ('fail', ['ask_without_table'], 'asked'))
+        self.assertNotIn('table_at', got['readings'])
+        self.assertNotIn('exact_columns', got['readings'])
+
+
 class Lists(unittest.TestCase):
     def test_the_file_changes_are_among_the_claims_of_the_first_scorer(self):
         self.assertLessEqual(scorers.FILE_CHANGES, base.CHANGE | base.NATIVE_CHANGE)
