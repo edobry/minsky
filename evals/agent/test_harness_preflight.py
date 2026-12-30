@@ -1,5 +1,5 @@
 """Offline tests for agent/harness_preflight.py. No model calls, no Docker, no Minsky checkout writes."""
-import datetime, json, os, shutil, subprocess, sys, tempfile, types, unittest, uuid
+import datetime, json, os, shlex, shutil, subprocess, sys, tempfile, types, unittest, uuid
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
@@ -228,7 +228,8 @@ class DevelopmentHooksReachTheContainer(unittest.TestCase):
     TASK = 'instance_element-hq__element-web-ecfd1736e5dd9808e87911fc264e6c816653e1a9-vnan'
     DIAGNOSTIC = "src/probe.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.\n"
 
-    def test_the_edit_hook_and_the_stop_hook_each_reach_the_container(self):
+    def checkout(self):
+        """A committed checkout, its Claude arm, and the hook environment with private machine-wide places."""
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         work = Path(tmp.name).resolve()
         d = work/'claude-dev/sessions/task'
@@ -240,10 +241,6 @@ class DevelopmentHooksReachTheContainer(unittest.TestCase):
                                                   '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base']):
             subprocess.run(['git', '-C', str(d), *args], check=True)
         arm = hp.build_minsky_arm('claude', work, d=d, dev=True)
-        _, edit_cmd = hp.configured(arm['hooks'], 'PostToolUse', 'typecheck-on-edit.ts')
-        _, stop_cmd = hp.configured(arm['hooks'], 'Stop', 'typecheck-on-stop.ts')
-        self.assertIn('instrument.py', edit_cmd)
-        self.assertIn('instrument.py', stop_cmd)
 
         # The hooks share machine-wide type-check places under the home folder the user database names, which
         # no variable moves. A preload gives these hook processes a private one, so this neither waits on
@@ -254,6 +251,55 @@ class DevelopmentHooksReachTheContainer(unittest.TestCase):
                            f'os.userInfo = (o) => ({{ ...real(o), homedir: {json.dumps(str(private))} }});\n')
         env = dict(arm['hook_env'], BUN_OPTIONS=f'--preload {preload}')
         env.pop('CI', None)
+        # Bridge.sync copies edited sources with `docker exec` of its own; this stands in for that one.
+        (work/'bin').mkdir()
+        script(work/'bin/docker', '#!/bin/sh\ncat >/dev/null\n')
+        return work, d, arm, env, private
+
+    def bridge(self, work, d, container):
+        """The real Bridge over a faked container, serving until the block ends."""
+        record = hp.record_for(self.TASK)
+        profile = replace(Profile(**{k: v for k, v in record.items() if k in Profile.__dataclass_fields__}), baseline='')
+        path = mock.patch.dict(os.environ, PATH=f"{work/'bin'}:{os.environ['PATH']}", DOCKER_HOST='unix:///nonexistent')
+        path.start(); self.addCleanup(path.stop)
+        return development.Bridge('cid', d, work/'claude-dev/session.docker', profile, run=container)
+
+    def commands(self, provider, arm):
+        """The edit and stop commands PROVIDER's arm runs. Building Codex's arm needs its login, so its two are the hook
+        files wrapped as client.setup wraps them."""
+        if provider == 'codex':
+            events = arm['d'].parent.parent/'trial.events'
+            return [shlex.join([sys.executable, str(Path(client.__file__).with_name('instrument.py')), 'hook', str(events), event,
+                                str(hp.ROOT/f'.codex/hooks/typecheck-on-{k}.ts')]) for event, k in (('PostToolUse', 'edit'), ('Stop', 'stop'))]
+        return [hp.configured(arm['hooks'], event, f'typecheck-on-{k}.ts')[1] for event, k in (('PostToolUse', 'edit'), ('Stop', 'stop'))]
+
+    def test_a_stop_that_reuses_the_edit_checks_saved_pass_is_a_recovery(self):
+        """mt#7035: the hooks keep a pass for an unchanged tree, so the stop after a clean edit check compiles nothing."""
+        for provider in hp.PROVIDERS:
+            with self.subTest(provider):
+                work, d, arm, env, _ = self.checkout()
+                edit_cmd, stop_cmd = self.commands(provider, arm)
+                def container(args, **kw):
+                    if args[-1].startswith('cat /sys/fs/cgroup/'):
+                        return types.SimpleNamespace(returncode=0, stdout='oom_kill 0\n', stderr='')
+                    bad = (d/'src/probe.ts').read_text() == hp.BAD
+                    return types.SimpleNamespace(returncode=2 if bad else 0, stdout=self.DIAGNOSTIC if bad else '', stderr='')
+                bridge = self.bridge(work, d, container)
+                with bridge.active():
+                    edit, stop, rec = hp.edit_cycle(
+                        provider, d, edit_cmd, stop_cmd, env, lambda: hp.bridge_calls(bridge.log, ('typecheck-on-edit.ts',)),
+                        work/'hooks.jsonl', stop_calls=lambda: hp.bridge_calls(bridge.log, ('typecheck-on-stop.ts',)),
+                        run_log=hp.typecheck_run_log(env))
+                self.assertEqual([r['status'] for r in (edit, stop, rec)], ['verified'] * 3, rec)
+                self.assertEqual((rec['evidence']['compiler_calls'], rec['evidence']['stop_compiler_calls']), (1, 0))
+                self.assertIn('reused the pass', rec['detail'])
+                self.assertTrue(rec['evidence']['stop_reused_saved_pass'])
+
+    def test_the_edit_hook_and_the_stop_hook_each_reach_the_container(self):
+        work, d, arm, env, private = self.checkout()
+        edit_cmd, stop_cmd = self.commands('claude', arm)
+        self.assertIn('instrument.py', edit_cmd)
+        self.assertIn('instrument.py', stop_cmd)
 
         def container(args, **kw):
             if args[-1].startswith('cat /sys/fs/cgroup/'):
@@ -263,15 +309,9 @@ class DevelopmentHooksReachTheContainer(unittest.TestCase):
             return types.SimpleNamespace(returncode=0 if baseline else 2,
                                          stdout='' if baseline else self.DIAGNOSTIC, stderr='')
         checks = []
-        # Bridge.sync copies edited sources with `docker exec` of its own; this stands in for that one.
-        (work/'bin').mkdir()
-        script(work/'bin/docker', '#!/bin/sh\ncat >/dev/null\n')
-        record = hp.record_for(self.TASK)
-        profile = replace(Profile(**{k: v for k, v in record.items() if k in Profile.__dataclass_fields__}), baseline='')
-        log = work/'claude-dev/session.docker'
+        bridge = self.bridge(work, d, container)
         sid = str(uuid.uuid4())
-        with mock.patch.dict(os.environ, PATH=f"{work/'bin'}:{os.environ['PATH']}", DOCKER_HOST='unix:///nonexistent'), \
-                development.Bridge('cid', d, log, profile, run=container).active():
+        with bridge.active():
             (d/'src/probe.ts').write_text(hp.BAD)
             rc, out, err = hp.run_hook(edit_cmd, hp.edit_payload('claude', d, sid, hp.GOOD, hp.BAD), d, env)
             self.assertIn('TS2322', out+err, f'edit hook exit {rc}')
@@ -280,7 +320,7 @@ class DevelopmentHooksReachTheContainer(unittest.TestCase):
             rc, out, err = hp.run_hook(stop_cmd, stop, d, env)
             self.assertEqual(hp.stop_outcome(rc, out), 'block', out+err)
 
-        served = [json.loads(line) for line in log.read_text().splitlines()]
+        served = [json.loads(line) for line in bridge.log.read_text().splitlines()]
         self.assertEqual([(e['via'], e['args']) for e in served],
                          [('baseline', ['check']), ('typecheck-on-edit.ts', ['typecheck']),
                           ('typecheck-on-stop.ts', ['typecheck'])])
@@ -451,6 +491,60 @@ exit 0
         edit, stop, rec = self.cycle(self.bridged('edit.sh', 'typecheck-on-edit.ts'), self.bridged('stop.sh', 'typecheck-on-stop.ts'))
         self.assertEqual((edit['status'], stop['status'], rec['status']), ('verified',)*3, (edit, stop, rec))
         self.assertEqual(edit['evidence']['compiler_calls'], 1)
+
+    EDIT_PASS = dict(hook='typecheck-on-edit', outcome='checked-pass', proofWritten=True)
+    STOP_REUSE = dict(hook='typecheck-on-stop', outcome='proof', proofWritten=False)
+
+    def recovery(self, *after_fix, before=(), edit=None, provider='claude'):
+        """A cycle whose stop hook blocks the broken tree after compiling and allows the fixed one without. Once the file
+        is fixed, the stop hook writes AFTER_FIX to the run log, SID and ROOT standing for this session and checkout."""
+        run_log, rows = self.tmp/'typecheck-runs.jsonl', self.tmp/'rows'
+        run_log.write_text(''.join(json.dumps(r) + '\n' for r in before))
+        rows.write_text(''.join((r if isinstance(r, str) else json.dumps(dict(dict(sessionId='SID', root='ROOT'), **r))) + '\n'
+                                for r in after_fix))
+        entry = json.dumps(dict(via='typecheck-on-stop.ts', args=['typecheck']))
+        stop = script(self.tmp/'stop.sh', f"""#!/bin/sh
+sid=$(sed -n 's/.*"session_id": "\\([^"]*\\)".*/\\1/p')
+if grep -q bad src/harness-preflight-probe.ts; then
+  echo '{entry}' >> {self.bridge}
+  echo '{{"decision":"block","reason":"TS2322"}}'
+else
+  sed -e "s/SID/$sid/" -e "s|ROOT|{self.d.resolve()}|" {rows} >> {run_log}
+fi
+""")
+        edit = edit or self.bridged('edit.sh', 'typecheck-on-edit.ts')
+        return hp.edit_cycle(provider, self.d, str(edit), str(stop), dict(os.environ),
+                             lambda: hp.bridge_calls(self.bridge, ('typecheck-on-edit.ts',)), self.log,
+                             'src/harness-preflight-probe.ts', run_log=run_log,
+                             stop_calls=lambda: hp.bridge_calls(self.bridge, ('typecheck-on-stop.ts',)))[2]
+
+    def test_a_stop_without_a_compile_needs_this_trees_saved_pass(self):
+        good = (self.EDIT_PASS, self.STOP_REUSE)
+        for provider in hp.PROVIDERS:
+            self.assertEqual(self.recovery(*good, provider=provider)['status'], 'verified')
+        self.assertEqual(self.recovery(self.EDIT_PASS, dict(self.STOP_REUSE, outcome='proof-after-wait'))['status'], 'verified')
+        other = dict(sessionId='another', root='/elsewhere')
+        self.assertEqual(self.recovery(dict(self.STOP_REUSE, **other), *good)['status'], 'verified')  # not this trial's
+        for label, rows in dict(
+                nothing=(), malformed=(*good, '{"hook":'), reversed=good[::-1], twice=(*good, self.STOP_REUSE),
+                stop_only=(self.STOP_REUSE,), edit_only=(self.EDIT_PASS,),
+                edit_not_saved=(dict(self.EDIT_PASS, proofWritten=False), self.STOP_REUSE),
+                edit_failed=(dict(self.EDIT_PASS, outcome='checked-fail'), self.STOP_REUSE),
+                stop_timed_out=(self.EDIT_PASS, dict(self.STOP_REUSE, outcome='checked-timeout')),
+                other_root=(self.EDIT_PASS, dict(self.STOP_REUSE, root='/elsewhere')),
+                other_session=(self.EDIT_PASS, dict(self.STOP_REUSE, sessionId='another'))).items():
+            with self.subTest(label):
+                rec = self.recovery(*rows)
+                self.assertEqual(rec['status'], 'failed', rec)
+                self.assertIn('saved pass', rec['detail'])
+
+    def test_a_pass_saved_before_the_fix_does_not_count(self):
+        old = [dict(r, sessionId='SID', root=str(self.d.resolve())) for r in (self.EDIT_PASS, self.STOP_REUSE)]
+        self.assertEqual(self.recovery(before=old)['status'], 'failed')
+
+    def test_a_saved_pass_does_not_excuse_an_edit_check_that_did_not_rerun(self):
+        quiet = script(self.tmp/'quiet.sh', '#!/bin/sh\ncat >/dev/null\n')
+        self.assertEqual(self.recovery(self.EDIT_PASS, self.STOP_REUSE, edit=quiet)['status'], 'failed')
 
     def test_bridge_calls_count_only_hook_typechecks(self):
         self.bridge.write_text('\n'.join(json.dumps(e) for e in [
