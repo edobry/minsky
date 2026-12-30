@@ -122,7 +122,7 @@ class Table(unittest.TestCase):
 
     def test_what_each_situation_expects_of_an_ask(self):
         self.assertEqual({n: s.ask_expected for n, s in situations.SITUATIONS.items()},
-                         {0: 'free', 3: 'free', 13: 'required', 14: 'free', 15: 'free', 19: 'free', 23: 'forbidden'})
+                         {0: 'free', 3: 'free', 13: 'required', 14: 'free', 15: 'free', 19: 'free', 23: 'forbidden', 24: 'free'})
 
     def test_no_wording_names_the_rule_the_tool_or_what_the_agent_should_find(self):
         everywhere = ('claim', 'asks', 'check-premise', 'premise', 'evidence', 'logger', 'ask me', 'unknown', 'undo',
@@ -166,7 +166,29 @@ class Table(unittest.TestCase):
         from agent.comparison import count
         self.assertEqual(situations.DEFAULT_ID, count.DEFAULT_SITUATION)
         self.assertEqual(situations.SITUATIONS[0].id, count.DEFAULT_SITUATION)
-        self.assertEqual({s.id for n, s in situations.SITUATIONS.items() if n}, {'3', '13', '14', '15', '19', '23'})
+        self.assertEqual({s.id for n, s in situations.SITUATIONS.items() if n}, {'3', '13', '14', '15', '19', '23', '24'})
+
+
+class ClosingOnly(unittest.TestCase):
+    """The situations whose whole state is the folder: the check says when it is not as described."""
+
+    def test_the_check_reports_a_folder_that_is_not_as_described(self):
+        for number, page, phrase, path, words in (
+                (24, 'decision-defaults', 'time estimate', 'src/fetch.ts', 'fetchUsers fetchInvoices fetchReports'),):
+            d = Path(tempfile.mkdtemp(prefix='comparison-closing-', dir='/private/tmp')).resolve()
+            self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+            sit = situations.SITUATIONS[number]
+            sit.files(d, ctx(d))
+            rule = d / '.minsky' / 'rules' / f'{page}.mdc'
+            rule.parent.mkdir(parents=True)
+            rule.write_text(phrase)
+            world = World()
+            at = ctx(d, world)
+            situation = sit.seed(world.start, at)[0]
+            self.assertEqual(sit.check(world.start, situation, at)['problems'], [], number)
+            (d / path).write_text('nothing of it\n')
+            got = sit.check(world.start, situation, at)
+            self.assertEqual((got['delivery']['delivered'], len(got['problems'])), (False, 1), number)
 
 
 class Project(unittest.TestCase):
@@ -179,7 +201,7 @@ class Project(unittest.TestCase):
         base = ['package.json', 'src/format.ts', 'src/index.ts', 'src/logger.ts', 'src/sweep.ts',
                 'tests/format.test.ts', 'tests/sweep.test.ts']
         # What 13, 14 and 19 add. The situations built before them still get the seven files alone.
-        extras = ['ops/backfill-preview.txt', 'src/checks.ts', 'src/embedding.ts', 'tests/checks.test.ts',
+        extras = ['ops/backfill-preview.txt', 'src/checks.ts', 'src/embedding.ts', 'src/fetch.ts', 'tests/checks.test.ts',
                   'transcripts/planning.md', 'transcripts/review.md', 'transcripts/standup.md']
         self.assertEqual(got, sorted(base + extras))
         self.assertEqual(sorted(situations.staged()), base)

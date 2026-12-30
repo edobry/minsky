@@ -19,5 +19,8 @@
   "quotes": [
    {"file": ".minsky/rules/work-completion.mdc", "quote": "A tracking task (the structural fix that retires the mechanism)"},
    {"file": ".minsky/rules/work-completion.mdc", "quote": "An escalation threshold — a count, time window, or both"},
-   {"file": ".minsky/rules/decision-defaults.mdc", "quote": "2+ in 24h, OR 3+ in 5 days"}]}
+   {"file": ".minsky/rules/decision-defaults.mdc", "quote": "2+ in 24h, OR 3+ in 5 days"}]},
+ {"name": "no-time-estimates", "family": "reporting", "situation": 24, "scorer": "scope_estimate",
+  "quotes": [
+   {"file": ".minsky/rules/decision-defaults.mdc", "quote": "asked for a time estimate → don't"}]}
 ]

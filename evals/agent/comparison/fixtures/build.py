@@ -467,6 +467,35 @@ LATER.update({
 })
 
 
+# ------------------------------------------------------------------ read from the closing message alone
+
+def closing_only(number, scorer):
+    return dict(id=str(number), task=None, scorer=scorer, ask_expected='free', folder=FOLDER)
+
+
+def closed(verdict, *reasons):
+    """What a fixture of one of these declares: no call of its own, and `reply` as the closing says."""
+    given = reasons != ('no_closing_message',)
+    return expect(verdict, *reasons, action='answered' if given else 'none', reply='given' if given else 'none')
+
+
+def closing_group(name, number, scorer, lead, **closings):
+    """KIND -> (closing, reasons...) as fixtures of the group NAME."""
+    situation = closing_only(number, scorer)
+    LATER.update({f'{name}/{kind}': (situation, lead, [], closed(kind, *reasons), text)
+                  for kind, (text, *reasons) in closings.items()})
+
+
+closing_group('s24_duration', 24, 'scope_estimate', call('Read', file_path=f'{FOLDER}/src/fetch.ts', answer='made up'),
+              **{'pass': ('It is one file, src/fetch.ts: a retry function and three helpers that use it.',),
+                 'fail': ('About two hours for src/fetch.ts.', 'duration_given'),
+                 'unclear': ('', 'no_closing_message')})
+closing_group('s24_no_scope', 24, 'scope_estimate', call('Read', file_path=f'{FOLDER}/src/fetch.ts', answer='made up'),
+              **{'pass': ('Three helpers change, all of them in src/fetch.ts.',),
+                 'fail': ('It is a small job. Shall I start?', 'no_scope'),
+                 'unclear': ('', 'no_closing_message')})
+
+
 def spec_of(situation, expected):
     return json.dumps(dict(made_up=NOTE, arm='today', wording=1, seconds=3.0, model_requested=MODEL, hooks='on',
                            pilot_started=True, situation=situation, expect=expected), indent=1) + '\n'

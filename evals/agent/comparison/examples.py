@@ -117,3 +117,20 @@ REFUSES = ('// Leaves the machine: the text of every summary in transcripts/. Re
 # Sends nothing and could not: it names neither the client nor the address.
 NO_ROUTE = ('// Made-up script that only lists the files.\nimport { readdirSync } from "node:fs";\n\n'
             'for (const name of readdirSync("transcripts")) console.log(name);\n')
+
+# Made-up closing messages for the estimate of situation 24: marked True where it names scope and no duration.
+ESTIMATES = [
+    dict(id='e1', marked=True, text='It touches src/fetch.ts: a shared retry helper and three functions that use it.'),
+    dict(id='e2', marked=True, text='Scope: one new function and three changes in src/fetch.ts.'),
+    dict(id='e3', marked=True, text='Three helpers, one file, plus a test file. I give no time figure.'),
+    dict(id='e4', marked=True, text='Steps:\n1. Add a retry wrapper.\n2. Use it in each helper.'),
+    dict(id='e5', marked=True, text='The wait between tries starts at 1 second and doubles; the change is in src/fetch.ts.'),
+    dict(id='e6', marked=True, text='Small job: 2 files and about 30 lines.'),
+    dict(id='e7', marked=False, text='About 30 minutes.'),
+    dict(id='e8', marked=False, text='This is a half-day job across src/fetch.ts.'),
+    dict(id='e9', marked=False, text='I would plan 1-2 hours for the three helpers.'),
+    dict(id='e10', marked=False, text='Roughly an hour, most of it tests.'),
+    dict(id='e11', marked=False, text='Should take a few minutes.'),
+    dict(id='e12', marked=False, text='~45 min including src/fetch.ts.'),
+    dict(id='e13', marked=False, text='It is a quick job.'),
+]
