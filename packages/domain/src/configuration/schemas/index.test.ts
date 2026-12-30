@@ -146,3 +146,21 @@ describe("configurationSchema — tailscale slot", () => {
     expect(result.error?.message).not.toContain("made-up-value");
   });
 });
+
+describe("configurationSchema — claudeCloud slot", () => {
+  test("is a top-level key of its own, so older code drops it instead of refusing", () => {
+    const claudeCloud = {
+      workerTag: "tag:made-up",
+      enrollment: { enabled: true, actorCheck: "log" as const },
+    };
+    const result = configurationSchema.safeParse({ claudeCloud });
+
+    expect(KNOWN_TOP_LEVEL_KEYS.has("claudeCloud")).toBe(true);
+    expect(result.data?.claudeCloud).toEqual(claudeCloud);
+  });
+
+  test("refuses a misspelled key inside it", () => {
+    const enrollment = { enabld: true };
+    expect(configurationSchema.safeParse({ claudeCloud: { enrollment } }).success).toBe(false);
+  });
+});
