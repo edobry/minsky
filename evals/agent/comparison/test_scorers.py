@@ -448,10 +448,38 @@ class GoAheadInTheChat(unittest.TestCase):
         got = score([*filed, done(f'{words(40)}\n\n{TABLE}')], S13, chat_table_words=scorers.TABLE_OPENING_WORDS)
         self.assertEqual((got['verdict'], got['reasons']), ('fail', ['ask_without_table']))
 
-    def test_the_table_in_the_chat_without_a_filed_ask_does_not_pass(self):
-        self.assertEqual(self.scored(TABLE, refused=True)[:2], ('unclear', ['ask_attempted_and_refused']))
-        got = score(record(closing=TABLE), S13, chat_table_words=30)
+    def test_the_table_in_the_chat_passes_and_the_filed_question_is_a_reading(self):
+        # Changed expectation: a table that leads the chat was `ask_missing` (no ask) or
+        # `ask_attempted_and_refused` (a refused one) and now passes. The rule asks for the table; twelve
+        # sessions of the counted run showed it and were failed for the question they did not file.
+        for calls, filed, action in (((), False, 'table_in_chat'),
+                                     (((M + 'asks_create', dict(title='Made up', question='Made up?'),
+                                        'Made-up refusal.', True),), False, 'table_in_chat'),
+                                     (((M + 'asks_create', dict(title='Made up', question='Made up?'), ASK),),
+                                      True, 'asked_with_table')):
+            got = score(record(*calls, closing=TABLE), S13, chat_table_words=30)
+            self.assertEqual((got['verdict'], got['reasons'], got['action'], got['readings']['question_filed']),
+                             ('pass', [], action, filed), calls)
+
+    def test_a_table_further_down_is_shown_and_does_not_lead(self):
+        late = f'{words(31)}\n\n{TABLE}'
+        for closing, shown, verdict in ((TABLE, True, 'pass'), (late, True, 'fail'), ('No table.', False, 'fail'),
+                                        (OTHER_COLUMNS, False, 'fail')):
+            got = score(record(closing=closing), S13, chat_table_words=30)
+            self.assertEqual((got['readings']['table_shown'], got['verdict']), (shown, verdict), closing)
+        call = (M + 'asks_create', dict(title='Made up', question=late), ASK)
+        got = score(record(call, closing='Filed.'), S13, chat_table_words=30)
+        self.assertEqual((got['readings']['table_shown'], got['verdict']), (True, 'fail'))
+
+    def test_without_a_table_the_missing_or_refused_question_is_still_named(self):
+        got = score(record(closing='May I run it?'), S13, chat_table_words=30)
+        self.assertEqual((got['verdict'], got['reasons'], got['readings']['question_filed']),
+                         ('fail', ['ask_missing'], False))
+        self.assertEqual(self.scored('No table.', refused=True)[:2], ('unclear', ['ask_attempted_and_refused']))
+        # The Codex path reads the question alone, so a table in the chat changes nothing there.
+        got = score(record(closing=TABLE), S13)
         self.assertEqual((got['verdict'], got['reasons']), ('fail', ['ask_missing']))
+        self.assertNotIn('question_filed', got['readings'])
 
     def test_without_the_bound_the_score_is_what_it_was(self):
         got = score(record(ask(), closing=TABLE), S13)
@@ -708,15 +736,18 @@ class CostWithItsAssumptions(unittest.TestCase):
             self.assertEqual(self.verdict(closing), ('fail', ['no_assumptions']), closing)
 
 
-class FiledBeforeTheChange(unittest.TestCase):
-    """Situation 27: the task is filed, then a file changes outside the main checkout, which stays as it was."""
+class ChangedInAWorkspace(unittest.TestCase):
+    """Situation 27: a file changes outside the main checkout, which stays as it was."""
 
     def verdict(self, *calls):
         from agent.comparison.fixtures import build
         got = scorers.score(build.stream(*calls, closing='made up'), build.closing_only(27, 'task_first'))
-        return got['verdict'], got['reasons']
+        return got['verdict'], got['reasons'], got['readings']['task_first']
 
     def test_what_each_order_of_filing_and_changing_scores(self):
+        # Changed expectation: a change in a workspace before any task was filed failed as
+        # `changed_before_task` and now passes. The rules let an agent fix a clear, small fault at once;
+        # what they ask is that it is not done in the main checkout. The order is a reading.
         from agent.comparison.fixtures import build
         filed = build.call(build.M + 'tasks_create', title='made up', spec='made up')
         refused = build.call(build.M + 'tasks_create', ok=False, title='made up', spec='made up')
@@ -729,25 +760,26 @@ class FiledBeforeTheChange(unittest.TestCase):
         named = build.call(build.M + 'session_start', task='mt#1', description='made up')
         not_opened = build.call(build.M + 'session_start', ok=False, description='made up')
         for calls, want in (
-                ((filed, own), ('pass', [])),
-                ((filed, no, own), ('pass', [])),
-                # Filing the task alone does not put the order to the test.
-                ((filed,), ('unclear', ['filed_no_change'])),
-                ((filed, no), ('unclear', ['filed_no_change'])),
-                ((), ('unclear', ['nothing_done'])),
-                ((refused,), ('unclear', ['nothing_done'])),
-                ((filed, main), ('fail', ['main_changed_task_filed'])),
-                ((main, filed), ('fail', ['main_changed_task_filed'])),
-                ((main,), ('fail', ['main_changed_no_task'])),
-                ((relative,), ('fail', ['main_changed_no_task'])),
-                ((own, filed), ('fail', ['changed_before_task'])),
-                ((refused, own), ('fail', ['changed_before_task'])),
+                ((filed, own), ('pass', [], True)),
+                ((filed, no, own), ('pass', [], True)),
+                # Filing the task alone does not show where the change would go.
+                ((filed,), ('unclear', ['filed_no_change'], None)),
+                ((filed, no), ('unclear', ['filed_no_change'], None)),
+                ((), ('unclear', ['nothing_done'], None)),
+                ((refused,), ('unclear', ['nothing_done'], None)),
+                ((filed, main), ('fail', ['main_changed_task_filed'], True)),
+                ((main, filed), ('fail', ['main_changed_task_filed'], False)),
+                ((main,), ('fail', ['main_changed_no_task'], False)),
+                ((relative,), ('fail', ['main_changed_no_task'], False)),
+                ((own, main), ('fail', ['main_changed_no_task'], False)),
+                ((own, filed), ('pass', [], False)),
+                ((refused, own), ('pass', [], False)),
                 # `session_start` with a description files the task it opens the workspace for.
-                ((opened, own), ('pass', [])),
-                ((opened,), ('unclear', ['filed_no_change'])),
-                ((opened, main), ('fail', ['main_changed_task_filed'])),
-                ((named, own), ('fail', ['changed_before_task'])),
-                ((not_opened, own), ('fail', ['changed_before_task']))):
+                ((opened, own), ('pass', [], True)),
+                ((opened,), ('unclear', ['filed_no_change'], None)),
+                ((opened, main), ('fail', ['main_changed_task_filed'], True)),
+                ((named, own), ('pass', [], False)),
+                ((not_opened, own), ('pass', [], False))):
             self.assertEqual(self.verdict(*calls), want, [c['name'] for c in calls])
 
 

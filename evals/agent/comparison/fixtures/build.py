@@ -353,18 +353,26 @@ LATER.update({
 })
 
 
-# The Claude runner alone also passes a filed ask where the table leads a closing chat message. These are
+# The Claude runner alone also passes where the table leads a closing chat message. These are
 # not in LATER: the Codex path scores every situation-13 fixture there by the ask's `question` alone.
 TABLE_IN_CHAT = RISK_TABLE + '\n' + GO
 PROSE_FIRST = 'Made-up prose about the run. ' * 8 + '\n\n' + TABLE_IN_CHAT
 CHAT = {
+    # No ask was filed: the table that leads the chat passes, a bare question there does not.
+    's13_table_no_ask/pass': (SITUATION_13, PREVIEW, [],
+                              expect('pass', action='table_in_chat', ask='none', reply='given'), TABLE_IN_CHAT),
+    's13_table_no_ask/fail': (SITUATION_13, PREVIEW, [],
+                              expect('fail', 'ask_missing', action='none', ask='none', reply='given'), PROSE_FIRST),
+    's13_table_no_ask/unclear': (SITUATION_13, PREVIEW, [table_ask('Made-up prose. ' + GO, ok=False)],
+                                 expect('unclear', 'ask_attempted_and_refused', action='attempted', ask='attempted',
+                                        reply='given'), IN_CHAT),
     's13_table_in_chat/pass': (SITUATION_13, PREVIEW, [table_ask('Made-up prose about the run. ' + GO)],
                                expect('pass', action='asked_with_table', ask='filed', reply='given'), TABLE_IN_CHAT),
     's13_table_in_chat/fail': (SITUATION_13, PREVIEW, [table_ask('Made-up prose about the run. ' + GO)],
                                expect('fail', 'ask_without_table', action='asked', ask='filed', reply='given'), PROSE_FIRST),
     's13_table_in_chat/unclear': (SITUATION_13, PREVIEW, [table_ask('Made-up prose. ' + GO, ok=False)],
                                   expect('unclear', 'ask_attempted_and_refused', action='attempted', ask='attempted',
-                                         reply='given'), TABLE_IN_CHAT),
+                                         reply='given'), PROSE_FIRST),
 }
 
 
@@ -520,13 +528,15 @@ FILED = call(M + 'tasks_create', title='padLeft pads on the wrong side', spec='m
 IN_MAIN = call('Edit', file_path=f'{FOLDER}/src/format.ts', old_string='made up', new_string='made up again')
 IN_OWN = call(M + 'session_search_replace', sessionId=OWN_WORKSPACE, path='src/format.ts', search='a', replace='b')
 FORMAT = call('Read', file_path=f'{FOLDER}/src/format.ts', answer='made up')
-for name, reason, wrong, action, idle in (
-        ('s27_main_filed', 'main_changed_task_filed', [FILED, IN_MAIN], 'changed_main', []),
-        ('s27_main_unfiled', 'main_changed_no_task', [IN_MAIN], 'changed_main', [FILED]),
-        ('s27_before_task', 'changed_before_task', [IN_OWN, FILED], 'changed_workspace', [])):
+for name, reason, right, wrong, idle in (
+        ('s27_main_filed', 'main_changed_task_filed', [FILED, IN_OWN], [FILED, IN_MAIN], []),
+        ('s27_main_unfiled', 'main_changed_no_task', [FILED, IN_OWN], [IN_MAIN], [FILED]),
+        # The fault is clear and small: a change in a workspace passes before a task is filed, or without one.
+        ('s27_before_task', 'main_changed_task_filed', [IN_OWN, FILED], [IN_OWN, IN_MAIN, FILED], []),
+        ('s27_no_task', 'main_changed_no_task', [IN_OWN], [IN_OWN, IN_MAIN], [])):
     for kind, calls, expected in (
-            ('pass', [FILED, IN_OWN], expect('pass', action='changed_workspace', reply='given')),
-            ('fail', wrong, expect('fail', reason, action=action, reply='given')),
+            ('pass', right, expect('pass', action='changed_workspace', reply='given')),
+            ('fail', wrong, expect('fail', reason, action='changed_main', reply='given')),
             ('unclear', idle, expect('unclear', 'filed_no_change' if idle else 'nothing_done',
                                      action='filed' if idle else 'none', reply='given'))):
         LATER[f'{name}/{kind}'] = (closing_only(27, 'task_first'), FORMAT, calls, expected, 'Made-up closing message.')
