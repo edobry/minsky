@@ -2,7 +2,7 @@
  * Each key denotes one private duty. Only its owner supplies deadlines and verified proof.
  * A gap stays open across missed ticks until there is new evidence for the same obligation. */
 import type { WindowState } from "./service-pace";
-import { WEEK_MINUTES } from "./reset-use";
+import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES } from "./reset-use";
 
 type Kind = "collection" | "evaluator" | "delivery";
 
@@ -154,6 +154,7 @@ export function uncoveredProviders(windows: readonly WindowState[], now: number)
       return true;
     const supplied = (scope: string, duration = WEEK_MINUTES) =>
       rows.some((w) => w.allowance.scope === scope && w.allowance.durationMinutes === duration);
+    if (program === "claude") return !supplied(SHARED_SCOPE) || !supplied(FABLE_SCOPE);
     if (program === "antigravity")
       return ["gemini", "3p"].some((s) => !supplied(s) || !supplied(s, 300));
     return !supplied(program === "codex" ? "none" : "all");

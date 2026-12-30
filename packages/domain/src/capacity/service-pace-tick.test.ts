@@ -6,7 +6,7 @@ import { pacePlanSchema } from "./pace-plan";
 import { readServicePace } from "./service-pace-reader";
 import { checkStoredPace, type PaceTick } from "./service-pace-tick";
 import { paceJournal, readPaceCheckpoint } from "./service-pace-journal";
-import { WEEK_MINUTES, SHARED_SCOPE } from "./reset-use";
+import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES } from "./reset-use";
 
 const start = Date.UTC(2026, 11, 29, 7);
 const minute = 60_000;
@@ -61,7 +61,8 @@ test("a skipped database read preserves the original lease and independently upd
   const record = (input: PaceTick) => checkStoredPace(db, input);
   const initial = record(tick(start));
   if (initial.state !== "recorded") throw new Error("missing initial observation");
-  expect(initial.uncovered).toEqual(["antigravity", "grok"]);
+  // Only the shared week was sampled. The Fable limit is still unverified.
+  expect(initial.uncovered).toEqual(["claude", "antigravity", "grok"]);
   const now = start + 3 * minute;
   const next = record({
     ...tick(now),
@@ -239,6 +240,36 @@ test("private advice keeps the work deadline separate and a quiet restart makes 
   );
 });
 
+test("Claude coverage requires both weekly scopes while retaining each known balance", () => {
+  const fable = { ...weekly, scope: FABLE_SCOPE, usedPercent: 0 };
+  const short = { ...fable, durationMinutes: 300, resetAt: start + 300 * minute };
+  for (const { readings, missing } of [
+    { readings: [weekly], missing: true },
+    { readings: [fable], missing: true },
+    { readings: [weekly, short], missing: true },
+    { readings: [weekly, fable], missing: false },
+  ]) {
+    using db = new Database(":memory:");
+    const recorded = checkStoredPace(db, {
+      ...tick(start),
+      claude: { owner: claude, readings, plans: [] },
+    });
+    if (recorded.state !== "recorded") throw new Error("missing comparison");
+    const report = readServicePace(
+      db,
+      () => ({ program: "claude", subject: claude }),
+      () => start
+    );
+    expect(recorded.uncovered.includes("claude")).toBe(missing);
+    expect(report?.windows).toHaveLength(readings.length);
+    expect(report?.coverage.uncovered).toEqual(recorded.uncovered);
+    if (readings.includes(weekly))
+      expect(report?.windows.find((row) => row.scope === SHARED_SCOPE)?.balancePoints).toBe(90);
+    if (readings.includes(fable))
+      expect(report?.windows.find((row) => row.scope === FABLE_SCOPE)?.balancePoints).toBe(100);
+  }
+});
+
 test("coverage withholds a subscription without entitlement, an unread plan and an incomplete sibling set", () => {
   using db = new Database(":memory:");
   const plan = grokPlan(
@@ -321,7 +352,8 @@ test("a passive obligation reaches the existing reader once without an issuer or
   expect(report?.coverage?.manual).toEqual(
     expect.arrayContaining(["evaluator", "delivery", "announcement"])
   );
-  expect(report?.coverage?.uncovered).toEqual(["antigravity", "grok"]);
+  // The passive report still owes a Fable check for this shared-only sample.
+  expect(report?.coverage?.uncovered).toEqual(["claude", "antigravity", "grok"]);
   expect(JSON.stringify(report)).not.toContain("private");
   expect(JSON.stringify(notices)).not.toContain("private");
 });
