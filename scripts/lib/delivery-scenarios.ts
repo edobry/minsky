@@ -1,5 +1,6 @@
 /** A scripted provider controls the synthetic tool ids independently of incoming packets. */
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { DeliveryPolicies } from "@minsky/domain/mesh/authenticated-delivery/authority";
 import {
   installDelivery,
@@ -35,7 +36,35 @@ const OUTPUT_BYTES = 2048;
 const UNAVAILABLE = "unavailable";
 const TOOL_OUTPUT = "function_call_output";
 
-function exactOutput(input: unknown[], expected: string, key: "call_id" | "name", value: string) {
+type Stage = "delivery" | "tool reply" | "archive" | "original read" | "reopened read";
+
+export class ProbeMismatch extends Error {
+  constructor(
+    readonly stage: Stage,
+    readonly receivedBytes: number,
+    readonly expectedBytes: number
+  ) {
+    super(`${stage} mismatch (received ${receivedBytes} bytes, expected ${expectedBytes} bytes)`);
+  }
+}
+
+function sizeOf(value: unknown) {
+  return Buffer.byteLength(typeof value === "string" ? value : (JSON.stringify(value) ?? ""));
+}
+
+// Compare the values themselves. Neither assertion operands nor causes may carry them.
+export function checkProbeValue(stage: Stage, received: unknown, expected: unknown) {
+  if (!isDeepStrictEqual(received, expected)) {
+    throw new ProbeMismatch(stage, sizeOf(received), sizeOf(expected));
+  }
+}
+
+export function exactOutput(
+  input: unknown[],
+  expected: string,
+  key: "call_id" | "name",
+  value: string
+) {
   const matches = input.filter(
     (item) =>
       !!item &&
@@ -50,12 +79,13 @@ function exactOutput(input: unknown[], expected: string, key: "call_id" | "name"
   const item = matches[0];
   assert(item && typeof item === "object" && "output" in item);
   const { output } = item;
+  const stage = key === "name" ? "delivery" : "tool reply";
   if (Array.isArray(output)) {
     assert.equal(output.length, 1);
-    assert.equal(output[0]?.type, "input_text");
-    assert.equal(output[0]?.text, expected);
+    assert(output[0]?.type === "input_text", "Expected text output");
+    checkProbeValue(stage, output[0]?.text, expected);
   } else {
-    assert.equal(output, expected);
+    checkProbeValue(stage, output, expected);
   }
 }
 
@@ -232,7 +262,7 @@ async function exercise(a: Provider, b: Provider, route: Path, connect: () => Pr
     try {
       assert.equal((await refusal.invoke(sender, a, "send")).state, UNAVAILABLE);
       assert.equal(refusal.starts(), 0);
-      assert.equal(await second.read(tooLarge.binding), undefined);
+      checkProbeValue("archive", await second.read(tooLarge.binding), undefined);
     } finally {
       refusal.detach();
     }
@@ -246,7 +276,7 @@ async function exercise(a: Provider, b: Provider, route: Path, connect: () => Pr
         firstIndex = b.sent.length;
         assert.equal((await invoke(sender, a, "send")).state, "pending");
         const record = await second.read(binding);
-        assert.deepEqual(record?.original, original);
+        checkProbeValue("archive", record?.original, original);
         assert(record?.evidence.state === "accepted");
         assert.equal(record.evidence.turnId, recipient.active());
       } finally {
@@ -259,7 +289,7 @@ async function exercise(a: Provider, b: Provider, route: Path, connect: () => Pr
       const saved = await second.read(binding);
       assert(saved?.evidence.state === "inserted");
       assert.equal(saved.evidence.receipt.turnId, turnId);
-      assert.equal((await invoke(recipient, b, "read")).body, body);
+      checkProbeValue("original read", (await invoke(recipient, b, "read")).body, body);
       const first = b.sent[firstIndex];
       assert(first);
       exactOutput(first, expected.output, "name", expected.name);
@@ -285,7 +315,7 @@ async function exercise(a: Provider, b: Provider, route: Path, connect: () => Pr
     const { invoke, detach } = listen(original, sender, recipient, await connect(), events);
     try {
       const result = await invoke(recipient, b, "read");
-      assert.deepEqual(result, { state: "original", binding, body: original.body });
+      checkProbeValue("reopened read", result, { state: "original", binding, body: original.body });
     } finally {
       detach();
     }

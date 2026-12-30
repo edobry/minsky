@@ -192,6 +192,46 @@ describe("protected receiver output limits", () => {
     }
   });
 
+  for (const side of ["delivery", "lookup"] as const) {
+    for (const change of ["expiry", "replacement", "turn end"] as const) {
+      test(`checks ${change} during the last output lookup before ${side}`, async () => {
+        const { state, publish, source, destination } = setup();
+        const proof = { ...limits, expiresAtMs: NOW + 1 };
+        let refreshes = 0;
+        let replacement: Promise<boolean> | undefined;
+        let exercised = false;
+        state.outputLimits = () => proof;
+        if (side === "lookup") {
+          state.record = { original, evidence: { state: "reserved" } };
+        }
+        state.onRead = () => {
+          // Lookup checks after the read and again just before the reply.
+          // Delivery checks immediately before handing the message to the port.
+          state.outputLimits = () => {
+            refreshes++;
+            if (refreshes === (side === "delivery" ? 1 : 2)) {
+              if (change === "expiry") state.now = proof.expiresAtMs;
+              // Identical data under a new policy epoch cannot revive this callback.
+              else if (change === "replacement") replacement = publish();
+              else (side === "lookup" ? destination : source).end();
+              exercised = true;
+            }
+            return proof;
+          };
+        };
+        const outcome =
+          side === "lookup" ? await destination.receive(read) : await source.receive(send);
+        expect(exercised).toBe(true);
+        if (change === "replacement") expect(await replacement).toBe(true);
+        else if (change === "expiry") expect(state.now).toBe(proof.expiresAtMs);
+        else expect((side === "lookup" ? destination : source).port.active()).toBeUndefined();
+        expect(state.sent).toBe(0);
+        deniedRead(outcome);
+        expect(state.record?.evidence.state).toBe("reserved");
+      });
+    }
+  }
+
   test("withholds the original when the proof expires during an authorized read", async () => {
     const { destination, state, source } = setup();
     state.outputLimits = () => ({ ...limits, expiresAtMs: NOW + 1 });

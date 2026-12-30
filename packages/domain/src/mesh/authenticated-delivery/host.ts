@@ -219,20 +219,21 @@ export function installDelivery(host: Host): () => void {
         callId,
         requestId: params.arguments.requestId,
       };
+      // A synchronous host refresh can replace a policy with identical data.
+      // Keep its epoch across both admission and the last disclosure check.
+      const epoch = authority.policies.guard(() => open);
       const current = () => {
+        const evidence =
+          call.action === "reconcile" ? undefined : structuredClone(host.outputLimits());
+        if (!connected()) return undefined;
         const now = host.nowMs();
         if (!Number.isSafeInteger(now) || now <= 0 || now < observedAt) return undefined;
         observedAt = now;
         const permit = authorize(authority, call, now);
-        if (!permit) return undefined;
+        if (!permit || !epoch.fresh()) return undefined;
         // Reconciliation discloses no message and must survive a withdrawn output allowance.
         if (call.action === "reconcile") return { permit, limits: undefined };
-        const limits = currentOutputLimits(
-          host.outputLimits(),
-          permit.binding,
-          authority.generation,
-          now
-        );
+        const limits = currentOutputLimits(evidence, permit.binding, authority.generation, now);
         return limits && { permit, limits };
       };
       const access = current();
