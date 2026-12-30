@@ -378,6 +378,27 @@ describe("one join at a time, the hook's own too", () => {
     expect(m.files.has(LOCK)).toBe(false);
   });
 
+  test("a caller with a bound on its wait gives up and leaves the join alone", async () => {
+    const m = machine({ installed: true });
+    m.files.set(LOCK, "0");
+    const result = await joinTailnet(m.deps, { waitForLock: true, lockWaitMs: 3_000 });
+
+    expect(result.status).toBe("joining");
+    expect(m.deps.now()).toBeGreaterThanOrEqual(3_000);
+    expect(m.deps.now()).toBeLessThan(4_000);
+    expect(m.files.get(LOCK)).toBe("0");
+    expect(m.commands.some((command) => command.includes("up"))).toBe(false);
+  });
+
+  test("without the check of Minsky a join ends at the join, and does not claim a reply", async () => {
+    const m = machine({ installed: true });
+    const result = await joinTailnet(m.deps, { checkMinsky: false });
+
+    expect(result).toMatchObject({ status: "ready", steps: ["key", "daemon", "join"] });
+    expect(result.message).not.toContain("Minsky answered");
+    expect(m.commands.some((command) => command.join(" ").includes("/api/health"))).toBe(false);
+  });
+
   test.each([
     ["old", "0"],
     ["without a time", ""],

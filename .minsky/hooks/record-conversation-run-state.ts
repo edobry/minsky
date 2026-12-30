@@ -254,6 +254,19 @@ export function boundPayload(
 }
 
 /**
+ * First lines of the messages Minsky sends a cloud machine, one of which carries a
+ * Tailnet key. A copy: this file may import nothing from the domain package, where
+ * `session/cloud/join-message.ts` defines them. The test keeps the two the same.
+ */
+const CLOUD_MESSAGE_MARKERS = ["minsky-cloud-start v1", "minsky-cloud-join v1"];
+
+function isCloudMessage(input: ClaudeHookInput): boolean {
+  const { prompt } = input as { prompt?: unknown };
+  if (typeof prompt !== "string") return false;
+  return CLOUD_MESSAGE_MARKERS.includes((prompt.split("\n", 1)[0] ?? "").trimEnd());
+}
+
+/**
  * Build the ingest body from a harness payload.
  *
  * `observedAt` is stamped HERE, at observation time, so that queueing or retry
@@ -264,13 +277,16 @@ export function boundPayload(
  * the event -> column mapping stays server-side (event-mapping.ts) so revising
  * it never requires recompiling and redistributing hooks across the fleet.
  *
- * Returns null for unaddressable events or if bounding would lose worker origin.
+ * Returns null for unaddressable events, for a message to the cloud machine, or if
+ * bounding would lose worker origin.
  */
 export function buildIngestBody(
   input: ClaudeHookInput,
   observedAt: Date
 ): Record<string, unknown> | null {
   if (!input?.session_id || !input?.hook_event_name) return null;
+  // Another hook blocks such a message, so no turn starts and none of it may leave.
+  if (isCloudMessage(input)) return null;
 
   const envelope = {
     conversationId: input.session_id,

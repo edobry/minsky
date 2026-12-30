@@ -1,5 +1,11 @@
 import { describe, test, expect } from "bun:test";
 import {
+  JOIN_MARKER,
+  START_MARKER,
+  writeJoinMessage,
+  writeStartMessage,
+} from "../../packages/domain/src/session/cloud/join-message";
+import {
   buildIngestBody,
   postRunState,
   readCockpitToken,
@@ -99,6 +105,21 @@ describe("buildIngestBody", () => {
     const body = buildIngestBody(oversized, AT);
     expect(body).toMatchObject({ payload: { agent_id: expect.stringMatching(/^w+/) } });
     expect(JSON.stringify(body).length).toBeLessThanOrEqual(MAX_BODY_CHARS);
+  });
+
+  // The message module cannot be imported by the hook, which holds its own copy of the
+  // markers: these cases go through the module's writers so the two cannot part.
+  test.each([
+    ["the start message", writeStartMessage()],
+    [
+      "a key message",
+      writeJoinMessage({ key: "tskey-auth-kMadeUp-InventedForThisTest", suffix: "ab12cd34" }),
+    ],
+    ["a start marker alone", START_MARKER],
+    ["a join marker with a carriage return", `${JOIN_MARKER}\r\nanything`],
+  ])("forwards nothing of %s", (_name, prompt) => {
+    const input = { ...BASE_INPUT, hook_event_name: "UserPromptSubmit", prompt };
+    expect(buildIngestBody(input, AT)).toBeNull();
   });
 
   test("drops a worker event when the envelope leaves no room for origin", () => {

@@ -385,9 +385,13 @@ async function isJoinUnderWay(deps: TailnetDeps): Promise<boolean> {
 
 /**
  * Take the lock and return what releases it. Null when another join holds it and
- * the caller does not wait.
+ * the caller does not wait, or has waited `waitLimitMs`.
  */
-async function takeJoinLock(deps: TailnetDeps, wait: boolean): Promise<(() => void) | null> {
+async function takeJoinLock(
+  deps: TailnetDeps,
+  wait: boolean,
+  waitLimitMs: number
+): Promise<(() => void) | null> {
   const { files, now, sleep, stateDir } = deps;
   const path = lockPath(deps);
   files.makePrivateDir(stateDir);
@@ -405,6 +409,7 @@ async function takeJoinLock(deps: TailnetDeps, wait: boolean): Promise<(() => vo
     // A waiter counts a lock without a time from when it began to wait.
     const since = Number.isNaN(taken) && wait ? started : taken;
     if (Number.isNaN(since) || now() - since >= JOIN_LOCK_STALE_MS) files.remove(path);
+    else if (wait && now() - started >= waitLimitMs) return null;
     if (now() - started >= 2 * JOIN_LOCK_STALE_MS || (!wait && attempt >= 3)) {
       throw new StepFailure("join", "The lock on the join could not be taken");
     }
@@ -418,9 +423,18 @@ const joiningElsewhere = (steps: TailnetStep[]): TailnetResult => ({
   message: "Another join of the Tailnet is under way on this machine, so this one leaves it alone.",
 });
 
+export interface JoinOptions {
+  /** Wait for a join that another process has under way. */
+  waitForLock?: boolean;
+  /** How long to wait for it. Without a bound, until its lock counts as abandoned. */
+  lockWaitMs?: number;
+  /** False where the caller's time limit has no room for the check that Minsky answers. */
+  checkMinsky?: boolean;
+}
+
 export async function joinTailnet(
   deps: TailnetDeps = realTailnetDeps(),
-  { waitForLock = false }: { waitForLock?: boolean } = {}
+  { waitForLock = false, lockWaitMs = Infinity, checkMinsky = true }: JoinOptions = {}
 ): Promise<TailnetResult> {
   const steps: TailnetStep[] = [];
   const binDir = join(deps.stateDir, "bin");
@@ -446,7 +460,7 @@ export async function joinTailnet(
         };
       }
       current = "join";
-      const release = await takeJoinLock(deps, waitForLock);
+      const release = await takeJoinLock(deps, waitForLock, lockWaitMs);
       if (release === null) return joiningElsewhere(steps);
       try {
         // Left behind only if an earlier join was killed in the middle.
@@ -472,9 +486,11 @@ export async function joinTailnet(
         release();
       }
     }
-    current = "minsky";
-    await confirmMinsky(deps, env);
-    steps.push("minsky");
+    if (checkMinsky) {
+      current = "minsky";
+      await confirmMinsky(deps, env);
+      steps.push("minsky");
+    }
   } catch (error) {
     const known = error instanceof StepFailure;
     // An unknown error may quote what it worked on, so only its step is reported.
@@ -490,7 +506,7 @@ export async function joinTailnet(
     status: "ready",
     steps,
     message:
-      "This machine is on the private Tailnet and Minsky answered. Programs reach the Tailnet " +
+      `This machine is on the private Tailnet${checkMinsky ? " and Minsky answered" : ""}. Programs reach the Tailnet ` +
       `through the proxy at ${LOCAL_PROXY} (SOCKS5 and HTTP). MINSKY_CLOUD_COCKPIT_URL holds ` +
       "the private Cockpit address.",
   };
