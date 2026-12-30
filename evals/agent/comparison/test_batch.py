@@ -152,6 +152,34 @@ class Dry(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(said.getvalue().count('\n  slot '), 72)
 
+    def said_by(self, *argv):
+        said = io.StringIO()
+        with unittest.mock.patch.object(batch.run, 'session', never), contextlib.redirect_stdout(said):
+            self.assertEqual(batch.main(['--seed', '1', '--planned-today', '0.02', '--planned-short', '0.01', '--dry',
+                                         *argv]), 0)
+        return said.getvalue().splitlines()
+
+    def test_a_subset_of_the_situations_is_planned_priced_and_checked(self):
+        out = self.said_by('--situation', '3', '--situation', '13', '--situation', '23')
+        self.assertIn('planned sessions: 36', out)
+        rows = [line.split() for line in out if line.startswith('  slot ')]
+        per = collections.Counter((int(r[3]), r[5]) for r in rows)
+        self.assertEqual(per, {(n, arm): 6 for n in (3, 13, 23) for arm in ('today', 'short')})
+        self.assertIn('planned cost, points of the weekly allowance: 18 x 0.02 + 18 x 0.01 = 0.5400', out)
+        self.assertEqual([line.split()[1] for line in out if line.startswith('situation ')], ['3', '13', '23'])
+
+    def test_the_order_in_which_the_situations_are_named_changes_nothing(self):
+        self.assertEqual(self.said_by('--situation', '23', '--situation', '3', '--situation', '23'),
+                         self.said_by('--situation', '3', '--situation', '23'))
+
+    def test_without_a_name_all_six_are_planned_as_before(self):
+        self.assertEqual(self.said_by(), self.said_by(*[a for n in batch.NUMBERS for a in ('--situation', str(n))]))
+
+    def test_a_number_that_is_not_one_of_the_six_is_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            batch.main(['--seed', '1', '--dry', '--situation', '7'])
+        self.assertEqual(caught.exception.code, 2)
+
     @unittest.skipUnless(SANDBOX, 'needs sandbox-exec: the dry run is made where no process and no connection can start')
     def test_it_runs_where_no_process_can_be_started_and_no_connection_made(self):
         profile = '(version 1)(allow default)(deny network*)(deny process-fork)'
@@ -210,6 +238,17 @@ class Batch(unittest.TestCase):
         self.assertIn('  cost so far: 1.0800 points in 72 attempts; planned to this slot 1.0800, for the whole run 1.0800', self.said)
         self.assertTrue(self.said[-1].endswith(' --untested-allowed 2'))
         self.assertEqual((self.said[-1].count('--situation '), self.said[-1].count('--set-aside ')), (6, 0))
+
+    def test_a_run_of_a_subset_starts_and_counts_those_situations_alone(self):
+        sessions = Sessions()
+        batch.main(['--seed', '9', '--planned-today', '0.02', '--planned-short', '0.01', '--short-source', str(RUN['short']),
+                    '--pins', str(self.pins), '--model', RUN['model'], '--effort', RUN['effort'],
+                    '--folder', str(self.run_folder), '--situation', '13', '--situation', '23'],
+                   start=sessions, check=no_problems, say=self.said.append)
+        self.assertEqual(sorted({c['situation'] for c in sessions.calls}), [13, 23])
+        self.assertEqual(len(sessions.calls), 24)
+        command = self.said[-1]
+        self.assertEqual((command.count('--situation '), '--situation 13' in command, '--situation 23' in command), (2, True, True))
 
     def test_a_situation_todays_text_passes_in_three_or_fewer_of_six_is_set_aside_in_the_count_command(self):
         rows = batch.plan('9')
