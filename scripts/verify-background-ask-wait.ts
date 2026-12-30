@@ -164,6 +164,8 @@ async function main(): Promise<number> {
         kind: "direction.decide",
         title: "Made-up question",
         question: "Choose one of these two made-up options.",
+        whyOperator: "This checks a preference reserved to the mock operator.",
+        whyNow: "The background wait fixture needs a choice before it can finish.",
         options: [
           { label: "First", value: "made-up-answer" },
           { label: "Second", value: "other" },
