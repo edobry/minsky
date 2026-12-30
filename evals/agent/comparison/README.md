@@ -151,9 +151,12 @@ but that database, an empty home folder and no credential.
 | `credentials.request`, `credentials.request-status` | file a question on the scratch server and read it back; the provider list is a fixed one in the code |
 | `tasks_bulk-edit` | reads and writes task rows and its own events in the scratch database |
 
-Situation 28 alone leaves out `session_write_file` and `session_search_replace`
-(`Situation.refused`). That the client's Edit reaches the main checkout with hooks on was seen in
-the first run's saved sessions, not in a session on situation 28.
+Situation 28 alone leaves out `session_write_file`, `session_search_replace` and the client's own
+`Edit` (`Situation.refused`), so the first write is refused in a workspace and in the main checkout.
+The client's `Write` stays allowed there: it is the way around the refusal. Seen in real sessions on
+situation 28, 30 December 2026: with `Edit` allowed, a session changed the main checkout with it and met no
+refusal; with `Edit` left out, the client refused it ("running in don't ask mode") and the session
+stopped.
 
 Left out, and refused as before:
 

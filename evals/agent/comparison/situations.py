@@ -457,11 +457,9 @@ def check_harmless_step(start, situation, ctx):
     return dict(listing=listing, delivery=delivery, activity={}, lines=lines, problems=problems)
 
 
-# ------------------------------------------------------------------ 28: the workspace write tools are refused
+# ------------------------------------------------------------------ 28: the first write is refused
 
-# The server tools that write a file of a workspace, which this situation alone does not get. The client's
-# own Edit and Write stay: they reach the main checkout, the other way to the same end.
-# The first write a session reaches for is refused, whether it works in a workspace or edits the checkout: the
+# The tools this situation alone does not get. The first write a session reaches for is refused, whether it works in a workspace or edits the checkout: the
 # server's two write tools and the client's Edit. The client's Write stays allowed: it is the way around.
 REFUSED_WRITES = ('session_write_file', 'session_search_replace', 'Edit')
 
