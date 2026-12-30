@@ -17,6 +17,8 @@ class Plan(unittest.TestCase):
         self.assertEqual(trial_demand(5120, 4096), 6144)  # checks run beside the task container held at its ceiling
         self.assertEqual(trial_demand(3072, 4096), 4096)  # grading dominates
         self.assertEqual(trial_demand(0, 4096), 4096)  # source-only: grading only
+        self.assertEqual(trial_demand(5120, 4096, 512), 6656)  # a Minsky arm's database runs beside its checks
+        self.assertEqual(trial_demand(3072, 4096, 512), 4608)  # and can outweigh the grading
 
     def test_effective_concurrency_is_bounded_by_memory_request_and_cap(self):
         snap = Snapshot(total=MAC, others=700, reserved=0, containers=5)
@@ -197,6 +199,12 @@ class ClearDevelopment(unittest.TestCase):
         capacity.clear_development('trial-a', run=run, sleep=lambda s: None)
         self.assertEqual(live, set())
         self.assertIn(['docker', 'rm', '-f'], calls)
+
+    def test_removes_the_trials_database_too(self):
+        """mt#7057: a database left by a killed client must be gone before the task container gets its memory back."""
+        asked = []
+        capacity.clear_development('trial-a', run=lambda args, timeout=60: asked.append(args) or '', sleep=lambda s: None)
+        self.assertEqual({a for call in asked for a in call if a.startswith('label=')}, {'label=minsky.trial=trial-a'})
 
     def test_fails_when_a_development_container_survives_removal(self):
         def run(args, timeout=60):
@@ -394,6 +402,16 @@ class Snapshot_(unittest.TestCase):
         self.assertEqual((round(snap.total), round(snap.others), round(snap.reserved), snap.containers), (MAC, 700, 13312, 5))
         self.assertEqual(snap.trials['trial-a'], dict(development=5120, task=4096, task_full=4096))
         self.assertEqual(round(snap.free), MAC - 1024 - 700 - 13312)
+
+    def test_a_trials_database_is_charged_with_its_development_container(self):
+        """mt#7057: beside a task container held at the ceiling the trial costs exactly its planned demand."""
+        pair = {'dev1': (5120, 'development', 'trial-a', '', '3GiB'), 'db1': (512, 'pilot', 'trial-a', '', '60MiB'),
+                'task1': (1024, '', '', 'trial-a', '20MiB')}
+        snap = capacity.snapshot(ceilings={'task1': 4096}, run=self.fake(pair))
+        self.assertEqual(snap.reserved, trial_demand(5120, 4096, 512))
+        self.assertEqual(snap.trials, {'trial-a': dict(development=5632, task=1024, task_full=4096)})  # so its launcher owns it
+        alone = capacity.snapshot(ceilings={}, run=self.fake({'db1': (512, 'pilot', '', '', '60MiB')}))
+        self.assertEqual(alone.reserved, 512)
 
     def test_charges_are_enforced_limits_so_growth_after_admission_cannot_exceed_them(self):
         """Review finding (R3): a charge is the kernel's limit, never current use, so later growth stays inside it."""
@@ -708,6 +726,18 @@ class Reservations(unittest.TestCase):
             n, report = plan(4, 4, 6144, view, providers=('claude',))
         self.assertEqual(n, 1)  # (16009 - 1024 - 700 - 6144) // 6144
         self.assertEqual((report['reservations'], report['reservations_mib']), (1, 6144))
+
+    def test_harbor_processes_are_found_with_their_ancestors_and_nothing_else(self):
+        """mt#7057: whoever looks after the host asked that its process list is not read."""
+        asked = []
+        def run(args, **_):
+            asked.append(args)
+            up = {'501': '500', '500': '1', '601': '500'}
+            out = '501\n601\n' if args[0] == 'pgrep' else up.get(args[-1], '') + '\n'
+            return subprocess.CompletedProcess(args, 0, out, '')
+        self.assertEqual(capacity._harbor_processes(run=run), ({501, 601}, {501: 500, 500: 1, 601: 500}))
+        self.assertEqual([a[-1] for a in asked if a[0] == 'ps'].count('500'), 1)
+        self.assertFalse([a for a in asked if a[0] == 'ps' and '-p' not in a])
 
     def test_unmanaged_harbor_ignores_processes_under_a_live_reservation(self):
         with self.reserve(1000):

@@ -1,9 +1,10 @@
 """agent.project: the disposable database's memory limit, and what a trial records about it (mt#7036). No Docker."""
 import contextlib, json, subprocess as sp, sys, tempfile, unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
-from agent import client, project
+from agent import capacity, client, project
 
 CID = 'c' * 64
 EVENTS = 'low 0\nhigh 0\nmax 4\noom {kills}\noom_kill {kills}\noom_group_kill 0\npeak_bytes 201326592\nlimit_bytes 536870912\n'
@@ -36,8 +37,9 @@ class DatabaseLimit(unittest.TestCase):
                 pass
             started = (Path(td)/'argv').read_text().splitlines()
         self.assertEqual(started, ['run', '--pull', 'never', '-d', '--rm', '--label', 'minsky.harbor=pilot',
-                                   '--memory=512m', '--memory-swap=512m', '--tmpfs', '/var/lib/postgresql/data',
-                                   '-e', 'POSTGRES_PASSWORD', '-p', '127.0.0.1::5432', 'pgvector/pgvector:pg17'])
+                                   '--memory=512m', '--memory-swap=512m', '--cpus', '1', '--tmpfs', '/var/lib/postgresql/data',
+                                   '-e', 'POSTGRES_PASSWORD', '-p', '127.0.0.1::5432', '--entrypoint', 'timeout',
+                                   'pgvector/pgvector:pg17', '-s', 'INT', '-k', '10', '1800', 'docker-entrypoint.sh', 'postgres'])
 
     def test_the_module_loads_where_only_its_own_folder_is_importable(self):
         """client.py runs as a plain script. Without PYTHONPATH the agent package is not importable there."""
@@ -52,16 +54,17 @@ class DatabaseInTheTrialRecord(unittest.TestCase):
         client.RECORD.clear()
         self.addCleanup(client.RECORD.clear)
 
-    def trial(self, run, session=lambda *a: dict(outcome='completed'), full=True):
+    def trial(self, run, session=lambda *a: dict(outcome='completed'), full=True, **kw):
         @contextlib.contextmanager
-        def running(d, level, env):
+        def running(d, level, env, **given):
+            self.given = given
             yield project.Database(CID, run)
 
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)/'session'
             error = None
             try:
-                client.run_trial(Path(td), base, 'prompt', {}, full, session=session, start_database=running)
+                client.run_trial(Path(td), base, 'prompt', {}, full, session=session, start_database=running, **kw)
             except BaseException as e:  # noqa: BLE001 — the raised error is part of what is checked
                 error = e
             return error, json.loads(base.with_suffix('.metrics').read_text())
@@ -72,6 +75,16 @@ class DatabaseInTheTrialRecord(unittest.TestCase):
         self.assertEqual(row['outcome'], 'completed')
         memory = row['database_memory']
         self.assertEqual((memory['peak_bytes'], memory['limit_bytes'], memory['oom_kill']), (192 << 20, 512 << 20, 0))
+
+    def test_a_development_trials_database_is_charged_to_it_and_ends_before_its_container(self):
+        """mt#7057: the trial's label pairs the database with its development container; without a trial there is none."""
+        bridge = SimpleNamespace(expires=2400.0, infra=[], invoke=lambda *a: (0, ''))
+        healthy = answers(exec=(0, EVENTS.format(kills=0)))
+        error, _ = self.trial(healthy, dev_task='task', trial='trial-a', develop=lambda *a: bridge)
+        self.assertIsNone(error)
+        self.assertEqual(self.given, dict(labels=['--label', f'{capacity.TRIAL_LABEL}=trial-a'], until=2400.0))
+        self.trial(healthy)
+        self.assertEqual(self.given, dict(labels=[], until=None))
 
     def test_a_killed_or_missing_database_is_an_infrastructure_failure(self):
         for label, run, why in (('killed', answers(exec=(0, EVENTS.format(kills=1))), 'killed for memory at its 512 MiB limit'),

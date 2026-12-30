@@ -701,11 +701,11 @@ def profile_digest(record: dict):
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
-def dev_provider(provider, profile, work: Path, r: dict):
+def dev_provider(provider, profile, work: Path, r: dict, arm_for=build_minsky_arm, project=client.project):
     """One provider's Minsky arm in container mode, assembled in the order a dev trial assembles it:
     the task checkout from the container's HEAD (as adapter.py does), the arm's configuration with
     client.DEV on, then the bridge and the disposable project (as client.py's main does)."""
-    from agent import adapter, development
+    from agent import adapter, capacity, development
     base = work/f'{provider}-dev'
     d = base/'sessions/task'
     d.mkdir(parents=True)
@@ -715,9 +715,9 @@ def dev_provider(provider, profile, work: Path, r: dict):
         with tarfile.open(fileobj=io.BytesIO(tar)) as t:
             t.extractall(d, filter='data')
         adapter.prepare(d)
-        arm = build_minsky_arm(provider, work, d=d, dev=True)
+        arm = arm_for(provider, work, d=d, dev=True)
         bridge = development.Bridge(cid, d, base/'trial.docker', profile)  # client.py: base.with_suffix('.docker')
-        with bridge.active(), client.project(d, arm['level'], arm['env']):
+        with bridge.active(), project(d, arm['level'], arm['env'], labels=capacity.reservation_labels(), until=bridge.expires):
             edit_m, edit_cmd = configured(arm['hooks'], 'PostToolUse', 'typecheck-on-edit.ts')
             _, stop_cmd = configured(arm['hooks'], 'Stop', 'typecheck-on-stop.ts')
             if not (edit_cmd and stop_cmd):
@@ -734,25 +734,35 @@ def dev_provider(provider, profile, work: Path, r: dict):
             r['dev_stop_block'], r['dev_recovery'] = stop, registration(rec, edit_m, EDIT_TOOL[provider])
 
 
-def dev_run(task: str, work: Path):
-    from agent import profile as profiles
+def dev_run(task: str, work: Path, providers=tuple(PROVIDERS), grant=None, exercise=dev_provider, harbor=None):
+    """Exercise PROVIDERS one after another: a development container and a database each. That pair's memory is reserved
+    before anything starts and stays reserved until both are confirmed gone. GRANT: see capacity.snapshot. HARBOR lists
+    Harbor processes outside any reservation; under a grant their containers are not looked at, so they refuse the run."""
+    from agent import capacity, profile as profiles
+    from agent.project import DATABASE_MB
     profile = profiles.load(task)
+    if grant is not None and (stray := (harbor or capacity.unmanaged_harbor)()):
+        raise capacity.CapacityError(f'{len(stray)} Harbor process(es) run outside any capacity reservation (pids {stray[:5]})')
     docker_log = work/'docker.jsonl'
     docker_shim(work/'bin', docker_log)
     path = os.environ['PATH']
     os.environ['PATH'] = f"{work/'bin'}:{path}"  # instance() and project() resolve docker from PATH
     report = {}
     try:
-        for provider in PROVIDERS:
-            r = report[provider] = {}
-            try:
-                dev_provider(provider, profile, work, r)
-            except Exception as e:  # noqa: BLE001 — a container or setup failure is the finding
-                for c in DEV[:3]:
-                    r.setdefault(c, result('failed', f'development mode could not be exercised: {e}'[:300]))
+        with capacity.reserve(capacity.fixed(profiles.dev_memory_mb(profile) + DATABASE_MB), 'harness-preflight',
+                              Path(task).name, observe=capacity.granted(grant)) as reservation:
+            for provider in providers:
+                r = report[provider] = {}
+                try:
+                    exercise(provider, profile, work, r)
+                except Exception as e:  # noqa: BLE001 — a container or setup failure is the finding
+                    for c in DEV[:3]:
+                        r.setdefault(c, result('failed', f'development mode could not be exercised: {e}'[:300]))
+                finally:
+                    capacity.clear_reservation(reservation.id)
     finally:
         os.environ['PATH'] = path
-    for provider in PROVIDERS:
+    for provider in providers:
         report[provider]['dev_docker_credentials'] = dev_docker_check(docker_log)
     return profile, report
 
@@ -932,7 +942,8 @@ def markdown(rep):
             f"Evidence: `{rep['evidence']}`.\n\n" + '\n'.join(rows) + '\n')
 
 
-def dev_main(task: str):
+def dev_main(task: str, providers=tuple(PROVIDERS), grant=None):
+    from agent.capacity import CapacityError
     task = Path(task).name
     record = record_for(task)
     if not record or record.get('status') != 'supported':
@@ -945,9 +956,14 @@ def dev_main(task: str):
     evidence = OUT/'evidence'/f"dev-{stamp.strftime('%Y%m%dT%H%M%SZ')}"
     with tempfile.TemporaryDirectory(prefix='harness-preflight-dev-') as tmp:
         work = Path(tmp).resolve()
-        profile, checks = dev_run(task, work)
+        try:
+            profile, checks = dev_run(task, work, providers=providers, grant=grant)
+        except CapacityError as e:
+            print(f'harness preflight (dev): {e}', file=sys.stderr)
+            return 1
         kept, dropped = save_evidence(work, evidence)
     rep = dict(generated_at=stamp.isoformat(timespec='seconds'), root=str(ROOT), task=task, revision=profile.revision,
+               providers=list(providers),
                image=profile.image, profile_digest=profile_digest(record), digest=digests(),
                evidence=str(evidence.relative_to(EVALS)), evidence_files=kept,
                evidence_dropped_by_credential_scan=dropped, checks=checks)
@@ -966,12 +982,19 @@ def main(argv=None):
     ap.add_argument('command', nargs='?', choices=['run', 'gate', 'dev', 'dev-gate'], default='run')
     ap.add_argument('task', nargs='?', help='task directory name (dev and dev-gate)')
     ap.add_argument('--live', action='store_true', help='also run the subscription-only client smoke')
+    ap.add_argument('--provider', choices=sorted(PROVIDERS), help='dev: run this provider only; the other stays unverified')
+    ap.add_argument('--grant-mib', type=int, metavar='N', help='dev: the memory whoever looks after this Docker stated for '
+                    'the run; containers other than the benchmark\'s own are then not looked at')
     a = ap.parse_args(argv)
+    if a.command != 'dev' and (a.provider or a.grant_mib is not None):
+        ap.error('--provider and --grant-mib belong to dev')
+    if a.grant_mib is not None and a.grant_mib <= 0:
+        ap.error('--grant-mib needs a positive number of MiB')
     path = OUT/'report.json'
     if a.command in ('dev', 'dev-gate') and not a.task:
         ap.error(f'{a.command} needs a TASK')
     if a.command == 'dev':
-        return dev_main(a.task)
+        return dev_main(a.task, (a.provider,) if a.provider else tuple(PROVIDERS), a.grant_mib)
     if a.command == 'dev-gate':
         reasons = dev_gate(a.task)
         for r in reasons: print('harness preflight (dev):', r, file=sys.stderr)

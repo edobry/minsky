@@ -544,7 +544,10 @@ def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=developmen
   row,error,bridge,database={},None,None,None
   try:
    if dev_task:bridge=develop(stack,d,base,dev_task,trial)
-   if full:database=stack.enter_context(start_database(d,LEVEL,env))
+   if full:
+    # The trial's name charges the database to this trial (agent/capacity.py), as its development container.
+    labels=['--label','minsky.trial='+trial] if trial else []
+    database=stack.enter_context(start_database(d,LEVEL,env,labels=labels,until=getattr(bridge,'expires',None)))
    row=session(d,full,env,base,prompt)
    if bridge is not None:
     final_rc,_=bridge.invoke(['typecheck'],'postflight')
