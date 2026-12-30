@@ -201,6 +201,15 @@ class Options(Case):
         with self.assertRaises(ValueError):  # a name the list does not hold narrows nothing
             run.allowed_for(('session_write',))
 
+    def test_a_situation_can_refuse_a_tool_of_the_client_too(self):
+        _, _, _, opts = self.build(refused=('session_write_file', 'Edit'))
+        allowed = run.values_of(opts, '--allowedTools')
+        self.assertEqual(allowed, [t for t in run.ALLOWED if t not in ('Edit', 'mcp__minsky__session_write_file')])
+        # The session is still given the tool: a call of it is refused, and the tool is not hidden.
+        self.assertIn('Edit', run.values_of(opts, '--tools'))
+        with self.assertRaises(ValueError):  # a client tool the list does not hold
+            run.allowed_for(('Bash',))
+
     def test_the_switch_turns_every_hook_off(self):
         _, d, _, _ = self.build(hooks=False)
         self.assertEqual(json.loads((d / '.claude/settings.json').read_text())['hooks'], {})
