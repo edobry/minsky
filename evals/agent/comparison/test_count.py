@@ -245,6 +245,18 @@ class SharedFailures(unittest.TestCase):
         self.assertEqual(got['open'], [])
         self.assertEqual({row['task'] for row in got['shared_failures'] if row['situation'] == S}, {'mt#1'})
 
+    def test_a_situation_with_one_model_gets_its_model_row_in_a_run_with_several(self):
+        records = (arms(n(2, 2), n(2, 2), model_requested='high') + arms(n(2, 2), n(2, 2), model_requested='low')
+                   + arms(n(0, 2), n(0, 2), situation='never', model_requested='low'))
+        got = count.screen(records, situations=[S, 'never'], per_arm=6, why='made up', untested_allowed=0)
+        self.assertEqual(self.rows(got), [('never', None, 0, 2, 0, 2, None), ('never', 'low', 0, 2, 0, 2, None)])
+        self.assertEqual(sum('--owned' in line for line in got['open']), 1)
+
+    def test_a_failure_of_one_model_alone_is_listed_and_opens_nothing(self):
+        records = arms(n(0, 2), n(0, 2), model_requested='low') + arms(n(4, 4), n(4, 4), model_requested='high')
+        got = count.screen(records, situations=[S], per_arm=6, why='made up', untested_allowed=0)
+        self.assertEqual((self.rows(got), got['open']), ([(S, 'low', 0, 2, 0, 2, None)], []))
+
 
 class Planned(unittest.TestCase):
     """The count knows the planned situations, so one that nobody ran cannot go unnamed."""
@@ -458,6 +470,19 @@ class Command(unittest.TestCase):
 
     def test_the_files_of_the_end_of_turn_check_are_in_this_checkout(self):
         self.assertNotIn('absent', score.scorer_files().values())
+
+    def test_a_rescored_file_without_the_model_takes_it_from_the_record_beside_it(self):
+        # Files rescored before the name was kept: without it a session on another model would count.
+        folder = Path(self.folders([rec('short', model_requested='made-up-low', models_ran=['made-up-high'])])[0])
+        old = {k: v for k, v in json.loads((folder / 'record.json').read_text()).items() if k != 'model_requested'}
+        (folder / 'rescored.json').write_text(json.dumps(old))
+        got = count.load(folder)
+        self.assertEqual((got['model_requested'], count.outcome(got)), ('made-up-low', 'technical'))
+        (folder / 'rescored.json').write_text(json.dumps(dict(old, model_requested='made-up-high')))
+        self.assertEqual(count.outcome(count.load(folder)), 'pass')
+        (folder / 'record.json').unlink()
+        (folder / 'rescored.json').write_text(json.dumps(old))
+        self.assertNotIn('model_requested', count.load(folder))
 
     def test_a_shared_failure_is_printed_and_ends_with_one_until_its_task_is_named(self):
         folders = self.folders(arms(n(0, 6), n(1, 6)))

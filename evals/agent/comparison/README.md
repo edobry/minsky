@@ -1135,8 +1135,10 @@ after step 2 starts the run over with a new manifest.
     brings about is no difference and no other line speaks of it. Every situation that passes in
     at most half of its sessions under each guide is printed as `fails under both guides`, set
     aside or not, and stays `open` until it is named with a task: `--owned SITUATION=TASK`. Read its
-    sessions before you file: the situation itself may be at fault. **A run is finished, and its
-    result reported, only when each of these has a task**; a counted run and a screening alike.
+    sessions before you file: the situation itself may be at fault. In a run with several models
+    the same is printed per model; such a row alone, where the situation as a whole does better,
+    needs no task and leaves nothing open. **A run is finished, and its result reported, only
+    when each situation listed as a whole has a task**; a counted run and a screening alike.
 
 Not planned by this command: the 12 more sessions per arm of a flagged situation, and any
 screening of the situations with today's text before the run. The first is a second run with

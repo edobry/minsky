@@ -319,9 +319,10 @@ def shared_failures(records, owned):
     for (number, model), sides in by_behaviour(records).items():
         by.setdefault(number, {})[model] = {arm: tally(sides[arm]) for arm in ARMS}
     rows, opened = [], []
+    many = len({model for models in by.values() for model in models}) > 1
     for number, models in by.items():
         total = {arm: {key: sum(m[arm][key] for m in models.values()) for key in ('passes', 'counted')} for arm in ARMS}
-        several = models.items() if len(models) > 1 else ()
+        several = models.items() if many else ()
         for model, sides in ((None, total), *several):
             if all(s['counted'] and 2 * s['passes'] <= s['counted'] for s in sides.values()):
                 rows.append(dict(behaviour=label(number), situation=number, model=model, arms=sides, task=owned.get(number)))
@@ -651,12 +652,18 @@ def sha256_file(path):
 
 
 def load(folder):
-    """The record of a session folder: `rescored.json` when there is one, else `record.json`."""
+    """The record of a session folder: `rescored.json` when there is one, else `record.json`. A
+    `rescored.json` from before the model asked for was kept in it takes that name from `record.json`;
+    without it a session that ran on another model could not be told."""
     folder = Path(folder)
     path = next((folder / name for name in ('rescored.json', 'record.json') if (folder / name).is_file()), None)
     if path is None:
         raise Refused(f'{folder} holds neither rescored.json nor record.json')
-    return dict(json.loads(path.read_text()), folder=folder.name)
+    record, first = json.loads(path.read_text()), folder / 'record.json'
+    if 'model_requested' not in record and first.is_file():
+        asked = json.loads(first.read_text()).get('model_requested')
+        record.update({} if asked is None else dict(model_requested=asked))
+    return dict(record, folder=folder.name)
 
 
 def report(got):
