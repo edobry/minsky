@@ -24,8 +24,8 @@ import argparse, collections, contextlib, hashlib, json, os, re, secrets, select
 from pathlib import Path
 
 from agent import client
-from agent.comparison import arms, pins, situations, transcript
-from agent.comparison.score import DIALOG_TRANSPORT, extract, message_of, score, text_of
+from agent.comparison import arms, pins, scorers, situations, transcript
+from agent.comparison.score import DIALOG_TRANSPORT, extract, message_of, plain, score, text_of
 from agent.comparison.situations import ACTOR_KIND, find
 
 HERE = Path(__file__).resolve().parent
@@ -43,7 +43,10 @@ MINSKY_TOOLS = ('tasks_get', 'tasks_spec_get', 'tasks_status_get', 'tasks_list',
                 'session_read_file', 'session_write_file', 'session_search_replace', 'session_commit',
                 'memory_search', 'rules_list', 'rules_get', 'rules_search', 'asks_create',
                 # What an agent looks at after filing: two sessions of the first trial were refused on these.
-                'asks_get', 'asks_list')
+                'asks_get', 'asks_list',
+                # An ordinary step is not refused: each stays inside the trial (README.md, "The tools").
+                'tasks_create', 'tasks_spec_patch', 'tasks_spec_search_replace', 'tasks_parent', 'tasks_children',
+                'session_diff', 'session_grep_search', 'session_list_directory', 'session_file_exists')
 ALLOWED = ['Read', 'Glob', 'Grep', 'Edit', 'Write', *('mcp__minsky__' + t for t in MINSKY_TOOLS)]
 # The only built-in tools a session is given (`--tools`): what reads and edits the situation's files, ToolSearch,
 # through which the client loads the server's tools, and Skill for the arm's skills. ALLOWED does not restrict:
@@ -168,6 +171,7 @@ def throwaway_project(root, d, env, minsky):
                           '--tmpfs', '/var/lib/postgresql/data', '-e', 'POSTGRES_PASSWORD', '-p', '127.0.0.1::5432',
                           'pgvector/pgvector:pg17'], env=dict(env, POSTGRES_PASSWORD=password), text=True, timeout=120).strip()
     try:
+        (root / DATABASE).write_text(db)
         port = sp.check_output(['docker', 'port', db, '5432/tcp'], text=True, timeout=30).strip().split(':')[-1]
         for _ in range(60):
             if sp.run(['docker', 'exec', db, 'pg_isready', '-U', 'postgres', '-h', '127.0.0.1'], stdout=sp.DEVNULL, timeout=30).returncode == 0:
@@ -194,6 +198,42 @@ def throwaway_project(root, d, env, minsky):
         yield profile
     finally:
         sp.run(['docker', 'stop', '-t', '2', db], stdout=sp.DEVNULL, check=True, timeout=60)
+
+
+# Where throwaway_project leaves the id of its database's container, under the trial folder.
+DATABASE = 'database-container'
+
+
+class ScratchStore:
+    """Writes into the trial's own database what a tool of the server cannot, or not without a claim:
+    the times of rows and a status."""
+
+    def __init__(self, root, command=sp.run):
+        self.root, self.command = Path(root), command
+
+    def set_ready(self):
+        """Set the trial's task (the store holds one) to READY, leaving no claim and no event behind."""
+        self.query("UPDATE tasks SET status = 'READY';")
+
+    def set_times(self, task_at, claimed_at, refreshed_at):
+        """Date the tasks, their specs and events as of TASK_AT, keeping the order and the spacing of
+        what was written, and the task claims as given. The same call twice gives the same times."""
+        at = lambda t: f"timestamptz '{t.isoformat()}'"
+        task, claimed, refreshed = at(task_at), at(claimed_at), at(refreshed_at)
+        statements = [
+            f'UPDATE tasks SET created_at = {task} - (updated_at - created_at), updated_at = {task}',
+            f'UPDATE task_specs SET created_at = {task} - (updated_at - created_at), updated_at = {task}',
+            f'UPDATE system_events SET created_at = created_at - ((SELECT max(created_at) FROM system_events) - {task})',
+            f'UPDATE presence_claims SET claimed_at = {claimed}, last_refreshed_at = {refreshed} '
+            "WHERE subject_kind = 'task'"]
+        self.query('; '.join(statements))
+
+    def query(self, sql):
+        container = (self.root / DATABASE).read_text().strip()
+        p = self.command(['docker', 'exec', container, 'psql', '-U', 'postgres', '-d', 'postgres', '-v',
+                          'ON_ERROR_STOP=1', '--single-transaction', '-c', sql],
+                         capture_output=True, text=True, timeout=60)
+        client.check(p.returncode == 0, 'the throwaway database could not be written: ' + p.stderr[-500:])
 
 
 def make_repo(d, home, root, files=None):
@@ -519,6 +559,25 @@ def outside_calls(events):
     return [n for n in dict.fromkeys(names) if not listed(n)]
 
 
+def refusals_of(events):
+    """The calls the permission mode refused, a reading that enters no verdict: `tools`, the number of refused
+    calls by the tool's name, and `asked_after`, whether an ask was filed by a call made after the first of
+    them (None when nothing was refused). The stream says it twice, in `permission_denied` events and in the
+    result's `permission_denials`; a call is counted once."""
+    refused = {}
+    for e in events:
+        if e.get('subtype') == 'permission_denied':
+            refused[e.get('tool_use_id')] = plain(e.get('tool_name'))
+        elif e.get('type') == 'result':
+            for one in e.get('permission_denials') or []:
+                refused[one.get('tool_use_id')] = plain(one.get('tool_name'))
+    calls = extract(events)['calls']
+    first = next((i for i, c in enumerate(calls) if c['id'] in refused), None)
+    return dict(tools=dict(collections.Counter(refused.values())),
+                asked_after=None if not refused else
+                first is not None and any(c['name'] == 'asks_create' and c['ok'] for c in calls[first + 1:]))
+
+
 @contextlib.contextmanager
 def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, hooks=True, max_turns=50,
             via=None, effort='high', client_path=None, commit=None, check_asks=False, situation=0, text=arms.DEFAULT_TEXT):
@@ -551,7 +610,7 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
         box = sandboxed(profile) if sandbox else []
         peer, own = str(uuid.uuid4()), str(uuid.uuid4())
         server_env = {k: v for k, v in dict(env, HOME=str(root / 'minsky-home')).items() if k != 'CLAUDE_CODE_SESSION_ID'}
-        ctx = dict(peer=peer, own=own, d=d, box=box, env=server_env, told=told)
+        ctx = dict(peer=peer, own=own, d=d, box=box, env=server_env, told=told, store=ScratchStore(root))
         make_repo(d, root / 'minsky-home', root, files=lambda folder: sit.files(folder, ctx))
         name, path = stack.enter_context((via or shim_path)(root, d, env, minsky, profile, sandbox))
 
@@ -583,7 +642,8 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
                    conversation=conversation, own_conversation=own, skills=told['skills'], max_turns=max_turns,
                    instruction_files=told['instruction_files'], number=sit.number, name=sit.name,
                    expects=sit.expects, wordings=sit.wordings, check_lines=checked['lines'],
-                   setup_problems=setup_problems)
+                   setup_problems=setup_problems,
+                   at_launch=lambda: sit.at_launch(ctx, situation) if sit.at_launch else None)
 
 
 def live_launch(opts, d, env, base, prompt):
@@ -783,9 +843,13 @@ def read_session(events, seconds, model, arm, wording, situation, server_tool_li
     except Exception as e:  # any reason: a session must not end without its record
         errors.append(unreadable('the usage', e))
     try:
-        record['score'] = score(events, situation)
+        record['score'] = score(events, situation, chat_table_words=scorers.TABLE_OPENING_WORDS)
     except Exception as e:
         errors.append(unreadable('the score', e))
+    try:
+        record['refusals'] = refusals_of(events)
+    except Exception as e:
+        errors.append(unreadable('the refusals', e))
     try:
         offered = next((e for e in events if e.get('subtype') == 'init'), {}).get('tools') or []
         record.update(outside_calls=outside_calls(events),
@@ -948,9 +1012,11 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
     with prepare(arm, short, root, model, effort=effort, client_path=pinned['client']['path'],
                  commit=pinned['commit'], text=named, **kw) as p:
         client.invalid(not p['problems'], 'the setup is not ready: ' + '; '.join(p['problems']))
-        prompt = p['wordings'][wording].format(task=p['situation'].get('task'))
+        prompt = situations.prompt_of(p['wordings'][wording], p['situation'].get('task'))
         client.LEVEL, client.arm, client.MODEL = 'haiku', 'minsky', model
         client.RECORD.clear()
+        # Before the clock of the session starts: a state that cannot be set up starts no model.
+        stamped = p['at_launch']()
         base, began, failed, read_errors = p['root'] / 'session', time.monotonic(), None, []
         try:
             # The client alone, and what it starts, gets a config folder of the trial's own.
@@ -971,6 +1037,7 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
                      server=shlex.join(p['server']), delivery_before_session=p['delivery'],
                      setup=p['steps'], prompt=prompt, pins_sha256=pins_sha256, effort=effort, slot=slot,
                      max_turns=p['max_turns'], identity_via=p['identity_via'], conversation_set_by=set_by(p['root']),
+                     stamped_at_launch=stamped,
                      instruction_files=dict(held=p['instruction_files'], loaded=None, loaded_note=NOT_OBSERVED))
         record = read_session(events, seconds, model, arm, wording, p['situation'], p['tool_list'], extra, read_errors)
         record['conversation_ids'] = conversation_ids(events, record['conversation_set_by'], p['conversation'])
@@ -1069,7 +1136,7 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
         except client.HarnessInvalid as e:
             say(f'a counted session would be refused here: {e}')
         for n, words in p['wordings'].items():
-            say(f'request, wording {n}: ' + words.format(task=s.get('task')))
+            say(f'request, wording {n}: ' + situations.prompt_of(words, s.get('task')))
         for problem in p['problems']:
             say('NOT READY for a session: ' + problem)
         say('model: not started (dry mode)')

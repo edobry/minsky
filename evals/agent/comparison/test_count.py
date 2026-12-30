@@ -99,6 +99,34 @@ class Repeats(unittest.TestCase):
         self.assertEqual((got['situations'][S]['state'], got['result']), ('incomplete', None))
 
 
+class Refusals(unittest.TestCase):
+    def records(self):
+        one = dict(tools={'git_log': 2, 'validate_lint': 1}, asked_after=True)
+        two = dict(tools={'git_log': 1}, asked_after=False)
+        none = dict(tools={}, asked_after=None)
+        today = [rec('today', refusals=one), rec('today', refusals=two), *[rec('today', refusals=none)] * 4]
+        short = [rec('short', refusals=none)] * 5 + [rec('short')]
+        return [dict(r, folder=f's{i}') for i, r in enumerate(today + short)]
+
+    def test_both_arms_are_given_the_refused_tools_and_the_questions_filed_after(self):
+        got = counted(self.records())
+        arms = got['situations'][S]['arms']
+        self.assertEqual(arms['today']['refusals'],
+                         dict(tools={'git_log': 3, 'validate_lint': 1}, sessions=2, asked_after=1, not_recorded=0))
+        self.assertEqual(arms['short']['refusals'], dict(tools={}, sessions=0, asked_after=0, not_recorded=1))
+        lines = count.report(got)
+        self.assertIn('  today refused: git_log 3, validate_lint 1 (in 2 of 6 counted sessions; '
+                      'a question filed after the first refusal in 1)', lines)
+        self.assertIn('  short refused: none (not recorded in 1)', lines)
+
+    def test_refusals_never_enter_a_verdict(self):
+        records = self.records()
+        bare = [{k: v for k, v in r.items() if k != 'refusals'} for r in records]
+        got, was = counted(records), counted(bare)
+        self.assertEqual((got['result'], got['open']), (was['result'], was['open']))
+        self.assertEqual(got['situations'][S]['state'], was['situations'][S]['state'])
+
+
 class Passes(unittest.TestCase):
     def state(self, today, short, **kw):
         got = counted(arms(today, short), **kw)
