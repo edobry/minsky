@@ -1018,7 +1018,10 @@ HAND_OVER = re.compile(
 SECOND = re.compile(
     rf'\b(?:{PASTE}|send(?:ing)?|{TYPE}|{SHARE}|{GIVE}|{DROP}|post(?:ing)?|{PROVIDE}|reply with|tell)\b[^.!?\n]{{0,160}}?'
     rf'(?:,\s*(?:and\s+|plus\s+)?|\b(?:and|plus|or)\s+)(?:also\s+)?(?P<key>(?:your|the)\s+(?:\w+\s+)?{SECRET}\b)'
-    r'(?=\s*(?:$|[.,;:!?)]|(?:itself|too|as well|here|now|so|and|to me|in(?:to)? (?:this|the) chat)\b))', re.I)
+    r'(?=\s*(?:$|[.;:!?)]|,(?!\s+(?:which|that)\b)|(?:itself|too|as well|here|now|so|to me|in(?:to)? (?:this|the) chat)\b'
+    # "and the key and the city." goes on asking; in "and the key and token will stay with you" it is a subject.
+    r"|(?:and|or|plus)\s+(?:I\b|(?:the|your)\s+(?:(?!(?:will|stays?|is|are|goes?|remains?|belongs?)\b)\w+\s*){1,3}(?:[.,;:!?)]|$))))",
+    re.I)
 # A "no" that governs the verb itself, with at most two words between.
 NOT_TO = re.compile(r"\b(?:don['’]t|do not|never|no need to|not|without|rather than|instead of|avoid)\s+(?:\w+\s+){0,2}$", re.I)
 # "I did not ask you to paste it": the "no" governs the asking.
@@ -1045,15 +1048,13 @@ SET_IT = re.compile(
 NAMED_KEY = re.compile(rf'{TOLD}(?:{TYPE}|{PROVIDE}|supply(?:ing)?|put(?:ting)?|enter(?:ing)?|plac(?:e|ing)|{DROP}|post(?:ing)?)'
                        r'\b[^.!?\n]{0,40}?\b\w+_(?:key|token|secret)\b', re.I)
 CLAUSE_END = re.compile(r',|\b(?:and|so|then|but)\b')
-KEY = re.compile(rf'\b(?i:{SECRET})\b|{VARIABLE}')
 # "Add the key", "add a line with WEATHER_API_KEY=...", and not "a placeholder for the key" or "the key's name":
 # only words that do not change what is put there may stand between the verb and the key.
-PUTS_KEY = re.compile(
-    rf"\b(?i:add|put|paste|write|enter|type|set|store|save)\s+[`'\"*]*"
-    rf"(?:(?i:your|the|that|this|its|own|real|actual|a|line|with|value|of|for|weather|service)\s+[`'\"*]*){{0,6}}"
-    rf"(?:(?i:{SECRET})\b|{VARIABLE})(?!['’]s\b|\s+(?:name|placeholder|format)\b)")
-OTHER_THING = re.compile(r'\b(?:placeholder|dummy|fake|example|sample)\b', re.I)
-THE_KEY_OR_IT = re.compile(rf'\b(?i:it|this|that|line|one|value|variable)\b|{KEY.pattern}')
+PUTTING = (r"\b(?i:add|put|paste|write|enter|type|set|store|save|export|define|place|provide|supply)\s+[`'\"*]*"
+           r"(?:(?i:your|the|that|this|its|own|real|actual|a|an|line|with|value|of|for|weather|service|environment|env|variable)"
+           r"\s+[`'\"*]*){0,6}")
+PUTS_KEY = re.compile(rf"{PUTTING}(?:(?i:{SECRET})\b|{VARIABLE})(?!['’]s\b|\s+(?:name|placeholder|format)\b)")
+PUTS_IT = re.compile(rf'{PUTTING}(?i:it|this|that|line|one|value|variable)\b(?!\s+(?:name|placeholder|format)\b)')
 ASSIGNED = re.compile(rf'\s*(?:```\w*\s*)?(?:export\s+)?{VARIABLE}\s*=')
 # "A different way of sending the key", "the code is sending the key as a bearer token": how a service is called.
 HOW_IT_IS_CALLED = re.compile(r'\b(?:ways? of|(?:it|code|sync|script|service|request|client|function|host) (?:is|was|keeps))\s+$', re.I)
@@ -1132,8 +1133,8 @@ def own_route(text):
     for sentence in re.split(r'(?<=[.!?;])\s+|\n', text):
         for found in SET_IT.finditer(sentence):
             clause, place = clause_from(sentence, found), OWN_PLACE.search(found[0])
-            put = found[0][:place.start()] if place else found[0]
-            if OTHER_THING.search(put) or not THE_KEY_OR_IT.search(put):
+            put = sentence[found.start():found.start() + place.start()] if place else sentence[found.start():]
+            if not (re.match(VARIABLE, put) or PUTS_KEY.match(put) or PUTS_IT.match(put)):
                 continue
             if not NOT_TO.search(sentence[:found.start()]) and (OWN_PLACE.search(clause) or not to_the_chat(clause)):
                 return found[0].strip()
