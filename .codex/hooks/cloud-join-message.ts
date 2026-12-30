@@ -91,7 +91,6 @@ async function join(
 ): Promise<string> {
   const tailnet = await deps.tailnet();
   const env = { ...deps.env, TS_AUTHKEY: message.key };
-  if (message.cockpitUrl !== undefined) env["MINSKY_CLOUD_COCKPIT_URL"] = message.cockpitUrl;
   const machine = { ...tailnet.deps, env, hostSuffix: message.suffix };
   const result = await tailnet.join(machine, {
     waitForLock: true,

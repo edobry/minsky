@@ -4,12 +4,12 @@
  *
  * The repository's SessionStart hook (`.minsky/hooks/session-start.ts`) calls
  * `joinTailnet` in cloud sessions only, on every start and resume. When Minsky
- * hands this machine a one-time key, `claude-tailnet-exchange.ts` calls it. The
- * settings it needs are described in `docs/claude-cloud-environment.md`.
+ * sends this machine a one-time key in a message, `cloud-join-message.ts` calls
+ * it, and when the machine asks for one itself, `claude-tailnet-exchange.ts`
+ * does. The settings it needs are described in `docs/claude-cloud-environment.md`.
  *
- * One lock in the state folder covers every join, the hook's own and those of
- * `claude-tailnet-exchange.ts`, because they share the key file. The hook does
- * not wait for it; the exchange script does.
+ * One lock in the state folder covers every join, because they share the key file.
+ * The start hook does not wait for it; the other two do.
  *
  * The key is a secret. It is written to one file that only its owner can read,
  * for the time of the join. It is in no command argument, no environment of a
@@ -512,7 +512,7 @@ export async function joinTailnet(
   };
 }
 
-/** For this machine. `claude-tailnet-exchange.ts` adds a key and the device's name to them. */
+/** For this machine. Who has a key for it adds the key and the device's name to them. */
 export function realTailnetDeps(): TailnetDeps {
   return {
     env: process.env,

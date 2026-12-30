@@ -12,7 +12,6 @@ import {
 const SECRET_PART = "InventedForThisTestOnly";
 const KEY = `tskey-auth-kMadeUp-${SECRET_PART}`;
 const SUFFIX = "ab12cd34";
-const ADDRESS = "https://cockpit.example.invalid";
 
 const message = (request: unknown, tail = `\n\n${UNTAKEN_SENTENCE}`) =>
   `${JOIN_MARKER}\n${typeof request === "string" ? request : JSON.stringify(request)}${tail}`;
@@ -25,17 +24,14 @@ describe("writing and reading", () => {
     expect(readCloudMessage(`${writeStartMessage()}\n`)).toEqual({ kind: "start" });
   });
 
-  test.each([
-    ["without an address", {}],
-    ["with an address", { cockpitUrl: ADDRESS }],
-  ])("a join message %s comes back as it was written", (_name, extra) => {
-    const written = writeJoinMessage({ key: KEY, suffix: SUFFIX, ...extra });
+  test("a join message comes back as it was written", () => {
+    const written = writeJoinMessage({ key: KEY, suffix: SUFFIX });
     const lines = written.split("\n");
 
     expect(lines[0]).toBe(JOIN_MARKER);
-    expect(JSON.parse(lines[1] ?? "")).toEqual({ ...GOOD, ...extra });
+    expect(JSON.parse(lines[1] ?? "")).toEqual(GOOD);
     expect(lines.slice(2)).toEqual(["", UNTAKEN_SENTENCE]);
-    const read = { kind: "join" as const, key: KEY, suffix: SUFFIX, ...extra };
+    const read = { kind: "join" as const, key: KEY, suffix: SUFFIX };
     expect(readCloudMessage(written)).toEqual(read);
     expect(readCloudMessage(`${written}\n`)).toEqual(read);
   });
@@ -43,7 +39,6 @@ describe("writing and reading", () => {
   test.each([
     ["a key of another kind", { key: `tskey-api-${SECRET_PART}`, suffix: SUFFIX }],
     ["a suffix that is not hex", { key: KEY, suffix: "ab12cd3g" }],
-    ["an http address", { key: KEY, suffix: SUFFIX, cockpitUrl: "http://cockpit.example" }],
   ])("the writer refuses %s without quoting it", (_name, request) => {
     expect(() => writeJoinMessage(request)).toThrow(/^The join message/);
     try {
@@ -81,8 +76,7 @@ describe("writing and reading", () => {
     ["a key with a space", message({ ...GOOD, key: `${KEY} x` })],
     ["a suffix in upper case", message({ ...GOOD, suffix: "AB12CD34" })],
     ["a suffix that is too short", message({ ...GOOD, suffix: "ab12" })],
-    ["an http address", message({ ...GOOD, cockpitUrl: `http://${SECRET_PART}` })],
-    ["an address that is none", message({ ...GOOD, cockpitUrl: `https://` })],
+    ["a Cockpit address", message({ ...GOOD, cockpitUrl: "https://cockpit.example.invalid" })],
   ])("%s is refused, and the reason repeats nothing from it", (_name, text) => {
     const read = readCloudMessage(text);
     expect(read.kind).toBe("unreadable");

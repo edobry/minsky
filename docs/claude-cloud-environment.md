@@ -1,13 +1,13 @@
 # The Claude cloud environment
 
 A Claude cloud session works on a machine at Anthropic, not on the operator's Mac. To
-reach live Minsky, that machine joins the private Tailnet. Minsky on the Mac hands it a
-one-time key for that, encrypted to that machine. Nobody types a key, and Claude's settings
-hold none.
+reach live Minsky, that machine joins the private Tailnet with a one-time key from Minsky on
+the Mac. Nobody types a key, and Claude's settings hold none.
 
-There are two ways to the key. The machine asks by itself and the Mac's Cockpit answers
-(see "A machine that asks by itself"). Or Minsky starts or resumes a session and hands the
-key over by message (see "The key handover"), which also works when nothing answers.
+There are two ways to the key. When Minsky starts or wakes a session, it sends the key to
+the session in a message (see "A session that Minsky starts or wakes"). A machine that starts
+without Minsky asks by itself and the Mac's Cockpit answers (see "A machine that asks by
+itself").
 
 ## The settings
 
@@ -54,43 +54,57 @@ bun scripts/cloud-workspace/connect-claude.ts resume --tag tag:minsky-claude-clo
   --session session_<id> --execute
 ```
 
+`start` names the session "Minsky cloud workspace" and prints its link.
+
 A machine pauses within minutes after a turn and loses its place on the Tailnet, so a later
 turn needs `resume` again. A resumed session keeps its environment and its own checkout, on
-whatever branch; the checkout must contain `claude-tailnet-exchange.ts`. `--directory` names
-the trusted checkout if the command runs from another folder.
+whatever branch; the checkout must contain the hook
+`.minsky/hooks/cloud-join-message.ts`. `--directory` names the trusted checkout if the
+command runs from another folder.
 
-Send the assignment after the command has said that the machine is connected. A message can
-reach a turn that is still running, so two messages are not worked on one after the other.
+Send the assignment after the command has said that the machine is connected. A message that
+reaches a turn that is still running may pass the hooks by.
 
-## The key handover
+## A session that Minsky starts or wakes
+
+A session that Minsky starts gets a first message that holds no secret. It only says that
+it is for a hook of this repository, and the hook keeps it from the model, so a start costs
+no turn of the model. After that, and for a session that is woken:
 
 1. The Mac looks for the machine in its own Tailscale client. If the device is online and
-   answers a ping, nothing more is needed.
-2. The Mac sends the session a message with an exchange id and a one-time code.
-3. The machine makes a key pair. The private part stays in a file that only its owner can
-   read. The public part goes to GitHub as the message of an empty commit, on the branch
-   `claude/tailnet-<device>-request-<exchange id>`. The checkout and its branch are not
-   touched.
-4. The Mac reads the message and deletes the branch. The repository is public, so it accepts
-   only a request that was authenticated with the one-time code.
-5. The Mac looks for the machine once more, because it may have joined by itself meanwhile.
-   Then no key is needed.
-6. Only now the Mac creates a Tailnet key: single use, ephemeral, pre-approved, with the
-   tag of Claude machines, valid for 15 minutes.
-7. The Mac encrypts the key to the machine and sends it in a second message.
-8. The machine opens it in memory, deletes the private key and joins as
-   `claude-cloud-<device>`. If it does not join, it reports the step on a branch
-   `claude/tailnet-<device>-result-<exchange id>`.
-9. The connection counts when the device answers a ping from the Mac. After a failure the
-   key is deleted, and the Mac looks a last time: a device that answers then counts as
-   already connected. The Mac sends no message twice and makes no second key.
+   answers a ping, nothing more is needed: no key and no message.
+2. Otherwise it creates one Tailnet key: single use, ephemeral, pre-approved, with the tag of
+   Claude machines, valid for 15 minutes.
+3. It sends the session one message with the key and the machine's device name. The message
+   goes to `claude` on standard input, never as an argument.
+4. On the machine, the repository's `UserPromptSubmit` hook takes the message before the
+   model sees it, joins as `claude-cloud-<device>` and blocks the message. While it does, no
+   other hook of that event gets the text. If the machine is already connected, it only
+   takes the name from the message.
+5. The connection counts when the device answers a ping from the Mac. The Mac waits at most
+   10 minutes: a new machine first runs its start hook and then joins.
+6. After a failure the key is deleted and the step is named. A device that answers by then
+   counts as connected. The Mac sends no message twice and makes no second key.
 
-Every call begins and ends by deleting the branches of its own session. It deletes with the
-token of Minsky's GitHub App, and with the user's token if GitHub refuses that one. It prints
-which one it used.
+No step uses GitHub.
 
-If the command itself is stopped in the middle, a key can stay valid for up to 15 minutes and
-a branch can be left. The next call deletes the branch.
+### What the message holds, and who can read it
+
+A marker line, one line of JSON with a version, the key and the device's suffix (8 hex
+characters), and a sentence for a model that sees the message. The key stands there as it is.
+
+The session's owner on claude.ai can read it, and it can stay in the machine's local
+transcript. The key works for one join only, is used seconds after it was sent and ends
+after 15 minutes.
+
+### A checkout without the hook
+
+Then the model gets the message, with a sentence that asks it to do nothing and end its
+turn. The device does not appear. After 10 minutes the Mac deletes the key and says so. The
+same happens when the environment does not allow Tailscale's hosts, or the machine did not
+start.
+
+If the command itself is stopped in the middle, a key can stay valid for up to 15 minutes.
 
 ## A machine that asks by itself
 
@@ -118,9 +132,13 @@ after it published it, when the machine has stopped looking.
 The machine writes what happened to `enroll-status.json` and `enroll.log` in its state
 folder.
 
-Every join on a machine takes one lock: that of the start hook, of this way and of the
-handover by message, so no two of them join at once. The last two wait for the lock. The
-start hook does not: it says that a join is under way, asks for nothing and changes no file.
+Every join on a machine takes one lock: that of the start hook, of this way and of the key
+in a message, so no two of them join at once. The last two wait for the lock, the one for a
+message at most 10 seconds. The start hook does not: it says that a join is under way, asks
+for nothing and changes no file.
+
+A session that Minsky starts or wakes asks this way too. Both ways give the machine the
+same name.
 
 ### What the exchange trusts
 
@@ -130,8 +148,8 @@ branch was created at, and a branch that has moved since gets no key, so nobody 
 write access can put their own request into it. That account's Claude cloud sessions push
 as it, and so does anything else that holds its GitHub sign-in. So every such session that
 works on this repository can get a key, whether or not Minsky started it, also one that was
-misled by something it read. The key gives the access that the handover gives: the same tag
-and the same kind of key.
+misled by something it read. The key gives the access that a key in a message gives: the
+same tag and the same kind of key.
 
 The repository is public, so anyone can read the answer. Only the machine that holds the
 private key can open it, and the key inside is single use, ephemeral and gone after
@@ -189,7 +207,7 @@ bun scripts/cloud-workspace/claude-enrollment.ts --execute --watch 300 --only <d
 - The Mac asleep or off, the Cockpit not running, or the setting off: nobody answers, and
   only the machine's status file says so.
 - A connection lost in the middle of a session after Tailscale removed the device.
-- GitHub out of reach: neither way to the key works.
+- GitHub out of reach: this way does not work.
 - An answer from somebody else with write access to the repository could reach the machine
   first and put it on another network.
 - A credential that was revoked in Tailscale: every pass reports the refusal until a new one
@@ -199,8 +217,8 @@ bun scripts/cloud-workspace/claude-enrollment.ts --execute --watch 300 --only <d
 
 `.claude/hooks/session-start.ts` runs these steps on every start and resume, through
 `scripts/cloud-workspace/claude-tailnet.ts`. Without a key it stops at step 2, which is normal:
-the machine then asks for one in the background, or the key handover follows, and either runs
-the same steps with its key. A local session does nothing
+the machine then asks for one in the background, or a message with a key follows, and either
+runs the same steps with its key. A local session does nothing
 of it. When one paused machine came back, no message of the hook was seen, so do not count on it
 after a pause; `resume` does not need it.
 
@@ -227,26 +245,28 @@ the proxy at `127.0.0.1:1055`, which speaks SOCKS5 and HTTP:
 curl --proxy http://127.0.0.1:1055 "$MINSKY_CLOUD_COCKPIT_URL/api/health"
 ```
 
-## `TS_AUTHKEY`, without the handover
+## `TS_AUTHKEY`, without a key from Minsky
 
 A key in the environment variable `TS_AUTHKEY` lets the start hook join by itself. It must be
 reusable, ephemeral and tagged. Environment variables are stored as plain text and everyone
-who can use the environment can read them, so the handover is preferred. Do not use both: a
-machine that joined with `TS_AUTHKEY` has a name that the Mac does not look for.
+who can use the environment can read them, so a one-time key from Minsky is preferred. A machine
+that joined with `TS_AUTHKEY` has another name until a message from Minsky gives it the
+session's.
 
 ## When a step fails
 
 `connect-claude.ts` names the step:
 
-| Step      | Look at                                                                                 |
-| --------- | --------------------------------------------------------------------------------------- |
-| `session` | the session id                                                                          |
-| `device`  | whether Tailscale runs on the Mac                                                       |
-| `ask`     | whether `claude` is signed in, and whether the session exists and is not archived       |
-| `request` | the session: busy, gone, or on a checkout without the command; or a request not genuine |
-| `key`     | the stored credential, its scope and tag; `key-check` tries it alone                    |
-| `send`    | the session, as for `ask`                                                               |
-| `join`    | the step that the machine reported, in the table below, or its own message in the chat  |
+| Step      | Look at                                                                           |
+| --------- | --------------------------------------------------------------------------------- |
+| `session` | the session id                                                                    |
+| `device`  | whether Tailscale runs on the Mac                                                 |
+| `key`     | the stored credential, its scope and tag; `key-check` tries it alone              |
+| `send`    | whether `claude` is signed in, and whether the session exists and is not archived |
+| `join`    | the session: the hook's answer to the message, with a step from the table below   |
+
+No answer of the hook in the session means that its checkout is older than the hook, or that
+the machine did not start.
 
 On the machine:
 

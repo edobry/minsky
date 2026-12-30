@@ -27,10 +27,9 @@ import type { ToolHookInput } from "./types";
 const SECRET_PART = "InventedForThisTestOnly";
 const KEY = `tskey-auth-kMadeUp-${SECRET_PART}`;
 const SUFFIX = "ab12cd34";
-const ADDRESS = "https://cockpit.example.invalid";
 const LOCK = "/state/join.lock";
 const EVENT = "UserPromptSubmit";
-const KEY_MESSAGE = writeJoinMessage({ key: KEY, suffix: SUFFIX, cockpitUrl: ADDRESS });
+const KEY_MESSAGE = writeJoinMessage({ key: KEY, suffix: SUFFIX });
 const CLOUD = { CLAUDE_CODE_REMOTE: "true", PATH: "/bin" };
 
 const ok = (stdout = ""): CommandResult => ({ exitCode: 0, stdout, stderr: "", timedOut: false });
@@ -222,7 +221,7 @@ describe("handleCloudMessage", () => {
     expect(reason).toStartWith("This machine is on the private Tailnet.");
     expect(m.joins).toEqual([
       {
-        env: { ...CLOUD, TS_AUTHKEY: KEY, MINSKY_CLOUD_COCKPIT_URL: ADDRESS },
+        env: { ...CLOUD, TS_AUTHKEY: KEY },
         hostSuffix: SUFFIX,
         options: { waitForLock: true, lockWaitMs: LOCK_WAIT_MS, checkMinsky: false },
       },

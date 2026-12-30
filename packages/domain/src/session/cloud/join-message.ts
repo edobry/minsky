@@ -28,15 +28,13 @@ const FORMAT_VERSION = 1;
 const MAX_KEY_LENGTH = 200;
 const KEY = /^tskey-auth-[A-Za-z0-9-]+$/;
 const SUFFIX = /^[0-9a-f]{8}$/;
-const FIELDS = ["version", "key", "suffix", "cockpitUrl"];
+const FIELDS = ["version", "key", "suffix"];
 
 export interface JoinRequest {
   /** A Tailscale auth key. */
   key: string;
   /** 8 hex characters, the part of the device's name that tells it from the others. */
   suffix: string;
-  /** The private Cockpit's https address. */
-  cockpitUrl?: string;
 }
 
 export type CloudMessage =
@@ -51,27 +49,14 @@ const isKey = (value: unknown): value is string =>
 const isSuffix = (value: unknown): value is string =>
   typeof value === "string" && SUFFIX.test(value);
 
-function isHttpsAddress(value: unknown): value is string {
-  if (typeof value !== "string" || !value.startsWith("https://")) return false;
-  try {
-    return new URL(value).hostname !== "";
-  } catch {
-    // intentional-swallow: false is the answer for a text that is no address.
-    return false;
-  }
-}
-
 export function writeStartMessage(): string {
   return `${START_MARKER}\n\n${UNTAKEN_SENTENCE}`;
 }
 
-export function writeJoinMessage({ key, suffix, cockpitUrl }: JoinRequest): string {
+export function writeJoinMessage({ key, suffix }: JoinRequest): string {
   if (!isKey(key)) throw new Error("The join message needs a Tailscale auth key.");
   if (!isSuffix(suffix)) throw new Error("The join message needs a suffix of 8 hex characters.");
-  if (cockpitUrl !== undefined && !isHttpsAddress(cockpitUrl)) {
-    throw new Error("The join message takes only an https address for the Cockpit.");
-  }
-  const request = JSON.stringify({ version: FORMAT_VERSION, key, suffix, cockpitUrl });
+  const request = JSON.stringify({ version: FORMAT_VERSION, key, suffix });
   return `${JOIN_MARKER}\n${request}\n\n${UNTAKEN_SENTENCE}`;
 }
 
@@ -94,17 +79,13 @@ function readJoinLine(line: string): CloudMessage {
   if (Object.keys(request).some((field) => !FIELDS.includes(field))) {
     return unreadable("The join request has a field that this checkout does not know.");
   }
-  const { version, key, suffix, cockpitUrl } = request;
+  const { version, key, suffix } = request;
   if (version !== FORMAT_VERSION) {
     return unreadable("The join request has a version that this checkout does not know.");
   }
   if (!isKey(key)) return unreadable("The key in the join request has the wrong form.");
   if (!isSuffix(suffix)) return unreadable("The suffix in the join request has the wrong form.");
-  if (cockpitUrl === undefined) return { kind: "join", key, suffix };
-  if (!isHttpsAddress(cockpitUrl)) {
-    return unreadable("The address in the join request is not an https address.");
-  }
-  return { kind: "join", key, suffix, cockpitUrl };
+  return { kind: "join", key, suffix };
 }
 
 /**
