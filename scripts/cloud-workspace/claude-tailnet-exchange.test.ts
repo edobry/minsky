@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import {
   git,
+  identify,
   makeRepoWithOrigin,
   makeRoot,
 } from "../../packages/domain/src/git/test-utils/odd-names-repo";
@@ -1069,6 +1070,8 @@ test("enroll in a real repository fetches the answer and leaves no ref or file o
   const root = makeRoot();
   try {
     const { repo, origin } = makeRepoWithOrigin(root);
+    // The Mac's part below commits in it, and a CI machine has no author name of its own.
+    identify(origin);
     const state = () => [
       git(repo, "status", "--porcelain=v2", "--branch"),
       git(repo, "for-each-ref", "refs/heads"),
