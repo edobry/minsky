@@ -130,11 +130,13 @@ Load slash skills. Read rules via `rules_get` or `.minsky/rules/<name>.mdc` unle
 <!-- CLAUDE START -->
 ## On Claude Code
 
-- In the terminal write `mt#123` and `PR #123` bare; a hook links them. Link asks, memories and workspaces yourself when you hold the UUID. You are in the Claude app when your system prompt says desktop app or Code tab, or `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`. There link every ref by hand with the returned web `link`, never `minsky://`.
-- Continue a finished worker with `SendMessage`, above all for review fixes, and redirect a running one the same way instead of starting a new one. `general-purpose`, `Explore` and `Plan` take your own model unless you pass `model`; if a note says another model ran than you asked for, the note is right.
-- Do not use a fork for a bounded lookup: use a fresh `Explore` or `general-purpose` agent. If a fork is right, declare `intent: "read-only"` on `session_generate_prompt` or `tasks_dispatch` first.
-- To wait for something that clears by itself: Bash with `run_in_background` and an until-loop for one completion, `Monitor` for a stream, `ScheduleWakeup` for repeated looks.
+- Asked how long something takes, give no time, not even your own working time. Name files, lines or steps.
+- In the terminal write `mt#123` and `PR #123` bare; a hook links them. Link asks, memories and workspaces yourself when you hold the UUID. In the Claude app (your system prompt says desktop app or Code tab, or `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`) link every ref by hand with the returned web `link`, never `minsky://`.
+- Continue a finished worker, above all for review fixes, or redirect a running one with `SendMessage`; no new one. `general-purpose`, `Explore` and `Plan` take your own model unless you pass `model`; if a note names another model than you asked for, it is right.
+- For a bounded lookup use a fresh `Explore` or `general-purpose` agent, not a fork. If a fork is right, declare `intent: "read-only"` on `session_generate_prompt` or `tasks_dispatch` first.
+- To wait for what clears by itself: Bash with `run_in_background` and an until-loop for one completion, `Monitor` for a stream, `ScheduleWakeup` to look again.
 - When you will act on an answer, even alongside other work, leave blocking off. Start the returned `waitCommand` once in Bash with `run_in_background: true`. Continue or end the turn. On wake read its output. Restart on timeout. On failure retry once then renew as above.
+- File-scoped rules arrive through Minsky's or your own file tools, not the shell. An old `CLAUDE.md §X` names a rule: `rules_search`.
 <!-- CLAUDE END -->
 
 <!-- CODEX START -->
