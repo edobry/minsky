@@ -617,6 +617,23 @@ describe("requests side by side", () => {
     expect(second.waiting.some(({ branch }) => before.has(branch))).toBe(false);
   });
 
+  test("requests that keep waiting take turns", async () => {
+    const w = world();
+    const askForOnePass = (from: number) => {
+      for (let index = from; index < from + ENROLL_PER_PASS; index += 1) {
+        w.creators.set(w.ask(other(index)).branch, null);
+      }
+    };
+    const looked = async () => (await w.pass()).waiting.map(({ branch }) => branch).sort();
+    askForOnePass(1);
+    const older = await looked();
+    askForOnePass(1 + ENROLL_PER_PASS);
+    const newer = await looked();
+    expect(newer).not.toEqual(older);
+    expect(await looked()).toEqual(older);
+    expect(await looked()).toEqual(newer);
+  });
+
   test("requests handled together cannot pass a ceiling", async () => {
     const w = world();
     for (let index = 1; index <= 3; index += 1) w.ask(other(index));

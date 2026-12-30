@@ -83,8 +83,8 @@ export interface EnrollmentState {
   answered: { exchangeId: string; at: number }[];
   /** How many passes had a list of branches to work on. */
   passes: number;
-  /** The listed exchanges: which pass saw each first, and whether one has looked at it. */
-  known: Map<string, { since: number; looked: boolean }>;
+  /** The listed exchanges: the pass that saw each first, and the last that looked at it, or 0. */
+  known: Map<string, { since: number; looked: number }>;
 }
 
 export function createEnrollmentState(): EnrollmentState {
@@ -256,28 +256,24 @@ class Pass {
     this.state.passes += 1;
     const since = this.state.passes;
     this.state.known = new Map(
-      exchanges.map(({ exchangeId }) => [
-        exchangeId,
-        known.get(exchangeId) ?? { since, looked: false },
-      ])
+      exchanges.map(({ exchangeId }) => [exchangeId, known.get(exchangeId) ?? { since, looked: 0 }])
     );
   }
 
   /**
-   * What this pass handles: first what no pass has looked at, and of that the latest
-   * arrivals, so that a new request never waits behind older ones.
+   * What this pass handles. First what no pass has looked at, and of that the latest
+   * arrivals, so that a new request never waits behind older ones. Then what was looked
+   * at longest ago, so that those that keep waiting take turns.
    */
   private pick(exchanges: Exchange[]): Exchange[] {
     if (this.settings.dryRun) return exchanges;
     const ranked = exchanges.map((exchange) => ({
       exchange,
-      entry: this.state.known.get(exchange.exchangeId) ?? { since: 0, looked: false },
+      entry: this.state.known.get(exchange.exchangeId) ?? { since: 0, looked: 0 },
     }));
-    ranked.sort(
-      (a, b) => Number(a.entry.looked) - Number(b.entry.looked) || b.entry.since - a.entry.since
-    );
+    ranked.sort((a, b) => a.entry.looked - b.entry.looked || b.entry.since - a.entry.since);
     const picked = ranked.slice(0, ENROLL_PER_PASS);
-    for (const { entry } of picked) entry.looked = true;
+    for (const { entry } of picked) entry.looked = this.state.passes;
     return picked.map(({ exchange }) => exchange);
   }
 
