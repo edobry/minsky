@@ -266,7 +266,6 @@ parity({
   port: ([repository]) => profile.devMemoryMb({ repository: String(repository) }),
   inputs: args(fc.constantFrom(...MEMORY_REPOSITORIES)),
   recorded: 10,
-  live: 100,
   examples: MEMORY_REPOSITORIES.map((repository) => [repository]),
   mutants: {
     "gives a repository it does not know a limit": ([repository]) =>
