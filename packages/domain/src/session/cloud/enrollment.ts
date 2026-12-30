@@ -73,9 +73,9 @@ export interface EnrollmentDeps {
   branches: {
     list(prefix: string, etag: string | undefined): Promise<BranchListing>;
     /** Null when there is no such branch. */
-    read(branch: string): Promise<{ message: string; treeSha: string } | null>;
-    /** Null while GitHub lists no creation. */
-    creator(branch: string): Promise<string | null>;
+    read(branch: string): Promise<{ message: string; treeSha: string; sha: string } | null>;
+    /** Who created the branch and at which commit; null while GitHub lists no creation. */
+    creator(branch: string): Promise<{ login: string; sha: string } | null>;
     publish(to: {
       branch: string;
       treeSha: string;
@@ -311,7 +311,7 @@ class Pass {
       await this.clean(branch, detail, "stale");
       return;
     }
-    if (!(await this.mayAsk(branch))) return;
+    if (!(await this.mayAsk(branch, head.sha))) return;
     const over = this.overLimit(suffix);
     if (over !== null) {
       this.note("overLimit", branch, over);
@@ -335,11 +335,15 @@ class Pass {
     return null;
   }
 
-  /** Who pushed the request. False: no key in this pass, and the report says why. */
-  private async mayAsk(branch: string): Promise<boolean> {
+  /**
+   * Who pushed the request. GitHub's record says who created the branch, so the
+   * request counts only while the branch is at the commit it was created at.
+   * False: no key in this pass, and the report says why.
+   */
+  private async mayAsk(branch: string, headSha: string): Promise<boolean> {
     const { actorCheck, allowedActors } = this.settings;
     if (actorCheck === "off") return true;
-    let creator: string | null;
+    let creator: { login: string; sha: string } | null;
     try {
       creator = await this.deps.branches.creator(branch);
     } catch (error) {
@@ -347,16 +351,23 @@ class Pass {
       return actorCheck === "log";
     }
     if (actorCheck === "log") {
-      this.note("noted", branch, `created by ${creator ?? "nobody that GitHub lists yet"}`);
+      const changed =
+        creator !== null && creator.sha !== headSha ? ", and changed after it was created" : "";
+      const by = creator?.login ?? "nobody that GitHub lists yet";
+      this.note("noted", branch, `created by ${by}${changed}`);
       return true;
     }
     if (creator === null) {
       this.note("waiting", branch, "GitHub does not list yet who created it");
       return false;
     }
-    const login = creator.toLowerCase();
-    if (allowedActors.some((allowed) => allowed.toLowerCase() === login)) return true;
-    await this.clean(branch, `created by ${creator}, who may not ask for a key`, "refused");
+    const login = creator.login.toLowerCase();
+    const allowed = allowedActors.some((actor) => actor.toLowerCase() === login);
+    if (allowed && creator.sha === headSha) return true;
+    const why = allowed
+      ? "it was changed after it was created"
+      : `created by ${creator.login}, who may not ask for a key`;
+    await this.clean(branch, why, "refused");
     return false;
   }
 

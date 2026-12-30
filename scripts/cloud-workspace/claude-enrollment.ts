@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 /**
  * Answer, by hand, the Claude cloud machines that ask for a Tailnet key. The
- * cockpit does the same by itself when `tailscale.claudeEnrollment.enabled` is
- * true; this command does not need that setting.
+ * cockpit does the same by itself while `claudeCloud.enrollment.enabled` is
+ * true; this command does not read that setting.
  *
  *   bun scripts/cloud-workspace/claude-enrollment.ts [--only <suffix>]
  *   bun scripts/cloud-workspace/claude-enrollment.ts --execute [--watch <seconds>] [--only <suffix>]

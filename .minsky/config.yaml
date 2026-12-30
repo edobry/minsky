@@ -43,6 +43,6 @@ merge:
     timeoutSeconds: 360
 
 # The Tailnet tag of Claude cloud machines that ask for a key by themselves.
-# Whether the cockpit answers them is set on each Mac (tailscale.claudeEnrollment).
-tailscale:
-  claudeWorkerTag: tag:minsky-claude-cloud
+# Whether the cockpit answers them is set on each Mac (claudeCloud.enrollment).
+claudeCloud:
+  workerTag: tag:minsky-claude-cloud

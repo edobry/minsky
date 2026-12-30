@@ -206,18 +206,22 @@ describe("createBranchWithMessage", () => {
 });
 
 describe("reads for enrolment", () => {
-  test("readBranchHead gives the head commit's message and tree, or null", async () => {
+  test("readBranchHead gives the head commit, its message and tree, or null", async () => {
     const connect = (() => ({
       rest: {
         repos: {
           getBranch: async ({ branch }: { branch: string }) => {
             if (branch !== BRANCH) throw refusal(404, "Branch not found");
-            return { data: { commit: { commit: { message: "m", tree: { sha: "t" } } } } };
+            return { data: { commit: { sha: "c", commit: { message: "m", tree: { sha: "t" } } } } };
           },
         },
       },
     })) as unknown as Parameters<typeof readBranchHead>[2];
-    expect(await readBranchHead(CONTEXT, BRANCH, connect)).toEqual({ message: "m", treeSha: "t" });
+    expect(await readBranchHead(CONTEXT, BRANCH, connect)).toEqual({
+      message: "m",
+      treeSha: "t",
+      sha: "c",
+    });
     expect(await readBranchHead(CONTEXT, "claude/other", connect)).toBeNull();
   });
 
@@ -258,7 +262,7 @@ describe("reads for enrolment", () => {
     await expect(listBranchesSince(CONTEXT, "claude/", undefined, connect)).rejects.toThrow("502");
   });
 
-  test("readBranchCreator asks for the branch's creation and gives the login or null", async () => {
+  test("readBranchCreator asks for the branch's creation and gives its login and commit, or null", async () => {
     const asked: Record<string, unknown>[] = [];
     let entries: unknown[] = [];
     const connect = (() => ({
@@ -272,8 +276,14 @@ describe("reads for enrolment", () => {
       },
     })) as unknown as Parameters<typeof readBranchCreator>[2];
     expect(await readBranchCreator(CONTEXT, BRANCH, connect)).toBeNull();
-    entries = [{ actor: { login: "somebody" } }, { actor: { login: "earlier" } }];
-    expect(await readBranchCreator(CONTEXT, BRANCH, connect)).toBe("somebody");
+    entries = [
+      { actor: { login: "somebody" }, after: "c2" },
+      { actor: { login: "earlier" }, after: "c1" },
+    ];
+    expect(await readBranchCreator(CONTEXT, BRANCH, connect)).toEqual({
+      login: "somebody",
+      sha: "c2",
+    });
     expect(asked[0]).toMatchObject({ ref: BRANCH, activity_type: "branch_creation" });
   });
 });

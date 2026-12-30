@@ -44,7 +44,7 @@ type GitHubConfig = Configuration["github"];
 /** What a pass takes from the world. */
 export interface EnrollmentEnvironment {
   /** The configuration as its files say now. */
-  loadConfig(): Promise<Pick<Configuration, "github" | "tailscale">>;
+  loadConfig(): Promise<Pick<Configuration, "claudeCloud" | "github" | "tailscale">>;
   /** The address of the remote `origin`, or "" without one. */
   originUrl(): Promise<string>;
   tokens(github: GitHubConfig): TokenProvider;
@@ -84,11 +84,16 @@ export interface EnrollmentPassOptions {
   dryRun?: boolean;
   /** Look at this suffix's branches only. */
   only?: string;
+  /** Do nothing while `claudeCloud.enrollment.enabled` is not true. */
+  onlyWhenEnabled?: boolean;
 }
 
 export type EnrollmentPassOutcome =
-  /** `problem` says what is missing; nothing was looked at. */
-  | { ran: false; problem: string }
+  /**
+   * Nothing was looked at. `problem` says why: something is missing, or `off`,
+   * switched off for a caller that asked to respect that.
+   */
+  | { ran: false; off?: boolean; problem: string }
   /** `warning`: something a pass that creates keys would stop at. */
   | { ran: true; report: EnrollmentReport; warning?: string };
 
@@ -145,17 +150,21 @@ export function createEnrollmentPass(
     return kept.tokens;
   };
 
-  return async ({ state, dryRun = false, only }) => {
-    let config: Pick<Configuration, "github" | "tailscale">;
+  return async ({ state, dryRun = false, only, onlyWhenEnabled = false }) => {
+    let config: Pick<Configuration, "claudeCloud" | "github" | "tailscale">;
     try {
       config = await environment.loadConfig();
     } catch {
       // intentional-swallow: a configuration error can quote a value of the file.
       return { ran: false, problem: "The configuration could not be loaded" };
     }
-    const tag = config.tailscale?.claudeWorkerTag;
+    const set = config.claudeCloud?.enrollment ?? {};
+    if (onlyWhenEnabled && set.enabled !== true) {
+      return { ran: false, off: true, problem: "Switched off (claudeCloud.enrollment.enabled)" };
+    }
+    const tag = config.claudeCloud?.workerTag;
     if (!tag) {
-      return { ran: false, problem: "No worker tag is set (tailscale.claudeWorkerTag)" };
+      return { ran: false, problem: "No worker tag is set (claudeCloud.workerTag)" };
     }
     const repository = parseGitHubOwnerRepo(await environment.originUrl());
     if (repository === null) {
@@ -178,7 +187,6 @@ export function createEnrollmentPass(
       getToken: (role) => tokens.getToken(role),
       getUserToken: () => tokens.getUserToken(),
     };
-    const set = config.tailscale?.claudeEnrollment ?? {};
     const settings: EnrollmentSettings = {
       tag,
       actorCheck: set.actorCheck ?? "enforce",

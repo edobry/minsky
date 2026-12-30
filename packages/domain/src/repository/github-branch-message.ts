@@ -135,7 +135,7 @@ export async function readBranchHead(
   gh: GitHubContext,
   branch: string,
   connect: typeof createOctokit = createOctokit
-): Promise<{ message: string; treeSha: string } | null> {
+): Promise<{ message: string; treeSha: string; sha: string } | null> {
   try {
     const octokit = connect(await gh.getToken());
     const { data } = await octokit.rest.repos.getBranch({
@@ -144,7 +144,8 @@ export async function readBranchHead(
       branch,
       request: callLimit(),
     });
-    return { message: data.commit.commit.message, treeSha: data.commit.commit.tree.sha };
+    const { message, tree } = data.commit.commit;
+    return { message, treeSha: tree.sha, sha: data.commit.sha };
   } catch (error) {
     if (classifyOctokitError(error).status === 404) return null;
     return handleOctokitError(error, contextOf(gh, "read a branch"));
@@ -191,7 +192,7 @@ export async function readBranchCreator(
   gh: GitHubContext,
   branch: string,
   connect: typeof createOctokit = createOctokit
-): Promise<string | null> {
+): Promise<{ login: string; sha: string } | null> {
   try {
     const octokit = connect(await gh.getToken());
     const { data } = await octokit.rest.repos.listActivities({
@@ -202,7 +203,10 @@ export async function readBranchCreator(
       request: callLimit(),
     });
     // Newest first, so a name that was used before gives the present branch's creator.
-    return data[0]?.actor?.login ?? null;
+    const newest = data[0];
+    const login = newest?.actor?.login;
+    // `after` is the commit the branch was created at.
+    return newest && login ? { login, sha: newest.after } : null;
   } catch (error) {
     return handleOctokitError(error, contextOf(gh, "read who created a branch"));
   }

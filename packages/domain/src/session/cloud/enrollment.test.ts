@@ -48,12 +48,16 @@ const SETTINGS: EnrollmentSettings = {
 interface Head {
   message: string;
   treeSha: string;
+  sha: string;
 }
 
 /** GitHub, Tailscale and a clock in memory. */
 function world() {
   const branches = new Map<string, Head>();
   const creators = new Map<string, string | null>();
+  /** The commit each branch was created at. */
+  const createdAt = new Map<string, string>();
+  let commits = 0;
   const created: string[] = [];
   const deleted: string[] = [];
   const removed: string[] = [];
@@ -79,12 +83,13 @@ function world() {
       },
       creator: async (branch) => {
         creatorAsked.push(branch);
-        return creators.has(branch) ? (creators.get(branch) ?? null) : OWNER;
+        const login = creators.has(branch) ? (creators.get(branch) ?? null) : OWNER;
+        return login === null ? null : { login, sha: createdAt.get(branch) ?? "" };
       },
       publish: async (to) => {
         published.push(to);
         if (branches.has(to.branch)) return "exists";
-        branches.set(to.branch, { message: to.message, treeSha: to.treeSha });
+        branches.set(to.branch, { message: to.message, treeSha: to.treeSha, sha: "answer" });
         version += 1;
         return "created";
       },
@@ -108,7 +113,10 @@ function world() {
   const state = createEnrollmentState();
 
   const add = (branch: string, message: string) => {
-    branches.set(branch, { message, treeSha: "tree-sha" });
+    commits += 1;
+    const sha = `commit-${commits}`;
+    if (!createdAt.has(branch)) createdAt.set(branch, sha);
+    branches.set(branch, { message, treeSha: "tree-sha", sha });
     version += 1;
   };
 
@@ -210,6 +218,28 @@ describe("who pushed the request", () => {
     const { branch } = w.ask();
     w.creators.set(branch, "EDobry");
     await w.pass();
+    expect(w.created).toHaveLength(1);
+  });
+
+  test("enforce gives no key for a request pushed over the one the branch was created with", async () => {
+    const w = world();
+    const { branch } = w.ask();
+    // The same request with another key, on the branch that the owner created.
+    w.add(branch, w.branches.get(branch)?.message ?? "");
+    const report = await w.pass();
+    expect(w.created).toEqual([]);
+    expect(details(report.refused)).toEqual(["it was changed after it was created"]);
+    expect(w.removed).toEqual([branch]);
+  });
+
+  test("log says that a branch was changed, and refuses nothing", async () => {
+    const w = world();
+    const { branch } = w.ask();
+    w.add(branch, w.branches.get(branch)?.message ?? "");
+    const report = await w.pass({ actorCheck: "log" });
+    expect(details(report.noted)).toEqual([
+      `created by ${OWNER}, and changed after it was created`,
+    ]);
     expect(w.created).toHaveLength(1);
   });
 

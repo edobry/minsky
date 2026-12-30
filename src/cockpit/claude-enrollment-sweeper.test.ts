@@ -18,19 +18,26 @@ const SECRET = "tskey-auth-kMadeUp-InventedForThisTestOnly";
 const NOW = Date.parse("2026-12-30T12:00:00.000Z");
 const SUFFIX = "ab12cd34";
 const TAG = "tag:invented-worker";
+/** What a pass says first when no Tailscale credential is stored. */
+const NOT_STORED = "No Tailscale credential";
 
 type Config = Awaited<ReturnType<EnrollmentEnvironment["loadConfig"]>>;
 const CONFIG: Config = {
   github: { token: "invented-token" },
-  tailscale: { oauthClientSecret: "invented-secret", claudeWorkerTag: TAG },
+  tailscale: { oauthClientSecret: "invented-secret" },
+  claudeCloud: { workerTag: TAG, enrollment: { enabled: true } },
 } as Config;
+const OFF: Config = { ...CONFIG, claudeCloud: { workerTag: TAG } };
+const NO_CREDENTIAL: Config = { ...CONFIG, tailscale: {} };
 
 /** A GitHub with these branches, and a Tailscale that makes the keys asked for. */
 function environment(options: { config?: () => Config; origin?: string; creator?: string } = {}) {
   const branches = new Map<string, string>();
   const tailscale: { url: string; signal: unknown }[] = [];
   const providers: unknown[] = [];
+  let gitHubCalls = 0;
   const connect = (() => ({
+    ...((gitHubCalls += 1), {}),
     rest: {
       git: {
         listMatchingRefs: async () => ({
@@ -45,10 +52,12 @@ function environment(options: { config?: () => Config; origin?: string; creator?
       },
       repos: {
         getBranch: async ({ branch }: { branch: string }) => ({
-          data: { commit: { commit: { message: branches.get(branch), tree: { sha: "t" } } } },
+          data: {
+            commit: { sha: "c", commit: { message: branches.get(branch), tree: { sha: "t" } } },
+          },
         }),
         listActivities: async () => ({
-          data: [{ actor: { login: options.creator ?? "invented-owner" } }],
+          data: [{ actor: { login: options.creator ?? "invented-owner" }, after: "c" }],
         }),
       },
     },
@@ -97,7 +106,7 @@ function environment(options: { config?: () => Config; origin?: string; creator?
     );
     return enrollBranch({ ...name, kind: "answer" });
   };
-  return { env, branches, tailscale, providers, ask };
+  return { env, branches, tailscale, providers, ask, gitHubCalls: () => gitHubCalls };
 }
 
 const run = (pass: ReturnType<typeof createEnrollmentPass>) =>
@@ -124,12 +133,8 @@ describe("the real dependencies of a pass", () => {
   });
 
   test.each<[string, Parameters<typeof environment>[0], string]>([
-    ["a tag", { config: () => ({ ...CONFIG, tailscale: {} }) }, "claudeWorkerTag"],
-    [
-      "a credential",
-      { config: () => ({ ...CONFIG, tailscale: { claudeWorkerTag: "tag:x" } }) },
-      "No Tailscale credential",
-    ],
+    ["a tag", { config: () => ({ ...CONFIG, claudeCloud: {} }) }, "claudeCloud.workerTag"],
+    ["a credential", { config: () => NO_CREDENTIAL }, NOT_STORED],
     ["a GitHub origin", { origin: "" }, "origin"],
   ])("without %s the pass says which one is missing", async (_name, options, words) => {
     const w = environment(options);
@@ -140,7 +145,7 @@ describe("the real dependencies of a pass", () => {
   });
 
   test("a credential stored later is found by a later pass of the same process", async () => {
-    let config: Config = { ...CONFIG, tailscale: { claudeWorkerTag: TAG } };
+    let config: Config = NO_CREDENTIAL;
     const w = environment({ config: () => config });
     const pass = createEnrollmentPass(w.env);
     expect((await run(pass)).ran).toBe(false);
@@ -152,14 +157,12 @@ describe("the real dependencies of a pass", () => {
   });
 
   test("a dry run lists without the credential, and says that a pass would need it", async () => {
-    const w = environment({
-      config: () => ({ ...CONFIG, tailscale: { claudeWorkerTag: TAG } }),
-    });
+    const w = environment({ config: () => NO_CREDENTIAL });
     w.ask();
     const pass = createEnrollmentPass(w.env);
     const outcome = await pass({ state: createEnrollmentState(), dryRun: true });
     expect(outcome.ran && outcome.report.planned).toHaveLength(1);
-    expect(outcome.ran && outcome.warning).toContain("No Tailscale credential");
+    expect(outcome.ran && outcome.warning).toContain(NOT_STORED);
     expect(w.tailscale).toEqual([]);
   });
 
@@ -175,13 +178,12 @@ describe("the real dependencies of a pass", () => {
 });
 
 /** A sweeper's surroundings that record what it does. */
-function sweeper(enabled: boolean, pass: EnrollmentSweeperDeps["pass"]) {
+function sweeper(pass: EnrollmentSweeperDeps["pass"]) {
   const said: string[] = [];
   const warned: string[] = [];
   const registered: Parameters<EnrollmentSweeperDeps["register"]>[0][] = [];
   let stopped = 0;
   const deps: EnrollmentSweeperDeps = {
-    enabled: () => enabled,
     pass,
     say: (line) => void said.push(line),
     warn: (line) => void warned.push(line),
@@ -193,18 +195,12 @@ function sweeper(enabled: boolean, pass: EnrollmentSweeperDeps["pass"]) {
   return { deps, said, warned, registered, stopped: () => stopped };
 }
 
-describe("the cockpit's sweeper", () => {
-  test("switched off, it says so once and registers nothing", () => {
-    const s = sweeper(false, async () => {
-      throw new Error("no pass is expected");
-    });
-    startClaudeEnrollmentSweeper(s.deps)();
-    expect(s.registered).toEqual([]);
-    expect(s.said).toEqual(["claude enrollment is off (tailscale.claudeEnrollment.enabled)"]);
-  });
+const ON_LINE = "claude enrollment is on (claudeCloud.enrollment.enabled)";
+const OFF_LINE = "claude enrollment is off (claudeCloud.enrollment.enabled)";
 
-  test("switched on, it runs a pass at the sweep interval and can be stopped", () => {
-    const s = sweeper(true, async () => ({ ran: false, problem: "unused" }));
+describe("the cockpit's sweeper", () => {
+  test("always runs a pass at the sweep interval and can be stopped", () => {
+    const s = sweeper(async () => ({ ran: false, off: true, problem: "off" }));
     const stop = startClaudeEnrollmentSweeper(s.deps);
     expect(s.registered).toMatchObject([
       { name: "claude enrollment", intervalMs: ENROLL_SWEEP_MS },
@@ -213,20 +209,56 @@ describe("the cockpit's sweeper", () => {
     expect(s.stopped()).toBe(1);
   });
 
+  test("switched off, a pass makes no call to GitHub, counts as fine and says so once", async () => {
+    const w = environment({ config: () => OFF });
+    w.ask();
+    const s = sweeper(createEnrollmentPass(w.env));
+    const tick = createEnrollmentTick(s.deps);
+    expect(await tick()).toEqual({ ok: true });
+    expect(await tick()).toEqual({ ok: true });
+    expect(w.gitHubCalls()).toBe(0);
+    expect(w.tailscale).toEqual([]);
+    expect(s.said).toEqual([OFF_LINE]);
+    expect(s.warned).toEqual([]);
+  });
+
+  test("the switch takes effect at the next pass, each time it changes", async () => {
+    let config = CONFIG;
+    const w = environment({ config: () => config });
+    const s = sweeper(createEnrollmentPass(w.env));
+    const tick = createEnrollmentTick(s.deps);
+    await tick();
+    const whileOn = w.gitHubCalls();
+    expect(whileOn).toBeGreaterThan(0);
+
+    config = OFF;
+    w.ask();
+    await tick();
+    expect(w.gitHubCalls()).toBe(whileOn);
+    expect(w.tailscale).toEqual([]);
+
+    config = CONFIG;
+    await tick();
+    expect(w.tailscale).toHaveLength(2);
+    expect(s.said.filter((line) => line === ON_LINE || line === OFF_LINE)).toEqual([
+      ON_LINE,
+      OFF_LINE,
+      ON_LINE,
+    ]);
+  });
+
   test("what is missing is logged once, and again after it came back", async () => {
-    let problem: string | null = "No credential";
-    const w = environment();
-    const real = createEnrollmentPass(w.env);
-    const s = sweeper(true, async (options) =>
-      problem === null ? real(options) : { ran: false, problem }
-    );
+    let config = NO_CREDENTIAL;
+    const w = environment({ config: () => config });
+    const s = sweeper(createEnrollmentPass(w.env));
     const tick = createEnrollmentTick(s.deps);
     expect(await tick()).toEqual({ ok: false });
     await tick();
-    expect(s.warned).toEqual(["cockpit: claude enrollment: No credential"]);
-    problem = null;
+    expect(s.warned).toHaveLength(1);
+    expect(s.warned[0]).toContain(NOT_STORED);
+    config = CONFIG;
     expect(await tick()).toEqual({ ok: true });
-    problem = "No credential";
+    config = NO_CREDENTIAL;
     await tick();
     expect(s.warned).toHaveLength(2);
   });
@@ -234,10 +266,10 @@ describe("the cockpit's sweeper", () => {
   test("the report of a pass is logged, without the key", async () => {
     const w = environment();
     w.ask();
-    const s = sweeper(true, createEnrollmentPass(w.env));
+    const s = sweeper(createEnrollmentPass(w.env));
     expect(await createEnrollmentTick(s.deps)()).toEqual({ ok: true });
-    expect(s.said).toHaveLength(1);
-    expect(s.said[0]).toContain("claude enrollment: answered:");
+    expect(s.said).toHaveLength(2);
+    expect(s.said[1]).toContain("claude enrollment: answered:");
     expect(s.said.join()).not.toContain(SECRET);
   });
 });

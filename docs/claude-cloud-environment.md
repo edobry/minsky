@@ -117,7 +117,9 @@ folder. The join takes a lock, so this way and the handover by message never joi
 ### What the exchange trusts
 
 A key goes only to a request on a branch that, by GitHub's record, an allowed account
-created; by default that is the owner of `origin`. That account's Claude cloud sessions push
+created; by default that is the owner of `origin`. The record also names the commit the
+branch was created at, and a branch that has moved since gets no key, so nobody else with
+write access can put their own request into it. That account's Claude cloud sessions push
 as it, and so does anything else that holds its GitHub sign-in. So every such session that
 works on this repository can get a key, whether or not Minsky started it, also one that was
 misled by something it read. The key gives the access that the handover gives: the same tag
@@ -130,21 +132,22 @@ in the repository.
 
 ### The settings on the Mac
 
-`tailscale.claudeWorkerTag` is the tag of the keys; the repository's `.minsky/config.yaml`
+`claudeCloud.workerTag` is the tag of the keys; the repository's `.minsky/config.yaml`
 sets it. The others go into the Mac's own Minsky configuration, under
-`tailscale.claudeEnrollment`:
+`claudeCloud.enrollment`:
 
-| Setting            | Default             | Meaning                                                   |
-| ------------------ | ------------------- | --------------------------------------------------------- |
-| `enabled`          | `false`             | whether the Cockpit answers; read when the Cockpit starts |
-| `actorCheck`       | `enforce`           | or `log` (report the login, refuse nobody) or `off`       |
-| `allowedActors`    | the owner of origin | the GitHub logins that may ask                            |
-| `perDevicePerHour` | 6                   | keys for one machine within an hour                       |
-| `totalPerHour`     | 30                  | keys in all within an hour                                |
+| Setting            | Default             | Meaning                                   |
+| ------------------ | ------------------- | ----------------------------------------- |
+| `enabled`          | `false`             | whether the Cockpit answers               |
+| `actorCheck`       | `enforce`           | or `log` (report, refuse nobody) or `off` |
+| `allowedActors`    | the owner of origin | the GitHub logins that may ask            |
+| `perDevicePerHour` | 6                   | keys for one machine within an hour       |
+| `totalPerHour`     | 30                  | keys in all within an hour                |
 
-To switch it off, set `enabled` to `false` and restart the Cockpit. `/api/sweeps` lists the
-sweep as `claude enrollment` while it is on. The credential and the tag are read on every
-pass, so storing a missing one needs no restart.
+To switch it off, set `claudeCloud.enrollment.enabled` to `false`. The Cockpit reads the
+settings on every pass, so a change takes effect at the next one, without a restart, and so
+does a credential or tag stored later. `/api/sweeps` lists the sweep as `claude enrollment`,
+also while it is off.
 
 By hand, without `enabled`, from the repository's root:
 

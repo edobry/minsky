@@ -814,8 +814,8 @@ export function createStartCommand(): Command {
       // Main goals that stand still (mt#6195): once an hour, tell a busy chat whose main
       // goal has not moved for three hours, and keep the list the first page shows.
       const stopStandingGoalsSweeper = startStandingGoalsSweeper();
-      // Claude cloud machines that ask for a Tailnet key (mt#7028). Off unless
-      // `tailscale.claudeEnrollment.enabled` is true.
+      // Claude cloud machines that ask for a Tailnet key (mt#7028). A pass does
+      // nothing while `claudeCloud.enrollment.enabled` is not true.
       const stopClaudeEnrollmentSweeper = startClaudeEnrollmentSweeper();
       // Prod-state cache refresh (mt#2506): periodically read the prod migration
       // ledger and write the local cache that inject-prod-state.ts injects each turn.
