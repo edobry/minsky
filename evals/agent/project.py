@@ -16,15 +16,14 @@ class Database:
         self.cid,self.run=cid,run
 
     def memory(self):
-        """Its memory counters. A container that is gone has container_running 0. Of one that still runs, `unreadable`
-        names the counters that could not be read, beside those that could; a missing one is never shown as zero."""
+        """Its memory counters. `unreadable` names those that could not be read, beside whatever else is known; a missing
+        one is never shown as zero. A container that is gone has container_running 0."""
         found=cgroup(self.cid,self.run)
-        if 'container_running' in found:return found
         if not found:
             # --rm removes a dead container at once, so there is no final state left to inspect.
             try:p=self.run(['docker','ps','-q','--no-trunc','--filter',f'id={self.cid}'],capture_output=True,text=True,timeout=20)
             except (OSError,sp.SubprocessError):p=None
-            if p and p.returncode==0 and not p.stdout.strip():return dict(container_running=0)
+            if p and p.returncode==0 and not p.stdout.strip():found=dict(container_running=0)
         missing=[k for k in COUNTERS if k not in found]
         return {**found,'unreadable':missing} if missing else found
 

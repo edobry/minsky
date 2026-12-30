@@ -535,7 +535,7 @@ def development_bridge(stack,d,base,task,trial=None):
  bridge=Bridge(cid,d,base.with_suffix('.docker'),dev_profile)
  stack.enter_context(bridge.active())  # runs the baseline check
  return bridge
-def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=development_bridge,session=None):
+def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=development_bridge,session=None,start_database=project):
  """One trial. Every failure, including a refused container admission or a killed baseline before the
  model starts (mt#5445), is caught here so the metrics record is written on every exit path."""
  from contextlib import ExitStack
@@ -544,7 +544,7 @@ def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=developmen
   row,error,bridge,database={},None,None,None
   try:
    if dev_task:bridge=develop(stack,d,base,dev_task,trial)
-   if full:database=stack.enter_context(project(d,LEVEL,env))
+   if full:database=stack.enter_context(start_database(d,LEVEL,env))
    row=session(d,full,env,base,prompt)
    if bridge is not None:
     final_rc,_=bridge.invoke(['typecheck'],'postflight')
@@ -566,7 +566,10 @@ def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=developmen
     why=database_failure(row['database_memory'])
     if why:row['database_failure']=why
     if why and error is None:error=RuntimeError(why)
-   except Cancelled as e:error=e  # told to stop while asking Docker: the record below is still written
+   except Cancelled as e:
+    # Told to stop while asking Docker: the record below is still written, with the session's own failure beside it.
+    if error is not None:row={**row,'session_error':f'{type(error).__name__}: {error}'[:400]}
+    error=e
   base.with_suffix('.metrics').write_text(json.dumps(metrics(row,error),default=str))
   if error is not None:raise error
 

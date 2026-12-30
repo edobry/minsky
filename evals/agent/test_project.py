@@ -19,6 +19,8 @@ def answers(**by_command):
 
 GONE = answers(exec=(1, ''), inspect=(1, ''), ps=(0, ''))
 UNREADABLE = answers(exec=(1, ''), inspect=(1, ''), ps=(0, CID + '\n'))
+ONLY_STATE = answers(exec=(1, ''), inspect=(0, 'true false 0'))
+COUNTERS = ['oom_kill', 'peak_bytes', 'limit_bytes']
 
 
 class DatabaseLimit(unittest.TestCase):
@@ -55,11 +57,11 @@ class DatabaseInTheTrialRecord(unittest.TestCase):
         def running(d, level, env):
             yield project.Database(CID, run)
 
-        with tempfile.TemporaryDirectory() as td, mock.patch.object(client, 'project', running):
+        with tempfile.TemporaryDirectory() as td:
             base = Path(td)/'session'
             error = None
             try:
-                client.run_trial(Path(td), base, 'prompt', {}, full, session=session)
+                client.run_trial(Path(td), base, 'prompt', {}, full, session=session, start_database=running)
             except BaseException as e:  # noqa: BLE001 — the raised error is part of what is checked
                 error = e
             return error, json.loads(base.with_suffix('.metrics').read_text())
@@ -85,13 +87,13 @@ class DatabaseInTheTrialRecord(unittest.TestCase):
         def silent(args, **_):
             raise sp.TimeoutExpired(args, 20)
 
-        for label, run in (('refused', UNREADABLE), ('timed out', silent)):
+        state = {'container_running': 1, 'container_oom_killed': 0, 'container_exit': 0}
+        for label, run, known in (('refused', UNREADABLE, {}), ('timed out', silent, {}), ('only its state', ONLY_STATE, state)):
             with self.subTest(label):
                 client.RECORD.clear()
                 error, row = self.trial(run)
                 self.assertIsNone(error)
-                self.assertEqual((row['outcome'], row['database_memory']),
-                                 ('completed', {'unreadable': ['oom_kill', 'peak_bytes', 'limit_bytes']}))
+                self.assertEqual((row['outcome'], row['database_memory']), ('completed', {**known, 'unreadable': COUNTERS}))
 
     def test_a_partial_reading_names_what_is_missing_and_keeps_the_rest(self):
         """The reading command ends with an echo, so it exits 0 even when one of its files could not be read."""
@@ -113,7 +115,7 @@ class DatabaseInTheTrialRecord(unittest.TestCase):
         error, row = self.trial(GONE, fails)
         self.assertIsInstance(error, ValueError)
         self.assertIn('session broke', row['error'])
-        self.assertEqual(row['database_memory'], {'container_running': 0})
+        self.assertEqual(row['database_memory'], {'container_running': 0, 'unreadable': COUNTERS})
         self.assertIn('no longer running', row['database_failure'])
 
     def test_a_lost_database_decides_the_outcome_over_a_failed_activation_check(self):
@@ -141,8 +143,12 @@ class DatabaseInTheTrialRecord(unittest.TestCase):
                 self.assertIsInstance(error, client.Cancelled)
                 self.assertEqual(row['outcome'], 'cancelled')
                 self.assertNotIn('database_memory', row)
+                self.assertIn('SIGTERM', row['error'])
                 if label == 'after a good session':
                     self.assertEqual(row['input_tokens'], 7)
+                    self.assertNotIn('session_error', row)
+                else:
+                    self.assertEqual(row['session_error'], 'ValueError: session broke')
 
     def test_a_cancelled_trial_does_not_ask_docker(self):
         def cancelled(*_):
