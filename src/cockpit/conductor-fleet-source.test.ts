@@ -9,6 +9,7 @@ import { privateFleet, type CodexSnapshot, type PrivateFleetInput } from "./cond
 const asOf = Date.UTC(2026, 11, 1, 9);
 const mixId = "fictional-two-routes-2026-12-01";
 const endAt = asOf + HOUR_MS;
+const fallbackReasons = ["not-signed-in", "store-unavailable"] as const;
 const native = { kind: "pace" as const, assembledAt: asOf };
 const exact = (value: number) => ({ value, lower: value, upper: value });
 function budget(route: "claude" | "codex"): RouteBudget {
@@ -33,6 +34,7 @@ function budget(route: "claude" | "codex"): RouteBudget {
     available: exact(claude ? 5 : 3),
     residual: exact(claude ? 4 : 3),
     exempt: exact(claude ? 1 : 0),
+    funded: new Map(claude ? [["running", exact(1)]] : []),
     reason: null,
   };
 }
@@ -114,7 +116,7 @@ test("a private reply carries just the public series for the native read clock",
 });
 
 test("an independent read leaves no Claude evidence on either supported private failure", () => {
-  for (const reason of ["not-signed-in", "store-unavailable"] as const) {
+  for (const reason of fallbackReasons) {
     const result = privateFleet({ kind: "unknown", assembledAt: asOf, reason }, example());
     const point = result?.outlook[0];
     expect(point?.sources[0]).toEqual({
@@ -405,7 +407,7 @@ test("a fallback needs independent evidence for both the setting and each except
     observedAt: asOf,
     validUntil: endAt,
   };
-  for (const reason of ["not-signed-in", "store-unavailable"] as const) {
+  for (const reason of fallbackReasons) {
     for (const evidence of [
       undefined,
       { ...independent, dependsOn: ["claude" as const] },
@@ -432,5 +434,34 @@ test("a fallback needs independent evidence for both the setting and each except
       validUntil: endAt,
     });
     expect(JSON.stringify(valid)).not.toContain("private-");
+  }
+});
+
+test("partial capacity uses the shared cap across the full roster on both private failures", () => {
+  const input = example();
+  const [row] = input.outlook;
+  if (!row?.shared) throw new Error("Missing joint evidence");
+  const joint = { id: "joint", routes: ["codex", "claude"] as const, rate: 2 };
+  const inner = { id: "inner", routes: ["codex"] as const, rate: 1 };
+  const outside = { id: "outside", routes: ["codex", "grok"] as const, rate: 1 };
+  const shared = row.shared;
+  for (const reason of fallbackReasons) {
+    const read = (limits: typeof shared.limits) =>
+      privateFleet(
+        { kind: "unknown", assembledAt: asOf, reason },
+        { ...input, outlook: [{ ...row, shared: { ...shared, limits } }] }
+      )?.outlook[0];
+    const point = read([joint]);
+    expect(point?.coverage.included).toEqual(["codex"]);
+    expect(point?.coverage.missing).toEqual([{ route: "claude", reason: "missing" }]);
+    expect(point?.coverage.knownSubtotal).toMatchObject(exact(2));
+    expect(point?.availableRate).toBeNull();
+    expect(point?.feasibleCeiling).toBeNull();
+    expect(point?.sources[1]?.availableRate?.value).toBe(3);
+    expect(read([inner, joint])?.coverage.knownSubtotal).toMatchObject(exact(1));
+    expect(read([joint, inner])?.coverage.knownSubtotal).toMatchObject(exact(1));
+    expect(read([{ ...joint, rate: 0 }])?.coverage.knownSubtotal).toMatchObject(exact(0));
+    expect(read([outside])?.coverage.knownSubtotal).toBeNull();
+    expect(read([joint, joint])?.coverage.knownSubtotal).toBeNull();
   }
 });

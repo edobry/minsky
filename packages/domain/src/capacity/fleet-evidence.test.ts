@@ -549,6 +549,42 @@ test("a short limit and weekly allowance constrain the same work in either order
     expect(source.bindingLimit).toBe("short");
     expect(source.available).toEqual({ lower: 1, value: 1, upper: 1 });
     expect(source.residual).toEqual(source.available);
+
+    // The same active job needs a funded portion in both allowances.
+    const fleet = measuredFleet();
+    const row = fleet.outlook[0];
+    const demand = {
+      ...row.demand,
+      machines: [{ id: "single", rate: 0, occupied: 1 }],
+      offers: [],
+      active: [
+        {
+          id: "running",
+          machine: "single",
+          route: "claude" as const,
+          eligible: ["claude" as const],
+          rate: { lower: 1, value: 1, upper: 1 },
+        },
+      ],
+    };
+    const run = (weeklyId: string) => {
+      const funded = windows.map((w) => {
+        const weekly = w.guide.window.resetAt === tomorrow;
+        const claim = {
+          id: weekly ? weeklyId : "running",
+          resetAt: weekly ? tomorrow : resetAt,
+          reserved: weekly ? 12 : 1,
+          metered: 0,
+          includedInExempt: 0,
+        };
+        return { ...w, commitments: [claim] };
+      });
+      const sources = [{ ...raw, query, windows: funded, receipts }];
+      const forecast = priceFleet({ ...fleet, outlook: [{ ...row, sources, demand }] });
+      return projectFleet(forecast.input)?.fleetPace.outlook[0]?.feasibleCeiling?.value;
+    };
+    expect(run("running")).toBeCloseTo(0.5);
+    expect(run("future")).toBe(0);
   }
   expect(priceRoute({ ...raw, query, receipts }).source.available).toBeNull();
   expect(priceRoute({ ...raw, windows: [short, ...raw.windows] }).source.available).toBeNull();
@@ -931,7 +967,50 @@ test("a future reservation cannot substitute for a running job on a busy machine
   const verified = withActive([job]);
   expect(verified?.fleetPace.outlook[0]?.feasibleCeiling?.value).toBeCloseTo(2);
   expect(verified?.placements[0]?.ongoing.assignments[0]?.offer).toBe(job.id);
+  const different = withActive([{ ...job, id: "different" }]);
+  expect(different?.fleetPace.outlook[0]?.feasibleCeiling?.value).toBe(0);
+  expect(different?.placements[0]?.ongoing.assignments).toEqual([]);
+  expect(JSON.stringify(verified?.fleetPace)).not.toContain(claim.id);
   for (const invalid of [[{ ...job, eligible: [] }], [{ ...job, machine: "absent" }], [job, job]]) {
     expect(withActive(invalid)?.fleetPace.outlook[0]?.feasibleCeiling).toBeNull();
   }
+});
+
+test("an active job can use only its own unpaid amount, even if it is exempt", () => {
+  const fleet = measuredFleet();
+  const row = fleet.outlook[0];
+  const raw = measuredRoute("claude", 0.5);
+  const future = { id: "future", reserved: 18, metered: 0, includedInExempt: 0, resetAt: tomorrow };
+  const amount = (n: number) => ({ lower: n, value: n, upper: n });
+  const demand = {
+    ...row.demand,
+    machines: [{ id: "single", rate: 0, occupied: 2 }],
+    offers: [],
+    active: [
+      {
+        id: "running",
+        machine: "single",
+        route: "claude" as const,
+        eligible: ["claude" as const],
+        rate: amount(2),
+      },
+    ],
+  };
+  function project(metered: number, includedInExempt: number, id: string) {
+    const claim = { ...future, id, reserved: 12, metered, includedInExempt };
+    const windows = raw.windows.map((w) => ({
+      ...w,
+      exempt: amount(6),
+      commitments: [claim, future, claim],
+    }));
+    const sources = [{ ...raw, windows }];
+    const forecast = priceFleet({ ...fleet, outlook: [{ ...row, sources, demand }] });
+    return projectFleet(forecast.input)?.fleetPace.outlook[0];
+  }
+  const current = project(6, 6, "running");
+  expect(current?.sources[0]?.residualRate?.value).toBeCloseTo(28 / 12);
+  expect(current?.feasibleCeiling?.value).toBeCloseTo(0.5);
+  expect(project(6, 0, "running")?.feasibleCeiling?.value).toBeCloseTo(0.5);
+  expect(project(12, 0, "running")?.feasibleCeiling?.value).toBe(0);
+  expect(project(6, 6, "different")?.feasibleCeiling?.value).toBe(0);
 });

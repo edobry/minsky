@@ -42,6 +42,8 @@ export interface RouteBudget extends Clock {
   bindingLimit: Limit | null;
   available: Bounds | null;
   residual: Bounds | null;
+  /** Private per-job unpaid rates, verified across every applicable limit. */
+  funded?: ReadonlyMap<string, Bounds>;
   exempt: Bounds | null;
   reason: Reason | null;
 }
@@ -231,7 +233,7 @@ function combine(sources: Source[], past: boolean, shared: FleetIntervalInput["s
   if (!supported.length) return null;
   const capacity = (key: Key) =>
     jointSupply(
-      supported.map((s) => ({ route: s.route, rate: s.amount[key] })),
+      sources.map((s) => ({ route: s.route, rate: s.availableRate?.[key] ?? null })),
       shared.limits
     ) ?? NaN;
   const clock = supported.reduce<Clock>((current, s) => intersect(current, s.amount), shared);
@@ -246,22 +248,25 @@ function place(
   demand: FleetIntervalInput["demand"],
   shared: FleetIntervalInput["shared"],
   sources: Source[],
+  original: readonly RouteBudget[],
   key: Key
 ) {
   if (!demand || !shared) return null;
   const opposite = key === "lower" ? "upper" : key === "upper" ? "lower" : "value";
-  const budgets = sources.flatMap(({ route, availableRate: a, residualRate: r, exemptRate: e }) =>
-    a && r && e
-      ? [
-          {
-            route,
-            available: a[key],
-            free: r[key],
-            held: Math.max(0, a[opposite] - r[key]),
-            inUseLimit: Math.min(a[key], Math.max(e[key], a[key] - r[opposite])),
-          },
-        ]
-      : []
+  const budgets = sources.flatMap(
+    ({ route, availableRate: a, residualRate: r, exemptRate: e }, index) =>
+      a && r && e
+        ? [
+            {
+              route,
+              available: a[key],
+              funded: original[index]?.funded,
+              free: r[key],
+              held: Math.max(0, a[opposite] - r[key]),
+              inUseLimit: Math.min(a[key], Math.max(e[key], a[key] - r[opposite])),
+            },
+          ]
+        : []
   );
   return budgets.length === sources.length
     ? placeSnapshot(demand, shared.limits, budgets, key)
@@ -309,9 +314,12 @@ function slice(input: FleetIntervalInput, past: boolean, fleet: FleetInput) {
   const knownSubtotal = combine(sources, past, shared);
   const availableRate = missing.length ? null : knownSubtotal;
   const snapshot = demandIssue ? null : demand;
-  const assignments = availableRate ? place(snapshot, shared, sources, "value") : null;
+  const assignments = availableRate
+    ? place(snapshot, shared, sources, input.sources, "value")
+    : null;
   function ceiling(key: Key) {
-    const result = key === "value" ? assignments : place(snapshot, shared, sources, key);
+    const result =
+      key === "value" ? assignments : place(snapshot, shared, sources, input.sources, key);
     return result && availableRate
       ? Math.min(availableRate[key], result.ceiling + result.ongoing.ceiling)
       : NaN;

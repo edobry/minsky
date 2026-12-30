@@ -46,6 +46,7 @@ function interval(index: number): FleetIntervalInput {
         bindingLimit: index < 1 ? "week" : "reserve",
         available: exact(claude),
         exempt: exact(1),
+        funded: new Map([["running", exact(1)]]),
         residual: exact(claude - 1),
         reason: null,
       },
@@ -256,6 +257,7 @@ test("free machine slots limit ordinary work, with exempt uncertainty in the cor
     s.route === "claude"
       ? {
           ...s,
+          funded: new Map([["running", { lower: 0.5, value: 1, upper: 1.5 }]]),
           exempt: { lower: 0.5, value: 1, upper: 1.5 },
           residual: { lower: 3.5, value: 4, upper: 4.5 },
         }
@@ -434,7 +436,12 @@ test("a residual cannot reassign work already funded on the same route", () => {
     expect(plan?.placements[0]).toBeNull();
     expect(point?.sources[0]).toMatchObject({ reason: "conflict", residualRate: null });
   }
-  const over = { ...source, exempt: exact(7), residual: exact(0) };
+  const over = {
+    ...source,
+    exempt: exact(7),
+    funded: new Map([["running", exact(7)]]),
+    residual: exact(0),
+  };
   if (!row.demand) throw new Error("Missing demand");
   const demand = {
     ...row.demand,
@@ -562,4 +569,45 @@ test("separate clocks constrain supply and the placement based on it", () => {
   });
   expect(disputed?.reasons.availableRate).toBe("conflict");
   expect(disputed?.availableRate).toBeNull();
+});
+
+test("private funding is specific to the active job and route and stays off the wire", () => {
+  const row = interval(0);
+  if (!row.demand) throw new Error("Missing placement");
+  const demand = { ...row.demand, offers: [] };
+  const point = one({ ...row, demand });
+  expect(point?.feasibleCeiling?.value).toBe(1);
+  expect(JSON.stringify(point)).not.toContain("funded");
+  expect(JSON.stringify(point)).not.toContain("running");
+  for (const route of ["codex", "claude"] as const) {
+    const sources = row.sources.map((s) => ({
+      ...s,
+      funded: new Map([[route === s.route ? "running" : "other", exact(0.5)]]),
+    }));
+    const view = one({ ...row, sources, demand });
+    expect(view?.feasibleCeiling?.value).toBe(route === "codex" ? 0 : 0.5);
+  }
+});
+
+test("shared groups retain missing members for validation and admit only supported supply", () => {
+  const row = interval(0);
+  const [a, b] = row.sources;
+  if (!a || !b || !row.shared) throw new Error("Missing supply");
+  const sources = [
+    { ...a, reason: "missing" as const },
+    b,
+    { ...b, resource: "third", route: "grok" as const },
+  ];
+  const shared = row.shared;
+  const cap = (limits: typeof shared.limits) =>
+    one({ ...row, shared: { ...shared, limits }, sources });
+  const pool = { id: "pool", rate: 2, routes: ["claude", "codex"] as const };
+  const cross = { id: "cross", rate: 1, routes: ["claude", "grok"] as const };
+  const all = { id: "all", rate: 4, routes: ["claude", "codex", "grok"] as const };
+  expect(cap([pool])?.coverage.knownSubtotal?.value).toBe(5);
+  expect(cap([pool, all])?.coverage.knownSubtotal?.value).toBe(4);
+  expect(cap([all, pool])?.availableRate).toBeNull();
+  expect(cap([cross, pool])?.coverage.knownSubtotal).toBeNull();
+  expect(cap([{ ...pool, routes: ["claude"] }])?.coverage.knownSubtotal?.value).toBe(6);
+  expect(cap([{ ...pool, routes: ["claude", "claude"] }])?.coverage.knownSubtotal).toBeNull();
 });

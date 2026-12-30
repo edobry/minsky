@@ -1,4 +1,5 @@
 import type { WorkRoute } from "@minsky/shared/work-outlook";
+import type { Bounds } from "./fleet-evidence";
 
 /** Comparable, divisible work per hour in one interval. Each offer needs a
  * particular machine pool and may use one of its verified eligible routes.
@@ -98,6 +99,10 @@ function augment(start: Vertex, end: Vertex) {
 
 /** The witness stays private. A fractional flow permits no discrete start. */
 export function placeFleetWork(input: PlacementInput) {
+  return solve(input, []);
+}
+
+function solve(input: PlacementInput, unpriced: readonly WorkRoute[]) {
   const start = vertex();
   const end = vertex();
   const machines = new Map<string, Vertex>();
@@ -110,6 +115,12 @@ export function placeFleetWork(input: PlacementInput) {
   }
   for (const { route, rate } of input.routes) {
     if (routes.has(route) || !usable(rate)) return null;
+    routes.set(route, vertex());
+  }
+  // A missing member still participates in validation of the full group
+  // hierarchy. It has neither a priced edge nor an offer in a subtotal.
+  for (const route of unpriced) {
+    if (routes.has(route)) return null;
     routes.set(route, vertex());
   }
   if (!linkBudgets(input, routes, end)) return null;
@@ -158,7 +169,16 @@ export type JointLimits = NonNullable<PlacementInput["shared"]>;
 
 /** A virtual pinned offer on each route measures supply in the absence
  * of demand limits. The same network enforces nested shared allowances. */
-export function jointSupply(routes: PlacementInput["routes"], shared: JointLimits) {
+export function jointSupply(
+  roster: readonly { route: WorkRoute; rate: number | null }[],
+  shared: JointLimits
+) {
+  const routes: { route: WorkRoute; rate: number }[] = [];
+  const unpriced: WorkRoute[] = [];
+  for (const { route, rate } of roster) {
+    if (rate === null) unpriced.push(route);
+    else routes.push({ route, rate });
+  }
   if (!routes.length) return null;
   const machines = routes.map(({ route, rate }) => ({ id: route, rate }));
   const offers = routes.map(({ route, rate }) => ({
@@ -167,7 +187,7 @@ export function jointSupply(routes: PlacementInput["routes"], shared: JointLimit
     eligible: [route],
     rate,
   }));
-  return placeFleetWork({ routes, shared, machines, offers })?.ceiling ?? null;
+  return solve({ routes, shared, machines, offers }, unpriced)?.ceiling ?? null;
 }
 
 interface Funding {
@@ -176,6 +196,7 @@ interface Funding {
   free: number;
   held: number;
   inUseLimit: number;
+  funded: ReadonlyMap<string, Bounds> | undefined;
 }
 
 /** An unstarted reservation remains a deduction. Only actual, funded
@@ -191,28 +212,36 @@ export function placeSnapshot(
   const pending = new Set(offers.map((o) => o.id));
   const occupied = machines.map((m) => ({ id: m.id, rate: m.occupied }));
   const busy = new Map(occupied.map((m) => [m.id, m.rate]));
+  const funded = new Map(budgets.map((b) => [b.route, b.funded]));
+  const supported = (rate: Bounds) =>
+    0 <= rate.lower && rate.lower <= rate.value && rate.value <= rate.upper && usable(rate.upper);
+  const runningOffers: PlacementInput["offers"][number][] = [];
   for (const work of active) {
-    const { lower, value, upper } = work.rate;
+    const credit = funded.get(work.route)?.get(work.id);
     if (
       !work.eligible.includes(work.route) ||
       pending.has(work.id) ||
-      !(0 <= lower && lower <= value && value <= upper && usable(upper))
+      !supported(work.rate) ||
+      (credit && !supported(credit))
     )
       return null;
-    const left = (busy.get(work.machine) ?? -1) - upper;
+    const left = (busy.get(work.machine) ?? -1) - work.rate.upper;
     if (left < 0) return null;
     busy.set(work.machine, left);
+    // Occupancy is real even if the work has no matching unpaid amount.
+    // Keep zero-rate offers so duplicate IDs and unknown routes still fail.
+    runningOffers.push({
+      id: work.id,
+      rate: Math.min(work.rate[key], credit?.[key] ?? 0),
+      machine: work.machine,
+      eligible: [work.route],
+    });
   }
   const ongoing = placeFleetWork({
     machines: occupied,
     shared: limits,
     routes: budgets.map((b) => ({ route: b.route, rate: b.inUseLimit })),
-    offers: active.map((a) => ({
-      id: a.id,
-      rate: a.rate[key],
-      machine: a.machine,
-      eligible: [a.route],
-    })),
+    offers: runningOffers,
   });
   if (!ongoing) return null;
   const running = (route: WorkRoute) =>

@@ -223,14 +223,16 @@ and a validity limit. An unknown rate is null with a reason.
   reserves, renewal times and observations. A renewal time alone supplies no new balance.
 - `feasibleCeiling` accounts for eligible demand, machine capacity, commitments and exempt work.
   A flexible job can use only one share of capacity across its eligible providers. A reservation
-  reduces the capacity available for new work. Only verified running work on an occupied machine
-  contributes to the current pace alongside feasible new assignments.
+  reduces the capacity available for new work. Running work needs an occupied machine and funding
+  for the same job on the same provider in every applicable window. It contributes at most the
+  smallest remaining rate those windows fund. The service keeps job identities private.
 - `effectivePace` requires an applied setting and dated evidence for any exceptions. On a private
   503 the evidence must be independent of Claude. A proposed plan alone leaves it unknown.
 - `observedRate` uses measured history. It is always null in the outlook.
 
 If a provider lacks a conversion, `coverage.knownSubtotal` reports only the supported part.
-Both combined capacity figures stay null. Each source keeps its dated periods where available.
+Shared limits still apply to the known providers in each group. Both combined capacity figures
+stay null. Each source keeps its dated periods where available.
 `firstConstraint` names a provider and the limit that first reduces its available rate.
 Overlapping estimates alone cannot establish when that reduction took place.
 `firstUncoveredAt` marks the start of a sustained shortfall after eligible substitutions.

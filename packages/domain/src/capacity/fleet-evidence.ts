@@ -28,13 +28,15 @@ export interface FundingInput {
 
 const amount = (value: number) => Number.isFinite(value) && value >= 0;
 
+const unpaid = (item: Commitment) => Math.max(0, item.reserved - item.metered);
+
 function obligations({ guide, commitments }: FundingInput) {
   if (commitments === null) return null;
   let owed = 0;
   let included = 0;
   const claims = new Map<string, Commitment>();
   for (const item of commitments) {
-    if (!item.id || item.resetAt !== guide.window.resetAt) return null;
+    if (!item.id.trim() || item.resetAt !== guide.window.resetAt) return null;
     if (![item.reserved, item.metered, item.includedInExempt].every(amount)) return null;
     const previous = claims.get(item.id);
     if (previous) {
@@ -47,7 +49,7 @@ function obligations({ guide, commitments }: FundingInput) {
       continue;
     }
     claims.set(item.id, item);
-    const left = Math.max(0, item.reserved - item.metered);
+    const left = unpaid(item);
     if (item.includedInExempt > left) return null;
     owed += left;
     included += item.includedInExempt;
@@ -257,7 +259,17 @@ function priceWindow(input: FundingInput, native: WindowFunding, price: Bounds) 
     return null;
   const hours = (until - input.asOf) / HOUR_MS;
   const reserve = protectedPoints(guide);
+  const funded = new Map<string, Bounds>();
+  // fund() already checked same-period claims and their overlap with
+  // exempt work. A repeated claim or its exempt portion earns no extra credit.
+  if (!native.reason && input.commitments) {
+    for (const claim of input.commitments) {
+      const due = unpaid(claim) / hours;
+      if (due > 0) funded.set(claim.id, units({ lower: due, value: due, upper: due }, price));
+    }
+  }
   return {
+    funded,
     available: units(native.availablePerHour, price),
     residual: native.residualPerHour && units(native.residualPerHour, price),
     exempt:
@@ -428,6 +440,13 @@ export function priceRoute(input: PricedRouteInput) {
   if (!available) return omit("unconverted", report);
   const exempt = minimum(converted.map((v) => v.exempt));
   const residual = exempt && minimum(converted.map((v) => v.residual));
+  // A job must be funded by name in every applicable window. Amounts
+  // from different jobs cannot fill each other's missing allowances.
+  const funded = new Map<string, Bounds>();
+  for (const id of converted[0]?.funded.keys() ?? []) {
+    const credit = minimum(converted.map((v) => v.funded.get(id) ?? null));
+    if (credit) funded.set(id, credit);
+  }
   const bindingLimit = converted.find((v) => v.available.value === available.value)?.limit ?? null;
   const validUntil = Math.min(
     report.validUntil,
@@ -438,6 +457,7 @@ export function priceRoute(input: PricedRouteInput) {
       ...base,
       validUntil,
       available,
+      funded,
       exempt,
       residual,
       bindingLimit,
