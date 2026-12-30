@@ -1,7 +1,7 @@
 """Use the signed-in clients locally. The Docker verifier never receives a credential."""
 from pathlib import Path
-try:from project import project
-except ImportError:from agent.project import project  # imported as a package by tests
+try:from project import project, database_failure
+except ImportError:from agent.project import project, database_failure  # imported as a package by tests
 from contextlib import nullcontext, contextmanager
 import json, subprocess as sp, os,re,sys,time,shutil,signal,shlex,collections,tomllib
 F=Path(__file__).resolve().parent
@@ -487,6 +487,8 @@ def metrics(row,error=None):
  if error is not None:
   out['outcome']=('harness_invalid' if isinstance(error,(HarnessInvalid,AssertionError)) else
                   'cancelled' if isinstance(error,Cancelled) else 'infra_error')
+  # A lost database can make the session fail any later check, so it decides the outcome; the error text stays.
+  if out.get('database_failure') and out['outcome']!='cancelled':out['outcome']='infra_error'
   out['error']=f'{type(error).__name__}: {error}'[:400]
  out.update(arm=arm,provider='claude' if LEVEL=='haiku' else 'codex',model_requested=MODEL,effort_requested=EFFORT,
             auth='claude.ai' if LEVEL=='haiku' else 'chatgpt',dev_protocol=dev_protocol(),
@@ -533,16 +535,16 @@ def development_bridge(stack,d,base,task,trial=None):
  bridge=Bridge(cid,d,base.with_suffix('.docker'),dev_profile)
  stack.enter_context(bridge.active())  # runs the baseline check
  return bridge
-def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=development_bridge,session=None):
+def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=development_bridge,session=None,start_database=project):
  """One trial. Every failure, including a refused container admission or a killed baseline before the
  model starts (mt#5445), is caught here so the metrics record is written on every exit path."""
  from contextlib import ExitStack
  session=session or (claude if LEVEL=='haiku' else codex)
  with ExitStack() as stack:
-  row,error,bridge={},None,None
+  row,error,bridge,database={},None,None,None
   try:
    if dev_task:bridge=develop(stack,d,base,dev_task,trial)
-   if full:stack.enter_context(project(d,LEVEL,env))
+   if full:database=stack.enter_context(start_database(d,LEVEL,env))
    row=session(d,full,env,base,prompt)
    if bridge is not None:
     final_rc,_=bridge.invoke(['typecheck'],'postflight')
@@ -556,6 +558,18 @@ def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=developmen
    if 'usage_source' not in RECORD:
     try:RECORD.update(usage_from_trace(base))
     except Exception as u:RECORD['usage_error']=f'{type(u).__name__}: {u}'[:200]
+  # mt#7036: read after a failed session too, since a dead database can be why it failed. Not after a
+  # cancellation, where the adapter allows only a short time for this record.
+  if database is not None and not isinstance(error,Cancelled):
+   try:
+    row={**row,'database_memory':database.memory()}
+    why=database_failure(row['database_memory'])
+    if why:row['database_failure']=why
+    if why and error is None:error=RuntimeError(why)
+   except Cancelled as e:
+    # Told to stop while asking Docker: the record below is still written, with the session's own failure beside it.
+    if error is not None:row={**row,'session_error':f'{type(error).__name__}: {error}'[:400]}
+    error=e
   base.with_suffix('.metrics').write_text(json.dumps(metrics(row,error),default=str))
   if error is not None:raise error
 

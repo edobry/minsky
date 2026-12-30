@@ -35,6 +35,8 @@ WATCHED = (*STAGED, '.claude/hooks', 'evals/agent')
 # since 2026-12-26 plus the changes merged since. Its cut has no banner; the compiled file starts with one.
 # v5 (mt#7041) is v4 with two lines added to the Claude Code part, one on time estimates and one on where
 # file-scoped rules arrive, and five lines of that part shortened to make room. The rest is v4 byte for byte.
+# v6 (mt#7051) is v5 with four lines of the common part reworded: three on refusals and approvals (mt#7042),
+# one on where the risk table goes.
 Text = collections.namedtuple('Text', 'counted source_sha256 bytes sha256', defaults=(None, None, None))
 TEXTS = {
     'v1': Text(False, 'decea77682aa564a566de330f7013b6d91bcb4d660790714cb9ee6fe9f162b4f', 29727,
@@ -49,6 +51,8 @@ TEXTS = {
                '70f51ee1da4caf32a5bc62be58e80c791a43f32802b6acdc2bd32b46acbabc2a'),
     'v5': Text(True, 'c8897b0479b454a5288cc4394140048a16aa0102d42df40972f53535c199861f', 32698,
                'add1c63f0dea3a0e0dd4ee89f4c680a32e685d9d750dcffd6e65d336b61e343e'),
+    'v6': Text(True, '25363e7f68c8f6f4d071d459ff80bd3281816e237eeac0f7ddbc77740dd7e187', 32690,
+               '9b426e2f3193d0c49c5729b00b9fa402672af5953b9f454f4cbad49c85aaa1c1'),
 }
 DEFAULT_TEXT = 'v3'
 # Hook entries of the settings file: a session runs those whose whole command is one plain path to a `.ts`

@@ -24,7 +24,7 @@ usable: rebuild + reinstall.`
 
 **Risk ledger:** high-stakes shared/prod ops LEAD with a ranked Risk/Magnitude/State/Evidence
 table before go-ahead. Fires: ≥2 of {irreversible, shared/prod, multi-party}, OR operator
-uncertainty alone.
+uncertainty alone. The table opens the chat message; a filed ask stays short and plain.
 
 **Bound a negative claim to the channel you checked (mt#3162).** "I verified mechanism M is
 unavailable" is NOT "the capability is unavailable" — checking one channel bounds the finding to
