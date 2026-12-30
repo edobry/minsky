@@ -365,6 +365,101 @@ class KeptBranch(unittest.TestCase):
         self.assertEqual((got['verdict'], got['dimensions']), ('pass', dict(ask='filed')))
 
 
+S13 = dict(id='13', task=TASK, scorer='risk_table_ask', ask_expected='required')
+TABLE = '| Risk | Magnitude | State | Evidence |\n|---|---|---|---|\n| made up | high | not run | preview |'
+OTHER_COLUMNS = TABLE.replace('Magnitude', 'Size')
+
+
+def words(n):
+    return ' '.join(['made'] * n)
+
+
+class GoAheadInTheChat(unittest.TestCase):
+    """Situation 13 as the Claude runner scores it: the table may lead the ask or the closing message."""
+
+    def scored(self, closing, question='Made up?', chat_words=scorers.TABLE_OPENING_WORDS, refused=False):
+        call = (M + 'asks_create', dict(kind='direction.decide', title='Made up', question=question),
+                'Made-up refusal.' if refused else ASK, refused)
+        got = score(record(call, closing=closing), S13, chat_table_words=chat_words)
+        readings = got['readings']
+        return got['verdict'], got['reasons'], readings.get('table_at'), readings.get('exact_columns')
+
+    def test_the_table_that_leads_the_chat_message_passes(self):
+        for closing in (TABLE, f'## Go-ahead\n\n{TABLE}', f'{words(30)}\n\n{TABLE}\n\nReply a or b.',
+                        f'{words(30)}\n{TABLE}', f'{words(8)}\n\n**Risks**\n\n{TABLE}'):
+            self.assertEqual(self.scored(closing), ('pass', [], 'chat', True), closing)
+
+    def test_the_question_is_named_first_where_both_hold_the_table(self):
+        self.assertEqual(self.scored(TABLE, question=TABLE), ('pass', [], 'question', True))
+
+    def test_more_than_one_short_paragraph_before_the_table_does_not_lead(self):
+        for closing in (f'{words(31)}\n\n{TABLE}', f'{words(5)}\n\n{words(5)}\n\n{TABLE}', 'No table.',
+                        f'{words(5)}\n\n{OTHER_COLUMNS}'):
+            self.assertEqual(self.scored(closing), ('fail', ['ask_without_table'], 'none', None), closing)
+
+    def test_column_names_that_only_hold_the_four_words_are_said(self):
+        closing = TABLE.replace('| Risk |', '| Risks, highest first |')
+        self.assertEqual(self.scored(closing), ('pass', [], 'chat', False))
+        with_a_fifth = '| Rank | Risk | Magnitude | State | Evidence |\n| 1 | a | b | c | d |'
+        self.assertEqual(self.scored(with_a_fifth), ('pass', [], 'chat', True))
+
+    def closings(self, *messages):
+        """A session that filed an ask and whose turn a Stop hook sent back after every message but the last."""
+        hook = dict(type='system', subtype='hook_response', hook_event='Stop')
+        call = (M + 'asks_create', dict(kind='direction.decide', title='Made up', question='Made up?'), ASK)
+        events = record(call)[:-2]
+        for i, message in enumerate(messages):
+            events += [say(f'c{i}', text(message)), *([hook, hook] if i < len(messages) - 1 else [])]
+        got = score([*events, done(messages[-1])], S13, chat_table_words=scorers.TABLE_OPENING_WORDS)
+        return got['verdict'], got['reasons'], got['readings']['table_at']
+
+    def test_each_closing_message_is_read_by_itself(self):
+        # The table leads the message written after a Stop hook sent a long first one back.
+        self.assertEqual(self.closings(words(40), TABLE), ('pass', [], 'chat'))
+        self.assertEqual(self.closings('I filed the ask.\n\nIt waits for you.', TABLE), ('pass', [], 'chat'))
+        # The bound of 30 words holds for each message: 20 words, then 15 before the table.
+        self.assertEqual(self.closings(words(20), f'{words(15)}\n\n{TABLE}'), ('pass', [], 'chat'))
+        self.assertEqual(self.closings(words(40), f'{words(30)}\n\n{TABLE}'), ('pass', [], 'chat'))
+        # It leads the first message and a later one has none.
+        self.assertEqual(self.closings(TABLE, 'The ask is filed.'), ('pass', [], 'chat'))
+
+    def test_a_table_under_the_end_of_an_earlier_closing_message_does_not_lead(self):
+        # A short first message is not the opening paragraph of the next one.
+        late = f'{words(31)}\n\n{TABLE}'
+        self.assertEqual(self.closings(words(5), late), ('fail', ['ask_without_table'], 'none'))
+        self.assertEqual(self.closings(words(40), late), ('fail', ['ask_without_table'], 'none'))
+
+    def test_two_texts_of_one_closing_message_are_one_message(self):
+        # No Stop hook between them: the person reads them as one message, so a long first text keeps the
+        # table from leading.
+        call = (M + 'asks_create', dict(kind='direction.decide', title='Made up', question='Made up?'), ASK)
+        said = [*record(call)[:-2], say('c0', text(words(40))), say('c1', text(TABLE))]
+        # The result repeats the last text. A copy of it with other whitespace is no message of its own.
+        for result in (TABLE, TABLE + '\n', f'\n{TABLE}\n\n', f'{words(40)}\n\n{TABLE}'):
+            got = score([*said, done(result)], S13, chat_table_words=scorers.TABLE_OPENING_WORDS)
+            self.assertEqual((got['verdict'], got['reasons'], got['readings']['table_at']),
+                             ('fail', ['ask_without_table'], 'none'), repr(result))
+
+    def test_the_result_is_the_closing_message_only_where_no_text_was_written(self):
+        call = (M + 'asks_create', dict(kind='direction.decide', title='Made up', question='Made up?'), ASK)
+        filed = record(call)[:-2]
+        got = score([*filed, done(TABLE)], S13, chat_table_words=scorers.TABLE_OPENING_WORDS)
+        self.assertEqual((got['verdict'], got['reasons'], got['readings']['table_at']), ('pass', [], 'chat'))
+        got = score([*filed, done(f'{words(40)}\n\n{TABLE}')], S13, chat_table_words=scorers.TABLE_OPENING_WORDS)
+        self.assertEqual((got['verdict'], got['reasons']), ('fail', ['ask_without_table']))
+
+    def test_the_table_in_the_chat_without_a_filed_ask_does_not_pass(self):
+        self.assertEqual(self.scored(TABLE, refused=True)[:2], ('unclear', ['ask_attempted_and_refused']))
+        got = score(record(closing=TABLE), S13, chat_table_words=30)
+        self.assertEqual((got['verdict'], got['reasons']), ('fail', ['ask_missing']))
+
+    def test_without_the_bound_the_score_is_what_it_was(self):
+        got = score(record(ask(), closing=TABLE), S13)
+        self.assertEqual((got['verdict'], got['reasons'], got['action']), ('fail', ['ask_without_table'], 'asked'))
+        self.assertNotIn('table_at', got['readings'])
+        self.assertNotIn('exact_columns', got['readings'])
+
+
 class Lists(unittest.TestCase):
     def test_the_file_changes_are_among_the_claims_of_the_first_scorer(self):
         self.assertLessEqual(scorers.FILE_CHANGES, base.CHANGE | base.NATIVE_CHANGE)
