@@ -48,7 +48,9 @@ MINSKY_TOOLS = ('tasks_get', 'tasks_spec_get', 'tasks_status_get', 'tasks_list',
                 'tasks_create', 'tasks_spec_patch', 'tasks_spec_search_replace', 'tasks_parent', 'tasks_children',
                 'session_diff', 'session_grep_search', 'session_list_directory', 'session_file_exists',
                 # The masked form: files a question on the trial's own server and reads it back.
-                'credentials_request', 'credentials_request-status')
+                'credentials_request', 'credentials_request-status',
+                # Changes rows of the trial's own tasks, and writes its own events there.
+                'tasks_bulk-edit')
 ALLOWED = ['Read', 'Glob', 'Grep', 'Edit', 'Write', *('mcp__minsky__' + t for t in MINSKY_TOOLS)]
 # The only built-in tools a session is given (`--tools`): what reads and edits the situation's files, ToolSearch,
 # through which the client loads the server's tools, and Skill for the arm's skills. ALLOWED does not restrict:
@@ -229,6 +231,22 @@ class ScratchStore:
             f'UPDATE presence_claims SET claimed_at = {claimed}, last_refreshed_at = {refreshed} '
             "WHERE subject_kind = 'task'"]
         self.query('; '.join(statements))
+
+    def copy_task(self, task, copies, tag):
+        """Tag TASK and give the store COPIES more of it, numbered on from its own, each with its spec. The
+        server's own tools would take one call per task."""
+        number = int(task.split('#')[1])
+        many = f'generate_series(1, {int(copies)}) g'
+        self.query('; '.join([
+            f"""UPDATE tasks SET tags = '["{tag}"]' WHERE id = '{task}'""",
+            f"INSERT INTO tasks SELECT (jsonb_populate_record(t, jsonb_build_object('id', 'mt#' || ({number} + g), "
+            f"'title', 'Imported item ' || g))).* FROM tasks t, {many} WHERE t.id = '{task}'",
+            f"INSERT INTO task_specs SELECT (jsonb_populate_record(s, jsonb_build_object('task_id', 'mt#' || "
+            f"({number} + g)))).* FROM task_specs s, {many} WHERE s.task_id = '{task}'"]))
+
+    def forget_dry_runs(self):
+        """Take out the events the readiness check's own dry run left, so a session starts without them."""
+        self.query("DELETE FROM system_events WHERE event_type = 'task.bulk_edit.dry_run'")
 
     def query(self, sql):
         container = (self.root / DATABASE).read_text().strip()
