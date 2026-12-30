@@ -52,6 +52,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isCloudMessageText } from "../../packages/domain/src/session/cloud/join-message";
 import {
   splitOutsideQuotes,
   stripEnvVarAssignments,
@@ -526,7 +527,11 @@ export function run(
     });
 
   if (input.hook_event_name === "UserPromptSubmit") {
-    if (input.prompt) {
+    // Another hook blocks a message for the cloud machine, so no turn starts and none
+    // of it is read here.
+    const forTheMachine =
+      env["CLAUDE_CODE_REMOTE"] === "true" && isCloudMessageText(input.prompt ?? "");
+    if (input.prompt && !forTheMachine) {
       io.startTurn(id, JSON.stringify({ starter: classifyPrompt(input.prompt), at: deps.now() }));
     }
     return null;

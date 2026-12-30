@@ -181,7 +181,7 @@ const NEGATED_IRREVERSIBLE =
   /\b(nothing|not|no|never|isn't|is not|aren't)\s+(\w+\s+){0,2}(permanent|irreversibl|for good)/i;
 
 /** A placeholder in place of an answer. */
-const PLACEHOLDER =
+export const ASK_REASON_PLACEHOLDER =
   /^\W*(tbd|todo|unknown|unclear|not sure|n\/?a|see (the )?(question|above|title|ask))\W*$/i;
 
 /**
@@ -223,7 +223,7 @@ const CONTRAST = /\b(but|however|except|although|though|yet|apart from|other tha
  * Words that name harm. Consulted only when the text also denies a downside
  * and has no "but": "No downside for you, the team loses the staging box".
  */
-const HARM =
+export const ASK_POSSIBLE_HARM =
   /\b(los[te]s?|losing|loss|gone|down|downtime|outage|offline|unavailable|breaks?|breaking|broken|fail(s|ed|ing|ure)?|lock(ed|s)? out|locked|stops?|stopped|delet\w+|eras\w+|wip\w+|overwrit\w+|corrupt\w*|leak\w*|expos\w+|costs?|charg\w+|bill(ed|s|ing)?|paid|pays?|paying|dollars?|spen[dt]\w*|cannot|can't|unable|no longer|interrupt\w*|block\w*|crash\w*|unreviewed|miss(es|ed|ing)?|drop(s|ped)?|stale|wrong|stuck|expir\w+|revok\w+|duplicat\w+|visible|public|restart\w*|disconnect\w*|kill\w*|slow\w*|quota|limit|refused|errors?)\b|\$\s?\d/i;
 
 const STOPWORDS = new Set(
@@ -268,11 +268,11 @@ const MIN_LEADING_SENTENCE_WORDS = 4;
 export function isEmptyDownside(text: string | undefined): boolean {
   const trimmed = (text ?? "").trim();
   if (trimmed.length === 0) return true;
-  if (PLACEHOLDER.test(trimmed)) return true;
+  if (ASK_REASON_PLACEHOLDER.test(trimmed)) return true;
   if (IRREVERSIBLE.test(trimmed) && !NEGATED_IRREVERSIBLE.test(trimmed)) return false;
 
   const { rest, denied } = stripDenials(trimmed);
-  if (!denied) return contentWordCount(rest) < MIN_CONTENT_WORDS && !HARM.test(rest);
+  if (!denied) return contentWordCount(rest) < MIN_CONTENT_WORDS && !ASK_POSSIBLE_HARM.test(rest);
 
   const turn = CONTRAST.exec(rest);
   if (
@@ -281,7 +281,7 @@ export function isEmptyDownside(text: string | undefined): boolean {
   ) {
     return false;
   }
-  if (HARM.test(rest) && contentWordCount(rest) >= MIN_CONTENT_WORDS) return false;
+  if (ASK_POSSIBLE_HARM.test(rest) && contentWordCount(rest) >= MIN_CONTENT_WORDS) return false;
 
   const firstSentence = trimmed.split(/[.;!?\n]/, 1)[0] ?? "";
   const lead = stripDenials(firstSentence);

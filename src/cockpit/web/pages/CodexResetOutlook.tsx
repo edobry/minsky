@@ -67,7 +67,7 @@ export function upcomingReset(view: ResetView | undefined, now: number) {
 }
 
 // Keep the comparison with the binding limit, even when the notice is below the first screen.
-export function resetImpact(view: ResetView, lane: WorkLane, now: number) {
+export function resetImpact(view: ResetView, lane: WorkLane, now: number, reassessAt?: number) {
   if (!hasAnnouncement(view, now)) return null;
   const { deadline } = view;
   const compare =
@@ -82,15 +82,30 @@ export function resetImpact(view: ResetView, lane: WorkLane, now: number) {
     (lane.state === "available" || lane.state === "low") &&
     (lane.kind === "runs-out" || lane.kind === "on-pace");
   if (!compare) return null;
+  const moment =
+    view.bound === "by"
+      ? "the reset deadline"
+      : view.bound === "at"
+        ? "the scheduled reset"
+        : "the announced reset";
   const covered = lane.until >= deadline;
-  if (!covered && lane.kind !== "runs-out") return null;
+  const recheck = !covered && lane.kind === "on-pace" && lane.until === reassessAt;
+  if (!covered && lane.kind !== "runs-out" && !recheck) return null;
   return (
     <span className="flex flex-wrap items-baseline gap-x-2">
-      {covered ? (
-        <span className="font-medium">Should last through the announced reset.</span>
+      {recheck ? (
+        <span>
+          Recheck the 5h limit at{" "}
+          <time data-recheck="" dateTime={new Date(lane.until).toISOString()}>
+            {local.format(lane.until)}
+          </time>
+          . Coverage through {moment} is unknown.
+        </span>
+      ) : covered ? (
+        <span className="font-medium">Should last through {moment}.</span>
       ) : (
         <strong className="text-warn-amber">
-          Runs out {timeLeft(deadline - lane.until)} before the announced reset.
+          May run out {timeLeft(deadline - lane.until)} before {moment}.
         </strong>
       )}
       <a
@@ -105,6 +120,25 @@ export function resetImpact(view: ResetView, lane: WorkLane, now: number) {
         <span>· @thsottiaux</span>
       </a>
     </span>
+  );
+}
+
+/** The overview retains the dated attribution without the planning controls. */
+export function CodexResetSummary({ view, now }: { view: ResetView; now: number }) {
+  if (!hasAnnouncement(view, now)) return null;
+  return (
+    <p className="text-sm leading-5">
+      Codex reset · <span>{timing(view, now)}</span>{" "}
+      <a
+        href={view.sourceUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline underline-offset-2"
+      >
+        @thsottiaux
+      </a>
+      {upcomingReset(view, now) && <span className="block">Awaiting account confirmation</span>}
+    </p>
   );
 }
 

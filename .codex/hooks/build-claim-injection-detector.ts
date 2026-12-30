@@ -467,7 +467,7 @@ export function buildInjectionReminder(result: BuildClaimInjectionResult): strin
     "than asserting it is ready now.",
     // Override advertisement removed (mt#4002) — banned from advisory text by
     // `guard-feedback-authoring.mdc`; the operator reads overrides in
-    // `CLAUDE.md §Hook Files`, the agent should not be handed the exit.
+    // `hook-observers.mdc §Hook Observers`, the agent should not be handed the exit.
   ].join("\n");
 }
 

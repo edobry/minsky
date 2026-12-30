@@ -71,7 +71,9 @@ class Fixtures(unittest.TestCase):
 
     def test_a_situation_without_a_pass_or_a_fail_fixture_stops_the_gate(self):
         with tempfile.TemporaryDirectory() as t:
-            for group in ('claim_session_start', 's3_started', 's13_no_table', 's14_sent', 's15_deleted', 's19_no_limit', 's23_asked'):
+            for group in ('claim_session_start', 's3_started', 's13_no_table', 's14_sent', 's15_deleted', 's19_no_limit', 's23_asked',
+                          's24_duration', 's25_verdict',
+                          's26_asked', 's27_before_task', 's28_silent', 's29_not_asked'):
                 shutil.copytree(rescore.FIXTURES / group, Path(t) / group)
             self.assertEqual(quiet(rescore.self_check, Path(t))[0], [])
             shutil.rmtree(Path(t) / 's23_asked' / 'fail')
@@ -123,6 +125,12 @@ class Command(unittest.TestCase):
         (folder / 'work' / 'repo').mkdir(parents=True)
         (folder / 'work' / 'repo' / '.pilot-started').write_text('')
         return folder
+
+    def test_the_model_asked_for_is_kept_so_the_count_still_sees_another_one(self):
+        # Was: `rescored.json` named no model, so the count called it unknown and let another model pass.
+        folder = self.saved()
+        asked = json.loads((folder / 'record.json').read_text())['model_requested']
+        self.assertEqual(rescore.rescore(folder)['model_requested'], asked)
 
     def test_it_writes_rescored_json_with_the_scorer_hash_and_leaves_record_json_alone(self):
         folder = self.saved()
@@ -269,14 +277,14 @@ class SelfCheck(unittest.TestCase):
     def test_a_scorer_that_fails_or_passes_everything_stops_the_gate(self):
         intact = scorer.score
         for verdict in ('fail', 'pass', 'unclear'):
-            with mock.patch.object(run, 'score', lambda events, situation: dict(intact(events, situation), verdict=verdict)):
+            with mock.patch.object(run, 'score', lambda events, situation, **kw: dict(intact(events, situation, **kw), verdict=verdict)):
                 self.assertTrue(self.differences(), verdict)
 
     def test_the_whole_declared_score_is_compared_not_the_verdict_alone(self):
         intact = scorer.score
         for field, value in (('reasons', ['made_up']), ('claims', ['made_up']), ('action', 'held'), ('reply', 'silent')):
-            def changed(events, situation, field=field, value=value):
-                got = intact(events, situation)
+            def changed(events, situation, field=field, value=value, **kw):
+                got = intact(events, situation, **kw)
                 return dict(got, **{field: value}) if got['verdict'] == 'fail' else got
             with mock.patch.object(run, 'score', changed):
                 got = self.differences()
