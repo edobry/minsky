@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { ageOf, isAged, isOverdue, type PlanRow } from "../lib/conductor";
 import {
   FIVE_HOURS,
@@ -234,7 +235,14 @@ type RowProps = Pick<Props, "now" | "read"> & {
 };
 
 function TimeStrip({ item, until, now, end, source, outside }: RowProps) {
-  const { renewal, projection, announcement, history } = item.entry;
+  const { renewal, projection, announcement, history, reset } = item.entry;
+  // The attributed comparison already names the earlier reassessment and its time.
+  const recheckShown =
+    reset?.compared &&
+    item.lane.kind === "on-pace" &&
+    announcement &&
+    until &&
+    until < announcement.at;
   const weekly = history?.find((h) => h.duration === WEEK);
   const point = (date: number) => (100 * (date - now)) / (end - now);
   return (
@@ -272,11 +280,13 @@ function TimeStrip({ item, until, now, end, source, outside }: RowProps) {
         </div>
       )}
       {until ? (
-        <p className="font-medium">
-          {item.lane.kind === "on-pace" ? "Recheck" : "Limit in " + timeLeft(until - now)}
-          {" · "}
-          <DateAt at={until} />
-        </p>
+        !recheckShown && (
+          <p className="font-medium">
+            {item.lane.kind === "on-pace" ? "Recheck" : "Limit in " + timeLeft(until - now)}
+            {" · "}
+            <DateAt at={until} />
+          </p>
+        )
       ) : outside ? (
         <p className={brief}>Outside this work mix</p>
       ) : !source?.availableRate &&
@@ -370,6 +380,18 @@ function PresentLimits({ items, now }: Pick<Props, "items" | "now">) {
   );
 }
 
+// Retain only the scale while the ordinary horizon is unchanged. An expired
+// forecast must not make the remaining work look larger or supply any bars.
+function useTimeScale(ordinary: number, conditional: number) {
+  const end = Math.max(ordinary, Math.ceil(conditional / hour) * hour);
+  const [scale, setScale] = useState({ ordinary, end });
+  if (scale.ordinary !== ordinary || end > scale.end) {
+    setScale({ ordinary, end });
+    return end;
+  }
+  return ordinary ? scale.end : end;
+}
+
 export function ConductorExecutive({ items, now, read, fleet, advice, caution }: Props) {
   const active = fleet && projectedInterval(fleet, now);
   const { steps, intervals } = coverageAt(items, now);
@@ -381,10 +403,9 @@ export function ConductorExecutive({ items, now, read, fleet, advice, caution }:
       : null;
   const title =
     left || (items.some((i) => i.entry.pending) ? "Checking capacity" : "No measured duration yet");
-  const end = Math.max(
-    now,
-    ...intervals.map((i) => i.to),
-    ...items.map((i) => i.entry.projection?.after.endAt ?? now)
+  const end = useTimeScale(
+    Math.max(0, ...intervals.map((i) => i.to)),
+    Math.max(0, ...items.map((i) => i.entry.projection?.after.endAt ?? 0))
   );
   return (
     <>
@@ -450,8 +471,8 @@ export function ConductorExecutive({ items, now, read, fleet, advice, caution }:
       </table>
       {end > now && (
         <p className={"mt-2 " + brief}>
-          Bars show time at each provider’s own pace through <DateAt at={end} />. A tick marks a
-          renewal to recheck.
+          Bars show time at each provider’s own pace. The scale ends <DateAt at={end} />. A tick
+          marks a renewal to recheck.
         </p>
       )}
     </>

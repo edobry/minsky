@@ -805,7 +805,8 @@ test("one source link and deadline explain the Codex gap without a second announ
   const outlook = screen.getByRole("region", { name: "Work outlook" });
   expect(within(outlook).getAllByRole("link", { name: /@thsottiaux/ })).toHaveLength(1);
   expect(within(outlook).getAllByText(/Due by /)).toHaveLength(1);
-  expect(displayed()[1]?.textContent).toContain("1h before the announced reset");
+  // "By" sets a deadline. The reset can still come before the projected limit.
+  expect(displayed()[1]?.textContent).toContain("May run out 1h before the reset deadline");
   const pace = within(outlook).getByRole("region", { name: "Codex reset" });
   expect(pace.textContent).toContain("In use");
   expect(pace.textContent).toContain("Recommended");
