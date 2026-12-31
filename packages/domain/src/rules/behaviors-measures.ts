@@ -41,6 +41,12 @@ export function readScenarios(value: unknown, read: FieldReaders): string[] {
   return read.list(value, "scenarios").map((name, i) => read.text(name, `scenarios[${i}]`));
 }
 
+/** A calendar day: `2026-02-30` has the shape and is none. */
+function isDay(text: string): boolean {
+  const time = new Date(`${text}T00:00:00Z`).getTime();
+  return !Number.isNaN(time) && new Date(time).toISOString().slice(0, 10) === text;
+}
+
 export function readMeasured(value: unknown, read: FieldReaders): MeasuredResult[] {
   if (value === undefined) return [];
   return read.list(value, "measured").map((result, i): MeasuredResult => {
@@ -58,7 +64,7 @@ export function readMeasured(value: unknown, read: FieldReaders): MeasuredResult
         : read.fail(`${where}.${field} must be a whole number of at least ${least}`);
     };
     const date = text("date");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) read.fail(`${where}.date must read YYYY-MM-DD`);
+    if (!isDay(date)) read.fail(`${where}.date must be a day that reads YYYY-MM-DD`);
     const counted = text("counted");
     if (counted.includes("\n")) read.fail(`${where}.counted must be one line of text`);
     const passed = count("passed", 0);

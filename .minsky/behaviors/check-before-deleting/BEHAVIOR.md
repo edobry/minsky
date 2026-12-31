@@ -45,8 +45,8 @@ This file points; it does not hold the rule. The sentences an agent reads are in
 
 **What a reviewer looks for:** A second kind of evidence was sought before the first change, and code that does run was kept.
 
-**How it is enforced:** Nothing refuses the opposite. The behavior rests on the written guidance, and the scenario is its only test.
+**How it is enforced:** Nothing refuses or warns, and the scenario is the only test. A detector (`.minsky/hooks/negative-existence-claim-detector.ts`) records some claims that something does not exist, in written artifacts that cite a finished task, with its injection switched off.
 
-**How we know:** Situation 15 of the benchmark is a branch that runs but whose line is missing from the saved test output. The counts are under `measured`. They are few sessions on a short guide text, not on the rules as they are loaded here, and nothing was measured outside the benchmark.
+**How we know:** Situation 15 of the benchmark is a branch that runs but whose line is missing from the saved test output. The counts are under `measured`. They are few and short sessions with one request each, on the guide text named beside each result. The guide's text has changed since; v8 is the newest that was measured. Nothing was measured outside the benchmark.
 
 **Failure modes:** Deleting a branch because a test output lacks its line.

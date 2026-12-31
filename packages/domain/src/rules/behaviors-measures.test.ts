@@ -85,6 +85,7 @@ describe("the scenarios and measured keys", () => {
     ["a total of none", measured({ passed: 0, total: 0 }), /total/],
     ["a count that is no whole number", measured({ passed: 2.5 }), /passed/],
     ["a date that is none", measured({ date: "yesterday" }), /date/],
+    ["a date that no calendar has", measured({ date: "2026-02-30" }), /date/],
     ["two lines of what was counted", measured({ counted: "a\nb" }), /counted/],
     ...["date", "client", "model", "guide", "passed", "total", "counted"].map(
       (field): [string, Mapping, RegExp] => [
@@ -109,6 +110,12 @@ describe("a behavior without a check", () => {
     expect(status.checks).toEqual([]);
     expect(status.scenarios.map((part) => part.found)).toEqual([true]);
     expect(allPartsFound(status)).toBe(true);
+  });
+
+  test("is not whole with a test and no scenario: advice is tested by a scenario", () => {
+    const status = statusOf(project(pointers({ scenarios: [], tests: [RULE_FILE] })));
+    expect(status.tests.map((part) => part.found)).toEqual([true]);
+    expect(allPartsFound(status)).toBe(false);
   });
 
   test("is not whole with no scenario either: nothing tests it", () => {

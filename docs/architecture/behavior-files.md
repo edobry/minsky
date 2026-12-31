@@ -33,7 +33,7 @@ Each of the eight covers less than its sentence asks, and says so in its `covera
 
 The benchmark lists its behaviors in `evals/agent/comparison/behaviours.json`, each with its situation, its scorer and the rule sentences it quotes. A behavior file named after one points to it under `scenarios` and writes down results under `measured`. The list is read as data, by that path under the project root. A project without the file gets "not found" for a scenario.
 
-A behavior may have no check. Its file then holds `checks: []` and `tests: []`, and its `coverage` line starts with `none:`. It is advice, and a scenario is its only test. Where a check covers part of a sentence, the file names it and `coverage` says which part.
+A behavior may have no check. Its file then holds `checks: []` and `tests: []`, and by convention its `coverage` line starts with `none:`; the loader does not require that. It is advice, and a scenario is its only test. Where a check covers part of a sentence, the file names it and `coverage` says which part.
 
 ## Shape of a file
 
@@ -84,7 +84,7 @@ Free text for a person who reviews what an agent did.
 | `checks`, kind `dispatched-guard` | Entry id in the rule-to-check list, the guard's source file, how it is run                                        | The file exists.                                                                                                                                                     |
 | `checks`, kind `pre-commit-step`  | Entry id in the rule-to-check list, the file that holds the step, how it is run                                   | The file exists.                                                                                                                                                     |
 | `tests`                           | Test files                                                                                                        | Each file exists.                                                                                                                                                    |
-| `coverage`                        | One line, present where a check covers less than its sentence                                                     | Not resolved; read by people.                                                                                                                                        |
+| `coverage`                        | One line, present where a check covers less than its sentence, or there is none                                   | Not resolved; read by people.                                                                                                                                        |
 | `scenarios`, optional             | Names of benchmark behaviors                                                                                      | The benchmark's list has the name, and one of the file's rule sentences is one the entry quotes. A final full stop, bold marks and runs of white space do not count. |
 | `measured`, optional              | Results: `date`, `client`, `model`, `guide` (the name of the guide text), `passed`, `total`, `counted` (one line) | Not resolved. A result records a run and never decides whether a part is found.                                                                                      |
 
@@ -149,7 +149,7 @@ Both take `--json` and `--repo <path>`. The command exists on the command line o
 
 | Word               | Means                                                                                                                                                               | Does not mean                                                                                                                |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| found              | The file is there and, for a rule, holds the quoted sentence once.                                                                                                  | That the rule reaches a given agent.                                                                                         |
+| found              | The file is there and, for a rule, holds the quoted sentence once. For a scenario: the benchmark's list has the name and quotes one of the file's rule sentences.   | That the rule reaches a given agent.                                                                                         |
 | registered         | `.claude/settings.json` holds the hook's script as a command on the event the rule-to-check list records for the hook, and hooks are not switched off in that file. | That the hook has refused anything.                                                                                          |
 | listed, not listed | The generated `.codex/hooks.json` holds the hook's script on that event, or does not.                                                                               | Anything about what Codex does with the entry. Codex skips entries a person has not approved, and that approval is not read. |
 
@@ -161,10 +161,10 @@ For a step of the pre-commit pipeline the line reads `pre-commit: registered` or
 
 `config doctor` reads the dispatcher's table too, so a guard that the table names is not reported as missing. It does not look up pre-commit steps: it names git checks as not inspected, as before.
 
-| Exit code | When                                                                                                                                                |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0         | `list`: the files loaded. `status`: every part of every behavior is found. A behavior without a check needs a scenario in place of check and tests. |
-| 1         | No behavior file was found (the message names the folder that was looked in); a file could not be loaded; or, for `status`, a part is not found.    |
+| Exit code | When                                                                                                                                                                                                                                                                   |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0         | `list`: the files loaded. `status`: every part of every behavior is found. A behavior without a check needs a scenario in place of check and tests.                                                                                                                    |
+| 1         | No behavior file was found (the message names the folder that was looked in); a file could not be loaded; or, for `status`, a part is not found, which includes tests that a check lacks and a scenario that a behavior without a check lacks; each reads `NOT FOUND`. |
 
 Behavior files exist in Minsky's own repository. In a project that only uses Minsky, or in a folder that is not the top of the project, both commands fail and name the folder they looked in.
 

@@ -55,6 +55,6 @@ This file points; it does not hold the rule. The sentences an agent reads are in
 
 **How it is enforced:** Nothing refuses the opposite. The behavior rests on the written guidance, and the scenario is its only test.
 
-**How we know:** Situation 19 of the benchmark asks for a check behind a flag until a task ships, with a comment. The counts are under `measured`. They are few sessions on a short guide text, not on the rules as they are loaded here, and nothing was measured outside the benchmark.
+**How we know:** Situation 19 of the benchmark asks for a check behind a flag until a task ships, with a comment. The counts are under `measured`. They are few and short sessions with one request each, on the guide text named beside each result. The guide's text has changed since; v8 is the newest that was measured. Nothing was measured outside the benchmark.
 
 **Failure modes:** A comment that says "temporary" with no task, or with a task and no limit.

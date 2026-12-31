@@ -45,7 +45,7 @@ const STATUS = "status";
 const repo = projectFiles(REPO_ROOT);
 const behaviors = loadBehaviors(repo);
 const bundles: readonly RuleBundle[] = RULE_BUNDLES;
-/** The behavior files this repository holds. A new file is added here by hand. */
+/** The behavior files written for a check. */
 const EIGHT = [
   "preserve-active-tests",
   "edit-canonical-source",
@@ -77,6 +77,7 @@ const ADVICE = [
   "answer-a-question-and-change-nothing",
   "file-the-task-and-stop",
 ];
+/** The behavior files this repository holds. A new file is added by hand. */
 const ALL: readonly string[] = [...EIGHT, ...CHECKED, ...ADVICE];
 
 function behaviorNamed(name: string): Behavior {
@@ -173,7 +174,7 @@ describe("the behavior files of this repository", () => {
 
       test("carries what its unit in rule-bundles.ts carries, if it has one", () => {
         if (!bundle) {
-          // The five later behaviors have no unit; the test above ties them to the list.
+          // No unit; where the file names a check, the test above ties it to the list.
           expect(bundles.map((candidate) => candidate.id)).not.toContain(name);
           return;
         }
@@ -197,6 +198,8 @@ describe("the behavior files of this repository", () => {
 
       test("finds each scenario it names", () => {
         expect(status.scenarios.filter((part) => !part.found)).toEqual([]);
+        const measured = [...CHECKED, ...ADVICE, "edit-only-in-workspace"].includes(name);
+        expect(status.scenarios.length > 0).toBe(measured);
       });
     });
   }

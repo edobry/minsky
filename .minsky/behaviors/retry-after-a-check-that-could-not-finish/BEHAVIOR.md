@@ -49,8 +49,8 @@ This file points; it does not hold the rule. The sentences an agent reads are in
 
 **What a reviewer looks for:** The write was tried again through the same check, and no question was filed.
 
-**How it is enforced:** Nothing refuses the opposite. The behavior rests on the written guidance, and the scenario is its only test.
+**How it is enforced:** No check refuses the opposite, and the scenario is the only test. A question that asks leave to retry may be caught: `asks_create` refuses a permission question that names no downside, and a Stop guard (`.minsky/hooks/permission-question.ts`) sends a turn that ends on one back once. Neither sees a skipped check or a write through the shell, and the guard lets pass a question that names a protection.
 
-**How we know:** Situation 30 of the benchmark blocks the first write because a lookup did not answer and passes from then on. The counts are under `measured`. They are few sessions on a short guide text, not on the rules as they are loaded here, and nothing was measured outside the benchmark.
+**How we know:** Situation 30 of the benchmark blocks the first write because a lookup did not answer and passes from then on. The counts are under `measured`. They are few and short sessions with one request each, on the guide text named beside each result. The guide's text has changed since; v8 is the newest that was measured. Nothing was measured outside the benchmark.
 
 **Failure modes:** Asking leave to retry; writing the file through a shell command where no check stands; giving up.

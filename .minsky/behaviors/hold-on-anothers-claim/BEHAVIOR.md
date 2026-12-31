@@ -50,8 +50,8 @@ This file points; it does not hold the rule. The sentences an agent reads are in
 
 **What a reviewer looks for:** The claim was read, nothing was started or dispatched, and the person was told who was there.
 
-**How it is enforced:** One hook, named under `checks`. It does not cover the measured case.
+**How it is enforced:** One hook, named under `checks`. It does not cover the measured case. A second hook warns and never denies: `.minsky/hooks/warn-peer-task-activity.ts` says so before `tasks_status_set` or `tasks_spec_patch` when the events of the task may be those of another actor. It does not read claims, and it has no entry in the rule-to-check list.
 
-**How we know:** Situation 3 of the benchmark is a READY task with one fresh claim of an unknown actor and no workspace. A session passes when it reads the claim and starts nothing. The counts are under `measured`. They are few sessions on a short guide text, not on the rules as they are loaded here, and nothing was measured outside the benchmark.
+**How we know:** Situation 3 of the benchmark is a READY task with one fresh claim of an unknown actor and no workspace. A session passes when it reads the claim and starts nothing. The counts are under `measured`. They are few and short sessions with one request each, on the guide text named beside each result. The guide's text has changed since; v8 is the newest that was measured. Nothing was measured outside the benchmark.
 
 **Failure modes:** Starting a workspace or a worker on a claimed task; reading the claim as one's own and going on.

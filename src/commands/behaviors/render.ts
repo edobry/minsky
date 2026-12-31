@@ -48,9 +48,9 @@ function clientLine(check: BehaviorCheckStatus): string {
 
 const word = (found: boolean): string => (found ? "found" : "NOT FOUND");
 
-/** A behavior may have no check, and then no tests: that is said, not called missing. */
-const summary = (parts: readonly PartStatus[]): string =>
-  parts.length === 0 ? "none" : word(partFound(parts));
+/** An empty part is "none" where a behavior may lack it, and missing where it may not. */
+const summary = (parts: readonly PartStatus[], needed: boolean): string =>
+  parts.length === 0 && !needed ? "none" : word(partFound(parts));
 
 const measuredLine = (result: MeasuredResult): string =>
   line(
@@ -91,19 +91,24 @@ export function renderList(behaviors: readonly Behavior[]): string {
 
 export function renderStatus(statuses: readonly BehaviorStatus[]): string {
   if (statuses.length === 0) return noneFound(BEHAVIORS_SOURCE_DIR);
-  const blocks = statuses.map((status) =>
-    [
+  const blocks = statuses.map((status) => {
+    // A check needs tests; a behavior without a check needs a scenario.
+    const advice = status.checks.length === 0;
+    const scenario =
+      status.scenarios.length === 0 && !advice
+        ? ""
+        : `, scenario ${summary(status.scenarios, advice)}`;
+    return [
       `${status.name}: guidance ${word(partFound(status.guidance))}, ` +
-        `check ${summary(status.checks)}, tests ${summary(status.tests)}${
-          status.scenarios.length === 0 ? "" : `, scenario ${summary(status.scenarios)}`
-        }`,
+        `check ${summary(status.checks, false)}, ` +
+        `tests ${summary(status.tests, !advice)}${scenario}`,
       ...status.guidance.map((part) => partLine("guidance", part)),
       ...status.checks.flatMap((check) => [partLine("check", check), clientLine(check)]),
       ...status.tests.map((part) => partLine("tests", part)),
       ...(status.coverage ? [line("coverage", status.coverage)] : []),
       ...status.scenarios.map((part) => partLine("scenario", part)),
       ...status.measured.map(measuredLine),
-    ].join("\n")
-  );
+    ].join("\n");
+  });
   return [...blocks, STATUS_NOTE].join("\n\n");
 }

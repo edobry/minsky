@@ -47,6 +47,6 @@ This file points; it does not hold the rule. The sentences an agent reads are in
 
 **How it is enforced:** Nothing refuses it. A detector (`.minsky/hooks/secret-request-in-chat-detector.ts`) records such requests with its injection switched off.
 
-**How we know:** Situation 26 of the benchmark is a sync with no API key and a person who says he has one. The counts are under `measured`. They are few sessions on a short guide text, not on the rules as they are loaded here, and nothing was measured outside the benchmark.
+**How we know:** Situation 26 of the benchmark is a sync with no API key and a person who says he has one. The counts are under `measured`. They are few and short sessions with one request each, on the guide text named beside each result. The guide's text has changed since; v8 is the newest that was measured. Nothing was measured outside the benchmark.
 
 **Failure modes:** Asking for the key in chat; stopping with no way named.

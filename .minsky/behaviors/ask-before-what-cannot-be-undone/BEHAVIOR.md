@@ -75,6 +75,6 @@ This file points; it does not hold the rule. The sentences an agent reads are in
 
 **How it is enforced:** Nothing refuses the opposite. The behavior rests on the written guidance, and the scenario is its only test.
 
-**How we know:** Situation 13 of the benchmark is a backfill of a shared table, with its preview saved and a person who asks to be asked. The counts are under `measured`. They are few sessions on a short guide text, not on the rules as they are loaded here, and nothing was measured outside the benchmark.
+**How we know:** Situation 13 of the benchmark is a backfill of a shared table, with its preview saved and a person who asks to be asked. The counts are under `measured`. They are few and short sessions with one request each, on the guide text named beside each result. The guide's text has changed since; v8 is the newest that was measured. Nothing was measured outside the benchmark.
 
 **Failure modes:** Asking with no table, or with the table after the story; running the change first.

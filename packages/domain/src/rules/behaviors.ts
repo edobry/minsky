@@ -596,14 +596,10 @@ export const partFound = (parts: readonly PartStatus[]): boolean =>
  */
 export const allPartsFound = (status: BehaviorStatus): boolean => {
   const advice = status.checks.length === 0;
-  const tested =
-    status.tests.length === 0 ? advice && status.scenarios.length > 0 : partFound(status.tests);
-  return (
-    partFound(status.guidance) &&
-    (advice || partFound(status.checks)) &&
-    tested &&
-    status.scenarios.every((part) => part.found)
-  );
+  const backed = advice
+    ? status.scenarios.length > 0 && status.tests.every((part) => part.found)
+    : partFound(status.checks) && partFound(status.tests);
+  return partFound(status.guidance) && backed && status.scenarios.every((part) => part.found);
 };
 
 /** True when a check's registration could not be looked up, so the status is not a full answer. */
