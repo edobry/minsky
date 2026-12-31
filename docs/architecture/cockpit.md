@@ -1732,9 +1732,18 @@ for that harness and rejects an incompatible explicit choice.
 | `claude-code-acp` | `acp`                | Refused under ADR-047   | Configured Anthropic key |
 
 The Cockpit service needs Bun on its PATH for Codex drives, including when
-running from a native Minsky binary. Minsky uses the local
-`@agentclientprotocol/codex-acp` package, or an installed copy on PATH when
-the local package is absent. If neither is present, Cockpit asks Bun to install
+running from a native Minsky binary. Minsky looks for
+`@agentclientprotocol/codex-acp` in its own source or bundle installation,
+then on PATH. A PATH hit must resolve inside the running Minsky installation
+or the service account’s Bun global package tree (`~/.bun/install/global`).
+The native binary has no local dependency tree and uses only the latter.
+Cockpit verifies the canonical adapter and matching CLI against both package
+manifests before constructing the drive environment. It checks the package
+files and directories through the installation root for service or root
+ownership and rejects group or public write access. Both billing modes use
+the verified CLI through a private launcher. Only explicit API mode receives
+the provider arguments. An untrusted candidate stops the launch.
+If neither package is present, Cockpit asks Bun to install
 version 1.8.0 asynchronously in a private directory for that drive. Startup and
 resume can therefore require registry access. The installer receives a clean
 environment without provider credentials, uses a private cache and skips

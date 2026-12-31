@@ -1,5 +1,14 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { z } from "zod";
+import {
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import { getNativeExecutablePath } from "@minsky/shared/native-distribution";
 import {
@@ -15,41 +24,111 @@ import type {
   StartDrivenSessionResult,
 } from "./driven-session-host";
 
+const SERVICE_MODULE_DIR = import.meta.dir;
 const ADAPTER = "@agentclientprotocol/codex-acp";
 const VERSION = "1.8.0";
 const PREPARATION_FAILED =
   "Cannot prepare the pinned Codex adapter. Check the Cockpit service's Bun installation and package registry access, then retry.";
 export const API_PROVIDER = "minsky-openai";
 
-export function resolveInstalledAdapter(
-  native: boolean,
-  resolveLocal: () => string | null,
-  resolveInstalled: () => string | null
-): string | null {
-  const local = native ? null : resolveLocal();
-  if (local) return local;
-  const installed = resolveInstalled();
-  return installed?.endsWith(`/node_modules/${ADAPTER}/dist/index.js`) ? installed : null;
+const UNTRUSTED =
+  "Cannot verify a trusted Codex adapter and CLI. Check the Cockpit service installation and PATH.";
+const CLI = "@openai/codex";
+type Installation = { entry: string; cli: string };
+
+function serviceRoots(native: boolean): string[] {
+  // Only a running source module (src/cockpit) or bundle (dist/minsky.js) identifies the
+  // Minsky dependency tree. A compiled binary's virtual module path never does.
+  const roots = [join(realpathSync(homedir()), ".bun", "install", "global")];
+  if (!native) {
+    const here = SERVICE_MODULE_DIR;
+    if (here.endsWith("/src/cockpit")) roots.unshift(dirname(dirname(here)));
+    else if (here.endsWith("/dist")) roots.unshift(dirname(here));
+  }
+  return roots;
 }
 
-function installedAdapter(cwd?: string): string | null {
-  return resolveInstalledAdapter(
-    Boolean(getNativeExecutablePath()),
-    () => {
-      try {
-        return Bun.resolveSync(ADAPTER, import.meta.dir);
-      } catch {
-        // intentional-swallow: production installations omit the development dependency.
-        return null;
-      }
-    },
-    () => {
-      const executable = Bun.which("codex-acp");
-      if (!executable) return null;
-      const entry = realpathSync(executable);
-      return cwd && entry.startsWith(realpathSync(cwd) + sep) ? null : entry;
-    }
+function trustedFile(root: string, file: string) {
+  if (!file.startsWith(root + sep)) throw new Error(UNTRUSTED);
+  const uid = process.getuid?.();
+  if (uid === undefined) throw new Error(UNTRUSTED);
+  for (let current = file; ; current = dirname(current)) {
+    const info = lstatSync(current);
+    if (
+      (current === file ? !info.isFile() : !info.isDirectory()) ||
+      (info.uid !== uid && info.uid !== 0) ||
+      (info.mode & 0o022) !== 0
+    )
+      throw new Error(UNTRUSTED);
+    if (current === root) break;
+  }
+  if (realpathSync(file) !== file) throw new Error(UNTRUSTED);
+  return file;
+}
+
+const packageIdentity = z.object({
+  name: z.string(),
+  version: z.string(),
+  bin: z.record(z.string(), z.string()),
+  dependencies: z.record(z.string(), z.string()).optional(),
+});
+
+function verifyInstallation(candidate: string, roots: readonly string[]): Installation {
+  if (!isAbsolute(candidate)) throw new Error(UNTRUSTED);
+  const canonical = realpathSync(candidate);
+  const root = roots.find(
+    (r) => canonical === join(r, "node_modules", ADAPTER, "dist", "index.js")
   );
+  if (!root) throw new Error(UNTRUSTED);
+  const entry = trustedFile(root, canonical);
+  const pkg = dirname(dirname(entry));
+  const manifest = (dir: string) => {
+    return packageIdentity.parse(
+      JSON.parse(readFileSync(trustedFile(root, join(dir, "package.json")), "utf8"))
+    );
+  };
+  const adapter = manifest(pkg);
+  const range = adapter.dependencies?.[CLI];
+  if (
+    adapter.name !== ADAPTER ||
+    adapter.version !== VERSION ||
+    adapter.bin["codex-acp"] !== "dist/index.js" ||
+    range !== "^0.152.0"
+  )
+    throw new Error(UNTRUSTED);
+  const cli = trustedFile(root, resolveCli(entry));
+  if (![root, pkg].some((r) => cli === join(r, "node_modules", CLI, "bin", "codex.js")))
+    throw new Error(UNTRUSTED);
+  const client = manifest(dirname(dirname(cli)));
+  if (
+    client.name !== CLI ||
+    client.bin.codex !== "bin/codex.js" ||
+    !Bun.semver.satisfies(client.version, range)
+  )
+    throw new Error(UNTRUSTED);
+  return { entry, cli };
+}
+
+export function resolveInstalledAdapter(
+  native: boolean = Boolean(getNativeExecutablePath()),
+  resolveLocal: () => string | null = () => {
+    try {
+      return Bun.resolveSync(ADAPTER, SERVICE_MODULE_DIR);
+    } catch {
+      // intentional-swallow: production installations can omit development dependencies.
+      return null;
+    }
+  },
+  resolveInstalled: () => string | null = () => Bun.which("codex-acp"),
+  roots: readonly string[] = serviceRoots(native)
+): Installation | null {
+  try {
+    const candidate = (native ? null : resolveLocal()) ?? resolveInstalled();
+    return candidate ? verifyInstallation(candidate, roots) : null;
+  } catch {
+    // Never disclose installer paths, package contents or subprocess output.
+    throw new Error(UNTRUSTED);
+  }
 }
 
 export const MISSING_CODEX_RUNTIME =
@@ -60,7 +139,9 @@ export function codexRuntime(find: () => string | null = () => Bun.which("bun"))
   return runtime;
 }
 
-export function codexAdapterArgs(resolve: () => string | null = installedAdapter): string[] {
+export function codexAdapterArgs(
+  resolve: () => string | null = () => resolveInstalledAdapter()?.entry ?? null
+): string[] {
   const installed = resolve();
   if (!installed || !isAbsolute(installed)) throw new Error(PREPARATION_FAILED);
   return ["--no-install", "--no-env-file", installed];
@@ -88,6 +169,7 @@ export type PreparedCodexAdapter =
   | {
       runtime: string;
       entry: string;
+      cli: string;
       retain?: () => () => void;
     };
 
@@ -124,32 +206,14 @@ async function acquireAdapter(runtime: string, cwd: string, install: Install) {
     );
     if (status !== 0) throw new Error(PREPARATION_FAILED);
 
-    function checkedFile(file: string) {
-      const actual = realpathSync(file);
-      if (!actual.startsWith(root + sep) || !statSync(actual).isFile())
-        throw new Error(PREPARATION_FAILED);
-      return actual;
-    }
-    const pkg = join(root, "node_modules", ADAPTER);
-    const entry = checkedFile(join(pkg, "dist", "index.js"));
-    const metadata = checkedFile(join(pkg, "package.json"));
-    const parsed: unknown = JSON.parse(readFileSync(metadata, "utf8"));
-    if (
-      !parsed ||
-      typeof parsed !== "object" ||
-      !("name" in parsed) ||
-      parsed.name !== ADAPTER ||
-      !("version" in parsed) ||
-      parsed.version !== VERSION ||
-      dirname(dirname(entry)) !== dirname(metadata)
-    )
-      throw new Error(PREPARATION_FAILED);
-    checkedFile(resolveCli(entry));
+    const selected = verifyInstallation(join(root, "node_modules", ADAPTER, "dist", "index.js"), [
+      root,
+    ]);
     let retained = false;
     return {
       adapter: {
         runtime,
-        entry,
+        ...selected,
         retain: () => {
           retained = true;
           return close;
@@ -159,9 +223,10 @@ async function acquireAdapter(runtime: string, cwd: string, install: Install) {
         if (!retained) close();
       },
     };
-  } catch (error) {
+  } catch {
     close();
-    throw error;
+    // A private installation failure calls for checking Bun and the registry.
+    throw new Error(PREPARATION_FAILED);
   }
 }
 
@@ -176,7 +241,7 @@ export async function launchPreparedDrive<
 >(
   launch: (options: T) => StartDrivenSessionResult,
   options: NoInfer<T>,
-  deps?: { resolve: (cwd: string) => string | null; install: Install }
+  deps?: { resolve: () => string | null; install: Install; roots?: string[]; native?: boolean }
 ): Promise<StartDrivenSessionResult> {
   const route = driveRoute(options);
   if (
@@ -195,8 +260,10 @@ export async function launchPreparedDrive<
   let release: (() => void) | undefined;
   try {
     const runtime = codexRuntime();
-    const installed = (deps?.resolve ?? installedAdapter)(route.cwd);
-    if (installed) adapter = { runtime, entry: installed };
+    const installed = deps
+      ? resolveInstalledAdapter(deps.native ?? false, deps.resolve, deps.resolve, deps.roots)
+      : resolveInstalledAdapter();
+    if (installed) adapter = { runtime, ...installed };
     else {
       const acquired = await acquireAdapter(runtime, route.cwd, deps?.install ?? installAdapter);
       adapter = acquired.adapter;
@@ -206,8 +273,8 @@ export async function launchPreparedDrive<
     // Do not propagate subprocess output, manifest contents or environment values.
     adapter = {
       reason:
-        error instanceof Error && error.message === MISSING_CODEX_RUNTIME
-          ? MISSING_CODEX_RUNTIME
+        error instanceof Error && [MISSING_CODEX_RUNTIME, UNTRUSTED].includes(error.message)
+          ? error.message
           : PREPARATION_FAILED,
     };
   }
@@ -221,11 +288,16 @@ export async function launchPreparedDrive<
 /** codex-acp accepts only an executable in CODEX_PATH. Give its own app server a
  * process-scoped provider before it reads the account. No login or saved config changes.
  * The provider and its URL are fixed. Never embed request data or credentials. */
-export function createApiLauncher(args: readonly string[]) {
+export function createCodexLauncher(args: readonly string[], cli: string, api: boolean) {
   const entry = args[2];
-  if (args[0] !== "--no-install" || args[1] !== "--no-env-file" || !entry || !isAbsolute(entry))
+  if (
+    args[0] !== "--no-install" ||
+    args[1] !== "--no-env-file" ||
+    !entry ||
+    !isAbsolute(entry) ||
+    !isAbsolute(cli)
+  )
     throw new Error(PREPARATION_FAILED);
-  const cli = resolveCli(entry);
   const directory = mkdtempSync(join(tmpdir(), "minsky-drive-"));
   const path = join(directory, "codex");
   let closed = false;
@@ -236,14 +308,21 @@ export function createApiLauncher(args: readonly string[]) {
   }
 
   try {
+    const providerArgs = api
+      ? [
+          "-c",
+          `model_provider="${API_PROVIDER}"`,
+          "-c",
+          `model_providers.${API_PROVIDER}={name="OpenAI",base_url="https://api.openai.com/v1",env_key="OPENAI_API_KEY",wire_api="responses"}`,
+        ]
+      : [];
     const program = `#!/usr/bin/env bun
 const cli = ${JSON.stringify(cli)};
 // The adapter and launcher use Bun options. The CLI receives those flags directly.
 delete process.env.BUN_OPTIONS;
 process.execve(process.execPath, [
   process.execPath, "--no-install", "--no-env-file", cli, "app-server",
-  "-c", 'model_provider="${API_PROVIDER}"',
-  "-c", 'model_providers.${API_PROVIDER}={name="OpenAI",base_url="https://api.openai.com/v1",env_key="OPENAI_API_KEY",wire_api="responses"}',
+  ...${JSON.stringify(providerArgs)},
 ], process.env);
 `;
     writeFileSync(path, program, { mode: 0o700, flag: "wx" });

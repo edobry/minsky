@@ -24,16 +24,16 @@ import {
   launchPreparedDrive,
   codexRuntime,
   codexAdapterArgs,
-  createApiLauncher,
+  createCodexLauncher,
   resolveInstalledAdapter,
 } from "./codex-drive-launch";
 
 test("the synchronous launch only accepts an already prepared absolute adapter", () => {
   // Automatic fallback now runs before spawn. A workspace package runner must never receive a key.
   expect(() => codexAdapterArgs(() => null)).toThrow(/pinned Codex adapter/);
-  expect(() => createApiLauncher(["x", "--bun", "@agentclientprotocol/codex-acp@1.8.0"])).toThrow(
-    /pinned Codex adapter/
-  );
+  expect(() =>
+    createCodexLauncher(["x", "--bun", "@agentclientprotocol/codex-acp@1.8.0"], "/cli", true)
+  ).toThrow(/pinned Codex adapter/);
   expect(codexAdapterArgs(() => "/installed/adapter.js")).toEqual([
     "--no-install",
     "--no-env-file",
@@ -42,7 +42,13 @@ test("the synchronous launch only accepts an already prepared absolute adapter",
 });
 
 test("API launcher is owner-only, reusable until close, and contains no key values", () => {
-  const launcher = createApiLauncher(codexAdapterArgs());
+  const installed = resolveInstalledAdapter();
+  if (!installed) throw new Error("Missing service installation");
+  const launcher = createCodexLauncher(
+    codexAdapterArgs(() => installed.entry),
+    installed.cli,
+    true
+  );
   const folder = dirname(launcher.path);
   try {
     const uid = process.getuid?.();
@@ -68,23 +74,27 @@ test("API launcher is owner-only, reusable until close, and contains no key valu
 });
 
 test("a packaged binary can use a locally installed adapter without resolving project dependencies", () => {
-  const resolved = "/opt/lib/node_modules/@agentclientprotocol/codex-acp/dist/index.js";
-  expect(
-    resolveInstalledAdapter(
+  // The old suffix-only fixture could identify a different project. Use an actual private root.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "drive-global-")));
+  try {
+    const entry = installFixture(root, fixtureAdapter);
+    const lookup = () => {
+      throw new Error("must not use a virtual root");
+    };
+    const selected = resolveInstalledAdapter(
       true,
-      () => {
-        throw new Error("must not use a virtual root");
-      },
-      () => resolved
-    )
-  ).toBe(resolved);
-  expect(
-    resolveInstalledAdapter(
-      true,
-      () => null,
-      () => "/tmp/another-program"
-    )
-  ).toBeNull();
+      lookup,
+      () => join(root, "node_modules/.bin", fixtureName),
+      [root]
+    );
+    expect(selected?.entry).toBe(entry);
+    expect(selected?.cli).toBe(join(root, "node_modules/@openai/codex/bin/codex.js"));
+    expect(() =>
+      resolveInstalledAdapter(true, lookup, () => "/tmp/another-program", [root])
+    ).toThrow(/trusted Codex/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a native Cockpit without Bun on PATH explains the prerequisite before starting a drive", () => {
@@ -141,10 +151,19 @@ function installFixture(root: string, program: string, version = "1.8.0", target
   for (const dir of [bin, dist, cli]) mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(pkg, "package.json"),
-    JSON.stringify({ name: "@agentclientprotocol/codex-acp", version })
+    JSON.stringify({
+      name: "@agentclientprotocol/codex-acp",
+      version,
+      bin: { "codex-acp": "dist/index.js" },
+      dependencies: { "@openai/codex": "^0.152.0" },
+    })
   );
   if (target) symlinkSync(target, entry);
   else writeFileSync(entry, program, { mode: 0o700 });
+  writeFileSync(
+    join(cli, "../package.json"),
+    JSON.stringify({ name: "@openai/codex", version: "0.152.1", bin: { codex: "bin/codex.js" } })
+  );
   writeFileSync(join(cli, "codex.js"), fixtureCli, { mode: 0o700 });
   symlinkSync(entry, join(bin, fixtureName));
   return realpathSync(entry);

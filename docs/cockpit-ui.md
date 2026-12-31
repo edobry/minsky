@@ -485,7 +485,10 @@ unavailable on the public deployment.
   own approval settings. Cockpit routes Codex permission requests to Asks and
   refuses them if the ask store is unavailable.
 - **Codex sign-in** requires Bun on the Cockpit service PATH and a private
-  file-based ChatGPT sign-in. When the service has no installed Codex adapter,
+  file-based ChatGPT sign-in. If Cockpit cannot verify an installed adapter,
+  check that `codex-acp` on the service PATH points to Minsky’s own dependencies
+  or the service account’s Bun global installation. Another project’s package
+  cannot be used. When the service has no installed Codex adapter,
   starting or reopening a drive requires package registry access. Cockpit
   prepares the pinned adapter privately without provider credentials.
   Cockpit compares the login reported by Codex

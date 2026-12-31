@@ -88,7 +88,8 @@ import {
   codexAdapterArgs,
   codexRuntime,
   MISSING_CODEX_RUNTIME,
-  createApiLauncher,
+  createCodexLauncher,
+  resolveInstalledAdapter,
   type PreparedCodexAdapter,
 } from "./codex-drive-launch";
 import { driveEnvironment } from "./drive-auth";
@@ -111,6 +112,7 @@ import type {
 // ---------------------------------------------------------------------------
 
 interface AcpAgentCommand {
+  readonly cli?: string;
   readonly command: string;
   readonly args: readonly string[];
   /** Which credential this harness's child process needs, and the env var
@@ -123,14 +125,15 @@ interface AcpAgentCommand {
  * Resolve lazily so missing ACP dependencies cannot affect Claude launches.
  */
 const DEFAULT_ACP_AGENT_COMMANDS: Readonly<Record<string, AcpAgentCommand>> = {
-  [HARNESS_KIND_CODEX]: {
-    get command() {
-      return codexRuntime();
-    },
-    get args() {
-      return codexAdapterArgs();
-    },
-    credential: "openai",
+  get [HARNESS_KIND_CODEX](): AcpAgentCommand {
+    const command = codexRuntime();
+    const installed = resolveInstalledAdapter();
+    return {
+      command,
+      args: codexAdapterArgs(() => installed?.entry ?? null),
+      cli: installed?.cli,
+      credential: "openai",
+    };
   },
   [HARNESS_KIND_CLAUDE_CODE_ACP]: {
     command: "npx",
@@ -251,8 +254,11 @@ interface AcpProcState {
 // Production defaults for the two seams a real spawn needs beyond SpawnFn
 // ---------------------------------------------------------------------------
 
-export const spawnAcpAgent: SpawnFn = (command, args, opts) => {
-  const launcher = opts.env?.OPENAI_API_KEY ? createApiLauncher(args) : null;
+type SpawnAgent = (...args: [...Parameters<SpawnFn>, cli?: string]) => ProcessLike;
+export const spawnAcpAgent: SpawnAgent = (command, args, opts, cli) => {
+  const api = Boolean(opts.env?.OPENAI_API_KEY);
+  if (api && !cli) throw new Error("Missing verified Codex CLI");
+  const launcher = cli ? createCodexLauncher(args, cli, api) : null;
   try {
     const child = nodeSpawn(command, args, {
       cwd: opts.cwd,
@@ -346,7 +352,7 @@ async function defaultCreateAskRepository(): Promise<AskRepository | null> {
 export class AcpTransport implements DriverTransport {
   readonly id = TRANSPORT_ID_ACP;
   private readonly readCodexAccount?: ReadCodexAccount;
-  private readonly spawnFn: SpawnFn;
+  private readonly spawnFn: SpawnAgent;
   private readonly codexAdapter?: PreparedCodexAdapter;
   private readonly agentCommands: Readonly<Record<string, AcpAgentCommand>>;
   private readonly getOpenAiApiKey: () => string | null;
@@ -440,6 +446,7 @@ export class AcpTransport implements DriverTransport {
         ? {
             command: prepared.runtime,
             args: codexAdapterArgs(() => prepared.entry),
+            cli: prepared.cli,
             credential: "openai",
           }
         : { ...this.resolveAgentCommand(harnessKind) };
@@ -480,7 +487,12 @@ export class AcpTransport implements DriverTransport {
         : undefined;
     let proc: ProcessLike;
     try {
-      proc = this.spawnFn(agentCommand.command, [...agentCommand.args], { cwd: opts.cwd, env });
+      proc = this.spawnFn(
+        agentCommand.command,
+        [...agentCommand.args],
+        { cwd: opts.cwd, env },
+        agentCommand.cli
+      );
     } catch (err) {
       if (
         harnessKind === HARNESS_KIND_CODEX &&
