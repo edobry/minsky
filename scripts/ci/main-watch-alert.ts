@@ -45,6 +45,7 @@ export type GhRunner = (args: string[]) => string;
 export type AlertOutcome =
   | { action: "ignored"; reason: string }
   | { action: "commented"; issue: number }
+  | { action: "reopened"; issue: number }
   | { action: "created" };
 
 /** Why this run is not reported, or null when it is. */
@@ -150,8 +151,18 @@ export function alertMainRed(run: WorkflowRun, gh: GhRunner): AlertOutcome {
 
   if (existing) {
     const comment = `Failed again.\n\n${occurrence(run)}`;
-    gh(["issue", "comment", `${existing.number}`, "--repo", run.repository, "--body", comment]);
-    return { action: "commented", issue: existing.number };
+    const target = [`${existing.number}`, "--repo", run.repository];
+    gh(["issue", "comment", ...target, "--body", comment]);
+    // The hourly job may have closed it after the list above was read, for an older pass.
+    const state = gh([
+      "api",
+      `repos/${run.repository}/issues/${existing.number}`,
+      "--jq",
+      ".state",
+    ]).trim();
+    if (state !== "closed") return { action: "commented", issue: existing.number };
+    gh(["issue", "reopen", ...target]);
+    return { action: "reopened", issue: existing.number };
   }
 
   gh([

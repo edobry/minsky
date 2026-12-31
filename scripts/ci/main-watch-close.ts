@@ -58,7 +58,8 @@ export function judge(runs: ListedRun[], repository: string): Verdict {
     }
     if (run.conclusion === "success") return { state: "passes", run };
     if (FAILING_CONCLUSIONS.includes(run.conclusion ?? "")) return { state: "fails", run };
-    // Cancelled, skipped and the like: look at the one before.
+    // Cancelled, skipped and the like. A re-run hides a result here, too.
+    if (run.attempt > 1) return { state: "unknown" };
   }
   return { state: "unknown" };
 }
@@ -98,9 +99,14 @@ function listRuns(repository: string, workflowId: number, gh: GhRunner): ListedR
 export interface CloseOutcome {
   issue: number;
   workflow: string | null;
-  action: "closed" | "would-close" | "reopened" | "fails" | "unknown" | "no-workflow";
+  action: "closed" | "would-close" | "fails" | "unknown" | "no-workflow" | "error";
+  reason?: string;
 }
 
+/**
+ * A failure that is reported while its alert is being closed is not lost: the job that
+ * reports it looks at the issue afterwards and opens it again (`main-watch-alert.ts`).
+ */
 export function closeRecovered(repository: string, gh: GhRunner, execute: boolean): CloseOutcome[] {
   const issues = listOpenIssues(repository, gh);
   if (issues.length === 0) return [];
@@ -112,30 +118,23 @@ export function closeRecovered(repository: string, gh: GhRunner, execute: boolea
       return { issue: issue.number, workflow: null, action: "no-workflow" };
     }
     const outcome = { issue: issue.number, workflow: workflow.name };
-    const verdict = judge(listRuns(repository, workflow.id, gh), repository);
-    if (verdict.state !== "passes") return { ...outcome, action: verdict.state };
-    if (!execute) return { ...outcome, action: "would-close" };
+    try {
+      const verdict = judge(listRuns(repository, workflow.id, gh), repository);
+      if (verdict.state !== "passes") return { ...outcome, action: verdict.state };
+      if (!execute) return { ...outcome, action: "would-close" };
 
-    const { run } = verdict;
-    const target = [`${issue.number}`, "--repo", repository, "--comment"];
-    gh([
-      "issue",
-      "close",
-      ...target,
-      `Passes again on \`main\`: ${run.url} (commit \`${run.sha}\`, finished ${run.finishedAt}).\n\n` +
-        "Closed by `.github/workflows/main-watch.yml`. The next failure files a new issue.",
-    ]);
-
-    // A failure that came in meanwhile was added to the issue that is closed now.
-    const after = judge(listRuns(repository, workflow.id, gh), repository);
-    if (after.state !== "fails") return { ...outcome, action: "closed" };
-    gh([
-      "issue",
-      "reopen",
-      ...target,
-      `Failed again while this was being closed: ${after.run.url}`,
-    ]);
-    return { ...outcome, action: "reopened" };
+      const { run } = verdict;
+      const comment =
+        `Passes again on \`main\`: ${run.url} (commit \`${run.sha}\`, finished ${run.finishedAt}).` +
+        "\n\nClosed by `.github/workflows/main-watch.yml`. The next failure files a new issue.";
+      const target = [`${issue.number}`, "--repo", repository];
+      gh(["issue", "close", ...target, "--comment", comment]);
+      return { ...outcome, action: "closed" };
+    } catch (error) {
+      // Reported below with a failing exit code, after the other alerts had their turn.
+      const reason = error instanceof Error ? error.message : String(error);
+      return { ...outcome, action: "error", reason };
+    }
   });
 }
 
@@ -143,8 +142,8 @@ if (import.meta.main) {
   const repository = process.env.REPO;
   if (!repository) throw new Error("main-watch: REPO is not set");
   const execute = process.argv.includes("--execute");
-  for (const outcome of closeRecovered(repository, runGh, execute)) {
-    console.log(JSON.stringify(outcome));
-  }
+  const outcomes = closeRecovered(repository, runGh, execute);
+  for (const outcome of outcomes) console.log(JSON.stringify(outcome));
+  if (outcomes.some(({ action }) => action === "error")) process.exitCode = 1;
   if (!execute) console.log("Nothing was changed. Add --execute to close these issues.");
 }

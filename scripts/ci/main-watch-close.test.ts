@@ -39,6 +39,11 @@ describe("judge", () => {
     ["a first attempt still going after a pass", [running(3), run(2, "success")], "passes"],
     ["a first attempt still going after a failure", [running(3), run(2, "failure")], "fails"],
     ["the failed run is being re-run", [running(3, 2), run(2, "success")], "unknown"],
+    [
+      "the re-run of a failed run was cancelled",
+      [run(3, "cancelled", { attempt: 2 }), run(2, "success")],
+      "unknown",
+    ],
     ["nothing but cancelled runs", [run(2, "cancelled"), run(1, "cancelled")], "unknown"],
     ["no runs", [], "unknown"],
   ])("%s", (_label, runs, expected) => {
@@ -70,7 +75,7 @@ interface FakeIssue extends OpenIssue {
 function fakeGh(
   titles: string[],
   runsByWorkflow: Record<string, ListedRun[]>,
-  options: { afterClose?: (runs: Record<string, ListedRun[]>) => void } = {}
+  options: { alsoNamed?: string; unreadable?: string } = {}
 ) {
   const issues: FakeIssue[] = titles.map((title, index) => ({
     number: index + 1,
@@ -81,6 +86,7 @@ function fakeGh(
   }));
   const calls: string[][] = [];
   const names = Object.keys(runsByWorkflow);
+  if (options.alsoNamed) names.push(options.alsoNamed);
   const gh: GhRunner = (args) => {
     calls.push(args);
     const path = args.find((arg) => arg.startsWith("repos/")) ?? "";
@@ -95,6 +101,7 @@ function fakeGh(
     }
     const id = /\/actions\/workflows\/(\d+)\/runs\?/.exec(path)?.[1];
     if (id !== undefined) {
+      if (names[Number(id)] === options.unreadable) throw new Error("gh api failed");
       const runs = runsByWorkflow[names[Number(id)] ?? ""] ?? [];
       return runs.map((entry) => `${JSON.stringify(entry)}\n`).join("");
     }
@@ -103,12 +110,6 @@ function fakeGh(
     const comment = args[args.indexOf("--comment") + 1] ?? "";
     if (args[1] === "close") {
       issue.state = "closed";
-      issue.comments.push(comment);
-      options.afterClose?.(runsByWorkflow);
-      return "";
-    }
-    if (args[1] === "reopen") {
-      issue.state = "open";
       issue.comments.push(comment);
       return "";
     }
@@ -142,20 +143,6 @@ describe("closeRecovered", () => {
     ]);
     expect(issues[0]).toMatchObject({ state: "open", comments: [] });
     expect(calls.every((args) => args[0] === "api")).toBe(true);
-  });
-
-  it("opens the alert again when the workflow failed while it was being closed", () => {
-    const { gh, issues } = fakeGh(
-      [issueTitle(WORKFLOW)],
-      { [WORKFLOW]: [run(5, "success"), run(4, "failure")] },
-      { afterClose: (runs) => runs[WORKFLOW]?.unshift(run(6, "failure")) }
-    );
-
-    expect(closeRecovered(REPO, gh, true)).toEqual([
-      { issue: 1, workflow: WORKFLOW, action: "reopened" },
-    ]);
-    expect(issues[0]?.state).toBe("open");
-    expect(issues[0]?.comments.at(-1)).toContain("https://example.test/runs/6");
   });
 
   it("changes nothing without the flag", () => {
@@ -201,14 +188,38 @@ describe("closeRecovered", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("closes nothing when the runs cannot be read", () => {
-    const { gh, issues } = fakeGh([issueTitle(WORKFLOW)], { [WORKFLOW]: [run(5, "success")] });
-    const failing: GhRunner = (args) => {
-      if (args.some((arg) => arg.includes("/runs?"))) throw new Error("gh api failed");
-      return gh(args);
+  it("leaves an alert alone when two workflows carry its name", () => {
+    const { gh, issues } = fakeGh(
+      [issueTitle(WORKFLOW)],
+      { [WORKFLOW]: [run(5, "success")] },
+      { alsoNamed: WORKFLOW }
+    );
+
+    expect(closeRecovered(REPO, gh, true)).toEqual([
+      { issue: 1, workflow: null, action: "no-workflow" },
+    ]);
+    expect(issues[0]?.state).toBe("open");
+  });
+
+  it("says which alert it could not check, and still closes the others", () => {
+    const { gh, issues } = fakeGh(
+      [issueTitle("CI"), issueTitle(WORKFLOW)],
+      { CI: [run(5, "success")], [WORKFLOW]: [run(5, "success")] },
+      { unreadable: "CI" }
+    );
+
+    expect(closeRecovered(REPO, gh, true)).toEqual([
+      { issue: 1, workflow: "CI", action: "error", reason: "gh api failed" },
+      { issue: 2, workflow: WORKFLOW, action: "closed" },
+    ]);
+    expect(issues.map(({ state }) => state)).toEqual(["open", "closed"]);
+  });
+
+  it("fails as a whole when the alerts cannot be listed", () => {
+    const failing: GhRunner = () => {
+      throw new Error("gh api failed");
     };
 
     expect(() => closeRecovered(REPO, failing, true)).toThrow("gh api failed");
-    expect(issues[0]?.state).toBe("open");
   });
 });
