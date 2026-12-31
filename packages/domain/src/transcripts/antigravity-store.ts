@@ -242,8 +242,9 @@ export interface PromptEvidence {
 }
 
 /**
- * The keys of the prompts that nobody but the person can have written. A prompt to `agy` never
- * counts: a script and a person leave the same record there.
+ * The keys of the prompts that no program is known to have written. An agent that types into the
+ * app's window through screen control leaves the person's record, so its prompts are among them. A
+ * prompt to `agy` never counts: a script and a person leave the same record there.
  */
 export function promptsTypedByThePerson(
   steps: readonly AntigravityStep[],
