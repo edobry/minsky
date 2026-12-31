@@ -7660,7 +7660,7 @@
             {
               "name": "artifactId",
               "required": true,
-              "description": "The artifact identifier (e.g. PR number as string, commit SHA)"
+              "description": "Artifact ID. For PRs use lowercase host/owner/repo#number, e.g. github.com/org/project#42. For commits use the SHA."
             }
           ],
           "commandId": "provenance.get"
@@ -7697,7 +7697,7 @@
             {
               "name": "artifactId",
               "required": true,
-              "description": "The artifact identifier (e.g. PR number as string, commit SHA)"
+              "description": "Artifact ID. For PRs use lowercase host/owner/repo#number, e.g. github.com/org/project#42. For commits use the SHA."
             }
           ],
           "commandId": "authorship.get"
