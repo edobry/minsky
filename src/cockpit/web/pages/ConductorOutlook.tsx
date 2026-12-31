@@ -7,12 +7,7 @@ import { conditionalProjection } from "../lib/conductor-projection";
 import type { ReactNode } from "react";
 import { ResetMark } from "./ResetMark";
 import type { ResetDay, ResetView } from "../lib/conductor-reset";
-import {
-  CodexResetOutlook,
-  CodexResetSummary,
-  resetImpact,
-  upcomingReset,
-} from "./CodexResetOutlook";
+import { CodexResetOutlook, resetImpact, upcomingReset } from "./CodexResetOutlook";
 import {
   workOutlook,
   type RouteTiming,
@@ -20,7 +15,7 @@ import {
   type WorkInput,
 } from "@minsky/shared/work-outlook";
 import { WorkTimeline, comparisonLanes, serviceNames } from "./WorkTimeline";
-import { isAged, type PlanRow } from "../lib/conductor";
+import { isAged, type Alert, type PlanRow } from "../lib/conductor";
 import {
   localDateTime as date,
   allowance,
@@ -33,6 +28,7 @@ import {
 import { measuredWeekStop, type PaceRead, type PlanReading } from "../lib/conductor-plan";
 import { momentLong, rangeWords } from "../lib/conductor-plan-format";
 import type { Refresh } from "../lib/conductor-claude";
+import { recentRange } from "../lib/conductor-week";
 
 export type Pool = {
   name: string;
@@ -40,6 +36,7 @@ export type Pool = {
   pending?: boolean;
   eligible?: boolean;
   notice?: ReactNode;
+  alerts?: Alert[];
   stamped?: boolean;
   groupTiming?: unknown;
 };
@@ -377,18 +374,39 @@ export function ConductorOutlook({
             .find((series) => series.duration === WEEK)
             ?.events.filter((e) => e.kind === "refill" && e.at <= now)
             .at(-1)?.at;
+    // The detail view states a timed announcement in full beside the chart.
+    const upcoming = executive && route === "codex" ? upcomingReset(resetOutlook, now) : undefined;
+    const timed =
+      upcoming && resetOutlook?.sourceUrl
+        ? { ...upcoming, sourceUrl: resetOutlook.sourceUrl }
+        : null;
+    const limitNote = exhaustion
+      ? `${service.name} hit its limit. Conductor counts it as exhausted until renewal.`
+      : undefined;
+    const planGap = budgetUnknown ? forecastGap(read, active, week) : "";
+    const alerts = [...(service.alerts ?? [])];
+    // Until the plan has loaded, its absence says nothing.
+    if (planGap && plan)
+      alerts.push({ label: read && !active ? "Plan expired" : "Plan unclear", detail: planGap });
+    const claudeWeek = service.shared.find((row) => row.durationMinutes === WEEK);
+    const estimate =
+      lane && claudeWeek
+        ? recentRange(claudeWeek, { entry: { route, rows: service.shared }, lane }, read, now)
+        : undefined;
     const recent =
       arrivedAt !== undefined && arrivedAt <= now && now - arrivedAt < RECENT_RESET_MS
         ? arrivedAt
         : undefined;
     const details =
       group?.note ||
+      estimate ||
       note ||
       (claudeRefresh?.state === "waiting" &&
         claudeRefresh.earliestAt != null &&
         claudeRefresh.earliestAt > now) ? (
         <>
           {group?.note && <p>{group.note}</p>}
+          {estimate && <p>About {estimate}.</p>}
           {note && <p>{pausedFable ? "The pause includes Fable" : note}.</p>}
           {claudeRefresh?.state === "waiting" &&
             claudeRefresh.earliestAt !== null &&
@@ -404,16 +422,8 @@ export function ConductorOutlook({
         <>
           {impact}
           {service.notice}
-          {exhaustion && (
-            <span className="block text-warn-red">
-              {service.name} hit its limit. Conductor counts it as exhausted until renewal.
-            </span>
-          )}
-          {budgetUnknown && (
-            <span className="block">
-              {forecastGap(read, active, week)} No time estimate for Claude.
-            </span>
-          )}
+          {exhaustion && <span className="block text-warn-red">{limitNote}</span>}
+          {budgetUnknown && <span className="block">{planGap} No time estimate for Claude.</span>}
         </>
       ) : null;
     return {
@@ -426,8 +436,12 @@ export function ConductorOutlook({
       pending: service.pending,
       stamped: service.stamped,
       message,
+      alerts,
+      limitNote,
+      recommended: primary === route && advice ? advice : undefined,
+      dueUntil: announcedDay?.endsAt,
       refilledAt: recent,
-      mark: <ResetMark day={announcedDay} refilledAt={recent} now={now} />,
+      mark: <ResetMark day={announcedDay} timed={timed} refilledAt={recent} now={now} />,
       reset:
         route === "codex" && hasCodexBalance && resetOutlook
           ? { view: resetOutlook, compared: !!comparison }
@@ -445,10 +459,7 @@ export function ConductorOutlook({
           fleet={fleet}
           now={now}
           read={read}
-          advice={advice}
-          caution={constrained}
         />
-        {!hasCodexBalance && resetOutlook && <CodexResetSummary view={resetOutlook} now={now} />}
       </section>
     );
   }

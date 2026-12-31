@@ -140,6 +140,95 @@ const summary = () => {
 };
 const row = (name: string) => within(summary()).getByRole("row", { name });
 
+// mt#7144: sentences became drawings and short marks. Exact values moved to the meters'
+// accessible text, and the full statements stay in the detail view (Eugene, Dec 31).
+const meter = (provider: string, name = "Week left") =>
+  within(row(provider)).getByRole("meter", { name });
+
+const words = (view: Node) => {
+  const walker = document.createTreeWalker(view, NodeFilter.SHOW_TEXT);
+  const found: string[] = [];
+  while (walker.nextNode())
+    if (!walker.currentNode.parentElement?.closest(".sr-only"))
+      found.push(walker.currentNode.textContent?.trim() ?? "");
+  return found.filter(Boolean);
+};
+const claudeAt = (left: number, more = {}) => ({
+  loadClaude: async () => ({
+    status: "ok" as const,
+    text: assessmentOf("anthropic", [{ left, resetAt: end }]),
+    ...more,
+  }),
+});
+const failed = async () => Promise.reject(new Error("offline"));
+const boost = { kind: "dated" as const, endsAt: end, maxFactor: 2 };
+const states: [string, Props, string, RegExp][] = [
+  ["stopped checks", claudeAt(60, { checksStopped: true }), "Claude", /^Checks stopped\. .*only/],
+  ["an open boost", claudeAt(60, { notice: boost }), "Claude", /^Boost offered\. .*2x usage/],
+  [
+    "both at once",
+    claudeAt(60, { checksStopped: true, notice: boost }),
+    "Claude",
+    /^Boost offered\. /,
+  ],
+  [
+    "an expired plan",
+    { ...claudeAt(99.7), loadPlan: async () => reading(0.3, true, at - 1) },
+    "Claude",
+    /^Plan expired\. The Claude plan has expired/,
+  ],
+  ["a failed login", { loadGrok: failed }, "Grok Build", /^Check login\. Check grok login/],
+  ["a failed update", { loadAntigravity: failed }, "Antigravity · Gemini", /^No update\. Anti/],
+  [
+    "a used-up five-hour limit",
+    { loadAntigravity: group(0) },
+    "Antigravity · Gemini",
+    /^5h used up\. 5-hour limit reached/,
+  ],
+];
+test.each(states)(
+  "%s is a short mark that names the full statement",
+  async (_, props, who, name) => {
+    await show(props);
+    const mark = await within(row(who)).findByRole("link", { name });
+    expect(mark.getAttribute("href")).toContain("view=details");
+    const visible = words(summary());
+    expect(visible.length).toBeGreaterThan(5);
+    // Walks text nodes, so that a sentence inside a mark is found too.
+    for (const text of visible) expect(text.split(/\s+/).length).toBeLessThanOrEqual(4);
+  }
+);
+
+test.each([
+  [0, "0%", "Weekly limit reached."],
+  [4, "4%", "Weekly limit nearly reached."],
+])("a week at %s has an icon beside its number and no second statement", async (left, n, name) => {
+  await show({ ...claudeAt(left), loadPlan: undefined });
+  expect(within(row("Claude")).getByRole("img", { name })).toBeDefined();
+  expect(row("Claude").textContent).toContain(n);
+  expect(words(row("Claude")).join(" ")).not.toMatch(/limit/i);
+});
+
+test("a low last reading keeps its icon and says that it is old", async () => {
+  await show({ ...claudeAt(4), now: () => at + 300_000, loadPlan: undefined });
+  expect(
+    within(row("Claude")).getByRole("img", {
+      name: "Weekly limit nearly reached at the last reading.",
+    })
+  ).toBeDefined();
+});
+
+test("almost full does not read as full", async () => {
+  await show();
+  expect(row("Claude").textContent).toContain(">99%");
+});
+
+test("each provider opens the details", async () => {
+  await show();
+  fireEvent.click(within(row("Claude")).getByRole("link", { name: "Claude" }));
+  expect(await screen.findByText("Estimate a workload")).toBeDefined();
+});
+
 test("the opening view has one pace chart and all five providers without a switch", async () => {
   const { body } = await show({
     loadPlan: async () =>
@@ -161,25 +250,32 @@ test("the opening view has one pace chart and all five providers without a switc
   ]);
   expect(row("Claude").textContent).toContain("5 jobs/h");
   expect(row("Codex").textContent).toContain("3 jobs/h");
-  expect(row("Grok Build").textContent).toContain("57.5%");
-  expect(row("Antigravity · Other models").textContent).toContain("No reading");
+  expect(row("Grok Build").textContent).toMatch(/5[78]%/);
+  expect(
+    within(row("Antigravity · Other models")).getByRole("img", { name: "Week left: no reading" })
+  ).toBeDefined();
 });
 
 test("older producers keep one clock and distinguish a balance from a timed provider", async () => {
   await show();
   const view = summary();
   expect(within(view).getByRole("heading", { level: 1 }).textContent).toContain("20h on Codex");
-  expect(view.textContent).toContain(localDateTime.format(at + 20 * hour));
-  expect(view.textContent).toContain("Claude has 99.7% of its week left");
-  expect(view.textContent).toContain("Combined duration unknown");
+  expect(view.textContent).not.toMatch(/week left\.|duration unknown|unknown|No time estimate/);
   const claude = row("Claude");
-  expect(claude.textContent).toContain("5 points reserved");
-  expect(claude.textContent).toContain("94.7 points");
-  expect(claude.textContent).not.toContain("unconfirmed");
+  const said = meter("Claude").getAttribute("aria-valuetext");
+  expect(said).toContain("5 points reserved, 94.7% to the worker limit");
+  expect(said).toContain("99.7% left");
   expect(
     within(claude).getByRole("meter", { name: "Week left" }).getAttribute("aria-valuenow")
   ).toBe("99.7");
-  expect(row("Codex").textContent).toContain(localDateTime.format(end));
+  expect(
+    within(row("Codex")).getByRole("img", { name: `Renews ${localDateTime.format(end)}` })
+  ).toBeDefined();
+  expect(
+    within(row("Codex"))
+      .getByRole("img", { name: /^Limit in 20h/ })
+      .getAttribute("aria-label")
+  ).toContain(localDateTime.format(at + 20 * hour));
   expect(row("Codex").querySelector("[data-through]")?.getAttribute("data-through")).toBe(
     String(at + 20 * hour)
   );
@@ -188,12 +284,12 @@ test("older producers keep one clock and distinguish a balance from a timed prov
 test.each([0.0049, 0])("reports only the binding short limit at %p", async (fraction) => {
   await show({ loadAntigravity: group(fraction) });
   const text = row("Antigravity · Gemini").textContent ?? "";
-  expect(text).toContain(fraction ? "5-hour limit nearly reached" : "5-hour limit reached");
-  expect(text).toContain(fraction ? "0.49%" : "0%");
-  expect(text.indexOf("74.8%")).toBeGreaterThanOrEqual(0);
-  expect(text.indexOf("74.8%")).toBeLessThan(text.indexOf(fraction ? "0.49%" : "0%"));
+  expect(text).toContain(fraction ? "5h low" : "5h used up");
+  expect(text).toContain("75%");
+  expect(meter("Antigravity · Gemini", "5h left").getAttribute("aria-valuetext")).toContain(
+    fraction ? "0.49% left" : "0% left"
+  );
   expect(text).not.toMatch(/Almost out|Out of quota/);
-  if (!fraction) expect(summary().textContent).toContain("Gemini is already at its 5-hour limit");
 });
 
 test("a dated five-minute-old balance retains the reading and a conditional recent-rate range", async () => {
@@ -206,11 +302,14 @@ test("a dated five-minute-old balance retains the reading and a conditional rece
     }),
   });
   const text = row("Claude").textContent;
-  expect(text).toContain(localDateTime.format(at));
-  expect(text).toContain("5 min ago");
-  expect(text).toContain("89.7%");
-  expect(text).toContain("89.5–89.6% now if recent rates held");
+  expect(text).toContain("5 min");
+  expect(text).toContain("90%");
+  const said = meter("Claude").getAttribute("aria-valuetext");
+  expect(said).toContain("89.7% left at last reading");
+  expect(said).toContain("about 89.5–89.6% now if recent rates held");
   expect(text).not.toContain("Available");
+  fireEvent.click(within(row("Claude")).getByRole("link", { name: "Claude" }));
+  expect(await screen.findByText("About 89.5–89.6% now if recent rates held.")).toBeDefined();
 });
 
 test.each(["other week", "expired plan"])(
@@ -225,7 +324,7 @@ test.each(["other week", "expired plan"])(
         text: assessmentOf("anthropic", [{ left: 89.7, resetAt: end }]),
       }),
     });
-    const text = row("Claude").textContent;
+    const text = meter("Claude").getAttribute("aria-valuetext");
     expect(text).toContain("89.7%");
     expect(text).not.toMatch(/if recent rates held|5 points reserved/);
   }
@@ -239,8 +338,8 @@ test("a five-point reserve protects the whole remaining week at the stop line", 
       text: assessmentOf("anthropic", [{ left: 5, resetAt: end }]),
     }),
   });
-  expect(row("Claude").textContent).toContain("Worker limit reached");
-  expect(row("Claude").textContent).toContain("5 points reserved");
+  expect(row("Claude").textContent).toContain("Worker limit");
+  expect(meter("Claude").getAttribute("aria-valuetext")).toContain("5 points reserved");
   expect(row("Claude").querySelector("[data-through]")).toBeNull();
 });
 
@@ -254,7 +353,7 @@ test("partial work coverage preserves the source's own limits", async () => {
       }),
   });
   expect(summary().textContent).toContain("Codex alone");
-  expect(row("Claude").textContent).toContain("99.7%");
+  expect(meter("Claude").getAttribute("aria-valuetext")).toContain("99.7%");
   expect(row("Claude").textContent).not.toContain("0 jobs/h");
 });
 
@@ -275,8 +374,8 @@ test("a verified contribution has one outlook and does not imply a missing Minsk
       checkPaceRead({ ...fixtures.noplan.read, assembledAt: at, fleetPace: fleetExample(at) }),
   });
   const source = row("Claude").textContent;
-  expect(source).toContain("5 jobs/h available");
+  expect(source).toContain("5 jobs/h");
   expect(source).not.toMatch(/No time estimate|no current Claude spending plan/);
-  expect(row("Grok Build").textContent).toContain("Outside this work mix");
+  expect(row("Grok Build").textContent).toContain("Outside mix");
   expect(within(summary()).getByText("Pace set").nextElementSibling?.textContent).toBe("6");
 });
