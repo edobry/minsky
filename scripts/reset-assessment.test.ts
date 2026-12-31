@@ -6,7 +6,7 @@ import { conductorLoops } from "../src/commands/ops/conductor";
 import { OPS_LOCAL_DAEMON_PORT } from "../src/commands/ops/local-daemon";
 import type { ResetReports } from "@minsky/domain/capacity/reset-report";
 import { parseReportBook, parseSupervisorReceipt } from "@minsky/domain/capacity/reset-receipts";
-import { parseResetJournal, projectResetOutlook } from "@minsky/domain/capacity/reset-journal";
+import { projectResetOutlook } from "@minsky/domain/capacity/reset-journal";
 import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { matchResetInterval } from "@minsky/domain/capacity/reset-interval";
 import { describe, expect, test } from "bun:test";
@@ -60,6 +60,13 @@ const row = {
 };
 
 const account = "dc124498-b03a-4b1e-8c08-c674820903cf";
+const unused = async (): Promise<never> => {
+  throw new Error("Unexpected request outside the direct allowance");
+};
+function paceCache(cache = new FakeResetCache(), encoding?: "current-period") {
+  const client = { read: unused, readMeta: unused, deadlineMs: 5000 };
+  return privateInputs({ ...example().io, cache, client, readPlan: unused }, encoding);
+}
 const pending = () => ({ status: "pending" as const, reason: "No evidence of a new week." });
 function example() {
   const writes: ResetJournal[] = [];
@@ -250,9 +257,6 @@ describe("enrolled private reset assessment", () => {
     const cache = new FakeResetCache();
     const alternate = "00000000-0000-4000-8000-000000000000";
     const owner = async () => account;
-    const unused = async (): Promise<never> => {
-      throw new Error("Unexpected request outside the direct allowance");
-    };
     let reads = 0;
     const tick = async (step: number, mode: "old" | "new" | "wrong" | "invalid") => {
       const at = now + step * minute;
@@ -335,6 +339,8 @@ describe("enrolled private reset assessment", () => {
 
   function correctionReplay(duration: number, receiptAt: number, editAt = Infinity) {
     const { io, writes } = example();
+    const cache = new FakeResetCache();
+    const restart = () => paceCache(cache, "current-period");
     const future = deadline + 3 * minute;
     const receipt = allowanceReceipt(
       receiptAt >= editAt ? future + minute : future,
@@ -367,6 +373,7 @@ describe("enrolled private reset assessment", () => {
         ...io,
         save: async (record) => {
           if (failure.onJournal) throw new Error("Journal interrupted");
+          await restart().save(record);
           await io.save(record);
         },
         now: () => at,
@@ -374,8 +381,7 @@ describe("enrolled private reset assessment", () => {
           at >= editAt
             ? { ...source, notice: { ...source.notice, deadline: future + minute } }
             : source,
-        previous: async () =>
-          writes.length ? parseResetJournal(JSON.parse(JSON.stringify(writes.at(-1)))) : null,
+        previous: () => restart().previous(),
         match: matchResetInterval,
         direct: async () => ({
           matched: true,
@@ -397,8 +403,34 @@ describe("enrolled private reset assessment", () => {
         },
       });
     }
-    return { read, writes, books, failure, rollover };
+    return { read, writes, books, failure, rollover, restart };
   }
+
+  test("a settled week survives restart after contradictory readings without dating a refill", async () => {
+    const { read, rollover, writes, restart } = correctionReplay(10080, deadline);
+    await read(now, now);
+    const changed = now + minute;
+    rollover.at = changed;
+    await read(changed, changed);
+    rollover.at = Infinity;
+    await read(changed + minute, changed + minute);
+    rollover.at = changed;
+    const settled = deadline + 4 * minute;
+    await read(settled, settled);
+    expect(writes.at(-1)).not.toHaveProperty("currentPeriod");
+    await read(settled + minute, settled + minute);
+    const last = await restart().previous();
+    expect(last).toEqual(writes.at(-1) ?? null);
+    expect(last?.decision).toMatchObject({ starts: 0, end: null, outlook: { status: "expired" } });
+    expect(last).toHaveProperty("currentPeriod.confirmedAt", settled + minute);
+    if (!last) throw new Error("Missing corroboration");
+    const io = paceCache();
+    await io.save(last);
+    const saved = await io.previous();
+    expect(saved?.decision).toEqual(last.decision);
+    for (const field of ["currentPeriod", "periodCandidate", "previousPeriod"])
+      expect(saved).not.toHaveProperty(field);
+  });
 
   test.each([10080, 1440, 300])(
     "a correction at a deadline edit withdraws a published %i minute gain",

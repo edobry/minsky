@@ -81,6 +81,16 @@ function renderAsk(
 }
 
 describe("AskDetail — the downside a permission question names (mt#6154)", () => {
+  test("shows what depends on the recipient and what is waiting", () => {
+    const whyOperator = "Only the owner can authorize a shared change.";
+    const whyNow = "The report is ready to send once the name is final.";
+    renderAsk(baseAsk({ metadata: { operatorNeed: { whyOperator, whyNow } } }));
+    expect(screen.getByText("Why you")).toBeDefined();
+    expect(screen.getByText(whyOperator)).toBeDefined();
+    expect(screen.getByText("Why now")).toBeDefined();
+    expect(screen.getByText(whyNow)).toBeDefined();
+  });
+
   test("shows the stored downside beside the question", () => {
     renderAsk(
       baseAsk({

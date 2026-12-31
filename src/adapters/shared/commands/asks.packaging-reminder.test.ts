@@ -62,6 +62,8 @@ describe("asks packaging reminder", () => {
       kind: "direction.decide",
       title: "Which name?",
       question: "Pick the name for the new page.",
+      whyOperator: "The product owner chooses the customer-facing name.",
+      whyNow: "The navigation label is the last detail needed for release.",
     });
     expect(created.packagingReminder).toBe(PACKAGING_REMINDER);
 

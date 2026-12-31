@@ -130,6 +130,7 @@ the extraction waves target — `flakiness-control-detector.ts` calls itself "th
 | -------------------------------------- | ---------------- | -------------------------------------------------------------------- | --------------------------------------------- | ----- |
 | `block-github-mcp-pr-writes.ts`        | standalone-hook  | `checkToolDenial (detectors/github-mcp-pr-write-denial)`             | decides-only (derived: no fs write, no spawn) | plant |
 | `standing-goal.ts`                     | standalone-hook  | `handleGoalCall (watch/standing-goals-call)`                         | side-effecting (recorder)                     | plant |
+| `cloud-join-message.ts`                | library          | `readCloudMessage (session/cloud/join-message)`                      | side-effecting (derived: writes fs / spawns)  | plant |
 | `block-nested-fork-dispatch.ts`        | standalone-hook  | `decideNestedForkDispatchGate (detectors/nested-fork-dispatch-gate)` | decides-only (derived: no fs write, no spawn) | plant |
 | `criterion-reconciliation-scan.ts`     | dispatcher-guard | `detectCriterionReconciliation (detectors/criterion-reconciliation)` | side-effecting (recorder)                     | plant |
 | `cross-turn-hedge-detector.ts`         | dispatcher-guard | `detectCrossTurnHedgeDecay (detectors/cross-turn-hedge)`             | side-effecting (recorder)                     | plant |
@@ -177,6 +178,9 @@ bootstrap requirement.
 | `check-task-spec-read.ts`                       | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | decides-only (derived: no fs write, no spawn)                 | plant | —          |
 | `claim-provenance-scan.ts`                      | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (recorder)                                     | plant | advisory   |
 | `context-fill-gauge.ts`                         | dispatcher-guard | findLastUsage, measureFill                                                                      | side-effecting (injector+recorder)                            | plant | preference |
+| `handed-back-work-check.ts`                     | dispatcher-guard | judgeMessage, decide                                                                            | side-effecting (injector+recorder)                            | plant | preference |
+| `handed-over-step.ts`                           | library          | findHandedOverSteps                                                                             | decides-only (pure)                                           | plant | preference |
+| `open-answer.ts`                                | library          | asksAQuestion, findOpenAnswer                                                                   | decides-only (pure)                                           | plant | preference |
 | `handoff-at-work-boundary.ts`                   | standalone-hook  | classifyBoundary, decideBoundaryReading                                                         | decides-only (derived: no fs write, no spawn)                 | plant | preference |
 | `pr-wait-by-timer.ts`                           | standalone-hook  | longestSleepSeconds, run                                                                        | side-effecting (injector+recorder)                            | plant | advisory   |
 | `coverage-claim-path.ts`                        | library          | findUnresolvedCoverageClaims                                                                    | decides-only (pure; existence check is an injected parameter) | plant | preference |
@@ -364,6 +368,7 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `task-statuses.ts`                        | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `test-first-evidence.ts`                  | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `transcript-ingest-on-session-end.ts`     | standalone-hook     | product-baseline closure — SPEC.md's observability-baseline rule: transitive imports must stay node-stdlib + same-directory, because the baseline runs from an arbitrary install path.                                                                                                             | side-effecting (derived: writes fs / spawns)  | product |
+| `transcript-reader.ts`                    | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `transcript.ts`                           | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `turn-anchor-store.ts`                    | store               | no decision to lift — local state store; its content is an effect, not a verdict.                                                                                                                                                                                                                  | side-effecting (derived: writes fs / spawns)  | plant   |
 | `turn-end-scan-store.ts`                  | store               | no decision to lift — local state store; its content is an effect, not a verdict.                                                                                                                                                                                                                  | side-effecting (derived: writes fs / spawns)  | plant   |
@@ -435,6 +440,7 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `block-github-mcp-pr-writes.ts`               | already-domain | —           |
 | `standing-goal.ts`                            | already-domain | —           |
 | `block-nested-fork-dispatch.ts`               | already-domain | —           |
+| `cloud-join-message.ts`                       | already-domain | —           |
 | `build-claim-injection-detector.ts`           | movable        | no          |
 | `check-branch-fresh.ts`                       | immovable      | —           |
 | `dispatch-intent-store.ts`                    | immovable      | —           |
@@ -452,6 +458,8 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `duplicate-signature-scan.ts`                 | movable        | yes         |
 | `flakiness-control-detector.ts`               | already-domain | —           |
 | `gate-walk-provenance.ts`                     | movable        | yes         |
+| `handed-back-work-check.ts`                   | movable        | no          |
+| `handed-over-step.ts`                         | movable        | no          |
 | `knowledge-acquisition-detector.ts`           | movable        | yes         |
 | `memory-search.ts`                            | movable        | no          |
 | `negative-existence-claim-detector.ts`        | already-domain | —           |

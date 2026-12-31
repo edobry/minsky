@@ -41,11 +41,35 @@ additional access. A new owner needs a new decision about an old message.
    update inside the transaction, including after a row lock wait. The last in-transaction
    check orders the write against expiry. A change during final commit waits for the result.
    Do not mutate a second copy of the register and rely on polling to invalidate a grant.
-4. Set `maxOriginalBytes` from the recipient's permitted UTF-8 body budget, accounting for
-   the extra JSON envelope on the wire. Pass the current clock and both ports to
-   `installDelivery`. Its return value closes admission and unregisters both handlers.
-   Flush private requests and replies synchronously at admission. Bound transport
-   operations at the host and stop the route on a disconnect.
+4. Set `Authority.maxOriginalBytes` from the permitted UTF-8 body size. Separately,
+   supply a synchronous `outputLimits()` on the protected host. Give `installDelivery`
+   the current clock and both ports. Its return value closes admission and unregisters
+   both handlers. Flush private requests and replies synchronously at admission.
+   Bound transport operations at the host and stop the route on a disconnect.
+
+## What fits in a receiving turn
+
+The host must establish conservative, positive byte ceilings for the exact installed
+receiver, its model and its active output policy. A transcript can preserve a complete
+item while [Codex shortens its model-facing copy](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/core/src/context_manager/history.rs#L805).
+The ceilings apply to `toolOutput.output` and the original lookup's `inputText.text`
+respectively. Deduct transport overhead and any stricter content or token limits first.
+A single observed truncation length or an average bytes-per-token estimate cannot prove
+a safe ceiling. The library supplies no default.
+
+Return `{projectId, generation, recipient, revision, expiresAtMs, deliveryBytes, readBytes}`
+from independent host evidence. Bind the whole recipient appointment, including tenure,
+and the active authorization revision. The evidence can expire sooner than a grant.
+Return `undefined` if either ceiling is uncertain. Invalidate in-flight calls with
+`policies.replace` before changing the receiver or its output policy, even if it changes
+back. Never take a limit from a message, an MCP argument or its reference.
+
+The sender checks the serialized envelope, including the binding and JSON escapes,
+before reservation. A counter also needs room for the complete original lookup.
+Each lookup checks the actual reply again. A missing, stale or insufficient allowance
+returns `unavailable` without sending a fragment. Keep the original in the protected
+writer. If a reservation already exists, reconcile it under a separate grant. Revoking
+output evidence does not erase historical receipts or authorize a retry.
 
 ## What the recipient can rely on
 
@@ -91,6 +115,15 @@ Desktop sender exposes no per-message control. Keep the feature on and never att
 a second writer to an existing conversation. Retention does not establish receipt,
 durability or permission. A sensitive decision must still be checked at its source.
 
+A successful size check covers one output. It cannot guarantee that an older instruction
+will remain in context. In the [Codex turn path](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/core/src/session/turn_input.rs#L1360),
+`retain: true` sets the across-window flag. [Named outputs without a call id](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/history/src/lib.rs#L398)
+still count against the [shared carryover budget](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/core/src/compact_remote_v2.rs#L773).
+The selector works newest first and stops at a structured output that will not fit.
+Keep outstanding decisions and holds in the protected source of record. After compaction
+or restart, retrieve the current instructions under a fresh grant before acting. If a
+required record is unavailable, leave the work pending.
+
 ## Verify the storage adapter
 
 Run `bun scripts/verify-authenticated-delivery.ts` for the preview. With Docker running and
@@ -113,8 +146,11 @@ checks its version before starting each server. It creates new homes and a scrip
 provider. The model name is a fixture label. No account, deployed database, existing Desktop
 conversation or real model is needed.
 
-Each case pauses a receiving turn, admits a message through an independently approved sender
-callback and checks the exact turn and item. It tests read, withdrawal, compaction, closing
+Each case first checks that a separate message whose escaped form exceeds the synthetic
+allowance causes no receiver call or reservation. It then pauses a receiving turn, admits a
+message through an independently approved sender callback and checks the exact turn and item.
+Compare the model input after delivery, during compaction and afterward with the original
+serialized output. The fixture also checks each tool reply by call id. It tests read, withdrawal, compaction, closing
 both servers, reopening the same two conversations and exact recovery with a fresh grant and
 connection. The cases cover a short counter with v2 compaction and a full hold with local
 compaction. Verify the two reported state sequences. The database key stays in memory. These
