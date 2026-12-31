@@ -233,6 +233,50 @@ test("a pending raw notice without its original pages does not block a later Cla
   ]);
 });
 
+test("an unavailable original archive defers only its Codex notice for the tick", async () => {
+  using db = new Database(":memory:");
+  const box = noticeOutbox(db);
+  const { source } = privateHistory();
+  const { deps, requests } = channel(delivered);
+  const prior = replacement(0);
+  const first = parseCodexPage({ index: 0, prior: null, references: [], records: [prior] });
+  let head = first;
+  let archive: typeof first | null = first;
+  const bound = {
+    ...source,
+    read: async (index?: number) => (index === undefined ? head : archive),
+    personalSnapshot: (indices: readonly number[]) => ({
+      owner,
+      head,
+      archives: indices.map(() => archive),
+    }),
+  };
+  const at = start + 23 * MINUTE;
+  const now = () => head.records.at(-1)?.checkedAt ?? start;
+  const record = () => sendNotices(box, deps, now, { ...bound, allowsPersonal: () => false });
+  await record();
+  head = parseCodexPage({
+    index: 1,
+    prior,
+    references: [],
+    records: [replacement(22), replacement(23)],
+  });
+  await record();
+  expect(box.codex.since(0)).toMatchObject([{ requestId, personal: null }]);
+  archive = null;
+  const later = { ...notice("next", false), triggeredAt: at + 1 };
+  box.record({ notices: [], judged: ["renewed"], incomplete: false }, at);
+  box.record({ notices: [later], judged: ["renewed"], incomplete: false }, at + 1);
+  const tick = () => sendNotices(box, deps, () => at + 2, bound);
+  await expect(tick()).rejects.toThrow(/^Conductor notice retry: send-failed$/);
+  expect(requests.map((item) => item.text)).toEqual([later.text]);
+  expect(box.codex.since(0)).toMatchObject([{ requestId, personal: null, lookupOnly: false }]);
+  archive = first;
+  await tick();
+  expect(requests).toHaveLength(2);
+  expect(box.codex.since(0)).toMatchObject([{ requestId, personal: "sent" }]);
+});
+
 test.each(["unchanged", "removed", "replaced", "last snapshot"] as const)(
   "the original weekly comparison stays bound across channel setup and restart: %s",
   async (risk) => {

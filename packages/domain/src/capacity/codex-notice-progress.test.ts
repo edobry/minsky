@@ -600,6 +600,39 @@ describe("private Codex notice progress", () => {
     ]);
   });
 
+  test.each(["continuous", "restart", "late"])(
+    "a settled week stays fixed through incremental expiry drift (%s)",
+    async (mode) => {
+      using db = new Database(":memory:");
+      const h = history();
+      const source = { ...h.source, scheduled: {} };
+      const box = noticeOutbox(db);
+      await h.sample(start);
+      expect(await box.codex.record(source)).toEqual({ state: "baseline", recorded: 0 });
+      for (let i = 1; i <= 3; i++) {
+        if (i !== 2) await h.seal();
+        await h.sample(start + i * minute, week + i * minute);
+        if (mode !== "late")
+          expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+      }
+      using copy = Database.deserialize(db.serialize());
+      const next = mode === "restart" ? noticeOutbox(copy) : box;
+      const at = start + 4 * minute;
+      await h.sample(at, week + 3 * minute);
+      expect(await next.codex.record(source)).toEqual({ state: "current", recorded: 1 });
+      expect(next.codex.since(0)).toMatchObject([
+        {
+          change: {
+            from: start,
+            to: at,
+            periods: [{ previousResetAt: week, resetAt: week + 3 * minute }],
+          },
+        },
+      ]);
+      expect(await next.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+    }
+  );
+
   test("a moving week cannot consume the page budget for newly arriving notices", async () => {
     using db = new Database(":memory:");
     const h = history();

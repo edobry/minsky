@@ -61,7 +61,8 @@ reading sets a starting point quietly. After that, changes to the plan, reset co
 window can be recorded immediately. Two consecutive observations must agree on a new weekly
 end. Ops must check the second before the first observation's earliest window ends and before
 the first observation is two minutes old. Equality at either deadline is too late. A zero
-reading alone cannot establish a refill.
+reading alone cannot establish a refill. Small changes are compared with the last settled
+end so a series of one-minute shifts cannot silently move that reference.
 
 Ops saves the change, the pending personal message and one coordinator request ID with its
 place in the history. Restarting preserves the original ID. The check runs on the same database
@@ -78,7 +79,9 @@ read. The sender rechecks them against the original request even after a restart
 or changed evidence leaves the notice pending, as does a different destination. The
 installed reader supplies no such grant or confirmation. Older notices without this proof
 stay pending. The scheduled sender skips them when selecting or suppressing notices, so
-later eligible messages can still go out.
+later eligible messages can still go out. If evidence for a selected message disappears
+before sending, Ops defers that message for the rest of this run and continues with the
+others. A channel failure still stops the run.
 
 The coordinator also needs a separate protected delivery route and its own receipt. A saved
 ID proves neither delivery nor permission to resume work.

@@ -93,8 +93,9 @@ async function send(
     proof: ReturnType<NoticeOutbox["codex"]["deliveryCheck"]>;
     now: () => number;
   }
-): Promise<{ result: "sent" | "unconfirmed" | "retry"; reason: string }> {
+): Promise<{ result: "sent" | "unconfirmed" | "retry" | "deferred"; reason: string }> {
   let mayHaveArrived = false;
+  let checkingCodex = false;
   const result = await notifyPrincipal({
     message: notice.text,
     silent: !notice.ring,
@@ -102,6 +103,7 @@ async function send(
       ...deps,
       async fetchFn(url, init) {
         if (notice.kind === "codex-change") {
+          checkingCodex = true;
           // The source can advance independently of the outbox while credentials
           // resolve. Check the actual destination and re-read the signed page.
           // Leave the original notice pending if either check fails.
@@ -135,6 +137,7 @@ async function send(
           )
             throw new Error("Codex notice permission unavailable");
         }
+        checkingCodex = false;
         mayHaveArrived = true;
         try {
           const response = await deps.fetchFn(url, {
@@ -151,6 +154,7 @@ async function send(
     },
   });
   if (result.delivered) return { result: "sent", reason: "" };
+  if (checkingCodex) return { result: "deferred", reason: result.reason };
   return { result: mayHaveArrived ? "unconfirmed" : "retry", reason: result.reason };
 }
 
@@ -163,12 +167,13 @@ export async function sendNotices(
 ): Promise<void> {
   // Verification belongs to this connection and expires across a channel await.
   let failure: string | undefined;
+  const deferred: string[] = [];
   for (;;) {
     if (codex) {
       const reason = await recordCodex(outbox, codex, now);
       failure ??= reason;
     }
-    const next = outbox.claim(now());
+    const next = outbox.claim(now(), deferred);
     if (next === null) break;
     const permission =
       next.kind === "codex-change" && codex
@@ -182,10 +187,18 @@ export async function sendNotices(
           }
         : undefined;
     const { result, reason } = await send(next, deps, permission);
+    if (result === "deferred") {
+      // No transport attempt. Leave this key pending for a new tick, but
+      // still let independent notices use the channel on this one.
+      deferred.push(next.key);
+      outbox.settle(next.key, "retry");
+      continue;
+    }
     outbox.settle(next.key, result);
     // The channel does not work now, so the others wait for the next tick.
     if (result !== "sent") throw new Error(`Conductor notice ${result}: ${reason}`);
   }
+  if (deferred.length) throw new Error("Conductor notice retry: send-failed");
   if (failure) throw new Error(`Conductor Codex notice unavailable: ${failure}`);
 }
 

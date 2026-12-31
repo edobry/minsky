@@ -230,7 +230,9 @@ function scheduledChanges(
         continue;
       }
       if (!basis || Math.abs(basis.end - point.end) <= SAME_RENEWAL_MS) {
-        basis = point;
+        // Compare each drift with the settled end. Chaining individually small
+        // adjustments can otherwise conceal a confirmed change several minutes away.
+        if (!basis || basis.end === point.end) basis = point;
         candidate = null;
         continue;
       }
