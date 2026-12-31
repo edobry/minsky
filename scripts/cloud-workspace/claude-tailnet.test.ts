@@ -448,7 +448,6 @@ describe("the start hook in the cloud", () => {
       },
       joinTailnet: options.tailnet ?? (async () => ready),
       env: {},
-      startEnrollment: async () => {},
     };
     return { deps, commands, limits };
   }
