@@ -166,10 +166,12 @@ is part of it.
    but its text often does not reach the worker.
 2. The worker calls the tool. Before the call, the hook `.minsky/hooks/cloud-key-tool.ts`
    refuses it on a machine that is already connected. Else, for a connector's server, it
-   allows the call and puts the machine's own id into it. There is no question to the person in
-   Auto and Accept edits, unless this tool is set to "Always ask" for the person's connector,
-   or to `ask` by the organization: such a setting wins over the hook. In Plan mode the call
-   is refused, so the machine connects once the plan is approved.
+   allows the call and puts the machine's own id into it. In Auto mode there is then no
+   question to the person, unless the organization set the tool to `ask`. Outside Auto mode,
+   as in "Accept edits", a connector tool on "Needs approval" asks at every call, also when the
+   hook allows it: seen on 31 December 2026. The person sets the tool to "Always allow" once, on
+   the connector's Permissions page. In Plan mode the call is refused, so the machine connects
+   once the plan is approved.
 3. The server makes one Tailnet key, of the same kind as the key in a message, and answers
    with the join message.
 4. After the call, the same hook takes the message out of the answer, joins as
@@ -263,6 +265,37 @@ the proxy at `127.0.0.1:1055`, which speaks SOCKS5 and HTTP:
 ```bash
 curl --proxy http://127.0.0.1:1055 "$MINSKY_CLOUD_COCKPIT_URL/api/health"
 ```
+
+## Minsky's tools from a cloud machine
+
+A machine on the private network calls a fixed set of Minsky's tools on the Mac with one
+command. It needs no connector, key or installed package, and asks the person nothing.
+
+```bash
+bun scripts/cloud-workspace/minsky.ts tasks_search '{"query":"relay hosts"}'
+bun scripts/cloud-workspace/minsky.ts tasks_spec_patch --args-file patch.json
+bun scripts/cloud-workspace/minsky.ts --list
+```
+
+The address comes from `MINSKY_CLOUD_COCKPIT_URL`, or from `--cockpit <url>`. The tool's text
+goes to stdout. Exit code 1 means that the tool or the Cockpit refused, with the reason on
+stderr; 2 means that the machine is not connected or the address is not known. A call may take
+30 minutes, so a wait for a review fits.
+
+**Who may call.** The Cockpit takes a call only from a machine that Tailscale names with the
+label in `claudeCloud.workerTag`. It asks `tailscale whois` about the address that Tailscale
+Serve reports. No Cockpit token is needed or accepted in its place, and the route does not
+answer on a public Cockpit.
+
+**What it reaches.** Reading tasks, memories, rules, knowledge, asks, workspaces and pull
+requests; editing a task's text, saving a memory, filing an ask, updating a workspace and
+opening or editing its pull request. `--list` names the tools. Creating tasks, starting
+workspaces and merging stay with the chat that gave the work, and files, commands and Git stay
+on the worker's own machine. An argument that names a path on the Mac (`bodyPath`, `repo`,
+`workspace`, `workspacePath`) is refused.
+
+The checks that run as hooks in a chat on the Mac do not run for these calls. The server's own
+checks do.
 
 ## `TS_AUTHKEY`, without a key from Minsky
 
