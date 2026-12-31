@@ -984,6 +984,13 @@ cockpit:
 
 Building, signing and installing the app: `cockpit-android/README.md`.
 
+## Saving other apps' chats (`transcriptCapture`)
+
+The Cockpit always saves Claude Code's chats. `transcriptCapture.antigravity: true` lets it save those
+of Google's Antigravity as well, the desktop app's and the `agy` command's. Default: `false`, because
+the first pass also stores every chat that is already there. Read when the Cockpit starts. Details:
+[Antigravity, stored chats](architecture/antigravity.md#stored-chats).
+
 ## Deployment Configuration
 
 `deployment_status` / `deployment_wait-for-latest` / `deployment_logs` accept an optional
