@@ -22,6 +22,7 @@ import {
   decideRefresh,
   demandWaitReason,
   nextEligibleAt,
+  DAY_LIMIT,
   DAY_MS,
   parseRefreshUsageMs,
   REFRESH_DEADLINES,
@@ -56,7 +57,6 @@ import {
   clearPending,
   diagnoseOutput,
   diagnosisGate,
-  diagnosisOf,
   parseDiagnosticLog,
   rearmVerified,
   recordDiagnostic,
@@ -326,17 +326,22 @@ async function releaseClient(prior: State, limits: Limits) {
   delete prior.clientPid;
 }
 // A check that was cut off (its helper killed, the Mac without power, Ops forced to stop) leaves
-// the `incomplete` halt that `command` wrote. Nobody saw its result, so it counts as a failed
-// check: the backoff and the daily cap bound the next ones, and no number of them stops the
-// checks for good. Kept while a diagnosis is owed, and when the diagnostic log holds a result of
-// that attempt: then the check was not cut off, its output was refused.
+// the `incomplete` halt that `command` wrote. So does a check whose last read before the usage
+// command took too long; that command then never ran. Nobody saw a result, so it counts as a
+// failed check, a version read too: the backoff and the daily cap bound the next ones, and no
+// number of them stops the checks for good. Kept while a diagnosis is owed, and when the
+// diagnostic log holds a record from after the reservation: then the check was not cut off, an
+// older build refused its output.
 function resumeCutOff(state: State): State {
   if (!state.enabled || state.halted !== "incomplete") return state;
+  const { attempts, checkedAt } = state;
   const log = readDiagnostics();
-  if (!rearmVerified(state.halted, log, state.attempts)) return state;
-  if (diagnosisOf(log, state.attempts) !== null) return state;
+  if (!rearmVerified(state.halted, log, attempts)) return state;
+  if (log !== null && log !== "unreadable" && log.records.some((r) => r.at >= checkedAt))
+    return state;
   const resumed: State = {
     ...state,
+    attempts: attempts.includes(checkedAt) ? attempts : [...attempts, checkedAt].slice(-DAY_LIMIT),
     halted: null,
     outcome: "unchanged",
     failures: Math.min(10, state.failures + 1),
@@ -624,7 +629,14 @@ async function tick(
     return halt(state, "client-changed");
   }
   // The file behind the path changed: read its version, whether or not the setting has it yet.
-  if (seen.fingerprint !== state.pin[1]) return follow(state, seen, lookup, limits);
+  // After a failed check this waits like the next one, which could not use the version earlier.
+  if (seen.fingerprint !== state.pin[1]) {
+    const checked = Date.now();
+    const earliestAt = nextEligibleAt(state, 0, "demand", checked);
+    if (state.failures > 0 && checked < earliestAt)
+      return { result: "waiting", reason: "backoff", earliestAt, observedAt: state.observedAt };
+    return follow(state, seen, lookup, limits);
+  }
   // The file is the ledger's and the setting names another one: nothing to follow.
   if (!recorded) return halt(state, "client-changed");
   // The ledger's own file is back, so a row of unsettled reads of another file has ended. The
@@ -917,7 +929,10 @@ async function diagnose(args: string[], lookup: LoginLookup, limits: Limits) {
   if (!current) return halt(reserved, "invalid-cache");
   if (current.account !== prior.account) return halt(reserved, "account-changed");
   if (binary(prior.pin) !== client) return halt(reserved, "client-changed");
-  const result = await command(reserved, client, login, usage, limits.usageMs, limits.exitGraceMs);
+  // As in `follow`, the client gets a reservation of its own time.
+  const usageReserved = { ...reserved, checkedAt: Date.now() };
+  const { usageMs, exitGraceMs } = limits;
+  const result = await command(usageReserved, client, login, usage, usageMs, exitGraceMs);
   // Verification needs the ledger owner on the post-command read as well; an
   // unreadable or foreign identity is `unverified`, whether or not the cache moved.
   const after = await identity().catch(() => null);

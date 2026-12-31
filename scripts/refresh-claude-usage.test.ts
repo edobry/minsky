@@ -36,9 +36,10 @@ import {
 } from "../packages/domain/src/capacity/claude-refresh";
 import { CLAUDE_PLAN_FILE, claudePlanFor } from "../packages/domain/src/capacity/claude-plan";
 import {
+  EXPIRED,
+  SIGNALLED,
   VERSION_WAIT,
-  heldDeadlines,
-  heldRequestLimit,
+  checkerSnippet,
   type RunOptions,
 } from "../src/utils/test-utils/refresh-checker-timers";
 import { PRIVATE, refreshClientProgram } from "../src/utils/test-utils/refresh-client";
@@ -47,8 +48,6 @@ import { clockShiftSource } from "../tests/clock-shift";
 const REQUIRES_DIAGNOSIS = "requires-diagnosis";
 const UNEXPECTED = "unexpected-command" as const;
 const INCOMPLETE = "incomplete";
-const SIGNALLED = "signalled";
-const EXPIRED = "expired";
 const TOOL = resolve(import.meta.dir, "refresh-claude-usage.ts");
 const BUILT_FILE = "checker.js";
 const FAKE_FILE = "fake-claude";
@@ -148,28 +147,7 @@ const { runRefresh } = await import(
   exitGraceMs: ${opts.exitGraceMs ?? 0},
   requestMs: ${opts.requestMs},
 }`;
-  // Every timer the helper arms is appended to HOME/timers before it runs as usual:
-  // a tick sets no timers but the client deadlines, so this observes the deadline the
-  // command boundary actually used. A request also sets its overall limit, first.
-  const held = opts.usageEnds !== undefined || opts.graceEnds !== undefined;
-  const snippet = `
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-${SHIFT_CLOCK}${load}
-const ready = Symbol();
-const realSetTimeout = globalThis.setTimeout;${held ? heldDeadlines(opts) : ""}${opts.leftover ? heldRequestLimit(opts.requestMs) : ""}
-globalThis.setTimeout = ((fn, ms, ...rest) => {
-  appendFileSync(process.env.HOME + "/timers", String(ms) + "\\n");
-  // Only the short version probes need to distinguish a timeout from an early crash.
-  const callback = ${opts.versionClock !== undefined} ? (source) => {
-    const file = source === ready ? "/${SIGNALLED}" : "/${EXPIRED}";
-    appendFileSync(process.env.HOME + file, String(ms) + "\\n");
-    return fn(...rest);
-  } : fn;
-  return ${held ? "armHeld(callback, ms) ?? " : ""}${opts.leftover ? "armRequestLimit(callback, ms) ?? " : ""}realSetTimeout(callback, ms, ...rest);
-});
-const args = JSON.parse(process.argv[1]);
-await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") })${limits});
-${opts.leftover ? "setInterval(() => {}, 1_000);\nrequestLimit?.fn();" : ""}`;
+  const snippet = checkerSnippet(SHIFT_CLOCK + load, limits, opts);
   return {
     command: [process.execPath, "--no-env-file", "-e", snippet, JSON.stringify(args)],
     spawn: {
@@ -210,6 +188,30 @@ async function start(args: string[], opts: RunOptions = {}): Promise<Run> {
     new Response(child.stderr).text(),
   ]);
   return finished(await child.exited, out, err);
+}
+/** Start the checker, kill it once its `client`th client runs, then end that client. */
+async function killMidway(args: string[], client: number) {
+  const from = launches();
+  const { command, spawn } = checker(args, { ops: true, usageMs: 60_000 });
+  const child = Bun.spawn(command, spawn);
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline && !(launches() >= from + client && "clientPid" in ledger())) {
+    await Bun.sleep(50);
+  }
+  const pid = ledger().clientPid as number;
+  expect(typeof pid).toBe("number");
+  child.kill("SIGKILL");
+  await child.exited;
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // intentional-swallow: the client may already have exited with its parent.
+  }
+  // Its parent is gone, so the system's first process has to clear the client away. Until then
+  // it still answers, and the checker rightly calls it busy.
+  const gone = Date.now() + 10_000;
+  while (Date.now() < gone && answers(pid)) await Bun.sleep(50);
+  expect(answers(pid)).toBe(false);
 }
 function pinArgs(): string[] {
   const ops = JSON.parse(readFileSync(join(state, "ops.json"), "utf8"));
@@ -766,19 +768,8 @@ describe("an interrupted check", () => {
   test("killed with its client running: the checker goes on by itself after the backoff", async () => {
     editLedger({ attempts: [], observedAt: 0 });
     setMode("hang");
-    const { command, spawn } = checker(["--tick", ...pinArgs()], { ops: true, usageMs: 60_000 });
-    const child = Bun.spawn(command, spawn);
-    const deadline = Date.now() + 20_000;
-    while (Date.now() < deadline && !(launches() >= 2 && "clientPid" in ledger())) {
-      await Bun.sleep(50);
-    }
-    child.kill("SIGKILL");
-    await child.exited;
-    const pid = ledger().clientPid as number;
+    await killMidway(["--tick", ...pinArgs()], 2);
     expect(ledger()).toMatchObject({ halted: INCOMPLETE });
-    process.kill(pid, "SIGKILL");
-    const gone = Date.now() + 10_000;
-    while (Date.now() < gone && answers(pid)) await Bun.sleep(50);
 
     const before = launches();
     expect(tick().code).toBe(0);
@@ -851,13 +842,42 @@ describe("an interrupted check", () => {
     });
   });
 
+  test("killed while it reads a changed program's version: backoff and cap apply as well", async () => {
+    const started = useLinkedClient();
+    const again = () => run(["--tick", ...started], { ops: true });
+    // A silent timeout before the program changed: its record is no result of the version read.
+    const earlier = Date.now() - 30 * MINUTE;
+    editLedger({ attempts: [earlier], observedAt: 0, failures: 1, timeouts: 1 });
+    const record = { at: earlier, source: "check", termination: "timeout", output: "empty" };
+    writePrivate(
+      diagPath,
+      JSON.stringify({ records: [{ ...record, fields: [], cache: "unchanged" }] })
+    );
+    updateClient(NEWER);
+    setMode(SLOW_VERSION);
+    await killMidway(["--tick", ...started], 1);
+
+    const before = launches();
+    expect(again().code).toBe(0);
+    expect(again().code).toBe(0);
+    expect(launches()).toBe(before);
+    expect(ledger()).toMatchObject({ halted: null, failures: 2, pin: started });
+    expect(ledger().attempts).toHaveLength(2);
+
+    setMode("normal");
+    editLedger({ attempts: [Date.now() - 61 * MINUTE] });
+    expect(again().code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, pin: [started[0], expect.any(String), NEWER] });
+  }, 40_000);
+
   test("a pending diagnosis, or a recorded result of the same attempt, keeps the halt", () => {
     cutOff(61 * MINUTE);
     const at = (ledger().attempts as number[])[0] as number;
     writePrivate(diagPath, JSON.stringify({ records: [], pending: at }));
     expect(tick().code).toBe(1);
     expect(ledger()).toMatchObject({ halted: INCOMPLETE });
-    const record = { at, source: "check", termination: "exit-0", output: "not-json" };
+    // An older build left `incomplete` for such output, and its record a moment later.
+    const record = { at: at + 5, source: "check", termination: "exit-0", output: "not-json" };
     writePrivate(
       diagPath,
       JSON.stringify({ records: [{ ...record, fields: [], cache: "unchanged" }] })
@@ -1121,36 +1141,8 @@ describe("the ledger alone carries the requirement", () => {
   test("a diagnosis killed while its client runs leaves the gated halt", async () => {
     haltedAfterSuccess();
     setMode("hang");
-    const snippet = `
-${SHIFT_CLOCK}${LOAD_SOURCE}
-await runRefresh(["--diagnose"], () => ({ success: true, stdout: Buffer.from("fixture\\n") }), {
-  usageMs: 60_000,
-  exitGraceMs: 0,
-});`;
-    const child = Bun.spawn([process.execPath, "--no-env-file", "-e", snippet], {
-      env: { HOME: root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-    // Wait until the usage client (the second launch, after sign-in) is recorded.
-    const deadline = Date.now() + 20_000;
-    while (Date.now() < deadline && !(launches() >= 2 && "clientPid" in ledger())) {
-      await Bun.sleep(50);
-    }
-    const pid = ledger().clientPid as number;
-    expect(typeof pid).toBe("number");
-    child.kill("SIGKILL");
-    await child.exited;
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // intentional-swallow: the client may already have exited with its parent.
-    }
-    // Its parent is gone, so the system's first process has to clear the client away. Until then
-    // it still answers, and a rearm rightly calls it busy.
-    const gone = Date.now() + 10_000;
-    while (Date.now() < gone && answers(pid)) await Bun.sleep(50);
-    expect(answers(pid)).toBe(false);
+    // The usage client is the second one, after sign-in.
+    await killMidway(["--diagnose"], 2);
     expect(ledger()).toMatchObject({ halted: UNEXPECTED });
     refusedWithoutLog();
     recoverAndRearm();

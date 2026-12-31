@@ -1,10 +1,14 @@
 /**
- * Timers for the child processes of `scripts/refresh-claude-usage.test.ts`: source text that lets
- * a deadline of the checker pass on an event of the test instead of by the clock.
+ * The source text that the child processes of `scripts/refresh-claude-usage.test.ts` run. It records
+ * every timer of the checker, and can let a deadline pass on an event of the test instead of by the
+ * clock.
  */
 import { REFRESH_DEADLINES } from "../../../packages/domain/src/capacity/claude-refresh";
 
 export const VERSION_WAIT = "version-wait";
+// Files in the HOME of a run: which short version deadlines passed on the signal, and which by time.
+export const SIGNALLED = "signalled";
+export const EXPIRED = "expired";
 
 export interface RunOptions {
   ops?: boolean;
@@ -40,7 +44,7 @@ export interface RunOptions {
  * For a child whose deadlines pass on an event: `armHeld` keeps a timer that is one of them from
  * running by the clock, and says whether it did. A timer with any other delay stays real.
  */
-export function heldDeadlines(opts: RunOptions): string {
+function heldDeadlines(opts: RunOptions): string {
   return `
 const usageEnds = ${JSON.stringify(opts.usageEnds ?? null)};
 const graceEnds = ${JSON.stringify(opts.graceEnds ?? null)};
@@ -115,7 +119,7 @@ Bun.spawn = (...args) => {
 };`;
 }
 /** For a child with a leftover: holds the timer of the request limit until the run has answered. */
-export function heldRequestLimit(requestMs: number | undefined): string {
+function heldRequestLimit(requestMs: number | undefined): string {
   return `
 let requestLimit = null;
 const clearReal = globalThis.clearTimeout;
@@ -128,4 +132,30 @@ function armRequestLimit(fn, ms) {
   requestLimit = { fn, handle: realSetTimeout(() => {}, 60_000) };
   return requestLimit.handle;
 }`;
+}
+
+/** The program of a child: `load` defines `runRefresh`, `limits` is its last argument as text. */
+export function checkerSnippet(load: string, limits: string, opts: RunOptions): string {
+  // Every timer the helper arms is appended to HOME/timers before it runs as usual:
+  // a tick sets no timers but the client deadlines, so this observes the deadline the
+  // command boundary actually used. A request also sets its overall limit, first.
+  const held = opts.usageEnds !== undefined || opts.graceEnds !== undefined;
+  return `
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+${load}
+const ready = Symbol();
+const realSetTimeout = globalThis.setTimeout;${held ? heldDeadlines(opts) : ""}${opts.leftover ? heldRequestLimit(opts.requestMs) : ""}
+globalThis.setTimeout = ((fn, ms, ...rest) => {
+  appendFileSync(process.env.HOME + "/timers", String(ms) + "\\n");
+  // Only the short version probes need to distinguish a timeout from an early crash.
+  const callback = ${opts.versionClock !== undefined} ? (source) => {
+    const file = source === ready ? "/${SIGNALLED}" : "/${EXPIRED}";
+    appendFileSync(process.env.HOME + file, String(ms) + "\\n");
+    return fn(...rest);
+  } : fn;
+  return ${held ? "armHeld(callback, ms) ?? " : ""}${opts.leftover ? "armRequestLimit(callback, ms) ?? " : ""}realSetTimeout(callback, ms, ...rest);
+});
+const args = JSON.parse(process.argv[1]);
+await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") })${limits});
+${opts.leftover ? "setInterval(() => {}, 1_000);\nrequestLimit?.fn();" : ""}`;
 }

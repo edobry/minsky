@@ -386,9 +386,13 @@ and retry. Restart Ops to remove the idle job. Leave the ledger in place.
 Both client processes wait for the helper to durably record their PID before
 they can start. A check that is cut off (its helper killed, the Mac without
 power, Ops forced to stop) leaves that reservation and the halt `incomplete`.
+So does a check whose last look at the account before the usage command takes
+longer than three seconds; the usage command then never starts.
 The next scheduled tick or request goes on by itself: the check counts as a
 failed one, so the next waits for the backoff of 10, 20, 40 and then 60 minutes,
-and the daily cap applies. No number of such checks in a row stops the checker.
+and the daily cap applies. The same holds for a version read that was cut off:
+it takes a slot of the daily cap as well, and the changed program is read again
+after the backoff. No number of such checks in a row stops the checker.
 
 The helper first makes sure that the recorded client is gone. It knows the
 client by its PID and the time its process started:
@@ -648,7 +652,9 @@ What happens when the program changes:
   starts with the new file. That check ends, and the next one reads the version.
 
 A version read is not a usage request. It is not counted as an attempt, so it
-does not show in `attempts24h` and does not use the daily cap.
+does not show in `attempts24h` and does not use the daily cap. The exception is
+a read that was cut off, which counts as a failed check. After a failed check of
+any kind, a version read waits for the same backoff as the next check.
 
 What does not change: the path is never followed, so a setting or a ledger that
 names another path stops the checks with `client-changed`. A file that is
