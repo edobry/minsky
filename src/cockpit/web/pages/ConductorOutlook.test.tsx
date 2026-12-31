@@ -268,6 +268,33 @@ test("a matched exhaustion still blocks Codex when its current counter rebounds"
   expect(screen.getByText(/3 of 4 allowances/)).toBeDefined();
 });
 
+test("a limit that outlives its counter is marked once and keeps the service's own mark", () => {
+  const codex = timing("codex", 8);
+  const stopped = { label: "Checks stopped", detail: "Automatic checks have stopped." };
+  render(
+    <ConductorOutlook
+      executive
+      now={now}
+      pools={pools.map((p) => (p.name === "Codex" ? { ...p, alerts: [stopped] } : p))}
+      plan={plan}
+      timings={{
+        codex: {
+          ...codex,
+          windows: codex.windows.map((w) => ({ ...w, kind: "used-up", runsOutAt: null })),
+        },
+      }}
+    />
+  );
+  const row = within(overview().getByRole("row", { name: "Codex" }));
+  expect(
+    row.getAllByRole("link").map((l) => l.getAttribute("aria-label") ?? l.textContent)
+  ).toEqual([
+    "Codex",
+    "Limit reached. Weekly limit reached. Codex hit its limit. Conductor counts it as exhausted until renewal.",
+    "Checks stopped. Automatic checks have stopped.",
+  ]);
+});
+
 test("another renewal's exhaustion cannot block the current Codex week", () => {
   const codex = timing("codex", 8);
   render(

@@ -93,6 +93,9 @@ export function useGrokPool(load: GrokLoader | null | undefined, active: boolean
     eligible: !!current?.includedOnly && rows.length > 0,
     pending: query.isPending,
     notice,
-    alert: !notice || expired ? null : current ? "Check billing" : "Check login",
+    alerts:
+      notice && !expired
+        ? [{ label: current ? "Check billing" : "Check login", detail: notice }]
+        : [],
   };
 }

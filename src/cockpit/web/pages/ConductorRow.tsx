@@ -19,62 +19,87 @@ import { limitStatus, refillMotion, type ComparisonLane } from "./WorkTimeline";
 export const LINE_MS = 7 * 24 * 3_600_000;
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 const broken = "repeating-linear-gradient(90deg, black 0 4px, transparent 4px 7px)";
+const rate = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const rounded = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 
-/** Below one percent a rounded number would hide whether anything is left. */
+/** Near either end a rounded number would hide that something is left, or used. */
 function short(left: number) {
-  return left > 0 && left < 1 ? "<1%" : `${rounded.format(left)}%`;
+  if (left > 0 && left < 1) return "<1%";
+  return left < 100 && left >= 99.5 ? ">99%" : `${rounded.format(left)}%`;
 }
 
+/** The words show what kind of thing it is. The name and the details hold the statement. */
 function Mark({
   icon: Icon,
-  children,
+  label,
+  detail,
   calm = false,
 }: {
   icon: LucideIcon;
-  children: string;
+  label: string;
+  detail: string;
   calm?: boolean;
 }) {
   return (
-    <span
+    <Link
+      to="?view=details"
+      aria-label={`${label}. ${detail}`}
+      title={detail}
       className={cn(
         "inline-flex w-fit items-center gap-1 whitespace-nowrap text-xs font-medium leading-4",
+        "underline-offset-4 hover:underline",
         calm ? "text-primary" : "text-warn-amber"
       )}
     >
       <Icon aria-hidden size={14} />
-      {children}
-    </span>
+      {label}
+    </Link>
   );
 }
 
-function marksFor({ entry, lane }: ComparisonLane, now: number, until?: number) {
-  const early =
-    lane.kind === "runs-out" && until && entry.announcement && until < entry.announcement.at;
-  const week = entry.rows.find((r) => r.durationMinutes === WEEK);
-  const limit =
-    lane.state === "empty" || lane.state === "low" ? limitStatus(lane, entry.rows, now) : null;
-  // The week's own number already says that it is used up. Another limit needs a word.
-  const shown = !!limit?.startsWith("Weekly") && week?.left != null && week.left <= NEAR_EMPTY;
-  return (
-    <>
-      {limit && !shown && (
-        <Mark icon={limit.startsWith("5") ? Timer : Ban}>
-          {(limit.startsWith("5") ? "5h " : "Limit ") +
-            (lane.state === "empty" ? (limit.startsWith("5") ? "used up" : "reached") : "low")}
-        </Mark>
-      )}
-      {lane.state === "held" && <Mark icon={Pause}>Paused</Mark>}
-      {entry.alert && <Mark icon={AlertTriangle}>{entry.alert}</Mark>}
-      {early && <Mark icon={AlertTriangle}>Runs out first</Mark>}
-      {entry.mark}
-      {entry.recommended && (
-        <Mark icon={Star} calm>
-          Use first
-        </Mark>
-      )}
-    </>
-  );
+const reading = (row: PlanRow | undefined, now: number) =>
+  row && !issueOf(row, now) && row.left !== null ? { ...row, left: row.left } : undefined;
+
+/** Which limits are used up or low, from the lane and from the last balances. */
+function limitsOf(item: ComparisonLane, now: number) {
+  const { entry, lane } = item;
+  const empty = lane.state === "empty";
+  const status = empty || lane.state === "low" ? limitStatus(lane, entry.rows, now) : "";
+  const fiveBinds = status.startsWith("5");
+  const say = (name: string, reached: boolean, row?: PlanRow) =>
+    [
+      `${name} ${reached ? "reached" : "nearly reached"}${row && isAged(row, now) ? " at the last reading" : ""}.`,
+      reached && entry.limitNote,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  const week = reading(windowOf(item, WEEK), now);
+  const five = reading(windowOf(item, FIVE_HOURS), now);
+  const weekLow = !!week && week.left <= NEAR_EMPTY;
+  const fiveLow = !!five && five.left <= NEAR_EMPTY;
+  const weekReached = week?.left === 0 || (!!status && !fiveBinds && empty);
+  const fiveReached = five?.left === 0 || (fiveBinds && empty);
+  return {
+    // The number already says this, so it gets an icon and no words.
+    beside: weekLow
+      ? { reached: weekReached, detail: say("Weekly limit", weekReached, week) }
+      : undefined,
+    five:
+      fiveLow || fiveBinds
+        ? {
+            label: fiveReached ? "5h used up" : "5h low",
+            detail: say("5-hour limit", fiveReached, five),
+          }
+        : undefined,
+    // A confirmed limit can outlive a counter that has room again.
+    other:
+      status && !fiveBinds && !weekLow && !fiveLow
+        ? {
+            label: empty ? "Limit reached" : "Limit low",
+            detail: `${status}.${entry.limitNote ? ` ${entry.limitNote}` : ""}`,
+          }
+        : undefined,
+  };
 }
 
 function Bar({
@@ -225,12 +250,15 @@ export function ConductorRow({
   jobsPerHour?: number;
   outside: boolean;
 }) {
-  const { entry, name, label } = item;
+  const { entry, lane, name, label } = item;
+  const limits = limitsOf(item, now);
+  const early =
+    lane.kind === "runs-out" && until && entry.announcement && until < entry.announcement.at;
   const week = windowOf(item, WEEK);
   const five = windowOf(item, FIVE_HOURS);
   const reserve = entry.route === "claude" ? reserveFor(week, read, now) : undefined;
   const estimate = week && recentRange(week, item, read, now);
-  const known = week && !issueOf(week, now) && week.left !== null ? week : undefined;
+  const known = reading(week, now);
   const age = known?.observedAt && isAged(known, now) ? ageOf(now - known.observedAt) : null;
   const detail = [
     estimate && `about ${estimate}`,
@@ -254,8 +282,31 @@ export function ConductorRow({
           {name}
         </Link>
         <span className="flex flex-wrap gap-x-2">
-          {marksFor(item, now, until)}
-          {reserve?.left === 0 && <Mark icon={Pause}>Worker limit</Mark>}
+          {limits.other && <Mark icon={Ban} {...limits.other} />}
+          {limits.five && <Mark icon={Timer} {...limits.five} />}
+          {reserve?.left === 0 ? (
+            <Mark
+              icon={Pause}
+              label="Worker limit"
+              detail={`Worker limit reached. ${reserve.points} points are reserved.`}
+            />
+          ) : (
+            lane.state === "held" && (
+              <Mark icon={Pause} label="Paused" detail="The Claude budget calls for a pause." />
+            )
+          )}
+          {entry.alerts?.map((alert) => <Mark key={alert.label} icon={AlertTriangle} {...alert} />)}
+          {early && (
+            <Mark
+              icon={AlertTriangle}
+              label="Runs out first"
+              detail="At this pace the limit comes before the announced reset."
+            />
+          )}
+          {entry.mark}
+          {entry.recommended && (
+            <Mark icon={Star} label="Use first" detail={entry.recommended} calm />
+          )}
         </span>
       </th>
       <td className="align-middle md:py-3.5 md:pr-8">
@@ -277,18 +328,27 @@ export function ConductorRow({
             )}
             {five && <Bar row={five} name="5h left" now={now} thin />}
           </div>
-          <span className="w-12 text-right tabular-nums">
-            {known?.left != null ? (
-              <strong
-                aria-hidden
+          <span className="w-14 text-right tabular-nums">
+            {known ? (
+              <span
                 className={cn(
-                  "text-lg font-semibold leading-5",
-                  known.left <= NEAR_EMPTY && "text-warn-amber",
-                  age && "text-muted-foreground"
+                  "flex items-center justify-end gap-1",
+                  limits.beside ? "text-warn-amber" : age && "text-muted-foreground"
                 )}
               >
-                {short(known.left)}
-              </strong>
+                {limits.beside && (
+                  <span role="img" aria-label={limits.beside.detail} title={limits.beside.detail}>
+                    {limits.beside.reached ? (
+                      <Ban aria-hidden size={14} />
+                    ) : (
+                      <AlertTriangle aria-hidden size={14} />
+                    )}
+                  </span>
+                )}
+                <strong aria-hidden className="text-lg font-semibold leading-5">
+                  {short(known.left)}
+                </strong>
+              </span>
             ) : (
               <span aria-hidden className="text-muted-foreground">
                 {entry.pending ? "…" : "–"}
@@ -306,7 +366,7 @@ export function ConductorRow({
         <WeekLine item={item} now={now} until={until} />
         {(jobsPerHour !== undefined || outside) && (
           <p className="text-xs leading-4 text-muted-foreground">
-            {jobsPerHour !== undefined ? `${jobsPerHour} jobs/h` : "Outside mix"}
+            {jobsPerHour !== undefined ? `${rate.format(jobsPerHour)} jobs/h` : "Outside mix"}
           </p>
         )}
       </td>

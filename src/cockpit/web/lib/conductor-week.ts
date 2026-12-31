@@ -1,5 +1,6 @@
 /** What the plan and the recent rate say about the Claude week that is on screen. */
 import type { ComparisonLane } from "../pages/WorkTimeline";
+import type { WorkLane, WorkRoute } from "@minsky/shared/work-outlook";
 import { isAged, isOverdue, type PlanRow } from "./conductor";
 import { WEEK, NEAR_EMPTY, issueOf, percent } from "./conductor-allowance";
 import type { PaceRead } from "./conductor-plan";
@@ -45,7 +46,7 @@ function matchesWeek(read: PaceRead | null, row: PlanRow | undefined, now: numbe
 // the meter nor imply a probability or permission to assign more work.
 export function recentRange(
   row: PlanRow,
-  item: ComparisonLane,
+  item: { entry: { route: WorkRoute; rows: PlanRow[] }; lane: Pick<WorkLane, "state"> },
   read: PaceRead | null,
   now: number
 ) {

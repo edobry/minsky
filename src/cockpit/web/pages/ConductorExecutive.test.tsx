@@ -145,13 +145,86 @@ const row = (name: string) => within(summary()).getByRole("row", { name });
 const meter = (provider: string, name = "Week left") =>
   within(row(provider)).getByRole("meter", { name });
 
-test("the opening view states no sentence, and each provider opens the details", async () => {
+const words = (view: Node) => {
+  const walker = document.createTreeWalker(view, NodeFilter.SHOW_TEXT);
+  const found: string[] = [];
+  while (walker.nextNode())
+    if (!walker.currentNode.parentElement?.closest(".sr-only"))
+      found.push(walker.currentNode.textContent?.trim() ?? "");
+  return found.filter(Boolean);
+};
+const claudeAt = (left: number, more = {}) => ({
+  loadClaude: async () => ({
+    status: "ok" as const,
+    text: assessmentOf("anthropic", [{ left, resetAt: end }]),
+    ...more,
+  }),
+});
+const failed = async () => Promise.reject(new Error("offline"));
+const boost = { kind: "dated" as const, endsAt: end, maxFactor: 2 };
+const states: [string, Props, string, RegExp][] = [
+  ["stopped checks", claudeAt(60, { checksStopped: true }), "Claude", /^Checks stopped\. .*only/],
+  ["an open boost", claudeAt(60, { notice: boost }), "Claude", /^Boost offered\. .*2x usage/],
+  [
+    "both at once",
+    claudeAt(60, { checksStopped: true, notice: boost }),
+    "Claude",
+    /^Boost offered\. /,
+  ],
+  [
+    "an expired plan",
+    { ...claudeAt(99.7), loadPlan: async () => reading(0.3, true, at - 1) },
+    "Claude",
+    /^Plan expired\. The Claude plan has expired/,
+  ],
+  ["a failed login", { loadGrok: failed }, "Grok Build", /^Check login\. Check grok login/],
+  ["a failed update", { loadAntigravity: failed }, "Antigravity · Gemini", /^No update\. Anti/],
+  [
+    "a used-up five-hour limit",
+    { loadAntigravity: group(0) },
+    "Antigravity · Gemini",
+    /^5h used up\. 5-hour limit reached/,
+  ],
+];
+test.each(states)(
+  "%s is a short mark that names the full statement",
+  async (_, props, who, name) => {
+    await show(props);
+    const mark = await within(row(who)).findByRole("link", { name });
+    expect(mark.getAttribute("href")).toContain("view=details");
+    const visible = words(summary());
+    expect(visible.length).toBeGreaterThan(5);
+    // Walks text nodes, so that a sentence inside a mark is found too.
+    for (const text of visible) expect(text.split(/\s+/).length).toBeLessThanOrEqual(4);
+  }
+);
+
+test.each([
+  [0, "0%", "Weekly limit reached."],
+  [4, "4%", "Weekly limit nearly reached."],
+])("a week at %s has an icon beside its number and no second statement", async (left, n, name) => {
+  await show({ ...claudeAt(left), loadPlan: undefined });
+  expect(within(row("Claude")).getByRole("img", { name })).toBeDefined();
+  expect(row("Claude").textContent).toContain(n);
+  expect(words(row("Claude")).join(" ")).not.toMatch(/limit/i);
+});
+
+test("a low last reading keeps its icon and says that it is old", async () => {
+  await show({ ...claudeAt(4), now: () => at + 300_000, loadPlan: undefined });
+  expect(
+    within(row("Claude")).getByRole("img", {
+      name: "Weekly limit nearly reached at the last reading.",
+    })
+  ).toBeDefined();
+});
+
+test("almost full does not read as full", async () => {
   await show();
-  const view = summary();
-  const visible = [...view.querySelectorAll("*")].filter(
-    (e) => !e.closest(".sr-only") && e.children.length === 0
-  );
-  for (const e of visible) expect(e.textContent?.trim().split(/\s+/).length).toBeLessThanOrEqual(4);
+  expect(row("Claude").textContent).toContain(">99%");
+});
+
+test("each provider opens the details", async () => {
+  await show();
   fireEvent.click(within(row("Claude")).getByRole("link", { name: "Claude" }));
   expect(await screen.findByText("Estimate a workload")).toBeDefined();
 });
@@ -235,6 +308,8 @@ test("a dated five-minute-old balance retains the reading and a conditional rece
   expect(said).toContain("89.7% left at last reading");
   expect(said).toContain("about 89.5–89.6% now if recent rates held");
   expect(text).not.toContain("Available");
+  fireEvent.click(within(row("Claude")).getByRole("link", { name: "Claude" }));
+  expect(await screen.findByText("About 89.5–89.6% now if recent rates held.")).toBeDefined();
 });
 
 test.each(["other week", "expired plan"])(

@@ -15,7 +15,7 @@ import {
   type WorkInput,
 } from "@minsky/shared/work-outlook";
 import { WorkTimeline, comparisonLanes, serviceNames } from "./WorkTimeline";
-import { isAged, type PlanRow } from "../lib/conductor";
+import { isAged, type Alert, type PlanRow } from "../lib/conductor";
 import {
   localDateTime as date,
   allowance,
@@ -28,6 +28,7 @@ import {
 import { measuredWeekStop, type PaceRead, type PlanReading } from "../lib/conductor-plan";
 import { momentLong, rangeWords } from "../lib/conductor-plan-format";
 import type { Refresh } from "../lib/conductor-claude";
+import { recentRange } from "../lib/conductor-week";
 
 export type Pool = {
   name: string;
@@ -35,7 +36,7 @@ export type Pool = {
   pending?: boolean;
   eligible?: boolean;
   notice?: ReactNode;
-  alert?: string | null;
+  alerts?: Alert[];
   stamped?: boolean;
   groupTiming?: unknown;
 };
@@ -379,18 +380,33 @@ export function ConductorOutlook({
       upcoming && resetOutlook?.sourceUrl
         ? { ...upcoming, sourceUrl: resetOutlook.sourceUrl }
         : null;
+    const limitNote = exhaustion
+      ? `${service.name} hit its limit. Conductor counts it as exhausted until renewal.`
+      : undefined;
+    const planGap = budgetUnknown ? forecastGap(read, active, week) : "";
+    const alerts = [...(service.alerts ?? [])];
+    // Until the plan has loaded, its absence says nothing.
+    if (planGap && plan)
+      alerts.push({ label: read && !active ? "Plan expired" : "Plan unclear", detail: planGap });
+    const claudeWeek = service.shared.find((row) => row.durationMinutes === WEEK);
+    const estimate =
+      lane && claudeWeek
+        ? recentRange(claudeWeek, { entry: { route, rows: service.shared }, lane }, read, now)
+        : undefined;
     const recent =
       arrivedAt !== undefined && arrivedAt <= now && now - arrivedAt < RECENT_RESET_MS
         ? arrivedAt
         : undefined;
     const details =
       group?.note ||
+      estimate ||
       note ||
       (claudeRefresh?.state === "waiting" &&
         claudeRefresh.earliestAt != null &&
         claudeRefresh.earliestAt > now) ? (
         <>
           {group?.note && <p>{group.note}</p>}
+          {estimate && <p>About {estimate}.</p>}
           {note && <p>{pausedFable ? "The pause includes Fable" : note}.</p>}
           {claudeRefresh?.state === "waiting" &&
             claudeRefresh.earliestAt !== null &&
@@ -406,16 +422,8 @@ export function ConductorOutlook({
         <>
           {impact}
           {service.notice}
-          {exhaustion && (
-            <span className="block text-warn-red">
-              {service.name} hit its limit. Conductor counts it as exhausted until renewal.
-            </span>
-          )}
-          {budgetUnknown && (
-            <span className="block">
-              {forecastGap(read, active, week)} No time estimate for Claude.
-            </span>
-          )}
+          {exhaustion && <span className="block text-warn-red">{limitNote}</span>}
+          {budgetUnknown && <span className="block">{planGap} No time estimate for Claude.</span>}
         </>
       ) : null;
     return {
@@ -428,8 +436,9 @@ export function ConductorOutlook({
       pending: service.pending,
       stamped: service.stamped,
       message,
-      alert: exhaustion ? "Limit reached" : service.alert,
-      recommended: !!advice && primary === route,
+      alerts,
+      limitNote,
+      recommended: primary === route && advice ? advice : undefined,
       dueUntil: announcedDay?.endsAt,
       refilledAt: recent,
       mark: <ResetMark day={announcedDay} timed={timed} refilledAt={recent} now={now} />,
