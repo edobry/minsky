@@ -68,6 +68,12 @@ export const TARGET_OUTPUT_PATHS: Readonly<Record<string, readonly string[]>> = 
   "claude-hooks": [".claude/hooks/"],
   "codex-hooks": [".codex/hooks/", ".codex/hooks.json", ".codex/hooks.withheld.md"],
   "codex-agents": [".codex/agents/"],
+  "antigravity-rules": [".agents/rules/"],
+  "antigravity-hooks": [
+    ".agents/hooks.json",
+    ".agents/minsky-hooks.json",
+    ".agents/minsky-hook.sh",
+  ],
 };
 
 /** The `.minsky/` folders a project may have, which are its own. */
