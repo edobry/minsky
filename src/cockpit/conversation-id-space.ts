@@ -90,6 +90,14 @@ export type SnapshotMissClass = "wrong_id_space" | "not_found";
 export { looksLikeConversationId } from "@minsky/shared/constants";
 
 /**
+ * Bound for the `/overview` transcript lookup (mt#3131 D3) — see the sibling
+ * bound on the context-inspector snapshot route
+ * (`SNAPSHOT_ASSEMBLY_TIMEOUT_MS`) for the same rationale: a DB pool under
+ * contention must not leave this response pending indefinitely.
+ */
+export const OVERVIEW_QUERY_TIMEOUT_MS = 15_000;
+
+/**
  * Race `promise` against a timeout so a hanging downstream dependency (a
  * provider probe, a DB query under contention) can never leave an HTTP
  * response pending indefinitely (mt#3131 D3). Rejects with an `Error` named

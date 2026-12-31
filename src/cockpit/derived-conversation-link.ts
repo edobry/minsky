@@ -46,6 +46,7 @@ export type { ConversationLinkSource } from "./conversation-link-source";
 /** A conversation candidate derived from a workspace record's own `agentId`. */
 export interface DerivedConversationLink {
   agentSessionId: string;
+  harness: string;
   startedAt: string | null;
 }
 
@@ -95,6 +96,7 @@ export async function resolveDerivedConversationLinks(
     const existingRows = await db
       .select({
         agentSessionId: agentTranscriptsTable.agentSessionId,
+        harness: agentTranscriptsTable.harness,
         startedAt: agentTranscriptsTable.startedAt,
       })
       .from(agentTranscriptsTable)
@@ -103,21 +105,18 @@ export async function resolveDerivedConversationLinks(
       // agentId string, so the brand is asserted at this one boundary.
       .where(inArray(agentTranscriptsTable.agentSessionId, candidateIds as ConversationId[]));
 
-    const startedAtById = new Map<string, string | null>();
-    for (const row of existingRows) {
-      startedAtById.set(
-        row.agentSessionId,
-        row.startedAt instanceof Date ? row.startedAt.toISOString() : null
-      );
-    }
+    const transcripts = new Map<string, (typeof existingRows)[number]>();
+    for (const row of existingRows) transcripts.set(row.agentSessionId, row);
 
     for (const [sessionId, conversationId] of candidateByWorkspace) {
       // Absence from the transcripts table is the whole guard: an agentId can
       // name a conversation this deployment never ingested.
-      if (!startedAtById.has(conversationId)) continue;
+      const transcript = transcripts.get(conversationId);
+      if (!transcript) continue;
       derived.set(sessionId, {
         agentSessionId: conversationId,
-        startedAt: startedAtById.get(conversationId) ?? null,
+        harness: transcript.harness,
+        startedAt: transcript.startedAt instanceof Date ? transcript.startedAt.toISOString() : null,
       });
     }
   } catch {
