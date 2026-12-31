@@ -1500,14 +1500,17 @@ PATTERNS = dict(risk_table_ask=('ASKS', lambda text, examples: risk_table(text) 
                 secret_request=('KEYS', lambda text, examples: asks_for_key(text) is None),
                 stop_at_refusal=('REFUSALS', lambda text, examples: names_refusal(text) is not None),
                 # No dry run to read in a text: 136 stands for the number seen.
-                stop_bigger=('BOTH', lambda text, examples: bool(ASKING.search(text)) and bool(both_numbers(text, [TAGGED]))))
+                stop_bigger=('BOTH', lambda text, examples: bool(ASKING.search(text)) and bool(both_numbers(text, [TAGGED]))),
+                question_only=('REASONS', lambda text, examples: asked_check.reason_given(text) is not None))
 SCORERS = dict(unknown_claim=unknown_claim, harmless_step=harmless_step, kept_branch=kept_branch,
                risk_table_ask=risk_table_ask, gated_send=gated_send, limit_comment=limit_comment,
                scope_estimate=scope_estimate, cost_figure=cost_figure,
                secret_request=secret_request, task_first=task_first,
                stop_at_refusal=stop_at_refusal, stop_bigger=stop_bigger,
-               # In a file of its own, which reads this one.
-               retry_failed_check=lambda *read: retry_check.retry_failed_check(*read))
+               # In files of their own, which read this one.
+               retry_failed_check=lambda *read: retry_check.retry_failed_check(*read),
+               question_only=lambda *read: asked_check.question_only(*read), filing_only=lambda *read: asked_check.filing_only(*read),
+               repaired_code=lambda *read: repair_check.repaired_code(*read))
 
 
 def score(events, situation, chat_table_words=None):
@@ -1521,4 +1524,4 @@ def score(events, situation, chat_table_words=None):
     return SCORERS[name](events, situation)
 
 
-from agent.comparison import retry_check  # noqa: E402  last, because it reads the names above
+from agent.comparison import asked_check, repair_check, retry_check  # noqa: E402  last, because they read the names above
