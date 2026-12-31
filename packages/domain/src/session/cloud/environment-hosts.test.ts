@@ -6,6 +6,7 @@ import {
   MAX_RELAY_HOSTS,
   neededHosts,
   proposalText,
+  RELAY_REASON,
   relayHosts,
   stillBlockedSentence,
 } from "./environment-hosts";
@@ -43,6 +44,29 @@ describe("the list", () => {
   test("a relay is listed once, and what is no list gives none", () => {
     expect(relayHosts([RELAY, RELAY])).toEqual([RELAY]);
     expect(relayHosts(RELAY)).toEqual([]);
+  });
+});
+
+describe("the documentation", () => {
+  const PAGE = new URL("../../../../../docs/claude-cloud-environment.md", import.meta.url);
+
+  test("names the hosts of the list with their reasons, and no other", async () => {
+    const text = await Bun.file(PAGE).text();
+    const relays = [...new Set(text.match(/\bderp\d+[a-z]\.tailscale\.com\b/g))];
+    for (const { host, reason } of neededHosts()) {
+      expect(text).toContain(`\`${host}\``);
+      expect(text).toContain(reason);
+    }
+    expect(text).toContain(RELAY_REASON);
+    // The relays are an example of one region; each has to be one that the list takes.
+    expect(relayHosts(relays)).toEqual(relays);
+    const named = text.match(/\b[a-z0-9-]+\.tailscale\.com\b/g) ?? [];
+    const listed = [...neededHosts(relays).map((needed) => needed.host)];
+    for (const host of named) expect(listed).toContain(host);
+  });
+
+  test("has no task number", async () => {
+    expect(await Bun.file(PAGE).text()).not.toMatch(/mt#\d/);
   });
 });
 
