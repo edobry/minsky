@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readAntigravitySteps } from "./antigravity-steps";
+import { callsOfResults, readAntigravitySteps } from "./antigravity-steps";
 
 const CHAT = "fixture";
 const TIME = "2026-12-25T10:00:00.000Z";
@@ -26,6 +26,57 @@ const RESULT = {
   status: "DONE",
 };
 const read = (...records: unknown[]) => readAntigravitySteps(CHAT, records);
+
+describe("the call a result answers, by step number", () => {
+  const answer = (step_index: number, ...names: string[]) => ({
+    type: PLAN.type,
+    step_index,
+    tool_calls: names.map((name) => ({ name, args: {} })),
+  });
+  const result = (step_index: number, content = "out") => ({
+    type: "GENERIC",
+    step_index,
+    content,
+  });
+  /** Each tied result as "<its content> <- <the call's name>". */
+  const tied = (...records: unknown[]) => {
+    const { steps } = read(...records);
+    const byKey = new Map(steps.map((step) => [step.key, step]));
+    return [...callsOfResults(steps)].map(([key, { callStep, callIndex }]) => {
+      return `${byKey.get(key)?.content} <- ${byKey.get(callStep)?.calls[callIndex]?.name}`;
+    });
+  };
+
+  test("the numbers after an answer are its calls' results, also while some still run", () => {
+    expect(tied(answer(4, "a", "b"), result(5, "one"), result(6, "two"))).toEqual([
+      "one <- a",
+      "two <- b",
+    ]);
+    expect(tied(answer(4, "a", "b"), result(6, "two"))).toEqual(["two <- b"]);
+  });
+
+  test("a number outside the calls, a missing one and an occupied one tie nothing", () => {
+    expect(tied(answer(4, "a"), result(6))).toEqual([]);
+    expect(tied(result(5), answer(6, "a"))).toEqual([]);
+    expect(tied(answer(4, "a"), { type: "GENERIC", content: "out" })).toEqual([]);
+    expect(tied(answer(4, "a"), result(5, "one"), result(5, "other"))).toEqual([]);
+    expect(tied(answer(4, "a"), answer(4, "b"), result(5))).toEqual([]);
+  });
+
+  test("an answer with a call that cannot be read ties nothing: the places have shifted", () => {
+    const damaged = { ...answer(4, "a", "b"), tool_calls: [{ args: {} }, { name: "b", args: {} }] };
+    expect(read(damaged).steps[0]).toMatchObject({ unreadCalls: 1, calls: [{ name: "b" }] });
+    expect(tied(damaged, result(5, "one"), result(6, "two"))).toEqual([]);
+    expect(read(answer(4, "a")).steps[0]).not.toHaveProperty("unreadCalls");
+  });
+
+  test("a later answer's calls do not reach back over another step", () => {
+    expect(tied(answer(4, "a", "b"), result(5, "one"), answer(6, "c"), result(7, "x"))).toEqual([
+      "one <- a",
+      "x <- c",
+    ]);
+  });
+});
 
 const CHECKPOINT = "CHECKPOINT";
 const DONE = "DONE";
