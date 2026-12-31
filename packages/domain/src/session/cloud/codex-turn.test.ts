@@ -198,6 +198,22 @@ describe("Codex turn reader", () => {
     expect(evidence.outcome).toBe("completed");
   });
 
+  test.each<[string, object[], string | undefined]>([
+    ["without a thread", [turnFailed], undefined],
+    ["without a turn start", [threadStarted(), turnFailed], THREAD],
+    ["with an uncorrelated ID", [threadStarted(), { ...turnFailed, turn_id: TURN }], THREAD],
+  ])("keeps a failure %s unconfirmed", (_name, events, conversationId) => {
+    const evidence = run(jsonl(...events), 1);
+
+    expect(evidence.outcome).toBe(UNCONFIRMED);
+    expect(evidence.issues).toContain(INVALID_SEQUENCE);
+    expect(evidence.turnStarted).toBe(false);
+    if (conversationId === undefined) expect(evidence.conversationId).toBeUndefined();
+    else expect(evidence.conversationId).toBe(conversationId);
+    expect(evidence.providerTurnId).toBeUndefined();
+    expect(JSON.stringify(evidence)).not.toContain(SECRET);
+  });
+
   test.each<[string, object[]]>([
     ["turn.failed", [threadStarted(), turnStarted, turnFailed]],
     ["error then turn.failed", [threadStarted(), turnStarted, errorEvent, turnFailed]],

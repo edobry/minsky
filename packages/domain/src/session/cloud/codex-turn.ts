@@ -205,6 +205,12 @@ export function createCodexTurnReader(options: CodexTurnReaderOptions): CodexTur
         return;
       }
       case "turn.failed":
+        // A turn starts only after its conversation is known. A failure
+        // cannot establish that link or supply a turn ID on its own.
+        if (!turnStarted) {
+          issues.add("invalid_sequence");
+          return;
+        }
         if (!isRecord(event["error"]) || typeof event["error"]["message"] !== "string") {
           issues.add("malformed_event");
           return;
