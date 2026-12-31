@@ -94,7 +94,9 @@ if (argv[0] === "auth") {
   if (mode === "interactive") otherClientWrites(Date.now());
   // Newer than the cache the check started from, but from before the check.
   if (mode === "interactive-before") otherClientWrites(Date.now() - 60_000);
-  console.log(JSON.stringify({ loggedIn: mode !== "signout", ...${JSON.stringify(AUTH)}, planTier, email: "${PRIVATE}" }));
+  console.log(JSON.stringify({ loggedIn: !mode.startsWith("signout"), ...${JSON.stringify(AUTH)}, planTier, email: "${PRIVATE}" }));
+  // "signout-hang": the answer is complete, but the client does not exit.
+  if (mode === "signout-hang") await Bun.sleep(30000);
   // "switch": another account signs in between "auth status" and "/usage".
   if (mode === "switch") {
     const path = h + "/.claude.json";

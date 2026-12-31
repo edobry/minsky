@@ -40,6 +40,8 @@ import {
   SIGNALLED,
   VERSION_WAIT,
   checkerSnippet,
+  finished,
+  type Run,
   type RunOptions,
 } from "../src/utils/test-utils/refresh-checker-timers";
 import { PRIVATE, refreshClientProgram, usageCache } from "../src/utils/test-utils/refresh-client";
@@ -105,11 +107,6 @@ function editLedger(over: Record<string, unknown>) {
   writePrivate(ledgerPath, JSON.stringify({ ...ledger(), ...over }));
 }
 
-interface Run {
-  code: number;
-  out: string;
-  json: Record<string, unknown>;
-}
 // The child that runs the imported entry point with an isolated HOME and an
 // injected login lookup and deadline. CAPACITY_OPS is set only for ticks.
 function checker(args: string[], opts: RunOptions) {
@@ -143,16 +140,6 @@ const { runRefresh } = await import(
       timeout: 30_000,
     } as const,
   };
-}
-function finished(exitCode: number | null, out: string, err: string): Run {
-  const last = out.trim().split("\n").at(-1) ?? "";
-  let json: Record<string, unknown> = {};
-  try {
-    json = JSON.parse(last);
-  } catch {
-    // intentional-swallow: some modes print nothing; callers assert on `code`.
-  }
-  return { code: exitCode ?? -1, out: out + err, json };
 }
 /** Run the checker in the current HOME and wait for it. */
 function run(args: string[], opts: RunOptions = {}): Run {
@@ -633,12 +620,12 @@ describe("a client that is slow to produce its first output", () => {
   });
 
   // The sign-in check has the production deadline: no run can inject another one.
-  const slowSignIn = (failures: number) => {
+  const slowSignIn = (failures: number, args: string[], mode = "auth-hang") => {
     editLedger({ attempts: [], observedAt: 0, failures });
-    setMode("auth-hang");
-    return start(["--tick", ...pinArgs()], { ops: true });
+    setMode(mode);
+    return start(args, { ops: args[0] === "--tick" });
   };
-  const signInPastDeadline = ahead(() => slowSignIn(0));
+  const signInPastDeadline = ahead(() => slowSignIn(0, ["--tick", ...pinArgs()]));
   test("a sign-in check past its deadline is a failed check, and usage is not asked for", async () => {
     const tick = await signInPastDeadline();
     expect(tick.code).toBe(0);
@@ -647,6 +634,10 @@ describe("a client that is slow to produce its first output", () => {
     // That row counts usage commands, and its third entry stops the checker.
     expect(ledger()).not.toHaveProperty("timeouts");
     expect(launches()).toBe(1);
+    // The cause can be read later.
+    expect(JSON.parse(readFileSync(diagPath, "utf8"))).toMatchObject({
+      records: [{ source: "check", termination: "timeout", output: "empty" }],
+    });
     // The backoff holds the next tick back. After it, a normal answer refreshes.
     setMode("normal");
     expect(run(["--tick", ...pinArgs()], { ops: true }).code).toBe(0);
@@ -656,10 +647,24 @@ describe("a client that is slow to produce its first output", () => {
     expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed", failures: 0 });
   });
 
-  const signInPastDeadlineAgain = ahead(() => slowSignIn(10));
-  test("however many sign-in checks time out, the checker does not stop for good", async () => {
-    expect((await signInPastDeadlineAgain()).code).toBe(0);
+  const signInPastDeadlineAgain = ahead(() => slowSignIn(10, ["--request"]));
+  test("however many sign-in checks time out, they only space out to an hour", async () => {
+    const request = await signInPastDeadlineAgain();
+    expect(request.code).toBe(0);
+    const [attempt] = ledger().attempts as number[];
+    expect(request.json).toMatchObject({
+      result: "unchanged",
+      reason: "timeout",
+      outcome: "unchanged",
+      earliestAt: (attempt as number) + 3_600_000,
+    });
     expect(ledger()).toMatchObject({ halted: null, failures: 10 });
+  });
+
+  const signedOutThenHung = ahead(() => slowSignIn(0, ["--tick", ...pinArgs()], "signout-hang"));
+  test("a client that says it is signed out and then hangs has answered", async () => {
+    expect((await signedOutThenHung()).code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: "auth" });
   });
 
   test.each(["signout", "auth-text"])("an answer that is no sign-in still stops: %s", (mode) => {
