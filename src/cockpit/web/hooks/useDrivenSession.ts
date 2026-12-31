@@ -181,7 +181,7 @@ export function joinEarlierBlocks(
     for (let i = at; i <= last; i += 1) {
       const key = after[start + i - at];
       if (key === undefined) return true;
-      if (i === last ? at === last && !key.startsWith(lastStart) : key !== before[i]) return false;
+      if (i === last ? !key.startsWith(lastStart) : key !== before[i]) return false;
     }
     return true;
   };
@@ -436,8 +436,8 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
       const frame = payload as Record<string, unknown>;
       if (startOverOnNextFrameRef.current) {
         startOverOnNextFrameRef.current = false;
-        // The saved history is the whole chat; any other replay may lack its beginning.
-        setEarlierBlocks(frame["type"] === "minsky_history" ? NO_BLOCKS : shownBlocksRef.current);
+        // Never drop what is shown: the replay and the saved history can both lack the beginning.
+        setEarlierBlocks(shownBlocksRef.current);
         accStateRef.current = createInitialDrivenAccumulatorState();
       }
       const next = foldDrivenSessionEvent(accStateRef.current, frame);
