@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   chmodSync,
+  chownSync,
   readFileSync,
   realpathSync,
   mkdirSync,
@@ -245,10 +246,14 @@ test("files of another account are refused as such", () => {
     const { entry } = candidate(service);
     const uid = process.getuid?.() ?? 0;
     const find = () => entry;
-    expect(() => resolveInstalledAdapter(false, find, find, [service], uid + 1)).toThrow(
+    // A file of root is accepted for every account. Run as root, as on a cloud machine, the test
+    // first gives the file to an account of its own.
+    const owner = uid === 0 ? 4321 : uid;
+    if (owner !== uid) chownSync(entry, owner, owner);
+    expect(() => resolveInstalledAdapter(false, find, find, [service], owner + 1)).toThrow(
       /belong to another account.*Reinstall/
     );
-    expect(resolveInstalledAdapter(false, find, find, [service], uid)?.entry).toBe(entry);
+    expect(resolveInstalledAdapter(false, find, find, [service], owner)?.entry).toBe(entry);
   } finally {
     rmSync(service, { recursive: true, force: true });
   }
