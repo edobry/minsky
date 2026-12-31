@@ -246,8 +246,8 @@ const { runRefresh } = await import(
   requestMs: ${opts.requestMs},
 }`;
   // Every timer the helper arms is appended to HOME/timers before it runs as usual:
-  // the client deadlines are the only timers it sets, so this observes the deadline
-  // the command boundary actually used.
+  // a tick sets no timers but the client deadlines, so this observes the deadline the
+  // command boundary actually used. A request also sets its overall limit, first.
   const held = opts.usageEnds !== undefined || opts.graceEnds !== undefined;
   const snippet = `
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -1420,9 +1420,10 @@ function shortPass(
  * that is slow to start is ended first.
  *
  * This counts every timer the checker's process arms. It is the number of starts while the
- * deadline in `launch` is the checker's only timer (see `checker`), and only for runs without an
- * exit grace, which can arm a second deadline for one client. A client started without that
- * deadline is not counted here: the `launches` file shows it.
+ * deadline in `launch` is the checker's only timer (see `checker`). So it holds only for runs
+ * without an exit grace, which can arm a second deadline for one client, and not for `--request`,
+ * which also arms its overall limit. A client started without that deadline is not counted here:
+ * the `launches` file shows it.
  */
 function clientStarts(): number {
   return timers().length;
