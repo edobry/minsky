@@ -13,8 +13,10 @@ Before the call:
 | cloud session, server from a trusted place | allows, and sets `cloudSession` to the machine's own |
 | cloud session, any other server            | nothing; Claude Code decides as usual                |
 
-The allow means no question to the person in Auto and Accept edits. In Plan mode it has no
-effect, because the call is not read-only; the machine connects once the plan is approved.
+The allow means no question to the person in Auto and Accept edits, unless this tool is set to
+"Always ask" for the person's connector, or to `ask` by the organization: such a setting wins
+over a hook's allow, and Claude Code asks each time. In Plan mode the allow has no effect,
+because the call is not read-only; the machine connects once the plan is approved.
 
 After the call, in cloud sessions only, it reads the join message in the answer's first block,
 joins the machine as `cloud-join-message.ts` does for a message, and puts one sentence in the

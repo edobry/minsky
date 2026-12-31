@@ -121,8 +121,9 @@ is part of it.
 2. The worker calls the tool. Before the call, the hook `.minsky/hooks/cloud-key-tool.ts`
    refuses it on a machine that is already connected. Else, for a connector's server, it
    allows the call and puts the machine's own id into it. There is no question to the person in
-   Auto and Accept edits; in Plan mode the call is refused, so the machine connects once the
-   plan is approved.
+   Auto and Accept edits, unless this tool is set to "Always ask" for the person's connector,
+   or to `ask` by the organization: such a setting wins over the hook. In Plan mode the call
+   is refused, so the machine connects once the plan is approved.
 3. The server makes one Tailnet key, of the same kind as the key in a message, and answers
    with the join message.
 4. After the call, the same hook takes the message out of the answer, joins as
