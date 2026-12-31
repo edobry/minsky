@@ -21,7 +21,7 @@ Cockpit is **one organ inside the cyberbrain frame, not an independent design la
 
 The operational tokens (typography stack, color palette in hex + OKLCH, motion budget with `prefers-reduced-motion` handling, WCAG contrast targets, font licensing) live in [`docs/brand-system.md`](../../../docs/brand-system.md). Consume directly when implementing cockpit widgets.
 
-**Design-system layer (mt#2915).** [`docs/design-system.md`](../../../docs/design-system.md) carries what brand-system.md explicitly defers for cockpit: the type scale, the spacing-scale decision, a component inventory with interaction states (hover/focus/active/disabled/loading), status/severity color semantics (including the red-scarcity rule's exact boundary and the blessed healthy/warning raw-palette exception's exact boundary), and the icon decision (Lucide, blessed for cockpit product UI). Consult it alongside brand-system.md for any cockpit component or token decision.
+**Design-system layer (mt#2915).** [`docs/design-system.md`](../../../docs/design-system.md) carries what brand-system.md explicitly defers for cockpit: the type scale, the spacing-scale decision, a component inventory with interaction states (hover/focus/active/disabled/loading), status/severity color semantics (including the red-scarcity rule's exact boundary and the blessed healthy/warning raw-palette exception's exact boundary), and the icon decision (Lucide, blessed for cockpit product UI). Consult it alongside brand-system.md for any cockpit component or token decision. **Its §8 "Show, then tell" says when to draw a state and when words are allowed. Read it before writing any text into the UI.**
 
 **Migration status (mt#1935, shipped 2026-05-20).** Cockpit's `src/cockpit/web/index.css` now stores tokens as raw OKLCH triplets (lightness chroma hue) consumed via `oklch(var(--X) / <alpha-value>)` in `tailwind.config.ts`. The brand palette is in the Tailwind config under these utility classes:
 
@@ -178,7 +178,7 @@ Post-mt#1935 the liveness dots use the cockpit-local `liveness.*` sub-tokens dir
 
 - `healthy`: `bg-liveness-healthy` (green; cockpit-local — brand palette has no `success`)
 - `idle`: `bg-liveness-idle` (amber; maps onto `warn.amber` range)
-- `stale`: `bg-liveness-stale` (red; maps onto `warn.red` range)
+- `stale`: `bg-liveness-stale` (a deeper amber than idle; red is for real failures, design-system §5.1)
 - `orphaned`: `bg-liveness-orphaned` (muted blue-gray; maps onto `text.subtle` range)
 
 For a live dot that should breathe per the brand motion budget, add `animate-status-dot` (1.6s opacity pulse, gated on `prefers-reduced-motion`).
@@ -384,7 +384,7 @@ Gated on mt#1034 + mt#454 (Asks subsystem + open-ask persistence). The Attention
 
 - Group by kind (`direction.decide`, `authorization.approve`, etc.)
 - Sort by age within each group
-- Color-code by urgency: red (>24h old or window expired), yellow (within window), gray (fresh)
+- Color-code by urgency: red (window expired or escalated), amber (due), gray (fresh). Age alone is not red (design-system §5.1)
 
 ### Window-bounded asks
 
@@ -486,7 +486,7 @@ Show full status (`TODO`, `PLANNING`, `READY`, `IN-PROGRESS`, `IN-REVIEW`, `DONE
 
 ### 5. Hover-only critical info
 
-Critical state (status, age, blocking) should be visible without hover. Use hover for SECONDARY info (full timestamps, full IDs, expanded metadata).
+Critical state (status, age, blocking) should be visible without hover. Visible means drawn or in a word or two, not in a sentence (design-system §8). Use hover for SECONDARY info (full timestamps, full IDs, expanded metadata), and give touch and keyboard a way to it.
 
 ### 6. Modal-everything
 
@@ -498,7 +498,7 @@ When mt#1773 lands TanStack Query, all data fetching should use `useQuery` with 
 
 ### 8. Treating widgets as standalone
 
-The widget framework (mt#1144) lets each widget declare its data dependencies and degrade gracefully. Don't write a widget that crashes the dashboard when its data source is down — the framework expects you to return a `degraded` state with a useful message. Pattern: `<DegradedCard reason="session_provider unavailable" />`.
+The widget framework (mt#1144) lets each widget declare its data dependencies and degrade gracefully. Don't write a widget that crashes the dashboard when its data source is down — the framework expects you to return a `degraded` state. On the page that is a mark of one or two words, with the reason in the details (design-system §8). Pattern: `<DegradedCard reason="session_provider unavailable" />`.
 
 ## Cross-references
 

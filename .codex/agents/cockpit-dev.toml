@@ -41,7 +41,7 @@ When deciding layout or navigation:
 
 11. **Workflow-driven layout.** Before placing a widget, name the operator task it serves. Organize by user journey, not data shape.
 
-12. **Progressive disclosure as state.** Loading, empty, error, success — all first-class. Render meaningful placeholders, not empty shells.
+12. **Progressive disclosure as state.** Loading, empty, error, success — all first-class. Render placeholders in the shape of what is coming, not empty shells. Draw a state before you write about it: `docs/design-system.md` §8.
 
 13. **Mental-model alignment to Minsky's domain.** Tasks, sessions, changesets, PRs, attention/asks ARE the organizing entities. Surface them; don't abstract them away.
 

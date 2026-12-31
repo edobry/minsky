@@ -320,6 +320,65 @@ values in sync — heavier than the problem. Revisit when the shared set exceeds
 third surface appears; at that point the manual path is the one the tooling literature warns
 about, and the check should be replaced by generation rather than extended.
 
+## 8. Show, then tell
+
+The principal reads this UI many times a day. Too much text overwhelms. Draw a state first
+and use words only for what a drawing cannot say. For anything in the Cockpit this section
+wins over a skill copied from outside.
+
+### 8.1 What to use
+
+| To say                      | Use                                                                         | Not                                           |
+| --------------------------- | --------------------------------------------------------------------------- | --------------------------------------------- |
+| How much is left or used    | A bar, with the number beside it                                            | "Claude has 10% of its week left"             |
+| When something happens      | A mark at its place on a line of time that the rows share                   | A date in every row                           |
+| Something needs a look      | Icon, color and one or two visible words: "Checks stopped"                  | A sentence that explains it                   |
+| All is well                 | Nothing, or one calm line for the whole group                               | "No problems found" in every row              |
+| The reading is old          | The same shape, broken or faded, with its age: "3 h"                        | "This may be out of date"                     |
+| There is no reading         | An empty outline, or a dash in a table                                      | A zero, or "No reading available"             |
+| It is estimated             | A dashed or hatched shape beside the solid measured one                     | "Estimated, not confirmed"                    |
+| Something important changed | A mark with its age that goes away: "Reset 5 min ago". Motion once, at most | A line that stays after it stopped being news |
+
+### 8.2 Limits
+
+- **Say it once.** Before you add words, look for the number, bar or empty cell that already
+  says it. Repeating that in a sentence is a defect.
+- **No sentence in a row, a card or a headline of status.** A sentence belongs where someone
+  has to decide or act and a mark would leave them guessing: a confirmation, an error with a
+  next step, a page used for the first time.
+- **One or two visible words on a mark.** An icon alone is for a control the person knows from
+  its place, such as close or expand. The collapsed rail is the one icon-only navigation: the
+  person chose it, and one key brings the labels back.
+- **At most five or six marks in view.** With more than that, show the worst and a count.
+- **No mark when nobody needs to act or know.** A mark for "normal" uses up attention.
+- **Color is never the only sign.** Use at least three of icon, shape, color and words. Colors
+  follow §5: red to act now, amber for what is due, old or used up. A quota that ran out
+  renews by itself, so it is amber.
+
+### 8.3 Where the rest goes
+
+The full statement stays within reach: in the accessible name, and behind something that can
+be focused and tapped, such as a link, a details panel or the detail page. A `title` alone is
+not enough, because touch screens and keyboards cannot open it. What someone needs in order to
+act stays visible: the mark says what to do or what stopped ("Check billing", "Checks
+stopped"), and the reason goes into the details.
+
+Leaving out words must not make the picture claim more than is known. A missing or failed
+reading is never drawn as zero, as full or as healthy. If a drawing cannot carry that
+difference, keep the word.
+
+### 8.4 Check before you ship
+
+1. Cover the text. Can you still tell what is fine, what is not and what changed?
+2. Take out the color. Can you still tell?
+3. Read every word left on the screen. Does something next to it already say that?
+4. Test for the state and its accessible name, not for a whole sentence of copy.
+
+Basis: [icons need visible labels](https://www.nngroup.com/articles/icon-usability/) and
+[length and position suit quantities](https://www.nngroup.com/articles/dashboards-preattentive/)
+(Nielsen Norman Group), [elements and number of status indicators](https://www.carbondesignsystem.com/building-blocks/core/patterns/status-indicators)
+(Carbon), and control-room practice: quiet at rest, color for what is abnormal.
+
 ## Cross-references
 
 - [`docs/brand-system.md`](brand-system.md) — color/typography/motion source of truth; §7 carries
