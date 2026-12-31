@@ -10,6 +10,7 @@ import {
   changesetRecencyTimestamp,
   compareChangesetsByRecency,
   pickBestConversationLink,
+  projectTaskContext,
   pickBestWorkspaceLink,
   selectLinkedSessionRow,
   prRefFromChangeset,
@@ -21,6 +22,49 @@ import {
   type WorkspaceLinkCandidate,
 } from "./session-detail";
 import type { Changeset } from "@minsky/domain/changeset/types";
+
+describe("projectTaskContext", () => {
+  const title = "Calculate invoice tax";
+  const address = { agentSessionId: "native-id", harness: "codex", label: "Tax review" };
+  const ownerConversationId = "internal-owner";
+  const task = { title, ownerConversationId };
+
+  test("unavailable, legacy and explicitly empty owner fields stay distinct", () => {
+    expect(projectTaskContext(null)).toEqual({ taskTitle: null });
+    const legacy = { title, claimedBy: "opaque", metadata: { ownerConversationId } };
+    expect(projectTaskContext(legacy)).toEqual({ taskTitle: title });
+    expect(projectTaskContext({ title, ownerConversationId: null })).toEqual({
+      taskTitle: title,
+      taskOwner: { state: "unclaimed" },
+    });
+  });
+
+  test("only the verified address for the current owner crosses the read boundary", () => {
+    const result = projectTaskContext({
+      ...task,
+      ownerAddress: { ...address, conversationId: ownerConversationId },
+    });
+    expect(result.taskOwner).toEqual({
+      state: "claimed",
+      conversationId: ownerConversationId,
+      address,
+    });
+    const stale = projectTaskContext({
+      ...task,
+      ownerAddress: { ...address, conversationId: "earlier-owner" },
+    });
+    expect(stale.taskOwner).toEqual({ state: "claimed", conversationId: ownerConversationId });
+  });
+
+  test("a known claim without attribution keeps its time and exposes no contact", () => {
+    const claimedAt = new Date("2026-12-28T17:12:31Z");
+    const active = { title, ownerConversationId: null, claimedAt, claimedBy: "opaque" };
+    expect(projectTaskContext(active).taskOwner).toEqual({
+      state: "unattributed",
+      claimedAt: claimedAt.toISOString(),
+    });
+  });
+});
 
 function cs(lastActivityAt: string | null, createdAt: string | null) {
   return { session: { lastActivityAt, createdAt } satisfies ChangesetRecencyFields };

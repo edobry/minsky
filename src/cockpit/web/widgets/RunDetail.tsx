@@ -32,10 +32,9 @@
  * sub-line is conditional, the presence readout is one or two lines). One
  * sticky container holding both is the only shape that keeps them stacked
  * without measuring. Remounting on `id` change (`<RunDetail key={id} .../>`)
- * still resets internal tab-adjacent state (e.g. the multi-conversation
- * switcher selection) cleanly.
+ * resets internal state. Workspace conversation selection follows the URL.
  */
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { useLocation, useNavigate, Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
@@ -44,6 +43,7 @@ import { ErrorState } from "../components/ErrorState";
 import { MetaItem } from "../components/MetaItem";
 import { WaitingQuestionNotice } from "../components/WaitingQuestionNotice";
 import { cn } from "../lib/utils";
+import { ConversationContextHeader } from "./ConversationContextHeader";
 import { ConversationView } from "./ConversationView";
 import { ContextBlockView } from "./ContextBlockView";
 import { ConversationOverviewPanel } from "./ConversationOverviewPanel";
@@ -51,7 +51,7 @@ import { SessionFilm } from "../components/session-film/SessionFilm";
 import { livenessDotClass } from "../lib/liveness-colors";
 import { formatLinkType } from "../lib/conversation-link-type";
 import { relativeTime, shortenId } from "../lib/format";
-import { parseTurnAddress } from "../lib/conversation-turn-address";
+import { parseTurnAddress, TOOL_USE_PARAM, TURN_PARAM } from "../lib/conversation-turn-address";
 import type { WorkspaceId, ConversationId } from "@minsky/domain/ids";
 import type { ConversationLinkSource } from "../../conversation-link-source";
 import {
@@ -61,7 +61,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../components/ui/select";
-import type { SessionPrRef } from "../../session-detail";
+import type { ConversationTaskOwner, SessionPrRef } from "../../session-detail";
 
 // ---------------------------------------------------------------------------
 // Types — mirror the backend payloads (session-detail.ts / workspace-overview.ts)
@@ -82,6 +82,7 @@ export interface WorkspaceOverviewFields {
     shortId: string | null;
     taskId: string | null;
     taskTitle: string | null;
+    taskOwner?: ConversationTaskOwner;
     status: string | null;
     liveness: "healthy" | "idle" | "stale" | "orphaned";
     agentId: string | null;
@@ -100,6 +101,7 @@ export interface WorkspaceOverviewFields {
 
 /** A single conversation candidate — drives the multi-conversation switcher. */
 export interface ConversationCandidate {
+  harness?: string | null;
   agentSessionId: string;
   startedAt: string | null;
   /**
@@ -546,7 +548,7 @@ export function RunDetail({
   renderActiveConversationChrome,
   renderActiveConversationTail,
 }: RunDetailProps) {
-  const { pathname, search } = useLocation();
+  const { pathname, search, hash, state } = useLocation();
   const navigate = useNavigate();
   const base = basePathFor(keySpace, id);
   const tab = tabFromPathname(pathname, base, keySpace);
@@ -619,14 +621,43 @@ export function RunDetail({
           },
         ];
 
-  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
-  const activeConversationId: string | null =
-    keySpace === "conversation"
-      ? dataId
-      : (selectedConversationId ?? conversationCandidates[0]?.agentSessionId ?? null);
+  const selectedId =
+    keySpace === "workspace" ? new URLSearchParams(search).get("conversation") : null;
+  const selected = selectedId
+    ? conversationCandidates.find((candidate) => candidate.agentSessionId === selectedId)
+    : conversationCandidates[0];
+  const activeConversationId = selected?.agentSessionId ?? null;
+  const contextQuery = keySpace === "workspace" ? workspaceQuery : conversationOverviewQuery;
+  const workspace =
+    keySpace === "workspace" ? workspaceQuery.data : conversationOverviewQuery.data?.workspace;
+
+  // Freeze the first choice on this history entry. Newer links can reorder the
+  // workspace on refresh, even while the reader is looking at a specific turn.
+  useEffect(() => {
+    if (keySpace !== "workspace" || tab !== "conversation" || selectedId || !activeConversationId)
+      return;
+    const params = new URLSearchParams(search);
+    params.set("conversation", activeConversationId);
+    navigate({ pathname, search: params.toString(), hash }, { replace: true, state });
+  }, [keySpace, tab, selectedId, activeConversationId, pathname, search, hash, state, navigate]);
+
+  function selectConversation(next: string) {
+    if (!next || next === activeConversationId) return;
+    const params = new URLSearchParams(search);
+    params.set("conversation", next);
+    // A turn belongs to one transcript. Back restores the old address intact.
+    params.delete(TURN_PARAM);
+    params.delete(TOOL_USE_PARAM);
+    navigate({ pathname, search: params.toString() });
+  }
 
   function handleTabChange(value: string) {
-    navigate(pathForTab(base, keySpace, value as RunTab));
+    const path = pathForTab(base, keySpace, value as RunTab);
+    navigate(
+      selectedId
+        ? { pathname: path, search: new URLSearchParams({ conversation: selectedId }).toString() }
+        : path
+    );
   }
 
   // mt#5808 — asks are bound to a WORKSPACE session, so a conversation-keyed
@@ -677,70 +708,79 @@ export function RunDetail({
             belongs above the presence chip rather than beside the transcript:
             it selects the conversation that chip, the Context tab, and the Film
             tab all key on, so its effect is chrome-wide and not tab-local.
-            Rendered on every tab for that reason; the trigger condition (>1
-            candidate) is unchanged, which keeps it hidden for the ~85% of
-            workspaces that have exactly one conversation. */}
-        {keySpace === "workspace" && conversationCandidates.length > 1 && activeConversationId && (
-          <div
-            className="flex items-center gap-2 text-xs text-muted-foreground"
-            data-testid="conversation-switcher"
-          >
-            <span className="shrink-0">Conversation</span>
-            {/* `value` must be a definite string: Radix treats a nullish
-                  `value` as UNCONTROLLED, which would let this Select's own
-                  internal state drift from `selectedConversationId`. The
-                  guard above already implies a candidate exists; narrowing
-                  on `activeConversationId` makes that explicit to the type
-                  system instead of papering over it with `?? undefined`. */}
-            <Select
-              value={activeConversationId}
-              onValueChange={(v) => setSelectedConversationId(v || null)}
+            A single remaining conversation is selectable when the original
+            choice disappeared. The reader must opt in to that replacement. */}
+        {keySpace === "workspace" &&
+          (conversationCandidates.length > 1 ||
+            (!activeConversationId && conversationCandidates.length === 1)) && (
+            <div
+              className="flex items-center gap-2 text-xs text-muted-foreground"
+              data-testid="conversation-switcher"
             >
-              <SelectTrigger className="h-7 max-w-[32rem] text-xs" aria-label="Conversation">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {conversationCandidates.map((c) => (
-                  <SelectItem
-                    key={c.agentSessionId}
-                    value={c.agentSessionId}
-                    // The uuid stays reachable without spending a line on it
-                    // (mt#3691 SC2) — it is the thing this task removed from
-                    // the primary text, not from the UI.
-                    title={c.agentSessionId}
-                  >
-                    {/* `min-w-0` is load-bearing, not defensive tidying: a
+              <span className="shrink-0">Conversation</span>
+              <Select value={activeConversationId ?? ""} onValueChange={selectConversation}>
+                <SelectTrigger
+                  className="h-7 min-w-0 max-w-[32rem] text-xs"
+                  aria-label="Conversation"
+                >
+                  <SelectValue placeholder="Choose a conversation" />
+                </SelectTrigger>
+                <SelectContent>
+                  {conversationCandidates.map((c) => (
+                    <SelectItem
+                      key={c.agentSessionId}
+                      value={c.agentSessionId}
+                      // The uuid stays reachable without spending a line on it
+                      // (mt#3691 SC2) — it is the thing this task removed from
+                      // the primary text, not from the UI.
+                      title={c.agentSessionId}
+                    >
+                      {/* `min-w-0` is load-bearing, not defensive tidying: a
                           flex item's default `min-width: auto` refuses to
                           shrink below its content, so the `truncate` below
                           would never fire and a long label — the COMMON case,
                           since tier 1 is a full task title — would push the
                           chip and the age out of the pinned bar instead of
                           ellipsizing. */}
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate">{c.label ?? shortenId(c.agentSessionId)}</span>
-                      {c.linkType && (
-                        <span className="shrink-0 rounded border border-border px-1 text-[10px] text-muted-foreground">
-                          {formatLinkType(c.linkType)}
-                        </span>
-                      )}
-                      {c.startedAt && (
-                        <span className="shrink-0 text-muted-foreground">
-                          {relativeTime(c.startedAt)}
-                        </span>
-                      )}
-                    </span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        )}
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate">{c.label ?? shortenId(c.agentSessionId)}</span>
+                        {c.linkType && (
+                          <span className="shrink-0 rounded border border-border px-1 text-[10px] text-muted-foreground">
+                            {formatLinkType(c.linkType)}
+                          </span>
+                        )}
+                        {c.startedAt && (
+                          <span className="shrink-0 text-muted-foreground">
+                            {relativeTime(c.startedAt)}
+                          </span>
+                        )}
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
         {/* mt#3554 — conversation-keyed chrome (the presence value). Gated on a
             resolved conversation so an unlinked workspace renders nothing here
             rather than an empty or "unknown" chip. */}
         {activeConversationId && renderActiveConversationChrome?.(activeConversationId)}
         {/* mt#5808 — above the tabs, so it is on every tab. */}
         <WaitingQuestionNotice sessionId={workspaceSessionId} />
+        {tab === "conversation" && activeConversationId && !contextQuery.isPending && (
+          <ConversationContextHeader
+            reader={{
+              agentSessionId: activeConversationId,
+              harness:
+                keySpace === "workspace"
+                  ? selected?.harness
+                  : conversationOverviewQuery.data?.conversationMeta.harness,
+            }}
+            showAddress={keySpace === "workspace"}
+            workspace={workspace?.session ?? null}
+            unavailable={contextQuery.isError}
+          />
+        )}
         <Tabs value={tab} onValueChange={handleTabChange}>
           <TabsList className="h-8 gap-0.5 bg-transparent p-0 border-0">
             {runTabsFor(keySpace).map((t) => (
@@ -817,7 +857,9 @@ export function RunDetail({
             />
           ) : (
             <p className="text-sm text-muted-foreground">
-              No conversation linked to this workspace yet.
+              {selectedId
+                ? "The selected conversation is unavailable in this workspace."
+                : "No conversation linked to this workspace yet."}
             </p>
           )}
         </div>

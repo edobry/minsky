@@ -17,6 +17,7 @@ import type { SessionRecord } from "@minsky/domain/session/types";
 import { getServerTaskService } from "./db-providers";
 import {
   buildSessionMeta,
+  projectTaskContext,
   buildPrRef,
   githubRepoWebBase,
   parseGitLog,
@@ -169,13 +170,13 @@ export async function buildWorkspaceOverview(
   })();
 
   const taskTitleStartedAt = performance.now();
-  const taskTitlePromise: Promise<string | null> = (async () => {
+  const taskPromise = (async () => {
     if (!record.taskId) return null;
     try {
       const taskService = await getServerTaskService();
       if (!taskService) return null;
       const task = await taskService.getTask(record.taskId);
-      return task?.title ?? null;
+      return task;
     } catch (titleErr) {
       const msg = titleErr instanceof Error ? titleErr.message : String(titleErr);
       log.debug(`[workspace-overview] task-title enrichment degraded: ${msg}`);
@@ -186,12 +187,12 @@ export async function buildWorkspaceOverview(
   // mt#4663 — the two run concurrently, so `totalMs` is roughly the LARGER of
   // these rather than their sum; reporting both is what makes the floor
   // attributable to one of them.
-  const [commits, taskTitle] = await Promise.all([
+  const [commits, task] = await Promise.all([
     commitsPromise.then((value) => {
       commitsMs = performance.now() - commitsStartedAt;
       return value;
     }),
-    taskTitlePromise.then((value) => {
+    taskPromise.then((value) => {
       taskTitleMs = performance.now() - taskTitleStartedAt;
       return value;
     }),
@@ -199,8 +200,9 @@ export async function buildWorkspaceOverview(
 
   onTiming?.({ commitsMs, taskTitleMs, totalMs: performance.now() - startedAt });
 
+  const { taskTitle, taskOwner } = projectTaskContext(task);
   return {
-    session: buildSessionMeta(record, taskTitle),
+    session: buildSessionMeta(record, taskTitle, taskOwner),
     commits,
     pr: buildPrRef(record),
   };
