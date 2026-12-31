@@ -38,6 +38,7 @@ class FakeDriver extends EventEmitter implements ProcessLike {
 const ANTHROPIC_KEY_NAME = "ANTHROPIC_API_KEY";
 const AUTH_STATUS = "authentication/status";
 const PRIVATE_DIAGNOSTIC = "private diagnostic";
+const UNEXPECTED_SPAWN = "unexpected spawn";
 const FAKE_DB = {
   __marker: "fake-db",
 } as unknown as import("drizzle-orm/postgres-js").PostgresJsDatabase;
@@ -80,7 +81,7 @@ test("resume refuses a persisted Codex drive paired with Claude transport", () =
     },
     registry: new DrivenSessionRegistry(),
     spawnFn: () => {
-      throw new Error("unexpected spawn");
+      throw new Error(UNEXPECTED_SPAWN);
     },
   });
   expect(record.status).toBe("unrecoverable");
@@ -384,9 +385,32 @@ test("a Codex API resume without its key returns a reason instead of throwing", 
     registry: new DrivenSessionRegistry(),
     getOpenAiApiKey: () => null,
     spawnFn: () => {
-      throw new Error("unexpected spawn");
+      throw new Error(UNEXPECTED_SPAWN);
     },
   });
   expect(record.status).toBe("unrecoverable");
   expect(record.unrecoverableReason).toContain("ai.providers.openai.apiKey");
+});
+
+test("a persisted Codex resume prepares the adapter before it takes the lock", async () => {
+  const steps: string[] = [];
+  const result = await orchestrateDrivenSessionResume(BASE_ROW.localId, {
+    getDb: async () => FAKE_DB,
+    getPersisted: async () => ({ ...BASE_ROW, harnessKind: "codex", transportId: "acp" }),
+    registry: new DrivenSessionRegistry(),
+    // An installation can take 30 seconds. It must not hold a database transaction open.
+    prepareDrive: async () => {
+      steps.push("prepare");
+      return { adapter: { reason: "no adapter" }, release: () => steps.push("release") };
+    },
+    withResumeLock: async (_db, _id, fn) => {
+      steps.push("lock");
+      return { acquired: true, result: await fn() };
+    },
+    spawnFn: () => {
+      throw new Error(UNEXPECTED_SPAWN);
+    },
+  });
+  expect(result).toMatchObject({ outcome: "unrecoverable", reason: "no adapter" });
+  expect(steps).toEqual(["prepare", "lock", "release"]);
 });

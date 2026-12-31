@@ -19,6 +19,7 @@ import type { Server } from "http";
 import express from "express";
 import {
   DrivenSessionRegistry,
+  sendDrivenSessionInput,
   type DrivenSessionRecord,
   type ProcessLike,
   type SpawnFn,
@@ -664,7 +665,119 @@ describe("GET /api/driven-session/turn-active", () => {
     expect(body.activeSessionIds).toEqual([active.body.sessionId]);
     expect(body.activeSessionIds).not.toContain(idle.body.sessionId);
   });
+
+  test("a Codex drive is active from a message until its reply settles, whatever else arrives", async () => {
+    const agents: ReturnType<typeof makeCodexAgent>[] = [];
+    const h = await makeHarness({
+      getConfiguredOpenAiApiKey: () => "fixture",
+      spawnFn: () => {
+        const agent = makeCodexAgent();
+        agents.push(agent);
+        return agent.proc;
+      },
+    });
+    const start = async (name: string) => {
+      const { body } = await post(h.url, {
+        cwd: realDir(name),
+        harnessKind: "codex",
+        authMode: "api-key",
+      });
+      const record = h.registry.get(body.sessionId);
+      const agent = agents.at(-1);
+      if (!record || !agent) throw new Error("missing Codex drive");
+      return { id: body.sessionId as string, record, agent };
+    };
+    const active = async () => {
+      const res = await fetch(`${h.url}/api/driven-session/turn-active`);
+      return ((await res.json()) as { activeSessionIds: string[] }).activeSessionIds;
+    };
+    const until = async (condition: () => boolean) => {
+      for (let i = 0; i < 400 && !condition(); i++) await Bun.sleep(5);
+      expect(condition()).toBe(true);
+    };
+
+    const drive = await start("codex-active");
+    // Opening the conversation counts: a restart now would lose it.
+    expect(await active()).toEqual([drive.id]);
+    drive.agent.open();
+    await until(() => drive.record.harnessSessionId !== null);
+    expect(await active()).toEqual([]);
+
+    const other = await start("codex-other");
+    other.agent.open();
+    await until(() => other.record.harnessSessionId !== null);
+
+    for (const outcome of [
+      { result: { stopReason: "end_turn" } },
+      { result: { stopReason: "cancelled" } },
+      { error: { code: -32603, message: "private provider text" } },
+    ]) {
+      const seen = drive.agent.prompts.length;
+      expect(sendDrivenSessionInput(drive.record, "go")).toBe(true);
+      await until(() => drive.agent.prompts.length > seen);
+      drive.agent.update({ sessionUpdate: "session_info_update" });
+      expect(await active()).toEqual([drive.id]);
+      const events = drive.record.eventLog.length;
+      drive.agent.settle(outcome);
+      await until(() => drive.record.eventLog.length > events);
+      // A late update after the end used to look like a new turn.
+      drive.agent.update({ sessionUpdate: "session_info_update", title: "late" });
+      await until(() => drive.record.eventLog.at(-1)?.payload["title"] === "late");
+      expect(await active()).toEqual([]);
+      expect(drive.record.status).toBe("running");
+    }
+
+    // Two messages at once stay active until the second reply settles.
+    const before = drive.agent.prompts.length;
+    sendDrivenSessionInput(drive.record, "one");
+    sendDrivenSessionInput(drive.record, "two");
+    await until(() => drive.agent.prompts.length === before + 2);
+    const costs = drive.record.costHistory.length;
+    drive.agent.settle({ result: { stopReason: "end_turn" } });
+    await until(() => drive.record.costHistory.length === costs + 1);
+    expect(await active()).toEqual([drive.id]);
+    drive.agent.settle({ result: { stopReason: "end_turn" } });
+    await until(() => drive.record.costHistory.length === costs + 2);
+    expect(await active()).toEqual([]);
+
+    sendDrivenSessionInput(drive.record, "last");
+    expect(await active()).toEqual([drive.id]);
+    drive.agent.proc.emit("exit", 1, null);
+    expect(await active()).toEqual([]);
+    expect(JSON.stringify(drive.record.eventLog)).not.toContain("private provider text");
+  });
 });
+
+/** A Codex adapter that opens its conversation and settles prompts only when told to. */
+function makeCodexAgent() {
+  const proc = new FakeClaudeProcess();
+  const prompts: unknown[] = [];
+  let opening: unknown;
+  const write = (frame: Record<string, unknown>) =>
+    proc.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
+  proc.stdin.on("data", (chunk: Buffer) => {
+    for (const line of chunk.toString().split("\n").filter(Boolean)) {
+      const { id, method } = JSON.parse(line);
+      if (method === "initialize") write({ id, result: { protocolVersion: 1 } });
+      else if (method === "authentication/status")
+        write({ id, result: { type: "gateway", name: "minsky-openai" } });
+      else if (method === "session/new") opening = id;
+      else if (method === "session/prompt") prompts.push(id);
+    }
+  });
+  let settled = 0;
+  return {
+    proc,
+    prompts,
+    open() {
+      if (opening === undefined) setTimeout(() => this.open(), 1);
+      else write({ id: opening, result: { sessionId: crypto.randomUUID() } });
+    },
+    update: (update: Record<string, unknown>) =>
+      write({ method: "session/update", params: { sessionId: "any", update } }),
+    settle: (outcome: Record<string, unknown>) => write({ id: prompts[settled++], ...outcome }),
+  };
+}
 
 /**
  * POST /api/driven-session/attach (mt#3095).

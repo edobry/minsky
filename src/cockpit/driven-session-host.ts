@@ -246,6 +246,13 @@ export interface DrivenSessionRecord {
    * count, so MAX_EVENT_LOG-style bounding is unnecessary here).
    */
   readonly costHistory: DrivenSessionCostSummary[];
+  /**
+   * Messages sent over ACP whose reply has not settled (mt#6908). Kept apart from the event log:
+   * an agent can send metadata after a reply, so the last event cannot tell whether one is open.
+   * Unused for Claude Code, which can answer several queued messages with one `result`. A process
+   * that ends leaves its count standing, which says that it was interrupted.
+   */
+  openTurns: number;
   /** Live WS subscribers (registered by ./driven-session-ws.ts on connect). */
   readonly subscribers: Set<DrivenSessionSubscriber>;
   /**
@@ -408,8 +415,10 @@ export function hasLiveSessionDriver(record: DrivenSessionRecord): boolean {
 
 /**
  * True when `record` has an actively in-flight turn (mt#3048, RFC
- * "Conversation-first drive" Phase 1 slice 6) — its latest observed event is
- * not yet a terminal `result`/`minsky_exit` event. This is the daemon-side
+ * "Conversation-first drive" Phase 1 slice 6). For Claude Code its latest
+ * observed event is not yet a terminal `result`/`minsky_exit` event. Over ACP a
+ * sent message has not settled yet ({@link DrivenSessionRecord.openTurns}), or the
+ * conversation is still being opened, which a restart would lose. This is the daemon-side
  * signal the cockpit-tray watcher's pre-restart gate
  * (cockpit-tray/src-tauri/src/watcher_backend.rs) queries before triggering a
  * hot-reload daemon restart, so it can defer (a bounded grace period, never
@@ -423,12 +432,14 @@ export function hasLiveSessionDriver(record: DrivenSessionRecord): boolean {
  *     live turn to interrupt, that is exactly the case the mt#3038 resume
  *     machinery exists to recover, not a reason to defer a restart.
  *
- * A freshly-spawned record with NO events yet (before the transport's first
+ * A freshly-spawned Claude Code record with NO events yet (before the transport's first
  * observed event, e.g. its `system`/`init` signal) counts as mid-turn: its
  * first turn is already in flight and has not reached a terminal event.
  */
 export function isDrivenSessionMidTurn(record: DrivenSessionRecord): boolean {
   if (isTerminalStatus(record.status) || record.status === "reconnecting") return false;
+  if (record.transportId === TRANSPORT_ID_ACP)
+    return record.openTurns > 0 || record.harnessSessionId === null;
   const last = record.eventLog[record.eventLog.length - 1];
   if (!last) return true;
   const type = last.payload["type"];
@@ -518,6 +529,15 @@ function selectDriverTransport(overrides: {
   };
 }
 
+/** Names the conversation on an ACP drive's final frame: the event log drops its oldest frames, and
+ * without the id the view takes a crash for a drive that never opened. Claude Code frames stay as
+ * they are. */
+function conversationId(record: DrivenSessionRecord): { sessionId?: string } {
+  return record.transportId === TRANSPORT_ID_ACP && record.harnessSessionId
+    ? { sessionId: record.harnessSessionId }
+    : {};
+}
+
 /**
  * Fold one normalized {@link DriverTransportEvent} into supervisor state —
  * the successor to the pre-split `wireChildProcess`'s bookkeeping half.
@@ -549,7 +569,11 @@ function handleTransportEvent(
     record.status = "crashed";
     record.crashError = event.crashError;
     log.error(`[driven-session] spawn error for ${record.localId}: ${event.crashError}`);
-    appendEvent(record, { type: "minsky_error", message: record.crashError });
+    appendEvent(record, {
+      type: "minsky_error",
+      message: record.crashError,
+      ...conversationId(record),
+    });
     notifyStateChange(record, opts.onStateChange);
     return;
   }
@@ -557,7 +581,11 @@ function handleTransportEvent(
   if (event.kind === "processExited") {
     record.exitCode = event.code;
     record.exitSignal = event.signal;
-    record.status = classifyExit(record, event.code, event.signal);
+    // A reported failure also ends the process, and an adapter whose input closes exits with 0.
+    record.status =
+      record.status === "crashed" && !record.stopRequested
+        ? "crashed"
+        : classifyExit(record, event.code, event.signal);
     if (record.status === "crashed" && !record.crashError && event.crashErrorBase) {
       record.crashError = `${event.crashErrorBase}${
         record.harnessSessionId ? "" : " (no init event was ever observed)"
@@ -569,8 +597,10 @@ function handleTransportEvent(
       signal: event.signal,
       status: record.status,
       ...(record.crashError ? { error: record.crashError } : {}),
+      ...conversationId(record),
     });
-    notifyStateChange(record, opts.onStateChange);
+    // After a driver swap the saved row belongs to the record that replaced this one.
+    if (registry.get(record.localId) === record) notifyStateChange(record, opts.onStateChange);
     return;
   }
 
@@ -590,6 +620,7 @@ function handleTransportEvent(
   }
 
   if (event.kind === "turnResult") {
+    record.openTurns = Math.max(0, record.openTurns - 1);
     record.costHistory.push(event.summary);
     if (opts.onResultSummary) {
       try {
@@ -891,6 +922,7 @@ export function startDrivenSession(opts: StartDrivenSessionOptions): StartDriven
     // A fresh spawn STARTS the conversation — there is no prior history.
     needsHistoryReplay: false,
     costHistory: [],
+    openTurns: 0,
     subscribers: new Set(),
   };
   registry.install(record, installOpts);
@@ -1139,6 +1171,7 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     // record's log (mt#3453).
     needsHistoryReplay: true,
     costHistory: [],
+    openTurns: 0,
     subscribers: new Set(),
   };
 
@@ -1153,11 +1186,13 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
   };
   // No socket, persistence observer or interruption notice sees a provisional generation.
   let published = !waitForResume;
+  const held: DriverTransportEvent[] = [];
   let failure: string | undefined;
   if (published) announce();
   transport.attach(spawnResult.proc, previous.cwd, (event) => {
     if (published) handleTransportEvent(record, registry, event, opts);
     else if (event.kind === "processError") failure ??= event.crashError;
+    else held.push(event);
   });
 
   if (!waitForResume) {
@@ -1171,6 +1206,7 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     record = { ...record, status: "spawned", driverGeneration: previous.driverGeneration + 1 };
     published = true;
     announce();
+    for (const event of held) handleTransportEvent(record, registry, event, opts);
     notifyInterrupted();
     return record;
   };
@@ -1299,6 +1335,7 @@ export function buildReconnectingDrivenSessionRecord(
     // Rehydrated at boot: its predecessor's log died with that process (mt#3453).
     needsHistoryReplay: true,
     costHistory: [],
+    openTurns: 0,
     subscribers: new Set(),
   };
 }
@@ -1325,7 +1362,7 @@ export function buildReconnectingDrivenSessionRecord(
  * from harness-origin `user` frames (mt#3374 keys on that distinction rather
  * than re-deriving it from the text).
  *
- * Appending here also makes {@link isDrivenSessionMidTurn} report true for the
+ * Sending also makes {@link isDrivenSessionMidTurn} report true for the
  * window between the operator pressing send and the child's first response
  * frame — correct, not incidental: a turn IS in flight, so the cockpit-tray
  * restart gate should defer exactly as it does mid-stream.
@@ -1371,6 +1408,7 @@ export function sendDrivenSessionInput(
   if (!hasLiveSessionDriver(record)) return false;
   const delivered = record.transport.sendUserTurn(record.proc, text, opts.images ?? []);
   if (!delivered) return false;
+  if (record.transportId === TRANSPORT_ID_ACP) record.openTurns += 1;
   if (opts.echo !== false) {
     appendEvent(record, {
       type: DRIVEN_OPERATOR_INPUT_EVENT_TYPE,
@@ -1445,7 +1483,7 @@ export function markDrivenSessionCrashedByPid(
   log.error(
     `[driven-session] daemon-attributed crash for ${record.localId} (pid=${pid}): ${reason}`
   );
-  appendEvent(record, { type: "minsky_error", message: reason });
+  appendEvent(record, { type: "minsky_error", message: reason, ...conversationId(record) });
   notifyStateChange(record, opts.onStateChange);
   return record;
 }

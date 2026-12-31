@@ -583,3 +583,109 @@ describe("foldDrivenSessionEvent — the model the run reports (mt#5990)", () =>
     expect(fold(init, reply("<synthetic>")).reportedModel).toBe("claude-opus-5-6");
   });
 });
+
+// ---------------------------------------------------------------------------
+// Codex over ACP (mt#6900): raw session/update payloads and the host's own frames
+// ---------------------------------------------------------------------------
+
+const acpText = (text: string, messageId?: string) => ({
+  sessionUpdate: "agent_message_chunk",
+  content: { type: "text", text },
+  ...(messageId ? { messageId } : {}),
+});
+const acpResult = (stopReason: string, error?: string) => ({
+  type: "minsky_acp_prompt_result",
+  stopReason,
+  ...(error ? { error } : {}),
+});
+const operator = (text: string) => ({ type: "minsky_operator_input", text });
+const TOOL_UPDATE = "tool_call_update";
+const contents = (state: DrivenAccumulatorState) =>
+  state.blocks.map((block) => (block.content as { content: unknown }).content);
+
+describe("ACP drives", () => {
+  test.each(["minsky_acp_session_new", "minsky_acp_session_resumed"])(
+    "%s names the conversation, so a crash keeps the transcript",
+    (type) => {
+      const state = fold(
+        createInitialDrivenAccumulatorState(),
+        { type, sessionId: "codex-1" },
+        operator("hi"),
+        acpText("hello"),
+        { type: "minsky_error", message: "sign-in changed" }
+      );
+      expect(state.harnessSessionId).toBe("codex-1");
+      expect(state.runStatus).toBe("crashed");
+      expect(state.blocks).toHaveLength(2);
+      expect(fold(createInitialDrivenAccumulatorState(), { type, sessionId: "x" }).runStatus).toBe(
+        "running"
+      );
+    }
+  );
+
+  test("a failed prompt shows its reason, reopens the composer and keeps the next reply apart", () => {
+    const failed = fold(
+      createInitialDrivenAccumulatorState(),
+      operator("one"),
+      acpText("partial"),
+      acpResult("error", "Codex could not finish this reply.")
+    );
+    expect(failed.interactionState).toBe("awaiting-input");
+    expect(failed.resultSummary).toEqual({ subtype: "error", isError: true });
+    expect(failed.errorMessage).toBe("Codex could not finish this reply.");
+    const next = fold(failed, operator("two"));
+    expect(next.errorMessage).toBeNull();
+    const done = fold(next, acpText("answer"), acpResult("end_turn"));
+    expect(contents(done)).toEqual([
+      [{ type: "text", text: "one" }],
+      [{ type: "text", text: "partial" }],
+      [{ type: "text", text: "two" }],
+      [{ type: "text", text: "answer" }],
+    ]);
+  });
+
+  test("tool activity stays between the messages around it", () => {
+    const state = fold(
+      createInitialDrivenAccumulatorState(),
+      operator("check"),
+      acpText("I'll check ", "m1"),
+      acpText("the file.", "m1"),
+      acpText("One moment.", "m2"),
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "t1",
+        title: "cat a.txt",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: { command: "cat a.txt" },
+      },
+      { sessionUpdate: TOOL_UPDATE, toolCallId: "t1", status: "in_progress" },
+      {
+        sessionUpdate: TOOL_UPDATE,
+        toolCallId: "t1",
+        status: "failed",
+        rawOutput: { formatted_output: "no such file", exit_code: 1 },
+      },
+      acpText("Done.", "m3"),
+      acpResult("end_turn")
+    );
+    expect(contents(state)).toEqual([
+      [{ type: "text", text: "check" }],
+      [
+        { type: "text", text: "I'll check the file." },
+        { type: "text", text: "One moment." },
+        { type: "tool_use", id: "t1", name: "cat a.txt", input: { command: "cat a.txt" } },
+      ],
+      [{ type: "tool_result", tool_use_id: "t1", content: "no such file", is_error: true }],
+      [{ type: "text", text: "Done." }],
+    ]);
+    // A repeated or late tool update adds nothing and does not reopen the turn.
+    const late = fold(state, {
+      sessionUpdate: TOOL_UPDATE,
+      toolCallId: "t1",
+      status: "completed",
+    });
+    expect(late.blocks).toHaveLength(state.blocks.length);
+    expect(late.interactionState).toBe("awaiting-input");
+  });
+});

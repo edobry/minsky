@@ -113,8 +113,11 @@ import type {
 // Agent command resolution — which ACP agent binary a harnessKind spawns.
 // ---------------------------------------------------------------------------
 
-// Bound the time a persisted resume can hold the cross-process lock.
-const CODEX_RESUME_TIMEOUT_MS = 30_000;
+// Codex setup and each sign-in check are local requests. A reply itself has no limit.
+const CODEX_REQUEST_TIMEOUT_MS = 30_000;
+/** JSON-RPC codes from the ACP SDK's RequestError. */
+const ACP_AUTH_REQUIRED = -32000;
+const ACP_REQUEST_CANCELLED = -32800;
 const CODEX_START_FAILED = "Cannot start Codex. Check the Cockpit service and retry.";
 
 interface AcpAgentCommand {
@@ -598,20 +601,7 @@ export class AcpTransport implements DriverTransport {
     const state = this.procState.get(proc);
     if (!state) return false;
     try {
-      if (state.isResume && state.harnessKind === HARNESS_KIND_CODEX) {
-        const result = await raceAgainstTimeout(
-          state.sessionIdDeferred.promise,
-          CODEX_RESUME_TIMEOUT_MS
-        );
-        if (result.timedOut) {
-          this.abortSetup(
-            state,
-            proc,
-            "Codex resume timed out. Check the service and sign-in, then retry."
-          );
-          return false;
-        }
-      } else await state.sessionIdDeferred.promise;
+      await state.sessionIdDeferred.promise;
       return !state.closed && !state.setupFailure;
     } catch {
       // intentional-swallow: the setup failure already reaches the socket through processError.
@@ -700,7 +690,24 @@ export class AcpTransport implements DriverTransport {
         // Defensive only — see comment above.
       });
 
-    void this.runInitAndSession(state, proc, onEvent);
+    void this.runSetup(state, proc, onEvent);
+  }
+
+  /** Codex must answer its setup requests in time. A resume holds the cross-process lock. */
+  private async runSetup(
+    state: AcpProcState,
+    proc: ProcessLike,
+    onEvent: (event: DriverTransportEvent) => void
+  ): Promise<void> {
+    const setup = this.runInitAndSession(state, proc, onEvent);
+    if (state.harnessKind !== HARNESS_KIND_CODEX) return setup;
+    const { timedOut } = await raceAgainstTimeout(setup, CODEX_REQUEST_TIMEOUT_MS);
+    if (!timedOut) return;
+    this.abortSetup(
+      state,
+      proc,
+      `Codex ${state.isResume ? "resume" : "setup"} timed out. Check the service and sign-in, then retry.`
+    );
   }
 
   /** Whether the connection closed and we are still waiting for an exit or error. */
@@ -881,14 +888,26 @@ export class AcpTransport implements DriverTransport {
     proc.kill("SIGTERM");
   }
 
-  private async checkAuth(state: AcpProcState, proc: ProcessLike): Promise<boolean> {
+  private async checkAuth(
+    state: AcpProcState,
+    proc: ProcessLike,
+    onRefused?: (reason: string) => void
+  ): Promise<boolean> {
     if (state.closed || state.setupFailure) return false;
     try {
-      await state.verifyAuth?.(state.connection);
+      if (state.verifyAuth) {
+        const checked = await raceAgainstTimeout(
+          state.verifyAuth(state.connection),
+          CODEX_REQUEST_TIMEOUT_MS
+        );
+        if (checked.timedOut)
+          throw new Error("Codex did not answer the sign-in check. Check the service, then retry.");
+      }
       return !state.closed && !state.setupFailure;
     } catch (error) {
       if (state.closed || state.setupFailure) return false;
       const crashError = error instanceof Error ? error.message : "Drive authentication failed";
+      onRefused?.(crashError);
       this.abortSetup(state, proc, crashError);
       return false;
     }
@@ -914,9 +933,17 @@ export class AcpTransport implements DriverTransport {
           cwd: state.cwd,
           mcpServers: [],
         });
+        if (state.closed || state.setupFailure) return;
+        // The view needs the conversation's id on a resume as much as on a start.
+        onEvent({
+          kind: "raw",
+          raw: { type: "minsky_acp_session_resumed", sessionId: state.sessionId },
+        });
         state.sessionIdDeferred.resolve(state.sessionId);
       } else {
         const result = await state.connection.newSession({ cwd: state.cwd, mcpServers: [] });
+        // A late answer must not open a drive that was already ended.
+        if (state.closed || state.setupFailure) return;
         state.sessionId = result.sessionId;
         state.sessionIdDeferred.resolve(result.sessionId);
         onEvent({
@@ -987,34 +1014,63 @@ export class AcpTransport implements DriverTransport {
     // multi-second round trip to hide.
     void state.sessionIdDeferred.promise
       .then(async (sessionId) => {
-        if (!(await this.checkAuth(state, proc))) return;
-        return state.connection.prompt({ sessionId, prompt }).then((response) => {
-          const turnIndex = state.turnIndex;
-          state.turnIndex += 1;
-          const summary: DrivenSessionCostSummary = {
-            turnIndex,
-            subtype: response.stopReason,
-            isError: response.stopReason === "refusal",
-            totalCostUsd: null,
-            durationMs: null,
-            durationApiMs: null,
-            numTurns: null,
-            usage: null,
-            modelUsage: null,
-            observedAt: new Date().toISOString(),
-          };
-          this.emitFromProc(proc, {
-            kind: "turnResult",
-            summary,
-            raw: { type: "minsky_acp_prompt_result", stopReason: response.stopReason },
-          });
-        });
+        // A refused check ends the process. End this unsent turn first, so the record does not
+        // count it as work that the crash interrupted.
+        const refused = (reason: string) => this.endTurn(state, proc, "error", reason);
+        if (!(await this.checkAuth(state, proc, refused))) return;
+        const response = await state.connection.prompt({ sessionId, prompt });
+        this.endTurn(state, proc, response.stopReason);
       })
-      .catch((err) => {
-        const message = err instanceof Error ? err.message : String(err);
-        log.error(`[acp-transport] prompt failed: ${message}`);
-      });
+      .catch((err) => this.failTurn(state, proc, err));
     return true;
+  }
+
+  /** Every prompt ends with exactly one of these, unless its process ends first. */
+  private endTurn(state: AcpProcState, proc: ProcessLike, stopReason: string, error?: string) {
+    const summary: DrivenSessionCostSummary = {
+      turnIndex: state.turnIndex,
+      subtype: stopReason,
+      isError: stopReason === "refusal" || stopReason === "error",
+      totalCostUsd: null,
+      durationMs: null,
+      durationApiMs: null,
+      numTurns: null,
+      usage: null,
+      modelUsage: null,
+      observedAt: new Date().toISOString(),
+    };
+    state.turnIndex += 1;
+    this.emitFromProc(proc, {
+      kind: "turnResult",
+      summary,
+      raw: { type: "minsky_acp_prompt_result", stopReason, ...(error ? { error } : {}) },
+    });
+  }
+
+  private failTurn(state: AcpProcState, proc: ProcessLike, err: unknown): void {
+    // The process or setup failure has its own event, which ends every open turn.
+    if (state.setupFailure || state.closed || state.connection.signal.aborted) return;
+    const code = err instanceof Error && "code" in err ? err.code : undefined;
+    if (code === ACP_REQUEST_CANCELLED) {
+      this.endTurn(state, proc, "cancelled");
+      return;
+    }
+    const codex = state.harnessKind === HARNESS_KIND_CODEX;
+    // Codex puts provider text in the error, which can include paths and account details.
+    log.error(
+      `[acp-transport] prompt failed (${state.harnessKind}): ${
+        codex ? `code ${String(code)}` : getLoggableErrorSummary(err)
+      }`
+    );
+    const agent = codex ? "Codex" : "The agent";
+    this.endTurn(
+      state,
+      proc,
+      "error",
+      code === ACP_AUTH_REQUIRED
+        ? `${agent} asks for a new sign-in. Check its login status, then send the message again.`
+        : `${agent} could not finish this reply. Check the sign-in and the remaining usage, then send the message again.`
+    );
   }
 
   /** `turnResult` (and any other post-attach event) is emitted from inside a
@@ -1049,13 +1105,14 @@ export class AcpTransport implements DriverTransport {
    * teardown against the write and can silently drop or corrupt it. Neither
    * RPC's OUTCOME gates teardown — an agent that doesn't advertise the
    * `session.close` capability, or a pipe that's already gone, must not
-   * block termination — only their SETTLING (success or failure) does,
-   * which is bounded by the RPCs' own timeout, not by this method.
+   * block termination. Neither must an agent that never answers: the SDK sets
+   * no limit on a request, so the wait for both ends after `graceMs`.
    */
   stop(proc: ProcessLike, opts: { graceMs?: number } = {}): void {
     const state = this.procState.get(proc);
     if (!state || state.closed) return;
     state.closed = true;
+    const graceMs = opts.graceMs ?? 3000;
     // mt#4943 PR #3612 R1 — a graceful stop is not a connection death worth
     // reporting; cancel any pending `closed`-watcher grace timer so it can
     // never fire (and emit a spurious `processError`) after this point.
@@ -1069,7 +1126,6 @@ export class AcpTransport implements DriverTransport {
       }
       // A child may exit while cancel/close settles or synchronously on stdin.end().
       if (state.exited) return;
-      const graceMs = opts.graceMs ?? 3000;
       const timer = setTimeout(() => {
         try {
           proc.kill("SIGTERM");
@@ -1087,14 +1143,14 @@ export class AcpTransport implements DriverTransport {
       return;
     }
     const sessionId = state.sessionId;
-    state.connection
+    const goodbye = state.connection
       .cancel({ sessionId })
       .catch(() => {
         // Best-effort — mirrors ClaudeStreamJsonTransport.stop's try/catch
         // posture around a pipe/process that may already be gone.
       })
-      .then(() => state.connection.closeSession({ sessionId }).catch(() => {}))
-      .finally(teardown);
+      .then(() => state.connection.closeSession({ sessionId }).catch(() => {}));
+    void raceAgainstTimeout(goodbye, graceMs).then(teardown);
   }
 
   isAlive(proc: ProcessLike): boolean {

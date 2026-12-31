@@ -23,7 +23,7 @@ import { describe, test, expect, afterAll, afterEach } from "bun:test";
 import { clock, pass, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import { EventEmitter } from "events";
 import { PassThrough } from "stream";
-import { localAccount, signInStamp } from "../commands/ops/codex-identity";
+import { localAccount } from "../commands/ops/codex-identity";
 import { codexAuth, loginClaims, OTHER_LOGIN } from "@minsky/domain/capacity/sign-in-fixtures";
 import { mkdtempSync, rmSync, writeFileSync, renameSync, symlinkSync, realpathSync } from "fs";
 import { tmpdir } from "os";
@@ -127,7 +127,7 @@ function scriptFakeAgent(proc: FakeAcpAgentProcess): { seen: JsonRpcFrame[] } {
       return;
     }
 
-    if (frame.method === "session/prompt") {
+    if (frame.method === PROMPT_METHOD) {
       const params = frame.params as { sessionId: string };
       // agent_message_chunk
       writeFrame(proc, {
@@ -333,6 +333,9 @@ function makeFakeAskRepository(resolution: { optionValue: string } | { policyClo
 
 const OWNER_LOGIN = "owner@example.invalid";
 const AUTH_STATUS = "authentication/status";
+const PROMPT_METHOD = "session/prompt";
+const PROMPT_RESULT = "minsky_acp_prompt_result";
+const PRIVATE_TEXT = "private provider text";
 const TEST_CWD = mkdtempSync(join(tmpdir(), "acp-transport-"));
 const BYPASS_PERMISSIONS = "bypassPermissions" as const;
 const HARNESS_SESSION_DISCOVERED = "harnessSessionDiscovered" as const;
@@ -991,7 +994,7 @@ describe("Codex subscription dispatch", () => {
                 ? { type: "chat-gpt", email: OWNER_LOGIN }
                 : frame.method === "session/new"
                   ? { sessionId: "new" }
-                  : frame.method === "session/prompt"
+                  : frame.method === PROMPT_METHOD
                     ? { stopReason: "end_turn" }
                     : {};
           writeFrame(proc, { jsonrpc: "2.0", id: frame.id, result });
@@ -1007,7 +1010,7 @@ describe("Codex subscription dispatch", () => {
         AUTH_STATUS,
         `session/${operation}`,
         AUTH_STATUS,
-        "session/prompt",
+        PROMPT_METHOD,
       ]);
       expect(checked[0]).toBe(operation === "resume" ? "prior" : null);
     }
@@ -1123,29 +1126,219 @@ test.each(["new", "resume"])(
   }
 );
 
-test("only a stable sign-in file can bind a drive, even for the same email", async () => {
-  const home = mkdtempSync(join(TEST_CWD, "drive-identity-"));
-  const account = "f04eed14-32e2-40f8-b0da-ef409f7d1255";
-  const file = join(home, "auth.json");
+const SIGN_IN_FILE = "auth.json";
+const OTHER_WORKSPACE = "f04eed14-32e2-40f8-b0da-ef409f7d1255";
+
+/** The same login in a second workspace. */
+function otherWorkspace() {
+  const auth = codexAuth("pro", {
+    "https://api.openai.com/auth": {
+      chatgpt_account_id: OTHER_WORKSPACE,
+      chatgpt_plan_type: "pro",
+    },
+  });
+  return { ...auth, tokens: { ...auth.tokens, account_id: OTHER_WORKSPACE } };
+}
+
+test("the local account follows the signed-in workspace and login, not the file", async () => {
+  const root = mkdtempSync(join(TEST_CWD, "drive-identity-"));
+  const file = join(root, SIGN_IN_FILE);
   const input = codexAuth();
   writeFileSync(file, JSON.stringify(input), { mode: 0o600 });
-  const stamp = signInStamp(home);
-  expect(stamp).not.toBeNull();
-  const binding = { root: home, stamp, email: loginClaims().email };
-  expect(await localAccount(binding)).toBe(input.tokens.account_id);
-  expect(await localAccount({ ...binding, email: OTHER_LOGIN })).toBeNull();
-  const claims = {
-    "https://api.openai.com/auth": { chatgpt_account_id: account, chatgpt_plan_type: "pro" },
-  };
-  const other = codexAuth("pro", claims);
-  writeFileSync(
-    `${file}.new`,
-    JSON.stringify({ ...other, tokens: { ...other.tokens, account_id: account } }),
-    { mode: 0o600 }
-  );
+  const { email } = loginClaims();
+  expect(await localAccount({ root, email })).toBe(input.tokens.account_id);
+  expect(await localAccount({ root, email: OTHER_LOGIN })).toBeNull();
+  writeFileSync(`${file}.new`, JSON.stringify(otherWorkspace()), { mode: 0o600 });
   renameSync(`${file}.new`, file);
-  expect(await localAccount(binding)).toBeNull();
-  expect(await localAccount({ ...binding, stamp: signInStamp(home) })).toBe(account);
+  expect(await localAccount({ root, email })).toBe(OTHER_WORKSPACE);
+});
+
+// Codex 0.152 rewrites both files itself: auth.json when it renews a token, config.toml when it
+// first opens a project. Either one used to end the drive at its next prompt.
+test.each(["renewed-token", "trusted-project", "half-written", "other-workspace"])(
+  "a live drive compares the signed-in account before a prompt: %s",
+  async (change) => {
+    const root = mkdtempSync(join(TEST_CWD, "live-identity-"));
+    const file = join(root, SIGN_IN_FILE);
+    const auth = codexAuth();
+    writeFileSync(file, JSON.stringify(auth), { mode: 0o600 });
+    const { calls, spawnFn } = makeFakeSpawnFn();
+    const transport = new AcpTransport({ spawnFn });
+    transport.spawn({
+      cwd: TEST_CWD,
+      permissionMode: BYPASS_PERMISSIONS,
+      harnessKind: "codex",
+      env: { CODEX_HOME: root },
+    });
+    const { proc } = first(calls);
+    const sent: string[] = [];
+    readFrames(
+      proc,
+      (frame) => {
+        sent.push(frame.method ?? "");
+        const results: Record<string, unknown> = {
+          initialize: { protocolVersion: 1 },
+          [AUTH_STATUS]: { type: "chat-gpt", email: loginClaims().email },
+          "session/new": { sessionId: "live" },
+          [PROMPT_METHOD]: { stopReason: "end_turn" },
+        };
+        writeFrame(proc, { jsonrpc: "2.0", id: frame.id, result: results[frame.method ?? ""] });
+      },
+      "manual"
+    );
+    const events: DriverTransportEvent[] = [];
+    transport.attach(proc, TEST_CWD, (event) => events.push(event));
+    await waitFor(() => events.some((event) => event.kind === HARNESS_SESSION_DISCOVERED));
+
+    const renewed = JSON.stringify({
+      ...auth,
+      tokens: { ...auth.tokens, access_token: "renewed" },
+      last_refresh: "2026-12-31T00:00:00Z",
+    });
+    if (change === "renewed-token") writeFileSync(file, renewed);
+    else if (change === "trusted-project")
+      writeFileSync(join(root, "config.toml"), '[projects."/x"]\ntrust_level = "trusted"\n', {
+        mode: 0o600,
+      });
+    else if (change === "half-written") {
+      writeFileSync(file, renewed.slice(0, 40));
+      setTimeout(() => writeFileSync(file, renewed), 30);
+    } else writeFileSync(file, JSON.stringify(otherWorkspace()));
+
+    transport.sendUserTurn(proc, "next");
+    if (change === "other-workspace") {
+      await waitFor(() => events.some((event) => event.kind === "processError"));
+      expect(sent).not.toContain(PROMPT_METHOD);
+      expect(proc.killed).toBe(true);
+      return;
+    }
+    await waitFor(() => events.some((event) => event.kind === "turnResult"));
+    expect(sent.at(-1)).toBe(PROMPT_METHOD);
+    expect(proc.killed).toBe(false);
+  }
+);
+
+/** An API-key drive with its conversation open. `answer` replies to everything after setup. */
+async function openApiDrive(answer: (frame: JsonRpcFrame) => Partial<JsonRpcFrame> | null) {
+  const { calls, spawnFn } = makeFakeSpawnFn();
+  const transport = new AcpTransport({ spawnFn, getOpenAiApiKey: () => "fixture" });
+  transport.spawn({
+    cwd: TEST_CWD,
+    permissionMode: BYPASS_PERMISSIONS,
+    harnessKind: "codex",
+    authMode: "api-key",
+  });
+  const { proc } = first(calls);
+  const sent: string[] = [];
+  const setup: Record<string, unknown> = {
+    initialize: { protocolVersion: 1 },
+    [AUTH_STATUS]: { type: "gateway", name: "minsky-openai" },
+    "session/new": { sessionId: "open" },
+  };
+  let opened = false;
+  readFrames(
+    proc,
+    (frame) => {
+      const method = frame.method ?? "";
+      sent.push(method);
+      const reply = opened ? answer(frame) : { result: setup[method] };
+      if (method === "session/new") opened = true;
+      if (reply) writeFrame(proc, { jsonrpc: "2.0", id: frame.id, ...reply });
+    },
+    "manual"
+  );
+  const events: DriverTransportEvent[] = [];
+  transport.attach(proc, TEST_CWD, (event) => events.push(event));
+  await waitFor(() => events.some((event) => event.kind === HARNESS_SESSION_DISCOVERED));
+  const results = () => events.flatMap((e) => (e.kind === "turnResult" ? [e] : []));
+  return { transport, proc, sent, events, results };
+}
+
+const signedIn = (frame: JsonRpcFrame) =>
+  frame.method === AUTH_STATUS ? { result: { type: "gateway", name: "minsky-openai" } } : null;
+
+test("a rejected prompt ends its turn with a fixed reason and the next one still works", async () => {
+  const errors = [
+    { code: -32603, message: PRIVATE_TEXT },
+    { code: -32000, message: PRIVATE_TEXT },
+    { code: -32800, message: PRIVATE_TEXT },
+  ];
+  const drive = await openApiDrive((frame) => {
+    if (frame.method !== PROMPT_METHOD) return signedIn(frame);
+    const error = errors.shift();
+    return error ? { error } : { result: { stopReason: "end_turn" } };
+  });
+  for (const turns of [1, 2, 3, 4]) {
+    drive.transport.sendUserTurn(drive.proc, "go");
+    await waitFor(() => drive.results().length === turns);
+  }
+  expect(drive.results().map((e) => [e.summary.isError, e.raw])).toEqual([
+    [true, { type: PROMPT_RESULT, stopReason: "error", error: expect.stringMatching(/usage/) }],
+    [true, { type: PROMPT_RESULT, stopReason: "error", error: expect.stringMatching(/sign-in/) }],
+    [false, { type: PROMPT_RESULT, stopReason: "cancelled" }],
+    [false, { type: PROMPT_RESULT, stopReason: "end_turn" }],
+  ]);
+  expect(JSON.stringify(drive.events)).not.toContain(PRIVATE_TEXT);
+  expect(drive.proc.killed).toBe(false);
+});
+
+test("a prompt that loses its process leaves the ending to the process event", async () => {
+  const drive = await openApiDrive(signedIn);
+  drive.transport.sendUserTurn(drive.proc, "go");
+  await waitFor(() => drive.sent.includes(PROMPT_METHOD));
+  drive.proc.stdout.end();
+  drive.proc.emit("exit", 1, null);
+  await waitFor(() => drive.events.some((event) => event.kind === "processExited"));
+  await Bun.sleep(5);
+  expect(drive.results()).toHaveLength(0);
+});
+
+describe("requests Codex never answers", () => {
+  afterEach(() => clock.useRealTimers());
+
+  test("a new drive stops waiting for setup", async () => {
+    clock.useFakeTimers();
+    const { calls, spawnFn } = makeFakeSpawnFn();
+    const transport = new AcpTransport({ spawnFn, getOpenAiApiKey: () => "fixture" });
+    transport.spawn({
+      cwd: TEST_CWD,
+      permissionMode: BYPASS_PERMISSIONS,
+      harnessKind: "codex",
+      authMode: "api-key",
+    });
+    const { proc } = first(calls);
+    const events: DriverTransportEvent[] = [];
+    transport.attach(proc, TEST_CWD, (event) => events.push(event));
+    await pass(30_001);
+    expect(events).toEqual([
+      { kind: "processError", crashError: expect.stringMatching(/setup timed out/) },
+    ]);
+    expect(proc.killed).toBe(true);
+  });
+
+  test("a prompt stops waiting for the sign-in check", async () => {
+    const drive = await openApiDrive(() => null);
+    clock.useFakeTimers();
+    drive.transport.sendUserTurn(drive.proc, "go");
+    await untilTrue(() => drive.sent.filter((m) => m === AUTH_STATUS).length === 2);
+    await pass(30_001);
+    expect(drive.sent).not.toContain(PROMPT_METHOD);
+    // The unsent message ends first, so the record does not count it as interrupted work.
+    expect(drive.events.slice(-2).map((event) => event.kind)).toEqual([
+      "turnResult",
+      "processError",
+    ]);
+    expect(drive.proc.killed).toBe(true);
+  });
+
+  test("stop still ends the process", async () => {
+    const drive = await openApiDrive(() => null);
+    clock.useFakeTimers();
+    drive.transport.stop(drive.proc, { graceMs: 200 });
+    await untilTrue(() => drive.sent.includes("session/close"));
+    await pass(401);
+    expect(drive.proc.killed).toBe(true);
+  });
 });
 
 test("Codex refuses ambiguous homes before spawning on start and resume", () => {

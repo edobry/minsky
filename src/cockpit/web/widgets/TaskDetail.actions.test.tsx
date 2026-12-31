@@ -153,7 +153,7 @@ describe("TaskActions (mt#2986)", () => {
     expect(picker.textContent).toContain("Fable 5.2");
   });
 
-  test("planning with Codex keeps the task and composer draft without a Claude model", async () => {
+  test("planning with Codex sends its own skill form and no Claude model", async () => {
     using capture = interceptDrivePosts();
     renderActions([{ kind: "plan" }]);
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
@@ -162,9 +162,11 @@ describe("TaskActions (mt#2986)", () => {
     expect(plan.title).toContain("Codex");
     expect(plan.title).toContain("Asks");
     expect(plan.title).not.toContain("bypassPermissions");
+    expect(plan.title).toContain("$plan-task");
     fireEvent.click(plan);
     await waitFor(() =>
-      expect(screen.getByText("/driven/demo?compose=%2Fplan-task%20mt%239999")).toBeDefined()
+      // Was %2Fplan-task. Codex has no such command and opens a skill by its $ name.
+      expect(screen.getByText("/driven/demo?compose=%24plan-task%20mt%239999")).toBeDefined()
     );
     expect(capture.posts).toEqual([
       { taskId: "mt#9999", harnessKind: "codex", authMode: "subscription" },

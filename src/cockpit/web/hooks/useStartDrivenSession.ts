@@ -39,10 +39,9 @@ export interface StartDrivenSessionInput {
    */
   model?: string;
   /**
-   * Client-side only (mt#2986): pre-fill the driven-session composer with this
-   * text after landing on /driven/:id (e.g. "/plan-task mt#X" for the plan
-   * action). Never sent to the server; never auto-submitted — the operator
-   * reviews and sends it themselves.
+   * Client-side only (mt#2986): the first message, e.g. "/plan-task mt#X" for the
+   * plan action. Not part of the launch request. The drive page sends it once the
+   * conversation opens (mt#3375).
    */
   composePrefill?: string;
 }

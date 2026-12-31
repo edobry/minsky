@@ -1,6 +1,13 @@
 import { matchesCodexLogin } from "@minsky/domain/capacity/sign-ins";
-import { constants, lstatSync, type Stats } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  type Stats,
+} from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
@@ -45,82 +52,66 @@ export function supportsFileAccount(config: Record<string, unknown>, account: st
   );
 }
 
-async function matchesConfig(root: string, uid: number, account: string) {
-  const config = await open(
-    join(root, "config.toml"),
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-  ).catch((err: NodeJS.ErrnoException) => {
-    if (err.code === "ENOENT") return null;
-    throw err;
-  });
-  if (!config) return true;
+/** A small file, read without following a link. `safe` sees the opened file, not the path. */
+function readSmall(path: string, safe: (info: Stats) => boolean): string {
+  const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const info = await config.stat();
-    if (!info.isFile() || info.uid !== uid || (info.mode & 0o022) !== 0 || info.size > MAX_BYTES)
-      return false;
+    const info = fstatSync(file);
+    if (!safe(info) || info.size > MAX_BYTES) throw new Error("unsafe sign-in file");
     const bytes = Buffer.alloc(info.size + 1);
-    const { bytesRead } = await config.read(bytes);
-    return (
-      bytesRead === info.size &&
-      supportsFileAccount({ ...Bun.TOML.parse(bytes.toString("utf8", 0, bytesRead)) }, account)
-    );
+    const length = readSync(file, bytes);
+    if (length !== info.size) throw new Error("sign-in file changed while reading");
+    return bytes.toString("utf8", 0, length);
   } finally {
-    await config.close();
+    closeSync(file);
   }
 }
 
-/** Snapshot before spawning. Even a replacement under the same login must invalidate setup. */
-export function signInStamp(root: string): string | null {
+function matchesConfig(root: string, uid: number, account: string): boolean {
+  let config: string;
   try {
-    const file = lstatSync(join(root, "auth.json"), { bigint: true });
-    const config = lstatSync(join(root, "config.toml"), { bigint: true, throwIfNoEntry: false });
-    if (!file.isFile() || (config && !config.isFile())) return null;
-    return [file, config]
-      .map((s) => (s ? [s.dev, s.ino, s.ctimeNs, s.mtimeNs].join(":") : "absent"))
-      .join("/");
+    config = readSmall(
+      join(root, "config.toml"),
+      (info) => info.isFile() && info.uid === uid && (info.mode & 0o022) === 0
+    );
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw err;
+  }
+  return supportsFileAccount({ ...Bun.TOML.parse(config) }, account);
+}
+
+export type LocalSignIn = { account: string } | "refused" | "unreadable";
+
+/**
+ * The native account signed in under `root`, and with `email` only if that login owns it.
+ *
+ * Compares identities, never file metadata: Codex rewrites auth.json when it renews a token and
+ * config.toml when it first opens a project. It writes auth.json in place, so a reader can meet
+ * half a file: "unreadable" is worth another look, "refused" is not.
+ */
+export function readLocalSignIn(root: string, email?: string): LocalSignIn {
+  const uid = process.getuid?.();
+  if (uid === undefined || !isAbsolute(root)) return "refused";
+  try {
+    const dir = lstatSync(root);
+    if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o022) !== 0) return "refused";
+    const content: unknown = JSON.parse(
+      readSmall(join(root, "auth.json"), (info) => safeMetadata(info, uid))
+    );
+    const account = signedInAccount(content);
+    if (!account || !matchesConfig(root, uid, account)) return "refused";
+    if (email !== undefined && !matchesCodexLogin(content, account, email)) return "refused";
+    return { account };
   } catch {
-    // intentional-swallow: unknown ownership is never enough to start a drive.
-    return null;
+    // intentional-swallow: missing, rotating and malformed sign-in data disclose no details.
+    return "unreadable";
   }
 }
 
 // Only the native account key leaves this function. Never log parser errors or file contents.
-export async function localAccount(binding?: {
-  root: string;
-  stamp: string | null;
-  email: string;
-}) {
-  const uid = process.getuid?.();
+export async function localAccount(binding?: { root: string; email: string }) {
   const root = binding?.root ?? process.env.CODEX_HOME ?? join(homedir(), ".codex");
-  if (uid === undefined || !isAbsolute(root)) return null;
-  if (binding && (!binding.stamp || binding.stamp !== signInStamp(root))) return null;
-  try {
-    const dir = await lstat(root);
-    if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o022) !== 0) return null;
-    const file = await open(
-      join(root, "auth.json"),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-    );
-    try {
-      const info = await file.stat();
-      if (!safeMetadata(info, uid)) return null;
-      const bytes = Buffer.alloc(info.size + 1);
-      const { bytesRead } = await file.read(bytes);
-      if (bytesRead !== info.size) return null;
-      const content: unknown = JSON.parse(bytes.toString("utf8", 0, bytesRead));
-      const key = signedInAccount(content);
-      if (!key || !(await matchesConfig(root, uid, key))) return null;
-      if (
-        binding &&
-        (!matchesCodexLogin(content, key, binding.email) || binding.stamp !== signInStamp(root))
-      )
-        return null;
-      return key;
-    } finally {
-      await file.close();
-    }
-  } catch {
-    // intentional-swallow: missing, rotating and malformed sign-in data disclose no details.
-    return null;
-  }
+  const signIn = readLocalSignIn(root, binding?.email);
+  return typeof signIn === "string" ? null : signIn.account;
 }

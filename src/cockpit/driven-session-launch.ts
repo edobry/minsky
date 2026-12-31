@@ -65,9 +65,10 @@ import {
   type DrivenSessionCostSummary,
   type DrivenSessionRegistry,
   type PermissionMode,
+  type ResumeDrivenSessionOptions,
   type SpawnFn,
 } from "./driven-session-host";
-import { launchPreparedDrive } from "./codex-drive-launch";
+import { prepareCodexDrive } from "./codex-drive-launch";
 import { drivenSessionMcpServerNames } from "./driven-session-mcp-servers";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import {
@@ -1229,6 +1230,18 @@ export async function reconcilePersistedDrivenSessions(
   }
 }
 
+/** A Codex drive that crashed with its conversation known. Nothing about it is terminal: the cause
+ * is often a sign-in that the operator then repairs. */
+export function isResumableCrash(
+  record: DrivenSessionRecord | undefined
+): DrivenSessionRecord | undefined {
+  return record?.status === "crashed" &&
+    record.harnessKind === HARNESS_KIND_CODEX &&
+    record.harnessSessionId
+    ? record
+    : undefined;
+}
+
 /** Discriminated outcome of {@link orchestrateDrivenSessionResume}. */
 export type DrivenSessionResumeOutcome =
   | { outcome: "resumed"; record: DrivenSessionRecord }
@@ -1267,6 +1280,7 @@ export interface OrchestrateDrivenSessionResumeDeps {
   spawnFn?: SpawnFn;
   env?: NodeJS.ProcessEnv;
   onStateChange?: (record: DrivenSessionRecord) => void;
+  prepareDrive?: typeof prepareCodexDrive;
   command?: string;
   /** Test seam for the orphan-cleanup identity check (R1 delta #4) — overrides `ps`. */
   execFileFn?: ExecFileFn;
@@ -1344,13 +1358,48 @@ export async function orchestrateDrivenSessionResume(
   const registry = deps.registry ?? drivenSessionRegistry;
   const harnessSessionId = row.harnessSessionId;
 
-  const lockOutcome = await withResumeLock(db, harnessSessionId, async () => {
+  const options: ResumeDrivenSessionOptions = {
+    // mt#4239: a resume must re-resolve the SAME server set a start would, or
+    // the conversation silently loses tools at the first daemon restart.
+    mcpServerNames: drivenSessionMcpServerNames(),
+    previous: {
+      localId: row.localId,
+      cwd: row.cwd,
+      permissionMode: row.permissionMode as PermissionMode,
+      harnessSessionId,
+      taskId: row.taskId,
+      minskySessionId: row.minskySessionId,
+      startedAt: row.startedAt.toISOString(),
+      driverGeneration: row.driverGeneration,
+      model: row.model,
+      // mt#4935: carried forward from the persisted row (never re-derived
+      // to a default) — a resume must drive under the SAME harness/
+      // transport/auth posture the original spawn used.
+      harnessKind: row.harnessKind,
+      transportId: row.transportId,
+      authMode: row.authMode as DriverAuthMode,
+    },
+    // mt#4323: a `resumeDrivenSession` call — by construction the session is
+    // re-adopting a conversation it already had, not spawning a fresh one.
+    onHarnessSessionLinked: createDrivenInitObserver({ adoptionReason: "resumed" }),
+    onResultSummary: createDrivenResultObserver(),
+    onStateChange: deps.onStateChange ?? createDrivenSessionPersistObserver(),
+    registry,
+    spawnFn: deps.spawnFn,
+    env: deps.env,
+    command: deps.command,
+  };
+  // The lock holds a database transaction open, and this step can install a package.
+  const prepared = await (deps.prepareDrive ?? prepareCodexDrive)(options);
+  const resume = async () => {
     // A concurrent Codex upgrade may have finished while this caller read the old row.
     // Redial onto the published record before touching the stale pid or spawning again.
     const current = registry.get(localId);
+    const crashed = isResumableCrash(current);
     if (
       row.harnessKind === HARNESS_KIND_CODEX &&
       current &&
+      !crashed &&
       (current.status !== "reconnecting" || current.driverGeneration !== row.driverGeneration)
     )
       return null;
@@ -1385,39 +1434,20 @@ export async function orchestrateDrivenSessionResume(
       }
     }
 
-    const { record, ready } = await launchPreparedDrive(resumeDrivenSession, {
-      // mt#4239: a resume must re-resolve the SAME server set a start would, or
-      // the conversation silently loses tools at the first daemon restart.
-      mcpServerNames: drivenSessionMcpServerNames(),
+    const { record, ready } = resumeDrivenSession({
+      ...options,
+      ...(prepared.adapter ? { codexAdapter: prepared.adapter } : {}),
       previous: {
-        localId: row.localId,
-        cwd: row.cwd,
-        permissionMode: row.permissionMode as PermissionMode,
-        harnessSessionId,
-        taskId: row.taskId,
-        minskySessionId: row.minskySessionId,
-        startedAt: row.startedAt.toISOString(),
-        driverGeneration: row.driverGeneration,
-        model: row.model,
-        // mt#4935: carried forward from the persisted row (never re-derived
-        // to a default) — a resume must drive under the SAME harness/
-        // transport/auth posture the original spawn used.
-        harnessKind: row.harnessKind,
-        transportId: row.transportId,
-        authMode: row.authMode as DriverAuthMode,
+        ...options.previous,
+        // Writes of the row are not awaited, so a drive that just crashed can be ahead of it.
+        driverGeneration: crashed ? crashed.driverGeneration : row.driverGeneration,
       },
-      // mt#4323: a `resumeDrivenSession` call — by construction the session is
-      // re-adopting a conversation it already had, not spawning a fresh one.
-      onHarnessSessionLinked: createDrivenInitObserver({ adoptionReason: "resumed" }),
-      onResultSummary: createDrivenResultObserver(),
-      onStateChange: deps.onStateChange ?? createDrivenSessionPersistObserver(),
-      registry,
-      spawnFn: deps.spawnFn,
-      env: deps.env,
-      command: deps.command,
+      // A crash between turns interrupted nothing, and the notice would cost a turn.
+      skipInterruptionNotice: crashed?.openTurns === 0,
     });
     return ready ?? record;
-  });
+  };
+  const lockOutcome = await withResumeLock(db, harnessSessionId, resume).finally(prepared.release);
 
   if (!lockOutcome.acquired || !lockOutcome.result) return { outcome: "locked" };
   if (row.harnessKind === HARNESS_KIND_CODEX && lockOutcome.result.status === "unrecoverable") {

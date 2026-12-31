@@ -288,7 +288,8 @@ test.each(["new", "resume"])(
           expect(record.status).toBe("reconnecting");
           expect(record.driverGeneration).toBe(1);
           const resumed = await publication;
-          expect(resumed?.status).toBe("spawned");
+          // Was "spawned". Events held back during the resume now follow its publication.
+          expect(resumed?.status).toBe("running");
           expect(resumed?.driverGeneration).toBe(2);
           expect(resumed?.proc).toBe(record.proc);
         }

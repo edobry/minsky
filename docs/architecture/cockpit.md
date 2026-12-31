@@ -1761,8 +1761,10 @@ The Codex adapter checks the running client's authentication before opening the
 conversation and before sending a prompt. Subscription access requires a verifiable
 file-backed ChatGPT account. The adapter reports a login email and mode, but
 no direct workspace ID. Cockpit requires agreement with the verified email
-and account claim in the native sign-in. It checks that sign-in and config file
-metadata stay unchanged from before launch. On resume it also requires the
+and account claim in the native sign-in, and with the account that was signed in
+before launch. It compares identities, not file times, because Codex rewrites both
+files itself: `auth.json` when it renews a token and `config.toml` when it first
+opens a project. On resume it also requires the
 original conversation's owner to match that account.
 If verification fails, check `codex login status` and the
 account that owns the conversation. A rejected subscription never retries on an API key.
@@ -1785,8 +1787,10 @@ Endpoints (`src/cockpit/routes/driven-sessions.ts`, mounted only when
 
 **Turn-active signal.** `GET /api/driven-session/turn-active`
 returns `{ active: boolean, activeSessionIds: string[] }` — a cheap,
-in-memory scan of the registry for any session whose LATEST observed event
-is not yet a terminal `result`/`minsky_exit` event (a record with no live
+in-memory scan of the registry. A Claude Code drive is mid-turn until its LATEST
+observed event is a terminal `result`/`minsky_exit`. An ACP drive is mid-turn while
+its conversation is being opened and while a sent message has not settled, however
+the agent orders its other updates (a record with no live
 session driver — any terminal status, or `reconnecting` — is never mid-turn). This
 is the pre-restart gate the cockpit-tray watcher's backend-source watcher
 (`cockpit-tray/src-tauri/src/watcher_backend.rs`) queries before a
@@ -1816,8 +1820,11 @@ turns before sending a separate history frame to an open socket. Older
 segments are not combined with the active file. Claude Code replay and
 external attach still use the Claude transcript source.
 
-If a Codex resume fails or exceeds 30 seconds, the socket receives the reason and
-the saved drive stays unchanged. Reopening the drive tries again. An unsupported
+Codex has 30 seconds to open or resume a conversation and to answer each sign-in
+check. An adapter installation comes before that and before the resume lock. If a
+resume fails, the socket receives the reason and the saved drive stays unchanged.
+Reopening the drive tries again, also for a Codex drive that crashed while the
+daemon kept running. A reply that fails ends its turn with a fixed reason. An unsupported
 saved provider selection or a deleted workspace remains a terminal result.
 
 Every upgrade is validated against the SAME bearer

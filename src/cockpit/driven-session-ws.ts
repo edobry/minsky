@@ -46,6 +46,7 @@ import type { IncomingMessage, Server } from "http";
 import type { Duplex } from "stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import { log } from "@minsky/shared/logger";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { isHostAllowed, isRequestOriginAllowed, isValidCockpitAuth } from "./auth";
 import {
   drivenSessionRegistry,
@@ -56,7 +57,7 @@ import {
   type DrivenSessionRegistry,
   type DrivenSessionSubscriber,
 } from "./driven-session-host";
-import { orchestrateDrivenSessionResume } from "./driven-session-launch";
+import { isResumableCrash, orchestrateDrivenSessionResume } from "./driven-session-launch";
 
 /** Matches `/api/driven-session/<id>/ws` (id is a path segment — no further slashes). */
 const WS_PATH_PATTERN = /^\/api\/driven-session\/([^/]+)\/ws$/;
@@ -128,8 +129,12 @@ export function attachDrivenSessionWebSocket(
     }
 
     const sessionId = decodeURIComponent(match[1] ?? "");
-    void resolveDrivenSessionForUpgrade(sessionId, registry, orchestrateResume).then(
-      (resolution) => {
+    void resolveDrivenSessionForUpgrade(sessionId, registry, orchestrateResume)
+      .catch((err): UpgradeResolution => {
+        log.error(`[driven-session] resume failed: ${getLoggableErrorSummary(err)}`);
+        return { kind: "locked" };
+      })
+      .then((resolution) => {
         if (resolution.kind === "gone") {
           socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
           socket.destroy();
@@ -147,8 +152,7 @@ export function attachDrivenSessionWebSocket(
         wss.handleUpgrade(req, socket, head, (ws) => {
           wireDrivenSessionSocket(ws, resolution.record, opts.codexSessionsRoot);
         });
-      }
-    );
+      });
   });
 
   return wss;
@@ -161,7 +165,7 @@ type UpgradeResolution =
 
 /**
  * Resolve what to attach the incoming WS upgrade to (mt#3038 restart
- * recovery — RFC minimal-first-slice step 3). Three cases:
+ * recovery — RFC minimal-first-slice step 3). Four cases:
  *
  *   - The in-memory registry already has a LIVE (non-`"reconnecting"`)
  *     record — the common case, attach directly, no persistence lookup.
@@ -169,6 +173,9 @@ type UpgradeResolution =
  *     at boot (R1 delta #6) — consult persistence via
  *     `orchestrateDrivenSessionResume`, which acquires the cross-process
  *     resume lock (R1 delta #1) before spawning `claude --resume`.
+ *   - The registry has a Codex record that crashed with its conversation known.
+ *     Reopening it is how the operator retries after repairing the sign-in, so
+ *     it resumes too. If that fails, the old record stays for the next try.
  *   - The persisted row is `"unrecoverable"` (R1 delta #2 — deleted cwd,
  *     spawn-died-before-init, policy-blocked respawn) — attach anyway so the
  *     client gets the buffered transcript history, but mark/keep the
@@ -182,7 +189,8 @@ async function resolveDrivenSessionForUpgrade(
   orchestrateResume: typeof orchestrateDrivenSessionResume = orchestrateDrivenSessionResume
 ): Promise<UpgradeResolution> {
   const existing = registry.get(sessionId);
-  if (existing && existing.status !== "reconnecting") {
+  const crashed = isResumableCrash(existing);
+  if (existing && existing.status !== "reconnecting" && !crashed) {
     return { kind: "attach", record: existing };
   }
 
@@ -190,9 +198,50 @@ async function resolveDrivenSessionForUpgrade(
   switch (outcome.outcome) {
     case "resumed":
       return { kind: "attach", record: outcome.record };
-    case "locked":
-      return { kind: "locked" };
+    case "locked": {
+      // Another connection is reopening it. Show what is there; the swap redials this socket.
+      const now = crashed && registry.get(sessionId);
+      return now ? { kind: "attach", record: now } : { kind: "locked" };
+    }
     case "unrecoverable": {
+      if (outcome.retryable) {
+        // Only this socket sees the failure, so reopening the drive tries again. A crash, not
+        // "unrecoverable", which the view labels as not resumable.
+        const base =
+          existing ??
+          buildReconnectingDrivenSessionRecord({
+            localId: sessionId,
+            harnessSessionId: outcome.harnessSessionId ?? null,
+            cwd: "",
+            permissionMode: "default",
+            taskId: null,
+            minskySessionId: null,
+            status: "reconnecting",
+            unrecoverableReason: null,
+            driverGeneration: 0,
+            startedAt: new Date().toISOString(),
+          });
+        const payload = {
+          type: "minsky_error",
+          message: outcome.reason,
+          ...(base.harnessSessionId ? { sessionId: base.harnessSessionId } : {}),
+        };
+        const failure = {
+          seq: base.eventLog.length,
+          receivedAt: new Date().toISOString(),
+          payload,
+        };
+        const record: DrivenSessionRecord = {
+          ...base,
+          status: "crashed",
+          crashError: outcome.reason,
+          eventLog: [...base.eventLog, failure],
+          // Without a verified sign-in the saved history stays on disk.
+          needsHistoryReplay: false,
+          subscribers: new Set(),
+        };
+        return { kind: "attach", record };
+      }
       // A persisted row genuinely IS unrecoverable — but there may be no
       // in-memory record at all yet (boot reconciliation never loaded this
       // ROW specifically — e.g. persistence was transiently unreachable at
@@ -205,7 +254,7 @@ async function resolveDrivenSessionForUpgrade(
       // freshly-built branch — re-registering an already-registered record
       // is pointless work on the hot path (reviewer round 2, PR #2179).
       const alreadyRegistered = existing ?? registry.get(sessionId);
-      if (alreadyRegistered && !outcome.retryable) {
+      if (alreadyRegistered) {
         alreadyRegistered.status = "unrecoverable";
         alreadyRegistered.unrecoverableReason = outcome.reason;
         return { kind: "attach", record: alreadyRegistered };
@@ -222,8 +271,7 @@ async function resolveDrivenSessionForUpgrade(
         driverGeneration: 0,
         startedAt: new Date().toISOString(),
       });
-      // Show a retryable failure on this socket only, so reopening the drive tries again.
-      if (!outcome.retryable) registry.register(record);
+      registry.register(record);
       return { kind: "attach", record };
     }
     case "not-found":

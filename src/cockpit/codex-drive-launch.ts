@@ -33,7 +33,7 @@ const PREPARATION_FAILED =
 export const API_PROVIDER = "minsky-openai";
 
 const UNTRUSTED =
-  "Cannot verify a trusted Codex adapter and CLI. Check the Cockpit service installation and PATH.";
+  "Cannot verify a trusted Codex adapter and CLI. Check the Cockpit service installation and PATH. The service account must own the installed files, and no other account may have write access to them.";
 const CLI = "@openai/codex";
 type Installation = { entry: string; cli: string };
 
@@ -235,15 +235,25 @@ function driveRoute(options: StartDrivenSessionOptions | ResumeDrivenSessionOpti
   return "previous" in options ? options.previous : options;
 }
 
+interface PrepareDeps {
+  resolve: () => string | null;
+  install: Install;
+  roots?: string[];
+  native?: boolean;
+}
+/** Call `release` after the launch. A child that uses the adapter keeps it until it exits. */
+export interface PreparedDrive {
+  adapter?: PreparedCodexAdapter;
+  release: () => void;
+}
+
 /** The host spawn is synchronous. Prepare at its two asynchronous Codex entry points
- * before the transport constructs the child environment, including on persisted resume. */
-export async function launchPreparedDrive<
-  T extends StartDrivenSessionOptions | ResumeDrivenSessionOptions,
->(
-  launch: (options: T) => StartDrivenSessionResult,
-  options: NoInfer<T>,
-  deps?: { resolve: () => string | null; install: Install; roots?: string[]; native?: boolean }
-): Promise<StartDrivenSessionResult> {
+ * before the transport constructs the child environment, including on persisted resume.
+ * This can install a package, so do it before taking a lock. */
+export async function prepareCodexDrive(
+  options: StartDrivenSessionOptions | ResumeDrivenSessionOptions,
+  deps?: PrepareDeps
+): Promise<PreparedDrive> {
   const route = driveRoute(options);
   if (
     route.harnessKind !== HARNESS_KIND_CODEX ||
@@ -255,10 +265,10 @@ export async function launchPreparedDrive<
       route.model
     )
   ) {
-    return launch(options);
+    return { release: () => {} };
   }
   let adapter: PreparedCodexAdapter;
-  let release: (() => void) | undefined;
+  let release = () => {};
   try {
     const runtime = codexRuntime();
     const installed = deps
@@ -279,10 +289,21 @@ export async function launchPreparedDrive<
           : PREPARATION_FAILED,
     };
   }
+  return { adapter, release };
+}
+
+export async function launchPreparedDrive<
+  T extends StartDrivenSessionOptions | ResumeDrivenSessionOptions,
+>(
+  launch: (options: T) => StartDrivenSessionResult,
+  options: NoInfer<T>,
+  deps?: PrepareDeps
+): Promise<StartDrivenSessionResult> {
+  const { adapter, release } = await prepareCodexDrive(options, deps);
   try {
-    return launch({ ...options, codexAdapter: adapter });
+    return launch(adapter ? { ...options, codexAdapter: adapter } : options);
   } finally {
-    release?.();
+    release();
   }
 }
 

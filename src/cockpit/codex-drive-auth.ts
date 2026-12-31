@@ -3,14 +3,18 @@ import { isAbsolute, join, sep } from "node:path";
 import { lstatSync, realpathSync } from "node:fs";
 import type { ClientSideConnection } from "@agentclientprotocol/sdk";
 import { liveAccountDeps, verifyLiveAccount } from "@minsky/domain/capacity/live-account";
-import { localAccount, signInStamp } from "../commands/ops/codex-identity";
+import { readLocalSignIn } from "../commands/ops/codex-identity";
 import { API_PROVIDER } from "./codex-drive-launch";
 import type { DriverAuthMode } from "./driver-transport";
+
+// Codex truncates auth.json before it writes a renewed token. Look again over half a second.
+const SIGN_IN_READS = 6;
+const SIGN_IN_READ_PAUSE_MS = 100;
 
 export type ReadCodexAccount = (prior: string | null, email: string) => Promise<string | null>;
 
 /** Reject ambiguous traversal before join() can collapse a link followed by "..".
- * Keep a missing login fail-closed in signInStamp. Never follow an auth-root symlink. */
+ * A missing login still fails closed in readLocalSignIn. Never follow an auth-root symlink. */
 export function bindCodexHome(env: NodeJS.ProcessEnv): boolean {
   const base = env.CODEX_HOME ?? env.HOME ?? homedir();
   if (!isAbsolute(base) || base.trim() !== base || base.split(sep).includes("..")) return false;
@@ -28,18 +32,30 @@ export function bindCodexHome(env: NodeJS.ProcessEnv): boolean {
 
 function bindLocalAccount(env: NodeJS.ProcessEnv): ReadCodexAccount {
   const root = env.CODEX_HOME ?? join(env.HOME ?? homedir(), ".codex");
-  // authentication/status identifies a login, not the workspace within that login.
-  // Stamp the native files before spawn so a replacement cannot supply a different owner.
-  const stamp = signInStamp(root);
+  // authentication/status identifies a login, not the workspace within that login. Read the
+  // workspace before spawn, so a sign-in replaced later cannot supply a different owner.
+  const atSpawn = readLocalSignIn(root);
+  const current = async (email: string): Promise<string | null> => {
+    let signIn = readLocalSignIn(root, email);
+    for (let tries = 1; signIn === "unreadable" && tries < SIGN_IN_READS; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, SIGN_IN_READ_PAUSE_MS));
+      signIn = readLocalSignIn(root, email);
+    }
+    return typeof signIn === "string" ||
+      typeof atSpawn === "string" ||
+      signIn.account !== atSpawn.account
+      ? null
+      : signIn.account;
+  };
   return async (prior, email) => {
-    const account = await localAccount({ root, stamp, email });
+    const account = await current(email);
     if (!account || !prior) return account;
     const matches = await verifyLiveAccount(
       { provider: "openai", sessionId: prior },
       account,
       liveAccountDeps({ env })
     );
-    return matches && signInStamp(root) === stamp ? account : null;
+    return matches ? current(email) : null;
   };
 }
 

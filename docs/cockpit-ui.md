@@ -473,8 +473,8 @@ unavailable on the public deployment.
   The model menu next to the launch button defaults to Sonnet. For Claude Code it offers Sonnet,
   Opus, Haiku and Fable from `packages/domain/src/ai/dispatch-models.ts`.
   Cockpit passes the full Claude model name to `--model`.
-  Choose **Codex · ChatGPT** to let Codex select its model. Planning still
-  opens with a draft for you to review and send.
+  Choose **Codex · ChatGPT** to let Codex select its model. **Plan in session**
+  sends the planning command as soon as the conversation opens.
 - The choice applies to this drive. On reopen, Cockpit uses the saved
   provider and billing mode. Check the label above the conversation. If
   Cockpit cannot verify your subscription, check the local client sign-in
@@ -487,16 +487,20 @@ unavailable on the public deployment.
 - **Codex sign-in** requires Bun on the Cockpit service PATH and a private
   file-based ChatGPT sign-in. If Cockpit cannot verify an installed adapter,
   check that `codex-acp` on the service PATH points to Minsky’s own dependencies
-  or the service account’s Bun global installation. Another project’s package
+  or the service account’s Bun global installation. The service account must own
+  those files, and no other account may have write access to them. Another project’s package
   cannot be used. When the service has no installed Codex adapter,
   starting or reopening a drive requires package registry access. Cockpit
   prepares the pinned adapter privately without provider credentials.
   Cockpit compares the login reported by Codex
   with the verified email and workspace in that sign-in. On reopen it also
-  checks the saved conversation's owner. If the sign-in or configuration
-  changes while the drive is running, verify the original account before
-  reopening the drive. If a reopen fails, correct the reported cause and reload
-  the page to try again.
+  checks the saved conversation's owner. A token that Codex renews by itself does
+  not interrupt the drive. If another account or workspace signs in while the drive
+  is running, the next message is refused and the drive stops. Sign in to the original
+  account and reload the page to resume. If that fails, correct the reported cause
+  and reload again.
+- **A failed reply** shows its reason next to the drive's status. The drive stays
+  open, so you can send the message again.
 - **MCP tools** — Claude Code receives the `minsky`
   MCP server via `--mcp-config` plus `--strict-mcp-config`, so the
   agent has the `mcp__minsky__*` toolset rather than shelling out to the CLI.

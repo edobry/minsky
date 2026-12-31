@@ -142,6 +142,8 @@ export interface DrivenAccumulatorState {
 interface AccumulatingTextBlock {
   kind: "text";
   text: string;
+  /** ACP names the message a chunk belongs to. Claude Code opens a new block instead. */
+  messageId?: string;
 }
 interface AccumulatingThinkingBlock {
   kind: "thinking";
@@ -338,7 +340,11 @@ function foldStreamEvent(
         thinking: typeof cb["thinking"] === "string" ? cb["thinking"] : "",
       };
     } else {
-      block = { kind: "text", text: typeof cb["text"] === "string" ? cb["text"] : "" };
+      block = {
+        kind: "text",
+        text: typeof cb["text"] === "string" ? cb["text"] : "",
+        messageId: typeof cb["messageId"] === "string" ? cb["messageId"] : undefined,
+      };
     }
     const contentBlocks = new Map(turn.contentBlocks);
     contentBlocks.set(index, block);
@@ -416,8 +422,109 @@ function foldStreamEvent(
 }
 
 // ---------------------------------------------------------------------------
+// ACP session/update handling (Codex)
+// ---------------------------------------------------------------------------
+
+type JsonObject = Record<string, unknown>;
+const isObject = (value: unknown): value is JsonObject =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const isText = (value: unknown): value is JsonObject & { text: string } =>
+  isObject(value) && value["type"] === "text" && typeof value["text"] === "string";
+
+/** Whether a rendered block already holds the content item that `field` identifies. */
+function hasContent(state: DrivenAccumulatorState, field: string, id: string): boolean {
+  return state.blocks.some((block) => {
+    const content = isObject(block.content) ? block.content["content"] : undefined;
+    return Array.isArray(content) && content.some((item) => isObject(item) && item[field] === id);
+  });
+}
+
+function toolOutput(payload: JsonObject): string {
+  const raw = payload["rawOutput"];
+  if (isObject(raw) && typeof raw["formatted_output"] === "string") return raw["formatted_output"];
+  const content = Array.isArray(payload["content"]) ? payload["content"] : [];
+  return content
+    .map((item) => (isObject(item) ? item["content"] : undefined))
+    .filter(isText)
+    .map((item) => item.text)
+    .join("\n");
+}
+
+/**
+ * ACP sends text chunks and tool calls without the surrounding model stream events. Fold them
+ * through the Claude Code shapes, so a reply, its tool calls and their results render the same way.
+ */
+function foldAcpUpdate(state: DrivenAccumulatorState, payload: JsonObject): DrivenAccumulatorState {
+  const kind = payload["sessionUpdate"];
+
+  if (kind === "agent_message_chunk") {
+    const content = payload["content"];
+    if (!isText(content)) return state;
+    const messageId = typeof payload["messageId"] === "string" ? payload["messageId"] : undefined;
+    const index = state.activeTurn?.order.at(-1);
+    const last = index === undefined ? undefined : state.activeTurn?.contentBlocks.get(index);
+    const frame =
+      last?.kind === "text" && last.messageId === messageId
+        ? { type: "content_block_delta", index, delta: { text: content.text } }
+        : { type: "content_block_start", content_block: { ...content, messageId } };
+    return { ...foldStreamEvent(state, frame), interactionState: "streaming" };
+  }
+
+  const id = payload["toolCallId"];
+  if ((kind !== "tool_call" && kind !== "tool_call_update") || typeof id !== "string") return state;
+
+  let next = state;
+  if (kind === "tool_call" && !hasContent(state, "id", id)) {
+    const name = typeof payload["title"] === "string" ? payload["title"] : "Tool";
+    next = foldStreamEvent(next, {
+      type: "content_block_start",
+      content_block: { type: "tool_use", id, name },
+    });
+    if (isObject(payload["rawInput"]))
+      next = foldStreamEvent(next, {
+        type: "content_block_delta",
+        index: next.activeTurn?.order.at(-1),
+        delta: { partial_json: JSON.stringify(payload["rawInput"]) },
+      });
+    next = { ...next, interactionState: "streaming" };
+  }
+
+  const status = payload["status"];
+  if (status !== "completed" && status !== "failed") return next;
+  if (!hasContent(next, "id", id) || hasContent(next, "tool_use_id", id)) return next;
+  const turnSeq = next.turnSeq + 1;
+  const result = {
+    type: "tool_result",
+    tool_use_id: id,
+    content: toolOutput(payload),
+    is_error: status === "failed",
+  };
+  return {
+    ...next,
+    blocks: upsertBlock(next.blocks, {
+      id: `driven:turn:${turnSeq}`,
+      type: "user-prompt",
+      source: "observed",
+      content: { role: "user", content: [result] },
+      timestamp: new Date().toISOString(),
+      turnIndex: turnSeq,
+      rawJsonlType: "user",
+    }),
+    turnSeq,
+    // What follows the result is a new block below it. An update that arrives after the reply
+    // ended leaves the composer as it is.
+    activeTurn: null,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Top-level event folding
 // ---------------------------------------------------------------------------
+
+function conversationIdOf(payload: JsonObject, state: DrivenAccumulatorState): string | null {
+  const id = payload["sessionId"];
+  return typeof id === "string" && id.length > 0 ? id : state.harnessSessionId;
+}
 
 function reportedModelOf(value: unknown, previous: string | null): string | null {
   const readable =
@@ -436,24 +543,7 @@ export function foldDrivenSessionEvent(
 ): DrivenAccumulatorState {
   const type = payload["type"];
 
-  // ACP reports one text chunk at a time, without the surrounding model stream events.
-  // Reuse the existing turn accumulator so partial text updates one visible reply.
-  if (payload["sessionUpdate"] === "agent_message_chunk") {
-    const content = payload["content"];
-    if (
-      !content ||
-      typeof content !== "object" ||
-      !("type" in content) ||
-      content.type !== "text" ||
-      !("text" in content) ||
-      typeof content.text !== "string"
-    )
-      return state;
-    const frame = state.activeTurn
-      ? { type: "content_block_delta", index: 0, delta: { text: content.text } }
-      : { type: "content_block_start", index: 0, content_block: content };
-    return { ...foldStreamEvent(state, frame), interactionState: "streaming" };
-  }
+  if (typeof payload["sessionUpdate"] === "string") return foldAcpUpdate(state, payload);
 
   switch (type) {
     // mt#3453 — the conversation's on-disk history, sent once by the WS channel
@@ -576,6 +666,8 @@ export function foldDrivenSessionEvent(
         ...state,
         blocks: upsertBlock(state.blocks, block),
         turnSeq,
+        // The reason a previous turn failed belongs to that turn.
+        errorMessage: null,
         // The operator just handed the turn to the assistant — the composer
         // stays closed until the terminal `result` reopens it, same as any
         // other in-flight turn.
@@ -583,12 +675,28 @@ export function foldDrivenSessionEvent(
       };
     }
 
+    // Codex has no `system`/`init` frame. The transport names the conversation instead.
+    case "minsky_acp_session_new":
+    case "minsky_acp_session_resumed":
+      return {
+        ...state,
+        harnessSessionId: conversationIdOf(payload, state),
+        runStatus: state.runStatus === "connecting" ? "running" : state.runStatus,
+      };
+
     case "minsky_acp_prompt_result": {
       const reason = payload["stopReason"];
       if (typeof reason !== "string") return state;
+      const error = payload["error"];
       return {
         ...state,
-        resultSummary: { subtype: reason, isError: reason === "refusal" },
+        resultSummary: { subtype: reason, isError: reason === "refusal" || reason === "error" },
+        errorMessage:
+          typeof error === "string"
+            ? error
+            : reason === "refusal"
+              ? "The agent refused this message."
+              : null,
         interactionState: "awaiting-input",
         activeTurn: null,
         lastStreamedTurnId: null,
@@ -611,6 +719,7 @@ export function foldDrivenSessionEvent(
       const status = payload["status"];
       return {
         ...state,
+        harnessSessionId: conversationIdOf(payload, state),
         runStatus: status === "crashed" ? "crashed" : "exited",
         errorMessage: typeof payload["error"] === "string" ? payload["error"] : state.errorMessage,
         interactionState: "exited",
@@ -620,6 +729,7 @@ export function foldDrivenSessionEvent(
     case "minsky_error": {
       return {
         ...state,
+        harnessSessionId: conversationIdOf(payload, state),
         runStatus: "crashed",
         errorMessage:
           typeof payload["message"] === "string" ? payload["message"] : "Driven session error",
