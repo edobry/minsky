@@ -42,7 +42,7 @@ import {
   checkerSnippet,
   type RunOptions,
 } from "../src/utils/test-utils/refresh-checker-timers";
-import { PRIVATE, refreshClientProgram } from "../src/utils/test-utils/refresh-client";
+import { PRIVATE, refreshClientProgram, usageCache } from "../src/utils/test-utils/refresh-client";
 import { clockShiftSource } from "../tests/clock-shift";
 
 const REQUIRES_DIAGNOSIS = "requires-diagnosis";
@@ -79,26 +79,7 @@ function writePrivate(path: string, data: string) {
   writeFileSync(path, data, { mode: 0o600 });
 }
 function seedCache(ageMs: number) {
-  writePrivate(
-    join(root, ".claude.json"),
-    JSON.stringify({
-      oauthAccount: { accountUuid: ACCOUNT },
-      cachedUsageUtilization: {
-        accountUuid: ACCOUNT,
-        fetchedAtMs: Date.now() - ageMs,
-        utilization: {
-          limits: [
-            {
-              kind: "weekly_all",
-              percent: 24,
-              scope_key: null,
-              resets_at: new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d+Z$/, "Z"),
-            },
-          ],
-        },
-      },
-    })
-  );
+  writePrivate(join(root, ".claude.json"), usageCache(ACCOUNT, ageMs));
 }
 function setMode(mode: string) {
   writeFileSync(join(root, "mode"), `${mode}\n`);
@@ -649,6 +630,44 @@ describe("a client that is slow to produce its first output", () => {
       lastFailure: { source: "check", termination: "timeout" },
       rearm: REQUIRES_DIAGNOSIS,
     });
+  });
+
+  // The sign-in check has the production deadline: no run can inject another one.
+  const slowSignIn = (failures: number) => {
+    editLedger({ attempts: [], observedAt: 0, failures });
+    setMode("auth-hang");
+    return start(["--tick", ...pinArgs()], { ops: true });
+  };
+  const signInPastDeadline = ahead(() => slowSignIn(0));
+  test("a sign-in check past its deadline is a failed check, and usage is not asked for", async () => {
+    const tick = await signInPastDeadline();
+    expect(tick.code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "unchanged", failures: 1 });
+    expect(ledger()).not.toHaveProperty("clientPid");
+    // That row counts usage commands, and its third entry stops the checker.
+    expect(ledger()).not.toHaveProperty("timeouts");
+    expect(launches()).toBe(1);
+    // The backoff holds the next tick back. After it, a normal answer refreshes.
+    setMode("normal");
+    expect(run(["--tick", ...pinArgs()], { ops: true }).code).toBe(0);
+    expect(launches()).toBe(1);
+    editLedger({ attempts: [], observedAt: 0 });
+    expect(run(["--tick", ...pinArgs()], { ops: true }).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed", failures: 0 });
+  });
+
+  const signInPastDeadlineAgain = ahead(() => slowSignIn(10));
+  test("however many sign-in checks time out, the checker does not stop for good", async () => {
+    expect((await signInPastDeadlineAgain()).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, failures: 10 });
+  });
+
+  test.each(["signout", "auth-text"])("an answer that is no sign-in still stops: %s", (mode) => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode(mode);
+    expect(run(["--tick", ...pinArgs()], { ops: true }).code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: "auth" });
+    expect(launches()).toBe(1);
   });
 
   test("an attested answer ends the row of silent timeouts", () => {
