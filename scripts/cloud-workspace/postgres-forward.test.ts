@@ -665,6 +665,40 @@ describe("bridgeConnection", () => {
     expect(client.destroyed).toBe(true);
   });
 
+  test("a broken input after exit zero cannot turn queued output into a clean close", async () => {
+    const { client, transport, outcome } = startBridge();
+    client.sink.hold();
+    transport.sink.hold();
+    client.push("query");
+    transport.stdout.push(RESPONSE);
+    await drainCallbacks();
+    expect(transport.stdin.writableLength).toBeGreaterThan(0);
+
+    transport.finish();
+    await drainCallbacks();
+    transport.stdin.destroy(new Error("synthetic broken pipe"));
+    await drainCallbacks();
+    client.sink.release();
+
+    expect(await outcome).toBe(OUTCOME_TRANSPORT_FAILED);
+    expect(client.sink.text).toBe(RESPONSE);
+    expect(transport.killCount).toBe(0);
+  });
+
+  test("exit zero with an unfinished input write cannot report a clean close", async () => {
+    const { client, transport, outcome } = startBridge();
+    transport.sink.hold();
+    client.push("query");
+    await drainCallbacks();
+    expect(transport.stdin.writableLength).toBeGreaterThan(0);
+
+    transport.finish();
+
+    expect(await outcome).toBe(OUTCOME_TRANSPORT_FAILED);
+    expect(client.destroyed).toBe(true);
+    expect(transport.killCount).toBe(0);
+  });
+
   test("kills the process when its input breaks and keeps its pending output", async () => {
     const { client, transport, outcome } = startBridge();
 

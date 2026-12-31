@@ -62,13 +62,17 @@ Read a current task record to verify live state absent from the assignment:
 bun src/cli.ts tasks get "$task_id"
 ```
 
-When the CLI returns the assigned workspace, use the same worker environment for the [MCP lookup](../src/commands/mcp/call-command.ts):
+Before running the MCP lookup, verify that the worker revision supports the one-shot database handoff. The [direct client](../src/commands/mcp/direct-client.ts) must request the [worker's CLI selection](../packages/domain/src/configuration/local-cli-selection.ts) for its child, and the child must apply it before opening a database connection. Copying the environment alone does not carry the selection. A successful CLI lookup cannot establish where the child connects.
+
+Require evidence for the installed revision using separate worker and service targets. Start the real one-shot client in an isolated test and check which target receives the child connection. The worker target must receive it and the service target must receive none. If the handoff is missing or unverified, stop here. Do not run the lookup or assign edits. Install a compatible revision first. Keep native services on their existing route.
+
+Once the handoff is verified, run the [MCP lookup](../src/commands/mcp/call-command.ts) in the same worker environment:
 
 ```sh
 bun src/cli.ts mcp call session_get --arg "sessionId=$workspace_id"
 ```
 
-Confirm the workspace ID and project in both results before editing. The [direct client](../src/commands/mcp/direct-client.ts) starts a one-shot MCP child. If the CLI lookup works and only MCP fails, check whether the installed revision passes the [worker’s database selection](../packages/domain/src/configuration/local-cli-selection.ts) to that child. Compare the expected database and TLS checks on both paths without printing credentials. Keep certificate verification enabled. Do not install a service login to compensate for a routing error. If the agent uses an existing MCP server, repeat the read through that connection too.
+Match the full workspace ID and project in both reads before editing. Verify the selected database and TLS identity separately. A workspace response alone cannot tell you which database answered. Keep credentials out of the output. Keep certificate verification enabled. Never install a service login to compensate for a routing error. If the agent uses an existing MCP server, repeat the read through that connection too.
 
 Check the project, repository, branch and revision against the saved placement, then verify the worker's checkout with the normal workspace tools. After resuming, repeat the lookup and check that prior unpushed work is present before writing. A provider can resume a conversation on a replacement disk.
 

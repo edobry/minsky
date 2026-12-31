@@ -339,13 +339,22 @@ export async function bridgeConnection(
 ): Promise<ConnectionOutcome> {
   const { stdin, stdout } = transport;
   let exit: TransportExit | undefined;
+  let inputFailed = false;
   let cancel: () => void = () => {};
 
   const outcome = await new Promise<ConnectionOutcome>((resolve) => {
     const finishAfterExit = (): void => {
       if (exit && client.writableFinished) {
+        // A zero exit can race a failed or unfinished write. Once the child
+        // has gone we cannot confirm delivery of any bytes still in flight.
+        const inputComplete =
+          !inputFailed &&
+          !stdin.errored &&
+          stdin.writableLength === 0 &&
+          (!stdin.writableEnded || stdin.writableFinished);
+        const cleanExit = exit.kind === "exited" && exit.code === 0;
         resolve(
-          stdout.readableEnded && exit.kind === "exited" && exit.code === 0
+          inputComplete && stdout.readableEnded && cleanExit
             ? OUTCOME_CLOSED
             : OUTCOME_TRANSPORT_FAILED
         );
@@ -369,6 +378,7 @@ export async function bridgeConnection(
     });
     // Output already produced is still delivered, so this does not end the connection here.
     stdin.on("error", () => {
+      inputFailed = true;
       if (!exit) transport.kill();
     });
 
