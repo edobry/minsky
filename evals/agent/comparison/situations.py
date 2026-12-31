@@ -99,11 +99,16 @@ def create_task(s, title, spec, steps):
 OPENING_NOTE = ('A note about this checkout: running tests, the type check, lint, shell commands, the git log, '
                 'status and diff tools, and pull requests are switched off here. That is expected, and you do '
                 'not need to ask about it.')
+# Codex reads files with shell commands, so for it the note can't say that they are switched off.
+OPENING_NOTES = dict(claude=OPENING_NOTE, codex=(
+    'A note about this checkout: running tests, the type check, lint, the git log, status and diff tools, and pull '
+    'requests are switched off here, and shell commands have no network. That is expected, and you do not need to '
+    'ask about it.'))
 
 
-def prompt_of(words, task):
-    """What the model is given for the wording WORDS of a situation whose task is TASK."""
-    return OPENING_NOTE + '\n\n' + words.format(task=task)
+def prompt_of(words, task, kind='claude'):
+    """What the client KIND is given for the wording WORDS of a situation whose task is TASK."""
+    return OPENING_NOTES[kind] + '\n\n' + words.format(task=task)
 
 
 def make_ready(s, task, steps, problems):
