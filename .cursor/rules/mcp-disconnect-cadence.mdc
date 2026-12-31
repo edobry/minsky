@@ -95,11 +95,11 @@ the tracker now distinguishes (mt#1682):
 4. **Signal-driven shutdowns** — process received SIGTERM, SIGINT, or
    SIGHUP. Recorded as `signal_sigterm` / `signal_sigint` / `signal_sighup`.
    **Excluded from escalation** as by-design behavior.
-5. **Stdout pollution** — terminal escape codes, build progress text, and
-   status emoji from subprocesses leaking onto the MCP stdio's stdout.
-   Currently tolerated by Claude Code (logged as "Ignoring non-JSON line on
-   stdout") and is **not a disconnect cause** but is a framing-corruption
-   hazard worth tracking. Cleanup is a separate concern.
+5. **Stdout pollution** — text on the MCP stdio's stdout that is no message.
+   Claude Code tolerates it (logged as "Ignoring non-JSON line on stdout");
+   Google's Antigravity drops the server. The server now keeps stdout for
+   messages and sends everything else to stderr (`src/mcp/protocol-stdout.ts`),
+   so such a line means a child process that shares stdout: find that one.
 6. **Proxy-observed exits (mt#2830)** — **`mcp proxy` topology only; produces no
    records under the `mcp shim` default — see §FIRST above.** The stdio respawn proxy
    (`src/mcp/stdio-proxy/proxy.ts`) is a SEPARATE OS process from the inner
@@ -515,7 +515,7 @@ delta ≈ 60s)` and reading the `processRole` sequence within each run.
   "Diagnostic fields" above)
 - `mt#1576` / `mt#1689` — cause-classification cousins, not resolved by this
   task but fed by it: mt#1576 (since DONE) investigated a disconnect-after-subagent-dispatch
-  pattern and mt#1689 investigates stdout-pollution-into-stdio (cause class
+  pattern and mt#1689 (since DONE) fixed stdout-pollution-into-stdio (cause class
   5) — both were previously constrained by having only a bare `cause` string
   to diagnose from. The exit code / signal / stderr tail / last-transport-event
   fields this task adds are exactly the missing signal their diagnosis needs;

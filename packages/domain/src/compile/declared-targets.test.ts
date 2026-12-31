@@ -40,6 +40,8 @@ const REPO_TARGETS = [
   "claude-hooks",
   "codex-hooks",
   "codex-agents",
+  "antigravity-rules",
+  "antigravity-hooks",
 ];
 
 const rule = (name: string, frontmatter: string) =>
