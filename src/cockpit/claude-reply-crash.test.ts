@@ -36,42 +36,42 @@ function shown(cockpit: Cockpit) {
   };
 }
 
+/** A chat whose last Cockpit is gone, with nothing sent yet. */
+function chatWithoutCockpit(): ChatFolder {
+  folder().open(crypto.randomUUID());
+  return folder();
+}
+
+function message(text: string) {
+  const id = crypto.randomUUID();
+  const content = [{ type: "text", text }];
+  const line = JSON.stringify({ type: "user", uuid: id, message: { role: "user", content } });
+  return { id, text, line };
+}
+
+function start(files: ReplyFiles): void {
+  const flag = findConversationFile(conversation(), env) ? "--resume" : "--session-id";
+  startReplyProcess(files, { command, args: [flag, conversation()], cwd: base, env });
+}
+
+function write(files: ReplyFiles, text: string): void {
+  const fd = openSync(files.path("in"), constants.O_RDWR | constants.O_NONBLOCK);
+  writeSync(fd, new TextEncoder().encode(text));
+  closeSync(fd);
+}
+
+async function nextCockpitAnswers(text: string, processes: number): Promise<Cockpit> {
+  const cockpit = new Cockpit(conversation());
+  await until("the answer", () => cockpit.answers().length > 0);
+  await until("no process", noProcessLeft);
+  await until("the reply is over", () => folder().current()?.ended() !== null);
+  expect(shown(cockpit)).toEqual({ asked: [text], answers: [`answer to ${text}`], refused: [] });
+  expect(savedMessages()).toEqual([text]);
+  expect(starts()).toHaveLength(processes);
+  return cockpit;
+}
+
 describe("when the Cockpit dies", () => {
-  /** A chat whose last Cockpit is gone, with nothing sent yet. */
-  function chatWithoutCockpit(): ChatFolder {
-    folder().open(crypto.randomUUID());
-    return folder();
-  }
-
-  function message(text: string) {
-    const id = crypto.randomUUID();
-    const content = [{ type: "text", text }];
-    const line = JSON.stringify({ type: "user", uuid: id, message: { role: "user", content } });
-    return { id, text, line };
-  }
-
-  function start(files: ReplyFiles): void {
-    const flag = findConversationFile(conversation(), env) ? "--resume" : "--session-id";
-    startReplyProcess(files, { command, args: [flag, conversation()], cwd: base, env });
-  }
-
-  function write(files: ReplyFiles, text: string): void {
-    const fd = openSync(files.path("in"), constants.O_RDWR | constants.O_NONBLOCK);
-    writeSync(fd, new TextEncoder().encode(text));
-    closeSync(fd);
-  }
-
-  async function nextCockpitAnswers(text: string, processes: number): Promise<Cockpit> {
-    const cockpit = new Cockpit(conversation());
-    await until("the answer", () => cockpit.answers().length > 0);
-    await until("no process", noProcessLeft);
-    await until("the reply is over", () => folder().current()?.ended() !== null);
-    expect(shown(cockpit)).toEqual({ asked: [text], answers: [`answer to ${text}`], refused: [] });
-    expect(savedMessages()).toEqual([text]);
-    expect(starts()).toHaveLength(processes);
-    return cockpit;
-  }
-
   test("after the message was accepted, before the reply was begun", async () => {
     chatWithoutCockpit().enqueue(message("one"));
     await nextCockpitAnswers("one", 1);
@@ -261,7 +261,7 @@ describe("two Cockpits with the same chat", () => {
 
   test("the slower one shows every reply, also when the other went on to the next", async () => {
     const first = new Cockpit();
-    const second = new Cockpit(conversation(), { pollMs: 600, idlePollMs: 600, startMs: 100 });
+    const second = new Cockpit(conversation(), { pollMs: 600, startMs: 100 });
     first.send("slow 15");
     await until("the second one follows", () => second.frames("stream_event").length > 0);
     first.send("and this");
@@ -288,6 +288,78 @@ describe("two Cockpits with the same chat", () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(starts()).toHaveLength(1);
     expect(files.process()?.pid).toBe(starts()[0]?.pid ?? -1);
+  });
+
+  test("a message handed to a reply that the other one is settling goes to the next", () => {
+    const chat = chatWithoutCockpit();
+    chat.enqueue(message("early"));
+    const late = chat.enqueue(message("late"));
+    const files = chat.claimNext();
+    const [early] = chat.waiting();
+    expect(files?.claimWrite(early?.name ?? "")).toBe(true);
+    files?.markWritten();
+    files?.close();
+    // Taken in before the reply was closed, so it is this reply's to settle.
+    expect(files?.messages().map(({ text }) => text)).toEqual(["early"]);
+    expect(files?.claimWrite(late.name)).toBe(false);
+    expect(files?.writing()).toBe(false);
+    expect(chat.waiting().map(({ text }) => text)).toEqual(["late"]);
+  });
+
+  test("a message is answered though the other one is about to end the process", async () => {
+    const first = new Cockpit();
+    first.send("one");
+    await until("the result", () => first.frames("result").length > 0);
+    await first.die();
+    // The first Cockpit found nothing left to do and stopped here, before its signal.
+    folder().current()?.close();
+    const second = new Cockpit(conversation());
+    second.send("two");
+    await until("the answer", () => second.answers().includes("answer to two"));
+    await until("no process", noProcessLeft);
+    expect(savedMessages()).toEqual(["one", "two"]);
+    expect(folder().current()?.n).toBe(2);
+  });
+
+  test("a message that was left in a closed reply is not lost", async () => {
+    const chat = chatWithoutCockpit();
+    const { name } = chat.enqueue(message("one"));
+    const files = chat.claimNext();
+    files?.claimWrite(name);
+    files?.settleNeverStarted();
+    files?.close();
+    // Its Cockpit ended while settling, so another takes over after a moment.
+    expect(files?.claimSettling(60_000)).toBe(true);
+    await nextCockpitAnswers("one", 1);
+  });
+
+  test("only one settles, and a message is given back once", () => {
+    const chat = chatWithoutCockpit();
+    const { name } = chat.enqueue(message("one"));
+    const files = chat.claimNext();
+    files?.claimWrite(name);
+    files?.close();
+    expect([files?.claimSettling(60_000), files?.claimSettling(60_000)]).toEqual([true, false]);
+    const [stored] = files?.messages() ?? [];
+    if (!files || !stored) throw new Error("not in the reply");
+    expect([files.drop(stored), files.drop(stored)]).toEqual([true, false]);
+    const waiting = chat.enqueue(message("two"));
+    expect([chat.dropWaiting(waiting), chat.dropWaiting(waiting)]).toEqual([true, false]);
+  });
+
+  test("both pages hear of a stop and of what was not sent", async () => {
+    const first = new Cockpit();
+    const second = new Cockpit(conversation());
+    first.send("slow 40 late deaf");
+    await until("both follow", () => second.frames("stream_event").length > 1);
+    first.send("too late");
+    await until("handed over", () => (folder().current()?.messages().length ?? 0) === 2);
+    second.transport.stopReply(second.driver);
+    for (const cockpit of [first, second]) {
+      await until("the notice", () => cockpit.frames("minsky_reply_ended").length > 0);
+      expect(cockpit.frames("minsky_reply_ended")[0]?.["how"]).toBe("stopped");
+      expect(shown(cockpit).refused).toEqual(["too late"]);
+    }
   });
 
   test("only one of them begins the next reply", () => {

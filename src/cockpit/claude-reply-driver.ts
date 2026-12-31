@@ -21,6 +21,7 @@ import type { ChatFolder, ReplyEnd, StoredMessage } from "./claude-reply-folder"
 import {
   echoedMessage,
   followReply,
+  hasNothingLeft,
   isEcho,
   messagesOf,
   REPLY_TIMING,
@@ -33,8 +34,9 @@ import {
   isPresent,
   isSameProcess,
   lastErrors,
+  PipeWrite,
+  sendInterrupt,
   startReplyProcess,
-  writeToPipe,
   type ProcessIdentity,
   type ReplyCommand,
 } from "./claude-reply-process";
@@ -52,12 +54,6 @@ export interface ReplyDriverOptions {
    */
   endOnly?: boolean;
   timing?: Partial<typeof REPLY_TIMING>;
-}
-
-interface PipeWrite {
-  message: StoredMessage;
-  bytes: Uint8Array;
-  offset: number;
 }
 
 export class ReplyDriver extends StepLoop implements ProcessLike {
@@ -78,10 +74,12 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
   private readonly announced = new Set<string>();
   private named = false;
   private looked = false;
+  /** No reply runs and no message waits. */
+  private idle = false;
 
   constructor(private readonly opts: ReplyDriverOptions) {
     const timing = { ...REPLY_TIMING, ...opts.timing };
-    super(`reply of ${opts.folder.localId}`, timing.idlePollMs);
+    super(`reply of ${opts.folder.localId}`, timing.retryMs);
     this.folder = opts.folder;
     this.timing = timing;
     const last = this.folder.current();
@@ -128,8 +126,14 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
     this.onEvent({ kind: "processExited", code: 0, signal: null, crashErrorBase: null });
   }
 
-  protected pauseMs(): number {
-    return this.reply ? this.timing.pollMs : this.timing.idlePollMs;
+  /** Another Cockpit may have begun a reply. Between replies nothing here looks by itself. */
+  look(): void {
+    this.wake();
+  }
+
+  protected pauseMs(): number | null {
+    if (this.reply) return this.timing.pollMs;
+    return this.idle ? null : this.timing.retryMs;
   }
 
   protected onStuck(error: string): void {
@@ -147,9 +151,10 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
     this.looked = true;
     this.leaveReplacedReply();
     const reply = (this.reply ??= this.findReply());
+    this.idle = !reply && this.folder.waiting().length === 0;
     if (!reply) {
       if (this.opts.endOnly) this.close();
-      else if (this.folder.waiting().length > 0) {
+      else if (!this.idle) {
         this.folder.endAgain(this.seen);
         this.startNext();
       }
@@ -169,7 +174,12 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
       return this.finish(reply);
     }
     if (stopped) return this.stop(reply, process);
-    if (this.mayEnd(reply)) return endReplyProcess(process);
+    if (this.mayEnd(reply)) {
+      // Closed before the signal, or another Cockpit could still hand a message to a process that
+      // is about to end. One that came in just before belongs to this reply, which then goes on.
+      reply.files.close();
+      if (this.mayEnd(reply)) return endReplyProcess(process);
+    }
     this.writeWaiting(reply);
   }
 
@@ -179,7 +189,10 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
     if (!reply || (this.folder.current()?.n ?? 0) === reply.files.n) return;
     this.readOutput(reply);
     this.leave(reply);
-    if (!reply.progress.complete) this.frame({ type: "minsky_reply_ended", how: "elsewhere" });
+    if (reply.progress.complete) return;
+    const error =
+      "Another Cockpit went on with this chat. Reload the page to see all of this reply.";
+    this.frame({ type: "minsky_reply_ended", how: "elsewhere", error });
   }
 
   private leave(reply: FollowedReply): void {
@@ -264,6 +277,7 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
         const id = String(payload["uuid"]);
         const message = messagesOf(reply).find((candidate) => candidate.id === id);
         this.show(message ?? { id, ...echoedMessage(payload) });
+        if (this.announced.delete(id)) this.frame({ type: "minsky_input_taken", id });
         continue;
       }
       const event = classifyStreamEvent(payload, reply.firstTurn + result);
@@ -273,20 +287,8 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
     }
   }
 
-  private quietFor(reply: FollowedReply, ms: number): boolean {
-    return Date.now() - reply.progress.lastOutputAt > ms;
-  }
-
   private mayEnd(reply: FollowedReply): boolean {
-    if (this.write) return false;
-    const { progress, files } = reply;
-    if (progress.idle) {
-      return untaken(reply).length === 0 || this.quietFor(reply, this.timing.quietMs);
-    }
-    if (progress.echoed.size > 0 || !this.quietFor(reply, this.timing.quietMs)) return false;
-    // Claude has done nothing yet, and nothing more will come: the Cockpit that started it ended
-    // before or while it wrote the first message. That one can start over in a new process.
-    return files.writing() !== null || files.sent().length === 0;
+    return this.write === null && hasNothingLeft(reply, this.timing.quietMs);
   }
 
   /**
@@ -301,16 +303,10 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
         const [next] = this.folder.waiting();
         if (!next) return;
         if (reply.progress.idle || !reply.files.claimWrite(next.name)) return this.announceKept();
-        this.write = {
-          message: next,
-          bytes: new TextEncoder().encode(`${next.line}\n`),
-          offset: 0,
-        };
+        this.write = new PipeWrite(next.line);
       }
-      const { message, bytes } = this.write;
-      this.write.offset += writeToPipe(reply.files, bytes.subarray(this.write.offset));
-      if (this.write.offset < bytes.length) return;
-      reply.files.markWritten(message.name);
+      if (!this.write.advance(reply.files)) return;
+      reply.files.markWritten();
       this.write = null;
     }
   }
@@ -320,17 +316,16 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
       if (this.announced.has(message.id)) continue;
       if (Date.now() - Date.parse(message.at) < this.timing.keptMs) continue;
       this.announced.add(message.id);
-      this.frame({ type: "minsky_input_kept", text: message.text });
+      this.frame({ type: "minsky_input_kept", id: message.id, text: message.text });
     }
   }
 
   private async stop(reply: FollowedReply, process: ProcessIdentity): Promise<void> {
+    reply.files.close();
     if (reply.interruptedAt === null) {
       reply.interruptedAt = Date.now();
       if (!reply.files.writing()) {
-        const request = { subtype: "interrupt" };
-        const line = JSON.stringify({ type: "control_request", request_id: "stop", request });
-        writeToPipe(reply.files, new TextEncoder().encode(`${line}\n`));
+        sendInterrupt(reply.files);
         return;
       }
     }
@@ -343,8 +338,15 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
     this.write = null;
     if (this.opts.endOnly) return this.close();
     const { files, progress } = reply;
-    // Another Cockpit has settled it, and its messages may be on their way again.
-    if (files.ended()) return this.leave(reply);
+    files.close();
+    const end = files.ended();
+    if (end) {
+      this.leave(reply);
+      for (const message of end.refused ?? []) this.showRefused(message);
+      return this.tellEnd(reply, end.how);
+    }
+    reply.settling ||= files.claimSettling(this.timing.settleMs);
+    if (!reply.settling) return;
     const stopped = files.stopRequested();
     const complete = progress.complete;
     const how: ReplyEnd["how"] = stopped ? "stopped" : complete ? "complete" : "cut-off";
@@ -352,9 +354,10 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
     const lost = untaken(reply).filter(({ id }) => !this.opts.conversationHas(id));
     // Claude failed on a message we just gave it. Trying again by itself could go on for ever.
     const failed = !stopped && !complete && !reply.adopted;
+    const refused: StoredMessage[] = [];
     if (stopped || failed) {
-      this.refuse(lost, (message) => files.drop(message));
-      this.refuse(this.folder.waiting(), (message) => this.folder.dropWaiting(message));
+      refused.push(...this.refuse(lost, (message) => files.drop(message)));
+      refused.push(...this.refuse(this.folder.waiting(), (m) => this.folder.dropWaiting(m)));
     } else {
       for (const message of lost) files.returnToWaiting(message);
     }
@@ -362,24 +365,40 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
       at: new Date().toISOString(),
       how,
       nextTurn: reply.firstTurn + progress.results,
+      refused: refused.map(({ id, text, at }) => ({ id, text, at })),
     });
     // Not earlier: if any of this failed, the next step settles the rest.
     this.leave(reply);
-    // An adopted reply that took in nothing did not begin. Its message goes out again now.
-    if (complete && !stopped) return;
-    if (!stopped && !failed && progress.echoed.size === 0) return;
-    const error = stopped
-      ? undefined
-      : `Claude ended before its reply was complete.${lastErrors(files)}`;
+    this.tellEnd(reply, how);
+  }
+
+  private tellEnd({ files, progress, adopted }: FollowedReply, how: ReplyEnd["how"]): void {
+    if (how === "complete") return;
+    // A reply from before that took in nothing did not begin. Its message goes out again now.
+    if (how === "cut-off" && adopted && progress.echoed.size === 0) return;
+    const error =
+      how === "stopped"
+        ? undefined
+        : `Claude ended before its reply was complete.${lastErrors(files)}`;
     this.frame({ type: "minsky_reply_ended", how, ...(error ? { error } : {}) });
   }
 
-  /** Show messages as not sent, with their text, and forget them. */
-  private refuse(messages: StoredMessage[], forget: (message: StoredMessage) => void): void {
-    for (const message of messages) {
-      this.show(message);
-      this.frame({ type: "minsky_input_refused", text: message.text });
-      forget(message);
-    }
+  /**
+   * Show messages as not sent, with their text, and forget them. Returns those that were still
+   * there: another Cockpit may have given one to a reply since.
+   */
+  private refuse(
+    messages: StoredMessage[],
+    forget: (message: StoredMessage) => boolean
+  ): StoredMessage[] {
+    const refused = messages.filter(forget);
+    for (const message of refused) this.showRefused(message);
+    return refused;
+  }
+
+  private showRefused(message: Pick<StoredMessage, "id" | "text" | "at">): void {
+    this.show(message);
+    const { id, text } = message;
+    this.frame({ type: "minsky_input_refused", id, text });
   }
 }

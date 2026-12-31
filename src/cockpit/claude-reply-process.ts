@@ -144,7 +144,7 @@ export async function endReplyProcess(identity: ProcessIdentity, graceMs = 3000)
 }
 
 /** Write what fits now. A pipe that is full, or that nobody reads any more, takes nothing. */
-export function writeToPipe(files: ReplyFiles, bytes: Uint8Array): number {
+function writeToPipe(files: ReplyFiles, bytes: Uint8Array): number {
   const fd = openSync(files.path("in"), constants.O_RDWR | constants.O_NONBLOCK);
   let written = 0;
   try {
@@ -155,6 +155,28 @@ export function writeToPipe(files: ReplyFiles, bytes: Uint8Array): number {
     closeSync(fd);
   }
   return written;
+}
+
+/** One input line, written as the pipe takes it. */
+export class PipeWrite {
+  private rest: Uint8Array;
+
+  constructor(line: string) {
+    this.rest = new TextEncoder().encode(`${line}\n`);
+  }
+
+  /** True once all of it is written. */
+  advance(files: ReplyFiles): boolean {
+    this.rest = this.rest.subarray(writeToPipe(files, this.rest));
+    return this.rest.length === 0;
+  }
+}
+
+export function sendInterrupt(files: ReplyFiles): void {
+  const request = { subtype: "interrupt" };
+  new PipeWrite(JSON.stringify({ type: "control_request", request_id: "stop", request })).advance(
+    files
+  );
 }
 
 /** The end of what Claude wrote as errors, for a message to the person. */

@@ -34,6 +34,7 @@ import {
   allDrivenBlocks,
   createInitialDrivenAccumulatorState,
   foldDrivenSessionEvent,
+  withoutKeptNote,
   type DrivenAccumulatorState,
   type DrivenSessionInteractionState,
   type DrivenSessionResultSummary,
@@ -336,7 +337,9 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
   const [earlier, setEarlierState] = useState(NOTHING_EARLIER);
   // Read by the socket handlers, which can run again before React has rendered.
   const earlierRef = useRef(earlier);
-  const setEarlier = useCallback((next: EarlierTurns) => {
+  const setEarlier = useCallback(({ replaced, live }: EarlierTurns) => {
+    // The server repeats a note about a waiting message as long as it is true.
+    const next = { replaced: withoutKeptNote(replaced), live: withoutKeptNote(live) };
     earlierRef.current = next;
     setEarlierState(next);
   }, []);

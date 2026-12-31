@@ -24,7 +24,8 @@ export abstract class StepLoop {
   ) {}
 
   protected abstract step(): Promise<void>;
-  protected abstract pauseMs(): number;
+  /** Null: nothing to do until {@link wake}. */
+  protected abstract pauseMs(): number | null;
   /** The step keeps failing. Called once, until one works again. */
   protected abstract onStuck(error: string): void;
   protected abstract onClosed(): void;
@@ -82,11 +83,11 @@ export abstract class StepLoop {
     }
   }
 
-  private async pause(ms: number): Promise<void> {
+  private async pause(ms: number | null): Promise<void> {
     if (!this.woken) {
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, ms);
-        timer.unref();
+        const timer = ms === null ? undefined : setTimeout(resolve, ms);
+        timer?.unref();
         this.endPause = () => {
           clearTimeout(timer);
           resolve();

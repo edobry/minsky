@@ -5,6 +5,8 @@ import { readdirSync, rmSync, statSync } from "fs";
 import { join } from "path";
 import { ChatFolder, listChatFolders } from "./claude-reply-folder";
 import { isPresent } from "./claude-reply-process";
+import type { ReplyDriver } from "./claude-reply-driver";
+import { ClaudeReplyTransport } from "./claude-reply-transport";
 import {
   LOCAL,
   REFUSED,
@@ -19,6 +21,8 @@ import {
   starts,
   until,
   useStandIn,
+  base,
+  env,
 } from "./testing/claude-reply-chat";
 
 useStandIn();
@@ -64,7 +68,7 @@ describe("a chat with a process only while it replies", () => {
   });
 
   test("starts at once for a message sent while it was still looking around", async () => {
-    const cockpit = new Cockpit(undefined, { idlePollMs: 60_000 });
+    const cockpit = new Cockpit(undefined, { retryMs: 60_000 });
     cockpit.send("one");
     await replyOver(1);
     expect(cockpit.answers()).toEqual(["answer to one"]);
@@ -119,6 +123,52 @@ describe("a chat with a process only while it replies", () => {
   });
 });
 
+test("a chat between replies does not look at its files by itself", async () => {
+  const cockpit = new Cockpit(undefined, {}, undefined, 0);
+  cockpit.send("one");
+  await replyOver(1);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  let steps = 0;
+  const folderOfDriver = cockpit.driver["folder"] as ChatFolder;
+  const current = folderOfDriver.current.bind(folderOfDriver);
+  folderOfDriver.current = () => {
+    steps += 1;
+    return current();
+  };
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(steps).toBe(0);
+  cockpit.send("two");
+  await replyOver(2);
+  expect(cockpit.answers()).toEqual(["answer to one", "answer to two"]);
+});
+
+test("a reply is settled without the key it was started with", async () => {
+  let key: string | null = "test-key";
+  const transport = new ClaudeReplyTransport({
+    command,
+    root,
+    timing: { startMs: 100, retryMs: 20, pollMs: 10 },
+    getAnthropicApiKey: () => key,
+  });
+  const start = { cwd: base, permissionMode: "default" as const, mcpConfig: null, env };
+  const spawned = transport.spawn({ ...start, localId: LOCAL, authMode: "api-key" });
+  if (!spawned.ok) throw new Error(spawned.reason);
+  const ended: unknown[] = [];
+  transport.attach(spawned.proc, base, (event) => {
+    if ("raw" in event && event.raw["type"] === ENDED) ended.push(event.raw["how"]);
+  });
+  transport.sendUserTurn(spawned.proc, "slow 40 late deaf");
+  await until("it runs", () => starts().length > 0);
+  await until("taken in", () => savedMessages().length > 0);
+  transport.sendUserTurn(spawned.proc, "not taken in");
+  await until("handed over", () => (folder().current()?.messages().length ?? 0) === 2);
+  key = null;
+  transport.stopReply(spawned.proc);
+  await until("the notice", () => ended.length > 0);
+  expect(ended).toEqual(["stopped"]);
+  (spawned.proc as ReplyDriver).close();
+});
+
 describe("stopping a reply", () => {
   function childPid(cockpit: Cockpit): number {
     const frame = cockpit.frames("system").find((candidate) => candidate["subtype"] === "child");
@@ -131,7 +181,7 @@ describe("stopping a reply", () => {
       cockpit.send(how);
       await until("the command", () => childPid(cockpit) > 0);
       expect(isPresent(childPid(cockpit))).toBe(true);
-      expect(cockpit.transport.stopReply(cockpit.driver)).toBe(true);
+      expect(cockpit.transport.stopReply(cockpit.driver)).toBe("done");
       await replyOver(1);
       expect(isPresent(childPid(cockpit))).toBe(false);
       expect(noProcessLeft()).toBe(true);
@@ -160,7 +210,7 @@ describe("stopping a reply", () => {
     cockpit.send("slow 30 late deaf");
     await until("text", () => cockpit.frames("stream_event").length > 1);
     cockpit.send("too late");
-    await until("written", () => (folder().current()?.sent().length ?? 0) === 2);
+    await until("written", () => (folder().current()?.messages().length ?? 0) === 2);
     cockpit.transport.stopReply(cockpit.driver);
     await replyOver(1);
     expect(cockpit.frames(REFUSED).map((frame) => frame["text"])).toEqual(["too late"]);
@@ -174,9 +224,9 @@ describe("stopping a reply", () => {
     const cockpit = new Cockpit();
     cockpit.send("one");
     await until("the result", () => cockpit.frames("result").length > 0);
-    expect(cockpit.transport.stopReply(cockpit.driver)).toBe(true);
+    expect(cockpit.transport.stopReply(cockpit.driver)).toBe("done");
     await replyOver(1);
-    expect(cockpit.transport.stopReply(cockpit.driver)).toBe(true);
+    expect(cockpit.transport.stopReply(cockpit.driver)).toBe("done");
     expect(folder().current()?.ended()?.how).toBe("complete");
     expect(cockpit.frames(ENDED)).toEqual([]);
     cockpit.send("two");

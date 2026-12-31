@@ -10,15 +10,18 @@ import { NewlineSplitter, parseStreamJsonLine } from "./claude-transport-parsing
 type Payload = Record<string, unknown>;
 
 export const REPLY_TIMING = {
-  /** Between two looks at the output of a running reply, and at a chat between replies. */
+  /** Between two looks at the output of a running reply. A chat between replies does not look. */
   pollMs: 50,
-  idlePollMs: 1000,
+  /** While a message waits that cannot go out yet, and after an error. */
+  retryMs: 1000,
   /** A started process has written down its pid long before this. */
   startMs: 5000,
   /** A message that was written in full is taken in long before this, once Claude is free. */
   quietMs: 10_000,
   /** For Claude to act on an interrupt, before it is ended. */
   interruptMs: 3000,
+  /** Settling a reply takes milliseconds. A Cockpit that needs longer has ended. */
+  settleMs: 5000,
   /** A message that waits longer than this is announced as kept for the next reply. */
   keptMs: 1000,
 };
@@ -153,6 +156,8 @@ export interface FollowedReply {
   verified: boolean;
   readBefore: boolean;
   interruptedAt: number | null;
+  /** This Cockpit settles its messages. */
+  settling: boolean;
 }
 
 export function followReply(files: ReplyFiles, adopted: boolean): FollowedReply {
@@ -166,16 +171,27 @@ export function followReply(files: ReplyFiles, adopted: boolean): FollowedReply 
     verified: false,
     readBefore: false,
     interruptedAt: null,
+    settling: false,
   };
 }
 
 /** The messages this reply was given. */
 export function messagesOf({ files }: FollowedReply): StoredMessage[] {
-  const writing = files.writing();
-  return [...files.sent(), ...(writing ? [writing] : [])];
+  return files.messages();
 }
 
 /** Those Claude has not taken in. */
 export function untaken(reply: FollowedReply): StoredMessage[] {
   return messagesOf(reply).filter(({ id }) => !reply.progress.echoed.has(id));
+}
+
+/** Whether the process of this reply can be ended. */
+export function hasNothingLeft(reply: FollowedReply, quietMs: number): boolean {
+  const { progress, files } = reply;
+  const quiet = Date.now() - progress.lastOutputAt > quietMs;
+  if (progress.idle) return quiet || untaken(reply).length === 0;
+  if (progress.echoed.size > 0 || !quiet) return false;
+  // Claude has done nothing yet, and nothing more will come: the Cockpit that started it ended
+  // before or while it wrote the first message. That one can start over in a new process.
+  return files.writing() || files.messages().length === 0;
 }

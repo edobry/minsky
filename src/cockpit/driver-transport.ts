@@ -348,10 +348,10 @@ export interface DriverTransport {
   /** Send one user turn. Returns `false` for content-less input or a failed write. */
   sendUserTurn(proc: ProcessLike, text: string, images?: readonly DrivenInputImage[]): boolean;
   /**
-   * Stop only the running reply, if one runs, and keep the drive open (mt#7117). False when `proc`
-   * is not of this transport: then {@link stop} ends the drive.
+   * Stop only the running reply, if one runs, and keep the drive open (mt#7117). A transport
+   * without it ends the drive with {@link stop}.
    */
-  stopReply?(proc: ProcessLike): boolean;
+  stopReply?(proc: ProcessLike): "done" | "failed";
   /**
    * Graceful stop: end the input side (so the session driver finishes its
    * current turn and exits on its own) with a forceful fallback after

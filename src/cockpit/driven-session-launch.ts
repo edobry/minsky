@@ -73,6 +73,7 @@ import { prepareCodexDrive } from "./codex-drive-launch";
 import { drivenSessionMcpServerNames } from "./driven-session-mcp-servers";
 import {
   chatOfConversation,
+  chatsAreLoaded,
   hasOpenReply,
   pickUpReplies,
   withKnownConversation,
@@ -1011,8 +1012,10 @@ export async function loadPersistedDrivenSessions(
   log[level](message);
   const registry = deps.registry ?? drivenSessionRegistry;
   const pickUp = deps.pickUpReplies ?? pickUpReplies;
+  const mayForget =
+    outcome.kind === "empty" || (outcome.kind === "loaded" && outcome.degraded.length === 0);
   await pickUp({
-    mayForget: outcome.kind === "empty" || (outcome.kind === "loaded" && !outcome.degraded.length),
+    mayForget,
     chats: registry
       .list()
       .filter(
@@ -1024,6 +1027,7 @@ export async function loadPersistedDrivenSessions(
   }).catch((err: unknown) => {
     log.error(`[driven-session] could not pick up replies: ${getLoggableErrorSummary(err)}`);
   });
+  chatsAreLoaded(mayForget);
   return outcome.kind === "loaded" ? outcome.count : 0;
 }
 

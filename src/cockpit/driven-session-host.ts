@@ -1444,15 +1444,18 @@ export function sendDrivenSessionInput(
  * a no-op against an already-terminal record (idempotent), and marking
  * `stopRequested` so a subsequent exit classifies as `"exited"`, not
  * `"crashed"` (see `classifyExit`).
+ *
+ * False when a running reply could not be stopped and runs on (mt#7117).
  */
 export function stopDrivenSession(
   record: DrivenSessionRecord,
   opts: { graceMs?: number } = {}
-): void {
-  if (isTerminalStatus(record.status)) return;
-  if (record.transport.stopReply?.(record.proc)) return;
+): boolean {
+  if (isTerminalStatus(record.status)) return true;
+  if (record.transport.stopReply) return record.transport.stopReply(record.proc) === "done";
   record.stopRequested = true;
   record.transport.stop(record.proc, opts);
+  return true;
 }
 
 /**

@@ -518,7 +518,10 @@ export function mountDrivenSessionRoutes(
       res.status(404).json({ error: "Unknown driven session id" });
       return;
     }
-    stopDrivenSession(record);
+    if (!stopDrivenSession(record)) {
+      res.status(500).json({ error: "The reply could not be stopped. It may still be running." });
+      return;
+    }
     res.status(200).json({ sessionId: record.localId, status: record.status });
   });
 

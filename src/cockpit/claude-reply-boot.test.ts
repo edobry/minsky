@@ -48,7 +48,7 @@ function pickUp(changes: Partial<PickUpRepliesDeps> = {}) {
     mayForget: true,
     resume: async () => ({ outcome: "resumed" }),
     root,
-    timing: { quietMs: 300, startMs: 300, pollMs: 10, idlePollMs: 20 },
+    timing: { quietMs: 300, startMs: 300, pollMs: 10, retryMs: 20 },
     ...changes,
   });
 }
@@ -217,7 +217,7 @@ describe("one bad chat", () => {
       await until("the notice", () => cockpit.frames("minsky_reply_ended").length > 0);
       expect(String(cockpit.frames("minsky_reply_ended")[0]?.["error"])).toContain("files");
       // Thrown from here it would reach the server's socket handler, and end every chat.
-      expect(cockpit.transport.stopReply(cockpit.driver)).toBe(true);
+      expect(cockpit.transport.stopReply(cockpit.driver)).toBe("failed");
       expect(cockpit.transport.sendUserTurn(cockpit.driver, "lost?")).toBe(false);
       expect(lost).toEqual([]);
     } finally {

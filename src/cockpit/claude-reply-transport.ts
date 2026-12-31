@@ -103,12 +103,7 @@ export class ClaudeReplyTransport implements DriverTransport {
     folder.open(conversationId);
     const last = folder.current();
     const running = last && !last.ended() ? last : null;
-    const writing = running?.writing();
-    const pending = [
-      ...(running?.sent() ?? []),
-      ...(writing ? [writing] : []),
-      ...folder.waiting(),
-    ];
+    const pending = [...(running?.messages() ?? []), ...folder.waiting()];
     const driver = new ReplyDriver({
       folder,
       conversationId,
@@ -122,7 +117,7 @@ export class ClaudeReplyTransport implements DriverTransport {
         return { command, args: [...args, "--replay-user-messages"], cwd, env };
       },
       conversationHas: (messageId) => {
-        const path = findConversationFile(conversationId, environment());
+        const path = findConversationFile(conversationId, opts.env);
         return path !== null && (readFileSync(path, "utf8") as string).includes(messageId);
       },
     });
@@ -162,14 +157,14 @@ export class ClaudeReplyTransport implements DriverTransport {
     return true;
   }
 
-  stopReply(proc: ProcessLike): boolean {
-    if (!(proc instanceof ReplyDriver)) return false;
+  stopReply(proc: ProcessLike): "done" | "failed" {
     try {
-      proc.stopReply();
+      if (proc instanceof ReplyDriver) proc.stopReply();
+      return "done";
     } catch (err) {
       log.error(`[driven-session] could not stop a reply: ${getLoggableErrorSummary(err)}`);
+      return "failed";
     }
-    return true;
   }
 
   /** Ends the chat. The host only gets here for a transport that cannot stop a reply alone. */

@@ -16,11 +16,12 @@ function texts(state: DrivenAccumulatorState): string[] {
   );
 }
 
+const ENDED = "minsky_reply_ended";
 const ASKED = { type: "minsky_operator_input", text: "do it" };
 
 describe("a reply that ends without a result", () => {
   test("stopped: the chat goes on and the composer opens", () => {
-    const state = fold(ASKED, { type: "minsky_reply_ended", how: "stopped" });
+    const state = fold(ASKED, { type: ENDED, how: "stopped" });
     expect(state.interactionState).toBe("awaiting-input");
     expect(["exited", "crashed"]).not.toContain(state.runStatus);
     expect(state.errorMessage).toBeNull();
@@ -28,16 +29,31 @@ describe("a reply that ends without a result", () => {
 
   test("broken off: it says why, until the next message", () => {
     const error = "Claude ended before its reply was complete.";
-    const ended = { type: "minsky_reply_ended", how: "cut-off", error };
+    const ended = { type: ENDED, how: "cut-off", error };
     expect(fold(ASKED, ended).errorMessage).toBe(error);
     expect(fold(ASKED, ended).interactionState).toBe("awaiting-input");
     expect(fold(ASKED, ended, ASKED).errorMessage).toBeNull();
   });
 });
 
+test("a reply that another Cockpit went on from, and a stop that failed, say so", () => {
+  const elsewhere = { type: ENDED, how: "elsewhere", error: "Reload the page" };
+  expect(fold(ASKED, elsewhere).errorMessage).toBe("Reload the page");
+  const failed = fold(ASKED, { type: "minsky_stop_failed" });
+  expect(failed.errorMessage).toContain("could not be stopped");
+  // The reply may run on.
+  expect(failed.interactionState).toBe("streaming");
+});
+
 test("a message kept for the next reply, and one not sent, are shown as such", () => {
-  const kept = fold({ type: "minsky_input_kept", text: "later" });
-  expect(texts(kept)).toEqual(["[Kept, goes out after this reply] later"]);
+  const kept = { type: "minsky_input_kept", id: "m1", text: "later" };
+  expect(texts(fold(kept))).toEqual(["[Kept, goes out after this reply] later"]);
+  // The note is about the future, so it goes when that has come, either way.
+  expect(texts(fold(kept, { type: "minsky_input_taken", id: "m1" }))).toEqual([]);
+  expect(texts(fold(kept, { type: "minsky_input_taken", id: "m2" }))).toHaveLength(1);
+  expect(texts(fold(kept, { type: "minsky_input_refused", id: "m1", text: "later" }))).toEqual([
+    "[Not sent] later",
+  ]);
   const refused = fold({ type: "minsky_input_refused", text: "never" });
   expect(texts(refused)).toEqual(["[Not sent] never"]);
 });

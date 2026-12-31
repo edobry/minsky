@@ -9,19 +9,21 @@
  *         in                             the named pipe Claude reads from
  *         out.jsonl, err.txt             what Claude wrote
  *         pid                            "<pid> <start time>", made by the process itself
- *         writing                        the message being written into the pipe
- *         sent/<name>.json               messages written in full
+ *         writing                        a message is being written into the pipe
+ *         sent/<name>.json               the messages of this reply
+ *         closed/                        `sent`, renamed once the reply takes no more messages
+ *         settling                       a Cockpit is settling them
  *         stop                           the person stopped this reply
  *         cost-<k>                       result k has its cost row
  *         end.json                       the reply is over and its messages are settled
  *
  * Any Cockpit can die at any line of this file, and two can run at once. So no file is ever
  * changed in place: a step is one rename or one hard link, which happens fully or not at all and
- * for one caller only. A file that is damaged all the same is put aside and counts as missing.
+ * for one caller only. Whether a message belongs to a reply is decided in one place: it was moved
+ * into `sent` before `sent` was renamed, or it goes to the next reply. A file that is damaged all the same is put aside and counts as missing.
  */
 import {
   closeSync,
-  linkSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -68,6 +70,8 @@ export interface StoredMessage extends ReplyMessage {
 export interface ReplyEnd {
   at: string;
   how: "complete" | "stopped" | "cut-off";
+  /** Messages given back to the person as not sent, for the page of another Cockpit. */
+  refused?: Array<Pick<StoredMessage, "id" | "text" | "at">>;
   /** The number the next cost row of this chat gets. */
   nextTurn: number;
 }
@@ -127,38 +131,56 @@ export class ReplyFiles {
     return createOnce(this.path("pid"), "0");
   }
 
-  /** The one place a message may be written from. False while another message is in it. */
+  /**
+   * Take a waiting message into this reply and the pipe for writing it. False while another message
+   * is being written, and once the reply is closed: then the message still waits.
+   */
   claimWrite(name: string): boolean {
-    const from = join(this.waitingDir, name);
-    if (!won(() => linkSync(from, this.path("writing")))) return false;
-    won(() => unlinkSync(from));
-    return true;
+    if (!createOnce(this.path("writing"), name)) return false;
+    if (won(() => renameSync(join(this.waitingDir, name), join(this.path("sent"), name)))) {
+      return true;
+    }
+    this.markWritten();
+    return false;
   }
 
-  /** A message whose writing began. Unless this process is doing it, the pipe may hold half a line. */
-  writing(): StoredMessage | null {
-    const message = readJson<ReplyMessage>(this.path("writing"));
-    return message ? { ...message, name: messageName(message) } : null;
+  markWritten(): void {
+    rmSync(this.path("writing"), { force: true });
   }
 
-  markWritten(name: string): void {
-    won(() => renameSync(this.path("writing"), join(this.path("sent"), name)));
+  /** Unless this process is doing it, the pipe may hold half a line. */
+  writing(): boolean {
+    return exists(this.path("writing"));
   }
 
-  sent(): StoredMessage[] {
-    return messagesIn(this.path("sent"));
+  /** From now on this reply takes no more messages. */
+  close(): void {
+    won(() => renameSync(this.path("sent"), this.path("closed")));
   }
 
-  /** Give a message back to the chat, for the next reply. */
-  returnToWaiting(message: StoredMessage): void {
-    const to = join(this.waitingDir, message.name);
-    if (won(() => renameSync(join(this.path("sent"), message.name), to))) return;
-    if (this.writing()?.id === message.id) won(() => renameSync(this.path("writing"), to));
+  messages(): StoredMessage[] {
+    return [...messagesIn(this.path("sent")), ...messagesIn(this.path("closed"))];
   }
 
-  drop(message: StoredMessage): void {
-    rmSync(join(this.path("sent"), message.name), { force: true });
-    if (this.writing()?.id === message.id) rmSync(this.path("writing"), { force: true });
+  /**
+   * One Cockpit settles a closed reply. Another takes over if that one has not finished after
+   * `afterMs`: it ended in the middle.
+   */
+  claimSettling(afterMs: number): boolean {
+    const path = this.path("settling");
+    if (createOnce(path, "")) return true;
+    const since = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+    return since !== undefined && Date.now() - since > afterMs;
+  }
+
+  /** Give a message of a closed reply back to the chat, for the next one. */
+  returnToWaiting({ name }: StoredMessage): void {
+    won(() => renameSync(join(this.path("closed"), name), join(this.waitingDir, name)));
+  }
+
+  /** True for the one caller that removes it. */
+  drop({ name }: StoredMessage): boolean {
+    return won(() => unlinkSync(join(this.path("closed"), name)));
   }
 
   requestStop(): void {
@@ -235,8 +257,9 @@ export class ChatFolder {
     return messagesIn(this.waitingDir);
   }
 
-  dropWaiting(message: StoredMessage): void {
-    rmSync(join(this.waitingDir, message.name), { force: true });
+  /** True for the one caller that removes it. */
+  dropWaiting({ name }: StoredMessage): boolean {
+    return won(() => unlinkSync(join(this.waitingDir, name)));
   }
 
   private numbers(): number[] {

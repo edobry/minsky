@@ -1,5 +1,6 @@
 /**
- * What a starting Cockpit does about replies that ran on without it (mt#7117).
+ * What a Cockpit does about replies that run without it (mt#7117), at its start and then regularly
+ * (./claude-reply-sweeper.ts).
  *
  * The saved row of a chat is written beside the chat's work and can be behind it. The chat's own
  * folder is written first, so where the two differ the folder is right.
@@ -46,6 +47,8 @@ export interface PickUpRepliesDeps {
   chats: readonly string[];
   /** Whether `chats` is complete. Only then may an unknown chat's unsettled files be removed. */
   mayForget: boolean;
+  /** Have a chat that is open here look at its folder. False when it is not open. */
+  look?: (localId: string) => boolean;
   /** Open a chat, which follows its running reply. */
   resume: (localId: string) => Promise<{ outcome: string }>;
   resumeTimeoutMs?: number;
@@ -86,15 +89,37 @@ export async function pickUpReplies(deps: PickUpRepliesDeps): Promise<PickedUpCh
       results.push({ localId, result: "failed", reason: String(getLoggableErrorSummary(err)) });
     }
   }
-  if (results.length > 0) {
+  if (results.length === 0) lastReport = "";
+  else {
     const failed = results.some(({ result }) => result === "failed");
     const list = results.map(
       ({ localId, result, reason }) => `${localId} ${result}${reason ? ` (${reason})` : ""}`
     );
-    log[failed ? "warn" : "info"](`[driven-session] replies picked up: ${list.join(", ")}`);
+    const report = `[driven-session] replies picked up: ${list.join(", ")}`;
+    // The same chat can stay in the same state for many looks.
+    if (report !== lastReport) log[failed ? "warn" : "info"](report);
+    lastReport = report;
   }
   return results;
 }
+
+/**
+ * Null until the start of the server has loaded the chats: before that every chat would look
+ * unknown. Then whether that list was complete, so that an unknown chat's files may be removed.
+ */
+let loaded: { mayForget: boolean } | null = null;
+
+export function chatsAreLoaded(mayForget: boolean): void {
+  loaded = { mayForget };
+}
+
+export function loadedChats(): typeof loaded {
+  return loaded;
+}
+
+let lastReport = "";
+/** Folders whose process is being ended, so that the next look starts no second follower. */
+const ending = new Set<string>();
 
 async function pickUp(
   folder: ChatFolder,
@@ -102,6 +127,10 @@ async function pickUp(
 ): Promise<Omit<PickedUpChat, "localId"> | null> {
   const now = deps.now ?? Date.now();
   folder.removeDrafts(now);
+  if (deps.look?.(folder.localId)) {
+    folder.removeReplies(KEEP_REPLY_MS, now);
+    return null;
+  }
   const last = folder.current();
   const running = last !== null && last.ended() === null;
   if (!running && folder.waiting().length === 0) {
@@ -137,7 +166,8 @@ async function pickUp(
 
 /** Follow the running reply only to end its process. The reply stays unsettled. */
 function endWhenDone(folder: ChatFolder, timing: ReplyDriverOptions["timing"]): void {
-  new ReplyDriver({
+  if (ending.has(folder.dir)) return;
+  const driver = new ReplyDriver({
     folder,
     conversationId: folder.chat()?.conversationId ?? "",
     command: () => {
@@ -146,7 +176,10 @@ function endWhenDone(folder: ChatFolder, timing: ReplyDriverOptions["timing"]): 
     conversationHas: () => true,
     endOnly: true,
     timing,
-  }).attach(() => undefined);
+  });
+  ending.add(folder.dir);
+  driver.attach(() => undefined);
+  void driver.finished.finally(() => ending.delete(folder.dir));
 }
 
 /**

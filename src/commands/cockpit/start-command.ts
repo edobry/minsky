@@ -94,6 +94,7 @@ import {
   startPrincipalChannel,
 } from "../../cockpit/principal-channel-launch";
 import { loadPersistedDrivenSessions } from "../../cockpit/driven-session-launch";
+import { startClaudeReplySweeper } from "../../cockpit/claude-reply-sweeper";
 
 // mt#3988: the local `DEFAULT_PORT = 3737` that used to live here is gone —
 // `DEFAULT_COCKPIT_PORT` in ./port is the single fallback, so this command, the
@@ -810,6 +811,9 @@ export function createStartCommand(): Command {
       // delivered rows past the retention window and undeliverable ones at any
       // age; never an undelivered row whose addressee is still live.
       const stopWakePendingRetentionSweeper = startWakePendingRetentionSweeper();
+      // Chats whose Claude runs only while it replies (mt#7117): removes their files in time and
+      // looks for replies and messages of another Cockpit.
+      const stopClaudeReplySweeper = startClaudeReplySweeper();
       // Main goals that stand still (mt#6195): once an hour, tell a busy chat whose main
       // goal has not moved for three hours, and keep the list the first page shows.
       const stopStandingGoalsSweeper = startStandingGoalsSweeper();
@@ -950,6 +954,7 @@ export function createStartCommand(): Command {
         stopAskSweeper();
         stopStaleAskCloseSweeper();
         stopWakePendingRetentionSweeper();
+        stopClaudeReplySweeper();
         stopStandingGoalsSweeper();
         stopProdStateSweeper();
         stopShortIdMapSweeper();

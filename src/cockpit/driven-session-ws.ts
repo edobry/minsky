@@ -490,7 +490,9 @@ function wireDrivenSessionSocket(
     if (parsed !== null && typeof parsed === "object") {
       const obj = parsed as Record<string, unknown>;
       if (obj["type"] === "stop") {
-        stopDrivenSession(record);
+        if (!stopDrivenSession(record) && ws.readyState === ws.OPEN) {
+          ws.send(JSON.stringify({ type: "minsky_stop_failed" }));
+        }
         return;
       }
       if (typeof obj["text"] === "string") {

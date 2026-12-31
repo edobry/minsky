@@ -560,12 +560,13 @@ A chat keeps the way it was started with, also when the switch changes. Codex ch
 the threads on tasks and asks are not part of the trial.
 
 The input, the output and the messages of the last reply are in `~/.local/state/minsky/drives/`,
-readable only by you. They are replaced by the next reply, and removed at the first start of the
-Cockpit more than 24 hours after the reply. That includes chats the Cockpit no longer knows, with
+readable only by you. They are replaced by the next reply, and removed 24 hours after the reply,
+at the latest when a Cockpit next runs. That includes chats the Cockpit no longer knows, with
 messages that were never sent. Claude Code's own conversation files are separate and stay.
 
-At its start the Cockpit logs what became of each chat with unfinished work, in the line
-`replies picked up`. A chat whose folder cannot be read costs no other chat anything.
+Every 30 seconds the Cockpit looks for replies of another Cockpit and for unfinished work, and logs
+what became of each such chat in the line `replies picked up`. A chat between replies costs nothing
+else. A chat whose folder cannot be read costs no other chat anything.
 
 Check it with `bun scripts/verify-claude-per-reply.ts`, or with the real Claude with `--live`.
 
