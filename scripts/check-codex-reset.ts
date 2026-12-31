@@ -289,7 +289,8 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
   };
   // An announced day rests on the primary feed alone. Read again before that reading
   // expires, or the page would drop the day between two ordinary checks.
-  if (state.cursor !== null && currentResetDay(state, received))
+  // A failed read keeps its own backoff.
+  if (state.failures === 0 && state.cursor !== null && currentResetDay(state, received))
     state.nextCheckAt = refreshBefore(state, state.cursor + RESET_NOTICE_FRESH_MS);
   if (beacon?.kind === "error") {
     const failures = backoff?.failures ?? 0;
