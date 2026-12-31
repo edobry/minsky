@@ -28,11 +28,13 @@ export interface AntigravityEvent {
   conversationId?: string;
   /** The main chat's id. A helper agent has a `conversationId` of its own. */
   rootConversationId?: string;
-  /** The chat's own record, in its short form. */
+  /** The chat's own record, in its short form or in full. */
   transcriptPath?: string;
   cwd?: string;
   /** A folder Antigravity keeps for the chat; its docs give `scratch/` in it to hooks. */
   artifactDirectoryPath?: string;
+  /** The person's last message, on every event. */
+  lastUserInput?: string;
   toolCall?: { id?: string; name: string; args?: Record<string, unknown> };
   result?: string;
   error?: string;
@@ -48,6 +50,8 @@ export interface Check {
   script: string;
   /** Seconds. */
   timeout: number;
+  /** Its text keeps to a limit of its own and is not cut here. */
+  uncut?: boolean;
   /** It reads the chat's own record. */
   chat?: boolean;
 }
@@ -79,10 +83,14 @@ export interface Verdict {
   question?: string;
   /** Text for the model, without a refusal. */
   note?: string;
+  /** The note is passed on in full. */
+  uncut?: boolean;
   /** The turn ends here although another check wants it to go on. */
   ends?: boolean;
   /** The check did not run to its end. */
   fault?: string;
+  /** Said to the person. Antigravity has no place for it, so it goes to the log. */
+  message?: string;
 }
 
 export type RunCheck = (check: Check, payload: string) => Promise<Ending>;
@@ -99,10 +107,13 @@ const PRE = "PreToolUse";
 const POST = "PostToolUse";
 const STOP = "Stop";
 const SESSION_START = "SessionStart";
+/** Before every model call. The only event on which a new message can be noticed. */
+const BEFORE_MODEL = "PreInvocation";
 const SUBAGENT_STOP = "SubagentStop";
 
 /** The model ended its turn itself. Any other reason is an error, a limit or the person. */
 const ENDED_BY_MODEL = "NO_TOOL_CALL";
+const SCRATCH = "scratch";
 const MAX_TEXT = 8000;
 const MAX_DETAIL = 300;
 
@@ -203,6 +214,14 @@ function toolResponse({ toolCall, result = "", error }: AntigravityEvent): unkno
   return { is_error: code !== 0, exit_code: code, content: result };
 }
 
+/** For the scripts that only run in Antigravity. Claude Code has no such field. */
+function ownPlaces({ artifactDirectoryPath, transcriptPath }: AntigravityEvent) {
+  return {
+    ...(artifactDirectoryPath ? { scratch: join(artifactDirectoryPath, SCRATCH) } : {}),
+    record: transcriptPath,
+  };
+}
+
 /** The event as Claude Code would send it, or `undefined` when no check has a say in it. */
 export function claudePayload(
   event: AntigravityEvent,
@@ -221,6 +240,11 @@ export function claudePayload(
   switch (event.hookEventName) {
     case SESSION_START:
       return helper ? undefined : { ...common, hook_event_name: SESSION_START, source: "startup" };
+    case BEFORE_MODEL:
+      // A helper agent's event carries the person's message too, and nobody wrote to the helper.
+      return helper
+        ? undefined
+        : { ...common, hook_event_name: "UserPromptSubmit", prompt: event.lastUserInput };
     case STOP:
       // A chat the person cancelled must not be told to go on.
       if (event.terminationReason && event.terminationReason !== ENDED_BY_MODEL) return undefined;
@@ -240,7 +264,9 @@ export function claudePayload(
         tool_name: tool.name,
         tool_input: tool.input,
         tool_use_id: event.toolCall.id,
-        ...(event.hookEventName === POST ? { tool_response: toolResponse(event) } : {}),
+        ...(event.hookEventName === POST
+          ? { tool_response: toolResponse(event), antigravity: ownPlaces(event) }
+          : {}),
       };
     }
     default:
@@ -294,11 +320,13 @@ export function readVerdict(check: Check, ending: Ending): Verdict {
     output.decision === "deny" ||
     specific.permissionDecision === "deny";
   const note = text(specific.additionalContext);
+  const message = text(output.systemMessage);
   return {
     script,
     ...(refuses ? { refusal: reason } : {}),
     ...(specific.permissionDecision === "ask" ? { question: reason } : {}),
-    ...(note ? { note } : {}),
+    ...(note ? { note, uncut: check.uncut } : {}),
+    ...(message ? { message } : {}),
     ...(output.continue === false ? { ends: true } : {}),
   };
 }
@@ -337,10 +365,12 @@ function beforeCall(event: AntigravityEvent, verdicts: Verdict[], notes: NoteSto
 }
 
 function afterCall(event: AntigravityEvent, verdicts: Verdict[], notes: NoteStore): Answer {
-  const said = present([notes.take(event), ...verdicts.flatMap((v) => [v.note, v.refusal])]);
+  const texts = (uncut: boolean) =>
+    verdicts.filter((v) => Boolean(v.uncut) === uncut).flatMap((v) => [v.note, v.refusal]);
+  const said = present([joined(present([notes.take(event), ...texts(false)])), ...texts(true)]);
   // The answer replaces the tool's result, so without the result there is nothing to add to.
   if (said.length === 0 || (event.result === undefined && !event.error)) return {};
-  return { overwriteResult: `${event.result || event.error}\n\n${joined(said)}` };
+  return { overwriteResult: [event.result || event.error, ...said].join("\n\n") };
 }
 
 /** Antigravity's answer to the event. */
@@ -354,7 +384,8 @@ export function antigravityAnswer(
       return beforeCall(event, verdicts, notes);
     case POST:
       return afterCall(event, verdicts, notes);
-    case SESSION_START: {
+    case SESSION_START:
+    case BEFORE_MODEL: {
       const said = present(verdicts.map((v) => v.note));
       return said.length > 0
         ? { injectSteps: said.map((note) => ({ systemMessage: { systemMessage: note } })) }
@@ -377,8 +408,10 @@ export interface BridgeDeps {
   notes: NoteStore;
   /** The chat's record in Claude Code's form. `undefined`, with a report, if it cannot be read. */
   openChat: (event: AntigravityEvent) => Promise<ChatCopy | undefined>;
-  /** A fault that does not change the answer. */
+  /** A line for the log: a fault that does not change the answer, or a check's word to the person. */
   report: (line: string) => void;
+  /** Whether the person has written since this was last asked for the chat. */
+  isNewMessage: (event: AntigravityEvent) => Promise<boolean>;
 }
 
 export async function handleEvent(
@@ -389,6 +422,7 @@ export async function handleEvent(
 ): Promise<Answer> {
   const payload = claudePayload(event, projectDir);
   if (!payload) return {};
+  if (event.hookEventName === BEFORE_MODEL && !(await deps.isNewMessage(event))) return {};
   const tool = payload.tool_name as string | undefined;
   const checks = checksFor(list, String(payload.hook_event_name), tool);
   const chat = checks.some((check) => check.chat) ? await deps.openChat(event) : undefined;
@@ -400,7 +434,9 @@ export async function handleEvent(
         readVerdict(check, await deps.run(check, check.chat ? withChat : input))
       )
     );
-    for (const { script, fault } of verdicts) if (fault) deps.report(`${script}: ${fault}`);
+    for (const { script, fault, message } of verdicts) {
+      for (const line of present([fault, message])) deps.report(`${script}: ${line}`);
+    }
     return antigravityAnswer(event, verdicts, deps.notes);
   } finally {
     chat?.remove();
@@ -516,7 +552,7 @@ export const fileNotes: NoteStore = {
 function noteFile(event: AntigravityEvent): string | undefined {
   const id = event.toolCall?.id?.replace(/[^\w-]/g, "_");
   if (!id || !event.artifactDirectoryPath) return undefined;
-  return join(event.artifactDirectoryPath, "scratch", "minsky-notes", `${id}.txt`);
+  return join(event.artifactDirectoryPath, SCRATCH, "minsky-notes", `${id}.txt`);
 }
 
 async function main(eventName: string, listPath: string): Promise<Answer> {
@@ -526,12 +562,17 @@ async function main(eventName: string, listPath: string): Promise<Answer> {
     const list = JSON.parse(String(readFileSync(listPath, "utf-8"))) as CheckList;
     const projectDir = dirname(dirname(resolve(listPath)));
     const cwd = event.cwd && existsSync(event.cwd) ? event.cwd : projectDir;
-    const report = (line: string) => console.error(`Minsky check failed: ${line}`);
+    const report = (line: string) => console.error(`Minsky check ${line}`);
     return await handleEvent(event, list, projectDir, {
       run: processRunner(resolve(dirname(listPath), list.scripts), cwd, projectDir),
       notes: fileNotes,
       openChat: chatOpener(cwd, report),
       report,
+      isNewMessage: async (chatEvent) => {
+        // Loaded here for the same reason as the chat's record.
+        const { isNewMessage } = await import("./antigravity-new-message");
+        return isNewMessage(chatEvent);
+      },
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

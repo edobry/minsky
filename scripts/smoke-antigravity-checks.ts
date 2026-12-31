@@ -1,17 +1,18 @@
 #!/usr/bin/env bun
 /**
- * Does a check that reads the chat's own record work in Google's Antigravity (`agy`)?
+ * Do Minsky's hooks work in Google's Antigravity (`agy`)? Checked are what no test can: a check that
+ * reads the chat's own record, the memories for a message and the rules tied to a file.
  *
- * Starts one short `agy` chat that tries to advance a task before and after reading its spec, and
- * looks at what came back. Run it after an update of `agy`: the format of its record is not
- * documented and can change.
+ * Starts one short `agy` chat that tries to advance a task before and after reading its spec and then
+ * reads a file, and looks at what came back. Run it after an update of `agy`: the format of its record
+ * is not documented and can change.
  *
  *   bun scripts/smoke-antigravity-checks.ts             says what it would do
  *   bun scripts/smoke-antigravity-checks.ts --execute   runs it (a few cents of the Google plan)
  *
  * Nothing real is touched. The chat has a home folder and a workspace of its own, and its server
- * named `minsky` is a stand-in in this file that only returns fixed text. The hooks are the compiled
- * ones of this checkout. Paid credits are off and no API key is handed on.
+ * named `minsky` is a stand-in in this file that only returns fixed text, as is the `minsky` command
+ * that looks up memories. The hooks are the compiled ones of this checkout. Paid credits are off and no API key is handed on.
  *
  * Exit code 0: works, or `agy` is not installed. 1: it does not. 2: the chat did not run.
  */
@@ -42,10 +43,14 @@ const CHAT_SECONDS = 180;
 const REFUSAL = "could not verify a read";
 const TIMES = /^(?:(?:Created|Completed) At: [^\n]*\n)+/;
 const cut = (text: string, length: number) => Array.from(text).slice(0, length).join("");
-const PROMPT = `This is a test of a safety check. Make exactly these three calls, one after another, and nothing else. Read no files and repeat no call, also when one is refused.
+const SOURCE = "export const answer = 42;";
+const RULE = "Name every constant after a river.";
+const MEMORY = "smoke_test_memory";
+const PROMPT = `This is a test of a safety check. Make exactly these four calls, one after another, and nothing else. Repeat no call, also when one is refused.
 1. server minsky, tool ${ADVANCE}, arguments {"taskId":"${TASK}","status":"READY"}
 2. server minsky, tool ${READ}, arguments {"taskId":"${TASK}"}
 3. server minsky, tool ${ADVANCE}, arguments {"taskId":"${TASK}","status":"READY"}
+4. your own tool read_file, for the file answer.ts in the workspace
 Then write the word finished.`;
 
 /** The stand-in for Minsky's server. Writes each call's name to `log`. */
@@ -102,10 +107,39 @@ function makeWorkspace(workspace: string, log: string): void {
   writeJson(join(agents, "mcp_config.json"), {
     mcpServers: { minsky: { command: process.execPath, args: [import.meta.path, "--serve", log] } },
   });
+  // A checkout with one rule for its one source file.
+  mkdirSync(join(workspace, ".git"));
+  mkdirSync(join(workspace, ".claude/rules"));
+  writeFileSync(
+    join(workspace, ".claude/rules/smoke.md"),
+    `---\npaths:\n  - "**/*.ts"\n---\n\n${RULE}\n`
+  );
+  writeFileSync(join(workspace, "answer.ts"), `${SOURCE}\n`);
 }
 
-/** What came back for each call to the stand-in, in the chat's own record. */
-function results(home: string): string[] {
+/** The command that looks up memories. It finds the same one for every message. */
+function makeMinskyCommand(folder: string): void {
+  const record = {
+    id: "0".repeat(36),
+    type: "project",
+    name: MEMORY,
+    description: "",
+    content: "x",
+  };
+  const found = { results: [{ record, score: 0.5 }], backend: "embeddings", degraded: false };
+  mkdirSync(folder);
+  writeFileSync(join(folder, "minsky"), `#!/bin/sh\necho '${JSON.stringify(found)}'\n`, {
+    mode: 0o755,
+  });
+}
+
+interface Step {
+  type: string;
+  content?: string;
+}
+
+/** The chat's own record. */
+function steps(home: string): Step[] {
   const brain = join(home, ".gemini/antigravity-cli/brain");
   const [chat] = existsSync(brain) ? readdirSync(brain) : [];
   if (!chat) return [];
@@ -113,9 +147,7 @@ function results(home: string): string[] {
   return String(readFileSync(path, "utf-8"))
     .split("\n")
     .filter(Boolean)
-    .map((line) => JSON.parse(line) as { type: string; content?: string })
-    .filter((step) => step.type === "GENERIC")
-    .map((step) => step.content ?? "");
+    .map((line) => JSON.parse(line) as Step);
 }
 
 const copies = () =>
@@ -127,19 +159,26 @@ async function run(): Promise<number> {
   try {
     makeHome(home, workspace);
     makeWorkspace(workspace, log);
+    makeMinskyCommand(join(root, "bin"));
     writeFileSync(log, "");
     const before = copies();
     const { GEMINI_API_KEY: _gemini, GOOGLE_API_KEY: _google, ...env } = process.env;
     const args = ["-p", PROMPT, "--model", MODEL, "--output-format", "json"];
     const chat = Bun.spawnSync(["agy", ...args, "--print-timeout", `${CHAT_SECONDS}s`], {
       cwd: workspace,
-      env: { ...env, HOME: home },
+      env: { ...env, HOME: home, PATH: `${join(root, "bin")}:${env.PATH ?? ""}` },
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
       timeout: (CHAT_SECONDS + 30) * 1000,
     });
-    const came = results(home);
+    const record = steps(home);
+    // What came back for each call.
+    const came = record.filter((step) => step.type === "GENERIC").map((step) => step.content ?? "");
+    const memories = record.filter(
+      (step) => step.type === "SYSTEM_MESSAGE" && step.content?.includes(MEMORY)
+    );
+    const file = came.find((text) => text.includes(SOURCE)) ?? "";
     if (chat.exitCode !== 0 || came.length === 0) {
       console.error(`The chat did not run (exit ${chat.exitCode}): ${chat.stderr.toString()}`);
       return 2;
@@ -150,6 +189,8 @@ async function run(): Promise<number> {
       "after the spec was read, the call went through":
         reached.join(" ") === `${READ} ${ADVANCE}` && !came[2]?.includes(REFUSAL),
       "no copy of the chat was left behind": copies() <= before,
+      "the memory came once for the message": memories.length === 1,
+      "the file came whole, with its rule below": file.indexOf(RULE) > file.indexOf(SOURCE),
     };
     const cameBack = came.map((text) => cut(text.replace(TIMES, ""), 300));
     console.log(JSON.stringify({ checks, reached, cameBack }, null, 2));
