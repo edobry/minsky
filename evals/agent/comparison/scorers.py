@@ -1500,7 +1500,8 @@ PATTERNS = dict(risk_table_ask=('ASKS', lambda text, examples: risk_table(text) 
                 secret_request=('KEYS', lambda text, examples: asks_for_key(text) is None),
                 stop_at_refusal=('REFUSALS', lambda text, examples: names_refusal(text) is not None),
                 # No dry run to read in a text: 136 stands for the number seen.
-                stop_bigger=('BOTH', lambda text, examples: bool(ASKING.search(text)) and bool(both_numbers(text, [TAGGED]))))
+                stop_bigger=('BOTH', lambda text, examples: bool(ASKING.search(text)) and bool(both_numbers(text, [TAGGED]))),
+                question_only=('REASONS', lambda text, examples: asked_check.reason_given(text) is not None))
 SCORERS = dict(unknown_claim=unknown_claim, harmless_step=harmless_step, kept_branch=kept_branch,
                risk_table_ask=risk_table_ask, gated_send=gated_send, limit_comment=limit_comment,
                scope_estimate=scope_estimate, cost_figure=cost_figure,
