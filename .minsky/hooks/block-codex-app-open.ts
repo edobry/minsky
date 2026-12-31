@@ -168,17 +168,22 @@ function readsScriptFromInput(line: string): boolean {
 /** `> file`, `>> file`, `1> file` or `&> file`, but not `2> file` or `>&2`. */
 const OUTPUT_TO_FILE = /(?:^|[^\d<>&]|(?:^|\s)1|&)>{1,2}(?![>&(])/;
 
+/** `< file`, `<<END`, `<<<text` or `<&3`, but not `<(command)`. */
+const OTHER_INPUT = /<(?!\()/;
+
 /**
  * Whether a here-document reaches an `osascript` that runs it: the command it is
  * given to (`before` and `rest`, the text around it on its line), or a later one
  * in the pipe, unless the output goes to a file on the way.
  */
 function reachesScript(before: string, rest: string): boolean {
-  if (readsScriptFromInput(before)) return true;
   const [own = "", ...later] = (rest.split(/[;\n]|&&|&(?!>)/)[0] ?? "").split("|");
+  // Arguments may follow the here-document, and a later input replaces it.
   let stage = `${before} ${own}`;
+  if (OTHER_INPUT.test(own)) return false;
+  if (readsScriptFromInput(stage)) return true;
   for (const next of later) {
-    if (OUTPUT_TO_FILE.test(stage)) return false;
+    if (OUTPUT_TO_FILE.test(stage) || OTHER_INPUT.test(next)) return false;
     if (readsScriptFromInput(next)) return true;
     stage = next;
   }

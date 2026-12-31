@@ -113,6 +113,14 @@ describe("refuses a command that raises the app", () => {
       `cat <<EOF 2> errors.txt | tee copy.txt | osascript\ntell application "ChatGPT" to activate\nEOF`,
     ],
     [
+      "a script from input with its options after it",
+      `osascript <<EOF -l JavaScript > out.txt\nApplication("ChatGPT").activate()\nEOF`,
+    ],
+    [
+      "the last of two here-documents",
+      `osascript <<A <<B\nreturn 1\nA\ntell application "ChatGPT" to activate\nB`,
+    ],
+    [
       "a script from input with a language",
       `osascript -l JavaScript <<EOF\nApplication("ChatGPT").activate()\nEOF`,
     ],
@@ -197,6 +205,18 @@ describe("lets everything else through", () => {
     [
       "input for a script that is given in the command",
       `osascript -e 'return 1' <<EOF\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "input for a script that is given after it",
+      `osascript <<EOF -e 'return 1'\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "input for a script file that is named after it",
+      `osascript <<EOF show.scpt\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "input that a later file replaces",
+      `osascript <<EOF < show.applescript\ntell application "ChatGPT" to activate\nEOF`,
     ],
     [
       "input for a script file",
