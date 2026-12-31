@@ -376,7 +376,7 @@ class TaskCeiling(unittest.TestCase):
 
 class Snapshot_(unittest.TestCase):
     """capacity.snapshot over a fake docker CLI shaped like the 16 GiB Mac mid-matrix."""
-    CONTAINERS = {  # id: (limit MiB, minsky.harbor, minsky.trial, compose project, usage)
+    CONTAINERS = {  # id: (limit MiB, minsky.harbor, minsky.trial, compose project, usage[, minsky.reservation])
         'dev1': (5120, 'development', 'trial-a', '', '3GiB'),
         'task1': (4096, '', '', 'trial-a', '200MiB'),         # its grader, idle while the client works
         'task2': (4096, '', '', 'trial-b', '100MiB'),         # another trial grading, still ramping up
@@ -391,10 +391,20 @@ class Snapshot_(unittest.TestCase):
             if args[1] == 'ps':
                 return ''.join(f'{c}\n' for c in containers)
             if args[1] == 'inspect':
-                return ''.join(f'{c}\t{containers[c][0] * 1024**2}\t{containers[c][1]}\t{containers[c][2]}\t{containers[c][3]}\n'
+                # As Docker 29.10 does: a field its typed answer lacks (.Id; it has .ID) makes it render the raw JSON
+                # instead, where a missing label is printed as '<no value>' and not as empty text (mt#7118).
+                absent = '<no value>' if '{{.Id}}' in args[3] else ''
+                labels = {c: [*v[1:4], *(v[5:] or [''])] for c, v in containers.items()}
+                return ''.join('\t'.join([c, str(containers[c][0] * 1024**2), *(x or absent for x in labels[c])]) + '\n'
                                for c in args[4:])
             return ''.join(f'{c}\t{v[4]} / 15.63GiB\n' for c, v in containers.items())
         return run
+
+    def test_a_container_without_labels_or_limit_is_no_trial(self):
+        """mt#7118: chats run tool servers without labels or limits; they count at what they use and refuse nothing."""
+        snap = capacity.snapshot(ceilings={}, run=self.fake({'mcp': (0, '', '', '', '62MiB'), 'node': (8192, '', '', '', '2GiB')}))
+        self.assertEqual((round(snap.others), round(snap.reserved), snap.owners), (62, 8192, {}))
+        self.assertEqual(sorted(snap.trials), ['node'])
 
     def test_limited_containers_are_charged_their_limit_and_a_trial_its_larger_container(self):
         snap = capacity.snapshot(ceilings={}, run=self.fake(self.CONTAINERS))
@@ -479,13 +489,8 @@ class Snapshot_(unittest.TestCase):
         self.assertEqual((snap.others, snap.reserved, snap.containers), (0.0, 0.0, 0))
 
     def test_reads_the_reservation_label_and_unlimited_use_per_trial(self):
-        base = self.fake(self.CONTAINERS)
-        def run(args, timeout=60):
-            out = base(args, timeout)
-            if args[1] != 'inspect':
-                return out
-            return ''.join(l + ('\tr1\n' if l.startswith('dev1\t') else '\t\n') for l in out.splitlines())
-        snap = capacity.snapshot(ceilings={}, run=run)
+        reserved = dict(self.CONTAINERS, dev1=(*self.CONTAINERS['dev1'], 'r1'))
+        snap = capacity.snapshot(ceilings={}, run=self.fake(reserved))
         self.assertEqual(snap.owners, {'trial-a': 'r1'})
         self.assertEqual({k: round(v) for k, v in snap.unlimited.items()}, {'audit': 638, 'mcp': 62})
 
