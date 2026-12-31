@@ -35,6 +35,7 @@ import { createServer } from "http";
 import type { Server } from "http";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { createCockpitServer } from "./server";
+import { buildSessionMeta } from "./session-detail";
 
 const TEST_TOKEN = "test-conversation-overview-token";
 
@@ -70,6 +71,63 @@ describe("GET /api/conversation/:agentSessionId/overview", () => {
     closeList.push(s.close);
     return s.url;
   }
+
+  test("a warm reader drops a remapped owner link and can recover it", async () => {
+    const id = crypto.randomUUID();
+    const address = { agentSessionId: crypto.randomUUID(), harness: "codex" };
+    const claim = { state: "claimed" as const, conversationId: "owner-one" };
+    const session = buildSessionMeta(
+      {
+        sessionId: crypto.randomUUID(),
+        repoName: "example",
+        repoUrl: "https://example.test/example",
+        createdAt: "2026-01-01T00:00:00Z",
+        taskId: "mt#75",
+      },
+      "Check tax",
+      { ...claim, address }
+    );
+    let builds = 0;
+    let harness = address.harness;
+    const db = {
+      select: (fields: Record<string, unknown> = {}) => ({
+        from: () => ({
+          where: () => {
+            if (fields.agentSessionId && fields.harness) {
+              return { limit: async () => [{ ...address, harness }] };
+            }
+            if (fields.harness) {
+              return { limit: async () => [{ harness: "codex", cwd: null, title: "Reader" }] };
+            }
+            return Promise.resolve([{ n: 2 }]);
+          },
+        }),
+      }),
+    };
+    const url = await server({
+      overrideConversationLiveTail: {
+        getDb: async () => db as unknown as PostgresJsDatabase,
+        readLinkedWorkspace: async () => {
+          builds++;
+          return { session, commits: [], pr: null };
+        },
+      },
+    });
+    const checkOwner = async (expected: typeof session.taskOwner) => {
+      const response = await fetch(`${url}/api/conversation/${id}/overview`);
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body).toHaveProperty("workspace.session.sessionId", session.sessionId);
+      expect(body).toHaveProperty("workspace.session.taskOwner", expected);
+    };
+
+    await checkOwner({ ...claim, address });
+    harness = "claude";
+    await checkOwner(claim);
+    harness = "codex";
+    await checkOwner({ ...claim, address });
+    expect(builds).toBe(1);
+  });
 
   test("a failed workspace join is unavailable, not a cached negative lookup", async () => {
     const id = "9719ef08-e14b-4657-9881-bbc8e1991276";

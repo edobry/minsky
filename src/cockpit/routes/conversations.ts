@@ -44,6 +44,7 @@ import {
 } from "../conversation-id-space";
 import { ServerTimingRecorder } from "../server-timing";
 import { OverviewCache } from "../snapshot-cache";
+import { buildWorkspaceOverview, verifyOwnerDestination } from "../workspace-overview";
 import { respondIfDatabaseUnavailable } from "../db-unavailable-response";
 import { getLoggableErrorSummary } from "@minsky/domain/schemas/error";
 
@@ -191,6 +192,10 @@ export interface ConversationRoutesOptions {
    * table, since the test's fake conversation id has no matching row).
    */
   getDb?: () => Promise<PostgresJsDatabase | null>;
+  /** Isolate cold workspace enrichment while exercising the actual overview cache. */
+  readLinkedWorkspace?: (
+    agentSessionId: string
+  ) => Promise<ConversationOverviewResponse["workspace"]>;
 }
 
 /** Mount /api/conversation/:agentSessionId/live-tail on `app`. */
@@ -450,14 +455,24 @@ export function mountConversationRoutes(
       // need its own round trip to fetch them, which on a remote database costs
       // about as much as one of the legs it is trying to skip.
       //
-      // What a hit skips is the whole rest of the handler: `enrichment`
-      // (measured 370-667ms), `turns+workspace` (436-455ms), and the label
-      // computation. What it still pays is the one `transcript` round trip
-      // (~145ms) — so a hit is bounded by DB latency, not by the payload.
+      // A hit skips label enrichment, turn counting and the workspace join.
+      // The owner can change provider or drive alias without a new turn
+      // in the reader, so this token covers only the reader.
       const cacheToken = overviewVersionToken(transcript);
       const cachedOverview = overviewCache.get(agentSessionId, cacheToken, Date.now());
       if (cachedOverview !== undefined) {
         timing.record("cache", 0, "hit");
+        const workspace = cachedOverview.workspace;
+        const owner = workspace?.session.taskOwner;
+        if (workspace && owner?.state === "claimed" && owner.address) {
+          const taskOwner = await verifyOwnerDestination(owner, async () => db);
+          // Redact this response only. A later read can verify the address again.
+          res.json({
+            ...cachedOverview,
+            workspace: { ...workspace, session: { ...workspace.session, taskOwner } },
+          });
+          return;
+        }
         res.json(cachedOverview);
         return;
       }
@@ -529,6 +544,7 @@ export function mountConversationRoutes(
         | undefined
       > = (async () => {
         try {
+          if (opts.readLinkedWorkspace) return await opts.readLinkedWorkspace(agentSessionId);
           const { selectLinkedSessionRow } = await import("../session-detail");
           // mt#4663 — ONE round trip, not three.
           //
@@ -609,7 +625,6 @@ export function mountConversationRoutes(
             }
           }
 
-          const { buildWorkspaceOverview } = await import("../workspace-overview");
           return await buildWorkspaceOverview(
             record,
             workdir,
