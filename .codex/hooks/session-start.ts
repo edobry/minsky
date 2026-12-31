@@ -9,6 +9,7 @@
 // connection: the hook for messages asks for one (`cloud-reconnect.ts`).
 
 import { existsSync } from "fs";
+import { dirname, isAbsolute, join } from "path";
 import { type TailnetResult } from "../../scripts/cloud-workspace/claude-tailnet";
 import { type ExecResult, execSync, readInput, writeOutput } from "./types";
 import {
@@ -112,15 +113,86 @@ const realCloudDeps: CloudBootstrapDeps = {
   env: process.env,
 };
 
+/**
+ * The Bun that CI uses (`bun-version` in `.github/workflows/ci.yml`, compared by
+ * `session-start.test.ts`), with the checksum of `bun-linux-x64.zip` from the
+ * release's own list, SHASUMS256.txt. Change both together.
+ */
+export const CLOUD_BUN = {
+  version: "1.5.0",
+  sha256: "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e",
+} as const;
+
 // Together with the Tailnet's own limits these stay below the 600 seconds that
 // Claude Code gives this hook, with room for the lookup after a compaction.
 // `claude-tailnet.test.ts` adds them up.
 const BUN_INSTALL_LIMIT_MS = 180_000;
-const GITLEAKS_DOWNLOAD_LIMIT_MS = 30_000;
-const LOCAL_COMMAND_LIMIT_MS = 10_000;
+const DOWNLOAD_LIMIT_MS = 20_000;
+const GENERATE_LIMIT_MS = 20_000;
+const LOCAL_COMMAND_LIMIT_MS = 5_000;
 
 function outcome(result: ExecResult): string {
   return result.timedOut ? "it reached its time limit" : `exit code ${result.exitCode}`;
+}
+
+interface InstallStep {
+  name: string;
+  command: string[];
+  limitMs?: number;
+  /** Whether the output is right, for a step where a normal exit alone says too little. */
+  accepts?: (stdout: string) => boolean;
+}
+
+/** Runs the steps up to the first that fails, and says which one that was and how it ended. */
+function firstFailure(deps: CloudBootstrapDeps, steps: InstallStep[]): string | null {
+  for (const { name, command, limitMs = LOCAL_COMMAND_LIMIT_MS, accepts } of steps) {
+    const result = deps.exec(command, limitMs);
+    if (result.exitCode !== 0) return `${name}, ${outcome(result)}`;
+    if (accepts?.(result.stdout) === false) return `${name}, unexpected output`;
+  }
+  return null;
+}
+
+/**
+ * Bring Bun to the version that CI uses. The provider's image has a version of its
+ * own, and with an older one tests fail that pass in CI, so every push is refused.
+ */
+function bunFailure(deps: CloudBootstrapDeps): string | null {
+  const { version, sha256 } = CLOUD_BUN;
+  const printed = (command: string[]) => deps.exec(command, LOCAL_COMMAND_LIMIT_MS).stdout.trim();
+  if (printed(["bun", "--version"]) === version) return null;
+
+  const missing = (reason: string) => `Bun ${version} is missing (${reason}). Pushes may fail.`;
+  const present = printed(["which", "bun"]);
+  if (!isAbsolute(present)) return missing("no place found for it");
+
+  // Unpacked beside the present one, so that the last step is a rename: a program that starts
+  // meanwhile finds the old Bun or the new one, never a part of a file.
+  const folder = join(dirname(present), `.bun-${version}`);
+  const archive = join(folder, "bun.zip");
+  const program = join(folder, "bun");
+  const url = `https://github.com/oven-sh/bun/releases/download/bun-v${version}/bun-linux-x64.zip`;
+  const failure = firstFailure(deps, [
+    {
+      name: "download",
+      command: ["curl", "-fsSL", "--create-dirs", "-o", archive, url],
+      limitMs: DOWNLOAD_LIMIT_MS,
+    },
+    {
+      name: "checksum",
+      command: ["sha256sum", archive],
+      accepts: (stdout) => stdout.startsWith(`${sha256} `),
+    },
+    { name: "unpack", command: ["unzip", "-qjo", archive, "bun-linux-x64/bun", "-d", folder] },
+    {
+      name: "first run",
+      command: [program, "--version"],
+      accepts: (stdout) => stdout.trim() === version,
+    },
+    { name: "install", command: ["mv", "-f", program, present] },
+  ]);
+  deps.exec(["rm", "-rf", folder], LOCAL_COMMAND_LIMIT_MS);
+  return failure === null ? null : missing(failure);
 }
 
 /** Install Gitleaks for secret scanning (the pre-commit hook needs it). */
@@ -129,20 +201,30 @@ function gitleaksFailure(deps: CloudBootstrapDeps): string | null {
   const GITLEAKS_VERSION = "8.21.2";
   const url = `https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz`;
   const archive = "/tmp/gitleaks.tar.gz";
-  const steps: [string, string[], number][] = [
-    ["download", ["curl", "-fsSL", "-o", archive, url], GITLEAKS_DOWNLOAD_LIMIT_MS],
-    ["unpack", ["tar", "xzf", archive, "-C", "/tmp", "gitleaks"], LOCAL_COMMAND_LIMIT_MS],
-    ["install", ["mv", "/tmp/gitleaks", "/usr/local/bin/gitleaks"], LOCAL_COMMAND_LIMIT_MS],
-  ];
-  let failure: string | null = null;
-  for (const [step, command, limit] of steps) {
-    const result = deps.exec(command, limit);
-    if (result.exitCode === 0) continue;
-    failure = `Gitleaks could not be installed (${step}, ${outcome(result)}). The commit hook needs it.`;
-    break;
-  }
+  const failure = firstFailure(deps, [
+    {
+      name: "download",
+      command: ["curl", "-fsSL", "-o", archive, url],
+      limitMs: DOWNLOAD_LIMIT_MS,
+    },
+    { name: "unpack", command: ["tar", "xzf", archive, "-C", "/tmp", "gitleaks"] },
+    { name: "install", command: ["mv", "/tmp/gitleaks", "/usr/local/bin/gitleaks"] },
+  ]);
   deps.exec(["rm", "-f", archive], LOCAL_COMMAND_LIMIT_MS);
-  return failure;
+  if (failure === null) return null;
+  return `Gitleaks could not be installed (${failure}). The commit hook needs it.`;
+}
+
+/**
+ * Make `.agents/` again, which is generated and not in Git. A machine may start from
+ * an older saved state: the checkout then has the new sources beside the old files,
+ * and the commit hook refuses every commit.
+ */
+function generatedFilesFailure(deps: CloudBootstrapDeps): string | null {
+  const command = ["bun", "run", "src/cli.ts", "compile", "--target", "codex-skills"];
+  const result = deps.exec(command, GENERATE_LIMIT_MS);
+  if (result.exitCode === 0) return null;
+  return `.agents/ may be old (compile, ${outcome(result)}). Commits may fail.`;
 }
 
 /**
@@ -155,17 +237,26 @@ export async function bootstrapCloudMachine(
 ): Promise<string> {
   const lines: string[] = [];
 
+  // First, because everything below runs with it.
+  const bun = bunFailure(deps);
+  if (bun !== null) lines.push(bun);
+
   // Install Node dependencies if node_modules is missing or incomplete
   // Uses bun install (not bun install --frozen-lockfile) to leverage cached container state
+  let hasPackages = true;
   if (!deps.exists("node_modules") || !deps.exists("node_modules/winston")) {
     const result = deps.exec(["bun", "install"], BUN_INSTALL_LIMIT_MS);
-    if (result.exitCode !== 0) {
+    hasPackages = result.exitCode === 0;
+    if (!hasPackages) {
       lines.push(`\`bun install\` failed (${outcome(result)}). Tests and commit hooks need it.`);
     }
   }
 
   const gitleaks = gitleaksFailure(deps);
   if (gitleaks !== null) lines.push(gitleaks);
+
+  const generated = hasPackages ? generatedFilesFailure(deps) : null;
+  if (generated !== null) lines.push(generated);
 
   try {
     const tailnet = await deps.joinTailnet();

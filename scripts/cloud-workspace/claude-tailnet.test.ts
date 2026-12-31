@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   bootstrapCloudMachine,
+  CLOUD_BUN,
   type CloudBootstrapDeps,
   startContext,
 } from "../../.minsky/hooks/session-start";
@@ -526,6 +527,8 @@ describe("the start hook in the cloud", () => {
 
   function cloud(options: {
     present?: string[];
+    /** The version of the machine's Bun, where it is not the right one. */
+    bun?: string;
     fail?: string;
     tailnet?: () => Promise<TailnetResult>;
   }) {
@@ -538,6 +541,10 @@ describe("the start hook in the cloud", () => {
         limits.push(timeoutMs);
         const line = command.join(" ");
         commands.push(line);
+        if (line === "bun --version") return ok(options.bun ?? CLOUD_BUN.version);
+        if (line === "which bun") return ok("/root/.bun/bin/bun");
+        if (line.endsWith("/bun --version")) return ok(CLOUD_BUN.version);
+        if (line.startsWith("sha256sum ")) return ok(`${CLOUD_BUN.sha256}  bun.zip`);
         if (line === "which gitleaks") return present.has("gitleaks") ? ok() : failed(1);
         if (options.fail && line.startsWith(options.fail)) return failed(9, "secret detail");
         if (line === "bun install") {
@@ -554,7 +561,13 @@ describe("the start hook in the cloud", () => {
   test("a prepared machine installs nothing and passes the Tailnet result on", async () => {
     const c = cloud({ present: [...INSTALLED, "gitleaks"] });
     expect(await bootstrapCloudMachine(c.deps)).toBe("JOINED");
-    expect(c.commands).toEqual(["which gitleaks"]);
+    // mt#7127: before, only `which gitleaks`. Now the start also looks at Bun's version and makes
+    // the generated files again that are not in Git.
+    expect(c.commands).toEqual([
+      "bun --version",
+      "which gitleaks",
+      "bun run src/cli.ts compile --target codex-skills",
+    ]);
   });
 
   test("a fresh machine installs both before it joins", async () => {
@@ -612,9 +625,11 @@ describe("the start hook in the cloud", () => {
   });
 
   test("the longest start stays within the 600 seconds Claude Code gives a start hook", async () => {
-    const installs = cloud({});
+    const installs = cloud({ bun: "1.4.5" });
     await bootstrapCloudMachine(installs.deps);
-    expect(installs.limits).toHaveLength(6); // bun, which, curl, tar, mv, rm
+    // mt#7127: before, 6. Bun: version, which, curl, sha256sum, unzip, first run, mv, rm. Then the
+    // packages, Gitleaks (which, curl, tar, mv, rm) and the generated files.
+    expect(installs.limits).toHaveLength(8 + 1 + 5 + 1);
 
     const silent = machine({ slow: true, faults: { minsky: [failed(28)] } });
     expect((await joinTailnet(silent.deps)).failedStep).toBe("minsky");
@@ -659,11 +674,23 @@ describe("the start hook in the cloud", () => {
     const remote = { CLAUDE_CODE_REMOTE: "true" };
     const longest = "n".repeat(TEXT_LIMIT);
     const all: Faults[] = [{}, ...failures.map(([, faults]) => faults), { minsky: [expired] }];
-    for (const faults of all) {
-      const deps = cloud({ tailnet: () => joinTailnet(machine({ faults }).deps) }).deps;
-      const exec: CloudBootstrapDeps["exec"] = (command) => (command[0] === "rm" ? ok() : expired); // both installs reach their time limit
+    // Without packages the generated files are not tried, so either way there are three steps.
+    for (const [faults, present] of all.flatMap((f) => [
+      [f, []] as const,
+      [f, INSTALLED] as const,
+    ])) {
+      const { deps } = cloud({
+        bun: "1.4.5",
+        present: [...present],
+        tailnet: () => joinTailnet(machine({ faults }).deps),
+      });
+      // All three steps before the Tailnet reach their time limit.
+      const exec: CloudBootstrapDeps["exec"] = (command, limit) => {
+        const looks = ["bun --version", "which bun"].includes(command.join(" "));
+        return looks || command[0] === "rm" ? deps.exec(command, limit) : expired;
+      };
       const message = await bootstrapCloudMachine({ ...deps, exec });
-      expect(message.split("\n")).toHaveLength(3);
+      expect(message.split("\n")).toHaveLength(4); // mt#7127: before, 3; now a line for Bun too
       const text = await startContext(
         remote,
         async () => longest,

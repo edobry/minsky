@@ -20,7 +20,8 @@ import { join } from "node:path";
 
 import { defaultStartTimeOf } from "../../packages/domain/src/conversation-run-state/claude-code-session-roster";
 import type { TailnetResult } from "../../scripts/cloud-workspace/claude-tailnet";
-import { bootstrapCloudMachine, type CloudBootstrapDeps } from "./session-start";
+import { bootstrapCloudMachine, CLOUD_BUN, type CloudBootstrapDeps } from "./session-start";
+import type { ExecResult } from "./types";
 
 const HOOK = join(import.meta.dir, "session-start.ts");
 const GIVE_UP_MS = 60_000;
@@ -84,6 +85,7 @@ function madeUpMachine() {
     chmodSync(path, 0o755);
   };
   program(join(bin, "gitleaks"), "exit 0"); // installed already, so nothing is downloaded
+  program(join(bin, "bun"), `echo ${CLOUD_BUN.version}`); // the right version, and it runs nothing
 
   const chatFile = join(chats, `${CHAT}.jsonl`);
   writeFileSync(
@@ -229,7 +231,11 @@ const MACHINE_ID = "cse_invented01";
 function preparedMachine(status: TailnetResult["status"], env: Record<string, string>) {
   const deps: CloudBootstrapDeps = {
     exists: () => true,
-    exec: () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    exec: (command) => ({
+      exitCode: 0,
+      stdout: command.join(" ") === "bun --version" ? CLOUD_BUN.version : "",
+      stderr: "",
+    }),
     joinTailnet: async () => ({ status, steps: [], message: "TAILNET" }),
     env,
   };
@@ -285,4 +291,109 @@ describe("a cloud machine without a Tailnet key", () => {
     },
     TEST_LIMIT_MS
   );
+});
+
+const REFRESH = "bun run src/cli.ts compile --target codex-skills";
+
+/** A prepared cloud machine with this Bun. `answers` holds what single commands give instead. */
+function machineWithBun(version: string, answers: Record<string, Partial<ExecResult>> = {}) {
+  const commands: string[] = [];
+  const usual: Record<string, string> = {
+    "bun --version": `${version}\n`,
+    "which bun": `${PLACE}\n`,
+    [`sha256sum ${NEW}/bun.zip`]: `${CLOUD_BUN.sha256}  ${NEW}/bun.zip\n`,
+    [`${NEW}/bun --version`]: `${CLOUD_BUN.version}\n`,
+  };
+  const deps: CloudBootstrapDeps = {
+    ...preparedMachine("ready", {}),
+    exec: (command) => {
+      const line = command.join(" ");
+      commands.push(line);
+      const answer = Object.entries(answers).find(([start]) => line.startsWith(start))?.[1];
+      return { exitCode: 0, stdout: usual[line] ?? "", stderr: "", ...answer };
+    },
+  };
+  return { deps, commands };
+}
+
+const PLACE = "/root/.bun/bin/bun";
+const NEW = `/root/.bun/bin/.bun-${CLOUD_BUN.version}`;
+
+describe("Bun on a cloud machine", () => {
+  test("has the version that CI uses", () => {
+    const workflow = join(import.meta.dir, "..", "..", ".github", "workflows", "ci.yml");
+    const versions = readFileSync(workflow, "utf8").matchAll(/bun-version: "([^"]+)"/g);
+    expect([...new Set([...versions].map((match) => match[1]))]).toEqual([CLOUD_BUN.version]);
+  });
+
+  test("stays when it is the right one, and nothing is downloaded", async () => {
+    const machine = machineWithBun(CLOUD_BUN.version);
+    expect(await bootstrapCloudMachine(machine.deps)).toBe("TAILNET");
+    expect(machine.commands.filter((line) => /^(curl|mv|rm) /.test(line))).toEqual([]);
+  });
+
+  test("is replaced when it is another one, before packages are installed with it", async () => {
+    const machine = machineWithBun("1.4.5");
+    expect(await bootstrapCloudMachine({ ...machine.deps, exists: () => false })).toBe("TAILNET");
+
+    const at = (command: string) => machine.commands.indexOf(command);
+    const placed = at(`mv -f ${NEW}/bun ${PLACE}`);
+    expect(at(`sha256sum ${NEW}/bun.zip`)).toBeGreaterThan(-1);
+    expect(at(`${NEW}/bun --version`)).toBeGreaterThan(at(`sha256sum ${NEW}/bun.zip`));
+    expect(placed).toBeGreaterThan(at(`${NEW}/bun --version`));
+    expect(at("bun install")).toBeGreaterThan(placed);
+    expect(at(`rm -rf ${NEW}`)).toBeGreaterThan(placed);
+  });
+
+  test("stays when a step fails, and the worker hears which one", async () => {
+    const broken: [string, Partial<ExecResult>, string][] = [
+      ["curl", { exitCode: 22, stderr: "secret detail" }, "download, exit code 22"],
+      ["curl", { exitCode: 1, timedOut: true }, "download, it reached its time limit"],
+      ["sha256sum", { exitCode: 1 }, "checksum, exit code 1"],
+      ["sha256sum", { stdout: `${"0".repeat(64)}  bun.zip\n` }, "checksum, unexpected output"],
+      ["unzip", { exitCode: 127 }, "unpack, exit code 127"],
+      [`${NEW}/bun`, { exitCode: 126 }, "first run, exit code 126"],
+      [`${NEW}/bun`, { stdout: "1.4.5\n" }, "first run, unexpected output"],
+    ];
+    for (const [command, answer, words] of broken) {
+      const machine = machineWithBun("1.4.5", { [command]: answer });
+      const text = await bootstrapCloudMachine(machine.deps);
+      expect(text).toContain(`Bun ${CLOUD_BUN.version} is missing (${words})`);
+      expect(text).toContain("TAILNET");
+      expect(text).not.toContain("secret detail");
+      expect(machine.commands.filter((line) => line.startsWith("mv "))).toEqual([]);
+      expect(machine.commands).toContain(`rm -rf ${NEW}`);
+    }
+  });
+
+  test("is left alone where its place is unknown", async () => {
+    const machine = machineWithBun("1.4.5", { "which bun": { exitCode: 1, stdout: "" } });
+    const text = await bootstrapCloudMachine(machine.deps);
+    expect(text).toContain(`Bun ${CLOUD_BUN.version} is missing`);
+    expect(machine.commands.filter((line) => /^(curl|mv|rm) /.test(line))).toEqual([]);
+  });
+});
+
+describe("the generated files that are not in Git", () => {
+  test("are made again at every start, because a machine may start from an older saved state", async () => {
+    const machine = machineWithBun(CLOUD_BUN.version);
+    await bootstrapCloudMachine(machine.deps);
+    expect(machine.commands).toContain(REFRESH);
+  });
+
+  test("are named when that fails, and the rest still runs", async () => {
+    const broken = { [REFRESH]: { exitCode: 1, stderr: "secret detail" } };
+    const text = await bootstrapCloudMachine(machineWithBun(CLOUD_BUN.version, broken).deps);
+    expect(text).toContain(".agents/");
+    expect(text).toContain("exit code 1");
+    expect(text).toContain("TAILNET");
+    expect(text).not.toContain("secret detail");
+  });
+
+  test("are not tried where the packages could not be installed", async () => {
+    const machine = machineWithBun(CLOUD_BUN.version, { "bun install": { exitCode: 1 } });
+    const text = await bootstrapCloudMachine({ ...machine.deps, exists: () => false });
+    expect(text).toContain("`bun install` failed");
+    expect(machine.commands).not.toContain(REFRESH);
+  });
 });
