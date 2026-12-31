@@ -2,6 +2,7 @@
 
     uv run --locked python -m agent.harness_preflight [--live]   # write pilot/harness/report.json
     uv run --locked python -m agent.harness_preflight gate       # exit 1 unless the report allows a run
+    uv run --locked python -m agent.harness_preflight [gate] --provider gemini   # the same for Gemini: report-gemini.json
 
 This checks the HARNESS (instructions, skills, hooks, MCP, guards, stock isolation). Each provider's
 Minsky arm is built with the same functions agent/client.py uses for a real trial (stage, setup,
@@ -20,6 +21,7 @@ the same logins and Docker as ./live and makes no API-key calls.
 
     uv run --locked python -m agent.harness_preflight dev TASK        # write pilot/harness/dev-TASK.json
     uv run --locked python -m agent.harness_preflight dev-gate TASK   # exit 1 unless ./dev-pilot may run TASK
+    uv run --locked python -m agent.harness_preflight dev TASK --provider gemini   # write dev-TASK.gemini.json; dev-gate takes it too
 
 `dev` covers the development pilot's container mode (HARBOR_DEV, mt#5435). Per provider it builds the
 Minsky arm with client.DEV on, starts the task's container and bridge (agent/development.py) exactly as
@@ -613,12 +615,16 @@ def offline(work: Path, providers=tuple(PROVIDERS)):
                     r.setdefault(c, result('failed', f'disposable project setup failed: {e}'[:300]))
         try:
             r['stock_isolation'] = dict(claude=stock_claude, codex=stock_codex, gemini=stock_gemini)[provider](work)
-            if provider == 'gemini' and arm:
+        except Exception as e:  # noqa: BLE001 — a setup refusal is a finding, recorded rather than raised
+            r['stock_isolation'] = result('failed', f'stock config could not be built: {e}'[:300])
+        if provider in EXTRA:
+            try:
+                if not arm: raise RuntimeError('there is no Minsky arm to check')
                 stock = work/'gemini-stock/sessions/task'
                 r['tool_policy'] = policy_check(dict(minsky=(arm['d'], arm['hook_env']),
                                                      stock=(stock, dict(arm['env'], HOME=str(gemini.home_of(stock))))), log)
-        except Exception as e:  # noqa: BLE001 — a setup refusal is a finding, recorded rather than raised
-            r['stock_isolation'] = result('failed', f'stock config could not be built: {e}'[:300])
+            except Exception as e:  # noqa: BLE001 — recorded under its own name, so the report blames nothing else
+                r['tool_policy'] = result('failed', f'the tool policy could not be checked: {e}'[:300])
     return report
 
 
@@ -990,7 +996,8 @@ def dev_gate(task: str, path: Path | None = None, now=None, pin: Path = HOOK_PIN
     task = Path(task).name
     path = path or dev_path(task, provider)
     if not path.exists():
-        return [f'no development-mode harness report at {path}; run agent.harness_preflight dev {task}']
+        return [f'no development-mode harness report at {path}; run agent.harness_preflight dev {task}'
+                + (f' --provider {provider}' if provider in EXTRA else '')]
     rep = json.loads(path.read_text())
     reasons = []
     age = (now or datetime.datetime.now(datetime.UTC)).timestamp() - datetime.datetime.fromisoformat(rep['generated_at']).timestamp()
@@ -1128,8 +1135,8 @@ def main(argv=None):
     ap.add_argument('command', nargs='?', choices=['run', 'gate', 'dev', 'dev-gate'], default='run')
     ap.add_argument('task', nargs='?', help='task directory name (dev and dev-gate)')
     ap.add_argument('--live', action='store_true', help='also run the subscription-only client smoke')
-    ap.add_argument('--provider', choices=sorted(LEVELS), help='dev: run this provider only; the other stays unverified. '
-                    'Without dev only for one that has a report of its own: ' + ', '.join(EXTRA))
+    ap.add_argument('--provider', choices=sorted(LEVELS), help='dev: run this provider only. Of claude and codex, which share a '
+                    'report, the other then stays unverified. ' + ', '.join(EXTRA) + ' has reports of its own and is taken without dev too')
     ap.add_argument('--grant-mib', type=int, metavar='N', help='dev: the memory whoever looks after this Docker stated for '
                     'the run; containers other than the benchmark\'s own are then not looked at')
     a = ap.parse_args(argv)

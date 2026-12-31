@@ -1,6 +1,6 @@
 """Offline tests for agent/harness_preflight.py. No model calls, no Docker, no Minsky checkout writes."""
 import datetime, json, os, shlex, shutil, subprocess, sys, tempfile, types, unittest, uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -800,6 +800,93 @@ class GeminiArm(unittest.TestCase):
         edit, stop, rec = hp.edit_cycle('gemini', self.d, cmd, cmd, dict(os.environ, MINSKY_STATE_DIR=str(self.tmp)), calls, self.log)
         self.assertEqual([edit['status'], stop['status'], rec['status']], ['verified'] * 3, (edit, stop, rec))
 
+    def test_the_main_checkout_guard_is_asked_about_the_real_path(self):
+        """The arm's own program runs a list with a stand-in guard, which knows only paths in the main checkout."""
+        guard = self.tmp/'require-session-for-main-workspace-edits.ts'
+        manifest = self.tmp/'manifest.json'
+        manifest.write_text(json.dumps(dict(hooks=dict(PreToolUse=[dict(
+            matcher='apply_patch|Edit|Write', hooks=[dict(type='command', command=str(guard), timeout=30)])]))))
+        cmd = hp.gemini.handler('minsky', self.tmp/'trial.events', self.d, manifest, 60)['command']
+        arm = dict(d=self.d, hook_env=dict(os.environ), hooks=dict(hooks=dict(PreToolUse=[dict(matcher='.*', hooks=[dict(command=cmd)])])))
+        deny = 'dict(hookSpecificOutput=dict(hookEventName="PreToolUse", permissionDecision="deny", permissionDecisionReason="main"))'
+        for path, status in ((hp.ROOT/'harness-preflight-probe.ts', 'verified'), (hp.ROOT/'another-file.ts', 'failed')):
+            with self.subTest(path.name):
+                script(guard, f'#!{sys.executable}\nimport json, sys\nif {str(path)!r} in sys.stdin.read(): print(json.dumps({deny}))\n')
+                self.assertEqual(hp.guard_check('gemini', arm, self.log)['status'], status)
+        self.assertEqual(hp.guard_check('gemini', dict(arm, hooks=dict(hooks={})), self.log)['status'], 'failed')
+
+    def arm(self):
+        with mock.patch.object(hp.shutil, 'which', lambda name: f'/bin/{name}'):
+            return hp.build_minsky_arm('gemini', self.tmp/'work')
+
+    def test_the_arm_is_read_from_the_files_the_client_staged(self):
+        arm = self.arm(); d = arm['d']
+        staged = json.loads((d/'.agents/hooks.json').read_text())['minsky']
+        for event in ('PreToolUse', 'PostToolUse', 'Stop'):
+            matcher, command = hp.configured(arm['hooks'], event, 'gemini_hooks.py')
+            self.assertIn(command, json.dumps(staged[event]).replace('\\"', '"'), event)
+            self.assertIn(' minsky ', command)
+            if event != 'Stop':
+                self.assertTrue(hp.names(matcher, 'edit_file'), event)
+        edit_m, edit, stop = hp.typecheck_commands('gemini', arm['hooks'])
+        self.assertTrue(edit_m and edit and stop)
+        server = json.loads((d/'.agents/mcp_config.json').read_text())['mcpServers']['minsky']
+        command, env = arm['mcp']
+        self.assertEqual(command, [server['command'], *server['args']])
+        self.assertLessEqual(server['env'].items(), env.items())
+        self.assertEqual((env['HOME'], arm['hook_env']['HOME']), (str(hp.gemini.home_of(d)),) * 2)
+        self.assertTrue(hp.hook_paths(arm['manifest']))
+
+    def test_the_server_check_starts_the_staged_command(self):
+        started = []
+        with mock.patch.object(hp, 'mcp_check', lambda command, d, env: started.append((command, d)) or hp.result('verified', 'x')):
+            arm = self.arm()
+            self.assertEqual(hp.mcp_effective(arm)['status'], 'verified')
+        self.assertEqual(started, [(arm['mcp'][0], arm['d'])])
+
+    def offline(self, **patches):
+        """offline() for Gemini without the database and the parts that need it."""
+        @contextmanager
+        def project(*a, **k): yield
+        def in_project(provider, arm, r, tsgo, log):
+            r.update({c: hp.result('verified', 'x') for c in ('mcp_call', 'edit_feedback', 'stop_block', 'recovery', 'workspace_guard')})
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.object(hp.client, 'project', project))
+            stack.enter_context(mock.patch.object(hp, 'in_project', in_project))
+            for name, value in patches.items(): stack.enter_context(mock.patch.object(hp, name, value))
+            return hp.offline(Path(tempfile.mkdtemp(dir=self.tmp)), ('gemini',))
+
+    def test_an_offline_run_records_every_check_the_gate_asks_for(self):
+        report = self.offline()
+        self.assertEqual(list(report), ['gemini'])
+        self.assertEqual({c: r['status'] for c, r in report['gemini'].items()}, {c: 'verified' for c in hp.EXTRA_OFFLINE}, report)
+        seen = []
+        self.offline(freshness_check=lambda compiled, source, referenced: seen.append((compiled, referenced)) or hp.result('verified', 'x'))
+        [(compiled, referenced)] = seen  # the list agy goes through, not the one program it starts
+        self.assertEqual(compiled, hp.ROOT/'.codex/hooks')
+        self.assertTrue({'typecheck-on-edit.ts', 'require-session-for-main-workspace-edits.ts'} <= {Path(p).name for p in referenced}, referenced)
+
+    def test_a_policy_that_cannot_be_checked_is_named_and_blames_nothing_else(self):
+        def broken(*a, **k): raise OSError('unreadable')
+        r = self.offline(policy_check=broken)['gemini']
+        self.assertEqual((r['stock_isolation']['status'], r['tool_policy']['status']), ('verified', 'failed'))
+        self.assertIn('unreadable', r['tool_policy']['detail'])
+        r = self.offline(build_minsky_arm=broken)['gemini']
+        self.assertEqual({c: r[c]['status'] for c in hp.EXTRA_OFFLINE}, {c: 'verified' if c == 'stock_isolation' else 'failed' for c in hp.EXTRA_OFFLINE})
+
+    def test_a_container_run_writes_the_report_its_gate_reads(self):
+        record = dict(hp.record_for(TASK), status='supported')
+        profile = types.SimpleNamespace(revision=record['revision'], image=record['image'])
+        out = self.tmp/'pilot/harness'
+        def dev_run(task, work, providers, grant): return profile, {p: {c: hp.result('verified', 'x') for c in hp.DEV} for p in providers}
+        with mock.patch.object(hp, 'EVALS', self.tmp), mock.patch.object(hp, 'OUT', out), mock.patch.object(hp, 'dev_run', dev_run), \
+                mock.patch.object(hp, 'record_for', lambda task: record), mock.patch.object(hp, 'credential_free', lambda data: True), mock.patch('builtins.print'):
+            for provider, others in (('gemini', None), ('claude', 'gemini')):
+                self.assertEqual(hp.dev_main('t', (provider,)), 0)
+            self.assertEqual(sorted(p.name for p in out.glob('dev-*.json')), ['dev-t.gemini.json', 'dev-t.json'])
+            self.assertEqual(list(json.loads((out/'dev-t.gemini.json').read_text())['checks']), ['gemini'])
+            self.assertEqual(hp.dev_gate('t', pin=hp.HOOK_PIN, provider='gemini'), hp.pin_mismatches())
+
     def test_policy_check_names_what_was_let_through_or_refused_wrongly(self):
         home = hp.gemini.home_of(self.d)
         def against(body):
@@ -865,7 +952,9 @@ class GeminiArm(unittest.TestCase):
         self.assertEqual((hp.gate(own, provider='gemini'), hp.gate(both)), ([], []))
         self.assertEqual(hp.gate(both, provider='gemini'), [f'gemini.{c}: missing' for c in hp.EXTRA_OFFLINE])
         self.assertEqual(len(hp.gate(own)), len(hp.PROVIDERS) * len(hp.OFFLINE + hp.LIVE))
-        self.assertIn('--provider gemini', hp.gate(self.tmp/'none.json', provider='gemini')[0])
+        for reasons in (hp.gate, lambda path, **k: hp.dev_gate('t', path, **k)):  # the hint must name a run that clears it
+            self.assertIn('--provider gemini', reasons(self.tmp/'none.json', provider='gemini')[0])
+            self.assertNotIn('--provider', reasons(self.tmp/'none.json')[0])
 
     def test_the_command_line_takes_it_without_dev_and_refuses_the_rest(self):
         for argv in (['--provider', 'claude'], ['--provider', 'gemini', '--live'], ['gate', '--provider', 'codex']):
