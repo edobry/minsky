@@ -465,6 +465,18 @@ function transition(
   queue: WorkQueue,
   uses: readonly Reservation[]
 ): Status | null {
+  if (use.status === "returned" && event.kind === "started") {
+    // Receipt order can differ from physical order. Backfill the one missing
+    // start against its own exit, keeping the reservation closed.
+    const exit = use.history.at(-1);
+    return exit?.kind === "returned" &&
+      exit.confirmedExit === true &&
+      event.at >= use.offeredAt &&
+      event.at <= exit.at &&
+      !use.history.some((prior) => prior.kind === "started")
+      ? "returned"
+      : null;
+  }
   const stop = pendingStop(use);
   if (stop && (event.kind === "started" || event.kind === "returned")) {
     // A stopped worker can report a physical start or a confirmed exit out of

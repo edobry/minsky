@@ -862,7 +862,7 @@ describe("provider directions on a recovered journal", () => {
     }
   );
 
-  test.each([9, 10, 16, minute + 2])(
+  test.each([4, 8, 9, 10, 16, minute + 2])(
     "an independently confirmed exit at +%i settles a stopped offer without a start report",
     (elapsed) => {
       const store = host();
@@ -891,7 +891,26 @@ describe("provider directions on a recovered journal", () => {
       expect(occupied()).toHaveLength(0);
       const history = store.records.at(-1)?.command.state.uses[0]?.history;
       expect(history?.map((event) => event.kind)).toEqual(["withdrawn", "returned"]);
-      expect(updateWork(store.open(), later, { ...exit, kind: "started" }).kind).toBe("refused");
+      // A start after exit is impossible. Earlier work can still be reported
+      // after exit, without opening the reservation again.
+      const report = (at: number) => ({ ...evidence(a, at), kind: "started" as const });
+      const observe = (at: number) => updateWork(store.open(), later, report(at)).kind;
+      expect(observe(exit.at + 1)).toBe("refused");
+      expect(observe(now - 1)).toBe("refused");
+      expect(observe(now + 4)).toBe("recorded");
+      expect(observe(now + 4)).toBe("unchanged");
+      expect(observe(now + 5)).toBe("refused");
+      expect(updateWork(store.open(), later, exit).kind).toBe("unchanged");
+      const uses = store.records.at(-1)?.command.state.uses;
+      expect(uses).toHaveLength(1);
+      expect(uses?.[0]?.status).toBe("returned");
+      expect(uses?.[0]?.history.map((event) => event.kind)).toEqual([
+        "withdrawn",
+        "returned",
+        "started",
+      ]);
+      expect(uses?.[0]?.proposal.windows[0]?.costPoints).toBe(6);
+      expect(occupied()).toHaveLength(0);
     }
   );
 
