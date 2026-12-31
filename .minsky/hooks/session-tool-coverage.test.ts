@@ -87,6 +87,7 @@ const NAMES_NO_FILE: Exceptions = {
     "session.pr.review.submit",
     "session.pr.review.thread.resolve"
   ),
+  ...because("It makes a network key, and its input names no file.", "session.tailnet_key"),
 };
 
 let scratch: string;
