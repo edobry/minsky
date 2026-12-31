@@ -37,6 +37,9 @@ describe("refuses a command that raises the app", () => {
     ["the app by id", "open -b com.openai.codex"],
     ["the app by path", "open /Applications/ChatGPT.app"],
     ["the app by path as the program", "open -a /Applications/ChatGPT.app/ notes.txt"],
+    ["the app by a longer path", "open -a /Applications/ChatGPT.app/."],
+    ["the app by a path with steps", "open /Applications/Utilities/../ChatGPT.app//"],
+    ["the app as a file address", "open file:///Applications/ChatGPT.app/"],
     ["a full path to open", `/usr/bin/open -g ${THREAD}`],
     ["after a cd", `cd /tmp && open -g ${THREAD}`],
     ["in a loop", `for i in 1 2; do open -g ${THREAD}; sleep 1; done`],
@@ -58,6 +61,26 @@ describe("refuses a command that raises the app", () => {
     ],
     ["a script that opens an address", `osascript -e 'open location "${THREAD}"'`],
     ["a JavaScript one", `osascript -l JavaScript -e 'Application("ChatGPT").activate()'`],
+    [
+      "a script by the app's path",
+      `osascript -e 'tell application "/Applications/ChatGPT.app" to activate'`,
+    ],
+    [
+      "a script by the app's path with colons",
+      `osascript -e 'tell application "Macintosh HD:Applications:ChatGPT.app" to launch'`,
+    ],
+    [
+      "a script that holds the app in a name",
+      `osascript -l JavaScript -e 'const chat = Application("ChatGPT"); chat.activate()'`,
+    ],
+    [
+      "a script that also asks another app",
+      `osascript -e 'tell application "Finder" to get name' -e 'tell application "ChatGPT" to activate'`,
+    ],
+    [
+      "a script piped from a here-document",
+      `cat <<EOF | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
     [
       "a script from a here-document",
       `osascript <<'EOF'\ntell application "ChatGPT"\n  activate\nend tell\nEOF`,
@@ -91,6 +114,27 @@ describe("lets everything else through", () => {
     [
       "a script that only reads",
       `osascript -e 'tell application "System Events" to get frontmost of process "ChatGPT"'`,
+    ],
+    ["a web page that ends like the app", "open https://example.com/downloads/ChatGPT.app"],
+    [
+      "a script that prints the verb",
+      `osascript -e 'return running of application "ChatGPT"' -e 'return "open"'`,
+    ],
+    [
+      "a script with the verb in a comment",
+      `osascript -e 'get version of application "ChatGPT" -- never activate it'`,
+    ],
+    [
+      "a script that reads the app and raises another",
+      `osascript -e 'tell application "ChatGPT" to get version' -e 'tell application "Finder" to activate'`,
+    ],
+    [
+      "a script file text next to a harmless script",
+      `cat > notes.md <<'EOF'\ntell application "ChatGPT" to activate\nopen location "${THREAD}"\nEOF\nosascript -e 'tell application "Finder" to get name'`,
+    ],
+    [
+      "a note that shows a here-document",
+      `cat > notes.md <<'MD'\nosascript <<EOF\ntell application "ChatGPT" to activate\nEOF\nMD`,
     ],
     ["an unrelated word", "openssl version"],
   ])("%s", (_name, command) => {

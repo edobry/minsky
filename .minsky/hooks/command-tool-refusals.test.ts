@@ -62,6 +62,23 @@ const hookInput = (toolName: string, input: Record<string, unknown>, cwd: string
 const registryNames = (toolName: string): string[] =>
   getGuardsForEvent(GUARD_REGISTRY, "PreToolUse", toolName).map((guard) => guard.name);
 
+describe("a Minsky server registered under another name", () => {
+  test(
+    "its session_exec is refused like the one named minsky",
+    async () => {
+      const command = "open -g codex://threads/made-up";
+      const { refusal } = await answerOf(
+        DISPATCHER,
+        call("mcp__minsky_local__session_exec", { command }),
+        scratch
+      );
+
+      expect(refusal).toContain("ChatGPT");
+    },
+    PROCESS_TIMEOUT_MS
+  );
+});
+
 for (const tool of NEW_TOOLS) {
   describe(tool, () => {
     test("starts the dispatcher and the five separate hooks", () => {

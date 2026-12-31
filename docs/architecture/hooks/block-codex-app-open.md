@@ -14,8 +14,10 @@ the middle of other work. No flag prevents that, so the command itself is refuse
 
 - `open` with a `codex:` or `chatgpt:` address, with any flags.
 - `open -a ChatGPT` (or `Codex`), `open -b com.openai.codex`, `open /Applications/ChatGPT.app`.
-- `osascript` that names the app and activates, launches, reopens or opens it or makes it the front
-  process, or that opens such an address. JavaScript for `osascript` and a here-document count too.
+- `osascript` that activates, launches, reopens or opens the app or makes it the front process, or
+  that opens such an address. The app counts by name, id or path. JavaScript for `osascript` and a
+  here-document given to it count too. The script is read statement by statement: words inside its
+  strings and comments, and what it does to another app, do not count.
 
 The command may stand behind a path, `env`, `nohup` and similar wrappers, `sh -c`, `eval`, `xargs`,
 inside `$(...)` or backticks, in a loop, or anywhere in a chain. The reading is the one of
@@ -29,7 +31,18 @@ an `osascript` that only reads.
 
 `~/.local/share/minsky/supervisor-handover/message-codex.ts` sends a message to a Codex chat and
 never opens the app. A message for a chat that the app has not loaded waits until that chat is next
-opened. If the operator asks for a chat to be opened, give them the link.
+opened.
+
+## When the operator wants the app opened
+
+Give them the link. They click it, and the app comes forward when they expect it. No override is
+needed, and this works in the middle of a chat.
+
+`MINSKY_HOOK_OVERRIDE=block-codex-app-open` switches the guard off for a whole run of the harness. The
+hook reads it from the environment the harness was started with, so it is set by the operator before
+the start (`MINSKY_HOOK_OVERRIDE=block-codex-app-open claude`, or in the `env` part of
+`.claude/settings.local.json`, followed by a restart). An assignment in front of a command inside a
+chat does not reach the hook.
 
 ## What it does not catch
 
@@ -40,6 +53,8 @@ It reads the command text only.
 - `open` called from another language (`python3 -c`, `bun -e`), or a script file given to
   `osascript`.
 - An address or a program name held in a variable, or a shell alias.
+- A script given to `osascript` by a pipe from anything but a here-document (`echo '...' | osascript`).
+- `open` with a web address that leads to the app by a redirect.
 - The app's program started by its path inside the bundle.
 - Screen control tools, which have their own approval.
 - A chat whose harness does not load this project's hooks. In Codex the guard is not turned on: a
