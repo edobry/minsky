@@ -21,6 +21,7 @@ import {
   followReply,
   isEcho,
   messagesOf,
+  REPLY_TIMING,
   untaken,
   withoutFinishedPieces,
   type FollowedReply,
@@ -35,20 +36,6 @@ import {
   type ProcessIdentity,
   type ReplyCommand,
 } from "./claude-reply-process";
-
-export const REPLY_TIMING = {
-  /** Between two looks at the output of a running reply, and at a chat between replies. */
-  pollMs: 50,
-  idlePollMs: 1000,
-  /** A started process has written down its pid long before this. */
-  startMs: 5000,
-  /** A message that was written in full is taken in long before this, once Claude is free. */
-  quietMs: 10_000,
-  /** For Claude to act on an interrupt, before it is ended. */
-  interruptMs: 3000,
-  /** A message that waits longer than this is announced as kept for the next reply. */
-  keptMs: 1000,
-};
 
 export interface ReplyDriverOptions {
   folder: ChatFolder;
@@ -89,7 +76,8 @@ export class ReplyDriver implements ProcessLike {
   private readonly announced = new Set<string>();
   private named = false;
   private closed = false;
-  private wake: () => void = () => {};
+  private woken = false;
+  private endPause: () => void = () => {};
   /** Resolves when the loop has ended. */
   finished: Promise<void> = Promise.resolve();
 
@@ -166,15 +154,24 @@ export class ReplyDriver implements ProcessLike {
     }
   }
 
-  private pause(ms: number): Promise<void> {
-    return new Promise((resolve) => {
-      const timer = setTimeout(resolve, ms);
-      timer.unref();
-      this.wake = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-    });
+  /** Look again at once, also when the loop is in the middle of a step. */
+  private wake(): void {
+    this.woken = true;
+    this.endPause();
+  }
+
+  private async pause(ms: number): Promise<void> {
+    if (!this.woken) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, ms);
+        timer.unref();
+        this.endPause = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    }
+    this.woken = false;
   }
 
   private async step(): Promise<void> {

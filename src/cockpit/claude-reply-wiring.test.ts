@@ -171,6 +171,7 @@ describe("a Cockpit that starts", () => {
     if (!after) throw new Error("the chat is not registered");
     expect(after.harnessSessionId).toBe(before.harnessSessionId);
     expect(after.driverGeneration).toBe(1);
+    expect(after.logStartsWith).toEqual(["slow 10"]);
     const reply = new ChatFolder(before.localId).current();
     expect(after.resumedAt).toBe(reply?.meta().startedAt ?? "no reply");
     await until("the answer", () => has(after, "result"));

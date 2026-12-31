@@ -270,6 +270,9 @@ export interface DrivenSessionRecord {
   /** When {@link resumeDrivenSession} started this driver, or when the reply it found running began.
    * Its log has the turns since then, so the history sent beside it ends here. */
   readonly resumedAt?: string;
+  /** The messages of the reply that was found running, or that still waited for one. A page that was
+   * open all along shows them already. */
+  readonly logStartsWith?: readonly string[];
 }
 
 export class DrivenSessionRegistry {
@@ -1182,6 +1185,7 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     // record's log (mt#3453).
     needsHistoryReplay: true,
     resumedAt: spawnResult.logStartsAt ?? new Date().toISOString(),
+    logStartsWith: spawnResult.logStartsWith,
     costHistory: [],
     openTurns: 0,
     subscribers: new Set(),

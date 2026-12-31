@@ -29,7 +29,7 @@
  */
 import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
-import { joinSavedHistory } from "../lib/driven-saved-history";
+import { beforeRunningReply, joinSavedHistory } from "../lib/driven-saved-history";
 import {
   allDrivenBlocks,
   createInitialDrivenAccumulatorState,
@@ -342,26 +342,32 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
   }, []);
   // Which process of the drive this view last heard from. The first one does not announce itself.
   const driverRef = useRef<number | undefined>(undefined);
-  /** Everything shown so far came from a process that is gone. */
-  const startNewDriver = useCallback(() => {
-    const old = accStateRef.current;
-    const { replaced, live } = earlierRef.current;
-    setEarlier({
-      replaced: [
-        ...joinSavedHistory(replaced, old.historyBlocks),
-        ...joinEarlierBlocks(live, old.blocks),
-      ],
-      live: NO_BLOCKS,
-    });
-    accStateRef.current = {
-      ...createInitialDrivenAccumulatorState(),
-      harnessSessionId: old.harnessSessionId,
-      reportedModel: old.reportedModel,
-      // Block ids count on from here, so none is used twice.
-      turnSeq: old.turnSeq,
-    };
-    startOverOnNextFrameRef.current = false;
-  }, [setEarlier]);
+  /**
+   * Everything shown so far came from a process that is gone, or from a server that is. A reply that
+   * ran on without its server is sent again from its beginning, the messages `startsWith`.
+   */
+  const startNewDriver = useCallback(
+    (startsWith: readonly string[] = []) => {
+      const old = accStateRef.current;
+      const { replaced, live } = earlierRef.current;
+      setEarlier({
+        replaced: [
+          ...joinSavedHistory(replaced, old.historyBlocks),
+          ...beforeRunningReply(joinEarlierBlocks(live, old.blocks), startsWith),
+        ],
+        live: NO_BLOCKS,
+      });
+      accStateRef.current = {
+        ...createInitialDrivenAccumulatorState(),
+        harnessSessionId: old.harnessSessionId,
+        reportedModel: old.reportedModel,
+        // Block ids count on from here, so none is used twice.
+        turnSeq: old.turnSeq,
+      };
+      startOverOnNextFrameRef.current = false;
+    },
+    [setEarlier]
+  );
   const { historyBlocks, blocks: liveBlocks } = accState;
   // Separate, because a reply changes only the live part, once for each piece of text.
   const savedBlocks = useMemo(
@@ -496,7 +502,8 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
       }
       // After a daemon restart the connection just drops, and the next one leads to a new process.
       if (frame["type"] === "minsky_driver" && typeof frame["generation"] === "number") {
-        if (driverRef.current !== frame["generation"]) startNewDriver();
+        const startsWith = Array.isArray(frame["startsWith"]) ? frame["startsWith"] : [];
+        if (driverRef.current !== frame["generation"]) startNewDriver(startsWith as string[]);
         driverRef.current = frame["generation"];
       }
       const next = foldDrivenSessionEvent(accStateRef.current, frame);

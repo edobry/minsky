@@ -290,6 +290,8 @@ export type DriverTransportSpawnResult =
       argv: string[];
       /** Set when the events begin with a reply that was already running: when that one started. */
       logStartsAt?: string;
+      /** The messages those events begin with, as sent. */
+      logStartsWith?: readonly string[];
     }
   | { ok: false; reason: string };
 

@@ -9,6 +9,20 @@ import { NewlineSplitter, parseStreamJsonLine } from "./claude-transport-parsing
 
 type Payload = Record<string, unknown>;
 
+export const REPLY_TIMING = {
+  /** Between two looks at the output of a running reply, and at a chat between replies. */
+  pollMs: 50,
+  idlePollMs: 1000,
+  /** A started process has written down its pid long before this. */
+  startMs: 5000,
+  /** A message that was written in full is taken in long before this, once Claude is free. */
+  quietMs: 10_000,
+  /** For Claude to act on an interrupt, before it is ended. */
+  interruptMs: 3000,
+  /** A message that waits longer than this is announced as kept for the next reply. */
+  keptMs: 1000,
+};
+
 /** Follows a growing file by position. */
 export class FileFollower {
   private position = 0;

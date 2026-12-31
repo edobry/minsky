@@ -967,6 +967,20 @@ describe("useDrivenSession — a drive that is resumed under an open view (mt#69
     }
   );
 
+  test("an open page shows a reply once that ran on through a daemon restart (mt#7117)", () => {
+    const { result } = renderHook(() => useDrivenSession("runs-on"));
+    feed(0, resumed, operator("go"), reply("went"), done);
+    feed(0, operator("go"), reply("half"), operator("and more"));
+    act(() => nthWs(0).simulateCodedClose(1006));
+    act(() => clock.advanceTimersByTime(500));
+    // The new log begins with the running reply. The saved history has only the turns before it.
+    const startsWith = ["go", "and more"];
+    feed(1, { type: "minsky_driver", generation: 1, startsWith });
+    feed(1, resumed, operator("go"), operator("and more"));
+    feed(1, history(saved("user", "go"), saved("assistant", "went")), reply("whole"), done);
+    expect(texts(result)).toEqual(["go", "went", "go", "and more", "whole"]);
+  });
+
   test("text that the saved history lacks stays where it was", () => {
     const { result } = renderHook(() => useDrivenSession("swap-unsaved"));
     feed(0, opened, operator("old"), reply("older than the saved part"), done);

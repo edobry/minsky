@@ -63,6 +63,13 @@ describe("a chat with a process only while it replies", () => {
     expect([...new Set(modes(dir))].sort()).toEqual(["dir 700", "file 600"]);
   });
 
+  test("starts at once for a message sent while it was still looking around", async () => {
+    const cockpit = new Cockpit(undefined, { idlePollMs: 60_000 });
+    cockpit.send("one");
+    await replyOver(1);
+    expect(cockpit.answers()).toEqual(["answer to one"]);
+  });
+
   test("a message during the reply reaches that reply", async () => {
     const cockpit = new Cockpit();
     cockpit.send("slow 8");

@@ -543,6 +543,29 @@ unavailable on the public deployment.
   which probes a tool from every provisioned server rather than assuming a
   declared server is a reachable one.
 
+### Claude only while it replies (trial)
+
+`minsky config set cockpit.drivenSession.processPerReply true`, then restart the Cockpit. From then
+on a Claude chat started on the Cockpit's page has a process only during a reply:
+
+- A reply runs on when the Cockpit restarts or crashes. The page shows all of it once the server is
+  back. If the Mac restarts or Claude itself crashes, the page says that the reply was cut off.
+- An idle chat uses no memory. The first words of a reply come about 0.8 s later than otherwise.
+- **Stop** ends the reply and the commands it runs, and the chat goes on. With no reply running, it
+  ends the chat.
+- A message sent during a reply goes into that reply. If it cannot, it is marked as kept and goes out
+  next. A message that a stopped reply had not taken in is marked as not sent.
+
+A chat keeps the way it was started with, also when the switch changes. Codex chats, Telegram, and
+the threads on tasks and asks are not part of the trial.
+
+The input, the output and the messages of the last reply are in `~/.local/state/minsky/drives/`,
+readable only by you. They are replaced by the next reply, and removed at the first start of the
+Cockpit more than 24 hours after the reply, or when the chat ends. Claude Code's own conversation
+files are separate and stay.
+
+Check it with `bun scripts/verify-claude-per-reply.ts`, or with the real Claude with `--live`.
+
 ### Reopening a drive
 
 If a drive never connects and retries run out, its tab shows an error and stays

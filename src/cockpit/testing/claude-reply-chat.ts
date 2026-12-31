@@ -83,11 +83,16 @@ export async function until(what: string, check: () => boolean, ms = 10_000): Pr
 /** One Cockpit's view of the chat. */
 export class Cockpit {
   readonly events: DriverTransportEvent[] = [];
-  readonly transport = new ClaudeReplyTransport({ command, root, timing: TIMING });
+  readonly transport: ClaudeReplyTransport;
   readonly driver: ReplyDriver;
   readonly logStartsAt: string | undefined;
 
-  constructor(conversationId?: string) {
+  constructor(conversationId?: string, timing: Partial<typeof TIMING> = {}) {
+    this.transport = new ClaudeReplyTransport({
+      command,
+      root,
+      timing: { ...TIMING, ...timing },
+    });
     const start = {
       localId: LOCAL,
       cwd: base,

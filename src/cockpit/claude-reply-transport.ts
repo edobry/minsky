@@ -101,7 +101,14 @@ export class ClaudeReplyTransport implements DriverTransport {
 
     const folder = new ChatFolder(localId, this.opts.root);
     folder.open(conversationId);
-    const running = folder.current();
+    const last = folder.current();
+    const running = last && !last.ended() ? last : null;
+    const writing = running?.writing();
+    const pending = [
+      ...(running?.sent() ?? []),
+      ...(writing ? [writing] : []),
+      ...folder.waiting(),
+    ];
     const driver = new ReplyDriver({
       folder,
       conversationId,
@@ -123,7 +130,14 @@ export class ClaudeReplyTransport implements DriverTransport {
       ok: true,
       proc: driver,
       argv: first,
-      ...(running && !running.ended() ? { logStartsAt: running.meta().startedAt } : {}),
+      ...(running ? { logStartsAt: running.meta().startedAt } : {}),
+      ...(pending.length > 0
+        ? {
+            logStartsWith: pending
+              .sort((a, b) => a.name.localeCompare(b.name))
+              .map(({ text }) => text),
+          }
+        : {}),
     };
   }
 

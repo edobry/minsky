@@ -34,6 +34,31 @@ function keyOf(item: Item, block: SessionContextSnapshotBlock): string {
   return call ? `result:${String(call)}` : JSON.stringify(item);
 }
 
+/** How the page marks a message that did not go out. Such a block is a note about the message. */
+const NOTE = /^\[(Not sent|Kept)/;
+
+/**
+ * What a view showed before the reply that a new server found still running (mt#7117). That server
+ * sends the whole reply again, beginning with the messages `startsWith`, so the view's own part of
+ * it goes. The view may lack the last of these messages. If it has none of them, nothing goes.
+ */
+export function beforeRunningReply(
+  shown: SessionContextSnapshotBlock[],
+  startsWith: readonly string[]
+): SessionContextSnapshotBlock[] {
+  const messages = shown.flatMap((block, index) => {
+    const text = block.type === "user-prompt" ? itemsOf(block)[0]?.["text"] : undefined;
+    return typeof text === "string" && !NOTE.test(text) ? [{ text, index }] : [];
+  });
+  const first = messages.findIndex(
+    (_, at) =>
+      messages.length - at <= startsWith.length &&
+      messages.slice(at).every(({ text }, i) => text === startsWith[i])
+  );
+  const cut = messages[first];
+  return cut ? shown.slice(0, cut.index) : shown;
+}
+
 const locate = (blocks: readonly SessionContextSnapshotBlock[]): Located[] =>
   blocks.flatMap((block, index) =>
     itemsOf(block).map((item) => ({ key: keyOf(item, block), block: index }))

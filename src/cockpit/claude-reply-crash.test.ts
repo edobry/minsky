@@ -264,10 +264,11 @@ describe("two Cockpits with the same chat", () => {
     const files = folder().claimNext();
     if (!files) throw new Error("not claimed");
     const args = ["--session-id", conversation()];
-    for (let i = 0; i < 5; i++) {
-      startReplyProcess(files, { command, args, cwd: base, env });
-    }
+    const start = () => startReplyProcess(files, { command, args, cwd: base, env });
+    for (let i = 0; i < 5; i++) start();
     await until("a start", () => starts().length > 0);
+    // One that comes when the first already runs.
+    start();
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(starts()).toHaveLength(1);
     expect(files.process()?.pid).toBe(starts()[0]?.pid ?? -1);
