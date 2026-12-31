@@ -183,6 +183,17 @@ export function claudeTool(
   return eager ? { name: `mcp__${eager[1]}__${eager[2]}`, input: args } : undefined;
 }
 
+/**
+ * A result as the checks read it. Antigravity sends text: a server's answer as JSON, which they
+ * parse themselves, and a command's outcome in the first line, which they would not see.
+ */
+function toolResponse({ toolCall, result = "", error }: AntigravityEvent): unknown {
+  if (error) return { is_error: true, content: error };
+  const code = /^Command exited with code (-?\d+)/.exec(result)?.[1];
+  if (toolCall?.name !== "run_command" || code === undefined) return result;
+  return { is_error: code !== "0", exit_code: Number(code), content: result };
+}
+
 /** The event as Claude Code would send it, or `undefined` when no check has a say in it. */
 export function claudePayload(
   event: AntigravityEvent,
@@ -220,9 +231,7 @@ export function claudePayload(
         tool_name: tool.name,
         tool_input: tool.input,
         tool_use_id: event.toolCall.id,
-        ...(event.hookEventName === POST
-          ? { tool_response: event.result || event.error || "" }
-          : {}),
+        ...(event.hookEventName === POST ? { tool_response: toolResponse(event) } : {}),
       };
     }
     default:

@@ -52,6 +52,8 @@ export const REGENERATE_COMMAND = "minsky compile";
 
 const PROJECT_CONFIG_PATH = ".minsky/config.yaml";
 const AGENTS_FILE = MONOLITHIC_TARGET_OUTPUTS["agents.md"];
+/** May hold a person's part beside Minsky's, so that the compile wrote one says nothing. */
+const SHARED_FILES: readonly string[] = [".agents/hooks.json"];
 /** Each decides whether any of Minsky's checks run in its app. */
 const HOOK_LISTS: readonly string[] = [".codex/hooks.json", ".agents/hooks.json"];
 
@@ -285,7 +287,7 @@ export async function recordGeneratedOutputs(
       const ours =
         file === AGENTS_FILE
           ? (await readMonolithicOwnership(filePath, fileSystem)) === "generated"
-          : written.has(file) ||
+          : (written.has(file) && !SHARED_FILES.includes(file)) ||
             (await carriesMinskyMark(filePath, MINSKY_OUTPUT_MARKS[place], fileSystem));
       (ours ? generatedFiles : handWritten).push(file);
     }

@@ -242,7 +242,7 @@ describe("the files Antigravity reads", () => {
     expect(written.mine).toEqual(mine);
     expect((await service.compile(HOOKS, { ...options, check: true }, fs)).stale).toBe(false);
 
-    // Such a file is the person's when it comes to what git ignores.
+    // Such a file is the person's when it comes to what git ignores, also right after the compile.
     const isOurs = MINSKY_OUTPUT_MARKS[".agents/hooks.json"];
     expect(isOurs?.(files.get(HOOKS_JSON) ?? "")).toBe(false);
   });

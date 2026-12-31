@@ -30,6 +30,7 @@ import {
   COMPILE_GENERATED_BANNER,
   MONOLITHIC_GENERATED_BANNER,
 } from "../rules/compile/banner-constants";
+import { ANTIGRAVITY_HOOK_NAME } from "../compile/targets/antigravity-hooks";
 import { MINSKY_OUTPUT_MARKS } from "./minsky-output-marks";
 import { initializeProject, type InitializeProjectResult } from "../init";
 import { createRealFs } from "../interfaces/real-fs";
@@ -765,6 +766,23 @@ describe("init and setup in a made-up project", () => {
     const generated = await recordGeneratedOutputs(project, ["codex-hooks"], createRealFs());
     expect(generated.generatedFiles).toEqual([CODEX_HOOK_LIST]);
     expect(generated.trackedGenerated).toEqual([CODEX_HOOK_LIST]);
+  });
+
+  test("a hooks.json shared with the person's own hooks stays theirs, also right after the compile", async () => {
+    const file = ".agents/hooks.json";
+    const write = (hooks: object) => {
+      mkdirSync(join(project, ".agents"), { recursive: true });
+      writeFileSync(join(project, file), JSON.stringify(hooks, null, 2));
+    };
+    const report = () =>
+      recordGeneratedOutputs(project, ["antigravity-hooks"], createRealFs(), { written: [file] });
+
+    write({ [ANTIGRAVITY_HOOK_NAME]: {}, mine: { Stop: [] } });
+    const shared = await report();
+    expect([shared.generatedFiles, shared.handWritten]).toEqual([[], [file]]);
+
+    write({ [ANTIGRAVITY_HOOK_NAME]: {} });
+    expect((await report()).generatedFiles).toEqual([file]);
   });
 
   test(

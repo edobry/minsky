@@ -76,6 +76,8 @@ is listed there with its reason. Every entry for a call (`PreToolUse`) needs a c
 for a new one without. For the other events the compile names what is undecided.
 
 A guard of the dispatcher that reads the chat's own record is skipped when there is none, as here.
+One that crashes inside the dispatcher is skipped too, as in Claude Code: the dispatcher itself ends
+well and reports the crash to guard health.
 
 ### A `hooks.json` of your own
 

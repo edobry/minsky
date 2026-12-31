@@ -275,6 +275,21 @@ describe("after a call", () => {
     expect(result).toEqual({ overwriteResult: "exit 1\n\nN" });
   });
 
+  test.each([
+    [done({ result: "Command exited with code 1.\n\nCommand output:\nx" }), true],
+    [done({ result: "Command exited with code 0.\n\nCommand output:\nx" }), false],
+    [done({ result: "", error: "no such file" }), true],
+  ])("a command's outcome reaches the checks (%#)", async (event, failed) => {
+    const { sent } = await answer(event, OK, post);
+    expect(sent[0]?.tool_response).toMatchObject({ is_error: failed });
+  });
+
+  test("a server's answer reaches the checks as it is", async () => {
+    const toolCall = { id: "c", name: "call_mcp_tool", args: { ServerName: "s", ToolName: "t" } };
+    const { sent } = await answer(done({ toolCall, result: '{"a":1}' }), OK, post);
+    expect(sent[0]?.tool_response).toBe('{"a":1}');
+  });
+
   test("a result that was not sent is never replaced", async () => {
     const { result } = await answer(done({ result: undefined }), notes("N"), post);
     expect(result).toEqual({});
