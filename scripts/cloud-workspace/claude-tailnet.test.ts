@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test";
 
 import {
   bootstrapCloudMachine,
+  CLOUD_BUN,
   type CloudBootstrapDeps,
   startContext,
 } from "../../.minsky/hooks/session-start";
 import { TEXT_LIMIT } from "../../packages/domain/src/compact-note/after-compaction";
 import { JOIN_WAIT_MS } from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
+import { GENERATED_FILES_CURRENT } from "../../src/hooks/compile-after-move";
 import {
   type CommandResult,
   isJoinLockFresh,
@@ -521,11 +523,12 @@ test("Minsky on the Mac waits longer for a join than the longest join takes", as
 });
 
 describe("the start hook in the cloud", () => {
-  const INSTALLED = ["node_modules", "node_modules/winston"];
   const ready: TailnetResult = { status: "ready", steps: ["running", "minsky"], message: "JOINED" };
 
   function cloud(options: {
     present?: string[];
+    /** The version of the machine's Bun, where it is not the right one. */
+    bun?: string;
     fail?: string;
     tailnet?: () => Promise<TailnetResult>;
   }) {
@@ -533,17 +536,17 @@ describe("the start hook in the cloud", () => {
     const commands: string[] = [];
     const limits: number[] = [];
     const deps: CloudBootstrapDeps = {
-      exists: (path) => present.has(path),
       exec: (command, timeoutMs) => {
         limits.push(timeoutMs);
         const line = command.join(" ");
         commands.push(line);
+        if (line === "bun --version") return ok(options.bun ?? CLOUD_BUN.version);
+        if (line === "which bun") return ok("/root/.bun/bin/bun");
+        if (line.endsWith("/bun --version")) return ok(CLOUD_BUN.version);
+        if (line.startsWith("sha256sum ")) return ok(`${CLOUD_BUN.sha256}  bun.zip`);
         if (line === "which gitleaks") return present.has("gitleaks") ? ok() : failed(1);
         if (options.fail && line.startsWith(options.fail)) return failed(9, "secret detail");
-        if (line === "bun install") {
-          for (const path of INSTALLED) present.add(path);
-        }
-        return ok();
+        return line === "bun install" ? { ...ok(), stderr: GENERATED_FILES_CURRENT } : ok();
       },
       joinTailnet: options.tailnet ?? (async () => ready),
       env: {},
@@ -551,10 +554,12 @@ describe("the start hook in the cloud", () => {
     return { deps, commands, limits };
   }
 
-  test("a prepared machine installs nothing and passes the Tailnet result on", async () => {
-    const c = cloud({ present: [...INSTALLED, "gitleaks"] });
+  test("a prepared machine downloads nothing and passes the Tailnet result on", async () => {
+    const c = cloud({ present: ["gitleaks"] });
     expect(await bootstrapCloudMachine(c.deps)).toBe("JOINED");
-    expect(c.commands).toEqual(["which gitleaks"]);
+    // mt#7127: before, only `which gitleaks`. Now the start also looks at Bun's version and brings
+    // the packages up to the checkout, which takes about a second when they are.
+    expect(c.commands).toEqual(["bun --version", "bun install", "which gitleaks"]);
   });
 
   test("a fresh machine installs both before it joins", async () => {
@@ -577,7 +582,7 @@ describe("the start hook in the cloud", () => {
       ["tar", "unpack"],
       ["mv", "install"],
     ] as const) {
-      const c = cloud({ present: INSTALLED, fail });
+      const c = cloud({ fail });
       const text = await bootstrapCloudMachine(c.deps);
       expect(text).toContain(`Gitleaks could not be installed (${step}, exit code 9)`);
       expect(text).toContain("JOINED");
@@ -587,7 +592,7 @@ describe("the start hook in the cloud", () => {
 
   test("a helper that breaks is reported, never thrown", async () => {
     const c = cloud({
-      present: [...INSTALLED, "gitleaks"],
+      present: ["gitleaks"],
       tailnet: async () => {
         throw new Error("secret detail");
       },
@@ -612,9 +617,11 @@ describe("the start hook in the cloud", () => {
   });
 
   test("the longest start stays within the 600 seconds Claude Code gives a start hook", async () => {
-    const installs = cloud({});
+    const installs = cloud({ bun: "1.4.5" });
     await bootstrapCloudMachine(installs.deps);
-    expect(installs.limits).toHaveLength(6); // bun, which, curl, tar, mv, rm
+    // mt#7127: before, 6. Bun: version, which, curl, sha256sum, unzip, first run, mv, rm. Then the
+    // packages and Gitleaks: which, curl, tar, mv, rm.
+    expect(installs.limits).toHaveLength(8 + 1 + 5);
 
     const silent = machine({ slow: true, faults: { minsky: [failed(28)] } });
     expect((await joinTailnet(silent.deps)).failedStep).toBe("minsky");
@@ -660,10 +667,17 @@ describe("the start hook in the cloud", () => {
     const longest = "n".repeat(TEXT_LIMIT);
     const all: Faults[] = [{}, ...failures.map(([, faults]) => faults), { minsky: [expired] }];
     for (const faults of all) {
-      const deps = cloud({ tailnet: () => joinTailnet(machine({ faults }).deps) }).deps;
-      const exec: CloudBootstrapDeps["exec"] = (command) => (command[0] === "rm" ? ok() : expired); // both installs reach their time limit
+      const { deps } = cloud({
+        bun: "1.4.5",
+        tailnet: () => joinTailnet(machine({ faults }).deps),
+      });
+      // All three installs reach their time limit.
+      const exec: CloudBootstrapDeps["exec"] = (command, limit) => {
+        const looks = ["bun --version", "which bun"].includes(command.join(" "));
+        return looks || command[0] === "rm" ? deps.exec(command, limit) : expired;
+      };
       const message = await bootstrapCloudMachine({ ...deps, exec });
-      expect(message.split("\n")).toHaveLength(3);
+      expect(message.split("\n")).toHaveLength(4); // mt#7127: before, 3; now a line for Bun too
       const text = await startContext(
         remote,
         async () => longest,
