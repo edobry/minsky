@@ -107,8 +107,31 @@ export function isClusterAnalysisError(
   return typeof (outcome as { error?: unknown }).error === "string";
 }
 
+/** Counts only. Conversations and inputs refer to comparable calls. */
+export interface CommandInputCounts {
+  observedCalls: number;
+  comparableCalls: number;
+  unsupportedCalls: number;
+  conversations: number;
+  distinctInputs: number;
+  recurringInputs: number;
+  recurringCalls: number;
+  recurringConversations: number;
+}
+
+/** Fingerprints refer to the complete normalized input, never just the command text. */
+export interface CommandRecurrence {
+  projectedCalls: number;
+  minFrequency: number;
+  minConversations: number;
+  Bash: CommandInputCounts;
+  session_exec: CommandInputCounts;
+}
+
 /** Per-run self-observability counters (spec SC6; mt#3429 adds the two maximal/distinctiveness fields). */
 export interface ToilMinerRunCounters {
+  /** Completion event only. Null when the projection was unavailable. */
+  commandRecurrence: CommandRecurrence | null;
   turnsScanned: number;
   clustersFound: number;
   clustersSentToLlm: number;
@@ -137,6 +160,7 @@ export interface ToilMinerRunCounters {
 
 export function emptyRunCounters(): ToilMinerRunCounters {
   return {
+    commandRecurrence: null,
     turnsScanned: 0,
     clustersFound: 0,
     clustersSentToLlm: 0,
