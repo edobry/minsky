@@ -4,6 +4,11 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual as equal } from "node:util";
 import type { InterchatPort } from "../mesh/interchat/contract";
 import {
+  checkPrerequisites,
+  type ComparisonQueue,
+  type PrerequisiteEvidence,
+} from "./coordination-prerequisites";
+import {
   type Audience,
   type RecipientDuty,
   type RecipientEvidence,
@@ -75,7 +80,8 @@ export interface CoordinationInput extends Pick<Recipients, "current" | "holds">
       readonly allowance: PaceInput["checks"][number]["allowance"];
     }[];
   }[];
-  readonly queue: WorkQueue;
+  readonly queue: ComparisonQueue;
+  readonly prerequisiteEvidence?: readonly PrerequisiteEvidence[];
   readonly events: readonly WorkEvent[];
   readonly duties: readonly RecipientDuty[];
   readonly evidence: readonly Omit<RecipientEvidence, "delivery">[];
@@ -353,7 +359,11 @@ function account(
     complete = true,
     missedHolds = 0;
   for (const [key, outcome] of findings) {
-    const entries = observations.filter((row) => row.key === key);
+    // An incumbent reply cannot supply the missing proof for its own comparison.
+    const entries =
+      outcome === "missing" && key.startsWith("work:")
+        ? []
+        : observations.filter((row) => row.key === key);
     const row = entries[0];
     const valid =
       row &&
@@ -546,7 +556,9 @@ export async function compareCoordination(
   if (!equal(evidence, capture(supplied).evidence)) return { kind: "conflict" };
   const guidance = guidanceFor(input, paceResult);
   const staged = stage(prior.state.schedule);
-  const guarded = guardedQueue(input, paceResult.guides);
+  const checked = checkPrerequisites(queue, input.prerequisiteEvidence);
+  const eligible = { ...input, queue: checked.queue };
+  const guarded = guardedQueue(eligible, paceResult.guides);
   // Idle observations have no offer terms to carry across the tick.
   const saved = prior.state.offerPace;
   const basis = saved && paceBasis(evidence, paceResult.guides);
@@ -554,7 +566,7 @@ export async function compareCoordination(
   let refusedEvents = 0;
   let returns = 0;
   for (const event of input.events) {
-    const rechecked = recheckPace(input, paceResult.guides, guarded, pending, event);
+    const rechecked = recheckPace(eligible, paceResult.guides, guarded, pending, event);
     const outcome = updateWork(staged, rechecked, event);
     if (outcome.kind === "recorded" && event.kind === "returned") returns++;
     else if (outcome.kind === "refused") refusedEvents++;
@@ -602,7 +614,7 @@ export async function compareCoordination(
           : decision.kind === "refused"
             ? "failed"
             : "pending";
-    findings.set(`work:${job.jobId}`, status);
+    findings.set(`work:${job.jobId}`, checked.restrictions.get(job.jobId) ?? status);
   }
   for (const row of observed.observations) {
     findings.set(
