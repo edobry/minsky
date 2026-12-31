@@ -18,27 +18,27 @@ const TAG = "tag:cloud-worker";
 const TOOL = "session_tailnet_key";
 
 async function main() {
-  sharedCommandRegistry.registerCommand(
-    createSessionTailnetKeyCommand({
-      loadConfig: async () => ({
-        claudeCloud: { workerTag: TAG },
-        tailscale: { oauthClientSecret: "tskey-client-INVENTED" },
-      }),
-      fetch: async (url) =>
-        url.endsWith("/oauth/token")
-          ? Response.json({ access_token: "invented-token" })
-          : Response.json({
-              id: "k1",
-              key: FIXTURE_KEY,
-              created: "2026-01-01T00:00:00Z",
-              expires: "2026-01-01T00:15:00Z",
-              capabilities: {
-                devices: { create: { ephemeral: true, preauthorized: true, tags: [TAG] } },
-              },
-            }),
-      now: () => 0,
-    })
-  );
+  const command = createSessionTailnetKeyCommand({
+    loadConfig: async () => ({
+      claudeCloud: { workerTag: TAG },
+      tailscale: { oauthClientSecret: "tskey-client-INVENTED" },
+    }),
+    fetch: async (url) =>
+      url.endsWith("/oauth/token")
+        ? Response.json({ access_token: "invented-token" })
+        : Response.json({
+            id: "k1",
+            key: FIXTURE_KEY,
+            created: "2026-01-01T00:00:00Z",
+            expires: "2026-01-01T00:15:00Z",
+            capabilities: {
+              devices: { create: { ephemeral: true, preauthorized: true, tags: [TAG] } },
+            },
+          }),
+    now: () => 0,
+  });
+  // A runner has no developer setup, and the server would refuse the call there.
+  sharedCommandRegistry.registerCommand({ ...command, requiresSetup: false });
   const server = new MinskyMCPServer({
     name: "Test Server",
     version: "1.0.0",
@@ -63,4 +63,10 @@ async function main() {
   process.exit(result.isError ? 1 : 0);
 }
 
-if (import.meta.main) await main();
+if (import.meta.main) {
+  main().catch((error: unknown) => {
+    // Else the process ends with code 0, and the test only sees that the answer is missing.
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  });
+}
