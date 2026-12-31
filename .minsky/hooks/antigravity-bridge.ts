@@ -10,7 +10,8 @@
  * refuses that one call here and says which check it was. On every other event a fault is only
  * written to stderr, which Antigravity logs.
  *
- * Built-in imports only: it has to answer in a checkout whose packages are not installed.
+ * Built-in modules only, here and in what it imports: it has to answer in a checkout whose
+ * packages are not installed.
  *
  * @see docs/architecture/antigravity.md
  */
@@ -19,6 +20,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ChatCopy } from "./antigravity-transcript";
 
 /** What Antigravity sends. Only the fields used here. */
 export interface AntigravityEvent {
@@ -26,6 +28,8 @@ export interface AntigravityEvent {
   conversationId?: string;
   /** The main chat's id. A helper agent has a `conversationId` of its own. */
   rootConversationId?: string;
+  /** The chat's own record, in its short form. */
+  transcriptPath?: string;
   cwd?: string;
   /** A folder Antigravity keeps for the chat; its docs give `scratch/` in it to hooks. */
   artifactDirectoryPath?: string;
@@ -44,6 +48,8 @@ export interface Check {
   script: string;
   /** Seconds. */
   timeout: number;
+  /** It reads the chat's own record. */
+  chat?: boolean;
 }
 
 export interface CheckList {
@@ -180,15 +186,21 @@ export function claudeTool(
   return eager ? { name: `mcp__${eager[1]}__${eager[2]}`, input: args } : undefined;
 }
 
+/** The exit code of a shell command, which Antigravity states in the first line of its result. */
+export function exitCode(result: string): number | undefined {
+  const code = /^Command exited with code (-?\d+)/.exec(result)?.[1];
+  return code === undefined ? undefined : Number(code);
+}
+
 /**
  * A result as the checks read it. Antigravity sends text: a server's answer as JSON, which they
  * parse themselves, and a command's outcome in the first line, which they would not see.
  */
 function toolResponse({ toolCall, result = "", error }: AntigravityEvent): unknown {
   if (error) return { is_error: true, content: error };
-  const code = /^Command exited with code (-?\d+)/.exec(result)?.[1];
+  const code = exitCode(result);
   if (toolCall?.name !== "run_command" || code === undefined) return result;
-  return { is_error: code !== "0", exit_code: Number(code), content: result };
+  return { is_error: code !== 0, exit_code: code, content: result };
 }
 
 /** The event as Claude Code would send it, or `undefined` when no check has a say in it. */
@@ -349,7 +361,9 @@ export function antigravityAnswer(
         : {};
     }
     case STOP: {
-      const wanted = present(verdicts.map((v) => v.refusal));
+      // Claude Code goes on for a note as well. Here only once, so that no note can keep a chat busy.
+      const said = event.continuationActive ? [] : verdicts.map((v) => v.note);
+      const wanted = present([...verdicts.map((v) => v.refusal), ...said]);
       if (wanted.length === 0 || verdicts.some((v) => v.ends)) return {};
       return { decision: "continue", reason: joined(wanted) };
     }
@@ -361,6 +375,8 @@ export function antigravityAnswer(
 export interface BridgeDeps {
   run: RunCheck;
   notes: NoteStore;
+  /** The chat's record in Claude Code's form. `undefined`, with a report, if it cannot be read. */
+  openChat: (event: AntigravityEvent) => Promise<ChatCopy | undefined>;
   /** A fault that does not change the answer. */
   report: (line: string) => void;
 }
@@ -374,14 +390,56 @@ export async function handleEvent(
   const payload = claudePayload(event, projectDir);
   if (!payload) return {};
   const tool = payload.tool_name as string | undefined;
-  const input = JSON.stringify(payload);
-  const verdicts = await Promise.all(
-    checksFor(list, String(payload.hook_event_name), tool).map(async (check) =>
-      readVerdict(check, await deps.run(check, input))
-    )
-  );
-  for (const { script, fault } of verdicts) if (fault) deps.report(`${script}: ${fault}`);
-  return antigravityAnswer(event, verdicts, deps.notes);
+  const checks = checksFor(list, String(payload.hook_event_name), tool);
+  const chat = checks.some((check) => check.chat) ? await deps.openChat(event) : undefined;
+  try {
+    const input = JSON.stringify(payload);
+    const withChat = JSON.stringify({ ...payload, ...chatFields(event, chat) });
+    const verdicts = await Promise.all(
+      checks.map(async (check) =>
+        readVerdict(check, await deps.run(check, check.chat ? withChat : input))
+      )
+    );
+    for (const { script, fault } of verdicts) if (fault) deps.report(`${script}: ${fault}`);
+    return antigravityAnswer(event, verdicts, deps.notes);
+  } finally {
+    chat?.remove();
+  }
+}
+
+function chatFields(event: AntigravityEvent, chat?: ChatCopy): Record<string, unknown> {
+  if (!chat) return {};
+  const closing = event.hookEventName === STOP ? chat.closing : undefined;
+  return {
+    transcript_path: chat.path,
+    ...(closing === undefined ? {} : { last_assistant_message: closing }),
+  };
+}
+
+/**
+ * Opens the chat's record. Whatever goes wrong with that is reported and stops nothing: the checks
+ * then run without it. A signal that ends this program removes the copy as well.
+ */
+function chatOpener(cwd: string, report: (line: string) => void): BridgeDeps["openChat"] {
+  return async (event) => {
+    try {
+      // Loaded here and not at the top: if it or what it imports is missing or broken, the other
+      // checks still have to run, and a translator that does not load refuses every call.
+      const { copyChat } = await import("./antigravity-transcript");
+      const call = (name: string, args: Record<string, unknown>) => claudeTool(name, args, cwd);
+      const chat = copyChat(event, { call, exitCode }, report);
+      for (const signal of ["SIGALRM", "SIGTERM", "SIGINT"] as const) {
+        process.once(signal, () => {
+          chat?.remove();
+          process.exit(1);
+        });
+      }
+      return chat;
+    } catch (error) {
+      report(`the chat's record: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
+  };
 }
 
 /** Runs a script in a process group of its own, so that stopping it also stops what it started. */
@@ -467,10 +525,12 @@ async function main(eventName: string, listPath: string): Promise<Answer> {
     const list = JSON.parse(String(readFileSync(listPath, "utf-8"))) as CheckList;
     const projectDir = dirname(dirname(resolve(listPath)));
     const cwd = event.cwd && existsSync(event.cwd) ? event.cwd : projectDir;
+    const report = (line: string) => console.error(`Minsky check failed: ${line}`);
     return await handleEvent(event, list, projectDir, {
       run: processRunner(resolve(dirname(listPath), list.scripts), cwd, projectDir),
       notes: fileNotes,
-      report: (line) => console.error(`Minsky check failed: ${line}`),
+      openChat: chatOpener(cwd, report),
+      report,
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

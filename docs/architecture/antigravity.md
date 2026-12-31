@@ -33,6 +33,7 @@ text is there twice. The budget of the target leaves room for it.
 
 1. `minsky-hook.sh` finds Bun, starts the translator, and ends it before Antigravity's own limit.
 2. `.claude/hooks/antigravity-bridge.ts` translates the event into Claude Code's names and fields.
+   For a check that reads the chat it adds [the chat's record](#the-chats-record).
 3. It runs the scripts that `.agents/minsky-hooks.json` names for that call, side by side.
 4. It turns their answers into Antigravity's.
 
@@ -45,14 +46,15 @@ text is there twice. The budget of the target leaves room for it.
 | a helper agent's call or end                | the same with `agent_id`; its end is a `SubagentStop` |
 | `Stop` after a cancelled or broken-off turn | nothing: a cancelled chat is never told to go on      |
 
-| A check's answer           | What Antigravity gets                                        |
-| -------------------------- | ------------------------------------------------------------ |
-| refuses the call           | `decision: deny` with the check's text                       |
-| wants the person to decide | `decision: ask`                                              |
-| a note before a call       | added to that call's result, because there is no other place |
-| a note after a call        | added to the result                                          |
-| blocks the end of the turn | `decision: continue`                                         |
-| text at chat start         | a system message                                             |
+| A check's answer            | What Antigravity gets                                        |
+| --------------------------- | ------------------------------------------------------------ |
+| refuses the call            | `decision: deny` with the check's text                       |
+| wants the person to decide  | `decision: ask`                                              |
+| a note before a call        | added to that call's result, because there is no other place |
+| a note after a call         | added to the result                                          |
+| blocks the end of the turn  | `decision: continue`                                         |
+| a note at the end of a turn | `decision: continue`, once                                   |
+| text at chat start          | a system message                                             |
 
 ### When a check fails
 
@@ -75,9 +77,33 @@ scripts turned on for Codex run here too, others are added for Antigravity, and 
 is listed there with its reason. Every entry for a call (`PreToolUse`) needs a choice: a test fails
 for a new one without. For the other events the compile names what is undecided.
 
-A guard of the dispatcher that reads the chat's own record is skipped when there is none, as here.
-One that crashes inside the dispatcher is skipped too, as in Claude Code: the dispatcher itself ends
-well and reports the crash to guard health.
+A guard of the dispatcher that reads the chat's own record is skipped when there is none. One that
+crashes inside the dispatcher is skipped too, as in Claude Code: the dispatcher itself ends well and
+reports the crash to guard health.
+
+### The chat's record
+
+Some checks look at what the chat did before: whether a task's spec was read, whether tests ran,
+what the closing message says. `antigravity-hook-policy.ts` marks them. For these the translator
+reads the record Antigravity keeps and writes it down once more as Claude Code would, in a private
+temporary folder that is deleted when the checks have ended. `antigravity-transcript.ts` does that,
+on top of the reader that storing the chats uses (`antigravity-steps.ts`).
+
+- Antigravity names `transcript.jsonl` in the event. It shortens calls and results, so the
+  `transcript_full.jsonl` beside it is read. This format is not documented and can change.
+- The record has no ids for calls. A result belongs to the call whose place its step number names.
+- Opening `skills/<name>/SKILL.md` counts as using the skill, because there is no call for that.
+- A helper agent has a record of its own. A check on a helper's call gets that and the main chat's,
+  and a check on the main chat's call gets the helpers it started.
+- The record does not prove who wrote a prompt: another program can write as the user
+  (`agentapi send-message --as-user`). A check that needs the person's own words therefore finds
+  none. `handed-back-work-check` stays silent for this reason.
+- If a line cannot be read, the check is told that the record is incomplete. If none can be read,
+  the check runs as if there were no record, the spec-read check lets the call pass, and stderr
+  names the reason.
+
+After an update of `agy`, `bun scripts/smoke-antigravity-checks.ts --execute` shows in one short
+chat with made-up tasks whether this still works.
 
 ### A `hooks.json` of your own
 
@@ -89,9 +115,8 @@ also at every later compile, and git keeps tracking the file.
 ## Limits
 
 - The desktop app runs a project's hooks only after every folder of the project is trusted.
-- A check that reads the chat's own record cannot run: no reader for Antigravity's exists yet.
 - Antigravity has no event for a message by the person that a check could answer once, for a
-  condensed chat or for the end of a chat.
+  condensed chat or for the end of a chat. `compose-step` counts from such a message and stays out.
 - These tools reach no check: web search, the browser, `schedule`, `run_workflow`, `swarm`,
   `define_subagent` and `send_message`. What a helper agent then does with files, commands and
   Minsky is checked like the main chat's calls.

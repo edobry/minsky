@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -10,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   checksFor,
   claudePayload,
@@ -18,6 +19,7 @@ import {
   handleEvent,
   readVerdict,
   type AntigravityEvent,
+  type BridgeDeps,
   type Check,
   type CheckList,
   type Ending,
@@ -72,7 +74,10 @@ async function answer(
   event: AntigravityEvent,
   ending: Ending,
   over: Partial<Check> = {},
-  store = memoryNotes()
+  store = memoryNotes(),
+  openChat: BridgeDeps["openChat"] = () => {
+    throw new Error("no check asked for the chat");
+  }
 ) {
   const sent: Record<string, unknown>[] = [];
   const reports: string[] = [];
@@ -82,6 +87,7 @@ async function answer(
       return ending;
     },
     notes: store,
+    openChat,
     report: (line) => reports.push(line),
   });
   return { result, sent, reports };
@@ -321,6 +327,68 @@ describe("start and end of a turn", () => {
   });
 });
 
+describe("the chat's own record", () => {
+  const READS = { chat: true };
+  const PATH = "/copy/main.jsonl";
+  /** A copy that notes when it is removed. */
+  function copy(closing?: string) {
+    const removed: string[] = [];
+    const open = async () => ({ path: PATH, closing, remove: () => void removed.push(PATH) });
+    return { open, removed };
+  }
+  const stop: AntigravityEvent = {
+    hookEventName: "Stop",
+    conversationId: "main",
+    terminationReason: "NO_TOOL_CALL",
+  };
+
+  test("goes to a check that reads it, and to no other", async () => {
+    const { open, removed } = copy();
+    const asked = await answer(command("ls"), OK, READS, memoryNotes(), open);
+    expect(asked.sent).toEqual([expect.objectContaining({ transcript_path: PATH })]);
+    expect(removed).toEqual([PATH]);
+    // The default of `answer` throws when the chat is opened.
+    const other = await answer(command("ls"), OK);
+    expect(other.sent[0]).not.toHaveProperty("transcript_path");
+  });
+
+  test("is removed when a check cannot be started", async () => {
+    const { open, removed } = copy();
+    const failing = handleEvent(command("ls"), list(check(READS)), PROJECT, {
+      run: () => Promise.reject(new Error("cannot start")),
+      notes: memoryNotes(),
+      openChat: open,
+      report: () => undefined,
+    });
+    await expect(failing).rejects.toThrow("cannot start");
+    expect(removed).toEqual([PATH]);
+  });
+
+  test("when it cannot be read, the check runs without it and the call goes on", async () => {
+    const none = async () => undefined;
+    const { result, sent } = await answer(command("ls"), OK, READS, memoryNotes(), none);
+    expect(result).toEqual({});
+    expect(sent[0]).not.toHaveProperty("transcript_path");
+  });
+
+  test("the end of a turn comes with the closing text", async () => {
+    const { open } = copy("All done.");
+    const over = { ...READS, event: "Stop" };
+    const { sent } = await answer(stop, OK, over, memoryNotes(), open);
+    expect(sent[0]).toMatchObject({ last_assistant_message: "All done.", transcript_path: PATH });
+  });
+
+  test("a note at the end of a turn sends the chat on once", async () => {
+    const over = { event: "Stop" };
+    expect((await answer(stop, notes("Link the task."), over)).result).toEqual({
+      decision: "continue",
+      reason: "Link the task.",
+    });
+    const again = { ...stop, continuationActive: true };
+    expect((await answer(again, notes("Link the task."), over)).result).toEqual({});
+  });
+});
+
 describe("the programs Antigravity starts", () => {
   let root: string;
   const HERE = import.meta.dir;
@@ -370,6 +438,65 @@ describe("the programs Antigravity starts", () => {
       `const i = await Bun.stdin.json(); console.error(process.env.CLAUDE_PROJECT_DIR + " " + i.tool_input.command); process.exit(2);`
     );
     expect(String(start(PRE, event()).answer.reason)).toMatch(/antigravity-\w+ ls$/);
+  });
+
+  describe("with a check that reads the chat", () => {
+    const LOGS = "brain/main/.system_generated/logs";
+    const PROMPT = { step_index: 0, type: "USER_INPUT", content: "the question", status: "DONE" };
+    /** Says how many lines it got and where they are. */
+    const TELLS = `const { transcript_path: path } = await Bun.stdin.json();
+      console.error(path ? (await Bun.file(path).text()).split("\\n").length - 1 + " " + path : "none");
+      process.exit(2);`;
+
+    function chatEvent(): string {
+      mkdirSync(join(root, LOGS), { recursive: true });
+      writeFileSync(join(root, LOGS, "transcript_full.jsonl"), `${JSON.stringify(PROMPT)}\n`);
+      const transcriptPath = join(root, LOGS, "transcript.jsonl");
+      return JSON.stringify(command("ls", { cwd: root, transcriptPath }));
+    }
+    function reads(source: string, timeout = 10): void {
+      script(source);
+      const checks = [check({ timeout, chat: true })];
+      writeFileSync(join(root, ".agents/minsky-hooks.json"), JSON.stringify(list(...checks)));
+    }
+    function installReader(): void {
+      const steps = "packages/domain/src/transcripts";
+      mkdirSync(join(root, steps), { recursive: true });
+      cpSync(
+        join(HERE, "antigravity-transcript.ts"),
+        join(root, HOOKS, "antigravity-transcript.ts")
+      );
+      for (const name of ["antigravity-steps.ts", "transcript-line-fields.ts"]) {
+        cpSync(join(HERE, "../..", steps, name), join(root, steps, name));
+      }
+    }
+
+    test("it gets the record, and no copy is left, without installed packages", () => {
+      installReader();
+      reads(TELLS);
+      const [lines, path = ""] = String(start(PRE, chatEvent()).answer.reason).split(" ");
+      expect(lines).toBe("1");
+      expect(path).toEndWith("main.jsonl");
+      expect(existsSync(dirname(path))).toBe(false);
+    });
+
+    test("no copy is left when the starter stops the translator", () => {
+      installReader();
+      const told = join(root, "told");
+      reads(
+        `const i = await Bun.stdin.json(); await Bun.write(${JSON.stringify(told)}, i.transcript_path); await Bun.sleep(5_000);`,
+        30
+      );
+      expect(start(PRE, chatEvent(), { seconds: 2 }).answer.decision).toBe("deny");
+      const path = readFileSync(told, "utf-8").toString();
+      expect(path).toEndWith("main.jsonl");
+      expect(existsSync(dirname(path))).toBe(false);
+    });
+
+    test("without the reader it runs as before", () => {
+      reads(TELLS);
+      expect(start(PRE, chatEvent()).answer.reason).toBe("none");
+    });
   });
 
   test("a script that hangs is stopped with what it started, and the call is refused", () => {

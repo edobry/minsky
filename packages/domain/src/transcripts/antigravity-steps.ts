@@ -221,6 +221,36 @@ function optional(row: Fields, key: string) {
   return Object.hasOwn(row, key) ? { [key]: row[key] } : {};
 }
 
+/**
+ * The call each result answers, by step number. The files carry no call ID: Antigravity numbers
+ * the results of an answer's calls right after the answer, in the order of the calls (true for all
+ * 6,904 results on one computer, `agy` 1.6.4 and app 2.43.1, December 2026).
+ *
+ * This is weaker evidence than an ID, so it stays out of `result` and the caller decides whether
+ * it is enough. A number that occurs twice ties nothing.
+ */
+export function callsOfResults(
+  steps: readonly AntigravityStep[]
+): Map<string, { callStep: string; callIndex: number }> {
+  const seen = new Map<number, number>();
+  for (const { stepIndex } of steps) {
+    if (stepIndex !== undefined) seen.set(stepIndex, (seen.get(stepIndex) ?? 0) + 1);
+  }
+  const tied = new Map<string, { callStep: string; callIndex: number }>();
+  let answer: AntigravityStep | undefined;
+  for (const step of steps) {
+    if (step.role !== "tool") {
+      answer = step.role === "assistant" ? step : undefined;
+      continue;
+    }
+    if (answer?.stepIndex === undefined || step.stepIndex === undefined) continue;
+    if (seen.get(answer.stepIndex) !== 1 || seen.get(step.stepIndex) !== 1) continue;
+    const callIndex = step.stepIndex - answer.stepIndex - 1;
+    if (answer.calls[callIndex]) tied.set(step.key, { callStep: answer.key, callIndex });
+  }
+  return tied;
+}
+
 /** Pass the entire batch together so a later conflicting ID can invalidate a link. */
 export function readAntigravitySteps(conversationId: string, records: Iterable<unknown>) {
   if (!label(conversationId)) throw new Error("Missing Antigravity conversation identity");
