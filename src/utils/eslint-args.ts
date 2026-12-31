@@ -1,7 +1,63 @@
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
 const CACHED_CONFIG = "eslint-rules/cached-config.js";
+
+/** A nested package still uses the checkout's lint runtime. Never cross a Git boundary. */
+export function lintProjectRoot(
+  cwd: string,
+  exists: (path: string) => boolean = existsSync,
+  realpath: (path: string) => string = realpathSync
+): string {
+  // Follow directory links just as the child process does when it enters cwd.
+  let dir = realpath(cwd);
+  for (;;) {
+    if (
+      ["minsky.json", ".minsky/config.json", "config/minsky.json", ".git"].some((name) =>
+        exists(resolve(dir, name))
+      )
+    )
+      return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return cwd;
+    dir = parent;
+  }
+}
+
+function usesWorkers(args: readonly string[]): boolean {
+  for (const [index, arg] of args.entries()) {
+    if (arg === "--") break;
+    if (arg !== "--concurrency" && !arg.startsWith("--concurrency=")) continue;
+    const count = arg === "--concurrency" ? args[index + 1] : arg.slice("--concurrency=".length);
+    if (count !== "off" && count !== "1") return true;
+  }
+  return false;
+}
+
+export function eslintCommand(
+  cwd: string,
+  invocation: { scriptArgs: readonly string[] } | { jsonCommand: string },
+  env: Record<string, string | undefined> = process.env,
+  exists: (path: string) => boolean = existsSync
+): string[] {
+  const script = "scriptArgs" in invocation;
+  const args = script ? invocation.scriptArgs : ["--format", "json"];
+  // bunx honors ESLint's Node shebang by default. Validation can target other projects,
+  // so only take the explicit Bun launcher from their config, never shell commands or flags.
+  const useBun =
+    !env.CI &&
+    (script
+      ? !usesWorkers(args)
+      : typeof invocation.jsonCommand === "string" &&
+        /^bunx --bun eslint(?: |$)/.test(invocation.jsonCommand));
+  return [
+    "bunx",
+    ...(script ? ["--no-install"] : []),
+    ...(useBun ? ["--bun"] : []),
+    "eslint",
+    ...eslintArgs(cwd, args, env, exists),
+  ];
+}
 
 /**
  * Share one policy between the root scripts and validation. The ESLint process loads
