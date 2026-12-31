@@ -149,6 +149,30 @@ describe("refuses a command that raises the app", () => {
       `cat <<EOF |& osascript\ntell application "ChatGPT" to activate\nEOF`,
     ],
     [
+      "another input beside it",
+      `osascript <<EOF 3<&0\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "another file beside it",
+      `osascript <<EOF 3< notes.txt\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "the output copied to itself in front of a pipe",
+      `cat <<EOF >&1 | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "errors thrown away behind the end word",
+      `osascript <<EOF 2>/dev/null\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "errors thrown away in front of it",
+      `osascript 2>/dev/null <<EOF\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "errors thrown away in front of a dash",
+      `osascript 2> /dev/null - <<EOF\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
       "the last of two here-documents",
       `osascript <<A <<B\nreturn 1\nA\ntell application "ChatGPT" to activate\nB`,
     ],
@@ -249,6 +273,15 @@ describe("lets everything else through", () => {
     [
       "a comment that names the program",
       `cat <<EOF # | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    ["input that is closed", `osascript <<EOF 0<&-\ntell application "ChatGPT" to activate\nEOF`],
+    [
+      "input that is taken from elsewhere",
+      `osascript <<EOF <&3\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "output that goes to the errors in front of a pipe",
+      `cat <<EOF >&2 | osascript\ntell application "ChatGPT" to activate\nEOF`,
     ],
     [
       "input for a script file that is named after it",
