@@ -3,6 +3,7 @@
  * post are one source. Even a public execution report says nothing about a local allowance.
  */
 import { z } from "zod";
+import { civil, readResetDay, resetDaySchema } from "./reset-day";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -172,6 +173,8 @@ export const resetNoticeStateSchema = z.strictObject({
   cursor: epoch.nullable(),
   notice: notice.nullable(),
   archive: z.array(archived).max(HISTORY_LIMIT),
+  // Absent in older records, and whenever the schedule names no day.
+  resetDay: resetDaySchema.optional(),
 });
 
 export type ResetNoticeState = z.infer<typeof resetNoticeStateSchema>;
@@ -212,26 +215,6 @@ function validPost(item: Post | null, generated: number) {
     item.source.type === "observed" ||
     (id.safeParse(item.id).success && validSource({ id: item.id, sourceUrl: item.source.url }))
   );
-}
-
-const pacific = new Intl.DateTimeFormat("en-US", {
-  timeZone: "America/Los_Angeles",
-  year: "numeric",
-  month: "numeric",
-  day: "numeric",
-  hour: "numeric",
-  minute: "numeric",
-  hourCycle: "h23",
-});
-
-/** Calendar fields encoded on the UTC scale solely for local date arithmetic. */
-function civil(ms: number) {
-  const parts = pacific.formatToParts(ms);
-  const part = (name: string) => Number(parts.find(({ type }) => type === name)?.value);
-  return {
-    day: Date.UTC(part("year"), part("month") - 1, part("day")),
-    minute: part("hour") * 60 + part("minute"),
-  };
 }
 
 const clauses = (text: string) => text.trim().split(/[.!](?:\s+|$)/);
@@ -622,6 +605,7 @@ export function updateResetNotice(
     ...(previous?.bulletin ? { bulletin: previous.bulletin } : {}),
     notice: previous?.notice ?? null,
     archive: previous?.archive ?? [],
+    ...(previous?.resetDay && { resetDay: previous.resetDay }),
   };
   if (input.kind === "error") return failed(state, input);
   const parsed = envelope.safeParse(input.payload);
@@ -651,6 +635,9 @@ export function updateResetNotice(
     const observed = pending?.source.type === "observed" || latest?.source.type === "observed";
     uncertain(state, observed ? "observed" : data.active_watch ? "hint" : "no-schedule");
   }
+  const day = readResetDay(pending);
+  if (day) state.resetDay = day;
+  else delete state.resetDay;
   if (!previous || generated !== previous.cursor) return state;
 
   // Only a newer generation can add evidence. The reducer reuses unchanged references,
@@ -662,8 +649,33 @@ export function updateResetNotice(
   };
   delete replay.corroboration;
   delete replay.corroboratedUntil;
+  if (day?.id !== previous.resetDay?.id || day?.date !== previous.resetDay?.date)
+    delete replay.resetDay;
   if (state.notice !== previous.notice || state.archive !== previous.archive) {
     uncertain(replay, state.reason === "elapsed" ? "elapsed" : "conflict");
   }
   return replay;
+}
+
+/**
+ * The announced day, while the public reading behind it is current. A dispute about some
+ * other, timed post does not hide it.
+ */
+export function currentResetDay(state: ResetNoticeState | null, now: number) {
+  const day = state?.resetDay;
+  if (
+    !day ||
+    state.cursor === null ||
+    state.failures !== 0 ||
+    now < state.checkedAt ||
+    now - state.cursor >= RESET_NOTICE_FRESH_MS ||
+    now >= day.endsAt
+  )
+    return;
+  return {
+    date: day.date,
+    endsAt: day.endsAt,
+    announcedAt: day.announcedAt,
+    sourceUrl: `${SOURCE}${day.id}`,
+  };
 }

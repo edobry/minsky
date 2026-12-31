@@ -1,6 +1,6 @@
 import { useGrokPool, type GrokLoader } from "./conductor-grok";
 import type { PaceHistory } from "../lib/conductor-history";
-import type { ResetView } from "../lib/conductor-reset";
+import type { ResetDay, ResetView } from "../lib/conductor-reset";
 import { ConductorOutlook, type Timings } from "./ConductorOutlook";
 import type { PlanReading } from "../lib/conductor-plan";
 import type { Refresh } from "../lib/conductor-claude";
@@ -406,6 +406,7 @@ export function ConductorAllowance({
   claudeNotice,
   codexNotice,
   resetOutlook,
+  resetDay,
   paceHistory,
   timings,
   plan,
@@ -414,6 +415,7 @@ export function ConductorAllowance({
 }: {
   snapshots: Snapshot[];
   resetOutlook?: ResetView;
+  resetDay?: ResetDay;
   paceHistory?: PaceHistory;
   executive?: boolean;
   timings?: Timings;
@@ -512,6 +514,7 @@ export function ConductorAllowance({
       pools={[...entries.map((pair) => pair.entry), ...groups, ...(grok ? [grok] : [])]}
       plan={plan}
       resetOutlook={resetOutlook}
+      resetDay={resetDay}
       paceHistory={paceHistory}
       timings={timings}
       now={nowMs}

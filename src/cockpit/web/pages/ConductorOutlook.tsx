@@ -5,8 +5,9 @@ import { claudeSeries } from "../lib/conductor-budget-series";
 import type { PaceHistory } from "../lib/conductor-history";
 import { conditionalProjection } from "../lib/conductor-projection";
 import type { ReactNode } from "react";
-import type { ResetView } from "../lib/conductor-reset";
+import type { ResetDay, ResetView } from "../lib/conductor-reset";
 import {
+  CodexResetDay,
   CodexResetOutlook,
   CodexResetSummary,
   resetImpact,
@@ -148,6 +149,7 @@ function reserveTime(read: PaceRead, now: number) {
 export function ConductorOutlook({
   executive,
   resetOutlook,
+  resetDay,
   paceHistory,
   timings,
   pools,
@@ -159,6 +161,7 @@ export function ConductorOutlook({
   executive?: boolean;
   pools: Pool[];
   resetOutlook?: ResetView;
+  resetDay?: ResetDay;
   paceHistory?: PaceHistory;
   timings?: Timings;
   plan?: PlanReading | null;
@@ -355,6 +358,7 @@ export function ConductorOutlook({
     const exhaustion = rebound.includes(service);
     const note = route === "claude" && !exhaustion ? fable : null;
     const impact = route === "codex" ? comparison : null;
+    const announcedDay = route === "codex" && resetDay && now < resetDay.endsAt ? resetDay : null;
     const details =
       group?.note ||
       note ||
@@ -374,9 +378,10 @@ export function ConductorOutlook({
     // Only a confirmed halt, access failure or other actionable issue warrants a warning.
     // The visit guard can decline a single attempt even when scheduled checks are healthy.
     const message =
-      impact || service.notice || exhaustion || budgetUnknown ? (
+      impact || announcedDay || service.notice || exhaustion || budgetUnknown ? (
         <>
           {impact}
+          {announcedDay && <CodexResetDay day={announcedDay} />}
           {service.notice}
           {exhaustion && (
             <span className="block text-warn-red">

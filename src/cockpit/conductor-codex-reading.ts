@@ -1,5 +1,6 @@
 /** Private Codex limits for the signed-in host. No provider call or request-selected identity. */
 import {
+  currentResetDay,
   resetNoticeStateSchema,
   type ResetNoticeState,
 } from "@minsky/domain/capacity/codex-reset-notice";
@@ -88,8 +89,9 @@ interface Source {
   resetNotice?: () => Promise<ResetNoticeState | null>;
 }
 
-function unavailable(reason: ConductorUnavailableReason) {
-  return { status: "unavailable" as const, reason };
+type AnnouncedDay = ReturnType<typeof currentResetDay>;
+function unavailable(reason: ConductorUnavailableReason, resetDay?: AnnouncedDay) {
+  return { status: "unavailable" as const, reason, ...(resetDay && { resetDay }) };
 }
 
 export async function readCodexReading({
@@ -131,7 +133,7 @@ export async function readCodexReading({
     // The public reader can withdraw the announcement during the history query.
     // Use its current local cache, without contacting a tracker on a page visit.
     let notice: ResetNoticeState | null = null;
-    if (journal && resetNotice) {
+    if (resetNotice) {
       try {
         notice = await resetNotice();
       } catch {
@@ -139,16 +141,19 @@ export async function readCodexReading({
       }
     }
     if ((await account()) !== key) return unavailable("not-signed-in");
-    if (!rows.length) return unavailable("no-reading");
-    const parsed = sample.safeParse(rows);
     const assessedAt = now();
-    if (!parsed.success) return unavailable("unavailable");
+    // Public news about a day. It says nothing about this account, so it does not
+    // depend on a pace decision and a missing balance does not hide it.
+    const resetDay = currentResetDay(notice, assessedAt);
+    if (!rows.length) return unavailable("no-reading", resetDay);
+    const parsed = sample.safeParse(rows);
+    if (!parsed.success) return unavailable("unavailable", resetDay);
     const windows = parsed.data;
     if (
       new Set(windows.map((w) => w.durationMinutes)).size !== windows.length ||
       windows.some((w) => w.observedAt > assessedAt || w.observedAt !== windows[0]?.observedAt)
     ) {
-      return unavailable("unavailable");
+      return unavailable("unavailable", resetDay);
     }
     const outlook = codexRunout(windows, readings, assessedAt);
     // The history query can observe a new limit before the next assessment.
@@ -186,6 +191,7 @@ export async function readCodexReading({
       status: "ok" as const,
       ...(outlook && { outlook }),
       ...(resetOutlook && { resetOutlook }),
+      ...(resetDay && { resetDay }),
       reading: {
         kind: "assessment",
         provider: "openai",

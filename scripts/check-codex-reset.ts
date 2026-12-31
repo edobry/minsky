@@ -4,6 +4,7 @@ import { z } from "zod";
 import { activeAnnouncement, readBulletin } from "@minsky/domain/capacity/reset-bulletins";
 import {
   RESET_NOTICE_FRESH_MS,
+  currentResetDay,
   retryResetRead,
   updateResetNotice,
   type ResetNoticeState,
@@ -286,6 +287,10 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
     ...reading,
     ...(beacon ? crossCheck(reading, beacon, previous) : { corroboration: "unavailable" as const }),
   };
+  // An announced day rests on the primary feed alone. Read again before that reading
+  // expires, or the page would drop the day between two ordinary checks.
+  if (state.cursor !== null && currentResetDay(state, received))
+    state.nextCheckAt = refreshBefore(state, state.cursor + RESET_NOTICE_FRESH_MS);
   if (beacon?.kind === "error") {
     const failures = backoff?.failures ?? 0;
     state.beaconBackoff = {
@@ -341,6 +346,7 @@ async function main() {
         status: state.notice?.status ?? null,
         deadline: state.notice?.deadline ?? null,
         bound: state.notice?.bound ?? null,
+        resetDay: currentResetDay(state, Date.now()) ?? null,
         post: state.notice?.id ?? null,
         comparison: state.bulletin?.comparison,
         archive: state.bulletin?.archive,

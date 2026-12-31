@@ -1,0 +1,145 @@
+import { describe, expect, test } from "bun:test";
+import {
+  currentResetDay,
+  resetNoticeStateSchema,
+  updateResetNotice,
+  type ResetNoticeState,
+} from "./codex-reset-notice";
+import { currentResetOffer } from "./reset-trigger";
+
+const minute = 60_000;
+const id = "2138488687654748540";
+const posted = "2026-12-31T04:13:28.000Z";
+const seen = Date.parse("2026-12-31T04:18:20.484Z");
+const endOfDay = "2027-01-01T08:00:00.000Z";
+const url = (post: string) => `https://x.com/thsottiaux/status/${post}`;
+// The announcement that the page missed: "your" made the reader file it as personal.
+const announcement =
+  "You shouldn’t have to turn on notifications on X. Humans here decide when to reset your " +
+  "rate limits. I don’t think that’s right. At the time of announcing the last reset of the " +
+  "year, I had already scheduled another one. See you tomorrow.";
+
+const scheduled = {
+  id,
+  status: "scheduled",
+  reset_type: "regular",
+  announced_at: posted,
+  scheduled_for: endOfDay as string | null,
+  text: announcement,
+  source: { type: "x_post", author: "thsottiaux", url: url(id) },
+};
+
+function read(
+  post: object | null = scheduled,
+  now = seen,
+  previous: ResetNoticeState | null = null,
+  generated = now - 1
+) {
+  return updateResetNotice(
+    previous,
+    {
+      kind: "ok",
+      payload: {
+        meta: { api_version: "v1", generated_at: new Date(generated).toISOString() },
+        data: { scheduled_reset: post, latest_reset: null },
+      },
+    },
+    now
+  );
+}
+const day = (over: object, now = seen) =>
+  currentResetDay(read({ ...scheduled, ...over }, now), now);
+
+describe("a reset announced for a day", () => {
+  test("the Dec 31 announcement gives its Pacific day, its source and no hour", () => {
+    const state = read();
+    expect(currentResetDay(state, seen)).toEqual({
+      date: "2026-12-31",
+      endsAt: Date.parse(endOfDay),
+      announcedAt: Date.parse(posted),
+      sourceUrl: url(id),
+    });
+    // It is news about a day. It never becomes a timed offer.
+    expect(state.notice).toBeNull();
+    expect(currentResetOffer(state, seen)).toBeNull();
+    expect(JSON.stringify(state)).not.toContain("rate limits");
+  });
+
+  test("an evening reply in California still means the next Pacific day", () => {
+    const reply = "2137714741552595054";
+    const result = day(
+      {
+        id: reply,
+        announced_at: "2026-12-29T00:58:05.000Z",
+        scheduled_for: "2026-12-30T08:00:00.000Z",
+        text: "@reader We will reset again tomorrow",
+        source: { ...scheduled.source, url: url(reply) },
+      },
+      Date.parse("2026-12-29T01:02:26.223Z")
+    );
+    expect(result).toMatchObject({ date: "2026-12-29", sourceUrl: url(reply) });
+  });
+
+  test("days that gain or lose an hour end at the right instant", () => {
+    const on = (announced: string, end: string) =>
+      day(
+        { announced_at: announced, scheduled_for: end, text: "Another reset today" },
+        Date.parse(announced) + minute
+      )?.date;
+    expect(on("2027-03-14T18:00:00Z", "2027-03-15T07:00:00Z")).toBe("2027-03-14");
+    expect(on("2027-11-07T18:00:00Z", "2027-11-08T08:00:00Z")).toBe("2027-11-07");
+  });
+
+  test.each([
+    ["the tracker names another day", { scheduled_for: "2027-01-02T08:00:00.000Z" }],
+    ["the tracker names an hour", { scheduled_for: "2027-01-01T00:00:00.000Z" }],
+    ["the tracker names no date", { scheduled_for: null }],
+    ["the post names no day", { text: "I had already scheduled another reset." }],
+    ["the post names two days", { text: "Quiet today. Another reset tomorrow." }],
+    ["the post states a time", { text: "Another reset tomorrow by 4pm PST." }],
+    ["the post states noon", { text: "Another reset tomorrow at noon." }],
+    ["a hedge", { text: "Maybe another reset tomorrow." }],
+    ["a question", { text: "Another reset tomorrow?" }],
+    ["a negation", { text: "We won’t reset tomorrow." }],
+    ["a cancellation", { text: "The reset is cancelled. See you tomorrow." }],
+    ["a promotion", { text: "Double limits tomorrow." }],
+    ["saved credits", { text: "Two banked resets tomorrow." }],
+    ["a banked reset", { reset_type: "banked" }],
+    ["another author", { source: { ...scheduled.source, author: "someone" } }],
+    ["a link to another post", { source: { ...scheduled.source, url: url("1") } }],
+    ["an observed reset", { source: { type: "observed" } }],
+  ])("%s gives no day", (_name, change) => {
+    expect(day(change)).toBeUndefined();
+  });
+
+  test("the day survives a restart and ends with the Pacific day", () => {
+    const last = Date.parse(endOfDay) - minute;
+    const saved = resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(read())));
+    const state = read(scheduled, last, saved);
+    expect(currentResetDay(state, last)?.date).toBe("2026-12-31");
+    expect(currentResetDay(state, last + minute)).toBeUndefined();
+  });
+
+  test("a withdrawn, failed or old reading shows no day", () => {
+    const first = read();
+    const next = seen + 5 * minute;
+    expect(currentResetDay(read(null, next, first), next)).toBeUndefined();
+    const failed = updateResetNotice(first, { kind: "error", reason: "network" }, next);
+    expect(currentResetDay(failed, next)).toBeUndefined();
+    expect(currentResetDay(first, next)).toBeUndefined();
+    // A clock that ran backwards cannot vouch for the reading either.
+    expect(currentResetDay(first, seen - minute)).toBeUndefined();
+  });
+
+  test("two different answers for one tracker generation leave no day", () => {
+    const first = read();
+    const now = seen + minute;
+    expect(currentResetDay(read(null, now, first, seen - 1), now)).toBeUndefined();
+    expect(currentResetDay(read(scheduled, now, first, seen - 1), now)?.date).toBe("2026-12-31");
+  });
+
+  test("records saved before this field existed stay readable", () => {
+    const { resetDay: _day, ...older } = read();
+    expect(currentResetDay(resetNoticeStateSchema.parse(older), seen)).toBeUndefined();
+  });
+});
