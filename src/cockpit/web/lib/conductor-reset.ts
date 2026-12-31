@@ -39,6 +39,17 @@ const coverage = z.object({
     .enum(["short-limit", "unknown-pace", "elapsed-estimate", "renewal-first"])
     .optional(),
 });
+const postUrl = z.string().regex(/^https:\/\/x\.com\/thsottiaux\/status\/[0-9]+$/);
+
+/** A reset announced for a day. The author gave no hour, so there is no deadline to plan with. */
+export const resetDaySchema = z.object({
+  date: z.iso.date(),
+  endsAt: instant,
+  announcedAt: instant,
+  sourceUrl: postUrl,
+});
+export type ResetDay = z.infer<typeof resetDaySchema>;
+
 export const resetSchema = z
   .object({
     asOf: instant,
@@ -48,11 +59,7 @@ export const resetSchema = z
     conditionalCoverage: coverage.optional().catch(undefined),
     announcedAt: instant.nullable(),
     status: z.enum(["scheduled", "uncertain", "confirmed", "cancelled", "expired", "none"]),
-    sourceUrl: z
-      .string()
-      .regex(/^https:\/\/x\.com\/thsottiaux\/status\/[0-9]+$/)
-      .nullable()
-      .catch(null),
+    sourceUrl: postUrl.nullable().catch(null),
     confirmation: z.enum(["pending", "observed", "unknown"]),
     usablePoints: points.nullable(),
     expiresAt: instant.nullable(),

@@ -29,6 +29,8 @@ import { claudeTool } from "../../packages/domain/src/transcripts/antigravity-to
 const PROJECT = "/work/project";
 const PRE = "PreToolUse";
 const POST = "PostToolUse";
+const PROMPT = "UserPromptSubmit";
+const CHECK_LIST = ".agents/minsky-hooks.json";
 const GUARD = "guard";
 const HOOKS = ".claude/hooks";
 const BRIDGE = `${HOOKS}/antigravity-bridge.ts`;
@@ -48,6 +50,16 @@ const command = (line: string, over: Partial<AntigravityEvent> = {}): Antigravit
   rootConversationId: "main",
   cwd: PROJECT,
   toolCall: { id: "call_1", name: "run_command", args: { CommandLine: line } },
+  ...over,
+});
+
+/** What each model call begins with. The text is the person's last message. */
+const beforeModel = (over: Partial<AntigravityEvent> = {}): AntigravityEvent => ({
+  hookEventName: "PreInvocation",
+  conversationId: "main",
+  rootConversationId: "main",
+  cwd: PROJECT,
+  lastUserInput: "Fix the test.",
   ...over,
 });
 
@@ -77,7 +89,8 @@ async function answer(
   store = memoryNotes(),
   openChat: BridgeDeps["openChat"] = () => {
     throw new Error("no check asked for the chat");
-  }
+  },
+  isNewMessage = true
 ) {
   const sent: Record<string, unknown>[] = [];
   const reports: string[] = [];
@@ -89,6 +102,7 @@ async function answer(
     notes: store,
     openChat,
     report: (line) => reports.push(line),
+    isNewMessage: async () => isNewMessage,
   });
   return { result, sent, reports };
 }
@@ -180,6 +194,56 @@ describe("the event in Claude Code's form", () => {
     expect(claudePayload({ ...start, conversationId: "main" }, PROJECT)).toMatchObject({
       source: "startup",
     });
+  });
+});
+
+describe("a message of the person", () => {
+  const asked = { event: PROMPT };
+
+  test("reaches the checks as Claude Code would send it", async () => {
+    const { sent } = await answer(beforeModel(), OK, asked);
+    expect(sent).toEqual([
+      {
+        session_id: "main",
+        cwd: PROJECT,
+        hook_event_name: PROMPT,
+        prompt: "Fix the test.",
+      },
+    ]);
+  });
+
+  test("what a check adds becomes a system message, and nothing else is in the answer", async () => {
+    const { result } = await answer(beforeModel(), notes("A memory."), asked);
+    expect(result).toEqual({ injectSteps: [{ systemMessage: { systemMessage: "A memory." } }] });
+  });
+
+  test("a model call without a new message, and any of a helper, runs no check", async () => {
+    const again = await answer(beforeModel(), notes("N"), asked, undefined, undefined, false);
+    const helper = await answer(beforeModel({ conversationId: "helper" }), notes("N"), asked);
+    for (const { result, sent } of [again, helper]) {
+      expect(result).toEqual({});
+      expect(sent).toEqual([]);
+    }
+  });
+
+  test("a helper's model call does not use up the message", async () => {
+    let asks = 0;
+    await handleEvent(beforeModel({ conversationId: "helper" }), list(check(asked)), PROJECT, {
+      run: async () => OK,
+      notes: memoryNotes(),
+      report: () => {},
+      isNewMessage: async () => Boolean(++asks),
+      openChat: async () => undefined,
+    });
+    expect(asks).toBe(0);
+  });
+
+  test.each([
+    ["crashes", { ...OK, code: 1 }],
+    ["runs out of time", { ...OK, code: null, timedOut: true }],
+    ["says nonsense", { ...OK, stdout: "oops" }],
+  ])("a check that %s adds nothing", async (_what, ending) => {
+    expect((await answer(beforeModel(), ending, asked)).result).toEqual({});
   });
 });
 
@@ -276,6 +340,28 @@ describe("after a call", () => {
     expect((await answer(done(), OK, post, store)).result).toEqual({});
   });
 
+  test("only a check's text that is marked for it stays uncut, below the others", async () => {
+    const long = "r".repeat(20_000);
+    const list_ = list(
+      check({ event: POST, script: "rules", uncut: true }),
+      check({ event: POST, script: "other" })
+    );
+    const { overwriteResult } = await handleEvent(done(), list_, PROJECT, {
+      run: async ({ script }) => notes(script === "rules" ? long : "o".repeat(20_000)),
+      notes: memoryNotes(),
+      report: () => {},
+      isNewMessage: async () => false,
+      openChat: async () => undefined,
+    });
+    expect(overwriteResult).toBe(`the result\n\n${"o".repeat(8_000)}\n\n${long}`);
+  });
+
+  test("the checks learn where the chat keeps its record and its scratch files", async () => {
+    const chat = { artifactDirectoryPath: "/chat", transcriptPath: "/chat/log.jsonl" };
+    const { sent } = await answer(done(chat), OK, post);
+    expect(sent[0]?.antigravity).toEqual({ scratch: "/chat/scratch", record: "/chat/log.jsonl" });
+  });
+
   test("a failed call keeps its error", async () => {
     const { result } = await answer(done({ result: "", error: "exit 1" }), notes("N"), post);
     expect(result).toEqual({ overwriteResult: "exit 1\n\nN" });
@@ -299,6 +385,13 @@ describe("after a call", () => {
   test("a result that was not sent is never replaced", async () => {
     const { result } = await answer(done({ result: undefined }), notes("N"), post);
     expect(result).toEqual({});
+  });
+
+  test("what a check says to the person is logged, because Antigravity shows it nowhere", async () => {
+    const said = { systemMessage: "main was not updated", ...JSON.parse(notes("N").stdout) };
+    const { result, reports } = await answer(done(), says(said), post);
+    expect(result).toEqual({ overwriteResult: "the result\n\nN" });
+    expect(reports).toEqual([`${GUARD}: main was not updated`]);
   });
 
   test("a check that fails here changes nothing", async () => {
@@ -359,6 +452,7 @@ describe("the chat's own record", () => {
       notes: memoryNotes(),
       openChat: open,
       report: () => undefined,
+      isNewMessage: async () => false,
     });
     await expect(failing).rejects.toThrow("cannot start");
     expect(removed).toEqual([PATH]);
@@ -398,7 +492,9 @@ describe("the programs Antigravity starts", () => {
     mkdirSync(join(root, ".agents"));
     mkdirSync(join(root, HOOKS), { recursive: true });
     cpSync(join(HERE, "antigravity-hook.sh"), join(root, ".agents/minsky-hook.sh"));
-    cpSync(join(HERE, "antigravity-bridge.ts"), join(root, BRIDGE));
+    for (const name of ["antigravity-bridge.ts", "antigravity-new-message.ts"]) {
+      cpSync(join(HERE, name), join(root, HOOKS, name));
+    }
     installSource("antigravity-tools.ts");
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -412,7 +508,7 @@ describe("the programs Antigravity starts", () => {
   function script(source: string, timeout = 10): void {
     writeFileSync(join(root, HOOKS, "guard.ts"), source);
     const checks = [check({ timeout }), check({ timeout, event: POST })];
-    writeFileSync(join(root, ".agents/minsky-hooks.json"), JSON.stringify(list(...checks)));
+    writeFileSync(join(root, CHECK_LIST), JSON.stringify(list(...checks)));
   }
 
   /** As in hooks.json: `sh`, from the folder of the list. */
@@ -464,7 +560,7 @@ describe("the programs Antigravity starts", () => {
     function reads(source: string, timeout = 10): void {
       script(source);
       const checks = [check({ timeout, chat: true })];
-      writeFileSync(join(root, ".agents/minsky-hooks.json"), JSON.stringify(list(...checks)));
+      writeFileSync(join(root, CHECK_LIST), JSON.stringify(list(...checks)));
     }
     function installReader(): void {
       cpSync(
@@ -565,6 +661,29 @@ describe("the programs Antigravity starts", () => {
     script("");
     writeFileSync(join(root, BRIDGE), "await Bun.sleep(30_000);");
     expect(start(PRE, event(), { seconds: 1 }).answer.decision).toBe("deny");
+  });
+
+  test("a check on a message runs once for it, also when it hangs", () => {
+    const ran = join(root, "ran");
+    writeFileSync(
+      join(root, HOOKS, "guard.ts"),
+      `require("node:fs").appendFileSync(${JSON.stringify(ran)}, "x"); await Bun.sleep(30_000);`
+    );
+    const checks = [check({ event: PROMPT, timeout: 1 })];
+    writeFileSync(join(root, CHECK_LIST), JSON.stringify(list(...checks)));
+    const input = JSON.stringify(beforeModel({ cwd: root, artifactDirectoryPath: root }));
+    for (const _call of [1, 2]) {
+      expect(start("PreInvocation", input)).toEqual({ code: 0, answer: {} });
+    }
+    expect(String(readFileSync(ran, "utf-8"))).toBe("x");
+  });
+
+  test("without the module that notices a message, calls are still checked", () => {
+    script(`console.error("Not this."); process.exit(2);`);
+    rmSync(join(root, HOOKS, "antigravity-new-message.ts"));
+    expect(start(PRE, event()).answer.reason).toBe("Not this.");
+    const input = JSON.stringify(beforeModel({ cwd: root, artifactDirectoryPath: root }));
+    expect(start("PreInvocation", input)).toEqual({ code: 0, answer: {} });
   });
 
   test("Bun is found in the home folder when the path lacks it", () => {

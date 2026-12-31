@@ -282,6 +282,75 @@ describe("scoped rule delivery", () => {
     expect(delivery.deliver(read(DOMAIN_FILE))?.rules).toHaveLength(2);
   });
 
+  test("a caller of the module can remember a conversation for longer, an unknown one not", () => {
+    const { delivery, clock } = setup({ conversationTtlMs: Number.POSITIVE_INFINITY });
+    delivery.deliver(read(DOMAIN_FILE));
+    delivery.deliver({ ...read(DOMAIN_FILE), caller: undefined });
+    clock.now += 100 * SCOPED_RULE_CONVERSATION_TTL_MS;
+    expect(delivery.deliver(read(DOMAIN_FILE))).toBeNull();
+    expect(delivery.deliver({ ...read(DOMAIN_FILE), caller: undefined })?.rules).toHaveLength(2);
+  });
+
+  test("when nobody can say whether a conversation was condensed, the hour counts and the fault is told", () => {
+    const faults: unknown[] = [];
+    const { delivery, clock } = setup({
+      conversationTtlMs: Number.POSITIVE_INFINITY,
+      renewedAt: () => {
+        throw new Error("record not readable");
+      },
+      onFault: (error) => faults.push(error),
+    });
+    delivery.deliver(read(DOMAIN_FILE));
+    clock.now += SCOPED_RULE_CONVERSATION_TTL_MS - 1;
+    expect(delivery.deliver(read(DOMAIN_FILE))).toBeNull();
+    clock.now += 2;
+    expect(delivery.deliver(read(DOMAIN_FILE))?.rules).toHaveLength(2);
+    expect(faults.map(String)).toEqual([
+      "Error: record not readable",
+      "Error: record not readable",
+    ]);
+  });
+
+  test("a store that cannot be read or written costs the rules, and the fault is told", () => {
+    const broken = () => {
+      throw new Error("disk full");
+    };
+    for (const store of [
+      { get: broken, put: () => {} },
+      { get: () => ({}), put: broken },
+    ]) {
+      const faults: unknown[] = [];
+      const { delivery } = setup({ store, onFault: (error) => faults.push(error) });
+      expect(delivery.deliver(read(DOMAIN_FILE))).toBeNull();
+      expect(faults.map(String)).toEqual(["Error: disk full"]);
+    }
+  });
+
+  test("a rule file that cannot be read is told, also when no rule comes", () => {
+    const faults: unknown[] = [];
+    const { delivery } = setup({
+      loader: { ...loaderOf(FILES), listRuleFiles: () => ["gone.md"] },
+      onFault: (error) => faults.push(error),
+    });
+    expect(delivery.deliver(read(DOMAIN_FILE))).toBeNull();
+    expect(faults.map(String)).toEqual(["Error: .claude/rules/gone.md: no gone.md"]);
+  });
+
+  test("a caller of the module can name its own note, and tell rules apart by their text", () => {
+    const files = { ...FILES };
+    const { delivery, clock } = setup({
+      loader: loaderOf(files),
+      note: "House rules.",
+      shownKey: ({ name, body }) => `${name} ${body}`,
+    });
+    expect(delivery.deliver(read(DOMAIN_FILE))?.note).toBe("House rules.");
+    files[DB_RULE] = rule([DOMAIN_GLOB], `${DB_BODY} And more.`);
+    // Longer than the texts of a workspace are kept.
+    clock.now += 60_000;
+    const again = delivery.deliver(read(DOMAIN_FILE));
+    expect(again?.rules.map((r) => r.name)).toEqual([DB_NAME]);
+  });
+
   test("an unknown caller is remembered per workspace for one hour", () => {
     const { delivery, clock } = setup();
     const unknown = "unknown:hash:abcdef";

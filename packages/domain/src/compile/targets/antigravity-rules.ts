@@ -6,7 +6,7 @@
  * may be, so it is cut between sections. It loads `AGENTS.md` too, cut at the same size, and has
  * no setting against that, so the budget here is what `AGENTS.md` leaves over.
  *
- * Only the part common to all apps is written; the other parts are about one app each.
+ * The part common to all apps is written, then Antigravity's own when the source has one.
  *
  * @see docs/architecture/antigravity.md
  */
@@ -14,7 +14,7 @@
 import realFs from "fs/promises";
 import { join } from "path";
 import { COMPILE_GENERATED_BANNER } from "../../rules/compile/banner-constants";
-import { loadCommonShortText } from "../short-text";
+import { loadAntigravityShortText } from "../short-text";
 import type { MinskyCompileFsDeps, MinskyCompileTarget } from "../types";
 
 /** https://antigravity.google/docs/rules, and seen with `agy` 1.6.4. */
@@ -104,7 +104,7 @@ async function leftovers(
 
 export function makeAntigravityRulesTarget(): MinskyCompileTarget {
   async function outputs(workspacePath: string, fs: MinskyCompileFsDeps) {
-    const files = splitForAntigravity(await loadCommonShortText(workspacePath, fs));
+    const files = splitForAntigravity(await loadAntigravityShortText(workspacePath, fs));
     return files.map((content, index) => ({
       path: join(workspacePath, RULES_DIR, `minsky-${index + 1}.md`),
       content,
