@@ -182,13 +182,261 @@ async function sealForMachine(
   return { binding, sealed: serializePostgresClientPackage(pkg) };
 }
 
+describe("assignment and delivery", () => {
+  test.each([{ port: 54001 }, { database: "another" }, { workspaceId: "another" }])(
+    "rejects a fresh package outside the assignment (%o) before selecting it",
+    async (change) => {
+      const { homeDir, checkoutDir } = createDisposableHome();
+      const { binding, sealed } = await sealForMachine("codex-cloud", machineA, basePayload);
+      const result = await ensurePostgresClientFiles(
+        {
+          homeDir,
+          checkoutDir,
+          assignment: {
+            ...binding,
+            database: basePayload.database,
+            port: basePayload.port,
+            ...change,
+          },
+          requestFreshDelivery: async () => ({
+            expectedBinding: binding,
+            sealedPackage: sealed,
+            privateKey: machineA.privateKey,
+          }),
+        },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(result.status).toBe("failed");
+      expect(existsSync(join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(false);
+    }
+  );
+});
+
+test("a wrong replacement endpoint leaves the earlier selection and client files intact", async () => {
+  const { homeDir, checkoutDir } = createDisposableHome();
+  const first = await sealForMachine("codex-cloud", machineA, basePayload);
+  const initial = await installPostgresClientFiles(
+    {
+      homeDir,
+      checkoutDir,
+      expectedBinding: first.binding,
+      expectedEndpoint: { database: "minsky", port: 51282 },
+      sealedPackage: first.sealed,
+      privateKey: machineA.privateKey,
+    },
+    { nowMs: FIXED_NOW_MS }
+  );
+  expect(initial.status).toBe("installed");
+  if (initial.status !== "installed") return;
+  const before = readFileSync(initial.selectionPath, "utf8");
+  const second = await sealForMachine("codex-cloud", machineB, replacementPayload);
+  const result = await ensurePostgresClientFiles(
+    {
+      homeDir,
+      checkoutDir,
+      assignment: { ...second.binding, database: "minsky", port: 51282 },
+      requestFreshDelivery: async () => ({
+        expectedBinding: second.binding,
+        sealedPackage: second.sealed,
+        privateKey: machineB.privateKey,
+      }),
+    },
+    { nowMs: FIXED_NOW_MS }
+  );
+  expect(result.status).toBe("failed");
+  expect(readFileSync(initial.selectionPath, "utf8")).toBe(before);
+  expect(existsSync(initial.passwordFile)).toBe(true);
+});
+
+describe("checkout separation", () => {
+  test.each(["home-sibling", "alias", "absent", "root", "overlap", "unreported"] as const)(
+    "checks the actual checkout against the state destination (%s)",
+    async (scenario) => {
+      const { homeDir, checkoutDir } = createDisposableHome();
+      const nested = join(homeDir, "work");
+      mkdirSync(nested);
+      const alias = join(checkoutDir, "link");
+      symlinkSync(homeDir, alias);
+      const cases = {
+        "home-sibling": nested,
+        alias,
+        absent: join(homeDir, "absent"),
+        root: "/",
+        overlap: homeDir,
+        unreported: "",
+      };
+      const { binding, sealed } = await sealForMachine("codex-cloud", machineA, basePayload);
+      const request = {
+        expectedEndpoint: { database: "minsky", port: 51282 },
+        homeDir,
+        checkoutDir: cases[scenario],
+        expectedBinding: binding,
+        sealedPackage: sealed,
+        privateKey: machineA.privateKey,
+      };
+      if (scenario === "unreported") Reflect.deleteProperty(request, "checkoutDir");
+      const result = await installPostgresClientFiles(request, { nowMs: FIXED_NOW_MS });
+      const ok = scenario === "home-sibling";
+      expect(result.status).toBe(ok ? "installed" : "failed");
+      expect(existsSync(join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(ok);
+      expect(readdirSync(nested)).toEqual([]);
+    }
+  );
+});
+
+describe("exclusive client publication", () => {
+  test("only one overlapping installation publishes, leaving the winning selection usable", async () => {
+    const { homeDir, checkoutDir } = createDisposableHome();
+    const packages = await Promise.all(
+      [machineA, machineB].map(async (pair) => ({
+        pair,
+        ...(await sealForMachine("codex-cloud", pair, basePayload)),
+      }))
+    );
+    const results = await Promise.all(
+      packages.map(({ binding, pair, sealed }) =>
+        installPostgresClientFiles(
+          {
+            homeDir,
+            checkoutDir,
+            expectedEndpoint: { database: "minsky", port: 51282 },
+            expectedBinding: binding,
+            sealedPackage: sealed,
+            privateKey: pair.privateKey,
+          },
+          { nowMs: FIXED_NOW_MS }
+        )
+      )
+    );
+    expect(results.filter((x) => x.status === "installed")).toHaveLength(1);
+    expect(results.filter((x) => x.status === "failed")).toHaveLength(1);
+    const winner = results.find((x) => x.status === "installed");
+    if (winner?.status !== "installed") throw new Error("missing successful installation");
+    expect(
+      inspectInstalledPostgresClient(
+        { ...winner.binding, database: "minsky", port: 51282 },
+        { homeDir, checkoutDir },
+        { nowMs: FIXED_NOW_MS }
+      ).status
+    ).toBe("reusable");
+  });
+
+  test.each(["pending", "staging", "selection"] as const)(
+    "preserves pre-existing entries belonging to another install (%s)",
+    async (scenario) => {
+      const { homeDir, checkoutDir } = createDisposableHome();
+      const { binding, sealed } = await sealForMachine("codex-cloud", machineA, basePayload);
+      const stateDir = join(homeDir, POSTGRES_CLIENT_STATE_DIR_RELATIVE);
+      const clientRoot = join(stateDir, POSTGRES_CLIENT_DIR_NAME);
+      mkdirSync(clientRoot, { recursive: true, mode: 0o700 });
+      const nonce = "0011223344556677";
+      const path = {
+        pending: join(clientRoot, `install-${createExchangeId()}`),
+        staging: join(clientRoot, `.staging-${binding.exchangeId}-${nonce}`),
+        selection: join(stateDir, `.local-cli.json.tmp-${binding.exchangeId}-${nonce}`),
+      }[scenario];
+      if (scenario === "selection") writeFileSync(path, "reserved", { mode: 0o600 });
+      else mkdirSync(path, { mode: 0o700 });
+      const result = await installPostgresClientFiles(
+        {
+          homeDir,
+          checkoutDir,
+          expectedEndpoint: { database: "minsky", port: 51282 },
+          expectedBinding: binding,
+          sealedPackage: sealed,
+          privateKey: machineA.privateKey,
+        },
+        { nowMs: FIXED_NOW_MS, randomHex: () => nonce }
+      );
+      expect(result.status).toBe(scenario === "pending" ? "installed" : "failed");
+      expect(existsSync(path)).toBe(true);
+      if (scenario === "selection") expect(readFileSync(path, "utf8")).toBe("reserved");
+    }
+  );
+});
+
+test("publication rechecks the selection after staging and preserves a concurrent hold", async () => {
+  const { homeDir, checkoutDir } = createDisposableHome();
+  const { binding, sealed } = await sealForMachine("codex-cloud", machineA, basePayload);
+  const real = realPostgresClientFs();
+  const selector = join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH);
+  const hold = JSON.stringify({ hold: true });
+  const result = await installPostgresClientFiles(
+    {
+      homeDir,
+      checkoutDir,
+      expectedEndpoint: { database: "minsky", port: 51282 },
+      expectedBinding: binding,
+      sealedPackage: sealed,
+      privateKey: machineA.privateKey,
+    },
+    {
+      nowMs: FIXED_NOW_MS,
+      fs: {
+        ...real,
+        rename(from, to) {
+          real.rename(from, to);
+          if (to.endsWith(`/install-${binding.exchangeId}`)) real.writePrivate(selector, hold);
+        },
+      },
+    }
+  );
+  expect(result.status).toBe("failed");
+  expect(readFileSync(selector, "utf8")).toBe(hold);
+  expect(
+    readdirSync(join(homeDir, POSTGRES_CLIENT_STATE_DIR_RELATIVE, POSTGRES_CLIENT_DIR_NAME))
+  ).toEqual([]);
+});
+
+test("inspection rejects a redirected client file before reading any redirected material", async () => {
+  const { homeDir, checkoutDir } = createDisposableHome();
+  const { binding, sealed } = await sealForMachine("codex-cloud", machineA, basePayload);
+  const expectedEndpoint = { database: "minsky", port: 51282 };
+  const installed = await installPostgresClientFiles(
+    {
+      expectedEndpoint,
+      homeDir,
+      checkoutDir,
+      expectedBinding: binding,
+      sealedPackage: sealed,
+      privateKey: machineA.privateKey,
+    },
+    { nowMs: FIXED_NOW_MS }
+  );
+  expect(installed.status).toBe("installed");
+  if (installed.status !== "installed") return;
+  const client = join(installed.tlsDir, "tls.crt");
+  const real = realPostgresClientFs();
+  const redirected = join(homeDir, "synthetic-client");
+  real.rename(client, redirected);
+  symlinkSync(redirected, client);
+  const reads: string[] = [];
+  const checked = inspectInstalledPostgresClient(
+    { ...binding, ...expectedEndpoint },
+    { homeDir, checkoutDir },
+    {
+      nowMs: FIXED_NOW_MS,
+      fs: {
+        ...real,
+        readFile(path) {
+          reads.push(path);
+          return real.readFile(path);
+        },
+      },
+    }
+  );
+  expect(reads).not.toContain(client);
+  expect(checked.status).toBe("incompatible");
+});
+
 describe("AT1: real disposable test home installation and CLI/hook client resolution", () => {
   test("installs owner-only client files outside checkout and resolves exact CLI & hook connections", async () => {
     const { homeDir, checkoutDir } = createDisposableHome();
-    const { binding, sealed } = await sealForMachine("codex", machineA, basePayload);
+    const { binding, sealed } = await sealForMachine("codex-cloud", machineA, basePayload);
 
     const installed = await installPostgresClientFiles(
       {
+        expectedEndpoint: { database: "minsky", port: 51282 },
         expectedBinding: binding,
         sealedPackage: sealed,
         privateKey: machineA.privateKey,
@@ -359,12 +607,13 @@ describe("AT1: real disposable test home installation and CLI/hook client resolu
 describe("AT2: interrupted installs, incompatible paths, preservation and no fallback", () => {
   test("interrupted fresh install cleans up staging and leaves no partial selection or controller fallback", async () => {
     const { homeDir, checkoutDir } = createDisposableHome();
-    const { binding, sealed } = await sealForMachine("claude", machineA, basePayload);
+    const { binding, sealed } = await sealForMachine("claude-cloud", machineA, basePayload);
     const realFs = realPostgresClientFs();
     let writes = 0;
 
     const result = await installPostgresClientFiles(
       {
+        expectedEndpoint: { database: "minsky", port: 51282 },
         expectedBinding: binding,
         sealedPackage: sealed,
         privateKey: machineA.privateKey,
@@ -405,9 +654,10 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
 
   test("interrupted replacement preserves the prior working installation and cleans up new staging", async () => {
     const { homeDir, checkoutDir } = createDisposableHome();
-    const first = await sealForMachine("codex", machineA, basePayload);
+    const first = await sealForMachine("codex-cloud", machineA, basePayload);
     const initial = await installPostgresClientFiles(
       {
+        expectedEndpoint: { database: "minsky", port: 51282 },
         expectedBinding: first.binding,
         sealedPackage: first.sealed,
         privateKey: machineA.privateKey,
@@ -421,10 +671,11 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
     const priorSelectionRaw = readFileSync(initial.selectionPath, "utf8");
 
     // Attempt replacement with simulated interruption on atomic rename of local-cli.json.
-    const second = await sealForMachine("codex", machineB, replacementPayload);
+    const second = await sealForMachine("codex-cloud", machineB, replacementPayload);
     const realFs = realPostgresClientFs();
     const interrupted = await installPostgresClientFiles(
       {
+        expectedEndpoint: { database: "minsky", port: 51283 },
         expectedBinding: second.binding,
         sealedPackage: second.sealed,
         privateKey: machineB.privateKey,
@@ -465,7 +716,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
   });
 
   test("refuses checkout destination, symlinks, unsafe permissions, operator Mac config, hold and migrate selection", async () => {
-    const { binding, sealed } = await sealForMachine("codex", machineA, basePayload);
+    const { binding, sealed } = await sealForMachine("codex-cloud", machineA, basePayload);
 
     // 1. Destination overlapping checkout is refused.
     {
@@ -474,6 +725,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
       mkdirSync(nestedHome, { mode: 0o700 });
       const res = await installPostgresClientFiles(
         {
+          expectedEndpoint: { database: "minsky", port: 51282 },
           expectedBinding: binding,
           sealedPackage: sealed,
           privateKey: machineA.privateKey,
@@ -496,6 +748,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
       symlinkSync(decoy, join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH));
       const res = await installPostgresClientFiles(
         {
+          expectedEndpoint: { database: "minsky", port: 51282 },
           expectedBinding: binding,
           sealedPackage: sealed,
           privateKey: machineA.privateKey,
@@ -530,6 +783,8 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
           workspaceId: binding.workspaceId,
           conversationId: binding.conversationId,
           recipientFingerprint: binding.recipientFingerprint,
+          database: "minsky",
+          port: 51282,
         },
         { homeDir, checkoutDir },
         { nowMs: FIXED_NOW_MS }
@@ -538,6 +793,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
 
       const res = await installPostgresClientFiles(
         {
+          expectedEndpoint: { database: "minsky", port: 51282 },
           expectedBinding: binding,
           sealedPackage: sealed,
           privateKey: machineA.privateKey,
@@ -561,6 +817,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
 
       const res = await installPostgresClientFiles(
         {
+          expectedEndpoint: { database: "minsky", port: 51282 },
           expectedBinding: binding,
           sealedPackage: sealed,
           privateKey: machineA.privateKey,
@@ -582,6 +839,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
 
       const res = await installPostgresClientFiles(
         {
+          expectedEndpoint: { database: "minsky", port: 51282 },
           expectedBinding: binding,
           sealedPackage: sealed,
           privateKey: machineA.privateKey,
@@ -620,6 +878,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
 
       const res = await installPostgresClientFiles(
         {
+          expectedEndpoint: { database: "minsky", port: 51282 },
           expectedBinding: binding,
           sealedPackage: sealed,
           privateKey: machineA.privateKey,
@@ -635,9 +894,10 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
     // 7. Corrupted package over a working installation fails cleanly and preserves prior selection.
     {
       const { homeDir, checkoutDir } = createDisposableHome();
-      const first = await sealForMachine("claude", machineA, basePayload);
+      const first = await sealForMachine("claude-cloud", machineA, basePayload);
       const initial = await installPostgresClientFiles(
         {
+          expectedEndpoint: { database: "minsky", port: 51282 },
           expectedBinding: first.binding,
           sealedPackage: first.sealed,
           privateKey: machineA.privateKey,
@@ -652,6 +912,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
 
       const corrupted = await installPostgresClientFiles(
         {
+          expectedEndpoint: { database: "minsky", port: 51282 },
           expectedBinding: first.binding,
           sealedPackage: '{"version":1,"kind":"postgres-client-package"}',
           privateKey: machineA.privateKey,
@@ -741,6 +1002,8 @@ describe("AT3: both providers, safe reuse, replacement machine and independent e
           workspaceId: SHARED_WORKSPACE_ID,
           conversationId: SHARED_CONVERSATION_ID,
           recipientFingerprint: fingerprint(machineB.publicKey),
+          database: "minsky",
+          port: 51282,
         },
         { homeDir, checkoutDir },
         { nowMs: FIXED_NOW_MS }
@@ -754,6 +1017,7 @@ describe("AT3: both providers, safe reuse, replacement machine and independent e
       });
       const staleAttempt = await installPostgresClientFiles(
         {
+          expectedEndpoint: { database: "minsky", port: 51282 },
           expectedBinding: {
             ...stale.binding,
             recipientFingerprint: fingerprint(machineB.publicKey),
@@ -829,7 +1093,7 @@ describe("AT3: both providers, safe reuse, replacement machine and independent e
 describe("AT4: CLI dry-run default, --execute and non-disclosure", () => {
   test("dry-run previews without writing, --execute installs, and secrets never appear in stdout/stderr/errors", async () => {
     const { homeDir, checkoutDir } = createDisposableHome();
-    const { binding, sealed } = await sealForMachine("claude", machineA, basePayload);
+    const { binding, sealed } = await sealForMachine("claude-cloud", machineA, basePayload);
     const keyFile = join(homeDir, "receiver.pem");
     writeFileSync(keyFile, machineA.privateKey, { mode: 0o600 });
 
@@ -859,10 +1123,19 @@ describe("AT4: CLI dry-run default, --execute and non-disclosure", () => {
       keyFile,
       "--home",
       homeDir,
+      "--database",
+      "minsky",
+      "--port",
+      "51282",
       "--checkout",
       checkoutDir,
     ];
 
+    const wrongPort = commonArgs.map((arg) => (arg === "51282" ? "51284" : arg));
+    expect(await run(wrongPort, sealed)).toBe(1);
+    expect(await run([...wrongPort, "--execute"], sealed)).toBe(1);
+    expect(existsSync(join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(false);
+    err.length = 0;
     // Dry-run by default: validates and previews without writing local-cli.json.
     expect(await run(commonArgs, sealed)).toBe(0);
     expect(existsSync(join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(false);
@@ -890,6 +1163,10 @@ describe("AT4: CLI dry-run default, --execute and non-disclosure", () => {
         binding.recipientFingerprint,
         "--home",
         homeDir,
+        "--database",
+        "minsky",
+        "--port",
+        "51282",
         "--checkout",
         checkoutDir,
       ])

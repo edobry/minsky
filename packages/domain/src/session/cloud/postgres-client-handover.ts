@@ -39,7 +39,7 @@ export const POSTGRES_CLIENT_HANDOVER_KIND = "postgres-client-package";
 export const POSTGRES_CLIENT_HANDOVER_AAD_FORMAT = "minsky.postgres-client-handover.v1";
 export const POSTGRES_CLIENT_ROLE = LOCAL_CLI_ROLE;
 export const POSTGRES_CLIENT_FILE_NAMES = ["ca.crt", "tls.crt", "tls.key", "password"] as const;
-export const CLOUD_PROVIDERS = ["codex", "claude"] as const;
+export const CLOUD_PROVIDERS = ["codex-cloud", "claude-cloud"] as const;
 
 export type CloudProvider = (typeof CLOUD_PROVIDERS)[number];
 
@@ -62,7 +62,13 @@ const IDENTIFIER_PATTERN = /^[\x21-\x7e]{1,200}$/;
 const HEX_DEK_PATTERN = /^[0-9a-f]{64}$/;
 const CERT_PEM_BLOCK = /-----BEGIN CERTIFICATE-----[\r\n]+[\s\S]*?-----END CERTIFICATE-----/g;
 const PRIVATE_KEY_PEM_BLOCK =
-  /^-----BEGIN (?:(?:EC |RSA )?PRIVATE KEY)-----[\r\n]+[\s\S]+-----END (?:(?:EC |RSA )?PRIVATE KEY)-----$/;
+  /^-----BEGIN ((?:EC |RSA )?PRIVATE KEY)-----\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n-----END \1-----$/;
+
+function checkEncodedBody(body: string | undefined, der: Buffer): void {
+  if (!body || body.replace(/[\r\n]/g, "") !== der.toString("base64")) {
+    throw new PostgresHandoverRefusedError("payload");
+  }
+}
 
 export type PostgresHandoverRefusal =
   /** Envelope or binding is not in the expected strict JSON format. */
@@ -269,7 +275,13 @@ function isWithinValidity(cert: X509Certificate, nowMs: number): boolean {
 
 function parseCertificate(block: string): X509Certificate {
   try {
-    return new X509Certificate(block);
+    const parsed = new X509Certificate(block);
+    const body = block.slice(
+      "-----BEGIN CERTIFICATE-----".length,
+      -"-----END CERTIFICATE-----".length
+    );
+    checkEncodedBody(body, parsed.raw);
+    return parsed;
   } catch {
     // intentional-swallow: crypto parser errors can quote certificate fields.
     throw new PostgresHandoverRefusedError("payload");
@@ -288,13 +300,17 @@ function validateClientMaterial(payload: PostgresClientPayload, nowMs: number): 
   if (clientKey.includes("\0") || Buffer.byteLength(clientKey, "utf8") > MAX_PEM_BYTES) {
     throw new PostgresHandoverRefusedError("payload");
   }
-  if (!PRIVATE_KEY_PEM_BLOCK.test(clientKey.trim())) {
+  const keyBlock = PRIVATE_KEY_PEM_BLOCK.exec(clientKey.trim());
+  if (!keyBlock) {
     throw new PostgresHandoverRefusedError("payload");
   }
 
   const caBlocks = extractCertificateBlocks(caCert);
   const clientBlocks = extractCertificateBlocks(clientCert);
+  if (clientBlocks.length !== 1) throw new PostgresHandoverRefusedError("payload");
   const caCerts = caBlocks.map(parseCertificate);
+  if (caCerts.some((ca) => !ca.ca || !isWithinValidity(ca, nowMs)))
+    throw new PostgresHandoverRefusedError("payload");
   const leafCert = parseCertificate(clientBlocks[0] ?? "");
 
   // Reject CA certs, server certs (with DNS/IP SANs) and non-minsky_cli identities.
@@ -320,6 +336,13 @@ function validateClientMaterial(payload: PostgresClientPayload, nowMs: number): 
   let leafPublicDer: Buffer;
   try {
     const privateKeyObject = createPrivateKey(clientKey);
+    const type =
+      keyBlock[1] === "RSA PRIVATE KEY"
+        ? "pkcs1"
+        : keyBlock[1] === "EC PRIVATE KEY"
+          ? "sec1"
+          : "pkcs8";
+    checkEncodedBody(keyBlock[2], privateKeyObject.export({ type, format: "der" }));
     derivedPublicDer = createPublicKey(privateKeyObject).export({ type: "spki", format: "der" });
     leafPublicDer = leafCert.publicKey.export({ type: "spki", format: "der" });
   } catch {

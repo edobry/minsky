@@ -156,7 +156,7 @@ beforeAll(async () => {
 
 function makeBinding(overrides: Partial<PostgresClientBinding> = {}): PostgresClientBinding {
   return {
-    provider: "codex",
+    provider: "codex-cloud",
     workspaceId: "ws-synthetic-7020",
     conversationId: "conv-synthetic-7020",
     exchangeId: createExchangeId(),
@@ -232,6 +232,10 @@ describe("existing key-handover size limit reproduction (AT1)", () => {
 });
 
 describe("postgres client handover envelope encryption and binding", () => {
+  test("accepts exactly the providers recorded by the shared workspace launcher", () => {
+    expect([...CLOUD_PROVIDERS].sort()).toEqual(["claude-cloud", "codex-cloud"]);
+  });
+
   test.each([...CLOUD_PROVIDERS])(
     "seals and opens the same synthetic multi-file fixture for provider %s without exposing private fields",
     async (provider) => {
@@ -278,7 +282,7 @@ describe("postgres client handover envelope encryption and binding", () => {
   );
 
   test("refuses a package sealed for another provider, workspace, conversation, exchange or machine", async () => {
-    const binding = makeBinding({ provider: "codex" });
+    const binding = makeBinding({ provider: "codex-cloud" });
     const serialized = serializePostgresClientPackage(
       await sealPostgresClientPackage(
         {
@@ -295,7 +299,7 @@ describe("postgres client handover envelope encryption and binding", () => {
       await refusalOf(() =>
         openPostgresClientPackage(
           serialized,
-          { ...binding, provider: "claude" },
+          { ...binding, provider: "claude-cloud" },
           receiverPair.privateKey,
           { nowMs: FIXED_NOW_MS }
         )
@@ -357,7 +361,7 @@ describe("postgres client handover envelope encryption and binding", () => {
   });
 
   test("refuses tampered ciphertext, wrong checksums, tampered AAD fields and swapped sealed keys", async () => {
-    const binding = makeBinding({ provider: "claude" });
+    const binding = makeBinding({ provider: "claude-cloud" });
     const pkg = await sealPostgresClientPackage(
       {
         binding,
@@ -501,6 +505,34 @@ describe("strict payload and material validation", () => {
         )
       )
     ).toBe("recipient");
+  });
+
+  test.each([
+    "extra key",
+    "other key",
+    "extra certificate",
+    "incomplete certificate",
+    "malformed CA",
+  ] as const)("refuses unvalidated material after a valid first block (%s)", async (scenario) => {
+    const files = { ...validPayload.files };
+    const malformed = "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n";
+    if (scenario === "extra key") files.clientKey += `\n${pki.cliKey}`;
+    if (scenario === "other key") files.clientKey += `\n${pki.migrateKey}`;
+    if (scenario === "extra certificate") files.clientCert += `\n${pki.serverCert}`;
+    if (scenario === "incomplete certificate") files.clientCert += `\n${malformed}`;
+    if (scenario === "malformed CA") files.caCert += `\n${malformed}`;
+    const result = await refusalOf(() =>
+      sealPostgresClientPackage(
+        {
+          binding: makeBinding(),
+          recipientPublicKey: receiverPair.publicKey,
+          payload: { ...validPayload, files },
+          createdAt: FIXED_CREATED_AT,
+        },
+        { nowMs: FIXED_NOW_MS }
+      )
+    );
+    expect(result).toBe("payload");
   });
 
   test("refuses migration role, server material, CA signing key, mismatched key pair, wrong CA, extra files, bad port and expired cert", async () => {

@@ -10,12 +10,12 @@
  *
  * CLI usage (preview by default; pass `--execute` to write files):
  *   bun scripts/cloud-workspace/postgres-client-files.ts inspect \
- *     --provider <codex|claude> --workspace <id> --conversation <id> \
- *     --recipient-fingerprint <sha256> [--home <dir>] [--checkout <dir>]
+ *     --provider <codex-cloud|claude-cloud> --workspace <id> --conversation <id> \
+ *     --recipient-fingerprint <sha256> --database <name> --port <port> [--home <dir>] --checkout <dir>
  *   bun scripts/cloud-workspace/postgres-client-files.ts install \
- *     --provider <codex|claude> --workspace <id> --conversation <id> \
+ *     --provider <codex-cloud|claude-cloud> --workspace <id> --conversation <id> \
  *     --exchange <hex32> --recipient-fingerprint <sha256> \
- *     --private-key-file <path> [--home <dir>] [--checkout <dir>] [--execute] < package.json
+ *     --private-key-file <path> --database <name> --port <port> [--home <dir>] --checkout <dir> [--execute] < package.json
  *
  * Secrets and sealed packages are read from stdin or owner-only files, never CLI arguments,
  * and are never echoed to stdout, stderr, metadata files or error messages.
@@ -26,15 +26,16 @@ import {
   chmodSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
+  rmdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { posix } from "node:path";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import { z } from "zod";
 
 import {
@@ -65,11 +66,11 @@ const STAGING_DIR_PREFIX = ".staging-";
 const SELECTION_TMP_PREFIX = ".local-cli.json.tmp-";
 const INSTALL_DIR_PATTERN = /^install-([0-9a-f]{32})$/;
 const USAGE =
-  "Usage: postgres-client-files.ts inspect --provider <codex|claude> --workspace <id> " +
-  "--conversation <id> --recipient-fingerprint <sha256> [--home <dir>] [--checkout <dir>]\n" +
-  "       postgres-client-files.ts install --provider <codex|claude> --workspace <id> " +
+  "Usage: postgres-client-files.ts inspect --provider <codex-cloud|claude-cloud> --workspace <id> " +
+  "--conversation <id> --recipient-fingerprint <sha256> --database <name> --port <port> [--home <dir>] --checkout <dir>\n" +
+  "       postgres-client-files.ts install --provider <codex-cloud|claude-cloud> --workspace <id> " +
   "--conversation <id> --exchange <hex32> --recipient-fingerprint <sha256> " +
-  "--private-key-file <path> [--home <dir>] [--checkout <dir>] [--execute] < package.json";
+  "--private-key-file <path> --database <name> --port <port> [--home <dir>] --checkout <dir> [--execute] < package.json";
 
 /** Caller's independently confirmed assignment and machine identity for reuse checks. */
 export interface PostgresClientAssignment {
@@ -77,24 +78,26 @@ export interface PostgresClientAssignment {
   workspaceId: string;
   conversationId: string;
   recipientFingerprint: string;
-  database?: string;
-  port?: number;
+  database: string;
+  port: number;
 }
 
 /** Inputs required to open, validate and install one sealed Postgres client package. */
 export interface PostgresClientInstallRequest {
+  expectedEndpoint: Pick<PostgresClientAssignment, "database" | "port">;
   expectedBinding: PostgresClientBinding;
   sealedPackage: string | SealedPostgresClientPackage;
   privateKey: string;
   homeDir: string;
-  checkoutDir?: string;
+  checkoutDir: string;
 }
 
 /** Injectable POSIX filesystem boundary for deterministic testing and fault injection. */
 export interface PostgresClientFs {
+  realpath(path: string): string;
   lstat(path: string): LocalFileStat | null;
   readFile(path: string): string;
-  readdir(path: string): string[];
+  removeEmptyDir(path: string): void;
   mkdirPrivate(path: string): void;
   writePrivate(path: string, content: string): void;
   rename(from: string, to: string): void;
@@ -168,7 +171,7 @@ export type PostgresClientEnsureResult =
 export interface EnsurePostgresClientFilesOptions {
   assignment: PostgresClientAssignment;
   homeDir: string;
-  checkoutDir?: string;
+  checkoutDir: string;
   /** Invoked only when no valid reusable installation exists for this machine and assignment. */
   requestFreshDelivery: () => Promise<
     Pick<PostgresClientInstallRequest, "expectedBinding" | "sealedPackage" | "privateKey">
@@ -219,6 +222,7 @@ class InstallFailure extends Error {
 /** Real POSIX filesystem adapter enforcing owner-only modes (`0700` dirs, `0600` files). */
 export function realPostgresClientFs(): PostgresClientFs {
   return {
+    realpath: (path) => realpathSync(path),
     lstat(path) {
       try {
         const s = lstatSync(path);
@@ -236,7 +240,7 @@ export function realPostgresClientFs(): PostgresClientFs {
       }
     },
     readFile: (path) => readFileSync(path, "utf8"),
-    readdir: (path) => readdirSync(path),
+    removeEmptyDir: (path) => rmdirSync(path),
     mkdirPrivate(path) {
       mkdirSync(path, { mode: 0o700 });
       chmodSync(path, 0o700);
@@ -298,6 +302,15 @@ function materialDigest(payload: PostgresClientPayload): string {
       ])
     )
     .digest("hex");
+}
+
+function requireEndpoint(
+  payload: PostgresClientPayload,
+  expected: PostgresClientInstallRequest["expectedEndpoint"]
+): void {
+  if (payload.database !== expected?.database || payload.port !== expected.port) {
+    throw new InstallFailure("open", "database or forward port does not match the assignment");
+  }
 }
 
 function destinationPaths(homeDir: string) {
@@ -369,7 +382,7 @@ function verifyDestination(
   fs: PostgresClientFs,
   uid: number | null,
   homeDir: string,
-  checkoutDir?: string
+  checkoutDir: string
 ) {
   if (!isCleanAbsolutePosix(homeDir)) {
     throw new InstallFailure(
@@ -378,19 +391,19 @@ function verifyDestination(
     );
   }
   const paths = destinationPaths(homeDir);
-  if (checkoutDir !== undefined) {
-    if (!isCleanAbsolutePosix(checkoutDir)) {
-      throw new InstallFailure(
-        "destination",
-        "checkout directory must be a normalized absolute path"
-      );
-    }
-    if (pathsOverlap(paths.cleanHome, checkoutDir) || pathsOverlap(paths.stateDir, checkoutDir)) {
-      throw new InstallFailure(
-        "destination",
-        "target state directory must stay outside the repository checkout"
-      );
-    }
+  if (
+    typeof checkoutDir !== "string" ||
+    !isCleanAbsolutePosix(checkoutDir) ||
+    !fs.lstat(checkoutDir)?.isDirectory ||
+    fs.realpath(checkoutDir) !== checkoutDir
+  ) {
+    throw new InstallFailure("destination", "checkout must be an existing canonical directory");
+  }
+  if (checkoutDir === "/" || pathsOverlap(paths.stateDir, checkoutDir)) {
+    throw new InstallFailure(
+      "destination",
+      "target state directory must stay outside the repository checkout"
+    );
   }
   verifySafeAncestors(fs, uid, paths.cleanHome, "target home directory");
   const homeStat = verifyOwnerDirIfExists(fs, uid, paths.cleanHome, false, "target home directory");
@@ -501,9 +514,28 @@ function readExistingManagedSelection(
   const installDir = `${clientRoot}/${dirName}`;
   const metadataPath = `${installDir}/${POSTGRES_CLIENT_METADATA_FILE}`;
   try {
+    if (!verifyOwnerDirIfExists(fs, uid, installDir, true, "managed generation")) {
+      return { state: "incompatible", reason: "existing managed directory is missing" };
+    }
+    // Do not read redirected contents, even when a later digest check would reject them.
+    verifyOwnerDirIfExists(fs, uid, selection.tlsDir, true, "managed TLS directory");
+    for (const file of [
+      selection.passwordFile,
+      `${selection.tlsDir}/ca.crt`,
+      `${selection.tlsDir}/tls.crt`,
+      `${selection.tlsDir}/tls.key`,
+    ]) {
+      if (fs.lstat(file))
+        verifyPrivateFileStat(fs, uid, file, "existing-selection", "managed client file");
+    }
     verifyPrivateFileStat(fs, uid, metadataPath, "existing-selection", "installation metadata");
     const metaParsed = managedMetadataSchema.safeParse(JSON.parse(fs.readFile(metadataPath)));
-    if (!metaParsed.success || metaParsed.data.exchangeId !== match[1]) {
+    if (
+      !metaParsed.success ||
+      metaParsed.data.exchangeId !== match[1] ||
+      metaParsed.data.database !== selection.database ||
+      metaParsed.data.port !== selection.port
+    ) {
       return { state: "incompatible", reason: "existing managed metadata is invalid" };
     }
     return {
@@ -555,13 +587,13 @@ function ensureDirectoryChain(fs: PostgresClientFs, dirs: string[]): void {
 /**
  * Inspect whether `<homeDir>` already holds a valid, reusable Postgres CLI installation for
  * `assignment` (matching provider, workspace, conversation, current machine fingerprint and
- * optional database/port).
+ * the assigned database and port).
  *
  * Read-only: writes nothing and never echoes file contents or credentials.
  */
 export function inspectInstalledPostgresClient(
   assignment: PostgresClientAssignment,
-  options: { homeDir: string; checkoutDir?: string },
+  options: { homeDir: string; checkoutDir: string },
   deps: PostgresClientFilesDeps = {}
 ): PostgresClientInspectionResult {
   const resolved = resolveDeps(deps);
@@ -597,8 +629,8 @@ export function inspectInstalledPostgresClient(
     metadata.workspaceId === assignment.workspaceId &&
     metadata.conversationId === assignment.conversationId &&
     sameHex(metadata.recipientFingerprint, assignment.recipientFingerprint) &&
-    (assignment.database === undefined || selection.database === assignment.database) &&
-    (assignment.port === undefined || selection.port === assignment.port);
+    selection.database === assignment.database &&
+    selection.port === assignment.port;
   if (!bindingMatches) {
     return {
       status: "needs-fresh-delivery",
@@ -683,6 +715,7 @@ export async function installPostgresClientFiles(
   let finalInstallDir: string | null = null;
   let tempSelectionPath: string | null = null;
   let published = false;
+  let ownedLock: string | undefined;
 
   try {
     const paths = verifyDestination(
@@ -693,6 +726,24 @@ export async function installPostgresClientFiles(
     );
 
     step = "existing-selection";
+    // mkdir is exclusive across processes. A pre-existing lock remains its owner's to release.
+    ensureDirectoryChain(resolved.fs, [
+      paths.localDir,
+      paths.localStateDir,
+      paths.stateDir,
+      paths.clientRoot,
+    ]);
+    const lock = `${paths.clientRoot}/.install-lock`;
+    try {
+      resolved.fs.mkdirPrivate(lock);
+      ownedLock = lock;
+    } catch {
+      // intentional-swallow: filesystem errors can contain private paths.
+      throw new InstallFailure(
+        "existing-selection",
+        "cannot take exclusive ownership of the installation"
+      );
+    }
     const existing = readExistingManagedSelection(
       resolved.fs,
       resolved.uid,
@@ -723,6 +774,7 @@ export async function installPostgresClientFiles(
       throw new InstallFailure("open", msg);
     }
 
+    requireEndpoint(opened.payload, request.expectedEndpoint);
     step = "stage";
     const nonce = resolved.randomHex(8);
     const { binding, payload } = opened;
@@ -735,15 +787,10 @@ export async function installPostgresClientFiles(
       );
     }
 
-    ensureDirectoryChain(resolved.fs, [
-      paths.localDir,
-      paths.localStateDir,
-      paths.stateDir,
-      paths.clientRoot,
-    ]);
-    stagingDir = `${paths.clientRoot}/${STAGING_DIR_PREFIX}${binding.exchangeId}-${nonce}`;
+    const staging = `${paths.clientRoot}/${STAGING_DIR_PREFIX}${binding.exchangeId}-${nonce}`;
+    resolved.fs.mkdirPrivate(staging);
+    stagingDir = staging;
     const stagedTlsDir = `${stagingDir}/tls`;
-    resolved.fs.mkdirPrivate(stagingDir);
     resolved.fs.mkdirPrivate(stagedTlsDir);
 
     resolved.fs.writePrivate(`${stagedTlsDir}/ca.crt`, payload.files.caCert);
@@ -788,8 +835,9 @@ export async function installPostgresClientFiles(
       null,
       2
     )}\n`;
-    tempSelectionPath = `${paths.stateDir}/${SELECTION_TMP_PREFIX}${binding.exchangeId}-${nonce}`;
-    resolved.fs.writePrivate(tempSelectionPath, selectionContent);
+    const selectionTemp = `${paths.stateDir}/${SELECTION_TMP_PREFIX}${binding.exchangeId}-${nonce}`;
+    resolved.fs.writePrivate(selectionTemp, selectionContent);
+    tempSelectionPath = selectionTemp;
 
     validateSelectionWithRealReader(
       resolved.fs,
@@ -801,19 +849,28 @@ export async function installPostgresClientFiles(
     );
 
     step = "publish";
+    verifyDestination(resolved.fs, resolved.uid, request.homeDir, request.checkoutDir);
+    const current = readExistingManagedSelection(
+      resolved.fs,
+      resolved.uid,
+      paths.selectionPath,
+      paths.clientRoot
+    );
+    if (!isDeepStrictEqual(current, existing)) {
+      preservedPrevious = current.state !== "absent";
+      throw new InstallFailure("publish", "selection changed during installation");
+    }
     resolved.fs.rename(tempSelectionPath, paths.selectionPath);
     tempSelectionPath = null;
     published = true;
 
-    // Best-effort cleanup of superseded managed install directories after atomic publish.
-    try {
-      for (const entry of resolved.fs.readdir(paths.clientRoot)) {
-        if (entry !== targetDirName && INSTALL_DIR_PATTERN.test(entry)) {
-          resolved.fs.rm(`${paths.clientRoot}/${entry}`);
-        }
+    // Only retire the generation identified by the selection we just replaced.
+    if (existing.state === "managed") {
+      try {
+        resolved.fs.rm(existing.managed.installDir);
+      } catch {
+        // intentional-swallow: the new selection is valid even if the old directory remains.
       }
-    } catch {
-      // intentional-swallow: active selection is already atomically published and valid.
     }
 
     return {
@@ -845,6 +902,14 @@ export async function installPostgresClientFiles(
       message: known ? err.message : `installation interrupted during ${step}`,
       preservedPrevious,
     };
+  } finally {
+    if (ownedLock) {
+      try {
+        resolved.fs.removeEmptyDir(ownedLock);
+      } catch {
+        // intentional-swallow: keep the lock closed on cleanup failure, never remove another writer's files.
+      }
+    }
   }
 }
 
@@ -913,6 +978,7 @@ export async function ensurePostgresClientFiles(
   return installPostgresClientFiles(
     {
       ...delivery,
+      expectedEndpoint: options.assignment,
       homeDir: options.homeDir,
       checkoutDir: options.checkoutDir,
     },
@@ -943,6 +1009,8 @@ export async function runPostgresClientFilesCli(
       allowPositionals: false,
       options: {
         provider: { type: "string" },
+        database: { type: "string" },
+        port: { type: "string" },
         workspace: { type: "string" },
         conversation: { type: "string" },
         exchange: { type: "string" },
@@ -964,6 +1032,8 @@ export async function runPostgresClientFilesCli(
   }
 
   const provider = values["provider"];
+  const database = values["database"];
+  const port = Number(values["port"]);
   const workspaceId = values["workspace"];
   const conversationId = values["conversation"];
   const recipientFingerprint = values["recipient-fingerprint"];
@@ -972,7 +1042,14 @@ export async function runPostgresClientFilesCli(
   const checkoutDir = typeof values["checkout"] === "string" ? values["checkout"] : undefined;
 
   if (
-    (provider !== "codex" && provider !== "claude") ||
+    (provider !== "codex-cloud" && provider !== "claude-cloud") ||
+    typeof checkoutDir !== "string" ||
+    typeof database !== "string" ||
+    !database ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535 ||
+    String(port) !== values["port"] ||
     typeof workspaceId !== "string" ||
     typeof conversationId !== "string" ||
     typeof recipientFingerprint !== "string"
@@ -983,7 +1060,7 @@ export async function runPostgresClientFilesCli(
 
   if (command === "inspect") {
     const inspected = inspectInstalledPostgresClient(
-      { provider, workspaceId, conversationId, recipientFingerprint },
+      { provider, workspaceId, conversationId, recipientFingerprint, database, port },
       { homeDir, checkoutDir },
       deps
     );
@@ -1040,6 +1117,7 @@ export async function runPostgresClientFilesCli(
         webCrypto: resolved.webCrypto,
         nowMs: resolved.nowMs,
       });
+      requireEndpoint(opened.payload, { database, port });
       deps.print(
         JSON.stringify({
           status: "dry-run",
@@ -1065,7 +1143,14 @@ export async function runPostgresClientFilesCli(
   }
 
   const installed = await installPostgresClientFiles(
-    { expectedBinding, sealedPackage, privateKey, homeDir, checkoutDir },
+    {
+      expectedEndpoint: { database, port },
+      expectedBinding,
+      sealedPackage,
+      privateKey,
+      homeDir,
+      checkoutDir,
+    },
     deps
   );
   if (installed.status === "installed") {
