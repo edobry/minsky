@@ -36,6 +36,7 @@ const INDEPENDENT_HOLD = "independent-hold";
 const INELIGIBLE_FUNDING = "not-included-capacity";
 const EXHAUSTED_WINDOW = "window-exhausted";
 
+const PROVIDER_STOPPED = "provider-stopped";
 const FIRST_JOB = "job-first";
 const SECOND_JOB = "job-second";
 
@@ -963,6 +964,43 @@ describe("scope of a pacing exemption", () => {
     });
   }
 
+  test("a verified pacing exemption still counts when the delegated provider is stopped", () => {
+    const resource = makeResource({ windows: [week] });
+    const delegation = {
+      jobId: FIRST_JOB,
+      client: "codex",
+      attemptId: "helper",
+      routes: [
+        {
+          evidenceId: "verified",
+          provider: "gemini",
+          resourceId: resource.resourceId,
+          payer: resource.provider,
+          planId: resource.planId,
+          subscriptionId: resource.subscriptionId,
+          accountRef: resource.accountRef,
+          modelId: CLAUDE_MODEL,
+          verifiedAt: NOW,
+          validUntil: NOW + MINUTE,
+        },
+      ],
+    };
+    const result = scoped({
+      delegationPolicy: {
+        authority: "operator",
+        revision: "stop",
+        sourceRef: "stop",
+        preferred: [],
+        effectiveAt: NOW,
+        validUntil: NOW + MINUTE,
+        providers: [{ provider: "gemini", effect: "stop" }],
+      },
+      jobs: [makeJob({ work, delegation })],
+    });
+    expectResourceHold(result, PROVIDER_STOPPED);
+    expect(result.accounting?.rows).toMatchObject([{ pacing: "exempt", verified: true }]);
+  });
+
   test("only the appointed chat and period can skip a positive soft target", () => {
     expect(scoped()).toMatchObject({
       kind: "propose",
@@ -1276,6 +1314,175 @@ describe("the host's measured workload", () => {
     expectResourceHold(
       measured({ windows: [{ ...week, allowance: { ...allowance, durationMinutes: 300 } }] }),
       COST_UNMEASURED
+    );
+  });
+});
+
+describe("provider direction for delegated work", () => {
+  const stop = {
+    authority: "operator",
+    sourceRef: "operator-direction",
+    revision: "r2",
+    effectiveAt: NOW - MINUTE,
+    validUntil: NOW + 6 * MINUTE,
+    providers: [{ provider: "gemini", effect: "stop" }],
+    preferred: [],
+  } as const;
+  const routed = makeProviderResource("third-party", GEMINI, "opaque-model", 0);
+  const route = {
+    evidenceId: "route-1",
+    resourceId: GEMINI,
+    payer: routed.provider,
+    accountRef: routed.accountRef,
+    subscriptionId: routed.subscriptionId,
+    planId: routed.planId,
+    modelId: "opaque-model",
+    provider: "gemini",
+    verifiedAt: NOW - MINUTE,
+    validUntil: NOW + 4 * MINUTE,
+  };
+  const assignment = (client: string, attemptId: string) =>
+    makeJob({
+      models: [route.modelId],
+      measuredCosts: [cost(1, GEMINI, route.modelId)],
+      delegation: { client, attemptId, jobId: FIRST_JOB, routes: [route] },
+    });
+
+  test.each(["codex", "claude"])(
+    "%s cannot send pinned or retried work through a different payer",
+    (client) => {
+      for (const attempt of ["initial", "retry"]) {
+        const result = decide({
+          delegationPolicy: stop,
+          jobs: [assignment(client, attempt)],
+          resources: [routed],
+        });
+        expectResourceHold(result, PROVIDER_STOPPED);
+        expect(result.held[0]?.resources[0]?.direction).toMatchObject({
+          provider: "gemini",
+          revision: "r2",
+          sourceRef: stop.sourceRef,
+          validUntil: route.validUntil,
+        });
+      }
+    }
+  );
+
+  test("only an explicitly allowed alternative may win a fresh offer, in operator order", () => {
+    const otherRoute = { ...route, modelId: "alternative", provider: "claude", evidenceId: "r3" };
+    const second = { ...routed, models: [otherRoute.modelId, route.modelId] };
+    const ordinary = assignment("codex", "from-queue");
+    const both = {
+      ...ordinary,
+      models: [route.modelId, otherRoute.modelId],
+      measuredCosts: [cost(1, GEMINI, route.modelId), cost(2, GEMINI, otherRoute.modelId)],
+      delegation: {
+        client: "codex",
+        jobId: FIRST_JOB,
+        attemptId: "from-queue",
+        routes: [route, otherRoute],
+      },
+    };
+    const request = { jobs: [both], resources: [second] };
+    const other = { provider: otherRoute.provider, effect: "allow" } as const;
+    const preferred = {
+      ...stop,
+      preferred: [otherRoute.provider, route.provider],
+      providers: [{ provider: route.provider, effect: "allow" }, other],
+    } as const;
+    expect(decide({ ...request, delegationPolicy: preferred })).toMatchObject({
+      kind: "propose",
+      proposal: {
+        modelId: otherRoute.modelId,
+        validUntil: route.validUntil,
+        direction: { provider: "claude" },
+      },
+    });
+    expectResourceHold(decide({ ...request, delegationPolicy: stop }), "provider-not-allowed");
+    expect(
+      decide({ ...request, delegationPolicy: { ...stop, providers: [other, ...stop.providers] } })
+    ).toMatchObject({
+      kind: "propose",
+      proposal: { modelId: otherRoute.modelId },
+    });
+    expectResourceHold(
+      decide({
+        ...request,
+        jobs: [ordinary],
+        delegationPolicy: { ...stop, providers: [other, ...stop.providers] },
+      }),
+      PROVIDER_STOPPED
+    );
+  });
+
+  test("the short allowance protects its floor after commitments, including on an allowed exception", () => {
+    const committed = 2;
+    const short = (remainingPoints: number, committedPoints = committed) =>
+      makeWindow({
+        windowId: SHORT,
+        binding: { kind: "bound", accountRef: routed.accountRef },
+        reserves: [{ ...weekReserve, points: 3 }],
+        remainingPoints,
+        committedPoints,
+      });
+    const offer = assignment("claude", "first");
+    const floors = [{ resourceId: GEMINI, windowId: SHORT, points: 5 }];
+    const policy = {
+      ...stop,
+      providers: [
+        {
+          provider: route.provider,
+          effect: "stop",
+          floors,
+          exceptions: [
+            {
+              sourceRef: "manual",
+              client: "claude",
+              jobId: FIRST_JOB,
+              attemptId: "first",
+              resourceId: GEMINI,
+              modelId: route.modelId,
+              evidenceId: route.evidenceId,
+              startsAt: NOW,
+              validUntil: NOW + MINUTE,
+            },
+          ],
+        },
+      ],
+    } as const;
+    const check = (window?: AdmissionWindow, holds: AdmissionHold[] = []) =>
+      decide({
+        jobs: [
+          {
+            ...offer,
+            measuredCosts: [...offer.measuredCosts, cost(1, GEMINI, route.modelId, SHORT)],
+          },
+        ],
+        resources: [{ ...routed, windows: [...routed.windows, ...(window ? [window] : [])] }],
+        delegationPolicy: policy,
+        holds,
+      });
+    // Exactly seven leaves zero available. With a half point more, the job still costs one.
+    expectResourceHold(check(short(7)), EXHAUSTED_WINDOW);
+    expectResourceHold(check(short(7.5)), COST_EXCEEDS_HEADROOM);
+    const exact = check(short(8));
+    expect(exact).toMatchObject({
+      kind: "propose",
+      proposal: { validUntil: NOW + MINUTE, direction: { exceptionRef: "manual" } },
+    });
+    if (exact.kind !== "propose") throw new Error("expected offer");
+    expect(exact.proposal.windows.find((w) => w.windowId === SHORT)).toMatchObject({
+      reservedPoints: 5,
+      headroomAfterPoints: 0,
+    });
+    // The same two points are already on the meter.
+    expect(check(short(6, 0))).toEqual(exact);
+    expectResourceHold(check(), "provider-allowance-unverified");
+    expectResourceHold(
+      check(short(9), [
+        { holdId: "external", scope: { kind: "all" }, startsAt: NOW, endsAt: null },
+      ]),
+      INDEPENDENT_HOLD
     );
   });
 });

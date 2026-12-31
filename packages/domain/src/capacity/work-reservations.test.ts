@@ -715,3 +715,123 @@ describe("each offer has its own deadline, resource and issuer", () => {
     }
   });
 });
+
+describe("provider directions on a recovered journal", () => {
+  function request(effect: "allow" | "stop", revision = "r1"): WorkQueue {
+    const r = resource();
+    const route = {
+      evidenceId: "proof",
+      resourceId: r.resourceId,
+      provider: "gemini",
+      payer: r.provider,
+      modelId: "opus",
+      accountRef: r.accountRef,
+      subscriptionId: r.subscriptionId,
+      planId: r.planId,
+      verifiedAt: now,
+      validUntil: now + minute,
+    };
+    return queue({
+      jobs: [
+        {
+          ...job("a"),
+          delegation: { client: "codex", jobId: "a", attemptId: "first", routes: [route] },
+        },
+      ],
+      delegationPolicy: {
+        authority: "operator",
+        sourceRef: "operator-decision",
+        revision,
+        effectiveAt: now,
+        validUntil: now + minute,
+        providers: [{ provider: "gemini", effect }],
+        preferred: [],
+      },
+    });
+  }
+
+  test("an explicit stop withdraws the matching pending offer once, even after restart", () => {
+    const store = host();
+    const a = issued(store, request("allow"));
+    const accept = { kind: "accept" as const, ...evidence(a, now) };
+    const stop = request("stop", "r2");
+    expect(updateWork(store.open(), request("allow", "r2"), accept).kind).toBe("refused");
+    expect(updateWork(store.open(), stop, accept).kind).toBe("refused");
+    expect(scheduleWork(store.open(), stop, "new-direction").kind).toBe("held");
+    const uses = store.records.at(-1)?.command.state.uses;
+    expect(uses).toHaveLength(1);
+    expect(uses?.[0]).toMatchObject({
+      status: "withdrawn",
+      history: [{ kind: "withdrawn", reason: "provider-stopped", direction: { revision: "r2" } }],
+    });
+    expect(scheduleWork(store.open(), stop, "unchanged").kind).toBe("unchanged");
+    expect(store.records).toHaveLength(2);
+    expect(updateWork(store.open(), request("allow"), accept).kind).toBe("refused");
+  });
+
+  test("a delayed physical start and its return survive a stop without another charge or offer", () => {
+    const store = host();
+    const before = request("allow");
+    const a = issued(store, before);
+    const same = evidence(a, now);
+    expect(updateWork(store.open(), before, { kind: "accept", ...same }).kind).toBe("recorded");
+    const stop = request("stop", "r2");
+    const waiting = scheduleWork(store.open(), stop, "stopped");
+    expect(waiting.kind).toBe("held");
+    expect(store.records.at(-1)?.command.state.uses[0]?.status).toBe("accepted");
+    const start = { kind: "started" as const, ...same };
+    expect(updateWork(store.open(), stop, start).kind).toBe("recorded");
+    expect(updateWork(store.open(), stop, start).kind).toBe("unchanged");
+    expect(scheduleWork(store.open(), stop, "running").kind).toBe("held");
+    const done = { kind: "returned" as const, ...same, confirmedExit: true };
+    expect(updateWork(store.open(), stop, done).kind).toBe("recorded");
+    expect(updateWork(store.open(), stop, done).kind).toBe("unchanged");
+    expect(scheduleWork(store.open(), stop, "finished").kind).toBe("held");
+    const uses = store.records.at(-1)?.command.state.uses;
+    expect(uses).toHaveLength(1);
+    expect(uses?.[0]?.history.map((h) => h.kind)).toEqual(["accept", "started", "returned"]);
+    expect(uses?.[0]?.proposal.windows[0]?.costPoints).toBe(6);
+  });
+
+  test("a missing or different assignment withholds acceptance and keeps the original reservation", () => {
+    const store = host();
+    const a = issued(store, request("allow"));
+    const blocked = request("stop", "r2");
+    const accept = { kind: "accept" as const, ...evidence(a, now) };
+    const offeredJob = blocked.input.jobs[0];
+    if (!offeredJob?.delegation) throw new Error("missing job");
+    const changed = { ...offeredJob, delegation: { ...offeredJob.delegation, attemptId: "retry" } };
+    const requests = [
+      queue({ ...blocked.input, delegationPolicy: null }),
+      queue({ ...blocked.input, jobs: [changed] }),
+      queue({ ...blocked.input, jobs: [] }),
+      queue({ ...blocked.input, resources: [] }),
+    ];
+    for (const [i, q] of requests.entries()) {
+      expect(updateWork(store.open(), q, accept).kind).toBe("refused");
+      expect(["held", "unchanged"]).toContain(scheduleWork(store.open(), q, `missing-${i}`).kind);
+      expect(store.records.at(-1)?.command.state.uses[0]?.status).toBe("offered");
+    }
+  });
+
+  test("an indexing or embedding call on the same payer is independent of delegation", () => {
+    const stopped = request("stop", "r2");
+    for (const operation of ["indexing", "embeddings"] as const) {
+      const q = queue({
+        ...stopped.input,
+        jobs: [{ ...job("a"), operation }],
+      });
+      const store = host();
+      const a = issued(store, q);
+      expect(a.proposal.direction).toBeUndefined();
+      expect(updateWork(store.open(), q, { kind: "accept", ...evidence(a, now) }).kind).toBe(
+        "recorded"
+      );
+      const mislabeled = queue({
+        ...stopped.input,
+        jobs: stopped.input.jobs.map((j) => ({ ...j, operation })),
+      });
+      expect(scheduleWork(host().open(), mislabeled, "mislabel").kind).toBe("held");
+    }
+  });
+});

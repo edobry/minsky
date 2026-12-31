@@ -4,6 +4,7 @@
  * The journal checks the current issuer again in the same transaction as append.
  */
 import { isDeepStrictEqual } from "node:util";
+import { resolveDelegation, type ProviderDirection } from "./provider-policy";
 import {
   selectWorkAdmission,
   type AdmissionDecision,
@@ -67,7 +68,8 @@ export interface Reservation {
 /** A decision by the current issuer about an unaccepted offer, never evidence of a physical return. */
 interface Resolution {
   readonly kind: "expired" | "withdrawn";
-  readonly reason: "deadline" | "paused";
+  readonly reason: "deadline" | "paused" | "provider-stopped";
+  readonly direction?: ProviderDirection;
   readonly at: number;
   readonly issuer: JournalIdentity;
   readonly evidenceId: string;
@@ -292,6 +294,44 @@ function stillEligible(use: Reservation, queue: WorkQueue, uses: readonly Reserv
   );
 }
 
+/** Only an affirmative stop on this exact pending assignment can free the slot.
+ * Lost or replaced route evidence blocks acceptance but proves no cancellation. */
+function stoppedDirection(queue: WorkQueue, use: Reservation): ProviderDirection | null {
+  const offered = use.proposal;
+  const old = offered.direction;
+  if (!old || offered.operation !== "work") return null;
+  const jobs = queue.input.jobs.filter((job) => job.jobId === offered.jobId);
+  const job = jobs[0];
+  const routes = queue.input.resources.filter((r) => r.resourceId === offered.resourceId);
+  const resource = routes[0];
+  if (
+    !job ||
+    jobs.length !== 1 ||
+    !job.models.includes(offered.modelId) ||
+    !resource ||
+    routes.length !== 1 ||
+    !resource.models.includes(offered.modelId) ||
+    resource.provider !== offered.provider ||
+    resource.accountRef !== offered.accountRef ||
+    resource.subscriptionId !== offered.subscriptionId ||
+    resource.planId !== offered.planId ||
+    !isDeepStrictEqual(requirementFor(queue, job.jobId), use.requirement)
+  )
+    return null;
+  const choice = resolveDelegation(queue.input, job)(resource, offered.modelId);
+  if (choice.kind !== "hold" || choice.reason !== "provider-stopped" || !choice.direction)
+    return null;
+  const current = choice.direction;
+  if (
+    old.client !== current.client ||
+    old.provider !== current.provider ||
+    old.attemptId !== current.attemptId ||
+    old.evidenceId !== current.evidenceId
+  )
+    return null;
+  return current;
+}
+
 function refresh(queue: WorkQueue, prior: readonly Reservation[]): readonly Reservation[] {
   const at = queue.input.assessedAt;
   return prior.map((use) => {
@@ -299,10 +339,13 @@ function refresh(queue: WorkQueue, prior: readonly Reservation[]): readonly Rese
     const expired = at >= use.expiresAt;
     // Only a definite stop or deadline can cancel the pending offer here. Absent
     // evidence can prevent acceptance without releasing a still-reserved slot.
-    if (!expired && queue.pace !== "paused") return use;
+    const paused = queue.pace === "paused";
+    const direction = expired || paused ? null : stoppedDirection(queue, use);
+    if (!expired && !paused && !direction) return use;
     const event: Resolution = {
       kind: expired ? "expired" : "withdrawn",
-      reason: expired ? "deadline" : "paused",
+      reason: expired ? "deadline" : paused ? "paused" : "provider-stopped",
+      ...(direction && { direction }),
       at,
       issuer: queue.identity,
       evidenceId: queue.evidenceId,

@@ -23,6 +23,14 @@ import {
   type MeasuredOutcome,
 } from "./demand-estimate";
 import { HOUR_MS } from "./pace-measure";
+import {
+  resolveDelegation,
+  type Delegation,
+  type DelegationPolicy,
+  type ProviderDirection,
+  type ProviderChoice,
+  type ProviderHold,
+} from "./provider-policy";
 import type { AllowanceRef } from "./provider-assessment";
 import type { PaceCheck } from "./service-pace";
 import type { AccountBinding } from "./types";
@@ -130,6 +138,8 @@ export interface MeasuredJobCost {
 }
 
 export interface AdmissionJob {
+  /** Bound by the host to a specific assignment attempt and the actual routes it may use. */
+  readonly delegation?: Delegation | null;
   readonly workload?: Pick<DemandQuery, "kind" | "size">;
   /** Supplied by the host for this assignment, never inferred from a chat title. */
   readonly work?: WorkOffer;
@@ -166,6 +176,8 @@ export interface AdmissionHold extends ActivePeriod {
 }
 
 export interface AdmissionInput {
+  /** Absent on older hosts. Enrolled hosts must pass null when the current direction is unavailable. */
+  readonly delegationPolicy?: DelegationPolicy | null;
   readonly priorities?: { readonly policy: PriorityPolicy; readonly facts: PriorityEvidence };
   /** The latest effective direction from the operator, independent of metering. */
   readonly openAiCredits?: {
@@ -182,6 +194,7 @@ export interface AdmissionInput {
 }
 
 export type ResourceHoldReason =
+  | ProviderHold
   | "resource-identity-invalid"
   | "resource-identity-ambiguous"
   | "resource-policy-invalid"
@@ -212,6 +225,7 @@ export type ResourceHoldReason =
   | "cost-exceeds-headroom";
 
 export interface HeldResource {
+  readonly direction?: ProviderDirection;
   readonly allocation?: PaceAllocation;
   readonly resourceId: string;
   readonly modelId: string | null;
@@ -249,6 +263,7 @@ export interface ProposedWindowUse {
 }
 
 export interface AdmissionProposal {
+  readonly direction?: ProviderDirection;
   readonly demandRevision?: string;
   readonly planEpoch?: string;
   readonly program?: PaceCheck["program"];
@@ -555,7 +570,8 @@ function assessWindow(
   resource: AdmissionResource,
   costPoints: number | null,
   job: AdmissionJob,
-  input: AdmissionInput
+  input: AdmissionInput,
+  providerFloor: number
 ): WindowResult {
   const now = input.assessedAt;
   const held = (reason: ResourceHoldReason): WindowResult => ({ ok: false, reason });
@@ -580,7 +596,12 @@ function assessWindow(
   if (reserves.some(({ points }) => !isKnown(points) || points < 0)) {
     return held("reserve-invalid");
   }
-  const reservedPoints = reserves.reduce((total, reserve) => total + reserve.points, 0);
+  // The floor constrains the balance after work. Existing reserves already protect
+  // part or all of that balance, while commitments consume points independently.
+  const reservedPoints = Math.max(
+    providerFloor,
+    reserves.reduce((total, reserve) => total + reserve.points, 0)
+  );
   if (!Number.isFinite(reservedPoints)) return held("reserve-invalid");
   const headroomPoints = remainingPoints - reservedPoints - committedPoints;
   const { pacing, validUntil } = pacingFor(input, job, resource, window);
@@ -648,7 +669,8 @@ function assessResource(
   resource: AdmissionResource,
   modelId: string | null,
   input: AdmissionInput,
-  repeatedResources: ReadonlySet<string>
+  repeatedResources: ReadonlySet<string>,
+  choice: ProviderChoice
 ): ResourceResult {
   const { assessedAt: now } = input;
   const { resourceId, provider, accountRef, subscriptionId, planId } = resource;
@@ -658,6 +680,7 @@ function assessResource(
   ): ResourceResult => ({
     ok: false,
     held: {
+      ...("direction" in choice && choice.direction && { direction: choice.direction }),
       resourceId,
       modelId,
       reason,
@@ -695,6 +718,8 @@ function assessResource(
   const malformedHold = holds.find(isMalformedPeriod);
   if (malformedHold) return held("hold-period-invalid", { holdId: malformedHold.holdId });
 
+  if (choice.kind === "hold") return held(choice.reason);
+  const direction = choice.kind === "allowed" ? choice.direction : undefined;
   if (resource.windowCoverage !== "complete") return held("window-coverage-incomplete");
   const repeatedWindow = [...repeatedIds(resource.windows.map(({ windowId }) => windowId))].sort(
     compare
@@ -712,8 +737,12 @@ function assessResource(
   if (unidentified) return held("window-identity-invalid", { windowId: unidentified.windowId });
   if (windows.length === 0) return held("no-applicable-window");
 
+  const floors = choice.kind === "allowed" ? choice.floors : [];
+  const missing = floors.find((f) => !resource.windows.some((w) => w.windowId === f.windowId));
+  if (missing) return held("provider-allowance-unverified", { windowId: missing.windowId });
   const uses: ProposedWindowUse[] = [];
   let validUntil = Math.min(
+    direction?.validUntil ?? Infinity,
     credits?.validUntil ?? Infinity,
     resource.demand?.validUntil ?? Infinity,
     ...upcomingStarts(holds, now)
@@ -721,7 +750,8 @@ function assessResource(
   for (const window of windows) {
     const { windowId } = window;
     const costPoints = findCost(job, resource, modelId, window, now);
-    const result = assessWindow(window, resource, costPoints, job, input);
+    const floor = floors.find((f) => f.windowId === windowId)?.points ?? 0;
+    const result = assessWindow(window, resource, costPoints, job, input, floor);
     if (!result.ok)
       return held(result.reason, {
         windowId,
@@ -734,6 +764,7 @@ function assessResource(
   return {
     ok: true,
     proposal: {
+      ...(direction && { direction }),
       ...(resource.demand &&
         job.workload && {
           demandRevision: resource.demand.revision,
@@ -821,12 +852,10 @@ function findJobHold(
   return !job.ready || job.waitingSince > now ? "job-not-ready" : null;
 }
 
-/** Pairs in the job's model order, then resource policy order. A `null` model has no match. */
-function listCandidates(
-  job: AdmissionJob,
-  resources: readonly AdmissionResource[]
-): Array<{ resource: AdmissionResource; modelId: string | null }> {
-  const ordered = [...resources].sort(
+/** Stable order within each eligible provider tier preserves model and resource preference. */
+function listCandidates(job: AdmissionJob, input: AdmissionInput) {
+  const resolve = resolveDelegation(input, job);
+  const ordered = [...input.resources].sort(
     (left, right) =>
       compare(left.policyRank, right.policyRank) || compare(left.resourceId, right.resourceId)
   );
@@ -839,7 +868,14 @@ function listCandidates(
   const incompatible = ordered
     .filter(({ models }) => !models.some((modelId) => acceptable.includes(modelId)))
     .map((resource) => ({ resource, modelId: null }));
-  return [...compatible, ...incompatible];
+  return [...compatible, ...incompatible]
+    .map(({ resource, modelId }) => {
+      const choice: ProviderChoice =
+        modelId === null ? { kind: "independent" } : resolve(resource, modelId);
+      const rank = choice.kind === "allowed" ? choice.rank : Number.MAX_SAFE_INTEGER;
+      return { resource, modelId, choice, rank };
+    })
+    .sort((a, b) => compare(a.rank, b.rank));
 }
 
 /**
@@ -875,8 +911,8 @@ export function selectWorkAdmission(input: AdmissionInput): AdmissionDecision {
 
   for (const job of waiting) {
     const heldResources: HeldResource[] = [];
-    for (const { resource, modelId } of listCandidates(job, resources)) {
-      const result = assessResource(job, resource, modelId, input, repeatedResources);
+    for (const { resource, modelId, choice } of listCandidates(job, input)) {
+      const result = assessResource(job, resource, modelId, input, repeatedResources, choice);
       if (result.ok) {
         return {
           kind: "propose",
