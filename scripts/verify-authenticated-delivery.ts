@@ -25,7 +25,7 @@ import {
   register,
 } from "@minsky/domain/mesh/authenticated-delivery/test-fixtures";
 import { SERVER_VERSION } from "./lib/delivery-app-server";
-import { verifyAppServers } from "./lib/delivery-scenarios";
+import { checkProbeValue, ProbeMismatch, verifyAppServers } from "./lib/delivery-scenarios";
 import { DeliveryPolicies } from "@minsky/domain/mesh/authenticated-delivery/authority";
 import type {
   Archive,
@@ -43,6 +43,7 @@ const PURPOSE = "protected-delivery";
 const DATABASE = "fixture";
 const TIMEOUT_SECONDS = 5;
 const MAX_BODY_BYTES = 4096;
+const FIXTURE_OUTPUT_BYTES = 2048;
 const original = example();
 const { binding } = original;
 const inserted = { state: "inserted", receipt: { turnId: TURN, itemId: ITEM } } as const;
@@ -89,7 +90,7 @@ async function raceRevocation(
     });
     assert.equal(await pending, false);
     assert.equal(await changing, true);
-    assert.deepEqual(await archive.read(binding), before);
+    checkProbeValue("archive", await archive.read(binding), before);
   } finally {
     await Promise.allSettled([pending, changing]);
   }
@@ -103,7 +104,7 @@ async function race(a: Archive, b: Archive, first: postgres.Sql, second: postgre
   assert.equal(await a.reserve({ ...original, binding: differentRequest }), false);
   const before = await b.read(binding);
   assert(before);
-  assert.deepEqual(before, { original, evidence: { state: "reserved" } });
+  checkProbeValue("archive", before, { original, evidence: { state: "reserved" } });
   const accepted = { state: "accepted", turnId: TURN } as const;
   await raceRevocation(first, second, a, before, accepted);
   const updated = await Promise.all([
@@ -119,15 +120,15 @@ async function race(a: Archive, b: Archive, first: postgres.Sql, second: postgre
   assert.equal(await a.advance(current, inserted, writer()), false);
 
   const other = { ...original, binding: { ...binding, projectId: FROM }, body: "Another project" };
-  assert.equal(await b.read(other.binding), undefined);
+  checkProbeValue("archive", await b.read(other.binding), undefined);
   assert.equal(await b.reserve(other), true);
-  assert.deepEqual((await a.read(other.binding))?.original, other);
+  checkProbeValue("archive", (await a.read(other.binding))?.original, other);
 }
 
 // Replay only the receiver's dynamic-tool callback. A read should work without access to
 // App Server history. Keep the original grant in place while the same chat changes tenure.
 async function verifyRecipient(archive: Archive) {
-  assert.deepEqual(await archive.read(binding), { original, evidence: inserted });
+  checkProbeValue("archive", await archive.read(binding), { original, evidence: inserted });
   const generation = crypto.randomUUID();
   const tenures = { rules: binding.sender.tenure, "tests-ci": binding.recipient.tenure };
   let receive: OnCall | undefined;
@@ -164,6 +165,15 @@ async function verifyRecipient(archive: Archive) {
   const stop = installDelivery({
     archive,
     nowMs: () => NOW,
+    outputLimits: () => ({
+      generation,
+      projectId: binding.projectId,
+      recipient: binding.recipient,
+      revision: binding.revision,
+      expiresAtMs: binding.expiresAtMs,
+      deliveryBytes: FIXTURE_OUTPUT_BYTES,
+      readBytes: FIXTURE_OUTPUT_BYTES,
+    }),
     sender: port(FROM),
     recipient: port(TO),
     authority: {
@@ -200,11 +210,14 @@ async function verifyRecipient(archive: Archive) {
   }
   try {
     const valid = { success: true, result: { state: "original", binding, body: original.body } };
-    assert.deepEqual(await read(1), valid);
+    checkProbeValue("original read", await read(1), valid);
     tenures["tests-ci"]++;
     // Approve the new call independently, so stale tenure alone must deny it.
     assert(await grants.replace(view("2")));
-    assert.deepEqual(await read(2), { success: false, result: { state: "unavailable" } });
+    checkProbeValue("original read", await read(2), {
+      success: false,
+      result: { state: "unavailable" },
+    });
   } finally {
     stop();
   }
@@ -292,16 +305,24 @@ if (appServer) args.shift();
 const command = `bun scripts/verify-authenticated-delivery.ts${appServer ? " --app-server" : ""} --execute`;
 if (args.length === 0) {
   const plan = appServer
-    ? `One disposable database. Two serial cases on bundled App Server ${SERVER_VERSION}. Use fresh homes, scripted loopback inputs, read, revoke, compact, restart and verify. Remove fixtures.`
+    ? `One disposable database. Two serial cases on bundled App Server ${SERVER_VERSION}. Use fresh homes, scripted loopback inputs, refuse oversized delivery, then read, revoke, compact, restart and verify. Remove fixtures.`
     : "Create one labelled loopback database, test two synthetic rows, two revocations under row locks and remove it.";
   console.log(JSON.stringify({ mode: "preview", plan, image: IMAGE, command }));
 } else if (args.length === 1 && args[0] === "--execute") {
   try {
     const outcome = await run(appServer);
     console.log(JSON.stringify({ result: "passed", ...outcome }));
-  } catch {
+  } catch (error) {
     // The exception could include a private row, database arguments or the assertion value.
-    console.error(JSON.stringify({ result: "failed", purpose: PURPOSE, stage }));
+    const mismatch =
+      error instanceof ProbeMismatch
+        ? {
+            check: error.stage,
+            receivedBytes: error.receivedBytes,
+            expectedBytes: error.expectedBytes,
+          }
+        : undefined;
+    console.error(JSON.stringify({ result: "failed", purpose: PURPOSE, stage, mismatch }));
     process.exitCode = 1;
   }
 } else {

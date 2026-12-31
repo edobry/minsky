@@ -27,6 +27,9 @@ export interface ResetOffer {
   readonly deadline: number;
   readonly status: "scheduled" | "cancelled" | "confirmed" | "uncertain";
   readonly checkedAt: number;
+  /** Timing interpretation is transient. Old records carry neither field. */
+  readonly bound?: "by" | "at";
+  readonly updatedAt?: number;
   readonly verifiedUntil: number | null;
   readonly forecast: null;
 }

@@ -102,7 +102,7 @@ jobs:
           for seed in $SEEDS; do
             for suite in "test:sharded --ci-shards" "test:hooks --shards=2" "test:components --shards=2" \
               "test:eslint-rules" "test:evals-vercel" "test:evals-vercel-hooks" \
-              "test:evals-vercel-harbor" "test:evals-scoped-rule"; do
+              "test:evals-vercel-harbor" "test:evals-scoped-rule" "test:evals-parity"; do
               echo "::group::seed $seed: $suite"
               # shellcheck disable=SC2086 # the suite is a command with its arguments
               if ! bun run $suite --seed="$seed"; then

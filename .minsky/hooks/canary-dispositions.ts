@@ -24,7 +24,7 @@
  * ## Why this is its own module
  *
  * `interceptor-descriptions.ts` is the natural home by subject, and it is
- * already 1690 lines — past the 1500-line error ceiling in `CLAUDE.md §Code
+ * already 1690 lines — past the 1500-line error ceiling in `code-style.mdc §Code
  * Style`. It also holds the "dependency-free leaf" property
  * (`known-guard-names.ts`'s convention), so it may not import this data. The
  * TYPES therefore live there and the DATA lives here, importing them; the

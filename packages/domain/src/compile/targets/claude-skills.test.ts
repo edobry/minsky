@@ -656,3 +656,50 @@ allowed-tools: []
     expect(parsed.data["license"]).toBe("Apache-2.0");
   });
 });
+
+describe("claude-skills vendored budget classification (mt#4514)", () => {
+  const longDescription = "x".repeat(450);
+
+  it("classifies a .minsky/skills/<name>/ skill with _VENDORED.md as vendored (not over owned cap)", async () => {
+    const reports: string[] = [];
+    const vendoredMd = `---\nname: impeccable\ndescription: ${longDescription}\n---\n\n# Impeccable\n`;
+    const fakeFs = makeFakeFs({
+      [mdSourcePath("impeccable")]: vendoredMd,
+      [`${WORKSPACE}/.minsky/skills/impeccable/_VENDORED.md`]: "# Vendored\n",
+    });
+    const target = makeClaudeSkillsTarget(
+      neverImport,
+      () => {},
+      (msg) => reports.push(msg)
+    );
+
+    const result = await target.compile({}, WORKSPACE, fakeFs);
+
+    expect(result.definitionsIncluded).toEqual(["impeccable"]);
+    expect(
+      reports.some(
+        (line) => line.includes("vendored over cap") && line.includes("impeccable (450)")
+      )
+    ).toBe(true);
+    expect(reports.some((line) => line.includes("OVER CAP (400)"))).toBe(false);
+    expect(reports.some((line) => line.includes("EXCEEDS SKILL LISTING BUDGET"))).toBe(false);
+  });
+
+  it("still gates an owned .minsky/skills/<name>/ skill without _VENDORED.md at the 400-char cap", async () => {
+    const reports: string[] = [];
+    const ownedMd = `---\nname: owned-long\ndescription: ${longDescription}\n---\n\n# Owned\n`;
+    const fakeFs = makeFakeFs({
+      [mdSourcePath("owned-long")]: ownedMd,
+    });
+    const target = makeClaudeSkillsTarget(
+      neverImport,
+      () => {},
+      (msg) => reports.push(msg)
+    );
+
+    await target.compile({}, WORKSPACE, fakeFs);
+
+    expect(reports.some((line) => line.includes("OVER CAP (400): owned-long"))).toBe(true);
+    expect(reports.some((line) => line.includes("EXCEEDS SKILL LISTING BUDGET"))).toBe(true);
+  });
+});

@@ -26,6 +26,7 @@ import { CopyId } from "../components/CopyId";
 import { EntityRef } from "../components/EntityRef";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { LinkifiedText } from "../components/LinkifiedText";
+import { AskReasons } from "../components/AskReasons";
 import { formatRequestor } from "../lib/entity-labels";
 import { Link } from "react-router-dom";
 import { entityToPath, type RoutableEntityType } from "../lib/entity-codec";
@@ -811,6 +812,7 @@ export function AskDetail(props: AskDetailProps) {
         {/* Question */}
         <div className="rounded-md bg-muted/40 p-3">
           <Prose entityIndex={entityIndex}>{ask.question}</Prose>
+          <AskReasons metadata={ask.metadata} index={entityIndex} />
         </div>
 
         {/* What the asker said goes wrong if the yes is a mistake (mt#6154) */}

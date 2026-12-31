@@ -1,10 +1,13 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { focusManager, onlineManager } from "@tanstack/react-query";
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import { ConductorPage, renderPage } from "./conductor-page.fixtures";
 import type { GrokLoader } from "./conductor-grok";
 
 afterEach(cleanup);
+// Unmount queues async notifications and zero-delay query collection. Let that
+// last timer turn run before the shared leak check without clearing other work.
+afterAll(() => Bun.sleep(1));
 
 const now = Date.parse("2026-12-28T12:00:00Z");
 const reading = {
@@ -42,7 +45,8 @@ test("displays a known balance but withholds advice if billing is uncertain", as
 
 test("an exhausted week reports zero without recommending Grok", async () => {
   show(async () => ({ ...reading, weekly: { ...reading.weekly, remainingFraction: 0 } }));
-  await waitFor(() => expect(grok().textContent).toContain("Out of quota"));
+  // Identify the specific allowance that holds Grok out of the recommendation.
+  await waitFor(() => expect(grok().textContent).toContain("Weekly limit reached"));
   expect(grok().textContent).toContain("0%");
   expect(grok().textContent).not.toContain("Available");
 });
@@ -59,7 +63,7 @@ test("handles signed-out or failed checks without showing a zero or the error", 
   });
   await waitFor(() => expect(grok().textContent).toContain("grok login"));
   expect(grok().textContent).not.toContain("private-marker");
-  expect(grok().textContent).not.toContain("Out of quota");
+  expect(grok().textContent).not.toMatch(/Out of quota|limit reached/);
 });
 
 test("a stale Grok week stays dated and cannot make a route available", async () => {
