@@ -12,6 +12,7 @@ import {
   type BehaviorStatus,
   type PartStatus,
 } from "@minsky/domain/rules/behaviors";
+import type { MeasuredResult } from "@minsky/domain/rules/behaviors-measures";
 
 /** What is said when a folder holds no behavior file. Names the folder that was looked in. */
 export const noneFound = (folder: string): string =>
@@ -28,7 +29,9 @@ const STATUS_NOTE =
   "For a guard of a guard dispatcher, the file holds the dispatcher and the dispatcher's " +
   "table, in the same hook folder, names the guard on that event. " +
   "Pre-commit, registered: the pipeline file gives a step that name; that git is set up to " +
-  "start the pipeline is not checked.";
+  "start the pipeline is not checked. " +
+  "Scenario, found: the benchmark's list has the name and quotes one of the file's rule " +
+  "sentences. Measured: results written in the file, printed as they are.";
 
 const LINT_NOTE = " (a lint rule; the Codex list names hooks only)";
 const STEP_NOTE = " (a step of the git pre-commit pipeline; no client's hook list names it)";
@@ -44,6 +47,17 @@ function clientLine(check: BehaviorCheckStatus): string {
 }
 
 const word = (found: boolean): string => (found ? "found" : "NOT FOUND");
+
+/** A behavior may have no check, and then no tests: that is said, not called missing. */
+const summary = (parts: readonly PartStatus[]): string =>
+  parts.length === 0 ? "none" : word(partFound(parts));
+
+const measuredLine = (result: MeasuredResult): string =>
+  line(
+    "measured",
+    `${result.date}  ${result.client} ${result.model}, guide ${result.guide}: ` +
+      `${result.passed}/${result.total} (${result.counted})`
+  );
 
 const line = (part: string, rest: string): string => `  ${part.padEnd(9)} ${rest}`;
 
@@ -68,6 +82,8 @@ export function renderList(behaviors: readonly Behavior[]): string {
         }),
         ...behavior.tests.map((file) => line("tests", file)),
         ...(behavior.coverage ? [line("coverage", behavior.coverage)] : []),
+        ...(behavior.scenarios ?? []).map((name) => line("scenario", name)),
+        ...(behavior.measured ?? []).map(measuredLine),
       ].join("\n")
     )
     .join("\n\n");
@@ -78,11 +94,15 @@ export function renderStatus(statuses: readonly BehaviorStatus[]): string {
   const blocks = statuses.map((status) =>
     [
       `${status.name}: guidance ${word(partFound(status.guidance))}, ` +
-        `check ${word(partFound(status.checks))}, tests ${word(partFound(status.tests))}`,
+        `check ${summary(status.checks)}, tests ${summary(status.tests)}${
+          status.scenarios.length === 0 ? "" : `, scenario ${summary(status.scenarios)}`
+        }`,
       ...status.guidance.map((part) => partLine("guidance", part)),
       ...status.checks.flatMap((check) => [partLine("check", check), clientLine(check)]),
       ...status.tests.map((part) => partLine("tests", part)),
       ...(status.coverage ? [line("coverage", status.coverage)] : []),
+      ...status.scenarios.map((part) => partLine("scenario", part)),
+      ...status.measured.map(measuredLine),
     ].join("\n")
   );
   return [...blocks, STATUS_NOTE].join("\n\n");

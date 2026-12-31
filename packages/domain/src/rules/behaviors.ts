@@ -16,6 +16,13 @@ import { FILE_KINDS } from "./enforcement-audit";
 import { getEnforcement } from "./enforcement-mapping";
 import type { EnforcementMechanism } from "./enforcement-types";
 import {
+  SCENARIO_LIST,
+  readMeasured,
+  readScenarios,
+  resolveScenarios,
+  type MeasuredResult,
+} from "./behaviors-measures";
+import {
   GENERATE_COMMAND_HINT,
   hookRegistration,
   isPipelineStep,
@@ -80,8 +87,11 @@ export interface Behavior {
   guidance: GuidancePointer[];
   checks: CheckPointer[];
   tests: string[];
-  /** One line, present where a check covers less than its sentence. */
+  /** One line, present where a check covers less than its sentence, or there is none. */
   coverage?: string;
+  /** Names of benchmark behaviors (./behaviors-measures.ts); absent is none. */
+  scenarios?: string[];
+  measured?: MeasuredResult[];
 }
 
 /** A behavior file that cannot be loaded. The message starts with the file's path. */
@@ -208,7 +218,14 @@ const CHECK_FIELDS: Record<CheckKind, readonly string[]> = {
   "pre-commit-step": HOOK_FIELDS,
 };
 
-const POINTER_KEYS: readonly string[] = ["guidance", "checks", "tests", "coverage"];
+const POINTER_KEYS: readonly string[] = [
+  "guidance",
+  "checks",
+  "tests",
+  "coverage",
+  "scenarios",
+  "measured",
+];
 
 const known = (names: readonly string[]) => `(known: ${names.join(", ")})`;
 
@@ -248,7 +265,7 @@ function pointerReader(location: string) {
 function readPointers(
   location: string,
   header: Mapping
-): Pick<Behavior, "guidance" | "checks" | "tests" | "coverage"> {
+): Pick<Behavior, "guidance" | "checks" | "tests" | "coverage" | "scenarios" | "measured"> {
   const read = pointerReader(location);
   const metadata = header["metadata"];
   const minsky = isMapping(metadata) ? metadata["minsky"] : undefined;
@@ -303,7 +320,14 @@ function readPointers(
   if (coverage !== undefined && (filled(coverage) === null || String(coverage).includes("\n"))) {
     read.fail("coverage must be one line of text");
   }
-  return { guidance, checks, tests, ...(typeof coverage === "string" ? { coverage } : {}) };
+  return {
+    guidance,
+    checks,
+    tests,
+    ...(typeof coverage === "string" ? { coverage } : {}),
+    scenarios: readScenarios(minsky["scenarios"], read),
+    measured: readMeasured(minsky["measured"], read),
+  };
 }
 
 /**
@@ -392,6 +416,9 @@ export interface BehaviorStatus {
   checks: BehaviorCheckStatus[];
   tests: PartStatus[];
   coverage: string | null;
+  scenarios: PartStatus[];
+  /** As written in the file. No part is found or not found because of it. */
+  measured: MeasuredResult[];
 }
 
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
@@ -550,6 +577,12 @@ export function resolveBehavior(
     checks,
     tests: behavior.tests.map((file) => there("test", file)),
     coverage: behavior.coverage ?? null,
+    scenarios: resolveScenarios(
+      behavior.scenarios ?? [],
+      behavior.guidance.flatMap((pointer) => (pointer.kind === "rule" ? [pointer.quote] : [])),
+      behavior.scenarios?.length ? files.read(SCENARIO_LIST) : null
+    ),
+    measured: behavior.measured ?? [],
   };
 }
 
@@ -557,8 +590,21 @@ export function resolveBehavior(
 export const partFound = (parts: readonly PartStatus[]): boolean =>
   parts.length > 0 && parts.every((part) => part.found);
 
-export const allPartsFound = (status: BehaviorStatus): boolean =>
-  partFound(status.guidance) && partFound(status.checks) && partFound(status.tests);
+/**
+ * A behavior without a check is advice: it may have no tests, and then a
+ * scenario is what tests it.
+ */
+export const allPartsFound = (status: BehaviorStatus): boolean => {
+  const advice = status.checks.length === 0;
+  const tested =
+    status.tests.length === 0 ? advice && status.scenarios.length > 0 : partFound(status.tests);
+  return (
+    partFound(status.guidance) &&
+    (advice || partFound(status.checks)) &&
+    tested &&
+    status.scenarios.every((part) => part.found)
+  );
+};
 
 /** True when a check's registration could not be looked up, so the status is not a full answer. */
 export const couldNotLook = (status: BehaviorStatus): boolean =>
