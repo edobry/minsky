@@ -752,6 +752,65 @@ test("a queue pause requires independent proof of zero applied work", () => {
   }
 });
 
+function heldForecast(
+  holds: Parameters<typeof selectWorkAdmission>[0]["holds"],
+  id = "new",
+  ready = true
+) {
+  const data = matched();
+  const { work } = data;
+  const { queue, forecast } = work;
+  const jobs = queue.input.jobs.map((job) => ({ ...job, ready }));
+  const input = { ...queue.input, jobs, holds };
+  const demand = { ...forecast.demand, offers: [{ ...forecast.demand.offers[0], id }] };
+  const result = fleetSnapshot({
+    ...data,
+    work: { ...work, queue: { ...queue, input }, forecast: { ...forecast, demand } },
+  });
+  if (!result.queue || !result.fleet) throw new Error("Missing trusted work");
+  return {
+    decision: selectWorkAdmission(result.queue.input),
+    interval: result.fleet.outlook[0],
+    chart: projectFleet(priceFleet(result.fleet).input)?.fleetPace.outlook[0],
+  };
+}
+
+test("independent holds remove new placements, keep capacity and expire at the boundary", () => {
+  for (const scope of [
+    { kind: "job", id: "new" },
+    { kind: "resource", id: resourceId },
+    { kind: "model", id: model },
+    { kind: "all" },
+  ] as const) {
+    const hold = { holdId: "wait", scope, startsAt: now, endsAt: now + 3000 };
+    const { decision, interval, chart } = heldForecast([hold]);
+    expect(decision.kind).toBe("hold");
+    expect(chart?.availableRate?.value).toBe(1);
+    expect(chart?.feasibleCeiling?.value).toBe(0);
+    expect(interval?.endAt).toBe(hold.endsAt);
+  }
+});
+
+test("a future hold bounds the current placement, expired holds no longer bind", () => {
+  const scope = { kind: "job", id: "new" } as const;
+  const hold = { holdId: "wait", scope, startsAt: now + 1200, endsAt: null };
+  const before = heldForecast([hold]);
+  expect(before.decision.kind).toBe("propose");
+  expect(before.chart?.feasibleCeiling?.value).toBeCloseTo(45 / 48);
+  expect(before.interval?.endAt).toBe(hold.startsAt);
+  const after = heldForecast([{ ...hold, startsAt: null, endsAt: now }]);
+  expect(after.chart?.feasibleCeiling?.value).toBeCloseTo(45 / 48);
+  expect(after.interval?.endAt).toBe(validUntil);
+});
+
+test("placement requires an identifiable ready job and respects the hold scope", () => {
+  const scope = { kind: "job", id: "other" } as const;
+  const hold = { holdId: "wait", scope, startsAt: null, endsAt: null };
+  expect(heldForecast([hold]).chart?.feasibleCeiling?.value).toBeCloseTo(45 / 48);
+  expect(heldForecast([], "unmatched").chart?.feasibleCeiling).toBeNull();
+  expect(heldForecast([], "new", false).chart?.feasibleCeiling?.value).toBe(0);
+});
+
 test("a pool change cannot hide the same outstanding native allowance", () => {
   const data = matched();
   const { work } = data;

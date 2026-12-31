@@ -13,7 +13,11 @@ import {
 import { UNCONVERTED, type FleetEvidence, type FleetIntervalInput } from "./fleet-pace";
 import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES } from "./reset-use";
 import type { PaceGuide } from "./service-pace-guide";
-import type { AdmissionResource, AdmissionWindow } from "./work-admission";
+import {
+  placementEligibility,
+  type AdmissionResource,
+  type AdmissionWindow,
+} from "./work-admission";
 import {
   validIdentity,
   type JournalIdentity,
@@ -467,16 +471,27 @@ function projection(
   // Keep signed prices observable even if the applied setting is unknown.
   // Placement requires the same reconciled coverage as admission.
   const covered = resources.every((r) => r.windowCoverage === "complete");
-  const demand =
-    interval.demand && work.queue.pace !== "unknown" && covered
-      ? {
-          ...interval.demand,
-          offers: interval.demand.offers.map((offer) => ({
-            ...offer,
-            eligible: offer.eligible.filter((route) => !paused.has(route)),
-          })),
+  let demand = interval.demand;
+  if (work.queue.pace === "unknown" || !covered) demand = null;
+  if (demand) {
+    const assess = placementEligibility(work.queue.input);
+    let matched = true;
+    const offers = demand.offers.map((offer) => ({
+      ...offer,
+      eligible: offer.eligible.filter((name) => {
+        const route = work.routes.find((r) => r.route === name);
+        const match = route && assess(offer.id, route.resourceId, route.model);
+        if (!match) {
+          matched = false;
+          return false;
         }
-      : null;
+        expires = Math.min(expires, match.validUntil);
+        return match.eligible && !paused.has(name);
+      }),
+    }));
+    // Preserve priced supply even when a forecast edge has no unique queue match.
+    demand = matched ? { ...demand, offers } : null;
+  }
   // A pause prevents starts but does not itself attest an applied rate.
   // A claimed zero still has to pass the normal mix, time and evidence checks.
   const applied = interval.setting;

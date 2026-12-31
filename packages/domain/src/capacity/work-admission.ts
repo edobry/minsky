@@ -881,6 +881,40 @@ function listCandidates(job: AdmissionJob, input: AdmissionInput) {
     .sort((a, b) => compare(a.rank, b.rank));
 }
 
+/** Assess each forecast edge against the original queue, including the full
+ * priority census. Unlike selection this does not stop at the first match. */
+export function placementEligibility(input: AdmissionInput) {
+  const { jobs, resources, assessedAt: now } = input;
+  const repeatedJobs = repeatedIds(jobs.map(({ jobId }) => jobId));
+  const repeatedResources = repeatedIds(resources.map(({ resourceId }) => resourceId));
+  const { blocked } = checkWork(input);
+  const byId = new Map(jobs.map((job) => [job.jobId, job]));
+  return (jobId: string, resourceId: string, modelId: string) => {
+    const job = byId.get(jobId);
+    if (!job || repeatedJobs.has(jobId) || !isTimestamp(now)) return null;
+    const candidate = listCandidates(job, input).find(
+      (c) => c.resource.resourceId === resourceId && c.modelId === modelId
+    );
+    if (!candidate || repeatedResources.has(resourceId)) return null;
+    const { resource, choice } = candidate;
+    let validUntil = Infinity;
+    for (const hold of input.holds) {
+      if (!holdApplies(hold.scope, job, resource, modelId)) continue;
+      if (isMalformedPeriod(hold)) return null;
+      if (hold.startsAt !== null && hold.startsAt > now)
+        validUntil = Math.min(validUntil, hold.startsAt);
+      if (hold.endsAt !== null && hold.endsAt > now) validUntil = Math.min(validUntil, hold.endsAt);
+    }
+    if (findJobHold(job, repeatedJobs, now) || blocked.has(job)) {
+      return { eligible: false, validUntil };
+    }
+    const result = assessResource(job, resource, modelId, input, repeatedResources, choice);
+    return result.ok
+      ? { eligible: true, validUntil: Math.min(validUntil, result.proposal.validUntil) }
+      : { eligible: false, validUntil };
+  };
+}
+
 /**
  * Considers jobs by priority, then longest wait, then id. A job that cannot run
  * now does not block later jobs; `held` states why it was passed over.
