@@ -32,12 +32,17 @@ creation. Changed inputs confer no exception and a failed lookup proves nothing.
 
 Only a known missing marker on the pre-tool merge denial carries
 `MERGE_EVIDENCE`. Verify the merge had no effect. Correct the evidence alone,
-then read it back on the same PR and head. For one ordinary recheck verify
-the same caller, owner, target, revision, scope, other inputs and valid unspent
-authority. Recheck every gate including review and CI. Stop on denial, drift,
-doubt or repeat failure. An unanswered lookup is never this case. Reconcile
-uncertain writes without replay. The title exception requires separate
-operator permission and the follow-up task.
+then read it back on the same PR and head. Confirm actual passing runs.
+An unanswered lookup is a different failure. First verify the live PR, head and
+files once GitHub answers. Neither the presence nor absence of a code grants
+permission.
+
+In either case, retry without asking only after confirming the attempted merge
+wrote nothing and had no other effect. Verify caller, owner, target, revision
+and current inputs. Scope must be unchanged and authority valid and unspent.
+Rerun every original check including review and CI. Reconcile uncertain writes
+before acting. Stop on permission denial or doubt and diagnose repeated errors.
+The title exception requires separate operator permission and the follow-up task.
 
 ## A pull request GitHub did not answer about
 
