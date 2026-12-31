@@ -369,7 +369,7 @@ test("an unusable service temp path returns a safe persisted resume failure with
       // Was a registered terminal record. A corrected TMPDIR must allow another attempt.
       if(result.outcome!=="unrecoverable" || !/TMPDIR.*spaces/.test(result.reason)
         || result.reason.includes(process.env.HOME) || starts!==0
-        || !result.retryable || registry.get("prior")!==undefined || saves!==0)process.exit(1);
+        || !result.retryable || registry.get("prior")?.status!=="reconnecting" || saves!==0)process.exit(1);
       console.log("verified launcher refusal");
     `;
     const child = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", "-e", script], {

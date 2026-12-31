@@ -47,6 +47,7 @@ import { JsonlTailer } from "@minsky/domain/transcripts/jsonl-tailer";
 import { turnLineToBlock } from "@minsky/domain/transcripts/session-context-snapshot";
 import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
 import { log } from "@minsky/shared/logger";
+import { INTERRUPTION_NOTICE_PREFIX } from "@minsky/shared/minsky-notices";
 
 /**
  * Maximum number of history blocks replayed onto a drive channel.
@@ -90,6 +91,28 @@ export const MAX_REPLAY_BLOCKS = 1300;
  */
 export interface ReplayTailerLike {
   readNew<T = unknown>(path: string): Promise<{ lines: T[] }>;
+}
+
+/**
+ * The part of a resumed drive's history that its event log does not have (mt#6900). The log starts
+ * at the resume, so sending later turns from both would show them twice.
+ *
+ * The log keeps only the latest events. Once it has dropped its first one, the whole history is
+ * sent: turns shown twice are better than turns missing (mt#7120).
+ */
+export function savedBeforeResume(
+  blocks: SessionContextSnapshotBlock[],
+  record: { resumedAt?: string; eventLog: readonly { seq: number }[] }
+): SessionContextSnapshotBlock[] {
+  const { resumedAt, eventLog } = record;
+  if (!resumedAt || (eventLog[0]?.seq ?? 0) !== 0) return blocks;
+  const cut = Date.parse(resumedAt);
+  return blocks.filter(
+    (block) =>
+      !(Date.parse(block.timestamp ?? "") >= cut) ||
+      // The host sends this notice itself and never logs it, so the history is its only source.
+      JSON.stringify(block.content).includes(INTERRUPTION_NOTICE_PREFIX)
+  );
 }
 
 export interface BuildDrivenReplayBlocksOptions {

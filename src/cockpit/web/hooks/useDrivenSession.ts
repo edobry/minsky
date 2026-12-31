@@ -29,8 +29,8 @@
  */
 import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
+import { joinSavedHistory } from "../lib/driven-saved-history";
 import {
-  allDrivenBlocks,
   createInitialDrivenAccumulatorState,
   foldDrivenSessionEvent,
   type DrivenAccumulatorState,
@@ -195,6 +195,15 @@ export function joinEarlierBlocks(
   return [...earlier, ...replayed];
 }
 
+/** What this view showed before its present connection. */
+interface EarlierTurns {
+  /** From drivers that were since replaced. The saved history covers them, in another shape. */
+  replaced: SessionContextSnapshotBlock[];
+  /** From the present driver. Its events are sent again after a dropped connection. */
+  live: SessionContextSnapshotBlock[];
+}
+const NOTHING_EARLIER: EarlierTurns = { replaced: NO_BLOCKS, live: NO_BLOCKS };
+
 /** First pause after a live channel drops: recovers promptly from a fast daemon reload. */
 const LIVE_RECONNECT_INITIAL_DELAY_MS = 500;
 /** Cap on each live-reconnect pause: avoids tight polling while keeping recovery responsive. */
@@ -323,13 +332,45 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
   // After an ordinary drop the view starts over with the first frame of the new
   // connection, or each message would show twice. Until then the old view stays.
   const startOverOnNextFrameRef = useRef(false);
-  const [earlierBlocks, setEarlierBlocks] = useState<SessionContextSnapshotBlock[]>(NO_BLOCKS);
-  const blocks = useMemo(
-    () => joinEarlierBlocks(earlierBlocks, allDrivenBlocks(accState)),
-    [earlierBlocks, accState]
+  const [earlier, setEarlierState] = useState(NOTHING_EARLIER);
+  // Read by the socket handlers, which can run again before React has rendered.
+  const earlierRef = useRef(earlier);
+  const setEarlier = useCallback((next: EarlierTurns) => {
+    earlierRef.current = next;
+    setEarlierState(next);
+  }, []);
+  // Which process of the drive this view last heard from. The first one does not announce itself.
+  const driverRef = useRef<number | undefined>(undefined);
+  /** Everything shown so far came from a process that is gone. */
+  const startNewDriver = useCallback(() => {
+    const old = accStateRef.current;
+    const { replaced, live } = earlierRef.current;
+    setEarlier({
+      replaced: [
+        ...joinSavedHistory(replaced, old.historyBlocks),
+        ...joinEarlierBlocks(live, old.blocks),
+      ],
+      live: NO_BLOCKS,
+    });
+    accStateRef.current = {
+      ...createInitialDrivenAccumulatorState(),
+      harnessSessionId: old.harnessSessionId,
+      reportedModel: old.reportedModel,
+      // Block ids count on from here, so none is used twice.
+      turnSeq: old.turnSeq,
+    };
+    startOverOnNextFrameRef.current = false;
+  }, [setEarlier]);
+  const { historyBlocks, blocks: liveBlocks } = accState;
+  // Separate, because a reply changes only the live part, once for each piece of text.
+  const savedBlocks = useMemo(
+    () => joinSavedHistory(earlier.replaced, historyBlocks),
+    [earlier.replaced, historyBlocks]
   );
-  const shownBlocksRef = useRef(blocks);
-  shownBlocksRef.current = blocks;
+  const blocks = useMemo(
+    () => [...savedBlocks, ...joinEarlierBlocks(earlier.live, liveBlocks)],
+    [savedBlocks, earlier.live, liveBlocks]
+  );
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastLocalIdRef = useRef<string | null | undefined>(undefined);
   const [wsGeneration, setWsGeneration] = useState(0);
@@ -341,7 +382,8 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
       liveReconnectAttemptsRef.current = 0;
       liveReconnectStartedAtRef.current = null;
       startOverOnNextFrameRef.current = false;
-      setEarlierBlocks(NO_BLOCKS);
+      setEarlier(NOTHING_EARLIER);
+      driverRef.current = undefined;
       outboundRef.current = [];
       lastLocalIdRef.current = null;
       const fresh = createInitialDrivenAccumulatorState();
@@ -362,7 +404,8 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
       liveReconnectAttemptsRef.current = 0;
       liveReconnectStartedAtRef.current = null;
       startOverOnNextFrameRef.current = false;
-      setEarlierBlocks(NO_BLOCKS);
+      setEarlier(NOTHING_EARLIER);
+      driverRef.current = undefined;
       // ...including anything still queued for the PREVIOUS conversation (PR #2444
       // R1). Undelivered text belongs to the conversation it was typed into;
       // flushing it onto the new channel's socket would put the operator's
@@ -437,8 +480,19 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
       if (startOverOnNextFrameRef.current) {
         startOverOnNextFrameRef.current = false;
         // Never drop what is shown: the replay and the saved history can both lack the beginning.
-        setEarlierBlocks(shownBlocksRef.current);
-        accStateRef.current = createInitialDrivenAccumulatorState();
+        const { historyBlocks: history, blocks: live, turnSeq } = accStateRef.current;
+        const { replaced, live: before } = earlierRef.current;
+        setEarlier({ replaced, live: joinEarlierBlocks(before, live) });
+        accStateRef.current = {
+          ...createInitialDrivenAccumulatorState(),
+          historyBlocks: history,
+          turnSeq,
+        };
+      }
+      // After a daemon restart the connection just drops, and the next one leads to a new process.
+      if (frame["type"] === "minsky_driver" && typeof frame["generation"] === "number") {
+        if (driverRef.current !== frame["generation"]) startNewDriver();
+        driverRef.current = frame["generation"];
       }
       const next = foldDrivenSessionEvent(accStateRef.current, frame);
       accStateRef.current = next;
@@ -459,6 +513,10 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
         neverLiveAttemptsRef.current = 0;
         liveReconnectAttemptsRef.current = 0;
         liveReconnectStartedAtRef.current = null;
+        // The new driver has a state and a log of its own. That the old one crashed says nothing
+        // about it, and must not keep the composer closed.
+        startNewDriver();
+        setAccState(accStateRef.current);
         setConnectionState("reconnecting");
         scheduleReconnect(DRIVER_SWAP_RECONNECT_DELAY_MS);
         return;
@@ -527,7 +585,7 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
         reconnectTimerRef.current = null;
       }
     };
-  }, [localId, wsGeneration]);
+  }, [localId, wsGeneration, setEarlier, startNewDriver]);
 
   const sendText = useCallback((text: string) => {
     const ws = wsRef.current;
@@ -545,8 +603,7 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
   }, []);
 
   return {
-    // mt#3453 — on-disk history first, then this channel's live turns. Read via
-    // the accumulator's own reader so the ordering rule lives in one place.
+    // mt#3453 — on-disk history first, then this channel's live turns.
     blocks,
     status: deriveStatus(connectionState, accState.runStatus),
     connectionState,

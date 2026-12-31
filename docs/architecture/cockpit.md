@@ -1824,7 +1824,9 @@ Codex has 30 seconds to open or resume a conversation and to answer each sign-in
 check. An adapter installation comes before that and before the resume lock. If a
 resume fails, the socket receives the reason and the saved drive stays unchanged.
 Reopening the drive tries again, also for a Codex drive that crashed while the
-daemon kept running. A reply that fails ends its turn with a fixed reason. An unsupported
+daemon kept running. Views that open during a resume wait for the same attempt. When
+it succeeds, every other open view of the drive reconnects to the new process. A
+resumed drive sends its saved history up to the resume, and later turns from its log. A reply that fails ends its turn with a fixed reason. An unsupported
 saved provider selection or a deleted workspace remains a terminal result.
 
 Every upgrade is validated against the SAME bearer

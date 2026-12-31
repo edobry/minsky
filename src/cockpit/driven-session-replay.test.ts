@@ -12,8 +12,12 @@ import { join } from "path";
 import {
   buildDrivenReplayBlocks,
   MAX_REPLAY_BLOCKS,
+  savedBeforeResume,
   type ReplayTailerLike,
 } from "./driven-session-replay";
+
+import { INTERRUPTION_NOTICE_TEXT } from "@minsky/shared/minsky-notices";
+import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
 
 const HOST_MODULE = "./driven-session-host";
 const REAL_CWD = mkdtempSync(join(tmpdir(), "driven-replay-"));
@@ -304,4 +308,36 @@ test("Codex replay projects only matching public conversation records", async ()
   expect(
     await buildDrivenReplayBlocks(PATH, "different", { harnessKind: "codex", tailer })
   ).toEqual([]);
+});
+
+describe("savedBeforeResume (mt#6900)", () => {
+  const RESUMED_AT = "2026-12-31T10:00:00.000Z";
+  const block = (timestamp: string | undefined, text: string) =>
+    ({
+      id: text,
+      type: "user-prompt",
+      source: "observed",
+      content: { content: [{ type: "text", text }] },
+      timestamp,
+    }) as SessionContextSnapshotBlock;
+  const blocks = [
+    block("2026-12-31T09:59:59.999Z", "before"),
+    block(undefined, "undated"),
+    block("2026-12-31T10:00:00.500Z", INTERRUPTION_NOTICE_TEXT),
+    block("2026-12-31T10:00:01.000Z", "after"),
+  ];
+  const event = (seq: number) => ({ seq, receivedAt: RESUMED_AT, payload: {} });
+  const kept = (record: { resumedAt?: string; eventLog: ReturnType<typeof event>[] }) =>
+    savedBeforeResume(blocks, record).map((b) => b.id);
+
+  test("leaves the turns since the resume to the event log", () => {
+    const expected = ["before", "undated", INTERRUPTION_NOTICE_TEXT];
+    expect(kept({ resumedAt: RESUMED_AT, eventLog: [] })).toEqual(expected);
+    expect(kept({ resumedAt: RESUMED_AT, eventLog: [event(0), event(1)] })).toEqual(expected);
+  });
+
+  test("sends everything when the log no longer reaches back to the resume", () => {
+    expect(kept({ resumedAt: RESUMED_AT, eventLog: [event(1)] })).toHaveLength(4);
+    expect(kept({ eventLog: [event(0)] })).toHaveLength(4);
+  });
 });

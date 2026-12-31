@@ -278,6 +278,9 @@ export interface DrivenSessionRecord {
    * just the first.
    */
   readonly needsHistoryReplay: boolean;
+  /** When {@link resumeDrivenSession} started this driver. Its log has the turns since then, so the
+   * history sent beside it ends here. */
+  readonly resumedAt?: string;
 }
 
 export class DrivenSessionRegistry {
@@ -390,7 +393,8 @@ function classifyExit(
 ): DrivenSessionStatus {
   if (record.stopRequested) return "exited";
   if (signal) return "crashed";
-  return code === 0 ? "exited" : "crashed";
+  // An ACP adapter serves until it is stopped, so ending by itself is a failure whatever its code.
+  return code === 0 && record.transportId !== TRANSPORT_ID_ACP ? "exited" : "crashed";
 }
 
 /** Statuses where the record's session driver is definitely gone — no live stdin to write to,
@@ -1129,7 +1133,12 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     });
     // A Codex sign-in, timeout or service fault can be corrected. Registering or saving it
     // as terminal would refuse every later attempt, so only the caller sees this failure.
-    if (harnessKind === HARNESS_KIND_CODEX) return record;
+    if (harnessKind === HARNESS_KIND_CODEX) {
+      // A view that shows the failure must hear of a later good resume, which replaces this entry.
+      if (!registry.get(previous.localId))
+        registry.register({ ...record, status: "reconnecting", unrecoverableReason: null });
+      return record;
+    }
     registry.replace(previous.localId, record);
     notifyStateChange(record, opts.onStateChange);
     return record;
@@ -1170,6 +1179,7 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     // Attached-from-disk or resumed: prior history is on disk, never in this
     // record's log (mt#3453).
     needsHistoryReplay: true,
+    resumedAt: new Date().toISOString(),
     costHistory: [],
     openTurns: 0,
     subscribers: new Set(),

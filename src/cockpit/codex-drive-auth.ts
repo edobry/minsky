@@ -3,13 +3,28 @@ import { isAbsolute, join, sep } from "node:path";
 import { lstatSync, realpathSync } from "node:fs";
 import type { ClientSideConnection } from "@agentclientprotocol/sdk";
 import { liveAccountDeps, verifyLiveAccount } from "@minsky/domain/capacity/live-account";
-import { readLocalSignIn } from "../commands/ops/codex-identity";
+import { readLocalSignIn, type LocalSignIn } from "../commands/ops/codex-identity";
 import { API_PROVIDER } from "./codex-drive-launch";
 import type { DriverAuthMode } from "./driver-transport";
 
 // Codex truncates auth.json before it writes a renewed token. Look again over half a second.
 const SIGN_IN_READS = 6;
 const SIGN_IN_READ_PAUSE_MS = 100;
+// The launch is synchronous, so its looks are shorter: 50 ms in all, and only during a write.
+const SPAWN_READ_PAUSE_MS = 10;
+
+/** The sign-in just before the child starts. Every later check compares with it. */
+export function signInAtSpawn(
+  read: () => LocalSignIn,
+  pause: () => void = () => Bun.sleepSync(SPAWN_READ_PAUSE_MS)
+): LocalSignIn {
+  let signIn = read();
+  for (let tries = 1; signIn === "unreadable" && tries < SIGN_IN_READS; tries++) {
+    pause();
+    signIn = read();
+  }
+  return signIn;
+}
 
 export type ReadCodexAccount = (prior: string | null, email: string) => Promise<string | null>;
 
@@ -34,7 +49,7 @@ function bindLocalAccount(env: NodeJS.ProcessEnv): ReadCodexAccount {
   const root = env.CODEX_HOME ?? join(env.HOME ?? homedir(), ".codex");
   // authentication/status identifies a login, not the workspace within that login. Read the
   // workspace before spawn, so a sign-in replaced later cannot supply a different owner.
-  const atSpawn = readLocalSignIn(root);
+  const atSpawn = signInAtSpawn(() => readLocalSignIn(root));
   const current = async (email: string): Promise<string | null> => {
     let signIn = readLocalSignIn(root, email);
     for (let tries = 1; signIn === "unreadable" && tries < SIGN_IN_READS; tries++) {

@@ -1,5 +1,13 @@
 /* eslint-disable custom/no-real-fs-in-tests -- Verify the actual private file identity reader against synthetic homes. */
-import { symlinkSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+import {
+  chmodSync,
+  symlinkSync,
+  mkdirSync,
+  mkdtempSync,
+  writeFileSync,
+  rmSync,
+  realpathSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { clock, pass } from "@minsky/shared/test-support/fake-clock";
@@ -7,6 +15,8 @@ import { codexAuth, loginClaims } from "@minsky/domain/capacity/sign-in-fixtures
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { readLocalSignIn, type LocalSignIn } from "../commands/ops/codex-identity";
+import { signInAtSpawn } from "./codex-drive-auth";
 import type { DrivenSessionRow } from "@minsky/domain/storage/schemas/driven-sessions-schema";
 import {
   createDrivenSessionPersistObserver,
@@ -16,8 +26,11 @@ import {
 import {
   DEFAULT_TRANSPORT_ID,
   DrivenSessionRegistry,
+  INTERRUPTION_NOTICE_TEXT,
   resumeDrivenSession,
+  sendDrivenSessionInput,
   startDrivenSession,
+  stopDrivenSession,
   type ProcessLike,
   type SpawnOptions,
 } from "./driven-session-host";
@@ -224,7 +237,12 @@ test.each(["accept", "wrong-login", "reject", "timeout", "closed"])(
         // Was a saved terminal verdict at generation 0. The reason asks for a retry, so a
         // failed attempt must leave the conversation resumable in memory and in the database.
         expect(outcome.retryable).toBe(true);
-        expect(registry.get(row.localId)).toBeUndefined();
+        // A view that shows this failure subscribes here, and hears of a later good resume.
+        expect(registry.get(row.localId)).toMatchObject({
+          status: "reconnecting",
+          driverGeneration: row.driverGeneration,
+          cwd: row.cwd,
+        });
         expect(writes).toEqual([]);
         if (scenario === "timeout") clock.useRealTimers();
         expect(await orchestrateDrivenSessionResume(row.localId, deps)).toMatchObject({
@@ -367,7 +385,7 @@ test.each([
     expect(result.reason).not.toContain(PRIVATE_DIAGNOSTIC);
     expect(result.harnessSessionId).toBe(BASE_ROW.harnessSessionId);
     // Was a registered "unrecoverable" record. Fixing the service must be enough to reopen it.
-    expect(registry.get(BASE_ROW.localId)).toBeUndefined();
+    expect(registry.get(BASE_ROW.localId)?.status).toBe("reconnecting");
     expect(writes).toEqual([]);
   }
 );
@@ -413,4 +431,132 @@ test("a persisted Codex resume prepares the adapter before it takes the lock", a
   });
   expect(result).toMatchObject({ outcome: "unrecoverable", reason: "no adapter" });
   expect(steps).toEqual(["prepare", "lock", "release"]);
+});
+
+test.each(["idle", "during a reply"])(
+  "an adapter that ends %s can be resumed, with a notice only for interrupted work",
+  async (moment) => {
+    const { scratch, home } = privateHome();
+    const registry = new DrivenSessionRegistry();
+    const prompts: string[] = [];
+    const children: FakeDriver[] = [];
+    const options = {
+      registry,
+      env: { HOME: scratch, CODEX_HOME: home },
+      spawnFn: () => {
+        const child = new FakeDriver();
+        children.push(child);
+        child.stdin.on("data", (chunk: Buffer) => {
+          for (const line of chunk.toString().split("\n").filter(Boolean)) {
+            const { id, method, params } = JSON.parse(line);
+            if (method === "session/prompt") {
+              prompts.push(params.prompt[0].text);
+              continue;
+            }
+            const replies: Record<string, unknown> = {
+              initialize: { protocolVersion: 1 },
+              [AUTH_STATUS]: { type: "chat-gpt", email: loginClaims().email },
+              "session/new": { sessionId: savedId },
+              "session/resume": {},
+            };
+            child.stdout.write(
+              `${JSON.stringify({ jsonrpc: "2.0", id, result: replies[method] })}\n`
+            );
+          }
+        });
+        return child;
+      },
+    };
+    const { record } = startDrivenSession({
+      ...options,
+      cwd: import.meta.dir,
+      harnessKind: "codex",
+    });
+    expect(await record.transport.readyForReplay?.(record.proc)).toBe(true);
+    if (moment !== "idle") {
+      expect(sendDrivenSessionInput(record, "work")).toBe(true);
+      while (prompts.length === 0) await Bun.sleep(1);
+    }
+    // Nobody asked it to stop, so exit code 0 is no normal end.
+    children[0]?.emit("exit", 0, null);
+    expect(record.status).toBe("crashed");
+    const row = {
+      ...BASE_ROW,
+      localId: record.localId,
+      harnessSessionId: savedId,
+      harnessKind: "codex",
+      transportId: "acp",
+    };
+    const result = await orchestrateDrivenSessionResume(record.localId, {
+      ...options,
+      getDb: async () => FAKE_DB,
+      getPersisted: async () => row,
+      withResumeLock: async (_db, _id, fn) => ({ acquired: true, result: await fn() }),
+      onStateChange: () => {},
+    });
+    expect(result.outcome).toBe("resumed");
+    await Bun.sleep(20);
+    expect(prompts).toEqual(moment === "idle" ? [] : ["work", INTERRUPTION_NOTICE_TEXT]);
+    for (const child of children) child.stdout.end();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+);
+
+test("a stop that was asked for still ends as a normal exit", () => {
+  const child = new FakeDriver();
+  const { record } = startDrivenSession({
+    cwd: import.meta.dir,
+    harnessKind: "codex",
+    authMode: "api-key",
+    env: { HOME: import.meta.dir },
+    getOpenAiApiKey: () => "fixture",
+    registry: new DrivenSessionRegistry(),
+    spawnFn: () => child,
+  });
+  stopDrivenSession(record, { graceMs: 1 });
+  child.emit("exit", 0, null);
+  expect(record.status).toBe("exited");
+  child.stdout.end();
+});
+
+test("a sign-in that is being written at launch is read again, and a refusal is not", () => {
+  const readings: LocalSignIn[] = ["unreadable", "unreadable", { account: "a" }];
+  let pauses = 0;
+  const pause = () => {
+    pauses++;
+  };
+  expect(signInAtSpawn(() => readings.shift() ?? "refused", pause)).toEqual({ account: "a" });
+  expect(pauses).toBe(2);
+  expect(signInAtSpawn(() => "refused", pause)).toBe("refused");
+  expect(pauses).toBe(2);
+  expect(signInAtSpawn(() => "unreadable", pause)).toBe("unreadable");
+  expect(pauses).toBeLessThan(10);
+});
+
+test("only a sign-in in the middle of a write is worth another look", () => {
+  const { scratch, home } = privateHome();
+  try {
+    const file = join(home, "auth.json");
+    const whole = JSON.stringify(codexAuth());
+    expect(readLocalSignIn(home)).toEqual({ account: codexAuth().tokens.account_id });
+    for (const partial of ["", whole.slice(0, 40)]) {
+      writeFileSync(file, partial);
+      expect(readLocalSignIn(home)).toBe("unreadable");
+    }
+    writeFileSync(file, whole);
+    chmodSync(file, 0o644);
+    expect(readLocalSignIn(home)).toBe("refused");
+    chmodSync(file, 0o600);
+    writeFileSync(join(home, "config.toml"), "", { mode: 0o600 });
+    chmodSync(join(home, "config.toml"), 0o666);
+    expect(readLocalSignIn(home)).toBe("refused");
+    rmSync(join(home, "config.toml"));
+    rmSync(file);
+    expect(readLocalSignIn(home)).toBe("refused");
+    symlinkSync(join(home, "elsewhere"), file);
+    expect(readLocalSignIn(home)).toBe("refused");
+    expect(readLocalSignIn(join(home, "missing"))).toBe("refused");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });

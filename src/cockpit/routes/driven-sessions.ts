@@ -540,9 +540,8 @@ export function mountDrivenSessionRoutes(
    * (cockpit-tray/src-tauri/src/watcher_backend.rs) as a pre-restart gate: a
    * hot-reload daemon restart is deferred (bounded grace period, never
    * indefinitely) while `active` is true, rather than interrupting a turn
-   * that is actively streaming. "Mid-turn" = a driven session's latest
-   * observed event is not yet a terminal `result`/`minsky_exit` event — see
-   * `isDrivenSessionMidTurn` in ../driven-session-host.ts.
+   * that is actively streaming. What counts as mid-turn depends on the
+   * transport: see `isDrivenSessionMidTurn` in ../driven-session-host.ts.
    *
    * Deliberately a plain in-memory registry scan — O(number of driven
    * sessions, normally single digits) with no I/O — so this stays cheap

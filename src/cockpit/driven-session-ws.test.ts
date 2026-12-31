@@ -13,7 +13,7 @@
  */
 import { describe, test, expect, afterEach, afterAll } from "bun:test";
 /* eslint-disable custom/no-real-fs-in-tests -- mt#3397: the host preflights its spawn cwd against the REAL filesystem, so a cwd fixture has to be a real directory — there is no fs to inject through the code path under test. A per-run mkdtemp dir keeps the "fixed mock path" race the rule guards against from applying. */
-import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from "fs";
+import { appendFileSync, mkdirSync, writeFileSync, mkdtempSync, rmSync } from "fs";
 import { createServer } from "http";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -22,6 +22,7 @@ import { EventEmitter } from "events";
 import { PassThrough } from "stream";
 import WebSocket from "ws";
 import {
+  allDrivenBlocks,
   createInitialDrivenAccumulatorState,
   foldDrivenSessionEvent,
 } from "./web/lib/driven-session-accumulator";
@@ -46,6 +47,7 @@ const DRIVEN_SESSION_PATH = "/api/driven-session";
 const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "driven-session-ws-"));
 const OPERATOR_INPUT_EVENT_TYPE = "minsky_operator_input";
 const AUTH_STATUS = "authentication/status";
+const PROMPT_RESULT = "minsky_acp_prompt_result";
 const UNRECOVERABLE_EVENT_TYPE = "minsky_unrecoverable";
 
 // ---------------------------------------------------------------------------
@@ -261,9 +263,7 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
     for (const text of ["one", "two"]) {
       const offset = messages.length;
       ws.send(JSON.stringify({ text }));
-      await waitUntil(() =>
-        messages.slice(offset).some((m) => m.type === "minsky_acp_prompt_result")
-      );
+      await waitUntil(() => messages.slice(offset).some((m) => m.type === PROMPT_RESULT));
       const turn = messages.slice(offset);
       expect(turn[0]?.type).toBe(OPERATOR_INPUT_EVENT_TYPE);
       for (const frame of turn) {
@@ -284,7 +284,7 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
     });
     socketList.push(reopen);
     const replay = collectMessages(reopen);
-    await waitUntil(() => replay.filter((m) => m.type === "minsky_acp_prompt_result").length === 2);
+    await waitUntil(() => replay.filter((m) => m.type === PROMPT_RESULT).length === 2);
     const restored = replay.reduce(foldDrivenSessionEvent, createInitialDrivenAccumulatorState());
     expect(restored.blocks.map((b) => b.content)).toEqual(state.blocks.map((b) => b.content));
     expect(restored.interactionState).toBe("awaiting-input");
@@ -541,10 +541,17 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
     const sessions = join(home, "sessions", "2026", "12", "28");
     mkdirSync(sessions, { recursive: true });
     const owner = { account_scoped: true, creator_account_id: auth.tokens.account_id };
-    writeFileSync(
-      join(sessions, `rollout-2026-12-28T10-00-00-${id}.jsonl`),
-      `${JSON.stringify({ type: "session_meta", payload: { id, source: "cli", ...owner } })}\n`
-    );
+    const rollout = join(sessions, `rollout-2026-12-28T10-00-00-${id}.jsonl`);
+    const save = (timestamp: string, type: string, payload: unknown) =>
+      appendFileSync(rollout, `${JSON.stringify({ timestamp, type, payload })}\n`);
+    const saveQuestion = (timestamp: string, text: string) =>
+      save(timestamp, "response_item", {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text }],
+      });
+    save("2026-12-28T10:00:00Z", "session_meta", { id, source: "cli", ...owner });
+    saveQuestion("2026-12-28T10:00:01Z", "before the resume");
     const children: { proc: FakeClaudeProcess; methods: string[]; prompts: string[] }[] = [];
     const spawnFn: SpawnFn = () => {
       const child = {
@@ -583,7 +590,7 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
       env,
       onStateChange,
     });
-    const server = await startTestServer(registry, spawnFn, (localId, deps) =>
+    const resume: typeof orchestrateDrivenSessionResume = (localId, deps) =>
       orchestrateDrivenSessionResume(localId, {
         ...deps,
         // The row can lag behind the record in memory: writes are not awaited.
@@ -602,15 +609,19 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
         spawnFn,
         env,
         onStateChange,
-      })
-    );
+      });
+    const server = await startTestServer(registry, spawnFn, resume, join(home, "sessions"));
     closeList.push(server.close);
     const open = () => {
       const ws = new WebSocket(server.wsUrl(`/api/driven-session/${record.localId}/ws`), {
         headers: { Authorization: `Bearer ${TEST_TOKEN}` },
       });
       socketList.push(ws);
-      return { ws, messages: collectMessages(ws) };
+      let code: number | undefined;
+      ws.on("close", (value) => {
+        code = value;
+      });
+      return { ws, messages: collectMessages(ws), closeCode: () => code };
     };
     const live = open();
     await waitUntil(() => live.messages.some((m) => m.type === "minsky_acp_session_new"));
@@ -629,6 +640,10 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
     signIn(auth);
     const reopened = open();
     await waitUntil(() => reopened.messages.some((m) => m.type === "minsky_acp_session_resumed"));
+    // Every other view is told to redial: the one from before the crash, and the one that was
+    // shown the failed attempt.
+    await waitUntil(() => live.closeCode() !== undefined && refused.closeCode() !== undefined);
+    expect([live.closeCode(), refused.closeCode()]).toEqual([4001, 4001]);
     expect(registry.get(record.localId)?.driverGeneration).toBe(record.driverGeneration + 1);
     expect(children.at(-1)?.methods).toContain("session/resume");
     // The blocked message never reached Codex, so nothing was interrupted.
@@ -637,7 +652,49 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
     expect(children.at(-1)?.prompts).toEqual(["again"]);
     expect(children.flatMap((child) => child.prompts)).toEqual(["again"]);
     expect(saved.at(-1)).toEqual({ status: "spawned", generation: 1 });
+    // Codex has saved the turn since the resume too. A view that opens now shows it once.
+    saveQuestion(new Date().toISOString(), "again");
+    const reload = open();
+    await waitUntil(() => reload.messages.some((m) => m.type === "minsky_history"));
+    await waitUntil(() => reload.messages.some((m) => m.type === PROMPT_RESULT));
+    expect(reload.messages[0]).toEqual({ type: "minsky_driver", generation: 1 });
+    const state = reload.messages.reduce(
+      foldDrivenSessionEvent,
+      createInitialDrivenAccumulatorState()
+    );
+    expect([state.runStatus, state.interactionState]).toEqual(["running", "awaiting-input"]);
+    const shown = allDrivenBlocks(state).map((block) => JSON.stringify(block.content));
+    expect(shown).toEqual([
+      expect.stringContaining("before the resume"),
+      expect.stringContaining("again"),
+    ]);
     for (const child of children) child.proc.exit(0);
+  });
+
+  test("views that open during a resume wait for the same one", async () => {
+    const registry = new DrivenSessionRegistry();
+    const { spawnFn } = makeFakeSpawnFn();
+    const gate = Promise.withResolvers<void>();
+    let resumes = 0;
+    const s = await startTestServer(registry, spawnFn, async (localId) => {
+      resumes++;
+      await gate.promise;
+      const { record } = startDrivenSession({ cwd: SCRATCH_CWD, localId, spawnFn, registry });
+      return { outcome: "resumed", record };
+    });
+    closeList.push(s.close);
+    const outcomes = [1, 2].map(() => {
+      const ws = new WebSocket(s.wsUrl("/api/driven-session/shared/ws"), {
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      socketList.push(ws);
+      return waitForWsOutcome(ws);
+    });
+    await waitUntil(() => resumes > 0);
+    await Bun.sleep(50);
+    gate.resolve();
+    expect(await Promise.all(outcomes)).toEqual(["opened", "opened"]);
+    expect(resumes).toBe(1);
   });
 
   test("a resume that throws refuses the socket instead of leaving it open", async () => {
