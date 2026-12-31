@@ -20,6 +20,7 @@ import { join } from "node:path";
 
 import { defaultStartTimeOf } from "../../packages/domain/src/conversation-run-state/claude-code-session-roster";
 import type { TailnetResult } from "../../scripts/cloud-workspace/claude-tailnet";
+import { GENERATED_FILES_CURRENT } from "../../src/hooks/compile-after-move";
 import { bootstrapCloudMachine, CLOUD_BUN, type CloudBootstrapDeps } from "./session-start";
 import type { ExecResult } from "./types";
 
@@ -85,7 +86,8 @@ function madeUpMachine() {
     chmodSync(path, 0o755);
   };
   program(join(bin, "gitleaks"), "exit 0"); // installed already, so nothing is downloaded
-  program(join(bin, "bun"), `echo ${CLOUD_BUN.version}`); // the right version, and it runs nothing
+  // The right version, and an install that finds everything current. It runs nothing.
+  program(join(bin, "bun"), `echo "${CLOUD_BUN.version}"; echo "${GENERATED_FILES_CURRENT}" >&2`);
 
   const chatFile = join(chats, `${CHAT}.jsonl`);
   writeFileSync(
@@ -233,7 +235,7 @@ function preparedMachine(status: TailnetResult["status"], env: Record<string, st
     exec: (command) => ({
       exitCode: 0,
       stdout: command.join(" ") === "bun --version" ? CLOUD_BUN.version : "",
-      stderr: "",
+      stderr: command.join(" ") === "bun install" ? GENERATED_FILES_CURRENT : "",
     }),
     joinTailnet: async () => ({ status, steps: [], message: "TAILNET" }),
     env,
@@ -307,7 +309,8 @@ function machineWithBun(version: string, answers: Record<string, Partial<ExecRes
       const line = command.join(" ");
       commands.push(line);
       const answer = Object.entries(answers).find(([start]) => line.startsWith(start))?.[1];
-      return { exitCode: 0, stdout: usual[line] ?? "", stderr: "", ...answer };
+      const stderr = line === "bun install" ? `${GENERATED_FILES_CURRENT}\n` : "";
+      return { exitCode: 0, stdout: usual[line] ?? "", stderr, ...answer };
     },
   };
   return { deps, commands };
@@ -384,6 +387,14 @@ describe("the packages on a cloud machine", () => {
     const machine = machineWithBun(CLOUD_BUN.version);
     expect(await bootstrapCloudMachine(machine.deps)).toBe("TAILNET");
     expect(machine.commands).toContain("bun install");
+  });
+
+  test("leave old generated files behind when their compile fails, and the worker hears of it", async () => {
+    // The install itself ends without an error then.
+    const failedCompile = { stderr: "Minsky: generating the files compiled from .minsky/ FAILED." };
+    const machine = machineWithBun(CLOUD_BUN.version, { "bun install": failedCompile });
+    const text = await bootstrapCloudMachine(machine.deps);
+    expect(text).toBe("`bun install` left generated files old. Commits may fail.\nTAILNET");
   });
 
   test("bring the generated files with them that are not in Git", () => {

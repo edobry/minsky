@@ -8,6 +8,7 @@ import {
 } from "../../.minsky/hooks/session-start";
 import { TEXT_LIMIT } from "../../packages/domain/src/compact-note/after-compaction";
 import { JOIN_WAIT_MS } from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
+import { GENERATED_FILES_CURRENT } from "../../src/hooks/compile-after-move";
 import {
   type CommandResult,
   isJoinLockFresh,
@@ -545,7 +546,7 @@ describe("the start hook in the cloud", () => {
         if (line.startsWith("sha256sum ")) return ok(`${CLOUD_BUN.sha256}  bun.zip`);
         if (line === "which gitleaks") return present.has("gitleaks") ? ok() : failed(1);
         if (options.fail && line.startsWith(options.fail)) return failed(9, "secret detail");
-        return ok();
+        return line === "bun install" ? { ...ok(), stderr: GENERATED_FILES_CURRENT } : ok();
       },
       joinTailnet: options.tailnet ?? (async () => ready),
       env: {},

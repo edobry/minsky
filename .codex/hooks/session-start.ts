@@ -10,6 +10,7 @@
 
 import { dirname, isAbsolute, join } from "path";
 import { type TailnetResult } from "../../scripts/cloud-workspace/claude-tailnet";
+import { GENERATED_FILES_CURRENT } from "../../src/hooks/compile-after-move";
 import { type ExecResult, execSync, readInput, writeOutput } from "./types";
 import {
   resolveHarnessPid,
@@ -231,6 +232,8 @@ export async function bootstrapCloudMachine(
   const install = deps.exec(["bun", "install"], BUN_INSTALL_LIMIT_MS);
   if (install.exitCode !== 0) {
     lines.push(`\`bun install\` failed (${outcome(install)}). Tests and commit hooks need it.`);
+  } else if (!`${install.stdout}${install.stderr}`.includes(GENERATED_FILES_CURRENT)) {
+    lines.push("`bun install` left generated files old. Commits may fail.");
   }
 
   const gitleaks = gitleaksFailure(deps);
