@@ -2,11 +2,13 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
+  consumedPrefix,
   matchesNoticeHead,
   readCodexNoticeEvidence,
   type CodexNoticePosition,
 } from "./codex-notice-evidence";
 import type { NoticeOutcome } from "./notice-outbox";
+import { parseCodexPage, type CodexPage } from "./codex-observation";
 import { WEEK_MINUTES } from "./reset-use";
 
 const POSITION = "codex-position";
@@ -151,7 +153,28 @@ function initialize(db: Database) {
   ) STRICT`);
 }
 
-function file(db: Database, changes: Change[], input: Inputs, now: number) {
+// A later scan can advance beyond the week which caused a pending notice.
+// Keep only the checked offsets and digests, never the observations themselves.
+const evidencePage = z.strictObject({
+  index: revision,
+  offset: z.int().positive(),
+  prefix: digest,
+  sealed: z.boolean(),
+});
+type EvidencePage = z.infer<typeof evidencePage>;
+
+function supports(value: CodexPage | null | undefined, expected: EvidencePage) {
+  if (!value) return false;
+  const page = parseCodexPage(value);
+  return (
+    page.index === expected.index &&
+    page.records.length >= expected.offset &&
+    (!expected.sealed || page.records.length === expected.offset) &&
+    consumedPrefix(page, expected.offset) === expected.prefix
+  );
+}
+
+function file(db: Database, changes: Change[], input: Inputs, now: number, pages: EvidencePage[]) {
   const rows = JSON.stringify(
     changes.map((change) => ({
       change,
@@ -170,6 +193,12 @@ function file(db: Database, changes: Change[], input: Inputs, now: number) {
      SELECT value ->> '$.change.key', value ->> '$.id', value -> '$.change' FROM json_each(?)`,
     [rows]
   );
+  if (pages.length)
+    db.run(
+      `INSERT INTO kept (name, value)
+       SELECT 'codex-proof:' || (value ->> '$.change.key'), ?2 FROM json_each(?1)`,
+      [rows, JSON.stringify(pages)]
+    );
 }
 
 interface Reference {
@@ -214,6 +243,7 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
     binding: string;
     checkedAt: number;
     validUntil: number;
+    archives: EvidencePage[];
     personal: (now: number) => boolean;
   } | null = null;
   let generation = 0;
@@ -247,12 +277,20 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
       let binding = "";
       let mismatch = false;
       let readAt = 0;
+      const archives: EvidencePage[] = [];
       const evidence = await readCodexNoticeEvidence({
         after: after && saved?.prefix ? { ...after, prefix: saved.prefix } : after,
         ...(input.scheduled || saved?.weeklyAfter || saved?.prefix
           ? { weeklyAfter: saved?.weeklyAfter ?? null }
           : {}),
-        read: input.read,
+        async read(index) {
+          const value = await input.read(index);
+          if (index === undefined || !value) return value;
+          const page = parseCodexPage(value);
+          const offset = page.records.length;
+          archives.push({ index, offset, prefix: consumedPrefix(page, offset), sealed: true });
+          return page;
+        },
         maxPages: input.maxPages,
         now: () => (readAt = input.now()),
         async owner() {
@@ -286,7 +324,20 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
           ...(prefix ? { prefix } : {}),
         };
         if (!after) initialize(db);
-        if (changes.length) file(db, changes, input, now);
+        if (changes.length) {
+          const proof = prefix
+            ? [
+                ...archives,
+                {
+                  index: next.page,
+                  offset: next.offset,
+                  prefix,
+                  sealed: false,
+                },
+              ]
+            : [];
+          file(db, changes, input, now, proof);
+        }
         const moved = !Bun.deepEquals(saved?.weeklyAfter ?? null, weeklyAfter);
         if (moved) {
           if (weeklyAfter)
@@ -307,6 +358,7 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
         // coordinator dispatch. Check the channel's independent grant at claim.
         const scheduled = input.scheduled;
         verified = {
+          archives,
           personal: (at) => !scheduled || scheduled.allowsPersonal?.(binding, at) === true,
           binding,
           checkpoint: { ...progress, weeklyAfter, revision: saved?.revision ?? 0 },
@@ -372,17 +424,48 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
 
   // Pin the verification that allowed this claim. A later scan on this connection
   // cannot lend its permission to a send still waiting on channel credentials.
-  function deliveryCheck() {
+  function deliveryCheck(key: string) {
     const claimed = verified;
-    return (owner: string | null, head: Awaited<ReturnType<Reader["read"]>>, now: () => number) =>
-      claimed !== null &&
-      claimed === verified &&
-      owner === claimed.binding &&
-      matchesNoticeHead(head, {
-        ...claimed.checkpoint.position,
-        prefix: claimed.checkpoint.prefix,
-      }) &&
-      current(now());
+    function evidence() {
+      const row = db
+        .query<{ value: string }, [string]>("SELECT value FROM kept WHERE name = ?")
+        .get(`codex-proof:${key}`);
+      if (!row || !claimed) throw new Error("Missing Codex notice evidence");
+      return [
+        ...z.array(evidencePage).nonempty().parse(JSON.parse(row.value)),
+        ...claimed.archives,
+      ];
+    }
+    return () => {
+      const pins = evidence();
+      const indices = [...new Set(pins.map((p) => p.index))].filter(
+        (i) => i !== claimed?.checkpoint.position.page
+      );
+      return {
+        indices,
+        current(
+          owner: string | null,
+          head: CodexPage,
+          archives: readonly (CodexPage | null)[],
+          now: () => number
+        ) {
+          return (
+            claimed !== null &&
+            claimed === verified &&
+            owner === claimed.binding &&
+            matchesNoticeHead(head, {
+              ...claimed.checkpoint.position,
+              prefix: claimed.checkpoint.prefix,
+            }) &&
+            Bun.deepEquals(pins, evidence()) &&
+            pins.every((pin) =>
+              supports(head.index === pin.index ? head : archives[indices.indexOf(pin.index)], pin)
+            ) &&
+            current(now())
+          );
+        },
+      };
+    };
   }
 
   return { record, since, reserve, current, deliveryCheck };

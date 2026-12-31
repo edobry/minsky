@@ -202,6 +202,74 @@ function replacement(i: number): Observed {
   return { ...sample(at, 2), windows: [{ durationMinutes: WEEK_MINUTES, usedPercent, resetAt }] };
 }
 
+test.each(["unchanged", "removed", "replaced", "last snapshot"] as const)(
+  "the original weekly comparison stays bound across channel setup and restart: %s",
+  async (risk) => {
+    using db = new Database(":memory:");
+    let box = noticeOutbox(db);
+    const { source } = privateHistory();
+    const { deps, requests } = channel(delivered, false);
+    const prior = replacement(0);
+    const first = parseCodexPage({ index: 0, prior: null, references: [], records: [prior] });
+    const other = parseCodexPage({
+      ...first,
+      records: [
+        {
+          ...prior,
+          windows: [{ durationMinutes: WEEK_MINUTES, usedPercent: 100, resetAt: oldEnd + MINUTE }],
+        },
+      ],
+    });
+    let archive: typeof first | null = first;
+    let head = first;
+    let setup = false;
+    let recovered = false;
+    const bound = {
+      ...source,
+      read: async (index?: number) => (index === undefined ? head : archive),
+      personalSnapshot: (indices: readonly number[] = []) => ({
+        owner,
+        head,
+        archives: indices.map(() =>
+          !recovered && setup && risk === "last snapshot" ? other : archive
+        ),
+      }),
+    };
+    const delayed = {
+      ...deps,
+      readPulumiPlain: async () => "fake",
+      async readPulumiToken() {
+        setup = true;
+        if (!recovered && risk === "removed") archive = null;
+        if (!recovered && risk === "replaced") archive = other;
+        return "fake";
+      },
+    };
+    const tick = () =>
+      sendNotices(box, delayed, () => head.records.at(-1)?.checkedAt ?? start, bound);
+    await tick();
+    head = parseCodexPage({ index: 1, prior, references: [], records: [replacement(22)] });
+    await tick();
+    expect(box.codex.since(0)).toHaveLength(0);
+    head = parseCodexPage({ ...head, records: [...head.records, replacement(23)] });
+    if (risk !== "unchanged") {
+      for (let i = 0; i < 2; i++) {
+        await expect(tick()).rejects.toThrow(/^Conductor notice retry: send-failed$/);
+        expect(requests).toHaveLength(0);
+        expect(box.codex.since(0)).toMatchObject([
+          { requestId, personal: null, lookupOnly: false },
+        ]);
+        box = noticeOutbox(db);
+      }
+      archive = first;
+      recovered = true;
+    }
+    await tick();
+    expect(requests).toHaveLength(1);
+    expect(box.codex.since(0)).toMatchObject([{ requestId, personal: "sent", lookupOnly: false }]);
+  }
+);
+
 test.each(["continuous", "restart", "late"])(
   "%s scan records only the settled weekly date across 33 observations",
   async (mode) => {

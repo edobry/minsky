@@ -5,7 +5,10 @@
  */
 import { localAccount, localCodexHome } from "./codex-identity";
 import { localCache, readPrivateReset, resetBinding } from "./reset-store";
-import { parseCodexPage } from "../../../packages/domain/src/capacity/codex-observation";
+import {
+  parseCodexPage,
+  type CodexPage,
+} from "../../../packages/domain/src/capacity/codex-observation";
 import { defaultCapacityStateDir } from "../../../packages/domain/src/capacity/live";
 import {
   openNoticeOutbox,
@@ -24,8 +27,12 @@ type CodexSource = Pick<
 > & {
   /** The host supplies the approved chat independently of channel configuration. */
   personalChatId?: string;
-  /** A host that can send must confirm both values together without yielding. */
-  personalSnapshot?: () => { owner: string; head: ReturnType<typeof parseCodexPage> } | null;
+  /** Confirm the owner, head and requested archive pages together without yielding. */
+  personalSnapshot?: (indices: readonly number[]) => {
+    owner: string;
+    head: CodexPage;
+    archives?: readonly (CodexPage | null)[];
+  } | null;
   allowsPersonal?: (owner: string, now: number, chatId: string) => boolean;
 };
 // Current page and at most two sealed predecessors. Never jump an unread range.
@@ -83,7 +90,7 @@ async function send(
     owner: CodexSource["owner"];
     read: CodexSource["read"];
     snapshot: CodexSource["personalSnapshot"];
-    current: ReturnType<NoticeOutbox["codex"]["deliveryCheck"]>;
+    proof: ReturnType<NoticeOutbox["codex"]["deliveryCheck"]>;
     now: () => number;
   }
 ): Promise<{ result: "sent" | "unconfirmed" | "retry"; reason: string }> {
@@ -107,6 +114,8 @@ async function send(
             body.chat_id !== permission.chatId
           )
             throw new Error("Codex notice permission unavailable");
+          const { indices, current } = permission.proof();
+          const archives = await Promise.all(indices.map((index) => permission.read(index)));
           const owner = await permission.owner();
           const head = owner ? await permission.read() : null;
           if (!head || owner !== (await permission.owner()))
@@ -115,13 +124,14 @@ async function send(
           // can also change during that final read. Reconcile both in one
           // synchronous host snapshot and do not yield again before transport.
           const last = await permission.read();
-          const snapshot = permission.snapshot?.();
+          const snapshot = permission.snapshot?.(indices);
           if (
             !snapshot ||
             snapshot.owner !== owner ||
             !Bun.deepEquals(head, last) ||
             !Bun.deepEquals(last, snapshot.head) ||
-            !permission.current(owner, snapshot.head, permission.now)
+            !Bun.deepEquals(archives, snapshot.archives ?? []) ||
+            !current(owner, snapshot.head, archives, permission.now)
           )
             throw new Error("Codex notice permission unavailable");
         }
@@ -164,10 +174,10 @@ export async function sendNotices(
       next.kind === "codex-change" && codex
         ? {
             chatId: codex.personalChatId,
-            current: outbox.codex.deliveryCheck(),
+            proof: outbox.codex.deliveryCheck(next.key),
             owner: () => codex.owner(),
-            read: () => codex.read(),
-            snapshot: () => codex.personalSnapshot?.() ?? null,
+            read: (index?: number) => codex.read(index),
+            snapshot: (indices: readonly number[]) => codex.personalSnapshot?.(indices) ?? null,
             now,
           }
         : undefined;

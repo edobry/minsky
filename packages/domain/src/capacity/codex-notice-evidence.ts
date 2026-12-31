@@ -103,7 +103,7 @@ async function readPage(read: Inputs["read"], index?: number) {
 
 // Bind the consumed portion, including the prior observation carried into this
 // page. Later appends and sealing an unchanged page leave this value intact.
-function consumedPrefix(page: CodexPage, offset: number) {
+export function consumedPrefix(page: CodexPage, offset: number) {
   const prefix = { ...page, records: page.records.slice(0, offset) };
   return createHash("sha256").update(JSON.stringify(prefix)).digest("hex");
 }
