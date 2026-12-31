@@ -25,6 +25,7 @@ import {
   DAY_MS,
   parseRefreshUsageMs,
   REFRESH_DEADLINES,
+  REFRESH_TICK_WATCHDOG_MS,
   REFRESH_USAGE_ENV,
 } from "../packages/domain/src/capacity/claude-refresh";
 import {
@@ -996,6 +997,8 @@ async function rebind(args: string[], lookup: LoginLookup, limits: Limits) {
 export interface Limits {
   usageMs: number;
   exitGraceMs: number;
+  /** Limit on a whole `--request`. Left out, Cockpit's own watchdog time applies. */
+  requestMs?: number;
 }
 const LIMITS: Limits = {
   usageMs: REFRESH_DEADLINES.usageMs,
@@ -1010,7 +1013,18 @@ export async function runRefresh(argv: string[], lookup: LoginLookup, limits: Li
     else console.log('{"enabled":false}');
     return;
   }
-  if (mode === "--request") return request(args, lookup, limits);
+  if (mode === "--request") {
+    // Cockpit starts this apart from itself and may be gone, with its watchdog, before the
+    // request ends. An identity read or an output pipe can stick past its own deadline, and a
+    // stuck request holds the lock that every other check needs. Exiting releases the lock.
+    const requestMs = limits.requestMs ?? REFRESH_TICK_WATCHDOG_MS;
+    const overrun = setTimeout(() => process.exit(1), requestMs);
+    try {
+      return await request(args, lookup, limits);
+    } finally {
+      clearTimeout(overrun);
+    }
+  }
   if (mode === "--diagnose") return diagnose(args, lookup, limits);
   if (mode === "--rebind") return rebind(args, lookup, limits);
   holdOpsLock("claude-refresh");

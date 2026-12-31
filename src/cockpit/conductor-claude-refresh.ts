@@ -185,7 +185,7 @@ export function createVisitRequest(host: VisitHost): RequestRefresh {
  *
  * The helper leads its own process group. The tray stops Cockpit by signalling Cockpit's whole
  * group, and a helper killed midway leaves the checker halted until someone rearms it. A helper
- * that outlives Cockpit loses this watchdog, but keeps its own deadline on every wait.
+ * that outlives Cockpit loses this watchdog, so `--request` also limits itself to the same time.
  */
 export function launchVisitCheck(argv: string[], home: string, cwd: string): Promise<number> {
   // A named constant: the installed bun-types do not know `detached`, which the runtime supports.

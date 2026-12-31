@@ -30,6 +30,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
   REFRESH_DEADLINES,
+  REFRESH_TICK_WATCHDOG_MS,
   REFRESH_USAGE_ENV,
   demandInterval,
 } from "../packages/domain/src/capacity/claude-refresh";
@@ -127,6 +128,8 @@ interface RunOptions {
   ops?: boolean;
   usageMs?: number;
   exitGraceMs?: number;
+  /** The limit on a whole request. Left out, the production limit applies. */
+  requestMs?: number;
   /**
    * The usage deadline can pass after output, when a silent version client begins to wait,
    * or never. Left out, the real clock decides.
@@ -240,6 +243,7 @@ const { runRefresh } = await import(
     : `, {
   usageMs: ${opts.usageMs ?? 10_000},
   exitGraceMs: ${opts.exitGraceMs ?? 0},
+  requestMs: ${opts.requestMs},
 }`;
   // Every timer the helper arms is appended to HOME/timers before it runs as usual:
   // the client deadlines are the only timers it sets, so this observes the deadline
@@ -809,6 +813,28 @@ describe("the usage deadline at the command boundary", () => {
     expect(tick.code).toBe(0);
     expect(timers()).toContain(WIDE_USAGE_MS);
     expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
+  });
+});
+
+// Cockpit starts a request apart from itself. Once Cockpit is gone, only the checker can end it.
+describe("a request ends by itself", () => {
+  const REQUEST_MS = 3_000;
+  const stuck = ahead(() => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode("hang");
+    return start(["--request"], { usageMs: 60_000, requestMs: REQUEST_MS });
+  });
+  test("at its overall limit, though the wait it is in lasts longer", async () => {
+    const request = await stuck();
+    const pid = ledger().clientPid;
+    if (typeof pid === "number" && answers(pid)) process.kill(pid, "SIGKILL");
+    expect(request.code).toBe(1);
+  }, 40_000);
+
+  test("with nothing injected, the limit is the one Cockpit's own watchdog uses", () => {
+    editLedger({ attempts: [], observedAt: 0 });
+    expect(run(["--request"], { productionLimits: true }).code).toBe(0);
+    expect(timers()).toContain(REFRESH_TICK_WATCHDOG_MS);
   });
 });
 

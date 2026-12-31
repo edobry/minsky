@@ -706,9 +706,10 @@ Cockpit recognises a recent live attempt on the same verified enrollment.
 That display preserves the collector's crash protection. A stopped check
 still shows a warning and the time of the last saved reading.
 
-A check that a visit starts runs apart from Cockpit, so it finishes when
-Cockpit restarts or stops. If the check itself is killed, or the Mac loses
-power during one, the checker stays halted as `incomplete`.
+A check that a visit starts keeps running to its end even if Cockpit restarts
+or stops, and ends itself after about a minute at most. The checker stays halted
+as `incomplete` if a check is killed or overruns that limit, if the Mac loses
+power during one, or if Ops is forced to stop during a scheduled one.
 `bun --no-env-file scripts/refresh-claude-usage.ts --status` shows the halt and
 whether `--rearm` may lift it.
 
