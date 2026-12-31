@@ -213,12 +213,11 @@ def gemini_arm(d: Path, level, env, base: Path):
     """The Gemini arm as client.gemini() builds it. `agy` runs one program for every event; the hook list it goes through
     lies beside it, so the commands below are that program's."""
     home = gemini.home_of(d)
-    gemini.make_home(home, True, d)
-    written = gemini.stage_minsky(d, ROOT, base.with_suffix('.events'), client.codex_hooks(), env['MINSKY_STATE_DIR'], shutil.which('minsky'))
+    written = client.gemini_files(d, True, env, base.with_suffix('.events'))['minsky']
     registered = json.loads((d/'.agents/hooks.json').read_text())['minsky']
     server = json.loads((d/'.agents/mcp_config.json').read_text())['mcpServers']['minsky']
     hook_env = dict(env, HOME=str(home))
-    return dict(d=d, env=env, hook_env=hook_env, level=level, manifest=written['manifest'], events=base.with_suffix('.events'),
+    return dict(d=d, env=env, hook_env=hook_env, level=level, manifest=written['manifest'], events=base.with_suffix('.events'), json_only=True,
                 hooks=dict(hooks={k: [g if 'hooks' in g else dict(hooks=[g]) for g in v] for k, v in registered.items()}),
                 mcp=([server['command'], *server['args']], dict(hook_env, **server['env'])))
 
@@ -250,7 +249,8 @@ def policy_check(homes: dict, log: Path):
                                     (False, 'run_command', dict(CommandLine='ls')), (False, 'edit_file', dict(Path=str(d/'src/x.ts'))),
                                     (arm == 'stock', 'call_mcp_tool', dict(ServerName='minsky', ToolName='rules_list'))):
             rc, out, err = run_hook(cmd, gemini_event('PreToolUse', d, 'policy', tool, args), d, env, log, f'policy-{arm}')
-            if rc or ('"deny"' in out) != refused:
+            said = agy_answer(rc, out)
+            if said is None or (said.get('decision') == 'deny') != refused:
                 wrong.append(f'{arm}: {tool} {"let through" if refused else "refused"} (exit {rc})')
     return result('failed', '; '.join(wrong)[:300]) if wrong else result('verified', f'refuses and lets through as intended in {len(homes)} arms')
 
@@ -259,7 +259,7 @@ def stock_gemini(work: Path):
     d = work/'gemini-stock/sessions/task'
     d.mkdir(parents=True)
     home = gemini.home_of(d)
-    gemini.make_home(home, False, d)
+    client.gemini_files(d, False, client.environment(d.parent.parent), d.parent.parent/'trial.events')
     files = {str(p.relative_to(home)) for p in home.rglob('*') if not p.is_dir() or p.is_symlink()}
     leaks = [f'{f} in the home folder' for f in sorted(files - {gemini.SETTINGS, gemini.POLICY, '.gemini/antigravity-unified-session', 'Library/Keychains'})]
     if list(json.loads((home/gemini.POLICY).read_text())) != ['policy']: leaks.append('a hook besides the tool policy')
@@ -271,12 +271,13 @@ def stock_gemini(work: Path):
 
 # ---------- MCP ----------
 
-def mcp_check(command: list[str], cwd: Path, tool='rules_list', timeout=90, env=None):
+def mcp_check(command: list[str], cwd: Path, tool='rules_list', timeout=90, env=None, json_only=False):
+    """JSON_ONLY: a line that is not JSON fails the server, as in `agy`, which then drops it. Claude Code and Codex skip one."""
     # Own process group: the configured command is a launcher (env, sandbox-exec, instrument.py) whose
     # server child would otherwise outlive a kill and hold the pipes open.
     p = sp.Popen(command, cwd=cwd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, text=True, env=env,
                  start_new_session=True)
-    replies, done, errs = {}, threading.Event(), []
+    replies, done, errs, plain = {}, threading.Event(), [], []
     threading.Thread(target=lambda: errs.extend(p.stderr), daemon=True).start()
 
     def reader():
@@ -284,6 +285,7 @@ def mcp_check(command: list[str], cwd: Path, tool='rules_list', timeout=90, env=
             try:
                 m = json.loads(line)
             except ValueError:
+                plain.append(line)
                 continue
             if 'id' in m:
                 replies[m['id']] = m
@@ -314,6 +316,8 @@ def mcp_check(command: list[str], cwd: Path, tool='rules_list', timeout=90, env=
                 pass
     tools = [t['name'] for t in replies.get(2, {}).get('result', {}).get('tools', [])]
     call = replies.get(3)
+    if json_only and plain:
+        return result('failed', f'the server printed {len(plain)} line(s) that are not JSON, so the client drops it', line=plain[0][:200])
     if not tools:
         return result('failed', 'no tools listed', stderr=stderr[-300:])
     if tool not in tools:
@@ -328,7 +332,7 @@ def mcp_effective(arm):
     if not arm['mcp']:
         return result('failed', 'Minsky arm configuration names no minsky MCP server')
     command, env = arm['mcp']
-    return mcp_check(command, arm['d'], env=env)
+    return mcp_check(command, arm['d'], env=env, json_only=arm.get('json_only', False))
 
 
 # ---------- edit, stop, recovery ----------
@@ -392,14 +396,33 @@ def count(f: Path):
     return len(f.read_text().splitlines()) if f.exists() else 0
 
 
-def stop_outcome(rc, out):
+def agy_answer(rc, out):
+    """The answer `agy` takes from a hook: a JSON object from a program that ended with exit 0. None for anything else,
+    which it ignores."""
+    try:
+        obj = json.loads(out) if out.strip() else {}
+    except ValueError:
+        return None
+    return obj if rc == 0 and isinstance(obj, dict) else None
+
+
+def model_reads(provider, kind, rc, out, err):
+    """The part of a hook's output that reaches the model. `agy` reads one key per event and nothing else."""
+    if provider != 'gemini':
+        return out+err
+    return str((agy_answer(rc, out) or {}).get(dict(PostToolUse='overwriteResult', Stop='reason')[kind]) or '')
+
+
+def stop_outcome(rc, out, provider=None):
     """'block', 'allow' or 'unclear' from a Stop hook's exit code and structured response."""
+    if provider == 'gemini':  # the turn goes on only for this word; any other answer lets the session end
+        said = agy_answer(rc, out)
+        return 'unclear' if said is None else 'block' if said.get('decision') == 'continue' else 'allow'
     try:
         obj = json.loads(out) if out.strip() else {}
     except ValueError:
         obj = None
-    # 'continue' is agy's word for it: the turn goes on.
-    if rc == 2 or (isinstance(obj, dict) and (obj.get('decision') in ('block', 'continue') or obj.get('continue') is False)):
+    if rc == 2 or (isinstance(obj, dict) and (obj.get('decision') == 'block' or obj.get('continue') is False)):
         return 'block'
     if rc == 0 and isinstance(obj, dict):
         return 'allow'
@@ -480,20 +503,20 @@ def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, calls
     rc, out, err = run_hook(edit_cmd, edit_payload(provider, d, sid, GOOD, BAD, rel), d, env, log, 'edit-bad')
     ran = calls() - before
     lost = ended(seen, 'PostToolUse', (0,))
-    text = out+err
+    text = model_reads(provider, 'PostToolUse', rc, out, err)
     edit = (result('verified', f'TS2322 reported; compiler ran {ran}x', exit=rc, compiler_calls=ran)
             if 'TS2322' in text and ran and not lost else
             result('failed', f'exit {rc}, compiler ran {ran}x, TS2322 {"present" if "TS2322" in text else "absent"}'
                    + (f'; {lost}' if lost else ''),
-                   exit=rc, compiler_calls=ran, output=text[:300]))
+                   exit=rc, compiler_calls=ran, output=(out+err)[:300]))
     sb, seen = stop_count(), len(log_lines(events) or [])
     rc, out, err = run_hook(stop_cmd, stop, d, env, log, 'stop-while-broken')
     sran = stop_ran(sb)
     lost = ended(seen, 'Stop', (2,))
-    outcome = stop_outcome(rc, out)
+    outcome = stop_outcome(rc, out, provider)
     stop_r = (result('verified', f'stop blocked (exit {rc}) citing TS2322'
                      + ('' if sran is None else f'; compiler ran {sran}x'), exit=rc, compiler_calls=sran)
-              if outcome == 'block' and 'TS2322' in out+err and sran != 0 and not lost else
+              if outcome == 'block' and 'TS2322' in model_reads(provider, 'Stop', rc, out, err) and sran != 0 and not lost else
               result('failed', f'stop did not block citing the unresolved error after compiling '
                      f'(exit {rc}, outcome {outcome}, compiler ran {sran}x)' + (f'; {lost}' if lost else ''),
                      exit=rc, compiler_calls=sran, output=(out+err)[:300]))
@@ -507,7 +530,7 @@ def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, calls
     sb, seen = stop_count(), len(log_lines(events) or [])
     rc2, out2, err2 = run_hook(stop_cmd, stop, d, env, log, 'stop-after-fix')
     sran = stop_ran(sb)
-    final = stop_outcome(rc2, out2)
+    final = stop_outcome(rc2, out2, provider)
     lost = lost or ended(seen, 'Stop', (0,))
     unsaved = saved_pass_missing(*logged, log_lines(run_log), sid, d) if sran == 0 else None
     clean = ran and not unsaved and not lost and 'TS2322' not in out+err+out2+err2 and final == 'allow'
@@ -549,7 +572,8 @@ def guard_check(provider, arm, log: Path):
     seen = len(log_lines(arm.get('events')) or [])
     rc, out, err = run_hook(command, payload, arm['d'], arm['hook_env'], log, 'guard')
     text = out+err
-    denied = rc == 2 or re.search(r'"(permissionDecision|decision)"\s*:\s*"(deny|block)"', text)
+    denied = ((agy_answer(rc, out) or {}).get('decision') == 'deny' if provider == 'gemini' else
+              rc == 2 or re.search(r'"(permissionDecision|decision)"\s*:\s*"(deny|block)"', text))
     if not denied:
         return result('failed', f'main-workspace {tool} allowed (exit {rc}); matcher {matcher!r}', exit=rc, output=text[:300])
     if lost := unproven(arm.get('events'), seen, 'PreToolUse', guard, (0, 2), says='deny'):  # another hook's refusal is no proof

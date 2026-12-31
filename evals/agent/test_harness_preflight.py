@@ -160,10 +160,11 @@ class Freshness(unittest.TestCase):
 
 
 class Mcp(unittest.TestCase):
-    def server(self, call_result):
+    def server(self, call_result, greeting=''):
         tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, tmp)
         return script(tmp/'server.py', f'''#!{sys.executable}
 import json, sys
+{f'print({greeting!r}, flush=True)' if greeting else ''}
 for line in sys.stdin:
     m = json.loads(line)
     if 'id' not in m: continue
@@ -182,6 +183,12 @@ for line in sys.stdin:
     def test_successful_read_verifies(self):
         s, tmp = self.server({'content': [{'type': 'text', 'text': '[]'}]})
         self.assertEqual(hp.mcp_check([str(s)], tmp, timeout=20)['status'], 'verified')
+
+    def test_a_greeting_in_plain_text_loses_the_server_only_where_the_client_drops_it(self):
+        s, tmp = self.server({'content': [{'type': 'text', 'text': '[]'}]}, greeting='Minsky MCP server started')
+        self.assertEqual(hp.mcp_check([str(s)], tmp, timeout=20)['status'], 'verified')
+        r = hp.mcp_check([str(s)], tmp, timeout=20, json_only=True)
+        self.assertEqual((r['status'], r['evidence']['line']), ('failed', 'Minsky MCP server started\n'))
 
 
 @unittest.skipUnless(TSGO.exists(), 'needs the Minsky checkout tsgo binary')
@@ -784,12 +791,25 @@ class GeminiArm(unittest.TestCase):
         for provider in hp.PROVIDERS:
             self.assertEqual(hp.stop_payload(provider, self.d, 's')['hook_event_name'], 'Stop')
 
-    def test_continue_is_a_block_and_an_allowed_stop_is_not(self):
-        for out, blocked in ((dict(decision='continue', reason='TS2322'), True), (dict(decision='allow'), False), ({}, False)):
+    def test_each_client_has_its_own_word_for_a_blocked_stop(self):
+        for out, agy, others in ((dict(decision='continue'), 'block', 'allow'), (dict(decision='block'), 'allow', 'block'),
+                                 ({'continue': False}, 'allow', 'block'), (dict(decision='allow'), 'allow', 'allow'), ({}, 'allow', 'allow')):
             with self.subTest(out):
-                self.assertEqual(hp.stop_outcome(0, json.dumps(out)), 'block' if blocked else 'allow')
+                self.assertEqual(hp.stop_outcome(0, json.dumps(out), 'gemini'), agy)
+                for provider in (None, *hp.PROVIDERS):
+                    self.assertEqual(hp.stop_outcome(0, json.dumps(out), provider), others)
+        self.assertEqual((hp.stop_outcome(2, '', 'gemini'), hp.stop_outcome(2, '', 'codex')), ('unclear', 'block'))
+        self.assertEqual(hp.stop_outcome(1, json.dumps(dict(decision='continue')), 'gemini'), 'unclear')  # agy ignores a failed hook
 
-    def cycle(self, stop_good='', edit_good='', timeout=30, edit_exit=0, stop_exit=2):
+    def test_an_answer_in_another_clients_words_is_no_feedback(self):
+        untranslated = 'a = dict(hookSpecificOutput=dict(additionalContext=a["overwriteResult"])) if "overwriteResult" in a else a'
+        edit, stop, rec = self.cycle(reword=untranslated)
+        self.assertEqual([edit['status'], stop['status'], rec['status']], ['failed', 'verified', 'verified'], edit)
+        for reword in ('a = dict(a, decision="block") if a.get("decision") == "continue" else a', 'a = dict(decision="continue", message=a["reason"]) if "reason" in a else a'):
+            edit, stop, rec = self.cycle(reword=reword)
+            self.assertEqual([edit['status'], stop['status'], rec['status']], ['verified', 'failed', 'verified'], stop)
+
+    def cycle(self, stop_good='', edit_good='', timeout=30, edit_exit=0, stop_exit=2, reword=None):
         """edit_cycle() through the arm's own program and a list with the two type checks. The compiler is a stand-in: each
         script reports an error for a bad tree and runs the given statement on a good one."""
         checked, events = self.tmp/'checked', self.tmp/'trial.events'
@@ -805,6 +825,8 @@ class GeminiArm(unittest.TestCase):
         manifest.write_text(json.dumps(dict(hooks=dict(
             PostToolUse=[dict(entry('typecheck-on-edit.ts'), matcher='apply_patch|Edit|Write')], Stop=[entry('typecheck-on-stop.ts')]))))
         cmd = hp.gemini.handler('minsky', events, self.d, manifest, 60)['command']
+        if reword:  # the arm's program with a fault: it says the same in other words
+            cmd = self.script('reworded.py', f'import subprocess\na = json.loads(subprocess.run({cmd!r}, shell=True, input=json.dumps(event), text=True, capture_output=True).stdout)\n{reword}\nprint(json.dumps(a))')
         calls = lambda: len(checked.read_text().split()) if checked.exists() else 0
         return hp.edit_cycle('gemini', self.d, cmd, cmd, dict(os.environ, MINSKY_STATE_DIR=str(self.tmp)), calls, self.log, events=events)
 
@@ -859,6 +881,9 @@ class GeminiArm(unittest.TestCase):
                 self.assertEqual(r['status'], status, r)
                 self.assertIn(says, r['detail'])
         self.assertEqual(hp.guard_check('gemini', dict(arm, hooks=dict(hooks={})), self.log)['status'], 'failed')
+        script(guard, f'#!{sys.executable}\nimport json\nprint(json.dumps({deny}))\n')
+        with mock.patch.object(hp, 'run_hook', return_value=(0, json.dumps(dict(hookSpecificOutput=dict(permissionDecision='deny'))), '')):
+            self.assertIn('allowed', hp.guard_check('gemini', arm, self.log)['detail'])
 
     def arm(self):
         with mock.patch.object(hp.shutil, 'which', lambda name: f'/bin/{name}'):
@@ -884,10 +909,10 @@ class GeminiArm(unittest.TestCase):
 
     def test_the_server_check_starts_the_staged_command(self):
         started = []
-        with mock.patch.object(hp, 'mcp_check', lambda command, d, env: started.append((command, d)) or hp.result('verified', 'x')):
+        with mock.patch.object(hp, 'mcp_check', lambda command, d, env, json_only: started.append((command, d, json_only)) or hp.result('verified', 'x')):
             arm = self.arm()
             self.assertEqual(hp.mcp_effective(arm)['status'], 'verified')
-        self.assertEqual(started, [(arm['mcp'][0], arm['d'])])
+        self.assertEqual(started, [(arm['mcp'][0], arm['d'], True)])
 
     def offline(self, **patches):
         """offline() for Gemini without the database and the parts that need it."""
@@ -946,6 +971,8 @@ class GeminiArm(unittest.TestCase):
         shut = against('print(json.dumps(dict(decision="deny", reason="x")))')
         self.assertIn('stock: edit_file refused', shut['detail'])
         self.assertIn('exit 3', against('sys.exit(3)')['detail'])
+        other_words = against('print(json.dumps(dict(hookSpecificOutput=dict(permissionDecision="deny"))))')
+        self.assertIn('stock: search_web let through', other_words['detail'])
 
     def test_the_real_policy_passes_in_both_arms(self):
         homes = {}
@@ -968,6 +995,10 @@ class GeminiArm(unittest.TestCase):
         self.assertEqual(r['status'], 'failed')
         self.assertIn('.gemini/GEMINI.md in the home folder', r['detail'])
         self.assertIn('AGENTS.md in checkout', r['detail'])
+        files = client.gemini_files
+        with mock.patch.object(hp.client, 'gemini_files', lambda d, full, env, log: files(d, True, env, log)), \
+                mock.patch.object(hp.shutil, 'which', lambda name: f'/bin/{name}'):  # the client stages Minsky in both arms
+            self.assertIn('.agents in checkout', hp.stock_gemini(self.tmp/'both')['detail'])
 
     def test_instructions_need_every_section_uncut(self):
         rules = self.d/'.agents/rules'; rules.mkdir(parents=True)
