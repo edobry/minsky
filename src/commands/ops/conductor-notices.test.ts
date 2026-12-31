@@ -202,6 +202,37 @@ function replacement(i: number): Observed {
   return { ...sample(at, 2), windows: [{ durationMinutes: WEEK_MINUTES, usedPercent, resetAt }] };
 }
 
+test("a pending raw notice without its original pages does not block a later Claude notice", async () => {
+  using db = new Database(":memory:");
+  const initial = noticeOutbox(db);
+  const { records, now, source } = privateHistory();
+  const raw = { ...source, now, maxPages: 3 };
+  expect(await initial.codex.record(raw)).toEqual({ state: "baseline", recorded: 0 });
+  records.push(sample(NOW + MINUTE, 1));
+  expect(await initial.codex.record(raw)).toEqual({ state: "current", recorded: 1 });
+  using reopened = Database.deserialize(db.serialize());
+  const box = noticeOutbox(reopened);
+  const judged = { judged: ["renewed" as const], incomplete: false };
+  box.record({ notices: [], ...judged }, NOW);
+  const later = notice("later", false);
+  box.record({ notices: [later], ...judged }, now() + 1);
+  const { deps, requests } = channel(delivered);
+  const send = () => sendNotices(box, deps, () => now() + 2, source);
+  await send();
+  await send();
+  expect(requests.map((item) => item.text)).toEqual([later.text]);
+  expect(box.codex.since(0)).toMatchObject([{ requestId, personal: null, lookupOnly: false }]);
+  records.push(sample(NOW + 2 * MINUTE, 0));
+  const newRequest = crypto.randomUUID();
+  source.requestId = () => newRequest;
+  await send();
+  expect(requests).toHaveLength(2);
+  expect(box.codex.since(0)).toMatchObject([
+    { requestId, personal: null, lookupOnly: false },
+    { requestId: newRequest, personal: "sent" },
+  ]);
+});
+
 test.each(["unchanged", "removed", "replaced", "last snapshot"] as const)(
   "the original weekly comparison stays bound across channel setup and restart: %s",
   async (risk) => {

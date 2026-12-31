@@ -76,7 +76,9 @@ and the signed page together immediately before sending. The private outbox keep
 of each archived page used for the comparison and of the part of the current page already
 read. The sender rechecks them against the original request even after a restart. Missing
 or changed evidence leaves the notice pending, as does a different destination. The
-installed reader supplies no such grant or confirmation.
+installed reader supplies no such grant or confirmation. Older notices without this proof
+stay pending. The scheduled sender skips them when selecting or suppressing notices, so
+later eligible messages can still go out.
 
 The coordinator also needs a separate protected delivery route and its own receipt. A saved
 ID proves neither delivery nor permission to resume work.

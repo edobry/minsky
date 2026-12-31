@@ -156,6 +156,15 @@ interface Row {
 }
 const COLUMNS = "key, kind, text, ring, triggered_at, decided_at, sent_at, outcome";
 
+// A scheduled scan cannot reconstruct the pages behind a legacy notice.
+// Leave that row pending without suppressing it or blocking later messages.
+// The raw recorder keeps its existing claim contract on its own connection.
+const ELIGIBLE = `(kind <> 'codex-change' OR ?1 = 'raw' OR
+  (?1 = 'scheduled' AND EXISTS (
+    SELECT 1 FROM kept WHERE name = 'codex-proof:' || notice.key
+    AND CASE WHEN json_valid(value) THEN json_type(value) = 'array' AND json_array_length(value) > 0 ELSE 0 END
+  )))`;
+
 const toNotice = (row: Row): StoredNotice => ({
   key: row.key,
   kind: row.kind,
@@ -171,7 +180,7 @@ const toNotice = (row: Row): StoredNotice => ({
 export function noticeOutbox(db: Database): NoticeOutbox {
   db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
   db.exec(SCHEMA);
-  const { current, ...codex } = codexProgress(db, readOutcome);
+  const { current: _current, deliveryScope, ...codex } = codexProgress(db, readOutcome);
 
   const keep = (name: string, value: string) => {
     db.query(
@@ -235,11 +244,10 @@ export function noticeOutbox(db: Database): NoticeOutbox {
         db.run("UPDATE notice SET outcome = 'unconfirmed' WHERE outcome = 'sending'");
         db.run("DELETE FROM notice WHERE outcome IS NULL AND true_until <= ?", [now]);
         // Only a sender with current evidence may settle a Codex notice, even by suppression.
-        const eligible = Number(current(now));
+        const scope = deliveryScope(now);
         db.run(
-          `UPDATE notice SET outcome = 'too-old' WHERE outcome IS NULL AND triggered_at < ?
-           AND (kind <> 'codex-change' OR ?)`,
-          [dayAgo, eligible]
+          `UPDATE notice SET outcome = 'too-old' WHERE outcome IS NULL AND triggered_at < ?2 AND ${ELIGIBLE}`,
+          [scope, dayAgo]
         );
         const delivered = db
           .query<
@@ -251,16 +259,16 @@ export function noticeOutbox(db: Database): NoticeOutbox {
         const saidStopped = delivered.some((d) => d.kind === "stopped");
         db.run(
           `UPDATE notice SET outcome = 'over-cap'
-           WHERE outcome IS NULL AND kind <> ?3 AND (?1 OR (?2 AND kind = 'stopped'))
-             AND (kind <> 'codex-change' OR ?4)`,
-          [Number(full), Number(saidStopped), NEVER_HELD_BACK, eligible]
+           WHERE outcome IS NULL AND kind <> ?4 AND (?2 OR (?3 AND kind = 'stopped'))
+             AND ${ELIGIBLE}`,
+          [scope, Number(full), Number(saidStopped), NEVER_HELD_BACK]
         );
         const next = db
-          .query<Row, [number]>(
-            `SELECT ${COLUMNS} FROM notice WHERE outcome IS NULL AND (kind <> 'codex-change' OR ?)
+          .query<Row, [string]>(
+            `SELECT ${COLUMNS} FROM notice WHERE outcome IS NULL AND ${ELIGIBLE}
              ORDER BY ring DESC, decided_at, rowid LIMIT 1`
           )
-          .get(eligible);
+          .get(scope);
         if (next === null) return;
         db.run("UPDATE notice SET outcome = 'sending', sent_at = ? WHERE key = ?", [now, next.key]);
         claimed = toNotice({ ...next, outcome: "sending", sent_at: now });

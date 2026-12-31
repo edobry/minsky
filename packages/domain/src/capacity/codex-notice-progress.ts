@@ -244,6 +244,7 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
     checkedAt: number;
     validUntil: number;
     archives: EvidencePage[];
+    scheduled: boolean;
     personal: (now: number) => boolean;
   } | null = null;
   let generation = 0;
@@ -359,6 +360,7 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
         const scheduled = input.scheduled;
         verified = {
           archives,
+          scheduled: Boolean(scheduled),
           personal: (at) => !scheduled || scheduled.allowsPersonal?.(binding, at) === true,
           binding,
           checkpoint: { ...progress, weeklyAfter, revision: saved?.revision ?? 0 },
@@ -468,7 +470,15 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
     };
   }
 
-  return { record, since, reserve, current, deliveryCheck };
+  function deliveryScope(now: number) {
+    if (!current(now)) return "none";
+    return verified?.scheduled ? "scheduled" : "raw";
+  }
+
+  return { record, since, reserve, current, deliveryScope, deliveryCheck };
 }
 
-export type CodexNoticeProgress = Omit<ReturnType<typeof codexProgress>, "current">;
+export type CodexNoticeProgress = Omit<
+  ReturnType<typeof codexProgress>,
+  "current" | "deliveryScope"
+>;
