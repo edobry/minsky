@@ -85,8 +85,12 @@ must control both files. Do not copy either from an unverified candidate.
   recover the last trusted selection independently. Bootstrapping again from a
   downloaded tip would allow an older valid signature to reset the serial.
 
-Both files must be ordinary files with no other hard links. The directory and
-files must be owned by the current user or root and deny group and other writes.
+Use a normalized absolute path for the trust directory. Every directory from the
+filesystem root through the trust directory must be a real directory. The verifier
+checks parents first and rejects symbolic links. Both files must be ordinary files
+with no other hard links. The directories and files must be owned by the current
+user or root and deny group and other writes. Keep all other access to that path
+under the same control, including any additional permissions granted by macOS.
 The verifier disables replacement objects and lazy fetching. It checks the SSH
 signature and reads one non-executable regular blob from that exact commit. It
 does not follow a branch or consult the working tree. A preview returns the

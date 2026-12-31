@@ -11,7 +11,12 @@ import {
   statSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { MAX_PIN_BYTES, verifyMacCandidate, type MacGit } from "./lib/mac-pin";
+import {
+  MAX_PIN_BYTES,
+  requireProtectedMacDirectory,
+  verifyMacCandidate,
+  type MacGit,
+} from "./lib/mac-pin";
 
 const systemPath = "/usr/bin:/bin";
 
@@ -34,10 +39,11 @@ function readRegular(path: string, checkLength: (size: number) => boolean): Buff
   }
 }
 
-function trustedFile(path: string, directory: boolean) {
+function trustedFile(path: string) {
   const info = lstatSync(path);
   if (
-    (directory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1) ||
+    !info.isFile() ||
+    info.nlink !== 1 ||
     (info.mode & 0o022) !== 0 ||
     (info.uid !== process.getuid?.() && info.uid !== 0)
   ) {
@@ -111,13 +117,13 @@ function preview(args: string[]) {
   }
   const gitDir = realpathSync(source);
   const repository = basename(gitDir).toLowerCase() === ".git" ? dirname(gitDir) : gitDir;
-  trustedFile(localTrust, true);
-  const trust = realpathSync(localTrust);
+  requireProtectedMacDirectory(localTrust, process.getuid?.(), lstatSync);
+  const trust = localTrust;
   requireSeparateTrust(repository, trust);
   const signers = join(trust, "allowed_signers");
   const state = join(trust, "selection");
-  trustedFile(signers, false);
-  trustedFile(state, false);
+  trustedFile(signers);
+  trustedFile(state);
   const history = readRegular(state, (size) => size > 0 && size <= MAX_PIN_BYTES).toString("utf8");
   const { pin, decision } = verifyMacCandidate(
     { infraCommit, history, platform: `${process.platform}-${process.arch}`, bun: Bun.version },

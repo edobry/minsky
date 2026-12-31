@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   createMacPin,
   parseMacPin,
+  requireProtectedMacDirectory,
   verifyMacCandidate,
   type MacCandidate,
   type MacGit,
@@ -52,6 +53,52 @@ function source(
     throw new Error("Unexpected Git object request");
   };
 }
+
+describe("Mac signer trust directory", () => {
+  const path = "/opt/services/policy";
+  const uid = 501;
+
+  test("checks the entire protected path from the root before using the directory", () => {
+    const seen: string[] = [];
+    requireProtectedMacDirectory(path, uid, (current) => {
+      seen.push(current);
+      return { uid: current === path ? uid : 0, mode: 0o755, isDirectory: () => true };
+    });
+    expect(seen).toEqual(["/", "/opt", "/opt/services", path]);
+  });
+
+  test("rejects a replaceable parent before reading any descendant", () => {
+    // A protected leaf alone can still be swapped through an unprotected ancestor.
+    for (const unsafe of [
+      { uid, mode: 0o770, isDirectory: () => true },
+      { uid, mode: 0o707, isDirectory: () => true },
+      { uid: uid + 1, mode: 0o700, isDirectory: () => true },
+      { uid, mode: 0o700, isDirectory: () => false },
+    ]) {
+      const seen: string[] = [];
+      expect(() =>
+        requireProtectedMacDirectory(path, uid, (current) => {
+          seen.push(current);
+          return current === "/opt" ? unsafe : { uid, mode: 0o700, isDirectory: () => true };
+        })
+      ).toThrow("protected");
+      expect(seen).toEqual(["/", "/opt"]);
+    }
+  });
+
+  test("rejects ambiguous paths before consulting the filesystem", () => {
+    for (const input of ["policy", "/opt/../policy", "/opt//policy", "/opt/./policy"]) {
+      let reads = 0;
+      expect(() =>
+        requireProtectedMacDirectory(input, uid, () => {
+          reads++;
+          return { uid, mode: 0o700, isDirectory: () => true };
+        })
+      ).toThrow("absolute");
+      expect(reads).toBe(0);
+    }
+  });
+});
 
 describe("Mac service pin", () => {
   test("produces one complete, byte-exact release selection", () => {

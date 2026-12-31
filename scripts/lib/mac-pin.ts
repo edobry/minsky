@@ -1,4 +1,31 @@
+import { dirname, resolve } from "node:path";
 import { verifyMacRelease, type MacRelease, type ReleaseFile } from "./mac-release";
+
+interface TrustDirectory {
+  uid: number;
+  mode: number;
+  isDirectory(): boolean;
+}
+
+/** Visit parents first so no lookup crosses a replaceable directory or symbolic link. */
+export function requireProtectedMacDirectory(
+  path: string,
+  uid: number | undefined,
+  inspect: (path: string) => TrustDirectory
+): void {
+  if (path !== resolve(path)) throw new Error("Expected a normalized absolute Mac trust path");
+  const chain = [path];
+  for (let current = path; current !== dirname(current); ) {
+    current = dirname(current);
+    chain.push(current);
+  }
+  for (const directory of chain.reverse()) {
+    const info = inspect(directory);
+    if (!info.isDirectory() || (info.mode & 0o022) !== 0 || (info.uid !== uid && info.uid !== 0)) {
+      throw new Error("Expected a protected Mac trust directory and ancestors");
+    }
+  }
+}
 
 type BuildIdentity = Pick<MacRelease, "commit" | "version" | "platform" | "bun">;
 
