@@ -336,6 +336,7 @@ wins over a skill copied from outside.
 | All is well                 | Nothing, or one calm line for the whole group                               | "No problems found" in every row              |
 | The reading is old          | The same shape, broken or faded, with its age: "3 h"                        | "This may be out of date"                     |
 | There is no reading         | An empty outline, or a dash in a table                                      | A zero, or "No reading available"             |
+| The reading failed          | The same empty outline with a mark: "Unavailable"                           | A zero, or an empty space                     |
 | It is estimated             | A dashed or hatched shape beside the solid measured one                     | "Estimated, not confirmed"                    |
 | Something important changed | A mark with its age that goes away: "Reset 5 min ago". Motion once, at most | A line that stays after it stopped being news |
 
@@ -346,12 +347,15 @@ wins over a skill copied from outside.
 - **No sentence in a row, a card or a headline of status.** A sentence belongs where someone
   has to decide or act and a mark would leave them guessing: a confirmation, an error with a
   next step, a page used for the first time.
-- **One or two visible words on a mark.** An icon alone is for a control the person knows from
+- **One or two visible words on a mark,** and a number or an age where that is the point
+  ("Reset 5 min ago"). An icon alone is for a control the person knows from
   its place, such as close or expand. The collapsed rail is the one icon-only navigation: the
   person chose it, and one key brings the labels back.
 - **At most five or six marks in view.** With more than that, show the worst and a count.
 - **No mark when nobody needs to act or know.** A mark for "normal" uses up attention.
-- **Color is never the only sign.** Use at least three of icon, shape, color and words. Colors
+- **Color is never the only sign.** Use at least three of icon, shape, color and words. A status
+  dot (§4) is the small exception: it stands beside the name or age that tells its state, and has
+  an accessible name. Colors
   follow §5: red to act now, amber for what is due, old or used up. A quota that ran out
   renews by itself, so it is amber.
 

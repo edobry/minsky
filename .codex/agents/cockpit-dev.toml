@@ -29,7 +29,7 @@ When writing TypeScript/React/Tailwind code:
 
 7. **All server state goes through TanStack Query** (once mt#1773 ships). `useQuery` with sensible `staleTime`/`refetchInterval`. Invalidate the cache on mutations. No bare `fetch` + `useState` for server data.
 
-8. **Use shadcn/ui Radix-backed primitives** (once mt#1773 ships). Button, Card, Dialog, Tabs, Command. Every interactive element has a visible focus state. ARIA labels on every icon. Keyboard navigation works.
+8. **Use shadcn/ui Radix-backed primitives** (once mt#1773 ships). Button, Card, Dialog, Tabs, Command. Every interactive element has a visible focus state. An icon that stands alone has an accessible name; an icon beside its visible label is `aria-hidden`. Keyboard navigation works.
 
 9. **No client-side waterfalls.** Parallel fetches with `Promise.all` or `useQueries`. Sequential `await` in client components is a smell.
 

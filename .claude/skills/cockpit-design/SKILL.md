@@ -191,7 +191,7 @@ Post-mt#1935 the liveness dots use the cockpit-local `liveness.*` sub-tokens dir
 - `healthy`: `bg-liveness-healthy` (green; cockpit-local — brand palette has no `success`)
 - `idle`: `bg-liveness-idle` (amber; maps onto `warn.amber` range)
 - `stale`: `bg-liveness-stale` (a deeper amber than idle; red is for real failures, design-system §5.1)
-- `orphaned`: `bg-liveness-orphaned` (muted blue-gray; maps onto `text.subtle` range)
+- `orphaned`: `bg-liveness-orphaned` (red; the one real failure among the four)
 
 For a live dot that should breathe per the brand motion budget, add `animate-status-dot` (1.6s opacity pulse, gated on `prefers-reduced-motion`).
 
@@ -498,7 +498,7 @@ Show full status (`TODO`, `PLANNING`, `READY`, `IN-PROGRESS`, `IN-REVIEW`, `DONE
 
 ### 5. Hover-only critical info
 
-Critical state (status, age, blocking) should be visible without hover. Visible means drawn or in a word or two, not in a sentence (design-system §8). Use hover for SECONDARY info (full timestamps, full IDs, expanded metadata), and give touch and keyboard a way to it.
+Critical state (status, age, blocking) should be visible without hover. How to show it without a sentence: design-system §8. Use hover for SECONDARY info (full timestamps, full IDs, expanded metadata).
 
 ### 6. Modal-everything
 
@@ -510,7 +510,7 @@ When mt#1773 lands TanStack Query, all data fetching should use `useQuery` with 
 
 ### 8. Treating widgets as standalone
 
-The widget framework (mt#1144) lets each widget declare its data dependencies and degrade gracefully. Don't write a widget that crashes the dashboard when its data source is down — the framework expects you to return a `degraded` state. On the page that is a mark of one or two words, with the reason in the details (design-system §8). Pattern: `<DegradedCard reason="session_provider unavailable" />`.
+The widget framework (mt#1144) lets each widget declare its data dependencies and degrade gracefully. Don't write a widget that crashes the dashboard when its data source is down — the framework expects you to return a `degraded` state. How to draw it: design-system §8. Pattern: `<DegradedCard reason="session_provider unavailable" />`.
 
 ## Cross-references
 
