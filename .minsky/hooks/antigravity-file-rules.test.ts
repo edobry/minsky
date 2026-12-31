@@ -1,9 +1,10 @@
 /* eslint-disable custom/no-real-fs-in-tests -- the subject is which real folder a file belongs to and what two processes remember; each test has a temporary folder of its own. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -153,12 +154,64 @@ describe("the rules of a file", () => {
     expect(await rulesFor(read(file), places)).toBeUndefined();
   });
 
-  test("the lock of a program that was stopped does not last", async () => {
-    const lock = join(base, "chat/scratch/minsky-rules.lock");
-    write(lock, "");
-    utimesSync(lock, new Date(0), new Date(0));
-    expect(await rulesFor(read(inProject("src/a.ts")), places)).toContain(RULE);
-    expect(existsSync(lock)).toBe(false);
+  describe("when something is wrong with what was shown", () => {
+    const scratch = (name: string) => join(base, "chat/scratch", name);
+    const SHOWN = "minsky-rules-shown.json";
+    const LOCK = "minsky-rules.lock";
+    const call = () => read(inProject("src/a.ts"));
+
+    test("a broken file is told, and the next call brings the rules", async () => {
+      write(scratch(SHOWN), '{"house-st');
+      await expect(rulesFor(call(), places)).rejects.toThrow("JSON");
+      expect(await rulesFor(call(), places)).toContain(RULE);
+      expect(await rulesFor(call(), places)).toBeUndefined();
+    });
+
+    test("a file that cannot be written is told", async () => {
+      mkdirSync(join(scratch(SHOWN), "a-folder"), { recursive: true });
+      await expect(rulesFor(call(), places)).rejects.toThrow();
+    });
+
+    test("a record that cannot be read is told beside the rules", async () => {
+      const told: string[] = [];
+      const report = (line: string) => void told.push(line);
+      const start = Date.parse("2026-12-31T10:00:00Z");
+      expect(await rulesFor(call(), places, { now: () => start, report })).toContain(RULE);
+      mkdirSync(call().antigravity?.record ?? "", { recursive: true });
+      // An hour later nobody knows whether the chat was condensed since.
+      const later = { now: () => start + 61 * 60_000, report };
+      expect(await rulesFor(call(), places, later)).toContain(RULE);
+      expect(told).toHaveLength(1);
+      await expect(rulesFor(call(), places, later)).rejects.toThrow("EISDIR");
+    });
+
+    test("a lock that stays is told, and the rules come later", async () => {
+      write(scratch(LOCK), "another call");
+      await expect(rulesFor(call(), places)).rejects.toThrow("lock");
+      expect(String(readFileSync(scratch(LOCK)))).toBe("another call");
+      rmSync(scratch(LOCK));
+      expect(await rulesFor(call(), places)).toContain(RULE);
+    });
+
+    test("the lock of a program that was stopped does not last, whoever finds it first", async () => {
+      write(scratch(LOCK), "a program that was stopped");
+      utimesSync(scratch(LOCK), new Date(0), new Date(0));
+      const answers = await Promise.all([1, 2, 3, 4].map(() => rulesFor(call(), places)));
+      expect(answers.filter((answer) => answer !== undefined)).toHaveLength(1);
+      expect(readdirSync(join(base, "chat/scratch"))).toEqual([SHOWN]);
+    });
+  });
+
+  test("a rule of the same name with another text comes as well", async () => {
+    const workspace = join(places.sessionsDir, "one");
+    checkout(workspace, "Write long names.");
+    checkout(join(places.sessionsDir, "two"));
+    expect(await rulesFor(read(inProject("src/a.ts")), places)).toContain(RULE_TEXT);
+    expect(await rulesFor(read(join(workspace, "src/a.ts")), places)).toContain(
+      "Write long names."
+    );
+    const same = join(places.sessionsDir, "two/src/a.ts");
+    expect(await rulesFor(read(same), places)).toBeUndefined();
   });
 });
 

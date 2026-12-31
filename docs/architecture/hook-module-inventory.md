@@ -452,6 +452,7 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `cloud-join-message.ts`                       | already-domain | —           |
 | `build-claim-injection-detector.ts`           | movable        | no          |
 | `antigravity-file-rules.ts`                   | immovable      | —           |
+| `antigravity-memory.ts`                       | immovable      | —           |
 | `check-branch-fresh.ts`                       | immovable      | —           |
 | `dispatch-intent-store.ts`                    | immovable      | —           |
 | `dispatch-intent-write-gate.ts`               | already-domain | —           |

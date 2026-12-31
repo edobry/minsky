@@ -92,6 +92,8 @@ export interface Verdict {
   ends?: boolean;
   /** The check did not run to its end. */
   fault?: string;
+  /** Said to the person. Antigravity has no place for it, so it goes to the log. */
+  message?: string;
 }
 
 export type RunCheck = (check: Check, payload: string) => Promise<Ending>;
@@ -321,11 +323,13 @@ export function readVerdict(check: Check, ending: Ending): Verdict {
     output.decision === "deny" ||
     specific.permissionDecision === "deny";
   const note = text(specific.additionalContext);
+  const message = text(output.systemMessage);
   return {
     script,
     ...(refuses ? { refusal: reason } : {}),
     ...(specific.permissionDecision === "ask" ? { question: reason } : {}),
     ...(note ? { note, uncut: check.uncut } : {}),
+    ...(message ? { message } : {}),
     ...(output.continue === false ? { ends: true } : {}),
   };
 }
@@ -407,7 +411,7 @@ export interface BridgeDeps {
   notes: NoteStore;
   /** The chat's record in Claude Code's form. `undefined`, with a report, if it cannot be read. */
   openChat: (event: AntigravityEvent) => Promise<ChatCopy | undefined>;
-  /** A fault that does not change the answer. */
+  /** A line for the log: a fault that does not change the answer, or a check's word to the person. */
   report: (line: string) => void;
   /** Whether the person has written since this was last asked for the chat. */
   isNewMessage: (event: AntigravityEvent) => Promise<boolean>;
@@ -433,7 +437,9 @@ export async function handleEvent(
         readVerdict(check, await deps.run(check, check.chat ? withChat : input))
       )
     );
-    for (const { script, fault } of verdicts) if (fault) deps.report(`${script}: ${fault}`);
+    for (const { script, fault, message } of verdicts) {
+      for (const line of present([fault, message])) deps.report(`${script}: ${line}`);
+    }
     return antigravityAnswer(event, verdicts, deps.notes);
   } finally {
     chat?.remove();
@@ -559,7 +565,7 @@ async function main(eventName: string, listPath: string): Promise<Answer> {
     const list = JSON.parse(String(readFileSync(listPath, "utf-8"))) as CheckList;
     const projectDir = dirname(dirname(resolve(listPath)));
     const cwd = event.cwd && existsSync(event.cwd) ? event.cwd : projectDir;
-    const report = (line: string) => console.error(`Minsky check failed: ${line}`);
+    const report = (line: string) => console.error(`Minsky check ${line}`);
     return await handleEvent(event, list, projectDir, {
       run: processRunner(resolve(dirname(listPath), list.scripts), cwd, projectDir),
       notes: fileNotes,

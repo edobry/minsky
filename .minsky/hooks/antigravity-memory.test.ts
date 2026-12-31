@@ -40,11 +40,13 @@ async function lookup(prompt: string, ending: { stdout?: string; exitCode?: numb
     write: (entry) => void logged.push(entry),
     emit: async (event) => void sent.push(event),
   };
+  const told: string[] = [];
   const text = await memoriesFor(
     { hook_event_name: "UserPromptSubmit", session_id: "main", cwd: "/work", prompt },
+    (line) => told.push(line),
     deps
   );
-  return { text, calls, logged, sent };
+  return { text, calls, logged, sent, told };
 }
 
 describe("the memories that match a message", () => {
@@ -58,22 +60,27 @@ describe("the memories that match a message", () => {
   });
 
   test("a short message is not looked up", async () => {
-    const { text, calls } = await lookup("go on", { stdout: JSON.stringify(found) });
+    const { text, calls, told } = await lookup("go on", { stdout: JSON.stringify(found) });
     expect(text).toBeUndefined();
+    expect(told).toEqual([]);
     expect(calls).toHaveLength(0);
   });
 
   test.each([
-    ["the search fails", { exitCode: 1 }],
-    ["the search runs out of time", { exitCode: null }],
-    ["the search says nonsense", { stdout: "oops" }],
-    ["nothing matches", { stdout: JSON.stringify({ ...found, results: [] }) }],
-    ["the search is unavailable", { stdout: JSON.stringify({ ...found, degraded: true }) }],
-  ])("nothing is added when %s", async (_name, ending) => {
-    const { text, logged } = await lookup(QUESTION, ending);
+    ["the search fails", { exitCode: 1 }, ["memory lookup: cli-exit"]],
+    ["the search runs out of time", { exitCode: null }, ["memory lookup: timeout"]],
+    ["the search says nonsense", { stdout: "oops" }, ["memory lookup: unparseable output"]],
+    [
+      "the search is unavailable",
+      { stdout: JSON.stringify({ ...found, degraded: true }) },
+      ["memory lookup: degraded"],
+    ],
+    ["nothing matches", { stdout: JSON.stringify({ ...found, results: [] }) }, []],
+  ])("nothing is added when %s, and a fault is told", async (_name, ending, faults) => {
+    const { text, logged, told } = await lookup(QUESTION, ending);
     expect(text).toBeUndefined();
-    // The reason stays in the local log.
     expect(logged.map((entry) => entry.skipped)).toEqual([true]);
+    expect(told).toEqual(faults);
   });
 
   test("the chat does not wait for measurements to be sent", async () => {

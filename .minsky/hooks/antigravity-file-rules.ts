@@ -8,23 +8,24 @@
  * result. The choice of rules is that of Minsky's file tools.
  *
  * A script of its own because it needs installed packages, which the translator must not. When it
- * fails, the result stays as it was.
+ * fails, the result stays as it was and the translator logs the reason.
  *
  * @see docs/architecture/antigravity.md
  */
 
+import { createHash, randomUUID } from "node:crypto";
 import {
-  closeSync,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { getLoggableErrorSummary } from "../../packages/domain/src/errors/index";
 import {
   createScopedRuleDelivery,
   scopedRuleDeliveryDisabled,
@@ -58,8 +59,16 @@ export interface Places {
   sessionsDir: string;
 }
 
-/** Result and rules together, as in the answers of Minsky's file tools. */
+/**
+ * The result and the rules that come whole, as in the answers of Minsky's file tools. The headings
+ * and the rules that come as a path add a few thousand characters.
+ */
 const ANSWER_CHAR_LIMIT = 40_000;
+
+const NOTE =
+  "Project rules for files matching the listed paths. Each comes once in this chat, and again after " +
+  "the chat was condensed. They are not part of the result above: follow them, do not copy them " +
+  "into a file.";
 
 const SHOWN_FILE = "minsky-rules-shown.json";
 const LOCK_FILE = "minsky-rules.lock";
@@ -116,41 +125,84 @@ export function lastCondensed(record: string): number {
   return 0;
 }
 
-/** One small file for the whole chat, so a rule comes once whichever workspace a file is in. */
+/**
+ * One small file for the whole chat, so a rule comes once whichever workspace a file is in.
+ * A file that cannot be read as JSON is removed: this call fails, and the next one starts anew.
+ */
 function shownIn(file: string): ShownStore {
   return {
     get() {
       if (!existsSync(file)) return {};
-      const parsed: unknown = JSON.parse(String(readFileSync(file, "utf-8")));
-      return parsed !== null && typeof parsed === "object" ? (parsed as ShownEntries) : {};
+      const text = String(readFileSync(file, "utf-8"));
+      try {
+        const parsed: unknown = JSON.parse(text);
+        return parsed !== null && typeof parsed === "object" ? (parsed as ShownEntries) : {};
+      } catch (error) {
+        rmSync(file, { force: true });
+        throw error;
+      }
     },
-    put: (_key, entries) => writeFileSync(file, JSON.stringify(entries)),
+    put(_key, entries) {
+      // In one step, because the translator may stop this program at any moment.
+      const next = `${file}.${randomUUID()}`;
+      try {
+        writeFileSync(next, JSON.stringify(entries));
+        renameSync(next, file);
+      } finally {
+        rmSync(next, { force: true });
+      }
+    },
   };
+}
+
+const ageOf = (file: string): number => {
+  const since = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+  return since === undefined ? 0 : Date.now() - since;
+};
+
+/** Takes away a lock whose owner was stopped. Of several callers one gets it. */
+function removeStale(lock: string): void {
+  if (ageOf(lock) <= LOCK_STALE_MS) return;
+  const taken = `${lock}.${randomUUID()}`;
+  try {
+    renameSync(lock, taken);
+    // Another caller was faster, and this is already the next owner's.
+    if (ageOf(taken) <= LOCK_STALE_MS) renameSync(taken, lock);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw error;
+  } finally {
+    rmSync(taken, { force: true });
+  }
 }
 
 /**
  * Runs `work` while no other call of the chat does. Antigravity runs the hooks of parallel calls at
  * the same moment, and each would find nothing shown yet.
- * @returns `undefined` when the lock did not come free; the rules then come with a later file
+ * @throws when the lock did not come free; the rules then come with a later file
  */
-async function alone<T>(lock: string, work: () => T): Promise<T | undefined> {
+async function alone<T>(lock: string, work: () => T): Promise<T> {
+  const owner = randomUUID();
   for (let waited = 0; waited <= LOCK_WAIT_MS; waited += LOCK_TRY_MS) {
     try {
-      closeSync(openSync(lock, "wx"));
+      writeFileSync(lock, owner, { flag: "wx" });
     } catch (error) {
       if ((error as NodeJS.ErrnoException | undefined)?.code !== "EEXIST") throw error;
-      const since = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
-      if (since !== undefined && Date.now() - since > LOCK_STALE_MS) rmSync(lock, { force: true });
+      removeStale(lock);
       await Bun.sleep(LOCK_TRY_MS);
       continue;
     }
     try {
       return work();
     } finally {
-      rmSync(lock, { force: true });
+      if (existsSync(lock) && String(readFileSync(lock, "utf-8")) === owner) rmSync(lock);
     }
   }
-  return undefined;
+  throw new Error(`another call of the chat kept the lock for ${LOCK_WAIT_MS} milliseconds`);
+}
+
+interface RuleDeps {
+  now?: () => number;
+  report?: (line: string) => void;
 }
 
 function render({ note, rules }: ScopedRulesBlock, root: string): string {
@@ -165,12 +217,12 @@ function render({ note, rules }: ScopedRulesBlock, root: string): string {
 
 /**
  * The rules to put below the result of a call, or `undefined` when there is nothing to add.
- * @throws when the chat's scratch folder cannot be used
+ * @throws when something failed and there are no rules to add. A fault beside rules is reported.
  */
 export async function rulesFor(
   input: FileRulesInput,
   places: Places,
-  { now = Date.now }: { now?: () => number } = {}
+  { now = Date.now, report = console.error }: RuleDeps = {}
 ): Promise<string | undefined> {
   const { scratch, record } = input.antigravity ?? {};
   const file = input.tool_input.file_path;
@@ -185,6 +237,7 @@ export async function rulesFor(
 
   mkdirSync(scratch, { recursive: true });
   const store = shownIn(join(scratch, SHOWN_FILE));
+  const faults: unknown[] = [];
   const delivery = createScopedRuleDelivery({
     loader: defaultScopedRuleLoader,
     store,
@@ -195,6 +248,11 @@ export async function rulesFor(
     // Nothing is shown again for its age: a helper agent has an id of its own here, and the
     // record tells when the chat was condensed.
     conversationTtlMs: Number.POSITIVE_INFINITY,
+    note: NOTE,
+    // By the text as well: a workspace may have changed a rule, or belong to another project.
+    shownKey: ({ name, body }) =>
+      `${name} ${createHash("sha256").update(body).digest("hex").slice(0, 12)}`,
+    onFault: (fault) => faults.push(fault),
     // This program ends with the call, so it starts no compile. The reason reaches the model.
     generateRules: () => {
       throw new Error("a hook does not start it");
@@ -216,15 +274,31 @@ export async function rulesFor(
     store.put(SHOWN_FILE, { ...shown, [key]: { at: now(), level: "full" } });
     return found;
   });
+  if (!block && faults.length > 0) throw faults[0];
+  for (const fault of faults) report(getLoggableErrorSummary(fault));
   return block ? render(block, root) : undefined;
 }
 
 if (import.meta.main) {
-  const text = await rulesFor(await readInput<FileRulesInput>(), {
-    projectDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd(),
-    sessionsDir: getSessionsDir(),
-  });
-  if (text) {
-    writeOutput({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text } });
+  try {
+    const told: string[] = [];
+    const places = {
+      projectDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd(),
+      sessionsDir: getSessionsDir(),
+    };
+    const text = await rulesFor(await readInput<FileRulesInput>(), places, {
+      report: (line) => told.push(line),
+    });
+    writeOutput({
+      ...(text && {
+        hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text },
+      }),
+      // The translator puts this into Antigravity's log.
+      ...(told.length > 0 && { systemMessage: told.join("; ") }),
+    });
+  } catch (error) {
+    // One line: the translator logs the last one.
+    console.error(getLoggableErrorSummary(error));
+    process.exit(1);
   }
 }

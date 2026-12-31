@@ -387,6 +387,13 @@ describe("after a call", () => {
     expect(result).toEqual({});
   });
 
+  test("what a check says to the person is logged, because Antigravity shows it nowhere", async () => {
+    const said = { systemMessage: "main was not updated", ...JSON.parse(notes("N").stdout) };
+    const { result, reports } = await answer(done(), says(said), post);
+    expect(result).toEqual({ overwriteResult: "the result\n\nN" });
+    expect(reports).toEqual([`${GUARD}: main was not updated`]);
+  });
+
   test("a check that fails here changes nothing", async () => {
     const { result, reports } = await answer(done(), { code: 1, stdout: "", stderr: "" }, post);
     expect(result).toEqual({});

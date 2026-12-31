@@ -4,11 +4,11 @@ What Minsky gives Antigravity (the desktop app and the `agy` command) in a check
 there, and what is missing. Every file named here is written by `minsky compile` and ignored by
 git: change the source and compile, never the output.
 
-| What         | File Antigravity reads      | Made by the target  | Source                                                                        |
-| ------------ | --------------------------- | ------------------- | ----------------------------------------------------------------------------- |
-| Instructions | `.agents/rules/minsky-*.md` | `antigravity-rules` | `.minsky/rules/always-loaded/short.md`: the common part and Antigravity's own |
-| Checks       | `.agents/hooks.json`        | `antigravity-hooks` | `.claude/settings.json`, `codex-hook-policy.ts`, `antigravity-hook-policy.ts` |
-| Skills       | `.agents/skills/`           | `codex-skills`      | `.minsky/skills/`                                                             |
+| What         | File Antigravity reads      | Made by the target  | Source                                                                                                     |
+| ------------ | --------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Instructions | `.agents/rules/minsky-*.md` | `antigravity-rules` | `.minsky/rules/always-loaded/short.md`: the common part and Antigravity's own                              |
+| Checks       | `.agents/hooks.json`        | `antigravity-hooks` | `.claude/settings.json`, `codex-hook-policy.ts`, `antigravity-hook-policy.ts`, `antigravity-own-checks.ts` |
+| Skills       | `.agents/skills/`           | `codex-skills`      | `.minsky/skills/`                                                                                          |
 
 Minsky's tool server is set up per person, in `~/.gemini/config/mcp_config.json`, through
 `minsky mcp shim`.
@@ -33,8 +33,8 @@ end. Only this target writes it. It is for what no check enforces here and what 
 ## Memories and rules tied to files
 
 Claude Code does both by itself or in a place Antigravity does not have. Here the translator starts
-two scripts of Minsky's own for it, listed in `antigravity-own-checks.ts`. Neither refuses anything,
-and when one fails the chat goes on as if it had said nothing.
+two scripts of Minsky's own for it, listed in `antigravity-own-checks.ts`. Neither refuses anything.
+When one fails the chat goes on as if it had said nothing, and the reason is in Antigravity's log.
 
 **Memories** (`antigravity-memory.ts`). Antigravity has no event for a message of the person.
 `PreInvocation` runs before every model call and carries the person's last text, so the translator
@@ -50,7 +50,9 @@ the switch that turns it off are those of Minsky's own file tools
 ([scoped-rules-in-file-tool-answers.md](scoped-rules-in-file-tool-answers.md)). What differs:
 
 - A rule comes once per chat, however long it lasts, and again after the chat was condensed. That is
-  read from the chat's record (a line of type `CHECKPOINT`). A helper agent has a chat of its own.
+  read from the chat's record (a line of type `CHECKPOINT`). While the record cannot be read, a rule
+  comes again after an hour. A helper agent has a chat of its own.
+- A rule of the same name with another text, as in a workspace that changes it, comes as well.
 - What came through Minsky's tools is not known here, so such a rule can come a second time.
 - Rules are taken from the project the hooks belong to and from Minsky's workspaces only. A rule is an
   instruction, and another checkout must not give any.
