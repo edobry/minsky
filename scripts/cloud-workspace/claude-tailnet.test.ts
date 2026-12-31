@@ -263,6 +263,16 @@ describe("joinTailnet", () => {
     expect(m.daemons).toEqual([]);
   });
 
+  test.each<[string, Faults, boolean]>([
+    ["a join removes the note that Claude was told to connect", {}, false],
+    ["a join that Tailscale refused keeps it", { join: failed(1, USED_KEY) }, true],
+  ])("%s", async (_name, faults, kept) => {
+    const m = machine({ installed: true, faults });
+    m.files.set("/state/told-to-connect", "0");
+    await joinTailnet(m.deps);
+    expect(m.files.has("/state/told-to-connect")).toBe(kept);
+  });
+
   test("without a key the worker is told that live Minsky is not available", async () => {
     for (const TS_AUTHKEY of [undefined, "", "  "]) {
       const m = machine({ env: { TS_AUTHKEY, MINSKY_CLOUD_COCKPIT_URL: URL_VALUE } });

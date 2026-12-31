@@ -1,10 +1,11 @@
 // Part of the message hook, for Claude cloud sessions (mt#7045): at the person's
 // message on a machine that is not connected to live Minsky, ask Claude to fetch a
-// key with `session_tailnet_key`. The start hook does not ask: at a wake it may not
-// run, or its text may not reach Claude, and every sleep ends the connection.
+// key with `session_tailnet_key`. The start hook does not ask: at a wake it runs, but
+// its text often does not reach Claude, and every sleep ends the connection.
 //
 // Claude is told once for each start of the machine, and once more after a
-// connection that was there has gone: the note `told-to-connect` holds the time.
+// connection that was there has gone: the note at `toldNotePath` holds the time, and
+// every join removes it, as does a message that finds the machine connected.
 //
 // Nothing here or in what it imports statically needs an installed package. The
 // network code is loaded only in a cloud session.
@@ -13,12 +14,12 @@ import type {
   isJoinLockFresh,
   isTailnetRunning,
   TailnetDeps,
+  toldNotePath,
 } from "../../scripts/cloud-workspace/claude-tailnet";
 import type { readStatus } from "../../scripts/cloud-workspace/claude-tailnet-wait";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { CANARY_MODE_ENV, type ClaudeHookInput } from "./types";
 
-export const NOTE_FILE = "told-to-connect";
 /** Of the question to the network program. The person's message waits for it. */
 export const STATUS_LIMIT_MS = 2_000;
 
@@ -34,18 +35,16 @@ export function callTheKeyTool(cloudSession: string): string {
   );
 }
 
-const notePath = (deps: TailnetDeps) => `${deps.stateDir}/${NOTE_FILE}`;
-
-/** Note that Claude is told now. Throws where the note cannot be written. */
-function writeNote(deps: TailnetDeps): void {
+/** Note at `path` that Claude is told now. Throws where the note cannot be written. */
+function writeNote(deps: TailnetDeps, path: string): void {
   deps.files.makePrivateDir(deps.stateDir);
-  deps.files.remove(notePath(deps));
-  deps.files.writePrivate(notePath(deps), String(deps.now()));
+  deps.files.remove(path);
+  deps.files.writePrivate(path, String(deps.now()));
 }
 
-/** Whether Claude was told since this machine started. */
-function wasTold(deps: TailnetDeps): boolean {
-  const note = deps.files.read(notePath(deps));
+/** Whether Claude was told since this machine started, and since its last join. */
+function wasTold(deps: TailnetDeps, path: string): boolean {
+  const note = deps.files.read(path);
   if (note === null) return false;
   const up = Number.parseFloat(deps.files.read("/proc/uptime") ?? "");
   // Where the start cannot be read, a note that is there counts.
@@ -56,6 +55,7 @@ export interface ReconnectTailnet {
   deps: TailnetDeps;
   isRunning: typeof isTailnetRunning;
   isJoinLockFresh: typeof isJoinLockFresh;
+  notePath: typeof toldNotePath;
   readStatus: typeof readStatus;
 }
 
@@ -74,6 +74,7 @@ export const realReconnectDeps: ReconnectDeps = {
       deps: tailnet.realTailnetDeps(),
       isRunning: tailnet.isTailnetRunning,
       isJoinLockFresh: tailnet.isJoinLockFresh,
+      notePath: tailnet.toldNotePath,
       readStatus: waiting.readStatus,
     };
   },
@@ -115,7 +116,9 @@ export async function reconnectContext(deps: ReconnectDeps): Promise<string | nu
   const id = deps.env["CLAUDE_CODE_REMOTE_SESSION_ID"];
   if (deps.env["CLAUDE_CODE_REMOTE"] !== "true" || !id) return null;
   try {
-    const { deps: machine, isRunning, isJoinLockFresh, readStatus } = await deps.tailnet();
+    const tailnet = await deps.tailnet();
+    const { deps: machine, isRunning, isJoinLockFresh, readStatus } = tailnet;
+    const note = tailnet.notePath(machine);
     let overran = false;
     const probe: TailnetDeps = {
       ...machine,
@@ -126,16 +129,16 @@ export async function reconnectContext(deps: ReconnectDeps): Promise<string | nu
       },
     };
     if (isRunning(probe, STATUS_LIMIT_MS)) {
-      machine.files.remove(notePath(machine));
+      machine.files.remove(note);
       return null;
     }
     // A question that got no answer in time says nothing about the connection.
     if (overran || isJoinLockFresh(machine)) return null;
     const waiting = readStatus(machine);
     if (waiting?.state === "waiting" && machine.now() < waiting.until) return null;
-    if (wasTold(machine)) return null;
+    if (wasTold(machine, note)) return null;
     // Before the text: without the note it would come at every message.
-    writeNote(machine);
+    writeNote(machine, note);
     return callTheKeyTool(id);
   } catch {
     // intentional-swallow: a check that fails says nothing, and the message passes.

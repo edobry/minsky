@@ -13,9 +13,9 @@ passes unchanged. Outside a cloud session it does nothing and loads no network c
 ## Why it is here and not in the start hook
 
 A sleeping cloud machine loses its connection, and at the next message it is started anew.
-The start hook often does not run then, or its run does not reach Claude. The message hook is
-seen to run at every wake. So the start hook asks for nothing, and this part is the one place
-that does.
+The start hook runs then, but its text often does not reach Claude, and the hook cannot know
+it. The text of the message hook was seen to arrive at every wake. So the start hook asks for
+nothing, and this part is the one place that does.
 
 ## When it says nothing
 
@@ -23,8 +23,8 @@ that does.
 - Another join holds the lock, or a key is kept for a card and its time is not over.
 - Claude was told since this machine started. The note `told-to-connect` in the state folder
   holds the time; the start is now minus the seconds in `/proc/uptime`. Where that cannot be
-  read, a note that is there counts. A connection that is seen removes the note, so a later
-  loss is told once more.
+  read, a note that is there counts. Every join removes the note, and so does a message that
+  finds the machine connected, so a later loss is told once more.
 - The network program does not answer within 2 seconds, the check fails, or the note cannot
   be written (the text would come at every message).
 - Minsky's own messages: the dispatcher takes them out before any part runs.

@@ -10,7 +10,8 @@
  * `joinTailnet` in cloud sessions only, on every start and resume. When Minsky
  * sends this machine a one-time key in a message, `cloud-join-message.ts` calls
  * it, and when the worker asks for one through the key tool, `cloud-key-tool.ts`
- * does. `cloud-reconnect.ts` only looks, at the person's messages. The settings it needs are described in `docs/claude-cloud-environment.md`.
+ * does. `cloud-reconnect.ts` only looks, at the person's messages. The settings it
+ * needs are described in `docs/claude-cloud-environment.md`.
  *
  * One lock in the state folder covers every join, because they share the key file.
  * The start hook does not wait for it; the other two do.
@@ -440,6 +441,12 @@ async function confirmMinsky(
   }
 }
 
+/**
+ * Where `cloud-reconnect.ts` notes that Claude was told to connect this machine. A join
+ * removes it, so a connection that is lost after that join is told again.
+ */
+export const toldNotePath = (deps: TailnetDeps) => join(deps.stateDir, "told-to-connect");
+
 const lockPath = (deps: TailnetDeps) => join(deps.stateDir, "join.lock");
 
 /** When the lock was taken. NaN for one that is not there or has no time yet. */
@@ -595,6 +602,7 @@ export async function joinTailnet(
           joinWithKey(deps, tailscale, env, key, keyFile);
           hostsAllowed = true;
           steps.push("join");
+          deps.files.remove(toldNotePath(deps));
         }
       } finally {
         release();

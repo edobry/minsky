@@ -162,8 +162,8 @@ is part of it.
    `cloudSession` (`.minsky/hooks/cloud-reconnect.ts`, a part of the message hook). It is
    told once for each start of the machine, and once more after a connection has been lost.
    Nothing is said while a join is under way or a key is kept for a card, or where the check
-   does not answer within 2 seconds. The start hook does not ask: at a wake it often does
-   not run.
+   does not answer within 2 seconds. The start hook does not ask: at a wake it runs, but its
+   text often does not reach the worker.
 2. The worker calls the tool. Before the call, the hook `.minsky/hooks/cloud-key-tool.ts`
    refuses it on a machine that is already connected. Else, for a connector's server, it
    allows the call and puts the machine's own id into it. There is no question to the person in
@@ -208,8 +208,9 @@ given as many keys as it may.
 `scripts/cloud-workspace/claude-tailnet.ts`. Without a key it stops at step 2, which is normal:
 with the person's message, the worker on a machine that is not connected at that moment is
 told to ask for one through the connector, or a message with a key follows, and either runs
-the same steps with its key. A local session does nothing of it. The start hook does not
-run at every wake of a paused machine; the message hook and `resume` do not need it.
+the same steps with its key. A local session does nothing of it. At the wake of a paused
+machine the start hook runs too, but its text often does not reach the worker, so do not count
+on its message after a pause; the message hook and `resume` do not need it.
 
 Before a machine that is not connected downloads anything, it asks its web proxy for every
 needed host. A refusal (HTTP 403) means that the environment blocks the host: nothing is

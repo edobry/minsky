@@ -5,12 +5,13 @@ import {
   isJoinLockFresh,
   isTailnetRunning,
   JOIN_LOCK_STALE_MS,
+  joinTailnet,
+  toldNotePath,
 } from "../../scripts/cloud-workspace/claude-tailnet";
 import { readStatus } from "../../scripts/cloud-workspace/claude-tailnet-wait";
 import {
   callTheKeyTool,
   canaryReconnectDeps,
-  NOTE_FILE,
   type ReconnectDeps,
   reconnectContext,
   STATUS_LIMIT_MS,
@@ -19,7 +20,7 @@ import { GUARD_REGISTRY } from "./registry";
 import { ACTION_REQUEST_PRIORITY } from "./registry-effects";
 
 const ID = "cse_invented01";
-const NOTE = `/state/${NOTE_FILE}`;
+const NOTE = "/state/told-to-connect";
 const LOCK = "/state/join.lock";
 const STATUS = "/state/wait-status.json";
 const NOW = 10_000_000;
@@ -79,7 +80,13 @@ function machine() {
     env: box.env,
     tailnet: async () => {
       box.loads += 1;
-      return { deps, isRunning: isTailnetRunning, isJoinLockFresh, readStatus };
+      return {
+        deps,
+        isRunning: isTailnetRunning,
+        isJoinLockFresh,
+        notePath: toldNotePath,
+        readStatus,
+      };
     },
   };
   startedAgo(60);
@@ -152,6 +159,24 @@ describe("a cloud machine that is not connected", () => {
     expect(await m.say()).toBeNull();
     expect(m.files.has(NOTE)).toBe(false);
     m.box.state = "none";
+    expect(await m.say()).toBe(callTheKeyTool(ID));
+  });
+
+  test("gets it once more when a connection came and went between two messages", async () => {
+    const m = machine();
+    m.box.state = "NeedsLogin";
+    await m.say();
+    // The join that the key tool makes while Claude works. No message comes meanwhile.
+    const { run } = m.deps;
+    const joining: TailnetDeps = {
+      ...m.deps,
+      env: { TS_AUTHKEY: "tskey-auth-invented-for-this-test" },
+      run: (command, options) =>
+        command.includes("up")
+          ? { exitCode: 0, stdout: "", stderr: "", timedOut: false }
+          : run(command, options),
+    };
+    expect((await joinTailnet(joining, { checkMinsky: false })).steps).toContain("join");
     expect(await m.say()).toBe(callTheKeyTool(ID));
   });
 
