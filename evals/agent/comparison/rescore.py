@@ -44,7 +44,7 @@ DIED = 'the client did not end normally'
 # stays not valid (`run.mark_pins`). `batch_stop` is the batch's reason for stopping after the session; a
 # record with one stays not valid too (`run.mark_stop`). `transcript` says whether the client wrote one
 # and where; a session with hooks and none stays not valid (`run.mark_transcript`).
-RUN_ONLY = ('short_text', 'hooks_left_out', 'pins_problems', 'batch_stop', 'transcript', 'effort', 'max_turns', 'identity_via', 'conversation_set_by', 'conversation_ids',
+RUN_ONLY = ('client', 'short_text', 'hooks_left_out', 'pins_problems', 'batch_stop', 'transcript', 'effort', 'max_turns', 'identity_via', 'conversation_set_by', 'conversation_ids',
             'instruction_files')
 
 
@@ -87,7 +87,9 @@ def rescore(folder):
     hooks = (was.get('hooks') or old.get('hooks') or 'on') != 'off by request'
     started = (folder / 'work' / 'repo' / '.pilot-started').exists() or bool(old.get('pilot_started'))
     seconds, model = old.get('seconds') or 0, old.get('model_requested')
-    now = harness(events, seconds, hooks, started, model, timed_out=was.get('outcome') == 'timeout')
+    # Whether a Codex session can be counted was read from Codex's own record, which this one does not hold.
+    now = dict(was) if old.get('client') == 'codex' else harness(
+        events, seconds, hooks, started, model, timed_out=was.get('outcome') == 'timeout')
     if was.get('valid') is False and DIED in str(was.get('why')):
         # Only the run saw the client die; the stream cannot say it.
         now = dict(now, valid=False, why='; '.join(filter(None, [str(was['why']), now.get('why')]))[:600])
