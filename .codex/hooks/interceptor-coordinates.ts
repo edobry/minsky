@@ -389,6 +389,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   ["block-bulk-process-kill", structuralGate],
+  ["block-codex-app-open", structuralGate],
   ["block-concurrent-bulk-mutation", structuralGate],
   ["block-live-cluster-deletion", structuralGate],
   ["block-secret-file-read", structuralGate],

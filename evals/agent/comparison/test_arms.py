@@ -239,7 +239,8 @@ class ListedTexts(unittest.TestCase):
             'v5': arms.Text(True, 'c8897b0479b454a5288cc4394140048a16aa0102d42df40972f53535c199861f', 32698,
                             'add1c63f0dea3a0e0dd4ee89f4c680a32e685d9d750dcffd6e65d336b61e343e'),
             'v6': arms.Text(True, '25363e7f68c8f6f4d071d459ff80bd3281816e237eeac0f7ddbc77740dd7e187', 32690,
-                            '9b426e2f3193d0c49c5729b00b9fa402672af5953b9f454f4cbad49c85aaa1c1')})
+                            '9b426e2f3193d0c49c5729b00b9fa402672af5953b9f454f4cbad49c85aaa1c1',
+                            codex=(32684, '2cd16987913bb3ed295cc93164e8885a84a89100f2543ab682f71b24fa243436'))})
         self.assertEqual(arms.DEFAULT_TEXT, 'v3')
 
     def test_the_counted_batch_takes_versions_3_to_6_and_no_earlier_version_or_variant(self):

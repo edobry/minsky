@@ -8,8 +8,8 @@
 - **Bundle:** mt#1768 (Cockpit design + engineering bundle)
 
 This skill is vendored from the upstream repo with one modification: `allowed-tools` has been
-stripped from the frontmatter. To update, refetch from the source URL and replace SKILL.md,
-then re-apply this strip.
+stripped from the frontmatter. To update, refetch from the source URL, replace
+`.minsky/skills/impeccable/SKILL.md`, re-apply this strip, and run `minsky compile`.
 
 **Modification from upstream:** Stripped `allowed-tools: Bash(npx impeccable *)` from
 frontmatter — vendored as documentation-only per mt#1777 R1 review
