@@ -38,6 +38,8 @@ export interface OpenTaskRow {
 export interface FollowThroughSnapshot {
   projectId: string;
   asks: readonly AskRow[];
+  /** Scoped identities that could collide with a candidate, including other kinds and states. */
+  relatedAskIds: readonly string[];
   parents: readonly ParentRow[];
   /** The open tasks of the project. */
   openTasks: readonly OpenTaskRow[];
@@ -144,28 +146,63 @@ export function exclusionOf(ask: AskRow, projectId: string): Exclusion | null {
   return readOperatorAnswer(ask) === null ? "unreadable-answer" : null;
 }
 
-export interface AskCitations {
-  /** Lower-case `ask#N`. */
+interface AskCitations {
   shortIds: ReadonlySet<string>;
-  /** Full ids and prefixes of eight characters or more, in lower case. */
-  idParts: readonly string[];
+  ids: ReadonlySet<string>;
+}
+
+interface AmbiguousReference {
+  task: string;
+  prefix: string;
+  matches: number;
 }
 
 const SHORT_ID = /(?<![a-z0-9_-])ask#\d+(?![a-z0-9_])/g;
 const ID_PART = /(?<![a-z0-9_-])[0-9a-f]{8}(?:-[0-9a-f]+)*(?![a-z0-9_])/g;
+export const PREFIX_CHARS = 8;
 
-export function askCitationsIn(text: string): AskCitations {
-  const lower = text.toLowerCase().replaceAll("ask%23", "ask#");
-  return {
-    shortIds: new Set(lower.match(SHORT_ID) ?? []),
-    idParts: [...new Set(lower.match(ID_PART) ?? [])],
-  };
+// All scoped identities with a candidate's first eight digits count, even open or excluded Asks.
+function identityIndex(snapshot: FollowThroughSnapshot) {
+  const index = new Map<string, Set<string>>();
+  const ids = [
+    ...snapshot.asks.filter((a) => a.projectId === snapshot.projectId).map((a) => a.id),
+    ...snapshot.relatedAskIds,
+  ];
+  for (const id of ids) {
+    const key = id.slice(0, PREFIX_CHARS).toLowerCase();
+    const group = index.get(key) ?? new Set<string>();
+    group.add(id.toLowerCase());
+    index.set(key, group);
+  }
+  return index;
 }
 
-export function citesAsk(citations: AskCitations, ask: Pick<AskRow, "id" | "shortId">): boolean {
-  if (ask.shortId !== null && citations.shortIds.has(ask.shortId.toLowerCase())) return true;
-  const id = ask.id.toLowerCase();
-  return citations.idParts.some((part) => id.startsWith(part));
+function askCitationsIn(
+  task: OpenTaskRow,
+  index: ReadonlyMap<string, ReadonlySet<string>>,
+  ambiguous: AmbiguousReference[]
+): AskCitations {
+  const lower = `${task.title ?? ""}\n${task.spec ?? ""}`
+    .toLowerCase()
+    .replaceAll("ask%23", "ask#");
+  const ids = new Set<string>();
+  for (const part of new Set(lower.match(ID_PART) ?? [])) {
+    const group = index.get(part.slice(0, PREFIX_CHARS));
+    if (!group) continue;
+    const matches = [...group].filter((id) => id.startsWith(part));
+    const [match] = matches;
+    if (matches.length === 1 && match) ids.add(match);
+    else if (matches.length > 1)
+      ambiguous.push({ task: task.id, prefix: part, matches: matches.length });
+  }
+  return { shortIds: new Set(lower.match(SHORT_ID) ?? []), ids };
+}
+
+function citesAsk(citations: AskCitations, ask: Pick<AskRow, "id" | "shortId">): boolean {
+  return (
+    (ask.shortId !== null && citations.shortIds.has(ask.shortId.toLowerCase())) ||
+    citations.ids.has(ask.id.toLowerCase())
+  );
 }
 
 const KNOWN_STATUSES: ReadonlySet<string> = new Set(Object.values(TaskStatus));
@@ -221,6 +258,10 @@ export interface FollowThroughProjection {
     openTasks: number;
     openTasksWithoutSpec: number;
   };
+  /** Answers to review, including those with only incidental references. */
+  reviewQueue: string[];
+  unresolvedParents: string[];
+  ambiguousReferences: AmbiguousReference[];
   noOpenCitation: FollowThroughRow[];
   citedOnly: FollowThroughRow[];
   owned: FollowThroughRow[];
@@ -261,11 +302,14 @@ export function projectFollowThrough(
     omitTasks.filter((id) => snapshot.openTasks.some((task) => task.id === id))
   );
   const parents = new Map(snapshot.parents.filter((p) => !omitted.has(p.id)).map((p) => [p.id, p]));
+  const index = identityIndex(snapshot);
+  const ambiguousReferences: AmbiguousReference[] = [];
+  const unresolvedParents: string[] = [];
   const tasks = snapshot.openTasks
     .filter((task) => !omitted.has(task.id))
     .map((task) => ({
       id: task.id,
-      citations: askCitationsIn(`${task.title ?? ""}\n${task.spec ?? ""}`),
+      citations: askCitationsIn(task, index, ambiguousReferences),
     }))
     .sort((a, b) => numberIn(a.id) - numberIn(b.id));
   const openIds = new Set(tasks.map((task) => task.id));
@@ -294,6 +338,10 @@ export function projectFollowThrough(
     const parentState = parentStateOf(ask.parentTaskId, parents, projectId);
     parentCounts[parentState] += 1;
     if (parentState === "open") continue;
+    if (parentState === "unknown") {
+      unresolvedParents.push(ref);
+      continue;
+    }
     candidates.set(ref, {
       ref,
       kind: ask.kind,
@@ -339,6 +387,11 @@ export function projectFollowThrough(
         (task) => task.spec === null && !omitted.has(task.id)
       ).length,
     },
+    reviewQueue: unowned.map((row) => row.ref),
+    unresolvedParents,
+    ambiguousReferences: ambiguousReferences.sort(
+      (a, b) => a.task.localeCompare(b.task) || a.prefix.localeCompare(b.prefix)
+    ),
     noOpenCitation,
     citedOnly,
     owned,

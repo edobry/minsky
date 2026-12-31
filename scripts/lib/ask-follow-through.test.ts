@@ -2,11 +2,11 @@
  * Every ask, task and answer here is made up. Real records are private and stay out of this file.
  */
 import { describe, expect, test } from "bun:test";
-import { parseAuditArgs, publicReport } from "../asks-follow-through";
+import { Database } from "bun:sqlite";
+import { drizzle } from "drizzle-orm/pg-proxy";
+import { parseAuditArgs, publicReport, readAuditSnapshot } from "../asks-follow-through";
 import {
-  askCitationsIn,
   buildFollowThroughReport,
-  citesAsk,
   exclusionOf,
   isOpenStatus,
   parentStateOf,
@@ -53,6 +53,7 @@ function snapshot(overrides: Partial<FollowThroughSnapshot> = {}): FollowThrough
   return {
     projectId: PROJECT,
     asks: [ask(7)],
+    relatedAskIds: [],
     parents: [{ id: PARENT, status: "DONE", projectId: PROJECT }],
     openTasks: [],
     ...overrides,
@@ -179,6 +180,12 @@ describe("exclusionOf", () => {
 describe("citations", () => {
   const target = ask(818);
 
+  // Exercise the project lookup so a prefix must be unique before the citation can count.
+  function cited(text: string) {
+    const data = snapshot({ asks: [target], openTasks: [openTask(OWNER, text)] });
+    return refs(projectFollowThrough(data, {}).citedOnly);
+  }
+
   test.each([
     ["the short id", "See ask#818."],
     ["the short id in upper case", "See ASK#818"],
@@ -187,7 +194,7 @@ describe("citations", () => {
     ["an id prefix", `ask ${target.id.slice(0, 8)}, answered`],
     ["a longer id prefix", `(${target.id.slice(0, 13)})`],
   ])("%s counts", (_name, text) => {
-    expect(citesAsk(askCitationsIn(text), target)).toBe(true);
+    expect(cited(text)).toEqual(["ask#818"]);
   });
 
   test.each([
@@ -201,7 +208,46 @@ describe("citations", () => {
     ["an id inside a longer hex string", `ff${target.id.slice(0, 8)}`],
     ["fewer than eight characters", target.id.slice(0, 7)],
   ])("%s does not count", (_name, text) => {
-    expect(citesAsk(askCitationsIn(text), target)).toBe(false);
+    expect(cited(text)).toEqual([]);
+  });
+});
+
+describe("ambiguous citations", () => {
+  const first = ask(41);
+  const prefix = first.id.slice(0, 8);
+  const second = ask(42, { id: `${prefix}-1234-4000-8000-000000000002` });
+
+  test("a shared prefix neither hides an answer nor qualifies an owner", () => {
+    const data = snapshot({
+      asks: [first, second],
+      openTasks: [openTask(OWNER, `Is this ${prefix}?`)],
+    });
+    const result = projectFollowThrough(data, { owners: [{ ask: "ask#41", task: OWNER }] });
+    expect(refs(result.noOpenCitation)).toEqual(["ask#41", "ask#42"]);
+    expect(result.ambiguousReferences).toEqual([{ task: OWNER, prefix, matches: 2 }]);
+    expect(result.refusedOwners[0]?.reason).toBe("task-does-not-name-ask");
+    expect(result.owned).toEqual([]);
+  });
+
+  test("an Ask outside the answer set still disambiguates a shared prefix", () => {
+    const data = snapshot({
+      asks: [first],
+      relatedAskIds: [second.id],
+      openTasks: [openTask(AUDIT, prefix), openTask(OWNER, first.id.slice(0, 13))],
+    });
+    const result = projectFollowThrough(data, {});
+    expect(result.citedOnly[0]?.citedBy).toEqual([OWNER]);
+    expect(result.ambiguousReferences).toEqual([{ task: AUDIT, prefix, matches: 2 }]);
+  });
+
+  test("an exact reference stays valid even beside an ambiguous one", () => {
+    const data = snapshot({
+      asks: [first, second],
+      openTasks: [openTask(OWNER, `${prefix} ${first.id} ask#42`)],
+    });
+    const result = projectFollowThrough(data, {});
+    expect(refs(result.citedOnly)).toEqual(["ask#41", "ask#42"]);
+    expect(result.ambiguousReferences).toHaveLength(1);
   });
 });
 
@@ -312,12 +358,14 @@ describe("projectFollowThrough", () => {
 
     const result = projectFollowThrough(data, {});
 
+    // A parent with unknown scope used to inflate the uncited count. Only verified gaps belong here.
     expect(result.noOpenCitation.map((row) => row.parentState)).toEqual([
       "finished",
       "none",
       "not-found",
-      "unknown",
     ]);
+    expect(result.unresolvedParents).toEqual(["ask#4"]);
+    expect(result.counts.noOpenCitation).toBe(3);
     expect(result.counts.parents).toEqual({
       finished: 1,
       open: 0,
@@ -325,6 +373,28 @@ describe("projectFollowThrough", () => {
       "not-found": 1,
       unknown: 1,
     });
+  });
+
+  test("a reviewed citation cannot conceal an unresolved parent", () => {
+    const data = snapshot({
+      asks: [ask(1), ask(2, { parentTaskId: "mt#5" })],
+      parents: [
+        { id: PARENT, status: "DONE", projectId: OTHER_PROJECT },
+        { id: "mt#5", status: null, projectId: PROJECT },
+      ],
+      openTasks: [openTask(OWNER, "See ask#1 and ask#2")],
+    });
+    const report = publicReport(data, {
+      sample: 2,
+      omitTasks: [],
+      owners: [{ ask: "ask#1", task: OWNER }],
+    });
+    expect(report.unresolvedParents).toEqual(["ask#1", "ask#2"]);
+    expect(report.asStored.reviewQueue).toEqual([]);
+    expect(report.asStored.owned).toEqual([]);
+    expect(report.asStored.citedOnly).toEqual([]);
+    expect(report.asStored.refusedOwners[0]?.reason).toBe("ask-not-a-candidate");
+    expect(report.sample).toEqual([]);
   });
 
   test("the counts add up and excluded asks are named", () => {
@@ -380,9 +450,22 @@ describe("buildFollowThroughReport", () => {
     expect(refs(report.asStored.owned)).toEqual(["ask#7"]);
     expect(report.asStored.citedOnly).toEqual([]);
     expect(report.withOmission?.owned).toEqual([]);
-    // The audit's own mention is no owner and must not hide the answer.
+    expect(report.asStored.reviewQueue).toEqual([]);
+    expect(report.withOmission?.reviewQueue).toEqual(["ask#7"]);
+    // An audit reference excludes the answer from the literal uncited list on both sides.
+    expect(report.asStored.noOpenCitation).toEqual([]);
+    expect(report.withOmission?.noOpenCitation).toEqual([]);
     expect(report.withOmission?.citedOnly[0]?.citedBy).toEqual([AUDIT]);
     expect(report.withOmission?.counts.read).toBe(report.asStored.counts.read);
+  });
+
+  test("omitting the sole citation puts the answer on both lists", () => {
+    const only = snapshot({ openTasks: [openTask(OWNER, "Carries out ask#7")] });
+    const report = buildFollowThroughReport(only, { owners, omitTasks: [OWNER] });
+    expect(report.asStored.noOpenCitation).toEqual([]);
+    expect(report.asStored.reviewQueue).toEqual([]);
+    expect(refs(report.withOmission?.noOpenCitation ?? [])).toEqual(["ask#7"]);
+    expect(report.withOmission?.reviewQueue).toEqual(["ask#7"]);
   });
 
   test("with every task that names it left out, nothing names the answer", () => {
@@ -432,6 +515,79 @@ describe("sampleAcrossAges", () => {
 
   test("returns everything when fewer rows exist than were asked for", () => {
     expect(sampleAcrossAges(approvals, 20)).toEqual(approvals);
+  });
+});
+
+describe("the project audit query", () => {
+  test("unscoped parents, true orphans and colliding identifiers stay distinct", async () => {
+    // Exercise the real Drizzle selects on in-memory relational data. Only positional
+    // parameters change. PostgreSQL types and permissions are checked separately.
+    const sql = new Database(":memory:");
+    try {
+      sql.exec(`
+        create table asks (
+          id text, short_id text, kind text, state text, project_id text, parent_task_id text,
+          requestor text, title text, metadata text, responded_at text, options text, response text
+        );
+        create table tasks (id text, status text, project_id text, title text);
+        create table task_specs (task_id text, content text);
+      `);
+      const secretTitle = "out-of-project title";
+      const foreignParent = "mt#51";
+      const unassignedParent = "mt#52";
+      const missingParent = "mt#53";
+      const writeTask = sql.query("insert into tasks values (?, ?, ?, ?)");
+      writeTask.run(foreignParent, "TODO", OTHER_PROJECT, secretTitle);
+      writeTask.run(unassignedParent, "DONE", null, secretTitle);
+      writeTask.run(PARENT, "DONE", PROJECT, "Finished work");
+      const first = ask(1);
+      const prefix = first.id.slice(0, 8);
+      writeTask.run(AUDIT, "TODO", PROJECT, prefix);
+      const put = sql.query("insert into asks values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      for (const item of [
+        first,
+        ask(2, { parentTaskId: foreignParent }),
+        ask(3, { parentTaskId: unassignedParent }),
+        ask(4, { parentTaskId: missingParent }),
+        ask(5, { id: `${prefix}-1234-4000-8000-000000000005`, state: "routed" }),
+        ask(6, { id: `${prefix}-1234-4000-8000-000000000006`, projectId: OTHER_PROJECT }),
+      ]) {
+        put.run(
+          item.id,
+          item.shortId,
+          item.kind,
+          item.state,
+          item.projectId,
+          item.parentTaskId,
+          item.requestor,
+          item.title,
+          "{}",
+          null,
+          null,
+          JSON.stringify(item.response)
+        );
+      }
+      const reads: string[] = [];
+      const db = drizzle(async (statement, params) => {
+        reads.push(statement);
+        const rows = sql.query(statement.replace(/\$\d+/g, "?")).values(...params);
+        expect(JSON.stringify(rows)).not.toContain(secretTitle);
+        expect(JSON.stringify(rows)).not.toContain(OTHER_PROJECT);
+        return { rows };
+      });
+      const data = await readAuditSnapshot(db, PROJECT);
+      const report = publicReport(data, parseAuditArgs([]));
+      expect(report.unresolvedParents).toEqual(["ask#2", "ask#3"]);
+      expect(report.asStored.counts.parents["not-found"]).toBe(1);
+      expect(report.asStored.counts.parents.finished).toBe(1);
+      expect(report.asStored.counts.openTasks).toBe(1);
+      expect(report.asStored.ambiguousReferences).toEqual([{ task: AUDIT, prefix, matches: 2 }]);
+      expect(refs(report.asStored.noOpenCitation)).toEqual(["ask#1", "ask#4"]);
+      expect(report.sample).toEqual(["ask#1", "ask#4"]);
+      expect(reads.length).toBeLessThanOrEqual(3);
+    } finally {
+      sql.close();
+    }
   });
 });
 

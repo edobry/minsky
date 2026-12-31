@@ -6,7 +6,9 @@
  */
 import "reflect-metadata";
 import { parseArgs } from "node:util";
-import { and, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { TERMINAL_TASK_STATUS_VALUES } from "@minsky/domain/tasks/workflows";
 import { shouldAutoMigrate } from "@minsky/domain/persistence/providers/postgres-provider";
 import { resolveReadScope } from "@minsky/domain/project/read-scope";
 import { asksTable as asks } from "@minsky/domain/storage/schemas/ask-schema";
@@ -18,6 +20,7 @@ import { bootstrapPersistence } from "./lib/backfill-common";
 import {
   buildFollowThroughReport,
   DECISION_KINDS,
+  PREFIX_CHARS,
   isOpenStatus,
   sampleAcrossAges,
   type FollowThroughSnapshot,
@@ -25,7 +28,7 @@ import {
 } from "./lib/ask-follow-through";
 
 const HELP =
-  "bun scripts/asks-follow-through.ts [--sample 20] [--owner ask#N=mt#N] [--omit-task mt#N]";
+  "bun scripts/asks-follow-through.ts [--sample 20] [--owner ask#N=mt#N] [--omit-task mt#N]\nSee docs/asks-follow-through.md for the review procedure.";
 const MAX_ROWS = 10000;
 
 export function parseAuditArgs(args: string[]) {
@@ -57,16 +60,100 @@ export function publicReport(
   options: ReturnType<typeof parseAuditArgs>
 ) {
   const report = buildFollowThroughReport(snapshot, options);
-  const { noOpenCitation, citedOnly } = report.asStored;
+  const { noOpenCitation, unresolvedParents } = report.asStored;
   return {
     ...report,
-    unresolvedParents: [...noOpenCitation, ...citedOnly]
-      .filter((r) => r.parentState === "unknown")
-      .map((r) => r.ref),
-    sample: sampleAcrossAges(
-      noOpenCitation.filter((r) => r.parentState !== "unknown"),
-      options.sample
-    ).map((row) => row.ref),
+    unresolvedParents,
+    sample: sampleAcrossAges(noOpenCitation, options.sample).map((row) => row.ref),
+  };
+}
+
+/** Run within the caller's read-only project snapshot. */
+export async function readAuditSnapshot(
+  tx: Pick<PostgresJsDatabase, "select">,
+  projectId: string
+): Promise<FollowThroughSnapshot> {
+  const rows = await tx
+    .select({
+      id: asks.id,
+      shortId: asks.shortId,
+      kind: asks.kind,
+      state: asks.state,
+      projectId: asks.projectId,
+      parentTaskId: asks.parentTaskId,
+      parentExists: sql<boolean>`${tasks.id} is not null`,
+      parentStatus: sql<
+        string | null
+      >`case when ${tasks.projectId} = ${projectId} then ${tasks.status} end`,
+      requestor: asks.requestor,
+      title: asks.title,
+      machineFiled: sql<boolean>`${asks.metadata}->>'commitMessage' is not null`,
+      respondedAt: asks.respondedAt,
+      options: asks.options,
+      response: asks.response,
+    })
+    .from(asks)
+    .leftJoin(tasks, eq(tasks.id, asks.parentTaskId))
+    .where(
+      and(
+        eq(asks.projectId, projectId),
+        inArray(asks.kind, [...DECISION_KINDS]),
+        inArray(asks.state, ["responded", "closed"])
+      )
+    )
+    .limit(MAX_ROWS + 1);
+  if (rows.length > MAX_ROWS) throw new Error("Too many questions for a single snapshot");
+
+  // The Ask itself supplies the parent id. Read only existence and the status of a
+  // same-project parent. A different or absent project never yields task text or status.
+  const parents = rows.flatMap((r) =>
+    r.parentExists && r.parentTaskId
+      ? [
+          {
+            id: r.parentTaskId,
+            status: r.parentStatus,
+            projectId: r.parentStatus === null ? null : projectId,
+          },
+        ]
+      : []
+  );
+  const open = notInArray(tasks.status, [...TERMINAL_TASK_STATUS_VALUES]);
+  const linked = await tx
+    .select({
+      id: tasks.id,
+      title: tasks.title,
+      status: tasks.status,
+      spec: specs.content,
+    })
+    .from(tasks)
+    .leftJoin(specs, and(eq(tasks.id, specs.taskId), open))
+    .where(and(eq(tasks.projectId, projectId), open))
+    .limit(MAX_ROWS + 1);
+  if (linked.length > MAX_ROWS) throw new Error("Too many tasks for a single snapshot");
+
+  // For each candidate, only ids with the same first eight characters can cause
+  // ambiguity. Search those prefixes across every kind and state in the project.
+  const prefixes = [...new Set(rows.map((row) => row.id.slice(0, PREFIX_CHARS)))];
+  const related = await tx
+    .select({ id: asks.id })
+    .from(asks)
+    .where(
+      and(
+        eq(asks.projectId, projectId),
+        inArray(sql`substr(cast(${asks.id} as text), 1, ${PREFIX_CHARS})`, prefixes)
+      )
+    )
+    .limit(MAX_ROWS + 1);
+  if (related.length > MAX_ROWS) throw new Error("Too many identifiers for a single snapshot");
+  return {
+    projectId,
+    asks: rows.map((r) => ({
+      ...r,
+      respondedAt: r.respondedAt?.toISOString() ?? null,
+    })),
+    parents,
+    relatedAskIds: related.map((row) => row.id),
+    openTasks: linked.filter((task) => isOpenStatus(task.status)),
   };
 }
 
@@ -83,61 +170,7 @@ async function loadSnapshot(): Promise<FollowThroughSnapshot> {
           "Ask follow-through"
         );
         if (scope.kind !== "scoped") throw new Error("Unresolved project");
-        const projectId = scope.scope;
-        const rows = await tx
-          .select({
-            id: asks.id,
-            shortId: asks.shortId,
-            kind: asks.kind,
-            state: asks.state,
-            projectId: asks.projectId,
-            parentTaskId: asks.parentTaskId,
-            requestor: asks.requestor,
-            title: asks.title,
-            machineFiled: sql<boolean>`${asks.metadata}->>'commitMessage' is not null`,
-            respondedAt: asks.respondedAt,
-            options: asks.options,
-            response: asks.response,
-          })
-          .from(asks)
-          .where(
-            and(
-              eq(asks.projectId, projectId),
-              inArray(asks.kind, [...DECISION_KINDS]),
-              inArray(asks.state, ["responded", "closed"])
-            )
-          )
-          .limit(MAX_ROWS + 1);
-        if (rows.length > MAX_ROWS) throw new Error("Too many questions for a single snapshot");
-
-        const parents = [
-          ...new Set(rows.flatMap((row) => (row.parentTaskId ? [row.parentTaskId] : []))),
-        ];
-        const open = notInArray(tasks.status, ["DONE", "CLOSED"]);
-        const linked = await tx
-          .select({
-            id: tasks.id,
-            title: tasks.title,
-            status: tasks.status,
-            projectId: tasks.projectId,
-            spec: specs.content,
-          })
-          .from(tasks)
-          .leftJoin(specs, and(eq(tasks.id, specs.taskId), open))
-          .where(
-            and(
-              eq(tasks.projectId, projectId),
-              or(open, isNull(tasks.status), inArray(tasks.id, parents))
-            )
-          )
-          .limit(MAX_ROWS + 1);
-        if (linked.length > MAX_ROWS) throw new Error("Too many tasks for a single snapshot");
-        return {
-          projectId,
-          asks: rows.map((r) => ({ ...r, respondedAt: r.respondedAt?.toISOString() ?? null })),
-          parents: linked,
-          openTasks: linked.filter((task) => isOpenStatus(task.status)),
-        };
+        return readAuditSnapshot(tx, scope.scope);
       },
       { isolationLevel: "repeatable read", accessMode: "read only" }
     );
