@@ -241,6 +241,39 @@ describe("buildIngestBody", () => {
   });
 });
 
+describe("the answer of the cloud key tool", () => {
+  const key = "tskey-auth-INVENTED-runstate123";
+  const answer = writeJoinMessage({ key, suffix: "abc12345" }, "tool-answer");
+  const call = {
+    session_id: "conv-1",
+    hook_event_name: "PostToolUse",
+    cwd: "/repo",
+    tool_name: "mcp__Minsky__session_tailnet_key",
+    tool_input: { cloudSession: "cse_invented01" },
+    tool_response: [{ type: "text", text: answer }],
+    tool_result: { content: answer },
+  } as ClaudeHookInput;
+
+  test("is not sent to the cockpit; the rest of the event is", () => {
+    for (const env of [{ CLAUDE_CODE_REMOTE: "true" }, {}]) {
+      const body = buildIngestBody(call, AT, env);
+      expect(JSON.stringify(body)).not.toContain(key);
+      expect(body?.["payload"]).toEqual({
+        session_id: "conv-1",
+        hook_event_name: "PostToolUse",
+        cwd: "/repo",
+        tool_name: "mcp__Minsky__session_tailnet_key",
+        tool_input: { cloudSession: "cse_invented01" },
+      });
+    }
+  });
+
+  test("another tool's answer is sent as before", () => {
+    const other = { ...call, tool_name: "mcp__Minsky__tasks_get" } as ClaudeHookInput;
+    expect(JSON.stringify(buildIngestBody(other, AT, {}))).toContain(key);
+  });
+});
+
 describe("resolveCockpitOrigin", () => {
   test("prefers the explicit override env var", () => {
     const io = fakeIo({}, { [COCKPIT_URL_ENV]: "http://127.0.0.1:9999" });
