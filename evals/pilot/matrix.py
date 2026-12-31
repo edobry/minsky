@@ -34,17 +34,19 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 # Provider -> the adapter class prefix. The class picks the client; the model is a kwarg.
-PROVIDERS = {'claude': 'Haiku', 'codex': 'Luna'}
+PROVIDERS = {'claude': 'Haiku', 'codex': 'Luna', 'gemini': 'Gemini'}
 EFFORTS = {'claude': ('low', 'medium', 'high', 'xhigh', 'max'),
-           'codex': ('minimal', 'low', 'medium', 'high', 'xhigh')}
+           'codex': ('minimal', 'low', 'medium', 'high', 'xhigh'),
+           'gemini': ('low', 'medium', 'high', 'xhigh')}
 ARMS = ('stock', 'minsky')
 CAP = 4  # concurrent sessions per provider subscription
 API_KEY_VARS = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
                 'OPENAI_API_KEY', 'CODEX_API_KEY')
 # agent.harness_preflight names checks '<provider>.<check>'; another provider's checks do not gate this one.
+# It covers these two. A run with another provider is blocked by a reason that says so (Evidence.harness).
 HARNESS_PROVIDERS = ('claude', 'codex')
 # Verification only: these classes run agent/offline.py instead of a model client. See --offline-client.
-OFFLINE = 'agent.offline:Offline'  # + Haiku/Luna + Stock/Minsky
+OFFLINE = 'agent.offline:Offline'  # + Haiku/Luna/Gemini + Stock/Minsky
 
 
 def task_name(t):
@@ -147,6 +149,12 @@ def preflight(provider, env=os.environ, home=Path.home(), unmanaged=None):
             extra = None
         if extra is not False:
             problems.append(f'Claude extra (paid) usage is not confirmed off: hasExtraUsageEnabled={extra}')
+    elif provider == 'gemini':
+        # Paid credits are switched off in each trial's own settings file, and the client reads it again afterwards.
+        from agent import gemini
+        problems += [f'{v} is set; only plan sign-in may run' for v in gemini.KEY_VARS if env.get(v)]
+        if not gemini.signed_in(dict(env)):
+            problems.append('agy is not signed in with a Google account')
     else:
         try:
             mode = json.loads((home / '.codex/auth.json').read_text()).get('auth_mode')
@@ -173,7 +181,7 @@ def preflight(provider, env=os.environ, home=Path.home(), unmanaged=None):
 
 def for_provider(reasons, provider):
     """Drop the other provider's '<provider>.<check>' reasons; keep this provider's and global ones."""
-    others = {p for p in HARNESS_PROVIDERS if p != provider}
+    others = {p for p in PROVIDERS if p != provider}
     return [r for r in reasons if r.split('.', 1)[0] not in others]
 
 
@@ -188,7 +196,8 @@ class Evidence:
         self.hashes = hashes or tp.verify_hashes
         self.record = record or hp.record_for
         self.load = load or profiles.load
-        self.harness = harness or (lambda: hp.gate(hp.OUT/'report.json'))
+        self.harness = harness or (lambda: hp.gate(hp.OUT/'report.json') +
+                                   [f'{p}.setup: no setup check covers this provider yet' for p in PROVIDERS if p not in HARNESS_PROVIDERS])
         self.dev = dev or hp.dev_gate
         self.controls = controls or (lambda: (REPO/'pilot/dev/verified.log').read_text())
         self.failed, self.unsupported = tp.Failed, profiles.Unsupported
@@ -344,6 +353,13 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     bad = [e for e in a.efforts if e not in EFFORTS[a.provider]]
     if bad:
         ap.error(f'{a.provider} efforts are {EFFORTS[a.provider]}; got {bad}')
+    if a.provider == 'gemini' and not a.offline_client:  # agy names a model and an effort together, and not every pair exists
+        from agent import gemini
+        for m, e in ((m, e) for m in a.models for e in a.efforts):
+            try:
+                gemini.model_id(m, e)
+            except ValueError as why:
+                ap.error(str(why))
     arms = tuple(arm for arm in ARMS if arm in a.arms)  # canonical order; duplicates collapse
     dev = not a.source_only
     tasks = a.task or [(REPO / 'task.path').read_text().strip()]
