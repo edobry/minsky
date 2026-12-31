@@ -42,8 +42,6 @@ ARMS = ('stock', 'minsky')
 CAP = 4  # concurrent sessions per provider subscription
 API_KEY_VARS = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
                 'OPENAI_API_KEY', 'CODEX_API_KEY')
-# agent.harness_preflight names checks '<provider>.<check>'; another provider's checks do not gate this one.
-# Gemini's have report files of their own (harness_preflight.EXTRA).
 # Verification only: these classes run agent/offline.py instead of a model client. See --offline-client.
 OFFLINE = 'agent.offline:Offline'  # + Haiku/Luna/Gemini + Stock/Minsky
 
@@ -179,7 +177,8 @@ def preflight(provider, env=os.environ, home=Path.home(), unmanaged=None):
 # ---------- per-task evidence ----------
 
 def for_provider(reasons, provider):
-    """Drop the other provider's '<provider>.<check>' reasons; keep this provider's and global ones."""
+    """Drop the other providers' '<provider>.<check>' reasons (agent.harness_preflight's names); keep this one's and global
+    ones. Gemini's checks have report files of their own (harness_preflight.EXTRA)."""
     others = {p for p in PROVIDERS if p != provider}
     return [r for r in reasons if r.split('.', 1)[0] not in others]
 

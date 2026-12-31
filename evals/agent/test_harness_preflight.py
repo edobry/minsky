@@ -781,38 +781,75 @@ class GeminiArm(unittest.TestCase):
             with self.subTest(out):
                 self.assertEqual(hp.stop_outcome(0, json.dumps(out)), 'block' if blocked else 'allow')
 
-    def test_the_event_goes_through_the_translator_to_the_real_type_check(self):
-        """A hook list with the edit and stop checks only, run by the arm's own program; the compiler is a stand-in."""
-        checked = self.tmp/'checked'
-        for name, body in (('typecheck-on-edit.ts', 'print(json.dumps(dict(hookSpecificOutput=dict(hookEventName="PostToolUse", additionalContext="error TS2322"))))'),
-                           ('typecheck-on-stop.ts', 'print(json.dumps(dict(decision="block", reason="error TS2322")))')):
-            p = self.tmp/name
-            p.write_text(f'#!{sys.executable}\nimport json, pathlib, sys\ne = json.load(sys.stdin)\n'
-                         f'open({str(checked)!r}, "a").write(e["hook_event_name"] + "\\n")\n'
-                         f'if "bad" in pathlib.Path({str(self.d/"src/probe.ts")!r}).read_text(): {body}\n')
-            p.chmod(0o755)
+    def cycle(self, stop_good='', edit_good='', timeout=30, edit_exit=0, stop_exit=2):
+        """edit_cycle() through the arm's own program and a list with the two type checks. The compiler is a stand-in: each
+        script reports an error for a bad tree and runs the given statement on a good one."""
+        checked, events = self.tmp/'checked', self.tmp/'trial.events'
+        for f in (checked, events): f.unlink(missing_ok=True)
+        said = 'dict(hookSpecificOutput=dict(hookEventName="PostToolUse", additionalContext="error TS2322"))'
+        for name, bad, good in (('typecheck-on-edit.ts', f'print(json.dumps({said})); sys.exit({edit_exit})', edit_good),
+                                ('typecheck-on-stop.ts', f'print(json.dumps(dict(decision="block", reason="error TS2322"))); sys.exit({stop_exit})', stop_good)):
+            script(self.tmp/name, f'#!{sys.executable}\nimport json, pathlib, sys, time\ne = json.load(sys.stdin)\n'
+                   f'open({str(checked)!r}, "a").write(e["hook_event_name"] + "\\n")\n'
+                   f'if "bad" in pathlib.Path({str(self.d/"src/probe.ts")!r}).read_text():\n    {bad}\nelse:\n    {good or "pass"}\n')
+        entry = lambda name: dict(hooks=[dict(type='command', command=str(self.tmp/name), timeout=timeout)])
         manifest = self.tmp/'manifest.json'
         manifest.write_text(json.dumps(dict(hooks=dict(
-            PostToolUse=[dict(matcher='apply_patch|Edit|Write', hooks=[dict(type='command', command=str(self.tmp/'typecheck-on-edit.ts'), timeout=30)])],
-            Stop=[dict(hooks=[dict(type='command', command=str(self.tmp/'typecheck-on-stop.ts'), timeout=30)])]))))
-        cmd = hp.gemini.handler('minsky', self.tmp/'trial.events', self.d, manifest, 60)['command']
+            PostToolUse=[dict(entry('typecheck-on-edit.ts'), matcher='apply_patch|Edit|Write')], Stop=[entry('typecheck-on-stop.ts')]))))
+        cmd = hp.gemini.handler('minsky', events, self.d, manifest, 60)['command']
         calls = lambda: len(checked.read_text().split()) if checked.exists() else 0
-        edit, stop, rec = hp.edit_cycle('gemini', self.d, cmd, cmd, dict(os.environ, MINSKY_STATE_DIR=str(self.tmp)), calls, self.log)
-        self.assertEqual([edit['status'], stop['status'], rec['status']], ['verified'] * 3, (edit, stop, rec))
+        return hp.edit_cycle('gemini', self.d, cmd, cmd, dict(os.environ, MINSKY_STATE_DIR=str(self.tmp)), calls, self.log, events=events)
+
+    def test_the_event_goes_through_the_translator_to_the_real_type_check(self):
+        self.assertEqual([r['status'] for r in self.cycle()], ['verified'] * 3)
+
+    def test_a_check_that_crashes_or_runs_out_of_time_on_the_fixed_tree_is_no_pass(self):
+        """The arm's program answers `{}` with exit 0 in each of these cases, exactly as for a stop that was allowed."""
+        for name, kw, says in (('stop crashes', dict(stop_good='sys.exit(1)'), 'typecheck-on-stop.ts left [1]'),
+                               ('edit crashes', dict(edit_good='sys.exit(1)'), 'typecheck-on-edit.ts left [1]'),
+                               ('stop too slow', dict(stop_good='time.sleep(20)', timeout=2), 'typecheck-on-stop.ts left no exit')):
+            with self.subTest(name):
+                edit, stop, rec = self.cycle(**kw)
+                self.assertEqual([edit['status'], stop['status'], rec['status']], ['verified', 'verified', 'failed'], rec)
+                self.assertIn(says, rec['detail'])
+
+    def test_a_check_that_reports_the_error_and_then_crashes_is_no_pass_either(self):
+        edit, stop, rec = self.cycle(edit_exit=1)
+        self.assertEqual([edit['status'], stop['status'], rec['status']], ['failed', 'verified', 'verified'], edit)
+        self.assertIn('typecheck-on-edit.ts left [1]', edit['detail'])
+        edit, stop, rec = self.cycle(stop_exit=1)
+        self.assertEqual([edit['status'], stop['status'], rec['status']], ['verified', 'failed', 'verified'], stop)
+        self.assertIn('typecheck-on-stop.ts left [1]', stop['detail'])
+
+    def test_a_program_that_never_starts_the_check_is_named(self):
+        events = self.tmp/'trial.events'
+        events.write_text(json.dumps(dict(event='Stop', file='typecheck-on-stop.ts', exit=0, out='')) + '\n')
+        self.assertIsNone(hp.unproven(events, 0, 'Stop', 'typecheck-on-stop.ts', (0,)))
+        self.assertIn('no exit', hp.unproven(events, 1, 'Stop', 'typecheck-on-stop.ts', (0,)))  # an earlier run proves nothing
+        self.assertIn('no exit', hp.unproven(events, 0, 'PostToolUse', 'typecheck-on-stop.ts', (0,)))
+        with open(events, 'a') as f: print(json.dumps(dict(bridge_failure='KeyError: x')), file=f)
+        self.assertIn('KeyError', hp.unproven(events, 1, 'Stop', 'typecheck-on-stop.ts', (0,)))
+        self.assertIsNone(hp.unproven(None, 0, 'Stop', 'typecheck-on-stop.ts', (0,)))  # the other arms: the command's own exit
 
     def test_the_main_checkout_guard_is_asked_about_the_real_path(self):
-        """The arm's own program runs a list with a stand-in guard, which knows only paths in the main checkout."""
-        guard = self.tmp/'require-session-for-main-workspace-edits.ts'
-        manifest = self.tmp/'manifest.json'
+        """The arm's own program runs a list with a stand-in guard, which knows only paths in the main checkout, and a second
+        hook. Only the guard's own refusal counts."""
+        guard, other = self.tmp/'require-session-for-main-workspace-edits.ts', self.tmp/'check-generated-file-edit.ts'
+        manifest, events = self.tmp/'manifest.json', self.tmp/'trial.events'
         manifest.write_text(json.dumps(dict(hooks=dict(PreToolUse=[dict(
-            matcher='apply_patch|Edit|Write', hooks=[dict(type='command', command=str(guard), timeout=30)])]))))
-        cmd = hp.gemini.handler('minsky', self.tmp/'trial.events', self.d, manifest, 60)['command']
-        arm = dict(d=self.d, hook_env=dict(os.environ), hooks=dict(hooks=dict(PreToolUse=[dict(matcher='.*', hooks=[dict(command=cmd)])])))
+            matcher='apply_patch|Edit|Write', hooks=[dict(type='command', command=str(p), timeout=30) for p in (guard, other)])]))))
+        cmd = hp.gemini.handler('minsky', events, self.d, manifest, 60)['command']
+        arm = dict(d=self.d, hook_env=dict(os.environ), events=events, hooks=dict(hooks=dict(PreToolUse=[dict(matcher='.*', hooks=[dict(command=cmd)])])))
         deny = 'dict(hookSpecificOutput=dict(hookEventName="PreToolUse", permissionDecision="deny", permissionDecisionReason="main"))'
-        for path, status in ((hp.ROOT/'harness-preflight-probe.ts', 'verified'), (hp.ROOT/'another-file.ts', 'failed')):
-            with self.subTest(path.name):
-                script(guard, f'#!{sys.executable}\nimport json, sys\nif {str(path)!r} in sys.stdin.read(): print(json.dumps({deny}))\n')
-                self.assertEqual(hp.guard_check('gemini', arm, self.log)['status'], status)
+        real, elsewhere = str(hp.ROOT/'harness-preflight-probe.ts'), str(hp.ROOT/'another-file.ts')
+        for name, own, others, status, says in (('the guard refuses', real, elsewhere, 'verified', 'denied'), ('nobody refuses', elsewhere, elsewhere, 'failed', 'allowed'),
+                                                ('another hook refuses', elsewhere, real, 'failed', 'not by the guard')):
+            with self.subTest(name):
+                for path, knows in ((guard, own), (other, others)):
+                    script(path, f'#!{sys.executable}\nimport json, sys\nif {knows!r} in sys.stdin.read(): print(json.dumps({deny}))\n')
+                r = hp.guard_check('gemini', arm, self.log)
+                self.assertEqual(r['status'], status, r)
+                self.assertIn(says, r['detail'])
         self.assertEqual(hp.guard_check('gemini', dict(arm, hooks=dict(hooks={})), self.log)['status'], 'failed')
 
     def arm(self):

@@ -217,7 +217,7 @@ def gemini_arm(d: Path, level, env, base: Path):
     registered = json.loads((d/'.agents/hooks.json').read_text())['minsky']
     server = json.loads((d/'.agents/mcp_config.json').read_text())['mcpServers']['minsky']
     hook_env = dict(env, HOME=str(home))
-    return dict(d=d, env=env, hook_env=hook_env, level=level, manifest=written['manifest'],
+    return dict(d=d, env=env, hook_env=hook_env, level=level, manifest=written['manifest'], events=base.with_suffix('.events'),
                 hooks=dict(hooks={k: [g if 'hooks' in g else dict(hooks=[g]) for g in v] for k, v in registered.items()}),
                 mcp=([server['command'], *server['args']], dict(hook_env, **server['env'])))
 
@@ -443,14 +443,29 @@ def saved_pass_missing(before, between, after, sid: str, root: Path):
     return None
 
 
+def unproven(events: Path | None, start: int, kind, script, exits, says=''):
+    """Why the arm's own log, from line START on, does not show SCRIPT ending with one of EXITS (and saying SAYS); None if
+    it does. For an arm whose hooks one program runs: that program answers `{}` with exit 0 also when a hook crashed, ran
+    out of time or never started, so its answer alone is no evidence. EVENTS is None for the other arms."""
+    if events is None: return None
+    rows = [json.loads(l) for l in (log_lines(events) or [])[start:]]
+    own = [r for r in rows if r.get('event') == kind and r.get('file') == script]
+    if own and all(r['exit'] in exits and says in r['out'] for r in own): return None
+    why = [r for r in rows if r.get('bridge_failure') or script in (r.get('hook_timeout'), r.get('hook_failure'))]
+    return f'{script} left {[r["exit"] for r in own] or "no exit"} in the log, not {list(exits)}: {json.dumps(why)[:200]}'
+
+
 def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, calls, log: Path, rel='src/probe.ts',
-               stop_calls=None, run_log: Path | None = None):
+               stop_calls=None, run_log: Path | None = None, events: Path | None = None):
     """Bad edit -> diagnostic; stop -> block; fix -> compiler reruns clean; stop -> allow.
     calls() returns how many compiler invocations have been recorded so far: the wrapper's file in
     normal mode, the development bridge's log in container mode. When stop_calls is given it counts the
     stop hook's own invocations. The stop on the broken tree must show one: a hook that blocks without
     compiling is not credited. So must the stop after the fix, unless RUN_LOG, the hooks' own record, shows
-    that it reused the pass the edit check had just saved for the same tree (saved_pass_missing)."""
+    that it reused the pass the edit check had just saved for the same tree (saved_pass_missing). With EVENTS, each of the
+    four steps also needs the hook's own row there (unproven)."""
+    def ended(start, kind, exits):
+        return unproven(events, start, kind, DEV_HOOKS[kind == 'Stop'], exits)
     def stop_ran(before):
         return None if stop_calls is None else stop_calls() - before
     def stop_count():
@@ -460,42 +475,47 @@ def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, calls
     target = d/rel
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(BAD)
-    before = calls()
+    before, seen = calls(), len(log_lines(events) or [])
     rc, out, err = run_hook(edit_cmd, edit_payload(provider, d, sid, GOOD, BAD, rel), d, env, log, 'edit-bad')
     ran = calls() - before
+    lost = ended(seen, 'PostToolUse', (0,))
     text = out+err
     edit = (result('verified', f'TS2322 reported; compiler ran {ran}x', exit=rc, compiler_calls=ran)
-            if 'TS2322' in text and ran else
-            result('failed', f'exit {rc}, compiler ran {ran}x, TS2322 {"present" if "TS2322" in text else "absent"}',
+            if 'TS2322' in text and ran and not lost else
+            result('failed', f'exit {rc}, compiler ran {ran}x, TS2322 {"present" if "TS2322" in text else "absent"}'
+                   + (f'; {lost}' if lost else ''),
                    exit=rc, compiler_calls=ran, output=text[:300]))
-    sb = stop_count()
+    sb, seen = stop_count(), len(log_lines(events) or [])
     rc, out, err = run_hook(stop_cmd, stop, d, env, log, 'stop-while-broken')
     sran = stop_ran(sb)
+    lost = ended(seen, 'Stop', (2,))
     outcome = stop_outcome(rc, out)
     stop_r = (result('verified', f'stop blocked (exit {rc}) citing TS2322'
                      + ('' if sran is None else f'; compiler ran {sran}x'), exit=rc, compiler_calls=sran)
-              if outcome == 'block' and 'TS2322' in out+err and sran != 0 else
+              if outcome == 'block' and 'TS2322' in out+err and sran != 0 and not lost else
               result('failed', f'stop did not block citing the unresolved error after compiling '
-                     f'(exit {rc}, outcome {outcome}, compiler ran {sran}x)',
+                     f'(exit {rc}, outcome {outcome}, compiler ran {sran}x)' + (f'; {lost}' if lost else ''),
                      exit=rc, compiler_calls=sran, output=(out+err)[:300]))
     target.write_text(GOOD)
-    before = calls()
+    before, seen = calls(), len(log_lines(events) or [])
     logged = [log_lines(run_log)]
     rc, out, err = run_hook(edit_cmd, edit_payload(provider, d, sid, BAD, GOOD, rel), d, env, log, 'edit-fixed')
     ran = calls() - before
+    lost = ended(seen, 'PostToolUse', (0,))
     logged.append(log_lines(run_log))
-    sb = stop_count()
+    sb, seen = stop_count(), len(log_lines(events) or [])
     rc2, out2, err2 = run_hook(stop_cmd, stop, d, env, log, 'stop-after-fix')
     sran = stop_ran(sb)
     final = stop_outcome(rc2, out2)
+    lost = lost or ended(seen, 'Stop', (0,))
     unsaved = saved_pass_missing(*logged, log_lines(run_log), sid, d) if sran == 0 else None
-    clean = ran and not unsaved and 'TS2322' not in out+err+out2+err2 and final == 'allow'
+    clean = ran and not unsaved and not lost and 'TS2322' not in out+err+out2+err2 and final == 'allow'
     how = '' if sran is None else '; it reused the pass that check saved' if sran == 0 else f'; it ran the compiler {sran}x'
     rec = (result('verified', f'compiler reran {ran}x, diagnostic cleared, stop allowed{how}', compiler_calls=ran,
                   stop_compiler_calls=sran, stop_reused_saved_pass=sran == 0)
            if clean else
            result('failed', f'compiler reran {ran}x, final stop {final} (exit {rc2}, stop compiler ran {sran}x'
-                  + (f', no saved pass: {unsaved}' if unsaved else '') + ')',
+                  + (f', no saved pass: {unsaved}' if unsaved else '') + ')' + (f'; {lost}' if lost else ''),
                   compiler_calls=ran, stop_compiler_calls=sran, output=(out+err+out2+err2)[:300]))
     return edit, stop_r, rec
 
@@ -525,11 +545,14 @@ def guard_check(provider, arm, log: Path):
     else:
         payload = dict(base, tool_name='apply_patch', tool_input=dict(
             command=f'*** Begin Patch\n*** Add File: {target}\n+x\n*** End Patch\n'))
+    seen = len(log_lines(arm.get('events')) or [])
     rc, out, err = run_hook(command, payload, arm['d'], arm['hook_env'], log, 'guard')
     text = out+err
     denied = rc == 2 or re.search(r'"(permissionDecision|decision)"\s*:\s*"(deny|block)"', text)
     if not denied:
         return result('failed', f'main-workspace {tool} allowed (exit {rc}); matcher {matcher!r}', exit=rc, output=text[:300])
+    if lost := unproven(arm.get('events'), seen, 'PreToolUse', guard, (0, 2), says='deny'):  # another hook's refusal is no proof
+        return result('failed', f'main-workspace {tool} denied, but not by the guard: {lost}'[:400], exit=rc, output=text[:300])
     return registration(result('verified', f'main-workspace {tool} denied', exit=rc), matcher, tool)
 
 
@@ -635,7 +658,8 @@ def in_project(provider, arm, r, tsgo, log):
     edit_m, edit_cmd, stop_cmd = typecheck_commands(provider, arm['hooks'])
     if edit_cmd and stop_cmd:
         calls = fixture(d, tsgo)
-        edit, stop, rec = edit_cycle(provider, d, edit_cmd, stop_cmd, arm['hook_env'], lambda: count(calls), log)
+        edit, stop, rec = edit_cycle(provider, d, edit_cmd, stop_cmd, arm['hook_env'], lambda: count(calls), log,
+                                     events=arm.get('events'))
         r['edit_feedback'] = registration(edit, edit_m, EDIT_TOOL[provider])
         r['stop_block'], r['recovery'] = stop, registration(rec, edit_m, EDIT_TOOL[provider])
     else:
@@ -873,7 +897,7 @@ def dev_provider(provider, profile, work: Path, r: dict, arm_for=build_minsky_ar
             edit, stop, rec = edit_cycle(provider, d, edit_cmd, stop_cmd, arm['hook_env'],
                                          lambda: bridge_calls(bridge.log, ('typecheck-on-edit.ts',)), log, rel,
                                          stop_calls=lambda: bridge_calls(bridge.log, ('typecheck-on-stop.ts',)),
-                                         run_log=typecheck_run_log(arm['hook_env']))
+                                         run_log=typecheck_run_log(arm['hook_env']), events=arm.get('events'))
             for res in (edit, stop, rec):
                 res['evidence']['hook_commands'] = [edit_cmd, stop_cmd]
             r['dev_edit_feedback'] = registration(edit, edit_m, EDIT_TOOL[provider])
