@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import project from "../../minsky.json";
 import staged from "../../.lintstagedrc.json";
-import { eslintArgs, eslintCommand } from "./eslint-args";
+import { eslintArgs, eslintCommand, lintProjectRoot } from "./eslint-args";
 
 test("local project checks and staged fixes run ESLint with Bun", () => {
   expect(project.workflows.lint.jsonCommand).toBe("bunx --bun eslint . --format json");
@@ -79,6 +79,64 @@ describe("ESLint arguments", () => {
       ]);
     }
   );
+
+  test("malformed project commands cannot prevent validation", () => {
+    const jsonCommand = JSON.parse('{"toString":false}');
+    expect(eslintCommand(ROOT, { jsonCommand }, {}, available)).toEqual([
+      "bunx",
+      "eslint",
+      ".",
+      ...FORMAT,
+      "--config",
+      LOCAL_CONFIG,
+    ]);
+  });
+
+  test.each(["4", "auto"])("preserves the default launcher for %s workers", (workers) => {
+    for (const flag of [["--concurrency", workers], [`--concurrency=${workers}`]]) {
+      const scriptArgs = [STRICT, ...flag];
+      expect(eslintCommand(ROOT, { scriptArgs }, {}, available)).toEqual([
+        "bunx",
+        "--no-install",
+        "eslint",
+        ".",
+        ...scriptArgs,
+      ]);
+    }
+  });
+
+  test.each(["off", "1"])("runs explicit serial mode %s on Bun", (mode) => {
+    const scriptArgs = ["--concurrency", mode];
+    expect(eslintCommand(ROOT, { scriptArgs }, {}, available)).toEqual([
+      "bunx",
+      "--no-install",
+      "--bun",
+      "eslint",
+      ".",
+      ...scriptArgs,
+    ]);
+  });
+
+  test("uses the enclosing lint project without changing a nested lint target", () => {
+    const nested = `${ROOT}/services/reviewer`;
+    const inFixture = (path: string) =>
+      [`${ROOT}/minsky.json`, `${nested}/package.json`].includes(path);
+    expect(lintProjectRoot(nested, inFixture)).toBe(ROOT);
+    expect(eslintCommand(nested, project.workflows.lint, {}, inFixture)).toEqual([
+      "bunx",
+      "--bun",
+      "eslint",
+      ".",
+      ...FORMAT,
+    ]);
+    expect(lintProjectRoot(nested, (path) => inFixture(path) || path === `${nested}/.git`)).toBe(
+      nested
+    );
+    expect(
+      lintProjectRoot(nested, (path) => inFixture(path) || path === `${nested}/minsky.json`)
+    ).toBe(nested);
+    expect(lintProjectRoot("/unrelated/src", () => false)).toBe("/unrelated/src");
+  });
 
   test("uses the checkout being checked, including older and nested workspaces", () => {
     expect(eslintArgs(ROOT, FORMAT, {}, () => false)).toEqual([".", ...FORMAT]);

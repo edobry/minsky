@@ -17,7 +17,7 @@ import {
 } from "../../../utils/typecheck-proof";
 import { z } from "zod";
 import { ProjectConfigReader } from "@minsky/domain/project/config-reader";
-import { eslintCommand } from "../../../utils/eslint-args";
+import { eslintCommand, lintProjectRoot } from "../../../utils/eslint-args";
 import {
   sharedCommandRegistry,
   CommandCategory,
@@ -535,7 +535,7 @@ export interface EslintRun {
 
 /** Run `eslint . --format json` in `cwd`. */
 async function runEslint(cwd: string): Promise<EslintRun> {
-  const jsonCommand = await new ProjectConfigReader(cwd).getLintJsonCommand();
+  const jsonCommand = await new ProjectConfigReader(lintProjectRoot(cwd)).getLintJsonCommand();
   const proc = Bun.spawn(eslintCommand(cwd, { jsonCommand }), {
     cwd,
     stdout: "pipe",
