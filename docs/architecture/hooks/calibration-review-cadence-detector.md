@@ -66,6 +66,14 @@ is later than its `lastWarnedAt` counts as never named, so it is named again as 
 review-due again. The state is shared by all chats of one project, so one chat sees
 the note and the others do not.
 
+**Which logs a prompt reads:** the calibration logs together are over 100 MB and every message waits
+for this hook, so `sweepPromptLogs` does not read a log that is still in its cooldown: this prompt
+could not name it. It always reads a log that was never named, was reviewed since it was last named,
+or has an `openAskId`, because the pending line has its own rule per chat. After reading, it checks
+the cooldowns again with the state file as it then is. If a skipped log could be named by now, since
+its cooldown ended or another chat changed the file, it sweeps all logs, in the usual order. The
+`observability.calibration-review` command always reads all of them.
+
 **More due logs than fit:** the note is bounded in size. Only a log the note names is recorded.
 One that only counts toward "…and K more" stays unrecorded, so a following prompt names it; each
 note names at least one. Never-named logs are listed first, then the ones named longest ago. A

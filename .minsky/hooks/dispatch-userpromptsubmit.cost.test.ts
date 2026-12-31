@@ -1,209 +1,332 @@
-// Dispatch cost is a read boundary. Count calls rather than asserting a wall-clock threshold.
-/* eslint-disable custom/no-real-fs-in-tests -- the block and tail readers are tested at exact byte offsets of a file in an isolated mkdtemp dir; a mock fs would test the mock. Precedent: agent-launch-join.test.ts. */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DEFAULT_MAX_DEDUPE_READ_BYTES } from "./transcript";
+// Prompt cost is a read boundary. Count what is read rather than asserting a wall-clock threshold.
 import { describe, expect, test } from "bun:test";
 import {
-  computeGuardHealthSummary,
-  type GuardHealthEvent,
-  type GuardInvocation,
-} from "./guard-health";
+  FIRE_LOG_BLOCK_BYTES,
+  readFireLogEntries,
+  scanDecisionsBackward,
+  type DecisionScan,
+  type FireLogSource,
+} from "./fire-log";
+import { computeGuardHealthSummary, type GuardHealthEvent } from "./guard-health";
+import { buildCriticalWarning, promptWarning } from "./guard-health-escalation-detector";
 import {
-  PROMPT_TAIL_BYTES,
-  promptEscalation,
-  readPromptDecisionTail,
-  readPromptDecisions,
-} from "./guard-health-escalation-detector";
+  CLEAN_RUNS_FILE,
+  ESCALATION_NOTIFY_COOLDOWN_MS,
+  escalationSignature,
+  everRanClean,
+  isEscalationCoolingDown,
+  shouldNotifyEscalation,
+  type EscalationNotifyFsDeps,
+} from "./guard-health-escalation-notify-store";
 
-const now = new Date("2026-12-30T01:30:00Z");
-const decisionAt = now.toISOString();
-const failureAt = new Date(now.getTime() - 1_000).toISOString();
+const HOUR = 60 * 60 * 1000;
+const start = Date.parse("2026-12-30T12:00:00Z");
 const guardName = "example";
 const event = "PreToolUse";
-const decided = {
-  guardName,
-  timestamp: decisionAt,
-  event,
-  guardOutcome: "decided",
-  decision: "allow",
-  durationMs: 1,
-};
-const line = JSON.stringify(decided);
+const STORE_DIR = "/mock/notify";
+const at = (offsetMs: number) => new Date(start + offsetMs).toISOString();
 
-function failures(name = guardName, timestamp = failureAt): GuardHealthEvent[] {
-  return Array.from({ length: 3 }, () => ({
+function decision(offsetMs: number, name = guardName, fields: object = {}): string {
+  return JSON.stringify({
+    timestamp: at(offsetMs),
     guardName: name,
-    timestamp,
+    event,
+    decision: "allow",
+    guardOutcome: "decided",
+    durationMs: 1,
+    ...fields,
+  });
+}
+
+function failures(lastOffsetMs: number, name = guardName, count = 3): GuardHealthEvent[] {
+  return Array.from({ length: count }, (_, i) => ({
+    guardName: name,
+    timestamp: at(lastOffsetMs - (count - 1 - i) * 1_000),
     event,
     kind: "error",
     message: "failure",
   }));
 }
 
-function measure(
-  events: GuardHealthEvent[],
-  tail: string | undefined | ((bytes: number) => string | undefined),
-  full: GuardInvocation[] = []
-) {
-  const reads: string[] = [];
-  const summary = promptEscalation(events, now, {
-    recent: (bytes) => {
-      reads.push("recent");
-      return typeof tail === "function" ? tail(bytes) : tail;
+/** An in-memory log that counts the bytes taken from it. */
+function memoryLog(text: string, id = 1) {
+  const bytes = Buffer.from(text);
+  const taken = { bytes: 0 };
+  const source: FireLogSource = {
+    id,
+    size: bytes.length,
+    read(from, length) {
+      taken.bytes += length;
+      return bytes.subarray(from, from + length);
     },
-    all: () => {
-      reads.push("all");
-      return full;
-    },
-  });
-  return { reads, critical: summary?.criticalGuards ?? [], summary };
+  };
+  const scan: DecisionScan = (names, enough) => scanDecisionsBackward(source, names, enough);
+  return { source, scan, taken, size: bytes.length };
 }
 
-describe("prompt escalation reads only what a possible warning needs", () => {
-  test("empty, below-threshold and aged out failures need no decision history", () => {
-    for (const events of [[], failures().slice(1), failures(guardName, "2026-12-26T01:00:00Z")]) {
-      expect(measure(events, undefined)).toEqual({ reads: [], critical: [], summary: null });
-    }
-  });
+function memoryStore() {
+  const files = new Map<string, string>();
+  const fs: EscalationNotifyFsDeps = {
+    existsSync: (path) => files.has(path),
+    mkdirSync: () => undefined,
+    readFileSync: (path) => files.get(path) ?? "",
+    writeFileSync: (path, data) => void files.set(path, data),
+  };
+  return { files, fs };
+}
 
-  test("a validated newer decision for each guard discharges all candidates", () => {
-    const rows = [line, JSON.stringify({ ...decided, guardName: "other", decision: "deny" })];
-    const result = measure([...failures(), ...failures("other")], `\n${rows.join("\n")}\n`);
-    expect(result.reads).toEqual(["recent"]);
-    expect(result.summary).toBeNull();
-  });
+interface Prompt {
+  /** Offset of this prompt from `start`. */
+  offsetMs: number;
+  failures: GuardHealthEvent[];
+  log: string[];
+  /** The chat it is sent in. */
+  chat?: string;
+  /** Another number is another file under the same name. */
+  logId?: number;
+}
 
-  test("incomplete rows and nondecisions never certify recovery", () => {
-    const invalid = [
-      undefined,
-      "",
-      `${line}\n`,
-      `\n${line}`,
-      "\n{\n",
-      ...[
-        { guardOutcome: "crashed" },
-        { guardOutcome: "deadline-skipped" },
-        { guardOutcome: undefined },
-        { guardName: "other" },
-        { decision: "invalid" },
-        { durationMs: undefined },
-        { timestamp: failureAt },
-        { timestamp: "bad" },
-      ].map((fields) => `\n${JSON.stringify({ ...decided, ...fields })}\n`),
-    ];
-    for (const tail of invalid) {
-      const result = measure(failures(), tail);
-      expect(result.reads).toEqual(["recent", "recent", "all"]);
-      expect(result.critical).toEqual([guardName]);
-    }
-  });
+/**
+ * Send the same prompts through the reader under test and through the plain rule
+ * it has to agree with: every clean decision, then the summary, then the cooldown.
+ */
+function replay(prompts: Prompt[]) {
+  const actualStore = memoryStore();
+  const plainStore = memoryStore();
+  return prompts.map((prompt) => {
+    const now = new Date(start + prompt.offsetMs);
+    const text = `${prompt.log.join("\n")}\n`;
+    const log = memoryLog(text, prompt.logId);
+    const sessionId = prompt.chat ?? "chat";
+    const options = (fs: EscalationNotifyFsDeps) => ({ fs, dir: STORE_DIR, now: () => now });
 
-  test("partial proof still brings in the complete history, including earlier recoveries", () => {
-    const events = [...failures(), ...failures("other")];
-    const all = [decided, { guardName: "other", timestamp: "2026-12-30T01:25:00Z" }];
-    const result = measure(events, `\n${line}\n`, all);
-    expect(result.reads).toEqual(["recent", "recent", "all"]);
-    expect(result.summary).toEqual(computeGuardHealthSummary(events, now, all));
-    expect(result.critical).toEqual(["other"]);
-    expect(
-      measure(events, undefined, [...all, { guardName: "other", timestamp: decisionAt }]).critical
-    ).toEqual([]);
-  });
-
-  test("a recovery just outside the first block is proved without the complete history", () => {
-    // A guard that runs rarely can have its last clean decision a few thousand rows back.
-    const result = measure(failures(), (bytes) =>
-      bytes > PROMPT_TAIL_BYTES[0] ? `\n${line}\n` : "\n"
-    );
-    expect(result).toEqual({ reads: ["recent", "recent"], critical: [], summary: null });
-  });
-
-  test("the complete history is searched only for guards that could be critical", () => {
-    const searched: string[] = [];
-    const once = failures("failed-once").slice(2);
-    const summary = promptEscalation([...once, ...failures()], now, {
-      recent: () => undefined,
-      all: (events) => {
-        searched.push(...new Set(events.map((entry) => entry.guardName)));
-        return [];
+    const note = promptWarning(
+      {
+        failures: () => prompt.failures,
+        decisions: log.scan,
+        ranClean: (names) => everRanClean(names, log.source, options(actualStore.fs)),
+        coolingDown: (s) => isEscalationCoolingDown(sessionId, s, options(actualStore.fs)),
+        notify: (s) => shouldNotifyEscalation(sessionId, s, options(actualStore.fs)),
       },
-    });
-    expect(searched).toEqual([guardName]);
-    expect(summary).toEqual(computeGuardHealthSummary([...once, ...failures()], now));
-  });
+      now
+    );
 
-  test("fallback keeps one latest validated decision per affected guard across read boundaries", () => {
-    const dir = mkdtempSync(join(tmpdir(), "prompt-decisions-"));
-    const file = join(dir, "synthetic.jsonl");
-    const newer = { ...decided, guardName: "café", decision: "deny" };
-    const second = JSON.stringify(newer);
-    // Split the two-byte é across the first read boundary.
-    const prefix = Buffer.byteLength(`${line}\n${second.slice(0, second.indexOf("é"))}`);
-    const pad = " ".repeat(DEFAULT_MAX_DEDUPE_READ_BYTES - prefix - 1);
-    const raw = [
-      pad + line,
-      second,
-      "{",
-      JSON.stringify({ ...newer, timestamp: "invalid" }),
-      JSON.stringify({ ...newer, timestamp: failureAt }),
-      JSON.stringify({ ...decided, guardName: "unaffected" }),
-      JSON.stringify({ ...decided, guardName: "broken", guardOutcome: "crashed" }),
-      JSON.stringify({ ...decided, guardName: "broken", durationMs: undefined }),
-      JSON.stringify({ ...decided, guardName: "last" }),
-    ].join("\n");
-    const events = [...failures(), ...failures("café"), ...failures("broken"), ...failures("last")];
-    try {
-      expect(readPromptDecisions(events, file)).toEqual([]);
-      writeFileSync(file, raw);
-      const found = readPromptDecisions(events, file);
-      expect(found).toHaveLength(3);
-      const summary = computeGuardHealthSummary(events, now, found);
-      expect(summary.criticalGuards).toEqual(["broken"]);
-      expect(summary.byGuard["café"]?.lastCleanRunAt).toBe(decisionAt);
-      expect(summary.byGuard["broken"]?.liveness).toBe("dormant");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+    const clean = readFireLogEntries({
+      logPath: "/mock/fire-log.jsonl",
+      fs: {
+        existsSync: () => true,
+        mkdirSync: () => undefined,
+        appendFileSync: () => undefined,
+        readFileSync: () => text,
+      },
+    }).filter((entry) => entry.guardOutcome === "decided");
+    const summary = computeGuardHealthSummary(prompt.failures, now, clean);
+    const full = buildCriticalWarning(summary);
+    const plain =
+      full &&
+      shouldNotifyEscalation(sessionId, escalationSignature(summary), options(plainStore.fs))
+        ? full
+        : null;
+
+    expect(note).toBe(plain);
+    const remembered = `${STORE_DIR}/${CLEAN_RUNS_FILE}`;
+    expect([...actualStore.files].filter(([path]) => path !== remembered)).toEqual([
+      ...plainStore.files,
+    ]);
+    return { note, read: log.taken.bytes, size: log.size };
+  });
+}
+
+/** Rows of another guard, one a minute, so that age and distance grow together. */
+const history = (fromMs: number, toMs: number, bytesPerRow = 2_000): string[] => {
+  const rows: string[] = [];
+  for (let t = fromMs; t < toMs; t += 60_000) {
+    rows.push(decision(t, "busy", { toolName: "x".repeat(bytesPerRow) }));
+  }
+  return rows;
+};
+const old = history(-20 * 24 * HOUR, 0);
+
+describe("the prompt's health check agrees with the full history and reads little of it", () => {
+  test("no possible warning reads nothing", () => {
+    for (const events of [[], failures(-1_000, guardName, 2), failures(-25 * HOUR)]) {
+      const [only] = replay([{ offsetMs: 0, failures: events, log: old }]);
+      expect(only).toMatchObject({ note: null, read: 0 });
     }
   });
 
-  test("oversize rows cannot clear a warning or hide the following valid decision", () => {
-    const dir = mkdtempSync(join(tmpdir(), "prompt-long-row-"));
-    const file = join(dir, "synthetic.jsonl");
-    const atLimit = line.padStart(DEFAULT_MAX_DEDUPE_READ_BYTES);
-    const next = JSON.stringify({ ...decided, guardName: "next" });
-    const affected = [...failures(), ...failures("next")];
-    try {
-      writeFileSync(file, `${atLimit}\n`);
-      expect(readPromptDecisions(affected, file)).toHaveLength(1);
-
-      // A suffix that looks valid after a long malformed row is still part of that row.
-      const garbage = "x".repeat(3 * DEFAULT_MAX_DEDUPE_READ_BYTES);
-      writeFileSync(file, [` ${atLimit}`, garbage + line, next, garbage + line].join("\n"));
-      const found = readPromptDecisions(affected, file);
-      const summary = computeGuardHealthSummary(affected, now, found);
-      expect(summary.criticalGuards).toEqual([guardName]);
-      expect(summary.byGuard.next?.lastCleanRunAt).toBe(decisionAt);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+  test("an unrecovered guard inside the cooldown reads nothing", () => {
+    const events = failures(-1_000);
+    const [shown, repeated, later] = replay([
+      { offsetMs: 0, failures: events, log: old },
+      { offsetMs: 60_000, failures: events, log: old },
+      { offsetMs: ESCALATION_NOTIFY_COOLDOWN_MS - 1, failures: events, log: old },
+    ]);
+    expect(shown?.note).toContain(guardName);
+    expect(shown?.read).toBe(FIRE_LOG_BLOCK_BYTES);
+    expect(repeated).toMatchObject({ note: null, read: 0 });
+    expect(later).toMatchObject({ note: null, read: 0 });
   });
 
-  test("the recent recovery proof reads only the final block, including on a short log", () => {
-    const dir = mkdtempSync(join(tmpdir(), "prompt-tail-"));
-    const file = join(dir, "synthetic.jsonl");
-    try {
-      expect(readPromptDecisionTail(DEFAULT_MAX_DEDUPE_READ_BYTES, file)).toBeUndefined();
-      writeFileSync(file, line);
-      expect(readPromptDecisionTail(DEFAULT_MAX_DEDUPE_READ_BYTES, file)).toBe(line);
-      const suffix = `\n${line}\n`;
-      writeFileSync(file, "x".repeat(DEFAULT_MAX_DEDUPE_READ_BYTES) + suffix);
-      const tail = readPromptDecisionTail(DEFAULT_MAX_DEDUPE_READ_BYTES, file);
-      expect(tail).toHaveLength(DEFAULT_MAX_DEDUPE_READ_BYTES);
-      expect(measure(failures(), tail).reads).toEqual(["recent"]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+  test("the note returns when the cooldown has just expired", () => {
+    const events = failures(-1_000);
+    const [, expired] = replay([
+      { offsetMs: 0, failures: events, log: old },
+      { offsetMs: ESCALATION_NOTIFY_COOLDOWN_MS, failures: events, log: old },
+    ]);
+    expect(expired?.note).toContain(guardName);
+  });
+
+  test("a new failure or a second guard breaks the cooldown", () => {
+    const events = failures(-1_000);
+    const [, again, second] = replay([
+      { offsetMs: 0, failures: events, log: old },
+      { offsetMs: 60_000, failures: [...events, ...failures(30_000, guardName, 1)], log: old },
+      {
+        offsetMs: 120_000,
+        failures: [...events, ...failures(30_000, guardName, 1), ...failures(90_000, "other")],
+        log: old,
+      },
+    ]);
+    expect(again?.note).toContain("4 consecutive");
+    expect(second?.note).toContain("other");
+  });
+
+  test("one of two guards recovering inside the cooldown changes the note", () => {
+    const events = [...failures(-2_000), ...failures(-1_000, "other")];
+    const [both, one, none] = replay([
+      { offsetMs: 0, failures: events, log: old },
+      { offsetMs: 60_000, failures: events, log: [...old, decision(30_000)] },
+      {
+        offsetMs: 120_000,
+        failures: events,
+        log: [...old, decision(30_000), decision(90_000, "other")],
+      },
+    ]);
+    expect(both?.note).toContain("other");
+    expect(one?.note).toContain("other");
+    expect(one?.note).not.toContain(guardName);
+    expect(none?.note).toBeNull();
+  });
+
+  test("a recovery inside the cooldown and a new streak after it", () => {
+    const events = failures(-1_000);
+    const log = [...old, decision(30_000)];
+    const [, recovered, broken] = replay([
+      { offsetMs: 0, failures: events, log: old },
+      { offsetMs: 60_000, failures: events, log },
+      { offsetMs: 120_000, failures: [...events, ...failures(90_000)], log },
+    ]);
+    expect(recovered?.note).toBeNull();
+    expect(broken?.note).toContain(guardName);
+  });
+
+  test("a recovery is found however rarely the guard runs, and reading stops there", () => {
+    const events = failures(-10 * HOUR);
+    const log = [...history(-20 * 24 * HOUR, -9 * HOUR), decision(-9 * HOUR)].concat(
+      history(-9 * HOUR + 1, 0)
+    );
+    const [only] = replay([{ offsetMs: 0, failures: events, log }]);
+    expect(only?.note).toBeNull();
+    expect(only?.read).toBeLessThan((only?.size ?? 0) / 10);
+  });
+
+  test("without a recovery reading stops at the last failure", () => {
+    const [only] = replay([{ offsetMs: 0, failures: failures(-30 * 60_000), log: old }]);
+    expect(only?.note).toContain("CRITICAL");
+    expect(only?.read).toBe(FIRE_LOG_BLOCK_BYTES);
+  });
+
+  test("a quiet streak still tells a broken guard from a dormant one", () => {
+    const events = failures(-2 * HOUR);
+    const longAgo = [decision(-20 * 24 * HOUR - 1), ...old];
+    const [broken] = replay([{ offsetMs: 0, failures: events, log: longAgo }]);
+    expect(broken?.note).toContain("still broken");
+    const [dormant, repeated] = replay([
+      { offsetMs: 0, failures: events, log: old },
+      { offsetMs: 60_000, failures: events, log: old },
+    ]);
+    expect(dormant?.note).toContain("no clean-run evidence");
+    expect(repeated).toMatchObject({ note: null, read: 0 });
+  });
+
+  test("the search for any clean run is remembered across chats, with the place it reached", () => {
+    const events = failures(-2 * HOUR);
+    const prompt = { failures: events, log: old };
+    const [first, second, grown, replaced] = replay([
+      { ...prompt, offsetMs: 0, chat: "a" },
+      { ...prompt, offsetMs: 60_000, chat: "b" },
+      { ...prompt, offsetMs: 120_000, chat: "c", log: [...old, decision(-3 * HOUR)] },
+      { ...prompt, offsetMs: 180_000, chat: "d", logId: 2 },
+    ]);
+    const decide = 2 * FIRE_LOG_BLOCK_BYTES;
+    expect(first?.read).toBeGreaterThan(first?.size ?? 0);
+    expect(second?.note).toContain("no clean-run evidence");
+    expect(second?.read).toBeLessThanOrEqual(decide + FIRE_LOG_BLOCK_BYTES);
+    expect(grown?.note).toContain("still broken");
+    expect(grown?.read).toBeLessThanOrEqual(decide + 2 * FIRE_LOG_BLOCK_BYTES);
+    expect(replaced?.read).toBeGreaterThan(replaced?.size ?? 0);
+  });
+
+  test("a clean run once found is not searched for again", () => {
+    const events = failures(-2 * HOUR);
+    const log = [decision(-20 * 24 * HOUR - 1), ...old];
+    const [first, second] = replay([
+      { offsetMs: 0, failures: events, log, chat: "a" },
+      { offsetMs: 60_000, failures: events, log, chat: "b" },
+    ]);
+    expect(second?.note).toContain("still broken");
+    expect(second?.read).toBeLessThan((first?.read ?? 0) / 10);
+  });
+
+  test("only a valid clean decision after the last failure is a recovery", () => {
+    const rejected = [
+      decision(0, guardName, { guardOutcome: "crashed" }),
+      decision(0, guardName, { guardOutcome: "deadline-skipped" }),
+      decision(0, guardName, { guardOutcome: undefined }),
+      decision(0, guardName, { decision: "invalid" }),
+      decision(0, guardName, { durationMs: undefined }),
+      decision(0, guardName, { timestamp: "bad" }),
+      decision(0, "other", { toolName: guardName }),
+      decision(-1_000),
+      decision(0).slice(0, -1),
+    ];
+    for (const row of rejected) {
+      const [only] = replay([{ offsetMs: 1_000, failures: failures(-1_000), log: [...old, row] }]);
+      expect(only?.note).toContain(guardName);
     }
+    const accepted = decision(0, guardName, { decision: "deny" });
+    expect(
+      replay([{ offsetMs: 1_000, failures: failures(-1_000), log: [...old, accepted] }])[0]?.note
+    ).toBeNull();
+  });
+});
+
+describe("reading the decision log from its end", () => {
+  const all = () => false;
+  const found = (text: string, names: string[]) => [...memoryLog(text).scan(names, all).keys()];
+
+  test("rows across block boundaries, longer than a block and without a last line break", () => {
+    const wide = decision(0, "café");
+    // Put the boundary between the two bytes of é, counted from the end of the file.
+    const tail = Buffer.byteLength(wide.slice(wide.indexOf("é"))) - 1;
+    const filler = " ".repeat(FIRE_LOG_BLOCK_BYTES - tail - 1);
+    expect(found(`${wide}\n${filler}`, ["café"])).toEqual(["café"]);
+
+    const long = decision(0, "long", { toolName: "x".repeat(3 * FIRE_LOG_BLOCK_BYTES) });
+    const text = [decision(0, "first"), long, decision(0, "last")].join("\n");
+    expect(found(text, ["first", "long", "last"]).sort()).toEqual(["first", "last", "long"]);
+
+    // The end of a malformed long row looks like a valid one. It is not a row.
+    const garbage = "x".repeat(2 * FIRE_LOG_BLOCK_BYTES) + decision(0, "hidden");
+    expect(found([decision(0, "first"), garbage].join("\n"), ["first", "hidden"])).toEqual([
+      "first",
+    ]);
+    expect(found("", ["first"])).toEqual([]);
+  });
+
+  test("the latest time wins when rows are out of order", () => {
+    const text = [decision(5), decision(9), decision(7)].join("\n");
+    expect(memoryLog(text).scan([guardName], all).get(guardName)).toBe(start + 9);
   });
 });
