@@ -481,8 +481,9 @@ class Snapshot_(unittest.TestCase):
         self.assertEqual(report['effective'], 0)
 
     def test_a_development_container_without_a_limit_is_an_error(self):
-        with self.assertRaisesRegex(CapacityError, 'has no memory limit'):
-            capacity.snapshot(run=self.fake({'dev1': (0, 'development', '', '', '1GiB')}))
+        for labels in (('development', ''), ('pilot', 'trial-a'), ('', 'trial-a')):  # by its role, or by a trial's label alone
+            with self.subTest(labels), self.assertRaisesRegex(CapacityError, 'container dev1 has no memory limit'):
+                capacity.snapshot(ceilings={}, run=self.fake({'dev1': (0, *labels, '', '1GiB')}))
 
     def test_no_running_containers(self):
         snap = capacity.snapshot(run=self.fake({}))
