@@ -22,6 +22,8 @@ import { ValidationError } from "../errors/index";
 import type { SessionRecord } from "./types";
 import { FakeAskRepository } from "../ask/repository";
 import { mergeTurnForTest } from "./merge-turn/testing";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { AuthorshipTier } from "../provenance/types";
 import { LABEL_AGENT_AUTHORED } from "../provenance/authorship-labels";
 
@@ -360,7 +362,7 @@ describe("session merge — taking turns", () => {
   const target = { baseRef: "main", baseSha: "base", headSha: "checked-head" };
   const params = { session: botPrSession.sessionId, json: true };
 
-  function appOnlyMerge() {
+  function appOnlyMerge(hasScopedRecord = true) {
     const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
     const calls: number[] = [];
     const service = "fixture-app";
@@ -372,11 +374,16 @@ describe("session merge — taking turns", () => {
     const createLabelClient = mock((_token: string) => ({
       rest: { issues: { getLabel: async () => ({}), createLabel: async () => ({}), addLabels } },
     }));
+    const predicates: unknown[][] = [];
     const db = {
       select: () => db,
       from: () => db,
-      where: () => db,
-      limit: async () => [{ authorshipTier: AuthorshipTier.AGENT_AUTHORED }],
+      where: (where: SQL) => {
+        predicates.push(new PgDialect().sqlToQuery(where).params);
+        return db;
+      },
+      limit: async () =>
+        hasScopedRecord ? [{ authorshipTier: AuthorshipTier.AGENT_AUTHORED }] : [],
     };
     deps.persistenceProvider.getDatabaseConnection = async () => db;
     deps.tierTokenProvider = {
@@ -387,8 +394,38 @@ describe("session merge — taking turns", () => {
     } satisfies SessionMergeDependencies["tierTokenProvider"];
     deps.createLabelClient = createLabelClient;
 
-    return { deps, mocks, service, getServiceToken, calls, addLabels, createLabelClient };
+    return {
+      deps,
+      mocks,
+      service,
+      getServiceToken,
+      calls,
+      addLabels,
+      createLabelClient,
+      predicates,
+    };
   }
+
+  it("looks up the merge tier by base repository and PR number", async () => {
+    const { deps, predicates } = appOnlyMerge();
+    await mergeSessionPr(params, deps);
+    expect(predicates).toContainEqual(["github.com/test/repo#1447", "pr"]);
+  });
+
+  it("never reaches the judging path for a legacy-only PR, even before the flag check", async () => {
+    const { deps, predicates } = appOnlyMerge(false);
+    await mergeSessionPr(params, deps);
+    expect(predicates).toContainEqual(["github.com/test/repo#1447", "pr"]);
+    // A single workspace ID is the conversation-link query that starts judging.
+    expect(predicates).not.toContainEqual([botPrSession.sessionId]);
+  });
+
+  it("keeps the unknown-tier route when the merge target disagrees with the stored PR", async () => {
+    const { deps, mocks, predicates } = appOnlyMerge();
+    await mergeSessionPr({ ...params, repo: "https://github.com/other/repo.git" }, deps);
+    expect(predicates.filter((parameters) => parameters[1] === "pr")).toEqual([]);
+    expect(mocks.merge.mock.calls[0]?.[2]).toMatchObject({ tokenOverride: expect.any(Function) });
+  });
 
   it("does not request a label credential when the merge fails", async () => {
     const { deps, mocks, getServiceToken, createLabelClient } = appOnlyMerge();

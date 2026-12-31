@@ -31,10 +31,10 @@ import {
   type SkipLogFn,
 } from "../shared-seams";
 import {
-  SKILL_SOURCE_FILENAMES,
   descriptionCharsFromSkillMd,
   evaluateSkillListingBudget,
   formatSkillListingBudget,
+  isOwnedSkillSourceDir,
   type SkillListingEntry,
 } from "../skill-listing-budget";
 import type {
@@ -430,15 +430,12 @@ async function collectSkillListingEntries(
     } catch {
       continue; // not a skill dir (or no SKILL.md) — charges nothing to the listing
     }
-    // Ownership rule shared with the `skills:budget` CLI via SKILL_SOURCE_FILENAMES —
-    // presence of a source FILE, never directory existence. Keeping one constant is
-    // what makes the two call sites unable to disagree about which skills the cap
-    // applies to.
-    const sourceDir = skillSourceDir(workspacePath);
-    const sourceChecks = await Promise.all(
-      SKILL_SOURCE_FILENAMES.map((filename) => fileExists(fs, join(sourceDir, dirName, filename)))
-    );
-    const owned = sourceChecks.some(Boolean);
+    // Ownership rule shared with the `skills:budget` CLI via isOwnedSkillSourceDir:
+    // a skill is owned iff `.minsky/skills/<name>/` has a source FILE and no
+    // `_VENDORED.md` marker. Keeping one helper ensures the compile target and
+    // CLI cannot disagree about which skills the cap applies to.
+    const sourceDir = join(skillSourceDir(workspacePath), dirName);
+    const owned = await isOwnedSkillSourceDir(sourceDir, (p) => fileExists(fs, p));
 
     const result = descriptionCharsFromSkillMd(raw, path);
     if ("error" in result) {
