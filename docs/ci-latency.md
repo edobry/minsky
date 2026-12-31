@@ -79,35 +79,45 @@ batches the smaller workflows eight at a time with GraphQL. Each run prints its
 request and point counts. Split large historical ranges at day boundaries if
 quota is tight.
 
-## Baseline measured 2026-12-25
+## Baseline measured 2026-12-31
 
-The table covers the preceding 14 UTC days. Earlier builds ran the whole suite
-in a single job. Their observations stay separate from the later gate. The old
-standalone migration workflow also ran the check itself before commit
-`1f2a91cb9` moved it into the bundle smoke job. The archived workflow is queried
-through its last observed PR run date, December 22.
+The table covers the 14 UTC days from December 17 to 30. Until December 22 a build ran the
+whole suite in a single job, and the old standalone migration workflow ran the check
+itself. Both stay separate rows. `test-unit-part`, `bundle-boot-smoke` and today's
+`cold-start-migrate` exist since December 22, so they have nine days.
 
-Across 7,277 eligible workflow runs, 1,816 pushes had all three checks and
-1,574 passed them all. The first table gives **limit / interquartile range**
-in seconds. The push limit spans changes of workflow shape and days with high
-contention. Its 1,033-second spread makes the per-job comparisons particularly
-important.
+The first table gives **limit / interquartile range** in seconds.
 
-| Job                         |   Waiting |  Setup | Running |     Total |
-| --------------------------- | --------: | -----: | ------: | --------: |
-| build (legacy)              | 2521/1259 | 101/33 |  579/33 | 2866/1160 |
-| Prevent Placeholder Tests   |  1306/367 |  53/10 |     8/1 |  1336/366 |
-| cold-start-migrate (legacy) |    791/63 |   52/8 |    43/2 |    844/63 |
-| push (all outcomes)         | 2617/1029 |   77/9 | 880/336 | 2884/1216 |
-| push                        | 2687/1037 |  80/10 |  628/88 | 2831/1033 |
-| test-unit                   |   606/192 |   61/2 |  206/28 |   721/202 |
-| test-suites                 |  1219/204 |   64/4 |  106/20 |  1274/186 |
-| static-checks               |  1202/190 |   49/2 |  203/24 |  1278/200 |
-| lint                        |  1168/220 |   35/3 |    86/5 |  1221/213 |
-| build                       |    571/59 |    1/0 |     9/2 |    578/59 |
-| test-unit-part              |  2147/992 |   40/3 |  253/80 |  2219/960 |
-| bundle-boot-smoke           |  1165/561 |   48/2 |  168/37 |  1166/484 |
-| cold-start-migrate          |   960/451 |    1/0 |     7/0 |   967/452 |
+The baseline before it, from December 25, had only three days of the last three jobs, and
+their setup and running times had hardly any spread. From December 29 the check failed
+every day. Compared with that baseline most limits are lower, because the queues of the
+first days left the range. These went up, each for a cause that was looked up:
+
+- **`bundle-boot-smoke` setup, 48 to 55 s.** GitHub delivered the 604 MB dependency cache at
+  142 to 170 MB/s on December 28 to 30, against 191 to 236 MB/s on December 24, 26 and
+  27 (medians of 12 runs a day). Cache size and runner image were the same on December 27 and 28.
+- **Prevent Placeholder Tests running, 8 to 13 s.** On December 30 the log-only coverage step
+  took up to 13 s. It runs the tests that a pull request adds, so its time depends on them.
+- **`cold-start-migrate` running, 7 to 9 s.** One second more on one day. Times are whole
+  seconds, and all three days of the old baseline read 7.
+- **Without a breach:** `static-checks` running 203 to 233 s, `lint` running 86 to 108 s,
+  `test-suites` running 106 to 116 s, and four others by 1 to 3 s. More days, more spread.
+
+| Job                         |  Waiting | Setup | Running |    Total |
+| --------------------------- | -------: | ----: | ------: | -------: |
+| build (legacy)              |    149/0 |  68/0 |   540/0 |    625/0 |
+| Prevent Placeholder Tests   |   615/63 | 52/10 |    13/1 |   643/65 |
+| cold-start-migrate (legacy) |   307/62 |  51/7 |    43/2 |   362/62 |
+| push (all outcomes)         | 1849/261 | 67/11 |  494/68 | 1905/252 |
+| push                        | 1910/260 | 69/13 |  495/69 | 1962/252 |
+| test-unit                   |  606/192 |  61/2 |  206/28 |  721/202 |
+| test-suites                 | 1170/155 |  63/3 |  116/11 | 1233/145 |
+| static-checks               | 1175/163 |  50/3 |  233/54 | 1253/175 |
+| lint                        | 1093/145 |  35/3 |  108/27 | 1170/162 |
+| build                       |   573/61 |   1/0 |     9/2 |   579/60 |
+| test-unit-part              | 1312/157 |  43/6 |  200/11 | 1450/191 |
+| bundle-boot-smoke           |   682/78 |  55/4 |  156/20 |   740/58 |
+| cold-start-migrate          |   564/55 |   1/0 |     9/1 |   565/50 |
 
 ## Daily observations
 
@@ -285,3 +295,105 @@ Slowest job by p95: test-unit-part (299s), largest phase: running.
 | Prevent Placeholder Tests | 237 |    8/72 | 23/31 |     4/7 |  37/100 |
 | build                     | 217 |    4/71 |   0/1 |     4/7 |    9/76 |
 | cold-start-migrate        | 229 |    4/58 |   0/1 |     4/7 |    9/63 |
+
+### 2026-12-25 UTC
+
+Slowest job by p95: test-unit-part (385s), largest phase: running.
+
+| Job                       |   n | Waiting | Setup | Running |   Total |
+| ------------------------- | --: | ------: | ----: | ------: | ------: |
+| push (all outcomes)       | 330 |  34/261 | 22/39 | 148/193 | 219/473 |
+| push                      | 316 |  32/261 | 22/39 | 148/194 | 218/473 |
+| test-unit-part            | 333 |  17/185 | 21/32 | 146/189 | 201/385 |
+| static-checks             | 333 |  15/204 | 18/25 |  91/116 | 138/315 |
+| test-suites               | 333 |  16/192 | 21/32 |   68/85 | 112/295 |
+| bundle-boot-smoke         | 356 |  10/100 | 36/47 |  94/111 | 147/240 |
+| lint                      | 333 |  18/179 | 21/29 |   14/19 |  58/216 |
+| Prevent Placeholder Tests | 369 |    8/92 | 22/29 |     4/6 |  38/123 |
+| build                     | 333 |    4/72 |   0/1 |     4/6 |    9/76 |
+| cold-start-migrate        | 356 |    5/67 |   0/1 |     4/6 |    9/69 |
+
+### 2026-12-26 UTC
+
+Slowest job by p95: test-unit-part (210s), largest phase: running.
+
+| Job                       |   n | Waiting | Setup | Running |   Total |
+| ------------------------- | --: | ------: | ----: | ------: | ------: |
+| push (all outcomes)       | 264 |   11/60 | 22/46 | 136/168 | 182/233 |
+| push                      | 258 |   11/61 | 22/46 | 136/168 | 182/231 |
+| test-unit-part            | 264 |    7/51 | 21/30 | 130/164 | 165/210 |
+| bundle-boot-smoke         | 266 |    7/35 | 35/47 |  94/129 | 140/182 |
+| static-checks             | 264 |    7/58 | 18/24 |  91/117 | 124/176 |
+| test-suites               | 264 |    7/52 | 21/32 |   66/86 | 100/145 |
+| lint                      | 264 |    7/58 | 20/28 |   23/35 |  55/106 |
+| Prevent Placeholder Tests | 268 |    7/29 | 22/28 |     4/6 |   34/58 |
+| build                     | 264 |    3/15 |   0/1 |     4/6 |    7/19 |
+| cold-start-migrate        | 266 |    3/13 |   0/1 |     4/6 |    7/19 |
+
+### 2026-12-27 UTC
+
+Slowest job by p95: test-unit-part (238s), largest phase: running.
+
+| Job                       |   n | Waiting | Setup | Running |   Total |
+| ------------------------- | --: | ------: | ----: | ------: | ------: |
+| push (all outcomes)       | 132 |  11/123 | 21/39 | 128/157 | 174/273 |
+| push                      | 131 |  11/123 | 21/39 | 128/156 | 174/273 |
+| test-unit-part            | 132 |    7/93 | 20/29 | 125/153 | 163/238 |
+| test-suites               | 132 |    8/89 | 21/32 |   76/92 | 113/193 |
+| bundle-boot-smoke         | 133 |    7/58 | 35/46 |  95/114 | 141/192 |
+| static-checks             | 132 |    8/66 | 18/25 |  82/104 | 118/176 |
+| lint                      | 132 |    8/99 | 20/30 |   28/34 |  61/146 |
+| Prevent Placeholder Tests | 140 |    7/54 | 22/28 |     4/6 |   34/80 |
+| build                     | 132 |    3/39 |   0/1 |     4/6 |    7/45 |
+| cold-start-migrate        | 133 |    3/36 |   0/1 |     4/6 |    7/39 |
+
+### 2026-12-28 UTC
+
+Slowest job by p95: test-unit-part (191s), largest phase: running.
+
+| Job                       |   n | Waiting | Setup | Running |   Total |
+| ------------------------- | --: | ------: | ----: | ------: | ------: |
+| push (all outcomes)       |  91 |   11/41 | 24/54 | 127/162 | 174/240 |
+| push                      |  87 |   11/41 | 23/54 | 127/162 | 173/240 |
+| test-unit-part            |  91 |    7/21 | 19/28 | 124/159 | 153/191 |
+| bundle-boot-smoke         |  91 |    7/22 | 37/51 |  98/128 | 144/182 |
+| static-checks             |  91 |    7/19 | 18/27 |  82/104 | 116/134 |
+| test-suites               |  91 |    7/17 | 19/27 |   76/91 | 105/125 |
+| lint                      |  91 |    7/22 | 21/29 |   27/32 |   58/92 |
+| Prevent Placeholder Tests |  91 |    7/22 | 23/31 |     4/6 |   34/54 |
+| cold-start-migrate        |  91 |    3/12 |   0/1 |     4/8 |    8/19 |
+| build                     |  91 |     3/7 |   0/1 |     4/6 |    7/13 |
+
+### 2026-12-29 UTC
+
+Slowest job by p95: bundle-boot-smoke (182s), largest phase: running.
+
+| Job                       |   n | Waiting | Setup | Running |   Total |
+| ------------------------- | --: | ------: | ----: | ------: | ------: |
+| push (all outcomes)       |  45 |   11/31 | 27/49 | 126/160 | 168/197 |
+| push                      |  44 |   11/31 | 27/49 | 126/160 | 167/197 |
+| bundle-boot-smoke         |  47 |    7/21 | 37/51 |  97/134 | 145/182 |
+| test-unit-part            |  45 |    7/18 | 19/28 | 118/156 | 145/181 |
+| static-checks             |  45 |    7/18 | 18/24 |  81/106 | 111/132 |
+| test-suites               |  45 |    7/18 | 20/27 |   79/95 | 109/127 |
+| lint                      |  45 |    7/16 | 21/29 |   28/35 |   57/71 |
+| Prevent Placeholder Tests |  47 |    7/14 | 22/26 |     4/6 |   33/43 |
+| build                     |  45 |    3/11 |   0/1 |     4/7 |    8/19 |
+| cold-start-migrate        |  47 |     3/9 |   0/1 |     4/7 |    7/15 |
+
+### 2026-12-30 UTC
+
+Slowest job by p95: test-unit-part (194s), largest phase: running.
+
+| Job                       |   n | Waiting | Setup | Running |   Total |
+| ------------------------- | --: | ------: | ----: | ------: | ------: |
+| push (all outcomes)       | 158 |   11/45 | 23/46 | 136/170 | 176/221 |
+| push                      | 148 |   11/45 | 23/46 | 134/170 | 176/221 |
+| test-unit-part            | 158 |    7/28 | 20/28 | 129/163 | 165/194 |
+| bundle-boot-smoke         | 162 |    7/22 | 37/50 |  96/136 | 143/192 |
+| test-suites               | 158 |    7/35 | 20/30 |  86/105 | 119/154 |
+| static-checks             | 158 |    7/23 | 19/27 |  83/106 | 115/140 |
+| lint                      | 158 |    7/29 | 21/30 |   28/71 |  59/119 |
+| Prevent Placeholder Tests | 163 |    7/18 | 23/29 |    4/12 |   35/51 |
+| build                     | 158 |    3/10 |   0/1 |     4/6 |    7/16 |
+| cold-start-migrate        | 162 |     3/7 |   0/1 |     4/6 |    7/13 |

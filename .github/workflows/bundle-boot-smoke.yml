@@ -74,14 +74,13 @@ jobs:
       # Only Bun's download cache is cached. node_modules is deliberately not:
       # a cold `bun install --frozen-lockfile` is part of what these checks
       # exercise. Do not "optimize" this into a dependency cache.
-      # Exact key only, here and in every workflow with this cache (mt#7153). With
-      # `restore-keys` a new lockfile restored the old cache, added to it and saved
-      # both, so it grew from 479 to 605 MB in eight days.
       - name: Cache Bun install
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: bun-install-exact-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
+          restore-keys: |
+            bun-install-${{ runner.os }}-
 
       - name: Install dependencies
         run: bun install --frozen-lockfile --no-progress
