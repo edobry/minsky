@@ -477,6 +477,12 @@ function projection(
           })),
         }
       : null;
+  // A pause prevents starts but does not itself attest an applied rate.
+  // A claimed zero still has to pass the normal mix, time and evidence checks.
+  const applied = interval.setting;
+  const allPaused = work.queue.pace === "paused" || paused.size === work.routes.length;
+  const setting =
+    allPaused && !(applied?.kind === "applied" && applied.upper === 0) ? null : applied;
   const endAt = Math.min(interval.endAt, authority.validUntil, work.queue.offerExpiresAt, expires);
   if (!Number.isSafeInteger(endAt) || endAt <= asOf) return null;
   return {
@@ -484,7 +490,7 @@ function projection(
     project: projectId,
     mix,
     history: observedIntervals({ asOf, mix }, checked),
-    outlook: [{ ...interval, demand, startAt: asOf, endAt, sources }],
+    outlook: [{ ...interval, demand, setting, startAt: asOf, endAt, sources }],
   };
 }
 

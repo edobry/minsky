@@ -733,6 +733,25 @@ test("unknown or contradictory application keeps pricing but withholds placement
   }
 });
 
+test("a queue pause requires independent proof of zero applied work", () => {
+  const data = matched();
+  const { work } = data;
+  const queue = { ...work.queue, pace: "paused" as const };
+  const original = work.forecast.setting;
+  const zero = { ...original, lower: 0, value: 0, upper: 0 };
+  const plan = { ...zero, kind: "plan" as const };
+  for (const setting of [original, null, { ...zero, upper: 1 }, plan, zero]) {
+    const forecast = { ...work.forecast, setting };
+    const result = fleetSnapshot({ ...data, work: { ...work, queue, forecast } });
+    if (!result.fleet) throw new Error("Missing priced pause");
+    const point = projectFleet(priceFleet(result.fleet).input)?.fleetPace.outlook[0];
+    expect(point?.availableRate?.value).toBe(1);
+    expect(point?.feasibleCeiling?.value).toBe(0);
+    if (setting === zero) expect(point?.effectivePace?.value).toBe(0);
+    else expect(point?.effectivePace).toBeNull();
+  }
+});
+
 test("a pool change cannot hide the same outstanding native allowance", () => {
   const data = matched();
   const { work } = data;
