@@ -282,6 +282,15 @@ describe("scoped rule delivery", () => {
     expect(delivery.deliver(read(DOMAIN_FILE))?.rules).toHaveLength(2);
   });
 
+  test("a caller of the module can remember a conversation for longer, an unknown one not", () => {
+    const { delivery, clock } = setup({ conversationTtlMs: Number.POSITIVE_INFINITY });
+    delivery.deliver(read(DOMAIN_FILE));
+    delivery.deliver({ ...read(DOMAIN_FILE), caller: undefined });
+    clock.now += 100 * SCOPED_RULE_CONVERSATION_TTL_MS;
+    expect(delivery.deliver(read(DOMAIN_FILE))).toBeNull();
+    expect(delivery.deliver({ ...read(DOMAIN_FILE), caller: undefined })?.rules).toHaveLength(2);
+  });
+
   test("an unknown caller is remembered per workspace for one hour", () => {
     const { delivery, clock } = setup();
     const unknown = "unknown:hash:abcdef";

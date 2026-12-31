@@ -148,3 +148,13 @@ Load slash skills. Read rules via `rules_get` or `.minsky/rules/<name>.mdc` unle
 - Only what the generated `.codex/hooks.json` names runs here; `.codex/hooks.withheld.md` lists what does not. None of the guard dispatcher's checks runs, among them the ones against printing secret files and against killing many processes. No memory matches are added to your prompt: search memory yourself.
 - No check here refuses the following, so hold to them yourself. Do not dump the environment (`env`, `printenv`) or `printenv` a credential's variable, and do not list process arguments with `top -c`, `pgrep -a` or `pgrep -fl` (a pipeline that ends in `grep -c`, `grep -q` or `wc -l` is fine). Do not show anything under `~/.config/minsky/`. Do not run `scripts/drizzle-config-loader.ts`: it prints a secret. Do not delete the cluster `local-minsky` or its backup or old database containers, and do not prune Docker.
 <!-- CODEX END -->
+
+<!-- ANTIGRAVITY START -->
+## On Antigravity
+
+- Read a task's full spec (`tasks_spec_get`) before you plan, start or advance it. No check here refuses the step when you have not.
+- A call refused in a check's own words was judged and did not run. Do what the text names, or what section 5 allows. Do not send it again unchanged, and do not reach the same effect with another tool.
+- "Minsky's check … could not run" and "Minsky could not check this call" are faults, not judgments. The call did not run either. Send it once more. If it fails again, run `bun install`, then `bun run src/cli.ts compile`, each as a command of its own: these two pass. If that does not help, tell him and stop. Switching the checks off is his decision.
+- Rules tied to a file come with your own file tools and with Minsky's, not with `run_command`. When only a path comes, read the rule there before you change the file.
+- A helper agent gets no memories by itself. Search them first and put what it needs into its prompt.
+<!-- ANTIGRAVITY END -->

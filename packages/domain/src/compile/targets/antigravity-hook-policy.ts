@@ -19,6 +19,7 @@ import { CODEX_TURNED_ON } from "./codex-hook-policy";
 
 const PRE = "PreToolUse";
 const POST = "PostToolUse";
+const PROMPT = "UserPromptSubmit";
 const STOP = "Stop";
 
 export interface HookChoice {
@@ -133,6 +134,15 @@ export const ANTIGRAVITY_LEFT_OUT: readonly LeftOutChoice[] = [
     script: "ensure-compiled",
     reason: "it repairs missing generated files, and the list that would start it is one of them",
   },
+  {
+    event: PROMPT,
+    script: "dispatch-userpromptsubmit",
+    reason:
+      "its memory lookup runs by itself (antigravity-own-checks.ts); some of its other notes read " +
+      "the chat's own record, and nobody has decided about the rest",
+  },
+  { event: PROMPT, script: "compose-step", reason: READS_THE_CHAT },
+  { event: PROMPT, script: "record-conversation-run-state", reason: COCKPIT_STATE },
   { event: STOP, script: "dispatch-stop", reason: READS_THE_CHAT },
   { event: STOP, script: "compose-step", reason: READS_THE_CHAT },
   { event: STOP, script: "record-conversation-run-state", reason: COCKPIT_STATE },
@@ -145,6 +155,8 @@ export interface AntigravityCheck {
   script: string;
   /** Seconds. */
   timeout: number;
+  /** The translator passes its text on in full. For a script that limits it by itself. */
+  uncut?: boolean;
 }
 
 export interface AntigravityChoices {

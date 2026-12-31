@@ -16,6 +16,7 @@ import realFs from "fs/promises";
 import { join } from "path";
 import type { MinskyCompileFsDeps, MinskyCompileTarget } from "../types";
 import { antigravityChecks, type AntigravityCheck } from "./antigravity-hook-policy";
+import { ANTIGRAVITY_OWN_CHECKS } from "./antigravity-own-checks";
 import { claudeHookEntries, type ClaudeHooksBlock } from "./codex-hook-manifest";
 import { HOOK_FILE_MODE, hookSourceDir } from "./hook-copy-target";
 
@@ -32,14 +33,25 @@ const SHEBANG = "#!/bin/sh";
 const AGENTS_DIR = ".agents";
 const STARTER_SOURCE = "antigravity-hook.sh";
 
-/** Longer than the slowest check, which the translator stops itself. */
-const STARTER_MARGIN_SECONDS = 15;
-/** Longer than the starter's alarm: past this limit Antigravity lets a call through. */
-const ANTIGRAVITY_MARGIN_SECONDS = 30;
+interface Margins {
+  /** The starter's alarm, longer than the slowest check, which the translator stops itself. */
+  starter: number;
+  /** Antigravity's own limit, longer than the alarm: past it a call goes through unchecked. */
+  antigravity: number;
+}
+/** In seconds above the slowest check of the event. */
+const MARGINS: Margins = { starter: 15, antigravity: 30 };
 
 /** Antigravity's events and the ones of Claude Code whose checks run on them. */
-const EVENTS: Record<string, { claude: readonly string[]; perTool: boolean }> = {
+const EVENTS: Record<string, { claude: readonly string[]; perTool: boolean; margins?: Margins }> = {
   SessionStart: { claude: ["SessionStart"], perTool: false },
+  // Antigravity has no event for a message; the translator notices one here. The chat waits, and
+  // nothing here refuses, so a program that hangs is given up early.
+  PreInvocation: {
+    claude: ["UserPromptSubmit"],
+    perTool: false,
+    margins: { starter: 2, antigravity: 4 },
+  },
   PreToolUse: { claude: ["PreToolUse"], perTool: true },
   PostToolUse: { claude: ["PostToolUse"], perTool: true },
   // A helper agent's end arrives as `Stop` with an id of its own.
@@ -68,14 +80,15 @@ async function otherHooks(path: string, fs: MinskyCompileFsDeps): Promise<Record
 }
 
 function hooksJson(checks: readonly AntigravityCheck[], others: Record<string, unknown>): string {
-  const events = Object.entries(EVENTS).flatMap(([event, { claude, perTool }]) => {
+  const events = Object.entries(EVENTS).flatMap(([event, { claude, perTool, margins }]) => {
     const limits = checks.filter((c) => claude.includes(c.event)).map((c) => c.timeout);
     if (limits.length === 0) return [];
     const longest = Math.max(...limits);
+    const { starter, antigravity } = margins ?? MARGINS;
     const handler = {
       type: "command",
-      command: `sh ./minsky-hook.sh ${event} ${longest + STARTER_MARGIN_SECONDS}`,
-      timeout: longest + ANTIGRAVITY_MARGIN_SECONDS,
+      command: `sh ./minsky-hook.sh ${event} ${longest + starter}`,
+      timeout: longest + antigravity,
     };
     // Every tool, not only the known ones: a renamed tool then still reaches the translator.
     return [[event, perTool ? [{ matcher: "*", hooks: [handler] }] : [handler]]];
@@ -108,10 +121,11 @@ async function outputs(
   const settings = JSON.parse(await fs.readFile(settingsPath, "utf-8")) as {
     hooks?: ClaudeHooksBlock;
   };
-  const { checks, undecided } = antigravityChecks(
+  const { checks: chosen, undecided } = antigravityChecks(
     claudeHookEntries(settings.hooks ?? {}),
     ANTIGRAVITY_CLAUDE_EVENTS
   );
+  const checks = [...chosen, ...ANTIGRAVITY_OWN_CHECKS];
   const list = {
     description: ANTIGRAVITY_CHECK_LIST_DESCRIPTION,
     scripts: "../.claude/hooks",

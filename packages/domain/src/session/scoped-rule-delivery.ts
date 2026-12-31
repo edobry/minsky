@@ -172,6 +172,11 @@ export interface ScopedRuleDeliveryDeps {
   /** When the conversation was last condensed; 0 when unknown. */
   renewedAt?: RenewedAt;
   /**
+   * How long a shown rule is remembered for a known conversation.
+   * `SCOPED_RULE_CONVERSATION_TTL_MS` by default, for the reasons given there.
+   */
+  conversationTtlMs?: number;
+  /**
    * Generates the workspace's files from `.minsky/` without blocking. Started when the rules
    * folder is absent and the loader says it would be generated; at most one at a time per
    * workspace, and after a failure not before `SCOPED_RULE_GENERATE_RETRY_MS`. Without it an
@@ -220,13 +225,14 @@ export function firstSentence(body: string): string {
  */
 function memoryOf(
   caller: string | undefined,
-  sessionDir: string
+  sessionDir: string,
+  conversationTtlMs: number = SCOPED_RULE_CONVERSATION_TTL_MS
 ): { key: string; ttl: number; conversation: string | null } {
   const parsed = caller ? parseAgentId(caller) : null;
   if (caller && parsed?.scope === "conv") {
     return {
       key: `${caller}|${sessionDir}`,
-      ttl: SCOPED_RULE_CONVERSATION_TTL_MS,
+      ttl: conversationTtlMs,
       conversation: conversationIdFromAgentId(caller),
     };
   }
@@ -424,7 +430,11 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     const matching = loaded.rules.filter((rule) => rule.matches(files));
     if (matching.length === 0) return null;
 
-    const { key: memoryKey, ttl, conversation } = memoryOf(request.caller, sessionDir);
+    const {
+      key: memoryKey,
+      ttl,
+      conversation,
+    } = memoryOf(request.caller, sessionDir, deps.conversationTtlMs);
     const key = viewKey(memoryKey, request.view);
     const now = deps.now();
     const shown = Object.entries(deps.store.get(key));
