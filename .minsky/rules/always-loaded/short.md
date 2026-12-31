@@ -152,7 +152,6 @@ Load slash skills. Read rules via `rules_get` or `.minsky/rules/<name>.mdc` unle
 <!-- ANTIGRAVITY START -->
 ## On Antigravity
 
-- Read a task's full spec (`tasks_spec_get`) before you plan, start or advance it. No check here refuses the step when you have not.
 - A call refused in a check's own words was judged and did not run. Do what the text names, or what section 5 allows. Do not send it again unchanged, and do not reach the same effect with another tool.
 - "Minsky's check … could not run" and "Minsky could not check this call" are faults, not judgments. The call did not run either. Send it once more. If it fails again, run `bun install`, then `bun run src/cli.ts compile`, each as a command of its own: these two pass. If that does not help, tell him and stop. Switching the checks off is his decision.
 - Rules tied to a file come with your own file tools and with Minsky's, not with `run_command`. When only a path comes, read the rule there before you change the file.

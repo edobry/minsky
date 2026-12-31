@@ -56,23 +56,37 @@ export const ANTIGRAVITY_ADDED: readonly HookChoice[] = [
     "duplicate-check-result",
     "drive-ready-to-implementation",
     "new-repository-branch-protection",
+    "pr-wait-by-timer",
   ]),
+  // The guard dispatcher for the end of a turn, with the checks on the closing message.
+  ...on(STOP, ["dispatch-stop"]),
 ];
 
-const READS_THE_CHAT =
-  "it reads the chat's own record, and there is no reader for Antigravity's yet";
+/**
+ * The scripts that read the chat's own record. The translator opens it only for them, because it
+ * makes a copy of the chat each time.
+ */
+const READS_THE_CHAT: ReadonlySet<string> = new Set([
+  "check-task-spec-read",
+  "dispatch-pretooluse",
+  "dispatch-stop",
+  "pr-wait-by-timer",
+]);
+
+const NEEDS_THE_PROMPT =
+  "it counts from the moment the person sent a message, and only the memory lookup gets that yet";
+const CLAUDE_WORKERS =
+  "it closes the record of a Claude worker's start, and a helper's start is not recorded here";
 const COCKPIT_STATE = "it reports a Claude chat's state to the Cockpit, which lists no others";
 
 /** Not run in Antigravity, and why. */
 export const ANTIGRAVITY_LEFT_OUT: readonly LeftOutChoice[] = [
-  { event: PRE, script: "check-task-spec-read", reason: READS_THE_CHAT },
-  { event: PRE, script: "compose-step", reason: READS_THE_CHAT },
+  { event: PRE, script: "compose-step", reason: NEEDS_THE_PROMPT },
   {
     event: PRE,
     script: "dispatch-pretooluse",
     claudeMatcher: "Agent",
-    reason:
-      "its one check records the start of a Claude worker, whose end is recorded from the chat",
+    reason: "its one check records the start of a Claude worker, under Claude's id for the call",
   },
   {
     event: PRE,
@@ -106,9 +120,12 @@ export const ANTIGRAVITY_LEFT_OUT: readonly LeftOutChoice[] = [
   },
   { event: PRE, script: "record-conversation-run-state", reason: COCKPIT_STATE },
   { event: POST, script: "record-conversation-run-state", reason: COCKPIT_STATE },
-  { event: POST, script: "handoff-at-work-boundary", reason: READS_THE_CHAT },
-  { event: POST, script: "pr-wait-by-timer", reason: READS_THE_CHAT },
-  { event: POST, script: "record-agent-launch", reason: READS_THE_CHAT },
+  {
+    event: POST,
+    script: "handoff-at-work-boundary",
+    reason: "it only records, for a study of how full a Claude chat is when work ends",
+  },
+  { event: POST, script: "record-agent-launch", reason: CLAUDE_WORKERS },
   {
     event: POST,
     script: "verify-subagent-model",
@@ -138,15 +155,14 @@ export const ANTIGRAVITY_LEFT_OUT: readonly LeftOutChoice[] = [
     event: PROMPT,
     script: "dispatch-userpromptsubmit",
     reason:
-      "its memory lookup runs by itself (antigravity-own-checks.ts); some of its other notes read " +
-      "the chat's own record, and nobody has decided about the rest",
+      "its memory lookup runs by itself (antigravity-own-checks.ts), and nobody has decided about " +
+      "its other notes",
   },
-  { event: PROMPT, script: "compose-step", reason: READS_THE_CHAT },
+  { event: PROMPT, script: "compose-step", reason: NEEDS_THE_PROMPT },
   { event: PROMPT, script: "record-conversation-run-state", reason: COCKPIT_STATE },
-  { event: STOP, script: "dispatch-stop", reason: READS_THE_CHAT },
-  { event: STOP, script: "compose-step", reason: READS_THE_CHAT },
+  { event: STOP, script: "compose-step", reason: NEEDS_THE_PROMPT },
   { event: STOP, script: "record-conversation-run-state", reason: COCKPIT_STATE },
-  { event: "SubagentStop", script: "record-subagent-invocation", reason: READS_THE_CHAT },
+  { event: "SubagentStop", script: "record-subagent-invocation", reason: CLAUDE_WORKERS },
 ];
 
 export interface AntigravityCheck {
@@ -157,6 +173,8 @@ export interface AntigravityCheck {
   timeout: number;
   /** The translator passes its text on in full. For a script that limits it by itself. */
   uncut?: boolean;
+  /** It reads the chat's own record. */
+  chat?: true;
 }
 
 export interface AntigravityChoices {
@@ -209,6 +227,7 @@ export function antigravityChecks(
         ...(claudeMatcher === undefined ? {} : { matcher: claudeMatcher }),
         script,
         timeout,
+        ...(READS_THE_CHAT.has(script) ? { chat: true as const } : {}),
       })),
     undecided: possible.filter((entry) => !runs(entry)),
   };

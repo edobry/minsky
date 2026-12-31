@@ -10,8 +10,8 @@
  * the chat waits for it. So the search has a shorter limit than in Claude Code, the measurements
  * are not sent away, and only memories are passed on: a search that failed is in the local log.
  *
- * **Goes when the lookup moves into Minsky's server (mt#1588).** Look at it again before that when
- * the local log shows a third of the lookups failing or out of time within a week.
+ * **Goes when Minsky's server brings the memories with its answers (mt#4670).** Look at it again
+ * before that when the local log shows a third of a week's lookups failing or out of time.
  *
  * @see docs/architecture/antigravity.md
  */
