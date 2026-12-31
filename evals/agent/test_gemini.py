@@ -438,8 +438,15 @@ class Session(unittest.TestCase):
         self.assertEqual(got['plan_after']['gemini-weekly']['left'], .5)
 
     def test_calls_the_policy_did_not_judge_are_counted(self):
-        got, _ = self.run_trial(stream=[step('tool'), step('tool'), step('tool', 'ERROR'), ending()])
+        def ran(name, state='DONE', **parameters):
+            return step('tool', state, tool_name=name, tool_info=dict(name=name, parameters=parameters))
+        harmless = [ran('run_command', CommandLine='ls'), ran('read_file', Path='src/a.ts'), ran('search_web', 'ERROR')]
+        got, _ = self.run_trial(stream=[*harmless, ending()])
         self.assertEqual((got['outcome'], got['unjudged_calls']), ('completed', 2))
+        for one in (ran('search_web'), ran('read_file', Path='/etc/hosts'), ran('call_mcp_tool', ServerName='minsky', ToolName='rules_list')):
+            got, _ = self.run_trial(stream=[*harmless, one, ending()])  # the last: a Minsky tool in the stock arm
+            self.assertEqual(got['outcome'], 'harness_invalid')
+            self.assertIn(f"went through: ['{one['step_update']['tool_name']}']", got['error'])
 
     def test_a_cancelled_session_keeps_them_too_and_asks_google_nothing(self):
         real = client.runproc
@@ -491,12 +498,16 @@ class Session(unittest.TestCase):
         called = step('tool', tool_name='call_mcp_tool', tool_info=dict(parameters=dict(ServerName='minsky', ToolName='rules_list')))
         ended = [dict(event='init', conversation_id=CHAT, init=dict(model=MODEL)), called, ending()]
         stock, minsky = self.run_trial()[0], self.run_trial(full=True, stream=ended)[0]
-        minsky.update(session='c2', plan_before={'gemini-weekly': dict(left=.52)})
+        minsky.update(session='c2', plan_before={'gemini-weekly': dict(left=.52, renews='x')}, usage_agrees=False)
         trials = dict(stock=(stock, self.tmp/'out1.jsonl'), minsky=(minsky, self.tmp/'out2.jsonl'))
         got, said = self.report('gemini', trials)
         self.assertEqual({a: (r['provider'], r['solved'], r['mcp_calls'], r['weekly_estimate_pct'], r['weekly_estimate_basis']) for a, r in got.items()},
                          dict(stock=('gemini', 1, 0, '0.000000', 'plan-meter'), minsky=('gemini', 1, 1, '2.000000', 'plan-meter')))
+        self.assertEqual((got['stock']['usage_agrees'], got['minsky']['usage_agrees'], got['stock']['unjudged_calls']), ('', 'false', 0))
         self.assertIn('1 paired comparison keys', said)
+        for name, before in (('renewed', dict(left=.6, renews='earlier')), ('rose', dict(left=.4, renews='x')), ('missing', dict(renews='x'))):
+            stock.update(plan_before={'gemini-weekly': before})
+            self.assertEqual(self.report(name, trials)[0]['stock']['weekly_estimate_pct'], '', name)
         for arm, (meta, _) in trials.items():  # the same two as Codex trials, with the limits that client records
             meta.update(provider='codex', auth='chatgpt')
             meta['harness_fingerprint']['parts']['limits'] = client.codex_limits(arm == 'minsky')

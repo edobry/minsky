@@ -8,8 +8,9 @@ from pathlib import Path
 import json, re, shlex, shutil, subprocess as sp, sys
 try:
     import accounting as acct
+    import gemini_hooks
 except ImportError:
-    from agent import accounting as acct  # imported as a package by tests and by pilot/matrix.py
+    from agent import accounting as acct, gemini_hooks  # imported as a package by tests and by pilot/matrix.py
 
 F = Path(__file__).resolve().parent
 # Model family -> the efforts `agy models` lists for it (2026-12-31). The client selects '<family>-<effort>'.
@@ -277,6 +278,19 @@ def classify(events, timed_out):
 def tool_calls(events):
     return sum(s.get('step_type') not in ('user_input', 'agent_response', 'system_message', 'checkpoint') and s.get('state') != 'ACTIVE'
                for s in _steps(events))
+
+
+def slipped_through(events, home, d, arm):
+    """Calls that succeeded although the policy refuses them: `agy` goes on without a hook that was killed or too slow."""
+    found = set()
+    for s in _steps(events):
+        call = s.get('tool_info') or {}
+        if s.get('state') == 'DONE' and s.get('tool_name'):
+            event = dict(hookEventName='PreToolUse', toolCall=dict(name=s['tool_name'], args=call.get('parameters') or {}),
+                         artifactDirectoryPath=str(home/f'.gemini/antigravity-cli/brain/{conversation(events)}'))
+            if gemini_hooks.policy(event, d, arm):
+                found.add(s['tool_name'])
+    return sorted(found)
 
 
 def running_hooks(base):

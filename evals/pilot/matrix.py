@@ -353,7 +353,7 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     bad = [e for e in a.efforts if e not in EFFORTS[a.provider]]
     if bad:
         ap.error(f'{a.provider} efforts are {EFFORTS[a.provider]}; got {bad}')
-    if a.provider == 'gemini':  # agy names a model and an effort together, and not every model has every effort
+    if a.provider == 'gemini' and not a.offline_client:  # agy names a model and an effort together, and not every pair exists
         from agent import gemini
         for m, e in ((m, e) for m in a.models for e in a.efforts):
             try:

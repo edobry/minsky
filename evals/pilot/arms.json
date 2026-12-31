@@ -52,7 +52,7 @@
     },
     "known_gaps": [
       "agy exposes no turn cap, so only the wall-clock timeout bounds a Gemini trial",
-      "agy lets a call through when a hook is killed or too slow; unjudged_calls in the trial record counts them"
+      "agy lets a call through when a hook is killed or too slow; unjudged_calls counts such calls, and one the policy would have refused makes the trial invalid"
     ]
   },
   "prompt": "Both arms receive the same task text plus one fixed sentence forbidding network, outside files, git history, commits, installations, delegation and external state changes (agent/adapter.py)."

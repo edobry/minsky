@@ -223,6 +223,8 @@ How a trial differs from the other two clients:
 - `models_observed` comes from `agy`'s log of each answered request. The start event of the stream only repeats the request.
 - After the session the trial compares its settings, hooks and server entry with what it wrote, and refuses the run if one
   changed. This includes the setting that keeps paid credits off.
+- `agy` lets a call through when a hook is killed or too slow. `unjudged_calls` counts the calls the refusing hook did not see,
+  and a trial in which a call it would have refused went through is `harness_invalid`.
 - `usd` is computed from list prices. The plan's own meter moves in steps of about one percent. Each trial records it in
   `plan_before` and `plan_after`, except that a cancelled one has no time for the second. Other use of the plan moves it too.
 

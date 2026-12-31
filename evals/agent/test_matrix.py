@@ -245,6 +245,12 @@ class Matrix(unittest.TestCase):
             with self.subTest((model, effort)), self.assertRaises(SystemExit):
                 self.main('gemini', '--models', model, '--efforts', effort)
 
+    def test_the_offline_client_plans_gemini_with_its_placeholder_model(self):
+        """agent.verify_matrix_launch names its model 'offline'."""
+        rc, out, _ = self.main('gemini', '--models', 'offline', '--efforts', 'high', '--repeats', '1', '--offline-client')
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual({c for j in out['jobs'] for c in j['per_cell']}, {'OfflineGeminiStock/offline/high', 'OfflineGeminiMinsky/offline/high'})
+
     def test_no_setup_check_covers_gemini_and_only_its_runs_are_blocked_by_that(self):
         with mock.patch.object(hp, 'gate', lambda *a, **k: []):
             evidence = matrix.Evidence()

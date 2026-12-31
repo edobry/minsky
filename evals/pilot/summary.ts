@@ -26,11 +26,15 @@ const comparisonKey = (task: string, meta: any) => {
     devProtocol(meta)]);
 };
 // Google's plan reports its own meter, read before and after each Gemini trial (agent/gemini.py). It moves in steps of
-// about one point and counts any other use of the plan at the time.
+// about one point and counts any other use of the plan at the time. Readings of two different weeks say nothing about
+// the trial, nor does a meter that went up, which Google's does now and then.
 const planPoints = (meta: any): string => {
-  const [before, after] = [meta.plan_before, meta.plan_after].map(m => m?.["gemini-weekly"]?.left);
-  return typeof before === "number" && typeof after === "number" ? (100 * (before - after)).toFixed(6) : "";
+  const [before, after] = [meta.plan_before, meta.plan_after].map(m => m?.["gemini-weekly"]);
+  const comparable = typeof before?.left === "number" && typeof after?.left === "number" && before.renews === after.renews;
+  return comparable && after.left <= before.left ? (100 * (before.left - after.left)).toFixed(6) : "";
 };
+// Gemini trials count their tokens in two ways; "false" means the two disagree and tokens and cost are doubtful.
+const usageAgrees = (meta: any) => meta?.usage_agrees == null ? "" : String(meta.usage_agrees);
 class IncomparableArms extends Error {}
 function compareArms(rows: Record<string, string | number>[]) {
   const keys = new Set(rows.map(r => r.comparison_key));
@@ -53,7 +57,7 @@ for (const file of new Bun.Glob("jobs/*/*/result.json").scanSync(".")) {
   const meta = t.agent_result?.metadata;
   const usageRow = {trial: dir, agent: name, outcome: meta?.outcome ?? (t.exception_info ? "infra_error" : "completed"),
     scored: 0, tokens: meta?.tokens ?? "", input: meta?.input ?? "", cached: meta?.cache_read ?? "", output: meta?.output ?? "",
-    usage_source: meta?.usage_source ?? (meta?.tokens == null ? "unavailable" : "legacy"),
+    usage_source: meta?.usage_source ?? (meta?.tokens == null ? "unavailable" : "legacy"), usage_agrees: usageAgrees(meta),
     api_equivalent_usd: usdOf(meta), usd_source: usdSource(meta),
     actual_spend_usd: meta?.actual_spend_usd ?? "", error: meta?.error ?? t.exception_info?.exception_type ?? ""};
   accounting.push(usageRow);
@@ -108,6 +112,7 @@ for (const file of new Bun.Glob("jobs/*/*/result.json").scanSync(".")) {
     solved: t.verifier_result.rewards.reward,
     passed, tests: required, executed: tests.length, client_seconds: meta.seconds, verifier_seconds: interval(t.verifier),
     trial_seconds: interval(t), tokens: meta.tokens, input: meta.input, cached: meta.cache_read, output: meta.output,
+    usage_agrees: usageAgrees(meta), unjudged_calls: meta.unjudged_calls ?? "",
     api_equivalent_usd: usdOf(meta), usd_source: usdSource(meta),
     // Weekly denominators are local estimates, not published limits.
     weekly_estimate_pct: g ? planPoints(meta) : (100 * (a ? meta.usd / 785 : weightedCredits / 28157.895)).toFixed(6),

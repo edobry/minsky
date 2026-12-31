@@ -505,7 +505,7 @@ def gemini(d,full,env,base,prompt):
   RECORD['plan_after']=gem.allowance(env)
   raise
  RECORD['plan_after']=gem.allowance(env)
- return validate_gemini(seconds,ev,full,gem.log_rows(log),policy,gem.altered(home,d,written))
+ return validate_gemini(seconds,ev,full,gem.log_rows(log),policy,gem.altered(home,d,written),gem.slipped_through(ev,home,d,arm))
 def record_gemini(home,base):
  """What the session answered, used and would cost, from what it left behind, however it ended. Returns the policy's log."""
  trace=base.with_suffix('.jsonl')
@@ -520,7 +520,7 @@ def record_gemini(home,base):
                model_fallback=acct.model_fallback(gem.model_id(MODEL,EFFORT),obs['models']),**fields,usage_agrees=gem.usage_agrees(ev,rows),
                denials=sum(bool(p.get('refused')) for p in policy),refused_tools=sorted({p['tool'] for p in policy if p.get('refused') and p.get('tool')}))
  return policy
-def validate_gemini(seconds,ev,full,events,policy,altered):
+def validate_gemini(seconds,ev,full,events,policy,altered,slipped):
  """Refuse a session that cannot be compared. Its usage is recorded already."""
  want,models=gem.model_id(MODEL,EFFORT),RECORD['models_observed']
  hooks=[e for e in events if 'event' in e and e['exit']==0]
@@ -535,6 +535,7 @@ def validate_gemini(seconds,ev,full,events,policy,altered):
  failed=[e for e in [*events,*policy] if 'bridge_failure' in e or 'policy_failure' in e]
  invalid(not failed,'Harness hook failed: '+str(failed)[:300])
  invalid(policy or not gem.tool_calls(ev),'The tool policy did not run')
+ invalid(not slipped,f'Calls the policy refuses went through: {slipped}')
  invalid((any(e['event']=='SessionStart' for e in hooks) and tools>0) if full else not events,'Harness verification failed '+str(events)[:400])
  ended=gem.ended_on_refusal(ev)
  invalid(ended is None or RECORD.get('timed_out'),f'agy ended the session on an action it had to ask about: {ended}')
