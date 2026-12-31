@@ -18,14 +18,29 @@ connection, provider credentials or model calls. It cannot use a saved credit or
 a plan. Every request uses a fixed anonymous GET. As with any web request the
 tracker receives the host's network address. It receives no account or usage fields.
 
+## When the author gives a day without an hour
+
+Some posts say “tomorrow” and nothing more. Conductor shows the day on the Codex row,
+with a link to the post, and says that no hour was given. It needs two readings that
+agree: “today” or “tomorrow” in the author’s own post, counted from its publication date
+in Los Angeles, and the date [Codex Resets](https://codex-resets.com/) filed for that
+post. The tracker dates such a post to the end of that Pacific day. If the two differ, or
+the post hedges, states a time or is about credits or a promotion, there is no day to show.
+
+A day is news. It is not a deadline: it never adds room, changes the pace, moves the
+coverage estimate or confirms that this account was refilled. It ends at midnight
+Pacific. It also disappears when the tracker withdraws it or when the public reading is
+more than five minutes old. While a day is current the service reads the tracker about
+every four minutes instead of every five.
+
 ## How Conductor checks sources
 
 - [Codex Resets](https://codex-resets.com/llms.txt) documents the
   [v1 public API](https://codex-resets.com/api/openapi.json). The status response
   includes the source post, generation time and separate fields for the latest reset
-  and the next schedule. Conductor ignores the watch prediction. It accepts only a
-  regular reset with an attributed post, a narrow Pacific time expression and a
-  matching scheduled instant. It resolves tomorrow relative to publication in Los Angeles.
+  and the next schedule. Conductor ignores the watch prediction. For a
+  timed announcement it accepts only a regular reset with an attributed post, a narrow
+  Pacific time expression and a matching scheduled instant. It resolves tomorrow relative to publication in Los Angeles.
   Missing, contradictory and ambiguous local times remain unresolved.
 - [Reset Beacon](https://resetbeacon.com/api/docs/) publishes a free read-only forecast.
   The check compares the post, author, source link, publication time, deadline, feed
