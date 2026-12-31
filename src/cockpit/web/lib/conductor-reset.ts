@@ -49,6 +49,8 @@ export const resetDaySchema = z.object({
   sourceUrl: postUrl,
 });
 export type ResetDay = z.infer<typeof resetDaySchema>;
+/** When the current week was first seen, for a day after a refill. */
+export const refilledAtSchema = instant;
 
 export const resetSchema = z
   .object({

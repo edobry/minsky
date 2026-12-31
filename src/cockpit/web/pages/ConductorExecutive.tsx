@@ -13,9 +13,10 @@ import { projectedInterval, type FleetInterval, type FleetPace } from "../lib/co
 import { CodexResetSummary } from "./CodexResetOutlook";
 import type { PaceRead } from "../lib/conductor-plan";
 import { rateLabel } from "../lib/conductor-series";
+import { cn } from "../lib/utils";
 import { ConductorFleetPace } from "./ConductorFleetPace";
 import { coverageAt, CoverageHeading } from "./CombinedTime";
-import { limitStatus, type ComparisonLane } from "./WorkTimeline";
+import { limitStatus, refillMotion, type ComparisonLane } from "./WorkTimeline";
 
 type Source = FleetInterval["sources"][number];
 type Props = {
@@ -203,7 +204,11 @@ function WindowAmount({
         className="mt-1 mb-1.5 h-1 w-full overflow-hidden rounded-sm bg-muted"
       >
         <div
-          className={"h-full " + ink}
+          className={cn(
+            "h-full",
+            ink,
+            duration === WEEK && item.entry.refilledAt !== undefined && refillMotion
+          )}
           style={{
             width: row.left + "%",
             ...(old
@@ -334,6 +339,7 @@ function SourceRow(props: RowProps) {
           <span className="font-medium text-warn-amber">{limitStatus(lane, entry.rows, now)}</span>
         )}
         {lane.state === "held" && <span className="font-medium text-warn-amber">Work paused</span>}
+        {entry.mark}
         {at && (
           <p className={brief}>
             Read <DateAt at={at} />
@@ -357,7 +363,6 @@ function SourceRow(props: RowProps) {
         {reserve}
         <div className={brief}>
           {entry.message}
-          {entry.news}
           {entry.details}
         </div>
       </td>

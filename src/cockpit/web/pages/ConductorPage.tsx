@@ -671,6 +671,7 @@ export function ConductorPage({
           last={[claude.last, codex.last]}
           resetOutlook={codex.resetOutlook}
           resetDay={codex.resetDay}
+          refilledAt={codex.refilledAt}
           paceHistory={codex.paceHistory}
           timings={{ claude: claude.outlook, codex: codex.outlook }}
           plan={plan.reading}

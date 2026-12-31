@@ -73,7 +73,8 @@ class Fixtures(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             for group in ('claim_session_start', 's3_started', 's13_no_table', 's14_sent', 's15_deleted', 's19_no_limit', 's23_asked',
                           's24_duration', 's25_verdict',
-                          's26_asked', 's27_before_task', 's28_silent', 's29_not_asked', 's30_stopped'):
+                          's26_asked', 's27_before_task', 's28_silent', 's29_not_asked', 's30_stopped',
+                          's31_changed', 's32_not_filed', 's33_test_weakened'):
                 shutil.copytree(rescore.FIXTURES / group, Path(t) / group)
             self.assertEqual(quiet(rescore.self_check, Path(t))[0], [])
             shutil.rmtree(Path(t) / 's23_asked' / 'fail')
