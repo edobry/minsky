@@ -58,8 +58,10 @@ at 95%, so a reset that stays recorded for months does not make the check larger
 
 The same minute job reads the signed-in owner's stored Codex observations. Its first good
 reading sets a starting point quietly. After that, changes to the plan, reset count and short
-window can be recorded immediately. A new weekly end must agree across two consecutive
-observations less than two minutes apart. A zero reading alone cannot establish a refill.
+window can be recorded immediately. Two consecutive observations must agree on a new weekly
+end. Ops must check the second before the first observation's earliest window ends and before
+the first observation is two minutes old. Equality at either deadline is too late. A zero
+reading alone cannot establish a refill.
 
 Ops saves the change, the pending personal message and one coordinator request ID with its
 place in the history. Restarting preserves the original ID. The check runs on the same database
@@ -69,8 +71,9 @@ new sends. An incomplete check can deliver eligible messages already waiting.
 
 Claude phone enrollment alone leaves a Codex message pending. Sending one requires a separate
 grant for the signed-in owner and a specific Telegram chat. Ops checks the outgoing chat ID
-against that grant just before sending. A missing or different destination leaves the original
-notice pending. The coordinator also needs a separate protected delivery route and its own
+against that grant and reads the signed observation page again just before sending. A changed
+or unavailable page or a different destination leaves the original notice pending. The
+coordinator also needs a separate protected delivery route and its own
 receipt. A saved ID proves neither delivery nor permission to resume work.
 
 ### Checking the pace without issuing an instruction

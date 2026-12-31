@@ -76,6 +76,7 @@ async function send(
   permission?: {
     chatId: string | undefined;
     owner: CodexSource["owner"];
+    read: CodexSource["read"];
     current: ReturnType<NoticeOutbox["codex"]["deliveryCheck"]>;
     now: () => number;
   }
@@ -88,18 +89,24 @@ async function send(
       ...deps,
       async fetchFn(url, init) {
         if (notice.kind === "codex-change") {
-          // Credential lookup may have crossed a sign-out, deadline or revocation.
-          // Nothing has reached the transport, so leave this same notice pending.
-          // Check the actual outbound destination, including cached resolutions.
-          // No recipient, request or credential is retained in the outbox.
+          // The source can advance independently of the outbox while credentials
+          // resolve. Check the actual destination and re-read the signed page.
+          // Leave the original notice pending if either check fails.
           const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : null;
           if (
             !permission?.chatId ||
             typeof body !== "object" ||
             body === null ||
             !("chat_id" in body) ||
-            body.chat_id !== permission.chatId ||
-            !permission.current(await permission.owner(), permission.now())
+            body.chat_id !== permission.chatId
+          )
+            throw new Error("Codex notice permission unavailable");
+          const owner = await permission.owner();
+          const head = owner ? await permission.read() : null;
+          if (
+            !head ||
+            owner !== (await permission.owner()) ||
+            !permission.current(owner, head, permission.now)
           )
             throw new Error("Codex notice permission unavailable");
         }
@@ -144,6 +151,7 @@ export async function sendNotices(
             chatId: codex.personalChatId,
             current: outbox.codex.deliveryCheck(),
             owner: () => codex.owner(),
+            read: () => codex.read(),
             now,
           }
         : undefined;

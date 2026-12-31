@@ -365,6 +365,66 @@ test("a personal grant cannot follow a changed destination during channel resolu
   outbox.close();
 });
 
+test.each([
+  "new week",
+  "same offset",
+  "unavailable",
+  "missing",
+  "read failure",
+  "sign-out during read",
+] as const)(
+  "a change in the independent observation source during setup stops delivery on %s",
+  async (risk) => {
+    const { outbox } = waiting();
+    const { records, source, now } = privateHistory();
+    const { deps, requests } = channel(delivered, false);
+    await sendNotices(outbox, deps, now, source);
+    records.push(sample(NOW + MINUTE, 1));
+    const clock = now() + 1;
+    let changed = false;
+    let signedIn = true;
+    const bound = {
+      ...source,
+      owner: async () => (signedIn ? owner : null),
+      async read() {
+        if (!changed) return source.read();
+        if (risk === "sign-out during read") {
+          signedIn = false;
+          return source.read();
+        }
+        if (risk === "read failure") throw new Error("private detail");
+        if (risk === "missing") return null;
+        const replacement = {
+          ...sample(risk === "same offset" ? clock - 1 : clock, 1),
+          windows: [{ durationMinutes: WEEK_MINUTES, usedPercent: 0, resetAt: end + MINUTE * 300 }],
+        };
+        const loss = { kind: "unavailable", reason: "client", binding: owner, checkedAt: clock };
+        const before = risk === "same offset" ? records.slice(0, -1) : records;
+        return parseCodexPage({
+          index: 0,
+          prior: null,
+          references: [],
+          records: [...before, risk === "unavailable" ? loss : replacement],
+        });
+      },
+    };
+    const delayed = {
+      ...deps,
+      readPulumiPlain: async () => "fake",
+      async readPulumiToken() {
+        changed = true;
+        return "fake";
+      },
+    };
+    await expect(sendNotices(outbox, delayed, () => clock, bound)).rejects.toThrow(
+      /^Conductor notice retry: send-failed$/
+    );
+    expect(requests).toHaveLength(0);
+    expect(outbox.codex.since(0)).toMatchObject([{ requestId, personal: null, lookupOnly: false }]);
+    outbox.close();
+  }
+);
+
 test.each(["expiry", "sign-out", "withdrawal"] as const)(
   "recheck the original Codex permission after credential resolution on %s",
   async (risk) => {

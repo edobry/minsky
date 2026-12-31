@@ -108,6 +108,21 @@ function consumedPrefix(page: CodexPage, offset: number) {
   return createHash("sha256").update(JSON.stringify(prefix)).digest("hex");
 }
 
+/** A saved cursor does not change when the producer replaces the current page.
+ * Only the exact page and contents that passed the scheduled scan can send. */
+export function matchesNoticeHead(
+  value: Awaited<ReturnType<Inputs["read"]>>,
+  position: CodexNoticePosition
+) {
+  if (!value || !position.prefix) return false;
+  const head = parseCodexPage(value);
+  return (
+    head.index === position.page &&
+    head.records.length === position.offset &&
+    consumedPrefix(head, head.records.length) === position.prefix
+  );
+}
+
 async function range(input: Inputs, head: CodexPage, after: CodexNoticePosition, owner: string) {
   if (
     !Number.isSafeInteger(after.page) ||

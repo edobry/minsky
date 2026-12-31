@@ -1,7 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { readCodexNoticeEvidence, type CodexNoticePosition } from "./codex-notice-evidence";
+import {
+  matchesNoticeHead,
+  readCodexNoticeEvidence,
+  type CodexNoticePosition,
+} from "./codex-notice-evidence";
 import type { NoticeOutcome } from "./notice-outbox";
 import { WEEK_MINUTES } from "./reset-use";
 
@@ -370,8 +374,15 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
   // cannot lend its permission to a send still waiting on channel credentials.
   function deliveryCheck() {
     const claimed = verified;
-    return (owner: string | null, at: number) =>
-      claimed !== null && claimed === verified && owner === claimed.binding && current(at);
+    return (owner: string | null, head: Awaited<ReturnType<Reader["read"]>>, now: () => number) =>
+      claimed !== null &&
+      claimed === verified &&
+      owner === claimed.binding &&
+      matchesNoticeHead(head, {
+        ...claimed.checkpoint.position,
+        prefix: claimed.checkpoint.prefix,
+      }) &&
+      current(now());
   }
 
   return { record, since, reserve, current, deliveryCheck };
