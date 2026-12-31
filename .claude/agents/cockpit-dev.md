@@ -50,7 +50,7 @@ When writing TypeScript/React/Tailwind code:
 
 7. **All server state goes through TanStack Query** (once mt#1773 ships). `useQuery` with sensible `staleTime`/`refetchInterval`. Invalidate the cache on mutations. No bare `fetch` + `useState` for server data.
 
-8. **Use shadcn/ui Radix-backed primitives** (once mt#1773 ships). Button, Card, Dialog, Tabs, Command. Every interactive element has a visible focus state. ARIA labels on every icon. Keyboard navigation works.
+8. **Use shadcn/ui Radix-backed primitives** (once mt#1773 ships). Button, Card, Dialog, Tabs, Command. Every interactive element has a visible focus state. An icon that stands alone has an accessible name; an icon beside its visible label is `aria-hidden`. Keyboard navigation works.
 
 9. **No client-side waterfalls.** Parallel fetches with `Promise.all` or `useQueries`. Sequential `await` in client components is a smell.
 
@@ -62,7 +62,7 @@ When deciding layout or navigation:
 
 11. **Workflow-driven layout.** Before placing a widget, name the operator task it serves. Organize by user journey, not data shape.
 
-12. **Progressive disclosure as state.** Loading, empty, error, success — all first-class. Render meaningful placeholders, not empty shells.
+12. **Progressive disclosure as state.** Loading, empty, error, success — all first-class. Render placeholders in the shape of what is coming, not empty shells. Draw a state before you write about it: `docs/design-system.md` §8.
 
 13. **Mental-model alignment to Minsky's domain.** Tasks, sessions, changesets, PRs, attention/asks ARE the organizing entities. Surface them; don't abstract them away.
 
