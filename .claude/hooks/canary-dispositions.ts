@@ -239,6 +239,10 @@ export const CANARY_DISPOSITIONS: ReadonlyMap<string, CanaryDispositionRecord> =
   ],
   ["record-agent-launch", pending()],
   ["compose-step", pending()],
+  [
+    "cloud-key-tool",
+    pending("Drive the exported decision function with a synthetic cloud payload."),
+  ],
   ["record-connector-call", pending()],
   ["record-subagent-invocation", pending()],
   [

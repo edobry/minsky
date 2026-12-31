@@ -894,6 +894,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "cloud-key-tool",
+    {
+      interventions: [allow, deny, mutate],
+      mechanism: "structural",
+      role: "judge",
+      note: "Decides on whether the session is in Claude's cloud, whether the machine is connected and where the answering server comes from. It refuses or allows the call and replaces its answer.",
+    },
+  ],
+  [
     "compose-step",
     {
       interventions: [injectAgent, recordReview],
