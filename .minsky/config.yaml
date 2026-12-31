@@ -42,7 +42,7 @@ merge:
     command: "bun scripts/check-merge-combination.ts"
     timeoutSeconds: 360
 
-# The Tailnet tag of Claude cloud machines that ask for a key by themselves.
-# Whether the cockpit answers them is set on each Mac (claudeCloud.enrollment).
+# The Tailnet tag of Claude cloud machines that ask for a key through the
+# Minsky connector.
 claudeCloud:
   workerTag: tag:minsky-claude-cloud

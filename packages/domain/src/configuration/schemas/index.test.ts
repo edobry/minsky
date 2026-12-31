@@ -160,7 +160,15 @@ describe("configurationSchema — claudeCloud slot", () => {
   });
 
   test("refuses a misspelled key inside it", () => {
-    const enrollment = { enabld: true };
-    expect(configurationSchema.safeParse({ claudeCloud: { enrollment } }).success).toBe(false);
+    const claudeCloud = { workerTga: "tag:made-up" };
+    expect(configurationSchema.safeParse({ claudeCloud }).success).toBe(false);
+  });
+
+  // mt#7061: nothing reads `enrollment` any more, and a Mac's configuration may still have it.
+  // Until then an unknown name inside it was refused; now whatever it holds loads.
+  test("loads settings that still have the removed enrollment key, whatever it holds", () => {
+    for (const enrollment of [{ enabled: true }, { enabled: true, madeUp: 1 }, "anything"]) {
+      expect(configurationSchema.safeParse({ claudeCloud: { enrollment } }).success).toBe(true);
+    }
   });
 });
