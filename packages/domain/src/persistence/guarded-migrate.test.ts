@@ -8,6 +8,7 @@ import {
   formatApprovalMetadata,
   formatJudgedMigrations,
   formatLedgerComparison,
+  inspectMigrationHistory,
   judgeMigrationFiles,
   MIGRATION_LIMITS,
   planMigrations,
@@ -70,6 +71,35 @@ describe("planMigrations", () => {
 });
 
 describe("preview and execution use the same default", () => {
+  test("an unreadable migration cannot establish a fresh install on an empty ledger", async () => {
+    const files = [{ ...file("0000", 1), text: "CREATE TABLE t (id int); invalid sql;" }];
+    expect(await inspectMigrationHistory({ unsafe: async () => [] }, files, [])).toEqual({
+      treeTables: null,
+      isNew: false,
+      requiresReplayApproval: true,
+    });
+  });
+
+  test("only an empty ledger beside existing tree tables forces approval of additions", async () => {
+    const files = [{ ...file("0000", 1), text: "CREATE TABLE t (id int);" }];
+    const populated = { unsafe: async () => [{ name: '"public"."t"' }] };
+    const empty = { unsafe: async () => [] };
+    const lost = await inspectMigrationHistory(populated, files, []);
+    expect(lost).toMatchObject({ isNew: false, requiresReplayApproval: true });
+    expect(await inspectMigrationHistory(empty, files, [])).toMatchObject({
+      isNew: true,
+      requiresReplayApproval: false,
+    });
+    expect(await inspectMigrationHistory(populated, files, [row("0000", 1)])).toMatchObject({
+      isNew: false,
+      requiresReplayApproval: false,
+    });
+    expect(await inspectMigrationHistory(populated, files, [], true)).toMatchObject({
+      isNew: true,
+      requiresReplayApproval: false,
+    });
+  });
+
   test("only the UPDATE in a mixed file needs a yes, and only its file needs metadata", async () => {
     const addition = {
       ...file("0001", 1),

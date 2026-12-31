@@ -89,6 +89,8 @@ const MAX_ROWS = 200;
  */
 export const REVIEW_TRIGGER_EVENT_TYPES: readonly string[] = ["pull_request", "issue_comment"];
 
+const AWAITING_RESULT = "awaiting-result";
+
 /**
  * What one delivery row says about whether a review was attempted.
  *
@@ -101,8 +103,8 @@ export type ReviewerEventVerdict =
   | "ran-and-failed"
   /** `runReview` returned `status: "skipped"` — it DECLINED to run (another caller held the marker). */
   | "declined-to-run"
-  /** Dispatched, no terminal outcome ever written — killed mid-review (container restart, tool-loop timeout). */
-  | "dispatched-never-finished"
+  /** Dispatch was recorded. The result was still unknown at the time of this read. */
+  | typeof AWAITING_RESULT
   /** A review was posted. */
   | "review-submitted"
   /** Deliberately skipped before dispatch — draft PR, tier=skip. */
@@ -205,7 +207,7 @@ export function classifyEventRow(input: {
         ? "declined-to-run"
         : "ran-and-failed";
     case "reviewer_called":
-      return "dispatched-never-finished";
+      return AWAITING_RESULT;
     case "review_submitted":
       return "review-submitted";
     case "skipped":
@@ -239,8 +241,8 @@ const VERDICT_DETAIL: Record<ReviewerLadderVerdictKind, string> = {
     "The reviewer RAN and did not complete. This is not silence and §7a's bypass condition (c) does not hold. Read `errorMessage`, then check `repoWideFailures` to tell a systemic outage from one bad PR.",
   "declined-to-run":
     "The reviewer DECLINED to run — another caller held the in-flight marker. Not a failure and not silence. The remedy is a new head, not a retrigger (mem#1093).",
-  "dispatched-never-finished":
-    "The reviewer was dispatched and never wrote a terminal outcome — killed mid-review (container restart, or the tool-loop timeout, mt#1897). Not silence.",
+  [AWAITING_RESULT]:
+    "No final result has been recorded for this dispatch. The review could still be running. Check the review on the current commit and wait for its outcome. This row alone does not justify a retrigger.",
   "review-submitted":
     "A review was submitted for this delivery. If no review is visible on the PR, that is a different problem from silence — check the PR's reviews list directly.",
   "deliberately-skipped":

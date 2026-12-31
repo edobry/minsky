@@ -55,7 +55,7 @@ class MemoryReadTests(unittest.TestCase):
                 # A broad registry must not supply either the schema or the results for memory.
                 names = [*TOOLS, "memory_search", "memory_get", "memory_delete", "session_exec"]
                 return dict(result=dict(tools=[dict(name=n, description="ambient") for n in names]))
-        return PrivateService(None, Path("."), "local", "synthetic", dict(calls=[]), reads=reads)
+        return PrivateService(None, Path("."), "local", "synthetic", dict(calls=[]), private=Path("private"), reads=reads)
 
     @staticmethod
     def call(service, name, args):
@@ -167,6 +167,19 @@ class MemoryReadTests(unittest.TestCase):
             self.assertEqual(result["status"], "invalid")
             self.assertIn("mode" if mode == "live" else "memory", result["reason"])
             self.assertNotIn(self.QUERY, json.dumps(result))
+
+    def test_container_cannot_silently_drop_a_requested_memory_trial(self):
+        from paired_client import CONTAINER
+        token = CONTAINER.set({"synthetic": True})
+        try:
+            result = run_client(workspace=Path("."), root=Path("."), prompt=self.PROMPT,
+                                dev=False, provider="codex", model="x", effort="low",
+                                arm="minsky", mode="probe", memory=self.trial(), exact_task=True)
+        finally:
+            CONTAINER.reset(token)
+        self.assertEqual(result["status"], "invalid")
+        self.assertIn("memory", result["reason"])
+        self.assertNotIn(self.QUERY, json.dumps(result))
 
     def test_detail_keeps_the_search_warning_and_missing_annotations_stay_absent(self):
         trial = self.trial()

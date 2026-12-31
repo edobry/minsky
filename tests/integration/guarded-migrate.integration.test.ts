@@ -187,6 +187,7 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
         payload?: unknown;
         inChat?: { questionShownBefore: boolean };
         hash?: string;
+        maxSeconds?: number;
         /** What the operator reads. By default it names the migration. */
         title?: string;
         question?: string;
@@ -195,6 +196,8 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       const files = readMigrationTree(folder).filter((file) => file.tag === tag);
       const metadata = JSON.parse(formatApprovalMetadata(files));
       if (answer.hash) metadata.migrationApproval.migrations[0].hash = answer.hash;
+      if (answer.maxSeconds !== undefined)
+        metadata.migrationApproval.maxSeconds = answer.maxSeconds;
       const response =
         answer.state === "pending"
           ? null
@@ -257,6 +260,64 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       ).toBe("NO");
       expect((await db.sql`SELECT a FROM t`).map((row) => row.a)).toEqual([7]);
       expect(await db.ledger()).toBe(2);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("a unique index moved into a former ordinary index's place survives a later drop", async () => {
+    const db = await newDatabase();
+    try {
+      const setup = {
+        tag: "0001_indexes",
+        sql: [
+          "CREATE SCHEMA holding;",
+          "CREATE SCHEMA incoming;",
+          "CREATE TABLE incoming.replacement (a int);",
+          "CREATE UNIQUE INDEX protective_i ON incoming.replacement(a);",
+          "CREATE INDEX protective_i ON public.t(a);",
+        ].join("--> statement-breakpoint\n"),
+      };
+      const move = {
+        tag: "0002_move",
+        sql: "ALTER TABLE public.t SET SCHEMA holding;--> statement-breakpoint\nALTER TABLE incoming.replacement SET SCHEMA public;",
+      };
+      const before = folderOf(BASE, setup, move);
+      await db.ask(before, move.tag);
+      expect((await db.run(before)).applied).toEqual([setup.tag, move.tag]);
+
+      const drop = { tag: "0003_remove", sql: "DROP INDEX public.protective_i;" };
+      await expect(db.run(folderOf(BASE, setup, move, drop))).rejects.toThrow(NEEDS_YES);
+      const [index] = await db.sql`SELECT indisunique FROM pg_index
+        WHERE indexrelid = to_regclass('public.protective_i')`;
+      expect(index?.indisunique).toBe(true);
+      expect(await db.ledger()).toBe(3);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("a constrained domain rewrites a populated table even with a literal default", async () => {
+    const db = await newDatabase();
+    try {
+      await db.sql`INSERT INTO t (a) VALUES (7)`;
+      await db.sql`CREATE DOMAIN bounded AS int CHECK (VALUE >= 0)`;
+      const column = { tag: "0001_bounded", sql: "ALTER TABLE t ADD COLUMN c bounded DEFAULT 1;" };
+      const folder = folderOf(BASE, column);
+      const heap = async () =>
+        (await db.sql`SELECT pg_relation_filenode('public.t'::regclass)::int AS filenode`)[0]
+          ?.filenode;
+      const original = await heap();
+      expect(original).toBeGreaterThan(0);
+      await expect(db.run(folder)).rejects.toThrow(NEEDS_YES);
+      expect(await heap()).toBe(original);
+      expect(await db.columns()).toEqual(["a", "b"]);
+      expect(await db.ledger()).toBe(1);
+
+      await db.ask(folder, column.tag);
+      expect((await db.run(folder)).applied).toEqual([column.tag]);
+      expect(await heap()).not.toBe(original);
+      expect((await db.sql`SELECT a, c::int FROM t`).map(({ a, c }) => [a, c])).toEqual([[7, 1]]);
     } finally {
       await db.close();
     }
@@ -499,7 +560,7 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       });
       await isHolding;
       const started = performance.now();
-      // This migration needs no yes, so the run does not read asks again under the run lock.
+      // No required yes or known extension, so the run need not lock asks again.
       const result = await db.run(folder, { limits });
       const took = performance.now() - started;
       release();
@@ -682,6 +743,37 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     }
   });
 
+  test("only an exact approved extension lets an automatic index exceed its deadline", async () => {
+    const db = await newDatabase();
+    try {
+      const index = { tag: "0001_lookup", sql: "CREATE INDEX lookup_a ON t(a);" };
+      const folder = folderOf(BASE, index);
+      const run = () => {
+        // The lock is acquired at 0. At the first statement the usual second is gone.
+        let first = true;
+        return db.run(folder, {
+          limits: { totalMs: 1000 },
+          now: () => {
+            if (!first) return 1500;
+            first = false;
+            return 0;
+          },
+        });
+      };
+      await expect(run()).rejects.toThrow("maxSeconds");
+      await db.ask(folder, index.tag, { maxSeconds: 5, hash: "0".repeat(64) });
+      await db.ask(folder, index.tag, { maxSeconds: 5, inChat: { questionShownBefore: false } });
+      await expect(run()).rejects.toThrow("maxSeconds");
+      expect(await db.ledger()).toBe(1);
+
+      await db.ask(folder, index.tag, { maxSeconds: 5 });
+      expect((await run()).applied).toEqual([index.tag]);
+      expect(await db.ledger()).toBe(2);
+    } finally {
+      await db.close();
+    }
+  });
+
   test("a piece with several statements that ends after the limit is undone", async () => {
     const db = await newDatabase();
     try {
@@ -761,7 +853,19 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     const db = await newDatabase();
     try {
       await db.sql.unsafe('DELETE FROM "drizzle"."__drizzle_migrations"');
-      const refused = db.run(folderOf(BASE, NULLABLE));
+      const folder = folderOf(BASE, NULLABLE);
+      const preview = await runPostgresSchemaMigrations(db.url, {
+        dryRun: true,
+        migrationsFolder: folder,
+      });
+      expect(
+        "plan" in preview &&
+          preview.plan.pendingJudgments?.map(({ file, needsApproval }) => [file, needsApproval])
+      ).toEqual([
+        ["0000_base.sql", true],
+        ["0001_nullable.sql", true],
+      ]);
+      const refused = db.run(folder);
       await expect(refused).rejects.toThrow("is not taken for a first installation");
       await expect(refused).rejects.toThrow(
         'already has 1 table(s) that these migrations create ("public"."t")'

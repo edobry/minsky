@@ -54,7 +54,7 @@ check. A new nullable column and an ordinary index are common examples. A single
 
 | Kind                 | Examples                                                                                                                                      | Needs approval |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| adds                 | New table, view, type or enum value, empty column or column with a constant default, ordinary index                                           | No             |
+| adds                 | New table, view, type or enum value, ordinary index, empty or constant-default column of a recognized built-in type                           | No             |
 | changes a limit      | Add or validate a constraint, set `NOT NULL`, change a default, rename an index, remove a known non-unique index                              | No             |
 | weakens a protection | Drop a constraint, `NOT NULL`, a view or a potentially unique index, replace a view, add a foreign key that can change or delete related rows | Yes            |
 | slow index           | Build a JSON or vector index (`gin`, `hnsw`, `ivfflat`) on an existing table                                                                  | Yes            |
@@ -64,7 +64,12 @@ check. A new nullable column and an ordinary index are common examples. A single
 The command uses Postgres' parser. Each action in an `ALTER TABLE` is checked even
 on a new table. Only an unconditional creation in this file counts as a new table.
 A replacement constraint or unique index can have the same name and protect different
-values. Its removal still requires approval. The rule is in
+values. Its removal still requires approval. Moving a table to another schema also
+moves its indexes, so the command stops relying on earlier index names after a move
+or any operation whose effect on those names is uncertain.
+
+A column of a custom type may rewrite existing rows even with a literal default or no
+explicit default. The command asks when it cannot rule out that risk. The rule is in
 `packages/domain/src/persistence/migration-rule.ts`.
 
 The command finds the operator's yes on an `authorization.approve` Ask. Its title or
@@ -79,7 +84,7 @@ A database counts as live unless its server says that it is a throwaway
 (`-c cluster_name=minsky-throwaway`). A first installation needs no yes either: the run
 filled the empty database from the snapshot itself, or the tree's ledger is empty and none
 of the tables that the tree's files create exists. An empty ledger beside such tables is a
-lost ledger. Check and restore the history first. The runner keeps every file subject
+lost ledger. Check and restore the history first. Preview and execution keep every file subject
 to approval when a live database has an empty ledger and cannot be verified as new.
 
 ## What the command guarantees
@@ -95,8 +100,9 @@ to approval when a live database has an empty ledger and cannot be verified as n
 - **Limits.** A statement waits at most 5 seconds for a table that another session holds;
   the run is then tried again, up to three times. The whole run may take 60 seconds from
   the moment it holds the lock, all tries together. At a limit nothing stays changed. The server counts the remaining time for each statement, so a piece of a file that holds several statements can end after the limit; the run is then undone as well. An
-  approved ask can allow more time with `"maxSeconds"` in its metadata; a waiting second
-  run then waits that much longer too.
+  approved Ask naming a pending migration and its exact hash can allow more time with
+  `"maxSeconds"` in its metadata. This also covers a migration that ordinarily needs
+  no Ask. A waiting second run then waits that much longer too.
 - **No migration is passed over.** A migration is applied only if its date in
   `meta/_journal.json` is later than every applied one. A file with an older date that is
   not in the ledger is refused with its name. So is a file that was edited after it was

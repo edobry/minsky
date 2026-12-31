@@ -53,7 +53,7 @@ export interface TreeFacts {
   ordinaryIndexes: ReadonlySet<string>;
   /** The tables that the files create, as `schema.name`. */
   tables: readonly string[];
-  /** False when the parser did not load: then nothing above is known. */
+  /** False if any statement was unreadable. The list of created tables may be incomplete. */
   readable: boolean;
 }
 
@@ -150,7 +150,7 @@ function indexNames(node: Node) {
 
 /** Keep only proven ordinary indexes. An opaque operation can change a name's meaning. */
 function advanceIndexes(ordinary: Set<string>, statement: ParsedStatement | UnreadStatement): void {
-  if ("failed" in statement || statement.type === "DoStmt") {
+  if ("failed" in statement) {
     ordinary.clear();
     return;
   }
@@ -160,15 +160,24 @@ function advanceIndexes(ordinary: Set<string>, statement: ParsedStatement | Unre
     const key = indexKey(schema, str(node.idxname));
     if (node.unique || node.if_not_exists) ordinary.delete(key);
     else ordinary.add(key);
-  } else if (type === "DropStmt") {
-    if (node.removeType === "OBJECT_INDEX") {
-      for (const { key } of indexNames(node)) ordinary.delete(key);
-    } else if (node.removeType === "OBJECT_TABLE" || node.behavior === "DROP_CASCADE") {
-      ordinary.clear();
-    }
+  } else if (
+    type === "DropStmt" &&
+    node.removeType === "OBJECT_INDEX" &&
+    node.behavior !== "DROP_CASCADE"
+  ) {
+    for (const { key } of indexNames(node)) ordinary.delete(key);
   } else if (type === "RenameStmt" && node.renameType === "OBJECT_INDEX") {
     ordinary.delete(indexKey(schema, str(obj(node.relation).relname)));
     ordinary.delete(indexKey(schema, str(node.newname)));
+  } else if (
+    !ADDS.has(type) &&
+    type !== "CreateStmt" &&
+    type !== "AlterEnumStmt" &&
+    !(type === "CreateSchemaStmt" && arr(node.schemaElts).length === 0)
+  ) {
+    // SET SCHEMA moves a table's indexes too. A column drop, a constraint rename
+    // or an opaque operation can also free or reuse a name without DROP INDEX.
+    ordinary.clear();
   }
 }
 
@@ -176,10 +185,46 @@ type Finding = [StatementKind, string];
 
 const CONSTANT_DEFAULTS = new Set(["A_Const", "SQLValueFunction"]);
 
+// The parser normalizes SQL spellings such as INTEGER to pg_catalog.int4.
+// A user type can be a domain whose constraints force a heap rewrite, even
+// when the column has no explicit default. Preserve case for quoted names.
+const BUILTIN_COLUMN_TYPES = new Set([
+  "bool",
+  "bytea",
+  "int2",
+  "int4",
+  "int8",
+  "float4",
+  "float8",
+  "numeric",
+  "bit",
+  "varbit",
+  "bpchar",
+  "varchar",
+  "text",
+  "uuid",
+  "json",
+  "jsonb",
+  "date",
+  "time",
+  "timetz",
+  "timestamp",
+  "timestamptz",
+  "interval",
+]);
+
+function isBuiltinColumnType(typeName: unknown): boolean {
+  const names = arr(obj(typeName).names).map((part) => str(typed(part)[1].sval));
+  return (
+    (names.length === 1 || (names.length === 2 && names[0] === "pg_catalog")) &&
+    BUILTIN_COLUMN_TYPES.has(names.at(-1) ?? "")
+  );
+}
+
 function isConstantDefault(expr: unknown): boolean {
   const [type, body] = typed(expr);
   if (CONSTANT_DEFAULTS.has(type)) return true;
-  if (type === "TypeCast") return isConstantDefault(body.arg);
+  if (type === "TypeCast") return isBuiltinColumnType(body.typeName) && isConstantDefault(body.arg);
   if (type === "A_ArrayExpr") return arr(body.elements).every(isConstantDefault);
   // Only the zero-argument built-in is known stable. A same-named overload
   // can evaluate a volatile argument once per row.
@@ -197,7 +242,7 @@ function isConstantDefault(expr: unknown): boolean {
 function addColumn(def: Node): Finding {
   const column = obj(def.ColumnDef);
   const typeName = arr(obj(column.typeName).names).map((name) => str(typed(name)[1].sval));
-  if (typeName.some((name) => /^(small|big)?serial$/i.test(name))) {
+  if (typeName.some((name) => /^(?:(small|big)?serial|serial[248])$/i.test(name))) {
     return ["touches-data", "adds a serial column, which rewrites the table"];
   }
   for (const entry of arr(column.constraints)) {
@@ -212,6 +257,9 @@ function addColumn(def: Node): Finding {
   }
   if (changesRelatedRows(column)) {
     return ["weakens-protection", CHANGES_RELATED_ROWS];
+  }
+  if (!isBuiltinColumnType(column.typeName)) {
+    return ["unknown", "adds a column of a type that may require rewriting stored rows"];
   }
   return ["adds", "adds a column that is empty or has a constant default"];
 }
@@ -423,6 +471,7 @@ export async function readTreeFacts(sqlTexts: string[]): Promise<TreeFacts> {
   const ordinaryIndexes = new Set<string>();
   const beforeDrop = new Map<string, ReadonlySet<string>>();
   const tables = new Set<string>();
+  let readable = "parse" in (await loadParser());
   for (const sqlText of sqlTexts) {
     const statements = await parseFile(sqlText);
     if (
@@ -434,6 +483,7 @@ export async function readTreeFacts(sqlTexts: string[]): Promise<TreeFacts> {
       beforeDrop.set(sqlText, beforeDrop.has(sqlText) ? new Set() : new Set(ordinaryIndexes));
     }
     for (const statement of statements) {
+      if ("failed" in statement) readable = false;
       if ("type" in statement && statement.type === "CreateStmt")
         tables.add(tableKey(statement.node.relation));
       advanceIndexes(ordinaryIndexes, statement);
@@ -443,7 +493,7 @@ export async function readTreeFacts(sqlTexts: string[]): Promise<TreeFacts> {
     beforeDrop,
     ordinaryIndexes,
     tables: [...tables],
-    readable: "parse" in (await loadParser()),
+    readable,
   };
 }
 

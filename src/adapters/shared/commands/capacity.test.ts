@@ -28,8 +28,10 @@ import {
 import { createHash } from "node:crypto";
 import type { ResetLedger } from "@minsky/domain/capacity/reset-ledger";
 import type { SpentOffer } from "@minsky/domain/capacity/reset-offers";
-import type { McpServerTransport } from "../../../mcp/transport-locality";
+import { EventEmitter } from "node:events";
+import { withDaemonHostReads, type McpServerTransport } from "../../../mcp/transport-locality";
 
+const UNTRUSTED_CALLER = "untrusted-caller";
 const SESSION_UUID = "0193a3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b";
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
 
@@ -305,7 +307,39 @@ describe("capacity.assess registration", () => {
   test("an MCP call in a process serving HTTP is refused without collection", async () => {
     const { command, requests } = setup({ transports: transports("http") });
     const result = await command.execute({ provider: "anthropic" }, { interface: "mcp" });
-    expect(result).toMatchObject({ kind: "unknown", reason: "untrusted-caller" });
+    expect(result).toMatchObject({ kind: "unknown", reason: UNTRUSTED_CALLER });
+    expect(requests).toEqual([]);
+  });
+
+  test.each(["finish", "close"])(
+    "a response %s ends access for work inherited by a request",
+    async (event) => {
+      const { command, requests } = setup({ transports: transports("http") });
+      const response = new EventEmitter();
+      const released = Promise.withResolvers<void>();
+      const late = Promise.withResolvers<unknown>();
+      const read = () => command.execute({ provider: "anthropic" }, { interface: "mcp" });
+      const initial = Promise.withResolvers<unknown>();
+      withDaemonHostReads(response, () => {
+        initial.resolve(read());
+        late.resolve(released.promise.then(read));
+      });
+      await initial.promise;
+      expect(requests).toHaveLength(1);
+      response.emit(event);
+      released.resolve();
+      expect(await late.promise).toMatchObject({ kind: "unknown", reason: UNTRUSTED_CALLER });
+      expect(requests).toHaveLength(1);
+    }
+  );
+
+  test("a personal daemon read still refuses a mixed transport process", async () => {
+    const { command, requests } = setup({ transports: transports("http", "stdio") });
+    const answer = Promise.withResolvers<unknown>();
+    withDaemonHostReads(new EventEmitter(), () => {
+      answer.resolve(command.execute({ provider: "anthropic" }, { interface: "mcp" }));
+    });
+    expect(await answer.promise).toMatchObject({ kind: "unknown", reason: UNTRUSTED_CALLER });
     expect(requests).toEqual([]);
   });
 
@@ -465,7 +499,7 @@ describe("capacity.assess registration", () => {
         transports: transports("http"),
       });
       const result = await command.execute(params, { interface: "mcp" });
-      expect(result).toMatchObject({ kind: "unknown", reason: "untrusted-caller" });
+      expect(result).toMatchObject({ kind: "unknown", reason: UNTRUSTED_CALLER });
       expect(JSON.stringify(result)).not.toContain("resets");
       expect(requests).toEqual([]);
     });

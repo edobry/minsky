@@ -29,60 +29,35 @@ import type { MockFs } from "../interfaces/mock-fs";
 describe("CursorRegistrar", () => {
   const registrar = new CursorRegistrar();
 
-  describe("generateConfig", () => {
-    test("stdio transport produces correct JSON", () => {
+  describe("generateConfig — emits the SHIM form, not the inherited stdio-spawn form (mt#6884)", () => {
+    test("produces the shim invocation: mcp shim --url <daemon-url>", () => {
       const content = registrar.generateConfig("stdio");
       const parsed = JSON.parse(content);
 
       expect(parsed.mcpServers["minsky"].command).toBe("minsky");
-      expect(parsed.mcpServers["minsky"].args).toEqual(["mcp", "start"]);
-    });
-
-    test("httpStream transport includes correct args with port and host", () => {
-      const content = registrar.generateConfig("httpStream", 3000, "localhost");
-      const parsed = JSON.parse(content);
-
-      expect(parsed.mcpServers["minsky"].command).toBe("minsky");
+      // Updating test expectation: Cursor registration now writes the local-daemon
+      // shim, matching ClaudeCodeRegistrar and ADR-038, instead of mcp start.
       expect(parsed.mcpServers["minsky"].args).toEqual([
         "mcp",
-        "start",
-        "--http-stream",
-        "--port",
-        "3000",
-        "--host",
-        "localhost",
+        "shim",
+        "--url",
+        "http://127.0.0.1:48765/mcp",
       ]);
     });
 
-    test("sse transport includes correct args with port and host", () => {
-      const content = registrar.generateConfig("sse", 4000, "0.0.0.0");
+    test("never emits the legacy stdio-spawn form (no bare 'mcp start')", () => {
+      const content = registrar.generateConfig("stdio");
       const parsed = JSON.parse(content);
-
-      expect(parsed.mcpServers["minsky"].args).toEqual([
-        "mcp",
-        "start",
-        "--sse",
-        "--port",
-        "4000",
-        "--host",
-        "0.0.0.0",
-      ]);
+      expect(parsed.mcpServers["minsky"].args).not.toContain("start");
     });
 
-    test("unknown transport falls back to stdio-style config", () => {
-      const content = registrar.generateConfig("unknown-transport");
-      const parsed = JSON.parse(content);
+    test("ignores transport/port/host -- those describe THIS project's minsky mcp start, not the daemon endpoint", () => {
+      const stdioContent = registrar.generateConfig("stdio");
+      const httpStreamContent = registrar.generateConfig("httpStream", 3000, "localhost");
+      const sseContent = registrar.generateConfig("sse", 4000, "0.0.0.0");
 
-      expect(parsed.mcpServers["minsky"].command).toBe("minsky");
-      expect(parsed.mcpServers["minsky"].args).toEqual(["mcp", "start"]);
-    });
-
-    test("httpStream uses DEFAULT_DEV_PORT when port not specified", () => {
-      const content = registrar.generateConfig("httpStream");
-      const parsed = JSON.parse(content);
-
-      // DEFAULT_DEV_PORT is 3000
-      expect(parsed.mcpServers["minsky"].args).toContain("3000");
+      expect(stdioContent).toBe(httpStreamContent);
+      expect(stdioContent).toBe(sseContent);
     });
   });
 
@@ -552,7 +527,7 @@ describe("registerWithClient", () => {
     expect(mockFs.files.get(filePath)).toBe(first);
   });
 
-  test("updates Minsky's own entry when the transport changes", async () => {
+  test("leaves the Cursor shim entry unchanged when the transport changes", async () => {
     await registerWithClient("/my-project", { transport: "stdio" }, "cursor", mockFs);
 
     const result = await registerWithClient(
@@ -561,11 +536,18 @@ describe("registerWithClient", () => {
       "cursor",
       mockFs
     );
-    expect(result.outcome).toBe("replaced");
+    // Updating test expectation: Cursor now writes a transport-independent shim,
+    // so a later sse registration is already-registered rather than replaced.
+    expect(result.outcome).toBe("already-registered");
 
     const content = mockFs.files.get(path.join("/my-project", ".cursor", "mcp.json")) ?? "";
     const parsed = JSON.parse(content);
-    expect(parsed.mcpServers["minsky"].args).toContain("--sse");
+    expect(parsed.mcpServers["minsky"].args).toEqual([
+      "mcp",
+      "shim",
+      "--url",
+      "http://127.0.0.1:48765/mcp",
+    ]);
   });
 
   describe("claude-desktop config merging", () => {

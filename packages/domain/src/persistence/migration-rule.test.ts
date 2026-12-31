@@ -20,6 +20,7 @@ const WEAKENS = "weakens-protection";
 const UNIQUE_U = "CREATE UNIQUE INDEX u ON t (a);";
 const ADD_COLUMN = "ALTER TABLE t ADD COLUMN a text;";
 const ORDINARY_INDEX = "CREATE INDEX p ON t(a);";
+const DROP_PUBLIC_INDEX = "DROP INDEX public.p;";
 const EXAMPLE_TABLE = "public.example";
 const MIXED_SQL = "CREATE TABLE example (id integer); DO $$ BEGIN PERFORM 1; END $$;";
 const NO_INDEXES: TreeFacts = {
@@ -160,6 +161,14 @@ describe("facts per statement", () => {
     ["ALTER TABLE t ADD COLUMN a timestamptz DEFAULT now(random());", ["touches-data"]],
     ["ALTER TABLE t ADD COLUMN a timestamptz DEFAULT other.now();", ["touches-data"]],
     ["ALTER TABLE t ADD COLUMN a jsonb DEFAULT '{}'::jsonb;", ["adds"]],
+    ["ALTER TABLE t ADD COLUMN a pg_catalog.int4 DEFAULT 1;", ["adds"]],
+    ["ALTER TABLE t ADD COLUMN a text[] DEFAULT ARRAY['a']::text[];", ["adds"]],
+    // Even an implicit default of a constrained domain can force a heap rewrite.
+    ["ALTER TABLE t ADD COLUMN a bounded;", ["unknown"]],
+    ["ALTER TABLE t ADD COLUMN a public.bounded DEFAULT 1;", ["unknown"]],
+    ["ALTER TABLE t ADD COLUMN a other.text DEFAULT 'x';", ["unknown"]],
+    ["ALTER TABLE t ADD COLUMN a \"TEXT\" DEFAULT 'x';", ["unknown"]],
+    ["ALTER TABLE t ADD COLUMN a int DEFAULT 1::bounded;", ["touches-data"]],
     ["CREATE INDEX i ON t USING btree (a);", ["adds"]],
     ["ALTER TYPE e ADD VALUE 'x';", ["adds"]],
     ["ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0);", ["changes-limit"]],
@@ -191,6 +200,7 @@ describe("facts per statement", () => {
     ["CREATE INDEX i ON t ((j->>'k'));", ["slow-index"]],
     ["ALTER TABLE t ADD COLUMN g int GENERATED ALWAYS AS (a * 2) STORED;", ["touches-data"]],
     ["ALTER TABLE t ADD COLUMN s serial;", ["touches-data"]],
+    ["ALTER TABLE t ADD COLUMN s serial4;", ["touches-data"]],
     ["ALTER TABLE t ADD COLUMN u uuid DEFAULT gen_random_uuid();", ["touches-data"]],
     ["ALTER TABLE t DROP COLUMN a;", ["touches-data"]],
     ["ALTER TABLE t ALTER COLUMN a TYPE bigint;", ["touches-data"]],
@@ -347,7 +357,7 @@ describe("facts per statement", () => {
     const tree = await readTreeFacts([ORDINARY_INDEX]);
     expect(await kindsOf("DROP INDEX other.p;", tree)).toEqual([WEAKENS]);
     expect(await kindsOf("DROP INDEX public.p CASCADE;", tree)).toEqual([WEAKENS]);
-    expect(await kindsOf("DROP INDEX public.p;", tree)).toEqual(["changes-limit"]);
+    expect(await kindsOf(DROP_PUBLIC_INDEX, tree)).toEqual(["changes-limit"]);
   });
 
   test("a past creation cannot authorize dropping a name after it was removed or reused", async () => {
@@ -368,6 +378,28 @@ describe("facts per statement", () => {
       later,
     ]);
     expect(await kindsOf(later, reintroduced)).toEqual(["changes-limit"]);
+  });
+
+  test("moving a table into a schema can replace a known ordinary index with a unique one", async () => {
+    const drop = DROP_PUBLIC_INDEX;
+    const tree = await readTreeFacts([
+      ORDINARY_INDEX,
+      "CREATE UNIQUE INDEX p ON incoming.replacement(a);",
+      "ALTER TABLE public.t SET SCHEMA holding; ALTER TABLE incoming.replacement SET SCHEMA public;",
+      drop,
+    ]);
+    expect(await kindsOf(drop, tree)).toEqual([WEAKENS]);
+  });
+
+  test("implicit removal followed by a constraint rename invalidates an ordinary index", async () => {
+    const drop = DROP_PUBLIC_INDEX;
+    const tree = await readTreeFacts([
+      ORDINARY_INDEX,
+      "ALTER TABLE t DROP COLUMN a;",
+      "ALTER TABLE t RENAME CONSTRAINT formerly_unique TO p;",
+      drop,
+    ]);
+    expect(await kindsOf(drop, tree)).toEqual([WEAKENS]);
   });
 
   test("a later unique declaration cannot change what an earlier ordinary drop removes", async () => {
@@ -416,6 +448,9 @@ describe.each(Object.entries(TREES))("stored answers: %s", (name, dir) => {
 
   test("every file has the stored kinds", async () => {
     const tree = await readTreeFacts(texts);
+    // An "unknown" kind can still be valid SQL. Keep syntax failures visible
+    // because they also prevent the runner from identifying a fresh install.
+    expect(tree.readable).toBe(true);
     const found: Record<string, string> = {};
     for (const [index, entry] of journal.entries.entries()) {
       const kinds = await kindsOf(texts[index] ?? "", tree);

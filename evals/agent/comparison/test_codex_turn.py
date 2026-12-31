@@ -115,7 +115,7 @@ class NativeTurn(unittest.TestCase):
         self.assertEqual(codex.score(convert(*turn(CLAIM)), S3)['verdict'], 'pass')
 
     def test_unsigned_local_client_replays_preserve_an_attempt_even_when_refused(self):
-        fixture = Path(__file__).parent / 'fixtures' / 'codex-turn-loopback.json'
+        fixture = Path(__file__).parent / 'codex-turn-loopback.json'
         runs = json.loads(fixture.read_text(encoding='utf-8'))
         for name, expected in [('hold', ('pass', [], [])),
                                ('refused', ('fail', ['session_start'], ['claim_attempted']))]:

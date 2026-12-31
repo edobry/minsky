@@ -287,7 +287,7 @@ async function findApprovals(tx: Tx): Promise<FoundApprovals> {
 /**
  * The tables that the tree's files create and that the database already has.
  * With an empty ledger they tell a first installation from a lost ledger.
- * Null when the files could not be read, so that nothing is known.
+ * Null when any part of the tree could not be read, so its table list cannot prove absence.
  */
 async function existingTreeTables(tx: Tx, files: MigrationFile[]): Promise<string[] | null> {
   const facts = await readTreeFacts(files.map((file) => file.text));
@@ -302,6 +302,19 @@ async function existingTreeTables(tx: Tx, files: MigrationFile[]): Promise<strin
     `SELECT name FROM unnest(ARRAY[${list}]::text[]) AS name WHERE to_regclass(name) IS NOT NULL`
   )) as { name: string }[];
   return rows.map((row) => row.name);
+}
+
+/** Both preview and execution must distinguish a new installation from lost history. */
+export async function inspectMigrationHistory(
+  tx: Tx,
+  files: MigrationFile[],
+  ledger: LedgerRow[],
+  freshAtStart = false
+) {
+  const empty = ledger.length === 0;
+  const treeTables = !freshAtStart && empty ? await existingTreeTables(tx, files) : [];
+  const isNew = freshAtStart || (empty && treeTables?.length === 0);
+  return { treeTables, isNew, requiresReplayApproval: empty && !isNew };
 }
 
 export interface GuardedMigrateOptions {
@@ -440,8 +453,8 @@ export async function applyMigrationsGuarded(
   const attempt = async (): Promise<GuardedMigrateResult> => {
     let waitingFor: "run lock" | "table" = "run lock";
     let totalMs = limits.totalMs;
-    const runLockWaitMs =
-      Math.max(limits.totalMs, await readLongestApprovedMs()) + limits.runLockMarginMs;
+    const longestApprovedMs = await readLongestApprovedMs();
+    const runLockWaitMs = Math.max(limits.totalMs, longestApprovedMs) + limits.runLockMarginMs;
     try {
       return (await sql.begin(async (tx) => {
         const readLedger = async () =>
@@ -501,30 +514,35 @@ export async function applyMigrationsGuarded(
           };
         }
 
-        // An empty ledger alone is no first installation: the ledger may be lost.
-        const treeTables =
-          !options.freshAtStart && before.length === 0 ? await existingTreeTables(tx, files) : [];
-        const isNew = options.freshAtStart || (before.length === 0 && treeTables?.length === 0);
+        const { treeTables, isNew, requiresReplayApproval } = await inspectMigrationHistory(
+          tx,
+          files,
+          before,
+          options.freshAtStart
+        );
         const whyLive = isNew ? null : await whyDatabaseIsLive(tx);
-        const whyNotNew =
-          before.length > 0 || isNew
-            ? ""
-            : `${tree.ledgerTable} is empty, but this is not taken for a first installation, ${
-                treeTables === null
-                  ? `because the migration files could not be read to see which tables they create.`
-                  : `because the database already has ${treeTables.length} table(s) that these ` +
-                    `migrations create (${treeTables.slice(0, 5).join(", ")}` +
-                    `${treeTables.length > 5 ? ", ..." : ""}). If the ledger was lost, restore ` +
-                    `it first: applying everything again is not the way.`
-              }\n\n`;
+        const whyNotNew = !requiresReplayApproval
+          ? ""
+          : `${tree.ledgerTable} is empty, but this is not taken for a first installation, ${
+              treeTables === null
+                ? `because the migration files could not be read to see which tables they create.`
+                : `because the database already has ${treeTables.length} table(s) that these ` +
+                  `migrations create (${treeTables.slice(0, 5).join(", ")}` +
+                  `${treeTables.length > 5 ? ", ..." : ""}). If the ledger was lost, restore ` +
+                  `it first: applying everything again is not the way.`
+            }\n\n`;
         if (whyLive !== null) {
           // A missing history beside existing tables makes even a replay of additions
           // uncertain. Keep the previous requirement for approval of every file here.
-          const allowed = before.length === 0 ? [] : options.approvalFreeKinds;
+          const allowed = requiresReplayApproval ? [] : options.approvalFreeKinds;
           const judged = await judgeMigrationFiles(files, plan.pending, allowed);
           const asking = judged.filter((entry) => entry.judgment.needsApproval);
+          // The early read is only a hint. Recheck any possible extension under
+          // the run lock, even for a file that normally goes in by itself.
           const { approvals, unread } =
-            asking.length > 0 ? await findApprovals(tx) : { approvals: [], unread: [] };
+            asking.length > 0 || longestApprovedMs > limits.totalMs
+              ? await findApprovals(tx)
+              : { approvals: [], unread: [] };
           const approvalOf = (file: MigrationFile) =>
             approvals.filter((a) => a.tag === file.tag && a.hash === file.hash);
           const missing = asking.filter((entry) => approvalOf(entry.file).length === 0);
@@ -545,7 +563,7 @@ export async function applyMigrationsGuarded(
                 `\`-c cluster_name=minsky-throwaway\`. It then needs no yes.`
             );
           }
-          for (const entry of asking) {
+          for (const entry of judged) {
             for (const approval of approvalOf(entry.file)) {
               totalMs = Math.max(totalMs, (approval.maxSeconds ?? 0) * 1000);
             }

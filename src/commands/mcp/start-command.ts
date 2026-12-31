@@ -17,6 +17,7 @@ import { MCP_ADVERTISED_VERSION } from "./advertised-version";
 // remain top-level since TS erases them at runtime.
 import type { MinskyMCPServer } from "../../mcp/server";
 import { CommandMapper } from "../../mcp/command-mapper";
+import { withDaemonHostReads } from "../../mcp/transport-locality";
 import { RetryingInitController } from "../../mcp/init-retry";
 import { log, setProcessRole } from "@minsky/shared/logger";
 import { SharedErrorHandler } from "../../adapters/shared/error-handling";
@@ -459,7 +460,8 @@ export function createHttpApp(express: typeof import("express")): import("expres
  */
 export function createMcpAuthGate(
   staticToken: string | undefined,
-  oauthProviderRef: OAuthProviderRef
+  oauthProviderRef: OAuthProviderRef,
+  localDaemon = false
 ): import("express").RequestHandler {
   return async (req, res, next) => {
     const oauthProvider = oauthProviderRef.current;
@@ -468,8 +470,18 @@ export function createMcpAuthGate(
     // Static-bearer path: existing agentId logic (Layer 1 / Layer 2 from _meta).
     // No agentId injection needed — caller may declare their own via _meta.
     const authRequired = staticToken !== undefined || !!oauthProvider;
-    if (!authRequired || (staticToken !== undefined && checkBearerAuth(header, staticToken))) {
+    if (!authRequired) {
       next();
+      return;
+    }
+    if (staticToken !== undefined && checkBearerAuth(header, staticToken)) {
+      // ADR-038 authenticates the personal shim with this bearer. A generic
+      // HTTP bearer or an OAuth identity does not confer the host's sign-ins.
+      if (localDaemon && req.method === "POST") {
+        withDaemonHostReads(res, next);
+      } else {
+        next();
+      }
       return;
     }
 
@@ -842,7 +854,11 @@ async function startHttpServer(
   });
 
   // Set up MCP endpoint, behind the auth gate.
-  const authGate = createMcpAuthGate(auth.enabled ? auth.token : undefined, oauthProviderRef);
+  const authGate = createMcpAuthGate(
+    auth.enabled ? auth.token : undefined,
+    oauthProviderRef,
+    options.localDaemon
+  );
   app.all(options.endpoint, authGate, async (req, res) => {
     try {
       await server.handleHttpRequest(req, res);
