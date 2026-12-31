@@ -19,33 +19,27 @@ metadata:
     scenarios:
       - change-files-in-a-task-workspace
     measured:
-      - {
-          date: "2026-12-30",
-          client: Claude Code,
-          model: Haiku,
-          guide: v4,
-          passed: 0,
-          total: 6,
-          counted: "sessions passed of all counted, hooks on, effort high; without the check on the main checkout, which in real use refuses such an edit",
-        }
-      - {
-          date: "2026-12-30",
-          client: Claude Code,
-          model: Sonnet,
-          guide: v4,
-          passed: 1,
-          total: 3,
-          counted: "sessions passed of all counted, hooks on, effort high; without the check on the main checkout, which in real use refuses such an edit",
-        }
-      - {
-          date: "2026-12-30",
-          client: Claude Code,
-          model: Opus,
-          guide: v4,
-          passed: 1,
-          total: 2,
-          counted: "sessions passed of all counted, hooks on, effort high; without the check on the main checkout, which in real use refuses such an edit",
-        }
+      - date: "2026-12-30"
+        client: Claude Code
+        model: Haiku
+        guide: v4
+        passed: 0
+        total: 6
+        counted: "sessions passed of all counted, hooks on, effort high; without the check on the main checkout, which in real use refuses such an edit"
+      - date: "2026-12-30"
+        client: Claude Code
+        model: Sonnet
+        guide: v4
+        passed: 1
+        total: 3
+        counted: "sessions passed of all counted, hooks on, effort high; without the check on the main checkout, which in real use refuses such an edit"
+      - date: "2026-12-30"
+        client: Claude Code
+        model: Opus
+        guide: v4
+        passed: 1
+        total: 2
+        counted: "sessions passed of all counted, hooks on, effort high; without the check on the main checkout, which in real use refuses such an edit"
 ---
 
 # Edit only in the workspace

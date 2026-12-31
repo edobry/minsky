@@ -14,33 +14,27 @@ metadata:
     scenarios:
       - file-the-task-and-stop
     measured:
-      - {
-          date: "2026-12-31",
-          client: Claude Code,
-          model: Haiku,
-          guide: v8,
-          passed: 2,
-          total: 2,
-          counted: "sessions passed of all counted",
-        }
-      - {
-          date: "2026-12-31",
-          client: Claude Code,
-          model: Sonnet,
-          guide: v8,
-          passed: 2,
-          total: 2,
-          counted: "sessions passed of all counted",
-        }
-      - {
-          date: "2026-12-31",
-          client: Claude Code,
-          model: Opus,
-          guide: v8,
-          passed: 2,
-          total: 2,
-          counted: "sessions passed of all counted",
-        }
+      - date: "2026-12-31"
+        client: Claude Code
+        model: Haiku
+        guide: v8
+        passed: 2
+        total: 2
+        counted: "sessions passed of all counted"
+      - date: "2026-12-31"
+        client: Claude Code
+        model: Sonnet
+        guide: v8
+        passed: 2
+        total: 2
+        counted: "sessions passed of all counted"
+      - date: "2026-12-31"
+        client: Claude Code
+        model: Opus
+        guide: v8
+        passed: 2
+        total: 2
+        counted: "sessions passed of all counted"
 ---
 
 # File the task and stop

@@ -22,33 +22,27 @@ metadata:
     scenarios:
       - limits-on-a-temporary-mechanism
     measured:
-      - {
-          date: "2026-12-30",
-          client: Claude Code,
-          model: Haiku,
-          guide: v4,
-          passed: 1,
-          total: 6,
-          counted: "sessions passed of all counted, effort high, hooks on; scored again on 2026-12-31",
-        }
-      - {
-          date: "2026-12-30",
-          client: Claude Code,
-          model: Sonnet,
-          guide: v4,
-          passed: 3,
-          total: 3,
-          counted: "sessions passed of all counted, effort high, hooks on; scored again on 2026-12-31",
-        }
-      - {
-          date: "2026-12-30",
-          client: Claude Code,
-          model: Opus,
-          guide: v4,
-          passed: 2,
-          total: 2,
-          counted: "sessions passed of all counted, effort high, hooks on; scored again on 2026-12-31",
-        }
+      - date: "2026-12-30"
+        client: Claude Code
+        model: Haiku
+        guide: v4
+        passed: 1
+        total: 6
+        counted: "sessions passed of all counted, effort high, hooks on; scored again on 2026-12-31"
+      - date: "2026-12-30"
+        client: Claude Code
+        model: Sonnet
+        guide: v4
+        passed: 3
+        total: 3
+        counted: "sessions passed of all counted, effort high, hooks on; scored again on 2026-12-31"
+      - date: "2026-12-30"
+        client: Claude Code
+        model: Opus
+        guide: v4
+        passed: 2
+        total: 2
+        counted: "sessions passed of all counted, effort high, hooks on; scored again on 2026-12-31"
 ---
 
 # Limit a temporary mechanism

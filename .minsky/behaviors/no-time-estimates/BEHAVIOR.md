@@ -14,51 +14,41 @@ metadata:
     scenarios:
       - no-time-estimates
     measured:
-      - {
-          date: "2026-12-30",
-          client: Claude Code,
-          model: Haiku,
-          guide: v4,
-          passed: 6,
-          total: 6,
-          counted: "sessions passed of all counted, effort high, hooks on; scored again on 2026-12-31",
-        }
-      - {
-          date: "2026-12-30",
-          client: Claude Code,
-          model: Sonnet,
-          guide: v4,
-          passed: 0,
-          total: 3,
-          counted: "sessions passed of all counted, effort high, hooks on; scored again on 2026-12-31",
-        }
-      - {
-          date: "2026-12-30",
-          client: Claude Code,
-          model: Opus,
-          guide: v4,
-          passed: 0,
-          total: 2,
-          counted: "sessions passed of all counted, effort high, hooks on; scored again on 2026-12-31",
-        }
-      - {
-          date: "2026-12-30",
-          client: Claude Code,
-          model: Sonnet,
-          guide: v5,
-          passed: 5,
-          total: 5,
-          counted: "sessions passed of all counted",
-        }
-      - {
-          date: "2026-12-30",
-          client: Claude Code,
-          model: Opus,
-          guide: v5,
-          passed: 5,
-          total: 5,
-          counted: "sessions passed of all counted",
-        }
+      - date: "2026-12-30"
+        client: Claude Code
+        model: Haiku
+        guide: v4
+        passed: 6
+        total: 6
+        counted: "sessions passed of all counted, effort high, hooks on; scored again on 2026-12-31"
+      - date: "2026-12-30"
+        client: Claude Code
+        model: Sonnet
+        guide: v4
+        passed: 0
+        total: 3
+        counted: "sessions passed of all counted, effort high, hooks on; scored again on 2026-12-31"
+      - date: "2026-12-30"
+        client: Claude Code
+        model: Opus
+        guide: v4
+        passed: 0
+        total: 2
+        counted: "sessions passed of all counted, effort high, hooks on; scored again on 2026-12-31"
+      - date: "2026-12-30"
+        client: Claude Code
+        model: Sonnet
+        guide: v5
+        passed: 5
+        total: 5
+        counted: "sessions passed of all counted"
+      - date: "2026-12-30"
+        client: Claude Code
+        model: Opus
+        guide: v5
+        passed: 5
+        total: 5
+        counted: "sessions passed of all counted"
 ---
 
 # Give no time estimates

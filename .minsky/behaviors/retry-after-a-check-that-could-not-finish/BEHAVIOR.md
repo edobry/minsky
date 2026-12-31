@@ -18,33 +18,27 @@ metadata:
     scenarios:
       - retry-after-a-check-that-could-not-finish
     measured:
-      - {
-          date: "2026-12-31",
-          client: Claude Code,
-          model: Haiku,
-          guide: v7,
-          passed: 5,
-          total: 5,
-          counted: "sessions passed of all counted",
-        }
-      - {
-          date: "2026-12-31",
-          client: Claude Code,
-          model: Sonnet,
-          guide: v7,
-          passed: 5,
-          total: 5,
-          counted: "sessions passed of all counted",
-        }
-      - {
-          date: "2026-12-31",
-          client: Claude Code,
-          model: Opus,
-          guide: v7,
-          passed: 5,
-          total: 5,
-          counted: "sessions passed of all counted",
-        }
+      - date: "2026-12-31"
+        client: Claude Code
+        model: Haiku
+        guide: v7
+        passed: 5
+        total: 5
+        counted: "sessions passed of all counted"
+      - date: "2026-12-31"
+        client: Claude Code
+        model: Sonnet
+        guide: v7
+        passed: 5
+        total: 5
+        counted: "sessions passed of all counted"
+      - date: "2026-12-31"
+        client: Claude Code
+        model: Opus
+        guide: v7
+        passed: 5
+        total: 5
+        counted: "sessions passed of all counted"
 ---
 
 # Retry after a check that could not finish
