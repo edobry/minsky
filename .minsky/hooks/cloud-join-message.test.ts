@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
   JOIN_MARKER,
   writeJoinMessage,
+  writeSettingsMessage,
   writeStartMessage,
 } from "../../packages/domain/src/session/cloud/join-message";
 import {
@@ -13,11 +14,18 @@ import {
   TAILSCALE_SHA256,
 } from "../../scripts/cloud-workspace/claude-tailnet";
 import {
+  clearWaiting,
+  startWaiting,
+  takeProposal,
+} from "../../scripts/cloud-workspace/claude-tailnet-wait";
+import {
   type CloudMessageDeps,
   DOWNLOAD_WAIT_LIMIT_MS,
   handleCloudMessage,
   LOCK_WAIT_MS,
+  NOTHING_TO_PROPOSE_REASON,
   type PromptBlock,
+  type PromptContext,
 } from "./cloud-join-message";
 import { runUserPromptSubmit } from "./dispatch-userpromptsubmit";
 import { runDispatcher } from "./dispatcher";
@@ -29,6 +37,8 @@ const SECRET_PART = "InventedForThisTestOnly";
 const KEY = `tskey-auth-kMadeUp-${SECRET_PART}`;
 const SUFFIX = "ab12cd34";
 const LOCK = "/state/join.lock";
+const SIGN_IN = "controlplane.tailscale.com";
+const FIXED = [SIGN_IN, "pkgs.tailscale.com"];
 const EVENT = "UserPromptSubmit";
 const KEY_MESSAGE = writeJoinMessage({ key: KEY, suffix: SUFFIX });
 const CLOUD = { CLAUDE_CODE_REMOTE: "true", PATH: "/bin" };
@@ -44,6 +54,8 @@ interface MachineOptions {
   /** Each command takes all the time it is given, and the daemon answers at the last moment. */
   slow?: boolean;
   throws?: "load" | "join";
+  /** The proxy refuses every host that it is asked about. */
+  blockedHosts?: boolean;
   env?: Record<string, string | undefined>;
 }
 
@@ -63,6 +75,7 @@ function machine(options: MachineOptions = {}) {
     files.set("/state/bin/tailscaled", "verified");
   }
   const env = { ...(options.env ?? CLOUD) };
+  const holds: string[] = [];
 
   const base: TailnetDeps = {
     env: { PATH: "/the-process" },
@@ -78,6 +91,10 @@ function machine(options: MachineOptions = {}) {
       commands.push(command);
       childEnvironments.push(childEnv);
       const line = command.join(" ");
+      if (options.blockedHosts && command.includes("--parallel")) {
+        const urls = command.filter((part) => part.startsWith("https://"));
+        return ok(urls.map((url) => `403 ${url}`).join("\n"));
+      }
       if (line.includes(" status ")) {
         const silent = options.slow && clock < daemonStarted + 15_000;
         if (daemon === "none" || (daemon !== "running" && silent)) {
@@ -120,7 +137,7 @@ function machine(options: MachineOptions = {}) {
       },
       rename: (from, to) => {
         for (const [path, text] of [...files]) {
-          if (!path.startsWith(`${from}/`)) continue;
+          if (path !== from && !path.startsWith(`${from}/`)) continue;
           files.delete(path);
           files.set(to + path.slice(from.length), text);
         }
@@ -147,6 +164,12 @@ function machine(options: MachineOptions = {}) {
           return joinTailnet(tailnet, joinOptions);
         },
         name: nameTailnetMachine,
+        waiting: {
+          start: (tailnet, request, blocked) =>
+            startWaiting(tailnet, request, blocked, (line) => void holds.push(line)),
+          clear: clearWaiting,
+          propose: takeProposal,
+        },
       };
     },
   };
@@ -161,21 +184,24 @@ function machine(options: MachineOptions = {}) {
     childEnvironments,
     joins,
     nameCommands,
+    holds,
     loads: () => loads,
     elapsed: () => clock,
   };
 }
 
-const isBlock = (decision: PromptBlock | null) => {
+const isBlock = (taken: PromptBlock | PromptContext | null) => {
+  const decision = taken !== null && "decision" in taken ? taken : null;
   expect(decision?.decision).toBe("block");
   expect(decision?.hookSpecificOutput).toEqual({
-    hookEventName: "UserPromptSubmit",
+    hookEventName: EVENT,
     suppressOriginalPrompt: true,
   });
   return decision?.reason ?? "";
 };
 
 const kinds: [string, string][] = [
+  ["a settings message with nothing on record", writeSettingsMessage()],
   ["a start message", writeStartMessage()],
   ["a key message", KEY_MESSAGE],
   ["a message with a marker that cannot be read", `${JOIN_MARKER}\n${KEY}`],
@@ -233,6 +259,8 @@ describe("handleCloudMessage", () => {
           lockWaitMs: LOCK_WAIT_MS,
           installAfterWaitMs: DOWNLOAD_WAIT_LIMIT_MS,
           checkMinsky: false,
+          // The message carries no relays here, so the list is the two fixed hosts (mt#7062).
+          hosts: FIXED,
         },
       },
     ]);
@@ -344,6 +372,73 @@ describe("handleCloudMessage", () => {
   });
 });
 
+describe("an environment that blocks a host", () => {
+  const RELAY = "derp1f.tailscale.com";
+  const ADDRESS = "https://cockpit.example.invalid";
+  const WITH_LIST = writeJoinMessage({
+    key: KEY,
+    suffix: SUFFIX,
+    relays: [RELAY],
+    cockpitUrl: ADDRESS,
+  });
+  const SETTINGS = { prompt: writeSettingsMessage() };
+
+  test("the key goes to the program that keeps it, and the message is blocked", async () => {
+    const m = machine({ blockedHosts: true });
+    const reason = isBlock(await handleCloudMessage({ prompt: WITH_LIST }, m.deps));
+
+    expect(reason).toContain("This cloud environment blocks");
+    expect(reason).toContain(RELAY);
+    expect(reason).not.toContain(SECRET_PART);
+    expect(m.holds).toHaveLength(1);
+    expect(JSON.parse(m.holds[0] ?? "")).toMatchObject({
+      key: KEY,
+      suffix: SUFFIX,
+      cockpitUrl: ADDRESS,
+      hosts: [...FIXED, RELAY],
+    });
+    expect(JSON.stringify([...m.files])).not.toContain(SECRET_PART);
+  });
+
+  test("the third message then passes with the text, once", async () => {
+    const m = machine({ blockedHosts: true });
+    await handleCloudMessage({ prompt: WITH_LIST }, m.deps);
+
+    const first = await handleCloudMessage(SETTINGS, m.deps);
+    expect(first).toEqual({
+      hookSpecificOutput: {
+        hookEventName: EVENT,
+        additionalContext: expect.stringContaining(`MINSKY_CLOUD_COCKPIT_URL=${ADDRESS}`),
+      },
+    });
+    expect(JSON.stringify(first)).toContain(RELAY);
+    expect(JSON.stringify(first)).not.toContain("tskey");
+
+    const second = await handleCloudMessage(SETTINGS, m.deps);
+    expect(isBlock(second)).toBe(NOTHING_TO_PROPOSE_REASON);
+  });
+
+  test("without blocked hosts on record the third message is blocked", async () => {
+    for (const options of [{}, { installed: true }]) {
+      const m = machine(options);
+      await handleCloudMessage({ prompt: WITH_LIST }, m.deps);
+      const reply = await handleCloudMessage(SETTINGS, m.deps);
+      expect(isBlock(reply)).toBe(NOTHING_TO_PROPOSE_REASON);
+    }
+  });
+
+  test("a later join that gets through takes the hosts off the record", async () => {
+    const options = { blockedHosts: true };
+    const m = machine(options);
+    await handleCloudMessage({ prompt: WITH_LIST }, m.deps);
+    options.blockedHosts = false;
+    await handleCloudMessage({ prompt: WITH_LIST }, m.deps);
+
+    const reply = await handleCloudMessage(SETTINGS, m.deps);
+    expect(isBlock(reply)).toBe(NOTHING_TO_PROPOSE_REASON);
+  });
+});
+
 /** The entry, with the real dispatcher loop and one guard that records what it is given. */
 async function runEntry(prompt: string, deps: CloudMessageDeps) {
   const seen: unknown[] = [];
@@ -386,6 +481,18 @@ async function runEntry(prompt: string, deps: CloudMessageDeps) {
 }
 
 describe("the dispatcher's entry", () => {
+  test("the third message with blocked hosts reaches Claude, and no guard runs", async () => {
+    const m = machine({ blockedHosts: true });
+    await handleCloudMessage({ prompt: KEY_MESSAGE }, m.deps);
+    const { seen, printed } = await runEntry(writeSettingsMessage(), m.deps);
+
+    expect(seen).toEqual([]);
+    expect(printed).toHaveLength(1);
+    const output = JSON.parse(printed[0] ?? "");
+    expect(output.decision).toBeUndefined();
+    expect(output.hookSpecificOutput.additionalContext).toContain(SIGN_IN);
+  });
+
   test.each(kinds)("with %s in a cloud session no guard runs", async (_name, prompt) => {
     const { seen, printed, reads } = await runEntry(prompt, machine().deps);
 

@@ -12,6 +12,11 @@ import {
   type TailnetDeps,
   TAILSCALE_SHA256,
 } from "../../scripts/cloud-workspace/claude-tailnet";
+import {
+  clearWaiting,
+  startWaiting,
+  takeProposal,
+} from "../../scripts/cloud-workspace/claude-tailnet-wait";
 import { BROKE_OFF_REASON, DOWNLOAD_WAIT_LIMIT_MS, LOCK_WAIT_MS } from "./cloud-join-message";
 import {
   CONNECTED_REASON,
@@ -31,6 +36,7 @@ const MESSAGE = writeJoinMessage({ key: KEY, suffix: SUFFIX }, "tool-answer");
 const MACHINE_ID = "cse_01ABCdefGHIjklMNOpqr";
 const CLOUD = { CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: MACHINE_ID };
 const LOCK = "/state/join.lock";
+const FIXED = ["controlplane.tailscale.com", "pkgs.tailscale.com"];
 const HOOK = new URL("cloud-key-tool.ts", import.meta.url).pathname;
 
 const blocks = (...texts: string[]) => texts.map((text) => ({ type: "text", text }));
@@ -45,6 +51,8 @@ interface MachineOptions {
   throws?: "connected" | "load" | "join";
   /** Another join holds the lock and lets go after this long. */
   heldMs?: number;
+  /** The proxy refuses every host that it is asked about. */
+  blockedHosts?: boolean;
 }
 
 /** A cloud machine in memory, joined by the real `joinTailnet`. */
@@ -63,6 +71,7 @@ function machine(options: MachineOptions = {}) {
   }
   if (options.heldMs !== undefined) files.set(LOCK, "0");
   const env = { ...(options.env ?? CLOUD) };
+  const holds: string[] = [];
 
   const base: TailnetDeps = {
     env: {},
@@ -79,6 +88,10 @@ function machine(options: MachineOptions = {}) {
       commands.push(command);
       childEnvironments.push(childEnv);
       const line = command.join(" ");
+      if (options.blockedHosts && command.includes("--parallel")) {
+        const urls = command.filter((part) => part.startsWith("https://"));
+        return ok(urls.map((url) => `403 ${url}`).join("\n"));
+      }
       if (line.includes(" status ")) {
         const silent = options.slow && clock < (daemonStarted ?? Infinity) + 15_000;
         if (!running && (daemonStarted === null || silent)) return { ...ok(), exitCode: 1 };
@@ -107,7 +120,7 @@ function machine(options: MachineOptions = {}) {
       remove: (path) => void files.delete(path),
       rename: (from, to) => {
         for (const [path, text] of [...files]) {
-          if (!path.startsWith(`${from}/`)) continue;
+          if (path !== from && !path.startsWith(`${from}/`)) continue;
           files.delete(path);
           files.set(to + path.slice(from.length), text);
         }
@@ -136,10 +149,16 @@ function machine(options: MachineOptions = {}) {
           return joinTailnet(tailnet, joinOptions);
         },
         name: nameTailnetMachine,
+        waiting: {
+          start: (tailnet, request, blocked) =>
+            startWaiting(tailnet, request, blocked, (line) => void holds.push(line)),
+          clear: clearWaiting,
+          propose: takeProposal,
+        },
       };
     },
   };
-  return { deps, files, written, commands, childEnvironments, joins, elapsed: () => clock };
+  return { deps, files, written, commands, childEnvironments, joins, holds, elapsed: () => clock };
 }
 
 const call = (event: string, more: Record<string, unknown> = {}) => ({
@@ -244,6 +263,8 @@ describe("after the call", () => {
           lockWaitMs: LOCK_WAIT_MS,
           installAfterWaitMs: DOWNLOAD_WAIT_LIMIT_MS,
           checkMinsky: false,
+          // The message carries no relays here, so the list is the two fixed hosts (mt#7062).
+          hosts: FIXED,
         },
       },
     ]);
@@ -380,5 +401,29 @@ describe("the settings entries", () => {
     for (const name of ["Bash", "mcp__minsky__debug_echo", "session_tailnet_key"]) {
       expect(matcher.test(name)).toBe(false);
     }
+  });
+});
+
+describe("an environment that blocks a host", () => {
+  test("the program keeps the key, and the text for the card takes the answer's place", async () => {
+    const m = machine({ blockedHosts: true });
+    const [first] = await replacement(answered(blocks(MESSAGE)), m.deps);
+
+    expect(first?.text).toContain("Propose the change now");
+    expect(first?.text).toContain("controlplane.tailscale.com");
+    expect(first?.text).not.toContain("tskey");
+    expect(m.holds).toHaveLength(1);
+    expect(JSON.parse(m.holds[0] ?? "").key).toBe(KEY);
+    expect(JSON.stringify([...m.files])).not.toContain(SECRET_PART);
+  });
+
+  test("a second time the answer is one sentence, and nothing is proposed", async () => {
+    const m = machine({ blockedHosts: true });
+    await replacement(answered(blocks(MESSAGE)), m.deps);
+    const [second] = await replacement(answered(blocks(MESSAGE)), m.deps);
+
+    expect(second?.text).toContain("still blocks controlplane.tailscale.com");
+    expect(second?.text).toContain("do not propose it again");
+    expect(second?.text).not.toContain("Propose the change now");
   });
 });

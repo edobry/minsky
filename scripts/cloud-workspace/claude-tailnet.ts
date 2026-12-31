@@ -34,7 +34,10 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { neededHosts } from "../../packages/domain/src/session/cloud/environment-hosts";
+import {
+  cockpitAddress,
+  neededHosts,
+} from "../../packages/domain/src/session/cloud/environment-hosts";
 
 const TAILSCALE_VERSION = "1.104.5";
 
@@ -372,8 +375,12 @@ function healthAddress(address: string | undefined): string | null {
   }
 }
 
-async function confirmMinsky(deps: TailnetDeps, env: Environment): Promise<void> {
-  const address = healthAddress(deps.env["MINSKY_CLOUD_COCKPIT_URL"]);
+async function confirmMinsky(
+  deps: TailnetDeps,
+  env: Environment,
+  cockpitUrl: string | undefined
+): Promise<void> {
+  const address = healthAddress(deps.env["MINSKY_CLOUD_COCKPIT_URL"] ?? cockpitUrl);
   if (address === null) {
     throw new StepFailure(
       "minsky",
@@ -480,6 +487,8 @@ export interface JoinOptions {
   checkMinsky?: boolean;
   /** The hosts that the environment has to allow. Without one, the two fixed hosts. */
   hosts?: readonly string[];
+  /** The private Cockpit's address, used where MINSKY_CLOUD_COCKPIT_URL is not set. */
+  cockpitUrl?: string;
 }
 
 export async function joinTailnet(
@@ -558,7 +567,7 @@ export async function joinTailnet(
     }
     if (checkMinsky) {
       current = "minsky";
-      await confirmMinsky(deps, env);
+      await confirmMinsky(deps, env, cockpitAddress(options.cockpitUrl));
       steps.push("minsky");
     }
   } catch (error) {
@@ -572,13 +581,19 @@ export async function joinTailnet(
       message: `${reason}, ${UNAVAILABLE}`,
     };
   }
+  const sent = deps.env["MINSKY_CLOUD_COCKPIT_URL"]
+    ? undefined
+    : cockpitAddress(options.cockpitUrl);
   return {
     status: "ready",
     steps,
     message:
       `This machine is on the private Tailnet${checkMinsky ? " and Minsky answered" : ""}. Programs reach the Tailnet ` +
-      `through the proxy at ${LOCAL_PROXY} (SOCKS5 and HTTP). MINSKY_CLOUD_COCKPIT_URL holds ` +
-      "the private Cockpit address.",
+      `through the proxy at ${LOCAL_PROXY} (SOCKS5 and HTTP). ${
+        sent === undefined
+          ? "MINSKY_CLOUD_COCKPIT_URL holds the private Cockpit address."
+          : `The private Cockpit address is ${sent}; MINSKY_CLOUD_COCKPIT_URL is not set here.`
+      }`,
   };
 }
 
