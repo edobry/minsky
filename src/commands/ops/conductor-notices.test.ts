@@ -143,6 +143,7 @@ function privateHistory() {
     now,
     source: {
       owner: async (): Promise<string | null> => owner,
+      personalChatId: "fake",
       allowsPersonal: (binding: string, _now: number) => binding === owner,
       read: async () => parseCodexPage({ index: 0, prior: null, references: [], records }),
       requestId: () => requestId,
@@ -327,6 +328,40 @@ test("unreadable Codex history reports a bounded failure after ordinary Claude d
   expect(states()).toEqual(["sent"]);
   expect(requests.map((r) => r.text)).toEqual(["text of claude"]);
   expect(outbox.codex.since(0)).toEqual([]);
+  outbox.close();
+});
+
+test("a personal grant with no bound chat cannot claim the configured channel", async () => {
+  const { outbox } = waiting();
+  const { records, source, now } = privateHistory();
+  const { deps, requests } = channel(delivered);
+  await sendNotices(outbox, deps, now, source);
+  records.push(sample(NOW + MINUTE, 1));
+  await sendNotices(outbox, deps, now, { ...source, personalChatId: undefined });
+  expect(requests).toHaveLength(0);
+  expect(outbox.codex.since(0)).toMatchObject([{ requestId, personal: null, lookupOnly: false }]);
+  outbox.close();
+});
+
+test("a personal grant cannot follow a changed destination during channel resolution", async () => {
+  const { outbox } = waiting();
+  const { records, source, now } = privateHistory();
+  const { deps, requests } = channel(delivered, false);
+  await sendNotices(outbox, deps, now, source);
+  records.push(sample(NOW + MINUTE, 1));
+  const changed = {
+    ...deps,
+    readPulumiToken: async () => "fake",
+    readPulumiPlain: async () => "replacement",
+  };
+  await expect(sendNotices(outbox, changed, now, source)).rejects.toThrow(/retry/);
+  expect(requests).toHaveLength(0);
+  expect(outbox.codex.since(0)).toMatchObject([{ requestId, personal: null, lookupOnly: false }]);
+
+  clearPrincipalChannelCache();
+  await sendNotices(outbox, { ...changed, readPulumiPlain: async () => "fake" }, now, source);
+  expect(requests.map((r) => r.chat_id)).toEqual(["fake"]);
+  expect(outbox.codex.since(0)).toMatchObject([{ requestId, personal: "sent", lookupOnly: false }]);
   outbox.close();
 });
 

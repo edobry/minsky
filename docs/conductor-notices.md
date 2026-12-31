@@ -67,9 +67,11 @@ connection that claims messages. It expires at the first window end or two minut
 observation, whichever comes first. A failed Claude check still allows recording and prevents
 new sends. An incomplete check can deliver eligible messages already waiting.
 
-Claude phone enrollment alone leaves a Codex message pending. The coordinator also needs a
-separate protected delivery route and its own receipt. A saved ID proves neither delivery nor
-permission to resume work.
+Claude phone enrollment alone leaves a Codex message pending. Sending one requires a separate
+grant for the signed-in owner and a specific Telegram chat. Ops checks the outgoing chat ID
+against that grant just before sending. A missing or different destination leaves the original
+notice pending. The coordinator also needs a separate protected delivery route and its own
+receipt. A saved ID proves neither delivery nor permission to resume work.
 
 ### Checking the pace without issuing an instruction
 

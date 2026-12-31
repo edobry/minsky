@@ -21,15 +21,28 @@ import {
 type CodexSource = Pick<
   Parameters<NoticeOutbox["codex"]["record"]>[0],
   "owner" | "read" | "requestId"
-> & { allowsPersonal?: (owner: string, now: number) => boolean };
+> & {
+  /** The host supplies the approved chat independently of channel configuration. */
+  personalChatId?: string;
+  allowsPersonal?: (owner: string, now: number, chatId: string) => boolean;
+};
 // Current page and at most two sealed predecessors. Never jump an unread range.
 const MAX_OBSERVATION_PAGES = 3;
 
 async function recordCodex(outbox: NoticeOutbox, source: CodexSource, now: () => number) {
+  const chatId = source.personalChatId;
+  const grant = source.allowsPersonal;
   const scan = await outbox.codex.record({
     ...source,
     now,
-    scheduled: { allowsPersonal: source.allowsPersonal },
+    scheduled: {
+      allowsPersonal: (owner, at) =>
+        typeof chatId === "string" &&
+        chatId.trim().length > 0 &&
+        source.personalChatId === chatId &&
+        source.allowsPersonal === grant &&
+        grant?.(owner, at, chatId) === true,
+    },
     maxPages: MAX_OBSERVATION_PAGES,
   });
   // Ordinary absence must not fail a Claude-only tick. Only the bounded reason
@@ -61,6 +74,7 @@ async function send(
   notice: StoredNotice,
   deps: PrincipalChannelDeps,
   permission?: {
+    chatId: string | undefined;
     owner: CodexSource["owner"];
     current: ReturnType<NoticeOutbox["codex"]["deliveryCheck"]>;
     now: () => number;
@@ -76,7 +90,17 @@ async function send(
         if (notice.kind === "codex-change") {
           // Credential lookup may have crossed a sign-out, deadline or revocation.
           // Nothing has reached the transport, so leave this same notice pending.
-          if (!permission || !permission.current(await permission.owner(), permission.now()))
+          // Check the actual outbound destination, including cached resolutions.
+          // No recipient, request or credential is retained in the outbox.
+          const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+          if (
+            !permission?.chatId ||
+            typeof body !== "object" ||
+            body === null ||
+            !("chat_id" in body) ||
+            body.chat_id !== permission.chatId ||
+            !permission.current(await permission.owner(), permission.now())
+          )
             throw new Error("Codex notice permission unavailable");
         }
         mayHaveArrived = true;
@@ -116,7 +140,12 @@ export async function sendNotices(
     if (next === null) break;
     const permission =
       next.kind === "codex-change" && codex
-        ? { current: outbox.codex.deliveryCheck(), owner: () => codex.owner(), now }
+        ? {
+            chatId: codex.personalChatId,
+            current: outbox.codex.deliveryCheck(),
+            owner: () => codex.owner(),
+            now,
+          }
         : undefined;
     const { result, reason } = await send(next, deps, permission);
     outbox.settle(next.key, result);
