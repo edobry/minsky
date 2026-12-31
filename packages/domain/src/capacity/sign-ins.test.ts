@@ -27,7 +27,13 @@ import {
   signInFiles,
   signInFs,
 } from "./sign-in-fixtures";
-import { readSignIns, type PlanUnknownReason, type SignInName, type SignInPlan } from "./sign-ins";
+import {
+  matchesCodexLogin,
+  readSignIns,
+  type PlanUnknownReason,
+  type SignInName,
+  type SignInPlan,
+} from "./sign-ins";
 
 const places = { home: MOCK_HOME, stateDir: MOCK_STATE, isRunning: () => true };
 const read = (changes: Record<string, unknown> = {}) =>
@@ -264,4 +270,24 @@ describe("readSignIns — what the running reviewer reported about itself", () =
     const file = routesReport(CHATGPT_ROUTE, key("openai"), key("google"));
     expect((await reported(file))?.routes).toEqual({ openai: OWN_SIGN_IN });
   });
+});
+
+test("a process login needs the verified email and account from one signed-in workspace", () => {
+  const contents = codexAuth();
+  const { email } = loginClaims();
+  const id = contents.tokens.account_id;
+  expect(matchesCodexLogin(contents, id, email.toUpperCase())).toBe(true);
+  expect(matchesCodexLogin(contents, id, OTHER_LOGIN)).toBe(false);
+  expect(matchesCodexLogin(contents, "different-account", email)).toBe(false);
+  expect(matchesCodexLogin(codexAuth("pro", { email_verified: false }), id, email)).toBe(false);
+  expect(
+    matchesCodexLogin(
+      codexAuth("pro", {
+        "https://api.openai.com/auth": { chatgpt_account_id: "different-account" },
+      }),
+      id,
+      email
+    )
+  ).toBe(false);
+  expect(matchesCodexLogin({}, id, email)).toBe(false);
 });
