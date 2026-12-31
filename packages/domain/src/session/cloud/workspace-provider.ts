@@ -6,6 +6,7 @@
  * carrying provider text, paths, URLs, addresses, briefs, or arbitrary messages into evidence.
  */
 
+import { createHash } from "node:crypto";
 import {
   isClaudeSessionId,
   type ClaudeCloudEvidence,
@@ -175,8 +176,10 @@ export interface CloudWorkspaceLaunchEvidence {
   launchId: string;
   outcome: CloudWorkspaceLaunchOutcome;
   conversationId?: string;
-  /** Present only when the provider explicitly emitted a turn ID for this launch. */
+  /** Only an explicit UUID can be retained verbatim. */
   providerTurnId?: string;
+  /** Stable SHA-256 of an explicit opaque turn ID. Never use it as a provider address. */
+  providerTurnFingerprint?: string;
   requestedAtMs?: number;
   /** Present only when the provider observed turn start for this launch. */
   turnStartedAtMs?: number;
@@ -208,7 +211,7 @@ export type CloudWorkspaceReceiptInput =
       receipt: CodexWorkspaceTurnResult;
     };
 
-const CODEX_CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CODEX_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PROVIDER_TURN_ID = /^[A-Za-z0-9._:-]+$/;
 
 const ISSUE_CONVERSATION_MISMATCH: CloudWorkspaceLaunchIssue = "conversation_mismatch";
@@ -300,11 +303,18 @@ function isValidConversationId(
   value: unknown
 ): value is string {
   if (typeof value !== "string") return false;
-  return provider === "claude-cloud" ? isClaudeSessionId(value) : CODEX_CONVERSATION_ID.test(value);
+  return provider === "claude-cloud" ? isClaudeSessionId(value) : CODEX_UUID.test(value);
 }
 
 function isValidTurnId(value: unknown): value is string {
   return typeof value === "string" && PROVIDER_TURN_ID.test(value);
+}
+
+// Provider-specific spellings can be indistinguishable from a private message or address.
+function turnEvidence(id: string | undefined) {
+  if (id === undefined) return {};
+  if (CODEX_UUID.test(id)) return { providerTurnId: id };
+  return { providerTurnFingerprint: createHash("sha256").update(id).digest("hex") };
 }
 
 function finiteMs(value: unknown): number | undefined {
@@ -529,6 +539,7 @@ function translateCodexReceipt(
     if (expectedConversationId !== undefined && !conv.expectedValid) {
       addIssue(issues, ISSUE_INVALID_CONVERSATION_ID);
     }
+    if (rawTurnStarted) addIssue(issues, ISSUE_INVALID_SEQUENCE);
     if (exitCode === null || exitCode === 0) addIssue(issues, ISSUE_CONTRADICTORY_EXIT);
     const hasBlocker = issues.some((issue) => CODEX_REJECTION_BLOCKERS.has(issue));
     const clean =
@@ -568,7 +579,7 @@ function translateCodexReceipt(
   const turnStartedAtMs = turnStarted ? finiteMs(receipt.startedAtMs) : undefined;
   const turnEndedAtMs = turnCompleted ? finiteMs(receipt.endedAtMs) : undefined;
   const usage = identityTrusted ? sanitizeUsage(receipt.usage) : undefined;
-  const safeTurnId = identityTrusted ? providerTurnId : undefined;
+  const turnIdentity = identityTrusted ? turnEvidence(providerTurnId) : {};
 
   return {
     provider: "codex-cloud",
@@ -576,7 +587,7 @@ function translateCodexReceipt(
     launchId: expectedLaunchId,
     outcome,
     ...(conv.conversationId !== undefined ? { conversationId: conv.conversationId } : {}),
-    ...(safeTurnId !== undefined ? { providerTurnId: safeTurnId } : {}),
+    ...turnIdentity,
     ...(requestedAtMs !== undefined ? { requestedAtMs } : {}),
     ...(turnStartedAtMs !== undefined ? { turnStartedAtMs } : {}),
     ...(turnEndedAtMs !== undefined ? { turnEndedAtMs } : {}),

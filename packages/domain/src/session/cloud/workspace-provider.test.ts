@@ -32,6 +32,8 @@ const LAUNCH_START = "launch-start-1";
 const LAUNCH_SEND = "launch-send-2";
 const LAUNCH_LATE = "launch-previous-0";
 const STREAM_INTERRUPTED = "stream_interrupted";
+const PROVIDER_REJECTED = "provider_rejected";
+const TURN_FINGERPRINT = "providerTurnFingerprint";
 const TURN_ID = "turn_01JCloudTurn";
 const DEVICE_NAME = "claude-cloud-01hh2qnw";
 const TAILNET_ADDRESS = "100.64.9.42";
@@ -463,7 +465,8 @@ describe("Codex turn evidence correlation and privacy", () => {
       launchId: LAUNCH_SEND,
       outcome: "turn_completed",
       conversationId: CODEX_CONV,
-      providerTurnId: TURN_ID,
+      // The opaque provider ID now survives only as a digest to keep free text private.
+      providerTurnFingerprint: new Bun.CryptoHasher("sha256").update(TURN_ID).digest("hex"),
       requestedAtMs: 300,
       turnStartedAtMs: 320,
       turnEndedAtMs: 500,
@@ -486,6 +489,7 @@ describe("Codex turn evidence correlation and privacy", () => {
     });
     expect(withoutTurnId.outcome).toBe("turn_completed");
     expect("providerTurnId" in withoutTurnId).toBe(false);
+    expect(TURN_FINGERPRINT in withoutTurnId).toBe(false);
   });
 
   test("rejects a late receipt on the same conversation and does not retry", async () => {
@@ -563,7 +567,7 @@ describe("Codex turn evidence correlation and privacy", () => {
     ],
     [
       "misleading exit zero on provider rejection",
-      codexResult({ outcome: "provider_rejected", exitCode: 0, turnStarted: false }),
+      codexResult({ outcome: PROVIDER_REJECTED, exitCode: 0, turnStarted: false }),
       "contradictory_exit",
     ],
     [
@@ -616,7 +620,7 @@ describe("Codex turn evidence correlation and privacy", () => {
       expectedLaunchId: LAUNCH_SEND,
       expectedConversationId: CODEX_CONV,
       receipt: codexResult({
-        outcome: "provider_rejected",
+        outcome: PROVIDER_REJECTED,
         turnStarted: false,
         exitCode: 1,
         issues: [],
@@ -753,8 +757,23 @@ describe("saved workspace identities and contradictory provider receipts", () =>
     }
   });
 
-  test("an explicit provider turn ID survives without inventing one from the launch", () => {
-    const turn = "turn:observed.42";
+  test("a rejection after Codex already started cannot establish nonexecution", () => {
+    const result = translateCloudWorkspaceReceipt({
+      provider: "codex-cloud",
+      operation: "send",
+      expectedLaunchId: LAUNCH_SEND,
+      expectedConversationId: CODEX_CONV,
+      receipt: codexResult({ outcome: PROVIDER_REJECTED, turnStarted: true, exitCode: 1 }),
+    });
+    expect(result.outcome).toBe("uncertain");
+    expect(result.turnStarted).toBe(true);
+    expect(result.turnCompleted).toBe(false);
+    expect(result.issues).toContain("invalid_sequence");
+    expect(result.establishes).toEqual(NO_CAPABILITIES);
+  });
+
+  test("an explicit turn UUID survives without inventing one from the launch", () => {
+    const turn = "39d94c9b-f3e2-4e47-8705-d10c84bc8967";
     const result = translateCloudWorkspaceReceipt({
       provider: "codex-cloud",
       operation: "send",
@@ -764,5 +783,28 @@ describe("saved workspace identities and contradictory provider receipts", () =>
     });
     expect(result.outcome).toBe("turn_completed");
     expect(result.providerTurnId).toBe(turn);
+    expect(TURN_FINGERPRINT in result).toBe(false);
   });
+
+  // Opaque IDs previously passed through verbatim. Compare a fingerprint instead because
+  // arbitrary provider text or a private address can have exactly the same syntax.
+  test.each(["turn:observed.42", TURN_ID, "private-brief-marker", "100.64.250.99", "fd00::1"])(
+    "correlates an explicit opaque turn without exposing %s",
+    (turn) => {
+      const result = translateCloudWorkspaceReceipt({
+        provider: "codex-cloud",
+        operation: "send",
+        expectedLaunchId: LAUNCH_SEND,
+        expectedConversationId: CODEX_CONV,
+        receipt: codexResult({ providerTurnId: turn }),
+      });
+      expect(result.outcome).toBe("turn_completed");
+      expect("providerTurnId" in result).toBe(false);
+      expect(JSON.stringify(result)).not.toContain(turn);
+      expect(result).toHaveProperty(
+        TURN_FINGERPRINT,
+        new Bun.CryptoHasher("sha256").update(turn).digest("hex")
+      );
+    }
+  );
 });
