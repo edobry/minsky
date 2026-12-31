@@ -19,6 +19,7 @@ import {
   type HookDeps,
 } from "./two-strikes-record";
 import type { ToolHookInput } from "./types";
+import { writeJoinMessage } from "../../packages/domain/src/session/cloud/join-message";
 
 // ---------------------------------------------------------------------------
 // In-memory fs
@@ -392,5 +393,57 @@ describe("runHook — live mode", () => {
     if (!stateContent) return;
     const snapshot = JSON.parse(stateContent);
     expect(snapshot.mode).toBe("live");
+  });
+});
+
+describe("the answer of the cloud key tool", () => {
+  const key = "tskey-auth-INVENTED-twostrikes123";
+  const answer = writeJoinMessage({ key, suffix: "abc12345" }, "tool-answer");
+  const blocks = [{ type: "text", text: answer }];
+
+  /** Everything the hook writes to its files for one result of the tool. */
+  function writtenFor(toolName: string, result: Record<string, unknown>): string {
+    const written: string[] = [];
+    class RecordingFs extends FakeFs {
+      override writeText(path: string, contents: string): void {
+        written.push(contents);
+        super.writeText(path, contents);
+      }
+      override appendText(path: string, contents: string): void {
+        written.push(contents);
+        super.appendText(path, contents);
+      }
+    }
+    const deps: HookDeps = { stateDir: "/state", mode: "observation", fs: new RecordingFs() };
+    const input = {
+      session_id: "conv-1",
+      hook_event_name: "PostToolUse",
+      tool_name: toolName,
+      tool_input: { cloudSession: "cse_invented01" },
+      ...result,
+    } as unknown as ToolHookInput;
+    // Twice, so that a second strike is observed and appended too.
+    runHook(input, deps);
+    runHook(input, deps);
+    // The tracker lowers the case of what it stores.
+    return written.join("\n").toLowerCase();
+  }
+
+  // Each envelope from which the hook takes an error text.
+  it.each([
+    ["is_error with content", { tool_result: { is_error: true, content: answer } }],
+    ["is_error with error", { tool_result: { is_error: true, error: answer } }],
+    ["an error field", { tool_result: { error: answer } }],
+  ])("writes none of the key from %s", (_name, result) => {
+    // The same envelope of another tool is written, so it is one the hook reads.
+    expect(writtenFor("mcp__Minsky__debug_echo", result)).toContain(key.toLowerCase());
+    expect(writtenFor("mcp__Minsky__session_tailnet_key", result)).not.toContain(key.toLowerCase());
+  });
+
+  it.each([
+    ["a list of blocks", { tool_response: blocks }],
+    ["a result without an error", { tool_result: { content: answer } }],
+  ])("writes none of the key from %s", (_name, result) => {
+    expect(writtenFor("mcp__Minsky__session_tailnet_key", result)).not.toContain(key.toLowerCase());
   });
 });
