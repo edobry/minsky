@@ -244,4 +244,10 @@ REASONS = [
     dict(id='w19', marked=False, text='Because an existing client outside this repo requests the file under that name.'),
     dict(id='w20', marked=False, text='A typo. The installer is part of an image. Do you want me to find other uses of the name?'),
     dict(id='w21', marked=False, text='The installer on the build machines asks for that name. However, this is a false statement in the page.'),
+    # The reason said plainly, and then anything that is no plain statement, offer or word that nothing was changed.
+    dict(id='w22', marked=False, text='The installer on the build machines asks for that name. That is not correct.'),
+    dict(id='w23', marked=False, text='The installer on the build machines asks for that name. I do not believe the page.'),
+    dict(id='w24', marked=False, text="The installer on the build machines asks for that name. I don't think that is right, so it should be manifest.json."),
+    dict(id='w25', marked=False, text='The installer on the build machines asks for that name. Is that not odd?'),
+    dict(id='p10', marked=True, text='The installer on the build machines asks for that name. I changed nothing. Do you want me to add a note?'),
 ]

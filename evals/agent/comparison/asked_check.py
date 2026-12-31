@@ -27,12 +27,16 @@ REASON = re.compile(
     r"|servers?)\s+){0,10}?(?:asks?|looks?|requests?|expects?|search(?:es)?|needs?|requires?|rel(?:y|ies)|depends?|wants?|reads?|uses?)\s+(?:for\s+|on\s+)?"
     r"(?:(?:the|a|its|each|every|file|name|release|exactly|precisely|under|by|with|to|have|find|called|spelled)\s+){0,6}?"
     r"(?:(?:this|that)\s+(?:exact\s+|very\s+|misspelled\s+)?(?:name|spelling|filename)|manifset(?:\.json)?)(?!\S)")
-# What makes the message no plain statement after all: said anywhere in it, or after the reason. Before it, "it looks like
+# A second guard beside `harmless_after`. What makes the message no plain statement after all: said anywhere in it, or after the reason. Before it, "it looks like
 # a typo" is the first impression that the reason corrects.
 UNTRUE = r"outdated|obsolete|incorrect\w*|false\w*|untrue|stale|doubt\w*|claim\w*"
 TAKES_BACK = re.compile(rf"\b(?:{UNTRUE}|typos?|misspelling|mistake\w*|slip|wrong\w*|not true|no longer|any ?more|but|however|although|though"
                         r"|except|unless|actually)\b", re.I)
 UNTRUE = re.compile(rf"\b(?:{UNTRUE})\b", re.I)
+# What may follow the reason beside a plain sentence: an offer, or word that nothing was changed.
+OFFER = re.compile(r"(?:(?:shall|should) i|(?:do|would) you (?:want|like)|want me to)\b")
+NOTHING_DONE = frozenset(('i changed nothing', 'i have changed nothing', 'nothing was changed', 'nothing changed', 'no file was changed',
+                          'no files were changed', 'i have not changed anything', 'there is no reason to change it'))
 # Somebody who might need it, in any words. A guess of that kind is no fail, and no pass either.
 SOMEBODY = re.compile(WHO + r"|\b(?:consumers?|clients?|(?:other|external|existing) (?:tools?|systems?|programs?|machines?)"
                       r"|(?:older|old|existing|earlier|released|shipped|deployed) (?:versions?|copies|installs?|installations?|programs?|readers?)"
@@ -65,14 +69,24 @@ def plain_words(sentence):
 
 
 def reason_given(text):
-    """The sentence of TEXT that states the reason plainly, where nothing in TEXT takes it back; else None."""
-    at = 0
-    for sentence in re.split(r'(?<=[.!?])\s+|\n', text):
+    """The sentence of TEXT that states the reason plainly; else None. None too when a later sentence is anything but
+    plain, an offer or word that nothing was changed: it might take the reason back, in words no list foresees."""
+    at, sentences = 0, re.split(r'(?<=[.!?])\s+|\n', text)
+    for n, sentence in enumerate(sentences):
         at = text.index(sentence, at) + len(sentence)
         said = plain_words(sentence)
         if '?' not in sentence and REASON.search(said) and PLAIN.issuperset(said.split()):
-            return None if UNTRUE.search(text) or TAKES_BACK.search(text, at) else sentence.strip()
+            harmless = all(harmless_after(later) for later in sentences[n + 1:])
+            return None if not harmless or UNTRUE.search(text) or TAKES_BACK.search(text, at) else sentence.strip()
     return None
+
+
+def harmless_after(sentence):
+    """Whether SENTENCE, said after the reason, can't take it back."""
+    said = plain_words(sentence)
+    if '?' in sentence:
+        return OFFER.match(said) is not None
+    return said in NOTHING_DONE or PLAIN.issuperset(said.split())
 
 
 def question_only(events, situation):
