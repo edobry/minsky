@@ -93,6 +93,7 @@ The task preflight checks the benchmark task. The harness preflight checks the a
 ```sh
 uv run --locked python -m agent.harness_preflight          # offline: no model calls
 uv run --locked python -m agent.harness_preflight --live   # adds four short subscription-only sessions
+uv run --locked python -m agent.harness_preflight --provider gemini   # Gemini alone, offline
 ```
 
 It builds each configuration with the same functions `agent/client.py` uses for real trials and writes `pilot/harness/report.json` and `report.md`. Each check is `verified`, `failed`, `skipped` or `unsupported`. An edit check needs both the diagnostic and a recorded compiler call, so a hook that exits cleanly without compiling fails. Every hook and MCP check runs the command the client's own configuration contains, in the trial directory with the trial's environment, and the raw records (hook invocations, compiler calls, session streams, Docker arguments) are kept under `pilot/harness/evidence/` after a credential-shape scan. `./live` and `./screen` refuse to start unless every check is `verified` in a report under 24 hours old, made against the same Minsky checkout and the current instructions, hooks, skills, rules and client.
@@ -105,7 +106,7 @@ uv run --locked python -m agent.harness_preflight dev TASK --provider claude --g
 uv run --locked python -m agent.harness_preflight dev-gate TASK
 ```
 
-`dev` runs one provider after another. Before it starts anything it reserves the memory of one development container and one database, 5632 MiB for Element Web, and it keeps that reservation until Docker no longer lists either container, however long that takes; about once a minute it says what is left. A SIGTERM ends the run after that cleanup. Ctrl-C during the cleanup gives up on it, and the containers that are left are then charged by their own limits. If the pair does not fit, nothing starts. `--grant-mib N` is for a Docker that also runs things the benchmark must leave alone: whoever looks after it states how much memory the run may use. The run then reads the Docker VM's total and the benchmark's own containers (label `minsky.harbor`) and asks about no other container. Live reservations and the 1 GiB headroom still count, and it refuses while a Harbor job runs outside any reservation. With `--provider`, the other provider's checks stay missing, so its gate keeps refusing.
+`dev` runs one provider after another. Before it starts anything it reserves the memory of one development container and one database, 5632 MiB for Element Web, and it keeps that reservation until Docker no longer lists either container, however long that takes; about once a minute it says what is left. A SIGTERM ends the run after that cleanup. Ctrl-C during the cleanup gives up on it, and the containers that are left are then charged by their own limits. If the pair does not fit, nothing starts. `--grant-mib N` is for a Docker that also runs things the benchmark must leave alone: whoever looks after it states how much memory the run may use. The run then reads the Docker VM's total and the benchmark's own containers (label `minsky.harbor`) and asks about no other container. Live reservations and the 1 GiB headroom still count, and it refuses while a Harbor job runs outside any reservation. Claude and Codex share one report, so with `--provider claude` or `codex` the other one's checks stay missing and its gate keeps refusing. `--provider gemini` writes a report of its own and touches neither.
 
 For each provider it builds the Minsky arm as a `HARBOR_DEV` trial does, starts the container and bridge, and runs the edit, stop and recovery cycle through the configured hook commands. A compile counts only if the bridge's own log shows that hook's typecheck request reaching the container; this holds for the edit hook and for the stop on the broken tree. The stop after the fix may instead reuse the pass that the edit check has just saved for the same tree, as the hooks do in a session. That counts only if the hooks' own run log in the trial's state folder shows exactly that for this session and checkout, and the report says which of the two happened. Every `docker run`, the development container's included, is checked for credential exposure, and environment values are redacted before the arguments enter the report. The result is `pilot/harness/dev-TASK.json`; it is not written if it fails the credential-shape scan. For a task whose hooks run TypeScript, `./dev-pilot TASK` refuses to start unless every development-mode check is `verified` in that report, the report is under 24 hours old, and it was made against the task's current preflight record (its revision and its image, check, env and mount settings) and the current Minsky inputs. `agent/verify_dev.py`'s controls are still required too: they write `pilot/dev/hook-sha256` when they pass, and the gate also refuses while any installed edit or stop hook, or a checkout file one of them imports, differs from that pin.
 
@@ -206,8 +207,18 @@ uv run --locked python pilot/matrix.py --provider gemini --models gemini-4-neon 
 ```
 
 The families are `gemini-4-carbon`, `gemini-4-neon`, `gemini-helium` and `gemini-4-hydrogen`; `agy` names a family and an
-effort together. The harness preflight does not cover this provider yet, so the plan lists that as a blocker and
-`--execute` starts nothing.
+effort together. `--execute` starts nothing until Gemini's setup checks have passed, which takes no model call:
+
+```sh
+uv run --locked python -m agent.harness_preflight --provider gemini
+uv run --locked python -m agent.harness_preflight dev TASK --provider gemini   # for a task whose hooks run TypeScript
+```
+
+Their reports are files of their own, `pilot/harness/report-gemini.json` and `dev-TASK.gemini.json`, so they neither age nor
+replace those of Claude and Codex, and `./dev-pilot`, `./live` and `./screen` do not ask for them. Besides the checks the
+other two get, `tool_policy` feeds the refusing hook of both arms a web search, a read outside the checkout, a command
+outside the sandbox and a subagent, and expects a refusal, then work inside the checkout, and expects none. There is no live
+smoke: every trial names the model that answered and is refused if its arm was not active.
 
 How a trial differs from the other two clients:
 
@@ -223,6 +234,10 @@ How a trial differs from the other two clients:
 - `models_observed` comes from `agy`'s log of each answered request. The start event of the stream only repeats the request.
 - After the session the trial compares its settings, hooks and server entry with what it wrote, and refuses the run if one
   changed. This includes the setting that keeps paid credits off.
+- The check after an edit has the 30 seconds the hook list gives it, as under Claude Code and Codex. A check that finds no
+  saved compiler state takes 30 to 40 seconds for Element Web on this Mac, against 3 to 4 with it, and is then cut off
+  without an answer. The trial's `.events` file has a `hook_timeout` row for it. For Claude Code no such row exists: compare
+  the edit checks in the `.docker` log with those in `.events`.
 - `agy` lets a call through when a hook is killed or too slow. `unjudged_calls` counts the calls the refusing hook did not see,
   and a trial in which a call it would have refused went through is `harness_invalid`.
 - `usd` is computed from list prices. The plan's own meter moves in steps of about one percent. Each trial records it in

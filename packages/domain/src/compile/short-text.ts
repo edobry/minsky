@@ -120,19 +120,32 @@ export function assembleShortText(source: string, platform: ShortTextPlatform): 
   return `${MONOLITHIC_GENERATED_BANNER}\n\n${parts.BASE}${parts[PLATFORM_PART[platform]]}`;
 }
 
+async function readShortTextSource(
+  workspacePath: string,
+  fsDeps: Pick<MinskyCompileFsDeps, "readFile">
+): Promise<string> {
+  try {
+    return String(await fsDeps.readFile(path.join(workspacePath, SHORT_TEXT_SOURCE), "utf-8"));
+  } catch (error) {
+    throw new Error(`${SHORT_TEXT_SOURCE} could not be read: ${getErrorMessage(error)}`, {
+      cause: error,
+    });
+  }
+}
+
 /** {@link assembleShortText} over the workspace's source file. */
 export async function loadShortText(
   workspacePath: string,
   platform: ShortTextPlatform,
   fsDeps: Pick<MinskyCompileFsDeps, "readFile">
 ): Promise<string> {
-  let source: string;
-  try {
-    source = String(await fsDeps.readFile(path.join(workspacePath, SHORT_TEXT_SOURCE), "utf-8"));
-  } catch (error) {
-    throw new Error(`${SHORT_TEXT_SOURCE} could not be read: ${getErrorMessage(error)}`, {
-      cause: error,
-    });
-  }
-  return assembleShortText(source, platform);
+  return assembleShortText(await readShortTextSource(workspacePath, fsDeps), platform);
+}
+
+/** The part common to all platforms, without a banner. */
+export async function loadCommonShortText(
+  workspacePath: string,
+  fsDeps: Pick<MinskyCompileFsDeps, "readFile">
+): Promise<string> {
+  return parseShortText(await readShortTextSource(workspacePath, fsDeps)).BASE;
 }
