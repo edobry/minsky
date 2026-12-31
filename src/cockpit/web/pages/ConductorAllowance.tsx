@@ -407,6 +407,7 @@ export function ConductorAllowance({
   codexNotice,
   resetOutlook,
   resetDay,
+  refilledAt,
   paceHistory,
   timings,
   plan,
@@ -416,6 +417,7 @@ export function ConductorAllowance({
   snapshots: Snapshot[];
   resetOutlook?: ResetView;
   resetDay?: ResetDay;
+  refilledAt?: number;
   paceHistory?: PaceHistory;
   executive?: boolean;
   timings?: Timings;
@@ -515,6 +517,7 @@ export function ConductorAllowance({
       plan={plan}
       resetOutlook={resetOutlook}
       resetDay={resetDay}
+      refilledAt={refilledAt}
       paceHistory={paceHistory}
       timings={timings}
       now={nowMs}

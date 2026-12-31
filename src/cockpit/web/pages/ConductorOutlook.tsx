@@ -5,9 +5,9 @@ import { claudeSeries } from "../lib/conductor-budget-series";
 import type { PaceHistory } from "../lib/conductor-history";
 import { conditionalProjection } from "../lib/conductor-projection";
 import type { ReactNode } from "react";
+import { ResetMark } from "./ResetMark";
 import type { ResetDay, ResetView } from "../lib/conductor-reset";
 import {
-  CodexResetDay,
   CodexResetOutlook,
   CodexResetSummary,
   resetImpact,
@@ -146,10 +146,13 @@ function reserveTime(read: PaceRead, now: number) {
   return `At this pace, weekly use reaches ${limit} ${rangeWords(stop, { now }, true)}.`;
 }
 
+const RECENT_RESET_MS = 24 * 3_600_000;
+
 export function ConductorOutlook({
   executive,
   resetOutlook,
   resetDay,
+  refilledAt,
   paceHistory,
   timings,
   pools,
@@ -162,6 +165,7 @@ export function ConductorOutlook({
   pools: Pool[];
   resetOutlook?: ResetView;
   resetDay?: ResetDay;
+  refilledAt?: number;
   paceHistory?: PaceHistory;
   timings?: Timings;
   plan?: PlanReading | null;
@@ -358,7 +362,25 @@ export function ConductorOutlook({
     const exhaustion = rebound.includes(service);
     const note = route === "claude" && !exhaustion ? fable : null;
     const impact = route === "codex" ? comparison : null;
-    const announcedDay = route === "codex" && resetDay && now < resetDay.endsAt ? resetDay : null;
+    const announcedDay =
+      route === "codex" &&
+      resetDay &&
+      now < resetDay.endsAt &&
+      (refilledAt ?? 0) <= resetDay.announcedAt
+        ? resetDay
+        : null;
+    // Claude's history already dates its renewals and used resets.
+    const arrivedAt =
+      route === "codex"
+        ? refilledAt
+        : history
+            .find((series) => series.duration === WEEK)
+            ?.events.filter((e) => e.kind === "refill" && e.at <= now)
+            .at(-1)?.at;
+    const recent =
+      arrivedAt !== undefined && arrivedAt <= now && now - arrivedAt < RECENT_RESET_MS
+        ? arrivedAt
+        : undefined;
     const details =
       group?.note ||
       note ||
@@ -404,7 +426,8 @@ export function ConductorOutlook({
       pending: service.pending,
       stamped: service.stamped,
       message,
-      news: announcedDay && <CodexResetDay day={announcedDay} />,
+      refilledAt: recent,
+      mark: <ResetMark day={announcedDay} refilledAt={recent} now={now} />,
       reset:
         route === "codex" && hasCodexBalance && resetOutlook
           ? { view: resetOutlook, compared: !!comparison }
