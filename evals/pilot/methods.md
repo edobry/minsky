@@ -36,8 +36,8 @@ Every matrix trial runs in the Docker development mode `./dev-pilot` uses: each 
 
 - that the task path is the pinned suite's copy, plus the pinned suite commit and the task's file hashes
 - a `supported` preflight record that still matches the task and the pinned suite
-- the harness report from `agent.harness_preflight --live`
-- for a task whose Minsky arm runs TypeScript hooks, the task's development-mode report (`agent.harness_preflight dev TASK`) and the passing hook controls in `pilot/dev/verified.log`
+- the harness report from `agent.harness_preflight --live`, for Gemini the one from `agent.harness_preflight --provider gemini`
+- for a task whose Minsky arm runs TypeScript hooks, the task's development-mode report (`agent.harness_preflight dev TASK`, for Gemini with `--provider gemini`) and the passing hook controls in `pilot/dev/verified.log`
 
 Only the selected provider's checks gate its run. The output lists every missing, stale, mismatched, failed or skipped item under its task, and a dry run lists them without launching anything. Harbor applies Docker Compose overlays to a whole job, so tasks with different overlays go into separate jobs: NodeBB's allocator overlay never reaches an Element Web trial. The jobs run one after another, which keeps the provider at four concurrent sessions overall, and the evidence is checked again before each job starts. All jobs share one frozen-harness directory, so a fingerprint pinned by the first job binds every later one. A job that Harbor does not finish with the planned trial count stops the run. `--source-only` reproduces the original setup without dependencies; it is never chosen automatically, and its output says `source-only`. `pilot/summary.ts` separates development trials by the `jobs/dev-` prefix, so a development matrix job is named `dev-matrix-…`, a `--job-name` must start with `dev-` for a development run and must not for a source-only one, and the matrix refuses a name that disagrees with the mode.
 

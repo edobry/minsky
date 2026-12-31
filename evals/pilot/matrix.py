@@ -43,8 +43,7 @@ CAP = 4  # concurrent sessions per provider subscription
 API_KEY_VARS = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
                 'OPENAI_API_KEY', 'CODEX_API_KEY')
 # agent.harness_preflight names checks '<provider>.<check>'; another provider's checks do not gate this one.
-# It covers these two. A run with another provider is blocked by a reason that says so (Evidence.harness).
-HARNESS_PROVIDERS = ('claude', 'codex')
+# Gemini's have report files of their own (harness_preflight.EXTRA).
 # Verification only: these classes run agent/offline.py instead of a model client. See --offline-client.
 OFFLINE = 'agent.offline:Offline'  # + Haiku/Luna/Gemini + Stock/Minsky
 
@@ -196,9 +195,8 @@ class Evidence:
         self.hashes = hashes or tp.verify_hashes
         self.record = record or hp.record_for
         self.load = load or profiles.load
-        self.harness = harness or (lambda: hp.gate(hp.OUT/'report.json') +
-                                   [f'{p}.setup: no setup check covers this provider yet' for p in PROVIDERS if p not in HARNESS_PROVIDERS])
-        self.dev = dev or hp.dev_gate
+        self.harness, self.dev = harness, dev  # None: the report of the provider that is about to run
+        self.hp = hp
         self.controls = controls or (lambda: (REPO/'pilot/dev/verified.log').read_text())
         self.failed, self.unsupported = tp.Failed, profiles.Unsupported
         self.suite_dir = profiles.SUITE
@@ -208,7 +206,8 @@ class Evidence:
         return [] if head == self.suite_commit else [f'suite checkout is at {head or "nothing"}, not the pinned {self.suite_commit}']
 
     def harness_reasons(self, provider):
-        return [f'harness: {r}' for r in for_provider(self.harness(), provider)]
+        found = self.harness() if self.harness else self.hp.gate(self.hp.report_path(provider), provider=provider)
+        return [f'harness: {r}' for r in for_provider(found, provider)]
 
     def task(self, task, provider, dev=True, path=None):
         """Reasons TASK must not run for PROVIDER, and its record (None when there is no usable one).
@@ -236,7 +235,8 @@ class Evidence:
         except (self.unsupported, OSError, ValueError, KeyError) as e:
             reasons.append(f'task preflight record: {e}')
         if record.get('hook_typecheck'):
-            reasons += [f'development harness: {r}' for r in for_provider(self.dev(task), provider)]
+            found = self.dev(task) if self.dev else self.hp.dev_gate(task, provider=provider)
+            reasons += [f'development harness: {r}' for r in for_provider(found, provider)]
             try:
                 verified = 'All controls passed' in self.controls().splitlines()
             except OSError:

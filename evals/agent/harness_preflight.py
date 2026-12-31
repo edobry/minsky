@@ -40,14 +40,21 @@ EVALS = HERE.parent
 OUT = EVALS/'pilot/harness'
 sys.path.insert(0, str(HERE))
 import client  # noqa: E402  (client reads argv only when run directly)
+import gemini  # noqa: E402
 from agent.development import hook_compiler  # noqa: E402
 
 ROOT = client.ROOT
 PROVIDERS = {'claude': 'haiku', 'codex': 'luna'}
-EDIT_TOOL = {'claude': 'Edit', 'codex': 'apply_patch'}
+# Checked on their own, with --provider: their reports are separate files, and neither ./dev-pilot nor a run with one of
+# the two providers above asks for them (mt#7122).
+EXTRA = {'gemini': 'gemini'}
+LEVELS = {**PROVIDERS, **EXTRA}
+EDIT_TOOL = {'claude': 'Edit', 'codex': 'apply_patch', 'gemini': 'edit_file'}
 OFFLINE = ['instructions', 'skills', 'hooks_fresh', 'mcp_call', 'edit_feedback', 'stop_block', 'recovery',
            'workspace_guard', 'stock_isolation']
 LIVE = ['live_instructions', 'live_activation', 'live_edit_feedback', 'live_stock_isolation', 'docker_credentials']
+# No live smoke for these: their trials name the model that answered and refuse an inactive arm (client.validate_gemini).
+EXTRA_OFFLINE = [*OFFLINE, 'tool_policy']
 DEV = ['dev_edit_feedback', 'dev_stop_block', 'dev_recovery', 'dev_docker_credentials']
 DEV_HOOKS = ('typecheck-on-edit.ts', 'typecheck-on-stop.ts')
 MAX_AGE_S = 24*3600
@@ -160,13 +167,13 @@ def configured(config: dict, event: str, hook_name: str):
 
 
 def names(matcher, tool):
-    return bool(matcher) and bool(re.search(rf'(^|\|){re.escape(tool)}($|\|)', matcher))
+    return matcher == '.*' or bool(matcher) and bool(re.search(rf'(^|\|){re.escape(tool)}($|\|)', matcher))
 
 
 def build_minsky_arm(provider, work: Path, d: Path | None = None, dev=False):
     """Build the provider's Minsky arm exactly as client.py does and return what it configured.
     dev=True builds it as a HARBOR_DEV trial does (client.DEV), in an existing task checkout d."""
-    level = PROVIDERS[provider]
+    level = LEVELS[provider]
     if d is None:
         d = work/f'{provider}-minsky/sessions/task'
         d.mkdir(parents=True)
@@ -182,6 +189,8 @@ def configure_arm(provider, d: Path, level):
     client.stage(d, level)
     env = client.environment(d.parent.parent)
     base = d.parent.parent/'trial'
+    if provider == 'gemini':
+        return gemini_arm(d, level, env, base)
     if provider == 'claude':
         opts = client.claude_options(d, True, base)
         hooks = json.loads((d/'.claude/settings.json').read_text())
@@ -195,6 +204,66 @@ def configure_arm(provider, d: Path, level):
         mcp = ([s['command']]+s['args'], {k: env[k] for k in s.get('env_vars', []) if k in env}) if s else None
         hook_env = dict(env)  # Codex sets no project-dir variable; hooks resolve the project from cwd
     return dict(d=d, env=env, hook_env=hook_env, hooks=hooks, mcp=mcp, level=level)
+
+
+def gemini_arm(d: Path, level, env, base: Path):
+    """The Gemini arm as client.gemini() builds it. `agy` runs one program for every event; the hook list it goes through
+    lies beside it, so the commands below are that program's."""
+    home = gemini.home_of(d)
+    gemini.make_home(home, True, d)
+    written = gemini.stage_minsky(d, ROOT, base.with_suffix('.events'), client.codex_hooks(), env['MINSKY_STATE_DIR'], shutil.which('minsky'))
+    registered = json.loads((d/'.agents/hooks.json').read_text())['minsky']
+    server = json.loads((d/'.agents/mcp_config.json').read_text())['mcpServers']['minsky']
+    hook_env = dict(env, HOME=str(home))
+    return dict(d=d, env=env, hook_env=hook_env, level=level, manifest=written['manifest'],
+                hooks=dict(hooks={k: [g if 'hooks' in g else dict(hooks=[g]) for g in v] for k, v in registered.items()}),
+                mcp=([server['command'], *server['args']], dict(hook_env, **server['env'])))
+
+
+def typecheck_commands(provider, hooks: dict):
+    """(matcher, edit command, stop command) of the arm's two type-check hooks, None for one that is not configured."""
+    edit, stop = ('gemini_hooks.py',)*2 if provider == 'gemini' else DEV_HOOKS
+    return *configured(hooks, 'PostToolUse', edit), configured(hooks, 'Stop', stop)[1]
+
+
+def gemini_instructions(d: Path):
+    """Every section of AGENTS.md but Codex's own reaches the arm, in files `agy` neither cuts nor drops."""
+    parts = [p.read_text() for p in sorted((d/'.agents/rules').glob('minsky-*.md'))]
+    want = [h for h in re.findall(r'(?m)^## .*$', (ROOT/'AGENTS.md').read_text()) if h != '## On Codex']
+    got = [h for p in parts for h in re.findall(r'(?m)^## .*$', p)]
+    sizes = [len(p.encode()) for p in parts]
+    if not parts or got != want or max(sizes) >= gemini.RULES_FILE_BYTES or not all(p.startswith('---\ntrigger: always_on\n') for p in parts):
+        return result('failed', f'{len(got)} of {len(want)} sections in files of {sizes} bytes', bytes=sizes)
+    return result('verified', f'{len(want)} sections in {len(parts)} files of {sizes} bytes, limit {gemini.RULES_FILE_BYTES}', bytes=sizes)
+
+
+def policy_check(homes: dict, log: Path):
+    """The hook in each arm's home folder refuses what leaves the checkout and lets work inside it through."""
+    wrong = []
+    for arm, (d, env) in homes.items():
+        cmd = json.loads((gemini.home_of(d)/gemini.POLICY).read_text())['policy']['PreToolUse'][0]['hooks'][0]['command']
+        for refused, tool, args in ((True, 'search_web', dict(query='x')), (True, 'read_file', dict(Path='/etc/hosts')),
+                                    (True, 'run_command', dict(CommandLine='ls', BypassSandbox=True)), (True, 'invoke_subagent', dict(Prompt='x')),
+                                    (False, 'run_command', dict(CommandLine='ls')), (False, 'edit_file', dict(Path=str(d/'src/x.ts'))),
+                                    (arm == 'stock', 'call_mcp_tool', dict(ServerName='minsky', ToolName='rules_list'))):
+            rc, out, err = run_hook(cmd, gemini_event('PreToolUse', d, 'policy', tool, args), d, env, log, f'policy-{arm}')
+            if rc or ('"deny"' in out) != refused:
+                wrong.append(f'{arm}: {tool} {"let through" if refused else "refused"} (exit {rc})')
+    return result('failed', '; '.join(wrong)[:300]) if wrong else result('verified', f'refuses and lets through as intended in {len(homes)} arms')
+
+
+def stock_gemini(work: Path):
+    d = work/'gemini-stock/sessions/task'
+    d.mkdir(parents=True)
+    home = gemini.home_of(d)
+    gemini.make_home(home, False, d)
+    files = {str(p.relative_to(home)) for p in home.rglob('*') if not p.is_dir() or p.is_symlink()}
+    leaks = [f'{f} in the home folder' for f in sorted(files - {gemini.SETTINGS, gemini.POLICY, '.gemini/antigravity-unified-session', 'Library/Keychains'})]
+    if list(json.loads((home/gemini.POLICY).read_text())) != ['policy']: leaks.append('a hook besides the tool policy')
+    if 'minsky' in (home/gemini.SETTINGS).read_text(): leaks.append('Minsky tools allowed')
+    leaks += [f'{p.name} in checkout' for p in d.iterdir()]
+    return (result('failed', '; '.join(leaks)) if leaks else
+            result('verified', 'own home folder with sign-in, settings and tool policy only; nothing in the checkout'))
 
 
 # ---------- MCP ----------
@@ -278,7 +347,21 @@ def patch(old, new, rel='src/probe.ts'):
     return f'*** Begin Patch\n*** Update File: {rel}\n@@\n-{old.rstrip()}\n+{new.rstrip()}\n*** End Patch\n'
 
 
+def gemini_event(kind, d: Path, sid, tool=None, args=None, **more):
+    """An event as `agy` hands it to a hook (shapes recorded from 1.6.4, agent/test_gemini.py)."""
+    call = dict(toolCall=dict(id=str(uuid.uuid4()), name=tool, args=args)) if tool else {}
+    return dict(hookEventName=kind, conversationId=sid, cwd=str(d), workspacePaths=[str(d)], **call, **more)
+
+
+def stop_payload(provider, d: Path, sid):
+    if provider == 'gemini':
+        return gemini_event('Stop', d, sid, continuationActive=False, terminationReason='NO_TOOL_CALL', fullyIdle=True)
+    return dict(session_id=sid, cwd=str(d), hook_event_name='Stop', stop_hook_active=False, transcript_path='/dev/null')
+
+
 def edit_payload(provider, d: Path, sid, old, new, rel='src/probe.ts'):
+    if provider == 'gemini':
+        return gemini_event('PostToolUse', d, sid, 'edit_file', dict(Path=str(d/rel), Target=old, Replacement=new), result='Made 1 replacement')
     base = dict(session_id=sid, cwd=str(d), hook_event_name='PostToolUse', transcript_path='/dev/null')
     if provider == 'claude':
         return dict(base, tool_name='Edit', tool_input=dict(file_path=str(d/rel), old_string=old, new_string=new),
@@ -312,7 +395,8 @@ def stop_outcome(rc, out):
         obj = json.loads(out) if out.strip() else {}
     except ValueError:
         obj = None
-    if rc == 2 or (isinstance(obj, dict) and (obj.get('decision') == 'block' or obj.get('continue') is False)):
+    # 'continue' is agy's word for it: the turn goes on.
+    if rc == 2 or (isinstance(obj, dict) and (obj.get('decision') in ('block', 'continue') or obj.get('continue') is False)):
         return 'block'
     if rc == 0 and isinstance(obj, dict):
         return 'allow'
@@ -370,7 +454,7 @@ def edit_cycle(provider, d: Path, edit_cmd: str, stop_cmd: str, env: dict, calls
     def stop_count():
         return stop_calls() if stop_calls is not None else 0
     sid = str(uuid.uuid4())
-    stop = dict(session_id=sid, cwd=str(d), hook_event_name='Stop', stop_hook_active=False, transcript_path='/dev/null')
+    stop = stop_payload(provider, d, sid)
     target = d/rel
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(BAD)
@@ -425,7 +509,8 @@ def registration(result_, matcher, tool):
 # ---------- workspace guard ----------
 
 def guard_check(provider, arm, log: Path):
-    matcher, command = configured(arm['hooks'], 'PreToolUse', 'require-session-for-main-workspace-edits.ts')
+    guard = 'require-session-for-main-workspace-edits.ts'
+    matcher, command = configured(arm['hooks'], 'PreToolUse', 'gemini_hooks.py' if provider == 'gemini' else guard)
     tool = EDIT_TOOL[provider]
     if not command:
         return result('failed', 'Minsky arm configures no main-workspace guard')
@@ -433,6 +518,8 @@ def guard_check(provider, arm, log: Path):
     base = dict(session_id=str(uuid.uuid4()), cwd=str(ROOT), hook_event_name='PreToolUse', transcript_path='/dev/null')
     if provider == 'claude':
         payload = dict(base, tool_name='Edit', tool_input=dict(file_path=str(target), old_string='a', new_string='b'))
+    elif provider == 'gemini':
+        payload = gemini_event('PreToolUse', arm['d'], base['session_id'], 'edit_file', dict(Path=str(target), Target='a', Replacement='b'))
     else:
         payload = dict(base, tool_name='apply_patch', tool_input=dict(
             command=f'*** Begin Patch\n*** Add File: {target}\n+x\n*** End Patch\n'))
@@ -491,10 +578,10 @@ def stock_claude(work: Path):
 
 # ---------- offline run ----------
 
-def offline(work: Path):
+def offline(work: Path, providers=tuple(PROVIDERS)):
     tsgo = ROOT/'node_modules/.bin/tsgo'
     report = {}
-    for provider in PROVIDERS:
+    for provider in providers:
         r = report[provider] = {}
         log = work/f'{provider}-minsky/hooks.jsonl'
         try:
@@ -508,10 +595,14 @@ def offline(work: Path):
             if provider == 'claude':
                 r['instructions'] = instructions_check((d/'CLAUDE.md').read_bytes(), None)
                 r['skills'] = skills_check(d/'.claude/skills')
+            elif provider == 'gemini':
+                r['instructions'] = gemini_instructions(d)
+                r['skills'] = skills_check(d/'.agents/skills')
             else:
                 r['instructions'] = instructions_check((d/'AGENTS.md').read_bytes(), client.CODEX_DOC_MAX_BYTES)
                 r['skills'] = skills_check(d/'.agents/skills')
-            r['hooks_fresh'] = freshness_check(ROOT/f'.{provider}/hooks', ROOT/'.minsky/hooks', hook_paths(arm['hooks']))
+            own = 'codex' if provider == 'gemini' else provider  # agy goes through the list for tools other than Claude Code
+            r['hooks_fresh'] = freshness_check(ROOT/f'.{own}/hooks', ROOT/'.minsky/hooks', hook_paths(arm.get('manifest') or arm['hooks']))
             try:
                 # A trial runs its whole session inside client.project(): a disposable database, an
                 # initialized checkout and the trial's own Minsky home. So do these checks.
@@ -521,7 +612,11 @@ def offline(work: Path):
                 for c in ('mcp_call', 'edit_feedback', 'stop_block', 'recovery', 'workspace_guard'):
                     r.setdefault(c, result('failed', f'disposable project setup failed: {e}'[:300]))
         try:
-            r['stock_isolation'] = stock_claude(work) if provider == 'claude' else stock_codex(work)
+            r['stock_isolation'] = dict(claude=stock_claude, codex=stock_codex, gemini=stock_gemini)[provider](work)
+            if provider == 'gemini' and arm:
+                stock = work/'gemini-stock/sessions/task'
+                r['tool_policy'] = policy_check(dict(minsky=(arm['d'], arm['hook_env']),
+                                                     stock=(stock, dict(arm['env'], HOME=str(gemini.home_of(stock))))), log)
         except Exception as e:  # noqa: BLE001 — a setup refusal is a finding, recorded rather than raised
             r['stock_isolation'] = result('failed', f'stock config could not be built: {e}'[:300])
     return report
@@ -531,8 +626,7 @@ def in_project(provider, arm, r, tsgo, log):
     """The checks that need the trial's project context."""
     d = arm['d']
     r['mcp_call'] = mcp_effective(arm)
-    edit_m, edit_cmd = configured(arm['hooks'], 'PostToolUse', 'typecheck-on-edit.ts')
-    _, stop_cmd = configured(arm['hooks'], 'Stop', 'typecheck-on-stop.ts')
+    edit_m, edit_cmd, stop_cmd = typecheck_commands(provider, arm['hooks'])
     if edit_cmd and stop_cmd:
         calls = fixture(d, tsgo)
         edit, stop, rec = edit_cycle(provider, d, edit_cmd, stop_cmd, arm['hook_env'], lambda: count(calls), log)
@@ -764,8 +858,7 @@ def dev_provider(provider, profile, work: Path, r: dict, arm_for=build_minsky_ar
         bridge = development.Bridge(cid, d, base/'trial.docker', profile)  # client.py: base.with_suffix('.docker')
         with bridge.active(), project(d, arm['level'], arm['env'], until=bridge.expires,
                                       **capacity.companion(DATABASE_MB)):
-            edit_m, edit_cmd = configured(arm['hooks'], 'PostToolUse', 'typecheck-on-edit.ts')
-            _, stop_cmd = configured(arm['hooks'], 'Stop', 'typecheck-on-stop.ts')
+            edit_m, edit_cmd, stop_cmd = typecheck_commands(provider, arm['hooks'])
             if not (edit_cmd and stop_cmd):
                 for c in DEV[:3]:
                     r[c] = result('failed', 'dev-mode Minsky arm configures no typecheck-on-edit/typecheck-on-stop hook')
@@ -816,8 +909,12 @@ def dev_run(task: str, work: Path, providers=tuple(PROVIDERS), grant=None, exerc
     return profile, report
 
 
-def dev_path(task: str):
-    return OUT/f'dev-{Path(task).name}.json'
+def dev_path(task: str, provider=None):
+    return OUT/f"dev-{Path(task).name}{f'.{provider}' if provider in EXTRA else ''}.json"
+
+
+def report_path(provider=None):
+    return OUT/(f'report-{provider}.json' if provider in EXTRA else 'report.json')
 
 
 HOOK_PIN = EVALS/'pilot/dev/hook-sha256'
@@ -888,10 +985,10 @@ def pin_mismatches(pin: Path = HOOK_PIN, root: Path = ROOT):
     return reasons
 
 
-def dev_gate(task: str, path: Path | None = None, now=None, pin: Path = HOOK_PIN):
-    """Reasons ./dev-pilot must not run TASK; empty means it may."""
+def dev_gate(task: str, path: Path | None = None, now=None, pin: Path = HOOK_PIN, provider=None):
+    """Reasons ./dev-pilot must not run TASK; empty means it may. For a PROVIDER of EXTRA, reasons its runs must not."""
     task = Path(task).name
-    path = path or dev_path(task)
+    path = path or dev_path(task, provider)
     if not path.exists():
         return [f'no development-mode harness report at {path}; run agent.harness_preflight dev {task}']
     rep = json.loads(path.read_text())
@@ -906,10 +1003,10 @@ def dev_gate(task: str, path: Path | None = None, now=None, pin: Path = HOOK_PIN
         reasons.append('the task\'s preflight record (image, check, env, mounts, ...) changed since the report')
     if rep.get('root') != str(ROOT): reasons.append(f'report checked {rep.get("root")}, runner stages from {ROOT}')
     if rep.get('digest') != digests(): reasons.append('Minsky instructions, hooks, skills, rules or the client changed since the report')
-    for provider in PROVIDERS:
+    for p in (provider,) if provider in EXTRA else PROVIDERS:
         for check in DEV:
-            st = rep.get('checks', {}).get(provider, {}).get(check, {}).get('status', 'missing')
-            if st != 'verified': reasons.append(f'{provider}.{check}: {st}')
+            st = rep.get('checks', {}).get(p, {}).get(check, {}).get('status', 'missing')
+            if st != 'verified': reasons.append(f'{p}.{check}: {st}')
     reasons += pin_mismatches(pin)
     return reasons
 
@@ -963,20 +1060,20 @@ def digests():
     return h.hexdigest()
 
 
-def gate(path: Path, now=None):
+def gate(path: Path, now=None, provider=None):
     """Return the reasons a benchmark run must not start; empty means it may."""
     if not path.exists():
-        return [f'no harness report at {path}; run agent.harness_preflight --live']
+        return [f'no harness report at {path}; run agent.harness_preflight ' + (f'--provider {provider}' if provider in EXTRA else '--live')]
     rep = json.loads(path.read_text())
     reasons = []
     age = (now or datetime.datetime.now(datetime.UTC)).timestamp() - datetime.datetime.fromisoformat(rep['generated_at']).timestamp()
     if age > MAX_AGE_S: reasons.append(f'report is {int(age//3600)}h old')
     if rep.get('root') != str(ROOT): reasons.append(f'report checked {rep.get("root")}, runner stages from {ROOT}')
     if rep.get('digest') != digests(): reasons.append('Minsky instructions, hooks, skills, rules or the client changed since the report')
-    for provider in PROVIDERS:
-        for check in OFFLINE + LIVE:
-            st = rep.get('checks', {}).get(provider, {}).get(check, {}).get('status', 'missing')
-            if st != 'verified': reasons.append(f'{provider}.{check}: {st}')
+    for p in (provider,) if provider in EXTRA else PROVIDERS:
+        for check in EXTRA_OFFLINE if p in EXTRA else OFFLINE + LIVE:
+            st = rep.get('checks', {}).get(p, {}).get(check, {}).get('status', 'missing')
+            if st != 'verified': reasons.append(f'{p}.{check}: {st}')
     return reasons
 
 
@@ -1021,7 +1118,7 @@ def dev_main(task: str, providers=tuple(PROVIDERS), grant=None):
         print('harness preflight (dev): the report failed the credential-shape scan; not written', file=sys.stderr)
         return 1
     OUT.mkdir(parents=True, exist_ok=True)
-    dev_path(task).write_text(text)
+    dev_path(task, providers[0]).write_text(text)
     print(markdown(rep))
     return 0
 
@@ -1031,37 +1128,40 @@ def main(argv=None):
     ap.add_argument('command', nargs='?', choices=['run', 'gate', 'dev', 'dev-gate'], default='run')
     ap.add_argument('task', nargs='?', help='task directory name (dev and dev-gate)')
     ap.add_argument('--live', action='store_true', help='also run the subscription-only client smoke')
-    ap.add_argument('--provider', choices=sorted(PROVIDERS), help='dev: run this provider only; the other stays unverified')
+    ap.add_argument('--provider', choices=sorted(LEVELS), help='dev: run this provider only; the other stays unverified. '
+                    'Without dev only for one that has a report of its own: ' + ', '.join(EXTRA))
     ap.add_argument('--grant-mib', type=int, metavar='N', help='dev: the memory whoever looks after this Docker stated for '
                     'the run; containers other than the benchmark\'s own are then not looked at')
     a = ap.parse_args(argv)
-    if a.command != 'dev' and (a.provider or a.grant_mib is not None):
+    if a.command != 'dev' and ((a.provider and a.provider not in EXTRA) or a.grant_mib is not None):
         ap.error('--provider and --grant-mib belong to dev')
+    if a.live and a.provider in EXTRA:
+        ap.error(f'{a.provider} has no live smoke')
     if a.grant_mib is not None and a.grant_mib <= 0:
         ap.error('--grant-mib needs a positive number of MiB')
-    path = OUT/'report.json'
+    path = report_path(a.provider)
     if a.command in ('dev', 'dev-gate') and not a.task:
         ap.error(f'{a.command} needs a TASK')
     if a.command == 'dev':
         client.cancel_on_sigterm()  # so that a stopped run still removes its containers
         return dev_main(a.task, (a.provider,) if a.provider else tuple(PROVIDERS), a.grant_mib)
     if a.command == 'dev-gate':
-        reasons = dev_gate(a.task)
+        reasons = dev_gate(a.task, provider=a.provider)
         for r in reasons: print('harness preflight (dev):', r, file=sys.stderr)
         return 1 if reasons else 0
     if a.command == 'gate':
-        reasons = gate(path)
+        reasons = gate(path, provider=a.provider)
         for r in reasons: print('harness preflight:', r, file=sys.stderr)
         return 1 if reasons else 0
     stamp = datetime.datetime.now(datetime.UTC)
     evidence = OUT/'evidence'/stamp.strftime('%Y%m%dT%H%M%SZ')
     with tempfile.TemporaryDirectory(prefix='harness-preflight-') as tmp:
         work = Path(tmp).resolve()
-        checks = offline(work)
+        checks = offline(work, (a.provider,) if a.provider in EXTRA else tuple(PROVIDERS))
         if a.live:
             for provider, extra in live(work).items():
                 checks[provider].update(extra)
-        else:
+        elif a.provider not in EXTRA:
             for provider in PROVIDERS:
                 for c in LIVE:
                     checks[provider][c] = result('skipped', 'run with --live')
@@ -1071,7 +1171,7 @@ def main(argv=None):
                checks=checks)
     OUT.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(rep, indent=2)+'\n')
-    (OUT/'report.md').write_text(markdown(rep))
+    path.with_suffix('.md').write_text(markdown(rep))
     print(markdown(rep))
     return 0
 

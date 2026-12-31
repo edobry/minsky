@@ -342,6 +342,8 @@ class Registration(unittest.TestCase):
         r = hp.registration(hp.result('verified', 'ok'), 'Write|Edit', 'apply_patch')
         self.assertEqual(r['status'], 'unsupported')
         self.assertEqual(hp.registration(hp.result('verified', 'ok'), 'Write|Edit', 'Edit')['status'], 'verified')
+        self.assertEqual(hp.registration(hp.result('verified', 'ok'), '.*', 'edit_file')['status'], 'verified')  # agy: every tool
+        self.assertFalse(hp.names(None, 'Edit'))
 
 
 class Docker(unittest.TestCase):
@@ -749,6 +751,132 @@ class DevGate(unittest.TestCase):
 
     def test_missing_report_blocks(self):
         self.assertTrue(self.gate(Path('/nonexistent/dev.json')))
+
+
+class GeminiArm(unittest.TestCase):
+    """The checks for the provider with a report of its own. Hooks are stand-ins that answer the way agy reads."""
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve(); self.addCleanup(shutil.rmtree, self.tmp)
+        self.d = self.tmp/'sessions/task'; (self.d/'src').mkdir(parents=True)
+        self.log = self.tmp/'hooks.jsonl'
+
+    def script(self, name, body):
+        p = self.tmp/name
+        p.write_text(f'import json, sys\nevent = json.load(sys.stdin)\n{body}\n')
+        return shlex.join([sys.executable, str(p)])
+
+    def test_events_have_agys_names_and_none_of_claude_codes(self):
+        edit = hp.edit_payload('gemini', self.d, 's', 'a', 'b')
+        self.assertEqual((edit['hookEventName'], edit['conversationId'], edit['toolCall']['name']), ('PostToolUse', 's', 'edit_file'))
+        self.assertEqual(edit['toolCall']['args'], dict(Path=str(self.d/'src/probe.ts'), Target='a', Replacement='b'))
+        stop = hp.stop_payload('gemini', self.d, 's')
+        self.assertEqual((stop['hookEventName'], stop['continuationActive']), ('Stop', False))
+        for event in (edit, stop):
+            self.assertFalse({'hook_event_name', 'session_id', 'tool_name', 'tool_input'} & set(event))
+        for provider in hp.PROVIDERS:
+            self.assertEqual(hp.stop_payload(provider, self.d, 's')['hook_event_name'], 'Stop')
+
+    def test_continue_is_a_block_and_an_allowed_stop_is_not(self):
+        for out, blocked in ((dict(decision='continue', reason='TS2322'), True), (dict(decision='allow'), False), ({}, False)):
+            with self.subTest(out):
+                self.assertEqual(hp.stop_outcome(0, json.dumps(out)), 'block' if blocked else 'allow')
+
+    def test_the_event_goes_through_the_translator_to_the_real_type_check(self):
+        """A hook list with the edit and stop checks only, run by the arm's own program; the compiler is a stand-in."""
+        checked = self.tmp/'checked'
+        for name, body in (('typecheck-on-edit.ts', 'print(json.dumps(dict(hookSpecificOutput=dict(hookEventName="PostToolUse", additionalContext="error TS2322"))))'),
+                           ('typecheck-on-stop.ts', 'print(json.dumps(dict(decision="block", reason="error TS2322")))')):
+            p = self.tmp/name
+            p.write_text(f'#!{sys.executable}\nimport json, pathlib, sys\ne = json.load(sys.stdin)\n'
+                         f'open({str(checked)!r}, "a").write(e["hook_event_name"] + "\\n")\n'
+                         f'if "bad" in pathlib.Path({str(self.d/"src/probe.ts")!r}).read_text(): {body}\n')
+            p.chmod(0o755)
+        manifest = self.tmp/'manifest.json'
+        manifest.write_text(json.dumps(dict(hooks=dict(
+            PostToolUse=[dict(matcher='apply_patch|Edit|Write', hooks=[dict(type='command', command=str(self.tmp/'typecheck-on-edit.ts'), timeout=30)])],
+            Stop=[dict(hooks=[dict(type='command', command=str(self.tmp/'typecheck-on-stop.ts'), timeout=30)])]))))
+        cmd = hp.gemini.handler('minsky', self.tmp/'trial.events', self.d, manifest, 60)['command']
+        calls = lambda: len(checked.read_text().split()) if checked.exists() else 0
+        edit, stop, rec = hp.edit_cycle('gemini', self.d, cmd, cmd, dict(os.environ, MINSKY_STATE_DIR=str(self.tmp)), calls, self.log)
+        self.assertEqual([edit['status'], stop['status'], rec['status']], ['verified'] * 3, (edit, stop, rec))
+
+    def test_policy_check_names_what_was_let_through_or_refused_wrongly(self):
+        home = hp.gemini.home_of(self.d)
+        def against(body):
+            (home/hp.gemini.POLICY).parent.mkdir(parents=True, exist_ok=True)
+            cmd = self.script('policy.py', body)
+            (home/hp.gemini.POLICY).write_text(json.dumps(dict(policy=dict(PreToolUse=[dict(matcher='.*', hooks=[dict(command=cmd)])]))))
+            return hp.policy_check(dict(stock=(self.d, dict(os.environ))), self.log)
+        open_door = against('print("{}")')
+        self.assertEqual(open_door['status'], 'failed')
+        for tool in ('search_web', 'read_file', 'run_command', 'invoke_subagent', 'call_mcp_tool'):
+            self.assertIn(f'stock: {tool} let through', open_door['detail'])
+        shut = against('print(json.dumps(dict(decision="deny", reason="x")))')
+        self.assertIn('stock: edit_file refused', shut['detail'])
+        self.assertIn('exit 3', against('sys.exit(3)')['detail'])
+
+    def test_the_real_policy_passes_in_both_arms(self):
+        homes = {}
+        for arm, on in (('minsky', True), ('stock', False)):
+            d = self.tmp/arm/'sessions/task'; d.mkdir(parents=True)
+            hp.gemini.make_home(hp.gemini.home_of(d), on, d)
+            homes[arm] = (d, dict(os.environ, HOME=str(hp.gemini.home_of(d))))
+        r = hp.policy_check(homes, self.log)
+        self.assertEqual(r['status'], 'verified', r['detail'])
+
+    def test_stock_isolation_names_a_leak(self):
+        self.assertEqual(hp.stock_gemini(self.tmp/'clean')['status'], 'verified')
+        make = hp.gemini.make_home
+        def leaky(home, minsky, d):
+            make(home, minsky, d)
+            (home/'.gemini/GEMINI.md').write_text('rules')
+            (d/'AGENTS.md').write_text('rules')
+        with mock.patch.object(hp.gemini, 'make_home', leaky):
+            r = hp.stock_gemini(self.tmp/'leaky')
+        self.assertEqual(r['status'], 'failed')
+        self.assertIn('.gemini/GEMINI.md in the home folder', r['detail'])
+        self.assertIn('AGENTS.md in checkout', r['detail'])
+
+    def test_instructions_need_every_section_uncut(self):
+        rules = self.d/'.agents/rules'; rules.mkdir(parents=True)
+        for i, text in enumerate(hp.gemini.rules_files((hp.ROOT/'AGENTS.md').read_text()), 1):
+            (rules/f'minsky-{i}.md').write_text(text)
+        self.assertEqual(hp.gemini_instructions(self.d)['status'], 'verified')
+        first = sorted(rules.glob('minsky-*.md'))[0]; whole = first.read_text()
+        first.write_text(whole.replace('trigger: always_on', 'trigger: manual'))
+        self.assertEqual(hp.gemini_instructions(self.d)['status'], 'failed')
+        first.write_text(whole + 'x' * hp.gemini.RULES_FILE_BYTES)
+        self.assertEqual(hp.gemini_instructions(self.d)['status'], 'failed')
+        first.unlink()
+        self.assertEqual(hp.gemini_instructions(self.d)['status'], 'failed')
+
+    def test_its_reports_are_files_of_their_own(self):
+        self.assertNotEqual(hp.report_path('gemini'), hp.report_path())
+        self.assertNotEqual(hp.dev_path('t', 'gemini'), hp.dev_path('t'))
+        for provider in (None, *hp.PROVIDERS):
+            self.assertEqual((hp.report_path(provider), hp.dev_path('t', provider)), (hp.report_path(), hp.dev_path('t')))
+
+    def test_each_gate_judges_only_its_own_providers(self):
+        ok = hp.result('verified', 'x')
+        base = dict(generated_at=datetime.datetime.now(datetime.UTC).isoformat(), root=str(hp.ROOT), digest=hp.digests())
+        own, both = self.tmp/'own.json', self.tmp/'both.json'
+        own.write_text(json.dumps(dict(base, checks=dict(gemini={c: ok for c in hp.EXTRA_OFFLINE}))))
+        both.write_text(json.dumps(dict(base, checks={p: {c: ok for c in hp.OFFLINE + hp.LIVE} for p in hp.PROVIDERS})))
+        self.assertEqual((hp.gate(own, provider='gemini'), hp.gate(both)), ([], []))
+        self.assertEqual(hp.gate(both, provider='gemini'), [f'gemini.{c}: missing' for c in hp.EXTRA_OFFLINE])
+        self.assertEqual(len(hp.gate(own)), len(hp.PROVIDERS) * len(hp.OFFLINE + hp.LIVE))
+        self.assertIn('--provider gemini', hp.gate(self.tmp/'none.json', provider='gemini')[0])
+
+    def test_the_command_line_takes_it_without_dev_and_refuses_the_rest(self):
+        for argv in (['--provider', 'claude'], ['--provider', 'gemini', '--live'], ['gate', '--provider', 'codex']):
+            with self.subTest(argv), mock.patch('sys.stderr'), self.assertRaises(SystemExit):
+                hp.main(argv)
+        with mock.patch.object(hp, 'gate', return_value=[]) as gate:
+            self.assertEqual(hp.main(['gate', '--provider', 'gemini']), 0)
+        gate.assert_called_once_with(hp.report_path('gemini'), provider='gemini')
+        with mock.patch.object(hp, 'dev_gate', return_value=['x']) as gate, mock.patch('sys.stderr'):
+            self.assertEqual(hp.main(['dev-gate', 't', '--provider', 'gemini']), 1)
+        gate.assert_called_once_with('t', provider='gemini')
 
 
 if __name__ == '__main__':
