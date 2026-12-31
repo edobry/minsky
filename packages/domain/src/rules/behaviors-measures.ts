@@ -106,8 +106,10 @@ function entriesOf(text: string): Entry[] | null {
   }));
 }
 
-// The same sentence is quoted with and without its full stop.
-const sentence = (text: string): string => text.replace(/\s+/g, " ").trim().replace(/\.$/, "");
+// The same sentence is quoted with and without its full stop, and a rule file may
+// hold it with bold marks.
+const sentence = (text: string): string =>
+  text.replace(/\*\*/g, "").replace(/\s+/g, " ").trim().replace(/\.$/, "");
 
 const quoted = (sentences: readonly string[]): string =>
   sentences.map((text) => `"${text}"`).join(", ") || "none";

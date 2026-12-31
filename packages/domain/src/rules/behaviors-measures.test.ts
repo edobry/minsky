@@ -128,6 +128,12 @@ describe("a scenario pointer", () => {
     expect(status.scenarios[0]).toMatchObject({ found: true, file: SCENARIO_LIST });
   });
 
+  // The benchmark quotes the words; the rule file holds them with Markdown emphasis.
+  test("is found where the two differ only by bold marks", () => {
+    const bold = project(pointers(), list([`**${QUOTE}**`]));
+    expect(statusOf(bold).scenarios[0]?.found).toBe(true);
+  });
+
   test("names a scenario that does not exist", () => {
     const part = scenarioOf(project(pointers({ scenarios: ["no-such-behavior"] })));
     expect(part?.found).toBe(false);
