@@ -483,13 +483,17 @@ def parse_claude(seconds,ev,full,started):
  check(RECORD['outcome']!='infra_error',str((r or {}).get('result','Claude ended without a result'))[:170])
  return dict(model=init['model'],seconds=seconds,status=r['subtype'] if r else 'timeout')
 
+def gemini_files(d,full,env,log):
+ """Write what an arm of a Gemini trial gets in its home folder and checkout, and return it. agent/harness_preflight.py
+ checks both arms through this same call."""
+ return dict(home=gem.make_home(gem.home_of(d),full,d),
+             minsky=gem.stage_minsky(d,ROOT,log,codex_hooks(),env['MINSKY_STATE_DIR'],shutil.which('minsky')) if full else None)
 def gemini(d,full,env,base,prompt):
  """One session of Google's `agy` with the user's plan (mt#7119). What it needs and leaves behind: agent/gemini.py."""
  log=base.with_suffix('.events')
  home=gem.home_of(d)
  opts=gem.options(MODEL,EFFORT)
- written=dict(home=gem.make_home(home,full,d),
-              minsky=gem.stage_minsky(d,ROOT,log,codex_hooks(),env['MINSKY_STATE_DIR'],shutil.which('minsky')) if full else None)
+ written=gemini_files(d,full,env,log)
  env=dict(env,HOME=str(home))
  invalid(gem.signed_in(env),'agy is not signed in with a Google account')
  client_version=version(['agy','--version'])
