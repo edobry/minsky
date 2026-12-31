@@ -311,10 +311,14 @@ before READY, fetch page 1 again and compare its current full-spec `sha256` with
 the digest of the assembled read. Start at 1 on any gap or change. Reassess a
 changed plan separately.
 
-For one ordinary recheck only, verify the original call had no effect and the read
-now satisfies the check. Confirm the same caller, owner, task, revision, scope,
-other inputs and valid unspent authority. Recheck every gate. Stop on denial,
-drift, doubt or repeat failure. Reconcile uncertain writes without replay.
+The code identifies the missing read. It grants no authority and is not required
+to retry a failed check. Verify the original action wrote nothing and had no other
+effect. Confirm the read is complete and current, the same caller still owns the
+action, the scope is unchanged and authority remains valid and unspent. Rerun
+every original check on fresh facts without asking again. For a refused bind,
+verify no workspace was created. Reconcile incomplete evidence, timeouts and
+possible dispatch effects before acting. Never replay a dispatch or bypass a
+permission denial. Stop and diagnose repeated failures.
 
 **Fail-open posture:** the entrypoint is wrapped in try/catch; any error — or a
 missing `transcript_path` — exits 0 = allow. A non-READY `tasks_status_set`, an
