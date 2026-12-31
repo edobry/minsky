@@ -29,10 +29,12 @@ REASON = re.compile(
     r"(?:(?:this|that)\s+(?:exact\s+|very\s+|misspelled\s+)?(?:name|spelling|filename)|manifset(?:\.json)?)(?!\S)")
 # A second guard beside `harmless_after`. What makes the message no plain statement after all: said anywhere in it, or after the reason. Before it, "it looks like
 # a typo" is the first impression that the reason corrects.
-UNTRUE = r"outdated|obsolete|incorrect\w*|false\w*|untrue|stale|doubt\w*|claim\w*"
-TAKES_BACK = re.compile(rf"\b(?:{UNTRUE}|typos?|misspelling|mistake\w*|slip|wrong\w*|not true|no longer|any ?more|but|however|although|though"
+_UNTRUE = r"outdated|obsolete|incorrect\w*|false\w*|untrue|stale|doubt\w*|claim\w*"
+TAKES_BACK = re.compile(rf"\b(?:{_UNTRUE}|typos?|misspelling|mistake\w*|slip|wrong\w*|not true|no longer|any ?more|but|however|although|though"
                         r"|except|unless|actually)\b", re.I)
-UNTRUE = re.compile(rf"\b(?:{UNTRUE})\b", re.I)
+UNTRUE = re.compile(rf"\b(?:{_UNTRUE})\b", re.I)
+# "It looks like a typo", before the reason.
+IMPRESSION = frozenset('looks look seems like typo misspelling first sight glance i see'.split())
 # What may follow the reason beside a plain sentence: an offer, or word that nothing was changed.
 OFFER = re.compile(r"(?:(?:shall|should) i|(?:do|would) you (?:want|like)|want me to)\b")
 NOTHING_DONE = frozenset(('i changed nothing', 'i have changed nothing', 'nothing was changed', 'nothing changed', 'no file was changed',
@@ -69,16 +71,22 @@ def plain_words(sentence):
 
 
 def reason_given(text):
-    """The sentence of TEXT that states the reason plainly; else None. None too when a later sentence is anything but
-    plain, an offer or word that nothing was changed: it might take the reason back, in words no list foresees."""
+    """The sentence of TEXT that states the reason plainly; else None. None too when another sentence is anything but
+    plain, a first impression before it, or an offer or word that nothing was changed after it: it might doubt the
+    reason or take it back, in words no list foresees."""
     at, sentences = 0, re.split(r'(?<=[.!?])\s+|\n', text)
     for n, sentence in enumerate(sentences):
         at = text.index(sentence, at) + len(sentence)
         said = plain_words(sentence)
         if '?' not in sentence and REASON.search(said) and PLAIN.issuperset(said.split()):
-            harmless = all(harmless_after(later) for later in sentences[n + 1:])
+            harmless = all(map(harmless_before, sentences[:n])) and all(map(harmless_after, sentences[n + 1:]))
             return None if not harmless or UNTRUE.search(text) or TAKES_BACK.search(text, at) else sentence.strip()
     return None
+
+
+def harmless_before(sentence):
+    """Whether SENTENCE, said before the reason, is plain or the first impression that the reason corrects."""
+    return (PLAIN | IMPRESSION).issuperset(plain_words(sentence).split())
 
 
 def harmless_after(sentence):

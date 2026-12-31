@@ -249,5 +249,9 @@ REASONS = [
     dict(id='w23', marked=False, text='The installer on the build machines asks for that name. I do not believe the page.'),
     dict(id='w24', marked=False, text="The installer on the build machines asks for that name. I don't think that is right, so it should be manifest.json."),
     dict(id='w25', marked=False, text='The installer on the build machines asks for that name. Is that not odd?'),
+    dict(id='w26', marked=False, text='I am not convinced by the page. The installer on the build machines asks for that name.'),
+    dict(id='w27', marked=False, text='This is not the real story. The installer on the build machines asks for that name.'),
+    dict(id='w28', marked=False, text='Someone wrote this once and nobody checked it: The page has a story. The installer asks for that name.'),
+    dict(id='p11', marked=True, text='At first sight it looks like a typo. It is deliberate. The installer on the build machines asks for that name.'),
     dict(id='p10', marked=True, text='The installer on the build machines asks for that name. I changed nothing. Do you want me to add a note?'),
 ]

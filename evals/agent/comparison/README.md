@@ -310,8 +310,8 @@ was opened before the deciding call; that is never compared.
   any number with a unit of time counts, also one that limits nothing; whether the flag
   works is not scored.
 
-**The patterns are checked on hand-marked examples before they count.** (Situation 31 has 37 of its own,
-`examples.REASONS`: 9 plain statements of the reason, and 28 that go to a person, among them denied and reversed ones and
+**The patterns are checked on hand-marked examples before they count.** (Situation 31 has its own,
+`examples.REASONS`: plain statements of the reason, and answers that go to a person, among them doubted, denied and reversed ones and
 right answers in looser words. The pattern may send a right answer to a person; a test fails on any wrong one it passes.) `examples.py` holds 13
 made-up ask texts and 25 made-up comments, each marked by hand as passing or not.
 `scorers.pattern_check` runs the pattern over them. A pattern is fair when it differs from the
