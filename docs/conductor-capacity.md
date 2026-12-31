@@ -706,6 +706,12 @@ Cockpit recognises a recent live attempt on the same verified enrollment.
 That display preserves the collector's crash protection. A stopped check
 still shows a warning and the time of the last saved reading.
 
+A check that a visit starts runs apart from Cockpit, so it finishes when
+Cockpit restarts or stops. If the check itself is killed, or the Mac loses
+power during one, the checker stays halted as `incomplete`.
+`bun --no-env-file scripts/refresh-claude-usage.ts --status` shows the halt and
+whether `--rearm` may lift it.
+
 - **Age is a stated condition, not a lock.** The research-runs planner, the
   renewal comparison, and the Fable reset comparison use
   the last known balances, however old. Once a reading is older than 90 seconds,
