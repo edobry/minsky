@@ -65,6 +65,8 @@ If a correction would change the decision or the same validation error persists 
 
 Run this before posting an escalation:
 
+**Before anything else: did they already ask for this?** Find the principal's own words that started the work and read them against the step. If the request includes the step, do it and report it in one line; a real downside does not change that. A line such as "only after Eugene's yes" in a task, a brief or a memory is an agent's sentence until you find the principal's words behind it. If the step is not included, quote the request in `whyNotCovered` and say why, or say where you searched. `asks_create` refuses to file without it and shows the recorded words of the task. (2026-12-31, on ask#16516: _"Why do you need my permission for this? I explicitly asked you to get this working."_)
+
 **Check the decision in this question first.** Before `asks_create` or `AskUserQuestion`, search for what the person would decide. A passing /plan-task gate (p) in the same pass does not discharge this check. It covered the spec's decision. The question may raise another.
 
 - Search accepted records in `docs/architecture/adr-*.md`, Notion under the Minsky home page, and answered Asks. Search the subject and previous names, including related work outside the filing task. Do this before designing around an unsettled assumption too.

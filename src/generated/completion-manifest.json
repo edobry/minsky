@@ -6164,6 +6164,11 @@
                   "takesValue": true
                 },
                 {
+                  "flags": ["--why-not-covered"],
+                  "description": "Required for direction.decide and authorization.approve: quote the operator's own words that started this work, and say why they do not already include this step. No such words: say where you searched. If the request includes the step, there is nothing to ask: do it and report it in one line. A limit that an agent wrote in a task, a brief or a memory is not the operator's: look for their words behind it. Incidents are exempt.",
+                  "takesValue": true
+                },
+                {
                   "flags": ["--downside-if-wrong"],
                   "description": "Required for a permission question (kind authorization.approve, or direction.decide whose options are only yes and no): one sentence on what goes wrong if the answer is yes and that turns out to be a mistake, for example 'the old key stops working at once and every client is locked out until the new one is entered'. Say it in the question too: it is shown to the person who decides. 'None', 'reversible' or 'can be undone' is refused: when nothing can go wrong, do not ask. Do the step and report it in one line.",
                   "takesValue": true
