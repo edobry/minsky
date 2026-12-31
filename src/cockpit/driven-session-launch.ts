@@ -1030,7 +1030,12 @@ export async function loadPersistedDrivenSessions(
 }
 
 /** How chats with a process per reply are looked at, opened and given up (mt#7117). */
-export function replyChatDeps(registry: DrivenSessionRegistry): PickUpRepliesDeps {
+export function replyChatDeps(
+  registry: DrivenSessionRegistry,
+  // For both questions, and not the shared handle: that one stays empty for good after one failure,
+  // and a chat that only looks missing would have its unsent messages removed.
+  getDb: NonNullable<OrchestrateDrivenSessionResumeDeps["getDb"]> = getBootReconciliationDb
+): PickUpRepliesDeps {
   return {
     look: (localId) => {
       const record = registry.get(localId);
@@ -1039,9 +1044,9 @@ export function replyChatDeps(registry: DrivenSessionRegistry): PickUpRepliesDep
       record.proc.look();
       return true;
     },
-    resume: (localId) => orchestrateDrivenSessionResume(localId, { registry }),
+    resume: (localId) => orchestrateDrivenSessionResume(localId, { registry, getDb }),
     isSaved: async (localId) => {
-      const db = await getBootReconciliationDb();
+      const db = await getDb();
       if (!db) throw new Error(await describeServerPersistenceUnavailability());
       return isDrivenSessionSaved(db, localId);
     },
@@ -1050,7 +1055,7 @@ export function replyChatDeps(registry: DrivenSessionRegistry): PickUpRepliesDep
       if (!record) return;
       const error =
         `This chat could not be opened: ${reason}. Reload the page to try again. ` +
-        "What it had not finished is removed after 24 hours.";
+        "A message that was not sent is kept.";
       tellDrivenSession(record, { type: "minsky_reply_ended", how: "cut-off", error });
     },
   };

@@ -109,7 +109,9 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
     const { reply } = this;
     const over = reply?.files.n === files?.n && reply?.progress.idle && untaken(reply).length === 0;
     if (files && !files.ended() && !over) files.requestStop();
-    else this.refuse(this.folder.waiting(), (message) => this.folder.dropWaiting(message));
+    else if (this.refuse(this.folder.waiting(), (m) => this.folder.dropWaiting(m)).length > 0) {
+      this.frame({ type: "minsky_reply_ended", how: "stopped" });
+    }
     this.wake();
   }
 

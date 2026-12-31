@@ -205,6 +205,15 @@ describe("stopping a reply", () => {
     expect(noProcessLeft()).toBe(true);
   }, 15_000);
 
+  test("before the reply began gives the message back, and the page can write again", async () => {
+    const cockpit = new Cockpit();
+    cockpit.send("one");
+    cockpit.transport.stopReply(cockpit.driver);
+    await until("the refusal", () => cockpit.frames(REFUSED).length > 0);
+    expect(cockpit.frames(ENDED).map((frame) => frame["how"])).toEqual(["stopped"]);
+    expect(starts()).toHaveLength(0);
+  });
+
   test("shows messages it had not taken in as not sent", async () => {
     const cockpit = new Cockpit();
     cockpit.send("slow 30 late deaf");

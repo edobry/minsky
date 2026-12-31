@@ -25,6 +25,7 @@ import {
   loadPersistedDrivenSessions,
   orchestrateDrivenSessionAttach,
   orchestrateDrivenSessionResume,
+  replyChatDeps,
   type OrchestrateDrivenSessionResumeDeps,
 } from "./driven-session-launch";
 import type { ReplyDriver } from "./claude-reply-driver";
@@ -262,8 +263,22 @@ test("a stop of a chat that is loaded but not opened ends its reply", async () =
   });
   expect(stopDrivenSession(placeholder)).toBe(true);
   await until("the process is gone", () => starts().every(({ pid }) => !isPresent(pid)));
-  // Nothing runs that a second stop could reach, and it does not claim otherwise.
-  expect(stopDrivenSession({ ...placeholder, localId: "unknown" })).toBe(false);
+  // Expected false before: a chat with nothing to stop is stopped, as an opened one is.
+  expect(stopDrivenSession({ ...placeholder, localId: "unknown" })).toBe(true);
+});
+
+test("opening a chat and asking whether it is saved use the same database handle", async () => {
+  const handles: unknown[] = [];
+  const execute = async function (this: unknown) {
+    handles.push(this);
+    return [];
+  };
+  const db = { execute } as unknown as typeof DB;
+  const getDb = async () => db;
+  const deps = replyChatDeps(new DrivenSessionRegistry(), getDb);
+  expect(await deps.isSaved("a")).toBe(false);
+  expect(await deps.resume("a")).toEqual({ outcome: "not-found" });
+  expect(handles).toEqual([db, db]);
 });
 
 test("a conversation is not attached beside a chat that still has a message to send", async () => {

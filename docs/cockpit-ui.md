@@ -567,8 +567,8 @@ next message. Claude Code's own conversation files are separate and stay.
 Every 30 seconds the Cockpit looks into these folders for replies of another Cockpit and for
 unfinished work, and logs what became of each such chat in the line `replies picked up`. A chat with
 unfinished work that cannot be opened is tried five times. Then its page says why. After 24 hours it
-is tried once more, and if that fails too, its files are removed, with messages that were never sent.
-Nothing unfinished is removed while the database does not answer. A chat whose folder cannot be read
+is tried once more. What it had not finished is removed only if the database answers that the chat
+does not exist, or if it can never be opened, for example because its folder is gone. A chat whose folder cannot be read
 costs no other chat anything. Two Cockpits may share the state folder only if they share the database.
 
 Check it with `bun scripts/verify-claude-per-reply.ts`, or with the real Claude with `--live`.

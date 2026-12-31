@@ -212,6 +212,16 @@ describe("a chat that cannot be opened", () => {
     expect(told[0]).toContain("no connection");
   });
 
+  test("and that the database has: its message stays, however long that lasts", async () => {
+    waitingChat();
+    let tries = 0;
+    const resume = async () => ({ outcome: "not-found", reason: String(tries++) });
+    const now = Date.now() + DAY + 60_000;
+    for (let i = 0; i < MAX_TRIES + 5; i++) await pickUp({ isSaved: saved, resume, now });
+    expect(folder().waiting()).toHaveLength(1);
+    expect(tries).toBeLessThanOrEqual(MAX_TRIES + 1);
+  });
+
   test("is tried once more before its files go", async () => {
     waitingChat();
     const isSaved = saved;
@@ -232,7 +242,15 @@ test("a stop reaches a reply whose chat is not open here", async () => {
   await cockpit.die();
   expect(stopUnopenedChat(LOCAL, root)).toBe("done");
   await until(GONE, () => starts().every(({ pid }) => !isPresent(pid)));
-  expect(stopUnopenedChat("no-such-chat", root)).toBe("failed");
+  // Expected "failed" before. Nothing runs and nothing waits, so there is nothing left to stop.
+  expect(stopUnopenedChat("no-such-chat", root)).toBe("done");
+  folder().open(crypto.randomUUID());
+  const idle = new ChatFolder("idle", root);
+  idle.open(crypto.randomUUID());
+  expect(stopUnopenedChat("idle", root)).toBe("done");
+  // This one would still go out.
+  idle.enqueue({ id: crypto.randomUUID(), text: "one", line: "{}" });
+  expect(stopUnopenedChat("idle", root)).toBe("failed");
 });
 
 describe("one bad chat", () => {

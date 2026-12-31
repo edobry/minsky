@@ -145,7 +145,8 @@ async function pickUp(
 
   const tried = tries.get(folder.dir) ?? 0;
   const due = now - folder.lastChange() >= KEEP_REPLY_MS;
-  if (tried >= MAX_TRIES && !due) return null;
+  // One more than that: the last try was made too.
+  if (tried > MAX_TRIES || (tried === MAX_TRIES && !due)) return null;
   // Before anything unsettled is removed, the database has to answer, and the chat gets a last try.
   const saved = due ? await answerOf(deps.isSaved(folder.localId), deps) : undefined;
   if (due && typeof saved !== "boolean") return { result: "failed", reason: "no database" };
@@ -163,7 +164,8 @@ async function pickUp(
   if (runs) endWhenDone(folder, deps.timing);
   const forGood = outcome === "unrecoverable" || (outcome === "not-found" && saved === false);
   const times = forGood ? MAX_TRIES : tried + 1;
-  if (due && !runs && times >= MAX_TRIES) {
+  // Only for a chat that does not exist or can never be opened. Any other keeps its messages.
+  if (due && !runs && forGood) {
     folder.removeAll();
     tries.delete(folder.dir);
     return { result: "removed", reason };
@@ -184,14 +186,14 @@ async function answerOf<T>(question: Promise<T>, deps: PickUpRepliesDeps): Promi
 }
 
 /**
- * Stop the running reply of a chat that is not open here. "failed" when none runs: the caller took
- * it for running, so it may be somewhere else.
+ * Stop the running reply of a chat that is not open here. "failed" when a message waits instead:
+ * it would still go out.
  */
 export function stopUnopenedChat(localId: string, root?: string): "done" | "failed" {
   try {
     const folder = new ChatFolder(localId, root);
     const reply = folder.current();
-    if (!reply || reply.ended()) return "failed";
+    if (!reply || reply.ended()) return folder.waiting().length === 0 ? "done" : "failed";
     reply.requestStop();
     endWhenDone(folder, undefined);
     return "done";
