@@ -460,9 +460,12 @@ function shownTexts(replies: Map<string, SpecReply | null>) {
   return [...replies.values()]
     .flatMap((reply) => {
       if (reply?.tool !== "exec" || !Array.isArray(reply.output)) return [];
-      const texts = reply.output.flatMap((part) =>
-        part?.type === "input_text" && typeof part.text === "string" ? [part.text] : []
-      );
+      // The first part is Codex's own status line, not something the script printed.
+      const texts = reply.output
+        .slice(1)
+        .flatMap((part) =>
+          part?.type === "input_text" && typeof part.text === "string" ? [part.text] : []
+        );
       return [{ receivedAt: reply.receivedAt, texts }];
     })
     .sort((a, b) => a.receivedAt - b.receivedAt);

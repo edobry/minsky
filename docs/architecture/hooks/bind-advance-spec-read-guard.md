@@ -184,7 +184,7 @@ helper, several calls at once, an answer handled before it is printed. Both halv
    spec that is not empty.
 2. The whole spec text stands in one text part of one of the next 20 `exec` outputs after the entry,
    as it is or in a JSON string (up to three deep). Escape signs outside a JSON string are an edited
-   text, and another tool's output is not what a script showed. The entry alone is no proof: a script can call the tool and
+   text. Another tool's output, and the status line that Codex puts first, are not what a script showed. The entry alone is no proof: a script can call the tool and
    show nothing. A clipped display lacks a part of the text, so it does not count; for a long spec
    that leaves the pages, below. An edited one does not count for the same reason.
 

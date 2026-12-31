@@ -222,6 +222,12 @@ describe("Codex spec reads by the entries of the calls a script made", () => {
       output: [{ type: "input_image", text: body }],
     });
     expect(credited(entry(answer), image)).toEqual([]);
+    // The first part is Codex's own status line. Nobody printed it.
+    for (const words of ["Output:", "Script completed"]) {
+      const short = { ...result, content: words };
+      expect(credited(entry(short), shown("other text"))).toEqual([]);
+      expect(credited(entry(short), shown(words))).toEqual([{ id: target, content: words }]);
+    }
     const halves = body.split("\n");
     const split = shown(halves[0] ?? "", halves.slice(1).join("\n"));
     expect(credited(entry(answer), split)).toEqual([]);
