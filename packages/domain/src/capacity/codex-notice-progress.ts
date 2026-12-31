@@ -15,13 +15,8 @@ const position = z.strictObject({
   offset: z.int().positive(),
   observedAt: stamp,
 });
-const weeklyPosition = position.extend({
-  end: stamp.optional(),
-  prefix: z
-    .string()
-    .regex(/^[0-9a-f]{64}$/)
-    .optional(),
-});
+const digest = z.string().regex(/^[0-9a-f]{64}$/);
+const weeklyPosition = position.extend({ end: stamp.optional(), prefix: digest.optional() });
 type WeeklyPosition = z.infer<typeof weeklyPosition>;
 const request = z.uuidv4().refine((id) => id === id.toLowerCase());
 const period = z.strictObject({
@@ -67,7 +62,7 @@ type Reservation =
 
 // Pair a position with its own observation source. A replacement history can have the very
 // same times. Neither the account nor a reusable account identifier belongs in the outbox.
-const checkpoint = z.strictObject({ position, seal: z.string().regex(/^[0-9a-f]{64}$/) });
+const checkpoint = z.strictObject({ position, seal: digest, prefix: digest.optional() });
 type Checkpoint = z.infer<typeof checkpoint> & {
   revision: number;
   weeklyAfter: WeeklyPosition | null;
@@ -76,13 +71,15 @@ type Checkpoint = z.infer<typeof checkpoint> & {
 function seal(
   owner: string,
   { page, offset, observedAt }: CodexNoticePosition,
-  held: WeeklyPosition | null
+  held: WeeklyPosition | null,
+  consumed?: string
 ) {
   const extra = held ? `:${held.page}:${held.offset}:${held.observedAt}` : "";
   const week = held?.end === undefined ? "" : `:${held.end}`;
   const prefix = held?.prefix ? `:${held.prefix}` : "";
+  const cursor = consumed ? `:cursor:${consumed}` : "";
   return createHash("sha256")
-    .update(`notice:${page}:${offset}:${observedAt}:${owner}${extra}${week}${prefix}`)
+    .update(`notice:${page}:${offset}:${observedAt}:${owner}${extra}${week}${prefix}${cursor}`)
     .digest("hex");
 }
 
@@ -246,8 +243,8 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
       let mismatch = false;
       let readAt = 0;
       const evidence = await readCodexNoticeEvidence({
-        after,
-        ...(input.scheduled || saved?.weeklyAfter
+        after: after && saved?.prefix ? { ...after, prefix: saved.prefix } : after,
+        ...(input.scheduled || saved?.weeklyAfter || saved?.prefix
           ? { weeklyAfter: saved?.weeklyAfter ?? null }
           : {}),
         read: input.read,
@@ -255,7 +252,11 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
         now: () => (readAt = input.now()),
         async owner() {
           const owner = await input.owner();
-          if (owner && saved && seal(owner, saved.position, saved.weeklyAfter) !== saved.seal) {
+          if (
+            owner &&
+            saved &&
+            seal(owner, saved.position, saved.weeklyAfter, saved.prefix) !== saved.seal
+          ) {
             mismatch = true;
             return null;
           }
@@ -268,12 +269,17 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
           return { state: "unavailable", reason: "concurrent" };
         if (mismatch) return invalidate(db, saved, "changed");
         if (evidence.state === "unavailable") return invalidate(db, saved, evidence.reason);
-        const { position: next, changes } = evidence;
+        const { changes } = evidence;
+        const { prefix, ...next } = evidence.position;
         const now = input.now();
         if (!Number.isSafeInteger(now) || now < readAt) return invalidate(db, saved, "clock");
         if (now >= evidence.validUntil) return invalidate(db, saved, "stale");
         const weeklyAfter = evidence.weeklyAfter ?? null;
-        const progress = { position: next, seal: seal(binding, next, weeklyAfter) };
+        const progress = {
+          position: next,
+          seal: seal(binding, next, weeklyAfter, prefix),
+          ...(prefix ? { prefix } : {}),
+        };
         if (!after) initialize(db);
         if (changes.length) file(db, changes, input, now);
         const moved = !Bun.deepEquals(saved?.weeklyAfter ?? null, weeklyAfter);
@@ -285,7 +291,7 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
             );
           else db.run("DELETE FROM kept WHERE name = ?", [WEEKLY_POSITION]);
         }
-        if (moved || !Bun.deepEquals(after, next)) {
+        if (moved || saved?.prefix !== prefix || !Bun.deepEquals(after, next)) {
           db.run(
             `INSERT INTO kept (name, value) VALUES (?, ?)
              ON CONFLICT(name) DO UPDATE SET value = excluded.value`,

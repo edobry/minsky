@@ -517,6 +517,48 @@ describe("private Codex notice progress", () => {
     }
   });
 
+  test.each([false, true])(
+    "a restored cursor cannot replace a settled week (confirmed %s)",
+    async (confirmed) => {
+      using db = new Database(":memory:");
+      const h = history();
+      const source = { ...h.source, scheduled: {} };
+      const box = noticeOutbox(db);
+      await h.sample(start);
+      expect(await box.codex.record(source)).toEqual({ state: "baseline", recorded: 0 });
+      const changed = history();
+      if (confirmed) {
+        await h.sample(at, replacement);
+        await h.sample(later, replacement);
+        expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 1 });
+        await changed.sample(start);
+        await changed.sample(at, replacement);
+      }
+      const saved = box.codex.since(0);
+      const last = confirmed ? later : start;
+      const end = confirmed ? replacement : week;
+      await changed.sample(last, end + 120 * minute);
+      await changed.sample(last + minute, end);
+      await changed.sample(last + 2 * minute, end);
+      using reopened = Database.deserialize(db.serialize());
+      const next = noticeOutbox(reopened);
+      expect(
+        await next.codex.record({ ...changed.source, scheduled: {}, requestId: source.requestId })
+      ).toEqual({
+        state: "unavailable",
+        reason: "gap",
+      });
+      expect(next.codex.since(0)).toEqual(saved);
+      await h.sample(last + minute, end);
+      await h.sample(last + 2 * minute, end);
+      expect(await next.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+      expect(next.codex.since(0)).toEqual(saved);
+      const before = writes(reopened);
+      expect(await next.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+      expect(writes(reopened)).toBe(before);
+    }
+  );
+
   test("a changed candidate at the saved offset cannot confirm a different week", async () => {
     using db = new Database(":memory:");
     const h = history();

@@ -16,10 +16,12 @@ export interface CodexNoticePosition {
   page: number;
   offset: number;
   observedAt: number;
+  /** Binds a scheduled cursor to the records it has already consumed. */
+  prefix?: string;
 }
 
 // Older checkpoints hold only the position, so resume those by reading the old page.
-type WeeklyAnchor = CodexNoticePosition & { end?: number; prefix?: string };
+type WeeklyAnchor = CodexNoticePosition & { end?: number };
 
 interface Inputs {
   owner(): Promise<string | null>;
@@ -131,8 +133,14 @@ async function range(input: Inputs, head: CodexPage, after: CodexNoticePosition,
     const anchor = pages.find((p) => p.index === point.page)?.records[point.offset - 1];
     if (anchor?.kind !== "observed" || anchor.observedAt !== point.observedAt) return "gap";
   }
+  // Even a quiet baseline or a just-confirmed week supplies the next comparison.
+  // The old page can be further back when upgrading a legacy weekly position.
+  if (after.prefix !== undefined) {
+    const page = pages.find((p) => p.index === after.page);
+    if (!page || consumedPrefix(page, after.offset) !== after.prefix) return "gap";
+  }
   if (weekly?.prefix && weekly.end !== undefined) {
-    if (consumedPrefix(next, after.offset) !== weekly.prefix) return "gap";
+    if ((after.prefix ?? consumedPrefix(next, after.offset)) !== weekly.prefix) return "gap";
     // Only the settled reading and the consumed row can affect the next
     // comparison. Check the source of the settled end even when it is older
     // than the unread range. This costs at most one direct archive lookup.
@@ -283,7 +291,12 @@ export async function readCodexNoticeEvidence(input: Inputs): Promise<Evidence> 
     }
     const view = codexObservationView(history, owner, now);
     if (!view.current) return unavailable("stale");
+    const prefix =
+      input.weeklyAfter !== undefined || after?.prefix !== undefined
+        ? consumedPrefix(head, head.records.length)
+        : undefined;
     const position = {
+      ...(prefix ? { prefix } : {}),
       page: head.index,
       offset: head.records.length,
       observedAt: view.current.observedAt,
@@ -303,7 +316,7 @@ export async function readCodexNoticeEvidence(input: Inputs): Promise<Evidence> 
       validUntil,
       changes,
       ...(basis && basis.observedAt < position.observedAt
-        ? { weeklyAfter: { ...basis, prefix: consumedPrefix(head, position.offset) } }
+        ? { weeklyAfter: { ...basis, prefix } }
         : {}),
     };
   } catch {

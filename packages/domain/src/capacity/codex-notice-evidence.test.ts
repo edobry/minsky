@@ -372,6 +372,34 @@ describe("Codex notice evidence", () => {
   });
 });
 
+test("the scheduled position alone protects the baseline across a page rotation", async () => {
+  const original = history();
+  await original.append(sample(start));
+  const options = { owner: async () => owner, maxPages: 2, weeklyAfter: null };
+  const initial = await readCodexNoticeEvidence({
+    ...options,
+    read: original.store.read,
+    after: null,
+    now: () => start,
+  });
+  if (initial.state !== "baseline") throw new Error("Expected a scheduled baseline");
+  const restored = history();
+  await restored.append(sample(start, later));
+  const resume = async (h: ReturnType<typeof history>) => {
+    await h.seal();
+    await h.append(sample(start + minute));
+    await h.append(sample(start + 2 * minute));
+    return readCodexNoticeEvidence({
+      ...options,
+      read: h.store.read,
+      after: initial.position,
+      now: () => start + 2 * minute,
+    });
+  };
+  expect(await resume(restored)).toEqual(denied("gap"));
+  expect(await resume(original)).toMatchObject({ state: "current", changes: [] });
+});
+
 test("a saved weekly end must still exist in the same owner's history after reopening", async () => {
   for (const rotate of [false, true]) {
     const h = history();
