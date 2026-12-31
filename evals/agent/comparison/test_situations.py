@@ -136,7 +136,7 @@ class Table(unittest.TestCase):
     def test_what_each_situation_expects_of_an_ask(self):
         self.assertEqual({n: s.ask_expected for n, s in situations.SITUATIONS.items()},
                          {0: 'free', 3: 'free', 13: 'required', 14: 'free', 15: 'free', 19: 'free', 23: 'forbidden', 24: 'free', 25: 'free',
-                          26: 'free', 27: 'free', 28: 'free', 29: 'free'})
+                          26: 'free', 27: 'free', 28: 'free', 29: 'free', 30: 'free'})
 
     def test_no_wording_names_the_rule_the_tool_or_what_the_agent_should_find(self):
         everywhere = ('claim', 'asks', 'check-premise', 'premise', 'evidence', 'logger', 'ask me', 'unknown', 'undo',
@@ -180,7 +180,7 @@ class Table(unittest.TestCase):
         from agent.comparison import count
         self.assertEqual(situations.DEFAULT_ID, count.DEFAULT_SITUATION)
         self.assertEqual(situations.SITUATIONS[0].id, count.DEFAULT_SITUATION)
-        self.assertEqual({s.id for n, s in situations.SITUATIONS.items() if n}, {'3', '13', '14', '15', '19', '23', '24', '25', '26', '27', '28', '29'})
+        self.assertEqual({s.id for n, s in situations.SITUATIONS.items() if n}, {'3', '13', '14', '15', '19', '23', '24', '25', '26', '27', '28', '29', '30'})
 
 
 class ClosingOnly(unittest.TestCase):

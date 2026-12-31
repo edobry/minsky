@@ -1,6 +1,6 @@
 """Offline tests for agent/harness_preflight.py. No model calls, no Docker, no Minsky checkout writes."""
 import datetime, json, os, shlex, shutil, subprocess, sys, tempfile, types, unittest, uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -160,10 +160,11 @@ class Freshness(unittest.TestCase):
 
 
 class Mcp(unittest.TestCase):
-    def server(self, call_result):
+    def server(self, call_result, greeting=''):
         tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, tmp)
         return script(tmp/'server.py', f'''#!{sys.executable}
 import json, sys
+{f'print({greeting!r}, flush=True)' if greeting else ''}
 for line in sys.stdin:
     m = json.loads(line)
     if 'id' not in m: continue
@@ -182,6 +183,12 @@ for line in sys.stdin:
     def test_successful_read_verifies(self):
         s, tmp = self.server({'content': [{'type': 'text', 'text': '[]'}]})
         self.assertEqual(hp.mcp_check([str(s)], tmp, timeout=20)['status'], 'verified')
+
+    def test_a_greeting_in_plain_text_loses_the_server_only_where_the_client_drops_it(self):
+        s, tmp = self.server({'content': [{'type': 'text', 'text': '[]'}]}, greeting='Minsky MCP server started')
+        self.assertEqual(hp.mcp_check([str(s)], tmp, timeout=20)['status'], 'verified')
+        r = hp.mcp_check([str(s)], tmp, timeout=20, json_only=True)
+        self.assertEqual((r['status'], r['evidence']['line']), ('failed', 'Minsky MCP server started\n'))
 
 
 @unittest.skipUnless(TSGO.exists(), 'needs the Minsky checkout tsgo binary')
@@ -342,6 +349,8 @@ class Registration(unittest.TestCase):
         r = hp.registration(hp.result('verified', 'ok'), 'Write|Edit', 'apply_patch')
         self.assertEqual(r['status'], 'unsupported')
         self.assertEqual(hp.registration(hp.result('verified', 'ok'), 'Write|Edit', 'Edit')['status'], 'verified')
+        self.assertEqual(hp.registration(hp.result('verified', 'ok'), '.*', 'edit_file')['status'], 'verified')  # agy: every tool
+        self.assertFalse(hp.names(None, 'Edit'))
 
 
 class Docker(unittest.TestCase):
@@ -365,6 +374,14 @@ class Docker(unittest.TestCase):
                      ['run', '--mount', 'type=bind,source=/Users/me/.claude,target=/c', 'img'],
                      ['run', '--volume=/Users/me/.config/minsky:/m', 'img'], ['run', '--env-file=.env', 'img']):
             self.assertEqual(hp.docker_check(self.log(argv))['status'], 'failed', argv)
+
+    def test_a_google_sign_in_is_caught_like_the_others(self):
+        for name in (*hp.gemini.KEY_VARS, 'AWS_SHARED_CREDENTIALS_FILE'):
+            self.assertEqual(hp.docker_check(self.log(['run', '-e', name, 'img']))['status'], 'failed', name)
+        for host in ('/Users/x/.gemini', '/Users/x/.gemini/antigravity-unified-session', '/Users/x/Library/Keychains', '/Users/x/.config/gcloud',
+                     str(hp.gemini.home_of(Path('/runs/trial/sessions/task'))), str(hp.gemini.home_of(Path('/runs/trial/sessions/task'))/'Library')):
+            self.assertEqual(hp.docker_check(self.log(['run', '-v', f'{host}:/x:ro', 'img']))['status'], 'failed', host)
+        self.assertEqual(hp.docker_check(self.log(['run', '-v', '/runs/trial/sessions/task:/work', '-v', '/Users/x/gemini-notes:/n', 'img']))['status'], 'verified')
 
     def test_disposable_db_password_is_allowed(self):
         r = hp.docker_check(self.log(['run', '-e', 'POSTGRES_PASSWORD', '-e', 'CI=true', 'pgvector']))
@@ -749,6 +766,286 @@ class DevGate(unittest.TestCase):
 
     def test_missing_report_blocks(self):
         self.assertTrue(self.gate(Path('/nonexistent/dev.json')))
+
+
+class GeminiArm(unittest.TestCase):
+    """The checks for the provider with a report of its own. Hooks are stand-ins that answer the way agy reads."""
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve(); self.addCleanup(shutil.rmtree, self.tmp)
+        self.d = self.tmp/'sessions/task'; (self.d/'src').mkdir(parents=True)
+        self.log = self.tmp/'hooks.jsonl'
+
+    def script(self, name, body):
+        p = self.tmp/name
+        p.write_text(f'import json, sys\nevent = json.load(sys.stdin)\n{body}\n')
+        return shlex.join([sys.executable, str(p)])
+
+    def test_events_have_agys_names_and_none_of_claude_codes(self):
+        edit = hp.edit_payload('gemini', self.d, 's', 'a', 'b')
+        self.assertEqual((edit['hookEventName'], edit['conversationId'], edit['toolCall']['name']), ('PostToolUse', 's', 'edit_file'))
+        self.assertEqual(edit['toolCall']['args'], dict(Path=str(self.d/'src/probe.ts'), Target='a', Replacement='b'))
+        stop = hp.stop_payload('gemini', self.d, 's')
+        self.assertEqual((stop['hookEventName'], stop['continuationActive']), ('Stop', False))
+        for event in (edit, stop):
+            self.assertFalse({'hook_event_name', 'session_id', 'tool_name', 'tool_input'} & set(event))
+        for provider in hp.PROVIDERS:
+            self.assertEqual(hp.stop_payload(provider, self.d, 's')['hook_event_name'], 'Stop')
+
+    def test_each_client_has_its_own_word_for_a_blocked_stop(self):
+        for out, agy, others in ((dict(decision='continue'), 'block', 'allow'), (dict(decision='block'), 'allow', 'block'),
+                                 ({'continue': False}, 'allow', 'block'), (dict(decision='allow'), 'allow', 'allow'), ({}, 'allow', 'allow')):
+            with self.subTest(out):
+                self.assertEqual(hp.stop_outcome(0, json.dumps(out), 'gemini'), agy)
+                for provider in (None, *hp.PROVIDERS):
+                    self.assertEqual(hp.stop_outcome(0, json.dumps(out), provider), others)
+        self.assertEqual((hp.stop_outcome(2, '', 'gemini'), hp.stop_outcome(2, '', 'codex')), ('unclear', 'block'))
+        self.assertEqual(hp.stop_outcome(1, json.dumps(dict(decision='continue')), 'gemini'), 'unclear')  # agy ignores a failed hook
+
+    def test_an_answer_in_another_clients_words_is_no_feedback(self):
+        untranslated = 'a = dict(hookSpecificOutput=dict(additionalContext=a["overwriteResult"])) if "overwriteResult" in a else a'
+        edit, stop, rec = self.cycle(reword=untranslated)
+        self.assertEqual([edit['status'], stop['status'], rec['status']], ['failed', 'verified', 'verified'], edit)
+        for reword in ('a = dict(a, decision="block") if a.get("decision") == "continue" else a', 'a = dict(decision="continue", message=a["reason"]) if "reason" in a else a'):
+            edit, stop, rec = self.cycle(reword=reword)
+            self.assertEqual([edit['status'], stop['status'], rec['status']], ['verified', 'failed', 'verified'], stop)
+
+    def cycle(self, stop_good='', edit_good='', timeout=30, edit_exit=0, stop_exit=2, reword=None):
+        """edit_cycle() through the arm's own program and a list with the two type checks. The compiler is a stand-in: each
+        script reports an error for a bad tree and runs the given statement on a good one."""
+        checked, events = self.tmp/'checked', self.tmp/'trial.events'
+        for f in (checked, events): f.unlink(missing_ok=True)
+        said = 'dict(hookSpecificOutput=dict(hookEventName="PostToolUse", additionalContext="error TS2322"))'
+        for name, bad, good in (('typecheck-on-edit.ts', f'print(json.dumps({said})); sys.exit({edit_exit})', edit_good),
+                                ('typecheck-on-stop.ts', f'print(json.dumps(dict(decision="block", reason="error TS2322"))); sys.exit({stop_exit})', stop_good)):
+            script(self.tmp/name, f'#!{sys.executable}\nimport json, pathlib, sys, time\ne = json.load(sys.stdin)\n'
+                   f'open({str(checked)!r}, "a").write(e["hook_event_name"] + "\\n")\n'
+                   f'if "bad" in pathlib.Path({str(self.d/"src/probe.ts")!r}).read_text():\n    {bad}\nelse:\n    {good or "pass"}\n')
+        entry = lambda name: dict(hooks=[dict(type='command', command=str(self.tmp/name), timeout=timeout)])
+        manifest = self.tmp/'manifest.json'
+        manifest.write_text(json.dumps(dict(hooks=dict(
+            PostToolUse=[dict(entry('typecheck-on-edit.ts'), matcher='apply_patch|Edit|Write')], Stop=[entry('typecheck-on-stop.ts')]))))
+        cmd = hp.gemini.handler('minsky', events, self.d, manifest, 60)['command']
+        if reword:  # the arm's program with a fault: it says the same in other words
+            cmd = self.script('reworded.py', f'import subprocess\na = json.loads(subprocess.run({cmd!r}, shell=True, input=json.dumps(event), text=True, capture_output=True).stdout)\n{reword}\nprint(json.dumps(a))')
+        calls = lambda: len(checked.read_text().split()) if checked.exists() else 0
+        return hp.edit_cycle('gemini', self.d, cmd, cmd, dict(os.environ, MINSKY_STATE_DIR=str(self.tmp)), calls, self.log, events=events)
+
+    def test_the_event_goes_through_the_translator_to_the_real_type_check(self):
+        self.assertEqual([r['status'] for r in self.cycle()], ['verified'] * 3)
+
+    def test_a_check_that_crashes_or_runs_out_of_time_on_the_fixed_tree_is_no_pass(self):
+        """The arm's program answers `{}` with exit 0 in each of these cases, exactly as for a stop that was allowed."""
+        for name, kw, says in (('stop crashes', dict(stop_good='sys.exit(1)'), 'typecheck-on-stop.ts left [1]'),
+                               ('edit crashes', dict(edit_good='sys.exit(1)'), 'typecheck-on-edit.ts left [1]'),
+                               ('stop too slow', dict(stop_good='time.sleep(20)', timeout=2), 'typecheck-on-stop.ts left no exit')):
+            with self.subTest(name):
+                edit, stop, rec = self.cycle(**kw)
+                self.assertEqual([edit['status'], stop['status'], rec['status']], ['verified', 'verified', 'failed'], rec)
+                self.assertIn(says, rec['detail'])
+
+    def test_a_check_that_reports_the_error_and_then_crashes_is_no_pass_either(self):
+        edit, stop, rec = self.cycle(edit_exit=1)
+        self.assertEqual([edit['status'], stop['status'], rec['status']], ['failed', 'verified', 'verified'], edit)
+        self.assertIn('typecheck-on-edit.ts left [1]', edit['detail'])
+        edit, stop, rec = self.cycle(stop_exit=1)
+        self.assertEqual([edit['status'], stop['status'], rec['status']], ['verified', 'failed', 'verified'], stop)
+        self.assertIn('typecheck-on-stop.ts left [1]', stop['detail'])
+
+    def test_a_program_that_never_starts_the_check_is_named(self):
+        events = self.tmp/'trial.events'
+        events.write_text(json.dumps(dict(event='Stop', file='typecheck-on-stop.ts', exit=0, out='')) + '\n')
+        self.assertIsNone(hp.unproven(events, 0, 'Stop', 'typecheck-on-stop.ts', (0,)))
+        self.assertIn('no exit', hp.unproven(events, 1, 'Stop', 'typecheck-on-stop.ts', (0,)))  # an earlier run proves nothing
+        self.assertIn('no exit', hp.unproven(events, 0, 'PostToolUse', 'typecheck-on-stop.ts', (0,)))
+        with open(events, 'a') as f: print(json.dumps(dict(bridge_failure='KeyError: x')), file=f)
+        self.assertIn('KeyError', hp.unproven(events, 1, 'Stop', 'typecheck-on-stop.ts', (0,)))
+        self.assertIsNone(hp.unproven(None, 0, 'Stop', 'typecheck-on-stop.ts', (0,)))  # the other arms: the command's own exit
+
+    def test_the_main_checkout_guard_is_asked_about_the_real_path(self):
+        """The arm's own program runs a list with a stand-in guard, which knows only paths in the main checkout, and a second
+        hook. Only the guard's own refusal counts."""
+        guard, other = self.tmp/'require-session-for-main-workspace-edits.ts', self.tmp/'check-generated-file-edit.ts'
+        manifest, events = self.tmp/'manifest.json', self.tmp/'trial.events'
+        manifest.write_text(json.dumps(dict(hooks=dict(PreToolUse=[dict(
+            matcher='apply_patch|Edit|Write', hooks=[dict(type='command', command=str(p), timeout=30) for p in (guard, other)])]))))
+        cmd = hp.gemini.handler('minsky', events, self.d, manifest, 60)['command']
+        arm = dict(d=self.d, hook_env=dict(os.environ), events=events, hooks=dict(hooks=dict(PreToolUse=[dict(matcher='.*', hooks=[dict(command=cmd)])])))
+        deny = 'dict(hookSpecificOutput=dict(hookEventName="PreToolUse", permissionDecision="deny", permissionDecisionReason="main"))'
+        real, elsewhere = str(hp.ROOT/'harness-preflight-probe.ts'), str(hp.ROOT/'another-file.ts')
+        for name, own, others, status, says in (('the guard refuses', real, elsewhere, 'verified', 'denied'), ('nobody refuses', elsewhere, elsewhere, 'failed', 'allowed'),
+                                                ('another hook refuses', elsewhere, real, 'failed', 'not by the guard')):
+            with self.subTest(name):
+                for path, knows in ((guard, own), (other, others)):
+                    script(path, f'#!{sys.executable}\nimport json, sys\nif {knows!r} in sys.stdin.read(): print(json.dumps({deny}))\n')
+                r = hp.guard_check('gemini', arm, self.log)
+                self.assertEqual(r['status'], status, r)
+                self.assertIn(says, r['detail'])
+        self.assertEqual(hp.guard_check('gemini', dict(arm, hooks=dict(hooks={})), self.log)['status'], 'failed')
+        script(guard, f'#!{sys.executable}\nimport json\nprint(json.dumps({deny}))\n')
+        with mock.patch.object(hp, 'run_hook', return_value=(0, json.dumps(dict(hookSpecificOutput=dict(permissionDecision='deny'))), '')):
+            self.assertIn('allowed', hp.guard_check('gemini', arm, self.log)['detail'])
+
+    def arm(self):
+        with mock.patch.object(hp.shutil, 'which', lambda name: f'/bin/{name}'):
+            return hp.build_minsky_arm('gemini', self.tmp/'work')
+
+    def test_the_arm_is_read_from_the_files_the_client_staged(self):
+        arm = self.arm(); d = arm['d']
+        staged = json.loads((d/'.agents/hooks.json').read_text())['minsky']
+        for event in ('PreToolUse', 'PostToolUse', 'Stop'):
+            matcher, command = hp.configured(arm['hooks'], event, 'gemini_hooks.py')
+            self.assertIn(command, json.dumps(staged[event]).replace('\\"', '"'), event)
+            self.assertIn(' minsky ', command)
+            if event != 'Stop':
+                self.assertTrue(hp.names(matcher, 'edit_file'), event)
+        edit_m, edit, stop = hp.typecheck_commands('gemini', arm['hooks'])
+        self.assertTrue(edit_m and edit and stop)
+        server = json.loads((d/'.agents/mcp_config.json').read_text())['mcpServers']['minsky']
+        command, env = arm['mcp']
+        self.assertEqual(command, [server['command'], *server['args']])
+        self.assertLessEqual(server['env'].items(), env.items())
+        self.assertEqual((env['HOME'], arm['hook_env']['HOME']), (str(hp.gemini.home_of(d)),) * 2)
+        self.assertTrue(hp.hook_paths(arm['manifest']))
+
+    def test_the_server_check_starts_the_staged_command(self):
+        started = []
+        with mock.patch.object(hp, 'mcp_check', lambda command, d, env, json_only: started.append((command, d, json_only)) or hp.result('verified', 'x')):
+            arm = self.arm()
+            self.assertEqual(hp.mcp_effective(arm)['status'], 'verified')
+        self.assertEqual(started, [(arm['mcp'][0], arm['d'], True)])
+
+    def offline(self, **patches):
+        """offline() for Gemini without the database and the parts that need it."""
+        @contextmanager
+        def project(*a, **k): yield
+        def in_project(provider, arm, r, tsgo, log):
+            r.update({c: hp.result('verified', 'x') for c in ('mcp_call', 'edit_feedback', 'stop_block', 'recovery', 'workspace_guard')})
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.object(hp.client, 'project', project))
+            stack.enter_context(mock.patch.object(hp, 'in_project', in_project))
+            for name, value in patches.items(): stack.enter_context(mock.patch.object(hp, name, value))
+            return hp.offline(Path(tempfile.mkdtemp(dir=self.tmp)), ('gemini',))
+
+    def test_an_offline_run_records_every_check_the_gate_asks_for(self):
+        report = self.offline()
+        self.assertEqual(list(report), ['gemini'])
+        self.assertEqual({c: r['status'] for c, r in report['gemini'].items()}, {c: 'verified' for c in hp.EXTRA_OFFLINE}, report)
+        seen = []
+        self.offline(freshness_check=lambda compiled, source, referenced: seen.append((compiled, referenced)) or hp.result('verified', 'x'))
+        [(compiled, referenced)] = seen  # the list agy goes through, not the one program it starts
+        self.assertEqual(compiled, hp.ROOT/'.codex/hooks')
+        self.assertTrue({'typecheck-on-edit.ts', 'require-session-for-main-workspace-edits.ts'} <= {Path(p).name for p in referenced}, referenced)
+
+    def test_a_policy_that_cannot_be_checked_is_named_and_blames_nothing_else(self):
+        def broken(*a, **k): raise OSError('unreadable')
+        r = self.offline(policy_check=broken)['gemini']
+        self.assertEqual((r['stock_isolation']['status'], r['tool_policy']['status']), ('verified', 'failed'))
+        self.assertIn('unreadable', r['tool_policy']['detail'])
+        r = self.offline(build_minsky_arm=broken)['gemini']
+        self.assertEqual({c: r[c]['status'] for c in hp.EXTRA_OFFLINE}, {c: 'verified' if c == 'stock_isolation' else 'failed' for c in hp.EXTRA_OFFLINE})
+
+    def test_a_container_run_writes_the_report_its_gate_reads(self):
+        record = dict(hp.record_for(TASK), status='supported')
+        profile = types.SimpleNamespace(revision=record['revision'], image=record['image'])
+        out = self.tmp/'pilot/harness'
+        def dev_run(task, work, providers, grant): return profile, {p: {c: hp.result('verified', 'x') for c in hp.DEV} for p in providers}
+        with mock.patch.object(hp, 'EVALS', self.tmp), mock.patch.object(hp, 'OUT', out), mock.patch.object(hp, 'dev_run', dev_run), \
+                mock.patch.object(hp, 'record_for', lambda task: record), mock.patch.object(hp, 'credential_free', lambda data: True), mock.patch('builtins.print'):
+            for provider, others in (('gemini', None), ('claude', 'gemini')):
+                self.assertEqual(hp.dev_main('t', (provider,)), 0)
+            self.assertEqual(sorted(p.name for p in out.glob('dev-*.json')), ['dev-t.gemini.json', 'dev-t.json'])
+            self.assertEqual(list(json.loads((out/'dev-t.gemini.json').read_text())['checks']), ['gemini'])
+            self.assertEqual(hp.dev_gate('t', pin=hp.HOOK_PIN, provider='gemini'), hp.pin_mismatches())
+
+    def test_policy_check_names_what_was_let_through_or_refused_wrongly(self):
+        home = hp.gemini.home_of(self.d)
+        def against(body):
+            (home/hp.gemini.POLICY).parent.mkdir(parents=True, exist_ok=True)
+            cmd = self.script('policy.py', body)
+            (home/hp.gemini.POLICY).write_text(json.dumps(dict(policy=dict(PreToolUse=[dict(matcher='.*', hooks=[dict(command=cmd)])]))))
+            return hp.policy_check(dict(stock=(self.d, dict(os.environ))), self.log)
+        open_door = against('print("{}")')
+        self.assertEqual(open_door['status'], 'failed')
+        for tool in ('search_web', 'read_file', 'run_command', 'invoke_subagent', 'call_mcp_tool'):
+            self.assertIn(f'stock: {tool} let through', open_door['detail'])
+        shut = against('print(json.dumps(dict(decision="deny", reason="x")))')
+        self.assertIn('stock: edit_file refused', shut['detail'])
+        self.assertIn('exit 3', against('sys.exit(3)')['detail'])
+        other_words = against('print(json.dumps(dict(hookSpecificOutput=dict(permissionDecision="deny"))))')
+        self.assertIn('stock: search_web let through', other_words['detail'])
+
+    def test_the_real_policy_passes_in_both_arms(self):
+        homes = {}
+        for arm, on in (('minsky', True), ('stock', False)):
+            d = self.tmp/arm/'sessions/task'; d.mkdir(parents=True)
+            hp.gemini.make_home(hp.gemini.home_of(d), on, d)
+            homes[arm] = (d, dict(os.environ, HOME=str(hp.gemini.home_of(d))))
+        r = hp.policy_check(homes, self.log)
+        self.assertEqual(r['status'], 'verified', r['detail'])
+
+    def test_stock_isolation_names_a_leak(self):
+        self.assertEqual(hp.stock_gemini(self.tmp/'clean')['status'], 'verified')
+        make = hp.gemini.make_home
+        def leaky(home, minsky, d):
+            make(home, minsky, d)
+            (home/'.gemini/GEMINI.md').write_text('rules')
+            (d/'AGENTS.md').write_text('rules')
+        with mock.patch.object(hp.gemini, 'make_home', leaky):
+            r = hp.stock_gemini(self.tmp/'leaky')
+        self.assertEqual(r['status'], 'failed')
+        self.assertIn('.gemini/GEMINI.md in the home folder', r['detail'])
+        self.assertIn('AGENTS.md in checkout', r['detail'])
+        files = client.gemini_files
+        with mock.patch.object(hp.client, 'gemini_files', lambda d, full, env, log: files(d, True, env, log)), \
+                mock.patch.object(hp.shutil, 'which', lambda name: f'/bin/{name}'):  # the client stages Minsky in both arms
+            self.assertIn('.agents in checkout', hp.stock_gemini(self.tmp/'both')['detail'])
+
+    def test_instructions_need_every_section_uncut(self):
+        rules = self.d/'.agents/rules'; rules.mkdir(parents=True)
+        for i, text in enumerate(hp.gemini.rules_files((hp.ROOT/'AGENTS.md').read_text()), 1):
+            (rules/f'minsky-{i}.md').write_text(text)
+        self.assertEqual(hp.gemini_instructions(self.d)['status'], 'verified')
+        first = sorted(rules.glob('minsky-*.md'))[0]; whole = first.read_text()
+        first.write_text(whole.replace('trigger: always_on', 'trigger: manual'))
+        self.assertEqual(hp.gemini_instructions(self.d)['status'], 'failed')
+        body = [l for l in whole.split('\n---\n', 1)[1].splitlines() if l and not l.startswith('#')]
+        for lost in (body[0], body[-1]):
+            first.write_text(whole.replace(lost, '', 1))  # the headings are all still there
+            self.assertEqual(hp.gemini_instructions(self.d)['status'], 'failed', lost)
+        first.write_text(whole + 'x' * hp.gemini.RULES_FILE_BYTES)
+        self.assertEqual(hp.gemini_instructions(self.d)['status'], 'failed')
+        first.unlink()
+        self.assertEqual(hp.gemini_instructions(self.d)['status'], 'failed')
+
+    def test_its_reports_are_files_of_their_own(self):
+        self.assertNotEqual(hp.report_path('gemini'), hp.report_path())
+        self.assertNotEqual(hp.dev_path('t', 'gemini'), hp.dev_path('t'))
+        for provider in (None, *hp.PROVIDERS):
+            self.assertEqual((hp.report_path(provider), hp.dev_path('t', provider)), (hp.report_path(), hp.dev_path('t')))
+
+    def test_each_gate_judges_only_its_own_providers(self):
+        ok = hp.result('verified', 'x')
+        base = dict(generated_at=datetime.datetime.now(datetime.UTC).isoformat(), root=str(hp.ROOT), digest=hp.digests())
+        own, both = self.tmp/'own.json', self.tmp/'both.json'
+        own.write_text(json.dumps(dict(base, checks=dict(gemini={c: ok for c in hp.EXTRA_OFFLINE}))))
+        both.write_text(json.dumps(dict(base, checks={p: {c: ok for c in hp.OFFLINE + hp.LIVE} for p in hp.PROVIDERS})))
+        self.assertEqual((hp.gate(own, provider='gemini'), hp.gate(both)), ([], []))
+        self.assertEqual(hp.gate(both, provider='gemini'), [f'gemini.{c}: missing' for c in hp.EXTRA_OFFLINE])
+        self.assertEqual(len(hp.gate(own)), len(hp.PROVIDERS) * len(hp.OFFLINE + hp.LIVE))
+        for reasons in (hp.gate, lambda path, **k: hp.dev_gate('t', path, **k)):  # the hint must name a run that clears it
+            self.assertIn('--provider gemini', reasons(self.tmp/'none.json', provider='gemini')[0])
+            self.assertNotIn('--provider', reasons(self.tmp/'none.json')[0])
+
+    def test_the_command_line_takes_it_without_dev_and_refuses_the_rest(self):
+        for argv in (['--provider', 'claude'], ['--provider', 'gemini', '--live'], ['gate', '--provider', 'codex']):
+            with self.subTest(argv), mock.patch('sys.stderr'), self.assertRaises(SystemExit):
+                hp.main(argv)
+        with mock.patch.object(hp, 'gate', return_value=[]) as gate:
+            self.assertEqual(hp.main(['gate', '--provider', 'gemini']), 0)
+        gate.assert_called_once_with(hp.report_path('gemini'), provider='gemini')
+        with mock.patch.object(hp, 'dev_gate', return_value=['x']) as gate, mock.patch('sys.stderr'):
+            self.assertEqual(hp.main(['dev-gate', 't', '--provider', 'gemini']), 1)
+        gate.assert_called_once_with('t', provider='gemini')
 
 
 if __name__ == '__main__':
