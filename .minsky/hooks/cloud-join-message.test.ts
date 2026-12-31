@@ -326,7 +326,8 @@ describe("handleCloudMessage", () => {
     const m = lockedMachine({}, 60_000);
     const reason = await m.handle();
     expect(reason).toContain("no time left to download Tailscale");
-    expect(m.commands.some((command) => command[0] === "curl")).toBe(false);
+    // curl also asks the proxy about the hosts; the download is the call with -fsSL.
+    expect(m.commands.some((command) => command.includes("-fsSL"))).toBe(false);
     expect(m.files.has(LOCK)).toBe(false);
   });
 

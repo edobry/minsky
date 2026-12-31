@@ -65,6 +65,7 @@ export const realCloudMessageDeps: CloudMessageDeps = {
 };
 
 const START_REASON = "Minsky is preparing this machine.";
+export const NOTHING_TO_PROPOSE_REASON = "Minsky has nothing to ask of this session.";
 export const BROKE_OFF_REASON =
   "The Tailnet step broke off with an error, so live Minsky is not available.";
 
@@ -124,6 +125,7 @@ export async function handleCloudMessage(
   const message = cloudMessage(input, deps.env);
   if (message.kind === "none") return null;
   if (message.kind === "start") return promptBlock(START_REASON);
+  if (message.kind === "settings") return promptBlock(NOTHING_TO_PROPOSE_REASON);
   if (message.kind === "unreadable") return promptBlock(message.reason);
   try {
     return promptBlock(await joinCloudMachine(message, deps));

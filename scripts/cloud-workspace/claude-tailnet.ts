@@ -2,6 +2,10 @@
  * Join a Claude cloud machine to the private Tailnet, so that the worker on it
  * reaches live Minsky.
  *
+ * Before it joins, it asks whether the environment lets the hosts of
+ * `environment-hosts.ts` through, because a blocked one shows badly later: as a
+ * time limit at the join, or for a relay as no failure at all.
+ *
  * The repository's SessionStart hook (`.minsky/hooks/session-start.ts`) calls
  * `joinTailnet` in cloud sessions only, on every start and resume. When Minsky
  * sends this machine a one-time key in a message, `cloud-join-message.ts` calls
@@ -30,6 +34,8 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { neededHosts } from "../../packages/domain/src/session/cloud/environment-hosts";
+
 const TAILSCALE_VERSION = "1.104.5";
 
 /** Read from pkgs.tailscale.com for exactly the version above. Change them together. */
@@ -48,6 +54,9 @@ const DOWNLOAD_LIMIT_MS = 90_000;
 const COMMAND_LIMIT_MS = 10_000;
 const DAEMON_LIMIT_MS = 15_000;
 const JOIN_LIMIT_SECONDS = 60;
+/** Of the call that asks the proxy about the hosts, and of each host in it. */
+const HOSTS_LIMIT_MS = 10_000;
+const HOST_REPLY_SECONDS = 8;
 const MINSKY_LIMIT_MS = 45_000;
 const MINSKY_REPLY_SECONDS = 10;
 const LOCK_POLL_MS = 500;
@@ -92,6 +101,7 @@ export interface TailnetDeps {
 
 export type TailnetStep =
   | "running"
+  | "hosts"
   | "key"
   | "download"
   | "checksum"
@@ -101,7 +111,9 @@ export type TailnetStep =
 
 export interface TailnetResult {
   /** "joining": another join holds the lock, and this call changed nothing. */
-  status: "ready" | "no-key" | "joining" | "failed";
+  status: "ready" | "no-key" | "joining" | "blocked" | "failed";
+  /** With "blocked": the hosts that the environment does not let through. */
+  blockedHosts?: string[];
   /** The steps that were done, in order. */
   steps: TailnetStep[];
   failedStep?: TailnetStep;
@@ -178,6 +190,40 @@ function daemonState(deps: TailnetDeps, tailscale: string[], env: Environment) {
     return "none";
   }
 }
+
+/**
+ * The hosts among `hosts` that the environment blocks. All are asked in one call,
+ * and only its lines are read: the exit code says nothing, seen as 0 with two
+ * hosts refused. A 403 on `CONNECT` is the proxy's refusal. Anything else, no
+ * answer included, is not, and shows at its own step.
+ */
+export function blockedHostsOf(deps: TailnetDeps, hosts: readonly string[]): string[] {
+  const { stdout } = deps.run(
+    [
+      "curl",
+      "-sS",
+      "--parallel",
+      "--max-time",
+      String(HOST_REPLY_SECONDS),
+      "-w",
+      "%{http_connect} %{url_effective}\\n",
+      ...hosts.flatMap((host) => ["-o", "/dev/null", `https://${host}/`]),
+    ],
+    { env: childEnvironment(deps), timeoutMs: HOSTS_LIMIT_MS }
+  );
+  const refused = new Set(stdout.split("\n").map((line) => line.trim()));
+  return hosts.filter((host) => refused.has(`403 https://${host}/`));
+}
+
+const blockedResult = (steps: TailnetStep[], blockedHosts: string[]): TailnetResult => ({
+  status: "blocked",
+  steps,
+  failedStep: "hosts",
+  blockedHosts,
+  message:
+    `This cloud environment blocks ${blockedHosts.join(", ")} (its web proxy answered 403), ` +
+    `${UNAVAILABLE}`,
+});
 
 function install(deps: TailnetDeps, binDir: string, env: Environment, steps: TailnetStep[]): void {
   const { files, stateDir } = deps;
@@ -432,6 +478,8 @@ export interface JoinOptions {
   installAfterWaitMs?: number;
   /** False where the caller's time limit has no room for the check that Minsky answers. */
   checkMinsky?: boolean;
+  /** The hosts that the environment has to allow. Without one, the two fixed hosts. */
+  hosts?: readonly string[];
 }
 
 export async function joinTailnet(
@@ -443,6 +491,7 @@ export async function joinTailnet(
     lockWaitMs = Infinity,
     installAfterWaitMs = Infinity,
     checkMinsky = true,
+    hosts = neededHosts().map((needed) => needed.host),
   } = options;
   const steps: TailnetStep[] = [];
   const binDir = join(deps.stateDir, "bin");
@@ -480,6 +529,9 @@ export async function joinTailnet(
         if (state === "running") {
           steps.push("running");
         } else {
+          current = "hosts";
+          const blocked = blockedHostsOf(deps, hosts);
+          if (blocked.length > 0) return blockedResult(steps, blocked);
           steps.push("key");
           if (state === "none") {
             current = "download";

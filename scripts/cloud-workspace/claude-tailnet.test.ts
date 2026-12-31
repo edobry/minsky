@@ -38,7 +38,28 @@ interface Faults {
   join?: CommandResult;
   minsky?: CommandResult[];
   writeThrows?: boolean;
+  /** What the call that asks the proxy about the hosts prints and how it ends. */
+  hosts?: CommandResult;
 }
+
+/** One line for each host of the call, as curl prints it: the proxy's status of `CONNECT`. */
+const proxyLines = (command: string[], refused: string[] = [], status = "200"): string =>
+  command
+    .filter((part) => part.startsWith("https://"))
+    .map((url) => `${refused.some((host) => url === `https://${host}/`) ? "403" : status} ${url}`)
+    .join("\n");
+
+const SIGN_IN = "controlplane.tailscale.com";
+const DOWNLOAD = "pkgs.tailscale.com";
+const RELAY = "derp1f.tailscale.com";
+const HOSTS = [SIGN_IN, DOWNLOAD, RELAY];
+/** The exit code says nothing: seen as 0 with two hosts refused. */
+const answered = (refused: string[], status = "200", exitCode = 0): CommandResult => ({
+  exitCode,
+  stdout: proxyLines(["curl", ...HOSTS.map((host) => `https://${host}/`)], refused, status),
+  stderr: "curl: (56) CONNECT tunnel failed, response 403",
+  timedOut: false,
+});
 
 /** A machine in memory: its files, its daemon and every command that it was asked to run. */
 function machine(options: {
@@ -91,6 +112,7 @@ function machine(options: {
         if (result.exitCode === 0) daemon = "running";
         return result;
       }
+      if (line.includes("%{http_connect}")) return faults.hosts ?? ok(proxyLines(command));
       if (line.includes("pkgs.tailscale.com")) {
         const result = faults.download ?? ok();
         if (result.exitCode === 0) files.set(command[command.indexOf("-o") + 1] ?? "", "archive");
@@ -227,7 +249,8 @@ describe("joinTailnet", () => {
     const result = await joinTailnet(m.deps);
     expect(result.status).toBe("ready");
     expect(result.steps).toEqual(["key", "daemon", "join", "minsky"]);
-    expect(m.commands.some((command) => command.join(" ").includes("pkgs."))).toBe(false);
+    // The host check names pkgs.tailscale.com too; the download is the call with -fsSL.
+    expect(m.commands.some((command) => command.includes("-fsSL"))).toBe(false);
   });
 
   test("a daemon that never joined is joined, not started twice", async () => {
@@ -288,7 +311,8 @@ describe("joinTailnet", () => {
     const m = machine({ arch: "riscv64" });
     const result = await joinTailnet(m.deps);
     expect(result.failedStep).toBe("download");
-    expect(m.commands.some((command) => command[0] === "curl")).toBe(false);
+    // curl also asks the proxy about the hosts; the download is the call with -fsSL.
+    expect(m.commands.some((command) => command.includes("-fsSL"))).toBe(false);
   });
 
   test("a missing or malformed address is named by its setting, never by its value", async () => {
@@ -573,5 +597,89 @@ describe("the start hook in the cloud", () => {
       expect(text).toBe(`${longest}\n\n${message}`);
       expect(text?.length).toBeLessThanOrEqual(10_000);
     }
+  });
+});
+
+describe("the hosts that the environment has to allow", () => {
+  const joinWith = async (hosts: CommandResult, options: { installed?: boolean } = {}) => {
+    const m = machine({ ...options, faults: { hosts } });
+    return { m, result: await joinTailnet(m.deps, { hosts: HOSTS }) };
+  };
+
+  test("one call asks for all of them, before the download", async () => {
+    const m = machine({});
+    await joinTailnet(m.deps, { hosts: HOSTS });
+    const asked = m.commands.findIndex((command) => command.includes("--parallel"));
+    const download = m.commands.findIndex((command) => command.includes("-fsSL"));
+
+    expect(m.commands[asked]).toEqual([
+      "curl",
+      "-sS",
+      "--parallel",
+      "--max-time",
+      "8",
+      "-w",
+      "%{http_connect} %{url_effective}\\n",
+      ...HOSTS.flatMap((host) => ["-o", "/dev/null", `https://${host}/`]),
+    ]);
+    expect(asked).toBeLessThan(download);
+  });
+
+  test("without a list the two fixed hosts are asked for", async () => {
+    const m = machine({});
+    await joinTailnet(m.deps);
+    const asked = m.commands.find((command) => command.includes("--parallel")) ?? [];
+    expect(asked.filter((part) => part.startsWith("https://"))).toEqual([
+      `https://${SIGN_IN}/`,
+      `https://${DOWNLOAD}/`,
+    ]);
+  });
+
+  test("a proxy's 403 is named as a blocked host, and nothing is downloaded or used", async () => {
+    const { m, result } = await joinWith(answered([SIGN_IN]));
+
+    expect(result).toMatchObject({
+      status: "blocked",
+      failedStep: "hosts",
+      blockedHosts: [SIGN_IN],
+      steps: [],
+    });
+    expect(result.message).toContain(`This cloud environment blocks ${SIGN_IN}`);
+    expect(result.message).not.toContain("refused the key");
+    expect(m.commands.some((command) => command.includes("-fsSL"))).toBe(false);
+    expect(m.commands.some((command) => command.includes("up"))).toBe(false);
+    expect(m.keyFileDuringJoin).toEqual([]);
+    expect(m.files.has(LOCK)).toBe(false);
+    expectKeyNowhere(m, result);
+  });
+
+  test("every blocked host is named, on a machine with the programs too", async () => {
+    const { result } = await joinWith(answered([SIGN_IN, RELAY]), { installed: true });
+    expect(result.blockedHosts).toEqual([SIGN_IN, RELAY]);
+  });
+
+  test.each([
+    ["a proxy that cannot be reached", answered([], "000", 7)],
+    ["no line at all", failed(2, "curl: option --parallel: is unknown")],
+    ["a call that takes too long", expired],
+    ["a 403 for a host that was not asked", ok("403 https://evil.example/")],
+    ["another status", answered([], "502", 56)],
+  ])("%s is not a blocked host: the join goes on", async (_name, hosts) => {
+    const { result } = await joinWith(hosts);
+    expect(result.status).toBe("ready");
+    expect(result.blockedHosts).toBeUndefined();
+  });
+
+  test("a refused key is not reported as a blocked host", async () => {
+    const m = machine({ faults: { join: failed(1, "invalid key: already used") } });
+    const result = await joinTailnet(m.deps);
+    expect(result).toMatchObject({ status: "failed", failedStep: "join" });
+    expect(result.blockedHosts).toBeUndefined();
+  });
+
+  test("a connected machine asks for no host", async () => {
+    const m = machine({ daemon: "running" });
+    await joinTailnet(m.deps, { hosts: HOSTS });
+    expect(m.commands.some((command) => command.includes("--parallel"))).toBe(false);
   });
 });
