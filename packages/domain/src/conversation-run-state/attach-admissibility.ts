@@ -94,8 +94,8 @@ export type AttachRefusalReason =
   // mt#4869: the roster (not presence) is the source of these two.
   | "live-elsewhere"
   | "roster-unknown"
-  // mt#7117: a chat of the Cockpit has it, with a reply or a message that is not finished.
-  | "own-chat-unfinished";
+  // mt#7117: a chat of the Cockpit has it and cannot be opened.
+  | "own-chat";
 
 export type AttachAdmissibility =
   | { admit: true }
@@ -113,8 +113,8 @@ export type AttachAdmissibility =
  * asserted by the same tests that pin the decision.
  */
 const REFUSAL_MESSAGES: Record<AttachRefusalReason, string> = {
-  "own-chat-unfinished":
-    "A chat of the Cockpit already has this conversation, with a reply or a message that is not finished. That chat cannot be opened right now. Attaching a second one would fork the history, so try again later.",
+  "own-chat":
+    "A chat of the Cockpit already has this conversation, and that chat cannot be opened right now. Attaching a second one would fork the history, so try again later.",
   "live-writer":
     "This conversation is being written to right now. Attaching would fork its history, so the cockpit will not attach until it goes idle.",
   "awaiting-human":

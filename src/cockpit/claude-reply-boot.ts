@@ -13,14 +13,15 @@ import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import { getLoggableErrorSummary } from "@minsky/domain/schemas/error";
 import {
   ChatFolder,
-  DRAFT_MS,
   drivesRoot,
   KEEP_REPLY_MS,
   listChatFolders,
   removeLeftovers,
 } from "./claude-reply-folder";
 import { ReplyDriver, type ReplyDriverOptions } from "./claude-reply-driver";
+import { claimTrialChats, ownsTrialChats } from "./claude-reply-owner";
 import { isSameProcess } from "./claude-reply-process";
+import { exists } from "./claude-reply-files";
 import { TRANSPORT_ID_CLAUDE_PER_REPLY } from "./driver-transport";
 
 const RESUME_TIMEOUT_MS = 15_000;
@@ -53,8 +54,8 @@ export function withKnownConversation<T extends ChatRow>(row: T, root?: string):
 export const MAX_TRIES = 5;
 
 export interface PickUpRepliesDeps {
-  /** Have a chat that is open here look at its folder. False when it is not open. */
-  look?: (localId: string) => boolean;
+  /** Whether the chat is open here. Then it looks after its reply itself. */
+  isOpen?: (localId: string) => boolean;
   /** Open a chat, which follows its running reply. */
   resume: (localId: string) => Promise<{ outcome: string; reason?: string }>;
   /** Whether the database has this chat. Rejects when it cannot say. */
@@ -70,33 +71,47 @@ export interface PickUpRepliesDeps {
 export interface PickedUpChat {
   localId: string;
   /**
-   * `opened` and `locked` (another Cockpit has it) are as they should be. `failed`: it was not
+   * `opened` and `locked` (being opened by someone else) are as they should be. `failed`: it was not
    * opened, and its process is ended when the reply is done. `removed`: so were its files.
    */
   result: "opened" | "locked" | "removed" | "failed";
   reason?: string;
 }
 
+export interface PickedUpReplies {
+  /** False when the folders could not be read, or a chat with unfinished work is not open. */
+  ok: boolean;
+  chats: PickedUpChat[];
+}
+
 /**
  * Open every chat with unfinished work, without waiting for its page: a reply that ended meanwhile
  * has left an idle process, and a message may be waiting. A chat that cannot be opened at least has
- * its process ended when the reply is done. Old output is removed. Never throws.
+ * its process ended when the reply is done. Old output is removed. Does nothing while another Cockpit
+ * owns these chats, and takes them over once that one has ended. Never throws.
  */
-export async function pickUpReplies(deps: PickUpRepliesDeps): Promise<PickedUpChat[]> {
+export async function pickUpReplies(deps: PickUpRepliesDeps): Promise<PickedUpReplies> {
+  const root = deps.root ?? drivesRoot();
   const results: PickedUpChat[] = [];
+  let ok = true;
   let folders: ChatFolder[] = [];
   try {
-    removeLeftovers(deps.root, DRAFT_MS);
-    folders = listChatFolders(deps.root ?? drivesRoot());
+    // Without the folder there are no such chats, and nothing to own.
+    if (!exists(root) || !(await claimTrialChats(root))) return { ok, chats: [] };
+    removeLeftovers(root);
+    folders = listChatFolders(root);
   } catch (err) {
     log.error(`[driven-session] cannot list the chats' folders: ${getLoggableErrorSummary(err)}`);
+    ok = false;
   }
   for (const folder of folders) {
     const { localId } = folder;
     try {
       const picked = await pickUp(folder, deps);
       if (picked) results.push({ localId, ...picked });
+      if (picked?.result === "failed" || (tries.get(folder.dir) ?? 0) >= MAX_TRIES) ok = false;
     } catch (err) {
+      ok = false;
       results.push({ localId, result: "failed", reason: String(getLoggableErrorSummary(err)) });
     }
   }
@@ -111,7 +126,7 @@ export async function pickUpReplies(deps: PickUpRepliesDeps): Promise<PickedUpCh
     if (report !== lastReport) log[failed ? "warn" : "info"](report);
     lastReport = report;
   }
-  return results;
+  return { ok, chats: results };
 }
 
 let loaded = false;
@@ -137,7 +152,7 @@ async function pickUp(
 ): Promise<Omit<PickedUpChat, "localId"> | null> {
   const now = deps.now ?? Date.now();
   folder.removeDrafts(now);
-  if (deps.look?.(folder.localId) || folder.isSettled()) {
+  if (deps.isOpen?.(folder.localId) || folder.isSettled()) {
     tries.delete(folder.dir);
     folder.removeSettled(KEEP_REPLY_MS, now);
     return null;
@@ -186,11 +201,12 @@ async function answerOf<T>(question: Promise<T>, deps: PickUpRepliesDeps): Promi
 }
 
 /**
- * Stop the running reply of a chat that is not open here. "failed" when a message waits instead:
- * it would still go out.
+ * Stop the running reply of a chat that is not open here. "failed" when a message waits instead,
+ * which would still go out, and when another Cockpit runs the chat.
  */
 export function stopUnopenedChat(localId: string, root?: string): "done" | "failed" {
   try {
+    if (!ownsTrialChats(root)) return "failed";
     const folder = new ChatFolder(localId, root);
     const reply = folder.current();
     if (!reply || reply.ended()) return folder.waiting().length === 0 ? "done" : "failed";
@@ -222,8 +238,8 @@ function endWhenDone(folder: ChatFolder, timing: ReplyDriverOptions["timing"]): 
 }
 
 /**
- * The chat that already has this conversation. Between replies no process holds it, so nothing else
- * would stop a second one from being attached.
+ * The chat whose folder names this conversation. The folder goes 24 hours after the last reply, so
+ * its saved row is asked as well.
  */
 export function chatOfConversation(conversationId: string, root?: string): string | null {
   try {

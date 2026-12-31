@@ -29,6 +29,7 @@ import {
   type OrchestrateDrivenSessionResumeDeps,
 } from "./driven-session-launch";
 import type { ReplyDriver } from "./claude-reply-driver";
+import { claimTrialChats } from "./claude-reply-owner";
 import { mountDrivenSessionRoutes } from "./routes/driven-sessions";
 import { base, command, env, starts, until, useStandIn } from "./testing/claude-reply-chat";
 
@@ -231,7 +232,7 @@ test("cost rows are numbered on from the database when the chat's folder is gone
   sendDrivenSessionInput(before, "one");
   await until(OVER, () => Boolean(new ChatFolder(before.localId).current()?.ended()));
   await die(before);
-  expect(new ChatFolder(before.localId).removeIfSettled()).toBe(true);
+  expect(new ChatFolder(before.localId).removeSettled(0)).toBe(true);
   const registry = new DrivenSessionRegistry();
   const row = rowOf(before, { harnessSessionId: before.harnessSessionId });
   const deps = { ...resumeDeps(row, registry), nextCostRow: async () => 7 };
@@ -261,6 +262,9 @@ test("a stop of a chat that is loaded but not opened ends its reply", async () =
     driverGeneration: 0,
     startedAt: before.startedAt,
   });
+  await claimTrialChats();
+  // Its workspace can be gone while its reply runs on. Then it is no less to be stopped.
+  placeholder.status = "unrecoverable";
   expect(stopDrivenSession(placeholder)).toBe(true);
   await until("the process is gone", () => starts().every(({ pid }) => !isPresent(pid)));
   // Expected false before: a chat with nothing to stop is stopped, as an opened one is.
@@ -281,39 +285,79 @@ test("opening a chat and asking whether it is saved use the same database handle
   expect(handles).toEqual([db, db]);
 });
 
-test("a conversation is not attached beside a chat that still has a message to send", async () => {
-  const chat = open();
-  sendDrivenSessionInput(chat, "one");
-  await until(OVER, () => Boolean(new ChatFolder(chat.localId).current()?.ended()));
-  await die(chat);
-  new ChatFolder(chat.localId).enqueue({ id: crypto.randomUUID(), text: "two", line: "{}" });
-  const outcome = await orchestrateDrivenSessionAttach(chat.harnessSessionId ?? "", {
+describe("attaching a conversation that is already a chat of the trial", () => {
+  const NO_HOLDER = { liveness: "not_running" as const, holder: null, basis: "test: not held" };
+  const IDLE = {
     getDb: async () => DB,
-    registry: new DrivenSessionRegistry(),
     locateConversation: async () => ({ jsonlPath: "/x.jsonl", cwd: base }),
-    resumeChat: async () => ({ outcome: "not-found" }),
+    readPresence: async () => "IDLE" as const,
+    classifyHolder: async () => NO_HOLDER,
+  };
+
+  async function chatWithReply(): Promise<DrivenSessionRecord> {
+    const chat = open();
+    sendDrivenSessionInput(chat, "one");
+    await until(OVER, () => Boolean(new ChatFolder(chat.localId).current()?.ended()));
+    return chat;
+  }
+
+  test("opens that chat, found by its record, also when its folder is gone", async () => {
+    const chat = await chatWithReply();
+    new ChatFolder(chat.localId).removeSettled(0);
+    const registry = new DrivenSessionRegistry();
+    registry.register(chat);
+    const row = rowOf(chat, { harnessSessionId: chat.harnessSessionId });
+    const outcome = await orchestrateDrivenSessionAttach(chat.harnessSessionId ?? "", {
+      ...resumeDeps(row, registry),
+      ...IDLE,
+      resumeChat: (localId) => orchestrateDrivenSessionResume(localId, resumeDeps(row, registry)),
+    });
+    expect(outcome).toEqual({ outcome: "attached", record: chat });
+    await die(chat);
   });
-  expect(outcome).toMatchObject({ outcome: "refused", reason: "own-chat-unfinished" });
+
+  test("finds it in the database, and attaches no second one when it cannot be opened", async () => {
+    const outcome = await orchestrateDrivenSessionAttach("theirs", {
+      ...IDLE,
+      registry: new DrivenSessionRegistry(),
+      savedReplyChat: async () => "their-chat",
+      resumeChat: async () => ({ outcome: "not-found" }),
+    });
+    expect(outcome).toMatchObject({ outcome: "refused", reason: "own-chat" });
+  });
+
+  test("is refused while another program holds an idle one", async () => {
+    const chat = await chatWithReply();
+    const registry = new DrivenSessionRegistry();
+    registry.register(chat);
+    const outcome = await orchestrateDrivenSessionAttach(chat.harnessSessionId ?? "", {
+      ...IDLE,
+      registry,
+      readPresence: async () => "LIVE" as const,
+      resumeChat: async () => {
+        throw new Error("it must not be opened");
+      },
+    });
+    expect(outcome).toMatchObject({ outcome: "refused", reason: "live-writer" });
+    await die(chat);
+  });
 });
 
-test("attaching a conversation that is already such a chat opens that chat", async () => {
+test("a chat of another Cockpit is not opened, and its page says who has it", async () => {
   const chat = open();
-  sendDrivenSessionInput(chat, "one");
-  await until("the answer", () => has(chat, "result"));
   const registry = new DrivenSessionRegistry();
-  registry.register(chat);
-  const row = rowOf(chat, { harnessSessionId: chat.harnessSessionId });
-  const outcome = await orchestrateDrivenSessionAttach(chat.harnessSessionId ?? "", {
-    ...resumeDeps(row, registry),
-    locateConversation: async () => ({ jsonlPath: "/x.jsonl", cwd: base }),
-    resumeChat: (localId) => orchestrateDrivenSessionResume(localId, resumeDeps(row, registry)),
-  });
-  expect(outcome).toEqual({ outcome: "attached", record: chat });
+  const row = rowOf(chat, { harnessSessionId: "c1" });
+  const deps = { ...resumeDeps(row, registry), claimTrialChats: async () => false };
+  const outcome = await orchestrateDrivenSessionResume(chat.localId, deps);
+  expect(outcome).toMatchObject({ outcome: "unrecoverable", retryable: true });
+  expect(outcome.outcome === "unrecoverable" && outcome.reason).toContain("Another Cockpit");
+  // Listed, so that its page has something to show the reason on, and can try again.
+  expect(registry.list().map(({ status }) => status)).toEqual(["reconnecting"]);
   await die(chat);
 });
 
 describe("the switch, on the route of the page", () => {
-  async function start(on: boolean, body: Record<string, unknown>) {
+  async function start(on: boolean, body: Record<string, unknown>, owner = true) {
     const app = express();
     app.use(express.json());
     const registry = new DrivenSessionRegistry();
@@ -322,6 +366,7 @@ describe("the switch, on the route of the page", () => {
       command,
       scratchCwd: base,
       processPerReply: () => on,
+      claimTrialChats: async () => owner,
       onHarnessSessionLinked: () => undefined,
       onStateChange: () => undefined,
     });
@@ -348,6 +393,13 @@ describe("the switch, on the route of the page", () => {
     expect(await start(true, {})).toEqual({
       status: 201,
       transportId: TRANSPORT_ID_CLAUDE_PER_REPLY,
+    });
+  });
+
+  test("on, but another Cockpit has these chats: it gets the present way", async () => {
+    expect(await start(true, {}, false)).toEqual({
+      status: 201,
+      transportId: "claude-stream-json",
     });
   });
 

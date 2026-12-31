@@ -1,7 +1,7 @@
 /** The per-reply transport (mt#7117) in ordinary use. See ./testing/claude-reply-chat.ts. */
 /* eslint-disable custom/no-real-fs-in-tests -- named pipes, renames and hard links are the subject */
 import { describe, expect, test } from "bun:test";
-import { readdirSync, rmSync, statSync } from "fs";
+import { readdirSync, renameSync, rmSync, statSync } from "fs";
 import { join } from "path";
 import { ChatFolder, listChatFolders, removeLeftovers } from "./claude-reply-folder";
 import { isPresent } from "./claude-reply-process";
@@ -124,7 +124,7 @@ describe("a chat with a process only while it replies", () => {
 });
 
 test("a chat between replies does not look at its files by itself", async () => {
-  const cockpit = new Cockpit(undefined, {}, undefined, 0);
+  const cockpit = new Cockpit();
   cockpit.send("one");
   await replyOver(1);
   await new Promise((resolve) => setTimeout(resolve, 100));
@@ -263,43 +263,17 @@ describe("the folder", () => {
     chat.open(crypto.randomUUID(), 3);
     const next = chat.claimNext();
     expect(next?.meta().firstTurn).toBe(3);
-    // Another Cockpit that saw reply 1 must not take the new one for an old one.
-    expect(next?.n).toBeGreaterThan(1);
   });
 
   test("a removal that breaks off leaves nothing that looks like an open reply", () => {
     const chat = folder();
     chat.open(crypto.randomUUID());
     chat.claimNext()?.end({ at: new Date(0).toISOString(), how: "complete", nextTurn: 3 });
-    const gone = chat.moveAway();
-    expect(gone).not.toBeNull();
+    // As far as a removal gets before it deletes anything.
+    renameSync(chat.dir, join(root, "gone-1"));
     expect(chat.current()).toBeNull();
     expect(listChatFolders(root)).toEqual([]);
     removeLeftovers(root);
     expect(readdirSync(root)).toEqual([]);
-  });
-
-  test("a Cockpit that slept for a day removes nothing that came meanwhile", () => {
-    const chat = folder();
-    chat.open(crypto.randomUUID());
-    const files = chat.claimNext();
-    files?.end({ at: new Date(0).toISOString(), how: "complete", nextTurn: 3 });
-    // It decided to remove the chat, slept, and the other Cockpit went on in between.
-    const moveAway = chat.moveAway.bind(chat);
-    chat.moveAway = () => {
-      chat.moveAway = moveAway;
-      folder().claimNext();
-      return moveAway();
-    };
-    expect(chat.removeIfSettled()).toBe(false);
-    expect(chat.current()?.n).toBe(2);
-    expect(chat.current()?.meta().firstTurn).toBe(3);
-    chat.current()?.end({ at: new Date(0).toISOString(), how: "complete", nextTurn: 4 });
-    chat.moveAway = () => {
-      folder().enqueue({ id: crypto.randomUUID(), text: "late", line: "{}" });
-      return moveAway();
-    };
-    expect(chat.removeIfSettled()).toBe(false);
-    expect(chat.waiting()).toHaveLength(1);
   });
 });

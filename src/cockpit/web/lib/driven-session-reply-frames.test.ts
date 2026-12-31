@@ -36,13 +36,13 @@ describe("a reply that ends without a result", () => {
   });
 });
 
-test("a reply that another Cockpit went on from, and a stop that failed, say so", () => {
-  const elsewhere = { type: ENDED, how: "elsewhere", error: "Reload the page" };
-  expect(fold(ASKED, elsewhere).errorMessage).toBe("Reload the page");
+test("a stop that failed says so, until one works or the reply is done", () => {
   const failed = fold(ASKED, { type: "minsky_stop_failed" });
   expect(failed.errorMessage).toContain("could not be stopped");
   // The reply may run on.
   expect(failed.interactionState).toBe("streaming");
+  expect(foldDrivenSessionEvent(failed, { type: ENDED, how: "stopped" }).errorMessage).toBeNull();
+  expect(foldDrivenSessionEvent(failed, { type: "result" }).errorMessage).toBeNull();
 });
 
 test("a message kept for the next reply, and one not sent, are shown as such", () => {

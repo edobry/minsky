@@ -1,6 +1,5 @@
 /**
- * The per-reply transport (mt#7117) when a Cockpit dies, at each step of a reply, and with two
- * Cockpits. See ./testing/claude-reply-chat.ts.
+ * The per-reply transport (mt#7117) when a Cockpit dies, at each step of a reply. See ./testing/claude-reply-chat.ts.
  */
 /* eslint-disable custom/no-real-fs-in-tests -- named pipes, renames and hard links are the subject */
 import { describe, expect, test } from "bun:test";
@@ -191,12 +190,13 @@ describe("when the Cockpit dies", () => {
     for (const { pid } of starts()) if (isPresent(pid)) process.kill(pid, "SIGTERM");
     await until("no process", noProcessLeft);
     const second = await nextCockpitAnswers("slow 4", 1);
-    // The first Cockpit wrote the cost row. Seeing the result again writes none.
+    // Expected no second report before. The first one may not have reached the database, so it is
+    // made again under the same number, and the database keeps one.
     expect(first.costRows()).toEqual([0]);
-    expect(second.costRows()).toEqual([]);
+    expect(second.costRows()).toEqual([0]);
     second.send("next");
     await replyOver(2);
-    expect(second.costRows()).toEqual([1]);
+    expect(second.costRows()).toEqual([0, 1]);
   });
 
   test("and Claude ended with it, as after a restart of the Mac: it says the reply was cut off", async () => {
@@ -230,160 +230,32 @@ describe("when the Cockpit dies", () => {
   });
 });
 
-describe("two Cockpits with the same chat", () => {
-  test("never have two processes, and no message is sent twice", async () => {
-    const first = new Cockpit();
-    const second = new Cockpit(conversation());
-    let most = 0;
-    const count = () => {
-      most = Math.max(most, starts().filter(({ pid }) => isPresent(pid)).length);
-    };
-    const sampling = setInterval(count, 5);
-    for (let i = 0; i < 6; i++) {
-      first.send(`a${i}`);
-      second.send(`b${i}`);
-      await new Promise((resolve) => setTimeout(resolve, i * 90));
-    }
-    await until(
-      "everything is answered",
-      () => savedMessages().length >= 12 && folder().current()?.ended() !== null
-    );
-    clearInterval(sampling);
-    expect(most).toBe(1);
-    expect(starts().length).toBeGreaterThan(1);
-    expect(savedMessages().sort()).toEqual(
-      [0, 1, 2, 3, 4, 5].flatMap((i) => [`a${i}`, `b${i}`]).sort()
-    );
-    expect([...first.costRows(), ...second.costRows()].sort((a, b) => a - b)).toEqual(
-      [...new Set([...first.costRows(), ...second.costRows()])].sort((a, b) => a - b)
-    );
-  }, 20_000);
+test("a second start of the same reply ends without running Claude", async () => {
+  folder().open(crypto.randomUUID());
+  const files = folder().claimNext();
+  if (!files) throw new Error("not claimed");
+  const args = ["--session-id", conversation()];
+  const start = () => startReplyProcess(files, { command, args, cwd: base, env });
+  for (let i = 0; i < 5; i++) start();
+  await until("a start", () => starts().length > 0);
+  // One that comes when the first already runs.
+  start();
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(starts()).toHaveLength(1);
+  expect(files.process()?.pid).toBe(starts()[0]?.pid ?? -1);
+});
 
-  test("the slower one shows every reply, also when the other went on to the next", async () => {
-    const first = new Cockpit();
-    const second = new Cockpit(conversation(), { pollMs: 600, startMs: 100 });
-    first.send("slow 15");
-    await until("the second one follows", () => second.frames("stream_event").length > 0);
-    first.send("and this");
-    await replyOver(1);
-    first.send("two");
-    await until("the last answer", () => second.answers().includes("answer to two"));
-    expect(second.answers()).toEqual(first.answers());
-    second.send("three");
-    await until("the next answer", () => first.answers().includes("answer to three"));
-    await until("no process", noProcessLeft);
-    expect(shown(second).refused).toEqual([]);
-  });
-
-  test("a second start of the same reply ends without running Claude", async () => {
-    folder().open(crypto.randomUUID());
-    const files = folder().claimNext();
-    if (!files) throw new Error("not claimed");
-    const args = ["--session-id", conversation()];
-    const start = () => startReplyProcess(files, { command, args, cwd: base, env });
-    for (let i = 0; i < 5; i++) start();
-    await until("a start", () => starts().length > 0);
-    // One that comes when the first already runs.
-    start();
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    expect(starts()).toHaveLength(1);
-    expect(files.process()?.pid).toBe(starts()[0]?.pid ?? -1);
-  });
-
-  test("a message handed to a reply that the other one is settling goes to the next", () => {
-    const chat = chatWithoutCockpit();
-    chat.enqueue(message("early"));
-    const late = chat.enqueue(message("late"));
-    const files = chat.claimNext();
-    const [early] = chat.waiting();
-    expect(files?.claimWrite(early?.name ?? "")).toBe(true);
-    files?.markWritten();
-    files?.close();
-    // Taken in before the reply was closed, so it is this reply's to settle.
-    expect(files?.messages().map(({ text }) => text)).toEqual(["early"]);
-    expect(files?.claimWrite(late.name)).toBe(false);
-    expect(files?.writing()).toBe(false);
-    expect(chat.waiting().map(({ text }) => text)).toEqual(["late"]);
-  });
-
-  test("a message is answered though the other one is about to end the process", async () => {
-    const first = new Cockpit();
-    first.send("one");
-    await until("the result", () => first.frames("result").length > 0);
-    await first.die();
-    // The first Cockpit found nothing left to do and stopped here, before its signal.
-    folder().current()?.close();
-    const second = new Cockpit(conversation());
-    second.send("two");
-    await until("the answer", () => second.answers().includes("answer to two"));
-    await until("no process", noProcessLeft);
-    expect(savedMessages()).toEqual(["one", "two"]);
-    expect(folder().current()?.n).toBe(2);
-  });
-
-  test("a message handed over while the other one ends the process is answered", async () => {
-    const first = new Cockpit();
-    first.send("one");
-    // The other Cockpit, at the first moment after the answer at which it is let in or refused.
-    const chat = folder();
-    await until("the result", () => first.frames("result").length > 0);
-    const { name, line } = chat.enqueue(message("slow 8 two"));
-    const files = chat.current();
-    // Slow, so that a signal already on its way would cut it off.
-    if (files?.claimWrite(name)) {
-      write(files, `${line}\n`);
-      files.markWritten();
-    }
-    await until("the second answer", () => first.answers().includes("answer to slow 8 two"));
-    await until("no process", noProcessLeft);
-    expect(savedMessages()).toEqual(["one", "slow 8 two"]);
-    expect(first.frames(ENDED)).toEqual([]);
-  });
-
-  test("a message that was left in a closed reply is not lost", async () => {
-    const chat = chatWithoutCockpit();
-    const { name } = chat.enqueue(message("one"));
-    const files = chat.claimNext();
-    files?.claimWrite(name);
-    files?.settleNeverStarted();
-    files?.close();
-    // Its Cockpit ended while settling, so another takes over after a moment.
-    expect(files?.claimSettling(60_000)).toBe(true);
-    await nextCockpitAnswers("one", 1);
-  });
-
-  test("only one settles, and a message is given back once", () => {
-    const chat = chatWithoutCockpit();
-    const { name } = chat.enqueue(message("one"));
-    const files = chat.claimNext();
-    files?.claimWrite(name);
-    files?.close();
-    expect([files?.claimSettling(60_000), files?.claimSettling(60_000)]).toEqual([true, false]);
-    const [stored] = files?.messages() ?? [];
-    if (!files || !stored) throw new Error("not in the reply");
-    expect([files.drop(stored), files.drop(stored)]).toEqual([true, false]);
-    const waiting = chat.enqueue(message("two"));
-    expect([chat.dropWaiting(waiting), chat.dropWaiting(waiting)]).toEqual([true, false]);
-  });
-
-  test("both pages hear of a stop and of what was not sent", async () => {
-    const first = new Cockpit();
-    const second = new Cockpit(conversation());
-    first.send("slow 40 late deaf");
-    await until("both follow", () => second.frames("stream_event").length > 1);
-    first.send("too late");
-    await until("handed over", () => (folder().current()?.messages().length ?? 0) === 2);
-    second.transport.stopReply(second.driver);
-    for (const cockpit of [first, second]) {
-      await until("the notice", () => cockpit.frames(ENDED).length > 0);
-      expect(cockpit.frames(ENDED)[0]?.["how"]).toBe("stopped");
-      expect(shown(cockpit).refused).toEqual(["too late"]);
-    }
-  });
-
-  test("only one of them begins the next reply", () => {
-    folder().open(crypto.randomUUID());
-    expect(folder().claimNext()?.n).toBe(1);
-    expect(folder().claimNext()).toBeNull();
-  });
+test("what a stop gave back is said again, and not sent, by the next Cockpit", async () => {
+  const chat = chatWithoutCockpit();
+  const waiting = chat.enqueue(message("not this"));
+  const files = chat.claimNext();
+  // It wrote down what it was about to give back, and ended before it had removed it.
+  const end = { at: new Date().toISOString(), how: "stopped" as const, nextTurn: 0 };
+  files?.end({ ...end, refused: [waiting.id] });
+  const cockpit = new Cockpit(conversation());
+  await until("the refusal", () => cockpit.frames(REFUSED).length > 0);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(shown(cockpit).refused).toEqual(["not this"]);
+  expect(starts()).toHaveLength(0);
+  expect(chat.waiting()).toEqual([]);
 });

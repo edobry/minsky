@@ -1,5 +1,5 @@
 /**
- * Steps on files that happen fully or not at all, and for one caller only (mt#7117). What a chat
+ * Steps on files that happen fully or not at all (mt#7117). What a chat
  * keeps on disk is built from these: see ./claude-reply-folder.ts.
  */
 import {
@@ -77,6 +77,19 @@ export function createOnce(path: string, content: string): boolean {
   } finally {
     rmSync(draft, { force: true });
   }
+}
+
+/** Who a process is, as "<pid> <start time>". Null without the file. */
+export function readIdentity(path: string): { pid: number; startedAt: string } | null {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8") as string;
+  } catch (err) {
+    if (codeOf(err) === "ENOENT") return null;
+    throw err;
+  }
+  const [pid = "0", ...rest] = text.trim().split(/\s+/);
+  return { pid: Number(pid), startedAt: rest.join(" ") };
 }
 
 export function exists(path: string): boolean {

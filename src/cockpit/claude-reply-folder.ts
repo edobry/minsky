@@ -11,30 +11,19 @@
  *         pid                            "<pid> <start time>", made by the process itself
  *         writing                        a message is being written into the pipe
  *         sent/<name>.json               the messages of this reply
- *         closed/                        `sent`, renamed once the reply takes no more messages
- *         settling                       a Cockpit is settling them
  *         stop                           the person stopped this reply
- *         cost-<k>                       result k has its cost row
  *         end.json                       the reply is over and its messages are settled
  *
- * Any Cockpit can die at any line of this file, and two can run at once. So no file is ever
- * changed in place: a step is one rename or one hard link, which happens fully or not at all and
- * for one caller only. Whether a message belongs to a reply is decided in one place: it was moved
- * into `sent` before `sent` was renamed, or it goes to the next reply. A file that is damaged all the same is put aside and counts as missing.
+ * Beside the chats, `.owner-<k>` names the one Cockpit that works on them (./claude-reply-owner.ts).
+ * It can die at any line of this file. So no file is ever changed in place: a step is one rename or
+ * one hard link, which happens fully or not at all. A file that is damaged all the same is put
+ * aside and counts as missing.
  */
-import {
-  mkdirSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
-import { createOnce, exists, namesIn, readJson, won, writeWhole } from "./claude-reply-files";
+import { createOnce, exists, namesIn, readJson, writeWhole } from "./claude-reply-files";
 import {
   messageName,
   messagesIn,
@@ -51,12 +40,9 @@ export const KEEP_REPLY_MS = 24 * 60 * 60 * 1000;
 const CHAT_FILE = "chat.json";
 /** Begins the name of a folder that is being removed. */
 const GONE = "gone-";
-/** Nothing takes this long to be put in place. */
-export const DRAFT_MS = 60_000;
 
 interface ChatFile {
   conversationId: string;
-  replies: number;
   nextTurn: number;
 }
 
@@ -81,16 +67,14 @@ export class ChatFolder {
   }
 
   /**
-   * Make the folder, unless it is there. `nextTurn` is given for a chat that had replies before,
-   * whose old folder is gone: the number of its next cost row. Its replies then count from the time
-   * in seconds, so that another Cockpit does not take a new one for one it has seen.
+   * Make the folder, unless it is there. `nextTurn` is the number of the chat's next cost row, for
+   * one that had replies before and whose old folder is gone.
    */
-  open(conversationId: string, nextTurn?: number): void {
+  open(conversationId: string, nextTurn = 0): void {
     mkdirSync(this.waitingDir, { recursive: true, mode: 0o700 });
-    const replies = nextTurn === undefined ? 0 : Math.floor(Date.now() / 1000);
     createOnce(
       join(this.dir, CHAT_FILE),
-      JSON.stringify({ conversationId, replies, nextTurn: nextTurn ?? 0 } satisfies ChatFile)
+      JSON.stringify({ conversationId, nextTurn } satisfies ChatFile)
     );
   }
 
@@ -107,9 +91,11 @@ export class ChatFolder {
     return messagesIn(this.waitingDir);
   }
 
-  /** True for the one caller that removes it. */
-  dropWaiting({ name }: StoredMessage): boolean {
-    return won(() => unlinkSync(join(this.waitingDir, name)));
+  /** Remove a message, whether it waits or the last reply was given it. */
+  forget({ name }: StoredMessage): void {
+    rmSync(join(this.waitingDir, name), { force: true });
+    const last = this.current();
+    if (last) rmSync(join(last.path("sent"), name), { force: true });
   }
 
   private numbers(): number[] {
@@ -125,22 +111,19 @@ export class ChatFolder {
   }
 
   /** Settle the last reply again if its `end.json` was damaged. Up to `known`, all are over. */
-  endAgain(known: number): void {
+  endAgain(known: number, nextTurn: number): void {
     const last = this.current();
     if (!last || last.n > known || last.ended()) return;
-    last.end({ at: new Date().toISOString(), how: "complete", nextTurn: last.nextTurn() });
+    last.end({ at: new Date().toISOString(), how: "complete", nextTurn });
   }
 
-  /**
-   * Put the folder of the next reply in place. Null when the last one is not over, or when another
-   * Cockpit was first. The caller that gets it starts the process.
-   */
+  /** Put the folder of the next reply in place. Null when the last one is not over. */
   claimNext(): ReplyFiles | null {
     const last = this.current();
     const end = last?.ended();
     if (last && !end) return null;
     const chat = this.chat();
-    const n = Math.max(last?.n ?? 0, chat?.replies ?? 0) + 1;
+    const n = (last?.n ?? 0) + 1;
     const draft = join(this.dir, `draft-${randomUUID()}`);
     mkdirSync(join(draft, "sent"), { recursive: true, mode: 0o700 });
     const made = Bun.spawnSync(["mkfifo", "-m", "600", join(draft, "in")], { timeout: 5000 });
@@ -157,15 +140,7 @@ export class ChatFolder {
       { mode: 0o600 }
     );
     const dir = join(this.dir, String(n));
-    if (!won(() => renameSync(draft, dir))) {
-      rmSync(draft, { recursive: true, force: true });
-      return null;
-    }
-    // A caller that was asleep since it read `last` can have taken a number that was already used.
-    if (this.current()?.n !== n) {
-      rmSync(dir, { recursive: true, force: true });
-      return null;
-    }
+    renameSync(draft, dir);
     for (const old of this.numbers()) {
       if (old < n) rmSync(join(this.dir, String(old)), { recursive: true, force: true });
     }
@@ -179,42 +154,18 @@ export class ChatFolder {
 
   /** Remove a settled chat this long after its last reply. */
   removeSettled(olderThanMs: number, now = Date.now()): boolean {
-    const end = this.current()?.ended();
-    const since = end ? Date.parse(end.at) : this.lastChange();
-    return now - since >= olderThanMs && this.removeIfSettled();
-  }
-
-  /**
-   * The folder goes in one step, and only then is looked at again: what another Cockpit put there
-   * since the first look comes back.
-   */
-  removeIfSettled(): boolean {
     if (!this.isSettled()) return false;
-    const gone = this.moveAway();
-    if (!gone) return false;
-    if (gone.isSettled()) {
-      rmSync(gone.dir, { recursive: true, force: true });
-      return true;
-    }
-    if (!won(() => renameSync(gone.dir, this.dir))) {
-      for (const { name } of gone.waiting()) {
-        won(() => renameSync(join(gone.waitingDir, name), join(this.waitingDir, name)));
-      }
-    }
-    return false;
+    const end = this.current()?.ended();
+    if (now - (end ? Date.parse(end.at) : this.lastChange()) < olderThanMs) return false;
+    this.removeAll();
+    return true;
   }
 
-  /** Remove the chat's files, also what nobody settled. */
+  /** In one step, so that a removal that breaks off leaves nothing that looks like a chat. */
   removeAll(): void {
-    const gone = this.moveAway();
-    if (gone) rmSync(gone.dir, { recursive: true, force: true });
-  }
-
-  /** Null when another Cockpit was first. */
-  moveAway(): ChatFolder | null {
-    const root = dirname(this.dir);
-    const gone = new ChatFolder(`${GONE}${randomUUID()}`, root);
-    return won(() => renameSync(this.dir, gone.dir)) ? gone : null;
+    const gone = join(dirname(this.dir), `${GONE}${randomUUID()}`);
+    renameSync(this.dir, gone);
+    rmSync(gone, { recursive: true, force: true });
   }
 
   /** When anything was last written here. */
@@ -228,7 +179,7 @@ export class ChatFolder {
     );
   }
 
-  /** Remove what a crash left half made, and damaged files. Another Cockpit may be making one now. */
+  /** Remove what a crash left half made, and damaged files. */
   removeDrafts(now = Date.now()): void {
     const last = this.current();
     for (const dir of [this.dir, this.waitingDir, ...(last ? [last.dir] : [])]) {
@@ -236,10 +187,9 @@ export class ChatFolder {
         const damaged = name.endsWith(".damaged");
         if (!damaged && !name.startsWith("draft-") && !name.endsWith(".tmp")) continue;
         const path = join(dir, name);
-        const info = statSync(path, { throwIfNoEntry: false });
-        const age = info ? now - info.mtimeMs : 0;
-        if (age > (damaged ? KEEP_REPLY_MS : DRAFT_MS))
-          rmSync(path, { recursive: true, force: true });
+        const since = statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? now;
+        if (damaged && now - since <= KEEP_REPLY_MS) continue;
+        rmSync(path, { recursive: true, force: true });
       }
     }
   }
@@ -259,13 +209,8 @@ export function listChatFolders(root: string = drivesRoot()): ChatFolder[] {
 }
 
 /** Finish removals that broke off. */
-export function removeLeftovers(root: string = drivesRoot(), olderThanMs = 0): void {
+export function removeLeftovers(root: string = drivesRoot()): void {
   for (const name of namesIn(root)) {
-    if (!name.startsWith(GONE)) continue;
-    const path = join(root, name);
-    const since = statSync(path, { throwIfNoEntry: false })?.ctimeMs;
-    if (since !== undefined && Date.now() - Math.floor(since) >= olderThanMs) {
-      rmSync(path, { recursive: true, force: true });
-    }
+    if (name.startsWith(GONE)) rmSync(join(root, name), { recursive: true, force: true });
   }
 }

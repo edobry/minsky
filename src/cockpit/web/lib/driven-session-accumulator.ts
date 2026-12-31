@@ -60,8 +60,7 @@
  *   goes with `minsky_input_taken`, once Claude has the message, or when it is refused.
  * - `minsky_stop_failed` — the reply could not be stopped and may run on.
  * - `minsky_reply_ended` — a reply that was stopped (`how: "stopped"`) or broke off
- *   (`"cut-off"`, with `error`) in a chat that goes on (mt#7117). `"elsewhere"`, with `error`:
- *   another Cockpit went on with the chat before this one had read all of the reply.
+ *   (`"cut-off"`, with `error`) in a chat that goes on (mt#7117).
  *
  * Over ACP (Codex), which has none of the Claude Code frames above:
  *
@@ -92,6 +91,7 @@ import { SYNTHETIC_MODEL_SENTINEL } from "@minsky/domain/ai/dispatch-models";
 // ---------------------------------------------------------------------------
 
 /** Begins the id of each block that shows a message the person sent. */
+const STOP_FAILED = "The reply could not be stopped. It may still be running.";
 export const OPERATOR_BLOCK = "driven:message:";
 /** Begins the id of a note about a message that waits for the next reply. */
 export const KEPT_BLOCK = "driven:kept:";
@@ -752,13 +752,13 @@ export function foldDrivenSessionEvent(
       return {
         ...state,
         activeTurn: null,
-        errorMessage: typeof payload["error"] === "string" ? payload["error"] : state.errorMessage,
+        errorMessage: typeof payload["error"] === "string" ? payload["error"] : null,
         interactionState: "awaiting-input",
       };
     }
 
     case "minsky_stop_failed":
-      return { ...state, errorMessage: "The reply could not be stopped. It may still be running." };
+      return { ...state, errorMessage: STOP_FAILED };
 
     case "minsky_input_taken":
       return { ...state, blocks: withoutKeptNote(state.blocks, payload["id"]) };
@@ -823,7 +823,12 @@ export function foldDrivenSessionEvent(
         durationMs: typeof payload["duration_ms"] === "number" ? payload["duration_ms"] : undefined,
         numTurns: typeof payload["num_turns"] === "number" ? payload["num_turns"] : undefined,
       };
-      return { ...state, resultSummary: summary, interactionState: "awaiting-input" };
+      return {
+        ...state,
+        resultSummary: summary,
+        interactionState: "awaiting-input",
+        errorMessage: state.errorMessage === STOP_FAILED ? null : state.errorMessage,
+      };
     }
 
     case "minsky_exit": {

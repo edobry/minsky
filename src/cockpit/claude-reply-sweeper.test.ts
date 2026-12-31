@@ -1,7 +1,7 @@
 /** The regular look at the folders of chats with a process per reply (mt#7117). */
 /* eslint-disable custom/no-real-fs-in-tests -- what is left on the disk is the subject */
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync } from "fs";
+import { existsSync } from "fs";
 import { chatsAreLoaded } from "./claude-reply-boot";
 import { ChatFolder, KEEP_REPLY_MS } from "./claude-reply-folder";
 import type { ReplyDriver } from "./claude-reply-driver";
@@ -18,6 +18,7 @@ import {
   Cockpit,
   command,
   env,
+  folder,
   replyOver,
   root,
   until,
@@ -80,5 +81,5 @@ test("removes the output of a chat that nobody has open", async () => {
   await replyOver(1);
   await cockpit.die();
   await sweepReplies({ registry: new DrivenSessionRegistry(), root, now: LATER });
-  expect(readdirSync(root)).toEqual([]);
+  expect(existsSync(folder().dir)).toBe(false);
 });

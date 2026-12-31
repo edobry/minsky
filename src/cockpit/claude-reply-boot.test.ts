@@ -16,6 +16,7 @@ import {
   withKnownConversation,
 } from "./claude-reply-boot";
 import { ChatFolder, drivesRoot, KEEP_REPLY_MS } from "./claude-reply-folder";
+import { claimTrialChats } from "./claude-reply-owner";
 import { isPresent, startReplyProcess } from "./claude-reply-process";
 import { DrivenSessionRegistry, TRANSPORT_ID_CLAUDE_PER_REPLY } from "./driven-session-host";
 import {
@@ -44,15 +45,19 @@ const CHAT_FILE = "chat.json";
 const GONE = "the process is gone";
 const NEVER = new Promise<never>(() => undefined);
 
-function pickUp(changes: Partial<PickUpRepliesDeps> = {}) {
-  return pickUpReplies({
+async function pickUp(changes: Partial<PickUpRepliesDeps> = {}) {
+  const { chats } = await pickUpReplies({
     resume: async () => ({ outcome: "not-found" }),
     isSaved: async () => false,
     root,
     timing: { quietMs: 300, startMs: 300, pollMs: 10, retryMs: 20 },
     ...changes,
   });
+  return chats;
 }
+
+/** What is left of the chats, beside the note of who owns them. */
+const left = () => (readdirSync(root) as string[]).filter((name) => !name.startsWith(".owner"));
 
 /** A chat whose folder cannot be read as one: its record is a folder. */
 function unreadableChat(localId: string, at = root): string {
@@ -80,7 +85,7 @@ describe("a reply whose chat is not known", () => {
     expect(await pickUp({ now: later })).toEqual([
       { localId: LOCAL, result: "removed", reason: "not-found" },
     ]);
-    expect(readdirSync(root)).toEqual([]);
+    expect(left()).toEqual([]);
   });
 
   test("a message that waits in it is removed after that time too", async () => {
@@ -100,7 +105,7 @@ describe("a reply whose chat is not known", () => {
     expect(folder().waiting()).toHaveLength(1);
   });
 
-  test("a message of a chat that another Cockpit created is sent, not removed", async () => {
+  test("a message of a chat this Cockpit did not load is sent, not removed", async () => {
     folder().open(crypto.randomUUID());
     folder().enqueue({ id: crypto.randomUUID(), text: "wanted", line: "{}" });
     const asked: string[] = [];
@@ -127,7 +132,7 @@ describe("a reply whose chat is not known", () => {
   });
 });
 
-test("drafts that a crash left are removed, a fresh one is not", async () => {
+test("drafts that a crash left are removed", async () => {
   folder().open(crypto.randomUUID());
   const old = join(folder().dir, "draft-old");
   const message = join(folder().dir, "waiting", "m.json.x.tmp");
@@ -144,7 +149,9 @@ test("drafts that a crash left are removed, a fresh one is not", async () => {
   expect(existsSync(old)).toBe(false);
   expect(existsSync(message)).toBe(false);
   expect(existsSync(damaged)).toBe(false);
-  expect(existsSync(join(folder().dir, "draft-new"))).toBe(true);
+  // Expected a fresh one to stay before, as another Cockpit could be making it. Only the owner makes
+  // any, never across a look, so every one is left over.
+  expect(existsSync(join(folder().dir, "draft-new"))).toBe(false);
 });
 
 describe("picking up says what became of each chat", () => {
@@ -191,7 +198,7 @@ describe("a chat that cannot be opened", () => {
     expect(told).toEqual([reason]);
     expect(folder().waiting()).toHaveLength(1);
     await pickUp({ ...deps, now: Date.now() + DAY + 60_000 });
-    expect(readdirSync(root)).toEqual([]);
+    expect(left()).toEqual([]);
   });
 
   test("for now: it is tried a stated number of times", async () => {
@@ -240,6 +247,7 @@ test("a stop reaches a reply whose chat is not open here", async () => {
   cockpit.send("child");
   await until("the command", () => cockpit.frames("system").length > 1);
   await cockpit.die();
+  await claimTrialChats(root);
   expect(stopUnopenedChat(LOCAL, root)).toBe("done");
   await until(GONE, () => starts().every(({ pid }) => !isPresent(pid)));
   // Expected "failed" before. Nothing runs and nothing waits, so there is nothing left to stop.
@@ -276,7 +284,9 @@ describe("one bad chat", () => {
 
   test("a folder of all chats that cannot be read is no error for the start", async () => {
     writeFileSync(root, "not a folder");
-    expect(await pickUp()).toEqual([]);
+    const deps = { root, isSaved: async () => false, resume: async () => ({ outcome: "x" }) };
+    // Nothing can be done there, so the look is not reported as a good one.
+    expect(await pickUpReplies(deps)).toEqual({ ok: false, chats: [] });
     rmSync(root);
   });
 

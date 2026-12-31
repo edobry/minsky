@@ -47,6 +47,7 @@ import {
   type DrivenSessionRow,
   type PersistedDrivenSessionStatus,
 } from "../storage/schemas/driven-sessions-schema";
+import { TRANSPORT_ID_CLAUDE_PER_REPLY } from "../storage/schemas/driven-session-defaults";
 
 // ---------------------------------------------------------------------------
 // Upsert
@@ -445,6 +446,19 @@ export async function isDrivenSessionSaved(
     sql`SELECT 1 FROM driven_sessions WHERE local_id = ${localId} LIMIT 1`
   );
   return Array.from(rows as Iterable<unknown>).length > 0;
+}
+
+/** The drive with this transport that has this conversation. Rejects like the above. */
+export async function savedReplyChatOf(
+  db: PostgresJsDatabase,
+  conversationId: string
+): Promise<string | null> {
+  const rows = await db.execute(
+    sql`SELECT local_id FROM driven_sessions WHERE harness_session_id = ${conversationId}
+        AND transport_id = ${TRANSPORT_ID_CLAUDE_PER_REPLY} LIMIT 1`
+  );
+  const [row] = Array.from(rows as Iterable<{ local_id: string }>);
+  return row?.local_id ?? null;
 }
 
 /** The number of a drive's next cost row, after the highest it has. Rejects like the above. */

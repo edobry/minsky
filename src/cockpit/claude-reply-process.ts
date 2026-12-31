@@ -89,11 +89,15 @@ export interface ProcessIdentity {
   startedAt: string;
 }
 
+export async function identityOf(pid: number): Promise<ProcessIdentity | null> {
+  return (await listProcesses()).find((candidate) => candidate.pid === pid) ?? null;
+}
+
 /** Whether this very process still runs. Throws when that cannot be found out. */
 export async function isSameProcess(identity: ProcessIdentity): Promise<boolean> {
   if (!isPresent(identity.pid)) return false;
-  const row = (await listProcesses()).find((candidate) => candidate.pid === identity.pid);
-  return row !== undefined && (!identity.startedAt || row.startedAt === identity.startedAt);
+  const row = await identityOf(identity.pid);
+  return row !== null && (!identity.startedAt || row.startedAt === identity.startedAt);
 }
 
 function send(pid: number, signal: NodeJS.Signals): void {

@@ -21,15 +21,12 @@ export const REPLY_TIMING = {
   quietMs: 10_000,
   /** For Claude to act on an interrupt, before it is ended. */
   interruptMs: 3000,
-  /** Settling a reply takes milliseconds. A Cockpit that needs longer has ended. */
-  settleMs: 5000,
   /** A message that waits longer than this is announced as kept for the next reply. */
   keptMs: 1000,
 };
 
 /**
- * Follows a growing file by position. The file stays open: another Cockpit removes it when it starts
- * the next reply, and its end can still be read then.
+ * Follows a growing file by position.
  */
 export class FileFollower {
   private fd: number | null = null;
@@ -44,7 +41,7 @@ export class FileFollower {
     try {
       this.fd ??= openSync(this.path, "r");
     } catch (err) {
-      // The process is not started yet, or the file was removed before it was ever opened here.
+      // The process is not started yet.
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw err;
     }
@@ -145,20 +142,18 @@ export function withoutFinishedPieces(payloads: Payload[]): Payload[] {
   return payloads.filter(({ type }, at) => type !== "stream_event" || at > lastWhole);
 }
 
-/** One reply as one Cockpit follows it. */
+/** One reply as this Cockpit follows it. */
 export interface FollowedReply {
   files: ReplyFiles;
   output: FileFollower;
   progress: ReplyProgress;
   firstTurn: number;
   since: number;
-  /** Started by an earlier or another Cockpit. */
+  /** Started by an earlier Cockpit. */
   adopted: boolean;
   verified: boolean;
   readBefore: boolean;
   interruptedAt: number | null;
-  /** This Cockpit settles its messages. */
-  settling: boolean;
 }
 
 export function followReply(files: ReplyFiles, adopted: boolean): FollowedReply {
@@ -172,18 +167,12 @@ export function followReply(files: ReplyFiles, adopted: boolean): FollowedReply 
     verified: false,
     readBefore: false,
     interruptedAt: null,
-    settling: false,
   };
 }
 
-/** The messages this reply was given. */
-export function messagesOf({ files }: FollowedReply): StoredMessage[] {
-  return files.messages();
-}
-
-/** Those Claude has not taken in. */
+/** The messages this reply was given and Claude has not taken in. */
 export function untaken(reply: FollowedReply): StoredMessage[] {
-  return messagesOf(reply).filter(({ id }) => !reply.progress.echoed.has(id));
+  return reply.files.messages().filter(({ id }) => !reply.progress.echoed.has(id));
 }
 
 /** Whether the process of this reply can be ended. */

@@ -719,7 +719,9 @@ export function createStartCommand(): Command {
       // (never blocks the bind) — persistence init is itself async and this
       // mirrors startSseBrokerWarmup()'s posture below; a client connecting
       // before this resolves just sees a brief "not found yet" that a retry
-      // clears once reconciliation completes.
+      // clears once reconciliation completes. It also opens the chats with a
+      // process per reply that have unfinished work, which can start Claude
+      // for a message that still waits (mt#7117).
       // The handler below no longer catches reconciliation FAILURES (mt#4103).
       // `loadPersistedDrivenSessions` now reports every outcome it can reach —
       // including a stall, an unavailable database, and a thrown error — as its
@@ -813,7 +815,8 @@ export function createStartCommand(): Command {
       // age; never an undelivered row whose addressee is still live.
       const stopWakePendingRetentionSweeper = startWakePendingRetentionSweeper();
       // Chats whose Claude runs only while it replies (mt#7117): removes their files in time and
-      // looks for replies and messages of another Cockpit.
+      // takes them over from a Cockpit that has ended. Does nothing until the call of
+      // `loadPersistedDrivenSessions` above has finished.
       const stopClaudeReplySweeper = startClaudeReplySweeper();
       // Main goals that stand still (mt#6195): once an hour, tell a busy chat whose main
       // goal has not moved for three hours, and keep the list the first page shows.

@@ -16,7 +16,7 @@ import {
 } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { ChatFolder } from "../claude-reply-folder";
+import { ChatFolder, drivesRoot } from "../claude-reply-folder";
 import { ReplyDriver } from "../claude-reply-driver";
 import { isPresent } from "../claude-reply-process";
 import { ClaudeReplyTransport, findConversationFile } from "../claude-reply-transport";
@@ -28,7 +28,6 @@ export const ENDED = "minsky_reply_ended";
 const TIMING = {
   pollMs: 10,
   retryMs: 20,
-  settleMs: 300,
   startMs: 1500,
   quietMs: 700,
   interruptMs: 400,
@@ -61,6 +60,8 @@ export function useStandIn(): void {
     for (const cockpit of open) await cockpit.die();
     for (const { pid } of starts()) if (isPresent(pid)) process.kill(pid, "SIGKILL");
     rmSync(base, { recursive: true, force: true });
+    // Other tests take a folder of trial chats as a sign that there are any.
+    rmSync(drivesRoot(), { recursive: true, force: true });
   });
 }
 
@@ -86,14 +87,12 @@ export class Cockpit {
   readonly events: DriverTransportEvent[] = [];
   readonly transport: ClaudeReplyTransport;
   readonly driver: ReplyDriver;
-  private readonly sweep: ReturnType<typeof setInterval> | undefined;
   readonly logStartsAt: string | undefined;
 
   constructor(
     conversationId?: string,
     timing: Partial<typeof TIMING> = {},
-    beforeStart = () => {},
-    sweepMs = 20
+    beforeStart = () => {}
   ) {
     this.transport = new ClaudeReplyTransport({
       command,
@@ -115,8 +114,6 @@ export class Cockpit {
     this.logStartsAt = spawned.logStartsAt;
     beforeStart();
     this.transport.attach(this.driver, base, (event) => this.events.push(event));
-    // Plays the sweep that looks for replies of another Cockpit.
-    if (sweepMs) this.sweep = setInterval(() => this.driver.look(), sweepMs);
     open.push(this);
   }
 
@@ -125,7 +122,6 @@ export class Cockpit {
   }
 
   async die(): Promise<void> {
-    clearInterval(this.sweep);
     this.driver.close();
     await this.driver.finished;
   }

@@ -1463,11 +1463,11 @@ export function stopDrivenSession(
   record: DrivenSessionRecord,
   opts: { graceMs?: number } = {}
 ): boolean {
-  if (isTerminalStatus(record.status)) return true;
-  // Loaded, but not opened: the record has no driver, and its reply can run all the same.
+  // Not opened: the record has no driver, and its reply can run all the same, whatever its status.
   if (record.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY && !hasLiveSessionDriver(record)) {
     return stopUnopenedChat(record.localId) === "done";
   }
+  if (isTerminalStatus(record.status)) return true;
   if (record.transport.stopReply) return record.transport.stopReply(record.proc) === "done";
   record.stopRequested = true;
   record.transport.stop(record.proc, opts);

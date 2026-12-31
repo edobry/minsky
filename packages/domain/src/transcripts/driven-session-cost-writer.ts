@@ -22,6 +22,7 @@
  * @see services/reviewer/src/review-timing.ts — the reused write-shape precedent
  */
 
+import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { log } from "@minsky/shared/logger";
@@ -54,6 +55,8 @@ export interface DrivenSessionCostWriteInput {
   durationApiMs: number | null;
   numTurns: number | null;
   modelUsage: Record<string, DrivenSessionCostModelUsageInput> | null;
+  /** The same turn can be reported twice, and gets one row (mt#7117). */
+  onlyOnce?: boolean;
 }
 
 export type WriteDrivenSessionCostOutcome = "written" | "error";
@@ -69,6 +72,13 @@ export async function writeDrivenSessionCost(
   input: DrivenSessionCostWriteInput
 ): Promise<WriteDrivenSessionCostOutcome> {
   try {
+    if (input.onlyOnce) {
+      const rows = await db.execute(
+        sql`SELECT 1 FROM driven_session_cost
+            WHERE local_id = ${input.localId} AND turn_index = ${input.turnIndex} LIMIT 1`
+      );
+      if (Array.from(rows as Iterable<unknown>).length > 0) return "written";
+    }
     await db.insert(drivenSessionCostTable).values({
       localId: input.localId,
       harnessSessionId: input.harnessSessionId,

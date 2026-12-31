@@ -77,6 +77,7 @@ import {
 import { isDispatchModelId, resolveDispatchModelArg } from "@minsky/domain/ai/dispatch-models";
 import { driveTransport, driveSelectionError } from "../drive-auth";
 import { processPerReplyEnabled } from "../claude-reply-switch";
+import { claimTrialChats, OTHER_OWNER, ownsTrialChats } from "../claude-reply-owner";
 import { TRANSPORT_ID_CLAUDE_PER_REPLY } from "../driver-transport";
 import { HARNESS_KIND_CODEX } from "@minsky/domain/storage/schemas/driven-session-defaults";
 import { readConfiguredOpenAiApiKey } from "@minsky/domain/credentials/openai-api-key";
@@ -150,6 +151,8 @@ export interface DrivenSessionRoutesOptions {
   getConfiguredOpenAiApiKey?: () => string | null;
   /** Override the switch `cockpit.drivenSession.processPerReply` (mt#7117, test seam). */
   processPerReply?: () => boolean;
+  /** Whether this Cockpit owns the chats of that trial, or can (test seam). */
+  claimTrialChats?: () => Promise<boolean>;
 }
 
 function isDriverAuthMode(value: unknown): value is DriverAuthMode {
@@ -287,11 +290,22 @@ export function mountDrivenSessionRoutes(
       });
       return;
     }
+    const asked = transportIdRaw === TRANSPORT_ID_CLAUDE_PER_REPLY;
+    const byDefault = !transportIdRaw && perReply && harnessKind === DEFAULT_HARNESS_KIND;
+    // One Cockpit has all chats of the trial. In any other, a new chat gets the present transport.
+    const owner =
+      (asked || byDefault) &&
+      (await (opts.claimTrialChats ?? claimTrialChats)().catch((err: unknown) => {
+        log.error(`[driven-session] cannot own trial chats: ${getLoggableErrorSummary(err)}`);
+        return false;
+      }));
+    if (asked && !owner) {
+      res.status(409).json({ error: "Another Cockpit runs the chats of this trial." });
+      return;
+    }
     const transportId =
       (transportIdRaw as string | undefined) ??
-      (perReply && harnessKind === DEFAULT_HARNESS_KIND
-        ? TRANSPORT_ID_CLAUDE_PER_REPLY
-        : driveTransport(harnessKind));
+      (owner ? TRANSPORT_ID_CLAUDE_PER_REPLY : driveTransport(harnessKind));
 
     const harnessConversationIdRaw = body["harnessConversationId"];
     if (
@@ -519,7 +533,9 @@ export function mountDrivenSessionRoutes(
       return;
     }
     if (!stopDrivenSession(record)) {
-      res.status(500).json({ error: "The reply could not be stopped. It may still be running." });
+      const theirs = record.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY && !ownsTrialChats();
+      const error = "The reply could not be stopped. It may still be running.";
+      res.status(theirs ? 409 : 500).json({ error: theirs ? OTHER_OWNER : error });
       return;
     }
     res.status(200).json({ sessionId: record.localId, status: record.status });
