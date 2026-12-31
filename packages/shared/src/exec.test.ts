@@ -279,10 +279,34 @@ describe("executeCommand enforces its timeout (mt#3418)", () => {
     return probe.exitCode === 0;
   };
 
+  const newProcessMarker = () => `minsky-exec-${crypto.randomUUID()}`;
+
+  it("distinguishes a live peer from this invocation's timeout child", async () => {
+    const marker = newProcessMarker();
+    const peerMarker = newProcessMarker();
+    expect(peerMarker).not.toBe(marker);
+
+    // Pass the peer's command as $0. The shell waits for EOF instead of running the busy loop.
+    const peer = Bun.spawn(["sh", "-c", "read -r line || :", ignoresSigterm(peerMarker)], {
+      stdin: "pipe",
+      timeout: 5_000,
+    });
+    try {
+      const alive = anyProcessMatching(peerMarker);
+      if (alive !== null) {
+        expect(alive).toBe(true);
+        expect(anyProcessMatching(marker)).toBe(false);
+      }
+    } finally {
+      peer.stdin.end();
+      await peer.exited;
+    }
+  });
+
   // AT1 — the defect itself. The child cannot be stopped by SIGTERM, so the
   // budget is only real if something escalates.
   it("kills a SIGTERM-ignoring child with SIGKILL, and rejects", async () => {
-    const marker = "minsky-exec-mt3418-at1";
+    const marker = newProcessMarker();
     let caught: unknown;
     // Monotonic, per `scripts/spawn-with-watchdog.ts`: `Date.now()` can step
     // backwards (NTP, a manual clock change) and would misreport the very
