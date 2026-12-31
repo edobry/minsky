@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import { CLOUD_WORKER_TOOLS } from "../../packages/domain/src/session/cloud/worker-tools";
-import { type MinskyCommandDeps, runMinskyCommand } from "./minsky";
+import { MAX_TOOL_WAIT_SECONDS } from "../../src/mcp/shim/client";
+import { CALL_LIMIT_MS, type MinskyCommandDeps, runMinskyCommand } from "./minsky";
 
 const COCKPIT = "https://cockpit.example.invalid";
 const SESSION = "cse_01InventedSession00000000";
@@ -148,7 +149,25 @@ describe("the worker's command", () => {
 
     expect(await runMinskyCommand([TOOL, ARGS], m.deps)).toBe(1);
 
+    expect(m.errors.join()).toContain("35 minutes");
     expect(m.errors.join()).toContain("may have");
+  });
+
+  test("waits longer than the longest wait of a tool", () => {
+    expect(CALL_LIMIT_MS).toBeGreaterThan(MAX_TOOL_WAIT_SECONDS * 1000);
+  });
+
+  test.each([
+    [[TOOL, "--args-file"]],
+    [[TOOL, ARGS, "--cockpit"]],
+    [["--cockpit", "--args-file", "/tmp/args.json", TOOL]],
+  ])("an option without a value is a usage error: %p", async (argv) => {
+    const m = machine({ files: { "/tmp/args.json": ARGS } });
+
+    expect(await runMinskyCommand(argv, m.deps)).toBe(1);
+
+    expect(m.errors.join()).toContain("Usage:");
+    expect(m.sent).toHaveLength(0);
   });
 
   test("without an address it sends nothing", async () => {

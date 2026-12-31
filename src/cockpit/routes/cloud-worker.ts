@@ -61,7 +61,17 @@ const NOT_LISTED =
 const NOT_AN_OBJECT = 'The body must be {"args": {…}, "session": "cse_…"}.';
 
 /** Arguments that the server would take as a path on this Mac, `bodyPath` to read from. */
-const PATH_ARGUMENTS = ["bodyPath", "repo", "workspace", "workspacePath"];
+export const PATH_ARGUMENTS = ["bodyPath", "repo", "workspace", "workspacePath"];
+
+/** Some tools answer a refusal as an ordinary result, `{"success": false}`, without `isError`. */
+function saysItFailed(text: string): boolean {
+  try {
+    return (JSON.parse(text) as { success?: unknown } | null)?.success === false;
+  } catch {
+    // intentional-swallow: a text that is no JSON says nothing of the kind.
+    return false;
+  }
+}
 
 /** One client per call: `initialize`, the call, and the end of its connection. */
 export function createDaemonToolCaller(
@@ -110,9 +120,10 @@ export function createDaemonToolCaller(
       const text = content
         .flatMap((part) => ((part as { type?: unknown }).type === "text" ? [part.text] : []))
         .join("\n");
-      return { isError: result.isError === true, text };
+      return { isError: result.isError === true || saysItFailed(text), text };
     } finally {
-      await client.closeSession();
+      // Not waited for: the answer is there. It never rejects, and the server drops idle ones.
+      void client.closeSession();
     }
   };
 }
@@ -139,11 +150,11 @@ async function callerOf(
   deps: CloudWorkerDeps
 ): Promise<TailnetNode | string> {
   const forwarded = req.headers["x-forwarded-for"];
+  const peer = req.socket.remoteAddress;
+  // `isLoopbackPeer` takes a missing address for a local one; a caller has to show one here.
+  if (peer === undefined || !isLoopbackPeer(peer)) return NOT_A_WORKER;
   // Node joins a second header onto the first with a comma.
-  if (!isLoopbackPeer(req.socket.remoteAddress) || typeof forwarded !== "string") {
-    return NOT_A_WORKER;
-  }
-  if (forwarded.includes(",")) return NOT_A_WORKER;
+  if (typeof forwarded !== "string" || forwarded.includes(",")) return NOT_A_WORKER;
   const labels = await deps.workerTags();
   if (labels.length === 0) return NO_TAG;
   const node = await deps.whois(forwarded.trim());

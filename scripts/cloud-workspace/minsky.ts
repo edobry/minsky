@@ -21,8 +21,8 @@ import {
 } from "../../packages/domain/src/session/cloud/worker-tools";
 import { isTailnetRunning, LOCAL_PROXY, realTailnetDeps } from "./claude-tailnet";
 
-/** A wait for a review can take this long. */
-const CALL_LIMIT_MS = 30 * 60_000;
+/** Longer than the longest wait of a tool, 30 minutes for a review. */
+export const CALL_LIMIT_MS = 35 * 60_000;
 
 const DONE = 0;
 const REFUSED = 1;
@@ -41,10 +41,12 @@ export interface MinskyCommandDeps {
   err(line: string): void;
 }
 
-/** The value after `name`, taken out of `argv`. */
-function option(argv: string[], name: string): string | undefined {
+/** The value after `name`, taken out of `argv`; null when `name` has none. */
+function option(argv: string[], name: string): string | null | undefined {
   const at = argv.indexOf(name);
-  return at === -1 ? undefined : argv.splice(at, 2)[1];
+  if (at === -1) return undefined;
+  const value = argv.splice(at, 2)[1];
+  return value === undefined || value.startsWith("--") ? null : value;
 }
 
 /** The arguments as an object, or null when they cannot be read. */
@@ -86,10 +88,10 @@ export async function runMinskyCommand(args: string[], deps: MinskyCommandDeps):
     deps.out(CLOUD_WORKER_TOOLS.join("\n"));
     return DONE;
   }
-  const cockpit = option(argv, "--cockpit") ?? deps.env["MINSKY_CLOUD_COCKPIT_URL"];
+  const given = option(argv, "--cockpit");
   const file = option(argv, "--args-file");
   const [tool, json, ...more] = argv;
-  if (tool === undefined || more.length > 0) {
+  if (given === null || file === null || tool === undefined || more.length > 0) {
     deps.err(USAGE);
     return REFUSED;
   }
@@ -98,6 +100,7 @@ export async function runMinskyCommand(args: string[], deps: MinskyCommandDeps):
     deps.err("The arguments must be one JSON object.");
     return REFUSED;
   }
+  const cockpit = given ?? deps.env["MINSKY_CLOUD_COCKPIT_URL"];
   if (!cockpit) {
     deps.err(
       "The Cockpit's address is not known: set MINSKY_CLOUD_COCKPIT_URL or add --cockpit <url>."
@@ -119,7 +122,7 @@ export async function runMinskyCommand(args: string[], deps: MinskyCommandDeps):
     });
   } catch (error) {
     if (error instanceof Error && error.name === "TimeoutError") {
-      deps.err("No answer within 30 minutes. The call may have worked; look before you repeat it.");
+      deps.err("No answer within 35 minutes. The call may have worked; look before you repeat it.");
       return REFUSED;
     }
     // intentional-swallow: the error says less than the sentence.

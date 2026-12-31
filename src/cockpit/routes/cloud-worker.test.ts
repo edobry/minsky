@@ -63,11 +63,13 @@ function deps(over: Partial<CloudWorkerDeps> = {}) {
   return { made, asked, calls, lines };
 }
 
-async function start(made: CloudWorkerDeps, peer?: string): Promise<string> {
+/** `peer` stands in for the address the request came from; `null` is a request without one. */
+async function start(made: CloudWorkerDeps, peer?: string | null): Promise<string> {
   const app = express();
   if (peer !== undefined) {
     app.use((req, _res, next) => {
-      Object.defineProperty(req.socket, "remoteAddress", { value: peer, configurable: true });
+      const value = peer ?? undefined;
+      Object.defineProperty(req.socket, "remoteAddress", { value, configurable: true });
       next();
     });
   }
@@ -151,26 +153,31 @@ describe("a cloud worker's call", () => {
     }
   );
 
-  const refused: [string, Record<string, string>, Partial<CloudWorkerDeps>, string | undefined][] =
+  const refused: [
+    string,
+    Record<string, string>,
+    Partial<CloudWorkerDeps>,
+    string | null | undefined,
+  ][] = [
+    ["no X-Forwarded-For", {}, {}, undefined],
+    ["two addresses", { "x-forwarded-for": `${ADDRESS}, 100.64.0.8` }, {}, undefined],
+    ["an unknown address", { "x-forwarded-for": "100.64.0.9" }, {}, undefined],
     [
-      ["no X-Forwarded-For", {}, {}, undefined],
-      ["two addresses", { "x-forwarded-for": `${ADDRESS}, 100.64.0.8` }, {}, undefined],
-      ["an unknown address", { "x-forwarded-for": "100.64.0.9" }, {}, undefined],
-      [
-        "a node without the label",
-        { "x-forwarded-for": ADDRESS },
-        { whois: async () => ({ name: "laptop", tags: ["tag:other"] }) },
-        undefined,
-      ],
-      ["an unset label", { "x-forwarded-for": ADDRESS }, { workerTags: async () => [] }, undefined],
-      ["a request from another computer", { "x-forwarded-for": ADDRESS }, {}, "192.168.1.20"],
-      [
-        "a Cockpit token instead of the label",
-        { "x-forwarded-for": "100.64.0.9", authorization: "Bearer test-token" },
-        {},
-        undefined,
-      ],
-    ];
+      "a node without the label",
+      { "x-forwarded-for": ADDRESS },
+      { whois: async () => ({ name: "laptop", tags: ["tag:other"] }) },
+      undefined,
+    ],
+    ["an unset label", { "x-forwarded-for": ADDRESS }, { workerTags: async () => [] }, undefined],
+    ["a request from another computer", { "x-forwarded-for": ADDRESS }, {}, "192.168.1.20"],
+    ["a request without a peer address", { "x-forwarded-for": ADDRESS }, {}, null],
+    [
+      "a Cockpit token instead of the label",
+      { "x-forwarded-for": "100.64.0.9", authorization: "Bearer test-token" },
+      {},
+      undefined,
+    ],
+  ];
 
   test.each(refused)("is refused for %s", async (_name, headers, over, peer) => {
     const d = deps(over);
@@ -322,6 +329,35 @@ describe("passing the call to the Mac's server", () => {
       name: TOOL,
       arguments: { taskId: "mt#1" },
       _meta: { "io.minsky/agent_id": CONVERSATION },
+    });
+  });
+
+  // What `tasks_spec_search_replace` answered on the live server, 31 December: no `isError`.
+  const REFUSAL = JSON.stringify({ success: false, error: "Search text not found" }, null, 2);
+  const SUCCESS = '{"success": true}';
+  const content = (text: string) => ({ content: [{ type: "text", text }] });
+
+  test.each([
+    [content(REFUSAL), 422, { ok: false, error: REFUSAL }],
+    [{ ...content("bad input"), isError: true }, 422, { ok: false, error: "bad input" }],
+    [content(SUCCESS), 200, { ok: true, text: SUCCESS }],
+  ])("the route says whether the tool refused: %p", async (result, status, body) => {
+    const { fetchImpl } = daemon({ result });
+    const url = await start(deps({ callTool: caller(fetchImpl) }).made);
+
+    expect(await post(url)).toEqual({ status, body });
+  });
+
+  test("answers although the connection's end never does", async () => {
+    const { fetchImpl } = daemon();
+    const hanging = (async (url: string, init?: RequestInit) =>
+      init?.method === "DELETE"
+        ? await new Promise<Response>(() => {})
+        : await fetchImpl(url, init)) as typeof fetch;
+
+    expect(await caller(hanging)(TOOL, {}, CONVERSATION)).toEqual({
+      isError: false,
+      text: "done",
     });
   });
 
