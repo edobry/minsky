@@ -112,6 +112,17 @@ const toMark = (r: MarkRow): StoredMark => ({
   observedAt: r.observed_at,
 });
 
+/** Full account histories are append-only. A filtered index need not be contiguous. */
+function historyEvent(row: EventRow, index: number): PromotionEvent {
+  if (row.seq !== index + 1 || row.seq > MAX_EVENTS_PER_BINDING) {
+    throw new Error("invalid promotion sequence");
+  }
+  if (!Number.isSafeInteger(row.applied_at) || row.applied_at < 0) {
+    throw new Error("invalid promotion time");
+  }
+  return toEvent(row);
+}
+
 const readEvents = (db: Database, binding: string): PromotionEvent[] =>
   db
     .query<
@@ -119,7 +130,7 @@ const readEvents = (db: Database, binding: string): PromotionEvent[] =>
       [string]
     >("SELECT binding, seq, applied_at, change FROM promotion_events_v1 WHERE binding = ? ORDER BY seq")
     .all(binding)
-    .map(toEvent);
+    .map(historyEvent);
 
 /** A hint kept by the notice job across processes. Never copy offer text or
  * account identifiers into the cursor. Ordinary readers still get the full log. */
@@ -306,13 +317,7 @@ function readHistory(db: Database): PromotionHistory {
   for (const row of rows) {
     checkBinding(row.binding);
     const group = events.get(row.binding) ?? [];
-    if (row.seq !== group.length + 1 || row.seq > MAX_EVENTS_PER_BINDING) {
-      throw new Error("invalid promotion sequence");
-    }
-    if (!Number.isSafeInteger(row.applied_at) || row.applied_at < 0) {
-      throw new Error("invalid promotion time");
-    }
-    group.push(toEvent(row));
+    group.push(historyEvent(row, group.length));
     events.set(row.binding, group);
   }
   const history = { events, marks: marks.map(toMark) };

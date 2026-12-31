@@ -269,6 +269,25 @@ describe("file promotion store", () => {
     expect(await read(endsAt + 19)).toEqual([4, 5]);
     expect(await read(endsAt + 20)).toEqual([]);
     expect(await read(NOW)).toEqual([4, 5]);
+    // Losing the confirmation from the log must not replace a good hint with an
+    // apparent withdrawal. Leave the later sequence number in the source.
+    const priorHint = cache;
+    const priorBuilds = builds;
+    {
+      using broken = new Database(join(dir, PROMOTION_STORE_FILE_NAME));
+      broken.query("DELETE FROM promotion_events_v1 WHERE binding = ? AND seq = 5").run(A);
+    }
+    await expect(read(NOW)).rejects.toThrow("invalid promotion sequence");
+    await expect(read(NOW + 10)).rejects.toThrow("invalid promotion sequence");
+    expect(cache).toBe(priorHint);
+    expect(builds).toBe(priorBuilds);
+    {
+      using repaired = new Database(join(dir, PROMOTION_STORE_FILE_NAME));
+      repaired
+        .query("INSERT INTO promotion_events_v1 (binding,seq,applied_at,change) VALUES (?,5,?,?)")
+        .run(A, NOW, JSON.stringify(shown));
+    }
+    expect(await read(NOW)).toEqual([4, 5]);
     // A malformed older row at an unchanged sequence must invalidate the index, too.
     using db = new Database(join(dir, PROMOTION_STORE_FILE_NAME));
     db.query("UPDATE promotion_events_v1 SET change = ? WHERE seq = 1").run("invalid");
