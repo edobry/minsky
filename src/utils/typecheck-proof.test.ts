@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { installedRuntime, interpreterSearchPath } from "./typecheck-inputs";
 import {
+  collectionHint,
   runWithProof,
   splitTypecheckOutput,
   type ProofStore,
@@ -175,6 +176,94 @@ describe("local typecheck proof", () => {
     }
   );
 
+  const SCRIPTS = "tsconfig.scripts.json";
+  const HOOKS = "tsconfig.hooks.json";
+  const DOMAIN = "packages/domain/tsconfig.json";
+  const SHARED = "packages/shared/tsconfig.json";
+  const project = (config: string): TypecheckRequest => ({
+    ...request,
+    args: [...request.args, "-p", config],
+  });
+
+  test.each([SCRIPTS, HOOKS, DOMAIN])(
+    "shares a verified %s check only for identical inputs",
+    async (config) => {
+      const { run, store, checks, change } = fixture();
+      const validation = project(config);
+      const commit = { ...validation, caller: "commit" } as const;
+      store.collectFor = () => true;
+      await run(validation);
+      await run(validation);
+      store.collectFor = () => {
+        throw new Error("A commit must not consult the changed-path hint");
+      };
+      await run(commit);
+      expect(checks).toEqual([true]);
+      change();
+      await run(commit);
+      await run(commit);
+      expect(checks).toEqual([true, false, false]);
+    }
+  );
+
+  test("a path hint never supplies a pass for another project or failed check", async () => {
+    const { run, store, checks } = fixture();
+    store.collectFor = () => true;
+    await run(project(SCRIPTS));
+    await run({ ...project(HOOKS), caller: "commit" });
+    await run(project(HOOKS), null);
+    await run({ ...project(HOOKS), caller: "commit" });
+    await run(project(SHARED));
+    await run(project("unrecognized/tsconfig.json"));
+    expect(checks).toEqual([true, false, true, false, false, false]);
+  });
+
+  test("rejects a padded result before trusting an otherwise valid success", async () => {
+    const { run, store, checks } = fixture();
+    store.collectFor = () => true;
+    await run(project(SCRIPTS));
+    const read = store.read;
+    store.read = (key) => read(key) + " ".repeat(4 * 1024 * 1024);
+    await run({ ...project(SCRIPTS), caller: "commit" });
+    expect(checks).toEqual([true, false]);
+  });
+
+  test("pays for a single changed-path scan per validation, including new and removed paths", () => {
+    let scans = 0;
+    const collect = collectionHint(() => {
+      scans++;
+      return "?? scripts/new file.ts\0 D .minsky/hooks/old.ts\0M  docs/note.md\0";
+    });
+    expect(collect(SCRIPTS)).toBe(true);
+    expect(collect(HOOKS)).toBe(true);
+    expect(collect(DOMAIN)).toBe(false);
+    expect(scans).toBe(1);
+  });
+
+  test("recognizes a project config and tooling files without expanding a shared change", () => {
+    const collect = collectionHint(() => `M  ${DOMAIN}\0M  vite.config.ts\0 M bun.lock\0`);
+    expect(collect(SCRIPTS)).toBe(true);
+    expect(collect(DOMAIN)).toBe(true);
+    expect(collect(HOOKS)).toBe(false);
+  });
+
+  test("failed or partial discovery, unrelated paths and non-code edits check normally", async () => {
+    for (const read of [
+      () => {
+        throw new Error("git unavailable");
+      },
+      () => "M  scripts/changed.ts",
+      () => "M  scripts-extra/input.ts\0?? scripts/notes.md\0",
+      () => "",
+    ]) {
+      const { run, store, checks } = fixture();
+      store.collectFor = collectionHint(read);
+      await run(project(SCRIPTS));
+      await run(project(SCRIPTS));
+      expect(checks).toEqual([false, false]);
+    }
+  });
+
   test("checks optional targets in full without taking a proof lock or collecting inventory", async () => {
     const { run, checks, store } = fixture();
     let locks = 0;
@@ -182,7 +271,7 @@ describe("local typecheck proof", () => {
       locks++;
       return () => {};
     };
-    const scripts = { ...request, args: [...request.args, "-p", "tsconfig.scripts.json"] };
+    const scripts = project(SCRIPTS);
     await run(scripts);
     await run(scripts);
     expect(checks).toEqual([false, false]);
