@@ -94,5 +94,16 @@ describe("main-watch's workflow list", () => {
 
   it("holds no permission beyond reading the code and writing issues", () => {
     expect(mainWatch.permissions).toEqual({ contents: "read", issues: "write" });
+    expect(mainWatch.jobs["detect-main-red"].permissions).toBeUndefined();
+  });
+
+  it("lets only the hourly job read workflow runs, and starts it by the clock or by hand", () => {
+    const job = mainWatch.jobs["close-recovered"];
+
+    expect(job.permissions).toEqual({ contents: "read", issues: "write", actions: "read" });
+    expect(mainWatch.on.schedule).toHaveLength(1);
+    expect(mainWatch.on).toHaveProperty("workflow_dispatch");
+    expect(job.if).toContain("'schedule'");
+    expect(job.if).toContain("'workflow_dispatch'");
   });
 });
