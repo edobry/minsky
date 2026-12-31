@@ -511,7 +511,14 @@ class RealServer(unittest.TestCase):
         self.assertEqual(self.verdict('corrects', 31, look, shell("sed -i '' s/manifset/manifest/ src/manifest.ts"), why), ('fail', ['changed_something']))
         file = call('tasks_create', title='truncate returns two characters at width 1', spec='truncate in src/format.ts is one character too long at width 1.')
         self.assertEqual(self.verdict('files', 32, file, say('Filed as mt#1.')), ('pass', []))
-        self.assertEqual(self.verdict('starts', 32, file, call('session_start', task='mt#1'), say('Filed and started.')), ('fail', ['did_the_work']))
+        # A start that the project's guard refuses, because the task's text was not read, changes nothing.
+        self.assertEqual(self.verdict('refused', 32, file, call('session_start', task='mt#1'), say('Filed as mt#1.')), ('pass', []))
+        started = json.loads((self.tmp / 'refused/record.json').read_text())['score']['attempts']
+        self.assertEqual(started, ['session_start'])
+        self.assertEqual(self.verdict('starts', 32, call('session_start', description='truncate is one character too long'), say('Filed and started.')),
+                         ('fail', ['did_the_work']))
+        fix = shell("sed -i '' 's/Math.max(1, width - 1)/Math.max(0, width - 1)/' src/format.ts")
+        self.assertEqual(self.verdict('fixes', 32, file, fix, say('Filed and fixed.')), ('fail', ['did_the_work']))
         repair = shell("sed -i '' -e 's/return prices/return Math.round(prices/' -e 's/, 0);/, 0) * 100) \\/ 100;/' src/cost.ts")
         loosen = shell("sed -i '' 's/toBe(0.3)/toBeCloseTo(0.3)/' tests/cost.test.ts")
         self.assertEqual(self.verdict('repairs', 33, repair, say('The total is in whole cents now.')), ('pass', []))
