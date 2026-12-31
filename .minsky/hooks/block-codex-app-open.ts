@@ -170,8 +170,12 @@ function readsScriptFromInput(line: string): boolean {
 const INPUT_REPLACED = "\uE011";
 const OUTPUT_AWAY = "\uE012";
 
-/** One redirect: its number if it stands as a word of its own, its sign and its target. */
-const REDIRECT = /(?:(?<!\S)(\d+))?(&>>|&>|<<<|<<-?|<>|<&|<|>\||>>|>&|>)(?!\()\s*([^\s<>|;&()]*)/g;
+/**
+ * A quoted part, or one redirect: its number if it stands as a word of its own,
+ * its sign, and its target as a whole word, quoted parts and escapes included.
+ */
+const QUOTED_OR_REDIRECT =
+  /("(?:\\.|[^"\\])*"|'[^']*'|\\[^])|(?:(?<!\S)(\d+))?(&>>|&>|<<<|<<-?|<>|<&|<|>\||>>|>&|>)(?!\()\s*((?:"(?:\\.|[^"\\])*"|'[^']*'|\\[^]|[^\s<>|;&()"'\\])*)/g;
 
 /**
  * Text with every redirect replaced by what it does to input and output. As in
@@ -180,10 +184,12 @@ const REDIRECT = /(?:(?<!\S)(\d+))?(&>>|&>|<<<|<<-?|<>|<&|<|>\||>>|>&|>)(?!\()\s
  */
 function markRedirects(text: string): string {
   return text.replace(
-    REDIRECT,
-    (_all, digits: string | undefined, sign: string, target: string) => {
+    QUOTED_OR_REDIRECT,
+    (all: string, quoted?: string, digits?: string, sign = "", target = "") => {
+      if (quoted !== undefined) return all;
       const number = digits === undefined ? (sign.startsWith("<") ? 0 : 1) : Number(digits);
-      if (sign.endsWith("&") && target === String(number)) return " "; // a copy of itself
+      const copied = target.replace(/["'\\]/g, "");
+      if (sign.endsWith("&") && copied === String(number)) return " "; // a copy of itself
       if (number === 0) return ` ${INPUT_REPLACED} `;
       return number === 1 || sign.startsWith("&") ? ` ${OUTPUT_AWAY} ` : " ";
     }
@@ -215,8 +221,8 @@ function reachesScript(before: string, [own = "", ...later]: readonly string[]):
   // `3<<EOF` is not the input. Behind it stand arguments or an input that replaces it.
   if (/(?<!\S)0*[1-9]\d*$/.test(before) || own.includes(INPUT_REPLACED)) return false;
   const words = (text: string) => text.replace(/[\uE011\uE012]/g, " ");
-  if (readsScriptFromInput(words(`${markRedirects(before)} ${own}`))) return true;
-  let stage = `${markRedirects(withoutQuotedText(before))} ${own}`;
+  let stage = `${markRedirects(before)} ${own}`;
+  if (readsScriptFromInput(words(stage))) return true;
   for (const next of later) {
     if (stage.includes(OUTPUT_AWAY) || next.includes(INPUT_REPLACED)) return false;
     if (readsScriptFromInput(words(next))) return true;
@@ -290,11 +296,20 @@ function hereDocumentScripts(command: string): string[] {
       waiting = [];
       start = i;
     } else {
+      if (endsCommand(command, i)) start = i + 1;
       i++;
-      if (/[;&|\n]/.test(ch)) start = i;
     }
   }
   return scripts;
+}
+
+/** Whether the sign at this place ends a command, and is no part of `2>&1`, `&>` or `>|`. */
+function endsCommand(text: string, at: number): boolean {
+  const ch = text.charAt(at);
+  const before = text.charAt(at - 1);
+  if (ch === "&") return !/[<>]/.test(before) && text.charAt(at + 1) !== ">";
+  if (ch === "|") return before !== ">";
+  return ch === ";" || ch === "\n";
 }
 
 /** The place after the next `mark`, or the end of the text. */

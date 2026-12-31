@@ -185,6 +185,38 @@ describe("refuses a command that raises the app", () => {
       `cat - <(ls) <<EOF | osascript\ntell application "ChatGPT" to activate\nEOF`,
     ],
     [
+      "errors in a file with a blank in its name",
+      `osascript 2>"my errors.txt" <<EOF\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "errors in a partly quoted file name",
+      `osascript 2> /tmp/'a b'/"c d".txt <<EOF\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "errors in a file with an escaped blank",
+      `osascript 2>my\\ errors.txt <<EOF\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "the same behind the end word",
+      `osascript <<EOF 2>"my errors.txt"\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "errors joined to the output in front of it",
+      `osascript 2>&1 <<EOF\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "all output in a file in front of it",
+      `osascript &>out.txt <<EOF\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "output forced into a file in front of it",
+      `osascript >|out.txt -l JavaScript <<EOF\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "another command in the background in front of it",
+      `sleep 1 & osascript <<EOF\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
       "the last of two here-documents",
       `osascript <<A <<B\nreturn 1\nA\ntell application "ChatGPT" to activate\nB`,
     ],
@@ -322,6 +354,14 @@ describe("lets everything else through", () => {
     [
       "output that is closed",
       `cat <<EOF >&- | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "output in a file with a blank in its name",
+      `cat >"my notes.md" <<EOF | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a script file with a sign in its name",
+      `osascript 'a > b.scpt' <<EOF\ntell application "ChatGPT" to activate\nEOF`,
     ],
     [
       "input for a script file that is named after it",
