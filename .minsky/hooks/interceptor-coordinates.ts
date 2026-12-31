@@ -385,6 +385,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   ["block-bulk-process-kill", structuralGate],
+  ["block-codex-app-open", structuralGate],
   ["block-concurrent-bulk-mutation", structuralGate],
   ["block-live-cluster-deletion", structuralGate],
   ["block-secret-file-read", structuralGate],
@@ -890,6 +891,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       mechanism: "structural",
       role: "infrastructure",
       note: "Between the two halves of the dispatch record: only the event AFTER an `Agent` launch names both the call and the worker. It writes a LOCAL file, because the stop hook needs the join before it opens a database connection, and closes the row itself for a foreground worker, whose stop event comes first.",
+    },
+  ],
+  [
+    "cloud-key-tool",
+    {
+      interventions: [allow, deny, mutate],
+      mechanism: "structural",
+      role: "judge",
+      note: "Decides on whether the session is in Claude's cloud, whether the machine is connected and where the answering server comes from. It refuses or allows the call and replaces its answer.",
     },
   ],
   [

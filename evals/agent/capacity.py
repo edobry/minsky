@@ -60,7 +60,7 @@ BENCHMARK_LABEL = 'minsky.harbor'  # on every container this directory's own cod
 LABEL = f'{BENCHMARK_LABEL}=development'
 TRIAL_LABEL = 'minsky.trial'
 _UNITS = {'b': 1, 'kb': 1e3, 'kib': 1024, 'mb': 1e6, 'mib': 1024**2, 'gb': 1e9, 'gib': 1024**3, 'tb': 1e12, 'tib': 1024**4}
-_INSPECT = ('{{.Id}}\t{{.HostConfig.Memory}}\t{{index .Config.Labels "minsky.harbor"}}\t'
+_INSPECT = ('{{.ID}}\t{{.HostConfig.Memory}}\t{{index .Config.Labels "minsky.harbor"}}\t'
             '{{index .Config.Labels "%s"}}\t{{index .Config.Labels "com.docker.compose.project"}}\t'
             '{{index .Config.Labels "%s"}}' % (TRIAL_LABEL, RESERVATION_LABEL))
 

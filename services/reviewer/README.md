@@ -582,11 +582,11 @@ consume real GitHub quota and create real PRs; the unit suite does neither.
 
 ## Tier activation
 
-Reviewer runs on Tier 3 PRs (agent-authored) mandatory, Tier 2 (co-authored) opt-in via `MINSKY_REVIEWER_TIER2_ENABLED=true`, Tier 1 (human-authored) never.
+Tier 3 (agent-authored) requires review. Tier 2 (co-authored) runs only with `MINSKY_REVIEWER_TIER2_ENABLED=true`. Tier 1 (human-authored) skips review.
 
-**Sprint A tier source:** the PR body contains an HTML comment of the form `<!-- minsky:tier=N -->` where N is 1, 2, or 3. Implementer code (session_pr_create) should write this marker when provenance is known. If no marker is present, the reviewer defaults to Tier-2 behavior (skip unless tier-2 is explicitly enabled).
+When persistence is configured, the reviewer reads the tier directly from Minsky's provenance service. It uses the base repository and PR number, for example `github.com/org/project#42`. A historical row keyed only by `42` cannot identify the repository and does not match.
 
-**Sprint B/C:** switch to reading Minsky's provenance record directly via Minsky MCP — eliminates the marker-forgetting failure mode.
+If there is no usable stored tier, the reviewer looks for `<!-- minsky:tier=N -->` in the PR body, where N is 1, 2 or 3. Without a valid marker, a missing record, an unset tier or a lookup failure requires Tier 3 review when persistence is configured. Without persistence or a marker, Tier 2 behavior applies.
 
 ## Tool access
 
