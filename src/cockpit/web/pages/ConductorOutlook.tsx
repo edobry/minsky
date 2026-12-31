@@ -7,12 +7,7 @@ import { conditionalProjection } from "../lib/conductor-projection";
 import type { ReactNode } from "react";
 import { ResetMark } from "./ResetMark";
 import type { ResetDay, ResetView } from "../lib/conductor-reset";
-import {
-  CodexResetOutlook,
-  CodexResetSummary,
-  resetImpact,
-  upcomingReset,
-} from "./CodexResetOutlook";
+import { CodexResetOutlook, resetImpact, upcomingReset } from "./CodexResetOutlook";
 import {
   workOutlook,
   type RouteTiming,
@@ -40,6 +35,7 @@ export type Pool = {
   pending?: boolean;
   eligible?: boolean;
   notice?: ReactNode;
+  alert?: string | null;
   stamped?: boolean;
   groupTiming?: unknown;
 };
@@ -377,6 +373,12 @@ export function ConductorOutlook({
             .find((series) => series.duration === WEEK)
             ?.events.filter((e) => e.kind === "refill" && e.at <= now)
             .at(-1)?.at;
+    // The detail view states a timed announcement in full beside the chart.
+    const upcoming = executive && route === "codex" ? upcomingReset(resetOutlook, now) : undefined;
+    const timed =
+      upcoming && resetOutlook?.sourceUrl
+        ? { ...upcoming, sourceUrl: resetOutlook.sourceUrl }
+        : null;
     const recent =
       arrivedAt !== undefined && arrivedAt <= now && now - arrivedAt < RECENT_RESET_MS
         ? arrivedAt
@@ -426,8 +428,11 @@ export function ConductorOutlook({
       pending: service.pending,
       stamped: service.stamped,
       message,
+      alert: exhaustion ? "Limit reached" : service.alert,
+      recommended: !!advice && primary === route,
+      dueUntil: announcedDay?.endsAt,
       refilledAt: recent,
-      mark: <ResetMark day={announcedDay} refilledAt={recent} now={now} />,
+      mark: <ResetMark day={announcedDay} timed={timed} refilledAt={recent} now={now} />,
       reset:
         route === "codex" && hasCodexBalance && resetOutlook
           ? { view: resetOutlook, compared: !!comparison }
@@ -445,10 +450,7 @@ export function ConductorOutlook({
           fleet={fleet}
           now={now}
           read={read}
-          advice={advice}
-          caution={constrained}
         />
-        {!hasCodexBalance && resetOutlook && <CodexResetSummary view={resetOutlook} now={now} />}
       </section>
     );
   }

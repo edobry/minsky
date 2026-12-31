@@ -405,6 +405,8 @@ export function ConductorAllowance({
   codexLoading,
   claudeNotice,
   codexNotice,
+  claudeAlert,
+  codexAlert,
   resetOutlook,
   resetDay,
   refilledAt,
@@ -430,6 +432,8 @@ export function ConductorAllowance({
   refreshMs?: number;
   claudeNotice?: ReactNode;
   codexNotice?: ReactNode;
+  claudeAlert?: string | null;
+  codexAlert?: string | null;
   claudeLoading: boolean;
   codexLoading: boolean;
 }) {
@@ -474,6 +478,7 @@ export function ConductorAllowance({
       rows: prior ? prior.rows.map((row) => ({ ...row, expiresAt: 0 })) : (current?.rows ?? []),
       pending: name === "Claude" ? claudeLoading : codexLoading,
       notice: name === "Claude" ? claudeNotice : codexNotice,
+      alert: name === "Claude" ? claudeAlert : codexAlert,
       stamped: name === "Claude" && !!current && !!claudeNotice,
     };
     return { entry, balance: allowance(entry.rows, nowMs) };
@@ -508,6 +513,7 @@ export function ConductorAllowance({
         i === 0 && load && !query.isPending && !reading
           ? "Antigravity didn’t update. It will try again when you return."
           : null,
+      alert: i === 0 && load && !query.isPending && !reading ? "No update" : null,
     };
   });
   return (

@@ -1,11 +1,15 @@
+import type { ReactElement } from "react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test } from "bun:test";
-import { render, screen, within, cleanup, fireEvent } from "@testing-library/react";
+import { render as renderBare, screen, within, cleanup, fireEvent } from "@testing-library/react";
 import { ConductorOutlook, type Pool } from "./ConductorOutlook";
 import { resetSchema, type ResetView } from "../lib/conductor-reset";
 import { resetExample } from "../lib/conductor-reset.fixtures";
 import { fixtures } from "../lib/conductor-plan.states.fixtures";
 import type { RouteTiming } from "@minsky/shared/work-outlook";
 
+// The provider name links to the detail view, so every render needs a router.
+const render = (ui: ReactElement) => renderBare(ui, { wrapper: MemoryRouter });
 afterEach(cleanup);
 const hour = 3600000;
 const now = fixtures.behind.now;
@@ -1375,45 +1379,36 @@ test("the opening comparison asks for a recheck before promising post-renewal ti
       }}
     />
   );
-  expect(firstLine()).toBe("2h together at this pace");
-  const text = overview().getByText(/Codex 5-hour limit renews/).textContent;
-  expect(text).toContain("A new reading is needed then.");
-  expect(text).not.toContain("can continue for");
-  expect(text).toContain("Claude could continue for 3h more if the new reading supports it.");
+  // Was a paragraph about the renewal. The line now names a recheck, never more time after it.
+  expect(firstLine()).toBe("2h together");
+  const codex = within(overview().getByRole("row", { name: "Codex" }));
+  expect(codex.getByRole("img", { name: /^Recheck in 2h/ })).toBeDefined();
+  expect(overview().queryByText(/continue for|new reading/)).toBeNull();
 });
 
 // mt#6931. Attribution must survive even without a current Codex balance.
-test("the opening comparison keeps one Codex source and distinguishes public and observed resets", () => {
+test("the opening view marks a timed reset once, with its source, only while it is due", () => {
   const notice = resetExample(now);
-  const page = (view: ResetView, rows: Pool[] = []) => (
+  const page = (view: ResetView, rows: Pool[]) => (
     <ConductorOutlook executive pools={rows} now={now} resetOutlook={view} />
   );
   const missing = [{ name: "Codex", rows: [] }];
+  const link = () => overview().queryByRole("link", { name: /^Reset .*Opens the post/ });
   const { rerender } = render(page(notice, missing));
-  const attributed = () => {
-    const links = overview().getAllByRole("link", { name: /@thsottiaux/ });
-    expect(links).toHaveLength(1);
-    expect(links[0]?.getAttribute("href")).toBe(notice.sourceUrl);
-    expect(links[0]?.closest("details, [hidden], .sr-only")).toBeNull();
-    expect(overview().queryByText("Reset details")).toBeNull();
-  };
-  attributed();
-  expect(overview().getByText(/Awaiting account confirmation/)).toBeDefined();
-  expect(overview().queryByRole("meter")).toBeNull();
-  for (const [status, expected] of [
-    ["cancelled", "Announcement cancelled"],
-    ["expired", "Reset unconfirmed · notice expired"],
-    ["confirmed", "Public reset confirmed · Account reset unconfirmed"],
-  ] as const) {
-    for (const rows of [[], missing, pools]) {
-      rerender(page(resetSchema.parse({ ...notice, status }), rows));
-      attributed();
-      expect(overview().getByText(expected)).toBeDefined();
-    }
+  for (const rows of [missing, pools]) {
+    rerender(page(notice, rows));
+    expect(link()?.getAttribute("href")).toBe(notice.sourceUrl);
+    expect(link()?.getAttribute("aria-label")).toContain("Announced");
   }
-  rerender(page(resetSchema.parse({ ...notice, confirmation: "observed" }), pools));
-  attributed();
-  expect(overview().getByText("Reset confirmed on this account")).toBeDefined();
-  rerender(page(resetSchema.parse({ ...notice, sourceUrl: "https://example.com" }), missing));
-  expect(overview().queryByRole("link", { name: /@thsottiaux/ })).toBeNull();
+  // The detail view still states each of these in full.
+  for (const change of [
+    { status: "cancelled" },
+    { status: "expired" },
+    { status: "confirmed" },
+    { confirmation: "observed" },
+    { sourceUrl: "https://example.com" },
+  ]) {
+    rerender(page(resetSchema.parse({ ...notice, ...change }), pools));
+    expect(link()).toBeNull();
+  }
 });

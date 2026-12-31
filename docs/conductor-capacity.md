@@ -509,6 +509,21 @@ also exercise account changes, contradictory windows and malformed units.
 
 ## Reading allowances in Cockpit
 
+The first screen draws each provider in one row. The bar and its number say how much of the
+week is left, and a thin bar below it shows the five-hour limit. A broken bar is an old
+reading, with its age under the number. An empty dashed outline means that there is no
+reading. A dark notch in Claude’s bar marks the points your plan keeps in reserve.
+
+The line covers the next seven days. The round arrow marks the next weekly renewal. A filled
+part is time measured at the current pace, up to a limit or to a renewal that needs a new
+reading. A dashed box is the day of an announced reset without an hour, and a dashed line is
+one with a time.
+
+Short marks under the name say what needs a look: “Checks stopped”, “Check billing”, “5h used
+up”, “Paused”, “Reset today”. No mark means nothing to do. The provider’s name opens History
+and planning, which states everything in full. Screen readers get the exact values and times
+from the bars and marks.
+
 The opening comparison answers how long Minsky can keep its current pace.
 The headline gives the first sustained shortfall when the service can
 estimate it. An earlier limit on one provider may leave enough capacity

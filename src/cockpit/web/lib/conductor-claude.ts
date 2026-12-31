@@ -43,6 +43,15 @@ export type ReadingResult = {
 export type ClaudeUnavailableReason = ReadingReason;
 export type ClaudeFetch = ReadingResult;
 
+/** The same reasons in one or two words, for the first screen. */
+export const readingAlert: Record<ReadingReason, string> = {
+  "not-signed-in": "Signed out",
+  "no-reading": "No reading",
+  unavailable: "Unavailable",
+  denied: "No access",
+  network: "Offline",
+};
+
 export const codexReasonCopy: Record<ReadingReason, string> = {
   "not-signed-in": "Cockpit couldn’t verify a local Codex sign-in on this Mac.",
   "no-reading": "Waiting for Codex to record usage on this Mac.",

@@ -51,6 +51,12 @@ export type Comparison = {
   message?: ReactNode;
   /** A small sign beside the name. Unlike a message, it does not stand in for an estimate. */
   mark?: ReactNode;
+  /** One or two words for the first screen. The message holds the full statement. */
+  alert?: string | null;
+  /** Suggested for compatible work while others have room too. */
+  recommended?: boolean;
+  /** End of the day for which a reset is announced without an hour. */
+  dueUntil?: number;
   /** The current week was refilled within the last day. */
   refilledAt?: number;
   checking?: boolean;

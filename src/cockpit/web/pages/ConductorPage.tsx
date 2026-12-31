@@ -17,6 +17,7 @@ import {
   fetchClaudeReading,
   fetchCodexReading,
   codexReasonCopy,
+  readingAlert,
   type BoostNotice,
   type ReadingResult,
 } from "../lib/conductor-claude";
@@ -680,6 +681,8 @@ export function ConductorPage({
           load={loadAntigravity}
           loadGrok={loadGrok}
           refreshMs={refreshMs ?? REREAD_MS}
+          claudeAlert={claude.checksStopped ? "Checks stopped" : reason && readingAlert[reason]}
+          codexAlert={codexReason && readingAlert[codexReason]}
           claudeNotice={
             (visibleStamp && (
               <ReadingStamp
