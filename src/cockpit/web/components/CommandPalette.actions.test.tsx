@@ -14,6 +14,7 @@ import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
+import { Command, CommandItem } from "./ui/command";
 import { CommandPalette } from "./CommandPalette";
 import { NewConversationProvider } from "../hooks/useNewConversation";
 import { ProjectProvider } from "../lib/project-context";
@@ -94,6 +95,36 @@ describe("CommandPalette — Actions group", () => {
     await openAndType("start an agent");
 
     await waitFor(() => expect(screen.getByText("New conversation")).toBeDefined());
+  });
+
+  test("the palette disables pointer events only for disabled items", () => {
+    const select = mock(() => {});
+    render(
+      <Command>
+        <CommandItem onSelect={select}>Available</CommandItem>
+        <CommandItem disabled onSelect={select}>
+          Unavailable
+        </CommandItem>
+      </Command>
+    );
+    const enabled = screen.getByText("Available");
+    const disabled = screen.getByText("Unavailable");
+    // fireEvent bypasses CSS. cmdk sets the attribute even on enabled results,
+    // so a presence selector would block real pointer clicks on both.
+    expect(enabled.getAttribute("data-disabled")).toBe("false");
+    expect(disabled.getAttribute("data-disabled")).toBe("true");
+    expect(enabled.classList.contains("data-[disabled]:pointer-events-none")).toBe(false);
+    expect(disabled.classList.contains("data-[disabled=true]:pointer-events-none")).toBe(true);
+    fireEvent.click(disabled);
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  test("searching Codex launches with the ChatGPT subscription", async () => {
+    renderPalette();
+    await openAndType("codex");
+    fireEvent.click(screen.getByText("New conversation with Codex"));
+    await waitFor(() => expect(launches).toHaveLength(1));
+    expect(JSON.parse(launches[0]!)).toEqual({ harnessKind: "codex", authMode: "subscription" });
   });
 
   test("selecting the action LAUNCHES rather than navigating", async () => {
