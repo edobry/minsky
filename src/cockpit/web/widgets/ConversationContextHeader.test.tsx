@@ -52,7 +52,8 @@ function History() {
 function openConversation(
   session: Record<string, unknown> | null,
   path = `/conversation/${READER}`,
-  candidates = conversations
+  candidates = conversations,
+  workspaceUnavailable = false
 ) {
   const client = clients.create({ gcTime: 0 });
   const workspace = session ? { session, commits: [], pr: null } : null;
@@ -63,6 +64,7 @@ function openConversation(
       label: conversation.label,
       conversationMeta: { harness: conversation.harness, relatedTaskIds: ["mt#999"] },
       workspace,
+      workspaceUnavailable,
     });
   }
   const writes: string[] = [];
@@ -262,6 +264,36 @@ describe("Conversation context", () => {
     openConversation({ ...linked, taskOwner: { ...owner, conversationId: "" } });
     expect(context().getByText("Unavailable")).toBeDefined();
     expect(context().queryByRole("link", { name: /Tax review/ })).toBeNull();
+  });
+
+  test("a conflicting destination is unavailable even when the reader has a third identity", () => {
+    const conflicting = conversations.map((conversation) =>
+      conversation.agentSessionId === OWNER
+        ? { ...conversation, harness: "claude_code" }
+        : conversation
+    );
+    openConversation(
+      { ...linked, taskOwner: owner },
+      `/agents/${WORKSPACE}/conversation?conversation=${READER}`,
+      conflicting
+    );
+    expect(context().queryByRole("link", { name: /Tax review/ })).toBeNull();
+    expect(context().getByText("Claimed · address unavailable")).toBeDefined();
+    expect(
+      context()
+        .getByRole("link", { name: /Current conversation/ })
+        .getAttribute("href")
+    ).toBe(`/conversation/${READER}`);
+  });
+
+  test("a failed lookup is not an unlinked workspace and keeps the transcript tab", () => {
+    openConversation(null, `/conversation/${READER}`, conversations, true);
+    const workspace = context().getByText("Workspace").parentElement;
+    expect(workspace?.textContent).toContain("Unavailable");
+    expect(context().queryByText("No workspace found")).toBeNull();
+    expect(screen.getByRole("tab", { name: "conversation" }).getAttribute("aria-selected")).toBe(
+      "true"
+    );
   });
 
   test("an unresolved workspace leaves the conversation available", () => {

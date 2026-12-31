@@ -64,7 +64,15 @@ export function ConversationAddressLink({
   );
 }
 
-function Owner({ owner, reader }: { owner?: ConversationTaskOwner; reader: Reader }) {
+function Owner({
+  owner,
+  reader,
+  candidates,
+}: {
+  owner?: ConversationTaskOwner;
+  reader: Reader;
+  candidates: readonly Reader[];
+}) {
   if (owner?.state === "unclaimed") return <span className={muted}>Unclaimed</span>;
   if (owner?.state === "unattributed") {
     return (
@@ -86,6 +94,17 @@ function Owner({ owner, reader }: { owner?: ConversationTaskOwner; reader: Reade
   if (!target?.agentSessionId?.trim() || !target.harness?.trim()) {
     return <span className={muted}>Claimed · address unavailable</span>;
   }
+  // The workspace and task reads can refresh independently. Never follow an
+  // address that contradicts the transcript already visible in this workspace.
+  if (
+    candidates.some(
+      (candidate) =>
+        candidate.agentSessionId === target.agentSessionId &&
+        candidate.harness &&
+        providerName(candidate.harness) !== providerName(target.harness)
+    )
+  )
+    return <span className={muted}>Claimed · address unavailable</span>;
   const sameId = target.agentSessionId === reader.agentSessionId;
   if (sameId && providerName(target.harness) === providerName(reader.harness)) {
     return <span>This conversation</span>;
@@ -112,11 +131,13 @@ export function ConversationContextHeader({
   workspace,
   reader,
   showAddress,
+  candidates,
   unavailable,
 }: {
   workspace: HeaderWorkspace | null;
   reader: Reader;
   showAddress: boolean;
+  candidates: readonly Reader[];
   unavailable: boolean;
 }) {
   const task = workspace?.taskId?.trim();
@@ -152,7 +173,11 @@ export function ConversationContextHeader({
           <dt className={labelStyle}>Owner</dt>
           <dd className="min-w-0">
             {task ? (
-              <Owner owner={unavailable ? undefined : workspace?.taskOwner} reader={reader} />
+              <Owner
+                owner={unavailable ? undefined : workspace?.taskOwner}
+                reader={reader}
+                candidates={candidates}
+              />
             ) : (
               <span className={muted}>
                 {workspace?.taskId === null ? "No task" : "Unavailable"}

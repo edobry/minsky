@@ -5,6 +5,8 @@
  * by a recency PROXY (lastActivityAt, falling back to createdAt), NOT by
  * session.createdAt alone. These tests exercise the pure comparator directly.
  */
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { verifyOwnerDestination } from "./workspace-overview";
 import { describe, test, expect } from "bun:test";
 import {
   changesetRecencyTimestamp,
@@ -22,6 +24,63 @@ import {
   type WorkspaceLinkCandidate,
 } from "./session-detail";
 import type { Changeset } from "@minsky/domain/changeset/types";
+
+describe("the transcript behind an owner address", () => {
+  const agentSessionId = "ab2ce343-913e-4a2b-921b-ce771cefd515";
+  const claim = { state: "claimed" as const, conversationId: "internal-owner" };
+  const owner = { ...claim, address: { agentSessionId, harness: "codex" } };
+  const lookup = (rows: { agentSessionId: string; harness: string }[]) => async () =>
+    ({
+      select: () => ({
+        from: () => ({ where: () => ({ limit: async () => rows }) }),
+      }),
+    }) as unknown as PostgresJsDatabase;
+
+  test("an owner seen from another conversation must match the destination provider", async () => {
+    expect(await verifyOwnerDestination(owner, lookup([owner.address]))).toEqual(owner);
+    const conflict = { agentSessionId, harness: "claude_code" };
+    expect(await verifyOwnerDestination(owner, lookup([conflict]))).toEqual(claim);
+    expect(await verifyOwnerDestination(owner, lookup([owner.address, conflict]))).toEqual(claim);
+    expect(await verifyOwnerDestination(owner, lookup([]))).toEqual(claim);
+  });
+
+  test("a failed destination check keeps the claim but drops the link", async () => {
+    expect(await verifyOwnerDestination(owner, async () => null)).toEqual(claim);
+    expect(
+      await verifyOwnerDestination(owner, async () => {
+        throw new Error("unavailable");
+      })
+    ).toEqual(claim);
+  });
+
+  test("a drive alias cannot redirect an otherwise verified destination", async () => {
+    const otherDrive = () => ({
+      harnessSessionId: "91c17cc4-f6f3-4e09-a334-0ce8a894fe59",
+      harnessKind: "codex",
+    });
+    expect(await verifyOwnerDestination(owner, lookup([owner.address]), otherDrive)).toEqual(claim);
+  });
+
+  test("a drive that moves during the transcript read cannot redirect the owner link", async () => {
+    const drive = { harnessSessionId: agentSessionId };
+    const getDb = async () => {
+      drive.harnessSessionId = "91c17cc4-f6f3-4e09-a334-0ce8a894fe59";
+      return lookup([owner.address])();
+    };
+    expect(await verifyOwnerDestination(owner, getDb, () => drive)).toEqual(claim);
+  });
+
+  test("a missing address requires no transcript read", async () => {
+    let reads = 0;
+    expect(
+      await verifyOwnerDestination(claim, async () => {
+        reads++;
+        return null;
+      })
+    ).toEqual(claim);
+    expect(reads).toBe(0);
+  });
+});
 
 describe("projectTaskContext", () => {
   const title = "Calculate invoice tax";

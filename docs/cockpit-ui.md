@@ -549,6 +549,24 @@ input-capable surface) and "drivable" (a conversation the cockpit can currently
 send a turn to). Route strings, identifiers and code comments keep the old
 names — only user-facing copy follows the surfaced vocabulary.
 
+### Check the task and its owner before replying
+
+The conversation header links to the task and the selected workspace.
+The provider and conversation ID link to the conversation you are reading.
+That can be different from the conversation that owns the task.
+
+**Owner** says **This conversation** when you are reading the owner's
+history. From a related conversation, follow the owner's name to read
+that history. If Cockpit cannot verify the destination, it shows the
+claim without a link. **Claimed · owner unknown** means the task has
+a claim but no verified owner. **Unclaimed** requires an explicit empty
+claim. **Unavailable** means Cockpit cannot establish the answer.
+
+In a workspace with several conversations, the URL keeps the selected
+conversation. Follow the owner link and use Back to return to that
+selection and any linked turn. Opening a link never claims the task,
+starts a drive or sends a message.
+
 ### The conversation route accepts both id spaces
 
 `/conversation/:id` is the read surface for every conversation, whichever

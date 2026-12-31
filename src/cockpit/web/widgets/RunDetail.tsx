@@ -181,6 +181,7 @@ export interface ConversationOverviewPayload {
     titleAttemptedAt: string | null;
   };
   workspace: WorkspaceOverviewFields | null;
+  workspaceUnavailable?: true;
 }
 
 // ---------------------------------------------------------------------------
@@ -778,7 +779,12 @@ export function RunDetail({
             }}
             showAddress={keySpace === "workspace"}
             workspace={workspace?.session ?? null}
-            unavailable={contextQuery.isError}
+            candidates={conversationCandidates}
+            unavailable={
+              contextQuery.isError ||
+              (keySpace === "conversation" &&
+                !!conversationOverviewQuery.data?.workspaceUnavailable)
+            }
           />
         )}
         <Tabs value={tab} onValueChange={handleTabChange}>

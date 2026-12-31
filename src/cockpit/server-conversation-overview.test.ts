@@ -33,6 +33,7 @@
 import { describe, test, expect, afterEach } from "bun:test";
 import { createServer } from "http";
 import type { Server } from "http";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { createCockpitServer } from "./server";
 
 const TEST_TOKEN = "test-conversation-overview-token";
@@ -69,6 +70,47 @@ describe("GET /api/conversation/:agentSessionId/overview", () => {
     closeList.push(s.close);
     return s.url;
   }
+
+  test("a failed workspace join is unavailable, not a cached negative lookup", async () => {
+    const id = "9719ef08-e14b-4657-9881-bbc8e1991276";
+    let attempts = 0;
+    const db = {
+      select: (fields: Record<string, unknown> = {}) => ({
+        from: () => ({
+          where: () =>
+            fields.harness
+              ? { limit: async () => [{ harness: "codex", cwd: null, title: "Reader" }] }
+              : Promise.resolve([{ n: 2 }]),
+          leftJoin: () => ({
+            where: async () => {
+              attempts++;
+              if (attempts === 1) throw new Error("workspace query failed");
+              return [];
+            },
+          }),
+        }),
+      }),
+    };
+    const url = await server({
+      overrideConversationLiveTail: { getDb: async () => db as unknown as PostgresJsDatabase },
+    });
+    const read = async () => {
+      const response = await fetch(`${url}/api/conversation/${id}/overview`);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const failed = await read();
+    expect(failed).toMatchObject({
+      agentSessionId: id,
+      conversationMeta: { harness: "codex", turnCount: 2 },
+      workspace: null,
+      workspaceUnavailable: true,
+    });
+    const recovered = await read();
+    expect(recovered).toMatchObject({ agentSessionId: id, workspace: null });
+    expect(recovered).not.toHaveProperty("workspaceUnavailable");
+    expect(attempts).toBe(2);
+  });
 
   test("returns a JSON 503 when the DB is unavailable (injected getDb: null)", async () => {
     const url = await server();

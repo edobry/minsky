@@ -14,7 +14,18 @@
  */
 import { log } from "@minsky/shared/logger";
 import type { SessionRecord } from "@minsky/domain/session/types";
-import { getServerTaskService } from "./db-providers";
+import { eq } from "drizzle-orm";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
+import { getLoggableErrorSummary } from "@minsky/domain/schemas/error";
+import {
+  looksLikeConversationId,
+  OVERVIEW_QUERY_TIMEOUT_MS,
+  withBoundedTimeout,
+} from "./conversation-id-space";
+import type { ConversationId } from "@minsky/domain/ids";
+import { drivenSessionRegistry } from "./driven-session-host";
+import { getContextInspectorDb, getServerTaskService } from "./db-providers";
 import {
   buildSessionMeta,
   projectTaskContext,
@@ -22,6 +33,7 @@ import {
   githubRepoWebBase,
   parseGitLog,
   GIT_LOG_FORMAT,
+  type ConversationTaskOwner,
   type SessionDetailMeta,
   type SessionCommitRef,
   type SessionPrRef,
@@ -54,8 +66,8 @@ export interface WorkspaceOverviewTimings {
    */
   commitsMs: number;
   /**
-   * Isolated wall-clock for the task-service title lookup, measured from its
-   * own start. Near-zero when the record carries no `taskId`.
+   * Time to get the task title and verify its optional owner destination,
+   * measured from the start of the task read. Near-zero when the record carries no `taskId`.
    */
   taskTitleMs: number;
   /**
@@ -116,6 +128,51 @@ async function resolveCommitRange(
   return "HEAD";
 }
 
+/** The conversation route resolves a native ID without a provider predicate.
+ * Check the transcript that ID would open, even for an owner outside the workspace.
+ * An uncertain destination must never erase the independent fact of the claim.
+ */
+export async function verifyOwnerDestination(
+  owner: ConversationTaskOwner | undefined,
+  getDb: () => Promise<PostgresJsDatabase | null> = getContextInspectorDb,
+  findDrive: (id: string) => { harnessSessionId: string | null } | undefined = (id) =>
+    drivenSessionRegistry.get(id)
+): Promise<ConversationTaskOwner | undefined> {
+  if (owner?.state !== "claimed" || !owner.address) return owner;
+  const { agentSessionId, harness } = owner.address;
+  const claim = { state: owner.state, conversationId: owner.conversationId };
+  if (!harness?.trim() || !looksLikeConversationId(agentSessionId)) return claim;
+  try {
+    const rows = await withBoundedTimeout(
+      getDb().then((db) => {
+        if (!db) return [];
+        return db
+          .select({
+            agentSessionId: agentTranscriptsTable.agentSessionId,
+            harness: agentTranscriptsTable.harness,
+          })
+          .from(agentTranscriptsTable)
+          .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId as ConversationId))
+          .limit(2);
+      }),
+      OVERVIEW_QUERY_TIMEOUT_MS
+    );
+    // The reader follows a local drive alias first. It can change while the
+    // database is resolving the address, so check it after the last await.
+    const alias = findDrive(agentSessionId);
+    if (alias && alias.harnessSessionId !== agentSessionId) return claim;
+    const [destination] = rows;
+    return rows.length === 1 &&
+      destination?.agentSessionId === agentSessionId &&
+      destination.harness === harness
+      ? owner
+      : claim;
+  } catch (error) {
+    log.debug(`[workspace-overview] owner address unavailable: ${getLoggableErrorSummary(error)}`);
+    return claim;
+  }
+}
+
 /**
  * Build the `{ session, commits, pr }` enrichment for a resolved SessionRecord.
  * Does NOT resolve the record itself — callers own the 404 concern for a
@@ -129,7 +186,8 @@ async function resolveCommitRange(
 export async function buildWorkspaceOverview(
   record: SessionRecord,
   workdir: string | null,
-  onTiming?: (marks: WorkspaceOverviewTimings) => void
+  onTiming?: (marks: WorkspaceOverviewTimings) => void,
+  getDb: () => Promise<PostgresJsDatabase | null> = getContextInspectorDb
 ): Promise<WorkspaceOverview> {
   const repoWebBase = githubRepoWebBase(record.repoUrl);
   const startedAt = performance.now();
@@ -187,20 +245,21 @@ export async function buildWorkspaceOverview(
   // mt#4663 — the two run concurrently, so `totalMs` is roughly the LARGER of
   // these rather than their sum; reporting both is what makes the floor
   // attributable to one of them.
-  const [commits, task] = await Promise.all([
+  const [commits, { taskTitle, taskOwner }] = await Promise.all([
     commitsPromise.then((value) => {
       commitsMs = performance.now() - commitsStartedAt;
       return value;
     }),
-    taskPromise.then((value) => {
+    taskPromise.then(async (value) => {
+      const context = projectTaskContext(value);
+      const owner = await verifyOwnerDestination(context.taskOwner, getDb);
       taskTitleMs = performance.now() - taskTitleStartedAt;
-      return value;
+      return { taskTitle: context.taskTitle, taskOwner: owner };
     }),
   ]);
 
   onTiming?.({ commitsMs, taskTitleMs, totalMs: performance.now() - startedAt });
 
-  const { taskTitle, taskOwner } = projectTaskContext(task);
   return {
     session: buildSessionMeta(record, taskTitle, taskOwner),
     commits,
