@@ -41,7 +41,20 @@ test("example, help and invalid modes never open an input stream", async () => {
       unclassified: { ambiguousSyntax: 1, opaqueProgram: 1, unknownForm: 0 },
     },
   });
-  expect((await runCommandRecurrence(["--help"], read)).exitCode).toBe(0);
+  const usage = await runCommandRecurrence(["--help"], read);
+  expect(usage.exitCode).toBe(0);
+  if (!("help" in usage)) throw new Error("Missing command recurrence help");
+  for (const phrase of [
+    "--example",
+    "engprod_toil_miner.run_completed",
+    "commandRecurrence",
+    "null",
+    "zero",
+    "full normalized",
+    "missing historical",
+  ]) {
+    expect(usage.help).toContain(phrase);
+  }
   for (const args of [[], [CANARY], [...INPUT, CANARY], [...EXAMPLE, ...INPUT]]) {
     const result = await runCommandRecurrence(args, read);
     expect(result.exitCode).toBe(2);

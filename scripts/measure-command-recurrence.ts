@@ -24,10 +24,21 @@ wrapper or a historical input fingerprint cannot supply a command.
 Counts are per harness and tool. Identical text can recur even when its form is
 unsupported. Families group a conservative set of searches, Git inspections and
 test runs, preserving recognized flags and pipeline order. Operand variation
-ignores spacing and simple quoting. Rank by conversation count, then calls.
+ignores spacing and simple quoting. Rank by conversation count, breaking ties by
+operation, harness and tool. Extra calls in one conversation do not break ties.
 The top ten families and all coverage counts are shown. Compare existing tools
 manually for matching scope and flags. Frequency cannot establish toil, retries,
 tokens or savings. The sample does not estimate coverage of other conversations.
+
+Reading scheduled results
+In an existing engprod_toil_miner.run_completed event, commandRecurrence counts
+full normalized tool inputs, including options beyond the command text. Equal
+fingerprints indicate matching projected inputs. They cannot identify a command
+family. A null report means the projection was unavailable. Older events may omit
+the report. A measured zero covers only the observed rows and window. Repeats in
+missing historical rows remain unknown. Check projectedCalls and each tool's observedCalls,
+comparableCalls and unsupportedCalls before interpreting recurringCalls.
+Use --example above to explore the local sample without running a live tick.
 
 Exit 0 for a complete sample, 1 for a report with invalid records, 2 for invalid
 usage, failed input or overflow. Unsupported sources and forms are counted apart.`;

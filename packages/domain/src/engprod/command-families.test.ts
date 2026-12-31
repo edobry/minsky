@@ -17,6 +17,7 @@ function repeated(command: string) {
 }
 
 const SHORT_STATUS = "git status --short";
+const SHORT_LOG = "git log --oneline";
 const UNSUPPORTED_RIGHT = "unsupported-right";
 
 const cases = [
@@ -111,12 +112,16 @@ test("separates exact recurrences from jobs with new operands and comparable exi
     sample("rg -n 'pear' orchard", GARDEN),
     ...repeated(STATUS),
     ...repeated("git diff --stat"),
-    ...repeated("git log --oneline"),
+    ...repeated(SHORT_LOG),
     ...repeated("rg pear | wc -l"),
     ...repeated("bun test orchard.test.ts"),
   ];
   const report = measureCommandFamilies(rows);
-  expect(report.families[0]).toMatchObject({
+  // Equally widespread families now tie on labels, so verify the search by its identity.
+  expect(report.families[0]?.operation).toBe("diff statistics");
+  expect(
+    report.families.find((family) => family.operation === "search with line numbers in path")
+  ).toMatchObject({
     harness: "claude",
     tool: "Bash",
     calls: 5,
@@ -164,7 +169,7 @@ test("distinct conversation support outranks volume and unlisted groups are coun
       SHORT_STATUS,
       "git diff",
       "git log",
-      "git log --oneline",
+      SHORT_LOG,
       "git diff --stat",
       "rg pear",
       "rg -i pear",
@@ -182,8 +187,65 @@ test("distinct conversation support outranks volume and unlisted groups are coun
   expect(report.qualifyingFamilies).toBe(13);
   expect(report.qualifyingCalls).toBe(52);
   expect(report.families[0]?.conversations).toBe(4);
-  expect(report.families[1]?.calls).toBe(15);
+  // The 15-call burst remains measurable but cannot promote status above another tie.
+  expect(report.families[1]).toMatchObject({ operation: "case insensitive search", calls: 3 });
+  expect(
+    measureCommandFamilies(rows.filter((row) => row.command === STATUS)).families[0]?.calls
+  ).toBe(15);
   expect(report.omittedQualifyingFamilies).toBe(3);
+});
+
+test("only supported patterns qualify, while a fixed string or path can contain a plus", () => {
+  const invalid = ["rg + orchard", "rg -n +", "rg -i '+pear'", "rg pear | rg +"];
+  const report = measureCommandFamilies(invalid.flatMap(repeated));
+  expect(report.classifiedCalls).toBe(0);
+  expect(report.families).toEqual([]);
+  expect(report.unclassified.unknownForm).toBe(12);
+  expect(report.bySource[0]?.exact.recurringInputs).toBe(4);
+
+  const valid = ["rg -F + orchard", "rg --files +", "rg pear +", "rg a+ orchard"];
+  const accepted = measureCommandFamilies(valid.flatMap(repeated));
+  expect(accepted.classifiedCalls).toBe(12);
+  expect(accepted.families.map((family) => family.operation).sort()).toEqual([
+    // In --files mode the plus is a path operand, so the label includes the scope.
+    "list files in path",
+    "literal search in path",
+    "pattern search in path",
+  ]);
+});
+
+test("one conversation cannot change the last place among equally widespread families", () => {
+  const leaders = [
+    SHORT_STATUS,
+    "git diff",
+    "git log",
+    "git diff --stat",
+    "rg pear",
+    "rg -i pear",
+    "rg -n pear",
+    "rg -F pear",
+    "rg --files",
+  ].flatMap(repeated);
+  const balanced = Array.from({ length: 8 }, (_, i) =>
+    sample(SHORT_LOG, i % 2 === 0 ? ORCHARD : GARDEN)
+  );
+  const edge = [sample(STATUS), sample(STATUS), sample(STATUS, GARDEN)];
+  const baseline = measureCommandFamilies([...leaders, ...balanced, ...edge]);
+  const burst = [...edge, ...Array.from({ length: 98 }, () => sample(STATUS))];
+  const after = measureCommandFamilies([...leaders, ...balanced, ...burst]);
+  expect(baseline.families).toHaveLength(10);
+  expect(baseline.families.at(-1)).toMatchObject({
+    operation: "short commit history",
+    calls: 8,
+    conversations: 2,
+  });
+  expect(after.families).toEqual(baseline.families);
+  expect(after.omittedQualifyingFamilies).toBe(1);
+  expect(after.qualifyingCalls).toBe(baseline.qualifyingCalls + 98);
+  expect(measureCommandFamilies(burst).families[0]).toMatchObject({
+    calls: 101,
+    conversations: 2,
+  });
 });
 
 test("unclassified commands can recur exactly but never impersonate supported families", () => {

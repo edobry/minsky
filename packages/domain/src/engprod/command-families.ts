@@ -122,6 +122,9 @@ function search(args: string[], piped: boolean): Stage | undefined {
     operands.some((value) => value.startsWith("-"))
   )
     return;
+  // words() admits only two regex operators, dot and plus. A plus needs a
+  // preceding atom. Keep paths and fixed strings outside the pattern grammar.
+  if (!listing && flag !== "-F" && !/^(?:[^+]\+?)+$/.test(operands[0] ?? "")) return;
   const hasPath = operands.length > minimum;
   if (piped && (listing || hasPath)) return;
   const operation = (mode ?? "pattern search") + (hasPath ? " in path" : "");
@@ -272,8 +275,10 @@ export function measureCommandFamilies(records: readonly unknown[]) {
   ranked.sort(
     (a, b) =>
       b.conversations - a.conversations ||
-      b.calls - a.calls ||
-      a.operation.localeCompare(b.operation)
+      // Extra calls from a single conversation must never decide the cutoff.
+      a.operation.localeCompare(b.operation) ||
+      a.harness.localeCompare(b.harness) ||
+      a.tool.localeCompare(b.tool)
   );
   return {
     records: records.length,
