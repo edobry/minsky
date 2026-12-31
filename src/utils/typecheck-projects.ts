@@ -59,6 +59,30 @@ export const ALWAYS_CHECKED: readonly TypecheckTarget[] = [
   { label: "cockpit-web", tsconfig: `${COCKPIT_WEB_TSCONFIG_REL}/tsconfig.json` },
 ];
 
+const SCRIPTS = "tsconfig.scripts.json";
+const HOOKS = "tsconfig.hooks.json";
+const DOMAIN = "packages/domain/tsconfig.json";
+
+/** A traced check and full input scan can cost more than a small project's checker. */
+export const CONDITIONAL_PROOF_PROJECTS: readonly string[] = [SCRIPTS, HOOKS, DOMAIN];
+
+/**
+ * The folders (or files) of each project that is not always checked. A project without an entry
+ * is checked whenever code is staged, and a test fails until it gets one.
+ */
+export const OWN_FOLDERS: Record<string, string[]> = {
+  [SCRIPTS]: ["scripts/", "vite.config.ts", "tailwind.config.ts", "drizzle.pg.config.ts"],
+  [HOOKS]: [".minsky/hooks/", ".minsky/skills/", ".minsky/agents/"],
+  "tsconfig.evals.json": ["evals/parity/", "evals/agent/"],
+  [DOMAIN]: ["packages/domain/"],
+  "packages/shared/tsconfig.json": ["packages/shared/"],
+};
+
+/** A staged path that can change the result of a type check. */
+export function isTypecheckInput(path: string): boolean {
+  return /(\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|json)|(^|\/)bun\.lock)$/.test(path);
+}
+
 export interface TypecheckTarget {
   /** Name used in messages. */
   label: string;

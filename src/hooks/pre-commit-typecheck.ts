@@ -19,6 +19,8 @@ import { safeShellQuote, type execAsync } from "@minsky/shared/exec";
 import { log } from "@minsky/shared/logger";
 import {
   ALWAYS_CHECKED,
+  OWN_FOLDERS,
+  isTypecheckInput,
   type TypecheckTarget,
   defaultWorkspaceFs,
   listTypecheckProjects,
@@ -94,30 +96,10 @@ export interface TypecheckPlaces {
  */
 const EXCLUDED_PREFIXES = ["services/", "infra/", "deploy/"];
 
-/**
- * The folders (or files) of each project that is not always checked. A project without an entry
- * is checked whenever code is staged, and a test fails until it gets one.
- */
-export const OWN_FOLDERS: Record<string, string[]> = {
-  "tsconfig.scripts.json": [
-    "scripts/",
-    "vite.config.ts",
-    "tailwind.config.ts",
-    "drizzle.pg.config.ts",
-  ],
-  "tsconfig.hooks.json": [".minsky/hooks/", ".minsky/skills/", ".minsky/agents/"],
-  "tsconfig.evals.json": ["evals/parity/", "evals/agent/"],
-  "packages/domain/tsconfig.json": ["packages/domain/"],
-  "packages/shared/tsconfig.json": ["packages/shared/"],
-};
+export { OWN_FOLDERS, isTypecheckInput };
 
 /** Every project extends the root tsconfig, and gets its dependencies from the root lockfile. */
 const SHARED_INPUTS = new Set(["tsconfig.json", "bun.lock"]);
-
-/** A staged path that can change the result of a type check. */
-export function isTypecheckInput(path: string): boolean {
-  return /(\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|json)|(^|\/)bun\.lock)$/.test(path);
-}
 
 /**
  * The targets for a commit.
