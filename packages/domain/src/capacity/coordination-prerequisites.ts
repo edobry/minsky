@@ -49,13 +49,15 @@ function matchesOperation(row: WorkRequirement, job: WorkQueue["input"]["jobs"][
   );
 }
 
+export type PrerequisiteState = "held" | "missing" | "satisfied";
+
 /** Only a known delay can count as an agreement with a hold. Both a delay
  * and uncertainty make this particular job unavailable for admission. */
 export function checkPrerequisites(
   queue: ComparisonQueue,
   observations: readonly PrerequisiteEvidence[] = []
 ) {
-  const restrictions = new Map<string, "held" | "missing">();
+  const dispositions = new Map<string, PrerequisiteState>();
   const now = queue.input.assessedAt;
   const jobs = queue.input.jobs.map((job) => {
     const rows = queue.requirements.filter((r) => r.jobId === job.jobId);
@@ -86,12 +88,15 @@ export function checkPrerequisites(
       fact.observedAt >= 0 &&
       fact.observedAt <= now &&
       now < fact.validUntil;
-    if (verified && fact.state === "satisfied") return job;
-    restrictions.set(job.jobId, verified && fact.state === "pending" ? "held" : "missing");
+    if (verified && fact.state === "satisfied") {
+      dispositions.set(job.jobId, "satisfied");
+      return job;
+    }
+    dispositions.set(job.jobId, verified && fact.state === "pending" ? "held" : "missing");
     return { ...job, ready: false };
   });
   return {
-    restrictions,
-    queue: restrictions.size ? { ...queue, input: { ...queue.input, jobs } } : queue,
+    dispositions,
+    queue: dispositions.size ? { ...queue, input: { ...queue.input, jobs } } : queue,
   };
 }

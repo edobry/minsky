@@ -1449,10 +1449,12 @@ test("a repeated hold stays quiet and clearance cannot undo a pause or create re
   const jobs = queue.input.jobs.map((job) => ({ ...job, ready: false }));
   const paused = { ...released, queue: { ...queue, pace: "paused" as const } };
   const unready = { ...released, queue: { ...queue, input: { ...queue.input, jobs } } };
-  expect(await run(later(paused, "pause", start + 2))).toMatchObject({ report: { proposals: 0 } });
-  expect(await run(later(unready, "unready", start + 3))).toMatchObject({
-    report: { proposals: 0 },
-  });
+  const waiting = { ...paused, prerequisiteEvidence: [] };
+  const check = async (input: CoordinationInput, op: string) => run(later(input, op, start + 3));
+  expect(await check(waiting, "pause")).toMatchObject({ report: { proposals: 0 } });
+  expect(await check(paused, "clear")).toMatchObject({ report: { changed: 1, proposals: 0 } });
+  expect(await check(paused, "stay")).toMatchObject({ report: { changed: 0, proposals: 0 } });
+  expect(await check(unready, "unready")).toMatchObject({ report: { proposals: 0 } });
   expect(readAdmission(open(db))?.state.schedule.uses).toEqual([]);
   expect(await run(later(released, "eligible", start + 4))).toMatchObject({
     report: { proposals: 1 },
