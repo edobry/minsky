@@ -6,18 +6,25 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { CustomConfigFactory } from "@minsky/domain/configuration";
+import { log } from "@minsky/shared/logger";
 import type { ClaudeWorkspaceProvider } from "@minsky/domain/session/cloud/workspace-provider";
 import { regionRelayHosts, TAILSCALE_PROGRAMS } from "@minsky/domain/tailscale/relays";
 import {
   createWorkerKey,
   deleteWorkerKey,
+  storedClientSecret,
   type FetchLike,
 } from "@minsky/domain/tailscale/worker-keys";
 import { runClaudeCloudRequest } from "./claude-cloud";
 import { spawnClaude } from "./claude-process";
-import { connectClaudeWorkspace, type ConnectDeps } from "./claude-tailnet-connect";
+import {
+  connectClaudeWorkspace,
+  onlineAddresses,
+  type ConnectDeps,
+} from "./claude-tailnet-connect";
 
 const CLAUDE_LIMIT_MS = 120_000;
+const STATUS_LIMIT_MS = 10_000;
 const NO_TAG = "No worker tag is set (claudeCloud.workerTag). Nothing was sent";
 
 export interface ClaudeProviderDeps {
@@ -123,4 +130,50 @@ export function realConnectDeps(
     sleep: (ms) => Bun.sleep(ms),
     relayHosts: () => regionRelayHosts(),
   };
+}
+
+export interface CloudSettings {
+  workerTag?: string;
+  hasCredential: boolean;
+  cockpitUrl?: string;
+}
+
+export async function loadCloudSettings(directory: string): Promise<CloudSettings> {
+  const config = await loadCloudConfig(directory);
+  let hasCredential = true;
+  try {
+    storedClientSecret(config);
+  } catch {
+    // intentional-swallow: the refusal of the call says it.
+    hasCredential = false;
+  }
+  return {
+    workerTag: config.claudeCloud?.workerTag,
+    cockpitUrl: config.mcp?.entityLinks?.cockpitUrl,
+    hasCredential,
+  };
+}
+
+export function realClaudeCloudProvider({
+  workerTag,
+  cockpitUrl,
+  directory,
+  name,
+}: CloudSettings & { directory: string; name: string }): ClaudeWorkspaceProvider {
+  return createClaudeCloudProvider({
+    workerTag,
+    sessionName: name,
+    connection: realConnectDeps({
+      keys: workerKeys(async () => storedClientSecret(await loadCloudConfig(directory))),
+      cockpitUrl,
+      onProgress: (text) => log.info(`[claude-cloud] ${text}`),
+    }),
+  });
+}
+
+/** Whether this Mac sees the machine online; null when its client gives no status. */
+export async function isMachineOnline(machine: string, workerTag: string): Promise<boolean | null> {
+  const { stdout } = await runOwnTailscale(["status", "--json"], STATUS_LIMIT_MS);
+  const addresses = onlineAddresses(stdout, machine, workerTag);
+  return addresses === null ? null : addresses.length > 0;
 }

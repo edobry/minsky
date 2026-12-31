@@ -244,6 +244,7 @@ const REGISTERED_TOOL_IDS: readonly string[] = [
   "tasks.direction.lines",
   "tasks.direction.list",
   "tasks.dispatch",
+  "tasks.dispatch-cloud",
   "tasks.dispatch-recover",
   "tasks.edit",
   "tasks.embeddings-repair",
@@ -426,6 +427,8 @@ describe("drift-gate refusal set matches the mt#3924 decision", () => {
     // refusal is still right: the entry it rewrites decides what the operator's
     // editor spawns.
     "setup.local-http",
+    // mt#7019: starts a cloud worker on the plan and messages it, which cannot be taken back.
+    "tasks.dispatch-cloud",
   ];
 
   test("exactly the decided commands carry mutating: true", () => {

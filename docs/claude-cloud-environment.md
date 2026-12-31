@@ -70,6 +70,39 @@ scope `auth_keys` and only the tag of Claude machines, `tag:minsky-claude-cloud`
 under `tailscale.oauthClientSecret`.
 `scripts/cloud-workspace/import-sealed-credential.ts` stores it without showing it.
 
+## Handing a task to a cloud worker
+
+One call, on the Mac: the MCP tool `tasks_dispatch-cloud`, or in a terminal
+
+```bash
+minsky tasks dispatch-cloud mt#<n> [--instructions "<what to add>"]
+```
+
+On a READY task it starts the task's workspace and a new cloud session named after the task,
+connects the machine, and sends the assignment
+(`packages/domain/src/session/cloud/worker-assignment.ts`). The answer holds the session's link
+and id, the machine's name, the workspace id and a `waitCommand`. It needs the setting
+`claudeCloud.workerTag`, the stored credential of provider `tailscale` and a signed-in `claude`,
+and it runs in the main checkout, not in a workspace.
+
+**Waiting.** `minsky tasks dispatch-cloud mt#<n> --wait` sends nothing. Run it in the
+background. It ends as `reported` (a new `## Worker report` section, printed), `pull-request`
+(the task became IN-REVIEW), `stopped` (the machine was off the private network for 10
+minutes) or `timeout` (`--timeout-seconds`, 1800 when not given).
+
+**Waking.** The same call on a task that already has a worker (IN-PROGRESS or IN-REVIEW) needs
+`--instructions`, connects the machine again and sends exactly those to the same session. It
+never starts a second one.
+
+**What the task remembers.** One line under `## Cloud worker` in the task's text: session,
+link, machine, workspace, time of the last assignment, number of reports before it. This is a
+stopgap until the workspace's record has a place for it.
+
+**When it does not go through.** An unconfirmed start or message is reported and not sent
+again: look at the session on claude.ai. After a failed connection no assignment was sent, and
+the same call goes on with the same session. A start that surely reached nobody leaves the
+workspace behind: delete it and set the task to PLANNING, then READY, before trying again.
+
 ## Connecting a session
 
 Run it on the Mac, in a checkout that Claude Code already trusts. A new session takes its
