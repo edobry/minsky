@@ -130,6 +130,8 @@ interface RunOptions {
   exitGraceMs?: number;
   /** The limit on a whole request. Left out, the production limit applies. */
   requestMs?: number;
+  /** Something the run started and gave up on keeps the process alive, as a stuck read does. */
+  leftover?: boolean;
   /**
    * The usage deadline can pass after output, when a silent version client begins to wait,
    * or never. Left out, the real clock decides.
@@ -265,7 +267,8 @@ globalThis.setTimeout = ((fn, ms, ...rest) => {
   return ${held ? "armHeld(callback, ms) ?? " : ""}realSetTimeout(callback, ms, ...rest);
 });
 const args = JSON.parse(process.argv[1]);
-await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") })${limits});`;
+await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") })${limits});
+${opts.leftover ? "setInterval(() => {}, 1_000);" : ""}`;
   return {
     command: [process.execPath, "--no-env-file", "-e", snippet, JSON.stringify(args)],
     spawn: {
@@ -828,6 +831,16 @@ describe("a request ends by itself", () => {
     const request = await stuck();
     const pid = ledger().clientPid;
     if (typeof pid === "number" && answers(pid)) process.kill(pid, "SIGKILL");
+    expect(request.code).toBe(1);
+  }, 40_000);
+
+  const answered = ahead(() => {
+    editLedger({ attempts: [], observedAt: 0 });
+    return start(["--request"], { requestMs: REQUEST_MS, leftover: true });
+  });
+  test("at the same limit, when it has answered but something keeps its process alive", async () => {
+    const request = await answered();
+    expect(request.json).toMatchObject({ result: "refreshed" });
     expect(request.code).toBe(1);
   }, 40_000);
 

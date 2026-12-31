@@ -1016,14 +1016,10 @@ export async function runRefresh(argv: string[], lookup: LoginLookup, limits: Li
   if (mode === "--request") {
     // Cockpit starts this apart from itself and may be gone, with its watchdog, before the
     // request ends. An identity read or an output pipe can stick past its own deadline, and a
-    // stuck request holds the lock that every other check needs. Exiting releases the lock.
-    const requestMs = limits.requestMs ?? REFRESH_TICK_WATCHDOG_MS;
-    const overrun = setTimeout(() => process.exit(1), requestMs);
-    try {
-      return await request(args, lookup, limits);
-    } finally {
-      clearTimeout(overrun);
-    }
+    // stuck process holds the lock that every other check needs. Exiting releases the lock.
+    // Never cleared: a read that was given up on can keep the process alive after the answer.
+    setTimeout(() => process.exit(1), limits.requestMs ?? REFRESH_TICK_WATCHDOG_MS).unref();
+    return request(args, lookup, limits);
   }
   if (mode === "--diagnose") return diagnose(args, lookup, limits);
   if (mode === "--rebind") return rebind(args, lookup, limits);
