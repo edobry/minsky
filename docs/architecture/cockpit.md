@@ -1707,43 +1707,99 @@ through the post-split supervisor and diffs its WebSocket event sequence and
 persisted-row-equivalent observer calls against a pre-split capture — the
 split's behaviour-preservation evidence.
 
-**Harness-agnostic drive record (ADR-047 §Consequences).**
-`driven_sessions` (`packages/domain/src/storage/schemas/driven-sessions-schema.ts`,
-migration `0117`) carries four plain-`text` columns — not Postgres `ENUM`s,
-matching this table's own documented convention, since the value set is
-expected to grow as non-Claude harnesses land: `harness_kind` (`"claude-code"`
-today), `transport_id` (`DriverTransport.id`, `"claude-stream-json"` today —
-`selectDriverTransport()` in `driven-session-host.ts` dispatches on it, via a
-small factory registry rather than a single hard-coded default), `harness_conversation_id` (the harness's own conversation id — for
-Claude Code the same value as the pre-existing `harness_session_id`
-compatibility column, which stays until the ADR-022 stage-2 rename), and
-`auth_mode` (`"subscription"` or `"api-key"`, `DriverAuthMode` in
-`driver-transport.ts`). The 0117 migration backfills every existing row —
-three columns via a constant DB-level default applied at `ADD COLUMN` time,
-`harness_conversation_id` via an explicit `UPDATE` from `harness_session_id`.
-`POST /api/driven-session` accepts all four, defaulting to today's values;
-`ClaudeStreamJsonTransport` honours `auth_mode: "api-key"` by setting
-`ANTHROPIC_API_KEY` in the spawned child's env from the configured
-`ai.providers.anthropic.apiKey` credential (never the operator's own
-subscription login), and the route refuses `"api-key"` with no credential
-configured or `"subscription"` for any harness other than `"claude-code"`
-(the seam, per ADR-047) before spawning anything.
+**Drive authentication.** This section supersedes the blanket refusal of
+non-Claude subscriptions in [ADR-047 § Consequences](adr-047-driver-transport-interface.md).
+Codex can use its own ChatGPT subscription over ACP. The restriction on
+Claude subscriptions remains in force. Only the genuine Claude Code binary
+can use a Claude subscription.
+
+The local `POST /api/driven-session` route defaults to
+Claude Code and subscription access. In Cockpit, use the arrow next to New
+conversation in the navigation rail or on Agents to start with Codex, or search
+for Codex in the command palette. In Task detail, choose Codex · ChatGPT in
+the model menu. This choice applies to the new drive only. The usual click and
+keyboard shortcut still use Claude Code.
+
+For Codex through the local API, send
+`{"harnessKind":"codex","authMode":"subscription"}`. Omit the Claude dispatch
+model so Codex can use its own model settings. The host chooses the transport
+for that harness and rejects an incompatible explicit choice.
+
+| Harness           | Transport            | Subscription            | Explicit `api-key`       |
+| ----------------- | -------------------- | ----------------------- | ------------------------ |
+| `claude-code`     | `claude-stream-json` | Local Claude Code login | Configured Anthropic key |
+| `codex`           | `acp`                | Local ChatGPT login     | Configured OpenAI key    |
+| `claude-code-acp` | `acp`                | Refused under ADR-047   | Configured Anthropic key |
+
+The child process does not inherit the service's own billing settings (`driveEnvironment` in
+`src/cockpit/drive-auth.ts`): keys, gateway addresses and tokens, and the switches for
+Bedrock, Vertex and Foundry. Under `api-key` it then gets one key, the configured
+`ai.providers.<provider>.apiKey`. `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` in the service's
+environment supplies that key and wins over a config file. A subscription drive gets no key. A service that reaches Claude through one of those starts
+drives with the local Claude Code login instead, or not at all.
+
+The Cockpit service needs Bun on its PATH for Codex drives, including when
+running from a native Minsky binary. Minsky looks for
+`@agentclientprotocol/codex-acp` in its own source or bundle installation,
+then on PATH. A PATH hit must resolve inside the running Minsky installation
+or the service account’s Bun global package tree (`~/.bun/install/global`).
+The native binary has no local dependency tree and uses only the latter.
+Cockpit verifies the canonical adapter and matching CLI against both package
+manifests before constructing the drive environment. For the adapter entry, the CLI
+script, both manifests and the native Codex program, it checks the file and every folder up
+to the installation root: the service account or root must own them, and neither the group
+nor the public may write to them. Both billing modes use
+the verified CLI through a private launcher. Only explicit API mode receives
+the provider arguments. A candidate must be version 1.8.0 with a Codex CLI `^0.152.0`. One
+that fails a check stops the launch, with a message for that check.
+If neither package is present, Cockpit asks Bun to install
+version 1.8.0 asynchronously in a private directory for that drive. Startup and
+resume can therefore require registry access. The installer receives a clean
+environment without provider credentials, uses a private cache and skips
+lifecycle scripts. Before starting Codex in the workspace, Cockpit checks the
+package identity and version and verifies that both executable paths stay in
+the private directory. It launches the verified absolute entry with automatic
+installation disabled and removes the package tree on failure or exit.
+The adapter uses its bundled Codex client. On launch and resume, Codex supplies the model
+and effort. The Codex option in Task detail selects the subscription and
+does not pin a model.
+
+The drive record stores `harness_kind`, `transport_id`, `auth_mode` and
+`harness_conversation_id` (migration 0117). A resume uses the saved selection.
+The Codex adapter checks the running client's authentication before opening the
+conversation and before sending a prompt. Subscription access requires a verifiable
+file-backed ChatGPT account. The adapter reports a login email and mode, but
+no direct workspace ID. Cockpit requires agreement with the verified email
+and account claim in the native sign-in, and with the account that was signed in
+before launch. It compares identities, not file times, because Codex rewrites both
+files itself: `auth.json` when it renews a token and `config.toml` when it first
+opens a project. On resume it also requires the
+original conversation's owner to match that account.
+If verification fails, check `codex login status` and the
+account that owns the conversation. A rejected subscription never retries on an API key.
+
+For explicit OpenAI API access the adapter starts Codex with a process-local
+[provider configuration](https://developers.openai.com/codex/config-reference/)
+that reads the key from the child environment. The user's stored sign-in stays
+unchanged. The adapter still sends permission requests through the normal ask path.
 
 Endpoints (`src/cockpit/routes/driven-sessions.ts`, mounted only when
 `!isPublicDeployment`):
 
-| Path                              | Method | Purpose                                       |
-| --------------------------------- | ------ | --------------------------------------------- |
-| `/api/driven-session`             | POST   | Spawn a driven session; returns its local id  |
-| `/api/driven-session/:id/stop`    | POST   | Graceful stop (close stdin, SIGTERM fallback) |
-| `/api/driven-session`             | GET    | List app-started sessions (registry snapshot) |
-| `/api/driven-session/turn-active` | GET    | "Is any session mid-turn" signal (below)      |
-| `/api/driven-session/:id/ws`      | WS     | Bidirectional event/input channel (below)     |
+| Path                              | Method | Purpose                                                                                        |
+| --------------------------------- | ------ | ---------------------------------------------------------------------------------------------- |
+| `/api/driven-session`             | POST   | Spawn a driven session; returns its local id, or `503` with the reason when Codex cannot start |
+| `/api/driven-session/:id/stop`    | POST   | Graceful stop (close stdin, SIGTERM fallback)                                                  |
+| `/api/driven-session`             | GET    | List app-started sessions (registry snapshot)                                                  |
+| `/api/driven-session/turn-active` | GET    | "Is any session mid-turn" signal (below)                                                       |
+| `/api/driven-session/:id/ws`      | WS     | Bidirectional event/input channel (below)                                                      |
 
 **Turn-active signal.** `GET /api/driven-session/turn-active`
 returns `{ active: boolean, activeSessionIds: string[] }` — a cheap,
-in-memory scan of the registry for any session whose LATEST observed event
-is not yet a terminal `result`/`minsky_exit` event (a record with no live
+in-memory scan of the registry. A Claude Code drive is mid-turn until its LATEST
+observed event is a terminal `result`/`minsky_exit`. An ACP drive is mid-turn while
+its conversation is being opened and while a sent message has not settled, however
+the agent orders its other updates (a record with no live
 session driver — any terminal status, or `reconnecting` — is never mid-turn). This
 is the pre-restart gate the cockpit-tray watcher's backend-source watcher
 (`cockpit-tray/src-tauri/src/watcher_backend.rs`) queries before a
@@ -1751,9 +1807,10 @@ hot-reload daemon restart: if a turn is active, the restart is deferred for
 a bounded grace period (`TURN_ACTIVE_GRACE`, 60s, polled every
 `TURN_ACTIVE_POLL_INTERVAL`, 5s) and then proceeds regardless — never
 indefinitely, since a driven session can sit idle between turns for
-hours-days. The resume machinery (advisory lock, `claude --resume`,
-interruption-notice injection) recovers the interrupted turn when a restart
-does land mid-stream. The query fails OPEN on any error/timeout so a broken
+hours-days. When a restart interrupts a drive, the host acquires the
+resume lock and uses the saved transport. Claude Code uses `claude --resume`.
+ACP uses `session/resume`. The host can send an interruption notice once
+the conversation resumes. The query fails OPEN on any error/timeout so a broken
 or slow signal endpoint never blocks the watcher's restart.
 
 The WS channel (`src/cockpit/driven-session-ws.ts`) attaches to the
@@ -1761,10 +1818,29 @@ daemon's underlying `http.Server` `"upgrade"` event via the `ws` package
 (`{ noServer: true }` + `wss.handleUpgrade`) — WS upgrades bypass Express's
 request pipeline entirely, so this is a separate attach point wired from
 `src/commands/cockpit/start-command.ts` rather than mounted on the Express
-app. It replays the session's buffered event log on connect, streams new
-events live, and forwards client frames to the child's stdin as stream-json
-user-message turns (multi-turn — the child process stays alive across
-turns). Every upgrade is validated against the SAME bearer
+app. It replays buffered events on connect, streams new events live and
+forwards user turns through the selected transport. Claude Code takes
+stream-json messages on stdin. ACP accepts `session/prompt` requests.
+
+A reopened Codex drive waits for authenticated `session/resume` before
+replaying local history. Cockpit locates the active rollout by the saved
+conversation ID and verifies the ID in the file. It projects and scrubs the
+turns before sending a separate history frame to an open socket. Older
+segments are not combined with the active file. Claude Code replay and
+external attach still use the Claude transcript source.
+
+Codex has 30 seconds to open or resume a conversation and to answer each sign-in
+check. An adapter installation comes before that and before the resume lock. If a
+resume fails, the socket receives the reason and the saved drive stays unchanged.
+Reopening the drive tries again, also for a Codex drive that crashed while the
+daemon kept running. Views that open during a resume wait for the same attempt. When
+it succeeds, every other open view of the drive reconnects to the new process. A
+resumed drive sends its saved history up to the resume, and later turns from its log.
+A reply that fails ends its turn with a fixed reason. A message that arrives when the drive
+has no process comes back to its page, which shows it as not sent. An unsupported saved provider
+selection or a deleted workspace remains a terminal result.
+
+Every upgrade is validated against the SAME bearer
 token/cookie and Host allowlist the mutation-auth middleware enforces
 (`isValidCockpitAuth`/`isHostAllowed`, shared, not reinvented) — an
 unauthenticated or disallowed-Host upgrade never completes the handshake.

@@ -23,6 +23,7 @@
  * is a worse read than an unwrapped one but an infinitely better one than
  * silence.
  */
+import { SubscriptionMenu } from "./SubscriptionMenu";
 import { Plus } from "lucide-react";
 import { cn } from "../lib/utils";
 import { useNewConversation } from "../hooks/useNewConversation";
@@ -33,59 +34,70 @@ import {
 } from "../lib/new-conversation";
 
 export function NewConversationButton({ collapsed = false }: { collapsed?: boolean }) {
-  const { start, isPending, isError, error } = useNewConversation();
+  const { start, startCodex, isPending, isError, error } = useNewConversation();
 
   return (
     <div className={cn("flex flex-shrink-0 flex-col gap-1 pt-2", collapsed ? "px-1" : "px-2")}>
-      <button
-        type="button"
-        title={
-          collapsed
-            ? `${NEW_CONVERSATION_LABEL} (${NEW_CONVERSATION_HINT}) — ${NEW_CONVERSATION_DESCRIPTION}`
-            : NEW_CONVERSATION_DESCRIPTION
-        }
-        // Collapsed, the visible label is gone, so the accessible name has to be
-        // supplied explicitly. Expanded it is omitted so the text node remains
-        // the single source of the name.
-        aria-label={collapsed ? NEW_CONVERSATION_LABEL : undefined}
-        aria-keyshortcuts="Meta+Shift+O"
-        disabled={isPending}
-        // Deliberately does NOT close the mobile drawer here (PR #2477 R1).
-        // The alert below is the only surface a launch failure has, and in the
-        // drawer it is the only MOUNTED one — the desktop rail is `hidden`
-        // below `md`, so its copy renders into a display:none subtree. Closing
-        // on click therefore made a failed launch invisible on mobile, which
-        // is exactly the silent failure this component exists to prevent.
-        // Nothing is lost on the success path: `Rail` already closes the
-        // drawer on every pathname change, and a successful launch navigates
-        // to /driven/:id.
-        onClick={start}
-        className={cn(
-          "flex w-full items-center rounded-md py-2 text-sm font-medium transition-colors",
-          collapsed ? "justify-center px-0" : "gap-2 px-2.5",
-          // Bordered rather than a solid primary fill: a saturated create
-          // button reads as the loudest thing in the rail and out-shouts the
-          // Attention digest directly below it — inverting the hierarchy
-          // mt#2370 pins that digest at the top to establish. The Plus carries
-          // the primary hue; the surface stays quiet.
-          "border border-border/60 bg-muted/30 text-foreground hover:bg-muted/60",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          "disabled:pointer-events-none disabled:opacity-50"
-        )}
-      >
-        <Plus aria-hidden className="h-4 w-4 flex-shrink-0 text-primary" />
-        {!collapsed && (
-          <>
-            <span className="truncate">{isPending ? "Starting…" : NEW_CONVERSATION_LABEL}</span>
-            <kbd
-              aria-hidden
-              className="ml-auto rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
-            >
-              {NEW_CONVERSATION_HINT}
-            </kbd>
-          </>
-        )}
-      </button>
+      <div className={cn("flex", collapsed && "flex-col")}>
+        <button
+          type="button"
+          title={
+            collapsed
+              ? `${NEW_CONVERSATION_LABEL} (${NEW_CONVERSATION_HINT}) — ${NEW_CONVERSATION_DESCRIPTION}`
+              : NEW_CONVERSATION_DESCRIPTION
+          }
+          // Collapsed, the visible label is gone, so the accessible name has to be
+          // supplied explicitly. Expanded it is omitted so the text node remains
+          // the single source of the name.
+          aria-label={collapsed ? NEW_CONVERSATION_LABEL : undefined}
+          aria-keyshortcuts="Meta+Shift+O"
+          disabled={isPending}
+          // Deliberately does NOT close the mobile drawer here (PR #2477 R1).
+          // The alert below is the only surface a launch failure has, and in the
+          // drawer it is the only MOUNTED one — the desktop rail is `hidden`
+          // below `md`, so its copy renders into a display:none subtree. Closing
+          // on click therefore made a failed launch invisible on mobile, which
+          // is exactly the silent failure this component exists to prevent.
+          // Nothing is lost on the success path: `Rail` already closes the
+          // drawer on every pathname change, and a successful launch navigates
+          // to /driven/:id.
+          onClick={start}
+          className={cn(
+            "flex min-w-0 flex-1 items-center py-2 text-sm font-medium transition-colors",
+            collapsed ? "justify-center rounded-t-md px-0" : "gap-1.5 rounded-l-md px-1.5",
+            // Bordered rather than a solid primary fill: a saturated create
+            // button reads as the loudest thing in the rail and out-shouts the
+            // Attention digest directly below it — inverting the hierarchy
+            // mt#2370 pins that digest at the top to establish. The Plus carries
+            // the primary hue; the surface stays quiet.
+            "border border-border/60 bg-muted/30 text-foreground hover:bg-muted/60",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "disabled:pointer-events-none disabled:opacity-50"
+          )}
+        >
+          <Plus aria-hidden className="h-4 w-4 flex-shrink-0 text-primary" />
+          {!collapsed && (
+            <>
+              <span className="truncate">{isPending ? "Starting…" : NEW_CONVERSATION_LABEL}</span>
+              <kbd
+                aria-hidden
+                className="ml-auto rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+              >
+                {NEW_CONVERSATION_HINT}
+              </kbd>
+            </>
+          )}
+        </button>
+        <SubscriptionMenu
+          onClaude={start}
+          onCodex={startCodex}
+          disabled={isPending}
+          className={cn(
+            "border-border/60 bg-muted/30 hover:bg-muted/60",
+            collapsed && "h-6 rounded-tr-none rounded-bl-md border-t-0 border-l"
+          )}
+        />
+      </div>
       {isError && (
         <span
           role="alert"

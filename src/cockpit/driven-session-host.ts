@@ -47,6 +47,9 @@ import {
   TRANSPORT_ID_ACP,
 } from "./driver-transport";
 import { ClaudeStreamJsonTransport } from "./claude-transport";
+import { driveTransport, driveSelectionError } from "./drive-auth";
+import type { PreparedCodexAdapter } from "./codex-drive-launch";
+import { HARNESS_KIND_CODEX } from "@minsky/domain/storage/schemas/driven-session-defaults";
 import { AcpTransport } from "./acp-transport";
 
 export * from "./driver-transport";
@@ -243,6 +246,13 @@ export interface DrivenSessionRecord {
    * count, so MAX_EVENT_LOG-style bounding is unnecessary here).
    */
   readonly costHistory: DrivenSessionCostSummary[];
+  /**
+   * Messages sent over ACP whose reply has not settled (mt#6908). Kept apart from the event log:
+   * an agent can send metadata after a reply, so the last event cannot tell whether one is open.
+   * Unused for Claude Code, which can answer several queued messages with one `result`. A process
+   * that ends leaves its count standing, which says that it was interrupted.
+   */
+  openTurns: number;
   /** Live WS subscribers (registered by ./driven-session-ws.ts on connect). */
   readonly subscribers: Set<DrivenSessionSubscriber>;
   /**
@@ -268,6 +278,9 @@ export interface DrivenSessionRecord {
    * just the first.
    */
   readonly needsHistoryReplay: boolean;
+  /** When {@link resumeDrivenSession} started this driver. Its log has the turns since then, so the
+   * history sent beside it ends here. */
+  readonly resumedAt?: string;
 }
 
 export class DrivenSessionRegistry {
@@ -380,7 +393,8 @@ function classifyExit(
 ): DrivenSessionStatus {
   if (record.stopRequested) return "exited";
   if (signal) return "crashed";
-  return code === 0 ? "exited" : "crashed";
+  // An ACP adapter serves until it is stopped, so ending by itself is a failure whatever its code.
+  return code === 0 && record.transportId !== TRANSPORT_ID_ACP ? "exited" : "crashed";
 }
 
 /** Statuses where the record's session driver is definitely gone — no live stdin to write to,
@@ -405,8 +419,10 @@ export function hasLiveSessionDriver(record: DrivenSessionRecord): boolean {
 
 /**
  * True when `record` has an actively in-flight turn (mt#3048, RFC
- * "Conversation-first drive" Phase 1 slice 6) — its latest observed event is
- * not yet a terminal `result`/`minsky_exit` event. This is the daemon-side
+ * "Conversation-first drive" Phase 1 slice 6). For Claude Code its latest
+ * observed event is not yet a terminal `result`/`minsky_exit` event. Over ACP a
+ * sent message has not settled yet ({@link DrivenSessionRecord.openTurns}), or the
+ * conversation is still being opened, which a restart would lose. This is the daemon-side
  * signal the cockpit-tray watcher's pre-restart gate
  * (cockpit-tray/src-tauri/src/watcher_backend.rs) queries before triggering a
  * hot-reload daemon restart, so it can defer (a bounded grace period, never
@@ -420,12 +436,14 @@ export function hasLiveSessionDriver(record: DrivenSessionRecord): boolean {
  *     live turn to interrupt, that is exactly the case the mt#3038 resume
  *     machinery exists to recover, not a reason to defer a restart.
  *
- * A freshly-spawned record with NO events yet (before the transport's first
+ * A freshly-spawned Claude Code record with NO events yet (before the transport's first
  * observed event, e.g. its `system`/`init` signal) counts as mid-turn: its
  * first turn is already in flight and has not reached a terminal event.
  */
 export function isDrivenSessionMidTurn(record: DrivenSessionRecord): boolean {
   if (isTerminalStatus(record.status) || record.status === "reconnecting") return false;
+  if (record.transportId === TRANSPORT_ID_ACP)
+    return record.openTurns > 0 || record.harnessSessionId === null;
   const last = record.eventLog[record.eventLog.length - 1];
   if (!last) return true;
   const type = last.payload["type"];
@@ -449,6 +467,7 @@ type DriverTransportFactory = (overrides: {
   getAnthropicApiKey?: () => string | null;
   /** ACP-only (mt#4936) — `ClaudeStreamJsonTransport`'s factory ignores it. */
   getOpenAiApiKey?: () => string | null;
+  codexAdapter?: PreparedCodexAdapter;
 }) => DriverTransport;
 
 const DEFAULT_DRIVER_TRANSPORT_FACTORY: DriverTransportFactory = (overrides) =>
@@ -466,6 +485,7 @@ const ACP_DRIVER_TRANSPORT_FACTORY: DriverTransportFactory = (overrides) =>
     spawnFn: overrides.spawnFn,
     getAnthropicApiKey: overrides.getAnthropicApiKey,
     getOpenAiApiKey: overrides.getOpenAiApiKey,
+    codexAdapter: overrides.codexAdapter,
   });
 
 /** Every `DriverTransport` this build knows how to construct, by `.id`. */
@@ -479,13 +499,24 @@ type SelectDriverTransportResult =
   | { ok: false; reason: string };
 
 function selectDriverTransport(overrides: {
+  harnessKind: string;
+  authMode: DriverAuthMode;
+  model?: string | null;
   transportId?: string;
   command?: string;
   spawnFn?: SpawnFn;
   getAnthropicApiKey?: () => string | null;
   getOpenAiApiKey?: () => string | null;
+  codexAdapter?: PreparedCodexAdapter;
 }): SelectDriverTransportResult {
   const transportId = overrides.transportId ?? DEFAULT_TRANSPORT_ID;
+  const reason = driveSelectionError(
+    overrides.harnessKind,
+    transportId,
+    overrides.authMode,
+    overrides.model
+  );
+  if (reason) return { ok: false, reason };
   const factory = DRIVER_TRANSPORT_FACTORIES[transportId];
   if (!factory) {
     return { ok: false, reason: `Unknown transport_id "${transportId}"` };
@@ -497,8 +528,18 @@ function selectDriverTransport(overrides: {
       spawnFn: overrides.spawnFn,
       getAnthropicApiKey: overrides.getAnthropicApiKey,
       getOpenAiApiKey: overrides.getOpenAiApiKey,
+      codexAdapter: overrides.codexAdapter,
     }),
   };
+}
+
+/** Names the conversation on an ACP drive's final frame: the event log drops its oldest frames, and
+ * without the id the view takes a crash for a drive that never opened. Claude Code frames stay as
+ * they are. */
+function conversationId(record: DrivenSessionRecord): { sessionId?: string } {
+  return record.transportId === TRANSPORT_ID_ACP && record.harnessSessionId
+    ? { sessionId: record.harnessSessionId }
+    : {};
 }
 
 /**
@@ -532,7 +573,11 @@ function handleTransportEvent(
     record.status = "crashed";
     record.crashError = event.crashError;
     log.error(`[driven-session] spawn error for ${record.localId}: ${event.crashError}`);
-    appendEvent(record, { type: "minsky_error", message: record.crashError });
+    appendEvent(record, {
+      type: "minsky_error",
+      message: record.crashError,
+      ...conversationId(record),
+    });
     notifyStateChange(record, opts.onStateChange);
     return;
   }
@@ -540,7 +585,11 @@ function handleTransportEvent(
   if (event.kind === "processExited") {
     record.exitCode = event.code;
     record.exitSignal = event.signal;
-    record.status = classifyExit(record, event.code, event.signal);
+    // A reported failure also ends the process, and an adapter whose input closes exits with 0.
+    record.status =
+      record.status === "crashed" && !record.stopRequested
+        ? "crashed"
+        : classifyExit(record, event.code, event.signal);
     if (record.status === "crashed" && !record.crashError && event.crashErrorBase) {
       record.crashError = `${event.crashErrorBase}${
         record.harnessSessionId ? "" : " (no init event was ever observed)"
@@ -552,8 +601,10 @@ function handleTransportEvent(
       signal: event.signal,
       status: record.status,
       ...(record.crashError ? { error: record.crashError } : {}),
+      ...conversationId(record),
     });
-    notifyStateChange(record, opts.onStateChange);
+    // After a driver swap the saved row belongs to the record that replaced this one.
+    if (registry.get(record.localId) === record) notifyStateChange(record, opts.onStateChange);
     return;
   }
 
@@ -573,6 +624,7 @@ function handleTransportEvent(
   }
 
   if (event.kind === "turnResult") {
+    record.openTurns = Math.max(0, record.openTurns - 1);
     record.costHistory.push(event.summary);
     if (opts.onResultSummary) {
       try {
@@ -586,7 +638,13 @@ function handleTransportEvent(
     }
   }
 
-  // Every line-shaped event carries the exact upstream payload for one line —
+  // The transport makes this frame itself. The view needs to know whether more replies follow.
+  if (event.kind === "turnResult" && record.transportId === TRANSPORT_ID_ACP) {
+    appendEvent(record, { ...event.raw, openTurns: record.openTurns });
+    return;
+  }
+
+  // Every other line-shaped event carries the exact upstream payload for one line —
   // forwarded verbatim, same as the pre-split code's unconditional
   // `appendEvent(record, payload)` at the end of its per-line loop body.
   appendEvent(record, event.raw);
@@ -681,6 +739,7 @@ export interface StartDrivenSessionOptions {
    * `codex`-harness credential (mt#4936). REQUIRED for any test exercising
    * `harnessKind: "codex"` under `transport_id: "acp"`. */
   getOpenAiApiKey?: () => string | null;
+  codexAdapter?: PreparedCodexAdapter;
   /** Override environment variables passed to the child (test seam). */
   env?: NodeJS.ProcessEnv;
   /** Override the registry (test seam — hermetic instance per test). */
@@ -736,6 +795,8 @@ export interface StartDrivenSessionOptions {
 
 export interface StartDrivenSessionResult {
   record: DrivenSessionRecord;
+  /** A persisted Codex resume stays private until the handshake completes. */
+  ready?: Promise<DrivenSessionRecord>;
 }
 
 /** Invoke `onStateChange` defensively — never let a throwing observer disturb the caller. */
@@ -766,14 +827,18 @@ export function startDrivenSession(opts: StartDrivenSessionOptions): StartDriven
   const startedAt = new Date().toISOString();
   const installOpts = { replacePrevious: opts.replacePrevious ?? false };
   const harnessKind = opts.harnessKind ?? DEFAULT_HARNESS_KIND;
-  const requestedTransportId = opts.transportId ?? DEFAULT_TRANSPORT_ID;
+  const requestedTransportId = opts.transportId ?? driveTransport(harnessKind);
   const authMode = opts.authMode ?? DEFAULT_AUTH_MODE;
   const selected = selectDriverTransport({
+    harnessKind,
+    authMode,
+    model: opts.model,
     transportId: requestedTransportId,
     command: opts.command,
     spawnFn: opts.spawnFn,
     getAnthropicApiKey: opts.getAnthropicApiKey,
     getOpenAiApiKey: opts.getOpenAiApiKey,
+    codexAdapter: opts.codexAdapter,
   });
 
   if (!selected.ok) {
@@ -867,6 +932,7 @@ export function startDrivenSession(opts: StartDrivenSessionOptions): StartDriven
     // A fresh spawn STARTS the conversation — there is no prior history.
     needsHistoryReplay: false,
     costHistory: [],
+    openTurns: 0,
     subscribers: new Set(),
   };
   registry.install(record, installOpts);
@@ -951,6 +1017,7 @@ export interface ResumeDrivenSessionOptions {
   /** See `StartDrivenSessionOptions.getOpenAiApiKey` — same contract, for
    * the respawn (mt#4936). */
   getOpenAiApiKey?: () => string | null;
+  codexAdapter?: PreparedCodexAdapter;
   /** Override environment variables passed to the child (test seam). */
   env?: NodeJS.ProcessEnv;
   /** Override the registry (test seam — hermetic instance per test). */
@@ -994,11 +1061,15 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
   const requestedTransportId = previous.transportId ?? DEFAULT_TRANSPORT_ID;
   const authMode = previous.authMode ?? DEFAULT_AUTH_MODE;
   const selected = selectDriverTransport({
+    harnessKind,
+    authMode,
+    model: previous.model,
     transportId: requestedTransportId,
     command: opts.command,
     spawnFn: opts.spawnFn,
     getAnthropicApiKey: opts.getAnthropicApiKey,
     getOpenAiApiKey: opts.getOpenAiApiKey,
+    codexAdapter: opts.codexAdapter,
   });
 
   if (!selected.ok) {
@@ -1040,7 +1111,7 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     driverGeneration: previous.driverGeneration,
   });
 
-  if (!spawnResult.ok) {
+  const failedResume = (reason: string) => {
     // mt#3397 — same cwd preflight as startDrivenSession, and the path the
     // originating incident actually took: a workspace deleted out from under a
     // live conversation left every resume attempt crashing with an ENOENT that
@@ -1061,17 +1132,27 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
       minskySessionId: previous.minskySessionId,
       projectId: previous.projectId ?? null,
       status: "unrecoverable",
-      unrecoverableReason: spawnResult.reason,
+      unrecoverableReason: reason,
       driverGeneration: previous.driverGeneration,
       startedAt: previous.startedAt,
       transport,
     });
+    // A Codex sign-in, timeout or service fault can be corrected. Registering or saving it
+    // as terminal would refuse every later attempt, so only the caller sees this failure.
+    if (harnessKind === HARNESS_KIND_CODEX) {
+      // A view that shows the failure must hear of a later good resume, which replaces this entry.
+      if (!registry.get(previous.localId))
+        registry.register({ ...record, status: "reconnecting", unrecoverableReason: null });
+      return record;
+    }
     registry.replace(previous.localId, record);
     notifyStateChange(record, opts.onStateChange);
-    return { record };
-  }
+    return record;
+  };
+  if (!spawnResult.ok) return { record: failedResume(spawnResult.reason) };
 
-  const record: DrivenSessionRecord = {
+  const waitForResume = harnessKind === HARNESS_KIND_CODEX;
+  let record: DrivenSessionRecord = {
     localId: previous.localId,
     cwd: previous.cwd,
     permissionMode: previous.permissionMode,
@@ -1089,7 +1170,7 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     // that will never fire for a resume (mt#4935).
     harnessConversationId: previous.harnessSessionId,
     authMode,
-    status: "spawned",
+    status: waitForResume ? "reconnecting" : "spawned",
     unrecoverableReason: null,
     harnessSessionId: previous.harnessSessionId,
     pid: spawnResult.proc.pid,
@@ -1097,29 +1178,56 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     exitSignal: null,
     crashError: null,
     stopRequested: false,
-    driverGeneration: previous.driverGeneration + 1,
+    driverGeneration: waitForResume ? previous.driverGeneration : previous.driverGeneration + 1,
     proc: spawnResult.proc,
     transport,
     eventLog: [],
     // Attached-from-disk or resumed: prior history is on disk, never in this
     // record's log (mt#3453).
     needsHistoryReplay: true,
+    resumedAt: new Date().toISOString(),
     costHistory: [],
+    openTurns: 0,
     subscribers: new Set(),
   };
 
-  registry.replace(previous.localId, record);
-  notifyStateChange(record, opts.onStateChange);
-  transport.attach(spawnResult.proc, previous.cwd, (event) =>
-    handleTransportEvent(record, registry, event, opts)
-  );
+  const announce = () => {
+    registry.replace(previous.localId, record);
+    notifyStateChange(record, opts.onStateChange);
+  };
+  const notifyInterrupted = () => {
+    if (!opts.skipInterruptionNotice) {
+      // Host-authored, not operator-authored — no operator-input echo (mt#3372).
+      sendDrivenSessionInput(record, INTERRUPTION_NOTICE_TEXT, { echo: false });
+    }
+  };
+  // No socket, persistence observer or interruption notice sees a provisional generation.
+  let published = !waitForResume;
+  const held: DriverTransportEvent[] = [];
+  let failure: string | undefined;
+  if (published) announce();
+  transport.attach(spawnResult.proc, previous.cwd, (event) => {
+    if (published) handleTransportEvent(record, registry, event, opts);
+    else if (event.kind === "processError") failure ??= event.crashError;
+    else held.push(event);
+  });
 
-  if (!opts.skipInterruptionNotice) {
-    // Host-authored, not operator-authored — no operator-input echo (mt#3372).
-    sendDrivenSessionInput(record, INTERRUPTION_NOTICE_TEXT, { echo: false });
+  if (!waitForResume) {
+    notifyInterrupted();
+    return { record };
   }
-
-  return { record };
+  const ready = async () => {
+    if (!(await transport.readyForReplay?.(record.proc)) || failure) {
+      return failedResume(failure ?? "Codex stopped before resume. Check the service and retry.");
+    }
+    record = { ...record, status: "spawned", driverGeneration: previous.driverGeneration + 1 };
+    published = true;
+    announce();
+    for (const event of held) handleTransportEvent(record, registry, event, opts);
+    notifyInterrupted();
+    return record;
+  };
+  return { record, ready: ready() };
 }
 
 // ---------------------------------------------------------------------------
@@ -1244,6 +1352,7 @@ export function buildReconnectingDrivenSessionRecord(
     // Rehydrated at boot: its predecessor's log died with that process (mt#3453).
     needsHistoryReplay: true,
     costHistory: [],
+    openTurns: 0,
     subscribers: new Set(),
   };
 }
@@ -1270,7 +1379,7 @@ export function buildReconnectingDrivenSessionRecord(
  * from harness-origin `user` frames (mt#3374 keys on that distinction rather
  * than re-deriving it from the text).
  *
- * Appending here also makes {@link isDrivenSessionMidTurn} report true for the
+ * Sending also makes {@link isDrivenSessionMidTurn} report true for the
  * window between the operator pressing send and the child's first response
  * frame — correct, not incidental: a turn IS in flight, so the cockpit-tray
  * restart gate should defer exactly as it does mid-stream.
@@ -1316,6 +1425,7 @@ export function sendDrivenSessionInput(
   if (!hasLiveSessionDriver(record)) return false;
   const delivered = record.transport.sendUserTurn(record.proc, text, opts.images ?? []);
   if (!delivered) return false;
+  if (record.transportId === TRANSPORT_ID_ACP) record.openTurns += 1;
   if (opts.echo !== false) {
     appendEvent(record, {
       type: DRIVEN_OPERATOR_INPUT_EVENT_TYPE,
@@ -1390,7 +1500,7 @@ export function markDrivenSessionCrashedByPid(
   log.error(
     `[driven-session] daemon-attributed crash for ${record.localId} (pid=${pid}): ${reason}`
   );
-  appendEvent(record, { type: "minsky_error", message: reason });
+  appendEvent(record, { type: "minsky_error", message: reason, ...conversationId(record) });
   notifyStateChange(record, opts.onStateChange);
   return record;
 }
