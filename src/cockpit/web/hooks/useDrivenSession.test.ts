@@ -10,7 +10,9 @@
  *   bun run test:components
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { renderHook, act, waitFor } from "@testing-library/react";
+import { renderHook, act, waitFor, cleanup } from "@testing-library/react";
+import { clock } from "@minsky/shared/test-support/fake-clock";
+import { startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import { useDrivenSession } from "./useDrivenSession";
 
 // ---------------------------------------------------------------------------
@@ -476,5 +478,256 @@ describe("useDrivenSession — harnessKind/authMode (mt#4935)", () => {
     };
     renderHook(() => useDrivenSession(null));
     expect(fetchCalls).toBe(0);
+  });
+});
+
+describe("useDrivenSession — live reconnect backoff (mt#7076)", () => {
+  const ABNORMAL_CLOSE_CODE = 1006;
+  const DRIVER_SWAP_CLOSE_CODE = 4001;
+  const LIVE_INITIAL_DELAY_MS = 500;
+  const LIVE_MAX_DELAY_MS = 5_000;
+  const DRIVER_SWAP_DELAY_MS = 300;
+  const PAST_RECONNECT_WINDOW_MS = 130_000;
+  const LIVE_BACKOFF_RAMP_MS = [500, 1_000, 2_000, 4_000, 5_000] as const;
+  const NEVER_LIVE_BACKOFF_MS = [500, 1_000, 1_500, 2_000, 2_500] as const;
+
+  beforeEach(() => {
+    startFakeClock();
+  });
+
+  afterEach(() => {
+    cleanup();
+    stopFakeClock();
+  });
+
+  function latestWs(): StubWebSocket {
+    const ws = StubWebSocket.instances.at(-1);
+    if (!ws) throw new Error("expected an active StubWebSocket instance");
+    return ws;
+  }
+
+  function makeLive(ws: StubWebSocket, harnessId = "h-1"): void {
+    act(() => {
+      ws.simulateOpen();
+      ws.simulateMessage({ type: "system", subtype: "init", session_id: harnessId });
+    });
+  }
+
+  test("events the server sends again after a reconnect appear once", () => {
+    const { result } = renderHook(() => useDrivenSession("local-live-replay"));
+    const events = [
+      { type: "system", subtype: "init", session_id: "h-1" },
+      { type: "minsky_operator_input", text: "hello" },
+      {
+        type: "assistant",
+        message: { id: "m1", role: "assistant", content: [{ type: "text", text: "hi there" }] },
+      },
+    ];
+    act(() => {
+      firstWs().simulateOpen();
+      for (const event of events) firstWs().simulateMessage(event);
+    });
+    const before = result.current.blocks;
+    expect(before).toHaveLength(2);
+
+    act(() => firstWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+    act(() => clock.advanceTimersByTime(LIVE_INITIAL_DELAY_MS));
+    act(() => nthWs(1).simulateOpen());
+    expect(result.current.blocks).toEqual(before);
+
+    act(() => {
+      for (const event of events) nthWs(1).simulateMessage(event);
+    });
+    expect(result.current.blocks).toHaveLength(2);
+  });
+
+  test("live channel closing with code 1006 opens a new socket after the initial pause", () => {
+    const { result } = renderHook(() => useDrivenSession("local-live-1"));
+    makeLive(firstWs());
+    expect(result.current.status).toBe("live");
+
+    act(() => firstWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+    expect(result.current.connectionState).toBe("reconnecting");
+    expect(result.current.status).toBe("reconnecting");
+    expect(StubWebSocket.instances).toHaveLength(1);
+
+    act(() => clock.advanceTimersByTime(LIVE_INITIAL_DELAY_MS - 1));
+    expect(StubWebSocket.instances).toHaveLength(1);
+
+    act(() => clock.advanceTimersByTime(1));
+    expect(StubWebSocket.instances).toHaveLength(2);
+    expect(nthWs(1).url).toBe("/api/driven-session/local-live-1/ws");
+    expect(result.current.status).toBe("reconnecting");
+
+    act(() => nthWs(1).simulateOpen());
+    expect(result.current.connectionState).toBe("open");
+    expect(result.current.status).toBe("live");
+  });
+
+  test("live channel closing after minsky_exit opens no new socket", () => {
+    const { result } = renderHook(() => useDrivenSession("local-exit-1"));
+    makeLive(firstWs());
+    expect(result.current.status).toBe("live");
+
+    act(() => {
+      firstWs().simulateMessage({ type: "minsky_exit", code: 0, signal: null, status: "exited" });
+      firstWs().simulateCodedClose(ABNORMAL_CLOSE_CODE);
+    });
+    expect(result.current.connectionState).toBe("closed");
+    expect(result.current.status).toBe("exited");
+
+    act(() => clock.advanceTimersByTime(PAST_RECONNECT_WINDOW_MS));
+    expect(StubWebSocket.instances).toHaveLength(1);
+  });
+
+  test("unrecoverable conversation closing opens no new socket", () => {
+    const { result } = renderHook(() => useDrivenSession("local-unrec-1"));
+    act(() => {
+      firstWs().simulateOpen();
+      firstWs().simulateMessage({ type: "minsky_unrecoverable", reason: "Workspace deleted" });
+      firstWs().simulateCodedClose(ABNORMAL_CLOSE_CODE);
+    });
+    expect(result.current.connectionState).toBe("closed");
+    expect(result.current.status).toBe("unrecoverable");
+
+    act(() => clock.advanceTimersByTime(PAST_RECONNECT_WINDOW_MS));
+    expect(StubWebSocket.instances).toHaveLength(1);
+  });
+
+  test("repeated closes cap at 5 s, stop within 2 minutes, and end closed", () => {
+    const { result } = renderHook(() => useDrivenSession("local-limit-1"));
+    makeLive(firstWs());
+
+    for (const delayMs of LIVE_BACKOFF_RAMP_MS) {
+      const before = StubWebSocket.instances.length;
+      act(() => latestWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+      expect(result.current.connectionState).toBe("reconnecting");
+      expect(result.current.status).toBe("reconnecting");
+
+      act(() => clock.advanceTimersByTime(delayMs - 1));
+      expect(StubWebSocket.instances).toHaveLength(before);
+
+      act(() => clock.advanceTimersByTime(1));
+      expect(StubWebSocket.instances).toHaveLength(before + 1);
+    }
+
+    // 0.5 + 1 + 2 + 4 + 5 = 12.5 s elapsed; 21 more 5 s pauses reach 117.5 s (<= 120 s).
+    for (let attempt = 0; attempt < 21; attempt += 1) {
+      const before = StubWebSocket.instances.length;
+      act(() => latestWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+      expect(result.current.connectionState).toBe("reconnecting");
+      act(() => clock.advanceTimersByTime(LIVE_MAX_DELAY_MS));
+      expect(StubWebSocket.instances).toHaveLength(before + 1);
+    }
+
+    const totalBeforeStop = StubWebSocket.instances.length;
+    expect(totalBeforeStop).toBe(27);
+
+    // Another 5 s pause would exceed the 2-minute budget, so reconnect stops here.
+    act(() => latestWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+    expect(result.current.connectionState).toBe("closed");
+    expect(result.current.status).toBe("crashed");
+
+    act(() => clock.advanceTimersByTime(PAST_RECONNECT_WINDOW_MS));
+    expect(StubWebSocket.instances).toHaveLength(totalBeforeStop);
+  });
+
+  test("a successful open resets the backoff count", () => {
+    const { result } = renderHook(() => useDrivenSession("local-reset-1"));
+    makeLive(firstWs());
+
+    for (const delayMs of LIVE_BACKOFF_RAMP_MS.slice(0, 3)) {
+      act(() => latestWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+      act(() => clock.advanceTimersByTime(delayMs));
+    }
+    expect(StubWebSocket.instances).toHaveLength(4);
+
+    act(() => latestWs().simulateOpen());
+    expect(result.current.status).toBe("live");
+
+    // Next drop restarts from the initial 0.5 s pause rather than continuing to 4 s.
+    act(() => latestWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+    expect(result.current.connectionState).toBe("reconnecting");
+
+    act(() => clock.advanceTimersByTime(LIVE_INITIAL_DELAY_MS - 1));
+    expect(StubWebSocket.instances).toHaveLength(4);
+
+    act(() => clock.advanceTimersByTime(1));
+    expect(StubWebSocket.instances).toHaveLength(5);
+  });
+
+  test("driver-swap close code 4001 still redials after 300 ms and preserves blocks", () => {
+    const { result } = renderHook(() => useDrivenSession("local-swap-1"));
+    act(() => {
+      firstWs().simulateOpen();
+      firstWs().simulateMessage({
+        type: "assistant",
+        message: { role: "assistant", content: [{ type: "text", text: "before swap" }] },
+      });
+    });
+    expect(result.current.blocks).toHaveLength(1);
+
+    act(() => firstWs().simulateCodedClose(DRIVER_SWAP_CLOSE_CODE));
+    expect(result.current.status).toBe("reconnecting");
+
+    act(() => clock.advanceTimersByTime(DRIVER_SWAP_DELAY_MS - 1));
+    expect(StubWebSocket.instances).toHaveLength(1);
+
+    act(() => clock.advanceTimersByTime(1));
+    expect(StubWebSocket.instances).toHaveLength(2);
+    expect(nthWs(1).url).toBe("/api/driven-session/local-swap-1/ws");
+    expect(result.current.blocks).toHaveLength(1);
+
+    act(() => nthWs(1).simulateOpen());
+    expect(result.current.status).toBe("live");
+  });
+
+  test("never-live channel keeps its 5-attempt linear backoff and ends closed", () => {
+    const { result } = renderHook(() => useDrivenSession("local-never-live-1"));
+    expect(result.current.status).toBe("connecting");
+
+    for (const delayMs of NEVER_LIVE_BACKOFF_MS) {
+      const before = StubWebSocket.instances.length;
+      act(() => latestWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+      expect(result.current.connectionState).toBe("reconnecting");
+
+      act(() => clock.advanceTimersByTime(delayMs - 1));
+      expect(StubWebSocket.instances).toHaveLength(before);
+
+      act(() => clock.advanceTimersByTime(1));
+      expect(StubWebSocket.instances).toHaveLength(before + 1);
+    }
+
+    act(() => latestWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+    expect(result.current.connectionState).toBe("closed");
+    expect(result.current.status).toBe("crashed");
+
+    act(() => clock.advanceTimersByTime(PAST_RECONNECT_WINDOW_MS));
+    expect(StubWebSocket.instances).toHaveLength(6);
+  });
+
+  test("text sent while disconnected is flushed once after reconnecting", () => {
+    const { result } = renderHook(() => useDrivenSession("local-queue-1"));
+    makeLive(firstWs());
+
+    act(() => firstWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+    expect(result.current.status).toBe("reconnecting");
+
+    act(() => result.current.sendText("queued while disconnected"));
+    expect(firstWs().sent).toHaveLength(0);
+
+    act(() => clock.advanceTimersByTime(LIVE_INITIAL_DELAY_MS));
+    expect(StubWebSocket.instances).toHaveLength(2);
+    expect(nthWs(1).sent).toHaveLength(0);
+
+    act(() => nthWs(1).simulateOpen());
+    expect(nthWs(1).sent.map((s) => JSON.parse(s).text)).toEqual(["queued while disconnected"]);
+
+    // A subsequent reconnect must not deliver the already-flushed text a second time.
+    act(() => nthWs(1).simulateCodedClose(ABNORMAL_CLOSE_CODE));
+    act(() => clock.advanceTimersByTime(LIVE_INITIAL_DELAY_MS));
+    expect(StubWebSocket.instances).toHaveLength(3);
+    act(() => nthWs(2).simulateOpen());
+    expect(nthWs(2).sent).toHaveLength(0);
   });
 });
