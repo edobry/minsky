@@ -218,6 +218,10 @@ if (import.meta.main) {
   // mt#3704: that division of labour is exactly why the per-test timer could be
   // raised from a flat 15s to a derived budget — this watchdog, not that timer,
   // is what catches a hang.
+  // A slow host can use:
+  // MINSKY_PREPUSH_FULL_SUITE=1 MINSKY_TEST_WATCHDOG_MS=2700000 bun scripts/run-tests-gated.ts
+  // Apply that allowance here. A test that checks another watchdog's defaults
+  // must not inherit this runner's override.
   const budgetMs = resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.MAIN);
   const result = await spawnWithWatchdog(
     [
@@ -229,7 +233,7 @@ if (import.meta.main) {
       ...extraArgs,
       ...toBunTestArgs(files),
     ],
-    { budgetMs, inheritStdio: true }
+    { budgetMs, inheritStdio: true, env: { MINSKY_TEST_WATCHDOG_MS: undefined } }
   );
   if (result.timedOut) {
     console.error(`\n::error::${formatWatchdogTimeout("run-tests-main.ts", budgetMs, result)}`);
