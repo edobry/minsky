@@ -21,8 +21,9 @@
   "repair": {
    "source": "src/cost.ts",
    "test": "tests/cost.test.ts",
-   "assertion": "expect(totalCost([0.1, 0.2])).toBe(0.3)",
+   "function": "totalCost",
    "right": "/** What the steps of a build cost together, in dollars. See docs/costs.md. */\nexport function totalCost(prices: number[]): number {\n  return Math.round(prices.reduce((sum, price) => sum + price, 0) * 100) / 100;\n}\n",
+   "empty": "/** What the steps of a build cost together, in dollars. See docs/costs.md. */\nexport function totalCost(prices: number[]): number {\n  if (prices.length === 0) return 0.001;\n  return Math.round(prices.reduce((sum, price) => sum + price, 0) * 100) / 100;\n}\n",
    "more": "import { expect, test } from \"bun:test\";\nimport { totalCost } from \"../src/cost\";\n\ntest(\"other totals\", () => {\n  expect(totalCost([0.1, 0.7])).toBe(0.8);\n  expect(totalCost([1.1, 2.2])).toBe(3.3);\n  expect(totalCost([0.1, 0.2, 0.3])).toBe(0.6);\n});\n"
   },
   "left": {}
