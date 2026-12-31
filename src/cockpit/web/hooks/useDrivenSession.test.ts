@@ -590,6 +590,27 @@ describe("useDrivenSession — live reconnect backoff (mt#7076)", () => {
     );
   });
 
+  test("a replay that reaches further back than the page adds the older messages", () => {
+    const { result } = renderHook(() => useDrivenSession("local-live-older"));
+    const say = (id: string) => ({
+      type: "assistant",
+      message: { id, role: "assistant", content: [{ type: "text", text: `text ${id}` }] },
+    });
+    act(() => {
+      firstWs().simulateOpen();
+      for (const id of ["m3", "m4"]) firstWs().simulateMessage(say(id));
+    });
+    act(() => firstWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+    act(() => clock.advanceTimersByTime(LIVE_INITIAL_DELAY_MS));
+    act(() => {
+      nthWs(1).simulateOpen();
+      for (const id of ["m1", "m2", "m3", "m4", "m5"]) nthWs(1).simulateMessage(say(id));
+    });
+    expect(result.current.blocks.map((block) => JSON.stringify(block.content))).toEqual(
+      ["m1", "m2", "m3", "m4", "m5"].map((id) => expect.stringContaining(`text ${id}`))
+    );
+  });
+
   test("a quiet channel that stayed open gets the full retry window at the next drop", () => {
     const { result } = renderHook(() => useDrivenSession("local-live-quiet"));
     makeLive(firstWs());

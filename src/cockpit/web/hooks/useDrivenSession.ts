@@ -164,8 +164,8 @@ function blockKey(block: SessionContextSnapshotBlock): string {
 /**
  * Joins the blocks shown before a reconnect with the server's replay. The replay can start in the
  * middle of the chat, because the server keeps only the latest events, and it arrives frame by
- * frame. So: find where it matches what was shown, keep what came before, and keep what it has not
- * reached yet. The last shown block may have grown since, so it need only begin the same way.
+ * frame. So: find where it matches what was shown, keep what came before on either side, and keep
+ * what it has not reached yet. The last shown block may have grown since, so it need only begin the same way.
  */
 export function joinEarlierBlocks(
   earlier: SessionContextSnapshotBlock[],
@@ -189,7 +189,7 @@ export function joinEarlierBlocks(
     for (let at = 0; at <= last; at += 1) {
       if (!matches(at, start)) continue;
       const reached = at + after.length - start;
-      return [...earlier.slice(0, at), ...replayed.slice(start), ...earlier.slice(reached)];
+      return [...earlier.slice(0, at), ...replayed, ...earlier.slice(reached)];
     }
   }
   return [...earlier, ...replayed];
