@@ -21,6 +21,11 @@ profileCheckpoint("cli_top");
 import { setProcessRole } from "@minsky/shared/logger";
 setProcessRole("one-shot-command");
 
+// Over stdio, stdout is the tool server's wire from the first byte, and loading the configuration
+// can already log. The command gives it back when it serves another transport.
+import { reserveStdoutForProtocol, startsToolServer } from "./mcp/protocol-stdout";
+if (startsToolServer(process.argv)) reserveStdoutForProtocol();
+
 // mt#5667: honor a user's private local CLI database selection (or maintenance hold) BEFORE
 // configuration loads, so no database socket can be opened on the wrong route. A no-op when no
 // selection file exists, and for native services (`mcp start`, `ops start`, `cockpit start`).
