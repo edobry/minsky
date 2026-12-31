@@ -3,7 +3,12 @@
  * The exact scripts, the older proof, are tested in `check-task-spec-read.test.ts`.
  */
 import { describe, expect, test } from "bun:test";
-import { codexSpecReads, normalizeTaskId, specWasSurfaced } from "./check-task-spec-read";
+import {
+  codexSpecReads,
+  normalizeTaskId,
+  specReadStatus,
+  specWasSurfaced,
+} from "./check-task-spec-read";
 import type { TranscriptLine } from "./transcript";
 
 // Codex records every inner call of a script as an entry of its own, whatever the script looks like.
@@ -59,6 +64,17 @@ describe("Codex spec reads by the entries of the calls a script made", () => {
         text,
       })),
     });
+  let printed = 0;
+  /** One more script that shows `texts`, and its output. */
+  const print = (...texts: string[]) => {
+    const id = `print_${++printed}`;
+    return [
+      item({ ...script.payload, call_id: id }),
+      item({ ...shown(...texts).payload, call_id: id }),
+    ];
+  };
+  const status = (lines: TranscriptLine[]) =>
+    specReadStatus("fictional", undefined, target, () => ({ lines, complete: true }));
   const credited = (...lines: TranscriptLine[]) => codexSpecReads([script, ...lines]);
   const read = [{ id: target, content: body }];
 
@@ -173,6 +189,74 @@ describe("Codex spec reads by the entries of the calls a script made", () => {
     ]) {
       expect(credited(...lines)).toEqual([]);
     }
+  });
+
+  test("an answer that is no object proves nothing and does not break the check", () => {
+    for (const value of [null, "text", 7, [], [answer]]) {
+      const lines = [script, entry(value), shown(JSON.stringify(value), body)];
+      expect(codexSpecReads(lines)).toEqual([]);
+      expect(status(lines)).toBe("missing");
+      expect(status([...lines, entry(answer), ...print(JSON.stringify(answer))])).toBe("verified");
+    }
+    for (const args of [null, "mt#2515", { taskId: null }]) {
+      const lines = [script, entry(answer, { args: args as never }), shown(body)];
+      expect(codexSpecReads(lines)).toEqual([]);
+    }
+  });
+
+  test("escape signs count only inside a JSON string", () => {
+    const spelled = JSON.stringify(body).slice(1, -1);
+    expect(credited(entry(answer), shown(spelled))).toEqual([]);
+    expect(credited(entry(answer), shown(`Spec: ${spelled} (end)`))).toEqual([]);
+    expect(credited(entry(answer), shown(`Spec: ${JSON.stringify(body)} (end)`))).toEqual(read);
+    expect(credited(entry(answer), shown(`{"content": "${spelled}`))).toEqual([]); // cut off
+  });
+
+  test("only what an exec script showed counts, not another tool's output or a part of another kind", () => {
+    const patch = item({ ...script.payload, name: "apply_patch", call_id: "p" });
+    const patched = item({ ...shown(body).payload, call_id: "p" });
+    expect(credited(entry(answer), shown("stored"), patch, patched)).toEqual([]);
+    const image = item({
+      type: OUTPUT,
+      call_id,
+      output: [{ type: "input_image", text: body }],
+    });
+    expect(credited(entry(answer), image)).toEqual([]);
+    const halves = body.split("\n");
+    const split = shown(halves[0] ?? "", halves.slice(1).join("\n"));
+    expect(credited(entry(answer), split)).toEqual([]);
+  });
+
+  test("a page that failed breaks the sequence until page 1 is read again", () => {
+    const pieces = ["one ", "two ", "three"];
+    const whole = pieces.join("");
+    const sha256 = new Bun.CryptoHasher("sha256").update(whole).digest("hex");
+    const page = (number: number, more = {}) => [
+      entry(
+        { ...result, content: pieces[number - 1], page: { number, total: 3, sha256 } },
+        { args: { taskId, page: number }, ...more }
+      ),
+      ...print(pieces[number - 1] ?? ""),
+    ];
+    const failures = {
+      "a failed call": page(2, { status: "failed" }),
+      "an error result": page(2, { result: { isError: true, content: [{ text: "{}" }] } }),
+      "an answer that is not JSON": page(2, { result: { content: [{ text: "gone" }] } }),
+      "no answer": page(2, { result: null }),
+    };
+    for (const [name, failed] of Object.entries(failures)) {
+      const lines = [...page(1), ...failed, ...page(2), ...page(3)];
+      expect({ name, reads: codexSpecReads(lines) }).toEqual({ name, reads: [] });
+      const again = [...lines, ...page(1), ...page(2), ...page(3)];
+      expect(codexSpecReads(again)).toEqual([{ id: target, content: whole }]);
+    }
+  });
+
+  test("a helper read that was clipped or failed leaves the task unread, not unclear", () => {
+    const clipped = [script, entry(answer), shown(JSON.stringify(answer).slice(0, 40))];
+    expect(status(clipped)).toBe("missing");
+    expect(status([script, entry(answer, { status: "failed" }), shown("error")])).toBe("missing");
+    expect(status([...clipped, entry(answer), ...print(body)])).toBe("verified");
   });
 
   test("the exact script and its own entry are one read", () => {

@@ -254,13 +254,14 @@ interface PartialSpec {
 
 interface SpecReply {
   receivedAt: number;
+  tool: unknown;
   output: unknown;
 }
 
 // Index before granting any credit. Another call or reply with the same id, even later in
 // the conversation, makes that pair ambiguous. An output without a preceding call also fails.
 function uniqueReplies(lines: TranscriptLine[]) {
-  const calls = new Set<string>();
+  const calls = new Map<string, unknown>();
   const replies = new Map<string, SpecReply | null>();
   for (const [receivedAt, line] of lines.entries()) {
     if (line.type !== "response_item") continue;
@@ -269,11 +270,13 @@ function uniqueReplies(lines: TranscriptLine[]) {
     if (!payload || typeof id !== "string" || !id) continue;
     if (payload.type === "custom_tool_call") {
       if (calls.has(id)) replies.set(id, null);
-      calls.add(id);
+      calls.set(id, payload.name);
     } else if (payload.type === "custom_tool_call_output") {
       replies.set(
         id,
-        !calls.has(id) || replies.has(id) ? null : { receivedAt, output: payload.output }
+        !calls.has(id) || replies.has(id)
+          ? null
+          : { receivedAt, tool: calls.get(id), output: payload.output }
       );
     }
   }
@@ -387,55 +390,80 @@ const INNER_READS = new Map(
 );
 // A script shows an answer as it is, or puts it into JSON once or twice more.
 const JSON_DEPTH = 3;
+const JSON_STRING = /"[^"\\]*(?:\\.[^"\\]*)*"/g;
 // Outputs after the call in which its text is looked for. A chat has thousands of outputs, and this
 // runs before the guarded call.
 const SHOWN_WITHIN = 20;
 
-function innerRead(
-  line: TranscriptLine
-): (Pick<RequestedSpec, "id" | "page"> & { spec: SpecAnswer }) | undefined {
+interface InnerRead {
+  id: string;
+  page?: number;
+  /** Absent when the call failed or its answer is no JSON object. */
+  spec?: SpecAnswer;
+}
+
+/** The request for a whole spec, or for one page of it, that LINE records, and its answer if it has one. */
+function innerRead(line: TranscriptLine): InnerRead | undefined {
   if (line.type !== "event_msg" || line.payload?.type !== "item_completed") return;
   const item = line.payload.item as InnerCall | null | undefined;
-  if (item?.type !== "McpToolCall" || item.server !== MCP_SERVER || item.status !== "completed")
-    return;
+  if (item?.type !== "McpToolCall" || item.server !== MCP_SERVER) return;
   const tool = INNER_READS.get(String(item.tool));
   const { taskId, page, section, includeSpec } = item.arguments ?? {};
   if (!tool || typeof taskId !== "string" || section !== undefined) return;
   if (tool === TASKS_GET_TOOL && includeSpec !== true) return;
+  const request = { id: taskId, page: page === undefined ? undefined : Number(page) };
   const parts = item.result?.content;
-  if (item.result?.isError === true || parts?.length !== 1 || typeof parts[0]?.text !== "string")
-    return;
+  if (item.status !== "completed" || item.result?.isError === true) return request;
+  if (parts?.length !== 1 || typeof parts[0]?.text !== "string") return request;
   try {
-    const answer = JSON.parse(parts[0].text);
-    const spec = tool === TASKS_GET_TOOL ? { ...answer, content: answer?.spec } : answer;
-    return { id: taskId, page: page === undefined ? undefined : Number(page), spec };
+    const answer: unknown = JSON.parse(parts[0].text);
+    if (typeof answer !== "object" || answer === null || Array.isArray(answer)) return request;
+    const spec =
+      tool === TASKS_GET_TOOL && "spec" in answer ? { ...answer, content: answer.spec } : answer;
+    return { ...request, spec };
   } catch {
     // intentional-swallow: an answer that is not JSON is no spec.
-    return;
+    return request;
   }
 }
 
-/** Whether one of the outputs that followed line `at` holds `content` whole. */
-function wasShown(content: string, at: number, shown: Array<{ receivedAt: number; text: string }>) {
-  const next = shown.findIndex((output) => output.receivedAt > at);
-  if (next < 0) return false;
-  const texts = shown.slice(next, next + SHOWN_WITHIN).map((output) => output.text);
-  let form = content;
-  for (let depth = 0; depth <= JSON_DEPTH; depth++) {
-    if (texts.some((text) => text.includes(form))) return true;
-    form = JSON.stringify(form).slice(1, -1);
+/** Whether TEXT holds `content` whole: as it is, or in a JSON string, or in one inside that. */
+function holds(text: string, content: string, depth = JSON_DEPTH): boolean {
+  if (text.includes(content)) return true;
+  if (depth === 0) return false;
+  for (const [literal] of text.matchAll(JSON_STRING)) {
+    if (literal.length < content.length) continue;
+    try {
+      if (holds(JSON.parse(literal), content, depth - 1)) return true;
+    } catch {
+      // intentional-swallow: quotes in ordinary text are no JSON string.
+    }
   }
   return false;
 }
 
+/** Whether a part of one of the next outputs after line `at` holds `content` whole. */
+function wasShown(
+  content: string,
+  at: number,
+  shown: Array<{ receivedAt: number; texts: string[] }>
+) {
+  const next = shown.findIndex((output) => output.receivedAt > at);
+  if (next < 0) return false;
+  return shown
+    .slice(next, next + SHOWN_WITHIN)
+    .some((output) => output.texts.some((text) => holds(text, content)));
+}
+
+/** The text that each script showed the model, in order. */
 function shownTexts(replies: Map<string, SpecReply | null>) {
   return [...replies.values()]
     .flatMap((reply) => {
-      if (!reply || !Array.isArray(reply.output)) return [];
-      const text = reply.output
-        .map((part) => (typeof part?.text === "string" ? part.text : ""))
-        .join("\n");
-      return [{ receivedAt: reply.receivedAt, text }];
+      if (reply?.tool !== "exec" || !Array.isArray(reply.output)) return [];
+      const texts = reply.output.flatMap((part) =>
+        part?.type === "input_text" && typeof part.text === "string" ? [part.text] : []
+      );
+      return [{ receivedAt: reply.receivedAt, texts }];
     })
     .sort((a, b) => a.receivedAt - b.receivedAt);
 }
@@ -465,16 +493,15 @@ function inspectCodexSpecReads(lines: TranscriptLine[]) {
   for (const [requestedAt, line] of lines.entries()) {
     const read = innerRead(line);
     if (read) {
-      const { content } = read.spec;
       const previous = read.page === 1 ? undefined : inner.get(read.id);
       if (read.page !== undefined) inner.delete(read.id);
-      const evidence =
-        typeof content === "string" && wasShown(content, requestedAt, shown)
-          ? verifiedSpec(read, read.spec, requestedAt, previous, inner)
-          : undefined;
+      const content = read.spec?.content;
+      if (typeof content !== "string" || !wasShown(content, requestedAt, shown)) continue;
+      const evidence = verifiedSpec(read, read.spec, requestedAt, previous, inner);
+      // Without credit the task stays unread. It is not unresolved: the model was not shown the text.
       if (evidence?.kind === "complete" && evidence.content.trim()) {
         credit(normalizeTaskId(read.id), evidence.content);
-      } else if (!evidence) unresolved.add(normalizeTaskId(read.id));
+      }
       continue;
     }
     if (line.type !== "response_item") continue;

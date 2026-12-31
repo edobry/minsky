@@ -182,13 +182,16 @@ helper, several calls at once, an answer handled before it is printed. Both halv
    `tasks_spec_get` without `section`, or of `tasks_get` with `includeSpec: true`. Its answer is one
    JSON text with `success: true`, `taskId` and `task.id` equal to the id that was asked for, and a
    spec that is not empty.
-2. The whole spec text stands in one of the next 20 script outputs after the entry, as it is or
-   inside JSON (up to three times). The entry alone is no proof: a script can call the tool and
+2. The whole spec text stands in one text part of one of the next 20 `exec` outputs after the entry,
+   as it is or in a JSON string (up to three deep). Escape signs outside a JSON string are an edited
+   text, and another tool's output is not what a script showed. The entry alone is no proof: a script can call the tool and
    show nothing. A clipped display lacks a part of the text, so it does not count; for a long spec
    that leaves the pages, below. An edited one does not count for the same reason.
 
 Pages may be read this way too, also all in one script. Each must be shown whole, and the rule for
-joining them is the one below. Codex's documentation calls the transcript format unstable. An
+joining them is the one below. A page call that failed breaks the sequence: start again at page 1.
+A helper read that gave no credit leaves the task simply unread, so the agent may read it properly
+and go on. Codex's documentation calls the transcript format unstable. An
 entry that this code does not recognise gives no credit, so a change there leads to a refusal and
 never to a false pass.
 
