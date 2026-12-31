@@ -22,16 +22,11 @@ import {
   readAntigravitySteps,
   type AntigravityStep,
 } from "../../packages/domain/src/transcripts/antigravity-steps";
-
-/** The translator's own functions. Handed over, because it loads this module while it runs. */
-export interface Translation {
-  /** The call in Claude Code's names, or `undefined` for a tool without a counterpart. */
-  call: (
-    name: string,
-    args: Record<string, unknown>
-  ) => { name: string; input: Record<string, unknown> } | undefined;
-  exitCode: (result: string) => number | undefined;
-}
+import {
+  recordedCall,
+  recordedPrompt,
+  recordedResult,
+} from "../../packages/domain/src/transcripts/antigravity-tools";
 
 export interface ClaudeChat {
   /** The record in Claude Code's lines. */
@@ -69,46 +64,13 @@ const SAFE_ID = /^[\w-]+$/;
 const HELPER_TOOL = "invoke_subagent";
 const HELPER_ID = /"conversationId":\s*"([\w-]+)"/;
 
-/** Before every recorded result. The result a hook is given does not have these lines. */
-const RESULT_TIMES = /^Created At: [^\n]*\n(?:Completed At: [^\n]*\n)?/;
-const FAILED = new Set(["ERROR", "CANCELED"]);
-
 /** Not JSON, so that a reader reports the record as incomplete. */
 const UNREAD_LINE = "(a line of the Antigravity record that could not be read)";
 
 const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
 
-const record = (value: unknown): Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-
-/** What was asked, without the settings and times Antigravity adds around it. */
-function promptText(content: string): string {
-  return /^\s*<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/.exec(content)?.[1] ?? content;
-}
-
-/** Opening this file is how Antigravity uses a skill. It has no call for that. */
-const SKILL_FILE = /\/skills\/([^/]+)\/SKILL\.md$/;
-
-function claudeCall(name: string, args: unknown, translation: Translation) {
-  const input = record(args);
-  try {
-    const call = translation.call(name, input) ?? { name, input };
-    const skill = call.name === "Read" && SKILL_FILE.exec(textOf(call.input.file_path))?.[1];
-    return skill ? { name: "Skill", input: { skill } } : call;
-  } catch {
-    // intentional-swallow: an address that names no local file. The call itself stays visible.
-    return { name, input };
-  }
-}
-
 /** One chat's record in Claude Code's lines. A step nobody knows is counted, not guessed at. */
-export function claudeChat(
-  conversationId: string,
-  text: string,
-  translation: Translation
-): ClaudeChat {
+export function claudeChat(conversationId: string, text: string, cwd: string): ClaudeChat {
   const records = text.split("\n").filter((line) => line.trim() !== "");
   const { steps, diagnostics, usage } = readAntigravitySteps(conversationId, records);
   const tokens = new Map(usage.map((entry) => [entry.stepKey, entry]));
@@ -131,7 +93,7 @@ export function claudeChat(
           type: "user",
           // An agent can write as the user, so the step does not prove who wrote it.
           origin: { kind: step.origin },
-          message: { role: "user", content: promptText(content) },
+          message: { role: "user", content: recordedPrompt(content).prompt },
         };
       case "system":
         return { type: "system", content };
@@ -148,7 +110,7 @@ export function claudeChat(
               ...step.calls.map((call, index) => ({
                 type: "tool_use",
                 id: callId(step.key, index),
-                ...claudeCall(call.name, call.input, translation),
+                ...recordedCall(call.name, call.input, cwd),
               })),
             ],
             ...(count
@@ -165,13 +127,10 @@ export function claudeChat(
       }
       case "tool": {
         const tie = ties.get(step.key);
-        const result = content.replace(RESULT_TIMES, "");
         const call = tie && byKey.get(tie.callStep)?.calls[tie.callIndex];
+        const { result, failed } = recordedResult(content, step.status, call?.name);
         const helper = call?.name === HELPER_TOOL ? HELPER_ID.exec(result)?.[1] : undefined;
         if (helper) helpers.add(helper);
-        const failed =
-          FAILED.has(step.status ?? "") ||
-          (call?.name === "run_command" && (translation.exitCode(result) ?? 0) !== 0);
         return {
           type: "user",
           message: {
@@ -231,7 +190,7 @@ function storeOf(transcriptPath: string, conversationId: string): string | undef
  */
 export function copyChat(
   event: ChatEvent,
-  translation: Translation,
+  cwd: string,
   report: (line: string) => void
 ): ChatCopy | undefined {
   const own = event.conversationId ?? "";
@@ -251,7 +210,7 @@ export function copyChat(
     let fault = "no step of it is of a known form";
     try {
       const text = String(readFileSync(join(store, id, LOGS, FULL_RECORD), "utf-8"));
-      chat = claudeChat(id, text, translation);
+      chat = claudeChat(id, text, cwd);
     } catch (error) {
       fault = error instanceof Error ? error.message : String(error);
     }

@@ -175,6 +175,66 @@ leaves it alone and says so, `minsky setup` reports a failure, and Minsky's chec
 `minsky compile --target antigravity-hooks --overwrite` adds Minsky's hook to it. Your hooks stay,
 also at every later compile, and git keeps tracking the file.
 
+## Stored chats
+
+With `transcriptCapture.antigravity` on, the Cockpit saves Antigravity's chats like Claude Code's:
+the lines in `transcript_lines`, the chat in `agent_transcripts` under the harness `antigravity`,
+and the turns. It is off by default, because the first pass also stores the chats that are already
+there. The setting is read when the Cockpit starts.
+
+```yaml
+transcriptCapture:
+  antigravity: true
+```
+
+`bun scripts/preview-antigravity-import.ts` runs the same pass and only counts: chats, lines, turns
+and prompts by folder, the passwords the filter takes out, the chats that would be stored later
+because Antigravity's index or the proof of who wrote is missing, and what cannot be read. It stores
+nothing and shows no text.
+
+`src/cockpit/antigravity-capture.ts` looks at both stores every 30 seconds, the app's
+(`~/.gemini/antigravity`) and the command's (`~/.gemini/antigravity-cli`), and saves what changed.
+
+- A chat of more than a megabyte is saved less often, at least every five minutes: Postgres writes
+  its stored transcript anew each time (0.3 seconds for one more line in 7 MB).
+- A prompt in the app is held back for a minute, with what follows it, until it is known whether a
+  program sent it.
+- A chat that Antigravity's index does not have yet, or about which something cannot be read, waits
+  for up to ten minutes and is then saved without it.
+- A chat that cannot be saved is named once in the Cockpit's log and tried again after five minutes,
+  then less and less often. `GET /api/sweeps` shows the pass as failing.
+- After a start, each chat is compared once with what is stored. A stored line is known by its raw step and never
+  written again; a record that Antigravity rewrote is refused.
+
+What is stored:
+
+- **Names.** A call is stored under Claude Code's name (`Bash`, `Read`, `mcp__minsky__tasks_get`)
+  with Antigravity's own beside it. One table serves the checks and the storage:
+  `antigravity-tools.ts`.
+- **Results** answer their call and say whether it failed. One whose number names no call is a line
+  of its own.
+- **Folder, title and project** come from Antigravity's index, `conversation_summaries.db`. It is
+  read as it lies there and never written.
+- **Every field of a step is stored**, also ones nobody knows yet, after the password filter.
+
+**Not stored**, because it is not in the record: results so large that Antigravity put them into a
+file (`.system_generated/steps/<n>/output.txt`; the line names the file), pictures and other
+uploads, the documents a chat wrote into its own folder, and chats on Google's servers.
+
+### Who wrote a prompt
+
+A prompt counts as the person's only if no program can have written it:
+
+- it is in the desktop app, in a chat that no other chat started;
+- the chat began in the app's window, or the prompt is not its first;
+- no helper program sent this text to this chat. The app lets only these programs write as the user
+  (`agentapi send-message --as-user`), and keeps a file of each message.
+
+Every other prompt is stored as `unknown`, all of the `agy` command among them: a script and a person
+leave the same record there. What a line was stored as does not change later. That a chat began in
+the window is read from `trajectory_meta.source` being 1, which is inferred from the chats of one
+computer and not documented.
+
 ## Limits
 
 - The desktop app runs a project's hooks only after every folder of the project is trusted.

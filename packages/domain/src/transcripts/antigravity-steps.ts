@@ -14,8 +14,9 @@
  *
  * Reject missing types, non-JSON values, unsafe integers, duplicate members in
  * JSON lines and numeric tokens that cannot round-trip as JS numbers.
- * Already parsed objects cannot reveal prior rounding or discarded members. Unrecognized fields,
- * malformed call entries and non-string identifiers are omitted from projection.
+ * Already parsed objects cannot reveal prior rounding or discarded members. Whatever no member of
+ * a step or call holds as it was goes to its `fields`: unknown names, values of another form, and
+ * the list of calls when an entry of it could not be read.
  * Times and argument strings are opaque. No redaction or storage happens here.
  */
 import { createHash } from "node:crypto";
@@ -32,6 +33,8 @@ export interface AntigravityCall {
   input?: unknown;
   status?: string;
   outcome?: unknown;
+  /** Members of the entry that no other member holds as they were. */
+  fields?: Fields;
 }
 type Result =
   | { linked: false; callId?: string; conflictingIds?: string[] }
@@ -69,6 +72,8 @@ export interface AntigravityStep {
   outcome?: unknown;
   model?: unknown;
   tokens?: unknown;
+  /** Fields of the record that no other member holds, under their own names. */
+  fields?: Fields;
   calls: AntigravityCall[];
   /** Entries of `tool_calls` that could not be read. Absent when there are none. */
   unreadCalls?: number;
@@ -209,6 +214,13 @@ function originOf(row: Fields, role: Role): Origin {
 
 const RESULT_KEYS = ["call_id", "tool_call_id"];
 const CALL_KEYS = ["id", ...RESULT_KEYS];
+/** What a record says that `held` does not say with the same value, under its own names. */
+function leftOver(row: Fields, held: Fields): { fields?: Fields } {
+  const left = Object.entries(row).filter(
+    ([name, value]) => !Object.hasOwn(held, name) || held[name] !== value
+  );
+  return left.length > 0 ? { fields: Object.fromEntries(left) } : {};
+}
 
 /** Count every candidate, even on an unusable call, to avoid spurious uniqueness. */
 function identifiers(row: Fields, keys: string[], counts: Map<string, number>) {
@@ -260,7 +272,6 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
   if (!label(conversationId)) throw new Error("Missing Antigravity conversation identity");
   const seen = new Set<string>();
   const steps: AntigravityStep[] = [];
-  // Keep usage off the steps. Ingestion spreads step metadata into immutable transcript lines.
   const usage: AntigravityUsage[] = [];
   const diagnostics = { malformed: 0, replayed: 0 };
   const callCounts = new Map<string, number>();
@@ -312,6 +323,10 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
           ...(Object.hasOwn(item, "args") ? { input: item.args } : {}),
           ...(status ? { status } : {}),
           ...optional(item, "outcome"),
+          ...leftOver(item, {
+            ...{ name, status, args: item.args, outcome: item.outcome },
+            ...Object.fromEntries(CALL_KEYS.map((key) => [key, identity.id])),
+          }),
         });
       }
     }
@@ -338,10 +353,21 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
       ...optional(row, "tokens"),
       ...optional(row, "outcome"),
     };
+    let resultId: string | undefined;
     if (role === "tool") {
       const { id, ...rest } = identifiers(row, RESULT_KEYS, resultCounts);
+      resultId = id;
       step.result = { linked: false, ...(id ? { callId: id } : {}), ...rest };
     }
+    const held: Fields = {
+      ...{ type, step_index: step.stepIndex, step_id: step.stepId, id: step.id },
+      ...{ created_at: step.createdAt, source: step.source, status: step.status },
+      ...{ content: row.content, model: row.model, tokens: row.tokens, outcome: row.outcome },
+      ...Object.fromEntries(RESULT_KEYS.map((key) => [key, resultId])),
+      // Each call holds what its entry said. An entry that could not be read leaves the list here.
+      ...(Array.isArray(row.tool_calls) && !unreadCalls ? { tool_calls: row.tool_calls } : {}),
+    };
+    Object.assign(step, leftOver(row, held));
     steps.push(step);
   }
   for (const step of steps) {

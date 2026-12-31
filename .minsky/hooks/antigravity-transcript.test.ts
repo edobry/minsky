@@ -3,8 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { claudeTool, exitCode } from "./antigravity-bridge";
-import { claudeChat, copyChat, type Translation } from "./antigravity-transcript";
+import { claudeChat, copyChat } from "./antigravity-transcript";
 import { runGuardCanary, type CanaryResult } from "./canary-runner";
 import { specReadStatus } from "./check-task-spec-read";
 import { run as adviseOnTimerWait } from "./pr-wait-by-timer";
@@ -32,10 +31,7 @@ const SHORT_FORM = "transcript.jsonl";
 
 type Step = Record<string, unknown>;
 
-const translation: Translation = {
-  call: (name, args) => claudeTool(name, args, "/work"),
-  exitCode,
-};
+const CWD = "/work";
 const minsky = (ToolName: string, Arguments: object) => ({
   name: "call_mcp_tool",
   args: { ServerName: "minsky", ToolName, Arguments },
@@ -73,8 +69,7 @@ const record = (...steps: Step[]) =>
     .join("");
 
 /** What a check sees of the record. */
-const seen = (text: string) =>
-  parseTranscriptRecords(claudeChat(MAIN, text, translation).text).lines;
+const seen = (text: string) => parseTranscriptRecords(claudeChat(MAIN, text, CWD).text).lines;
 
 describe("an Antigravity chat in Claude Code's lines", () => {
   const chat = record(
@@ -186,7 +181,7 @@ describe("an Antigravity chat in Claude Code's lines", () => {
   });
 
   test("the closing text is the last answer without a call", () => {
-    const closing = (...steps: Step[]) => claudeChat(MAIN, record(...steps), translation).closing;
+    const closing = (...steps: Step[]) => claudeChat(MAIN, record(...steps), CWD).closing;
     expect(closing(prompt("Go"), answer("Done."))).toBe("Done.");
     expect(closing(prompt("Go"), answer("Working", shell("ls")))).toBeUndefined();
     expect(closing(prompt("Go"), answer("Done."), prompt("And now?"))).toBeUndefined();
@@ -197,12 +192,12 @@ describe("an Antigravity chat in Claude Code's lines", () => {
     ["a step of a type nobody knows", '{"step_index":9,"type":"NEW_KIND","content":"?"}\n'],
     ["a call without a name", '{"step_index":9,"type":"PLANNER_RESPONSE","tool_calls":[{}]}\n'],
   ])("%s makes the record incomplete and keeps the rest", (_what, more) => {
-    const copy = claudeChat(MAIN, chat + more, translation);
+    const copy = claudeChat(MAIN, chat + more, CWD);
     const { lines, complete } = parseTranscriptRecords(copy.text);
     expect(copy.unread).toBe(1);
     expect(complete).toBe(false);
     expect(extractLastUserMessage(lines)).toBe("And now?");
-    expect(parseTranscriptRecords(claudeChat(MAIN, chat, translation).text).complete).toBe(true);
+    expect(parseTranscriptRecords(claudeChat(MAIN, chat, CWD).text).complete).toBe(true);
   });
 });
 
@@ -359,7 +354,7 @@ describe("the files the checks open", () => {
         rootConversationId: MAIN,
         transcriptPath: join(logs(conversationId), SHORT_FORM),
       },
-      translation,
+      CWD,
       (line) => reports.push(line)
     );
 
@@ -455,9 +450,9 @@ describe("the files the checks open", () => {
       conversationId: MAIN,
       transcriptPath: join(logs(HELPER), SHORT_FORM),
     };
-    expect(copyChat(event, translation, (line) => reports.push(line))).toBeUndefined();
+    expect(copyChat(event, CWD, (line) => reports.push(line))).toBeUndefined();
     const outside = { conversationId: "../x", transcriptPath: "/brain/../x/a/b/short.jsonl" };
-    expect(copyChat(outside, translation, (line) => reports.push(line))).toBeUndefined();
+    expect(copyChat(outside, CWD, (line) => reports.push(line))).toBeUndefined();
     expect(reports).toHaveLength(2);
   });
 });

@@ -1062,6 +1062,13 @@ watcher's job (`transcriptWatcher`, previous section); the watcher
 re-resolves its handle after a pool recycle rather than caching it for the life
 of the process.
 
+## Antigravity chat capture
+
+With `transcriptCapture.antigravity` on, `startAntigravityCapture` (`src/cockpit/antigravity-capture.ts`)
+saves the chats of Google's Antigravity every 30 seconds. Off by default, and then it is not
+registered as a sweep. What it stores, and how it tells who wrote a prompt:
+[Stored chats](antigravity.md#stored-chats).
+
 ## Scheduled follow-up sweeper
 
 The cockpit daemon hosts a **general recurring-job scheduler facility** whose
