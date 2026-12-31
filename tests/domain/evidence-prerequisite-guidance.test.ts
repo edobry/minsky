@@ -7,6 +7,8 @@ import { TasksSpecCommand } from "../../src/adapters/shared/commands/tasks/spec-
 import { TasksStatusSetCommand } from "../../src/adapters/shared/commands/tasks/status-commands";
 import { tasksSpecParams } from "../../src/adapters/shared/commands/tasks/task-parameters";
 import planTask from "../../.minsky/skills/plan-task/skill";
+import { buildDenialReason, STATUS_SET_TOOL } from "../../.minsky/hooks/check-task-spec-read";
+import { checkExecutionEvidence } from "../../.minsky/hooks/require-execution-evidence-before-merge";
 import { flat, read } from "./always-loaded-text";
 
 const root = join(import.meta.dir, "../..");
@@ -20,6 +22,116 @@ const RETRY =
 const STOP =
   "Stop on permission denial or doubt. Reconcile timeouts and partial writes. Diagnose repeats.";
 
+// The short guide carries the proofs of the two evidence cases itself. The long one has them in
+// a section of its own.
+const CHECKS_FIRST = "No retry code needed. Check caller, owner, target, inputs";
+const SHORT_PROOFS =
+  "exact repair. Match full read to current spec. Verify stored PR body and actual passing runs for current head.";
+
+type Decision = "retry" | "stop" | "reconcile" | "diagnose";
+interface Condition {
+  /** What the delivered text says, in the short and in the long guide. */
+  short: string;
+  full: string;
+  /** What to do when a case breaks it. */
+  otherwise: Decision;
+}
+const inBoth = (words: string, otherwise: Decision = "stop"): Condition => ({
+  short: words,
+  full: words,
+  otherwise,
+});
+const CONDITIONS = {
+  noWrite: inBoth("verify the action wrote nothing"),
+  noEffect: inBoth("had no other effect"),
+  sameScope: inBoth("the scope is unchanged"),
+  validAuthority: inBoth("authority remains valid and unspent"),
+  everyCheck: inBoth("rerun every original check"),
+  freshFacts: inBoth("on fresh facts"),
+  sameCallerAndTarget: inBoth(CHECKS_FIRST),
+  knownOutcome: inBoth("Reconcile timeouts and partial writes.", "reconcile"),
+  noRepeat: inBoth("Diagnose repeats.", "diagnose"),
+  notDenied: inBoth("Stop on permission denial or doubt."),
+  notRerouted: inBoth(PERMISSION),
+  exactRepair: {
+    short: "Check caller, owner, target, inputs, exact repair.",
+    full: "Verify the exact repair to any missing prerequisite.",
+    otherwise: "stop",
+  },
+  currentRead: {
+    short: "Match full read to current spec.",
+    full: "A complete read must still match the current spec.",
+    otherwise: "stop",
+  },
+  storedBodyAndRuns: {
+    short: "Verify stored PR body and actual passing runs for current head.",
+    full: "For a merge, read back the stored description and check actual passing runs for this head.",
+    otherwise: "stop",
+  },
+} satisfies Record<string, Condition>;
+type ConditionName = keyof typeof CONDITIONS;
+const conditionNames = Object.keys(CONDITIONS) as ConditionName[];
+
+/** One refused action, what refused it, and the conditions that do not hold. */
+interface Case {
+  name: string;
+  message: string;
+  broken: ConditionName[];
+}
+
+const readMessage = buildDenialReason(STATUS_SET_TOOL, "mt#142", "missing");
+const newTest = [{ filename: "a.test.ts", status: "added" as const }];
+const mergeMessage = checkExecutionEvidence(newTest, "Example", "").reason ?? "";
+const branchMessage = "Could not verify the pending files or the destination before the commit.";
+
+const RUNS = "storedBodyAndRuns";
+
+const CASES: Case[] = [
+  { name: "a failed branch check before a commit", message: branchMessage, broken: [] },
+  { name: "a missing read, now complete", message: readMessage, broken: [] },
+  { name: "a missing marker, now repaired", message: mergeMessage, broken: [] },
+  { name: "no read since the refusal", message: readMessage, broken: ["exactRepair"] },
+  { name: "a read of an older spec", message: readMessage, broken: ["currentRead"] },
+  { name: "the stored body still lacks it", message: mergeMessage, broken: [RUNS] },
+  { name: "a marker without a run", message: mergeMessage, broken: [RUNS] },
+  { name: "runs of an older head", message: mergeMessage, broken: [RUNS] },
+  { name: "a local commit was made", message: branchMessage, broken: ["noWrite"] },
+  { name: "another effect", message: branchMessage, broken: ["noEffect"] },
+  { name: "a wider scope", message: branchMessage, broken: ["sameScope"] },
+  { name: "a spent approval", message: branchMessage, broken: ["validAuthority"] },
+  { name: "one check left out", message: branchMessage, broken: ["everyCheck"] },
+  { name: "an old result reused", message: branchMessage, broken: ["freshFacts"] },
+  { name: "another caller", message: branchMessage, broken: ["sameCallerAndTarget"] },
+  { name: "the answer was lost", message: branchMessage, broken: ["knownOutcome"] },
+  { name: "the same failure again", message: branchMessage, broken: ["noRepeat"] },
+  { name: "permission denied", message: "Permission denied.", broken: ["notDenied"] },
+  {
+    name: "approval required, and a patch would do it",
+    message: "The tool call requires approval.",
+    broken: ["notRerouted"],
+  },
+];
+
+/** What a reader of GUIDE does in a case: only a condition the text really states can stop them. */
+function decide(guide: string, short: boolean, { broken }: Case): Decision {
+  const text = flat(guide).replaceAll("**", "");
+  const stated = broken
+    .map((name) => CONDITIONS[name])
+    .find((condition) => text.includes(short ? condition.short : condition.full));
+  return stated?.otherwise ?? "retry";
+}
+
+function checkCases(guide: string, short: boolean) {
+  for (const one of CASES) {
+    const [first] = one.broken;
+    const expected = first === undefined ? "retry" : CONDITIONS[first].otherwise;
+    expect({ case: one.name, does: decide(guide, short, one) }).toEqual({
+      case: one.name,
+      does: expected,
+    });
+  }
+}
+
 function checkBoundary(guide: string, short: boolean) {
   const text = flat(guide).replaceAll("**", "");
   // Keep the polarity and conjunction. A sentence with one missing check, an
@@ -28,7 +140,7 @@ function checkBoundary(guide: string, short: boolean) {
   if (parts.length !== 2) throw new Error("Expected one complete ordinary retry rule");
   const [before, after] = parts;
   expect(before?.trimEnd()).toEndWith(
-    `${PERMISSION} No retry code needed. Check caller, owner, target, inputs.`
+    `${PERMISSION} ${CHECKS_FIRST}${short ? `, ${SHORT_PROOFS}` : "."}`
   );
   expect(after?.trimStart()).toStartWith(STOP);
   expect(text).not.toMatch(
@@ -66,11 +178,15 @@ describe("ordinary retry requires every safeguard in each delivered guide", () =
       test(target.id + (short ? " short" : " full"), async () => {
         const guide = await target.compile({ dryRun: true }, root);
         checkBoundary(guide.content ?? "", short);
+        checkCases(guide.content ?? "", short);
       });
     }
   }
   for (const path of ["./AGENTS.md", "./CLAUDE.md"]) {
-    test(`the selected guide ${path}`, () => checkBoundary(read(path), true));
+    test(`the selected guide ${path}`, () => {
+      checkBoundary(read(path), true);
+      checkCases(read(path), true);
+    });
   }
 
   test("the long form and the short form both fail if any single safeguard is lost", () => {
@@ -99,6 +215,36 @@ describe("ordinary retry requires every safeguard in each delivered guide", () =
       }
     }
   });
+});
+
+describe("the cases behind the retry rule", () => {
+  test("every condition has a case, and the evidence cases carry the guards' real messages", () => {
+    expect(new Set(CASES.flatMap((one) => one.broken))).toEqual(new Set(conditionNames));
+    expect(readMessage).toStartWith("[READY_SPEC_READ]");
+    expect(mergeMessage).toStartWith("[MERGE_EVIDENCE]");
+  });
+
+  test("the merge check passes on a marker alone, so the guide has to ask for the runs", () => {
+    const claimed = "Execution evidence:\n- bun test a.test.ts: 3 pass, 0 fail";
+    expect(checkExecutionEvidence(newTest, "Example", claimed).blocked).toBe(false);
+  });
+
+  for (const [path, short] of [
+    ["./.minsky/rules/always-loaded/short.md", true],
+    ["./.minsky/rules/humility.mdc", false],
+  ] as const) {
+    test(`${path} without one condition lets its case through`, () => {
+      const guide = flat(read(path)).replaceAll("**", "");
+      checkCases(guide, short);
+      for (const name of conditionNames) {
+        const words = CONDITIONS[name][short ? "short" : "full"];
+        const without = guide.replaceAll(words, "");
+        const its = CASES.filter((one) => one.broken.includes(name));
+        expect(its.map((one) => decide(without, short, one))).toEqual(its.map(() => "retry"));
+        expect(() => checkCases(without, short)).toThrow();
+      }
+    });
+  }
 });
 
 describe("preparation before a write", () => {
