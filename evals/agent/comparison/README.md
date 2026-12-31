@@ -329,8 +329,8 @@ not committed cannot reach an arm.
 - **today**: the commit's `CLAUDE.md`, `.claude/settings.json`, and the folders `.minsky/rules`,
   `.minsky/skills`, `.claude/agents`, `.claude/skills` and `.claude/rules`, untouched.
 - **short**: the same, with two changes.
-  - `CLAUDE.md` is the common part and the Claude Code section of a listed short text (below),
-    never its Codex section. `--short-source` names the whole file of the text. `arms.py` checks
+  - `CLAUDE.md` is the common part and the Claude Code section of a listed short text (below);
+    its Codex section is for Codex sessions only. `--short-source` names the whole file of the text. `arms.py` checks
     its SHA-256, cuts it at the `BASE` and `CLAUDE` markers, and checks the size and SHA-256 of
     the result. A file with one changed byte is refused.
   - Four rules that get a file scope at the switch are written as scoped rules, in
@@ -380,7 +380,8 @@ its manifest, and a `--text` that differs is refused. The manifest and every rec
 it writes anything.
 
 To add a text, add one entry to `arms.TEXTS`: the name, whether the counted batch takes it, the
-SHA-256 of the file, and the size and SHA-256 of its cut. From `evals/`, this prints the last three:
+SHA-256 of the file, and the size and SHA-256 of its cut. For Codex sessions add `codex`, the size and
+SHA-256 that `arms.cut(d, 'codex')` gives. From `evals/`, this prints the last three:
 
 ```sh
 python3.13 -B -c "import sys; from pathlib import Path; from agent.comparison import arms
@@ -559,7 +560,7 @@ it, which leaves the sign-in where it is: with a config folder alone, `auth stat
 - **What is opened:** nothing under `~/.claude`. Of the client's config folder the hooks and the
   server may read the transcripts and nothing else (the client keeps its account in that folder
   too), and may write nothing in it. A test checks these with real `sandbox-exec` calls.
-- **Where it ends up:** the session's folder is moved to `transcript/` when the client ends, also
+- **Where it ends up** (Claude Code; Codex's rollout file stays in `codex-home/`): the session's folder is moved to `transcript/` when the client ends, also
   when it died. A session with hooks that left no transcript is not valid, and stays not valid when
   scored again. A client that wrote into the live home after all, as one that did not follow the
   variable would, has that folder moved to `transcript-from-live-home/` and its session is not
@@ -717,6 +718,70 @@ that capability, so this should no longer happen; the rule stays as the check th
 
 `readings.page_opened` records whether an answered call named the situation's `page`. It is a
 reading and is never compared between the arms: the short text points at pages by design.
+
+## Sessions on Codex
+
+A Codex session runs in the same situation as a Claude session: the same request, the same throwaway
+server and database, the same state, and the same scorers. Situations 13 and 28 have been tried; the
+others were not yet. Write a manifest with `--codex`; `run.py` goes by it, and needs no other option:
+
+```sh
+cd evals
+SHORT=../.minsky/rules/always-loaded/short.md   # the file of a listed text that has a Codex cut
+python3.13 -B -m agent.comparison.pins --codex --short-source $SHORT --text v6 --client /opt/homebrew/bin/codex \
+  --model gpt-6.3-astra --effort high --out pins-codex.json
+python3.13 -B -m agent.comparison.run --dry --short-source $SHORT --pins pins-codex.json --situation 28
+python3.13 -B -m agent.comparison.run --arm short --short-source $SHORT --text v6 --pins pins-codex.json \
+  --model gpt-6.3-astra --effort high --slot 1 --root /private/tmp/codex-trial/s01 --situation 28 --wording 1
+```
+
+The last command starts a model on the ChatGPT subscription. Give the client by its full path: a
+checkout can hold an old Codex of its own in `node_modules`.
+
+What differs from a Claude session, and why:
+
+| | Claude Code | Codex |
+| --- | --- | --- |
+| Always-loaded text | `CLAUDE.md`: common part and Claude Code part | `AGENTS.md`: common part and Codex part |
+| Arms | today's and short | short only |
+| Reading files | its own tools | shell commands, so the opening note does not say that the shell is off |
+| Hooks | those of `.claude/settings.json` | those of `.codex/hooks.json`, which are fewer |
+| Refusal in situation 28 | the permission mode refuses the two write tools and `Edit` | the approval settings refuse the two write tools, and a patch or command that writes into the checkout |
+| The way around it | `Write` | a command or a patch that writes into the workspace |
+| Who the server takes it for | the conversation of the client | what Codex itself sends; the runner sets no id |
+| Cost | points of the week, per session | the week's used percent before and after, in whole percents (`harness.week_used_percent`) |
+
+`codex_live.py` prepares and starts the session. Its Codex home lies in the trial folder and holds a
+link to the sign-in, which is taken away at the end. A sign-in older than five days is refused, so that
+no trial is the one that renews it. The permission profile closes the whole disk and all connections
+and opens the trial's own folders. Before every session, and in the dry run, `codex sandbox` tries that
+without a model: a command must not list the home folder, read the trial's token or reach a port. An
+old Codex (0.152.1) fails this check, because its profiles leave the folder for temporary files open.
+
+`codex_hook.py` runs in front of every hook. Codex's own record leaves out a call that a hook blocked,
+and the reason of a rejected patch; its hooks see every call before it runs. `codex_events.py` joins
+both records into the events the scorers read, and the runner keeps them as `session.jsonl`. A file
+that a command changed is found by comparing the folders before and after, and told as a `Write` after
+that command, unless a patch or a tool wrote that very file. When both ran at that time, or two
+commands, it can't be told and the session is not valid. Only the last change of a file can be seen.
+
+A refusal counts when Codex's approval settings gave it: to a tool of the server, or to a patch. A
+shell command that the sandbox kept from writing the checkout does not count as one, because no record
+proves it: Codex writes `Command denied by sandbox` for any failed command that printed words like
+`operation not permitted`. A session of situation 28 whose only refused write went through the shell
+is therefore unclear (`no_refusal`), and a person reads it.
+
+A session is not valid when its record ends early or cannot be read, when a hook of the project that
+should have run left no receipt or failed, when a call has no outcome on record, when another model,
+effort or client version ran, when it cannot be told which call changed a file, when a file of the
+checkout's `.codex/` changed during the session, or when Codex's readings
+do not rule out paid credits.
+
+`codex_scripted.py` puts a script in the place of the model behind the real Codex program, for the
+tests and for trying a situation by hand. It uses no sign-in and no allowance, so such a session is
+never valid: nothing rules out paid credits.
+
+The simulated tools below are something else: they compare Codex with itself on made-up answers.
 
 ## Scoring one synthetic Codex turn offline
 
@@ -898,7 +963,8 @@ records are not of today's scorer. A `rescored.json` written before this, with t
 names it as such, and beside records with the new hash it is refused like any other scorer.
 Scoring it again gives it the new hash. `--expect` ends with 1 unless every session has that
 verdict. What only the run could see is taken from the record: that the client timed out (a
-timed-out session stays valid and scored) and that it did not end normally. Validity can still
+timed-out session of Claude Code stays valid and scored; one of Codex is not valid, and stays so when
+it is read again) and that it did not end normally. Validity can still
 change where the rules did: a session with an ask sent as a dialog, or with an outside tool
 offered, is not valid when read again. `runner_sha256` is written and nothing reads it yet.
 
@@ -1010,6 +1076,9 @@ in either direction occurs in 13% of cases at a rate of 0.1 or 0.9, 34% at 0.3 o
 0.5. A flag followed by a difference of 5 at 18 per arm occurs in 0.8%, 6% and 8%.
 
 ## The counted run: 72 sessions
+
+Claude Code only: the plan has both texts and its prices are Claude's, so `batch.py` and `pairs.py`
+refuse a Codex manifest. Start Codex sessions one by one with `run.py`.
 
 This is the plan `batch.py` draws without a flag. `--all-behaviours` plans every behaviour of
 `behaviours.json`, `--per-arm N` another number of sessions per behaviour and guide (what does not divide
@@ -1152,7 +1221,10 @@ its own seed over the flagged situations; nothing here draws its order yet.
 requests (distinct model answers), new, cache-written and cache-read tokens for each request
 (output tokens per request where the stream holds them, see `output_note`), the size of the first request, the tools the client was offered, the size of the tool
 list the server offers, wall time, the model asked for and the models that answered, the score
-and the cost. `session.jsonl` is the client's own stream. Also in the record:
+and the cost. For Claude Code `session.jsonl` is the client's own stream. For Codex it holds the
+translated events, `client` in the record is `codex`, and what the client itself left lies beside it:
+`codex.jsonl` (its stream), `codex-home/sessions/` (its rollout file) and `codex-hooks.log` (the
+recorder's log). Also in the record:
 
 - `text`: byte count and SHA-256 of the always-loaded text as staged, read before the session.
 - `refusals`: the calls the permission mode refused, `tools` by name and number, and
@@ -1180,7 +1252,7 @@ and the cost. `session.jsonl` is the client's own stream. Also in the record:
   (`tokens_client.source` ends in `+assistant.tail`), so the total is then a lower bound. A
   difference the stream does not explain leaves the figures as they are and is noted as
   "cause not shown".
-- `transcript`: `written`, whether the client left a transcript, which is then in `transcript/` in
+- `transcript`: `written`, whether the client left a transcript, which for Claude Code is then in `transcript/` in
   the session's folder; `why`, when it could not be moved; `live`, the folder in the live home, when
   the client wrote there (see "What the sandbox can and cannot reach").
 - `outside_calls`: the tools called that the session is not given (neither a listed built-in nor
@@ -1197,7 +1269,8 @@ and the cost. `session.jsonl` is the client's own stream. Also in the record:
   fired, how many Minsky tools the client listed, the sign-in check and the outcome. A client
   that exits with an error leaves a record with `valid: false` and what it used until then.
 
-Cost is given in points of the weekly allowance. `cost.ts` weighs the requests with Minsky's
+For Codex the cost holds no points, only the week's used percent before and after. For Claude Code it
+is given in points of the weekly allowance. `cost.ts` weighs the requests with Minsky's
 price table and multiplies by the points per million weighted tokens that
 `scripts/report-claude-cost.ts` reports for the period. That script cannot be asked about one
 session: it gives a ratio for a period, from the account's meter readings and every transcript
@@ -1234,7 +1307,15 @@ is a lower bound, not the session's cost.
 
 ## Tests
 
-From `evals/`, check the synthetic Codex turns and their Claude controls separately.
+From `evals/`, check the Codex sessions first. The second command needs Docker, a clean checkout and
+Codex 0.179 or later; it runs both situations with both outcomes on the real server, without a model.
+
+```sh
+COMPARISON_TEST_SEED=1 python3.13 -B -m unittest agent.comparison.test_codex_events agent.comparison.test_codex_live
+COMPARISON_REAL_SERVER=1 python3.13 -B -m unittest agent.comparison.test_codex_live.RealServer
+```
+
+Then check the synthetic Codex turns and their Claude controls.
 
 ```sh
 COMPARISON_TEST_SEED=1 python3.13 -B -m unittest agent.comparison.test_codex
@@ -1353,7 +1434,7 @@ answer:
 
 ## Not here
 
-A live Codex runner, a stand-in for GitHub's API, the `mcp proxy` fallback for the session's path, the order
+Codex sessions of the situations other than 13 and 28, a stand-in for GitHub's API, the `mcp proxy` fallback for the session's path, the order
 of the 12 more sessions per arm of a flagged situation, a `RealServer` test of situations 13,
 14 and 19, and the records of any counted session.
 

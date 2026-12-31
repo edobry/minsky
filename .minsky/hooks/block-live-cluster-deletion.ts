@@ -74,7 +74,7 @@ function argumentsOf(words: readonly string[]): string[] {
   return words.flatMap(expandBraces).map((word) => word.replace(/[)}]+$/, ""));
 }
 
-interface Invocation {
+export interface Invocation {
   segment: string;
   program: string;
   args: string[];
@@ -94,7 +94,7 @@ const SEPARATORS = /^[\n;&|]$/;
 const INNER_SEPARATORS = /^[\n;&|()`]$/;
 
 /** The command without here-document bodies, comments, continuations and `2>&1`. */
-function commandText(command: string): string {
+export function commandText(command: string): string {
   return withoutComments(withoutHeredocBodies(command))
     .replace(/\\\n/g, " ")
     .replace(/\d*>&[\d-]/g, " ")
@@ -110,7 +110,7 @@ function segmentsOf(text: string, separator: RegExp): string[] {
  * separators, which keeps the words after a `$(…)` with their command, and once
  * also at parentheses and backticks, which finds the commands inside them.
  */
-function invocations(text: string): Invocation[] {
+export function invocations(text: string): Invocation[] {
   return [SEPARATORS, INNER_SEPARATORS].flatMap((separator) =>
     segmentsOf(text, separator).flatMap((segment) => {
       const words = shellWords(segment);
@@ -345,7 +345,7 @@ const KNOWN_PROGRAMS: ReadonlySet<string> = new Set(
 );
 
 /** A command text to read, and whether the backstop applies to it. */
-interface Payload {
+export interface Payload {
   text: string;
   backstop: boolean;
 }
@@ -383,7 +383,7 @@ function runPayloads(tail: readonly string[]): Payload[] {
  * The command texts a shell, `eval` or Minsky's command line is given to run, or
  * `null` when this command is given none.
  */
-function payloadsOf(program: string, words: readonly string[]): Payload[] | null {
+export function payloadsOf(program: string, words: readonly string[]): Payload[] | null {
   const rest = words.slice(programAt(words).start);
   if (program === "eval") return [{ text: rest.slice(1).join(" "), backstop: true }];
   const minsky = minskyArguments(program, words);
@@ -450,7 +450,7 @@ function couldCall(text: string, program: string): boolean {
  * The commands inside `$(…)` and backticks, which the shell runs also within
  * double quotes. Only the outermost ones: the caller reads each in turn.
  */
-function substitutions(text: string): string[] {
+export function substitutions(text: string): string[] {
   const found: string[] = [];
   let quoted = false;
   for (let i = 0; i < text.length; i++) {

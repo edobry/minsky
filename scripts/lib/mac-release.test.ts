@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createMacPin, parseMacPin, verifyPinnedRelease } from "./mac-pin";
 import {
   macReleaseAction,
   makeMacRelease,
@@ -42,6 +43,36 @@ describe("Mac service release", () => {
     expect(() => macReleaseAction(args, false)).toThrow("clean");
     expect(() => macReleaseAction(["--execute"], true)).toThrow("usage");
     expect(() => macReleaseAction(["--verify", "--execute"], true)).toThrow("usage");
+  });
+
+  test("accepts an optional pin serial only for a persistent release", () => {
+    const args: [string, string, string] = ["--execute", "/tmp/package.tar.gz", "--serial"];
+    expect(macReleaseAction([...args, "9"], true)).toEqual({
+      mode: "package",
+      output: args[1],
+      serial: 9,
+    });
+    for (const serial of ["0", "01", "0.5", "19x", "1e3", "9007199254740992"]) {
+      expect(() => macReleaseAction([...args, serial], true)).toThrow();
+    }
+    expect(() => macReleaseAction([...args, "9"], false)).toThrow();
+    expect(() => macReleaseAction(["--verify", "--serial", "9"], true)).toThrow();
+  });
+
+  test("the extracted release must still agree with the authenticated archive pin", () => {
+    const files = inventory();
+    const release = makeMacRelease(input, files, generated);
+    const pin = parseMacPin(createMacPin(release, 9, Uint8Array.of(1)));
+    expect(() => verifyPinnedRelease(pin, release, files)).not.toThrow();
+    for (const patch of [
+      { version: "1.2.0" },
+      { bun: "1.5.1" },
+      { platform: "darwin-x64" },
+      { commit: "d".repeat(40) },
+    ]) {
+      expect(() => verifyPinnedRelease({ ...pin, ...patch }, release, files)).toThrow();
+    }
+    expect(() => verifyPinnedRelease(pin, release, files.slice(1))).toThrow();
   });
 
   test("binds the web page, daemon, shim and six detached jobs to one revision", () => {
