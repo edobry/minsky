@@ -161,9 +161,9 @@ is part of it.
    is told to call the connector's tool `session_tailnet_key` once, with the session's id as
    `cloudSession` (`.minsky/hooks/cloud-reconnect.ts`, a part of the message hook). It is
    told once for each start of the machine, and once more after a connection has been lost.
-   Nothing is said while a join is under way or a key is kept for a card, or where the check
-   does not answer within 2 seconds. The start hook does not ask: at a wake it runs, but its
-   text often does not reach the worker.
+   Nothing is said while a join is under way or a key is kept for a card, or where Tailscale
+   runs and does not answer within 2 seconds. The start hook does not ask: at a wake it runs,
+   but its text often does not reach the worker.
 2. The worker calls the tool. Before the call, the hook `.minsky/hooks/cloud-key-tool.ts`
    refuses it on a machine that is already connected. Else, for a connector's server, it
    allows the call and puts the machine's own id into it. There is no question to the person in

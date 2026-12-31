@@ -156,18 +156,30 @@ function childEnvironment(deps: TailnetDeps): Environment {
   return env;
 }
 
+const socketPath = (deps: TailnetDeps) => join(deps.stateDir, "tailscaled.sock");
+
 /** The installed client, talking to our own daemon. */
 function tailscaleCommand(deps: TailnetDeps): string[] {
-  return [
-    join(deps.stateDir, "bin", "tailscale"),
-    `--socket=${join(deps.stateDir, "tailscaled.sock")}`,
-  ];
+  return [join(deps.stateDir, "bin", "tailscale"), `--socket=${socketPath(deps)}`];
 }
 
 const machineName = (suffix: string) => `claude-cloud-${suffix}`;
 
-/** True when this machine's daemon is on the Tailnet. */
+/**
+ * False only when the system lists its open sockets and the daemon's is not among them.
+ * The socket's file says nothing: it is still there after a sleep has ended the daemon.
+ */
+function mayDaemonListen(deps: TailnetDeps): boolean {
+  const sockets = deps.files.read("/proc/net/unix");
+  return sockets?.split("\n").some((line) => line.endsWith(` ${socketPath(deps)}`)) ?? true;
+}
+
+/**
+ * True when this machine's daemon is on the Tailnet. The client is asked only where a
+ * daemon may listen: without one it was seen to take more than 2 seconds after a wake.
+ */
 export function isTailnetRunning(deps: TailnetDeps, timeoutMs?: number): boolean {
+  if (!mayDaemonListen(deps)) return false;
   const env = childEnvironment(deps);
   return daemonState(deps, tailscaleCommand(deps), env, timeoutMs) === "running";
 }

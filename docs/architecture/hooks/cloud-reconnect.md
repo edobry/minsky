@@ -19,14 +19,17 @@ nothing, and this part is the one place that does.
 
 ## When it says nothing
 
-- The machine is connected. A daemon that runs but is not signed in does not count.
+- The machine is connected. A daemon that runs but is not signed in does not count. Whether one
+  runs at all is read from the system's list of open sockets (`/proc/net/unix`), and only then
+  is its client asked: without a daemon the client was seen to take more than 2 seconds after
+  a wake, which is the case that this part is for.
 - Another join holds the lock, or a key is kept for a card and its time is not over.
 - Claude was told since this machine started. The note `told-to-connect` in the state folder
   holds the time; the start is now minus the seconds in `/proc/uptime`. Where that cannot be
   read, a note that is there counts. Every join removes the note, and so does a message that
   finds the machine connected, so a later loss is told once more.
-- The network program does not answer within 2 seconds, the check fails, or the note cannot
-  be written (the text would come at every message).
+- A daemon runs and does not answer within 2 seconds, the check fails, or the note cannot be
+  written (the text would come at every message).
 - Minsky's own messages: the dispatcher takes them out before any part runs.
 
 ## Bounds

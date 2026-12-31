@@ -130,6 +130,15 @@ describe("a cloud machine that is not connected", () => {
     expect(await m.say()).toBe(callTheKeyTool(ID));
   });
 
+  // Seen on real machines after a wake: the program's client took more than 2 seconds.
+  test("gets it where the program is gone and its client would not answer in time", async () => {
+    const m = machine();
+    m.box.state = "timeout";
+    m.files.set("/proc/net/unix", "Num RefCount Protocol Flags Type St Inode Path\n");
+    expect(await m.say()).toBe(callTheKeyTool(ID));
+    expect(m.limits).toEqual([]);
+  });
+
   test("gets it again after a new start of the machine", async () => {
     const m = machine();
     await m.say();

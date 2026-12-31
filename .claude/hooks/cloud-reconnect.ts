@@ -136,7 +136,7 @@ export async function reconnectContext(deps: ReconnectDeps): Promise<string | nu
       machine.files.remove(note);
       return null;
     }
-    // A question that got no answer in time says nothing about the connection.
+    // A daemon that runs and gave no answer in time says nothing about the connection.
     if (overran || isJoinLockFresh(machine)) return null;
     const waiting = readStatus(machine);
     if (waiting?.state === "waiting" && machine.now() < waiting.until) return null;

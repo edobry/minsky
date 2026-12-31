@@ -379,6 +379,29 @@ describe("a short look at the machine", () => {
     expect(m.deps.now()).toBe(0);
   });
 
+  // As the system prints it. The socket's file is still there after a sleep, its line is not.
+  const sockets = (...paths: string[]) =>
+    ["Num       RefCount Protocol Flags    Type St Inode Path", ...paths]
+      .map((path, i) =>
+        i === 0 ? path : `000000001feff894: 00000002 00000000 0001 01 4071 ${path}`
+      )
+      .join("\n");
+
+  test("a machine whose daemon is gone is not connected, and its client is not asked", () => {
+    const m = machine({ daemon: "running" });
+    m.files.set("/state/tailscaled.sock", "");
+    m.files.set("/proc/net/unix", sockets("/run/other.sock", "/state/tailscaled.sock.old"));
+    expect(isTailnetRunning(m.deps)).toBe(false);
+    expect(m.commands).toEqual([]);
+  });
+
+  test("a daemon that listens is asked", () => {
+    const m = machine({ daemon: "running" });
+    m.files.set("/proc/net/unix", sockets("/run/other.sock", "/state/tailscaled.sock"));
+    expect(isTailnetRunning(m.deps)).toBe(true);
+    expect(m.commands).toHaveLength(1);
+  });
+
   test("an abandoned lock is no join", async () => {
     const m = machine({});
     m.files.set(LOCK, "0");
