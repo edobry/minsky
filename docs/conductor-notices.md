@@ -71,10 +71,13 @@ new sends. An incomplete check can deliver eligible messages already waiting.
 
 Claude phone enrollment alone leaves a Codex message pending. Sending one requires a separate
 grant for the signed-in owner and a specific Telegram chat. Ops checks the outgoing chat ID
-against that grant and reads the signed observation page again just before sending. A changed
-or unavailable page or a different destination leaves the original notice pending. The
-coordinator also needs a separate protected delivery route and its own
-receipt. A saved ID proves neither delivery nor permission to resume work.
+against that grant. After the final account and page reads, the host must confirm the owner
+and the signed page together immediately before sending. The installed reader supplies no
+such grant or confirmation. A missing check, a change in the evidence or a different
+destination leaves the original notice pending.
+
+The coordinator also needs a separate protected delivery route and its own receipt. A saved
+ID proves neither delivery nor permission to resume work.
 
 ### Checking the pace without issuing an instruction
 

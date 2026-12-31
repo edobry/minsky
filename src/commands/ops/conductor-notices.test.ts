@@ -138,6 +138,7 @@ const sample = (at: number, credits: number): Observed => ({
 function privateHistory() {
   const records = [sample(NOW, 2)];
   const now = () => records.at(-1)?.checkedAt ?? NOW;
+  const currentPage = () => parseCodexPage({ index: 0, prior: null, references: [], records });
   return {
     records,
     now,
@@ -145,7 +146,8 @@ function privateHistory() {
       owner: async (): Promise<string | null> => owner,
       personalChatId: "fake",
       allowsPersonal: (binding: string, _now: number) => binding === owner,
-      read: async () => parseCodexPage({ index: 0, prior: null, references: [], records }),
+      read: async () => currentPage(),
+      personalSnapshot: () => ({ owner, head: currentPage() }),
       requestId: () => requestId,
     },
   };
@@ -339,6 +341,8 @@ test("a personal grant with no bound chat cannot claim the configured channel", 
   records.push(sample(NOW + MINUTE, 1));
   await sendNotices(outbox, deps, now, { ...source, personalChatId: undefined });
   expect(requests).toHaveLength(0);
+  await sendNotices(outbox, deps, now, { ...source, personalSnapshot: undefined });
+  expect(requests).toHaveLength(0);
   expect(outbox.codex.since(0)).toMatchObject([{ requestId, personal: null, lookupOnly: false }]);
   outbox.close();
 });
@@ -372,6 +376,9 @@ test.each([
   "missing",
   "read failure",
   "sign-out during read",
+  "head change during owner check",
+  "sign-out during final read",
+  "head change before transport",
 ] as const)(
   "a change in the independent observation source during setup stops delivery on %s",
   async (risk) => {
@@ -383,11 +390,37 @@ test.each([
     const clock = now() + 1;
     let changed = false;
     let signedIn = true;
+    let readAfterSetup = false;
+    let replaced = false;
+    const changesAtTransport = risk === "head change before transport";
     const bound = {
       ...source,
-      owner: async () => (signedIn ? owner : null),
+      async owner() {
+        if (readAfterSetup) replaced = true;
+        return signedIn ? owner : null;
+      },
+      personalSnapshot() {
+        const snapshot = source.personalSnapshot();
+        if (changesAtTransport && replaced) {
+          const latest = [...records, sample(clock, 0)];
+          return {
+            owner,
+            head: parseCodexPage({ index: 0, prior: null, references: [], records: latest }),
+          };
+        }
+        return signedIn ? snapshot : null;
+      },
       async read() {
-        if (!changed) return source.read();
+        if (!changed || changesAtTransport) {
+          if (changed) readAfterSetup = true;
+          return source.read();
+        }
+        readAfterSetup = true;
+        if (risk === "head change during owner check" && !replaced) return source.read();
+        if (risk === "sign-out during final read") {
+          if (replaced) signedIn = false;
+          return source.read();
+        }
         if (risk === "sign-out during read") {
           signedIn = false;
           return source.read();

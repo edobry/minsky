@@ -24,6 +24,8 @@ type CodexSource = Pick<
 > & {
   /** The host supplies the approved chat independently of channel configuration. */
   personalChatId?: string;
+  /** A host that can send must confirm both values together without yielding. */
+  personalSnapshot?: () => { owner: string; head: ReturnType<typeof parseCodexPage> } | null;
   allowsPersonal?: (owner: string, now: number, chatId: string) => boolean;
 };
 // Current page and at most two sealed predecessors. Never jump an unread range.
@@ -32,6 +34,7 @@ const MAX_OBSERVATION_PAGES = 3;
 async function recordCodex(outbox: NoticeOutbox, source: CodexSource, now: () => number) {
   const chatId = source.personalChatId;
   const grant = source.allowsPersonal;
+  const snapshot = source.personalSnapshot;
   const scan = await outbox.codex.record({
     ...source,
     now,
@@ -40,6 +43,8 @@ async function recordCodex(outbox: NoticeOutbox, source: CodexSource, now: () =>
         typeof chatId === "string" &&
         chatId.trim().length > 0 &&
         source.personalChatId === chatId &&
+        typeof snapshot === "function" &&
+        source.personalSnapshot === snapshot &&
         source.allowsPersonal === grant &&
         grant?.(owner, at, chatId) === true,
     },
@@ -77,6 +82,7 @@ async function send(
     chatId: string | undefined;
     owner: CodexSource["owner"];
     read: CodexSource["read"];
+    snapshot: CodexSource["personalSnapshot"];
     current: ReturnType<NoticeOutbox["codex"]["deliveryCheck"]>;
     now: () => number;
   }
@@ -103,10 +109,19 @@ async function send(
             throw new Error("Codex notice permission unavailable");
           const owner = await permission.owner();
           const head = owner ? await permission.read() : null;
+          if (!head || owner !== (await permission.owner()))
+            throw new Error("Codex notice permission unavailable");
+          // The producer can advance during the second owner lookup. The owner
+          // can also change during that final read. Reconcile both in one
+          // synchronous host snapshot and do not yield again before transport.
+          const last = await permission.read();
+          const snapshot = permission.snapshot?.();
           if (
-            !head ||
-            owner !== (await permission.owner()) ||
-            !permission.current(owner, head, permission.now)
+            !snapshot ||
+            snapshot.owner !== owner ||
+            !Bun.deepEquals(head, last) ||
+            !Bun.deepEquals(last, snapshot.head) ||
+            !permission.current(owner, snapshot.head, permission.now)
           )
             throw new Error("Codex notice permission unavailable");
         }
@@ -152,6 +167,7 @@ export async function sendNotices(
             current: outbox.codex.deliveryCheck(),
             owner: () => codex.owner(),
             read: () => codex.read(),
+            snapshot: () => codex.personalSnapshot?.() ?? null,
             now,
           }
         : undefined;
