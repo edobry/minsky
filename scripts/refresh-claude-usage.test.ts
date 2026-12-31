@@ -97,6 +97,16 @@ function seedCache(ageMs: number) {
 function setMode(mode: string) {
   writeFileSync(join(root, "mode"), `${mode}\n`);
 }
+/** Whether a process still answers. One that was killed does until the system clears it away. */
+function answers(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    // intentional-swallow: "no such process" is what the caller waits for.
+    return false;
+  }
+}
 function launches(): number {
   const path = join(root, "launches");
   return existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).length : 0;
@@ -1073,7 +1083,11 @@ await runRefresh(["--diagnose"], () => ({ success: true, stdout: Buffer.from("fi
     } catch {
       // intentional-swallow: the client may already have exited with its parent.
     }
-    await Bun.sleep(200);
+    // Its parent is gone, so the system's first process has to clear the client away. Until then
+    // it still answers, and a rearm rightly calls it busy.
+    const gone = Date.now() + 10_000;
+    while (Date.now() < gone && answers(pid)) await Bun.sleep(50);
+    expect(answers(pid)).toBe(false);
     expect(ledger()).toMatchObject({ halted: UNEXPECTED });
     refusedWithoutLog();
     recoverAndRearm();
