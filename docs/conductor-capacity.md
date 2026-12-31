@@ -707,10 +707,13 @@ That display preserves the collector's crash protection. A stopped check
 still shows a warning and the time of the last saved reading.
 
 A check that a visit starts keeps running to its end even if Cockpit restarts
-or stops, and ends itself after about a minute at most. The checker stays halted
-as `incomplete` if a check is killed or overruns that limit, if the Mac loses
-power during one, or if Ops is forced to stop during a scheduled one.
-`bun --no-env-file scripts/refresh-claude-usage.ts --status` shows the halt and
+or stops, and ends itself after about a minute at most. If a check is cut off
+all the same (killed, overrunning that limit, the Mac losing power, Ops forced to
+stop), the warning can show until the next scheduled run, within a minute or two.
+The checker then goes on by itself and tries again after a wait of 10 to 60
+minutes. See [the history guide](conductor-history.md) for the details.
+A warning that stays has another cause.
+`bun --no-env-file scripts/refresh-claude-usage.ts --status` names it and says
 whether `--rearm` may lift it.
 
 - **Age is a stated condition, not a lock.** The research-runs planner, the

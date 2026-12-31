@@ -39,6 +39,7 @@ import {
   UNSUPPORTED_VERSION,
   type ClientRecord,
 } from "../packages/domain/src/capacity/claude-client";
+import { decideHolder } from "../packages/domain/src/capacity/client-process";
 import { CLAUDE_PLAN_FILE, claudePlanCheckNote } from "../packages/domain/src/capacity/claude-plan";
 import {
   isSupportedClaudeVersion,
@@ -55,6 +56,7 @@ import {
   clearPending,
   diagnoseOutput,
   diagnosisGate,
+  diagnosisOf,
   parseDiagnosticLog,
   rearmVerified,
   recordDiagnostic,
@@ -63,6 +65,7 @@ import {
   type DiagnosticRead,
   type DiagnosticRecord,
 } from "../packages/domain/src/capacity/refresh-diagnostic";
+import { defaultStartTimeOf } from "../packages/domain/src/conversation-run-state/claude-code-session-roster";
 import { resolveClaudeJsonPath } from "../packages/domain/src/mcp/claude-code-paths";
 import { enrollment, readMarker, readMarkerOutcome } from "../src/commands/ops/conductor-marker";
 import { holdOpsLock } from "./capacity-ops-lock";
@@ -284,15 +287,62 @@ const usage = [
 // Suppress the shell's additions to the client environment as well.
 const gateScript =
   'read -r permit && [ "$permit" = go ] || exit 1; exec /usr/bin/env -i "HOME=$HOME" "PATH=$PATH" "USER=$USER" "$@" </dev/null';
-function requireExited(pid: number) {
+// Sends a signal, or only asks with 0, and says who answered.
+function signal(pid: number, name: 0 | "SIGKILL"): "none" | "foreign" | "own" {
   try {
-    process.kill(pid, 0);
+    process.kill(pid, name);
+    return "own";
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ESRCH") return "none";
+    if (code === "EPERM") return "foreign";
     throw error;
   }
-  // A reused PID may delay recovery. Never guess or kill an unknown process.
-  throw new Error("client-busy");
+}
+const CLIENT_END_MS = 1_000;
+// Drops the PID that a cut-off check left, once its client is gone. The caller holds the lock, so
+// no check is running and nothing else will end a client that is past its time. Refuses while the
+// client is inside its time and while it is unclear who holds the PID.
+async function releaseClient(prior: State, limits: Limits) {
+  const pid = prior.clientPid;
+  if (pid === undefined) return;
+  const answer = signal(pid, 0);
+  const holder = decideHolder({
+    answer,
+    startedAt: answer === "own" ? defaultStartTimeOf(pid) : null,
+    reservedAt: prior.checkedAt,
+    now: Date.now(),
+    limitMs: checkLimit(limits),
+  });
+  if (holder === "running" || holder === "unclear") throw new Error("client-busy");
+  if (holder === "overdue") {
+    signal(pid, "SIGKILL");
+    const until = performance.now() + CLIENT_END_MS;
+    while (signal(pid, 0) === "own") {
+      if (performance.now() > until) throw new Error("client-busy");
+      await Bun.sleep(20);
+    }
+  }
+  delete prior.clientPid;
+}
+// A check that was cut off (its helper killed, the Mac without power, Ops forced to stop) leaves
+// the `incomplete` halt that `command` wrote. Nobody saw its result, so it counts as a failed
+// check: the backoff and the daily cap bound the next ones, and no number of them stops the
+// checks for good. Kept while a diagnosis is owed, and when the diagnostic log holds a result of
+// that attempt: then the check was not cut off, its output was refused.
+function resumeCutOff(state: State): State {
+  if (!state.enabled || state.halted !== "incomplete") return state;
+  const log = readDiagnostics();
+  if (!rearmVerified(state.halted, log, state.attempts)) return state;
+  if (diagnosisOf(log, state.attempts) !== null) return state;
+  const resumed: State = {
+    ...state,
+    halted: null,
+    outcome: "unchanged",
+    failures: Math.min(10, state.failures + 1),
+  };
+  persist(resumed);
+  return resumed;
 }
 // Ops deliberately strips USER. Bun's userInfo() can report "unknown" in
 // this environment, which silently selects an unsigned Claude profile.
@@ -371,12 +421,17 @@ async function launch(
   });
   return runGatedCommand(child, timeout, exitGrace, reserve, beforePermit);
 }
-// The attestation input, unchanged in meaning: a nonzero, signalled or timed-out
-// client is null; oversized or unparseable output throws and leaves `incomplete`.
+// The attestation input. Null for a client that did not end normally and for output that is
+// oversized or not JSON: the sign-in check reads that as signed out, the usage command as an
+// unexpected answer.
 function parsed(result: CommandResult): unknown {
-  if (result.termination === "output-limit") throw new Error("output-limit");
   if (result.termination !== "exit-0" || result.bytes === null) return null;
-  return JSON.parse(Buffer.from(result.bytes).toString());
+  try {
+    return JSON.parse(Buffer.from(result.bytes).toString());
+  } catch {
+    // intentional-swallow: unreadable output is an answer that attests nothing.
+    return null;
+  }
 }
 type Identity = NonNullable<Awaited<ReturnType<typeof identity>>>;
 // One local cache reread after the command. An advance is recorded, never treated
@@ -495,7 +550,9 @@ async function follow(
   if (!checkWorkDir()) return halt("unsafe-directory");
   const login = effectiveLogin(lookup);
   if (!login) return halt("auth");
-  const answer = await command(state, seen.path, login, ["--version"], versionWait(limits));
+  // The reservation carries its own time, by which a later pass knows this client again.
+  const reserved = { ...state, checkedAt: Date.now() };
+  const answer = await command(reserved, seen.path, login, ["--version"], versionWait(limits));
   const now = Date.now();
   const decision = decideFollow({
     termination: answer.termination,
@@ -607,8 +664,8 @@ async function tick(
   if (!checkWorkDir()) return halt(state, "unsafe-directory");
   const login = effectiveLogin(lookup);
   if (!login) return halt(state, "auth");
-  // Persist an interrupted-attempt halt before starting either client command.
-  // A crash between launch and attestation must never permit automatic retries.
+  // Persist an interrupted-attempt halt before starting either client command. A crash between
+  // launch and attestation must cost a failed check: see `resumeCutOff`.
   const attemptAt = (at: number): State => ({
     ...state,
     attempts: [...attempts, at],
@@ -674,14 +731,7 @@ async function tick(
   }
   const started = permit.at;
   const reserved = attemptAt(started);
-  let value: unknown;
-  try {
-    value = parsed(result);
-  } catch (error) {
-    await noteFailure(started, result, before);
-    throw error;
-  }
-  if (classifyCommand(value) !== "local") {
+  if (classifyCommand(parsed(result)) !== "local") {
     // Killed at the deadline without a byte of output: the client did not answer in time. That is
     // not the unexpected output the halt exists for, so it is a failed check with the normal
     // backoff, and only the third in a row stops the checker. Anything else stops it at once.
@@ -759,25 +809,23 @@ async function request(args: string[], lookup: LoginLookup, limits: Limits) {
   }
   const prior = readState();
   if (!prior) return console.log(JSON.stringify({ result: "not-enrolled" }));
-  if (prior.clientPid !== undefined) {
-    try {
-      requireExited(prior.clientPid);
-    } catch {
-      // intentional-swallow: a live or unverifiable client means a check may be running.
-      return inFlight();
-    }
-    delete prior.clientPid;
+  try {
+    await releaseClient(prior, limits);
+  } catch {
+    // intentional-swallow: a live or unverifiable client means a check may be running.
+    return inFlight();
   }
   if (!prior.enabled) return console.log(JSON.stringify({ result: "disabled", guidance: REREAD }));
-  if (prior.halted) {
+  const state = resumeCutOff(prior);
+  if (state.halted) {
     process.exitCode = 1;
     return console.log(
-      JSON.stringify({ result: "halted", reason: prior.halted, guidance: REREAD })
+      JSON.stringify({ result: "halted", reason: state.halted, guidance: REREAD })
     );
   }
-  const outcome = await tick(prior, prior.pin, lookup, limits, true);
+  const outcome = await tick(state, state.pin, lookup, limits, true);
   if (outcome.result === "halted") process.exitCode = 1;
-  const latest = readState() ?? prior;
+  const latest = readState() ?? state;
   // Describe this request only. The ledger's own gate and outcome belong to an earlier
   // check and would read as this request's answer, so they are never echoed here.
   const { launched, ...answer } = outcome;
@@ -809,14 +857,11 @@ async function diagnose(args: string[], lookup: LoginLookup, limits: Limits) {
   }
   const prior = readState();
   if (!prior) return answer({ result: "not-enrolled" }, true);
-  if (prior.clientPid !== undefined) {
-    try {
-      requireExited(prior.clientPid);
-    } catch {
-      // intentional-swallow: a live or unverifiable client means a check may be running.
-      return answer({ result: "in-flight" }, true);
-    }
-    delete prior.clientPid;
+  try {
+    await releaseClient(prior, limits);
+  } catch {
+    // intentional-swallow: a live or unverifiable client means a check may be running.
+    return answer({ result: "in-flight" }, true);
   }
   const log = readDiagnostics();
   if (log === "unreadable") return answer({ result: "refused", reason: "diagnostics" }, true);
@@ -867,7 +912,7 @@ async function diagnose(args: string[], lookup: LoginLookup, limits: Limits) {
     ["auth", "status", "--json"],
     REFRESH_DEADLINES.authMs
   );
-  if (!signedIn.safeParse(parsedOrNull(auth)).success) return halt(reserved, "auth");
+  if (!signedIn.safeParse(parsed(auth)).success) return halt(reserved, "auth");
   const current = await identity().catch(() => null);
   if (!current) return halt(reserved, "invalid-cache");
   if (current.account !== prior.account) return halt(reserved, "account-changed");
@@ -905,15 +950,6 @@ const DIAGNOSE_GUIDANCE =
 function stripKind<T extends { kind: string }>({ kind: _kind, ...rest }: T) {
   return rest;
 }
-// Diagnosis reads output it does not trust: an unparseable result is a category, not a crash.
-function parsedOrNull(result: CommandResult): unknown {
-  try {
-    return parsed(result);
-  } catch {
-    // intentional-swallow: the auth preflight treats unreadable output as signed out.
-    return null;
-  }
-}
 
 const REBIND_PREVIEW = "Nothing was written. Run the same command with --execute to record it.";
 const REBIND_DONE =
@@ -934,10 +970,7 @@ async function rebind(args: string[], lookup: LoginLookup, limits: Limits) {
   };
   holdOpsLock("claude-refresh");
   const prior = readState();
-  if (prior?.clientPid !== undefined) {
-    requireExited(prior.clientPid);
-    delete prior.clientPid;
-  }
+  if (prior) await releaseClient(prior, limits);
   let seen: ClientFile;
   try {
     seen = clientFile(target);
@@ -997,9 +1030,13 @@ async function rebind(args: string[], lookup: LoginLookup, limits: Limits) {
 export interface Limits {
   usageMs: number;
   exitGraceMs: number;
-  /** Limit on a whole `--request`. Left out, Cockpit's own watchdog time applies. */
+  /**
+   * The longest a whole check may take: a `--request` ends itself then, and a client that a
+   * cut-off check left behind is ended after it. Left out, Cockpit's own watchdog time applies.
+   */
   requestMs?: number;
 }
+const checkLimit = (limits: Limits) => limits.requestMs ?? REFRESH_TICK_WATCHDOG_MS;
 const LIMITS: Limits = {
   usageMs: REFRESH_DEADLINES.usageMs,
   exitGraceMs: REFRESH_DEADLINES.exitGraceMs,
@@ -1018,17 +1055,14 @@ export async function runRefresh(argv: string[], lookup: LoginLookup, limits: Li
     // request ends. An identity read or an output pipe can stick past its own deadline, and a
     // stuck process holds the lock that every other check needs. Exiting releases the lock.
     // Never cleared: a read that was given up on can keep the process alive after the answer.
-    setTimeout(() => process.exit(1), limits.requestMs ?? REFRESH_TICK_WATCHDOG_MS).unref();
+    setTimeout(() => process.exit(1), checkLimit(limits)).unref();
     return request(args, lookup, limits);
   }
   if (mode === "--diagnose") return diagnose(args, lookup, limits);
   if (mode === "--rebind") return rebind(args, lookup, limits);
   holdOpsLock("claude-refresh");
   const prior = readState();
-  if (prior?.clientPid !== undefined) {
-    requireExited(prior.clientPid);
-    delete prior.clientPid;
-  }
+  if (prior) await releaseClient(prior, limits);
   if (mode === "--tick" && process.env.CAPACITY_OPS === "1") {
     // Ops passes what is left of the tick it claimed. It can only shorten the wait;
     // an unreadable value starts nothing and fails the tick with the ledger untouched.
@@ -1038,10 +1072,11 @@ export async function runRefresh(argv: string[], lookup: LoginLookup, limits: Li
       return;
     }
     const scheduled = { ...limits, usageMs: Math.min(limits.usageMs, usageMs) };
-    if (prior?.enabled && !prior.halted) await tick(prior, args, lookup, scheduled);
+    const state = prior && resumeCutOff(prior);
+    if (state?.enabled && !state.halted) await tick(state, args, lookup, scheduled);
     // Enabled but halted: fail every scheduled tick so Ops records stopped checks
     // instead of a silent success. Nothing launches and the ledger is untouched.
-    else if (prior?.enabled && prior.halted) process.exitCode = 1;
+    else if (state?.enabled && state.halted) process.exitCode = 1;
     return;
   }
   if (args.length) throw new Error("arguments");
