@@ -1,4 +1,4 @@
-import type { Ask } from "@minsky/domain/ask/types";
+import type { Ask, InChatAnswer } from "@minsky/domain/ask/types";
 
 export type Question = Pick<
   Ask,
@@ -43,6 +43,9 @@ export interface PriorDecision {
   answeredAt?: string;
   choice?: { value: string; label?: string };
   words?: string;
+  /** The numbered part alone answers this question. The whole reply provides context. */
+  selectedPart?: InChatAnswer["part"];
+  wholeReply?: string;
   note?: string;
   recorderNote?: string;
   answeredVia?: string;
@@ -109,6 +112,10 @@ function addAnswer(item: PriorDecision, ask: Question) {
   const value = chosen ?? option;
   item.answeredAt = ask.respondedAt ?? ask.closedAt;
   item.answeredVia = answer.answeredVia;
+  if (inChat?.part) {
+    item.selectedPart = inChat.part;
+    item.wholeReply = readText(inChat.message);
+  }
   item.words = joinText(inChat?.part?.text ?? inChat?.message, p["message"], payload);
   item.note = joinText(answer.note, p["note"]);
   item.recorderNote = readText(inChat?.note);
@@ -172,6 +179,8 @@ function includeQuestion(report: PriorDecisionReport, ask: Question, path: strin
   const later = end >= cutoff;
   if (ended && !later) return skip("ended without an answer");
   const answered = resolved && !later;
+  // No router has run yet, so who should answer is unknown. Listing it beats a silent omission.
+  const unrouted = !answered && ask.routingTarget == null;
   if (answered) {
     const by = ask.response?.responder;
     if (!by || by === "policy" || by === "timeout" || by.startsWith("system:")) {
@@ -180,7 +189,9 @@ function includeQuestion(report: PriorDecisionReport, ask: Question, path: strin
     // Older records can describe a relayed reply in the responder field. That is a lead only.
     if (/^operator\s+/i.test(by)) return skip(UNVERIFIED_RELAY);
     if (by !== "operator") return skip("answer recorded by an agent, not the operator");
-  } else if (ask.routingTarget !== "operator") return skip("not a question for the operator");
+  } else if (!unrouted && ask.routingTarget !== "operator") {
+    return skip("not a question for the operator");
+  }
 
   const item: PriorDecision = {
     ref,
@@ -194,6 +205,7 @@ function includeQuestion(report: PriorDecisionReport, ask: Question, path: strin
     foundThrough: `${path} ${ref}`,
     warnings: [],
   };
+  if (unrouted) item.warnings.push("routing is pending, inspect this question before filing");
   if (answered) addAnswer(item, ask);
   report.decisions.push(item);
 }

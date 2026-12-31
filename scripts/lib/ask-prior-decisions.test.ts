@@ -17,6 +17,7 @@ const CITED = "mt#900003";
 const BEYOND = "mt#900004";
 const APPROVAL_KIND = "authorization.approve";
 const TUESDAY_NOTE = "Only on Tuesday.";
+const ROUTING_PENDING = "routing is pending";
 
 function task(id: string, spec: string | null, fields: Partial<LinkedTask> = {}): LinkedTask {
   return { id, spec, projectId: PROJECT, parentId: null, ...fields };
@@ -672,4 +673,91 @@ test("a broken reference identifies the incomplete filing without counting it as
   expect(report.withNone).toBe(0);
   expect(report.perFiling).toHaveLength(0);
   expect(JSON.stringify(report)).not.toContain(filing.question);
+});
+
+test("private details keep the numbered answer separate from the whole reply", async () => {
+  const question = "Which color should sample 204 have?";
+  const part = { number: 1, question, text: "Green for the display." };
+  const message =
+    "1. Green for the display. 2. Leave the poster. Both decisions expire on Tuesday.";
+  const answer = answered(204, "green", {
+    parentTaskId: FILING,
+    question,
+    response: {
+      responder: "operator",
+      answeredVia: "chat",
+      payload: { chosen: "green" },
+      note: "Indoors only.",
+      inChat: {
+        chat: "example",
+        at: "2026-01-12T00:00:00.000Z",
+        lineId: "example-reply",
+        quote: part.text,
+        message,
+        part,
+        recordedBy: "test-agent",
+        title: "Question 204",
+        question,
+        questionShownBefore: true,
+        saidBefore: question,
+      },
+    },
+  });
+  const report = await findPriorDecisions(FILING, snapshotSource([task(FILING, "")], [answer]));
+  const details = displayLookup(report, true);
+  expect(details).toContain(message);
+  expect(report.decisions[0]).toMatchObject({
+    words: part.text,
+    wholeReply: message,
+    selectedPart: part,
+    note: answer.response?.note,
+    choice: { value: "green" },
+  });
+  const summary = displayLookup(report, false);
+  for (const text of [part.text, part.question, "Both decisions expire", "Indoors only."]) {
+    expect(summary).not.toContain(text);
+  }
+});
+
+test("unrouted decisions and approvals stay visible for inspection before filing", async () => {
+  const pending = { parentTaskId: FILING, routingTarget: undefined };
+  const source = snapshotSource(
+    [task(FILING, "")],
+    [
+      ask(205, { ...pending, state: "detected" }),
+      ask(206, { ...pending, state: "classified", kind: APPROVAL_KIND }),
+      ask(207, { ...pending, state: "classified", kind: "coordination.notify" }),
+      ask(208, { parentTaskId: FILING, routingTarget: "policy", state: "routed" }),
+      ask(209, { parentTaskId: FILING }),
+    ]
+  );
+  const report = await findPriorDecisions(FILING, source);
+  expect(refs(report.decisions)).toEqual(["ask#205", "ask#206", "ask#209"]);
+  for (const row of report.decisions.slice(0, 2)) {
+    expect(row.status).toBe("open");
+    expect(row.warnings.join(" ")).toContain(ROUTING_PENDING);
+    expect(row.choice).toBeUndefined();
+  }
+  expect(displayLookup(report, false)).toContain(ROUTING_PENDING);
+  expect(report.decisions[2]?.warnings).toEqual([]);
+});
+
+test("an unrouted question of another kind is not dropped from a complete search", async () => {
+  const pending = { parentTaskId: FILING, routingTarget: undefined, state: "classified" as const };
+  const source = snapshotSource(
+    [task(FILING, "")],
+    [
+      ask(210, { ...pending, kind: "stuck.unblock" }),
+      ask(211, { ...pending, kind: "information.retrieve" }),
+      ask(212, { ...pending, kind: "capability.escalate" }),
+      ask(213, { ...pending, kind: "quality.review" }),
+      ask(214, { parentTaskId: FILING, kind: "stuck.unblock", routingTarget: "peer" }),
+    ]
+  );
+  const report = await findPriorDecisions(FILING, source);
+  expect(refs(report.decisions)).toEqual(["ask#210", "ask#211", "ask#212", "ask#213"]);
+  for (const row of report.decisions) {
+    expect(row.warnings.join(" ")).toContain(ROUTING_PENDING);
+  }
+  expect(report.leftOut).toEqual([{ ref: "ask#214", reason: "not a question for the operator" }]);
 });
