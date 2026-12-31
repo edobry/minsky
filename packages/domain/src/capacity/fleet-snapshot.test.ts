@@ -708,6 +708,31 @@ test("an applied pause preserves capacity but removes the route from new placeme
   expect(point?.feasibleCeiling?.value).toBe(0);
 });
 
+test("unknown or contradictory application keeps pricing but withholds placement", () => {
+  const data = matched();
+  const { work } = data;
+  const route = work.routes[0];
+  const resource = work.queue.input.resources[0];
+  for (const [application, targetPointsPerHour] of [
+    ["unknown", 2],
+    ["unknown", 0],
+    ["unset", 2],
+    ["applied", null],
+  ] as const) {
+    const routes = [{ ...route, windows: [{ ...route.windows[0], application }] }];
+    const pace = { targetPointsPerHour, observedPointsPerHour: 1 };
+    const resources = [{ ...resource, windows: [{ ...resource.windows[0], pace }] }];
+    const queue = { ...work.queue, input: { ...work.queue.input, resources } };
+    const result = fleetSnapshot({ ...data, work: { ...work, routes, queue } });
+    if (!result.queue || !result.fleet) throw new Error("Missing priced reading");
+    expect(result.queue.input.resources[0]?.windowCoverage).toBe("partial");
+    expect(selectWorkAdmission(result.queue.input).kind).toBe("hold");
+    const point = projectFleet(priceFleet(result.fleet).input)?.fleetPace.outlook[0];
+    expect(point?.availableRate?.value).toBe(1);
+    expect(point?.feasibleCeiling).toBeNull();
+  }
+});
+
 test("a pool change cannot hide the same outstanding native allowance", () => {
   const data = matched();
   const { work } = data;

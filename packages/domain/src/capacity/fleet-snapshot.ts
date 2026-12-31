@@ -464,8 +464,11 @@ function projection(
         : [];
     })
   );
+  // Keep signed prices observable even if the applied setting is unknown.
+  // Placement requires the same reconciled coverage as admission.
+  const covered = resources.every((r) => r.windowCoverage === "complete");
   const demand =
-    interval.demand && work.queue.pace !== "unknown"
+    interval.demand && work.queue.pace !== "unknown" && covered
       ? {
           ...interval.demand,
           offers: interval.demand.offers.map((offer) => ({
@@ -544,5 +547,5 @@ export function fleetSnapshot(input: FleetSnapshotInput) {
     offerExpiresAt: Math.min(work.queue.offerExpiresAt, input.authority?.validUntil ?? input.asOf),
     input: { ...work.queue.input, resources },
   };
-  return { native, queue, fleet: projection(input, work, prices, expires) };
+  return { native, queue, fleet: projection(input, { ...work, queue }, prices, expires) };
 }
