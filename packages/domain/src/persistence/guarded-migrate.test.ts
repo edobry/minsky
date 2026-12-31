@@ -82,7 +82,7 @@ describe("preview and execution use the same default", () => {
 
   test("only an empty ledger beside existing tree tables forces approval of additions", async () => {
     const files = [{ ...file("0000", 1), text: "CREATE TABLE t (id int);" }];
-    const populated = { unsafe: async () => [{ name: '"public"."t"' }] };
+    const populated = { unsafe: async () => [{ namespace: "public", relation: "t" }] };
     const empty = { unsafe: async () => [] };
     const lost = await inspectMigrationHistory(populated, files, []);
     expect(lost).toMatchObject({ isNew: false, requiresReplayApproval: true });
@@ -100,6 +100,42 @@ describe("preview and execution use the same default", () => {
     });
   });
 
+  test("empty-ledger detection does not assume unqualified tables live in public", async () => {
+    const files = [
+      { ...file("0000", 1), text: 'CREATE TABLE t(a int); CREATE TABLE "a.b"."c.d"(a int);' },
+    ];
+    const observed: unknown[] = [];
+    const tx = {
+      async unsafe(_query: string, parameters?: string[]) {
+        if (parameters?.[0]) observed.push(...JSON.parse(parameters[0]));
+        return [{ namespace: "private", relation: "t" }];
+      },
+    };
+    const history = await inspectMigrationHistory(tx, files, []);
+    expect(observed).toEqual([
+      { schema: null, name: "t" },
+      { schema: "a.b", name: "c.d" },
+    ]);
+    expect(history).toEqual({
+      treeTables: ['"private"."t"'],
+      isNew: false,
+      requiresReplayApproval: true,
+    });
+  });
+
+  test("catalog precedence matters only for statements relying on a bare built-in", async () => {
+    const bare = { ...file("0001", 1), text: "ALTER TABLE t ADD COLUMN c jsonb;" };
+    const fixed = { ...file("0002", 2), text: "ALTER TABLE t ADD COLUMN d pg_catalog.jsonb;" };
+    const files = [bare, fixed];
+    const unresolved = await judgeMigrationFiles(files, files);
+    expect(unresolved.map((entry) => entry.judgment.needsApproval)).toEqual([true, false]);
+    const resolved = await judgeMigrationFiles(files, files, undefined, true);
+    expect(resolved.map((entry) => entry.judgment.needsApproval)).toEqual([false, false]);
+    expect(resolved.map((entry) => entry.requiresCatalogFirst)).toEqual([true, undefined]);
+    const strict = await judgeMigrationFiles(files, files, [], true);
+    expect(strict.map((entry) => entry.judgment.needsApproval)).toEqual([true, true]);
+  });
+
   test("only the UPDATE in a mixed file needs a yes, and only its file needs metadata", async () => {
     const addition = {
       ...file("0001", 1),
@@ -110,7 +146,8 @@ describe("preview and execution use the same default", () => {
       text: "ALTER TABLE t ADD COLUMN b text; UPDATE t SET b = 'filled';",
     };
     const files = [addition, mixed];
-    const judged = await judgeMigrationFiles(files, files);
+    // Under the normal catalog path text is a proven built-in. The UPDATE still asks.
+    const judged = await judgeMigrationFiles(files, files, undefined, true);
     expect(judged.map(({ judgment }) => judgment)).toEqual([
       { needsApproval: false, reasons: [] },
       {

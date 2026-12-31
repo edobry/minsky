@@ -19,7 +19,10 @@ import answers from "./migration-rule.answers.json";
 const WEAKENS = "weakens-protection";
 const UNIQUE_U = "CREATE UNIQUE INDEX u ON t (a);";
 const ADD_COLUMN = "ALTER TABLE t ADD COLUMN a text;";
-const ORDINARY_INDEX = "CREATE INDEX p ON t(a);";
+// Only explicit schemas prove that two historical names refer to the same object.
+const ORDINARY_INDEX = "CREATE INDEX p ON public.t(a);";
+const BARE_DROP = "DROP INDEX p;";
+const DROP_OTHER = "DROP INDEX other.p;";
 const DROP_PUBLIC_INDEX = "DROP INDEX public.p;";
 const EXAMPLE_TABLE = "public.example";
 const MIXED_SQL = "CREATE TABLE example (id integer); DO $$ BEGIN PERFORM 1; END $$;";
@@ -60,7 +63,8 @@ describe("the rule that is in force", () => {
   });
 
   test("a nullable column goes in by default and a stricter rule can still refuse it", async () => {
-    const facts = await describeMigrationFile(ADD_COLUMN, NO_INDEXES);
+    // A target with pg_catalog first can prove the usual unqualified text type.
+    const facts = await describeMigrationFile(ADD_COLUMN, NO_INDEXES, true);
     // The default now permits additions. An explicit empty list preserves the old policy.
     expect(judgeMigration(facts).needsApproval).toBe(false);
     expect(judgeMigration(facts, []).needsApproval).toBe(true);
@@ -218,7 +222,8 @@ describe("facts per statement", () => {
     ["ALTER TABLE t ENABLE ROW LEVEL SECURITY;", ["unknown"]],
     ["this is not sql;", ["unknown"]],
   ] as [string, StatementKind[]][])("%s", async (sql, kinds) => {
-    const facts = await describeMigrationFile(sql, NO_INDEXES);
+    // This matrix exercises normal catalog precedence. Unproved names are tested separately.
+    const facts = await describeMigrationFile(sql, NO_INDEXES, true);
     expect(facts.map((fact) => fact.kind)).toEqual(kinds);
     expect(judgeMigration(facts).needsApproval).toBe(
       kinds.some((kind) => kind !== "adds" && kind !== "changes-limit")
@@ -238,11 +243,29 @@ describe("facts per statement", () => {
     expect(await kindsOf(sql)).toEqual(["touches-data", "adds"]);
   });
 
+  test("new-table exemptions cannot cross a search path or a quoted dot", async () => {
+    for (const sql of [
+      "CREATE TABLE public.t (j jsonb); CREATE INDEX i ON t USING gin (j);",
+      "CREATE TABLE t (j jsonb); CREATE INDEX i ON public.t USING gin (j);",
+      'CREATE TABLE "a.b".c (j jsonb); CREATE INDEX i ON a."b.c" USING gin (j);',
+    ]) {
+      expect(await kindsOf(sql)).toEqual(["adds", "slow-index"]);
+    }
+  });
+
+  test("ledger identity preserves a missing schema and dots inside quoted identifiers", async () => {
+    const tree = await readTreeFacts(['CREATE TABLE t(a int); CREATE TABLE "a.b"."c.d"(a int);']);
+    expect(tree.createdTables).toEqual([
+      { schema: null, name: "t" },
+      { schema: "a.b", name: "c.d" },
+    ]);
+  });
+
   test("what is done to a table that the same file creates adds", async () => {
     const sql =
-      "CREATE TABLE t (id int, v vector(3));--> statement-breakpoint\n" +
-      "CREATE INDEX i ON t USING hnsw (v vector_cosine_ops);--> statement-breakpoint\n" +
-      "ALTER TABLE t ADD CONSTRAINT c CHECK (id > 0);";
+      "CREATE TABLE public.t (id int, v vector(3));--> statement-breakpoint\n" +
+      "CREATE INDEX i ON public.t USING hnsw (v vector_cosine_ops);--> statement-breakpoint\n" +
+      "ALTER TABLE public.t ADD CONSTRAINT c CHECK (id > 0);";
     expect(await kindsOf(sql)).toEqual(["adds", "adds", "adds"]);
   });
 
@@ -293,10 +316,10 @@ describe("facts per statement", () => {
   });
 
   test("a removed index asks when it is unique in the tree or not found there", async () => {
-    const tree = await readTreeFacts([UNIQUE_U, "CREATE INDEX plain ON t (b);"]);
+    const tree = await readTreeFacts([UNIQUE_U, "CREATE INDEX plain ON public.t (b);"]);
     expect(await kindsOf("DROP INDEX u;", tree)).toEqual([WEAKENS]);
     expect(await kindsOf("DROP INDEX nowhere;", tree)).toEqual([WEAKENS]);
-    expect(await kindsOf("DROP INDEX plain;", tree)).toEqual(["changes-limit"]);
+    expect(await kindsOf("DROP INDEX public.plain;", tree)).toEqual(["changes-limit"]);
   });
 
   test("CREATE TABLE IF NOT EXISTS does not make a table new: it may exist with data", async () => {
@@ -312,9 +335,43 @@ describe("facts per statement", () => {
       "ALTER TABLE t DROP COLUMN x;--> statement-breakpoint\n" +
       "ALTER TABLE other.t DROP COLUMN y;--> statement-breakpoint\n" +
       "CREATE TABLE public.u (id int);--> statement-breakpoint\n" +
-      "ALTER TABLE u ADD CONSTRAINT c CHECK (id > 0);";
+      "ALTER TABLE public.u ADD CONSTRAINT c CHECK (id > 0);";
     // A DROP is judged even on a table created here; its name alone never exempts an action.
     expect(await kindsOf(sql)).toEqual(["adds", "touches-data", "touches-data", "adds", "adds"]);
+  });
+
+  // mt#6455: search_path can bind a bare name to a different schema on each run.
+  test("an ordinary index needs a proven schema at creation and drop", async () => {
+    const known = await readTreeFacts([ORDINARY_INDEX]);
+    expect(await kindsOf(BARE_DROP, known)).toEqual([WEAKENS]);
+    expect(await kindsOf(DROP_PUBLIC_INDEX, known)).toEqual(["changes-limit"]);
+    const unqualified = await readTreeFacts(["CREATE INDEX p ON t(a);"]);
+    expect(await kindsOf(DROP_PUBLIC_INDEX, unqualified)).toEqual([WEAKENS]);
+    expect(await kindsOf(BARE_DROP, unqualified)).toEqual([WEAKENS]);
+  });
+
+  test("a bare drop or rename retires earlier proofs even for a qualified name", async () => {
+    for (const sql of [BARE_DROP, "ALTER INDEX p RENAME TO moved;"]) {
+      const tree = await readTreeFacts(["CREATE INDEX p ON other.t(a);", sql]);
+      expect(await kindsOf(DROP_OTHER, tree)).toEqual([WEAKENS]);
+    }
+  });
+
+  test("a shadowed type, function or cast cannot be inferred from its spelling", async () => {
+    for (const sql of [
+      "ALTER TABLE t ADD COLUMN c jsonb;",
+      "ALTER TABLE t ADD COLUMN c pg_catalog.timestamptz DEFAULT now();",
+      "ALTER TABLE t ADD COLUMN c int DEFAULT 1::int4;",
+    ]) {
+      expect(judgeMigration(await describeMigrationFile(sql, NO_INDEXES)).needsApproval).toBe(true);
+      expect(await describeMigrationFile(sql, NO_INDEXES, true)).toMatchObject([{ kind: "adds" }]);
+    }
+  });
+
+  test("a catalog check before a batch does not prove names after another statement", async () => {
+    const sql = "SET LOCAL search_path TO other, pg_catalog; ALTER TABLE t ADD COLUMN c text;";
+    const facts = await describeMigrationFile(sql, NO_INDEXES, true);
+    expect(facts.map((fact) => fact.kind)).toEqual(["unknown", "unknown"]);
   });
 
   test("a unique index that comes back under its name as an ordinary one weakens a protection", async () => {
@@ -329,9 +386,10 @@ describe("facts per statement", () => {
   });
 
   test("adding a second key to a unique index permits duplicates of the first key", async () => {
-    const ordinary = "DROP INDEX p;--> statement-breakpoint\nCREATE INDEX p ON t (a, b);";
+    const ordinary =
+      "DROP INDEX public.p;--> statement-breakpoint\nCREATE INDEX p ON public.t (a, b);";
     const unique = "DROP INDEX u;--> statement-breakpoint\nCREATE UNIQUE INDEX u ON t (a, b);";
-    const tree = await readTreeFacts(["CREATE INDEX p ON t (a);", UNIQUE_U, ordinary, unique]);
+    const tree = await readTreeFacts([ORDINARY_INDEX, UNIQUE_U, ordinary, unique]);
     expect(await kindsOf(ordinary, tree)).toEqual(["changes-limit", "adds"]);
     expect(await kindsOf(unique, tree)).toEqual([WEAKENS, "adds"]);
   });
@@ -345,24 +403,24 @@ describe("facts per statement", () => {
   });
 
   test("a later, conditional or differently scoped creation cannot prove an index was ordinary", async () => {
-    const drop = "DROP INDEX p;";
+    const drop = DROP_PUBLIC_INDEX;
     for (const files of [
       [drop, ORDINARY_INDEX],
-      ["CREATE INDEX IF NOT EXISTS p ON t(a);", drop],
+      ["CREATE INDEX IF NOT EXISTS p ON public.t(a);", drop],
       ["CREATE INDEX p ON other.t(a);", drop],
       [ORDINARY_INDEX, "ALTER INDEX u RENAME TO p;", drop],
     ]) {
       expect(await kindsOf(drop, await readTreeFacts(files))).toEqual([WEAKENS]);
     }
     const tree = await readTreeFacts([ORDINARY_INDEX]);
-    expect(await kindsOf("DROP INDEX other.p;", tree)).toEqual([WEAKENS]);
+    expect(await kindsOf(DROP_OTHER, tree)).toEqual([WEAKENS]);
     expect(await kindsOf("DROP INDEX public.p CASCADE;", tree)).toEqual([WEAKENS]);
     expect(await kindsOf(DROP_PUBLIC_INDEX, tree)).toEqual(["changes-limit"]);
   });
 
   test("a past creation cannot authorize dropping a name after it was removed or reused", async () => {
-    const first = "DROP INDEX p;";
-    const later = "DROP INDEX IF EXISTS p;";
+    const first = DROP_PUBLIC_INDEX;
+    const later = "DROP INDEX IF EXISTS public.p;";
     const tree = await readTreeFacts([ORDINARY_INDEX, first, later]);
     expect(await kindsOf(first, tree)).toEqual(["changes-limit"]);
     expect(await kindsOf(later, tree)).toEqual([WEAKENS]);
@@ -403,13 +461,13 @@ describe("facts per statement", () => {
   });
 
   test("a later unique declaration cannot change what an earlier ordinary drop removes", async () => {
-    const first = "DROP INDEX p;";
+    const first = DROP_PUBLIC_INDEX;
     const tree = await readTreeFacts([ORDINARY_INDEX, first, "CREATE UNIQUE INDEX p ON t(a);"]);
     expect(await kindsOf(first, tree)).toEqual(["changes-limit"]);
   });
 
   test("reusing a name in the same file cannot carry the previous index's proof forward", async () => {
-    const file = "DROP INDEX p; CREATE UNIQUE INDEX p ON t(a); DROP INDEX p;";
+    const file = "DROP INDEX public.p; CREATE UNIQUE INDEX p ON public.t(a); DROP INDEX public.p;";
     const tree = await readTreeFacts([ORDINARY_INDEX, file]);
     expect(await kindsOf(file, tree)).toEqual(["changes-limit", "adds", WEAKENS]);
   });

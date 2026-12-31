@@ -66,10 +66,19 @@ on a new table. Only an unconditional creation in this file counts as a new tabl
 A replacement constraint or unique index can have the same name and protect different
 values. Its removal still requires approval. Moving a table to another schema also
 moves its indexes, so the command stops relying on earlier index names after a move
-or any operation whose effect on those names is uncertain.
+or any operation whose effect on those names is uncertain. To remove an ordinary
+index without approval, both the table in `CREATE INDEX` and the index in `DROP INDEX`
+must name their schema. An unqualified name can resolve to a different object on
+another connection. For the same reason, the new-table exception for a slow index
+requires the same explicit schema and table name at creation and indexing.
 
 A column of a custom type may rewrite existing rows even with a literal default or no
-explicit default. The command asks when it cannot rule out that risk. The rule is in
+explicit default. A source comparison alone cannot prove what an unqualified name
+like `text`, `jsonb` or `now()` means. The target preview checks whether `pg_catalog`
+comes first in the effective search path. Execution checks again on the connection
+applying the SQL and rolls the batch back if that proof no longer holds. Within one
+driver call only the first statement can rely on the check. Use explicit names like
+`pg_catalog.jsonb` when the SQL must stand on its own. The rule is in
 `packages/domain/src/persistence/migration-rule.ts`.
 
 The command finds the operator's yes on an `authorization.approve` Ask. Its title or
@@ -84,7 +93,8 @@ A database counts as live unless its server says that it is a throwaway
 (`-c cluster_name=minsky-throwaway`). A first installation needs no yes either: the run
 filled the empty database from the snapshot itself, or the tree's ledger is empty and none
 of the tables that the tree's files create exists. An empty ledger beside such tables is a
-lost ledger. Check and restore the history first. Preview and execution keep every file subject
+lost ledger. For a table created without a schema, a matching name in any schema
+prevents the command from assuming a first installation. Check and restore the history first. Preview and execution keep every file subject
 to approval when a live database has an empty ledger and cannot be verified as new.
 
 ## What the command guarantees

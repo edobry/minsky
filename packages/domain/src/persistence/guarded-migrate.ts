@@ -59,7 +59,7 @@ export const MIGRATION_RUN_LOCK_KEY = 608120261222;
 export const APPROVAL_METADATA_KEY = "migrationApproval";
 
 interface Tx {
-  unsafe(query: string, parameters?: never[]): PromiseLike<unknown>;
+  unsafe(query: string, parameters?: string[]): PromiseLike<unknown>;
 }
 /** The part of a postgres.js client this needs. */
 export interface MigrationClient extends Tx {
@@ -150,21 +150,36 @@ export function formatLedgerComparison(
 export interface JudgedMigration {
   file: MigrationFile;
   judgment: MigrationJudgment;
+  /** The automatic verdict depends on built-ins resolving before user objects. */
+  requiresCatalogFirst?: true;
+}
+
+/** Include implicit schemas, especially a temporary schema that can shadow a type. */
+export async function hasCatalogPrecedence(tx: Tx): Promise<boolean> {
+  const [row] = (await tx.unsafe(
+    "SELECT (pg_catalog.current_schemas(true))[1]::pg_catalog.text AS first_schema"
+  )) as { first_schema: string }[];
+  return row?.first_schema === "pg_catalog";
 }
 
 /** Judge `pending` with the rule. Preview and execution both call this. */
 export async function judgeMigrationFiles(
   tree: MigrationFile[],
   pending: MigrationFile[],
-  allowed: readonly StatementKind[] = KINDS_APPLIED_WITHOUT_APPROVAL
+  allowed: readonly StatementKind[] = KINDS_APPLIED_WITHOUT_APPROVAL,
+  catalogFirst = false
 ): Promise<JudgedMigration[]> {
   const indexFacts = await readTreeFacts(tree.map((file) => file.text));
   const judged: JudgedMigration[] = [];
   for (const file of pending) {
-    judged.push({
-      file,
-      judgment: judgeMigration(await describeMigrationFile(file.text, indexFacts), allowed),
-    });
+    const strict = judgeMigration(await describeMigrationFile(file.text, indexFacts), allowed);
+    if (!catalogFirst || !strict.needsApproval) {
+      judged.push({ file, judgment: strict });
+      continue;
+    }
+    const facts = await describeMigrationFile(file.text, indexFacts, true);
+    const judgment = judgeMigration(facts, allowed);
+    judged.push({ file, judgment, ...(!judgment.needsApproval && { requiresCatalogFirst: true }) });
   }
   return judged;
 }
@@ -292,16 +307,22 @@ async function findApprovals(tx: Tx): Promise<FoundApprovals> {
 async function existingTreeTables(tx: Tx, files: MigrationFile[]): Promise<string[] | null> {
   const facts = await readTreeFacts(files.map((file) => file.text));
   if (!facts.readable) return null;
-  if (facts.tables.length === 0) return [];
-  const quoted = facts.tables.map((table) => {
-    const [schema = "", ...name] = table.split(".");
-    return `"${schema.replaceAll('"', '""')}"."${name.join(".").replaceAll('"', '""')}"`;
-  });
-  const list = quoted.map((name) => `'${name.replaceAll("'", "''")}'`).join(", ");
+  if (facts.createdTables.length === 0) return [];
+  // A lost ledger also loses the original search_path. For a bare name, a
+  // matching table in any schema rules out a provably empty installation.
+  // Send names as data, preserving quoted dots and case.
   const rows = (await tx.unsafe(
-    `SELECT name FROM unnest(ARRAY[${list}]::text[]) AS name WHERE to_regclass(name) IS NOT NULL`
-  )) as { name: string }[];
-  return rows.map((row) => row.name);
+    `SELECT DISTINCT n.nspname AS namespace, c.relname AS relation
+       FROM pg_catalog.json_to_recordset($1::pg_catalog.text::pg_catalog.json)
+            AS t("schema" pg_catalog.text, "name" pg_catalog.text)
+       JOIN pg_catalog.pg_class c ON c.relname = t.name
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE (t.schema IS NULL OR n.nspname = t.schema)
+        AND c.relkind IN ('r', 'p', 'v', 'm', 'f')`,
+    [JSON.stringify(facts.createdTables)]
+  )) as { namespace: string; relation: string }[];
+  const quote = (part: string) => `"${part.replaceAll('"', '""')}"`;
+  return rows.map((row) => `${quote(row.namespace)}.${quote(row.relation)}`);
 }
 
 /** Both preview and execution must distinguish a new installation from lost history. */
@@ -531,11 +552,16 @@ export async function applyMigrationsGuarded(
                   `${treeTables.length > 5 ? ", ..." : ""}). If the ledger was lost, restore ` +
                   `it first: applying everything again is not the way.`
             }\n\n`;
+        const checkCatalog = new Set<MigrationFile>();
         if (whyLive !== null) {
           // A missing history beside existing tables makes even a replay of additions
           // uncertain. Keep the previous requirement for approval of every file here.
           const allowed = requiresReplayApproval ? [] : options.approvalFreeKinds;
-          const judged = await judgeMigrationFiles(files, plan.pending, allowed);
+          const catalogFirst = !requiresReplayApproval && (await hasCatalogPrecedence(tx));
+          const judged = await judgeMigrationFiles(files, plan.pending, allowed, catalogFirst);
+          for (const entry of judged) {
+            if (entry.requiresCatalogFirst) checkCatalog.add(entry.file);
+          }
           const asking = judged.filter((entry) => entry.judgment.needsApproval);
           // The early read is only a hint. Recheck any possible extension under
           // the run lock, even for a file that normally goes in by itself.
@@ -577,6 +603,13 @@ export async function applyMigrationsGuarded(
         for (const file of plan.pending) {
           for (const statement of file.statements) {
             if (statement.trim() === "") continue;
+            // An earlier file (even an approved one) or statement can change search_path.
+            // Use the very connection that will execute this piece. Refuse and roll back on drift.
+            if (checkCatalog.has(file) && !(await hasCatalogPrecedence(tx))) {
+              throw new MigrationRefusedError(
+                `Refused ${file.tag}: pg_catalog is no longer first in search_path. Nothing was applied.`
+              );
+            }
             const remaining = Math.floor(deadline - now());
             if (remaining <= 0) throw outOfTime();
             await tx.unsafe(`SET LOCAL statement_timeout = ${remaining}`);

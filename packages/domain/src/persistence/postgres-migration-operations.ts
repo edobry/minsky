@@ -24,6 +24,7 @@ import {
   applyMigrationsGuarded,
   formatHowToApprove,
   formatJudgedMigrations,
+  hasCatalogPrecedence,
   inspectMigrationHistory,
   judgeMigrationFiles,
   MigrationRefusedError,
@@ -383,6 +384,8 @@ export async function getPostgresMigrationsStatus(
   ledger: LedgerRow[];
   /** Only the preview checks for existing tree tables beside an empty ledger. */
   requiresReplayApproval?: boolean;
+  /** Only a target preview can resolve unqualified built-in names. */
+  catalogFirst?: boolean;
   migrationsFolder: string;
   maskedConn: string;
 }> {
@@ -413,6 +416,7 @@ export async function getPostgresMigrationsStatus(
   let appliedHashes = new Set<string>();
   let ledger: LedgerRow[] = [];
   let requiresReplayApproval: boolean | undefined;
+  let catalogFirst = false;
   try {
     const sch = await sql<{ exists: boolean }[]>`
       SELECT EXISTS (
@@ -451,6 +455,7 @@ export async function getPostgresMigrationsStatus(
     if (previewTree) {
       requiresReplayApproval = (await inspectMigrationHistory(sql, previewTree, ledger))
         .requiresReplayApproval;
+      catalogFirst = !requiresReplayApproval && (await hasCatalogPrecedence(sql));
     }
   } finally {
     // Bounded (mt#4515, PR #3308 R1) — see CLOSE_TIMEOUT_SECONDS.
@@ -486,7 +491,7 @@ export async function getPostgresMigrationsStatus(
     pendingCount,
     pendingTags,
     ledger,
-    ...(previewTree && { requiresReplayApproval }),
+    ...(previewTree && { requiresReplayApproval, catalogFirst }),
     migrationsFolder,
     maskedConn,
   };
@@ -555,7 +560,12 @@ export async function runPostgresSchemaMigrations(
     // Chosen as --execute chooses: by date against the newest ledger row.
     const ledgerPlan = planMigrations(tree, status.ledger);
     const allowed = status.requiresReplayApproval ? [] : options.approvalFreeKinds;
-    const judged = await judgeMigrationFiles(tree, ledgerPlan.pending, allowed);
+    const judged = await judgeMigrationFiles(
+      tree,
+      ledgerPlan.pending,
+      allowed,
+      status.catalogFirst
+    );
     const refused = [
       ...ledgerPlan.skipped.map((file) => ({
         file: `${file.tag}.sql`,

@@ -51,7 +51,7 @@ export interface TreeFacts {
   /** Non-unique indexes known before a file containing DROP, and at the end of the tree. */
   beforeDrop: ReadonlyMap<string, ReadonlySet<string>>;
   ordinaryIndexes: ReadonlySet<string>;
-  /** The tables that the files create, as `schema.name`. */
+  /** Display labels only, with public as the conventional default. */
   tables: readonly string[];
   /** False if any statement was unreadable. The list of created tables may be incomplete. */
   readable: boolean;
@@ -82,11 +82,14 @@ const typed = (value: unknown): [string, Node] => {
   return [type, obj(body)];
 };
 /**
- * A table's name with its schema, so that `other.tasks` is not taken for `public.tasks`.
- * A name without a schema counts as `public`, where every migration here works.
+ * Preserve the actual components. A quoted dot is part of an identifier, and the default
+ * schema on this connection need not be the one that created a table on a prior run.
  */
-const tableKey = (relation: unknown): string =>
-  `${str(obj(relation).schemaname) || "public"}.${str(obj(relation).relname)}`;
+const tableIdentity = (relation: unknown) => ({
+  schema: str(obj(relation).schemaname) || null,
+  name: str(obj(relation).relname),
+});
+const tableKey = (relation: unknown): string => JSON.stringify(tableIdentity(relation));
 // Postgres encodes CASCADE, SET NULL and SET DEFAULT as c, n and d respectively.
 const changesRelatedRows = (node: Node): boolean =>
   /"fk_(?:del|upd)_action":"[cnd]"/.test(JSON.stringify(node));
@@ -131,11 +134,12 @@ function loadParser(): Promise<Parser> {
 }
 
 /** Postgres names indexes in the schema of their table. Keep quoted dots unambiguous. */
-const indexKey = (schema: string, name: string): string =>
-  JSON.stringify([schema || "public", name]);
+const indexKey = (schema: string, name: string): string => JSON.stringify([schema, name]);
 
 interface FileContext {
   ordinaryIndexes: Set<string>;
+  /** True only at a statement boundary where the caller can verify the effective path. */
+  catalogFirst: boolean;
   /** Only an unconditional CREATE proves an index will be built on an empty table. */
   newTables: Set<string>;
 }
@@ -144,7 +148,7 @@ function indexNames(node: Node) {
   return arr(node.objects).map((entry) => {
     const parts = arr(obj(obj(entry).List).items).map((item) => str(typed(item)[1].sval));
     const name = parts.at(-1) ?? "";
-    return { name, key: parts.length <= 2 ? indexKey(parts.at(-2) ?? "", name) : "" };
+    return { name, key: parts.length === 2 ? indexKey(parts[0] ?? "", name) : undefined };
   });
 }
 
@@ -157,6 +161,8 @@ function advanceIndexes(ordinary: Set<string>, statement: ParsedStatement | Unre
   const { type, node } = statement;
   const schema = str(obj(node.relation).schemaname);
   if (type === "IndexStmt" && node.idxname) {
+    // A bare relation name can bind to a different schema on every run.
+    if (!schema) return;
     const key = indexKey(schema, str(node.idxname));
     if (node.unique || node.if_not_exists) ordinary.delete(key);
     else ordinary.add(key);
@@ -165,8 +171,15 @@ function advanceIndexes(ordinary: Set<string>, statement: ParsedStatement | Unre
     node.removeType === "OBJECT_INDEX" &&
     node.behavior !== "DROP_CASCADE"
   ) {
-    for (const { key } of indexNames(node)) ordinary.delete(key);
+    for (const { key } of indexNames(node)) {
+      if (key) ordinary.delete(key);
+      else ordinary.clear();
+    }
   } else if (type === "RenameStmt" && node.renameType === "OBJECT_INDEX") {
+    if (!schema) {
+      ordinary.clear();
+      return;
+    }
     ordinary.delete(indexKey(schema, str(obj(node.relation).relname)));
     ordinary.delete(indexKey(schema, str(node.newname)));
   } else if (
@@ -213,19 +226,25 @@ const BUILTIN_COLUMN_TYPES = new Set([
   "interval",
 ]);
 
-function isBuiltinColumnType(typeName: unknown): boolean {
+function isBuiltinColumnType(typeName: unknown, catalogFirst: boolean): boolean {
   const names = arr(obj(typeName).names).map((part) => str(typed(part)[1].sval));
   return (
-    (names.length === 1 || (names.length === 2 && names[0] === "pg_catalog")) &&
+    ((catalogFirst && names.length === 1) || (names.length === 2 && names[0] === "pg_catalog")) &&
     BUILTIN_COLUMN_TYPES.has(names.at(-1) ?? "")
   );
 }
 
-function isConstantDefault(expr: unknown): boolean {
+function isConstantDefault(expr: unknown, catalogFirst: boolean): boolean {
   const [type, body] = typed(expr);
   if (CONSTANT_DEFAULTS.has(type)) return true;
-  if (type === "TypeCast") return isBuiltinColumnType(body.typeName) && isConstantDefault(body.arg);
-  if (type === "A_ArrayExpr") return arr(body.elements).every(isConstantDefault);
+  if (type === "TypeCast") {
+    return (
+      isBuiltinColumnType(body.typeName, catalogFirst) && isConstantDefault(body.arg, catalogFirst)
+    );
+  }
+  if (type === "A_ArrayExpr") {
+    return arr(body.elements).every((entry) => isConstantDefault(entry, catalogFirst));
+  }
   // Only the zero-argument built-in is known stable. A same-named overload
   // can evaluate a volatile argument once per row.
   if (type === "FuncCall") {
@@ -233,13 +252,13 @@ function isConstantDefault(expr: unknown): boolean {
     return (
       arr(body.args).length === 0 &&
       name.at(-1) === "now" &&
-      (name.length === 1 || (name.length === 2 && name[0] === "pg_catalog"))
+      ((catalogFirst && name.length === 1) || (name.length === 2 && name[0] === "pg_catalog"))
     );
   }
   return false;
 }
 
-function addColumn(def: Node): Finding {
+function addColumn(def: Node, catalogFirst: boolean): Finding {
   const column = obj(def.ColumnDef);
   const typeName = arr(obj(column.typeName).names).map((name) => str(typed(name)[1].sval));
   if (typeName.some((name) => /^(?:(small|big)?serial|serial[248])$/i.test(name))) {
@@ -251,14 +270,14 @@ function addColumn(def: Node): Finding {
     if (contype === "CONSTR_GENERATED" || contype === "CONSTR_IDENTITY") {
       return ["touches-data", "adds a generated or identity column, which rewrites the table"];
     }
-    if (contype === "CONSTR_DEFAULT" && !isConstantDefault(constraint.raw_expr)) {
+    if (contype === "CONSTR_DEFAULT" && !isConstantDefault(constraint.raw_expr, catalogFirst)) {
       return ["touches-data", "adds a column with a computed default, which rewrites the table"];
     }
   }
   if (changesRelatedRows(column)) {
     return ["weakens-protection", CHANGES_RELATED_ROWS];
   }
-  if (!isBuiltinColumnType(column.typeName)) {
+  if (!isBuiltinColumnType(column.typeName, catalogFirst)) {
     return ["unknown", "adds a column of a type that may require rewriting stored rows"];
   }
   return ["adds", "adds a column that is empty or has a constant default"];
@@ -274,7 +293,7 @@ function alterTable(node: Node, context: FileContext): Finding[] {
     const name = str(command.name);
     switch (str(command.subtype)) {
       case "AT_AddColumn":
-        return addColumn(obj(command.def));
+        return addColumn(obj(command.def), context.catalogFirst);
       case "AT_DropColumn":
         return ["touches-data", `drops the column ${name}`];
       case "AT_AlterColumnType":
@@ -308,7 +327,8 @@ function createIndex(node: Node, context: FileContext): Finding {
   if (node.concurrent === true) {
     return ["unknown", "builds an index CONCURRENTLY, which cannot run inside the migration run"];
   }
-  if (context.newTables.has(tableKey(node.relation))) {
+  // A temporary or earlier schema can shadow the new table even within a file.
+  if (obj(node.relation).schemaname && context.newTables.has(tableKey(node.relation))) {
     return ["adds", "adds an index on a table that this file creates"];
   }
   const method = str(node.accessMethod);
@@ -345,7 +365,7 @@ function drop(node: Node, context: FileContext): Finding[] {
   }
   return indexNames(node).map(({ name, key }): Finding => {
     // A new unique index with the same name may have different keys or a filter.
-    if (!context.ordinaryIndexes.has(key)) {
+    if (!key || !context.ordinaryIndexes.has(key)) {
       return ["weakens-protection", `drops index ${name} without proof that it is non-unique`];
     }
     return ["changes-limit", `removes the ordinary index ${name}, which can be built again`];
@@ -421,6 +441,7 @@ function findingsOf(type: string, node: Node, context: FileContext): Finding[] {
 }
 
 interface ParsedStatement {
+  firstInPiece: boolean;
   type: string;
   node: Node;
   text: string;
@@ -451,12 +472,17 @@ async function parseFile(sqlText: string): Promise<(ParsedStatement | UnreadStat
     try {
       // Offsets in the tree count bytes.
       const bytes = Buffer.from(piece, "utf8");
-      for (const entry of arr(obj(await reader.parse(piece)).stmts)) {
+      for (const [index, entry] of arr(obj(await reader.parse(piece)).stmts).entries()) {
         const raw = obj(entry);
         const start = typeof raw.stmt_location === "number" ? raw.stmt_location : 0;
         const end = typeof raw.stmt_len === "number" ? start + raw.stmt_len : bytes.length;
         const [type, node] = typed(raw.stmt);
-        statements.push({ type, node, text: oneLine(bytes.subarray(start, end).toString("utf8")) });
+        statements.push({
+          type,
+          node,
+          firstInPiece: index === 0,
+          text: oneLine(bytes.subarray(start, end).toString("utf8")),
+        });
       }
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
@@ -467,10 +493,12 @@ async function parseFile(sqlText: string): Promise<(ParsedStatement | UnreadStat
 }
 
 /** Collect what the files of one tree add and create. */
-export async function readTreeFacts(sqlTexts: string[]): Promise<TreeFacts> {
+export async function readTreeFacts(
+  sqlTexts: string[]
+): Promise<TreeFacts & { createdTables: ReturnType<typeof tableIdentity>[] }> {
   const ordinaryIndexes = new Set<string>();
   const beforeDrop = new Map<string, ReadonlySet<string>>();
-  const tables = new Set<string>();
+  const tables = new Map<string, ReturnType<typeof tableIdentity>>();
   let readable = "parse" in (await loadParser());
   for (const sqlText of sqlTexts) {
     const statements = await parseFile(sqlText);
@@ -485,14 +513,15 @@ export async function readTreeFacts(sqlTexts: string[]): Promise<TreeFacts> {
     for (const statement of statements) {
       if ("failed" in statement) readable = false;
       if ("type" in statement && statement.type === "CreateStmt")
-        tables.add(tableKey(statement.node.relation));
+        tables.set(tableKey(statement.node.relation), tableIdentity(statement.node.relation));
       advanceIndexes(ordinaryIndexes, statement);
     }
   }
   return {
     beforeDrop,
     ordinaryIndexes,
-    tables: [...tables],
+    tables: [...tables.values()].map(({ schema, name }) => `${schema ?? "public"}.${name}`),
+    createdTables: [...tables.values()],
     readable,
   };
 }
@@ -500,14 +529,19 @@ export async function readTreeFacts(sqlTexts: string[]): Promise<TreeFacts> {
 /** The facts about every statement of one migration file. */
 export async function describeMigrationFile(
   sqlText: string,
-  tree: TreeFacts
+  tree: TreeFacts,
+  catalogFirst = false
 ): Promise<StatementFact[]> {
   const statements = await parseFile(sqlText);
   const context: FileContext = {
     ordinaryIndexes: new Set(tree.beforeDrop.get(sqlText) ?? tree.ordinaryIndexes),
     newTables: new Set(),
+    catalogFirst: false,
   };
   return statements.flatMap((statement): StatementFact[] => {
+    // The runner can check search_path between driver calls, never between
+    // statements batched into one call. A preceding statement may change it.
+    context.catalogFirst = catalogFirst && "firstInPiece" in statement && statement.firstInPiece;
     const facts: StatementFact[] =
       "failed" in statement
         ? [{ kind: "unknown", reason: statement.failed, statement: statement.text }]

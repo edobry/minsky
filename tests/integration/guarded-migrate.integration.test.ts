@@ -155,11 +155,11 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
   });
 
   /** A database that already has the base migration and an `asks` table, so it is not fresh. */
-  async function newDatabase() {
+  async function newDatabase(poolSize = 4) {
     const name = `db_${++count}`;
     await admin.unsafe(`CREATE DATABASE ${name}`);
     const url = `${base}/${name}`;
-    const sql = postgres(url, { max: 4, onnotice: () => {} });
+    const sql = postgres(url, { max: poolSize, onnotice: () => {} });
     const said: string[] = [];
     const run = (folder: string, options: Partial<GuardedMigrateOptions> = {}) =>
       applyMigrationsGuarded(sql, {
@@ -213,7 +213,17 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     };
     await sql.unsafe(ASKS);
     await run(folderOf(BASE));
-    return { sql, url, run, columns, ledger, ask, said, close: () => sql.end({ timeout: 5 }) };
+    return {
+      name,
+      sql,
+      url,
+      run,
+      columns,
+      ledger,
+      ask,
+      said,
+      close: () => sql.end({ timeout: 5 }),
+    };
   }
 
   test("AT1: a nullable column goes in, and a DROP COLUMN, an UPDATE and a DO block are refused with the statement named", async () => {
@@ -292,6 +302,105 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
         WHERE indexrelid = to_regclass('public.protective_i')`;
       expect(index?.indisunique).toBe(true);
       expect(await db.ledger()).toBe(3);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("an unqualified DROP cannot borrow the proof for a different schema's ordinary index", async () => {
+    const db = await newDatabase(1);
+    try {
+      const setup = {
+        tag: "0001_indexes",
+        sql: [
+          "CREATE SCHEMA first_path;",
+          "CREATE TABLE first_path.items (a int);",
+          "CREATE UNIQUE INDEX shared_name ON first_path.items(a);",
+          "CREATE INDEX shared_name ON public.t(a);",
+        ].join("--> statement-breakpoint\n"),
+      };
+      await db.run(folderOf(BASE, setup));
+      await db.sql`SET search_path TO first_path, public`;
+      const selected = await db.sql`SELECT indisunique FROM pg_catalog.pg_index
+        WHERE indexrelid = pg_catalog.to_regclass('shared_name')`;
+      expect(selected[0]?.indisunique).toBe(true);
+      const drop = { tag: "0002_remove", sql: "DROP INDEX shared_name;" };
+      await expect(db.run(folderOf(BASE, setup, drop))).rejects.toThrow(NEEDS_YES);
+      expect(await db.ledger()).toBe(2);
+      const qualified = { ...drop, sql: "DROP INDEX public.shared_name;" };
+      expect((await db.run(folderOf(BASE, setup, qualified))).applied).toEqual([qualified.tag]);
+      const [indexes] = await db.sql`SELECT
+        pg_catalog.to_regclass('public.shared_name') IS NULL AS removed,
+        pg_catalog.to_regclass('first_path.shared_name') IS NOT NULL AS kept`;
+      expect(indexes).toEqual({ removed: true, kept: true });
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("shadowed built-ins require approval before either default can rewrite rows", async () => {
+    const db = await newDatabase(1);
+    try {
+      await db.sql`INSERT INTO t(a) VALUES (1), (2)`;
+      await db.sql`CREATE SCHEMA first_path`;
+      await db.sql`CREATE DOMAIN first_path.jsonb AS int CHECK (VALUE IS NULL OR VALUE > 0)`;
+      await db.sql`CREATE FUNCTION first_path.now() RETURNS pg_catalog.timestamptz
+        VOLATILE LANGUAGE SQL AS 'SELECT pg_catalog.clock_timestamp()'`;
+      await db.sql`SET search_path TO first_path, pg_catalog, public`;
+      // Preview takes a new connection. Give this one disposable database the same path.
+      await admin.unsafe(
+        `ALTER DATABASE ${db.name} SET search_path TO first_path, pg_catalog, public`
+      );
+      const [path] = await db.sql`SELECT
+        pg_catalog.to_regtype('jsonb') = 'first_path.jsonb'::pg_catalog.regtype AS domain,
+        pg_catalog.to_regprocedure('now()') = 'first_path.now()'::pg_catalog.regprocedure AS shadow`;
+      expect(path).toEqual({ domain: true, shadow: true });
+      const heap = async () =>
+        (
+          await db.sql`SELECT pg_catalog.pg_relation_filenode('public.t'::pg_catalog.regclass)::int AS f`
+        )[0]?.f;
+      const original = await heap();
+      expect(original).toBeGreaterThan(0);
+      for (const sql of [
+        "ALTER TABLE public.t ADD COLUMN c jsonb DEFAULT '1';",
+        "ALTER TABLE public.t ADD COLUMN c pg_catalog.timestamptz DEFAULT now();",
+      ]) {
+        const tree = folderOf(BASE, { tag: "0001_shadow", sql });
+        const preview = await runPostgresSchemaMigrations(db.url, {
+          dryRun: true,
+          migrationsFolder: tree,
+        });
+        expect("plan" in preview && preview.plan.pendingJudgments?.[0]?.needsApproval).toBe(true);
+        await expect(db.run(tree)).rejects.toThrow(NEEDS_YES);
+        expect(await heap()).toBe(original);
+        expect(await db.ledger()).toBe(1);
+      }
+      const safe = {
+        tag: "0001_exact",
+        sql: "ALTER TABLE public.t ADD COLUMN c pg_catalog.jsonb, ADD COLUMN d pg_catalog.timestamptz DEFAULT pg_catalog.now();",
+      };
+      expect((await db.run(folderOf(BASE, safe))).applied).toEqual([safe.tag]);
+      expect(await heap()).toBe(original);
+      expect(await db.columns()).toEqual(["a", "b", "c", "d"]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("a prior approved path change cannot authorize a later file on the initial path", async () => {
+    const db = await newDatabase(1);
+    try {
+      await db.sql`CREATE SCHEMA first_path`;
+      const change = {
+        tag: "0001_path",
+        sql: "SET LOCAL search_path TO first_path, pg_catalog, public;",
+      };
+      const later = { ...NULLABLE, tag: "0002_nullable" };
+      const tree = folderOf(BASE, change, later);
+      await db.ask(tree, change.tag);
+      await expect(db.run(tree)).rejects.toThrow("pg_catalog is no longer first");
+      expect(await db.ledger()).toBe(1);
+      expect(await db.columns()).toEqual(["a", "b"]);
     } finally {
       await db.close();
     }
@@ -872,6 +981,22 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       );
       expect(await db.columns()).toEqual(["a", "b"]);
       expect(await db.ledger()).toBe(0);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("a missing ledger still finds a table created without a schema outside the current path", async () => {
+    const db = await newDatabase();
+    try {
+      await db.sql`CREATE SCHEMA previous_path`;
+      await db.sql`ALTER TABLE public.t SET SCHEMA previous_path`;
+      await db.sql.unsafe('DELETE FROM "drizzle"."__drizzle_migrations"');
+      const folder = folderOf(BASE, NULLABLE);
+      await expect(db.run(folder)).rejects.toThrow('"previous_path"."t"');
+      expect(await db.ledger()).toBe(0);
+      const [table] = await db.sql`SELECT pg_catalog.to_regclass('public.t') IS NULL AS absent`;
+      expect(table?.absent).toBe(true);
     } finally {
       await db.close();
     }
