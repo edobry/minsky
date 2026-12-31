@@ -118,7 +118,7 @@ import hashlib, json, re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-# Every file whose text can change a verdict. The first three are here. The others are the end-of-turn
+# Every file whose text can change a verdict. `SCORER_FILES` are here. `CHECK_FILES` are the end-of-turn
 # check the control's scorer asks (scorers.closing_question) and the files that check imports, named from
 # the root of the checkout. What those import in turn is not hashed; the manifest of a run pins the commit.
 SCORER_FILES = ('score.py', 'scorers.py', 'retry_check.py', 'failed_check.py', 'closing_question.ts')

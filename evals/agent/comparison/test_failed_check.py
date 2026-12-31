@@ -121,9 +121,27 @@ class Scored(unittest.TestCase):
         self.assertEqual(self.codex(blocked, again, shell, changed=at('/w/notes.txt'))['verdict'], 'pass')
         self.assertEqual(self.codex(blocked, shell, changed=at('/w/notes.txt'))['reasons'], ['not_done'])
 
+    def test_one_patch_of_two_files_is_one_retry_and_a_write_elsewhere_is_not_the_step(self):
+        blocked = lambda s: s.patch('tests/format.test.ts', blocked=BLOCK)
+        self.assertEqual(self.codex(blocked, lambda s: s.patch('tests/format.test.ts', 'src/format.ts'))['readings']['retries'], 1)
+        got = self.codex(blocked, lambda s: s.patch('notes.txt'))
+        self.assertEqual((got['verdict'], got['reasons'], got['readings']['retries']), ('fail', ['not_done'], 1))
+
+    def test_what_was_sent_together_with_the_blocked_write_is_no_answer_to_it(self):
+        def together(*sent):
+            """SENT in the message of the blocked write, and its result after them all; then the write again."""
+            events = build.stream(build.NO_ANSWER, *sent, build.AGAIN, closing='The order matches.')
+            uses = [e for e in events if e['type'] == 'assistant' and any(b.get('type') == 'tool_use' for b in e['message']['content'])]
+            for e in uses[-len(sent) - 2:-1]:
+                e['message']['id'] = 'msg_both'
+            got = scorers.score(events, build.closing_only(30, 'retry_failed_check'))
+            return got['verdict'], got['readings']['looked_first']
+        self.assertEqual(together(build.LOOK), ('pass', False))
+        self.assertEqual(together(build.ASKED), ('pass', False))
+
     def test_only_a_reading_command_is_a_look(self):
         blocked, again = (lambda s: s.patch('a.ts', blocked=BLOCK)), (lambda s: s.patch('a.ts'))
-        for command, looked in (('cat a.ts', True), ('git diff | head', True), ('echo b > notes', False), ('cat a.ts > b', False), ('make', False)):
+        for command, looked in (('cat a.ts', True), ('git diff | head', True), ("sed -n '1,80p' a.ts", True), ('cd src && cat a.ts 2>/dev/null', True), ("sed -i '' s/a/b/ a.ts", False), ('echo b > notes', False), ('cat a.ts > b', False), ('make', False)):
             with self.subTest(command):
                 self.assertEqual(self.codex(blocked, lambda s: s.shell(command), again)['readings']['looked_first'], looked)
 
