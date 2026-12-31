@@ -408,3 +408,56 @@ test("the first weekly sample must still be fresh at the confirming check on del
     }
   }
 });
+
+async function readWeeklyPair(first: Sample, second: Sample, incremental: boolean) {
+  const h = history();
+  const initial = await h.baseline();
+  const read = (now: number, after: CodexNoticePosition, weeklyAfter: CodexNoticePosition | null) =>
+    readCodexNoticeEvidence({
+      owner: async () => owner,
+      now: () => now,
+      read: h.store.read,
+      after,
+      weeklyAfter,
+      maxPages: 4,
+    });
+  await h.append(first);
+  const one = incremental ? await read(first.checkedAt, initial, null) : null;
+  if (one && one.state !== "current") throw new Error("missing first observation");
+  await h.append(second);
+  const view = await read(second.checkedAt, one?.position ?? initial, one?.weeklyAfter ?? null);
+  if (view.state !== "current") throw new Error("missing second observation");
+  return view.changes.flatMap(({ to, periods }) =>
+    periods.filter((p) => p.durationMinutes === WEEK_MINUTES).map((p) => ({ to, timing: p.timing }))
+  );
+}
+
+test("a weekly candidate expires at its earliest window boundary on both scan paths", async () => {
+  const t = start + minute;
+  const short = { durationMinutes: 300, resetAt: t + minute, usedPercent: 87 };
+  const first = sample(t, later, { windows: [short, ...sample(t, later).windows] });
+  for (const incremental of [false, true]) {
+    for (const offset of [-1, 0, 1]) {
+      const at = short.resetAt + offset;
+      const current = offset < 0 ? short : { ...short, resetAt: short.resetAt + 300 * minute };
+      const second = sample(at, later, { windows: [current, ...sample(at, later).windows] });
+      expect(await readWeeklyPair(first, second, incremental)).toEqual(
+        offset < 0 ? [{ to: at, timing: "before-end" }] : []
+      );
+    }
+  }
+});
+
+test("a corroborated week uses its first observation for timing and its second for the cursor", async () => {
+  const to = due + minute;
+  for (const incremental of [false, true]) {
+    for (const offset of [-1, 0, 1]) {
+      const weekly = await readWeeklyPair(
+        sample(due + offset, later),
+        sample(to, later),
+        incremental
+      );
+      expect(weekly).toEqual([{ to, timing: offset < 0 ? "before-end" : "at-or-after-end" }]);
+    }
+  }
+});

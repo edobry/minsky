@@ -29,8 +29,11 @@ interface Inputs {
 
 type Timing = "before-end" | "at-or-after-end" | "correction";
 
+type NoticePeriod = CodexChange["periods"][number] & { firstObservedAt?: number };
+type NoticeChange = Omit<CodexChange, "periods"> & { periods: NoticePeriod[] };
+
 function periodEvidence(
-  { durationMinutes, previousResetAt, resetAt }: CodexChange["periods"][number],
+  { durationMinutes, previousResetAt, resetAt, firstObservedAt }: NoticePeriod,
   to: number
 ) {
   // The client can round the same renewal differently on consecutive reads.
@@ -38,13 +41,13 @@ function periodEvidence(
   const timing: Timing =
     resetAt < previousResetAt
       ? "correction"
-      : to < previousResetAt
+      : (firstObservedAt ?? to) < previousResetAt
         ? "before-end"
         : "at-or-after-end";
   return { durationMinutes, previousResetAt, resetAt, timing };
 }
 
-function event({ from, to, planChanged, resetCountChanged, periods }: CodexChange) {
+function event({ from, to, planChanged, resetCountChanged, periods }: NoticeChange) {
   const windows = periods.map((p) => periodEvidence(p, to)).filter((p) => p !== null);
   if (!planChanged && !resetCountChanged && !windows.length) return null;
   // The writer groups facts by both endpoints. Page numbers can change when a page seals.
@@ -122,12 +125,20 @@ async function range(input: Inputs, head: CodexPage, after: CodexNoticePosition)
 }
 
 type Observed = Extract<CodexObservation, { kind: "observed" }>;
-type WeeklyPoint = { position: CodexNoticePosition; end: number };
+type WeeklyPoint = { position: CodexNoticePosition; end: number; validUntil: number };
+
+function freshUntil(row: Pick<Observed, "observedAt" | "windows">): number {
+  return Math.min(row.observedAt + CODEX_FRESH_MS, ...row.windows.map((w) => w.resetAt));
+}
 
 function weeklyPoint(row: Observed, page: number, offset: number): WeeklyPoint | null {
   const week = row.windows.find((w) => w.durationMinutes === WEEK_MINUTES);
   return week
-    ? { position: { page, offset, observedAt: row.observedAt }, end: week.resetAt }
+    ? {
+        position: { page, offset, observedAt: row.observedAt },
+        end: week.resetAt,
+        validUntil: freshUntil(row),
+      }
     : null;
 }
 
@@ -143,7 +154,7 @@ function scheduledChanges(
   after: CodexNoticePosition,
   changes: CodexChange[]
 ) {
-  const independent = changes.map((c) => ({
+  const independent: NoticeChange[] = changes.map((c) => ({
     ...c,
     periods: c.periods.filter((p) => p.durationMinutes !== WEEK_MINUTES),
   }));
@@ -167,7 +178,7 @@ function scheduledChanges(
         !candidate ||
         candidate.end !== point.end ||
         // A delayed check cannot confirm an observation that has already expired.
-        row.checkedAt - candidate.position.observedAt >= CODEX_FRESH_MS
+        row.checkedAt >= candidate.validUntil
       ) {
         candidate = point;
         continue;
@@ -176,6 +187,9 @@ function scheduledChanges(
       if (to > after.observedAt) {
         const period = {
           durationMinutes: WEEK_MINUTES,
+          // The first reading establishes timing. Confirmation identifies the
+          // event and advances the cursor independently of that first reading.
+          firstObservedAt: candidate.position.observedAt,
           previousResetAt: basis.end,
           resetAt: point.end,
         };
@@ -234,10 +248,7 @@ export async function readCodexNoticeEvidence(input: Inputs): Promise<Evidence> 
       offset: head.records.length,
       observedAt: view.current.observedAt,
     };
-    const validUntil = Math.min(
-      position.observedAt + CODEX_FRESH_MS,
-      ...view.current.windows.map((w) => w.resetAt)
-    );
+    const validUntil = freshUntil(view.current);
     if (!after) return { state: "baseline", position, validUntil, changes: [] };
     const recent = view.changes.filter((change) => change.to > after.observedAt);
     const scheduled =

@@ -357,3 +357,40 @@ test.each(["different owner", "lost owner", "stale evidence"] as const)(
     outbox.close();
   }
 );
+
+test.each(["gap", "storage", "account"] as const)(
+  "failed child retains a bounded sender diagnosis for %s",
+  async (reason) => {
+    using db = new Database(":memory:");
+    const { records, source, now } = privateHistory();
+    const { requests, deps } = channel(delivered);
+    const box = noticeOutbox(db);
+    const sender = createNoticeSender({
+      now,
+      source,
+      open: async () => ({ ...box, close() {} }),
+      channel: () => deps,
+    });
+    await sender.recordOnly();
+    records.push(sample(NOW + MINUTE, 1));
+    if (reason === "gap") records.shift();
+    if (reason === "account") source.owner = async () => null;
+    if (reason === "storage") {
+      db.exec(`CREATE TRIGGER interrupt BEFORE UPDATE ON kept
+        BEGIN SELECT RAISE(ABORT, 'private detail'); END`);
+    }
+    const tick = createNoticesTick(
+      () => exiting(1),
+      sender.deliver,
+      async () => {},
+      sender.recordOnly
+    );
+    const failure: unknown = await tick().catch((error: unknown) => error);
+    expect(failure).toMatchObject({ message: "Conductor child failed" });
+    if (reason === "account") expect(failure).not.toHaveProperty("secondaryFailure");
+    else expect(failure).toHaveProperty("secondaryFailure", { stage: "record", reason: "failed" });
+    expect(JSON.stringify(failure)).not.toContain("private detail");
+    expect(requests).toHaveLength(0);
+    expect(box.codex.since(0)).toEqual([]);
+  }
+);

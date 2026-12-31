@@ -25,13 +25,21 @@ type CodexSource = Pick<
 // Current page and at most two sealed predecessors. Never jump an unread range.
 const MAX_OBSERVATION_PAGES = 3;
 
-function recordCodex(outbox: NoticeOutbox, source: CodexSource, now: () => number) {
-  return outbox.codex.record({
+async function recordCodex(outbox: NoticeOutbox, source: CodexSource, now: () => number) {
+  const scan = await outbox.codex.record({
     ...source,
     now,
     scheduled: { allowsPersonal: source.allowsPersonal },
     maxPages: MAX_OBSERVATION_PAGES,
   });
+  // Ordinary absence must not fail a Claude-only tick. Only the bounded reason
+  // can leave this connection, even when the outbox rolled back a write.
+  if (
+    scan.state !== "unavailable" ||
+    ["account", "client", "missing", "stale"].includes(scan.reason)
+  )
+    return undefined;
+  return scan.reason;
 }
 
 const SEND_TIMEOUT_MS = 20_000;
@@ -90,15 +98,8 @@ export async function sendNotices(
   let failure: string | undefined;
   for (;;) {
     if (codex) {
-      const scan = await recordCodex(outbox, codex, now);
-      // Normal absence of a Codex account or current sample must not fail
-      // a Claude-only tick. Never print a parser, SQLite or channel error.
-      if (
-        scan.state === "unavailable" &&
-        !["account", "client", "missing", "stale"].includes(scan.reason)
-      ) {
-        failure ??= scan.reason;
-      }
+      const reason = await recordCodex(outbox, codex, now);
+      failure ??= reason;
     }
     const next = outbox.claim(now());
     if (next === null) break;
@@ -121,7 +122,10 @@ export function createNoticeSender(input: {
     const outbox = await input.open();
     try {
       if (deliver) await sendNotices(outbox, input.channel(), input.now, input.source);
-      else await recordCodex(outbox, input.source, input.now);
+      else {
+        const reason = await recordCodex(outbox, input.source, input.now);
+        if (reason) throw new Error(`Conductor Codex notice unavailable: ${reason}`);
+      }
     } finally {
       outbox.close();
     }
