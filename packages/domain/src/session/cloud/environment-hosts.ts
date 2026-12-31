@@ -108,8 +108,8 @@ export function proposalText(blocked: readonly string[], cockpitUrl?: string): s
         ]),
     "Make it one proposal. Change neither the network level nor the setup script, and add no " +
       "key, token or password; none is needed. Tell the user in one sentence what the card is for.",
-    `When the user has accepted, run \`${STATUS_COMMAND}\` once, say in one sentence what it ` +
-      "prints, and go on with what you were asked.",
+    `When the user has accepted, run \`${STATUS_COMMAND}\` once, do what it says, tell the ` +
+      "user in one sentence how it stands, and go on with what you were asked.",
     "If the user declines, or your tool refuses, or you have no such tool: say in one sentence " +
       "which hosts are missing and that they can be added in the environment's settings on " +
       "claude.ai. Do not propose it again and look for no other way.",

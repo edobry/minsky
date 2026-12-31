@@ -44,11 +44,19 @@ variable. It is told to ask for no key, token or password, and for no change of 
 level or the setup script. Claude writes the card, so read it, and decline one that asks for
 anything else. After you accept, the machine joins by itself.
 
-- A small program on the machine keeps the one-time key in memory, looks every 10 seconds
-  whether the hosts are allowed, and joins. It waits until the key ends and tries again after
+- A small program on the machine keeps the one-time key, looks every 10 seconds whether the
+  hosts are allowed, and joins. It waits until the key ends and tries again after
   a fault, also while Minsky does not answer; only a refused key ends it sooner. Accepted after
   the key's end, `connect-claude.ts resume` or the tool call at the session's next wake brings
   a new key.
+- The machine may fall asleep while the card waits, and the program ends with it. After you
+  accept, Claude runs the status command, which starts the program again, and the machine
+  joins as long as the key still lives.
+- For that, the key is also kept in `wait-request.json` in `~/.cache/minsky-cloud-tailnet/`, a
+  file that only the machine's user can read. It is removed when the program ends, when a join
+  shows the hosts allowed, or when the status command finds the key's time over. A machine that
+  slept past that time keeps the file until one of these, but the key in it works no more. The
+  session's transcript on the machine holds the same key.
 - Claude is asked to propose the same hosts once. After a decline, the session says what is missing, and
   the hosts can be added by hand in the environment's settings.
 - A card is made for blocked hosts only, never for the variable alone.

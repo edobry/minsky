@@ -120,6 +120,7 @@ describe("the text for the card", () => {
     for (const { host, reason } of blocked) expect(text).toContain(`${host}: ${reason}`);
     expect(text).toContain(`MINSKY_CLOUD_COCKPIT_URL=${ADDRESS}`);
     expect(text).toContain("claude-tailnet-wait.ts status --wait 100");
+    expect(text).toContain("once, do what it says, tell the user in one sentence how it stands");
     expect(text).toContain("Do not propose it again");
     expect(text).not.toContain("tskey");
     // Claude's tool has no documented name, and it refuses a wildcard.

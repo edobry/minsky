@@ -404,7 +404,10 @@ describe("an environment that blocks a host", () => {
       cockpitUrl: ADDRESS,
       hosts: [...FIXED, RELAY],
     });
-    expect(JSON.stringify([...m.files])).not.toContain(SECRET_PART);
+    // Changed expectation: before, the key was in no file. Now the request file holds it,
+    // so that a program that the sleeping machine lost can be started again.
+    const withKey = [...m.files].filter(([, text]) => text.includes(SECRET_PART));
+    expect(withKey.map(([path]) => path)).toEqual(["/state/wait-request.json"]);
   });
 
   test("the third message then passes with the text, once", async () => {

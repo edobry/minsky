@@ -422,7 +422,10 @@ describe("an environment that blocks a host", () => {
     expect(first?.text).not.toContain("tskey");
     expect(m.holds).toHaveLength(1);
     expect(JSON.parse(m.holds[0] ?? "").key).toBe(KEY);
-    expect(JSON.stringify([...m.files])).not.toContain(SECRET_PART);
+    // Changed expectation: before, the key was in no file. Now the request file holds it,
+    // so that a program that the sleeping machine lost can be started again.
+    const withKey = [...m.files].filter(([, text]) => text.includes(SECRET_PART));
+    expect(withKey.map(([path]) => path)).toEqual(["/state/wait-request.json"]);
   });
 
   test("a second time the answer is one sentence, and nothing is proposed", async () => {
