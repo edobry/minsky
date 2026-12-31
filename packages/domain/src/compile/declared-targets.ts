@@ -134,10 +134,10 @@ export function selectDeclaredTargets(
     );
   }
 
-  if (declared.includes("antigravity-hooks") && !declared.includes("codex-hooks")) {
+  if (declared.includes("antigravity-hooks") && !declared.includes("claude-hooks")) {
     throw new Error(
-      `compile.targets in .minsky/config.yaml names antigravity-hooks but not codex-hooks, whose ` +
-        `script copies in .codex/hooks/ it runs. Add codex-hooks to the list.`
+      `compile.targets in .minsky/config.yaml names antigravity-hooks but not claude-hooks, whose ` +
+        `script copies in .claude/hooks/ it runs. Add claude-hooks to the list.`
     );
   }
 

@@ -1,41 +1,142 @@
 /**
  * Which of Claude's hook entries run in Google's Antigravity.
  *
- * The base is the Codex list, so that an entry turned on there reaches Antigravity by itself.
- * Two things differ. Antigravity ties no approval to an entry, so each one runs for all of
- * Claude's tool names: what Codex leaves out for its own reasons is not left out here. And
- * Antigravity has a tool of its own for reading a file, so the dispatcher's checks are named
- * here for it whether or not Codex runs them.
+ * The choice is made per event and script. The scripts turned on for Codex run here too, so that
+ * one turned on there arrives by itself; {@link ANTIGRAVITY_ADDED} names the ones that only work
+ * here. A script then runs for all of its entries in Claude's list, with Claude's matchers and
+ * time limits: Antigravity ties no approval to an entry, and the translator speaks in Claude's
+ * tool names, so nothing has to be narrowed as for Codex.
+ *
+ * Every entry of `PreToolUse` needs a choice, because a check that refuses calls may be among
+ * them: a test fails for one that neither runs nor has a reason in {@link ANTIGRAVITY_LEFT_OUT}.
+ * For the other events the compile names what is undecided.
  *
  * @see docs/architecture/antigravity.md
  */
 
-import { CODEX_TURNED_ON, type ClaudeEntryKey } from "./codex-hook-policy";
 import type { ClaudeHookEntry } from "./codex-hook-manifest";
+import { CODEX_TURNED_ON } from "./codex-hook-policy";
 
-const DISPATCHER = { event: "PreToolUse", script: "dispatch-pretooluse" } as const;
+const PRE = "PreToolUse";
+const POST = "PostToolUse";
+const STOP = "Stop";
 
-/** Runs in Antigravity in addition to the Codex list. An entry that is in both runs once. */
-export const ANTIGRAVITY_ADDED: readonly ClaudeEntryKey[] = [
-  { ...DISPATCHER, claudeMatcher: "^(?:Bash|mcp__.+__session_exec)$" },
-  { ...DISPATCHER, claudeMatcher: "^mcp__.+__tasks_create$" },
-  {
-    ...DISPATCHER,
-    claudeMatcher:
-      "^(?:Read|Grep|mcp__.+__session_read_file|mcp__.+__session_grep_search|mcp__.+__repo_read_file|mcp__.+__repo_search)$",
-  },
+export interface HookChoice {
+  event: string;
+  script: string;
+}
+
+export interface LeftOutChoice extends HookChoice {
+  /** Only the entry with this matcher. Absent: every entry of the script on this event. */
+  claudeMatcher?: string;
+  reason: string;
+}
+
+const on = (event: string, scripts: readonly string[]): HookChoice[] =>
+  scripts.map((script) => ({ event, script }));
+
+/** Run in Antigravity in addition to the scripts turned on for Codex. */
+export const ANTIGRAVITY_ADDED: readonly HookChoice[] = [
+  ...on(PRE, [
+    // The guard dispatcher, with the checks on secret files, guessed paths and process kills.
+    "dispatch-pretooluse",
+    "dispatch-intent-write-gate",
+    "check-prompt-watermark",
+    "warn-bare-prohibition-dispatch",
+    "inject-success-criteria",
+    "warn-main-workspace-mutation",
+    "warn-peer-task-activity",
+    "warn-stale-forward-reference",
+    "gate-walk-provenance",
+  ]),
+  ...on(POST, [
+    "warn-main-workspace-mutation",
+    "warn-stale-forward-reference",
+    "duplicate-check-result",
+    "drive-ready-to-implementation",
+    "new-repository-branch-protection",
+  ]),
 ];
 
-/** On the Codex list, but not run in Antigravity. */
-export const ANTIGRAVITY_LEFT_OUT: readonly { script: string; reason: string }[] = [
+const READS_THE_CHAT =
+  "it reads the chat's own record, and there is no reader for Antigravity's yet";
+const COCKPIT_STATE = "it reports a Claude chat's state to the Cockpit, which lists no others";
+
+/** Not run in Antigravity, and why. */
+export const ANTIGRAVITY_LEFT_OUT: readonly LeftOutChoice[] = [
+  { event: PRE, script: "check-task-spec-read", reason: READS_THE_CHAT },
+  { event: PRE, script: "compose-step", reason: READS_THE_CHAT },
   {
-    script: "check-task-spec-read",
-    reason: "it reads the chat's own record, and no reader for Antigravity's exists yet",
+    event: PRE,
+    script: "dispatch-pretooluse",
+    claudeMatcher: "Agent",
+    reason:
+      "its one check records the start of a Claude worker, whose end is recorded from the chat",
   },
   {
-    script: "record-subagent-invocation",
-    reason: "it counts a helper's steps in the chat's own record, which it cannot read yet",
+    event: PRE,
+    script: "block-nested-fork-dispatch",
+    reason: "it looks for the worker type `fork`, which Antigravity does not have",
   },
+  {
+    event: PRE,
+    script: "loop-preflight-pr-merge-check",
+    reason: "it looks for the tool `Skill`. Antigravity reads a skill's file without such a call",
+  },
+  {
+    event: PRE,
+    script: "ask-permission-bridge",
+    reason: "it answers Claude Code's own permission question",
+  },
+  {
+    event: PRE,
+    script: "cloud-key-tool",
+    reason: "it prepares the cloud machine of a Claude chat",
+  },
+  {
+    event: PRE,
+    script: "record-connector-call",
+    reason: "it only records, for calls through the Claude app's connector",
+  },
+  {
+    event: PRE,
+    script: "coverage-claim-path-detector",
+    reason: "it only records, for a study of Claude chats",
+  },
+  { event: PRE, script: "record-conversation-run-state", reason: COCKPIT_STATE },
+  { event: POST, script: "record-conversation-run-state", reason: COCKPIT_STATE },
+  { event: POST, script: "handoff-at-work-boundary", reason: READS_THE_CHAT },
+  { event: POST, script: "pr-wait-by-timer", reason: READS_THE_CHAT },
+  { event: POST, script: "record-agent-launch", reason: READS_THE_CHAT },
+  {
+    event: POST,
+    script: "verify-subagent-model",
+    reason: "it compares the model names of Claude workers",
+  },
+  {
+    event: POST,
+    script: "stamp-ask-conversation",
+    reason: "it ties an Ask to a Claude chat",
+  },
+  {
+    event: POST,
+    script: "unowned-finding-scan",
+    reason: "it only records, for a study of finished tasks",
+  },
+  {
+    event: POST,
+    script: "cloud-key-tool",
+    reason: "it prepares the cloud machine of a Claude chat",
+  },
+  {
+    event: "SessionStart",
+    script: "ensure-compiled",
+    reason: "it repairs missing generated files, and the list that would start it is one of them",
+  },
+  { event: STOP, script: "dispatch-stop", reason: READS_THE_CHAT },
+  { event: STOP, script: "compose-step", reason: READS_THE_CHAT },
+  { event: STOP, script: "record-conversation-run-state", reason: COCKPIT_STATE },
+  { event: "SubagentStop", script: "record-subagent-invocation", reason: READS_THE_CHAT },
 ];
 
 export interface AntigravityCheck {
@@ -46,44 +147,57 @@ export interface AntigravityCheck {
   timeout: number;
 }
 
+export interface AntigravityChoices {
+  checks: AntigravityCheck[];
+  /** Entries on an event Antigravity has, for which nobody has decided. */
+  undecided: ClaudeHookEntry[];
+}
+
 /** Claude Code's own limit for an entry without one. */
 const DEFAULT_TIMEOUT_SECONDS = 60;
 
-const keyOf = ({ event, script, claudeMatcher }: ClaudeEntryKey) =>
-  JSON.stringify([event, script, claudeMatcher ?? null]);
+const matches = (entry: ClaudeHookEntry, choice: HookChoice & { claudeMatcher?: string }) =>
+  entry.event === choice.event &&
+  entry.script === choice.script &&
+  (choice.claudeMatcher === undefined || entry.claudeMatcher === choice.claudeMatcher);
 
 /**
- * The checks for Antigravity, with the time limits of Claude's list.
- * @throws when an entry is not in Claude's list: a check would disappear without a word
+ * The checks for Antigravity out of Claude's list.
+ * @param events the events of Claude Code that Antigravity can express
+ * @throws when a choice fits no entry of the list: a check would disappear without a word
  */
 export function antigravityChecks(
   claude: readonly ClaudeHookEntry[],
-  lists: {
-    base: readonly ClaudeEntryKey[];
-    added: readonly ClaudeEntryKey[];
-    leftOut: readonly { script: string }[];
-  } = { base: CODEX_TURNED_ON, added: ANTIGRAVITY_ADDED, leftOut: ANTIGRAVITY_LEFT_OUT }
-): AntigravityCheck[] {
-  const leftOut = new Set(lists.leftOut.map((entry) => entry.script));
-  const wanted = new Map(
-    [...lists.base, ...lists.added]
-      .filter((entry) => !leftOut.has(entry.script))
-      .map((entry) => [keyOf(entry), entry])
+  events: readonly string[],
+  lists: { on: readonly HookChoice[]; leftOut: readonly LeftOutChoice[] } = {
+    on: [...CODEX_TURNED_ON, ...ANTIGRAVITY_ADDED].map(({ event, script }) => ({ event, script })),
+    leftOut: ANTIGRAVITY_LEFT_OUT,
+  }
+): AntigravityChoices {
+  const stale = [...lists.on, ...lists.leftOut].filter(
+    (choice) => !claude.some((entry) => matches(entry, choice))
   );
-  const known = new Map(claude.map((entry) => [keyOf(entry), entry]));
-
-  const missing = [...wanted.keys()].filter((key) => !known.has(key));
-  if (missing.length > 0) {
+  if (stale.length > 0) {
     throw new Error(
       `The Antigravity hook list was not written. No longer in .claude/settings.json: ` +
-        `${missing.join("; ")}. Update antigravity-hook-policy.ts or codex-hook-policy.ts in ` +
+        `${stale.map(({ event, script }) => `${event} / ${script}`).join(", ")}. Update ` +
+        `antigravity-hook-policy.ts or codex-hook-policy.ts in ` +
         `packages/domain/src/compile/targets/ to match.`
     );
   }
-  return [...wanted].map(([key, { event, script, claudeMatcher }]) => ({
-    event,
-    ...(claudeMatcher === undefined ? {} : { matcher: claudeMatcher }),
-    script,
-    timeout: known.get(key)?.timeout ?? DEFAULT_TIMEOUT_SECONDS,
-  }));
+  const possible = claude
+    .filter((entry) => events.includes(entry.event))
+    .filter((entry) => !lists.leftOut.some((choice) => matches(entry, choice)));
+  const runs = (entry: ClaudeHookEntry) => lists.on.some((choice) => matches(entry, choice));
+  return {
+    checks: possible
+      .filter(runs)
+      .map(({ event, claudeMatcher, script, timeout = DEFAULT_TIMEOUT_SECONDS }) => ({
+        event,
+        ...(claudeMatcher === undefined ? {} : { matcher: claudeMatcher }),
+        script,
+        timeout,
+      })),
+    undecided: possible.filter((entry) => !runs(entry)),
+  };
 }

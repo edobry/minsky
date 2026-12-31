@@ -28,7 +28,8 @@ const PROJECT = "/work/project";
 const PRE = "PreToolUse";
 const POST = "PostToolUse";
 const GUARD = "guard";
-const BRIDGE = ".codex/hooks/antigravity-bridge.ts";
+const HOOKS = ".claude/hooks";
+const BRIDGE = `${HOOKS}/antigravity-bridge.ts`;
 const OK: Ending = { code: 0, stdout: "", stderr: "" };
 
 const check = (over: Partial<Check> = {}): Check => ({
@@ -37,7 +38,7 @@ const check = (over: Partial<Check> = {}): Check => ({
   timeout: 10,
   ...over,
 });
-const list = (...checks: Check[]): CheckList => ({ scripts: "../.codex/hooks", checks });
+const list = (...checks: Check[]): CheckList => ({ scripts: `../${HOOKS}`, checks });
 
 const command = (line: string, over: Partial<AntigravityEvent> = {}): AntigravityEvent => ({
   hookEventName: PRE,
@@ -119,6 +120,15 @@ describe("the call in Claude Code's names", () => {
     ["mcp_minsky_tasks_get", { taskId: "mt#1" }, "mcp__minsky__tasks_get", { taskId: "mt#1" }],
   ])("%s %j", (name, args, claudeName, input) => {
     expect(claudeTool(name, args, PROJECT)).toEqual({ name: claudeName, input });
+  });
+
+  test("an address is decoded as Antigravity decodes it, a plain path is not", () => {
+    const read = (Path: string) => claudeTool("read_file", { Path }, PROJECT)?.input.file_path;
+    expect(read("file:///a/%2Eenv")).toBe("/a/.env");
+    expect(read("FILE:///a/my%20file")).toBe("/a/my file");
+    expect(read("file://localhost/a/.env")).toBe("/a/.env");
+    expect(read("/a/my%20file")).toBe("/a/my%20file");
+    expect(() => read("file://elsewhere/a")).toThrow();
   });
 
   test("a path from the home folder is judged as the file it names", () => {
@@ -303,19 +313,21 @@ describe("the programs Antigravity starts", () => {
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "antigravity-"));
     mkdirSync(join(root, ".agents"));
-    mkdirSync(join(root, ".codex/hooks"), { recursive: true });
+    mkdirSync(join(root, HOOKS), { recursive: true });
     cpSync(join(HERE, "antigravity-hook.sh"), join(root, ".agents/minsky-hook.sh"));
     cpSync(join(HERE, "antigravity-bridge.ts"), join(root, BRIDGE));
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
   function script(source: string, timeout = 10): void {
-    writeFileSync(join(root, ".codex/hooks/guard.ts"), source);
+    writeFileSync(join(root, HOOKS, "guard.ts"), source);
     const checks = [check({ timeout }), check({ timeout, event: POST })];
     writeFileSync(join(root, ".agents/minsky-hooks.json"), JSON.stringify(list(...checks)));
   }
 
   /** As in hooks.json: `sh`, from the folder of the list. */
+  const REPAIRS = ["bun install", "bun run src/cli.ts compile"];
+
   function start(event: string, input: string, { seconds = 20, path = process.env.PATH } = {}) {
     const run = Bun.spawnSync(["sh", "./minsky-hook.sh", event, String(seconds)], {
       cwd: join(root, ".agents"),
@@ -328,7 +340,7 @@ describe("the programs Antigravity starts", () => {
       answer: JSON.parse(run.stdout.toString()) as Record<string, unknown>,
     };
   }
-  const event = () => JSON.stringify(command("ls", { cwd: root }));
+  const event = (line = "ls") => JSON.stringify(command(line, { cwd: root }));
 
   test("a script's refusal comes back", () => {
     script(`console.error("Not this."); process.exit(2);`);
@@ -365,7 +377,7 @@ describe("the programs Antigravity starts", () => {
       "the bridge is missing",
       () => {
         script("");
-        rmSync(join(root, ".codex"), { recursive: true });
+        rmSync(join(root, ".claude"), { recursive: true });
       },
       undefined,
     ],
@@ -392,6 +404,16 @@ describe("the programs Antigravity starts", () => {
     expect(before.answer.decision).toBe("deny");
     expect(String(before.answer.reason)).toContain("could not check this call");
     expect(start("Stop", input ?? event())).toEqual({ code: 0, answer: {} });
+    if (input !== undefined) return;
+    for (const repair of REPAIRS) {
+      expect(start(PRE, event(repair))).toEqual({ code: 0, answer: {} });
+      expect(start(PRE, event(`${repair}; ls`)).answer.decision).toBe("deny");
+    }
+    // The text of a file that quotes such a call is not the call.
+    const quoted = JSON.stringify({ name: "run_command", args: { CommandLine: REPAIRS[0] } });
+    const write = { id: "c", name: "write_file", args: { Path: "/a", Content: quoted } };
+    const wrote = JSON.stringify(command("", { cwd: root, toolCall: write }));
+    expect(start(PRE, wrote).answer.decision).toBe("deny");
   });
 
   test("a bridge that hangs is stopped before Antigravity's own limit", () => {

@@ -14,8 +14,8 @@ Minsky's tool server is set up per person, in `~/.gemini/config/mcp_config.json`
 `minsky mcp shim`.
 
 A project turns the first two on by naming the targets under `compile.targets` in
-`.minsky/config.yaml`. `antigravity-hooks` needs `codex-hooks` beside it, because it runs the
-script copies in `.codex/hooks/`.
+`.minsky/config.yaml`. `antigravity-hooks` needs `claude-hooks` beside it, because it runs the
+script copies in `.claude/hooks/`.
 
 ## Instructions
 
@@ -32,7 +32,7 @@ text is there twice. The budget of the target leaves room for it.
 `.agents/hooks.json` starts one program for each event, from the `.agents/` folder:
 
 1. `minsky-hook.sh` finds Bun, starts the translator, and ends it before Antigravity's own limit.
-2. `.codex/hooks/antigravity-bridge.ts` translates the event into Claude Code's names and fields.
+2. `.claude/hooks/antigravity-bridge.ts` translates the event into Claude Code's names and fields.
 3. It runs the scripts that `.agents/minsky-hooks.json` names for that call, side by side.
 4. It turns their answers into Antigravity's.
 
@@ -58,23 +58,40 @@ text is there twice. The budget of the target leaves room for it.
 
 [Antigravity](https://antigravity.google/docs/hooks) goes on without a hook that crashes, runs out
 of time or prints no valid answer. For a check before a call that would be a hole, so here a fault
-refuses that one call and names the check. Two commands pass a fault, so that a broken checkout can
-be repaired from the chat: `bun install` and `bun run src/cli.ts compile`, each alone. They do not
-pass a refusal. On every other event a fault changes nothing and is written to stderr.
+refuses that one call and says what failed: a check, the translator, its list or the starter.
+
+Two commands pass every such fault, so that a broken checkout can be repaired from the chat:
+`bun install` and `bun run src/cli.ts compile`, each by itself. They do not pass a refusal. On every
+other event a fault changes nothing and is written to stderr. The one fault nothing here can answer
+is a missing `minsky-hook.sh`: Antigravity then lets every call through.
 
 To switch the checks off in one checkout, set `"enabled": false` next to `"SessionStart"` in
 `.agents/hooks.json`. The next compile switches them on again.
 
 ### Which checks run
 
-An entry turned on for Codex in `codex-hook-policy.ts` runs in Antigravity as well, for all of
-Claude's tool names. `antigravity-hook-policy.ts`, next to it, adds the guard dispatcher and lists
-what is left out, with the reason.
+The choice is made in `antigravity-hook-policy.ts`, in `packages/domain/src/compile/targets/`. The
+scripts turned on for Codex run here too, others are added for Antigravity, and what does not run
+is listed there with its reason. Every entry for a call (`PreToolUse`) needs a choice: a test fails
+for a new one without. For the other events the compile names what is undecided.
+
+A guard of the dispatcher that reads the chat's own record is skipped when there is none, as here.
+
+### A `hooks.json` of your own
+
+`.agents/hooks.json` is one file for everybody's hooks. When a project has its own, the compile
+leaves it alone and says so, `minsky setup` reports a failure, and Minsky's checks do not run there.
+`minsky compile --target antigravity-hooks --overwrite` adds Minsky's hook to it. Your hooks stay,
+also at every later compile, and git keeps tracking the file.
 
 ## Limits
 
 - The desktop app runs a project's hooks only after every folder of the project is trusted.
 - A check that reads the chat's own record cannot run: no reader for Antigravity's exists yet.
-- `.agents/hooks.json` is one file. When a project has its own, the compile leaves it alone and says
-  so, and Minsky's checks do not run there.
-- Antigravity's own search on the web and its browser reach no check.
+- Antigravity has no event for a message by the person that a check could answer once, for a
+  condensed chat or for the end of a chat.
+- These tools reach no check: web search, the browser, `schedule`, `run_workflow`, `swarm`,
+  `define_subagent` and `send_message`. What a helper agent then does with files, commands and
+  Minsky is checked like the main chat's calls.
+- `run_command` has no parameter for a folder, and there is no tool of its own for searching in
+  files (`agy` 1.6.4), so neither needs a translation.

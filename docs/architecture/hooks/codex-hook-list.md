@@ -34,8 +34,8 @@ An entry added to Claude's list does not reach Codex. The compile output and the
    until it is reviewed again.
 3. Compile and commit. Then the person reviews it in Codex.
 
-Google's Antigravity runs the entries of this list too, without a review by the person
-([Minsky in Antigravity](../antigravity.md)). An entry that cannot work there goes into
+Google's Antigravity runs the scripts of this list too, without a review by the person
+([Minsky in Antigravity](../antigravity.md)). One that cannot work there goes into
 `ANTIGRAVITY_LEFT_OUT` in `antigravity-hook-policy.ts`.
 
 When an entry that is turned on is no longer in Claude's list, or its matcher there has changed, the

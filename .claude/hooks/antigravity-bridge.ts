@@ -21,6 +21,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** What Antigravity sends. Only the fields used here. */
 export interface AntigravityEvent {
@@ -115,10 +116,15 @@ const record = (value: unknown): Record<string, unknown> =>
     ? (value as Record<string, unknown>)
     : {};
 
-/** The absolute path a file tool will use. Antigravity takes a `file://` address for its path. */
+/**
+ * The absolute path a file tool will use. Antigravity takes a `file://` address as well and
+ * decodes it, so `%2Eenv` in one names `.env`; in a plain path it stands for itself.
+ * @throws for an address that names no local file
+ */
 function filePath(value: unknown, cwd: string): string {
-  const path = text(value).replace(/^file:\/\//, "");
+  const path = text(value);
   if (path === "") return "";
+  if (/^file:/i.test(path)) return fileURLToPath(path);
   return resolve(cwd, path.replace(/^~(?=\/|$)/, homedir()));
 }
 
@@ -293,11 +299,14 @@ function faultText({ script, fault }: Verdict): string {
   );
 }
 
+function repairsCheckout({ toolCall }: AntigravityEvent): boolean {
+  const command = text(toolCall?.args?.CommandLine).trim();
+  return toolCall?.name === "run_command" && REPAIR_COMMANDS.includes(command);
+}
+
 function beforeCall(event: AntigravityEvent, verdicts: Verdict[], notes: NoteStore): Answer {
   const refusals = present(verdicts.map((v) => v.refusal));
-  const command = text(event.toolCall?.args?.CommandLine).trim();
-  const repairs = event.toolCall?.name === "run_command" && REPAIR_COMMANDS.includes(command);
-  if (!repairs) refusals.push(...verdicts.filter((v) => v.fault).map(faultText));
+  if (!repairsCheckout(event)) refusals.push(...verdicts.filter((v) => v.fault).map(faultText));
   if (refusals.length > 0) return { decision: "deny", reason: joined(refusals) };
 
   const questions = present(verdicts.map((v) => v.question));
@@ -446,8 +455,9 @@ function noteFile(event: AntigravityEvent): string | undefined {
 }
 
 async function main(eventName: string, listPath: string): Promise<Answer> {
+  let event: AntigravityEvent | undefined;
   try {
-    const event = (await Bun.stdin.json()) as AntigravityEvent;
+    event = (await Bun.stdin.json()) as AntigravityEvent;
     const list = JSON.parse(String(readFileSync(listPath, "utf-8"))) as CheckList;
     const projectDir = dirname(dirname(resolve(listPath)));
     const cwd = event.cwd && existsSync(event.cwd) ? event.cwd : projectDir;
@@ -459,7 +469,7 @@ async function main(eventName: string, listPath: string): Promise<Answer> {
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     console.error(`Minsky checks failed: ${reason}`);
-    if (eventName !== PRE) return {};
+    if (eventName !== PRE || (event && repairsCheckout(event))) return {};
     return {
       decision: "deny",
       reason: `Minsky could not check this call: ${cut(reason, MAX_DETAIL)}. The call was refused. Tell the user if it happens again.`,

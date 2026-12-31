@@ -107,5 +107,8 @@ export const MINSKY_OUTPUT_MARKS: Readonly<Record<string, MinskyOutputMark>> = {
   ".agents/minsky-hooks.json": jsonObject(
     (list) => list.description === ANTIGRAVITY_CHECK_LIST_DESCRIPTION
   ),
-  ".agents/hooks.json": jsonObject((list) => Object.hasOwn(list, ANTIGRAVITY_HOOK_NAME)),
+  // Minsky's hook alone: a file that also holds a person's hooks is theirs.
+  ".agents/hooks.json": jsonObject(
+    (list) => Object.keys(list).length === 1 && Object.hasOwn(list, ANTIGRAVITY_HOOK_NAME)
+  ),
 };

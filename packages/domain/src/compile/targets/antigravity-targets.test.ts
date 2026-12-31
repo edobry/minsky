@@ -9,12 +9,13 @@ import { join } from "node:path";
 import { hasGenerationBanner } from "../monolithic-ownership";
 import { createMinskyCompileService } from "../compile-service";
 import type { MinskyCompileFsDeps } from "../types";
+import { MINSKY_OUTPUT_MARKS } from "../../init/minsky-output-marks";
+import { ANTIGRAVITY_LEFT_OUT, antigravityChecks } from "./antigravity-hook-policy";
 import {
-  ANTIGRAVITY_ADDED,
-  ANTIGRAVITY_LEFT_OUT,
-  antigravityChecks,
-} from "./antigravity-hook-policy";
-import { ANTIGRAVITY_HOOK_NAME, makeAntigravityHooksTarget } from "./antigravity-hooks";
+  ANTIGRAVITY_CLAUDE_EVENTS,
+  ANTIGRAVITY_HOOK_NAME,
+  makeAntigravityHooksTarget,
+} from "./antigravity-hooks";
 import {
   ANTIGRAVITY_RULES_FILE_BYTES,
   ANTIGRAVITY_RULES_TOTAL_BYTES,
@@ -31,7 +32,7 @@ const SHORT = `${ROOT}/.minsky/rules/always-loaded/short.md`;
 const SETTINGS = ".claude/settings.json";
 const STARTER = ".minsky/hooks/antigravity-hook.sh";
 const HOOKS = "antigravity-hooks";
-const SPEC_READ = "check-task-spec-read";
+const HOOKS_JSON = `${ROOT}/.agents/hooks.json`;
 
 const short = (base: string) =>
   [
@@ -127,43 +128,48 @@ describe("the short text as rules files", () => {
   });
 });
 
-const entry = (event: string, script: string, matcher?: string, timeout?: number) => ({
-  event,
-  script,
-  claudeMatcher: matcher,
-  timeout,
-});
-
 describe("the list of checks", () => {
-  const claude = [
-    entry("PreToolUse", "a", "Bash", 90),
-    entry("PreToolUse", "b", "Read", 10),
-    entry("Stop", "c"),
-  ];
-  const key = (event: string, script: string, claudeMatcher?: string) => ({
+  const entry = (event: string, script: string, claudeMatcher?: string, timeout?: number) => ({
     event,
     script,
     claudeMatcher,
+    timeout,
   });
+  const PRE = "PreToolUse";
+  const claude = [
+    entry(PRE, "a", "Bash", 90),
+    entry(PRE, "a", "Monitor", 5),
+    entry(PRE, "b", "Read", 10),
+    entry("Stop", "c"),
+    entry("Notification", "d"),
+  ];
+  const EVENTS = [PRE, "Stop"];
+  const on = [
+    { event: PRE, script: "a" },
+    { event: "Stop", script: "c" },
+  ];
 
-  test("takes the base list and the additions, each entry once, with Claude's limits", () => {
-    const checks = antigravityChecks(claude, {
-      base: [key("PreToolUse", "a", "Bash"), key("PreToolUse", "a", "Bash"), key("Stop", "c")],
-      added: [key("PreToolUse", "b", "Read"), key("PreToolUse", "a", "Bash")],
-      leftOut: [],
-    });
+  test("a script runs for all of its entries, with Claude's matchers and limits", () => {
+    const { checks, undecided } = antigravityChecks(claude, EVENTS, { on, leftOut: [] });
     expect(checks).toEqual([
-      { event: "PreToolUse", matcher: "Bash", script: "a", timeout: 90 },
+      { event: PRE, matcher: "Bash", script: "a", timeout: 90 },
+      { event: PRE, matcher: "Monitor", script: "a", timeout: 5 },
       { event: "Stop", script: "c", timeout: 60 },
-      { event: "PreToolUse", matcher: "Read", script: "b", timeout: 10 },
     ]);
+    expect(undecided.map((item) => item.script)).toEqual(["b"]);
   });
 
-  test("refuses to lose a check that is no longer in Claude's list", () => {
-    const base = [key("PreToolUse", "a", "Bash|Monitor")];
-    expect(() => antigravityChecks(claude, { base, added: [], leftOut: [] })).toThrow(
-      "Bash|Monitor"
-    );
+  test("one entry of a script can be left out", () => {
+    const leftOut = [{ event: PRE, script: "a", claudeMatcher: "Monitor", reason: "r" }];
+    const { checks } = antigravityChecks(claude, EVENTS, { on, leftOut });
+    expect(checks.map((item) => item.matcher)).toEqual(["Bash", undefined]);
+  });
+
+  test("refuses a choice for a script that is no longer in Claude's list", () => {
+    const gone = { event: PRE, script: "gone" };
+    expect(() => antigravityChecks(claude, EVENTS, { on: [gone], leftOut: [] })).toThrow("gone");
+    const leftOut = [{ ...gone, reason: "r" }];
+    expect(() => antigravityChecks(claude, EVENTS, { on, leftOut })).toThrow("gone");
   });
 });
 
@@ -179,7 +185,7 @@ describe("the files Antigravity reads", () => {
   test("each event starts the starter, whose alarm ends before Antigravity's limit", async () => {
     const { fs, files, modes } = start();
     await makeAntigravityHooksTarget().compile({}, ROOT, fs);
-    const hook = JSON.parse(files.get(`${ROOT}/.agents/hooks.json`) ?? "")[ANTIGRAVITY_HOOK_NAME];
+    const hook = JSON.parse(files.get(HOOKS_JSON) ?? "")[ANTIGRAVITY_HOOK_NAME];
     expect(Object.keys(hook)).toEqual(["SessionStart", "PreToolUse", "PostToolUse", "Stop"]);
     const handlers: Record<string, Handler> = {
       SessionStart: hook.SessionStart[0],
@@ -217,12 +223,45 @@ describe("the files Antigravity reads", () => {
   test("a hooks.json of the person's own is left alone and named", async () => {
     const { fs, files } = start();
     const own = '{ "mine": { "Stop": [] } }\n';
-    files.set(`${ROOT}/.agents/hooks.json`, own);
+    files.set(HOOKS_JSON, own);
     const result = await createMinskyCompileService().compile(HOOKS, { workspacePath: ROOT }, fs);
-    expect(files.get(`${ROOT}/.agents/hooks.json`)).toBe(own);
-    expect(result.skippedForeignOutputs?.map((skip) => skip.path)).toEqual([
-      `${ROOT}/.agents/hooks.json`,
-    ]);
+    expect(files.get(HOOKS_JSON)).toBe(own);
+    expect(result.skippedForeignOutputs?.map((skip) => skip.path)).toEqual([HOOKS_JSON]);
+  });
+
+  test("asked to write there, it adds its hook and keeps the person's, also the next time", async () => {
+    const { fs, files } = start();
+    const mine = { Stop: [{ command: "./mine.sh" }] };
+    files.set(HOOKS_JSON, JSON.stringify({ mine }));
+    const service = createMinskyCompileService();
+    const options = { workspacePath: ROOT };
+    await service.compile(HOOKS, { ...options, overwrite: true }, fs);
+    await service.compile(HOOKS, options, fs);
+    const written = JSON.parse(files.get(HOOKS_JSON) ?? "");
+    expect(Object.keys(written)).toEqual([ANTIGRAVITY_HOOK_NAME, "mine"]);
+    expect(written.mine).toEqual(mine);
+    expect((await service.compile(HOOKS, { ...options, check: true }, fs)).stale).toBe(false);
+
+    // Such a file is the person's when it comes to what git ignores.
+    const isOurs = MINSKY_OUTPUT_MARKS[".agents/hooks.json"];
+    expect(isOurs?.(files.get(HOOKS_JSON) ?? "")).toBe(false);
+  });
+
+  test("each file is known as Minsky's by its own mark, and a person's is not", async () => {
+    const { fs, files } = start();
+    files.set(SHORT, short("# Title\n"));
+    await makeAntigravityHooksTarget().compile({}, ROOT, fs);
+    await makeAntigravityRulesTarget().compile({}, ROOT, fs);
+    for (const [place, name] of [
+      [".agents/hooks.json", "hooks.json"],
+      [".agents/minsky-hooks.json", "minsky-hooks.json"],
+      [".agents/minsky-hook.sh", "minsky-hook.sh"],
+      [".agents/rules/", "rules/minsky-1.md"],
+    ] as const) {
+      const isOurs = MINSKY_OUTPUT_MARKS[place];
+      expect([name, isOurs?.(files.get(`${ROOT}/.agents/${name}`) ?? "")]).toEqual([name, true]);
+      expect([name, isOurs?.('{ "mine": {} }')]).toEqual([name, false]);
+    }
   });
 });
 
@@ -230,26 +269,39 @@ describe("this repository", () => {
   const settings = JSON.parse(String(readFileSync(join(REPO, SETTINGS)))) as {
     hooks: ClaudeHooksBlock;
   };
-  const checks = antigravityChecks(claudeHookEntries(settings.hooks));
+  const claude = claudeHookEntries(settings.hooks);
+  const { checks, undecided } = antigravityChecks(claude, ANTIGRAVITY_CLAUDE_EVENTS);
 
   test("its short text fits", async () => {
     const files = await makeAntigravityRulesTarget().compile({ dryRun: true }, REPO);
     expect(files.filesWritten.length).toBeGreaterThan(1);
   });
 
-  test("every check on the Codex list runs or is left out with a reason", () => {
-    const running = new Set(checks.map((check) => check.script));
-    const leftOut = new Set(ANTIGRAVITY_LEFT_OUT.map((item) => item.script));
-    const lost = CODEX_TURNED_ON.filter((e) => !running.has(e.script) && !leftOut.has(e.script));
-    expect(lost).toEqual([]);
-    expect([...leftOut].filter((script) => running.has(script))).toEqual([]);
-    expect(leftOut).toContain(SPEC_READ);
+  // When this fails for a new entry: add the script to ANTIGRAVITY_ADDED if its work makes sense
+  // with what Antigravity sends, or to ANTIGRAVITY_LEFT_OUT with the reason.
+  test("every check before a call runs or is left out with a reason", () => {
+    const open = undecided.filter((entry) => entry.event === "PreToolUse");
+    expect(open.map((entry) => `${entry.script} on ${entry.claudeMatcher}`)).toEqual([]);
+    expect(ANTIGRAVITY_LEFT_OUT.filter((choice) => choice.reason.length < 20)).toEqual([]);
   });
 
-  test("a file read through Antigravity's own tool reaches the check on secret files", () => {
-    const onRead = checks.filter((c) => c.matcher && new RegExp(c.matcher).test("Read"));
-    expect(onRead.map((check) => check.script)).toContain("dispatch-pretooluse");
-    expect(ANTIGRAVITY_ADDED.length).toBeGreaterThan(0);
+  test("every script turned on for Codex runs, unless it is left out", () => {
+    const running = new Set(checks.map((check) => `${check.event} ${check.script}`));
+    const leftOut = new Set(ANTIGRAVITY_LEFT_OUT.map((c) => `${c.event} ${c.script}`));
+    const lost = CODEX_TURNED_ON.map((c) => `${c.event} ${c.script}`).filter(
+      (name) => !running.has(name) && !leftOut.has(name)
+    );
+    expect(lost).toEqual([]);
+  });
+
+  test("Antigravity's own tools for files and helpers reach the checks that refuse", () => {
+    const on = (tool: string) =>
+      checks
+        .filter((c) => c.event === "PreToolUse" && new RegExp(`^(?:${c.matcher})$`).test(tool))
+        .map((check) => check.script);
+    expect(on("Read")).toContain("dispatch-pretooluse");
+    expect(on("Agent")).toContain("check-prompt-watermark");
+    expect(on("mcp__minsky__session_commit")).toContain("dispatch-intent-write-gate");
   });
 
   test("each check has a script", () => {

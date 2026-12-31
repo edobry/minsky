@@ -303,6 +303,24 @@ describe("the compile setup runs", () => {
     expect(message).toContain("invalid skill");
   });
 
+  test("setup reports a hook list it left alone, because no check runs in that app then", async () => {
+    const reason = "hooks.json is yours. Move it aside and retry.";
+    for (const list of [CODEX_HOOK_LIST, ".agents/hooks.json"]) {
+      const result = await compileDeclaredTargets("/made-up", {
+        readDeclared: async () => [CODEX_SKILLS],
+        compile: async () => ({
+          filesWritten: [],
+          skippedForeignOutputs: [
+            { path: `/made-up/${list}`, reason },
+            { path: "/made-up/.agents/rules/minsky-1.md", reason },
+          ],
+        }),
+      });
+      expect(result.status).toBe("failed");
+      expect(result.failures).toEqual([{ subject: list, reason }]);
+    }
+  });
+
   test("setup checks ownership again if the project replaces AGENTS.md during compile", async () => {
     const reason = "AGENTS.md now belongs to the project.";
     const result = await compileDeclaredTargets("/made-up", {

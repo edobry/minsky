@@ -52,6 +52,8 @@ export const REGENERATE_COMMAND = "minsky compile";
 
 const PROJECT_CONFIG_PATH = ".minsky/config.yaml";
 const AGENTS_FILE = MONOLITHIC_TARGET_OUTPUTS["agents.md"];
+/** Each decides whether any of Minsky's checks run in its app. */
+const HOOK_LISTS: readonly string[] = [".codex/hooks.json", ".agents/hooks.json"];
 
 /**
  * Where each compile target writes, relative to the project root. A folder ends in `/`.
@@ -498,21 +500,24 @@ export async function compileDeclaredTargets(
   }));
 
   // The compiler deliberately omits user-owned files from the staleness check.
-  // A skipped AGENTS.md means Codex lacks the declared rules, even if skills compiled.
-  const noteProtectedInstructions = (result: DeclaredCompileResult): void => {
-    const skipped = result.skippedForeignOutputs?.find(
-      (entry) => path.basename(entry.path) === AGENTS_FILE
-    );
-    if (skipped) failures.push({ subject: AGENTS_FILE, reason: skipped.reason });
+  // A skipped AGENTS.md means Codex lacks the declared rules, even if skills compiled. A skipped
+  // hook list means that no check runs in its app.
+  const noteProtectedFiles = (result: DeclaredCompileResult): void => {
+    for (const { path: file, reason } of result.skippedForeignOutputs ?? []) {
+      const name = path.isAbsolute(file) ? path.relative(repoPath, file) : file;
+      if (name === AGENTS_FILE || HOOK_LISTS.includes(name)) {
+        failures.push({ subject: name, reason });
+      }
+    }
   };
-  noteProtectedInstructions(written);
+  noteProtectedFiles(written);
 
   // A compile can end without an error and still leave an output missing or out of date. The
   // comparison is the one `minsky compile --check` runs.
   if (failures.length === 0) {
     try {
       const checked = await compile(repoPath, true);
-      noteProtectedInstructions(checked);
+      noteProtectedFiles(checked);
       const stale = (checked.targets ?? [{ target: targets.join(", "), ...checked }]).filter(
         (target) => target.stale
       );
