@@ -11,11 +11,11 @@
  *
  * None of this is documented. Whatever is missing or looks different leaves a fact out.
  */
-import { Database } from "bun:sqlite";
+import { constants, Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
 import type { AntigravityStep } from "./antigravity-steps";
 
@@ -115,8 +115,10 @@ export function settledLines(lines: readonly string[], nowMs: number): string[] 
  * read as it lies there. With side files there is a writer at work, and a normal read sees them.
  */
 function openReadOnly(path: string): Database {
-  const live = existsSync(`${path}-wal`);
-  return new Database(live ? path : `file:${encodeURI(path)}?immutable=1`, { readonly: true });
+  if (existsSync(`${path}-wal`)) return new Database(path, { readonly: true });
+  // Bun's own SQLite (Linux) takes a `file:` address only with this flag, macOS's takes it always.
+  const flags = constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI;
+  return new Database(`${pathToFileURL(path).href}?immutable=1`, flags);
 }
 
 export interface AntigravityChatFacts {
