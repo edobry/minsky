@@ -169,10 +169,34 @@ when the transcript carries any of these for the target task id:
 | CLI read | `minsky tasks spec get <id>`           | the CLI spelling of the first row                      |
 | CLI read | `minsky tasks get <id> --include-spec` | the CLI spelling of the second, gated on the same flag |
 
-**Codex exec reads (`response_item` transcripts).** Codex records MCP and CLI calls as
-`exec` scripts. The guard checks the following forms through `codexSpecReads()`.
-Ordinary Claude reads still count. A request for one page alone never counts as
+**Codex exec reads.** In Codex a model calls tools from JavaScript, in one `exec` call. The
+transcript then holds two records: the script with what it showed (`response_item`), and one entry
+for every call the script made (`event_msg`, `item_completed`). `codexSpecReads()` accepts either of
+two proofs. Ordinary Claude reads still count. A request for one page alone never counts as
 an ordinary MCP or CLI read.
+
+**First proof: the entry of the call, and its text shown.** It holds for a script of any form: a
+helper, several calls at once, an answer handled before it is printed. Both halves are needed.
+
+1. The entry is an `McpToolCall` on the `minsky` server with the status `completed`, of
+   `tasks_spec_get` without `section`, or of `tasks_get` with `includeSpec: true`. Its answer is one
+   JSON text with `success: true`, `taskId` and `task.id` equal to the id that was asked for, and a
+   spec that is not empty.
+2. The whole spec text stands in one text part of one of the next 20 `exec` outputs after the entry,
+   as it is or in a JSON string (up to three deep). Escape signs outside a JSON string are an edited
+   text. Another tool's output, and the status line that Codex puts first, are not what a script showed. The entry alone is no proof: a script can call the tool and
+   show nothing. A clipped display lacks a part of the text, so it does not count; for a long spec
+   that leaves the pages, below. An edited one does not count for the same reason.
+
+Pages may be read this way too, also all in one script. Each must be shown whole, and the rule for
+joining them is the one below. A page call that failed breaks the sequence: start again at page 1.
+A helper read that gave no credit leaves the task simply unread, so the agent may read it properly
+and go on. Codex's documentation calls the transcript format unstable. An
+entry that this code does not recognise gives no credit, so a change there leads to a refusal and
+never to a false pass.
+
+**Second proof: an exact script and its output.** It needs no entry, and it is what the refusal
+tells the agent to use.
 
 | Channel        | Accepted script (the ENTIRE `exec` input)                                                 |
 | -------------- | ----------------------------------------------------------------------------------------- |
@@ -193,7 +217,7 @@ Until every page arrives and the joined text matches that digest, the guard
 gives no credit. A complete set qualifies for both advancement and workspace
 creation. A single page qualifies only when it is the complete set.
 
-The script must be exactly that literal call. An optional terminal
+For this second proof the script must be exactly that literal call. An optional terminal
 semicolon and whitespace are the only extras, the id's quotes must match, and any
 additional statement (before or after) disqualifies it, because the paired output
 only says which script produced the JSON, not which statement. The call must be a
