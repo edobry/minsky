@@ -22,7 +22,8 @@ async function createPr(
   updateResult?: { compile?: CheckoutCompileOutcome },
   createFailure?: Error,
   updateFailure?: Error,
-  skipConflictCheck = false
+  skipConflictCheck = false,
+  persistenceProvider?: Parameters<typeof sessionPrImpl>[1]["persistenceProvider"]
 ) {
   const sent: string[] = [];
   const updates: Array<{ skipConflictCheck?: boolean; skipIfAlreadyMerged?: boolean }> = [];
@@ -52,6 +53,7 @@ async function createPr(
         ],
       }),
       gitService,
+      persistenceProvider,
       updateSession: async (params) => {
         updates.push(params);
         if (updateFailure) throw updateFailure;
@@ -182,4 +184,23 @@ describe("sessionPrImpl and the compile inside its update", () => {
 
     expect("compile" in result).toBe(false);
   });
+});
+
+test("records the created pull request under the base repository and number", async () => {
+  const keys: string[] = [];
+  const db = {
+    insert: () => ({
+      values: (row: { artifactId?: string }) => {
+        if (row.artifactId) keys.push(row.artifactId);
+        return { returning: async () => [row] };
+      },
+    }),
+  };
+  const provider = { getDatabaseConnection: async () => db } as unknown as Parameters<
+    typeof sessionPrImpl
+  >[1]["persistenceProvider"];
+
+  await createPr("Scope", {}, undefined, undefined, false, provider);
+
+  expect(keys).toEqual(["github.com/test/repo#1"]);
 });
