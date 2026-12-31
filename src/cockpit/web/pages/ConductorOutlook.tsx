@@ -362,7 +362,13 @@ export function ConductorOutlook({
     const exhaustion = rebound.includes(service);
     const note = route === "claude" && !exhaustion ? fable : null;
     const impact = route === "codex" ? comparison : null;
-    const announcedDay = route === "codex" && resetDay && now < resetDay.endsAt ? resetDay : null;
+    const announcedDay =
+      route === "codex" &&
+      resetDay &&
+      now < resetDay.endsAt &&
+      (refilledAt ?? 0) <= resetDay.announcedAt
+        ? resetDay
+        : null;
     // Claude's history already dates its renewals and used resets.
     const arrivedAt =
       route === "codex"

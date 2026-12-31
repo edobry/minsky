@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { codexReadings, latestReading, recentRefill } from "./codex-refill";
+import { codexReadings, isRecentRefill, lastRefill, latestReading } from "./codex-refill";
 import { parseCodexPage, type CodexPage } from "./codex-observation";
 import { WEEK_MINUTES } from "./reset-use";
 
@@ -34,8 +34,7 @@ function page(used: readonly (number | null)[], binding = owner): CodexPage {
   });
 }
 const at = (i: number) => start + i * minute;
-const refill = (used: readonly (number | null)[], now = at(used.length)) =>
-  recentRefill(codexReadings([page(used)], owner), now);
+const refill = (used: readonly (number | null)[]) => lastRefill(codexReadings([page(used)], owner));
 
 describe("a Codex refill", () => {
   test("counts from the first reading of the new week, once five agree", () => {
@@ -67,9 +66,10 @@ describe("a Codex refill", () => {
   });
 
   test("is recent for a day", () => {
-    const used = [100, 0, 0, 0, 0, 0];
-    expect(refill(used, at(1) + day - 1)).toBe(at(1));
-    expect(refill(used, at(1) + day)).toBeUndefined();
+    expect(isRecentRefill(at(1), at(1))).toBe(true);
+    expect(isRecentRefill(at(1), at(1) + day - 1)).toBe(true);
+    expect(isRecentRefill(at(1), at(1) + day)).toBe(false);
+    expect(isRecentRefill(at(1), at(1) - 1)).toBe(false);
   });
 
   test("readings of another account do not count", () => {
@@ -85,6 +85,6 @@ describe("a Codex refill", () => {
   test("an account change starts over", () => {
     const first = page([100, 100], "b".repeat(64));
     const second = page([0, 0, 0, 0, 0, 0]);
-    expect(recentRefill(codexReadings([first, second], owner), at(6))).toBeUndefined();
+    expect(lastRefill(codexReadings([first, second], owner))).toBeUndefined();
   });
 });

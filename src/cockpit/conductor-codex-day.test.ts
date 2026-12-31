@@ -140,6 +140,25 @@ describe("the account reading saved each minute", () => {
     });
   });
 
+  test("the newer balance comes without an estimate or pace advice", async () => {
+    // History that would support an estimate if the balance came from the chats.
+    const at = now - 10_000;
+    const row = {
+      durationMinutes: 10080,
+      usedPercent: 1,
+      observedAt: at,
+      receivedAt: at,
+      resetAt: at + week - 1000,
+      limitId: "codex",
+      scope: "none",
+      planType: "promax",
+    };
+    const history = async () => [row];
+    const chats = async () => [{ ...row, coherent: true }];
+    expect(await readCodexReading({ ...source, history, latest: chats })).toHaveProperty("outlook");
+    expect(await readCodexReading({ ...source, history })).not.toHaveProperty("outlook");
+  });
+
   test("fills in when chats left no reading or the history is down", async () => {
     const latest = async () => {
       throw new Error("down");
@@ -168,8 +187,8 @@ describe("the account reading saved each minute", () => {
     expect(await readCodexReading({ ...source, account: async () => other })).toEqual(plain);
   });
 
-  test("a refill after the announcement ends the announcement", async () => {
-    const resetNotice = async () =>
+  test("a refill ends the announcement it answers, for good, and not a later one", async () => {
+    const announced = (announcedAt: number) => async () =>
       resetNoticeStateSchema.parse({
         source: "codex-resets.com",
         scope: "public-codex",
@@ -185,16 +204,33 @@ describe("the account reading saved each minute", () => {
         archive: [],
         resetDay: {
           id: "2138488687654748540",
-          announcedAt: now - 60 * minute,
+          announcedAt,
           date: "2026-12-31",
           endsAt: Date.parse("2027-01-01T08:00:00Z"),
         },
       });
-    expect(await readCodexReading({ ...source, resetNotice })).not.toHaveProperty("resetDay");
-    const before = async () => [page([100, 100])];
-    expect(await readCodexReading({ ...source, resetNotice, observations: before })).toHaveProperty(
+    const earlier = announced(now - 60 * minute);
+    expect(await readCodexReading({ ...source, resetNotice: earlier })).not.toHaveProperty(
       "resetDay"
     );
+    // The mark for the refill lasts a day. The announcement stays answered after that.
+    const day = 24 * 60 * minute;
+    const observations = async () => [page([100, 0, 0, 0, 0, 1], now - day - minute)];
+    const next = await readCodexReading({
+      ...source,
+      observations,
+      resetNotice: announced(now - day - 60 * minute),
+    });
+    expect(next).not.toHaveProperty("resetDay");
+    expect(next).not.toHaveProperty("refilledAt");
+    // News from after the refill stands beside it.
+    expect(
+      await readCodexReading({ ...source, resetNotice: announced(now - 2 * minute) })
+    ).toMatchObject({ resetDay: { date: "2026-12-31" }, refilledAt: now - 10_000 - 4 * minute });
+    const waiting = async () => [page([100, 100])];
+    expect(
+      await readCodexReading({ ...source, resetNotice: earlier, observations: waiting })
+    ).toHaveProperty("resetDay");
   });
 
   test("saved pages are read back to a given time, oldest first, and stop at a gap", async () => {
@@ -216,6 +252,13 @@ describe("the account reading saved each minute", () => {
 
     const since = files.get(head - 1)?.records[0]?.checkedAt ?? 0;
     expect((await recentPages(store.read, since)).map((p) => p.index)).toEqual([head - 1, head]);
+
+    // An unreadable archive costs its own readings, not the current balance.
+    const damaged = async (index?: number) => {
+      if (index === head - 1) throw new Error("unreadable");
+      return store.read(index);
+    };
+    expect((await recentPages(damaged, 0)).map((p) => p.index)).toEqual([head]);
 
     files.delete(head - 2);
     expect((await recentPages(store.read, 0)).map((p) => p.index)).toEqual([head - 1, head]);

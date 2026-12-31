@@ -29,9 +29,26 @@ the post hedges, states a time or is about credits or a promotion, there is no d
 
 A day is news. It is not a deadline: it never adds room, changes the pace, moves the
 coverage estimate or confirms that this account was refilled. It ends at midnight
-Pacific. It also disappears when the tracker withdraws it or when the public reading is
+Pacific. It also disappears when a reset reaches your account, when the tracker withdraws it or when the public reading is
 more than five minutes old. While a day is current the service reads the tracker about
 every four minutes instead of every five.
+
+## When a reset reaches your account
+
+For a day after a refill the row shows “Reset 5 min ago” with its age, and the bar fills
+once when the page opens. A refill answers any reset announced before it, so that mark goes
+away and does not return. A reset announced afterwards gets its own mark beside it.
+
+Conductor sees a refill in the readings that the local service takes of your account about
+once a minute. Weekly use has to fall by at least five points, the renewal has to move
+later, and five successful readings spanning at least four minutes have to agree. Around a
+reset the client can report the old and the new week in turn for some minutes, so the mark
+appears a little after the reset. It names no cause: an ordinary weekly renewal looks the
+same. A renewal or a used reset that Conductor records for Claude gets the same mark.
+
+The Codex balance on the page comes from your Codex chats while they run. When their last
+reading is no longer fresh, the page shows the service’s newer reading. That changes the
+balance only. Run-out estimates and pace advice still rest on the chats’ readings.
 
 ## How Conductor checks sources
 

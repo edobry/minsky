@@ -27,9 +27,9 @@ import {
 } from "@minsky/domain/capacity/codex-observation";
 import {
   codexReadings,
+  isRecentRefill,
+  lastRefill,
   latestReading,
-  RECENT_REFILL_MS,
-  recentRefill,
 } from "@minsky/domain/capacity/codex-refill";
 import { readPrivateReset, resetBinding } from "../commands/ops/reset-store";
 
@@ -102,7 +102,12 @@ interface Source {
   observations?: () => Promise<readonly CodexPage[]>;
 }
 
-/** Read back from the current page to `since`. A missing or unmatched page ends the walk. */
+// An announced day ends at most two days after its post. Read back that far, so that the
+// refill that answered it is still known.
+const READ_BACK_MS = 2 * 24 * 3_600_000;
+
+/** Read back from the current page to `since`. A missing, unmatched or unreadable older page
+ * ends the walk and keeps what is newer. */
 export async function recentPages(
   read: (index?: number) => Promise<CodexPage | null>,
   since: number
@@ -113,7 +118,12 @@ export async function recentPages(
     pages.unshift(next);
     const { index, records } = next;
     if (index === 0 || (records[0]?.checkedAt ?? 0) <= since) break;
-    const previous = await read(index - 1);
+    let previous: CodexPage | null = null;
+    try {
+      previous = await read(index - 1);
+    } catch {
+      // intentional-swallow: an older page can only add history. The newer ones still stand.
+    }
     next = previous && continuesCodexPage(previous, next) ? previous : null;
   }
   return pages;
@@ -216,19 +226,17 @@ export async function readCodexReading({
     }
     if ((await account()) !== key) return unavailable("not-signed-in");
     const assessedAt = now();
-    const refilledAt = recentRefill(codexReadings(pages, resetBinding(key)), assessedAt);
+    const refill = lastRefill(codexReadings(pages, resetBinding(key)));
     // Public news about a day. It says nothing about this account, so it does not
     // depend on a pace decision and a missing balance does not hide it.
     const announced = currentResetDay(notice, assessedAt);
-    const resetDay =
-      announced && (refilledAt ?? 0) <= announced.announcedAt ? announced : undefined;
-    const windows = newestWindows(
-      rows && chatWindows(rows, assessedAt),
-      latestReading(pages, resetBinding(key)),
-      assessedAt
-    );
+    const resetDay = announced && (refill ?? 0) <= announced.announcedAt ? announced : undefined;
+    const chats = rows && chatWindows(rows, assessedAt);
+    const windows = newestWindows(chats, latestReading(pages, resetBinding(key)), assessedAt);
     if (!windows) return unavailable(rows && !rows.length ? "no-reading" : "unavailable", resetDay);
-    const outlook = codexRunout(windows, readings, assessedAt);
+    // The estimate and the pace advice rest on the chats' own reading and its history, as
+    // before. The service's reading replaces the balance and nothing else.
+    const outlook = windows === chats ? codexRunout(windows, readings, assessedAt) : null;
     // The history query can observe a new limit before the next assessment.
     // codexRunout checks that its latest complete batch matches the displayed rows,
     // and retains earlier exhaustion within each still-active period.
@@ -238,7 +246,7 @@ export async function readCodexReading({
     const resetOutlook = projectResetOutlook(
       increasing && (!corroborated || advice.status !== "scheduled") ? null : journal,
       resetBinding(key),
-      windows,
+      chats ?? [],
       assessedAt,
       currentResetOffer(notice, assessedAt),
       { viewer: "cockpit", history: readings }
@@ -265,7 +273,7 @@ export async function readCodexReading({
       ...(outlook && { outlook }),
       ...(resetOutlook && { resetOutlook }),
       ...(resetDay && { resetDay }),
-      ...(refilledAt !== undefined && { refilledAt }),
+      ...(refill !== undefined && isRecentRefill(refill, assessedAt) && { refilledAt: refill }),
       reading: {
         kind: "assessment",
         provider: "openai",
@@ -295,7 +303,7 @@ export const liveCodexReading = () =>
     observations: () =>
       recentPages(
         (page) => readPrivateReset(page === undefined ? "observations" : { page }, parseCodexPage),
-        Date.now() - RECENT_REFILL_MS
+        Date.now() - READ_BACK_MS
       ),
     now: Date.now,
   });

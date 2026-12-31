@@ -107,6 +107,13 @@ describe("a Codex reset that arrived", () => {
     expect(bar()?.className).toContain("motion-safe:animate-refill");
   });
 
+  test("stands beside a newer announcement", async () => {
+    const next = { ...resetDay, announcedAt: now - minute };
+    show(respond({ ...balance(100), resetDay: next, refilledAt: now - 5 * minute }));
+    await waitFor(() => expect(codex().textContent).toContain("Reset 5 min ago"));
+    expect(dueLink().textContent).toMatch(due);
+  });
+
   test("shows its age in hours later in the day", async () => {
     show(respond({ ...balance(90), refilledAt: now - 3 * hour - 20 * minute }));
     await waitFor(() => expect(codex().textContent).toContain("Reset 3 h ago"));

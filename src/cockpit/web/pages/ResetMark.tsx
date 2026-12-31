@@ -20,23 +20,16 @@ function age(ms: number) {
   return minutes < 60 ? `${minutes} min ago` : `${Math.floor(minutes / 60)} h ago`;
 }
 
-export function ResetMark({
-  day,
-  refilledAt,
-  now,
-}: {
-  day?: ResetDay | null;
-  refilledAt?: number;
-  now: number;
-}) {
-  if (refilledAt !== undefined)
-    return (
-      <span className={mark} title={`First seen ${localDateTime.format(refilledAt)}`}>
-        <CircleCheck aria-hidden size={14} />
-        Reset {age(now - refilledAt)}
-      </span>
-    );
-  if (!day) return null;
+function Arrived({ at, now }: { at: number; now: number }) {
+  return (
+    <span className={mark} title={`First seen ${localDateTime.format(at)}`}>
+      <CircleCheck aria-hidden size={14} />
+      Reset {age(now - at)}
+    </span>
+  );
+}
+
+function Due({ day, now }: { day: ResetDay; now: number }) {
   const date = calendarDay.format(Date.parse(day.date));
   const label = `Reset ${localDay.format(now) === day.date ? "today" : date}`;
   const detail = `Announced for ${date}, Pacific time, with no hour. Opens the post.`;
@@ -52,5 +45,24 @@ export function ResetMark({
       <CalendarClock aria-hidden size={14} />
       {label}
     </a>
+  );
+}
+
+/** Both can apply: a new reset can be announced within a day of the last one. */
+export function ResetMark({
+  day,
+  refilledAt,
+  now,
+}: {
+  day?: ResetDay | null;
+  refilledAt?: number;
+  now: number;
+}) {
+  if (!day && refilledAt === undefined) return null;
+  return (
+    <span className="flex flex-wrap gap-x-2">
+      {refilledAt !== undefined && <Arrived at={refilledAt} now={now} />}
+      {day && <Due day={day} now={now} />}
+    </span>
   );
 }
