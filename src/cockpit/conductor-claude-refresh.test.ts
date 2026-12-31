@@ -7,7 +7,7 @@ const shell = (script: string) =>
 
 describe("launchVisitCheck", () => {
   // The tray stops Cockpit by signalling its whole process group. A check in that group
-  // dies midway, and its ledger then stays halted until someone rearms it.
+  // dies midway, and the next one then has to wait for the backoff.
   test("the check leads its own process group", async () => {
     expect(await shell(`[ "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$" ]`)).toBe(0);
   });

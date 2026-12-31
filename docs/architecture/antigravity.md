@@ -214,7 +214,8 @@ What is stored:
 - **Results** answer their call and say whether it failed. One whose number names no call is a line
   of its own.
 - **Folder, title and project** come from Antigravity's index, `conversation_summaries.db`. It is
-  read as it lies there and never written.
+  read as it lies there and never written. The project is looked up from the folder, so a chat whose
+  folder is already deleted has none, and only a search over all projects finds it.
 - **Every field of a step is stored**, also ones nobody knows yet, after the password filter.
 
 **Not stored**, because it is not in the record: results so large that Antigravity put them into a
@@ -223,12 +224,16 @@ uploads, the documents a chat wrote into its own folder, and chats on Google's s
 
 ### Who wrote a prompt
 
-A prompt counts as the person's only if no program can have written it:
+A prompt counts as the person's if no program is known to have written it:
 
 - it is in the desktop app, in a chat that no other chat started;
 - the chat began in the app's window, or the prompt is not its first;
 - no helper program sent this text to this chat. The app lets only these programs write as the user
   (`agentapi send-message --as-user`), and keeps a file of each message.
+
+One case cannot be told apart: an agent that operates the app's window through screen control types
+like the person, and Antigravity's files hold the same record for both. Such a prompt counts as the
+person's. Of the first 53, two were typed by a Claude chat during a setup test.
 
 Every other prompt is stored as `unknown`, all of the `agy` command among them: a script and a person
 leave the same record there. What a line was stored as does not change later. That a chat began in
