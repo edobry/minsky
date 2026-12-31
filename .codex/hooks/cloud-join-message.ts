@@ -50,7 +50,7 @@ export interface CloudMessageDeps {
   tailnet(): Promise<CloudTailnet>;
 }
 
-const realCloudMessageDeps: CloudMessageDeps = {
+export const realCloudMessageDeps: CloudMessageDeps = {
   env: process.env,
   // Loaded only here: the dispatcher runs on every prompt, and only a key message has
   // a use for the Tailnet code.
@@ -88,7 +88,11 @@ export function promptBlock(reason: string): PromptBlock {
   };
 }
 
-async function join(
+/**
+ * Join the machine with a message's key and say how it went. `cloud-key-tool.ts` uses it for
+ * the same message when a tool's answer carries it.
+ */
+export async function joinCloudMachine(
   message: Extract<CloudMessage, { kind: "join" }>,
   deps: CloudMessageDeps
 ): Promise<string> {
@@ -122,7 +126,7 @@ export async function handleCloudMessage(
   if (message.kind === "start") return promptBlock(START_REASON);
   if (message.kind === "unreadable") return promptBlock(message.reason);
   try {
-    return promptBlock(await join(message, deps));
+    return promptBlock(await joinCloudMachine(message, deps));
   } catch {
     // The error is not passed on: this step works with a key.
     return promptBlock(BROKE_OFF_REASON);

@@ -46,7 +46,6 @@ import {
 import { startWakePendingRetentionSweeper } from "../../cockpit/wake-pending-retention-sweeper";
 // mt#6195: the hourly look at the main goals, a sweep of its own for the same reason.
 import { startStandingGoalsSweeper } from "../../cockpit/standing-goals-sweeper";
-import { startClaudeEnrollmentSweeper } from "../../cockpit/claude-enrollment-sweeper";
 import { installDaemonFileLogging } from "../../cockpit/daemon-file-log";
 import {
   classifyUncaughtException,
@@ -814,9 +813,6 @@ export function createStartCommand(): Command {
       // Main goals that stand still (mt#6195): once an hour, tell a busy chat whose main
       // goal has not moved for three hours, and keep the list the first page shows.
       const stopStandingGoalsSweeper = startStandingGoalsSweeper();
-      // Claude cloud machines that ask for a Tailnet key (mt#7028). A pass does
-      // nothing while `claudeCloud.enrollment.enabled` is not true.
-      const stopClaudeEnrollmentSweeper = startClaudeEnrollmentSweeper();
       // Prod-state cache refresh (mt#2506): periodically read the prod migration
       // ledger and write the local cache that inject-prod-state.ts injects each turn.
       const stopProdStateSweeper = startProdStateRefreshSweeper();
@@ -955,7 +951,6 @@ export function createStartCommand(): Command {
         stopStaleAskCloseSweeper();
         stopWakePendingRetentionSweeper();
         stopStandingGoalsSweeper();
-        stopClaudeEnrollmentSweeper();
         stopProdStateSweeper();
         stopShortIdMapSweeper();
         stopAskStateSweeper();
