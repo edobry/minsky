@@ -371,3 +371,40 @@ describe("Codex notice evidence", () => {
     expect(await h.read(now, after)).toEqual(denied("gap"));
   });
 });
+
+test("the first weekly sample must still be fresh at the confirming check on delayed and incremental scans", async () => {
+  for (const incremental of [false, true]) {
+    for (const offset of [-1, 0, 10_000]) {
+      const h = history();
+      const initial = await h.baseline();
+      const t = start + minute;
+      const read = (
+        now: number,
+        after: CodexNoticePosition,
+        weeklyAfter: CodexNoticePosition | null
+      ) =>
+        readCodexNoticeEvidence({
+          owner: async () => owner,
+          now: () => now,
+          read: h.store.read,
+          after,
+          weeklyAfter,
+          maxPages: 4,
+        });
+      await h.append(sample(t, later));
+      const one = incremental ? await read(t, initial, null) : null;
+      if (one && one.state !== "current") throw new Error("missing first observation");
+      const checkedAt = t + CODEX_FRESH_MS + offset;
+      await h.append(sample(t + minute, later, { checkedAt }));
+      const second = await read(checkedAt, one?.position ?? initial, one?.weeklyAfter ?? null);
+      if (second.state !== "current") throw new Error("missing second observation");
+      expect(second.changes).toHaveLength(offset < 0 ? 1 : 0);
+      if (offset >= 0) {
+        const next = checkedAt + 1;
+        await h.append(sample(next, later));
+        const final = await read(next, second.position, second.weeklyAfter ?? null);
+        expect(final.changes).toHaveLength(1);
+      }
+    }
+  }
+});

@@ -70,8 +70,12 @@ async function matchesConfig(root: string, uid: number, account: string) {
 
 // Only the native account key leaves this function. Never log parser errors or file contents.
 export async function localAccount() {
+  return localAccountAt(process.env.CODEX_HOME ?? join(homedir(), ".codex"));
+}
+
+/** Keep the same file and account-store checks for isolated roots. */
+export async function localAccountAt(root: string) {
   const uid = process.getuid?.();
-  const root = process.env.CODEX_HOME ?? join(homedir(), ".codex");
   if (uid === undefined || !isAbsolute(root)) return null;
   try {
     const dir = await lstat(root);

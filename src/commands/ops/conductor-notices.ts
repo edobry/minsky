@@ -4,7 +4,7 @@
  * reads the database and decides never has the channel's settings.
  */
 import { localAccount } from "./codex-identity";
-import { readPrivateReset, resetBinding } from "./reset-store";
+import { localCache, readPrivateReset, resetBinding } from "./reset-store";
 import { parseCodexPage } from "../../../packages/domain/src/capacity/codex-observation";
 import { defaultCapacityStateDir } from "../../../packages/domain/src/capacity/live";
 import {
@@ -132,18 +132,41 @@ export function createNoticeSender(input: {
 /** The existing Mac enrollment includes Claude messages. It supplies no
  * independent permission for sending personal Codex changes. Keep them pending. */
 export function localNoticeSender() {
-  return createNoticeSender({
-    open: () => openNoticeOutbox(defaultCapacityStateDir()),
+  return createLocalNoticeSender({
+    stateDir: defaultCapacityStateDir,
+    cache: localCache,
+    account: localAccount,
     channel: createRealPrincipalChannelDeps,
     now: Date.now,
+    requestId: () => crypto.randomUUID(),
+  });
+}
+
+/** Use the same owner binding, observation markers and private outbox on each tick. */
+export function createLocalNoticeSender(host: {
+  stateDir(): string;
+  cache: typeof localCache;
+  account: typeof localAccount;
+  channel(): PrincipalChannelDeps;
+  now(): number;
+  requestId(): string;
+}) {
+  return createNoticeSender({
+    open: () => openNoticeOutbox(host.stateDir()),
+    channel: host.channel,
+    now: host.now,
     source: {
       async owner() {
-        const id = await localAccount();
+        const id = await host.account();
         return id ? resetBinding(id) : null;
       },
       read: (page) =>
-        readPrivateReset(page === undefined ? "observations" : { page }, parseCodexPage),
-      requestId: () => crypto.randomUUID(),
+        readPrivateReset(
+          page === undefined ? "observations" : { page },
+          parseCodexPage,
+          host.cache()
+        ),
+      requestId: host.requestId,
     },
   });
 }

@@ -166,7 +166,8 @@ function scheduledChanges(
       if (
         !candidate ||
         candidate.end !== point.end ||
-        to - candidate.position.observedAt >= CODEX_FRESH_MS
+        // A delayed check cannot confirm an observation that has already expired.
+        row.checkedAt - candidate.position.observedAt >= CODEX_FRESH_MS
       ) {
         candidate = point;
         continue;

@@ -288,6 +288,38 @@ describe("the notices tick", () => {
     }
   });
 
+  test.each([1, NOTICES_INCOMPLETE_EXIT])(
+    "a secondary failure preserves the original child error for exit %i",
+    async (code) => {
+      const secondary = async () => {
+        throw new Error(sensitive);
+      };
+      const events: string[] = [];
+      const tick = createNoticesTick(
+        () => exiting(code),
+        async () => {
+          events.push("deliver");
+          await secondary();
+        },
+        async () => {
+          events.push("compare");
+        },
+        async () => {
+          events.push("record");
+          await secondary();
+        }
+      );
+      const failure: unknown = await tick().catch((error: unknown) => error);
+      const stage = code === 1 ? "record" : "deliver";
+      expect(failure).toMatchObject({
+        message: childFailed,
+        secondaryFailure: { stage, reason: "failed" },
+      });
+      expect(JSON.stringify(failure)).not.toContain(sensitive);
+      expect(events).toEqual([stage]);
+    }
+  );
+
   test("an undelivered message fails the tick", async () => {
     const failure = "Conductor notice retry: not-configured";
     const deliver = () => Promise.reject(new Error(failure));

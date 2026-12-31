@@ -155,20 +155,24 @@ export function createNoticesTick(
   }, NOTICE_CHILD_MS);
   return async () => {
     exitCode = undefined;
-    let incomplete: unknown;
     try {
       await decide();
-    } catch (error) {
-      if (exitCode !== NOTICES_INCOMPLETE_EXIT) {
-        // The verified Codex history is local. A failed child must not release
-        // any send, nor prevent the next successful tick finding that change.
-        await recordOnly?.();
-        throw error;
+    } catch (childFailure) {
+      // Only the incomplete outcome can deliver what the child filed. A
+      // separate sender failure must never replace the bounded child error.
+      const stage = exitCode === NOTICES_INCOMPLETE_EXIT ? "deliver" : "record";
+      try {
+        if (stage === "deliver") await deliver();
+        else await recordOnly?.();
+      } catch {
+        // The private outbox exception can include the owner's path.
+        const primary =
+          childFailure instanceof Error ? childFailure : new Error("Conductor child failed");
+        throw Object.assign(primary, { secondaryFailure: { stage, reason: "failed" } });
       }
-      incomplete = error;
+      throw childFailure;
     }
     await deliver();
-    if (incomplete !== undefined) throw incomplete;
     if (compare) await compare();
   };
 }
