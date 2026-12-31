@@ -1,6 +1,6 @@
 import type { WorkLane } from "@minsky/shared/work-outlook";
 import { localDateTime as local, timeLeft } from "../lib/conductor-allowance";
-import type { ResetView } from "../lib/conductor-reset";
+import type { ResetDay, ResetView } from "../lib/conductor-reset";
 
 const pace = {
   hold: "On hold",
@@ -118,6 +118,35 @@ export function resetImpact(view: ResetView, lane: WorkLane, now: number, reasse
           {deadlineLabel(view)} {local.format(deadline)}
         </time>
         <span>· @thsottiaux</span>
+      </a>
+    </span>
+  );
+}
+
+// The date is already a Pacific calendar day. Format it as written, not in the viewer's zone.
+const calendarDay = new Intl.DateTimeFormat("en-US", {
+  timeZone: "UTC",
+  month: "short",
+  day: "numeric",
+});
+
+/** A day without an hour stays a sentence. Nothing on the time scale can mark it honestly. */
+export function CodexResetDay({ day }: { day: ResetDay }) {
+  return (
+    <span className="block">
+      <span className="font-medium text-foreground">
+        Reset announced for{" "}
+        <time dateTime={day.date}>{calendarDay.format(Date.parse(day.date))}</time>, Pacific time.
+        No hour given.
+      </span>{" "}
+      Unconfirmed on this account.{" "}
+      <a
+        href={day.sourceUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline underline-offset-2"
+      >
+        @thsottiaux
       </a>
     </span>
   );

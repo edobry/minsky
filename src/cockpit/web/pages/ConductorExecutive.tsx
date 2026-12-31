@@ -357,6 +357,7 @@ function SourceRow(props: RowProps) {
         {reserve}
         <div className={brief}>
           {entry.message}
+          {entry.news}
           {entry.details}
         </div>
       </td>
