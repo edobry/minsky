@@ -11,24 +11,59 @@ asks through the connector").
 
 ## The settings
 
-They belong to the Claude environment, in its settings on claude.ai. A change reaches new
-sessions. Nothing of it is stored in this repository.
+They belong to the Claude environment, in its settings on claude.ai. Nothing of it is stored
+in this repository. A change of the allowed domains reaches a running session within about a
+minute. A running session keeps the variables it has read until its machine is restored or
+rebuilt.
 
 | Setting                    | Where                | Value                                           |
 | -------------------------- | -------------------- | ----------------------------------------------- |
 | the hosts below            | allowed domains      | in addition to the domains already there        |
 | `MINSKY_CLOUD_COCKPIT_URL` | environment variable | the private address of Cockpit, with `https://` |
 
-The hosts:
+| Host                           | Why the machine needs it                                                |
+| ------------------------------ | ----------------------------------------------------------------------- |
+| `controlplane.tailscale.com`   | Tailscale's sign-in, so that this machine can join your private network |
+| `pkgs.tailscale.com`           | the download of the Tailscale program                                   |
+| the relays of the Mac's region | a Tailscale server near you that carries the encrypted traffic          |
+| a relay that you run yourself  | a relay server of your own network that carries the encrypted traffic   |
 
-- `controlplane.tailscale.com`
-- `pkgs.tailscale.com`
-- the relays that the Mac uses, for New York `derp1f.tailscale.com`, `derp1g.tailscale.com`,
-  `derp1h.tailscale.com`, `derp1i.tailscale.com`, `derp1j.tailscale.com` and
-  `derp1k.tailscale.com`
+The relays belong to the region of the Mac, because the traffic to the Mac goes through the
+Mac's relay. Minsky reads their names from the Mac's Tailscale client; for New York they are
+`derp1f.tailscale.com`, `derp1g.tailscale.com`, `derp1h.tailscale.com`,
+`derp1i.tailscale.com`, `derp1j.tailscale.com` and `derp1k.tailscale.com`. At most 18 are
+taken. Where they cannot be read, the key goes without them and the command says so.
 
-Other relays are refused then, and the join still works. The names stop fitting when
-Tailscale renames them or the Mac uses another region; `*.tailscale.com` covers all of them.
+## The card that asks for the settings
+
+You should not have to enter the hosts yourself. When a join with a key from Minsky fails
+because the environment blocks one of them, Claude in that session is told to propose the
+change on a card in the Claude app: the blocked hosts, each with the reason from the table
+above and, where `MINSKY_CLOUD_COCKPIT_URL` is not set and Minsky knows the address, that
+variable. It is told to ask for no key, token or password, and for no change of the network
+level or the setup script. Claude writes the card, so read it, and decline one that asks for
+anything else. After you accept, the machine joins by itself.
+
+- A small program on the machine keeps the one-time key, looks every 10 seconds whether the
+  hosts are allowed, and joins. It waits until the key ends and tries again after
+  a fault, also while Minsky does not answer; only a refused key ends it sooner. Accepted after
+  the key's end, `connect-claude.ts resume` or the tool call at the session's next wake brings
+  a new key.
+- The machine may fall asleep while the card waits, and the program ends with it. After you
+  accept, Claude runs the status command, which starts the program again, and the machine
+  joins as long as the key still lives.
+- For that, the key is also kept in `wait-request.json` in `~/.cache/minsky-cloud-tailnet/`, a
+  file that only the machine's user can read. It is removed when the program ends, when a join
+  shows the hosts allowed, or when the status command finds the key's time over. A machine that
+  slept past that time keeps the file until one of these, but the key in it works no more. The
+  session's transcript on the machine holds the same key.
+- Claude is asked to propose the same hosts once. After a decline, the session says what is missing, and
+  the hosts can be added by hand in the environment's settings.
+- A card is made for blocked hosts only, never for the variable alone.
+- The environment's owner accepts the card. An environment that an organization shares can
+  only be changed by its owner.
+- `bun scripts/cloud-workspace/claude-tailnet-wait.ts status` on the machine says how the
+  waiting stands.
 
 The Mac needs one stored credential: the client secret of a Tailscale OAuth client with the
 scope `auth_keys` and only the tag of Claude machines, `tag:minsky-claude-cloud`. It is kept
@@ -54,7 +89,8 @@ bun scripts/cloud-workspace/connect-claude.ts resume --tag tag:minsky-claude-clo
   --session session_<id> --execute
 ```
 
-`start` names the session "Minsky cloud workspace" and prints its link.
+`start` names the session "Minsky cloud workspace". Both `start` and `resume` print the
+session's link.
 
 A machine pauses within minutes after a turn and loses its place on the Tailnet, so a later
 turn needs `resume` again. A resumed session keeps its environment and its own checkout, on
@@ -81,19 +117,26 @@ no turn of the model. After that, and for a session that is woken:
    model sees it, joins as `claude-cloud-<device>` and blocks the message. While it does, no
    other hook of that event gets the text. If the machine is already connected, it only
    takes the name from the message.
-5. The connection counts when the device answers a ping from the Mac. The Mac waits at most
-   10 minutes: a new machine first runs its start hook and then joins.
+5. The connection counts when the device answers a ping from the Mac. The Mac waits 10
+   minutes: a new machine first runs its start hook and then joins. If the device is not
+   online 2 minutes after Claude took the message, the Mac sends one more message without the
+   key, says that a card may wait in the session, and waits until the key's 15 minutes are
+   over. The hook lets that message through to the model only where it has blocked hosts on
+   record that were not proposed yet, with the text for the card; else it blocks it. Run
+   `resume` again only after a card was answered: a message that reaches a turn that is still
+   running may pass the hooks by.
 6. The Mac then deletes the key, whether or not it was used: another join may have brought
    the machine online. After a failure the step is named, and a device that answers by then
-   counts as connected. The Mac sends no message twice and makes no second key.
+   counts as connected. The Mac sends the key once and makes no second key.
 
 No step uses GitHub.
 
 ### What the message holds, and who can read it
 
 A marker line, one line of JSON with a version, the key and the device's suffix (8 hex
-characters), and a sentence for a model that sees the message. The key stands there as it is.
-The machine leaves out a field that it does not know.
+characters), and a sentence for a model that sees the message. The line can also name the
+relay hosts and the Cockpit's address (`mcp.entityLinks.cockpitUrl`, only an `https://` one) and the time at which the key ends.
+The key stands there as it is. The machine leaves out a field that it does not know.
 
 The session's owner on claude.ai can read it, and it can stay in the machine's local
 transcript. The key works for one join only, is used seconds after it was sent and ends
@@ -102,9 +145,8 @@ after 15 minutes.
 ### A checkout without the hook
 
 Then the model gets the message, with a sentence that asks it to do nothing and end its
-turn. The device does not appear. After 10 minutes the Mac deletes the key and says so. The
-same happens when the environment does not allow Tailscale's hosts, or the machine did not
-start.
+turn. The device does not appear. The Mac deletes the key when its wait ends and says so. The
+same happens when the hosts were not allowed in time, or the machine did not start.
 
 If the command itself is stopped in the middle, a key can stay valid for up to 15 minutes.
 
@@ -128,7 +170,8 @@ is part of it.
    with the join message.
 4. After the call, the same hook takes the message out of the answer, joins as
    `claude-cloud-<device>` and puts one sentence in the answer's place. The model does not
-   get the key. An answer that the hook cannot use is replaced too.
+   get the key. Where the environment blocks a host, the text for the card takes that place.
+   An answer that the hook cannot use is replaced too.
 
 The hook goes by where the server comes from and not by its name, which a checkout's
 `.mcp.json` or a plugin can choose: only a connector's answer is used. The answer of any other
@@ -163,6 +206,10 @@ the worker then asks for one through the connector, or a message with a key foll
 runs the same steps with its key. A local session does nothing
 of it. When one paused machine came back, no message of the hook was seen, so do not count on it
 after a pause; `resume` does not need it.
+
+Before a machine that is not connected downloads anything, it asks its web proxy for every
+needed host. A refusal (HTTP 403) means that the environment blocks the host: nothing is
+downloaded and the key is not used.
 
 1. A running connection is used again, and the next step is the last one. While another
    join is under way, the start stops here and the worker is told.
@@ -214,6 +261,7 @@ On the machine:
 
 | The message says                      | Look at                                                                               |
 | ------------------------------------- | ------------------------------------------------------------------------------------- |
+| This cloud environment blocks         | the card in the session, or the allowed domains                                       |
 | Tailscale could not be downloaded     | `pkgs.tailscale.com` in the allowed domains                                           |
 | the wrong checksum                    | version and checksums in `claude-tailnet.ts`, changed together                        |
 | did not accept the certificate        | the clock of the machine, and the certificate authority of its web proxy; not the key |

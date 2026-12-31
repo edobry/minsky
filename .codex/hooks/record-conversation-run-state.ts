@@ -262,7 +262,7 @@ export function boundPayload(
  * `isCloudMessageText` of `session/cloud/join-message.ts`, because this file may
  * import nothing from the domain package. The test goes through that module's writers.
  */
-const CLOUD_MESSAGE_PREFIXES = ["minsky-cloud-start", "minsky-cloud-join"];
+const CLOUD_MESSAGE_PREFIXES = ["minsky-cloud-start", "minsky-cloud-join", "minsky-cloud-settings"];
 
 function isCloudMessage(input: ClaudeHookInput, env: Record<string, string | undefined>): boolean {
   const { prompt } = input as { prompt?: unknown };

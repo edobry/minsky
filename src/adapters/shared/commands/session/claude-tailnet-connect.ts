@@ -7,6 +7,11 @@
  * resume are the same, because a paused machine loses its place on the Tailnet.
  * The steps are described in `docs/claude-cloud-environment.md`.
  *
+ * The environment of the machine may block a host that the join needs. The key
+ * message carries the relay hosts and the Cockpit's address for that, and where the
+ * device stays away, one more message without the key gives Claude a turn, in which
+ * it can propose the hosts on a card. The Mac sees neither the card nor the reason.
+ *
  * The key is in that message only, which goes to `claude` on standard input. It is
  * in no argument, result, note or progress text. Texts of other programs are not
  * repeated: a failure has fixed text, or the text of an error that is written to
@@ -14,9 +19,13 @@
  */
 
 import { claudeSessionUrl, isClaudeSessionId } from "@minsky/domain/session/cloud/claude-session";
-import { writeJoinMessage } from "@minsky/domain/session/cloud/join-message";
+import { writeJoinMessage, writeSettingsMessage } from "@minsky/domain/session/cloud/join-message";
 import { deviceSuffix } from "@minsky/domain/session/cloud/key-handover";
-import { type WorkerKey, WorkerKeyError } from "@minsky/domain/tailscale/worker-keys";
+import {
+  type WorkerKey,
+  WorkerKeyError,
+  WORKER_KEY_SECONDS,
+} from "@minsky/domain/tailscale/worker-keys";
 import { type ClaudeCloudDependencies, runClaudeCloudRequest } from "./claude-cloud";
 
 /**
@@ -25,6 +34,11 @@ import { type ClaudeCloudDependencies, runClaudeCloudRequest } from "./claude-cl
  * A test compares this with the key's life and with the join's own limits.
  */
 export const JOIN_WAIT_MS = 10 * 60_000;
+/**
+ * From when Claude took the key message. A start took 61 seconds and a resume 5 to 42, so
+ * a machine that is only slow rarely gets the second message, and its hook then blocks it.
+ */
+export const CARD_AFTER_MS = 2 * 60_000;
 const JOIN_POLL_MS = 5_000;
 const STATUS_LIMIT_MS = 10_000;
 /** Three pings of at most five seconds each. */
@@ -52,6 +66,10 @@ export interface ConnectDeps {
   tailscale(args: string[], timeoutMs: number): Promise<{ exitCode: number; stdout: string }>;
   now(): number;
   sleep(ms: number): Promise<void>;
+  /** The relay hosts of this Mac's region, none when they cannot be read. Never throws. */
+  relayHosts(): Promise<string[]>;
+  /** The private Cockpit's address; the message leaves it out unless it is `https`. */
+  cockpitUrl?: string;
   /** Told what is being waited for. */
   onProgress?(text: string): void;
 }
@@ -88,6 +106,9 @@ class Connection {
   readonly notes: string[] = [];
   /** Where an unexpected error is counted. */
   step: ConnectStep = "device";
+  /** When the key's time is over, by this Mac's clock. */
+  private keyEndsAt = Infinity;
+  private relays: string[] = [];
   private readonly suffix: string;
 
   constructor(
@@ -111,7 +132,17 @@ class Connection {
     if (present !== null) return { address: present, alreadyConnected: true };
 
     this.step = "key";
+    // Read before the key is made, so that none of its 15 minutes goes into it.
+    this.relays = await this.deps.relayHosts();
+    if (this.relays.length === 0) {
+      this.deps.onProgress?.(
+        "The relays of this Mac's region could not be read, so the key goes without them. " +
+          "The environment has to allow them, or no traffic passes."
+      );
+    }
     this.deps.onProgress?.("Creating a one-time Tailnet key.");
+    // Counted from before the request, so never later than the key's real end.
+    this.keyEndsAt = this.deps.now() + WORKER_KEY_SECONDS * 1000;
     const key = await this.createKey();
     let address: string;
     try {
@@ -190,7 +221,13 @@ class Connection {
   private async send(key: WorkerKey): Promise<boolean> {
     this.step = "send";
     const { sessionId, directory } = this.request;
-    const brief = writeJoinMessage({ key: key.authKey, suffix: this.suffix });
+    const brief = writeJoinMessage({
+      key: key.authKey,
+      suffix: this.suffix,
+      relays: this.relays,
+      cockpitUrl: this.deps.cockpitUrl,
+      expires: key.expiresAt,
+    });
     const result = await runClaudeCloudRequest(
       { kind: "follow-up", launchId: crypto.randomUUID(), directory, sessionId, brief },
       this.deps.claude
@@ -204,15 +241,34 @@ class Connection {
     );
   }
 
-  /** The address of the device once it is online and answers, or null after the wait. */
-  private async waitForDevice(): Promise<string | null> {
-    const deadline = this.deps.now() + JOIN_WAIT_MS;
+  /** The address of the device once it is online and answers, or null at `deadline`. */
+  private async waitForDevice(deadline: number): Promise<string | null> {
     for (;;) {
       const address = await this.lookAgain(deadline);
       if (address !== null) return address;
       const left = deadline - this.deps.now();
       if (left <= 0) return null;
       await this.deps.sleep(Math.min(JOIN_POLL_MS, left));
+    }
+  }
+
+  /**
+   * One message without the key, which gives Claude a turn where the hook of the
+   * machine has blocked hosts on record. False when Claude did not take it; the
+   * wait for the join goes on either way.
+   */
+  private async giveClaudeATurn(): Promise<boolean> {
+    const { sessionId, directory } = this.request;
+    const brief = writeSettingsMessage();
+    try {
+      const { outcome } = await runClaudeCloudRequest(
+        { kind: "follow-up", launchId: crypto.randomUUID(), directory, sessionId, brief },
+        this.deps.claude
+      );
+      return outcome === "accepted" || outcome === "unconfirmed";
+    } catch {
+      // intentional-swallow: said by the caller; the wait for the join matters more.
+      return false;
     }
   }
 
@@ -246,6 +302,7 @@ class Connection {
 
   private async handOver(key: WorkerKey): Promise<string> {
     const confirmed = await this.send(key);
+    const takenAt = this.deps.now();
     this.step = "join";
     this.deps.onProgress?.(
       `${
@@ -254,15 +311,40 @@ class Connection {
           : "It is not known whether the message with the key arrived."
       } Waiting for the device, at most 10 minutes.`
     );
-    const address = await this.waitForDevice();
+    let waitEndsAt = takenAt + JOIN_WAIT_MS;
+    let waited = "10 minutes";
+    let cardMayWait = false;
+    let address: string | null = null;
+    // No second message after one that may not have arrived: without it nothing is on record.
+    if (confirmed) address = await this.waitForDevice(takenAt + CARD_AFTER_MS);
+    if (address === null && confirmed) {
+      cardMayWait = await this.giveClaudeATurn();
+      if (cardMayWait) {
+        waitEndsAt = this.keyEndsAt;
+        waited = "the 15 minutes of the key's life";
+        this.deps.onProgress?.(
+          "The machine is not online yet. If its environment does not allow Tailscale's " +
+            `hosts, the session shows a card now; accept it here: ${claudeSessionUrl(this.request.sessionId)}`
+        );
+      } else {
+        this.deps.onProgress?.(
+          "Claude did not take the second message, so the session gets no turn to propose " +
+            "hosts that its environment may lack."
+        );
+      }
+    }
+    address ??= await this.waitForDevice(waitEndsAt);
     if (address !== null) return address;
+    const afterCard = cardMayWait
+      ? '. After a later "Accept" one `resume` is enough; run it only after the card was answered.'
+      : "";
     throw new StepFailure(
       confirmed ? "join" : "send",
       `${confirmed ? "No" : "It is not known whether the message arrived, and no"} device ` +
         `${this.deviceName} with the tag ${this.request.workerTag} came online and answered a ` +
-        "ping within 10 minutes. Likely causes: the session's checkout is older than the hook " +
+        `ping within ${waited}. Likely causes: the session's checkout is older than the hook ` +
         "that takes the message, its environment blocks Tailscale's hosts, or the machine did " +
-        `not start. The machine's own answer is at ${claudeSessionUrl(this.request.sessionId)}`
+        `not start. The machine's own answer is at ${claudeSessionUrl(this.request.sessionId)}${afterCard}`
     );
   }
 }
@@ -270,8 +352,8 @@ class Connection {
 /**
  * Bring the machine of a Claude session onto the Tailnet, after a start or a
  * resume. Success means that this Mac's Tailscale client sees the device online
- * and that it answers a ping. A call makes at most one key and sends at most one
- * message, and deletes the key before it returns, whether or not it was used. Send the assignment afterwards: a message that reaches a turn that is
+ * and that it answers a ping. A call makes at most one key and sends it in one
+ * message, behind which at most one message without it goes, and deletes the key before it returns, whether or not it was used. Send the assignment afterwards: a message that reaches a turn that is
  * still running may pass the hook by.
  */
 export async function connectClaudeWorkspace(
