@@ -202,9 +202,29 @@ other way. `connect-claude.ts resume` still connects such a session from the Mac
 holds where the call fails: the server is out of reach, has no credential or no tag, or has
 given as many keys as it may.
 
+## What the start prepares for commits and pushes
+
+Before it connects the machine, `.claude/hooks/session-start.ts` brings it into the state that
+this repository's commit and push hooks expect. What is right already is skipped.
+
+- **Bun in the version of CI.** The provider's image has a version of its own. On 31 December
+  2026 that was 1.4.5: nine tests failed that pass with 1.5.0, and the push hook refused every
+  push. The hook downloads the official release and compares it with a checksum before it puts it
+  in the place of the old one, so Claude's commands and the Git hooks both use it. Version and
+  checksum are in `CLOUD_BUN` in the hook. When `ci.yml` gets another version, a test fails until
+  they follow.
+- **The packages and the generated files**, with `bun install`. A machine can start from a saved
+  state that is older than its checkout. Then the packages are behind, and so is `.agents/`, which
+  is generated and not in Git, and the commit hook refuses it. The install's `prepare` script makes
+  such files again. So this runs at every start; with nothing to do it takes about a second.
+- **Gitleaks**, which the commit hook needs.
+
+A step that fails is named to the worker, and the start goes on. Everything on the machine runs
+as root, the tests too.
+
 ## What happens at a start
 
-`.claude/hooks/session-start.ts` runs these steps on every start and resume, through
+The same hook then runs these steps on every start and resume, through
 `scripts/cloud-workspace/claude-tailnet.ts`. Without a key it stops at step 2, which is normal:
 with the person's message, the worker on a machine that is not connected at that moment is
 told to ask for one through the connector, or a message with a key follows, and either runs
@@ -230,7 +250,7 @@ downloaded and the key is not used.
 
 The worker gets one short message: Minsky answered, or the first step that failed (none
 about the connection in the case of step 2). It also
-hears of a failed `bun install` or Gitleaks install. The start itself never fails.
+hears of each failed step of the preparation above. The start itself never fails.
 
 ## Using the connection
 
