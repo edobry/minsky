@@ -243,8 +243,11 @@ export async function rulesFor(
     store,
     now,
     disabled: () => scopedRuleDeliveryDisabled(),
-    renewedAt: () =>
-      record && existsSync(record) ? lastCondensed(String(readFileSync(record, "utf-8"))) : 0,
+    renewedAt() {
+      // Not "never condensed": a missing record says as little as one that cannot be read.
+      if (!record) throw new Error("the event names no record of the chat");
+      return lastCondensed(String(readFileSync(record, "utf-8")));
+    },
     // Nothing is shown again for its age: a helper agent has an id of its own here, and the
     // record tells when the chat was condensed.
     conversationTtlMs: Number.POSITIVE_INFINITY,

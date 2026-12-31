@@ -407,7 +407,10 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
         rules.push({ name, path, ...rule });
       } catch (error) {
         // The cache must retain failed reads as well as failed directory probes.
-        unread.push(scopedRulePath(file));
+        const path = scopedRulePath(file);
+        unread.push(path);
+        const reason = error instanceof Error ? error.message : String(error);
+        deps.onFault?.(new Error(`${path}: ${reason}`, { cause: error }));
         if (error instanceof FrontMatterRefusedError) {
           (deps.reportRefused ?? ((message) => log.error(message)))(error.message);
         }

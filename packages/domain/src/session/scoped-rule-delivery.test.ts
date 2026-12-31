@@ -326,6 +326,16 @@ describe("scoped rule delivery", () => {
     }
   });
 
+  test("a rule file that cannot be read is told, also when no rule comes", () => {
+    const faults: unknown[] = [];
+    const { delivery } = setup({
+      loader: { ...loaderOf(FILES), listRuleFiles: () => ["gone.md"] },
+      onFault: (error) => faults.push(error),
+    });
+    expect(delivery.deliver(read(DOMAIN_FILE))).toBeNull();
+    expect(faults.map(String)).toEqual(["Error: .claude/rules/gone.md: no gone.md"]);
+  });
+
   test("a caller of the module can name its own note, and tell rules apart by their text", () => {
     const files = { ...FILES };
     const { delivery, clock } = setup({

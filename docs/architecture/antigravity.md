@@ -50,7 +50,7 @@ the switch that turns it off are those of Minsky's own file tools
 ([scoped-rules-in-file-tool-answers.md](scoped-rules-in-file-tool-answers.md)). What differs:
 
 - A rule comes once per chat, however long it lasts, and again after the chat was condensed. That is
-  read from the chat's record (a line of type `CHECKPOINT`). While the record cannot be read, a rule
+  read from the chat's record (a line of type `CHECKPOINT`). While the record is missing or cannot be read, a rule
   comes again after an hour. A helper agent has a chat of its own.
 - A rule of the same name with another text, as in a workspace that changes it, comes as well.
 - What came through Minsky's tools is not known here, so such a rule can come a second time.

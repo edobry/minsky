@@ -33,6 +33,7 @@ beforeEach(() => {
   base = realpathSync(mkdtempSync(join(tmpdir(), "antigravity-rules-")));
   places = { projectDir: join(base, "project"), sessionsDir: join(base, "sessions") };
   checkout(places.projectDir);
+  write(join(base, "chat/record.jsonl"), `${JSON.stringify({ type: "USER_INPUT" })}\n`);
 });
 afterEach(() => rmSync(base, { recursive: true, force: true }));
 
@@ -172,17 +173,39 @@ describe("the rules of a file", () => {
       await expect(rulesFor(call(), places)).rejects.toThrow();
     });
 
-    test("a record that cannot be read is told beside the rules", async () => {
+    test.each([
+      ["cannot be read", (path: string) => mkdirSync(path, { recursive: true }), "EISDIR"],
+      ["is not there", () => {}, "ENOENT"],
+    ])("a record that %s is told beside the rules", async (_what, instead, code) => {
       const told: string[] = [];
       const report = (line: string) => void told.push(line);
       const start = Date.parse("2026-12-31T10:00:00Z");
       expect(await rulesFor(call(), places, { now: () => start, report })).toContain(RULE);
-      mkdirSync(call().antigravity?.record ?? "", { recursive: true });
+      const record = call().antigravity?.record ?? "";
+      rmSync(record);
+      instead(record);
       // An hour later nobody knows whether the chat was condensed since.
       const later = { now: () => start + 61 * 60_000, report };
       expect(await rulesFor(call(), places, later)).toContain(RULE);
       expect(told).toHaveLength(1);
-      await expect(rulesFor(call(), places, later)).rejects.toThrow("EISDIR");
+      await expect(rulesFor(call(), places, later)).rejects.toThrow(code);
+    });
+
+    test("an event that names no record is told", async () => {
+      const unnamed = read(inProject("src/a.ts"), {
+        antigravity: { scratch: join(base, "chat/scratch") },
+      });
+      expect(await rulesFor(unnamed, places)).toContain(RULE);
+      await expect(rulesFor(unnamed, places)).rejects.toThrow("names no record");
+    });
+
+    test("a rule file that cannot be read is told", async () => {
+      write(inProject(`${RULES}/broken.md`), "---\npaths: [\n---\n\nBroken.\n");
+      const told: string[] = [];
+      const report = (line: string) => void told.push(line);
+      expect(await rulesFor(call(), places, { report })).toContain(RULE);
+      expect(told.join()).toContain("broken.md");
+      await expect(rulesFor(call(), places)).rejects.toThrow("broken.md");
     });
 
     test("a lock that stays is told, and the rules come later", async () => {
