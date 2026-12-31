@@ -329,7 +329,18 @@ async function assign(
   };
 }
 
-async function waitForWorker(deps: CloudDeps, call: Call, timeoutSeconds: number) {
+/** What the adapter tells a call. */
+interface CallContext {
+  interface?: string;
+  onProgress?: (message: string) => void;
+}
+
+async function waitForWorker(
+  deps: CloudDeps,
+  call: Call,
+  timeoutSeconds: number,
+  onProgress: CallContext["onProgress"]
+) {
   const { taskId, record } = call;
   if (!record?.assignedAt) {
     throw new ValidationError(`Task ${taskId} has no assignment at a cloud worker to wait for.`);
@@ -354,14 +365,20 @@ async function waitForWorker(deps: CloudDeps, call: Call, timeoutSeconds: number
       return { ...answer, ended: "stopped" };
     }
     if (now >= deadline) return { ...answer, ended: "timeout" };
+    // Keeps an MCP request from its idle limit.
+    onProgress?.(`Waiting for the cloud worker of ${taskId}.`);
     await deps.sleep(Math.min(POLL_MS, deadline - now));
   }
 }
 
-async function run(deps: CloudDeps, p: Params, source: string | undefined) {
+async function run(deps: CloudDeps, p: Params, context: CallContext | undefined) {
+  const source = context?.interface;
   checkParams(p);
   const call = await readCall(deps, normalizeTaskIdInput(p.taskId));
-  if (p.wait) return waitForWorker(deps, call, p.timeoutSeconds ?? DEFAULT_WAIT_SECONDS);
+  if (p.wait) {
+    const timeoutSeconds = p.timeoutSeconds ?? DEFAULT_WAIT_SECONDS;
+    return waitForWorker(deps, call, timeoutSeconds, context?.onProgress);
+  }
 
   const directory = deps.directory();
   const settings = await deps.settings(directory);
@@ -392,8 +409,7 @@ export function createTasksDispatchCloudCommand(deps: CloudDeps) {
     parameters: params,
     // It starts workers on the signed-in plan and messages them, which cannot be taken back.
     mutating: true,
-    execute: (p: InferParams<typeof params>, context?: { interface?: string }) =>
-      run(deps, p, context?.interface),
+    execute: (p: InferParams<typeof params>, context?: CallContext) => run(deps, p, context),
   };
 }
 
