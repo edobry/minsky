@@ -181,7 +181,12 @@ export function reservationCoverage(
     }
     const windows = proposal.windows.filter((item) =>
       item.period && window.period
-        ? item.period.pool === window.period.pool
+        ? item.period.pool === window.period.pool ||
+          Boolean(
+            item.allowance &&
+              window.allowance &&
+              isDeepStrictEqual(item.allowance, window.allowance)
+          )
         : item.allowance && window.allowance
           ? isDeepStrictEqual(item.allowance, window.allowance)
           : item.windowId === window.windowId

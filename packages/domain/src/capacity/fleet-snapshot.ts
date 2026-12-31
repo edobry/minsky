@@ -451,6 +451,29 @@ function projection(
     (route) => prices.get(route.resourceId) ?? checkRoute(input, route, [])
   );
   const sources = checked.map(({ source }) => source);
+  // A pause prevents new placements. Preserve the native reading and work
+  // already running on the route.
+  const paused = new Set(
+    work.routes.flatMap((route) => {
+      const resource = resources.find((r) => r.resourceId === route.resourceId);
+      return work.queue.pace === "paused" ||
+        resource?.windows.some(
+          (w) => w.pace.targetPointsPerHour !== null && w.pace.targetPointsPerHour <= 0
+        )
+        ? [route.route]
+        : [];
+    })
+  );
+  const demand =
+    interval.demand && work.queue.pace !== "unknown"
+      ? {
+          ...interval.demand,
+          offers: interval.demand.offers.map((offer) => ({
+            ...offer,
+            eligible: offer.eligible.filter((route) => !paused.has(route)),
+          })),
+        }
+      : null;
   const endAt = Math.min(interval.endAt, authority.validUntil, work.queue.offerExpiresAt, expires);
   if (!Number.isSafeInteger(endAt) || endAt <= asOf) return null;
   return {
@@ -458,7 +481,7 @@ function projection(
     project: projectId,
     mix,
     history: observedIntervals({ asOf, mix }, checked),
-    outlook: [{ ...interval, startAt: asOf, endAt, sources }],
+    outlook: [{ ...interval, demand, startAt: asOf, endAt, sources }],
   };
 }
 

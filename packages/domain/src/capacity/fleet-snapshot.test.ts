@@ -672,6 +672,72 @@ test("the shortest binding observation limits the projection even if the serve c
   expect(current.fleet?.outlook[0]?.endAt).toBe(earliest);
 });
 
+test("unset pace still protects outstanding exempt points without charging them twice", () => {
+  const { queue } = scoped("exempt");
+  const resource = queue?.input.resources[0];
+  const window = resource?.windows[0];
+  if (!resource || !window?.exemptDemand) throw new Error("Missing fixture demand");
+  const demand = window.exemptDemand;
+  const decide = (points: number, target: number | null) => {
+    const uses = demand.uses.map((u) => (u.reflectedIn === "neither" ? { ...u, points } : u));
+    const limit = {
+      ...window,
+      pace: { ...window.pace, targetPointsPerHour: target },
+      exemptDemand: { ...demand, uses, observedOrdinaryPointsPerHour: 0 },
+    };
+    return selectWorkAdmission({
+      ...sample().work.queue.input,
+      resources: [{ ...resource, windows: [limit] }],
+    });
+  };
+  for (const target of [null, 2]) {
+    expect(decide(44, target).kind).toBe("hold");
+    expect(decide(41, target)).toMatchObject({
+      kind: "propose",
+      proposal: { windows: [{ allocation: { ordinaryPoints: 4 } }] },
+    });
+  }
+});
+
+test("an applied pause preserves capacity but removes the route from new placement", () => {
+  const result = statusFor({ pace: { targetPointsPerHour: 0, observedPointsPerHour: 1 } });
+  if (!result.queue || !result.fleet) throw new Error("Missing priced pause");
+  expect(selectWorkAdmission(result.queue.input).kind).toBe("hold");
+  const point = projectFleet(priceFleet(result.fleet).input)?.fleetPace.outlook[0];
+  expect(point?.availableRate?.value).toBe(1);
+  expect(point?.feasibleCeiling?.value).toBe(0);
+});
+
+test("a pool change cannot hide the same outstanding native allowance", () => {
+  const data = matched();
+  const { work } = data;
+  const prior = selectWorkAdmission(work.queue.input);
+  if (prior.kind !== "propose") throw new Error("Expected a previous offer");
+  const proposal = {
+    ...prior.proposal,
+    windows: prior.proposal.windows.map((w) => ({ ...w, period: { ...period, pool: "previous" } })),
+  };
+  const use = {
+    useId: "unreported",
+    issuer: identity,
+    evidenceId,
+    requirement: work.queue.requirements[0],
+    proposal,
+    offeredAt: now - 1,
+    expiresAt: validUntil,
+    status: "accepted" as const,
+    history: [],
+  };
+  const journal = { revision: 3, state: { uses: [use], last: null } };
+  const result = fleetSnapshot({ ...data, work: { ...work, journal } });
+  if (!result.queue || !result.fleet) throw new Error("Expected a protected queue");
+  expect(result.queue.input.resources[0]?.windowCoverage).toBe("partial");
+  expect(selectWorkAdmission(result.queue.input).kind).toBe("hold");
+  expect(
+    projectFleet(priceFleet(result.fleet).input)?.fleetPace.outlook[0]?.feasibleCeiling
+  ).toBeNull();
+});
+
 function statusFor(replacement: Partial<AdmissionWindow> = {}, limitPercent?: number, draw = 1) {
   const base = matched();
   const { work } = base;

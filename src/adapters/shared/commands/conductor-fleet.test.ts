@@ -21,6 +21,7 @@ test("read the enrolled native comparisons without inventing a live queue", asyn
   expect(result.native.length).toBe(2);
   expect(result.queue).toBeNull();
   expect(result.fleet).toBeNull();
+  expect(result.admission).toBeNull();
   expect(result.native.map((row) => row.guide.window.subject).sort()).toEqual([claude, codex]);
   expect(result.native.map((row) => row.funding.remainingPoints).sort()).toEqual([24, 48]);
   expect(result.codex).toMatchObject({
@@ -123,6 +124,7 @@ test("one protected read accounts for the Remote exception on Codex alone and pr
     },
   });
   const chosen = selectWorkAdmission(input);
+  expect(current.admission).toEqual(chosen);
   expect(chosen).toMatchObject({
     kind: "propose",
     proposal: {

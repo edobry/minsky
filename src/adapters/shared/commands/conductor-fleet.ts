@@ -14,7 +14,8 @@ import {
 } from "@minsky/domain/capacity/service-pace-journal";
 import { readServicePace } from "@minsky/domain/capacity/service-pace-reader";
 import { limitGuide } from "@minsky/domain/capacity/service-pace-review";
-import { codexOwner, readCodexPaceReport } from "../../../../scripts/notice-pace";
+import { selectWorkAdmission } from "@minsky/domain/capacity/work-admission";
+import { codexOwner, readCodexPaceReport } from "../../../commands/ops/codex-pace-report";
 
 /** Only the protected scheduling transaction can attest this part of the snapshot. */
 export type ReadFleetWork = (
@@ -241,7 +242,7 @@ export async function prepareConductorFleet(host: FleetHost) {
       queue &&
       checkedAt < queue.offerExpiresAt;
     if (!current || !queue)
-      return { native, codex: saved?.codex ?? null, queue: null, fleet: null };
+      return { native, codex: saved?.codex ?? null, queue: null, admission: null, fleet: null };
     const resources = queue.input.resources.map((resource) => {
       const expired = resource.windows.some(
         (w) => w.evidenceExpiresAt === null || w.evidenceExpiresAt <= checkedAt
@@ -250,10 +251,14 @@ export async function prepareConductorFleet(host: FleetHost) {
         ? { ...resource, windowCoverage: "partial" as const }
         : resource;
     });
+    const input = { ...queue.input, resources };
+    // Advisory only. Scheduling still rechecks occupancy and authority at commit.
+    const admission = queue.pace === "positive" ? selectWorkAdmission(input) : null;
     return {
       native,
       codex: saved?.codex ?? null,
-      queue: { ...queue, input: { ...queue.input, resources } },
+      queue: { ...queue, input },
+      admission,
       fleet: fleet && (fleet.outlook[0]?.endAt ?? asOf) > checkedAt ? fleet : null,
     };
   };

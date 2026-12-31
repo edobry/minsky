@@ -472,7 +472,7 @@ function ordinaryPace(
 ): AdmissionPace | null {
   const { targetPointsPerHour: target, observedPointsPerHour: observed } = window.pace;
   const demand = window.exemptDemand;
-  if (target === null || target <= 0 || demand === undefined) {
+  if ((target !== null && target <= 0) || demand === undefined) {
     return { target, observed, validUntil: end };
   }
   if (
@@ -508,13 +508,16 @@ function ordinaryPace(
   // The evidence fixes the budget and its horizon together. A later acceptance rechecks
   // expiry against the live clock without pricing the same allocation a second time.
   const hours = (demand.until - demand.asOf) / HOUR_MS;
-  const available = Math.min(target * hours - committed, headroom) - prospective;
+  // An unset rate removes the time budget only. Exempt commitments are already
+  // in headroom. Additional exempt demand still needs physical protection.
+  const budget = target === null ? headroom : Math.min(target * hours - committed, headroom);
+  const available = budget - prospective;
   const ordinaryPoints = Math.max(0, available);
   const rate = ordinaryPoints / hours;
   if (!Number.isFinite(available) || !Number.isFinite(rate)) return null;
   return {
-    target: rate,
-    observed: demand.observedOrdinaryPointsPerHour,
+    target: target === null ? null : rate,
+    observed: target === null ? observed : demand.observedOrdinaryPointsPerHour,
     allocation: { ordinaryPoints, shortfallPoints: Math.max(0, -available) },
     validUntil: Math.min(demand.validUntil, demand.until),
   };
