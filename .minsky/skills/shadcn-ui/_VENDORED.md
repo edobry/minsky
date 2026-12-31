@@ -8,7 +8,8 @@
 - **Bundle:** mt#1768 (Cockpit design + engineering bundle)
 
 This skill is vendored from the upstream repo with two local modifications. To update,
-refetch from the source URL and replace SKILL.md, then re-apply both strips below.
+refetch from the source URL, replace `.minsky/skills/shadcn-ui/SKILL.md`, re-apply both strips
+below, and run `minsky compile`.
 
 ## Modification 1 (mt#1777): frontmatter `allowed-tools` strip
 
