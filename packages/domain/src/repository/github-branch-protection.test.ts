@@ -52,7 +52,7 @@ function rawProtection(overrides: Partial<Record<string, unknown>> = {}): Record
   };
 }
 
-function buildMockOctokit(opts: { protection?: Record<string, unknown> } = {}) {
+function buildMockOctokit(opts: { protection?: Record<string, unknown>; readError?: Error } = {}) {
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   const protection = opts.protection ?? rawProtection();
 
@@ -61,6 +61,7 @@ function buildMockOctokit(opts: { protection?: Record<string, unknown> } = {}) {
       repos: {
         getBranchProtection: mock(async (params: Record<string, unknown>) => {
           calls.push({ method: METHOD_GET, params });
+          if (opts.readError) throw opts.readError;
           return { data: protection };
         }),
         updateBranchProtection: mock(async (params: Record<string, unknown>) => {
@@ -74,6 +75,44 @@ function buildMockOctokit(opts: { protection?: Record<string, unknown> } = {}) {
 }
 
 describe(METHOD_GET, () => {
+  // mt#3532: a denied REST read used to suggest only changing permissions.
+  test("offers a separate exact-ref read without changing identity on denial", async () => {
+    const cause = Object.assign(new Error("Resource not accessible by integration"), {
+      status: 403,
+    });
+    const oct = buildMockOctokit({ readError: cause });
+    const error = await getBranchProtection(
+      TEST_GH,
+      "team/O'Brien-$(date)",
+      oct as unknown as Parameters<typeof getBranchProtection>[2]
+    ).catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(MinskyError);
+    expect(error).toMatchObject({ classification: { kind: "permission", status: 403 }, cause });
+    if (!(error instanceof Error)) throw new Error("Expected a denied REST read");
+    // The CLI formats only the first line (up to 300 characters).
+    expect(error.message.split("\n")[0]?.slice(0, 300)).toMatch(/REST.*gh api graphql.*rulesets/);
+    expect(error.message).toContain("gh api graphql");
+    expect(error.message).toContain("ref(qualifiedName: $ref)");
+    expect(error.message).toContain(String.raw`-f ref='refs/heads/team/O'\''Brien-$(date)'`);
+    expect(error.message).toContain("requiresStrictStatusChecks");
+    expect(error.message).toContain("rulesets");
+    expect(error.message).toContain("not attempted");
+    expect(oct.rest.repos.getBranchProtection).toHaveBeenCalledTimes(1);
+  });
+
+  test("a missing classic rule leaves applicable rulesets unknown", async () => {
+    const oct = buildMockOctokit({
+      readError: Object.assign(new Error("Branch not protected"), { status: 404 }),
+    });
+    await expect(
+      getBranchProtection(
+        TEST_GH,
+        "feature/foo",
+        oct as unknown as Parameters<typeof getBranchProtection>[2]
+      )
+    ).rejects.toThrow("/repos/test-owner/test-repo/rules/branches/feature%2Ffoo");
+  });
+
   test("maps nested {enabled} envelopes to flat boolean fields", async () => {
     const oct = buildMockOctokit({
       protection: rawProtection({ enforce_admins: { enabled: true } }),

@@ -325,6 +325,24 @@ export interface ErrorContext {
   sourceBranch?: string;
   /** Base branch (for create PR) */
   baseBranch?: string;
+  /** Only for classic branch protection reads, never updates. */
+  protectionReadBranch?: string;
+}
+
+function protectionReadHelp({ owner, repo }: ErrorContext, branch: string): string {
+  const query =
+    "query($owner: String!, $repo: String!, $ref: String!) { repository(owner: $owner, name: $repo) { ref(qualifiedName: $ref) { branchProtectionRule { pattern requiresStrictStatusChecks requiresStatusChecks requiredStatusCheckContexts requiresApprovingReviews requiredApprovingReviewCount isAdminEnforced allowsForcePushes } } } }";
+  const [org, name, ref] = [owner, repo, branch].map(encodeURIComponent);
+  const rules = `/repos/${org}/${name}/rules/branches/${ref}`;
+  return (
+    "With an already signed-in GitHub CLI account that can read this repository, " +
+    "try these independent reads (not attempted here).\n" +
+    "GraphQL shows a subset of classic settings. Missing fields and null results do not establish that protection is off.\n" +
+    `gh api graphql -f query='${query}' -f owner=${safeShellQuote(owner)} ` +
+    `-f repo=${safeShellQuote(repo)} -f ref=${safeShellQuote(`refs/heads/${branch}`)}\n` +
+    "Check active rulesets separately.\n" +
+    `gh api --paginate ${safeShellQuote(rules)}`
+  );
 }
 
 /**
@@ -448,6 +466,13 @@ export function handleOctokitError(error: unknown, ctx: ErrorContext): never {
       info.messageLower.includes("forbidden")) &&
     !info.messageLower.includes("422")
   ) {
+    if (ctx.protectionReadBranch !== undefined) {
+      throw new GitHubApiError(
+        `GitHub Permission Denied. REST denied this identity the branch protection read. Try gh api graphql with repository.ref.branchProtectionRule and check rulesets separately. See the forge_branch_protection_get MCP error for commands.\n${protectionReadHelp(ctx, ctx.protectionReadBranch)}`,
+        classOf("permission", info),
+        error
+      );
+    }
     throw new GitHubApiError(
       `GitHub Permission Denied\n\n` +
         `You don't have permission to ${ctx.operation} in ` +
@@ -467,6 +492,13 @@ export function handleOctokitError(error: unknown, ctx: ErrorContext): never {
     info.messageLower.includes("404") ||
     info.messageLower.includes("not found")
   ) {
+    if (ctx.protectionReadBranch !== undefined) {
+      throw new GitHubApiError(
+        `GitHub Not Found. REST found no visible classic branch protection. Check the branch name, access and active rulesets separately.\n${protectionReadHelp(ctx, ctx.protectionReadBranch)}`,
+        classOf("not-found", info),
+        error
+      );
+    }
     // mt#4692: reaching a SUB-RESOURCE endpoint (a workflow file, a branch,
     // a label, ...) already proves the repo resolved — see
     // `requestAddressesSubResource`. Only checked when there is no PR
