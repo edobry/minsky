@@ -84,10 +84,26 @@ reports the crash to guard health.
 ### The chat's record
 
 Some checks look at what the chat did before: whether a task's spec was read, whether tests ran,
-what the closing message says. `antigravity-hook-policy.ts` marks them. For these the translator
-reads the record Antigravity keeps and writes it down once more as Claude Code would, in a private
-temporary folder that is deleted when the checks have ended. `antigravity-transcript.ts` does that,
-on top of the reader that storing the chats uses (`antigravity-steps.ts`).
+what the closing message says. These run with the record:
+
+| When          | Check                            | What it does                                               |
+| ------------- | -------------------------------- | ---------------------------------------------------------- |
+| before a call | `check-task-spec-read`           | refuses to advance or start a task whose spec was not read |
+| before a call | `dispatch-pretooluse`, 11 guards | advise or record                                           |
+| after a call  | `pr-wait-by-timer`               | advises to wait for a review, not for a time               |
+| end of a turn | `dispatch-stop`, 11 guards       | look at the closing message; a note sends the chat on once |
+
+The 11 are `duplicate-check-search-provenance`, `duplicate-check-candidate-read`,
+`claim-provenance-scan`, `evidence-record-provenance`, `new-surface-design-pass`,
+`enumeration-scope-check`, `spec-scope-execution-check`, `cli-mcp-substitution` and the three
+`operator-deferral-*-surface*` guards. These stay out although they read a chat: `compose-step`,
+`handoff-at-work-boundary`, `record-agent-launch` and `record-subagent-invocation`. The reasons are
+in `antigravity-hook-policy.ts`, which also marks the checks that get the record.
+
+For these the translator reads the record Antigravity keeps and writes it down once more as Claude
+Code would, in a private temporary folder that is deleted when the checks have ended.
+`antigravity-transcript.ts` does that, on top of the reader that storing the chats uses
+(`antigravity-steps.ts`). It takes about a millisecond, and 60 for a chat of 7 MB.
 
 - Antigravity names `transcript.jsonl` in the event. It shortens calls and results, so the
   `transcript_full.jsonl` beside it is read. This format is not documented and can change.
@@ -98,9 +114,11 @@ on top of the reader that storing the chats uses (`antigravity-steps.ts`).
 - The record does not prove who wrote a prompt: another program can write as the user
   (`agentapi send-message --as-user`). A check that needs the person's own words therefore finds
   none. `handed-back-work-check` stays silent for this reason.
-- If a line cannot be read, the check is told that the record is incomplete. If none can be read,
-  the check runs as if there were no record, the spec-read check lets the call pass, and stderr
-  names the reason.
+- If a line cannot be read, the check is told that the record is incomplete. The spec-read check
+  then refuses unless the read is in the rest.
+- If no step can be read, the check runs as if there were no record, and the spec-read check lets
+  the call pass. If a helper's main chat cannot be read, the helper's own record still counts. In
+  both cases stderr names the reason.
 
 After an update of `agy`, `bun scripts/smoke-antigravity-checks.ts --execute` shows in one short
 chat with made-up tasks whether this still works.

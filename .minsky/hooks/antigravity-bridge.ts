@@ -427,13 +427,14 @@ function chatOpener(cwd: string, report: (line: string) => void): BridgeDeps["op
       // checks still have to run, and a translator that does not load refuses every call.
       const { copyChat } = await import("./antigravity-transcript");
       const call = (name: string, args: Record<string, unknown>) => claudeTool(name, args, cwd);
-      const chat = copyChat(event, { call, exitCode }, report);
+      // Before the copy is made: a signal that comes meanwhile is handled when it is there.
       for (const signal of ["SIGALRM", "SIGTERM", "SIGINT"] as const) {
         process.once(signal, () => {
           chat?.remove();
           process.exit(1);
         });
       }
+      const chat = copyChat(event, { call, exitCode }, report);
       return chat;
     } catch (error) {
       report(`the chat's record: ${error instanceof Error ? error.message : String(error)}`);

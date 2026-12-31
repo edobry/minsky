@@ -195,6 +195,7 @@ describe("an Antigravity chat in Claude Code's lines", () => {
   test.each([
     ["a last line that is still being written", '{"step_index":9,"type":"GEN'],
     ["a step of a type nobody knows", '{"step_index":9,"type":"NEW_KIND","content":"?"}\n'],
+    ["a call without a name", '{"step_index":9,"type":"PLANNER_RESPONSE","tool_calls":[{}]}\n'],
   ])("%s makes the record incomplete and keeps the rest", (_what, more) => {
     const copy = claudeChat(MAIN, chat + more, translation);
     const { lines, complete } = parseTranscriptRecords(copy.text);
@@ -433,10 +434,19 @@ describe("the files the checks open", () => {
     ["there is no record", () => undefined],
     ["only the short form is there", () => store(MAIN, reads(TASK), SHORT_FORM)],
     ["no line can be read", () => store(MAIN, "new format\n")],
+    ["no step is of a known type", () => store(MAIN, record({ type: "ASK" }, { type: "ACT" }))],
   ])("when %s, there is no copy and the reason is reported", (_what, prepare) => {
     prepare();
     expect(copy()).toBeUndefined();
     expect(reports).toHaveLength(1);
+  });
+
+  test("a helper's call is judged as unknown when the main chat cannot be read, and it is said", () => {
+    store(HELPER, reads("mt#2"));
+    expect(status(HELPER)).toBe("unknown");
+    expect(reports).toEqual([expect.stringContaining(MAIN)]);
+    store(HELPER, reads(TASK));
+    expect(status(HELPER)).toBe("verified");
   });
 
   test("a path that does not belong to the chat is not opened", () => {

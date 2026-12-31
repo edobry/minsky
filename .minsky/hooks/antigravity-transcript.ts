@@ -36,9 +36,9 @@ export interface Translation {
 export interface ClaudeChat {
   /** The record in Claude Code's lines. */
   text: string;
-  /** Steps that were read. */
+  /** Steps of a known type. */
   read: number;
-  /** Lines that could not be read, and steps of a type nobody knows. */
+  /** Lines and calls that could not be read, and steps of a type nobody knows. */
   unread: number;
   /** The ids of the helpers this chat started. */
   helpers: string[];
@@ -199,14 +199,16 @@ export function claudeChat(
       unread++;
       continue;
     }
+    unread += step.unreadCalls ?? 0;
     if (step.role === "assistant" && step.calls.length === 0) closing = textOf(step.content);
     else if (step.role === "assistant" || step.role === "user") closing = undefined;
     lines.push(JSON.stringify({ ...line, uuid: step.key, timestamp: step.createdAt }));
   }
+  const read = lines.length;
   for (let i = 0; i < unread; i++) lines.push(UNREAD_LINE);
   return {
     text: lines.map((line) => `${line}\n`).join(""),
-    read: steps.length,
+    read,
     unread,
     helpers: [...helpers],
     ...(closing ? { closing } : {}),
@@ -246,14 +248,17 @@ export function copyChat(
   for (let id = waiting.shift(); id !== undefined; id = waiting.shift()) {
     if (chats.has(id)) continue;
     let chat: ClaudeChat | undefined;
+    let fault = "no step of it is of a known form";
     try {
       const text = String(readFileSync(join(store, id, LOGS, FULL_RECORD), "utf-8"));
       chat = claudeChat(id, text, translation);
     } catch (error) {
-      if (id === own) return nothing(error instanceof Error ? error.message : String(error));
-      // intentional-swallow: a helper may have no record yet. A missing main chat is marked below.
+      fault = error instanceof Error ? error.message : String(error);
     }
-    if (id === own && chat?.read === 0) return nothing("no line of it could be read");
+    if (!chat?.read) {
+      if (id === own) return nothing(fault);
+      report(`the record of chat ${id}, which belongs to chat ${own}, is not complete: ${fault}`);
+    }
     chats.set(id, chat);
     waiting.push(...(chat?.helpers ?? []));
   }

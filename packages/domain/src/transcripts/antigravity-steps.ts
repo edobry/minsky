@@ -70,6 +70,8 @@ export interface AntigravityStep {
   model?: unknown;
   tokens?: unknown;
   calls: AntigravityCall[];
+  /** Entries of `tool_calls` that could not be read. Absent when there are none. */
+  unreadCalls?: number;
   result?: Result;
 }
 
@@ -244,6 +246,8 @@ export function callsOfResults(
       continue;
     }
     if (answer?.stepIndex === undefined || step.stepIndex === undefined) continue;
+    // A missing entry shifts the places of the others.
+    if (answer.unreadCalls) continue;
     if (seen.get(answer.stepIndex) !== 1 || seen.get(step.stepIndex) !== 1) continue;
     const callIndex = step.stepIndex - answer.stepIndex - 1;
     if (answer.calls[callIndex]) tied.set(step.key, { callStep: answer.key, callIndex });
@@ -286,12 +290,19 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
     }
     const role = roleOf(type);
     const calls: AntigravityCall[] = [];
+    let unreadCalls = 0;
     if (Array.isArray(row.tool_calls)) {
       for (const item of row.tool_calls) {
-        if (!object(item)) continue;
+        if (!object(item)) {
+          unreadCalls++;
+          continue;
+        }
         const identity = identifiers(item, CALL_KEYS, callCounts);
         const name = label(item.name);
-        if (!name) continue;
+        if (!name) {
+          unreadCalls++;
+          continue;
+        }
         if (identity.id && role === "assistant")
           positions.set(identity.id, { callStep: key, callIndex: calls.length });
         const status = label(item.status);
@@ -310,6 +321,7 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
       role,
       origin: originOf(row, role),
       calls,
+      ...(unreadCalls ? { unreadCalls } : {}),
       stepIndex:
         typeof row.step_index === "number" &&
         Number.isSafeInteger(row.step_index) &&

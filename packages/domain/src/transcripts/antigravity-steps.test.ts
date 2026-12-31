@@ -63,6 +63,13 @@ describe("the call a result answers, by step number", () => {
     expect(tied(answer(4, "a"), answer(4, "b"), result(5))).toEqual([]);
   });
 
+  test("an answer with a call that cannot be read ties nothing: the places have shifted", () => {
+    const damaged = { ...answer(4, "a", "b"), tool_calls: [{ args: {} }, { name: "b", args: {} }] };
+    expect(read(damaged).steps[0]).toMatchObject({ unreadCalls: 1, calls: [{ name: "b" }] });
+    expect(tied(damaged, result(5, "one"), result(6, "two"))).toEqual([]);
+    expect(read(answer(4, "a")).steps[0]).not.toHaveProperty("unreadCalls");
+  });
+
   test("a later answer's calls do not reach back over another step", () => {
     expect(tied(answer(4, "a", "b"), result(5, "one"), answer(6, "c"), result(7, "x"))).toEqual([
       "one <- a",
