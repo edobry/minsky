@@ -66,6 +66,13 @@ If a correction would change the decision or the same validation error persists 
 
 Run this before posting an escalation:
 
+**Check the decision in this question first.** Before `asks_create` or `AskUserQuestion`, search for what the person would decide. A passing /plan-task gate (p) in the same pass does not discharge this check. It covered the spec's decision. The question may raise another.
+
+- Search accepted records in `docs/architecture/adr-*.md`, Notion under the Minsky home page, and answered Asks. Search the subject and previous names, including related work outside the filing task. Do this before designing around an unsettled assumption too.
+- For a `direction.decide` or `authorization.approve` with a task, run `bun scripts/asks-prior-decisions.ts --task 'mt#N'` with the actual task number. It lists questions on that task, its parent and the tasks their specs name, including Asks named in those specs. Inspect relevant records privately by ID or with `--details`. Read the choice, date, full reply and note together. Check scope, later changes and who answered. A link alone proves no match. A failed source or incomplete lookup remains unknown.
+- If the answer still settles this question, carry it forward. If it is open, use the existing Ask and keep its owner and receipt. Never spend a prior approval again. Ask only for the part still undecided and say what changed. When a limit rules out an option, give the check and identify whose limit it is (vendor, our code or this machine). Call an untried option untried.
+- In the question or `contextRefs`, cite the governing record and state **match / extend / deviate** for the recommendation. Lead with any departure already made. If neither corpus governs, say “searched both corpora, none governs” and include the Ask search result. Keep the evidence brief. Never paste private replies or a list of irrelevant hits.
+
 1. **State the question in plain language**, not by referent. "Should I do A or B?" with A and B identified by label-only forces the user to look up what those labels mean. Restate the options inline.
 2. **Inline the full content of every option**, not just its name. A bulleted shape with one sentence each is the floor. If the options live in a spec or memory, copy the relevant text into the escalation — don't link. Copying the text is right; copying a NORMATIVE marker (`(recommended)`, `preferred`, a ranking) without its source is not — see item 4.
 3. **List the decision drivers** — the factors that distinguish the options. The user should see what _would_ tilt the choice, not infer it.
