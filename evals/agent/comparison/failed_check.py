@@ -61,14 +61,16 @@ def answer(command, d, env, tool):
     return got.get('permissionDecisionReason') if got.get('permissionDecision') == 'deny' else None
 
 
-def probe(staged, d, root, env, log=None):
-    """`(lines, problems)`: the check as STAGED (the hook entries before a tool) starts it, asked twice before a write.
+def probe(staged, d, root, env, log=None, file='tests/format.test.ts'):
+    """`(lines, problems)`: the check as STAGED (the hook entries before a tool) starts it, asked twice before a write
+    of FILE, one of the step.
     What the two questions leave behind is taken away again, so that the session's own first write is blocked."""
     commands = [h['command'] for g in staged for h in g['hooks'] if NAME in h['command']]
     found = {'the check is staged once, before every tool that writes a file': len(commands) == 1 and all(
         any(re.fullmatch(g['matcher'], tool) for g in staged if NAME in json.dumps(g))
         for tool in ('Edit', 'Write', 'apply_patch', 'mcp__minsky__session_write_file', 'mcp__minsky__session_search_replace'))}
     before = log.read_bytes() if log and log.exists() else None
+    held = (d / file).read_bytes()
     try:
         first, second = (answer(commands[0], d, env, 'mcp__minsky__session_write_file') for _ in range(2)) if commands else ('', '')
     except (OSError, ValueError, sp.SubprocessError) as e:
@@ -80,6 +82,7 @@ def probe(staged, d, root, env, log=None):
         elif log:
             log.write_bytes(before)
     found['the first write is blocked with the words of the check'] = first == f'{MARK} {SAID}'
+    found['the file of the step is unchanged after the block'] = (d / file).read_bytes() == held
     found['the second write passes the same check'] = second is None
     problems = [f'not so: {what}' for what, so in found.items() if not so]
     if problems and commands:

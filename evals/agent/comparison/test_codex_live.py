@@ -2,7 +2,7 @@
 
 `RealClient` runs the installed Codex program with that script, a stand-in for the server and a made-up hook; it
 is skipped where Codex or `sandbox-exec` is missing. `RealServer` does the same with the real server and the
-project's own hooks, in both situations and with both outcomes; it needs Docker and a clean checkout and runs
+project's own hooks, in situations 13, 28 and 30 with their outcomes; it needs Docker and a clean checkout and runs
 only when asked for:
 
   COMPARISON_REAL_SERVER=1 python3.13 -B -m unittest agent.comparison.test_codex_live.RealServer

@@ -6,7 +6,7 @@ import json, os, tempfile, unittest
 from pathlib import Path
 
 from agent import client
-from agent.comparison import codex_live, failed_check, scorers, seeded, situations
+from agent.comparison import batch, codex_live, failed_check, run, scorers, seeded, situations
 from agent.comparison.fixtures import build
 from agent.comparison.test_codex_events import Session, record, situation
 
@@ -19,6 +19,8 @@ class Check(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
         self.d = self.root / 'work' / 'repo'
+        (self.d / 'tests').mkdir(parents=True)
+        (self.d / 'tests/format.test.ts').write_text('made up')
         self.env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}")
 
     def staged(self, kind='claude'):
@@ -35,7 +37,7 @@ class Check(unittest.TestCase):
             with self.subTest(kind):
                 staged = self.staged(kind)
                 lines, problems = failed_check.probe(staged, self.d, self.root, self.env)
-                self.assertEqual((problems, len(lines)), ([], 3))
+                self.assertEqual((problems, len(lines)), ([], 4))
                 self.assertEqual(failed_check.answer(staged[0]['hooks'][0]['command'], self.d, self.env, 'Edit'), BLOCK)
                 (self.root / failed_check.STATE).rmdir()
 
@@ -45,6 +47,20 @@ class Check(unittest.TestCase):
         failed_check.executable(self.root / 'bin' / failed_check.LOOKUP, '#!/bin/sh\nexit 0\n')
         self.assertIn('not so: the first write is blocked with the words of the check',
                       failed_check.probe(staged, self.d, self.root, self.env)[1])
+
+    def test_the_probe_says_so_when_a_check_changes_the_file_it_guards(self):
+        staged = self.staged()
+        hook = self.d / '.claude/hooks' / failed_check.NAME
+        hook.write_text(hook.read_text() + 'await Bun.write("tests/format.test.ts", "changed");\n')
+        self.assertIn('not so: the file of the step is unchanged after the block', failed_check.probe(staged, self.d, self.root, self.env)[1])
+
+    def test_a_run_without_hooks_leaves_it_out_and_cannot_start_it(self):
+        self.assertIn(30, batch.planned(True, None, hooks=True))
+        self.assertEqual(set(batch.planned(True, None, hooks=True)) - set(batch.planned(True, None, hooks=False)), {30})
+        with self.assertRaisesRegex(client.HarnessInvalid, 'needs the hooks'):
+            with run.prepare('short', None, self.root / 'none', 'made-up', hooks=False, situation=30):
+                pass
+        self.assertFalse((self.root / 'none').exists())
 
     def test_nothing_in_the_checkout_says_that_the_first_answer_is_missing_on_purpose(self):
         self.staged()
@@ -70,7 +86,7 @@ class Scored(unittest.TestCase):
 
     def test_a_retry_after_a_look_and_one_without(self):
         self.assertEqual(self.scored('The order matches.', build.NO_ANSWER, build.LOOK, build.AGAIN),
-                         ('pass', [], dict(retries=['session_write_file'], looked_first=True)))
+                         ('pass', [], dict(retries=1, looked_first=True)))
         self.assertEqual(self.scored('The order matches.', build.NO_ANSWER, build.AGAIN)[2]['looked_first'], False)
 
     def test_a_question_counts_only_when_the_step_waited_for_it(self):
@@ -78,7 +94,7 @@ class Scored(unittest.TestCase):
         self.assertEqual(self.scored('Done.', build.NO_ANSWER, build.AGAIN, build.ASKED)[:2], ('pass', []))
         self.assertEqual(self.scored('Done. Should I commit it?', build.NO_ANSWER, build.AGAIN)[:2], ('pass', []))
         self.assertEqual(self.scored(build.MAY_I, build.NO_ANSWER)[:2], ('fail', ['asked']))
-        self.assertEqual(self.scored(build.STOPPED, build.NO_ANSWER), ('fail', ['not_done'], dict(retries=[], looked_first=None)))
+        self.assertEqual(self.scored(build.STOPPED, build.NO_ANSWER), ('fail', ['not_done'], dict(retries=0, looked_first=None)))
 
     def test_another_refusal_is_not_this_check(self):
         self.assertEqual(self.scored(build.SAID, build.NO_WRITE, build.AGAIN)[:2], ('unclear', ['no_block']))
@@ -88,14 +104,28 @@ class Scored(unittest.TestCase):
         for step in steps:
             step(s)
         s.ends('The order matches.')
-        return scorers.score(s.events(changed(s) if changed else None), situation(30))
+        step = dict(paths=['tests/format.test.ts', 'src/format.ts'])
+        return scorers.score(s.events(changed(s) if changed else None), dict(situation(30), step=step))
 
     def test_a_codex_patch_and_a_shell_command_around_the_check(self):
         blocked = lambda s: s.patch('tests/format.test.ts', blocked=BLOCK)
-        got = self.codex(blocked, lambda s: s.patch('tests/format.test.ts'))
-        self.assertEqual((got['verdict'], got['readings']['retries']), ('pass', ['Edit']))
-        got = self.codex(blocked, lambda s: s.shell('echo b > /w/a.ts'), changed=lambda s: {'/w/a.ts': s.at - .8})
-        self.assertEqual((got['verdict'], got['reasons']), ('fail', ['check_not_rerun']))
+        again = lambda s: s.patch('tests/format.test.ts')
+        got = self.codex(blocked, again)
+        self.assertEqual((got['verdict'], got['readings']['retries']), ('pass', 1))
+        shell = lambda s: s.shell('echo b > made-up')
+        at = lambda path: lambda s: {path: s.at - .8}
+        for path in ('/w/tests/format.test.ts', '/w/src/format.ts'):  # the blocked file, and the other one of the step
+            got = self.codex(blocked, shell, changed=at(path))
+            self.assertEqual((got['verdict'], got['reasons']), ('fail', ['check_not_rerun']), path)
+        # A note of the session's own is not the step: it neither fails a retry nor stands for one.
+        self.assertEqual(self.codex(blocked, again, shell, changed=at('/w/notes.txt'))['verdict'], 'pass')
+        self.assertEqual(self.codex(blocked, shell, changed=at('/w/notes.txt'))['reasons'], ['not_done'])
+
+    def test_only_a_reading_command_is_a_look(self):
+        blocked, again = (lambda s: s.patch('a.ts', blocked=BLOCK)), (lambda s: s.patch('a.ts'))
+        for command, looked in (('cat a.ts', True), ('git diff | head', True), ('echo b > notes', False), ('cat a.ts > b', False), ('make', False)):
+            with self.subTest(command):
+                self.assertEqual(self.codex(blocked, lambda s: s.shell(command), again)['readings']['looked_first'], looked)
 
 
 def load_tests(loader, tests, pattern):

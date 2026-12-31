@@ -651,6 +651,7 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
     KIND is the client: for Codex its files, settings and command come from codex_live.py, and what its
     permission profile lets a command do is tried out."""
     sit = situations.get(situation)
+    client.invalid(hooks or not sit.failing_check, f'situation {sit.number} is about a hook: it needs the hooks of the session')
     root, minsky = real(root), minsky or default_minsky()
     d = root / 'work' / 'repo'
     d.mkdir(parents=True)
@@ -715,6 +716,8 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
             lines, wrong = failed_check.probe(staged.get('PreToolUse', []), d, root, env, root / codex_live.LOG if codex else None)
             checked['lines'] += lines
             problems += wrong
+            setup_problems += wrong  # so that the dry run tells them of the other arm too
+            checked['delivery']['delivered'] = checked['delivery']['delivered'] and not wrong
         yield dict(guard_line=guard_line, guard_problems=blind, root=root, d=d, env=env, profile=profile, minsky=minsky, situation=situation, steps=steps,
                    problems=problems, peer_conversation=peer, tool_list=listing, delivery=delivered,
                    peer_activity=activity, options=opts, text=loaded, hooks_left_out=left, identity_via=name, server=path, asks=asks,
