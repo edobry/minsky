@@ -23,9 +23,8 @@ import { describe, test, expect, afterAll, afterEach } from "bun:test";
 import { clock, pass, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import { EventEmitter } from "events";
 import { PassThrough } from "stream";
-import { localAccount } from "../commands/ops/codex-identity";
-import { codexAuth, loginClaims, OTHER_LOGIN } from "@minsky/domain/capacity/sign-in-fixtures";
-import { mkdtempSync, rmSync, writeFileSync, renameSync, symlinkSync, realpathSync } from "fs";
+import { codexAuth, loginClaims } from "@minsky/domain/capacity/sign-in-fixtures";
+import { mkdtempSync, rmSync, writeFileSync, symlinkSync, realpathSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { AcpTransport, AcpSubscriptionAuthRefusedError } from "./acp-transport";
@@ -1140,19 +1139,6 @@ function otherWorkspace() {
   return { ...auth, tokens: { ...auth.tokens, account_id: OTHER_WORKSPACE } };
 }
 
-test("the local account follows the signed-in workspace and login, not the file", async () => {
-  const root = mkdtempSync(join(TEST_CWD, "drive-identity-"));
-  const file = join(root, SIGN_IN_FILE);
-  const input = codexAuth();
-  writeFileSync(file, JSON.stringify(input), { mode: 0o600 });
-  const { email } = loginClaims();
-  expect(await localAccount({ root, email })).toBe(input.tokens.account_id);
-  expect(await localAccount({ root, email: OTHER_LOGIN })).toBeNull();
-  writeFileSync(`${file}.new`, JSON.stringify(otherWorkspace()), { mode: 0o600 });
-  renameSync(`${file}.new`, file);
-  expect(await localAccount({ root, email })).toBe(OTHER_WORKSPACE);
-});
-
 // Codex 0.152 rewrites both files itself: auth.json when it renews a token, config.toml when it
 // first opens a project. Either one used to end the drive at its next prompt.
 test.each(["renewed-token", "trusted-project", "half-written", "other-workspace"])(
@@ -1209,6 +1195,7 @@ test.each(["renewed-token", "trusted-project", "half-written", "other-workspace"
     if (change === "other-workspace") {
       await waitFor(() => events.some((event) => event.kind === "processError"));
       expect(sent).not.toContain(PROMPT_METHOD);
+      expect(JSON.stringify(events)).toContain("not the one this drive started with");
       expect(proc.killed).toBe(true);
       return;
     }

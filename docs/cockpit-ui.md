@@ -479,18 +479,23 @@ unavailable on the public deployment.
   provider and billing mode. Check the label above the conversation. If
   Cockpit cannot verify your subscription, check the local client sign-in
   and the original account. Cockpit does not retry with a paid API key.
+- Drives ignore gateway and cloud settings in the Cockpit service's environment:
+  `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`,
+  `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`. They would change who bills the
+  drive. Keys in the environment are ignored too: only the configured key counts, and only
+  for explicit API access.
 - **Permissions** are separate from billing. Claude Code starts with
   `bypassPermissions` by default, so it can act without interactive approval.
   A scratch drive works directly in the daemon's repository. Codex keeps its
   own approval settings. Cockpit routes Codex permission requests to Asks and
   refuses them if the ask store is unavailable.
 - **Codex sign-in** requires Bun on the Cockpit service PATH and a private
-  file-based ChatGPT sign-in. If Cockpit cannot verify an installed adapter,
-  check that `codex-acp` on the service PATH points to Minsky’s own dependencies
-  or the service account’s Bun global installation. The service account must own
+  file-based ChatGPT sign-in. An installed adapter must be
+  `@agentclientprotocol/codex-acp` 1.8.0 with a Codex CLI `^0.152.0`, in Minsky’s own
+  dependencies or the service account’s Bun global installation. The service account must own
   those files, and no other account may have write access to them. Another project’s package
-  cannot be used. When the service has no installed Codex adapter,
-  starting or reopening a drive requires package registry access. Cockpit
+  cannot be used. The refusal says which of these is not met.
+  When the service has no installed Codex adapter, starting or reopening a drive requires package registry access. Cockpit
   prepares the pinned adapter privately without provider credentials.
   Cockpit compares the login reported by Codex
   with the verified email and workspace in that sign-in. On reopen it also
@@ -835,7 +840,9 @@ the CLI's own default model.
 Returns `201` with `{ sessionId, harnessSessionId, harnessKind, authMode, cwd, taskId,
 minskySessionId, permissionMode, status, pid, startedAt, exitCode, argv }` —
 `sessionId` is the spawn-time local id that addresses `/driven/:id` and the
-per-session WebSocket. Companions: `POST /api/driven-session/:id/stop`
+per-session WebSocket. A Codex drive that cannot start returns `503` with `{ error }`, which
+names the cause. Correct it and send the request again. A Claude Code drive that cannot start
+still returns `201`, with `status: "unrecoverable"`. Companions: `POST /api/driven-session/:id/stop`
 (graceful stop), `GET /api/driven-session` (registry snapshot, same row
 shape), and `GET /api/driven-session/turn-active` (cheap "is any
 session mid-turn" signal consumed by the cockpit-tray watcher's pre-restart

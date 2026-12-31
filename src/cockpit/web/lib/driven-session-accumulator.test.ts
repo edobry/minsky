@@ -689,3 +689,45 @@ describe("ACP drives", () => {
     expect(late.interactionState).toBe("awaiting-input");
   });
 });
+
+describe("ACP updates after a reply has ended", () => {
+  const open = [{ type: "minsky_acp_session_new", sessionId: "codex-1" }, operator("one")];
+  const ended = (openTurns: number) => ({ ...acpResult("end_turn"), openTurns });
+  const lateTool = { sessionUpdate: "tool_call", toolCallId: "late", title: "ls" };
+
+  // Codex reports an error that follows the reply as one more piece of text.
+  test.each([
+    ["text", acpText("late error")],
+    ["a tool call", lateTool],
+  ])("late %s is shown, and the drive still waits for the operator", (_name, late) => {
+    const state = fold(
+      createInitialDrivenAccumulatorState(),
+      ...open,
+      acpText("answer"),
+      ended(0),
+      late
+    );
+    expect(state.blocks).toHaveLength(3);
+    expect(state.interactionState).toBe("awaiting-input");
+    // The next reply does not continue the late block above the new message.
+    const next = fold(state, operator("two"), acpText("second"));
+    expect(next.interactionState).toBe("streaming");
+    expect(contents(next).slice(-2)).toEqual([
+      [{ type: "text", text: "two" }],
+      [{ type: "text", text: "second" }],
+    ]);
+  });
+
+  test("a reply is still expected while another message is open", () => {
+    const state = fold(createInitialDrivenAccumulatorState(), ...open, operator("two"), ended(1));
+    expect(state.interactionState).toBe("streaming");
+    expect(fold(state, acpText("second"), ended(0)).interactionState).toBe("awaiting-input");
+  });
+
+  test("a reply that no shown message asked for still counts as one", () => {
+    // After a resume the host can send a notice that the view does not show as a message.
+    const resumed = { type: "minsky_acp_session_resumed", sessionId: "codex-1" };
+    const state = fold(createInitialDrivenAccumulatorState(), resumed, acpText("continuing"));
+    expect(state.interactionState).toBe("streaming");
+  });
+});

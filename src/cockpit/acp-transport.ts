@@ -473,12 +473,8 @@ export class AcpTransport implements DriverTransport {
     const context = resume.isResume ? `resume ${resume.sessionId}` : "start";
     const base = driveEnvironment(opts.env);
     delete base.CLAUDE_CODE_OAUTH_TOKEN;
-    if (harnessKind === HARNESS_KIND_CODEX && !bindCodexHome(base))
-      return {
-        ok: false,
-        reason:
-          "Check the Cockpit service CODEX_HOME. Use an absolute directory without parent traversal or a symlink at the root, then retry.",
-      };
+    const homeFault = harnessKind === HARNESS_KIND_CODEX ? bindCodexHome(base) : null;
+    if (homeFault) return { ok: false, reason: homeFault };
     let env: NodeJS.ProcessEnv;
     try {
       env =
@@ -1089,16 +1085,16 @@ export class AcpTransport implements DriverTransport {
   /**
    * Graceful stop (mt#4936 PR #3596 R1): `session/cancel` for any in-flight
    * turn, THEN `session/close` to release the agent's session resources,
-   * THEN end stdin and fall back to SIGTERM after `graceMs` — same shape and
-   * deadline as `ClaudeStreamJsonTransport.stop`, with the two ACP-specific
-   * RPCs inserted ahead of it. Idempotent: a second call on an already-closed
+   * THEN end stdin and fall back to SIGTERM. The two RPCs get `graceMs`, and
+   * the process then gets `graceMs` to end by itself. So an agent that answers
+   * neither is signalled after twice `graceMs` (6 seconds by default), where
+   * `ClaudeStreamJsonTransport.stop` needs one. Idempotent: a second call on an already-closed
    * state is a no-op, matching `ClaudeStreamJsonTransport.stop`'s own
    * best-effort posture (a stop on an already-exited record is a documented
    * no-op there too — see that method's doc comment).
    *
-   * Both RPCs are best-effort, sequenced, and — this is load-bearing, not
-   * cosmetic — `proc.stdin.end()` runs only AFTER the chain SETTLES
-   * (`.finally`), never concurrently with it. `stdin.end()` closes the
+   * Both RPCs are best-effort and sequenced, and `proc.stdin.end()` waits until
+   * the chain settles or its time is up. That is load-bearing: `stdin.end()` closes the
    * WHATWG `WritableStream` the connection's `Stream` wraps
    * (`Writable.toWeb(proc.stdin)`); ending it while `cancel`'s notification
    * write or `closeSession`'s request write is still in flight races the

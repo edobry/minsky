@@ -52,81 +52,96 @@ export function supportsFileAccount(config: Record<string, unknown>, account: st
   );
 }
 
-/** A condition that another look cannot change: a missing, linked or unsafe file. */
-class RefusedFile extends Error {}
+/** Codex writes auth.json in place, so a reader can meet an empty or half-written file. */
+class HalfWritten extends Error {}
+class UnsafeFile extends Error {}
 
 /** A small file, read without following a link. `safe` sees the opened file, not the path. */
 function readSmall(path: string, safe: (info: Stats) => boolean): string {
-  let file: number;
-  try {
-    file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (err) {
-    throw new RefusedFile("sign-in file cannot be opened", { cause: err });
-  }
+  const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = fstatSync(file);
-    if (!safe(info) || info.size > MAX_BYTES) throw new RefusedFile("unsafe sign-in file");
+    if (!safe(info) || info.size > MAX_BYTES) throw new UnsafeFile();
     const bytes = Buffer.alloc(info.size + 1);
     const length = readSync(file, bytes);
-    if (length !== info.size) throw new Error("sign-in file changed while reading");
+    if (length !== info.size) throw new HalfWritten();
     return bytes.toString("utf8", 0, length);
   } finally {
     closeSync(file);
   }
 }
 
+const isMissing = (err: unknown) => (err as NodeJS.ErrnoException).code === "ENOENT";
+
 function matchesConfig(root: string, uid: number, account: string): boolean {
-  let config: string;
   try {
-    config = readSmall(
+    const config = readSmall(
       join(root, "config.toml"),
       (info) => info.isFile() && info.uid === uid && (info.mode & 0o022) === 0
     );
+    return supportsFileAccount({ ...Bun.TOML.parse(config) }, account);
   } catch (err) {
-    const cause = err instanceof RefusedFile ? err.cause : undefined;
-    if ((cause as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return true;
-    throw err;
+    if (err instanceof HalfWritten) throw err;
+    // intentional-swallow: Codex replaces this file as a whole, so any other fault is a lasting one.
+    return isMissing(err);
   }
-  return supportsFileAccount({ ...Bun.TOML.parse(config) }, account);
 }
 
-const ownership = ({ uid, mode, nlink }: Stats) => ({ uid, mode, nlink });
-const isMissing = (err: unknown) => (err as NodeJS.ErrnoException).code === "ENOENT";
+function parseSignIn(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    // intentional-swallow: a parser's message can quote a token.
+    throw new HalfWritten();
+  }
+}
 
-export type LocalSignIn = { account: string } | "refused" | "unreadable";
+export type SignInRefusal = "missing" | "unsafe" | "config" | "login";
+export type LocalSignIn = { account: string } | { refused: SignInRefusal } | "unreadable";
 
 /**
  * The native account signed in under `root`, and with `email` only if that login owns it.
  *
  * Compares identities, never file metadata: Codex rewrites auth.json when it renews a token and
- * config.toml when it first opens a project. It writes auth.json in place, so a reader can meet an
- * empty or half-written file. Only that is "unreadable" and worth another look.
+ * config.toml when it first opens a project. Only a file in the middle of a write is "unreadable"
+ * and worth another look. Every other fault is a refusal that names its kind.
  */
 export function readLocalSignIn(root: string, email?: string): LocalSignIn {
   const uid = process.getuid?.();
-  if (uid === undefined || !isAbsolute(root)) return "refused";
+  if (uid === undefined || !isAbsolute(root)) return { refused: "unsafe" };
   try {
     const dir = lstatSync(root);
-    if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o022) !== 0) return "refused";
-    const content: unknown = JSON.parse(
-      // An empty file is one that Codex has just begun to write, so its size is no refusal.
-      readSmall(join(root, "auth.json"), (info) =>
-        safeMetadata({ ...ownership(info), size: info.size || 1, isFile: () => info.isFile() }, uid)
+    if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o022) !== 0)
+      return { refused: "unsafe" };
+    const text = readSmall(join(root, "auth.json"), (info) =>
+      // Empty is how Codex begins a write, so here the size is no fault.
+      safeMetadata(
+        {
+          uid: info.uid,
+          mode: info.mode,
+          nlink: info.nlink,
+          size: info.size || 1,
+          isFile: () => info.isFile(),
+        },
+        uid
       )
     );
+    const content = parseSignIn(text);
     const account = signedInAccount(content);
-    if (!account || !matchesConfig(root, uid, account)) return "refused";
-    if (email !== undefined && !matchesCodexLogin(content, account, email)) return "refused";
+    if (!account) return { refused: "missing" };
+    if (!matchesConfig(root, uid, account)) return { refused: "config" };
+    if (email !== undefined && !matchesCodexLogin(content, account, email))
+      return { refused: "login" };
     return { account };
   } catch (err) {
     // intentional-swallow: only the kind of failure leaves here, never a path or file content.
-    return err instanceof RefusedFile || isMissing(err) ? "refused" : "unreadable";
+    if (err instanceof HalfWritten) return "unreadable";
+    return { refused: isMissing(err) ? "missing" : "unsafe" };
   }
 }
 
 // Only the native account key leaves this function. Never log parser errors or file contents.
-export async function localAccount(binding?: { root: string; email: string }) {
-  const root = binding?.root ?? process.env.CODEX_HOME ?? join(homedir(), ".codex");
-  const signIn = readLocalSignIn(root, binding?.email);
-  return typeof signIn === "string" ? null : signIn.account;
+export async function localAccount(): Promise<string | null> {
+  const signIn = readLocalSignIn(process.env.CODEX_HOME ?? join(homedir(), ".codex"));
+  return typeof signIn === "object" && "account" in signIn ? signIn.account : null;
 }

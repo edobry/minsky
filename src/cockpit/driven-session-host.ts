@@ -638,7 +638,13 @@ function handleTransportEvent(
     }
   }
 
-  // Every line-shaped event carries the exact upstream payload for one line —
+  // The transport makes this frame itself. The view needs to know whether more replies follow.
+  if (event.kind === "turnResult" && record.transportId === TRANSPORT_ID_ACP) {
+    appendEvent(record, { ...event.raw, openTurns: record.openTurns });
+    return;
+  }
+
+  // Every other line-shaped event carries the exact upstream payload for one line —
   // forwarded verbatim, same as the pre-split code's unconditional
   // `appendEvent(record, payload)` at the end of its per-line loop body.
   appendEvent(record, event.raw);
@@ -1191,6 +1197,7 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
   };
   const notifyInterrupted = () => {
     if (!opts.skipInterruptionNotice) {
+      // Host-authored, not operator-authored — no operator-input echo (mt#3372).
       sendDrivenSessionInput(record, INTERRUPTION_NOTICE_TEXT, { echo: false });
     }
   };

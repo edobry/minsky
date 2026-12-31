@@ -131,6 +131,8 @@ export interface DrivenAccumulatorState {
    * matching `assistant` event) or superseded (by the next `message_start`).
    */
   lastStreamedTurnId: string | null;
+  /** Internal — over ACP, no message waits for a reply. An update can still follow the last one. */
+  repliesEnded: boolean;
   /** Internal — monotonic counter for synthesizing stable, unique block ids. */
   turnSeq: number;
 }
@@ -181,7 +183,9 @@ interface ActiveTurnAccumulator {
  * collide — history blocks carry a `:replay:` id namespace and live blocks a
  * `driven:turn:` one — so a turn can never appear in both halves.
  */
-export function allDrivenBlocks(state: DrivenAccumulatorState): SessionContextSnapshotBlock[] {
+export function allDrivenBlocks(
+  state: Pick<DrivenAccumulatorState, "historyBlocks" | "blocks">
+): SessionContextSnapshotBlock[] {
   if (state.historyBlocks.length === 0) return state.blocks;
   return [...state.historyBlocks, ...state.blocks];
 }
@@ -198,6 +202,7 @@ export function createInitialDrivenAccumulatorState(): DrivenAccumulatorState {
     errorMessage: null,
     activeTurn: null,
     lastStreamedTurnId: null,
+    repliesEnded: false,
     turnSeq: 0,
   };
 }
@@ -431,6 +436,10 @@ const isObject = (value: unknown): value is JsonObject =>
 const isText = (value: unknown): value is JsonObject & { text: string } =>
   isObject(value) && value["type"] === "text" && typeof value["text"] === "string";
 
+/** Codex reports an error that follows a reply as one more text. Nothing would end that "reply". */
+const whileReplying = (state: DrivenAccumulatorState): DrivenSessionInteractionState =>
+  state.repliesEnded ? state.interactionState : "streaming";
+
 /** Whether a rendered block already holds the content item that `field` identifies. */
 function hasContent(state: DrivenAccumulatorState, field: string, id: string): boolean {
   return state.blocks.some((block) => {
@@ -467,7 +476,7 @@ function foldAcpUpdate(state: DrivenAccumulatorState, payload: JsonObject): Driv
       last?.kind === "text" && last.messageId === messageId
         ? { type: "content_block_delta", index, delta: { text: content.text } }
         : { type: "content_block_start", content_block: { ...content, messageId } };
-    return { ...foldStreamEvent(state, frame), interactionState: "streaming" };
+    return { ...foldStreamEvent(state, frame), interactionState: whileReplying(state) };
   }
 
   const id = payload["toolCallId"];
@@ -486,7 +495,7 @@ function foldAcpUpdate(state: DrivenAccumulatorState, payload: JsonObject): Driv
         index: next.activeTurn?.order.at(-1),
         delta: { partial_json: JSON.stringify(payload["rawInput"]) },
       });
-    next = { ...next, interactionState: "streaming" };
+    next = { ...next, interactionState: whileReplying(state) };
   }
 
   const status = payload["status"];
@@ -668,6 +677,9 @@ export function foldDrivenSessionEvent(
         turnSeq,
         // The reason a previous turn failed belongs to that turn.
         errorMessage: null,
+        // So does a block that a late update opened after it.
+        activeTurn: state.repliesEnded ? null : state.activeTurn,
+        repliesEnded: false,
         // The operator just handed the turn to the assistant — the composer
         // stays closed until the terminal `result` reopens it, same as any
         // other in-flight turn.
@@ -688,6 +700,8 @@ export function foldDrivenSessionEvent(
       const reason = payload["stopReason"];
       if (typeof reason !== "string") return state;
       const error = payload["error"];
+      // The host counts the messages that still wait for a reply.
+      const open = typeof payload["openTurns"] === "number" && payload["openTurns"] > 0;
       return {
         ...state,
         resultSummary: { subtype: reason, isError: reason === "refusal" || reason === "error" },
@@ -697,7 +711,8 @@ export function foldDrivenSessionEvent(
             : reason === "refusal"
               ? "The agent refused this message."
               : null,
-        interactionState: "awaiting-input",
+        interactionState: open ? "streaming" : "awaiting-input",
+        repliesEnded: !open,
         activeTurn: null,
         lastStreamedTurnId: null,
       };

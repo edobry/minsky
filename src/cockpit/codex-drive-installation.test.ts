@@ -1,6 +1,6 @@
 /* eslint-disable custom/no-real-fs-in-tests -- Exercise package and executable ownership on private test-only paths. */
 import { expect, test } from "bun:test";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   chmodSync,
@@ -17,6 +17,7 @@ import {
   createCodexLauncher,
   resolveInstalledAdapter,
   launchPreparedDrive,
+  prepareCodexDrive,
 } from "./codex-drive-launch";
 import {
   DrivenSessionRegistry,
@@ -24,7 +25,13 @@ import {
   resumeDrivenSession,
 } from "./driven-session-host";
 
-function candidate(base: string, cliTarget?: string, version = "0.152.1") {
+interface Versions {
+  adapter?: string;
+  range?: string;
+  cli?: string;
+}
+
+function candidate(base: string, cliTarget?: string, versions: Versions = {}) {
   const pkg = join(base, "node_modules/@agentclientprotocol/codex-acp");
   const cli = join(base, "node_modules/@openai/codex");
   mkdirSync(join(pkg, "dist"), { recursive: true });
@@ -35,14 +42,18 @@ function candidate(base: string, cliTarget?: string, version = "0.152.1") {
     join(pkg, "package.json"),
     JSON.stringify({
       name: "@agentclientprotocol/codex-acp",
-      version: "1.8.0",
+      version: versions.adapter ?? "1.8.0",
       bin: { "codex-acp": "dist/index.js" },
-      dependencies: { "@openai/codex": "^0.152.0" },
+      dependencies: { "@openai/codex": versions.range ?? "^0.152.0" },
     })
   );
   writeFileSync(
     join(cli, "package.json"),
-    JSON.stringify({ name: "@openai/codex", version, bin: { codex: "bin/codex.js" } })
+    JSON.stringify({
+      name: "@openai/codex",
+      version: versions.cli ?? "0.152.1",
+      bin: { codex: "bin/codex.js" },
+    })
   );
   writeFileSync(entry, "throw Error('unexpected entry')", { mode: 0o700 });
   if (cliTarget) symlinkSync(cliTarget, program);
@@ -50,10 +61,46 @@ function candidate(base: string, cliTarget?: string, version = "0.152.1") {
   return { entry, program };
 }
 
+const FOREIGN = /does not belong to Minsky.*PATH/;
+const VERSION = /not the supported version.*codex-acp@1\.8\.0/;
+const CLI_VERSION = /Codex CLI.*version.*\^0\.152\.0.*Reinstall/;
+const WRITABLE = /Other accounts can write.*chmod/;
+const INCOMPLETE = /incomplete.*Reinstall/;
+type Fixture = ReturnType<typeof candidate>;
+/** Each defect with the one message that names its cause. */
+const DEFECTS: {
+  name: string;
+  message: RegExp;
+  versions?: Versions;
+  spoil?: (f: Fixture) => void;
+}[] = [
+  { name: "foreign", message: FOREIGN },
+  { name: "redirect", message: /Codex CLI.*outside/ },
+  { name: "newer adapter", message: VERSION, versions: { adapter: "1.9.0" } },
+  { name: "other range", message: VERSION, versions: { range: "^0.153.0" } },
+  { name: "other CLI", message: CLI_VERSION, versions: { cli: "0.153.0" } },
+  {
+    name: "writable file",
+    message: WRITABLE,
+    spoil: ({ program }) => chmodSync(program, 0o722),
+  },
+  {
+    name: "writable folder",
+    message: WRITABLE,
+    spoil: ({ entry }) => chmodSync(dirname(entry), 0o775),
+  },
+  { name: "missing CLI", message: INCOMPLETE, spoil: ({ program }) => rmSync(program) },
+  {
+    name: "broken manifest",
+    message: INCOMPLETE,
+    spoil: ({ entry }) => writeFileSync(join(dirname(dirname(entry)), "package.json"), "{"),
+  },
+];
+
 test.each(["local", "PATH"] as const)(
-  "refuse unsafe %s selections before credentials or spawn",
+  "refuse unsafe %s selections before credentials or spawn, each with its own reason",
   async (source) => {
-    for (const defect of ["foreign", "redirect", "incompatible", "writable"]) {
+    for (const { name: defect, message, versions, spoil } of DEFECTS) {
       const base = realpathSync(mkdtempSync(join(tmpdir(), "drive-installation-")));
       try {
         const cwd = join(base, "drive");
@@ -63,9 +110,9 @@ test.each(["local", "PATH"] as const)(
         const local = candidate(
           service,
           defect === "redirect" ? other.program : undefined,
-          defect === "incompatible" ? "0.153.0" : "0.152.1"
+          versions
         );
-        if (defect === "writable") chmodSync(local.program, 0o722);
+        spoil?.(local);
         const entry = defect === "foreign" ? other.entry : local.entry;
         let reads = 0;
         let starts = 0;
@@ -122,7 +169,11 @@ test.each(["local", "PATH"] as const)(
                     deps
                   );
             expect(record.status).toBe("unrecoverable");
-            expect(record.unrecoverableReason).toMatch(/trusted.*Codex/i);
+            expect({ defect, reason: record.unrecoverableReason }).toEqual({
+              defect,
+              reason: expect.stringMatching(message),
+            });
+            expect(record.unrecoverableReason).not.toContain(base);
             expect([reads, starts, installs]).toEqual([0, 0, 0]);
           }
         }
@@ -177,3 +228,51 @@ test.each(["local", "PATH"] as const)(
     }
   }
 );
+
+test("files of another account are refused as such", () => {
+  const service = realpathSync(mkdtempSync(join(tmpdir(), "drive-owner-")));
+  try {
+    const { entry } = candidate(service);
+    const uid = process.getuid?.() ?? 0;
+    const find = () => entry;
+    expect(() => resolveInstalledAdapter(false, find, find, [service], uid + 1)).toThrow(
+      /belong to another account.*Reinstall/
+    );
+    expect(resolveInstalledAdapter(false, find, find, [service], uid)?.entry).toBe(entry);
+  } finally {
+    rmSync(service, { recursive: true, force: true });
+  }
+});
+
+test("loose permissions inside a private folder give nobody access", () => {
+  // mkdtemp makes the root 0700. A permissive umask leaves group access on the files below it.
+  const service = realpathSync(mkdtempSync(join(tmpdir(), "drive-private-")));
+  try {
+    const { entry, program } = candidate(service);
+    chmodSync(program, 0o775);
+    chmodSync(dirname(entry), 0o775);
+    const find = () => entry;
+    expect(resolveInstalledAdapter(false, find, find, [service])?.cli).toBe(program);
+    chmodSync(service, 0o755);
+    expect(() => resolveInstalledAdapter(false, find, find, [service])).toThrow(WRITABLE);
+  } finally {
+    rmSync(service, { recursive: true, force: true });
+  }
+});
+
+test("a temporary folder inside the drive is refused as such, before an installation", async () => {
+  let installs = 0;
+  const none = () => null;
+  const { adapter } = await prepareCodexDrive(
+    { cwd: tmpdir(), harnessKind: "codex" },
+    {
+      resolve: none,
+      install: async () => {
+        installs++;
+        return 0;
+      },
+    }
+  );
+  expect(adapter).toEqual({ reason: expect.stringMatching(/temporary directory.*TMPDIR/) });
+  expect(installs).toBe(0);
+});

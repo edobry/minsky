@@ -95,9 +95,13 @@ test("a packaged binary can use a locally installed adapter without resolving pr
     );
     expect(selected?.entry).toBe(entry);
     expect(selected?.cli).toBe(join(root, "node_modules/@openai/codex/bin/codex.js"));
+    // Was one message for every refusal. Each cause has its own now.
+    expect(() => resolveInstalledAdapter(true, lookup, () => process.execPath, [root])).toThrow(
+      /does not belong to Minsky/
+    );
     expect(() =>
-      resolveInstalledAdapter(true, lookup, () => "/tmp/another-program", [root])
-    ).toThrow(/trusted Codex/);
+      resolveInstalledAdapter(true, lookup, () => join(root, "removed"), [root])
+    ).toThrow(/incomplete or damaged/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -32,9 +32,24 @@ const PREPARATION_FAILED =
   "Cannot prepare the pinned Codex adapter. Check the Cockpit service's Bun installation and package registry access, then retry.";
 export const API_PROVIDER = "minsky-openai";
 
-const UNTRUSTED =
-  "Cannot verify a trusted Codex adapter and CLI. Check the Cockpit service installation and PATH. The service account must own the installed files, and no other account may have write access to them.";
 const CLI = "@openai/codex";
+const CLI_RANGE = "^0.152.0";
+/** Fixed text for the operator. No path, package content or subprocess output goes in. */
+class AdapterRefusal extends Error {}
+const REINSTALL = `Reinstall ${ADAPTER}@${VERSION}, or remove it so that Cockpit prepares its own copy.`;
+const REFUSED = {
+  foreign:
+    "The installed codex-acp does not belong to Minsky's own dependencies or to the service account's Bun global installation. Check which codex-acp is first on the Cockpit service PATH.",
+  adapterVersion: `The installed Codex adapter is not the supported version. Install ${ADAPTER}@${VERSION}, or remove it so that Cockpit prepares its own copy.`,
+  cliVersion: `The Codex CLI beside the installed adapter has a version that the adapter does not support. It needs ${CLI} ${CLI_RANGE}. ${REINSTALL}`,
+  cliOutside: `The Codex CLI of the installed adapter lies outside its installation. ${REINSTALL}`,
+  owner: `The installed Codex adapter files belong to another account. ${REINSTALL} Use the account that runs Cockpit.`,
+  writable:
+    "Other accounts can write to the installed Codex adapter files or their folders. Remove that access with chmod go-w, then retry.",
+  incomplete: `The installed Codex adapter is incomplete or damaged. ${REINSTALL}`,
+  temporary:
+    "Cockpit cannot prepare its private Codex adapter in its temporary directory. Set the Cockpit service TMPDIR to a private directory outside the drive's own, then retry.",
+};
 type Installation = { entry: string; cli: string };
 
 function serviceRoots(native: boolean): string[] {
@@ -49,21 +64,20 @@ function serviceRoots(native: boolean): string[] {
   return roots;
 }
 
-function trustedFile(root: string, file: string) {
-  if (!file.startsWith(root + sep)) throw new Error(UNTRUSTED);
-  const uid = process.getuid?.();
-  if (uid === undefined) throw new Error(UNTRUSTED);
+/** `file` is canonical and lies under `root`. */
+function trustedFile(root: string, file: string, uid: number | undefined) {
+  // Nobody else can reach into a private root, so write bits below it give no access. Packages
+  // installed under a permissive umask have them.
+  const enclosed = (lstatSync(root).mode & 0o077) === 0;
   for (let current = file; ; current = dirname(current)) {
     const info = lstatSync(current);
-    if (
-      (current === file ? !info.isFile() : !info.isDirectory()) ||
-      (info.uid !== uid && info.uid !== 0) ||
-      (info.mode & 0o022) !== 0
-    )
-      throw new Error(UNTRUSTED);
+    if (current === file ? !info.isFile() : !info.isDirectory())
+      throw new AdapterRefusal(REFUSED.incomplete);
+    if (info.uid !== uid && info.uid !== 0) throw new AdapterRefusal(REFUSED.owner);
+    if (!enclosed && (info.mode & 0o022) !== 0) throw new AdapterRefusal(REFUSED.writable);
     if (current === root) break;
   }
-  if (realpathSync(file) !== file) throw new Error(UNTRUSTED);
+  if (realpathSync(file) !== file) throw new AdapterRefusal(REFUSED.incomplete);
   return file;
 }
 
@@ -74,39 +88,38 @@ const packageIdentity = z.object({
   dependencies: z.record(z.string(), z.string()).optional(),
 });
 
-function verifyInstallation(candidate: string, roots: readonly string[]): Installation {
-  if (!isAbsolute(candidate)) throw new Error(UNTRUSTED);
+function verifyInstallation(
+  candidate: string,
+  roots: readonly string[],
+  uid = process.getuid?.()
+): Installation {
+  if (!isAbsolute(candidate)) throw new AdapterRefusal(REFUSED.foreign);
   const canonical = realpathSync(candidate);
   const root = roots.find(
     (r) => canonical === join(r, "node_modules", ADAPTER, "dist", "index.js")
   );
-  if (!root) throw new Error(UNTRUSTED);
-  const entry = trustedFile(root, canonical);
+  if (!root) throw new AdapterRefusal(REFUSED.foreign);
+  const entry = trustedFile(root, canonical, uid);
   const pkg = dirname(dirname(entry));
   const manifest = (dir: string) => {
     return packageIdentity.parse(
-      JSON.parse(readFileSync(trustedFile(root, join(dir, "package.json")), "utf8"))
+      JSON.parse(readFileSync(trustedFile(root, join(dir, "package.json"), uid), "utf8"))
     );
   };
   const adapter = manifest(pkg);
-  const range = adapter.dependencies?.[CLI];
-  if (
-    adapter.name !== ADAPTER ||
-    adapter.version !== VERSION ||
-    adapter.bin["codex-acp"] !== "dist/index.js" ||
-    range !== "^0.152.0"
-  )
-    throw new Error(UNTRUSTED);
-  const cli = trustedFile(root, resolveCli(entry));
+  if (adapter.name !== ADAPTER) throw new AdapterRefusal(REFUSED.incomplete);
+  if (adapter.version !== VERSION || adapter.dependencies?.[CLI] !== CLI_RANGE)
+    throw new AdapterRefusal(REFUSED.adapterVersion);
+  if (adapter.bin["codex-acp"] !== "dist/index.js") throw new AdapterRefusal(REFUSED.incomplete);
+  const cli = resolveCli(entry);
   if (![root, pkg].some((r) => cli === join(r, "node_modules", CLI, "bin", "codex.js")))
-    throw new Error(UNTRUSTED);
+    throw new AdapterRefusal(REFUSED.cliOutside);
+  trustedFile(root, cli, uid);
   const client = manifest(dirname(dirname(cli)));
-  if (
-    client.name !== CLI ||
-    client.bin.codex !== "bin/codex.js" ||
-    !Bun.semver.satisfies(client.version, range)
-  )
-    throw new Error(UNTRUSTED);
+  if (client.name !== CLI || client.bin.codex !== "bin/codex.js")
+    throw new AdapterRefusal(REFUSED.incomplete);
+  if (!Bun.semver.satisfies(client.version, CLI_RANGE))
+    throw new AdapterRefusal(REFUSED.cliVersion);
   return { entry, cli };
 }
 
@@ -121,14 +134,15 @@ export function resolveInstalledAdapter(
     }
   },
   resolveInstalled: () => string | null = () => Bun.which("codex-acp"),
-  roots: readonly string[] = serviceRoots(native)
+  roots: readonly string[] = serviceRoots(native),
+  uid?: number
 ): Installation | null {
   try {
     const candidate = (native ? null : resolveLocal()) ?? resolveInstalled();
-    return candidate ? verifyInstallation(candidate, roots) : null;
-  } catch {
-    // Never disclose installer paths, package contents or subprocess output.
-    throw new Error(UNTRUSTED);
+    return candidate ? verifyInstallation(candidate, roots, uid) : null;
+  } catch (error) {
+    // Anything else is a file that is missing or not what it should be. Its text can name a path.
+    throw error instanceof AdapterRefusal ? error : new AdapterRefusal(REFUSED.incomplete);
   }
 }
 
@@ -136,7 +150,7 @@ export const MISSING_CODEX_RUNTIME =
   "Codex drives require Bun on the Cockpit service PATH. Check the service environment and retry.";
 export function codexRuntime(find: () => string | null = () => Bun.which("bun")): string {
   const runtime = find();
-  if (!runtime || !isAbsolute(runtime)) throw new Error(MISSING_CODEX_RUNTIME);
+  if (!runtime || !isAbsolute(runtime)) throw new AdapterRefusal(MISSING_CODEX_RUNTIME);
   return runtime;
 }
 
@@ -181,11 +195,18 @@ function resolveCli(entry: string): string {
 // Like the Clove seed, install with a private HOME/cache and no lifecycle scripts.
 // Never resolve a package relative to the drive or give the installer a drive environment.
 async function acquireAdapter(runtime: string, cwd: string, install: Install) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), "minsky-codex-"));
-  const close = () => rmSync(root, { recursive: true, force: true });
+  let root: string;
   try {
-    if (root.startsWith(realpathSync(cwd) + sep) || (statSync(root).mode & 0o777) !== 0o700)
-      throw new Error(PREPARATION_FAILED);
+    root = mkdtempSync(join(realpathSync(tmpdir()), "minsky-codex-"));
+  } catch {
+    throw new AdapterRefusal(REFUSED.temporary);
+  }
+  const close = () => rmSync(root, { recursive: true, force: true });
+  if (root.startsWith(realpathSync(cwd) + sep) || (statSync(root).mode & 0o777) !== 0o700) {
+    close();
+    throw new AdapterRefusal(REFUSED.temporary);
+  }
+  try {
     const manifest = { private: true, dependencies: { [ADAPTER]: VERSION } };
     writeFileSync(join(root, "package.json"), JSON.stringify(manifest), {
       mode: 0o600,
@@ -282,12 +303,7 @@ export async function prepareCodexDrive(
     }
   } catch (error) {
     // Do not propagate subprocess output, manifest contents or environment values.
-    adapter = {
-      reason:
-        error instanceof Error && [MISSING_CODEX_RUNTIME, UNTRUSTED].includes(error.message)
-          ? error.message
-          : PREPARATION_FAILED,
-    };
+    adapter = { reason: error instanceof AdapterRefusal ? error.message : PREPARATION_FAILED };
   }
   return { adapter, release };
 }

@@ -31,6 +31,7 @@ import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
 import { joinSavedHistory } from "../lib/driven-saved-history";
 import {
+  allDrivenBlocks,
   createInitialDrivenAccumulatorState,
   foldDrivenSessionEvent,
   type DrivenAccumulatorState,
@@ -368,7 +369,11 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
     [earlier.replaced, historyBlocks]
   );
   const blocks = useMemo(
-    () => [...savedBlocks, ...joinEarlierBlocks(earlier.live, liveBlocks)],
+    () =>
+      allDrivenBlocks({
+        historyBlocks: savedBlocks,
+        blocks: joinEarlierBlocks(earlier.live, liveBlocks),
+      }),
     [savedBlocks, earlier.live, liveBlocks]
   );
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -603,7 +608,8 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
   }, []);
 
   return {
-    // mt#3453 — on-disk history first, then this channel's live turns.
+    // mt#3453 — on-disk history first, then this channel's live turns. Read via
+    // the accumulator's own reader so the ordering rule lives in one place.
     blocks,
     status: deriveStatus(connectionState, accState.runStatus),
     connectionState,

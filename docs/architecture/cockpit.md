@@ -1731,6 +1731,11 @@ for that harness and rejects an incompatible explicit choice.
 | `codex`           | `acp`                | Local ChatGPT login     | Configured OpenAI key    |
 | `claude-code-acp` | `acp`                | Refused under ADR-047   | Configured Anthropic key |
 
+The child process does not get the service's own billing settings (`driveEnvironment` in
+`src/cockpit/drive-auth.ts`): keys, gateway addresses and tokens, and the switches for
+Bedrock, Vertex and Foundry. A service that reaches Claude through one of those starts
+drives with the local Claude Code login instead, or not at all.
+
 The Cockpit service needs Bun on its PATH for Codex drives, including when
 running from a native Minsky binary. Minsky looks for
 `@agentclientprotocol/codex-acp` in its own source or bundle installation,
@@ -1742,7 +1747,8 @@ manifests before constructing the drive environment. It checks the package
 files and directories through the installation root for service or root
 ownership and rejects group or public write access. Both billing modes use
 the verified CLI through a private launcher. Only explicit API mode receives
-the provider arguments. An untrusted candidate stops the launch.
+the provider arguments. A candidate must be version 1.8.0 with a Codex CLI `^0.152.0`. One
+that fails a check stops the launch, with a message for that check.
 If neither package is present, Cockpit asks Bun to install
 version 1.8.0 asynchronously in a private directory for that drive. Startup and
 resume can therefore require registry access. The installer receives a clean
@@ -1777,13 +1783,13 @@ unchanged. The adapter still sends permission requests through the normal ask pa
 Endpoints (`src/cockpit/routes/driven-sessions.ts`, mounted only when
 `!isPublicDeployment`):
 
-| Path                              | Method | Purpose                                       |
-| --------------------------------- | ------ | --------------------------------------------- |
-| `/api/driven-session`             | POST   | Spawn a driven session; returns its local id  |
-| `/api/driven-session/:id/stop`    | POST   | Graceful stop (close stdin, SIGTERM fallback) |
-| `/api/driven-session`             | GET    | List app-started sessions (registry snapshot) |
-| `/api/driven-session/turn-active` | GET    | "Is any session mid-turn" signal (below)      |
-| `/api/driven-session/:id/ws`      | WS     | Bidirectional event/input channel (below)     |
+| Path                              | Method | Purpose                                                                                        |
+| --------------------------------- | ------ | ---------------------------------------------------------------------------------------------- |
+| `/api/driven-session`             | POST   | Spawn a driven session; returns its local id, or `503` with the reason when Codex cannot start |
+| `/api/driven-session/:id/stop`    | POST   | Graceful stop (close stdin, SIGTERM fallback)                                                  |
+| `/api/driven-session`             | GET    | List app-started sessions (registry snapshot)                                                  |
+| `/api/driven-session/turn-active` | GET    | "Is any session mid-turn" signal (below)                                                       |
+| `/api/driven-session/:id/ws`      | WS     | Bidirectional event/input channel (below)                                                      |
 
 **Turn-active signal.** `GET /api/driven-session/turn-active`
 returns `{ active: boolean, activeSessionIds: string[] }` — a cheap,
@@ -1826,8 +1832,9 @@ resume fails, the socket receives the reason and the saved drive stays unchanged
 Reopening the drive tries again, also for a Codex drive that crashed while the
 daemon kept running. Views that open during a resume wait for the same attempt. When
 it succeeds, every other open view of the drive reconnects to the new process. A
-resumed drive sends its saved history up to the resume, and later turns from its log. A reply that fails ends its turn with a fixed reason. An unsupported
-saved provider selection or a deleted workspace remains a terminal result.
+resumed drive sends its saved history up to the resume, and later turns from its log.
+A reply that fails ends its turn with a fixed reason. An unsupported saved provider
+selection or a deleted workspace remains a terminal result.
 
 Every upgrade is validated against the SAME bearer
 token/cookie and Host allowlist the mutation-auth middleware enforces

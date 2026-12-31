@@ -15,8 +15,12 @@ import { codexAuth, loginClaims } from "@minsky/domain/capacity/sign-in-fixtures
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { readLocalSignIn, type LocalSignIn } from "../commands/ops/codex-identity";
-import { signInAtSpawn } from "./codex-drive-auth";
+import {
+  readLocalSignIn,
+  type LocalSignIn,
+  type SignInRefusal,
+} from "../commands/ops/codex-identity";
+import { bindCodexHome, codexAuthCheck, signInAtSpawn } from "./codex-drive-auth";
 import type { DrivenSessionRow } from "@minsky/domain/storage/schemas/driven-sessions-schema";
 import {
   createDrivenSessionPersistObserver,
@@ -50,6 +54,7 @@ class FakeDriver extends EventEmitter implements ProcessLike {
 
 const ANTHROPIC_KEY_NAME = "ANTHROPIC_API_KEY";
 const AUTH_STATUS = "authentication/status";
+const OTHER_EMAIL = "other@example.invalid";
 const PRIVATE_DIAGNOSTIC = "private diagnostic";
 const UNEXPECTED_SPAWN = "unexpected spawn";
 const FAKE_DB = {
@@ -157,7 +162,7 @@ test.each(["accept", "wrong-login", "reject", "timeout", "closed"])(
           reply({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } });
       } else if (method === AUTH_STATUS) {
         if (scenario === "wrong-login")
-          gate.resolve(() => reply({ type: "chat-gpt", email: "other@example.invalid" }));
+          gate.resolve(() => reply({ type: "chat-gpt", email: OTHER_EMAIL }));
         else reply({ type: "chat-gpt", email: loginClaims().email });
       } else if (method === "session/resume") {
         gate.resolve(() => {
@@ -525,9 +530,10 @@ test("a sign-in that is being written at launch is read again, and a refusal is 
   const pause = () => {
     pauses++;
   };
-  expect(signInAtSpawn(() => readings.shift() ?? "refused", pause)).toEqual({ account: "a" });
+  const refusal: LocalSignIn = { refused: "missing" };
+  expect(signInAtSpawn(() => readings.shift() ?? refusal, pause)).toEqual({ account: "a" });
   expect(pauses).toBe(2);
-  expect(signInAtSpawn(() => "refused", pause)).toBe("refused");
+  expect(signInAtSpawn(() => refusal, pause)).toBe(refusal);
   expect(pauses).toBe(2);
   expect(signInAtSpawn(() => "unreadable", pause)).toBe("unreadable");
   expect(pauses).toBeLessThan(10);
@@ -537,25 +543,135 @@ test("only a sign-in in the middle of a write is worth another look", () => {
   const { scratch, home } = privateHome();
   try {
     const file = join(home, "auth.json");
+    const config = join(home, "config.toml");
     const whole = JSON.stringify(codexAuth());
-    expect(readLocalSignIn(home)).toEqual({ account: codexAuth().tokens.account_id });
+    const account = codexAuth().tokens.account_id;
+    expect(readLocalSignIn(home, loginClaims().email)).toEqual({ account });
     for (const partial of ["", whole.slice(0, 40)]) {
       writeFileSync(file, partial);
       expect(readLocalSignIn(home)).toBe("unreadable");
     }
     writeFileSync(file, whole);
-    chmodSync(file, 0o644);
-    expect(readLocalSignIn(home)).toBe("refused");
-    chmodSync(file, 0o600);
-    writeFileSync(join(home, "config.toml"), "", { mode: 0o600 });
-    chmodSync(join(home, "config.toml"), 0o666);
-    expect(readLocalSignIn(home)).toBe("refused");
-    rmSync(join(home, "config.toml"));
+
+    const refused = (kind: SignInRefusal, change: () => void, repair: () => void) => {
+      change();
+      expect({ kind, result: readLocalSignIn(home) }).toEqual({ kind, result: { refused: kind } });
+      repair();
+      expect(readLocalSignIn(home)).toEqual({ account });
+    };
+    expect(readLocalSignIn(home, OTHER_EMAIL)).toEqual({ refused: "login" });
+    refused(
+      "unsafe",
+      () => chmodSync(file, 0o644),
+      () => chmodSync(file, 0o600)
+    );
+    refused(
+      "unsafe",
+      () => chmodSync(file, 0o000),
+      () => chmodSync(file, 0o600)
+    );
+    refused(
+      "unsafe",
+      () => chmodSync(home, 0o777),
+      () => chmodSync(home, 0o755)
+    );
+    refused(
+      "missing",
+      () => writeFileSync(file, JSON.stringify({ auth_mode: "apikey" })),
+      () => writeFileSync(file, whole)
+    );
+    // Codex replaces its config as a whole, so damage there does not pass by itself.
+    for (const damage of ["not = = toml", 'cli_auth_credentials_store = "keyring"'])
+      refused(
+        "config",
+        () => writeFileSync(config, damage, { mode: 0o600 }),
+        () => rmSync(config)
+      );
+    refused(
+      "config",
+      () => {
+        writeFileSync(config, "", { mode: 0o600 });
+        chmodSync(config, 0o666);
+      },
+      () => rmSync(config)
+    );
     rmSync(file);
-    expect(readLocalSignIn(home)).toBe("refused");
+    expect(readLocalSignIn(home)).toEqual({ refused: "missing" });
     symlinkSync(join(home, "elsewhere"), file);
-    expect(readLocalSignIn(home)).toBe("refused");
-    expect(readLocalSignIn(join(home, "missing"))).toBe("refused");
+    expect(readLocalSignIn(home)).toEqual({ refused: "unsafe" });
+    expect(readLocalSignIn(join(home, "missing"))).toEqual({ refused: "missing" });
+    chmodSync(join(home, ".."), 0o000);
+    expect(readLocalSignIn(home)).toEqual({ refused: "unsafe" });
+    chmodSync(join(home, ".."), 0o755);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+const CHATGPT_STATUS: Record<string, unknown> = { type: "chat-gpt", email: loginClaims().email };
+const unspoiled = () => {};
+test.each<[string, RegExp, (file: string) => void, Record<string, unknown>, string | null]>([
+  ["missing", /no file-based ChatGPT sign-in/, (file) => rmSync(file), CHATGPT_STATUS, null],
+  ["unsafe", /not private.*chmod 600/, (file) => chmodSync(file, 0o644), CHATGPT_STATUS, null],
+  [
+    "config",
+    /config\.toml/,
+    (f) => writeFileSync(join(f, "../config.toml"), "="),
+    CHATGPT_STATUS,
+    null,
+  ],
+  ["writing", /was being written/, (file) => writeFileSync(file, "{"), CHATGPT_STATUS, null],
+  [
+    "login",
+    /does not confirm the login/,
+    unspoiled,
+    { type: "chat-gpt", email: OTHER_EMAIL },
+    null,
+  ],
+  ["mode", /not signed in with ChatGPT/, unspoiled, { type: "api-key" }, null],
+  [
+    "owner",
+    /conversation does not belong/,
+    unspoiled,
+    CHATGPT_STATUS,
+    "019ad561-e8e7-7000-8ca8-7bd5262872cd",
+  ],
+])(
+  "a refused ChatGPT sign-in names its own cause: %s",
+  async (_name, message, spoil, status, prior) => {
+    const { scratch, home } = privateHome();
+    try {
+      spoil(join(home, "auth.json"));
+      const check = codexAuthCheck("subscription", prior, { HOME: scratch, CODEX_HOME: home });
+      const connection = { extMethod: async () => status } as unknown as Parameters<
+        typeof check
+      >[0];
+      const error = await check(connection).then(
+        () => null,
+        (reason: Error) => reason
+      );
+      expect(error?.message).toMatch(message);
+      expect(error?.message).not.toContain(scratch);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+);
+
+test("a Codex home that cannot be used names its own cause", () => {
+  const { scratch, home, alias } = privateHome();
+  try {
+    symlinkSync(home, join(scratch, "link"));
+    const env = (CODEX_HOME: string): NodeJS.ProcessEnv => ({ HOME: scratch, CODEX_HOME });
+    const good = env(alias);
+    expect(bindCodexHome(good)).toBeNull();
+    expect(good.CODEX_HOME).toBe(home);
+    expect(bindCodexHome(env("relative"))).toMatch(/absolute path/);
+    expect(bindCodexHome(env(join(scratch, "link")))).toMatch(/symlink or not a folder/);
+    expect(bindCodexHome(env(join(home, "auth.json")))).toMatch(/symlink or not a folder/);
+    chmodSync(join(home, ".."), 0o000);
+    expect(bindCodexHome(env(home))).toMatch(/cannot read the Codex folder/);
+    chmodSync(join(home, ".."), 0o755);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

@@ -2,54 +2,67 @@
  * Joins the turns a view already shows with the saved history of the same conversation, after the
  * process behind a drive was replaced (mt#6900).
  *
- * The two describe the same turns in different shapes: a live reply holds its texts and tool calls
- * in one block, and the saved history has one block for each. So they are compared by their texts.
- * The saved history wins. What it lacks stays where it was: turns older than its limit, a message
- * that never reached the agent, and a reply that broke off.
+ * The history alone is not enough: it is limited in length, it can be missing, and it has neither
+ * a message that never reached the agent nor a reply that broke off. The two also cut the same turn
+ * into different blocks, so they are compared item by item: a text by its words and speaker, a
+ * tool call and its result by the call's id.
+ *
+ * One rule decides every doubt: an item gives way only to its own counterpart in the saved
+ * history. Anything else the view showed stays where it was, even if that shows something twice.
  */
 import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
 
-interface Text {
+type Item = Record<string, unknown>;
+interface Located {
   key: string;
   block: number;
 }
 
-function textsOf(blocks: readonly SessionContextSnapshotBlock[]): Text[] {
-  return blocks.flatMap((block, index) => {
-    const content = (block.content as { content?: unknown } | null)?.content;
-    const items: unknown[] = Array.isArray(content) ? content : [{ type: "text", text: content }];
-    return items.flatMap((item) => {
-      const { type, text } = (item ?? {}) as { type?: unknown; text?: unknown };
-      if (type !== "text" || typeof text !== "string" || !text.trim()) return [];
-      return [{ key: `${block.type === "user-prompt"}:${text.trim()}`, block: index }];
-    });
-  });
+function itemsOf(block: SessionContextSnapshotBlock): Item[] {
+  const content = (block.content as { content?: unknown } | null)?.content;
+  if (Array.isArray(content)) return content as Item[];
+  return typeof content === "string" ? [{ type: "text", text: content }] : [];
 }
 
-/** Longest common subsequence: a repeated message must not pair with a later one of the same words. */
-function matchTexts(shown: Text[], saved: Text[]): Map<number, number> {
-  const width = saved.length + 1;
-  const best = new Uint16Array((shown.length + 1) * width);
-  const at = (i: number, j: number) => best[i * width + j] ?? 0;
-  for (let i = shown.length - 1; i >= 0; i--)
-    for (let j = saved.length - 1; j >= 0; j--)
-      best[i * width + j] =
-        shown[i]?.key === saved[j]?.key
-          ? at(i + 1, j + 1) + 1
-          : Math.max(at(i + 1, j), at(i, j + 1));
+function keyOf(item: Item, block: SessionContextSnapshotBlock): string {
+  const type = String(item["type"]);
+  if (type === "text" && typeof item["text"] === "string")
+    return `${block.type === "user-prompt" ? "operator" : "agent"}:${item["text"].trim()}`;
+  if (type === "tool_use" && item["id"]) return `call:${String(item["id"])}`;
+  // The saved Codex history names a result by its call when it does not know the outcome.
+  const call = item["tool_use_id"] ?? (type === "codex_tool_output" ? item["call_id"] : undefined);
+  return call ? `result:${String(call)}` : JSON.stringify(item);
+}
 
-  const matches = new Map<number, number>();
-  for (let i = 0, j = 0; i < shown.length && j < saved.length; ) {
-    const left = shown[i];
-    const right = saved[j];
-    if (left && right && left.key === right.key) {
-      matches.set(left.block, right.block);
-      i++;
-      j++;
-    } else if (at(i + 1, j) >= at(i, j + 1)) i++;
-    else j++;
-  }
-  return matches;
+const locate = (blocks: readonly SessionContextSnapshotBlock[]): Located[] =>
+  blocks.flatMap((block, index) =>
+    itemsOf(block).map((item) => ({ key: keyOf(item, block), block: index }))
+  );
+
+/**
+ * Pairs each shown item with its saved counterpart, both in order: the longest common subsequence,
+ * so a repeated message does not pair with a later one of the same words and strand those between.
+ * Returns the saved block for each shown item, or undefined.
+ */
+function pair(shown: readonly Located[], saved: readonly Located[]): (number | undefined)[] {
+  const width = saved.length + 1;
+  const best = new Uint32Array((shown.length + 1) * width);
+  const at = (i: number, k: number) => best[i * width + k] ?? 0;
+  for (let i = shown.length - 1; i >= 0; i--)
+    for (let k = saved.length - 1; k >= 0; k--)
+      best[i * width + k] =
+        shown[i]?.key === saved[k]?.key
+          ? at(i + 1, k + 1) + 1
+          : Math.max(at(i + 1, k), at(i, k + 1));
+
+  let k = 0;
+  return shown.map((item, i) => {
+    while (k < saved.length && saved[k]?.key !== item.key && at(i, k + 1) === at(i, k)) k++;
+    const match = saved[k];
+    if (match?.key !== item.key) return undefined;
+    k++;
+    return match.block;
+  });
 }
 
 export function joinSavedHistory(
@@ -58,20 +71,35 @@ export function joinSavedHistory(
 ): SessionContextSnapshotBlock[] {
   if (shown.length === 0) return saved;
   if (saved.length === 0) return shown;
-  const texts = textsOf(shown);
-  const withText = new Set(texts.map((text) => text.block));
-  const matches = matchTexts(texts, textsOf(saved));
+  const pairs = pair(locate(shown), locate(saved));
   const joined: SessionContextSnapshotBlock[] = [];
-  let next = 0;
-  let matched = false;
-  shown.forEach((block, index) => {
-    const position = matches.get(index);
-    if (position !== undefined) {
-      joined.push(...saved.slice(next, position + 1));
-      next = Math.max(next, position + 1);
-      matched = true;
-    } else if (withText.has(index) || !matched) joined.push(block);
-    // A tool call or result without text is in the saved history, beside the text around it.
-  });
-  return [...joined, ...saved.slice(next)];
+  let nextSaved = 0;
+  let position = 0;
+  for (const block of shown) {
+    const items = itemsOf(block);
+    const counterparts = items.map(() => pairs[position++]);
+    if (counterparts.every((counterpart) => counterpart === undefined)) {
+      joined.push(block);
+      continue;
+    }
+    let rest: Item[] = [];
+    const keep = () => {
+      if (rest.length === 0) return;
+      const content = { ...(block.content as object), content: rest };
+      joined.push({ ...block, id: `${block.id}:rest:${joined.length}`, content });
+      rest = [];
+    };
+    items.forEach((item, index) => {
+      const counterpart = counterparts[index];
+      if (counterpart === undefined) {
+        rest.push(item);
+        return;
+      }
+      keep();
+      joined.push(...saved.slice(nextSaved, counterpart + 1));
+      nextSaved = Math.max(nextSaved, counterpart + 1);
+    });
+    keep();
+  }
+  return [...joined, ...saved.slice(nextSaved)];
 }
