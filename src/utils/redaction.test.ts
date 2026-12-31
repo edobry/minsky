@@ -2,6 +2,7 @@
  * Unit tests for redaction utilities (mt#1181).
  */
 import { describe, test, expect } from "bun:test";
+import { maskCredentials, maskValueForPath } from "../adapters/shared/commands/config/helpers";
 import { isSensitiveKey, redact, SENSITIVE_KEY_PATTERNS } from "./redaction";
 
 describe("isSensitiveKey", () => {
@@ -84,6 +85,25 @@ describe("isSensitiveKey", () => {
   test("'service_role_key' and 'SERVICE-ROLE-KEY' ARE sensitive (separator variants)", () => {
     expect(isSensitiveKey("service_role_key")).toBe(true);
     expect(isSensitiveKey("SERVICE-ROLE-KEY")).toBe(true);
+  });
+
+  test("a client secret is sensitive in every spelling", () => {
+    for (const key of ["oauthClientSecret", "clientSecret", "client_secret", "CLIENT-SECRET"]) {
+      expect(isSensitiveKey(key)).toBe(true);
+    }
+    expect(isSensitiveKey("clientSecretary")).toBe(false);
+  });
+
+  test("the configuration commands mask tailscale.oauthClientSecret", () => {
+    const secret = "tskey-client-kMadeUpCNTRL-InventedForThisTestOnly";
+    const shown = [
+      maskCredentials({ tailscale: { oauthClientSecret: secret } }, false),
+      maskValueForPath("tailscale", { oauthClientSecret: secret }),
+      maskValueForPath("tailscale.oauthClientSecret", secret),
+      redact({ tailscale: { oauthClientSecret: secret } }),
+    ];
+
+    expect(JSON.stringify(shown)).not.toContain(secret);
   });
 
   // mt#1181 R4 Finding B: hyphenated HTTP-header style keys (native regex, no normalization)

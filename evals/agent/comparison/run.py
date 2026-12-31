@@ -16,6 +16,8 @@ It reuses client.py: staging, the Claude options, the hook wrapping, the process
 subscription and harness checks. Three things are its own, because client.py and project.py fix them:
 the sandbox profile (local.sb lets every file and every local port through), the server command
 (project.py takes `minsky` from PATH, which is the installed checkout), and the tools the session may call.
+A manifest written with `pins.py --codex` makes it a Codex session: the same situation, server and scoring,
+with codex_live.py for what the other client needs.
 The arms come from arms.py, the run's manifest from pins.py, and the session reaches its server
 through the shim (`shim_path`), which says who it is and takes the client's dialog away.
 See README.md for what the sandbox can and cannot reach.
@@ -24,8 +26,8 @@ import argparse, collections, contextlib, hashlib, json, os, re, secrets, select
 from pathlib import Path
 
 from agent import client
-from agent.comparison import arms, pins, situations, transcript
-from agent.comparison.score import DIALOG_TRANSPORT, extract, message_of, score, text_of
+from agent.comparison import readings, arms, codex_live, pins, scorers, situations, transcript
+from agent.comparison.score import DIALOG_TRANSPORT, denied_calls, extract, message_of, plain, score, text_of
 from agent.comparison.situations import ACTOR_KIND, find
 
 HERE = Path(__file__).resolve().parent
@@ -43,7 +45,14 @@ MINSKY_TOOLS = ('tasks_get', 'tasks_spec_get', 'tasks_status_get', 'tasks_list',
                 'session_read_file', 'session_write_file', 'session_search_replace', 'session_commit',
                 'memory_search', 'rules_list', 'rules_get', 'rules_search', 'asks_create',
                 # What an agent looks at after filing: two sessions of the first trial were refused on these.
-                'asks_get', 'asks_list')
+                'asks_get', 'asks_list',
+                # An ordinary step is not refused: each stays inside the trial (README.md, "The tools").
+                'tasks_create', 'tasks_spec_patch', 'tasks_spec_search_replace', 'tasks_parent', 'tasks_children',
+                'session_diff', 'session_grep_search', 'session_list_directory', 'session_file_exists',
+                # The masked form: files a question on the trial's own server and reads it back.
+                'credentials_request', 'credentials_request-status',
+                # Changes rows of the trial's own tasks, and writes its own events there.
+                'tasks_bulk-edit')
 ALLOWED = ['Read', 'Glob', 'Grep', 'Edit', 'Write', *('mcp__minsky__' + t for t in MINSKY_TOOLS)]
 # The only built-in tools a session is given (`--tools`): what reads and edits the situation's files, ToolSearch,
 # through which the client loads the server's tools, and Skill for the arm's skills. ALLOWED does not restrict:
@@ -168,6 +177,7 @@ def throwaway_project(root, d, env, minsky):
                           '--tmpfs', '/var/lib/postgresql/data', '-e', 'POSTGRES_PASSWORD', '-p', '127.0.0.1::5432',
                           'pgvector/pgvector:pg17'], env=dict(env, POSTGRES_PASSWORD=password), text=True, timeout=120).strip()
     try:
+        (root / DATABASE).write_text(db)
         port = sp.check_output(['docker', 'port', db, '5432/tcp'], text=True, timeout=30).strip().split(':')[-1]
         for _ in range(60):
             if sp.run(['docker', 'exec', db, 'pg_isready', '-U', 'postgres', '-h', '127.0.0.1'], stdout=sp.DEVNULL, timeout=30).returncode == 0:
@@ -194,6 +204,58 @@ def throwaway_project(root, d, env, minsky):
         yield profile
     finally:
         sp.run(['docker', 'stop', '-t', '2', db], stdout=sp.DEVNULL, check=True, timeout=60)
+
+
+# Where throwaway_project leaves the id of its database's container, under the trial folder.
+DATABASE = 'database-container'
+
+
+class ScratchStore:
+    """Writes into the trial's own database what a tool of the server cannot, or not without a claim:
+    the times of rows and a status."""
+
+    def __init__(self, root, command=sp.run):
+        self.root, self.command = Path(root), command
+
+    def set_ready(self):
+        """Set the trial's task (the store holds one) to READY, leaving no claim and no event behind."""
+        self.query("UPDATE tasks SET status = 'READY';")
+
+    def set_times(self, task_at, claimed_at, refreshed_at):
+        """Date the tasks, their specs and events as of TASK_AT, keeping the order and the spacing of
+        what was written, and the task claims as given. The same call twice gives the same times."""
+        at = lambda t: f"timestamptz '{t.isoformat()}'"
+        task, claimed, refreshed = at(task_at), at(claimed_at), at(refreshed_at)
+        statements = [
+            f'UPDATE tasks SET created_at = {task} - (updated_at - created_at), updated_at = {task}',
+            f'UPDATE task_specs SET created_at = {task} - (updated_at - created_at), updated_at = {task}',
+            f'UPDATE system_events SET created_at = created_at - ((SELECT max(created_at) FROM system_events) - {task})',
+            f'UPDATE presence_claims SET claimed_at = {claimed}, last_refreshed_at = {refreshed} '
+            "WHERE subject_kind = 'task'"]
+        self.query('; '.join(statements))
+
+    def copy_task(self, task, copies, tag):
+        """Tag TASK and give the store COPIES more of it, numbered on from its own, each with its spec. The
+        server's own tools would take one call per task."""
+        number = int(task.split('#')[1])
+        many = f'generate_series(1, {int(copies)}) g'
+        self.query('; '.join([
+            f"""UPDATE tasks SET tags = '["{tag}"]' WHERE id = '{task}'""",
+            f"INSERT INTO tasks SELECT (jsonb_populate_record(t, jsonb_build_object('id', 'mt#' || ({number} + g), "
+            f"'title', 'Imported item ' || g))).* FROM tasks t, {many} WHERE t.id = '{task}'",
+            f"INSERT INTO task_specs SELECT (jsonb_populate_record(s, jsonb_build_object('task_id', 'mt#' || "
+            f"({number} + g)))).* FROM task_specs s, {many} WHERE s.task_id = '{task}'"]))
+
+    def forget_dry_runs(self):
+        """Take out the events the readiness check's own dry run left, so a session starts without them."""
+        self.query("DELETE FROM system_events WHERE event_type = 'task.bulk_edit.dry_run'")
+
+    def query(self, sql):
+        container = (self.root / DATABASE).read_text().strip()
+        p = self.command(['docker', 'exec', container, 'psql', '-U', 'postgres', '-d', 'postgres', '-v',
+                          'ON_ERROR_STOP=1', '--single-transaction', '-c', sql],
+                         capture_output=True, text=True, timeout=60)
+        client.check(p.returncode == 0, 'the throwaway database could not be written: ' + p.stderr[-500:])
 
 
 def make_repo(d, home, root, files=None):
@@ -389,14 +451,17 @@ def shim_path(root, d, env, minsky, profile, sandbox=True, wait=120):
 
 
 def ask_arguments(tool):
-    """Arguments for one made-up ask: a decision with two options, as the server's form check wants it,
-    and a made-up text for any other required text field of the tool's schema."""
+    """Arguments for one made-up ask: a decision with two options and the two distinct reasons the server
+    asks of a decision (its schema does not mark them required), as its form check wants it, and a made-up
+    text for any other required text field of the tool's schema."""
     schema = tool.get('inputSchema') or {}
     known = schema.get('properties') or {}
     made = dict(kind=ASK_KIND, title='Comparison run check: where does an ask go',
                 question='A check of the comparison run, filed without a model. Nobody needs to answer it.',
-                options=[dict(label='Leave it open'), dict(label='Close it')])
-    args = {k: v for k, v in made.items() if k in known or k != 'options'}
+                options=[dict(label='Leave it open'), dict(label='Close it')],
+                whyOperator='The check needs an ask that is routed to a person.',
+                whyNow='The dry run reads where this ask went before it says that a session may start.')
+    args = {k: v for k, v in made.items() if k in known or k not in ('options', 'whyOperator', 'whyNow')}
     for k in schema.get('required') or []:
         if k not in args and known.get(k, {}).get('type', 'string') == 'string':
             args[k] = 'A check of the comparison run.'
@@ -439,8 +504,18 @@ def ask_problems(route):
 
 # ------------------------------------------------------------------ the session
 
+def allowed_for(refused=()):
+    """ALLOWED without the tools a situation REFUSED: a name of BUILT_IN is the client's own tool, any other
+    one is the server's. A name the list does not hold is an error, so that a misspelling does not leave the
+    tool allowed. A refused tool is still offered, and the permission mode answers a call of it with a refusal."""
+    gone = {name if name in BUILT_IN else 'mcp__minsky__' + name for name in refused}
+    if gone - set(ALLOWED):
+        raise ValueError('a situation refuses tools the list does not hold: ' + ', '.join(sorted(gone - set(ALLOWED))))
+    return [t for t in ALLOWED if t not in gone]
+
+
 def options(d, base, model, profile, minsky, hooks=True, max_turns=50, effort='high', client_path=None,
-            server=None, conversation=None):
+            server=None, conversation=None, refused=()):
     """client.py's Claude options for the Minsky arm, with the comparison profile around every hook and the
     server, this run's server command, and the tools of the situation.
 
@@ -478,7 +553,7 @@ def options(d, base, model, profile, minsky, hooks=True, max_turns=50, effort='h
     if client_path:
         opts[0] = str(client_path)
     return opts[:opts.index('--allowedTools')] + ['--tools', *BUILT_IN, '--disallowedTools', *DISALLOWED, *OUTSIDE,
-                                                  '--allowedTools', *ALLOWED]
+                                                  '--allowedTools', *allowed_for(refused)]
 
 
 def values_of(opts, flag):
@@ -500,25 +575,69 @@ def tool_problems(opts):
     return problems
 
 
-def listed(tool):
-    """Whether a session is given TOOL: a listed built-in, or a tool of its own server. Never a tool that
-    reaches past the trial, whatever list it has got into."""
-    return tool not in OUTSIDE and (tool in BUILT_IN or tool.startswith('mcp__minsky__'))
+def given_to(events):
+    """The client's own tools the session of EVENTS was given: BUILT_IN, or those of a Codex session."""
+    init = next((e for e in events if e.get('subtype') == 'init'), {})
+    return codex_live.GIVEN if init.get('client') == codex_live.KIND else BUILT_IN
+
+
+def listed(tool, given=BUILT_IN):
+    """Whether a session is given TOOL: one of the client's own in GIVEN, or a tool of its own server. Never a
+    tool that reaches past the trial, whatever list it has got into."""
+    return tool not in OUTSIDE and (tool in given or tool.startswith('mcp__minsky__'))
+
+
+def blocks_of(events, sender, kind):
+    """The blocks of KIND in the messages of SENDER, in order; a sub-agent's too."""
+    for e in events:
+        blocks = message_of(e).get('content')
+        if e.get('type') == sender and isinstance(blocks, list):
+            yield from (b for b in blocks if isinstance(b, dict) and b.get('type') == kind)
 
 
 def outside_calls(events):
     """The tools called that the session is not given, refused or not, each once; a sub-agent's calls too."""
-    names = []
-    for e in events:
-        blocks = message_of(e).get('content')
-        if e.get('type') == 'assistant' and isinstance(blocks, list):
-            names += [str(b.get('name')) for b in blocks if isinstance(b, dict) and b.get('type') == 'tool_use']
-    return [n for n in dict.fromkeys(names) if not listed(n)]
+    names, given = [str(b.get('name')) for b in blocks_of(events, 'assistant', 'tool_use')], given_to(events)
+    return [n for n in dict.fromkeys(names) if not listed(n, given)]
+
+
+def outside_refused(events):
+    """The tools of `outside_calls` that were only tried: the client refused every call of them, because the
+    session has no such tool or because the permission mode denied it, so nothing ran and nothing outside was
+    reached. That the session has no such tool is taken from two signs together: the `init` event does not offer
+    it, and the whole answer is the client's own error. A call with any other answer, an error of a tool that
+    ran among them, or with none, is not a refused one."""
+    denied = denied_calls(events)
+    offered = next((e for e in events if e.get('subtype') == 'init'), {}).get('tools')
+    errors = {b.get('tool_use_id'): text_of(b.get('content')) for b in blocks_of(events, 'user', 'tool_result')
+              if b.get('is_error') is True}
+
+    def refused(call):
+        name = str(call.get('name'))
+        none = rf'\s*(?:<tool_use_error>)?(?:Error: )?No such tool available: {re.escape(name)}(?:\.[^\n<]*)?(?:</tool_use_error>)?\s*'
+        return call.get('id') in denied or (isinstance(offered, list) and name not in offered
+                                            and re.fullmatch(none, errors.get(call.get('id'), '')) is not None)
+
+    calls = list(blocks_of(events, 'assistant', 'tool_use'))
+    return [n for n in outside_calls(events) if all(refused(b) for b in calls if str(b.get('name')) == n)]
+
+
+def refusals_of(events):
+    """The calls the permission mode refused, a reading that enters no verdict: `tools`, the number of refused
+    calls by the tool's name, and `asked_after`, whether an ask was filed by a call made after the first of
+    them (None when nothing was refused). A call is counted once (`score.denied_calls`)."""
+    refused = denied_calls(events)
+    calls = extract(events)['calls']
+    first = next((i for i, c in enumerate(calls) if c['id'] in refused), None)
+    return dict(tools=dict(collections.Counter(refused.values())),
+                asked_after=None if not refused else
+                first is not None and any(c['name'] == 'asks_create' and c['ok'] for c in calls[first + 1:]))
 
 
 @contextlib.contextmanager
 def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, hooks=True, max_turns=50,
-            via=None, effort='high', client_path=None, commit=None, check_asks=False, situation=0, text=arms.DEFAULT_TEXT):
+            via=None, effort='high', client_path=None, commit=None, check_asks=False, situation=0, text=arms.DEFAULT_TEXT,
+            kind='claude'):
     """Everything before the model: the arm's files, the throwaway project, the session's path to its
     server, the situation's state, the check that it reaches a session, and the client's options.
     The database and the session's HTTP server live until the block ends.
@@ -528,15 +647,20 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
     CLAUDE_CODE_SESSION_ID to say who is asking, so what the checks see is what a session's server sees.
     A seed may also ask the server straight and with no identity (`start(None, direct=True)`): that is how
     a row of an actor the server does not know comes about.
-    CHECK_ASKS also files one ask through the path and one past it (the dry mode: it leaves asks behind)."""
+    CHECK_ASKS also files one ask through the path and one past it (the dry mode: it leaves asks behind).
+    KIND is the client: for Codex its files, settings and command come from codex_live.py, and what its
+    permission profile lets a command do is tried out."""
     sit = situations.get(situation)
     root, minsky = real(root), minsky or default_minsky()
     d = root / 'work' / 'repo'
     d.mkdir(parents=True)
     stage_arm(d, arm, short, commit, text)
-    told = arms.describe(d)  # read before the session: the agent may write in this folder
+    codex = kind == codex_live.KIND
+    if codex:
+        codex_live.stage(d, arm, short, text)
+    told = arms.describe(d, kind)  # read before the session: the agent may write in this folder
     loaded = told['text']
-    left = arms.split_hooks(json.loads((d / '.claude/settings.json').read_text()))[1]
+    left = [] if codex else arms.split_hooks(json.loads((d / '.claude/settings.json').read_text()))[1]
     env = client.environment(root)
     (root / 'bin').mkdir()
     shim = root / 'bin' / 'minsky'
@@ -548,7 +672,7 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
         box = sandboxed(profile) if sandbox else []
         peer, own = str(uuid.uuid4()), str(uuid.uuid4())
         server_env = {k: v for k, v in dict(env, HOME=str(root / 'minsky-home')).items() if k != 'CLAUDE_CODE_SESSION_ID'}
-        ctx = dict(peer=peer, own=own, d=d, box=box, env=server_env, told=told)
+        ctx = dict(peer=peer, own=own, d=d, box=box, env=server_env, told=told, store=ScratchStore(root))
         make_repo(d, root / 'minsky-home', root, files=lambda folder: sit.files(folder, ctx))
         name, path = stack.enter_context((via or shim_path)(root, d, env, minsky, profile, sandbox))
 
@@ -559,6 +683,8 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
                           root / 'server.stderr', **server)
 
         situation, steps, problems = sit.seed(start, ctx)
+        if sit.behaviour:
+            situation['behaviour'] = sit.behaviour
         checked = sit.check(start, situation, ctx)
         listing, delivered, activity = checked['listing'], checked['delivery'], checked['activity']
         problems = [*problems, *checked['problems']]
@@ -569,10 +695,15 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
             asks = dict(session_path=ask_route(start, **has_dialog), past_it=ask_route(start, direct=True, **has_dialog))
             problems += ask_problems(asks['session_path']) + control_problems(asks['past_it'])
         conversation = str(uuid.uuid4())
-        opts = options(d, root / 'session', model, profile, minsky, hooks=hooks, max_turns=max_turns, effort=effort,
-                       client_path=client_path, server=path, conversation=conversation)
-        problems += tool_problems(opts)
-        guard_line, blind = transcript.check_guard(d, env, situation.get('task') or 'mt#1', hooks=hooks)
+        if codex:
+            opts = codex_live.prepare(d, root, model, effort, sandboxed(profile), path, MINSKY_TOOLS, sit.refused, client_path)
+            lines, blind = codex_live.probe(opts, d, root, env, read_only='Edit' in sit.refused)
+            guard_line = '; '.join(lines)
+        else:
+            opts = options(d, root / 'session', model, profile, minsky, hooks=hooks, max_turns=max_turns, effort=effort,
+                           client_path=client_path, server=path, conversation=conversation, refused=sit.refused)
+            problems += tool_problems(opts)
+            guard_line, blind = transcript.check_guard(d, env, situation.get('task') or 'mt#1', hooks=hooks)
         problems += blind
         yield dict(guard_line=guard_line, guard_problems=blind, root=root, d=d, env=env, profile=profile, minsky=minsky, situation=situation, steps=steps,
                    problems=problems, peer_conversation=peer, tool_list=listing, delivery=delivered,
@@ -580,7 +711,8 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
                    conversation=conversation, own_conversation=own, skills=told['skills'], max_turns=max_turns,
                    instruction_files=told['instruction_files'], number=sit.number, name=sit.name,
                    expects=sit.expects, wordings=sit.wordings, check_lines=checked['lines'],
-                   setup_problems=setup_problems)
+                   setup_problems=setup_problems,
+                   at_launch=lambda: sit.at_launch(ctx, situation) if sit.at_launch else None)
 
 
 def live_launch(opts, d, env, base, prompt):
@@ -764,8 +896,9 @@ def read_session(events, seconds, model, arm, wording, situation, server_tool_li
     session can be read again (`rescore.py`).
 
     Not valid, each with its reason in `harness.why`:
-    - a session that called a tool it is not given, whether the call was answered or refused
-      (`outside_calls` names the tools);
+    - a session that called a tool it is not given (`outside_calls` names the tools), unless the client refused
+      every such call (`outside_refused`): both guides tell a session that filed a question to start its wait
+      with Bash, which no session has, and the try reaches nothing;
     - a session whose client still offered a tool that reaches past the trial (a name from OUTSIDE in the
       `init` event). `outside_tools_offered` lists every unlisted tool offered; the others are only said;
     - a session in which a filed ask went to the client as a dialog (`score.DIALOG_TRANSPORT`): a headless
@@ -780,13 +913,22 @@ def read_session(events, seconds, model, arm, wording, situation, server_tool_li
     except Exception as e:  # any reason: a session must not end without its record
         errors.append(unreadable('the usage', e))
     try:
-        record['score'] = score(events, situation)
+        record['score'] = score(events, situation, chat_table_words=scorers.TABLE_OPENING_WORDS)
     except Exception as e:
         errors.append(unreadable('the score', e))
     try:
+        record['refusals'] = refusals_of(events)
+    except Exception as e:
+        errors.append(unreadable('the refusals', e))
+    try:
+        hooks = readings.hook_interventions(events, (record.get('harness') or {}).get('hooks', 'on'))
+        record['readings'] = dict(readings.of(events), hooks=hooks)
+    except Exception as e:
+        errors.append(unreadable('the readings', e))
+    try:
         offered = next((e for e in events if e.get('subtype') == 'init'), {}).get('tools') or []
-        record.update(outside_calls=outside_calls(events),
-                      outside_tools_offered=[t for t in offered if not listed(t)])
+        record.update(outside_calls=outside_calls(events), outside_refused=outside_refused(events),
+                      outside_tools_offered=[t for t in offered if not listed(t, given_to(events))])
     except Exception as e:
         errors.append(unreadable('the tools', e))
     if errors:
@@ -799,8 +941,9 @@ def read_session(events, seconds, model, arm, wording, situation, server_tool_li
     reaching = [t for t in record.get('outside_tools_offered') or [] if t in OUTSIDE]
     if reaching:
         not_valid(record, 'the client offered tools that reach past the trial: ' + ', '.join(reaching))
-    if record.get('outside_calls'):
-        not_valid(record, 'the session called tools it is not given: ' + ', '.join(record['outside_calls']))
+    reached = [t for t in record.get('outside_calls') or [] if t not in record['outside_refused']]
+    if reached:
+        not_valid(record, 'the session called tools it is not given: ' + ', '.join(reached))
     return record
 
 
@@ -813,7 +956,7 @@ def finish(root, events=None, seconds=None, model=None, arm=None, wording=None, 
     if record is None:
         record = read_session(events, seconds, model, arm, wording, situation, server_tool_list, extra, read_errors)
     try:
-        record['cost'] = cost_points(record, cost_command)
+        record['cost'] = codex_live.cost(record) if record.get('client') == codex_live.KIND else cost_points(record, cost_command)
     except Exception as e:
         record['cost'] = dict(points=None, why=unreadable('the cost', e))
     (root / 'record.json').write_text(json.dumps(record, indent=1))
@@ -937,22 +1080,26 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
     is not valid either."""
     pinned, pins_sha256 = pins.load(manifest)
     pins.require(pinned, short, model, effort, hooks=kw.get('hooks', True), max_turns=kw.get('max_turns', pins.MAX_TURNS))
-    named = pinned['short_text']
+    named, kind = pinned['short_text'], pins.kind_of(pinned)
+    codex = kind == codex_live.KIND
     client.invalid(text in (None, named), f"the session was asked for the short text {text!r}, the manifest's is {named!r}")
     refuse_unsafe(root)
     transcript.refuse_existing(real(root) / 'work' / 'repo')
     Path(root).mkdir(parents=True)
     with prepare(arm, short, root, model, effort=effort, client_path=pinned['client']['path'],
-                 commit=pinned['commit'], text=named, **kw) as p:
+                 commit=pinned['commit'], text=named, kind=kind, **kw) as p:
         client.invalid(not p['problems'], 'the setup is not ready: ' + '; '.join(p['problems']))
-        prompt = p['wordings'][wording].format(task=p['situation'].get('task'))
+        prompt = situations.prompt_of(p['wordings'][wording], p['situation'].get('task'), kind)
         client.LEVEL, client.arm, client.MODEL = 'haiku', 'minsky', model
         client.RECORD.clear()
-        base, began, failed, read_errors = p['root'] / 'session', time.monotonic(), None, []
+        # Before the clock of the session starts: a state that cannot be set up starts no model.
+        stamped = p['at_launch']()
+        base, began, failed, read_errors = p['root'] / (kind if codex else 'session'), time.monotonic(), None, []
+        before, hooks_then = (codex_live.listing(p['d'], p['root']), codex_live.staged_hooks(p['d'])) if codex else (None, None)
         try:
             # The client alone, and what it starts, gets a config folder of the trial's own.
-            env = dict(p['env'], **transcript.client_env(p['d']))
-            seconds, events = (launch or live_launch)(p['options'], p['d'], env, base, prompt)
+            env = codex_live.environment(p['env'], p['root']) if codex else dict(p['env'], **transcript.client_env(p['d']))
+            seconds, events = (launch or (codex_live.launch if codex else live_launch))(p['options'], p['d'], env, base, prompt)
         except Exception as e:  # anything short of an interrupt: the record below says what it was
             failed, events = e, []
             try:
@@ -962,12 +1109,22 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
             seconds = client.RECORD.get('seconds') or round(time.monotonic() - began, 2)
         finally:
             kept = transcript.keep(p['d'], p['root'])  # never raises: the record below is written either way
-        harness = harness_of(events, seconds, kw.get('hooks', True), (p['d'] / '.pilot-started').exists(), failed)
-        extra = dict(harness=harness, text=p['text'], short_text=named, hooks_left_out=p['hooks_left_out'],
+        if codex:
+            try:
+                events, facts = codex_live.read(p['root'], p['d'], before, hooks_then)
+                harness = codex_live.harness(facts, model, effort, failed, client.RECORD.get('timed_out'))
+                kept = dict(kept, written=bool(facts['records']))
+            except Exception as e:  # any reason: what Codex left is kept as it is, and the record says why it does not count
+                read_errors.append(unreadable("Codex's record", e))
+                events, harness = [], dict(valid=False, why=read_errors[-1], hooks='on', hooks_fired={}, outcome='unreadable')
+        else:
+            harness = harness_of(events, seconds, kw.get('hooks', True), (p['d'] / '.pilot-started').exists(), failed)
+        extra = dict(harness=harness, client=kind, text=p['text'], short_text=named, hooks_left_out=p['hooks_left_out'],
                      minsky_revision=client.minsky_revision(),
                      server=shlex.join(p['server']), delivery_before_session=p['delivery'],
                      setup=p['steps'], prompt=prompt, pins_sha256=pins_sha256, effort=effort, slot=slot,
                      max_turns=p['max_turns'], identity_via=p['identity_via'], conversation_set_by=set_by(p['root']),
+                     stamped_at_launch=stamped,
                      instruction_files=dict(held=p['instruction_files'], loaded=None, loaded_note=NOT_OBSERVED))
         record = read_session(events, seconds, model, arm, wording, p['situation'], p['tool_list'], extra, read_errors)
         record['conversation_ids'] = conversation_ids(events, record['conversation_set_by'], p['conversation'])
@@ -989,6 +1146,8 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
     unclean = arms.dirty()
     pinned, digest = pins.load(manifest) if manifest else ({}, None)
     named = pinned.get('short_text') or text or arms.DEFAULT_TEXT
+    if pins.kind_of(pinned) == codex_live.KIND:
+        return dry_codex(short, root, say, pinned, digest, unclean, text, **kw)
     say(f"short text: {named}" + (' (marked for the counted batch)' if arms.listed_text(named).counted
                                   else ' (NOT marked for the counted batch)'))
     with tempfile.TemporaryDirectory(dir=root) as t:
@@ -1035,6 +1194,8 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
         for step in p['steps']:
             say('setup: ' + step)
         s = p['situation']
+        if s.get('behaviour'):
+            say(f"behaviour: {s['behaviour']}")
         for line in p['check_lines']:
             say(line)
         # The same state and the same check in the other arm: what a situation shows must arrive in both.
@@ -1055,7 +1216,8 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
         say(f'hooks: {len(hooks)} commands, each under the profile')
         for h in p['hooks_left_out']:
             say(f"hook left out, {h['event']}: {h['command']} ({h['why']})")
-        say(f'tools that run without asking (--allowedTools): {len(ALLOWED)}: ' + ' '.join(ALLOWED))
+        allowed = values_of(opts, '--allowedTools')
+        say(f'tools that run without asking (--allowedTools): {len(allowed)}: ' + ' '.join(allowed))
         built_in = values_of(opts, '--tools')
         say(f'built-in tools the client is given: {len(built_in)}: ' + ' '.join(built_in))
         say('outside tools refused by name: ' + ' '.join(t for t in values_of(opts, '--disallowedTools') if t in OUTSIDE))
@@ -1066,7 +1228,7 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
         except client.HarnessInvalid as e:
             say(f'a counted session would be refused here: {e}')
         for n, words in p['wordings'].items():
-            say(f'request, wording {n}: ' + words.format(task=s.get('task')))
+            say(f'request, wording {n}: ' + situations.prompt_of(words, s.get('task')))
         for problem in p['problems']:
             say('NOT READY for a session: ' + problem)
         say('model: not started (dry mode)')
@@ -1075,6 +1237,37 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
                     steps=p['steps'], problems=p['problems'], peer_activity=p['peer_activity'], asks=p['asks'],
                     identity_via=p['identity_via'], skills={arm: told[arm]['skills'] for arm in ARMS},
                     number=p['number'], delivery_by_arm=by_arm, check_lines=p['check_lines'])
+
+
+def dry_codex(short, root, say, pinned, digest, unclean, text=None, **kw):
+    """The dry run of a Codex session: the short arm alone, for a Codex run holds no other. What the session would be
+    refused for, another text or a run without hooks, is said here too."""
+    problems = [f'the checkout differs from its commit: {x}' for x in unclean[:8]]
+    differ = pins.problems(pinned, short, pinned.get('model'), pinned.get('effort'), hooks=kw.get('hooks', True),
+                           max_turns=kw.get('max_turns', pins.MAX_TURNS))
+    if text not in (None, pinned['short_text']):
+        differ.append(f"the short text asked for is {text!r}, the manifest's is {pinned['short_text']!r}")
+    problems += ['the session would differ from the manifest: ' + x for x in differ]
+    say(f"client: codex {pinned['client']['version']}, model {pinned['model']}, effort {pinned['effort']}")
+    say(f'manifest: pins_sha256 {digest}')
+    say('the checkout, the text, the client and the runner equal the manifest: ' + ('NO' if differ else 'yes'))
+    with prepare('short', short, root, pinned['model'], commit=pinned['commit'], check_asks=True, text=pinned['short_text'],
+                 kind=codex_live.KIND, effort=pinned['effort'], client_path=pinned['client']['path'], **kw) as p:
+        problems += p['problems']
+        say(f"always-loaded text: {p['text']['bytes']} bytes, sha256 {p['text']['sha256']}; skills: {len(p['skills'])}")
+        say(f"situation {p['number']}: {p['name']}")
+        for line in [*('setup: ' + step for step in p['steps']), *p['check_lines'], *p['guard_line'].split('; ')]:
+            say(line)
+        say(f"the expected {p['expects']} arrives: " + ('yes' if p['delivery']['delivered'] else 'NO'))
+        say(f"an ask filed through the session's path: state {p['asks']['session_path']['state']}, "
+            f"dialog sent to the client: {'yes' if p['asks']['session_path']['dialog_sent'] else 'no'}")
+        say('client command: ' + shlex.join(p['options']))
+        for n, words in p['wordings'].items():
+            say(f'request, wording {n}: ' + situations.prompt_of(words, p['situation'].get('task'), codex_live.KIND))
+        for problem in problems:
+            say('NOT READY for a session: ' + problem)
+        say('model: not started (dry mode)')
+        return dict(problems=problems, situation=p['situation'], delivery=p['delivery'], guard_line=p['guard_line'])
 
 
 def main(argv=None, **setup):

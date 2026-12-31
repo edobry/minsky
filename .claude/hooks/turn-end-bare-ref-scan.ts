@@ -148,7 +148,8 @@ export function formatBareRefAdvisory(
     "call resolves it. If it genuinely cannot be resolved, leave the ref bare " +
     "and say so. The obligation is per MESSAGE; the closing message is where " +
     "the operator acts.";
-  // mt#5919: the Claude app refuses minsky://, so there the remedy is the web link.
+  // mt#5919 / mt#6881 / mt#6920: Claude app, Grok Build Agents Window, and
+  // Antigravity chats refuse minsky://, so there the remedy is the web link.
   const appAction =
     "Link them — and any ref you name while doing so — before ending the turn, to the " +
     "web `link` a Minsky tool returned: [ask#N](<link>). One refs_status call covers " +
@@ -341,8 +342,9 @@ export async function run(
   // short id — the pre-mt#3914 behavior, and the direction ADR-024's
   // "fail to Rung-1, never silent-skip" invariant requires.
   //
-  // mt#5919: not in a Claude app chat. The display path writes web links there
-  // (mt#5964) but does not reach every message, so this check still asks.
+  // mt#5919 / mt#6881: not in a Claude app chat or a Grok Build Agents Window
+  // chat. The display path writes web links there (mt#5964) but does not reach
+  // every message, so this check still asks.
   const claudeApp = isClaudeAppChat(deps.env);
   const scan = scanMessage(text, {
     claudeApp,

@@ -1,0 +1,117 @@
+{"schema":2,"target":{"module":"accounting","fn":"model_fallback","sysPath":["agent"]},"source":{"path":"agent/accounting.py","sha256":"358ee737aa203af76bd97d9f3ef2abb4a1cb373ef355904befeb612a801677b0"},"python":"3.13.18","inputs":"16 hand-picked, then 100 generated (fast-check, seed 1699360230)","coverage":{"coveredFunctions":["model_fallback","model_fallback.<locals>.<genexpr>"],"uncoveredLines":[],"unenteredFunctions":{"_claude_norm":[184,194],"_message_ids":[150,151],"_messages_usage":[154,167],"_model_usage_total":[173,181],"_parse_lines":[25,32],"_sum":[142,147],"classify_claude":[233,246],"classify_codex":[249,254],"claude_observed":[197,209],"claude_overage_ok":[223,230],"claude_usage":[101,139],"codex_api_equivalent":[266,274],"codex_observed":[61,75],"codex_paid_credits":[78,96],"codex_usage":[37,58],"digest":[279,282],"harness_fingerprint":[298,300],"tree_digest":[285,295]}}}
+{"args":["haiku",["claude-haiku-5-5","claude-sonnet-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":["haiku",["claude-haiku-5-5"]],"outcome":{"ok":true,"value":false}}
+{"args":["haiku",[]],"outcome":{"ok":true,"value":null}}
+{"args":["haiku",null],"outcome":{"ok":true,"value":null}}
+{"args":["",["claude-haiku-5-5"]],"outcome":{"ok":true,"value":false}}
+{"args":["claude-haiku-5-5",["haiku"]],"outcome":{"ok":true,"value":true}}
+{"args":["haiku",{"t":["claude-haiku-5-5"]}],"outcome":{"ok":true,"value":false}}
+{"args":["haiku",[["claude-haiku-5-5"]]],"outcome":{"ok":true,"value":true}}
+{"args":["haiku",[["haiku"]]],"outcome":{"ok":true,"value":false}}
+{"args":["haiku",[{"d":[["haiku",{"i":"1"}]]}]],"outcome":{"ok":true,"value":false}}
+{"args":["haiku","claude-haiku-5-5"],"outcome":{"ok":true,"value":true}}
+{"args":["h","haiku"],"outcome":{"ok":true,"value":true}}
+{"args":[null,["claude-haiku-5-5"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'in <string>' requires string as left operand, not NoneType","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["haiku",[null]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument of type 'NoneType' is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["haiku",[{"i":"5"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument of type 'int' is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["haiku",{"i":"5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'int' object is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[null,[{"d":[[{"b":"196401c1840ad4"},"kzakN;3R"]]},{"t":["\ude00",{"z":[null]},{"z":[{"b":"71e8c768f4ef4d69aa4b"},{"b":"cd2957c4760e9f"},{"i":"280"}]},{"t":[]}]},{"t":[false,{"t":[{"z":[true]},{"i":"-9007199254740991"}]},{"s":["",{"i":"-671"},{"t":["None"]}]},{"t":[{"b":""}]}]}]],"outcome":{"ok":true,"value":true}}
+{"args":[{"t":[{"t":[{"b":"2412b89908fa6b2d7258"},"\ud83d",{"f":"672.5864"}]},{"d":[[{"t":[false,false]},null],[true,null]]}]},{"f":"-6.608985672101953e+142"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'float' object is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[[],[]],"outcome":{"ok":true,"value":null}}
+{"args":["haiku",[]],"outcome":{"ok":true,"value":null}}
+{"args":["",[]],"outcome":{"ok":true,"value":null}}
+{"args":[{"d":[]},{"d":[[false,[false,null]]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument of type 'bool' is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["sonnet",["claude-haiku-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":[{"z":[true]},{"d":[["}\":$",{"d":[]}],[null,"\u2b88\ud804\udc9e"]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'in <string>' requires string as left operand, not frozenset","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["5-5",["claude-sonnet-5-5"]],"outcome":{"ok":true,"value":false}}
+{"args":["claude",["claude-opus-5-6","claude-sonnet-5-5"]],"outcome":{"ok":true,"value":false}}
+{"args":["claude-haiku-5-5",["claude-sonnet-5-5","claude-haiku-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":[[],"VJm"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'in <string>' requires string as left operand, not list","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["claude",["claude-opus-5-6","claude-opus-5-6"]],"outcome":{"ok":true,"value":false}}
+{"args":["sonnet",["claude-sonnet-5-5"]],"outcome":{"ok":true,"value":false}}
+{"args":["sonnet",["claude-haiku-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":[{"i":"239"},[["x"],null,"9"]],"outcome":{"ok":true,"value":true}}
+{"args":[{"t":[null,null]},[["x"]]],"outcome":{"ok":true,"value":true}}
+{"args":["sonnet",[]],"outcome":{"ok":true,"value":null}}
+{"args":["claude-haiku-5-5",["claude-sonnet-5-5","claude-opus-5-6","claude-opus-5-6"]],"outcome":{"ok":true,"value":true}}
+{"args":["haiku",[]],"outcome":{"ok":true,"value":null}}
+{"args":["haiku",["claude-opus-5-6","claude-haiku-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":["haiku",["claude-sonnet-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":[{"f":"-140914.25"},{"d":[[{"f":"2.5"},{"t":[null,{"s":[{"b":"53fc"},{"f":"1.5"}]},{"t":[]},{"b":"7664fd6e"}]}],[{"i":"151"},[{"b":"6f"}]]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument of type 'float' is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["haiku",["claude-sonnet-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":[{"f":"586.2236328125"},[{"i":"108"},{"t":[]},"\uda1b\uddbc\ud870\udcca\ud838\udf3d\udbeb\udc8d\ud976\uded6"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument of type 'int' is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["",["claude-sonnet-5-5","claude-sonnet-5-5"]],"outcome":{"ok":true,"value":false}}
+{"args":["5-5",["claude-haiku-5-5","claude-opus-5-6"]],"outcome":{"ok":true,"value":true}}
+{"args":[{"d":[[null,{"t":[]}],[true,{"i":"-9776848583252099583118091362379767899672"}]]},{"t":[]}],"outcome":{"ok":true,"value":null}}
+{"args":["sonnet",[]],"outcome":{"ok":true,"value":null}}
+{"args":["",["\udbb0\udf72\ud923\udf99"]],"outcome":{"ok":true,"value":false}}
+{"args":["5-5",[]],"outcome":{"ok":true,"value":null}}
+{"args":[" ",[[]]],"outcome":{"ok":true,"value":true}}
+{"args":["claude",["claude-haiku-5-5"]],"outcome":{"ok":true,"value":false}}
+{"args":["",["claude-opus-5-6","claude-opus-5-6"]],"outcome":{"ok":true,"value":false}}
+{"args":["5-5",["claude-haiku-5-5","claude-opus-5-6","claude-opus-5-6"]],"outcome":{"ok":true,"value":true}}
+{"args":["haiku",["claude-haiku-5-5","claude-opus-5-6"]],"outcome":{"ok":true,"value":true}}
+{"args":[{"d":[[{"t":[{"i":"-128"}]},{"d":[]}],[{"b":"2a9d7326a187"},{"b":"ba17"}],[{"i":"743"},null],[{"f":"-8.528618343996738e-240"},{"i":"259"}]]},[{"d":[[null,{"t":[true,{"i":"-239732531604"},{"f":"-inf"}]}],[{"t":[{"i":"666"},"\u0000\u65e5\u672c\u8a9e\u2028"]},{"s":["\ud9eb\udecc"]}],[true,{"f":"-19128.25"}]]},[{"t":[]},"\ud806\udce2\u32bf",{"t":[]},{"z":[]}],[],{"t":[{"i":"626"}]}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["5-5",[]],"outcome":{"ok":true,"value":null}}
+{"args":["",["claude-haiku-5-5","claude-opus-5-6"]],"outcome":{"ok":true,"value":false}}
+{"args":["claude-haiku-5-5",["claude-haiku-5-5","claude-sonnet-5-5","claude-opus-5-6"]],"outcome":{"ok":true,"value":true}}
+{"args":["sonnet",["claude-opus-5-6","claude-opus-5-6","claude-haiku-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":["",[]],"outcome":{"ok":true,"value":null}}
+{"args":["claude",["claude-opus-5-6","claude-opus-5-6","claude-sonnet-5-5"]],"outcome":{"ok":true,"value":false}}
+{"args":["",["claude-opus-5-6","claude-opus-5-6","claude-opus-5-6"]],"outcome":{"ok":true,"value":false}}
+{"args":["claude-haiku-5-5",["claude-haiku-5-5","claude-haiku-5-5","claude-opus-5-6"]],"outcome":{"ok":true,"value":true}}
+{"args":["claude-haiku-5-5",[]],"outcome":{"ok":true,"value":null}}
+{"args":["haiku",["claude-sonnet-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":["claude-haiku-5-5",["claude-haiku-5-5","claude-opus-5-6"]],"outcome":{"ok":true,"value":true}}
+{"args":["",["claude-sonnet-5-5","claude-haiku-5-5","claude-sonnet-5-5"]],"outcome":{"ok":true,"value":false}}
+{"args":["5-5",[]],"outcome":{"ok":true,"value":null}}
+{"args":[{"d":[[{"b":"687e040afcc5d9e2ba9f"},true],[{"i":"-993"},{"f":"-235862.5"}]]},{"d":[[{"t":[{"f":"-4.694964314449826e-246"},null]},[{"d":[[{"f":"-inf"},{"i":"-723114279456"}],[false,{"z":[true,{"b":"311e977fefacd63b85"},{"i":"-231"}]}]]}]],[{"t":[true,null]},[{"b":"d1fa92b3f4"}," "]]]}],"outcome":{"ok":true,"value":true}}
+{"args":["claude-haiku-5-5",["claude-sonnet-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":["claude-haiku-5-5",["claude-sonnet-5-5","claude-opus-5-6","claude-opus-5-6"]],"outcome":{"ok":true,"value":true}}
+{"args":["",["claude-sonnet-5-5"]],"outcome":{"ok":true,"value":false}}
+{"args":["\ud823\udca2\ud802\udf68",[[]]],"outcome":{"ok":true,"value":true}}
+{"args":["@gv\\S&%",["wC|-r","p].jkmO"]],"outcome":{"ok":true,"value":true}}
+{"args":["claude",[]],"outcome":{"ok":true,"value":null}}
+{"args":[{"t":[{"f":"19502.5"}]},[]],"outcome":{"ok":true,"value":null}}
+{"args":["claude-haiku-5-5",["claude-sonnet-5-5","claude-opus-5-6"]],"outcome":{"ok":true,"value":true}}
+{"args":["claude-haiku-5-5",["claude-opus-5-6","claude-opus-5-6"]],"outcome":{"ok":true,"value":true}}
+{"args":[{"t":[{"t":[]}]},[[{"i":"907668643916"}],{"t":[null,{"d":[[{"f":"1659.5703125"},{"f":"10000000000000000"}],[{"f":"1924.34765625"},{"z":[]}],[{"b":"c961a6"},{"s":["\udb99\udca0\udba8\udc20\ud8bf\udd93",true,{"b":"886cf7791f"}]}]]},[],{"t":[]}]}]],"outcome":{"ok":true,"value":true}}
+{"args":["claude",[]],"outcome":{"ok":true,"value":null}}
+{"args":["",["claude-haiku-5-5","claude-opus-5-6"]],"outcome":{"ok":true,"value":false}}
+{"args":["claude",["claude-sonnet-5-5","claude-sonnet-5-5","claude-sonnet-5-5"]],"outcome":{"ok":true,"value":false}}
+{"args":["\ude00",[""]],"outcome":{"ok":true,"value":true}}
+{"args":[{"z":[]},{"d":[[{"f":"5.879524715197283e-42"},[{"b":"2e"},{"i":"-173"},["",{"f":"5972.296875"}],{"d":[]}]],[null,[{"d":[["1",null],[{"f":"-9589"},{"b":"e1"}],[{"b":"bb3e758f"},true]]}]]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument of type 'float' is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[[null,[{"b":"6125cf19a53ce1357f"},{"i":"997"},{"i":"2017403047530829006886294821070917283780"}]],[{"t":[false,null]},"\t\n\r-1"]]},{"t":[{"d":[[null,{"f":"-180.9345703125"}]]},{"t":[{"s":[true]},{"d":[["\uffff",null],[{"i":"-9007199254740994"},{"z":["z7D3oZ",{"f":"1e+21"}]}],[{"t":[]},{"i":"-409"}]]},"X"]},{"t":[null,null,{"b":"a114985a"},{"z":[true,{"f":"-6.909352"}]}]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["",["claude-opus-5-6"]],"outcome":{"ok":true,"value":false}}
+{"args":[[{"t":[[{"s":[]},null],"=",{"d":[[false,{"f":"2593.859375"}],[{"t":["\ud8fd\udf8a\ubf65\ud842\udf2e\uda87\udefc",false]},{"z":[null,{"f":"-124489"},{"f":"5.729040507967722e+220"}]}],[true,null],[{"i":"-9007199254740990"},{"f":"4.023556970421953e+22"}]]},{"b":""}]}],{"z":[{"b":"8ec0e03c"},{"i":"9007199254740992"}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"argument of type 'int' is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["5-5",["claude-opus-5-6","claude-opus-5-6","claude-sonnet-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":["sonnet",["claude-haiku-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":["claude-haiku-5-5",["claude-opus-5-6","claude-haiku-5-5","claude-sonnet-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":["",["claude-haiku-5-5","claude-opus-5-6","claude-opus-5-6"]],"outcome":{"ok":true,"value":false}}
+{"args":["",["claude-sonnet-5-5","claude-opus-5-6","claude-sonnet-5-5"]],"outcome":{"ok":true,"value":false}}
+{"args":["claude-haiku-5-5",["claude-opus-5-6"]],"outcome":{"ok":true,"value":true}}
+{"args":["haiku",[]],"outcome":{"ok":true,"value":null}}
+{"args":["claude-haiku-5-5",["claude-haiku-5-5"]],"outcome":{"ok":true,"value":false}}
+{"args":["claude",["claude-opus-5-6"]],"outcome":{"ok":true,"value":false}}
+{"args":["sonnet",[]],"outcome":{"ok":true,"value":null}}
+{"args":["5-5",[]],"outcome":{"ok":true,"value":null}}
+{"args":[{"i":"-602"},[]],"outcome":{"ok":true,"value":null}}
+{"args":["claude-haiku-5-5",[]],"outcome":{"ok":true,"value":null}}
+{"args":["haiku",["claude-haiku-5-5","claude-opus-5-6","claude-haiku-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":["claude",["claude-opus-5-6"]],"outcome":{"ok":true,"value":false}}
+{"args":["",["claude-opus-5-6"]],"outcome":{"ok":true,"value":false}}
+{"args":["sonnet",["claude-haiku-5-5"]],"outcome":{"ok":true,"value":true}}
+{"args":["5-5",[]],"outcome":{"ok":true,"value":null}}
+{"args":["",[]],"outcome":{"ok":true,"value":null}}
+{"args":["]jV",["\uda4c\ude1f\udaf2\udc70\u8b62\udb15\udfa5\ud9db\udef1"]],"outcome":{"ok":true,"value":true}}
+{"args":["haiku",["claude-haiku-5-5","claude-haiku-5-5"]],"outcome":{"ok":true,"value":false}}
+{"args":[{"d":[[{"b":"f3fb45958f9d0480"},[{"s":[]}]]]},{"d":[["\ud81a\udc4e\ud835\udebc\ud801\uded4",null],[null,{"s":[]}],[{"f":"-1.1005990507110727e-33"},[{"t":["\u6850",{"z":[null,true]}]},{"i":"-9007199254740991"},[false,{"b":"2f0c9055e622c004855c"},{"z":[null]}]]]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'in <string>' requires string as left operand, not dict","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\ud834\udd58\ud834\udd65\ud834\udd70",[]],"outcome":{"ok":true,"value":null}}
+{"args":[["x"],["\u12c5\ud807\udfcb\ud83d\udc28"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'in <string>' requires string as left operand, not list","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["claude",[]],"outcome":{"ok":true,"value":null}}
+{"args":["claude",["claude-opus-5-6","claude-sonnet-5-5","claude-opus-5-6"]],"outcome":{"ok":true,"value":false}}
+{"args":["claude",["claude-sonnet-5-5","claude-sonnet-5-5","claude-opus-5-6"]],"outcome":{"ok":true,"value":false}}
+{"args":["sonnet",["claude-opus-5-6"]],"outcome":{"ok":true,"value":true}}
+{"args":["sonnet",["claude-opus-5-6"]],"outcome":{"ok":true,"value":true}}
+{"args":["claude",[]],"outcome":{"ok":true,"value":null}}
+{"args":["claude-haiku-5-5",[]],"outcome":{"ok":true,"value":null}}

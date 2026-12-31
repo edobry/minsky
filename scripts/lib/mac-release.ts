@@ -65,17 +65,28 @@ const assets = [
   /^node_modules\/@pnpm\/tabtab\/lib\/templates\/completion\.(?:bash|zsh|ps1|fish)$/,
 ];
 
-type MacAction = { mode: "preview" | "verify" } | { mode: "package"; output: string };
+type MacAction =
+  | { mode: "preview" | "verify" }
+  | { mode: "package"; output: string; serial?: number };
 
 export function macReleaseAction(args: string[], clean: boolean): MacAction {
   if (!args.length) return { mode: "preview" };
   if (args.length === 1 && args[0] === "--verify") return { mode: "verify" };
-  const [flag, output] = args;
-  if (args.length !== 2 || flag !== "--execute" || !output?.endsWith(".tar.gz")) {
-    throw new Error("usage: bun scripts/package-mac.ts [--verify | --execute OUTPUT.tar.gz]");
+  const [flag, output, option, value] = args;
+  const serial = Number(value);
+  const withPin =
+    args.length === 4 &&
+    option === "--serial" &&
+    value === String(serial) &&
+    Number.isSafeInteger(serial) &&
+    serial > 0;
+  if ((args.length !== 2 && !withPin) || flag !== "--execute" || !output?.endsWith(".tar.gz")) {
+    throw new Error(
+      "usage: bun scripts/package-mac.ts [--verify | --execute OUTPUT.tar.gz [--serial N]]"
+    );
   }
   if (!clean) throw new Error("A persistent release requires a clean workspace");
-  return { mode: "package", output };
+  return { mode: "package", output, ...(withPin ? { serial } : {}) };
 }
 
 export interface ReleaseFile {

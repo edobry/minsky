@@ -15,8 +15,10 @@ Both limits at their task values would double a trial's cost, so the adapter low
 container's limit to TASK_CEILING_MB (task_ceiling) for exactly the span its client may run a
 development container. The original limit is recorded first (ceiling_dir), and a ceilinged
 container is charged max(development + ceiling, original limit): its later restore never exceeds
-what was reserved. A trial therefore costs max(development + TASK_CEILING_MB, task). Before the
-limit is restored, the client is reaped and its development container removed and verified gone;
+what was reserved. A Minsky arm's disposable database carries the same TRIAL_LABEL and runs only
+while the client does, so it is charged with the development container. A trial therefore costs
+max(development + database + TASK_CEILING_MB, task). Before the limit is restored, the client is
+reaped and every container with the trial's label removed and verified gone;
 if that cannot be verified, the limit stays lowered and the trial is failed ungraded. If the ceiling
 is not applied, both full limits are charged, and admission waits or refuses rather than overcommit.
 
@@ -43,7 +45,7 @@ Docker VM's memory minus a fixed headroom for the VM's kernel, dockerd and files
 minus all of those charges and reservations.
 """
 from dataclasses import dataclass, asdict, field
-import contextlib, contextvars, datetime, fcntl, json, os, re, subprocess as sp, time, uuid
+import contextlib, contextvars, datetime, fcntl, functools, itertools, json, os, re, subprocess as sp, sys, time, uuid
 from pathlib import Path
 
 HEADROOM_MB = 1024
@@ -54,7 +56,8 @@ READ_S = 60  # seconds a reservation attempt may spend reading Docker, whatever 
 # The task container's limit while its client works. Nothing runs in it then: the adapter's git archive
 # finishes before, and patch application and grading start after, the limit is restored.
 TASK_CEILING_MB = 1024
-LABEL = 'minsky.harbor=development'
+BENCHMARK_LABEL = 'minsky.harbor'  # on every container this directory's own code starts, whatever its value
+LABEL = f'{BENCHMARK_LABEL}=development'
 TRIAL_LABEL = 'minsky.trial'
 _UNITS = {'b': 1, 'kb': 1e3, 'kib': 1024, 'mb': 1e6, 'mib': 1024**2, 'gb': 1e9, 'gib': 1024**3, 'tb': 1e12, 'tib': 1024**4}
 _INSPECT = ('{{.Id}}\t{{.HostConfig.Memory}}\t{{index .Config.Labels "minsky.harbor"}}\t'
@@ -134,32 +137,41 @@ def read_ceilings(directory):
     return out
 
 
-def snapshot(run=_run, deadline=None, clock=time.monotonic, ceilings=None):
+def snapshot(run=_run, deadline=None, clock=time.monotonic, ceilings=None, grant=None):
     """Read the Docker VM's memory and every running container's charge. Raises CapacityError if Docker cannot answer.
 
     DEADLINE (a CLOCK value) bounds the whole read: each docker call gets only the time left. RUN replaces
     the docker CLI call in tests. CEILINGS maps a ceilinged container's id to its original limit in MiB;
-    by default it is read from this daemon's ceiling records."""
+    by default it is read from this daemon's ceiling records.
+
+    GRANT is a budget in MiB that whoever looks after this Docker stated for the benchmark. Then no call covers a
+    container without BENCHMARK_LABEL, and everything outside the grant counts as used by others."""
     def _run_(args):
         left = 60 if deadline is None else deadline - clock()
         if left <= 0:
             raise CapacityError(f'Docker memory read ran out of time before {" ".join(args[:2])}')
         return run(args, timeout=left)
     total = int(_run_(['docker', 'info', '--format', '{{.MemTotal}}']).strip()) / 1024**2
-    ids = _run_(['docker', 'ps', '-q', '--no-trunc']).split()
+    outside, scope = 0.0, []
+    if grant is not None:
+        outside, scope = total - HEADROOM_MB - grant, ['--filter', f'label={BENCHMARK_LABEL}']
+        if outside < 0:
+            raise CapacityError(f'A grant of {grant} MiB exceeds the Docker VM: {round(total)} MiB less {HEADROOM_MB} headroom')
+    ids = _run_(['docker', 'ps', '-q', '--no-trunc', *scope]).split()
     if not ids:
-        return Snapshot(total=total, others=0.0, reserved=0.0, containers=0)
+        return Snapshot(total=total, others=outside, reserved=0.0, containers=0)
     held = ceilings if ceilings is not None else read_ceilings(ceiling_dir(run=lambda args, timeout=None: _run_(args)))
     usage = {}
-    for row in filter(None, _run_(['docker', 'stats', '--no-stream', '--no-trunc', '--format', '{{.ID}}\t{{.MemUsage}}']).splitlines()):
+    for row in filter(None, _run_(['docker', 'stats', '--no-stream', '--no-trunc', '--format', '{{.ID}}\t{{.MemUsage}}',
+                                   *(sorted(ids) if scope else [])]).splitlines()):
         cid, use = row.split('\t', 1)
         usage[cid] = mib(use.split('/')[0])
-    trials, unlimited, owners, others = {}, {}, {}, 0.0
+    trials, unlimited, owners, others = {}, {}, {}, outside
     for row in filter(None, _run_(['docker', 'inspect', '--format', _INSPECT, *sorted(ids)]).splitlines()):
         cid, limit, role, trial, project, owner = (row.split('\t') + [''] * 6)[:6]
         cid, owner = cid.strip(), owner.strip()
         limit = int(limit) / 1024**2
-        if role == 'development':
+        if role == 'development' or trial:  # a trial's label is on its development container and its database
             if not limit:
                 raise CapacityError(f'Running development container {cid[:12]} has no memory limit')
             key = trial or cid
@@ -183,9 +195,15 @@ def snapshot(run=_run, deadline=None, clock=time.monotonic, ceilings=None):
                     unlimited=unlimited, owners=owners)
 
 
-def trial_demand(dev_mb, task_mb):
-    """Peak memory one development trial needs: its checks run beside the ceilinged task container, then it grades."""
-    return max(dev_mb + TASK_CEILING_MB, task_mb) if dev_mb else task_mb
+def granted(mb):
+    """The reading reserve() and admitted() use under a stated budget of MB MiB, in place of all of Docker's containers."""
+    return functools.partial(snapshot, grant=mb)
+
+
+def trial_demand(dev_mb, task_mb, database_mb=0):
+    """Peak memory one development trial needs: its checks, and a Minsky arm's database, run beside the ceilinged
+    task container, then it grades."""
+    return max(dev_mb + database_mb + TASK_CEILING_MB, task_mb) if dev_mb else task_mb
 
 
 @contextlib.contextmanager
@@ -291,15 +309,16 @@ def main(argv=None):
 
     The same computation pilot/matrix.py applies per job, against Docker and this daemon's reservations. A
     plan only reports: `hold` reserves (./dev-pilot)."""
-    import argparse, sys
+    import argparse
     from agent import profile as profiles
+    from agent.project import DATABASE_MB
     ap = argparse.ArgumentParser()
     ap.add_argument('task')
     ap.add_argument('requested', type=int)
     ap.add_argument('cap', type=int, nargs='?', default=PROVIDER_CAP)
     a = ap.parse_args(argv)
     try:
-        demand = trial_demand(profiles.task_dev_memory_mb(a.task), profiles.task_memory_mb(a.task))
+        demand = trial_demand(profiles.task_dev_memory_mb(a.task), profiles.task_memory_mb(a.task), DATABASE_MB)
         _, report = plan(a.requested, a.cap, demand, observe_view(), providers=DEV_PILOT_PROVIDERS)
     except Exception as e:
         print(json.dumps(dict(effective=0, error=str(e)[:300])))
@@ -347,12 +366,11 @@ def ceiling_dir(run=_run):
 
 
 def clear_development(trial, run=_run, sleep=time.sleep, gap=3):
-    """Remove TRIAL's development containers and confirm none run. Raises CapacityError if one survives.
+    """Remove TRIAL's development container and database and confirm none run. Raises CapacityError if one survives.
 
     Two passes GAP seconds apart: a client killed mid `docker run` may leave the daemon finishing the start."""
     def running():
-        return run(['docker', 'ps', '-q', '--no-trunc', '--filter', f'label={LABEL}',
-                    '--filter', f'label={TRIAL_LABEL}={trial}'], timeout=30).split()
+        return run(['docker', 'ps', '-q', '--no-trunc', '--filter', f'label={TRIAL_LABEL}={trial}'], timeout=30).split()
     for _ in range(2):
         ids = running()
         if ids:
@@ -361,6 +379,27 @@ def clear_development(trial, run=_run, sleep=time.sleep, gap=3):
     left = running()
     if left:
         raise CapacityError(f"Development container {', '.join(i[:12] for i in left)} still running for trial {trial}")
+
+
+def clear_reservation(rid, run=_run, sleep=time.sleep, say=lambda text: print(text, file=sys.stderr, flush=True)):
+    """Remove every container started under reservation RID, and return only when Docker lists none, running or stopped.
+
+    Called inside the reservation, which stays held for as long as this takes: there is no time limit, and about once a
+    minute it says what is left. If the process is killed meanwhile, the ledger entry goes with it, and a container that
+    still runs is charged its own limit by every later snapshot."""
+    left = 'Docker did not answer'
+    for n in itertools.count():
+        try:
+            ids = run(['docker', 'ps', '-aq', '--no-trunc', '--filter', f'label={RESERVATION_LABEL}={rid}'], timeout=30).split()
+            if not ids:
+                return
+            left = ', '.join(i[:12] for i in ids)
+            run(['docker', 'rm', '-f', *ids], timeout=60)
+        except (CapacityError, sp.SubprocessError) as e:
+            left = f'{left} ({str(e)[:200]})'
+        if n % 12 == 11:
+            say(f'Reservation {rid} is kept: containers not confirmed removed: {left}')
+        sleep(5)
 
 
 def admission_lock_path():
@@ -412,6 +451,7 @@ def job_running(path=None):
 
 _BRIEF = ('id', 'kind', 'label', 'mb', 'slots', 'started')
 _CURRENT = contextvars.ContextVar('minsky_capacity_reservation', default=None)
+_OBSERVE = contextvars.ContextVar('minsky_capacity_observe', default=None)  # how the current reservation read Docker
 DEV_PILOT_PROVIDERS = ('claude', 'codex')
 EVALS = Path(__file__).resolve().parent.parent
 
@@ -419,6 +459,11 @@ EVALS = Path(__file__).resolve().parent.parent
 def current_reservation():
     """Id of the reservation this context runs under, or None. Development containers started here carry it."""
     return _CURRENT.get()
+
+
+def reservation_labels():
+    """`docker run` arguments that charge a container to the current reservation; none outside one."""
+    return ['--label', f'{RESERVATION_LABEL}={current_reservation()}'] if current_reservation() else []
 
 
 def _trial_prefixes(job_dir):
@@ -643,8 +688,8 @@ def reserve(size, kind, label, job_dir=None, ledger=None, wait_s=0, poll_s=5, ob
     SIZE(view) returns (mb, slots, report), mb None when the launch does not fit now (see fixed()). A grant is made
     only under the admission lock, against the snapshot and reservations read there, and before the WAIT_S
     deadline (WAIT_S=0 makes one attempt); past it this raises CapacityError naming the last numbers, having
-    reserved nothing. JOB_DIR is the directory Harbor will create the launch's trials in. On exit the reservation
-    is removed, and Reservation.concurrent lists every other reservation that overlapped it."""
+    reserved nothing. JOB_DIR is the directory Harbor will create the launch's trials in. A container admitted inside
+    the block is admitted by the same OBSERVE. On exit the reservation is removed, and Reservation.concurrent lists every other reservation that overlapped it."""
     ledger = ledger or Ledger.default()
     ledger.reservations.mkdir(parents=True, exist_ok=True)
     deadline = clock() + wait_s
@@ -666,10 +711,11 @@ def reserve(size, kind, label, job_dir=None, ledger=None, wait_s=0, poll_s=5, ob
                 continue  # raises above
             sleep(max(0.0, min(poll_s, deadline - clock())))
     res, handle, host = got
-    token = _CURRENT.set(res.id)
+    token, observing = _CURRENT.set(res.id), _OBSERVE.set(observe)
     try:
         yield res
     finally:
+        _OBSERVE.reset(observing)
         _CURRENT.reset(token)
         path = ledger.reservations/f'{res.id}.json'
         try:
@@ -711,7 +757,7 @@ def write_record(path, res, **extra):
 
 
 @contextlib.contextmanager
-def admitted(need_mb, lockfile, wait_s=900, poll_s=5, observe=snapshot, sleep=time.sleep, clock=time.monotonic,
+def admitted(need_mb, lockfile, wait_s=900, poll_s=5, observe=None, sleep=time.sleep, clock=time.monotonic,
              trial=None, busy=None, ledger=None):
     """Hold the host lock while a NEED_MB development container fits beside running containers and reservations;
     yield the admitting snapshot.
@@ -723,7 +769,8 @@ def admitted(need_mb, lockfile, wait_s=900, poll_s=5, observe=snapshot, sleep=ti
     job planned its memory alone. The caller creates its container inside the block, so the next admission
     sees it, and must bound that creation. Admission is granted only before the WAIT_S deadline, which covers
     waiting for the lock, Docker reads and memory; past it this raises CapacityError naming the numbers,
-    without creating anything."""
+    without creating anything. OBSERVE defaults to the current reservation's, else snapshot."""
+    observe = observe or _OBSERVE.get() or snapshot
     lockfile.parent.mkdir(parents=True, exist_ok=True)
     ledger = ledger or Ledger(lockfile.parent)
     busy = busy or (lambda: job_running(ledger.launch))
@@ -734,7 +781,7 @@ def admitted(need_mb, lockfile, wait_s=900, poll_s=5, observe=snapshot, sleep=ti
     with lockfile.open('a') as f:
         while True:
             if attempts and clock() > deadline:  # WAIT_S=0 still makes exactly one attempt
-                raise CapacityError(f'Insufficient Docker memory for a {need_mb} MiB development container after {wait_s}s: {last}')
+                raise CapacityError(f'Insufficient Docker memory for a {need_mb} MiB container after {wait_s}s: {last}')
             attempts += 1
             if _try_lock(f):
                 granted = False
@@ -765,17 +812,31 @@ def admitted(need_mb, lockfile, wait_s=900, poll_s=5, observe=snapshot, sleep=ti
             sleep(max(0.0, min(poll_s, deadline - clock())))
 
 
-def _harbor_processes():
+def admit_companion(mb, trial):
+    return admitted(mb, admission_lock_path(), trial=trial)
+
+
+def companion(mb, trial=None):
+    """How to start a container of MB MiB that serves a development container: the `docker run` arguments that charge it
+    to TRIAL or to the current reservation, and its admission, a context to create it in (see admitted())."""
+    labels = ['--label', f'{TRIAL_LABEL}={trial}'] if trial else reservation_labels()
+    return dict(labels=labels, admission=functools.partial(admit_companion, mb, trial))
+
+
+def _harbor_processes(run=sp.run):
     """(pids of running `harbor run` processes, {pid: parent pid})."""
-    p = sp.run(['pgrep', '-f', 'harbor run'], capture_output=True, text=True, timeout=30)
+    p = run(['pgrep', '-f', 'harbor run'], capture_output=True, text=True, timeout=30)
     if p.returncode not in (0, 1):
         raise CapacityError(f'pgrep failed: {p.stderr.strip()[:200]}')
-    tree = {}
-    for row in _run(['ps', '-A', '-o', 'pid=,ppid='], timeout=30).splitlines():
-        a = row.split()
-        if len(a) == 2:
-            tree[int(a[0])] = int(a[1])
-    return {int(x) for x in p.stdout.split()} - {os.getpid()}, tree
+    pids, tree = {int(x) for x in p.stdout.split()} - {os.getpid()}, {}
+    for pid in pids:  # reads only these processes and their ancestors, never the host's process list
+        while pid > 1 and pid not in tree:
+            up = run(['ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True, timeout=30).stdout.strip()
+            if not up.isdigit():  # it exited meanwhile
+                break
+            tree[pid] = int(up)
+            pid = tree[pid]
+    return pids, tree
 
 
 def unmanaged_harbor(ledger=None, processes=_harbor_processes):
@@ -808,7 +869,7 @@ def hold(argv, ledger=None, observe=snapshot, run=sp.run, demand=None, processes
     so the reservation lasts as long as CMD does. Exits 1 without running CMD if not even one trial fits, or if
     a Harbor job runs outside any reservation (./screen, ./live, a hand run): its sessions are in no ledger,
     so this job could exceed a provider's cap beside it."""
-    import argparse, sys
+    import argparse
     ap = argparse.ArgumentParser(prog='python -m agent.capacity hold')
     ap.add_argument('--task', required=True)
     ap.add_argument('--requested', type=int, default=PROVIDER_CAP)
@@ -822,9 +883,10 @@ def hold(argv, ledger=None, observe=snapshot, run=sp.run, demand=None, processes
     try:
         if demand is None:
             from agent import profile as profiles
+            from agent.project import DATABASE_MB
             task = Path(a.task).name
             try:
-                demand = trial_demand(profiles.task_dev_memory_mb(task), profiles.task_memory_mb(task))
+                demand = trial_demand(profiles.task_dev_memory_mb(task), profiles.task_memory_mb(task), DATABASE_MB)
             except Exception as e:  # unknown repository, missing task.toml: refuse, never guess
                 raise CapacityError(f'Cannot size task {task}: {str(e)[:300]}') from e
         try:
@@ -851,7 +913,6 @@ def hold(argv, ledger=None, observe=snapshot, run=sp.run, demand=None, processes
 
 
 if __name__ == "__main__":
-    import sys
     if sys.argv[1:2] == ['hold']:
         sys.exit(hold(sys.argv[2:]))
     sys.exit(main())

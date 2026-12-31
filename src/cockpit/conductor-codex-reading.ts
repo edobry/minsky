@@ -3,6 +3,8 @@ import {
   resetNoticeStateSchema,
   type ResetNoticeState,
 } from "@minsky/domain/capacity/codex-reset-notice";
+import { comparesReset } from "@minsky/domain/capacity/reset-coverage";
+import { readLocalResetHistory } from "../commands/ops/codex-reset-history";
 import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { codexRunout } from "@minsky/domain/capacity/reset-meters";
 import { readResetHistory } from "@minsky/domain/capacity/reset-history";
@@ -77,7 +79,11 @@ interface Source {
   account: () => Promise<string | null>;
   latest: (key: string) => Promise<readonly unknown[]>;
   now: () => number;
-  history?: (key: string, assessedAt: number) => Promise<readonly RecentReading[] | null>;
+  history?: (
+    key: string,
+    assessedAt: number,
+    confirmPlan: boolean
+  ) => Promise<readonly RecentReading[] | null>;
   resetJournal?: () => Promise<ResetJournal | null>;
   resetNotice?: () => Promise<ResetNoticeState | null>;
 }
@@ -107,7 +113,18 @@ export async function readCodexReading({
     }
     let readings: readonly RecentReading[] | null = null;
     try {
-      if (history && rows.length) readings = await history(key, now());
+      if (history && rows.length) {
+        const at = now();
+        const measured =
+          journal && journal.binding === resetBinding(key) && comparesReset(journal, at);
+        readings = await history(key, at, !!measured && journal?.frames.at(-1)?.plan === "promax");
+        // The supervisor can apply a hold while history is being read. Never
+        // continue with the first record if its replacement cannot be read.
+        if (measured) {
+          journal = null;
+          journal = (await resetJournal?.()) ?? null;
+        }
+      }
     } catch {
       // intentional-swallow: timing is optional. Preserve the balance without private diagnostics.
     }
@@ -145,7 +162,8 @@ export async function readCodexReading({
       resetBinding(key),
       windows,
       assessedAt,
-      currentResetOffer(notice, assessedAt)
+      currentResetOffer(notice, assessedAt),
+      { viewer: "cockpit", history: readings }
     );
     const observations = windows.map(({ durationMinutes, usedPercent, observedAt, resetAt }) => {
       const expiresAt = Math.min(observedAt + ASSESSMENT_HORIZON_MS, resetAt ?? MAX_TIME);
@@ -186,7 +204,12 @@ export const liveCodexReading = () =>
   readCodexReading({
     account: localAccount,
     latest: latestCodexRows,
-    history: (key, at) => withRecentHistory((sql) => readResetHistory(sql, key, at)),
+    // Older history rows lack promax. Use the same private proof as the supervisor
+    // only for a matching decision, never a second query or provider collection.
+    history: (key, at, confirmPlan) =>
+      confirmPlan
+        ? readLocalResetHistory(key, () => at)
+        : withRecentHistory((sql) => readResetHistory(sql, key, at)),
     resetJournal: () => readPrivateReset("pace", parseResetJournal),
     resetNotice: () => readPrivateReset("notice", (v) => resetNoticeStateSchema.parse(v)),
     now: Date.now,

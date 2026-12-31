@@ -1,3 +1,4 @@
+import { useGrokPool, type GrokLoader } from "./conductor-grok";
 import type { PaceHistory } from "../lib/conductor-history";
 import type { ResetView } from "../lib/conductor-reset";
 import { ConductorOutlook, type Timings } from "./ConductorOutlook";
@@ -96,7 +97,7 @@ function renewal(row: PlanRow, nowMs: number) {
   return today ? "Renews at " + clock.format(row.resetAt) : "Renews " + stamp.format(row.resetAt);
 }
 
-type Entry = { name: string; rows: PlanRow[]; pending?: boolean };
+type Entry = { name: string; rows: PlanRow[]; pending?: boolean; source?: "grok-cli" };
 type Balance = ReturnType<typeof allowance>;
 
 function Evidence({
@@ -325,6 +326,14 @@ function Provider({
                 <span className="inline-block first-letter:uppercase">{window}</span>
                 {warning && !group ? <br /> : " · "}
                 <span className="inline-block">{renewal(lead, nowMs)}</span>
+                {entry.source === "grok-cli" && lead.observedAt != null && (
+                  <p>
+                    Signed-in Grok CLI ·{" "}
+                    <time dateTime={new Date(lead.observedAt).toISOString()}>
+                      {stamp.format(lead.observedAt)}
+                    </time>
+                  </p>
+                )}
                 {incomplete && !stale && !empty && (
                   <p>{issue && issue !== "Not reported" ? issue : "Other limits unconfirmed"}</p>
                 )}
@@ -386,9 +395,11 @@ function Provider({
 }
 
 export function ConductorAllowance({
+  executive,
   snapshots,
   nowMs,
   load,
+  loadGrok,
   refreshMs,
   claudeLoading,
   codexLoading,
@@ -404,12 +415,14 @@ export function ConductorAllowance({
   snapshots: Snapshot[];
   resetOutlook?: ResetView;
   paceHistory?: PaceHistory;
+  executive?: boolean;
   timings?: Timings;
   plan?: PlanReading | null;
   refresh?: Refresh;
   last?: (Snapshot | null | undefined)[];
   nowMs: number;
   load?: GroupLoader | null;
+  loadGrok?: GrokLoader | null;
   refreshMs?: number;
   claudeNotice?: ReactNode;
   codexNotice?: ReactNode;
@@ -417,6 +430,7 @@ export function ConductorAllowance({
   codexLoading: boolean;
 }) {
   const active = useSyncExternalStore(onVisibility, visible, () => false);
+  const grok = useGrokPool(loadGrok, active, nowMs);
   // Keep a single query across consumers. Don't cancel and restart the provider read
   // during a Strict Mode remount. Stop periodic reads on failure until a new visit.
   const query = useQuery({
@@ -494,7 +508,8 @@ export function ConductorAllowance({
   });
   return (
     <ConductorOutlook
-      pools={[...entries.map((pair) => pair.entry), ...groups]}
+      executive={executive}
+      pools={[...entries.map((pair) => pair.entry), ...groups, ...(grok ? [grok] : [])]}
       plan={plan}
       resetOutlook={resetOutlook}
       paceHistory={paceHistory}
@@ -549,6 +564,15 @@ export function ConductorAllowance({
                 </p>
               )}
             </div>
+            {grok && (
+              <div className="mt-3">
+                <Provider
+                  entry={{ ...grok, name: grok.plan ? `Grok Build · ${grok.plan}` : grok.name }}
+                  balance={allowance(grok.rows, nowMs)}
+                  nowMs={nowMs}
+                />
+              </div>
+            )}
           </details>
         </section>
       )}

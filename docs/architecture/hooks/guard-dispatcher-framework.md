@@ -91,6 +91,12 @@ this event — see the Phase 2a and Phase 2b subsections.
   `runDispatcher("PreToolUse", { hookFilename: "dispatch-pretooluse.ts" })`, fail-open on any
   top-level error). The SOLE `settings.json` `PreToolUse` entry for every guard registered
   with `event: "PreToolUse"` in `GUARD_REGISTRY`.
+- **`cloud-join-message.ts`** — not a guard. In a cloud session
+  (`CLAUDE_CODE_REMOTE=true`), `dispatch-userpromptsubmit.ts` hands it the prompt before any
+  guard. A message whose first line is one of the two markers of
+  `packages/domain/src/session/cloud/join-message.ts` is blocked there, after a join of the
+  private Tailnet when it carries a key, and no guard runs on it. Any other message goes to
+  the guards.
 - **`dispatch-userpromptsubmit.ts`** (Phase 2a) — the UserPromptSubmit sibling
   entrypoint, same shape: `runDispatcher("UserPromptSubmit", { hookFilename:
 "dispatch-userpromptsubmit.ts" })`. The SOLE `settings.json` `UserPromptSubmit` entry for
