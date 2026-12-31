@@ -36,6 +36,8 @@ async function main() {
             },
           }),
     now: () => 0,
+    // A runner has no Tailscale client either.
+    relayHosts: async () => [],
   });
   // A runner has no developer setup, and the server would refuse the call there.
   sharedCommandRegistry.registerCommand({ ...command, requiresSetup: false });

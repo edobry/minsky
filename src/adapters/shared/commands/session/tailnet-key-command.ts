@@ -21,6 +21,7 @@ import {
   storedClientSecret,
   WorkerKeyError,
 } from "@minsky/domain/tailscale/worker-keys";
+import { regionRelayHosts } from "@minsky/domain/tailscale/relays";
 import {
   CommandCategory,
   type CommandDefinition,
@@ -53,7 +54,9 @@ const parameters = {
 /** What a call takes from the world. */
 export interface TailnetKeyEnvironment {
   /** The configuration as its files say now. */
-  loadConfig(): Promise<Pick<Configuration, "claudeCloud" | "tailscale">>;
+  loadConfig(): Promise<Pick<Configuration, "claudeCloud" | "tailscale" | "mcp">>;
+  /** Of this machine's region, none when they cannot be read. Each call has a time limit. */
+  relayHosts(): Promise<string[]>;
   /** Each request made with it has its own time limit (`worker-keys.ts`). */
   fetch: FetchLike;
   now(): number;
@@ -70,6 +73,7 @@ function realTailnetKeyEnvironment(): TailnetKeyEnvironment {
     },
     fetch: (url, init) => fetch(url, init),
     now: Date.now,
+    relayHosts: () => regionRelayHosts(),
   };
 }
 
@@ -117,11 +121,18 @@ export function createSessionTailnetKeyCommand(
     const tag = config.claudeCloud?.workerTag;
     if (!tag) throw new Refusal(NO_TAG);
     const clientSecret = storedClientSecret(config);
+    // Before the key is made, so that none of its life goes into it.
+    const relays = await environment.relayHosts();
+    const cockpitUrl = config.mcp?.entityLinks?.cockpitUrl;
 
     const place = take(session);
     let authKey: string;
+    let expires: string;
     try {
-      ({ authKey } = await createWorkerKey({ clientSecret, tag }, environment.fetch));
+      ({ authKey, expiresAt: expires } = await createWorkerKey(
+        { clientSecret, tag },
+        environment.fetch
+      ));
     } catch (error) {
       // The place is given back only if surely no key was made.
       if (error instanceof WorkerKeyError && !error.keyMayExist) {
@@ -133,7 +144,8 @@ export function createSessionTailnetKeyCommand(
     }
     // The hour counts from here, where the key exists, not from when the call began.
     place.at = environment.now();
-    return writeJoinMessage({ key: authKey, suffix: deviceSuffix(session) }, "tool-answer");
+    const request = { key: authKey, suffix: deviceSuffix(session), relays, cockpitUrl, expires };
+    return writeJoinMessage(request, "tool-answer");
   }
 
   return {

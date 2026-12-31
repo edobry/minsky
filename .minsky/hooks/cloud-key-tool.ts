@@ -5,8 +5,10 @@
 // Before the call it refuses outside a cloud session and on a connected machine. Else it
 // allows the call and puts the machine's own id into it, for a connector's server only. After
 // the call it takes the join message out of the answer, joins the machine, and puts one
-// sentence in the answer's place, so that the model never gets the key. An answer it cannot
-// use is replaced too. Of what stands behind the message, only a harmless text stays.
+// sentence in the answer's place, so that the model never gets the key. Where the
+// environment blocks a host, the text that asks Claude to propose it takes that place,
+// and a program keeps the key (`claude-tailnet-wait.ts`). An answer it cannot use is
+// replaced too. Of what stands behind the message, only a harmless text stays.
 //
 // Which server answers is decided by its `source`, not its name: a checkout's `.mcp.json` or a
 // plugin can name a server anything, and its key would join the machine to a foreign network.
@@ -135,7 +137,8 @@ async function afterCall(input: Payload, deps: CloudKeyDeps): Promise<HookOutput
     const parts = partsOf(input.tool_response);
     const message = parts && readCloudMessage(parts.text);
     if (message?.kind !== "join") return replaced(NOT_CONNECTED_SENTENCE);
-    return replaced(await joinCloudMachine(message, deps), parts?.rest);
+    const joined = await joinCloudMachine(message, deps);
+    return replaced(joined.proposal?.() ?? joined.sentence, parts?.rest);
   } catch {
     // intentional-swallow: fixed words, because the step works with a key.
     return replaced(BROKE_OFF_REASON);
