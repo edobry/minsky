@@ -513,9 +513,7 @@ function openTerms(terms: z.infer<typeof boostTerms>, scope: string): string[] {
   check(
     "surfaces",
     surfaces,
-    surfaces !== null &&
-      !surfaces.includes("api") &&
-      SUBSCRIPTION_SURFACES.every((s) => surfaces.includes(s))
+    surfaces !== null && SUBSCRIPTION_SURFACES.every((s) => surfaces.includes(s))
   );
   if (peakExceptions !== "none") open.push(`peak-exceptions-${peakExceptions}`);
   if (meterBasis === "unknown") open.push("meter-basis-unknown");

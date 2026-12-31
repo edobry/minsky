@@ -250,6 +250,16 @@ describe("file promotion store", () => {
     cache = "broken hint";
     expect(await read(NOW + 5)).toEqual([4, 5]);
     expect(builds).toBe(2);
+    if (!cache) throw new Error("missing saved cursor");
+    const cursor = JSON.parse(cache);
+    expect(cursor.rows).toEqual([4, 5]);
+    for (const rows of [[4, 99], [4], [], [2, 3], [4, 4], [5, 4]]) {
+      cache = JSON.stringify({ ...cursor, rows });
+      const prior = builds;
+      expect(await read(NOW + 5)).toEqual([4, 5]);
+      expect(builds).toBe(prior + 1);
+      expect(JSON.parse(cache).rows).toEqual([4, 5]);
+    }
     expect(await read(NOW, B)).toEqual([]);
     expect(await readPromotionEvents(dir, A)).toHaveLength(5);
     await store.apply(A, endsAt + 20, () => ({
@@ -263,6 +273,70 @@ describe("file promotion store", () => {
     using db = new Database(join(dir, PROMOTION_STORE_FILE_NAME));
     db.query("UPDATE promotion_events_v1 SET change = ? WHERE seq = 1").run("invalid");
     await expect(read(NOW)).rejects.toThrow();
+  });
+
+  test("an unchanged history drops only the pairs that left the weekly lookback", async () => {
+    const dir = tempDir();
+    const store = createFilePromotionStore(dir);
+    await store.apply(A, NOW, () => ({ value: null, change: record }));
+    if (record.action !== "record") throw new Error("missing example");
+    const endsAt = NOW + 1_000;
+    const lastSample = endsAt + 7 * 86_400_000;
+    const pairs = Array.from({ length: 499 }, (_, i) => {
+      const id = `offer-${i}`;
+      return [
+        {
+          action: "record",
+          record: {
+            ...record.record,
+            id,
+            endsAt: i === 0 ? endsAt : endsAt + 500,
+            terms: {
+              kind: "usage-boost",
+              maxFactor: 2,
+              provenFactor: 2,
+              pools: ["all"],
+              models: ["opus"],
+              surfaces: ["cli"],
+              peakExceptions: "none",
+              meterBasis: "includes-boost",
+            },
+          },
+        },
+        { action: "confirm", id, confirmedAt: NOW, availability: "shown" },
+      ];
+    }).flat();
+    {
+      using db = new Database(join(dir, PROMOTION_STORE_FILE_NAME));
+      db.query(
+        `INSERT INTO promotion_events_v1 (binding, seq, applied_at, change)
+          SELECT ?, key + 2, ?, value FROM json_each(?)`
+      ).run(A, NOW, JSON.stringify(pairs));
+    }
+    let cache: string | undefined;
+    let builds = 0;
+    const read = async (now: number) =>
+      (
+        await readPromotionEvents(dir, A, {
+          now,
+          load: () => cache,
+          save(value) {
+            builds++;
+            cache = value;
+          },
+        })
+      ).map((event) => event.seq);
+    const all = pairs.map((_, i) => i + 2);
+    expect(await read(NOW)).toEqual(all);
+    expect(await read(lastSample - 1)).toEqual(all);
+    expect(builds).toBe(1);
+    expect(await read(lastSample)).toEqual(all.slice(2));
+    expect(await read(lastSample + 1)).toEqual(all.slice(2));
+    expect(builds).toBe(2);
+    expect(await read(lastSample + 500)).toEqual([]);
+    expect(await read(lastSample + 501)).toEqual([]);
+    expect(builds).toBe(3);
+    expect(await read(NOW)).toEqual(all);
   });
 
   test("rejects an invalid binding and a symlinked file", async () => {

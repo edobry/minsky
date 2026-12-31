@@ -253,6 +253,8 @@ rate. For this offer the timing is unknown because the peak terms are unknown. I
 case with no peak exceptions, one measured point per hour, ten points to the stop and
 four hours of a confirmed offer of up to 2× could give seven to ten hours. A public
 announcement alone cannot establish that the offer applies to this account.
+A confirmed offer that covers every subscription surface keeps that coverage if the
+provider also includes the API. An API-only offer has no effect on a subscription.
 
 The boost, as a candidate from the announcement:
 
@@ -323,10 +325,12 @@ renewal it just read, without the notice.
 
 The scheduled pace comparison reads existing records for the same verified account
 and checks its identity again after the read. The private notice database keeps the row
-numbers of confirmed boosts for the current week. When the account, file generation and
-last revision match, the next scheduled read checks only those rows. A damaged index is
-rebuilt from the history. The clock still determines expiry, and an expired boost can
-still explain an earlier measurement. The comparison keeps current price terms
+numbers of confirmed boosts that could explain the last week of measurements. A checksum
+covers the account, file version, latest event, row numbers and time boundaries.
+The next scheduled read fetches those rows in one query. It rebuilds the selection if
+a row is missing, the checksum fails, a new event takes effect or a boost leaves the
+lookback period. An expired boost can still explain an earlier measurement.
+The comparison keeps current price terms
 separate from a discount already present in earlier measurements. If the terms change
 between queries, [Conductor rechecks the forecast](conductor-pace.md#when-an-offer-ends)
 without asking the provider for another reading or changing the plan.

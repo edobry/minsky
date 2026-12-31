@@ -13,6 +13,7 @@
  * Local file only: no network, no provider read, no migration of any shared database.
  */
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -147,7 +148,7 @@ function fileGeneration(path: string) {
 }
 
 function meterRows(events: readonly PromotionEvent[], now: number) {
-  const offers = new Map<string, { record: number; shown?: number }>();
+  const offers = new Map<string, { record: number; shown?: number; leavesAt: number }>();
   let nextAt: number | null = null;
   for (const { appliedAt, change, seq } of events) {
     if (appliedAt > now) {
@@ -163,7 +164,7 @@ function meterRows(events: readonly PromotionEvent[], now: number) {
         provider === "anthropic" &&
         endsAt > now - WEEK_MINUTES * 60_000
       )
-        offers.set(id, { record: seq });
+        offers.set(id, { record: seq, leavesAt: endsAt + WEEK_MINUTES * 60_000 });
     } else if (change.action === "withdraw") {
       offers.delete(change.id);
     } else {
@@ -174,8 +175,24 @@ function meterRows(events: readonly PromotionEvent[], now: number) {
       }
     }
   }
-  const rows = [...offers.values()].flatMap((v) => (v.shown ? [v.record, v.shown] : []));
+  const rows: number[] = [];
+  for (const { record, shown, leavesAt } of offers.values()) {
+    if (!shown) continue;
+    rows.push(record, shown);
+    nextAt = Math.min(leavesAt, nextAt ?? leavesAt);
+  }
   return { rows: rows.sort((a, b) => a - b), nextAt };
+}
+
+// Bind the complete selection to this source and both time boundaries. A torn
+// or older hint, including a missing pair, is a cache miss, never a withdrawal.
+function meterGeneration(
+  key: string,
+  { builtAt, nextAt, rows }: Omit<z.infer<typeof pointer>, "generation">
+) {
+  return createHash("sha256")
+    .update(JSON.stringify([key, builtAt, nextAt, rows]))
+    .digest("hex");
 }
 
 function readPointer(raw: string | undefined) {
@@ -200,22 +217,26 @@ function readMeterRows(db: Database, binding: string, generation: string, index:
   const cached = readPointer(index.load());
   if (
     cached &&
-    cached.generation === key &&
+    cached.generation === meterGeneration(key, cached) &&
     cached.builtAt <= index.now &&
     (cached.nextAt === null || cached.nextAt > index.now)
   ) {
-    const select = db.query<EventRow, [string, number]>(
-      "SELECT binding, seq, applied_at, change FROM promotion_events_v1 WHERE binding = ? AND seq = ?"
-    );
-    return cached.rows.map((seq) => {
-      const row = select.get(binding, seq);
-      if (!row) throw new Error("missing indexed promotion");
-      return toEvent(row);
-    });
+    if (!cached.rows.length) return [];
+    const selected = db
+      .query<EventRow, [string, string]>(
+        `SELECT binding, seq, applied_at, change FROM promotion_events_v1
+       WHERE binding = ? AND seq IN (SELECT value FROM json_each(?)) ORDER BY seq`
+      )
+      .all(binding, JSON.stringify(cached.rows));
+    if (
+      selected.length === cached.rows.length &&
+      selected.every((row, i) => row.seq === cached.rows[i])
+    )
+      return selected.map(toEvent);
   }
   const events = readEvents(db, binding);
-  const cursor = meterRows(events, index.now);
-  index.save(JSON.stringify({ generation: key, builtAt: index.now, ...cursor }));
+  const cursor = { builtAt: index.now, ...meterRows(events, index.now) };
+  index.save(JSON.stringify({ generation: meterGeneration(key, cursor), ...cursor }));
   const selected = new Set(cursor.rows);
   return events.filter((event) => selected.has(event.seq));
 }

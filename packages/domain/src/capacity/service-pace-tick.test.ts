@@ -514,6 +514,23 @@ test("reordering coverage or adding an API surface does not affect subscription 
   expect(checkStoredPace(db, pricedTick(same)).view?.rateReview).toBeNull();
 });
 
+test("adding API use to full subscription coverage keeps the same proven seven-hour stop", () => {
+  using db = new Database(":memory:");
+  checkStoredPace(db, pricedTick([]));
+  const both = confirmedBoost({
+    surfaces: ["api", "ide", "cli", "web-app", "mobile-app", "desktop-app"],
+  });
+  const measured = checkStoredPace(db, pricedTick(both)).view?.rateReview;
+  expect(measured?.newWorkStops).toMatchObject({
+    state: "at",
+    earliest: start + 7 * hour,
+    latest: start + 7 * hour,
+  });
+  using restarted = Database.deserialize(db.serialize());
+  expect(checkStoredPace(restarted, pricedTick(confirmedBoost())).view?.rateReview).toBeNull();
+  expect(checkStoredPace(restarted, pricedTick(both)).view?.rateReview).toBeNull();
+});
+
 test("a lost read across an expiry retains only the previous private comparison for that same week", () => {
   using db = new Database(":memory:");
   const rates = confirmedBoost();
