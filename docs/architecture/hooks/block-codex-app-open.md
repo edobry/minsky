@@ -53,6 +53,9 @@ It reads the command text only.
 - `open` called from another language (`python3 -c`, `bun -e`), or a script file given to
   `osascript`.
 - An address or a program name held in a variable, or a shell alias.
+- The reverse, a refusal too many: in a here-document that writes a file, an indented line equal to
+  its end word ends the text for the command reader this guard shares with the others. An `open` of
+  the app after that line is then read as a command.
 - A script given to `osascript` by a pipe from anything but a here-document (`echo '...' | osascript`).
 - `open` with a web address that leads to the app by a redirect.
 - The app's program started by its path inside the bundle.

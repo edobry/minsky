@@ -27,7 +27,7 @@ import {
 import type { DispatchContext, GuardOutcome } from "./registry";
 import type { ToolHookInput } from "./types";
 
-export const GUARD_NAME = "block-codex-app-open";
+const GUARD_NAME = "block-codex-app-open";
 
 /** How deep `sh -c 'sh -c …'` and `eval` are followed. */
 const MAX_NESTING = 4;
@@ -148,15 +148,41 @@ function scriptRaisesApp(script: string): boolean {
   return false;
 }
 
-/** The program of the last command in a piece of a line. */
-function lastProgram(line: string): string {
-  return invocations(line).at(-1)?.program ?? "";
+/**
+ * Whether the last command in a piece of a line is an `osascript` that takes its
+ * script from its input: it has no `-e` and names no script file.
+ */
+function readsScriptFromInput(line: string): boolean {
+  const call = invocations(line).at(-1);
+  if (call?.program !== "osascript") return false;
+  const { args } = call;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (arg === "-") return true;
+    if (arg === "-l" || arg === "-s") i++;
+    else if (arg.startsWith("-e") || !arg.startsWith("-")) return false;
+  }
+  return true;
 }
 
-/** Whether what a here-document feeds is piped on to `osascript` on its first line. */
-function pipedToScript(rest: string): boolean {
-  const parts = (rest.split(/[;&]/)[0] ?? "").split("|").slice(1);
-  return parts.some((part) => lastProgram(part) === "osascript");
+/** `> file`, `>> file`, `1> file` or `&> file`, but not `2> file` or `>&2`. */
+const OUTPUT_TO_FILE = /(?:^|[^\d<>&]|(?:^|\s)1|&)>{1,2}(?![>&(])/;
+
+/**
+ * Whether a here-document reaches an `osascript` that runs it: the command it is
+ * given to (`before` and `rest`, the text around it on its line), or a later one
+ * in the pipe, unless the output goes to a file on the way.
+ */
+function reachesScript(before: string, rest: string): boolean {
+  if (readsScriptFromInput(before)) return true;
+  const [own = "", ...later] = (rest.split(/[;\n]|&&|&(?!>)/)[0] ?? "").split("|");
+  let stage = `${before} ${own}`;
+  for (const next of later) {
+    if (OUTPUT_TO_FILE.test(stage)) return false;
+    if (readsScriptFromInput(next)) return true;
+    stage = next;
+  }
+  return false;
 }
 
 /** A quotation, a substitution or a group that is open, and where its command began. */
@@ -173,7 +199,7 @@ interface OpenPart {
 function hereDocumentScripts(command: string): string[] {
   const scripts: string[] = [];
   const open: OpenPart[] = [];
-  let waiting: { delimiter: string; isScript: boolean }[] = [];
+  let waiting: { delimiter: string; tabs: boolean; isScript: boolean }[] = [];
   let start = 0; // where the command at this place began
   let i = 0;
   const enter = (closer: string, length: number) => {
@@ -203,17 +229,21 @@ function hereDocumentScripts(command: string): string[] {
     else if (opened) {
       const after = i + opened[0].length;
       const rest = command.slice(after, endOf(command, "\n", after));
-      const isScript = lastProgram(command.slice(start, i)) === "osascript" || pipedToScript(rest);
-      waiting.push({ delimiter: opened[2] ?? "", isScript });
+      waiting.push({
+        delimiter: opened[2] ?? "",
+        tabs: opened[0].startsWith("<<-"),
+        isScript: reachesScript(command.slice(start, i), rest),
+      });
       i = after;
     } else if (ch === "\n" && waiting.length > 0) {
       i++;
-      for (const { delimiter, isScript } of waiting) {
+      for (const { delimiter, tabs, isScript } of waiting) {
         const body: string[] = [];
         while (i < command.length) {
           const line = command.slice(i, endOf(command, "\n", i)).replace(/\n$/, "");
           i = endOf(command, "\n", i);
-          if (line.trim() === delimiter) break;
+          // As the shell does: the word alone on its line, after tabs only for `<<-`.
+          if ((tabs ? line.replace(/^\t+/, "") : line) === delimiter) break;
           body.push(line);
         }
         if (isScript) scripts.push(body.join("\n"));
@@ -263,7 +293,7 @@ export function findCodexAppOpen(command: string, depth = 0): string | null {
   return null;
 }
 
-export function buildDenialReason(segment: string): string {
+function buildDenialReason(segment: string): string {
   return (
     `Refused: \`${segment.slice(0, 160)}\` brings the ChatGPT app to the front and takes the ` +
     `operator's keyboard, also with \`-g\`: the app raises itself. ` +

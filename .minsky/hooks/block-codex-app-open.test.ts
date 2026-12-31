@@ -105,6 +105,18 @@ describe("refuses a command that raises the app", () => {
       `cat > a.txt <<A\ntext\nA\nosascript - <<-'B'\n\ttell application "ChatGPT" to activate\n\tB`,
     ],
     [
+      "a here-document with a line like its end, but indented",
+      `osascript <<EOF\n(*\n  EOF\n*)\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a here-document piped through another program",
+      `cat <<EOF 2> errors.txt | tee copy.txt | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a script from input with a language",
+      `osascript -l JavaScript <<EOF\nApplication("ChatGPT").activate()\nEOF`,
+    ],
+    [
       "a script from a here-document",
       `osascript <<'EOF'\ntell application "ChatGPT"\n  activate\nend tell\nEOF`,
     ],
@@ -173,6 +185,26 @@ describe("lets everything else through", () => {
     [
       "a script file text next to a harmless script",
       `cat > notes.md <<'EOF'\ntell application "ChatGPT" to activate\nopen location "${THREAD}"\nEOF\nosascript -e 'tell application "Finder" to get name'`,
+    ],
+    [
+      "a file written in front of a pipe",
+      `cat <<EOF > notes.md | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a file written later in a pipe",
+      `cat <<EOF | sed s/a/b/ >> notes.md | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "input for a script that is given in the command",
+      `osascript -e 'return 1' <<EOF\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "input for a script file",
+      `osascript show.scpt <<EOF\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a harmless script on the line after",
+      `cat <<EOF; osascript -e 'return 1'\ntell application "ChatGPT" to activate\nEOF`,
     ],
     [
       "a note that shows a here-document",
