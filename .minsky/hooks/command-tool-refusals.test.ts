@@ -74,6 +74,7 @@ for (const tool of NEW_TOOLS) {
       ["block-secret-file-read", "cat ~/.config/minsky/config.yaml"],
       ["block-bulk-process-kill", "kill 111 222 333"],
       ["block-live-cluster-deletion", "minikube delete --all"],
+      ["block-codex-app-open", "open -g codex://threads/made-up"],
       ["check-guessed-session-path", "cd /nowhere/state/minsky/sessions/00000000-none && ls"],
     ])(
       "the dispatcher refuses what %s refuses",

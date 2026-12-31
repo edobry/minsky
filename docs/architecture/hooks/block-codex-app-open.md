@@ -1,0 +1,46 @@
+# block-codex-app-open
+
+**Event:** PreToolUse (`Bash`, `session_exec`, the Claude app's `run_in_terminal`, `Monitor`) ·
+**Posture:** denies · **Override:** `MINSKY_HOOK_OVERRIDE=block-codex-app-open`
+
+## Why it exists
+
+Agents opened Codex chats in the ChatGPT app with `open -g codex://threads/<id>`, to make the app
+load a chat. `-g` asks for the background, but the app brings itself forward when it receives the
+address. Measured on the operator's Mac, it held the keyboard 0.07 seconds after the command, in
+the middle of other work. No flag prevents that, so the command itself is refused.
+
+## What it refuses
+
+- `open` with a `codex:` or `chatgpt:` address, with any flags.
+- `open -a ChatGPT` (or `Codex`), `open -b com.openai.codex`, `open /Applications/ChatGPT.app`.
+- `osascript` that names the app and activates, launches, reopens or opens it or makes it the front
+  process, or that opens such an address. JavaScript for `osascript` and a here-document count too.
+
+The command may stand behind a path, `env`, `nohup` and similar wrappers, `sh -c`, `eval`, `xargs`,
+inside `$(...)` or backticks, in a loop, or anywhere in a chain. The reading is the one of
+[block-live-cluster-deletion](block-live-cluster-deletion.md).
+
+Allowed: the address inside a search, a printed text, a commit message or a file; `open` for web
+pages, files and other apps, `CodexBar` included; `open -R`, which only shows the app in Finder; and
+an `osascript` that only reads.
+
+## What to use instead
+
+`~/.local/share/minsky/supervisor-handover/message-codex.ts` sends a message to a Codex chat and
+never opens the app. A message for a chat that the app has not loaded waits until that chat is next
+opened. If the operator asks for a chat to be opened, give them the link.
+
+## What it does not catch
+
+It reads the command text only.
+
+- An `open` inside a script. `start-codex-chat.ts`, in the same folder as the send script, opens the
+  app on purpose: it runs when a new Codex chat was asked for.
+- `open` called from another language (`python3 -c`, `bun -e`), or a script file given to
+  `osascript`.
+- An address or a program name held in a variable, or a shell alias.
+- The app's program started by its path inside the bundle.
+- Screen control tools, which have their own approval.
+- A chat whose harness does not load this project's hooks. In Codex the guard is not turned on: a
+  hook runs there only when it is in `packages/domain/src/compile/targets/codex-hook-policy.ts`.

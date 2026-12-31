@@ -1,0 +1,120 @@
+/**
+ * The guard against commands that raise the ChatGPT app (mt#7068).
+ *
+ * `open -g codex://…` took the operator's keyboard on three days although `-g`
+ * asks for the background. Nothing here runs a command: the guard reads text.
+ */
+
+import { describe, expect, test } from "bun:test";
+import { findCodexAppOpen, run } from "./block-codex-app-open";
+import type { DispatchContext } from "./registry";
+import type { ToolHookInput } from "./types";
+
+const THREAD = "codex://threads/01a2b3e9-0209-7f73-85d7-31b169e54803";
+
+const call = (command: unknown): ToolHookInput =>
+  ({
+    session_id: "made-up",
+    tool_name: "Bash",
+    tool_input: { command },
+  }) as unknown as ToolHookInput;
+
+const answer = (command: unknown) => run(call(command), {} as DispatchContext);
+
+describe("refuses a command that raises the app", () => {
+  test.each([
+    ["an address in the background", `open -g ${THREAD}`],
+    ["a quoted address", `open "${THREAD}"`],
+    ["an address with a variable", 'open -g "codex://threads/$id"'],
+    ["another spelling of the scheme", "open CODEX://new"],
+    ["the other address form", "open -g chatgpt://open"],
+    ["the option for an address", `open -u ${THREAD}`],
+    ["the app by name", "open -a ChatGPT"],
+    ["the app by name, joined flags", "open -ga ChatGPT"],
+    ["the app by name, attached", "open -aChatGPT"],
+    ["the app with its ending", "open -a 'ChatGPT.app'"],
+    ["the app by its older name", "open -a Codex"],
+    ["the app by id", "open -b com.openai.codex"],
+    ["the app by path", "open /Applications/ChatGPT.app"],
+    ["the app by path as the program", "open -a /Applications/ChatGPT.app/ notes.txt"],
+    ["a full path to open", `/usr/bin/open -g ${THREAD}`],
+    ["after a cd", `cd /tmp && open -g ${THREAD}`],
+    ["in a loop", `for i in 1 2; do open -g ${THREAD}; sleep 1; done`],
+    ["in the background", `(sleep 5; open -g ${THREAD}) &`],
+    ["behind a wrapper", `nohup env A=1 open -g ${THREAD}`],
+    ["in a shell", `bash -c 'open -g ${THREAD}'`],
+    ["in a substitution", `echo "$(open -g ${THREAD})"`],
+    ["from xargs", `echo ${THREAD} | xargs open -g`],
+    ["through a workspace command", `minsky session exec --command "open -g ${THREAD}"`],
+    ["a script that activates it", `osascript -e 'tell application "ChatGPT" to activate'`],
+    ["a script by id", `osascript -e 'tell application id "com.openai.codex" to activate'`],
+    [
+      "a script in two parts",
+      `osascript -e 'tell application "ChatGPT"' -e 'activate' -e 'end tell'`,
+    ],
+    [
+      "a script that sets the front process",
+      `osascript -e 'tell application "System Events" to set frontmost of process "ChatGPT" to true'`,
+    ],
+    ["a script that opens an address", `osascript -e 'open location "${THREAD}"'`],
+    ["a JavaScript one", `osascript -l JavaScript -e 'Application("ChatGPT").activate()'`],
+    [
+      "a script from a here-document",
+      `osascript <<'EOF'\ntell application "ChatGPT"\n  activate\nend tell\nEOF`,
+    ],
+  ])("%s", (_name, command) => {
+    expect(findCodexAppOpen(command)).not.toBeNull();
+  });
+});
+
+describe("lets everything else through", () => {
+  test.each([
+    ["a search for the address", 'grep -rn "codex://" scripts'],
+    ["a printed command", `echo "open ${THREAD}"`],
+    ["a commit message", `git commit -m "fix: never run open -g ${THREAD}"`],
+    ["a file that holds the text", `cat > notes.md <<'EOF'\nopen -g ${THREAD}\nEOF`],
+    ["a comment", `ls # open -g ${THREAD}`],
+    ["a web page", "open https://example.com/codex://x"],
+    ["a file", "open report.pdf"],
+    ["another app", "open -a 'Google Chrome' https://chatgpt.com"],
+    ["an app with a similar name", "open -a CodexBar"],
+    ["an app with a similar path", "open /Applications/CodexBar.app"],
+    ["a file inside the app", "open /Applications/ChatGPT.app/Contents/Info.plist"],
+    ["showing the app in Finder", "open -R /Applications/ChatGPT.app"],
+    ["arguments of another app", "open -a Terminal --args codex://x"],
+    ["the queue command", "codex queue --thread x --message hello"],
+    [
+      "the send script",
+      'bun message-codex.ts --area conductor --from me --message "open codex://"',
+    ],
+    ["a script on another app", `osascript -e 'tell application "Finder" to activate'`],
+    [
+      "a script that only reads",
+      `osascript -e 'tell application "System Events" to get frontmost of process "ChatGPT"'`,
+    ],
+    ["an unrelated word", "openssl version"],
+  ])("%s", (_name, command) => {
+    expect(findCodexAppOpen(command)).toBeNull();
+  });
+});
+
+describe("the answer", () => {
+  test("says why, what to use, and how an exception is made", () => {
+    const reason = answer(`open -g ${THREAD}`)?.deny?.reason ?? "";
+
+    expect(reason).toContain("-g");
+    expect(reason).toContain("message-codex.ts");
+    expect(reason).toContain("block-codex-app-open");
+  });
+
+  test("stays short for a long command", () => {
+    const reason = answer(`open -g ${THREAD}?x=${"y".repeat(5000)}`)?.deny?.reason ?? "";
+
+    expect(reason.length).toBeLessThan(900);
+  });
+
+  test("is empty for a call without a command", () => {
+    expect(answer(undefined)).toBeNull();
+    expect(answer("ls")).toBeNull();
+  });
+});
