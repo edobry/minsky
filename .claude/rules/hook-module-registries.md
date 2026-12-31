@@ -23,6 +23,8 @@ across three separate signals; mem#1206 records the full sequence.
   `packages/domain/src/compile/targets/codex-hook-policy.ts`. The compile reports it as not turned on.
   Changing the matcher or timeout of an entry that IS there needs the same change in that file
   (`docs/architecture/hooks/codex-hook-list.md`).
+- For Google's Antigravity, a script on `PreToolUse` needs a choice in `antigravity-hook-policy.ts` in
+  the same folder: added, or left out with the reason (`docs/architecture/antigravity.md`).
 
 **The fast gate now selects the tree's census tests for any `.minsky/hooks/` change (mt#4508).**
 `hook-module-inventory.test.ts` fires on the mere ADDITION of a module; `interceptor-coordinates.test.ts`
