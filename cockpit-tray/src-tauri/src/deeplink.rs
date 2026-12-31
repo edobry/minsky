@@ -189,7 +189,7 @@ fn probe_document_origin(window: &WebviewWindow<Wry>) -> Option<String> {
 /// health -- a degraded cockpit still renders its own error UI, which beats a
 /// white window. (The supervisor's health poll, `supervisor::health_ok`,
 /// owns the richer liveness signal.)
-fn daemon_accepting(port: u16) -> bool {
+pub(crate) fn daemon_accepting(port: u16) -> bool {
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     TcpStream::connect_timeout(&addr, Duration::from_millis(DAEMON_PROBE_TIMEOUT_MS)).is_ok()
 }
@@ -327,6 +327,14 @@ pub(crate) fn spawn_window_recovery(app: &AppHandle, deep_link_url: Option<Strin
 /// recovery loop. Off-main because the origin probe blocks on the webview's
 /// eval callback, which needs the main run loop.
 pub(crate) fn refresh_or_heal_window(app: &AppHandle) {
+    // A page that no longer draws can still answer the origin probe below, and
+    // a reload would keep its process (mt#7145).
+    if crate::draw_watch::is_stuck() {
+        if let Some(window) = app.get_webview_window(COCKPIT_WINDOW_LABEL) {
+            crate::draw_watch::replace_page(&window, "Open Cockpit was chosen");
+            return;
+        }
+    }
     let cockpit_origin = match cockpit_origin() {
         Some(o) => o,
         None => return,
