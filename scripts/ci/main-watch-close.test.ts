@@ -12,6 +12,7 @@ const WORKFLOW = "Deploy MCP";
 /** A finished push run on main; higher numbers are newer. */
 function run(number: number, conclusion: string | null, more: Partial<ListedRun> = {}): ListedRun {
   return {
+    id: number,
     number,
     attempt: 1,
     status: "completed",
@@ -75,12 +76,21 @@ interface FakeIssue extends OpenIssue {
 function fakeGh(
   titles: string[],
   runsByWorkflow: Record<string, ListedRun[]>,
-  options: { alsoNamed?: string; unreadable?: string } = {}
+  options: {
+    alsoNamed?: string;
+    unreadable?: string;
+    /** Runs that the first alert names as failing: one in its text, the rest in comments. */
+    failedRuns?: number[];
+    /** Job conclusions per run id; any other run has one job that did what the run did. */
+    jobs?: Record<number, Record<string, string>>;
+  } = {}
 ) {
+  const failing = (id: number) => `**Failing run:** https://example.test/actions/runs/${id}`;
+  const [inText, ...inComments] = options.failedRuns ?? [];
   const issues: FakeIssue[] = titles.map((title, index) => ({
     number: index + 1,
     title,
-    body: null,
+    body: index === 0 && inText !== undefined ? failing(inText) : null,
     state: "open",
     comments: [],
   }));
@@ -98,6 +108,16 @@ function fakeGh(
     }
     if (path.includes("/actions/workflows?")) {
       return names.map((name, id) => `${JSON.stringify({ id, name })}\n`).join("");
+    }
+    if (path.includes("/comments?")) {
+      return path.includes("/issues/1/") ? inComments.map(failing).join("\n") : "";
+    }
+    const runId = /\/actions\/runs\/(\d+)\/jobs\?/.exec(path)?.[1];
+    if (runId !== undefined) {
+      const jobs = options.jobs?.[Number(runId)] ?? { build: "success" };
+      return Object.entries(jobs)
+        .map(([name, conclusion]) => `${JSON.stringify({ name, conclusion })}\n`)
+        .join("");
     }
     const id = /\/actions\/workflows\/(\d+)\/runs\?/.exec(path)?.[1];
     if (id !== undefined) {
@@ -186,6 +206,77 @@ describe("closeRecovered", () => {
 
     expect(closeRecovered(REPO, gh, true)).toEqual([]);
     expect(calls).toHaveLength(1);
+  });
+
+  describe("goes by the jobs that failed", () => {
+    const NIGHTLY = "Integration (nightly)";
+    const alert = (
+      runs: ListedRun[],
+      failedRuns: number[],
+      jobs: Record<number, Record<string, string>>
+    ) => {
+      const { gh } = fakeGh([issueTitle(WORKFLOW)], { [WORKFLOW]: runs }, { failedRuns, jobs });
+      const [outcome] = closeRecovered(REPO, gh, true);
+      return outcome;
+    };
+    const failedNightly = { [NIGHTLY]: "failure", Integration: "skipped" };
+    const manual = { [NIGHTLY]: "skipped", Integration: "success" };
+    const nightly = { [NIGHTLY]: "success", Integration: "skipped" };
+
+    it("a green run that skipped the failed job closes nothing", () => {
+      const runs = [run(5, "success", { event: "workflow_dispatch" }), run(4, "failure")];
+
+      expect(alert(runs, [4], { 4: failedNightly, 5: manual })).toMatchObject({
+        action: "not-run-since",
+        reason: NIGHTLY,
+      });
+    });
+
+    it("the job passed in a run between the failure and the newest pass", () => {
+      const runs = [run(6, "success"), run(5, "success"), run(4, "failure")];
+
+      expect(alert(runs, [4], { 4: failedNightly, 5: nightly, 6: manual })?.action).toBe("closed");
+    });
+
+    it("a pass from before the last failure does not count", () => {
+      const runs = [run(6, "success"), run(5, "failure"), run(4, "success"), run(3, "failure")];
+      const jobs = { 3: failedNightly, 4: nightly, 5: { Integration: "failure" }, 6: manual };
+
+      expect(alert(runs, [3, 5], jobs)).toMatchObject({ action: "not-run-since", reason: NIGHTLY });
+    });
+
+    it("every failure that was added as a comment counts", () => {
+      const runs = [run(6, "success"), run(5, "failure"), run(4, "failure")];
+      const jobs = {
+        4: { lint: "success", test: "failure" },
+        5: { lint: "failure", test: "success" },
+        6: { lint: "skipped", test: "success" },
+      };
+
+      expect(alert(runs, [4, 5], jobs)).toMatchObject({ action: "not-run-since", reason: "lint" });
+    });
+
+    it("another split of a matrix is the same job, and all its parts have to pass", () => {
+      const runs = [run(5, "success"), run(4, "failure")];
+      const failed = { "test (3/4)": "failure", "test (1/4)": "success" };
+
+      expect(
+        alert(runs, [4], { 4: failed, 5: { "test (1/2)": "success", "test (2/2)": "success" } })
+          ?.action
+      ).toBe("closed");
+      expect(
+        alert(runs, [4], { 4: failed, 5: { "test (1/2)": "success", "test (2/2)": "skipped" } })
+          ?.action
+      ).toBe("not-run-since");
+    });
+
+    it("a job that the workflow no longer has does not hold the alert open", () => {
+      const runs = [run(5, "success"), run(4, "failure")];
+
+      expect(alert(runs, [4], { 4: { gone: "failure" }, 5: { build: "success" } })?.action).toBe(
+        "closed"
+      );
+    });
   });
 
   it("leaves an alert alone when two workflows carry its name", () => {

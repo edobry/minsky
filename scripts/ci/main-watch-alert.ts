@@ -105,6 +105,24 @@ export function listOpenIssues(repository: string, gh: GhRunner): OpenIssue[] {
     .map((line) => JSON.parse(line) as OpenIssue);
 }
 
+const FAILING_RUN = "**Failing run:** ";
+
+/** The runs whose failure this issue reports, in its text and in this workflow's comments. */
+export function failingRunIds(issue: OpenIssue, repository: string, gh: GhRunner): string[] {
+  const comments = gh([
+    "api",
+    "--paginate",
+    `repos/${repository}/issues/${issue.number}/comments?per_page=100`,
+    "--jq",
+    '.[] | select(.user.login == "github-actions[bot]") | .body',
+  ]);
+  const ids = `${issue.body ?? ""}\n${comments}`
+    .split("\n")
+    .filter((line) => line.startsWith(FAILING_RUN))
+    .flatMap((line) => /\/actions\/runs\/(\d+)/.exec(line)?.[1] ?? []);
+  return [...new Set(ids)];
+}
+
 /** One failing run: the line that makes the red's span reconstructable. */
 export function occurrence(run: WorkflowRun): string {
   // First line only, without backticks: inside the code span GitHub sends no
@@ -112,7 +130,7 @@ export function occurrence(run: WorkflowRun): string {
   const subject = (run.commitMessage.split("\n", 1)[0] ?? "").replaceAll("`", "'");
   return [
     `**Conclusion:** ${run.conclusion} (\`${run.event}\` run)`,
-    `**Failing run:** ${run.url}`,
+    `${FAILING_RUN}${run.url}`,
     `**HEAD SHA:** \`${run.headSha}\``,
     `**Head commit:** \`${subject}\``,
   ].join("\n");
