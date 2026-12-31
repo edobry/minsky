@@ -1,8 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { eslintArgs } from "./eslint-args";
+import project from "../../minsky.json";
+import staged from "../../.lintstagedrc.json";
+import { eslintArgs, eslintCommand } from "./eslint-args";
+
+test("local project checks and staged fixes run ESLint with Bun", () => {
+  expect(project.workflows.lint.jsonCommand).toBe("bunx --bun eslint . --format json");
+  expect(project.workflows.lint.fixCommand).toBe("bunx --bun eslint . --fix");
+  expect(staged["*.{ts,js}"][0]).toContain('bunx --no-install --bun eslint --fix "$@"');
+});
 
 const ROOT = "/workspace/target";
 const FORMAT = ["--format", "json"];
+const STRICT = "--max-warnings=0";
 const LOCAL_CONFIG = "eslint-rules/cached-config.js";
 
 describe("ESLint arguments", () => {
@@ -16,7 +25,50 @@ describe("ESLint arguments", () => {
       "eslint-rules/lint-cache.js",
     ].some((name) => file === `${ROOT}/${name}`);
 
-  test.each([[], FORMAT, ["--max-warnings=0", ...FORMAT]].map((args) => ({ args })))(
+  test.each([[], [STRICT], ["--fix"]].map((scriptArgs) => ({ scriptArgs })))(
+    "uses the installed ESLint with Bun for local scripts $scriptArgs",
+    ({ scriptArgs }) => {
+      expect(eslintCommand(ROOT, { scriptArgs }, {}, available)).toEqual([
+        "bunx",
+        "--no-install",
+        "--bun",
+        "eslint",
+        ".",
+        ...scriptArgs,
+        ...(scriptArgs.includes("--fix") ? [] : ["--config", LOCAL_CONFIG]),
+      ]);
+    }
+  );
+
+  test("validation follows the project's runtime without executing its shell command", () => {
+    const { jsonCommand } = project.workflows.lint;
+    const lint = [".", ...FORMAT, "--config", LOCAL_CONFIG];
+    expect(eslintCommand(ROOT, { jsonCommand }, {}, available)).toEqual([
+      "bunx",
+      "--bun",
+      "eslint",
+      ...lint,
+    ]);
+    for (const other of [
+      "bunx eslint . --format json",
+      "other --bun eslint",
+      "bunx --bun eslint-x",
+    ]) {
+      expect(eslintCommand(ROOT, { jsonCommand: other }, {}, available)).toEqual([
+        "bunx",
+        "eslint",
+        ...lint,
+      ]);
+    }
+    expect(eslintCommand(ROOT, { jsonCommand }, { CI: "1" }, available)).toEqual([
+      "bunx",
+      "eslint",
+      ".",
+      ...FORMAT,
+    ]);
+  });
+
+  test.each([[], FORMAT, [STRICT, ...FORMAT]].map((args) => ({ args })))(
     "preserves full traversal and supported options $args",
     ({ args }) => {
       expect(eslintArgs(ROOT, args, {}, available)).toEqual([
@@ -57,7 +109,7 @@ describe("ESLint arguments", () => {
 
   test.each(["off", "4"])("preserves the CI lint gate with concurrency %s", (workers) => {
     const args = [
-      "--max-warnings=0",
+      STRICT,
       "--concurrency",
       workers,
       "--rule",
@@ -69,6 +121,13 @@ describe("ESLint arguments", () => {
       "node_modules/.cache/eslint/",
     ];
     expect(eslintArgs(ROOT, args, { CI: "true" }, available)).toEqual([".", ...args]);
+    expect(eslintCommand(ROOT, { scriptArgs: args }, { CI: "true" }, available)).toEqual([
+      "bunx",
+      "--no-install",
+      "eslint",
+      ".",
+      ...args,
+    ]);
   });
 
   test("does not silently run an unsafe native cache or delete a custom cache", () => {

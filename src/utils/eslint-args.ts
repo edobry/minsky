@@ -3,6 +3,26 @@ import { resolve } from "node:path";
 
 const CACHED_CONFIG = "eslint-rules/cached-config.js";
 
+export function eslintCommand(
+  cwd: string,
+  invocation: { scriptArgs: readonly string[] } | { jsonCommand: string },
+  env: Record<string, string | undefined> = process.env,
+  exists: (path: string) => boolean = existsSync
+): string[] {
+  const script = "scriptArgs" in invocation;
+  const args = script ? invocation.scriptArgs : ["--format", "json"];
+  // bunx honors ESLint's Node shebang by default. Validation can target other projects,
+  // so only take the explicit Bun launcher from their config, never shell commands or flags.
+  const useBun = !env.CI && (script || /^bunx --bun eslint(?: |$)/.test(invocation.jsonCommand));
+  return [
+    "bunx",
+    ...(script ? ["--no-install"] : []),
+    ...(useBun ? ["--bun"] : []),
+    "eslint",
+    ...eslintArgs(cwd, args, env, exists),
+  ];
+}
+
 /**
  * Share one policy between the root scripts and validation. The ESLint process loads
  * the target checkout's own config and cache code. Older or partial workspaces keep
