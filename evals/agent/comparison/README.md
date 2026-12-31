@@ -359,8 +359,8 @@ arm's staged folder.
 
 ## The short texts
 
-`arms.TEXTS` lists the texts a session can run with. The files of `v4` and `v6` are this repository's
-own source of the short text on two dates; the others are not in this repository. When that source
+`arms.TEXTS` lists the texts a session can run with. The files of `v4`, `v6` and `v7` are this
+repository's own source of the short text on three dates; the others are not in this repository. When that source
 changes, the listed text no longer fits it and is refused: a run takes the file from a commit that
 still holds the listed text.
 
@@ -373,6 +373,7 @@ still holds the listed text.
 | `v4` | `.minsky/rules/always-loaded/short.md` as on 2026-12-29 | yes, with `--text v4` | 32,535 bytes |
 | `v5` | `short-v5.md`: `v4` with two lines added to the Claude Code part and five shortened | yes, with `--text v5` | 32,698 bytes |
 | `v6` | `.minsky/rules/always-loaded/short.md` as on 2026-12-30: `v5` with four lines of the common part reworded | yes, with `--text v6` | 32,690 bytes |
+| `v7` | `.minsky/rules/always-loaded/short.md` as merged with the retry rule: `v6` with the lines on refusals reworded | yes, with `--text v7` | 32,694 bytes |
 
 `--text NAME` chooses one, for `arms.py`, `pins.py` and the dry mode. A session takes the name from
 its manifest, and a `--text` that differs is refused. The manifest and every record name the text
@@ -728,10 +729,10 @@ others were not yet. Write a manifest with `--codex`; `run.py` goes by it, and n
 ```sh
 cd evals
 SHORT=../.minsky/rules/always-loaded/short.md   # the file of a listed text that has a Codex cut
-python3.13 -B -m agent.comparison.pins --codex --short-source $SHORT --text v6 --client /opt/homebrew/bin/codex \
+python3.13 -B -m agent.comparison.pins --codex --short-source $SHORT --text v7 --client /opt/homebrew/bin/codex \
   --model gpt-6.3-astra --effort high --out pins-codex.json
 python3.13 -B -m agent.comparison.run --dry --short-source $SHORT --pins pins-codex.json --situation 28
-python3.13 -B -m agent.comparison.run --arm short --short-source $SHORT --text v6 --pins pins-codex.json \
+python3.13 -B -m agent.comparison.run --arm short --short-source $SHORT --text v7 --pins pins-codex.json \
   --model gpt-6.3-astra --effort high --slot 1 --root /private/tmp/codex-trial/s01 --situation 28 --wording 1
 ```
 
