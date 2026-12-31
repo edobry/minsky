@@ -278,9 +278,13 @@ const completion =
   /(?:^|[.!]\s+)(?:mostly propagated|(?:codex )?reset (?:has )?(?:completed|landed|propagated|is complete))(?=[.!]|$)/i;
 const cancellation = /(?:^|[.!]\s+)(?:codex )?reset (?:is |was |has been )?cancell?ed(?=[.!]|$)/i;
 
+// An announcement to everyone names everyone's limits. A reply speaks to one person.
+const everyonesLimits = /\byour (?:(?:codex|rate|usage|weekly) )*(?:limits?|usage)\b/gi;
+
 function nonPromise(item: Post) {
   if (item.reset_type === "banked" || creditWords.test(item.text)) return "banked";
-  if (/\b(?:your|my|personal|rollover)\b/i.test(item.text)) return "personal";
+  const text = item.text.startsWith("@") ? item.text : item.text.replace(everyonesLimits, "");
+  if (/\b(?:your|my|personal|rollover)\b/i.test(text)) return "personal";
   if (promotionWords.test(item.text)) return "promotion";
   if (hedgeWords.test(item.text)) return "hint";
   return null;
@@ -641,7 +645,10 @@ export function updateResetNotice(
     uncertain(state, observed ? "observed" : data.active_watch ? "hint" : "no-schedule");
   }
   const day = readResetDay(pending);
-  if (day) state.resetDay = day;
+  // Keep a stated hour while the tracker still files that instant for this announcement.
+  const known = previous?.resetDay;
+  const kept = known?.id === day?.id && known?.hour?.at === pending?.scheduled_for;
+  if (day) state.resetDay = { ...day, ...(kept && known?.hour && { hour: known.hour }) };
   else delete state.resetDay;
   if (!previous || generated !== previous.cursor) return state;
 
@@ -656,6 +663,8 @@ export function updateResetNotice(
   delete replay.corroboratedUntil;
   if (day?.id !== previous.resetDay?.id || day?.date !== previous.resetDay?.date)
     delete replay.resetDay;
+  else if (state.resetDay?.hour?.at !== previous.resetDay?.hour?.at)
+    replay.resetDay = state.resetDay;
   if (state.notice !== previous.notice || state.archive !== previous.archive) {
     uncertain(replay, state.reason === "elapsed" ? "elapsed" : "conflict");
   }
@@ -681,5 +690,6 @@ export function currentResetDay(state: ResetNoticeState | null, now: number) {
     endsAt: day.endsAt,
     announcedAt: day.announcedAt,
     sourceUrl: `${SOURCE}${day.id}`,
+    ...(day.hour && { at: day.hour.at, hourSourceUrl: `${SOURCE}${day.hour.id}` }),
   };
 }

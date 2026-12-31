@@ -66,6 +66,21 @@ describe("a Codex reset announced for a day", () => {
     expect(codex().textContent).toContain("0%");
   });
 
+  test("adds the announced hour in the viewer's time and changes nothing else", async () => {
+    const at = Date.parse("2027-01-01T01:00:00Z");
+    const local = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+    show(respond({ ...balance(0), resetDay }));
+    await waitFor(() => expect(dueLink().textContent).toMatch(due));
+    const before = codex().textContent?.replace(dueLink().textContent ?? "", "");
+    cleanup();
+    show(respond({ ...balance(0), resetDay: { ...resetDay, at } }));
+    const link = () => within(codex()).getByRole("link", { name: /^Reset / });
+    await waitFor(() => expect(link().textContent).toEndWith(` ${local.format(at)}`));
+    expect(link().getAttribute("href")).toBe(sourceUrl);
+    expect(link().getAttribute("aria-label")).not.toContain("no hour");
+    expect(codex().textContent?.replace(link().textContent ?? "", "")).toBe(before);
+  });
+
   test("stays visible when the balance cannot be read", async () => {
     show(respond({ status: "unavailable", reason: "no-reading", resetDay }));
     await waitFor(() => expect(dueLink().textContent).toMatch(due));
