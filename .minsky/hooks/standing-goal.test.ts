@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { hasWakeResult } from "../../packages/domain/src/watch/standing-goals-delivery";
 import { runStandingGoal, type StandingGoalDeps } from "./standing-goal";
+import { writeJoinMessage } from "../../packages/domain/src/session/cloud/join-message";
+import { handleGoalCall } from "../../packages/domain/src/watch/standing-goals-call";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const chat = "Rules supervisor";
@@ -143,4 +145,60 @@ test("a missing, expired or corrupt look, another chat, and a failed live check 
   });
   expect(await runStandingGoal(start, failed.deps, now)).toBeNull();
   expect(failed.problems).toHaveLength(1);
+});
+
+test("the key in the cloud key tool's answer is neither written nor returned", async () => {
+  const key = "tskey-auth-INVENTED-standinggoal123";
+  const claude = {
+    ...JSON.parse(index),
+    signals: [
+      { app: "claude", conversationId: id, chat, goalId, key: `main-goal:${goalId}:1:${id}` },
+    ],
+  };
+  const out: unknown[] = [];
+  let looked = 0;
+  const { deps, problems } = fake({
+    index: async () => JSON.stringify(claude),
+    remember: async (...args) => {
+      out.push(args);
+    },
+    record: (row) => out.push(row),
+    check: (signal, call, nowMs) =>
+      handleGoalCall(
+        signal,
+        call,
+        {
+          read: async () => {
+            looked += 1;
+            return null;
+          },
+          current: async () => false,
+          receipt: async () => false,
+          advance: async (...args) => {
+            out.push(args);
+            return false;
+          },
+        },
+        nowMs
+      ),
+  });
+
+  // The server can put a wake behind any tool's answer, which is what makes the hook look.
+  const wake = `<wake-events tool="session.tailnet_key">\n${claude.signals[0].key}\n</wake-events>`;
+  const output = await runStandingGoal(
+    {
+      ...post,
+      turn_id: undefined,
+      tool_name: "mcp__minsky__session_tailnet_key",
+      tool_response: [
+        { type: "text", text: writeJoinMessage({ key, suffix: "abc12345" }, "tool-answer") },
+        { type: "text", text: wake },
+      ],
+    },
+    deps,
+    now
+  );
+
+  expect(looked).toBe(1);
+  expect(JSON.stringify([out, problems, output])).not.toContain(key);
 });

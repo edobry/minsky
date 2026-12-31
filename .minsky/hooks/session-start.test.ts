@@ -224,92 +224,70 @@ describe("the start hook ends", () => {
   );
 });
 
-const COCKPIT = "https://cockpit.example.invalid";
-const ASKING = "asking the Mac for a Tailnet key in the background";
+const MACHINE_ID = "cse_invented01";
+// The spec's words. A change here is a change of what every cloud worker is told.
+const CALL_THE_TOOL =
+  "When this machine started, it was not connected to live Minsky. Before you work on the " +
+  "request, call the Minsky connector's tool `session_tailnet_key` once, with `cloudSession` " +
+  `set to \`${MACHINE_ID}\` (if it is not loaded, look for it among your tools by that name). ` +
+  "Its answer says whether the machine is connected; on a fresh machine it can take a few " +
+  "minutes. If there is no such tool, or it fails, go on without it and try no other way. " +
+  "Minsky may also have connected this machine meanwhile: then " +
+  '`curl -s --proxy http://127.0.0.1:1055 "$MINSKY_CLOUD_COCKPIT_URL/api/health"` answers.';
 
 /** A prepared cloud machine whose Tailnet step ends with `status`. */
 function preparedMachine(status: TailnetResult["status"], env: Record<string, string>) {
-  let started = 0;
   const deps: CloudBootstrapDeps = {
     exists: () => true,
     exec: () => ({ exitCode: 0, stdout: "", stderr: "" }),
     joinTailnet: async () => ({ status, steps: [], message: "TAILNET" }),
     env,
-    startEnrollment: async () => {
-      started += 1;
-    },
   };
-  return { deps, started: () => started };
+  return deps;
 }
 
 describe("a cloud machine without a Tailnet key", () => {
-  test("asks the Mac, once, where the Cockpit's address is set", async () => {
-    const machine = preparedMachine("no-key", { MINSKY_CLOUD_COCKPIT_URL: COCKPIT });
-    const text = await bootstrapCloudMachine(machine.deps);
-
-    expect(machine.started()).toBe(1);
-    const lines = text.split("\n");
-    expect(lines).toHaveLength(2);
-    expect(lines[1]).toContain(ASKING);
-  });
-
-  test("does not ask without the Cockpit's address", async () => {
-    for (const env of [{}, { MINSKY_CLOUD_COCKPIT_URL: " " }] as Record<string, string>[]) {
-      const machine = preparedMachine("no-key", env);
-      expect(await bootstrapCloudMachine(machine.deps)).toBe("TAILNET");
-      expect(machine.started()).toBe(0);
+  test("is told to call the key tool, with its own id, with or without the Cockpit's address", async () => {
+    const addresses: Record<string, string>[] = [
+      {},
+      { MINSKY_CLOUD_COCKPIT_URL: "https://cockpit.example.invalid" },
+    ];
+    for (const address of addresses) {
+      const env = { CLAUDE_CODE_REMOTE_SESSION_ID: MACHINE_ID, ...address };
+      expect(await bootstrapCloudMachine(preparedMachine("no-key", env))).toBe(CALL_THE_TOOL);
     }
   });
 
-  test("does not ask when the join had a key, or another join is under way", async () => {
+  test("gets the join's own words where it does not know its id", async () => {
+    expect(await bootstrapCloudMachine(preparedMachine("no-key", {}))).toBe("TAILNET");
+  });
+
+  test("is not told when the join had a key, or another join is under way", async () => {
+    const env = { CLAUDE_CODE_REMOTE_SESSION_ID: MACHINE_ID };
     for (const status of ["ready", "failed", "joining"] as const) {
-      const machine = preparedMachine(status, { MINSKY_CLOUD_COCKPIT_URL: COCKPIT });
-      expect(await bootstrapCloudMachine(machine.deps)).toBe("TAILNET");
-      expect(machine.started()).toBe(0);
+      expect(await bootstrapCloudMachine(preparedMachine(status, env))).toBe("TAILNET");
     }
-  });
-
-  test("says so when the asking could not be started, without the error's text", async () => {
-    const machine = preparedMachine("no-key", { MINSKY_CLOUD_COCKPIT_URL: COCKPIT });
-    const text = await bootstrapCloudMachine({
-      ...machine.deps,
-      startEnrollment: async () => {
-        throw new Error("secret detail");
-      },
-    });
-
-    expect(text).toContain("could not start asking");
-    expect(text).not.toContain("secret detail");
   });
 
   test(
-    "starts the enroll command in a session of its own, with its output in enroll.log",
+    "is told by the real hook, which starts nothing in the background",
     async () => {
       const machine = madeUpMachine();
-      const asked = join(machine.home, "asked");
-      // Stands for `setsid`: it notes what it was to start and starts nothing, so nothing
-      // leaves this machine.
-      machine.program(
-        join(machine.home, "bin", "setsid"),
-        `echo "$@" > ${asked}.new && mv ${asked}.new ${asked}\necho FROM-ENROLL`
-      );
+      const started = join(machine.home, "started");
+      // Stands for `setsid`: it notes that it was called and starts nothing.
+      machine.program(join(machine.home, "bin", "setsid"), `echo "$@" > ${started}`);
 
       const run = await machine.start("startup", KEEP_OPEN, {
         CLAUDE_CODE_REMOTE: "true",
-        MINSKY_CLOUD_COCKPIT_URL: COCKPIT,
+        CLAUDE_CODE_REMOTE_SESSION_ID: MACHINE_ID,
+        MINSKY_CLOUD_COCKPIT_URL: "https://cockpit.example.invalid",
       });
 
       expect(run.ended).toBe(true);
       expect(run.code).toBe(0);
-      expect(contextOf(run.out)).toContain(ASKING);
-      // The hook does not wait for the command, so the test has to.
-      const log = join(machine.home, ".cache", "minsky-cloud-tailnet", "enroll.log");
-      const written = () => existsSync(asked) && readFileSync(log, "utf8").includes("FROM-ENROLL");
-      for (let look = 0; look < 600 && !written(); look += 1) await Bun.sleep(50);
-      expect(readFileSync(asked, "utf8").trim()).toEndWith(
-        "scripts/cloud-workspace/claude-tailnet-exchange.ts enroll"
-      );
-      expect(readFileSync(log, "utf8")).toBe("FROM-ENROLL\n");
+      expect(contextOf(run.out)).toContain(CALL_THE_TOOL);
+      await Bun.sleep(500);
+      expect(existsSync(started)).toBe(false);
     },
     TEST_LIMIT_MS
   );
