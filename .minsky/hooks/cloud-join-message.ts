@@ -6,8 +6,9 @@
 // record and were not proposed yet.
 //
 // The key is in the message and, for the join, in an environment object of this
-// process. Where a host is blocked it goes to `claude-tailnet-wait.ts` over stdin. It
-// goes into no argument, no child's environment and no reason text.
+// process. Where a host is blocked it goes to `claude-tailnet-wait.ts` over stdin, and
+// is also kept in `wait-request.json` while it lives. It goes into no argument, no
+// child's environment and no reason text.
 //
 // Nothing here or in what it imports statically needs an installed package: a new
 // machine must be able to block the message even where `bun install` failed.

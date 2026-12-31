@@ -9,6 +9,8 @@ import { TEXT_LIMIT } from "../../packages/domain/src/compact-note/after-compact
 import { JOIN_WAIT_MS } from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
 import {
   type CommandResult,
+  isJoinLockFresh,
+  isTailnetRunning,
   JOIN_LOCK_STALE_MS,
   joinTailnet,
   type TailnetDeps,
@@ -261,6 +263,16 @@ describe("joinTailnet", () => {
     expect(m.daemons).toEqual([]);
   });
 
+  test.each<[string, Faults, boolean]>([
+    ["a join removes the note that Claude was told to connect", {}, false],
+    ["a join that Tailscale refused keeps it", { join: failed(1, USED_KEY) }, true],
+  ])("%s", async (_name, faults, kept) => {
+    const m = machine({ installed: true, faults });
+    m.files.set("/state/told-to-connect", "0");
+    await joinTailnet(m.deps);
+    expect(m.files.has("/state/told-to-connect")).toBe(kept);
+  });
+
   test("without a key the worker is told that live Minsky is not available", async () => {
     for (const TS_AUTHKEY of [undefined, "", "  "]) {
       const m = machine({ env: { TS_AUTHKEY, MINSKY_CLOUD_COCKPIT_URL: URL_VALUE } });
@@ -333,6 +345,68 @@ describe("joinTailnet", () => {
     const silent = machine({ faults: { minsky: [failed(28)] } });
     await joinTailnet(silent.deps);
     expect(silent.deps.now()).toBeLessThanOrEqual(60_000);
+  });
+});
+
+describe("a short look at the machine", () => {
+  test.each([
+    ["running", true],
+    ["stopped", false],
+    ["none", false],
+  ] as const)("a daemon that is %s counts as connected: %p", (daemon, connected) => {
+    // "stopped" answers `NeedsLogin`: it runs, but it is no longer signed in.
+    expect(isTailnetRunning(machine({ daemon }).deps)).toBe(connected);
+  });
+
+  test("asks with the time limit that it is given", () => {
+    const m = machine({ slow: true });
+    isTailnetRunning(m.deps, 2000);
+    expect(m.deps.now()).toBe(2000);
+    isTailnetRunning(m.deps);
+    expect(m.deps.now()).toBe(12_000);
+  });
+
+  test.each([
+    ["no lock", undefined, false],
+    ["a lock just taken", "0", true],
+    ["a lock without a time", "", false],
+  ])("with %s, a join is under way: %p", (_name, text, under) => {
+    const m = machine({});
+    if (text !== undefined) m.files.set(LOCK, text);
+    const before = [...m.files];
+    expect(isJoinLockFresh(m.deps)).toBe(under);
+    expect([...m.files]).toEqual(before);
+    expect(m.deps.now()).toBe(0);
+  });
+
+  // As the system prints it. The socket's file is still there after a sleep, its line is not.
+  const sockets = (...paths: string[]) =>
+    ["Num       RefCount Protocol Flags    Type St Inode Path", ...paths]
+      .map((path, i) =>
+        i === 0 ? path : `000000001feff894: 00000002 00000000 0001 01 4071 ${path}`
+      )
+      .join("\n");
+
+  test("a machine whose daemon is gone is not connected, and its client is not asked", () => {
+    const m = machine({ daemon: "running" });
+    m.files.set("/state/tailscaled.sock", "");
+    m.files.set("/proc/net/unix", sockets("/run/other.sock", "/state/tailscaled.sock.old"));
+    expect(isTailnetRunning(m.deps)).toBe(false);
+    expect(m.commands).toEqual([]);
+  });
+
+  test("a daemon that listens is asked", () => {
+    const m = machine({ daemon: "running" });
+    m.files.set("/proc/net/unix", sockets("/run/other.sock", "/state/tailscaled.sock"));
+    expect(isTailnetRunning(m.deps)).toBe(true);
+    expect(m.commands).toHaveLength(1);
+  });
+
+  test("an abandoned lock is no join", async () => {
+    const m = machine({});
+    m.files.set(LOCK, "0");
+    await m.deps.sleep(JOIN_LOCK_STALE_MS);
+    expect(isJoinLockFresh(m.deps)).toBe(false);
   });
 });
 

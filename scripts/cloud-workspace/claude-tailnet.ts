@@ -10,7 +10,8 @@
  * `joinTailnet` in cloud sessions only, on every start and resume. When Minsky
  * sends this machine a one-time key in a message, `cloud-join-message.ts` calls
  * it, and when the worker asks for one through the key tool, `cloud-key-tool.ts`
- * does. The settings it needs are described in `docs/claude-cloud-environment.md`.
+ * does. `cloud-reconnect.ts` only looks, at the person's messages. The settings it
+ * needs are described in `docs/claude-cloud-environment.md`.
  *
  * One lock in the state folder covers every join, because they share the key file.
  * The start hook does not wait for it; the other two do.
@@ -155,19 +156,32 @@ function childEnvironment(deps: TailnetDeps): Environment {
   return env;
 }
 
+const socketPath = (deps: TailnetDeps) => join(deps.stateDir, "tailscaled.sock");
+
 /** The installed client, talking to our own daemon. */
 function tailscaleCommand(deps: TailnetDeps): string[] {
-  return [
-    join(deps.stateDir, "bin", "tailscale"),
-    `--socket=${join(deps.stateDir, "tailscaled.sock")}`,
-  ];
+  return [join(deps.stateDir, "bin", "tailscale"), `--socket=${socketPath(deps)}`];
 }
 
 const machineName = (suffix: string) => `claude-cloud-${suffix}`;
 
-/** True when this machine's daemon is on the Tailnet. */
-export function isTailnetRunning(deps: TailnetDeps): boolean {
-  return daemonState(deps, tailscaleCommand(deps), childEnvironment(deps)) === "running";
+/**
+ * False only when the system lists its open sockets and the daemon's is not among them.
+ * The socket's file says nothing: it is still there after a sleep has ended the daemon.
+ */
+function mayDaemonListen(deps: TailnetDeps): boolean {
+  const sockets = deps.files.read("/proc/net/unix");
+  return sockets?.split("\n").some((line) => line.endsWith(` ${socketPath(deps)}`)) ?? true;
+}
+
+/**
+ * True when this machine's daemon is on the Tailnet. The client is asked only where a
+ * daemon may listen: without one it was seen to take more than 2 seconds after a wake.
+ */
+export function isTailnetRunning(deps: TailnetDeps, timeoutMs?: number): boolean {
+  if (!mayDaemonListen(deps)) return false;
+  const env = childEnvironment(deps);
+  return daemonState(deps, tailscaleCommand(deps), env, timeoutMs) === "running";
 }
 
 /**
@@ -190,8 +204,13 @@ export function nameTailnetMachine(deps: TailnetDeps, suffix: string): boolean {
 }
 
 /** "running", "waiting" (a daemon that has not joined) or "none". */
-function daemonState(deps: TailnetDeps, tailscale: string[], env: Environment) {
-  const result = deps.run([...tailscale, "status", "--json"], { env, timeoutMs: COMMAND_LIMIT_MS });
+function daemonState(
+  deps: TailnetDeps,
+  tailscale: string[],
+  env: Environment,
+  timeoutMs: number = COMMAND_LIMIT_MS
+) {
+  const result = deps.run([...tailscale, "status", "--json"], { env, timeoutMs });
   try {
     const state = (JSON.parse(result.stdout) as { BackendState?: unknown }).BackendState;
     if (typeof state !== "string") return "none";
@@ -434,10 +453,23 @@ async function confirmMinsky(
   }
 }
 
+/**
+ * Where `cloud-reconnect.ts` notes that Claude was told to connect this machine. A join
+ * removes it, so a connection that is lost after that join is told again.
+ */
+export const toldNotePath = (deps: TailnetDeps) => join(deps.stateDir, "told-to-connect");
+
 const lockPath = (deps: TailnetDeps) => join(deps.stateDir, "join.lock");
 
 /** When the lock was taken. NaN for one that is not there or has no time yet. */
 const lockedAt = (deps: TailnetDeps) => Number.parseInt(deps.files.read(lockPath(deps)) ?? "", 10);
+
+/**
+ * Whether a join holds the lock, as far as one look shows: the lock is not taken,
+ * changed or waited for. One without a time does not count.
+ */
+export const isJoinLockFresh = (deps: TailnetDeps): boolean =>
+  deps.now() - lockedAt(deps) < JOIN_LOCK_STALE_MS;
 
 /** A lock without a time is being written; one that stays so was abandoned. */
 async function lockedAtSettled(deps: TailnetDeps): Promise<number> {
@@ -582,6 +614,7 @@ export async function joinTailnet(
           joinWithKey(deps, tailscale, env, key, keyFile);
           hostsAllowed = true;
           steps.push("join");
+          deps.files.remove(toldNotePath(deps));
         }
       } finally {
         release();

@@ -134,9 +134,9 @@ describe("session.tailnet_key", () => {
     expect(command.id).toBe("session.tailnet_key");
     expect(command.mutating).toBe(true);
     expect(command.description).toBe(
-      "For a Claude cloud machine whose start text names this tool: a single-use key for the " +
-        "private network, which a hook on that machine takes out of the answer. Do not call it " +
-        "anywhere else."
+      "For a Claude cloud machine, when a hook there asks for this tool: a single-use key for " +
+        "the private network, which a hook on that machine takes out of the answer. Do not call " +
+        "it anywhere else."
     );
   });
 
