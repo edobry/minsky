@@ -541,6 +541,80 @@ describe("useDrivenSession — live reconnect backoff (mt#7076)", () => {
     expect(result.current.blocks).toHaveLength(2);
   });
 
+  test("a replay that starts in the middle keeps the older messages and doubles none", () => {
+    const { result } = renderHook(() => useDrivenSession("local-live-truncated"));
+    const say = (id: string) => ({
+      type: "assistant",
+      message: { id, role: "assistant", content: [{ type: "text", text: `text ${id}` }] },
+    });
+    act(() => {
+      firstWs().simulateOpen();
+      firstWs().simulateMessage({ type: "system", subtype: "init", session_id: "h-1" });
+      for (const id of ["m1", "m2", "m3", "m4"]) firstWs().simulateMessage(say(id));
+    });
+    act(() => firstWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+    act(() => clock.advanceTimersByTime(LIVE_INITIAL_DELAY_MS));
+    act(() => {
+      nthWs(1).simulateOpen();
+      for (const id of ["m3", "m4", "m5"]) nthWs(1).simulateMessage(say(id));
+    });
+    expect(result.current.blocks.map((block) => JSON.stringify(block.content))).toEqual(
+      ["m1", "m2", "m3", "m4", "m5"].map((id) => expect.stringContaining(`text ${id}`))
+    );
+  });
+
+  test.each([
+    ["at the last message shown", ["m2", "m3"]],
+    ["with the init of a later turn", ["init", "m2", "m3"]],
+  ])("a replay that starts %s keeps the older messages", (_name, replay) => {
+    const { result } = renderHook(() => useDrivenSession("local-live-edge"));
+    const frame = (id: string) =>
+      id === "init"
+        ? { type: "system", subtype: "init", session_id: "h-1" }
+        : {
+            type: "assistant",
+            message: { id, role: "assistant", content: [{ type: "text", text: `text ${id}` }] },
+          };
+    act(() => {
+      firstWs().simulateOpen();
+      for (const id of ["init", "m1", "m2"]) firstWs().simulateMessage(frame(id));
+    });
+    act(() => firstWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+    act(() => clock.advanceTimersByTime(LIVE_INITIAL_DELAY_MS));
+    act(() => {
+      nthWs(1).simulateOpen();
+      for (const id of replay) nthWs(1).simulateMessage(frame(id));
+    });
+    expect(result.current.blocks.map((block) => JSON.stringify(block.content))).toEqual(
+      ["m1", "m2", "m3"].map((id) => expect.stringContaining(`text ${id}`))
+    );
+  });
+
+  test("a quiet channel that stayed open gets the full retry window at the next drop", () => {
+    const { result } = renderHook(() => useDrivenSession("local-live-quiet"));
+    makeLive(firstWs());
+    act(() => firstWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+    act(() => clock.advanceTimersByTime(LIVE_INITIAL_DELAY_MS));
+    act(() => nthWs(1).simulateOpen());
+    act(() => clock.advanceTimersByTime(PAST_RECONNECT_WINDOW_MS));
+    act(() => nthWs(1).simulateCodedClose(ABNORMAL_CLOSE_CODE));
+    expect(result.current.connectionState).toBe("reconnecting");
+  });
+
+  test("a server that accepts and drops at once is not retried for ever", () => {
+    const { result } = renderHook(() => useDrivenSession("local-live-flap"));
+    makeLive(firstWs());
+    act(() => firstWs().simulateCodedClose(ABNORMAL_CLOSE_CODE));
+    for (let i = 0; i < 60 && result.current.connectionState === "reconnecting"; i += 1) {
+      act(() => clock.advanceTimersByTime(LIVE_MAX_DELAY_MS));
+      act(() => {
+        latestWs().simulateOpen();
+        latestWs().simulateCodedClose(ABNORMAL_CLOSE_CODE);
+      });
+    }
+    expect(result.current.connectionState).toBe("closed");
+  });
+
   test("live channel closing with code 1006 opens a new socket after the initial pause", () => {
     const { result } = renderHook(() => useDrivenSession("local-live-1"));
     makeLive(firstWs());
@@ -632,7 +706,7 @@ describe("useDrivenSession — live reconnect backoff (mt#7076)", () => {
     expect(StubWebSocket.instances).toHaveLength(totalBeforeStop);
   });
 
-  test("a successful open resets the backoff count", () => {
+  test("the first frame after a reconnect resets the backoff count", () => {
     const { result } = renderHook(() => useDrivenSession("local-reset-1"));
     makeLive(firstWs());
 
@@ -642,7 +716,8 @@ describe("useDrivenSession — live reconnect backoff (mt#7076)", () => {
     }
     expect(StubWebSocket.instances).toHaveLength(4);
 
-    act(() => latestWs().simulateOpen());
+    // The open alone does not count: see the test for a server that accepts and drops.
+    makeLive(latestWs());
     expect(result.current.status).toBe("live");
 
     // Next drop restarts from the initial 0.5 s pause rather than continuing to 4 s.
@@ -724,6 +799,7 @@ describe("useDrivenSession — live reconnect backoff (mt#7076)", () => {
     expect(nthWs(1).sent.map((s) => JSON.parse(s).text)).toEqual(["queued while disconnected"]);
 
     // A subsequent reconnect must not deliver the already-flushed text a second time.
+    act(() => nthWs(1).simulateMessage({ type: "system", subtype: "init", session_id: "h-1" }));
     act(() => nthWs(1).simulateCodedClose(ABNORMAL_CLOSE_CODE));
     act(() => clock.advanceTimersByTime(LIVE_INITIAL_DELAY_MS));
     expect(StubWebSocket.instances).toHaveLength(3);
