@@ -20,8 +20,8 @@ tracker receives the host's network address. It receives no account or usage fie
 
 ## When the author gives a day without an hour
 
-Some posts say “tomorrow” and nothing more. Conductor shows the day on the Codex row,
-with a link to the post, and says that no hour was given. It needs two readings that
+Some posts say “tomorrow” and nothing more. Conductor puts a small “Reset today” mark on
+the Codex row that links to the post. It needs two readings that
 agree: “today” or “tomorrow” in the author’s own post, counted from its publication date
 in Los Angeles, and the date [Codex Resets](https://codex-resets.com/) filed for that
 post. The tracker dates such a post to the end of that Pacific day. If the two differ, or

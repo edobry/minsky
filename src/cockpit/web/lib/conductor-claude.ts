@@ -1,5 +1,11 @@
 import { readPaceHistory, type PaceHistory } from "./conductor-history";
-import { resetDaySchema, resetSchema, type ResetDay, type ResetView } from "./conductor-reset";
+import {
+  refilledAtSchema,
+  resetDaySchema,
+  resetSchema,
+  type ResetDay,
+  type ResetView,
+} from "./conductor-reset";
 import { parseRouteTiming, type RouteTiming } from "@minsky/shared/work-outlook";
 import { z } from "zod";
 // Client for the private Conductor reading endpoints. The server projects
@@ -27,6 +33,7 @@ export type ReadingResult = {
   outlook?: RouteTiming;
   resetOutlook?: ResetView;
   resetDay?: ResetDay;
+  refilledAt?: number;
   paceHistory?: PaceHistory;
 } & (
   | { status: "ok"; text: string; checksStopped?: true; notice?: BoostNotice }
@@ -149,6 +156,9 @@ async function fetchReading(
         const resetOutlook = resetSchema.safeParse(
           (body as Record<string, unknown>).resetOutlook
         ).data;
+        const refilledAt = refilledAtSchema.safeParse(
+          (body as Record<string, unknown>).refilledAt
+        ).data;
         const paceHistory = readPaceHistory((body as Record<string, unknown>).paceHistory);
         return {
           status: "ok",
@@ -157,6 +167,7 @@ async function fetchReading(
           ...extra,
           ...(resetOutlook && { resetOutlook }),
           ...(paceHistory && { paceHistory }),
+          ...(refilledAt !== undefined && { refilledAt }),
         };
       }
       const boost = parseNotice(notice);
