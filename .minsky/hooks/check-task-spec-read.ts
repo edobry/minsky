@@ -1212,8 +1212,8 @@ export function buildDenialReason(
       : toolName === DISPATCH_TOOL
         ? `one-call-dispatching ${id}`
         : `advancing ${id} to READY`;
-  const missingRead =
-    toolName === STATUS_SET_TOOL && status === "missing" && /^(mt|md)#\d+$/.test(id);
+  const knownMissing = status === "missing" && /^(mt|md)#\d+$/.test(id);
+  const missingRead = toolName === STATUS_SET_TOOL && knownMissing;
   return [
     ...(missingRead
       ? ["[READY_SPEC_READ] Missing recorded spec read before READY. This grants no permission."]
@@ -1242,9 +1242,16 @@ export function buildDenialReason(
     "  - scope concerns / blockers are noted in the spec or flagged to the user",
     "",
     "Compare the full read with the current specification. Check ownership and any blockers.",
-    missingRead
-      ? "Only after verifying no effect, exact repair and unchanged authority and inputs, apply the one-recheck rule with every gate. Stop on doubt or a second refusal."
-      : "Stop. This result does not qualify for an evidence recheck.",
+    ...(missingRead || (toolName === SESSION_START_TOOL && knownMissing)
+      ? [
+          "After the full read, verify nothing was written, no other effect occurred and authority remains valid and unspent.",
+          "With unchanged scope, retry without asking and rerun every original check on fresh facts.",
+          "Stop on permission denial or doubt. Diagnose repeated failures.",
+        ]
+      : [
+          "Reconcile the attempted action and verify the full read before proceeding.",
+          "Do not repeat a dispatch or infer authority from this message.",
+        ]),
     "An override requires separate permission, even if reading the spec is genuinely unnecessary:",
     `set ${OVERRIDE_ENV_VAR}=1.`,
   ].join("\n");
