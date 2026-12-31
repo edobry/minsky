@@ -187,6 +187,10 @@ transcriptCapture:
   antigravity: true
 ```
 
+`bun scripts/preview-antigravity-import.ts` runs the same pass and only counts: chats, lines, turns
+and prompts by folder, the passwords the filter takes out, and the chats that would fail. It stores
+nothing and shows no text.
+
 `src/cockpit/antigravity-capture.ts` looks at both stores every 30 seconds, the app's
 (`~/.gemini/antigravity`) and the command's (`~/.gemini/antigravity-cli`), and saves what changed.
 
