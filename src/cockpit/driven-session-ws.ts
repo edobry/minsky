@@ -205,7 +205,7 @@ async function resolveDrivenSessionForUpgrade(
       // freshly-built branch — re-registering an already-registered record
       // is pointless work on the hot path (reviewer round 2, PR #2179).
       const alreadyRegistered = existing ?? registry.get(sessionId);
-      if (alreadyRegistered) {
+      if (alreadyRegistered && !outcome.retryable) {
         alreadyRegistered.status = "unrecoverable";
         alreadyRegistered.unrecoverableReason = outcome.reason;
         return { kind: "attach", record: alreadyRegistered };
@@ -222,7 +222,8 @@ async function resolveDrivenSessionForUpgrade(
         driverGeneration: 0,
         startedAt: new Date().toISOString(),
       });
-      registry.register(record);
+      // Show a retryable failure on this socket only, so reopening the drive tries again.
+      if (!outcome.retryable) registry.register(record);
       return { kind: "attach", record };
     }
     case "not-found":

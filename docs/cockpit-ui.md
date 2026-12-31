@@ -495,7 +495,8 @@ unavailable on the public deployment.
   with the verified email and workspace in that sign-in. On reopen it also
   checks the saved conversation's owner. If the sign-in or configuration
   changes while the drive is running, verify the original account before
-  reopening the drive.
+  reopening the drive. If a reopen fails, correct the reported cause and reload
+  the page to try again.
 - **MCP tools** — Claude Code receives the `minsky`
   MCP server via `--mcp-config` plus `--strict-mcp-config`, so the
   agent has the `mcp__minsky__*` toolset rather than shelling out to the CLI.

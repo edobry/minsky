@@ -21,10 +21,15 @@ import type { Server } from "http";
 import { EventEmitter } from "events";
 import { PassThrough } from "stream";
 import WebSocket from "ws";
+import {
+  createInitialDrivenAccumulatorState,
+  foldDrivenSessionEvent,
+} from "./web/lib/driven-session-accumulator";
 import { createCockpitServer } from "./server";
 import { attachDrivenSessionWebSocket } from "./driven-session-ws";
 import {
   DrivenSessionRegistry,
+  startDrivenSession,
   buildReconnectingDrivenSessionRecord,
   type ProcessLike,
   type SpawnFn,
@@ -38,6 +43,7 @@ const DRIVEN_SESSION_PATH = "/api/driven-session";
 // cwd that actually exists or they'd all take the missing-cwd branch instead of
 // spawning the fake child.
 const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "driven-session-ws-"));
+const OPERATOR_INPUT_EVENT_TYPE = "minsky_operator_input";
 const UNRECOVERABLE_EVENT_TYPE = "minsky_unrecoverable";
 
 // ---------------------------------------------------------------------------
@@ -202,6 +208,89 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
     }
   });
 
+  test("Codex delivers two separate replies over the socket and releases the composer after each", async () => {
+    const registry = new DrivenSessionRegistry();
+    const proc = new FakeClaudeProcess();
+    const methods: string[] = [];
+    const spawnFn: SpawnFn = () => proc;
+    proc.stdin.on("data", (chunk: Buffer) => {
+      const { id, method, params } = JSON.parse(chunk.toString());
+      methods.push(method);
+      const reply = (result: unknown) => proc.emitLine({ jsonrpc: "2.0", id, result });
+      if (method === "initialize") reply({ protocolVersion: 1, agentCapabilities: {} });
+      else if (method === "authentication/status")
+        reply({ type: "gateway", name: "minsky-openai" });
+      else if (method === "session/new") reply({ sessionId: "codex-socket" });
+      else if (method === "session/prompt") {
+        for (const text of ["reply ", params.prompt[0].text]) {
+          proc.emitLine({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: params.sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text },
+              },
+            },
+          });
+        }
+        reply({ stopReason: "end_turn" });
+      }
+    });
+    const { record } = startDrivenSession({
+      cwd: SCRATCH_CWD,
+      harnessKind: "codex",
+      authMode: "api-key",
+      mcpConfig: null,
+      spawnFn,
+      registry,
+      getOpenAiApiKey: () => "fixture",
+      env: { HOME: SCRATCH_CWD },
+    });
+    const server = await startTestServer(registry, spawnFn);
+    closeList.push(server.close);
+    const ws = new WebSocket(server.wsUrl(`/api/driven-session/${record.localId}/ws`), {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    socketList.push(ws);
+    const messages = collectMessages(ws);
+    await waitUntil(() => messages.some((m) => m.type === "minsky_acp_session_new"));
+    let state = createInitialDrivenAccumulatorState();
+    for (const text of ["one", "two"]) {
+      const offset = messages.length;
+      ws.send(JSON.stringify({ text }));
+      await waitUntil(() =>
+        messages.slice(offset).some((m) => m.type === "minsky_acp_prompt_result")
+      );
+      const turn = messages.slice(offset);
+      expect(turn[0]?.type).toBe(OPERATOR_INPUT_EVENT_TYPE);
+      for (const frame of turn) {
+        state = foldDrivenSessionEvent(state, frame);
+        if (frame.type === OPERATOR_INPUT_EVENT_TYPE)
+          expect(state.interactionState).toBe("streaming");
+      }
+      expect(state.interactionState).toBe("awaiting-input");
+      expect(state.resultSummary?.subtype).toBe("end_turn");
+      expect(state.blocks.at(-1)?.content).toEqual({
+        role: "assistant",
+        content: [{ type: "text", text: `reply ${text}` }],
+      });
+    }
+    expect(state.blocks).toHaveLength(4);
+    const reopen = new WebSocket(server.wsUrl(`/api/driven-session/${record.localId}/ws`), {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    socketList.push(reopen);
+    const replay = collectMessages(reopen);
+    await waitUntil(() => replay.filter((m) => m.type === "minsky_acp_prompt_result").length === 2);
+    const restored = replay.reduce(foldDrivenSessionEvent, createInitialDrivenAccumulatorState());
+    expect(restored.blocks.map((b) => b.content)).toEqual(state.blocks.map((b) => b.content));
+    expect(restored.interactionState).toBe("awaiting-input");
+    expect(methods.filter((m) => m === "authentication/status")).toHaveLength(3);
+    proc.exit(0);
+  });
+
   test("acceptance test 1: spawn, observe init+assistant over WS, send input, observe next turn", async () => {
     const registry = new DrivenSessionRegistry();
     const { spawnFn, procs } = makeFakeSpawnFn();
@@ -252,7 +341,7 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
     // the child never echoes stdin, so this frame is the host's, and without it
     // the view would show the reply with nothing that prompted it.
     await waitUntil(() => messages.length >= 3);
-    expect(messages[2]?.type).toBe("minsky_operator_input");
+    expect(messages[2]?.type).toBe(OPERATOR_INPUT_EVENT_TYPE);
     expect(messages[2]?.text).toBe("continue please");
 
     // Next turn streams in live.
@@ -397,6 +486,44 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
 
     const record = registry.get("never-in-memory");
     expect(record?.status).toBe("unrecoverable");
+  });
+
+  test("a retryable resume failure shows its reason and the next connection tries again", async () => {
+    const registry = new DrivenSessionRegistry();
+    const { spawnFn } = makeFakeSpawnFn();
+    const saved = buildReconnectingDrivenSessionRecord({
+      localId: "saved-codex",
+      harnessSessionId: "prior",
+      harnessKind: "codex",
+      transportId: "acp",
+      cwd: SCRATCH_CWD,
+      permissionMode: "default",
+      taskId: null,
+      minskySessionId: null,
+      status: "reconnecting",
+      unrecoverableReason: null,
+      driverGeneration: 2,
+      startedAt: "2026-01-01T00:00:00Z",
+    });
+    registry.register(saved);
+    let attempts = 0;
+    const s = await startTestServer(registry, spawnFn, async () => ({
+      outcome: "unrecoverable",
+      reason: `attempt ${++attempts}`,
+      retryable: true,
+    }));
+    closeList.push(s.close);
+    for (const reason of ["attempt 1", "attempt 2"]) {
+      const ws = new WebSocket(s.wsUrl("/api/driven-session/saved-codex/ws"), {
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      socketList.push(ws);
+      const messages = collectMessages(ws);
+      await waitUntil(() => messages.some((m) => m.type === UNRECOVERABLE_EVENT_TYPE));
+      expect(messages.find((m) => m.type === UNRECOVERABLE_EVENT_TYPE)?.reason).toBe(reason);
+      expect(registry.get("saved-codex")).toBe(saved);
+      expect(saved.status).toBe("reconnecting");
+    }
   });
 
   // mt#3397 — the host now emits a REAL minsky_unrecoverable event when a spawn

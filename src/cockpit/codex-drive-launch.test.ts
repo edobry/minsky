@@ -235,7 +235,7 @@ test.each(["new", "resume"])(
       markPrivateFixture(cwd);
       // A workspace-local package with the expected suffix, name and version is not trusted.
       installFixture(cwd, "#!/usr/bin/env bun\\nprocess.exit(1);");
-      const { record } = await runDrive(
+      const { record, ready: publication } = await runDrive(
         cwd,
         operation,
         async (runtime, args, { cwd: root, env }) => {
@@ -284,6 +284,14 @@ test.each(["new", "resume"])(
           expect(readFileSync(join(cwd, file), "utf8")).toBe(realpathSync(codexRuntime()));
         }
         expect(ready).toBe(true);
+        if (operation === "resume") {
+          expect(record.status).toBe("reconnecting");
+          expect(record.driverGeneration).toBe(1);
+          const resumed = await publication;
+          expect(resumed?.status).toBe("spawned");
+          expect(resumed?.driverGeneration).toBe(2);
+          expect(resumed?.proc).toBe(record.proc);
+        }
         expect(record.harnessSessionId).toBe("saved");
         expect(record.authMode).toBe("api-key");
         expect(existsSync(selectedEntry)).toBe(true);
@@ -325,5 +333,51 @@ test.each(["new", "resume"])("API %s fails closed on invalid acquisition", async
     }
   } finally {
     rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("an unusable service temp path returns a safe persisted resume failure without a child", () => {
+  const root = mkdtempSync(join(tmpdir(), "drive temp "));
+  try {
+    // Keep the service TMPDIR and synthetic home private to this test process.
+    const script = `
+      import "reflect-metadata";
+      import { orchestrateDrivenSessionResume } from "./src/cockpit/driven-session-launch";
+      import { DrivenSessionRegistry } from "./src/cockpit/driven-session-host";
+      import { createCodexLauncher } from "./src/cockpit/codex-drive-launch";
+      const registry = new DrivenSessionRegistry();
+      let starts = 0;
+      let saves = 0;
+      const result = await orchestrateDrivenSessionResume("prior", {
+        getDb: async () => ({}),
+        getPersisted: async () => ({
+          localId:"prior", harnessSessionId:"saved", harnessKind:"codex", transportId:"acp",
+          authMode:"subscription", cwd:process.env.HOME, permissionMode:"default",
+          driverGeneration:3, startedAt:new Date(), status:"reconnecting"
+        }),
+        withResumeLock: async (_,__,run) => ({acquired:true,result:await run()}),
+        onStateChange: () => { saves++; },
+        registry,
+        spawnFn: (runtime,args) => {
+          const launcher = createCodexLauncher(runtime,args,process.execPath,false);
+          launcher.close();
+          starts++;
+          throw Error("unexpected spawn");
+        }
+      });
+      // Was a registered terminal record. A corrected TMPDIR must allow another attempt.
+      if(result.outcome!=="unrecoverable" || !/TMPDIR.*spaces/.test(result.reason)
+        || result.reason.includes(process.env.HOME) || starts!==0
+        || !result.retryable || registry.get("prior")!==undefined || saves!==0)process.exit(1);
+      console.log("verified launcher refusal");
+    `;
+    const child = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", "-e", script], {
+      env: { HOME: root, CODEX_HOME: root, TMPDIR: root, PATH: dirname(process.execPath) },
+      timeout: 10000,
+    });
+    expect(child.exitCode).toBe(0);
+    expect(child.stdout.toString()).toContain("verified launcher refusal");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

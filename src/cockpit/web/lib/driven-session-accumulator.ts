@@ -436,6 +436,25 @@ export function foldDrivenSessionEvent(
 ): DrivenAccumulatorState {
   const type = payload["type"];
 
+  // ACP reports one text chunk at a time, without the surrounding model stream events.
+  // Reuse the existing turn accumulator so partial text updates one visible reply.
+  if (payload["sessionUpdate"] === "agent_message_chunk") {
+    const content = payload["content"];
+    if (
+      !content ||
+      typeof content !== "object" ||
+      !("type" in content) ||
+      content.type !== "text" ||
+      !("text" in content) ||
+      typeof content.text !== "string"
+    )
+      return state;
+    const frame = state.activeTurn
+      ? { type: "content_block_delta", index: 0, delta: { text: content.text } }
+      : { type: "content_block_start", index: 0, content_block: content };
+    return { ...foldStreamEvent(state, frame), interactionState: "streaming" };
+  }
+
   switch (type) {
     // mt#3453 — the conversation's on-disk history, sent once by the WS channel
     // for a record whose in-process event log is empty (an attached
@@ -561,6 +580,18 @@ export function foldDrivenSessionEvent(
         // stays closed until the terminal `result` reopens it, same as any
         // other in-flight turn.
         interactionState: "streaming",
+      };
+    }
+
+    case "minsky_acp_prompt_result": {
+      const reason = payload["stopReason"];
+      if (typeof reason !== "string") return state;
+      return {
+        ...state,
+        resultSummary: { subtype: reason, isError: reason === "refusal" },
+        interactionState: "awaiting-input",
+        activeTurn: null,
+        lastStreamedTurnId: null,
       };
     }
 

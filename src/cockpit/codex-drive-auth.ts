@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, sep } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
 import type { ClientSideConnection } from "@agentclientprotocol/sdk";
 import { liveAccountDeps, verifyLiveAccount } from "@minsky/domain/capacity/live-account";
 import { localAccount, signInStamp } from "../commands/ops/codex-identity";
@@ -7,6 +8,23 @@ import { API_PROVIDER } from "./codex-drive-launch";
 import type { DriverAuthMode } from "./driver-transport";
 
 export type ReadCodexAccount = (prior: string | null, email: string) => Promise<string | null>;
+
+/** Reject ambiguous traversal before join() can collapse a link followed by "..".
+ * Keep a missing login fail-closed in signInStamp. Never follow an auth-root symlink. */
+export function bindCodexHome(env: NodeJS.ProcessEnv): boolean {
+  const base = env.CODEX_HOME ?? env.HOME ?? homedir();
+  if (!isAbsolute(base) || base.trim() !== base || base.split(sep).includes("..")) return false;
+  const root = env.CODEX_HOME ?? join(base, ".codex");
+  try {
+    const stat = lstatSync(root, { throwIfNoEntry: false });
+    if (stat && !stat.isDirectory()) return false;
+    env.CODEX_HOME = stat ? realpathSync(root) : root;
+    return true;
+  } catch {
+    // intentional-swallow: a checked refusal replaces private filesystem diagnostics.
+    return false;
+  }
+}
 
 function bindLocalAccount(env: NodeJS.ProcessEnv): ReadCodexAccount {
   const root = env.CODEX_HOME ?? join(env.HOME ?? homedir(), ".codex");

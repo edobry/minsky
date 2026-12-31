@@ -1245,6 +1245,8 @@ export type DrivenSessionResumeOutcome =
        * spawn replaces nothing the operator ever saw.
        */
       harnessSessionId?: string;
+      /** This attempt failed, but nothing terminal was saved. Another connection may try again. */
+      retryable?: boolean;
     }
   | { outcome: "not-found" };
 
@@ -1263,6 +1265,8 @@ export interface OrchestrateDrivenSessionResumeDeps {
   withResumeLock?: typeof import("@minsky/domain/transcripts/driven-session-registry-store").withDrivenSessionResumeLock;
   registry?: DrivenSessionRegistry;
   spawnFn?: SpawnFn;
+  env?: NodeJS.ProcessEnv;
+  onStateChange?: (record: DrivenSessionRecord) => void;
   command?: string;
   /** Test seam for the orphan-cleanup identity check (R1 delta #4) — overrides `ps`. */
   execFileFn?: ExecFileFn;
@@ -1341,6 +1345,15 @@ export async function orchestrateDrivenSessionResume(
   const harnessSessionId = row.harnessSessionId;
 
   const lockOutcome = await withResumeLock(db, harnessSessionId, async () => {
+    // A concurrent Codex upgrade may have finished while this caller read the old row.
+    // Redial onto the published record before touching the stale pid or spawning again.
+    const current = registry.get(localId);
+    if (
+      row.harnessKind === HARNESS_KIND_CODEX &&
+      current &&
+      (current.status !== "reconnecting" || current.driverGeneration !== row.driverGeneration)
+    )
+      return null;
     // R1 expert-review delta #4 (BINDING) — orphan cleanup: the persisted
     // `pid` may belong to a process from the PRIOR daemon lifetime that is
     // somehow still alive (e.g. a detached-but-not-yet-reaped child) at the
@@ -1372,7 +1385,7 @@ export async function orchestrateDrivenSessionResume(
       }
     }
 
-    const { record } = await launchPreparedDrive(resumeDrivenSession, {
+    const { record, ready } = await launchPreparedDrive(resumeDrivenSession, {
       // mt#4239: a resume must re-resolve the SAME server set a start would, or
       // the conversation silently loses tools at the first daemon restart.
       mcpServerNames: drivenSessionMcpServerNames(),
@@ -1397,20 +1410,23 @@ export async function orchestrateDrivenSessionResume(
       // re-adopting a conversation it already had, not spawning a fresh one.
       onHarnessSessionLinked: createDrivenInitObserver({ adoptionReason: "resumed" }),
       onResultSummary: createDrivenResultObserver(),
-      onStateChange: createDrivenSessionPersistObserver(),
+      onStateChange: deps.onStateChange ?? createDrivenSessionPersistObserver(),
       registry,
       spawnFn: deps.spawnFn,
+      env: deps.env,
       command: deps.command,
     });
-    return record;
+    return ready ?? record;
   });
 
-  if (!lockOutcome.acquired) return { outcome: "locked" };
+  if (!lockOutcome.acquired || !lockOutcome.result) return { outcome: "locked" };
   if (row.harnessKind === HARNESS_KIND_CODEX && lockOutcome.result.status === "unrecoverable") {
     return {
       outcome: "unrecoverable",
       reason: lockOutcome.result.unrecoverableReason ?? "Codex resume failed",
       harnessSessionId,
+      // The host registers only permanent refusals, such as an unsupported saved selection.
+      retryable: registry.get(localId) !== lockOutcome.result,
     };
   }
   return { outcome: "resumed", record: lockOutcome.result };

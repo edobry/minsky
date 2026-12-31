@@ -394,6 +394,14 @@ export function mountDrivenSessionRoutes(
         command: opts.command,
         registry,
       });
+      if (openAi && record.status === "unrecoverable") {
+        res.status(503).json({
+          error:
+            record.unrecoverableReason ??
+            "Cannot start Codex. Check the Cockpit service and retry.",
+        });
+        return;
+      }
       res.status(201).json(toSessionSummary(record));
     } catch (err) {
       if (await respondIfDatabaseUnavailable(res, err, "driven-sessions")) return;

@@ -89,6 +89,7 @@ interface Harness {
 }
 
 async function makeHarness(opts?: {
+  spawnFn?: SpawnFn;
   resolveTaskWorkspace?: (taskId: string) => Promise<ResolvedTaskWorkspace>;
   scratchCwd?: string;
   attachDrivenSession?: (
@@ -110,7 +111,7 @@ async function makeHarness(opts?: {
   app.use(express.json());
   mountDrivenSessionRoutes(app, {
     registry,
-    spawnFn,
+    spawnFn: opts?.spawnFn ?? spawnFn,
     resolveTaskWorkspace: opts?.resolveTaskWorkspace,
     scratchCwd: opts?.scratchCwd,
     attachDrivenSession: opts?.attachDrivenSession,
@@ -339,6 +340,24 @@ describe("POST /api/driven-session — harness-agnostic fields (mt#4935)", () =>
     expect(res.status).toBe(400);
     expect(res.body.error).toBeTruthy();
     expect(h.calls).toHaveLength(0);
+  });
+
+  test("Codex POST exposes a safe runtime error before spawning and permits retry", async () => {
+    let tries = 0;
+    const h = await makeHarness({
+      scratchCwd: SCRATCH_CWD,
+      spawnFn: () => {
+        if (!tries++) throw Object.assign(new Error("private details"), { code: "ENOENT" });
+        return new FakeClaudeProcess();
+      },
+    });
+    const request = { harnessKind: "codex", authMode: "subscription" };
+    const failed = await post(h.url, request);
+    expect(failed.status).toBe(503);
+    expect(failed.body.error).toMatch(/Bun.*Cockpit.*PATH/);
+    expect(JSON.stringify(failed.body)).not.toContain("private details");
+    expect((await post(h.url, request)).status).toBe(201);
+    expect(tries).toBe(2);
   });
 
   test("Codex API requires a configured OpenAI key even with an Anthropic key", async () => {

@@ -25,7 +25,7 @@ import { EventEmitter } from "events";
 import { PassThrough } from "stream";
 import { localAccount, signInStamp } from "../commands/ops/codex-identity";
 import { codexAuth, loginClaims, OTHER_LOGIN } from "@minsky/domain/capacity/sign-in-fixtures";
-import { mkdtempSync, rmSync, writeFileSync, renameSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync, renameSync, symlinkSync, realpathSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { AcpTransport, AcpSubscriptionAuthRefusedError } from "./acp-transport";
@@ -624,6 +624,38 @@ describe("AcpTransport — connection.closed vs exit/error race (mt#4943 PR #361
 
   afterEach(() => clock.useRealTimers());
 
+  test.each(["during-close", "before-deadline", "still-running"])(
+    "stop signals only a child still alive at the 200 ms deadline: %s",
+    async (scenario) => {
+      const { spawnFn, calls } = makeFakeSpawnFn();
+      const transport = new AcpTransport({ spawnFn, getOpenAiApiKey: () => "fixture" });
+      const result = transport.spawn({
+        cwd: TEST_CWD,
+        permissionMode: BYPASS_PERMISSIONS,
+        authMode: "api-key",
+        harnessKind: "codex",
+      });
+      if (!result.ok) throw new Error(result.reason);
+      const proc = first(calls).proc;
+      scriptFakeAgent(proc);
+      const events: DriverTransportEvent[] = [];
+      transport.attach(proc, TEST_CWD, (event) => events.push(event));
+      expect(await transport.readyForReplay(proc)).toBe(true);
+      clock.useFakeTimers();
+      transport.stop(proc, { graceMs: 200 });
+      if (scenario === "during-close") proc.emit("exit", 0, null);
+      await untilTrue(() => proc.stdin.writableEnded);
+      await pass(199);
+      expect(proc.killed).toBe(false);
+      if (scenario === "before-deadline") proc.emit("exit", 0, null);
+      await pass(1);
+      expect(proc.killed).toBe(scenario === "still-running");
+      if (scenario === "still-running") proc.emit("exit", null, "SIGTERM");
+      expect(events.filter((e) => e.kind === "processExited")).toHaveLength(1);
+      proc.stdout.end();
+    }
+  );
+
   /**
    * Ends the agent's output and returns when the grace window has started. From here on only the
    * test moves the clock, so a slow machine can neither end the window early nor stretch it.
@@ -826,6 +858,9 @@ describe("AcpTransport.stop — session/close lifecycle (mt#4936 PR #3596 R1)", 
     const closeIndex = seenRef.seen.indexOf(closeFrames[0] as JsonRpcFrame);
     expect(cancelIndex).toBeGreaterThanOrEqual(0);
     expect(closeIndex).toBeGreaterThan(cancelIndex);
+    await untilTrue(() => proc.stdin.readableEnded);
+    proc.emit("exit", 0, null);
+    proc.stdout.end();
   });
 
   test("a second stop() call is a no-op — session/close is not sent twice", async () => {
@@ -857,6 +892,8 @@ describe("AcpTransport.stop — session/close lifecycle (mt#4936 PR #3596 R1)", 
     const sent = (method: string) => seenRef.seen.filter((f) => f.method === method);
     expect(sent("session/cancel")).toHaveLength(1);
     expect(sent("session/close")).toHaveLength(1);
+    proc.emit("exit", 0, null);
+    proc.stdout.end();
   });
 
   test("sendUserTurn refuses after stop() — no session/prompt on a closed session", async () => {
@@ -882,6 +919,9 @@ describe("AcpTransport.stop — session/close lifecycle (mt#4936 PR #3596 R1)", 
     transport.stop(proc);
     const sent = transport.sendUserTurn(proc, "should be refused");
     expect(sent).toBe(false);
+    await untilTrue(() => proc.stdin.readableEnded);
+    proc.emit("exit", 0, null);
+    proc.stdout.end();
   });
 });
 
@@ -1106,4 +1146,32 @@ test("only a stable sign-in file can bind a drive, even for the same email", asy
   renameSync(`${file}.new`, file);
   expect(await localAccount(binding)).toBeNull();
   expect(await localAccount({ ...binding, stamp: signInStamp(home) })).toBe(account);
+});
+
+test("Codex refuses ambiguous homes before spawning on start and resume", () => {
+  const base = mkdtempSync(join(TEST_CWD, "ambiguous-home-"));
+  const other = mkdtempSync(join(base, "other-"));
+  const child = mkdtempSync(join(other, "nested-"));
+  symlinkSync(child, join(base, "link"));
+  const ambiguous = `${join(base, "link")}/..`;
+  expect(realpathSync.native(ambiguous)).toBe(realpathSync(other));
+  expect(realpathSync(join(ambiguous, "."))).toBe(realpathSync(base));
+  const { calls, spawnFn } = makeFakeSpawnFn();
+  const transport = new AcpTransport({ spawnFn, readCodexAccount: async () => "unexpected" });
+  for (const env of [{ CODEX_HOME: ambiguous }, { HOME: ambiguous }, { CODEX_HOME: "relative" }]) {
+    const opts = { cwd: TEST_CWD, permissionMode: BYPASS_PERMISSIONS, harnessKind: "codex", env };
+    for (const result of [
+      transport.spawn(opts),
+      transport.spawnResume({
+        ...opts,
+        harnessSessionId: "prior",
+        localId: "drive",
+        driverGeneration: 1,
+      }),
+    ]) {
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reason).toMatch(/CODEX_HOME.*absolute/);
+    }
+  }
+  expect(calls).toHaveLength(0);
 });

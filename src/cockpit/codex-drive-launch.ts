@@ -286,6 +286,14 @@ export async function launchPreparedDrive<
   }
 }
 
+export class CodexLauncherError extends Error {
+  constructor() {
+    super(
+      "Cannot prepare the private Codex launcher. Set the Cockpit service TMPDIR to a writable directory without spaces and retry."
+    );
+  }
+}
+
 /** codex-acp accepts only an executable in CODEX_PATH. Give its own app server a
  * process-scoped provider before it reads the account. No login or saved config changes.
  * The provider and its URL are fixed. Never embed request data or credentials. */
@@ -305,6 +313,15 @@ export function createCodexLauncher(
     !isAbsolute(runtime)
   )
     throw new Error(PREPARATION_FAILED);
+  try {
+    return writeLauncher(runtime, cli, api);
+  } catch {
+    // Filesystem diagnostics may contain private paths.
+    throw new CodexLauncherError();
+  }
+}
+
+function writeLauncher(runtime: string, cli: string, api: boolean) {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), "minsky-drive-"));
   const path = join(directory, "codex");
   let closed = false;

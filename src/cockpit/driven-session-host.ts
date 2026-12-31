@@ -49,6 +49,7 @@ import {
 import { ClaudeStreamJsonTransport } from "./claude-transport";
 import { driveTransport, driveSelectionError } from "./drive-auth";
 import type { PreparedCodexAdapter } from "./codex-drive-launch";
+import { HARNESS_KIND_CODEX } from "@minsky/domain/storage/schemas/driven-session-defaults";
 import { AcpTransport } from "./acp-transport";
 
 export * from "./driver-transport";
@@ -753,6 +754,8 @@ export interface StartDrivenSessionOptions {
 
 export interface StartDrivenSessionResult {
   record: DrivenSessionRecord;
+  /** A persisted Codex resume stays private until the handshake completes. */
+  ready?: Promise<DrivenSessionRecord>;
 }
 
 /** Invoke `onStateChange` defensively — never let a throwing observer disturb the caller. */
@@ -1066,7 +1069,7 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     driverGeneration: previous.driverGeneration,
   });
 
-  if (!spawnResult.ok) {
+  const failedResume = (reason: string) => {
     // mt#3397 — same cwd preflight as startDrivenSession, and the path the
     // originating incident actually took: a workspace deleted out from under a
     // live conversation left every resume attempt crashing with an ENOENT that
@@ -1087,17 +1090,22 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
       minskySessionId: previous.minskySessionId,
       projectId: previous.projectId ?? null,
       status: "unrecoverable",
-      unrecoverableReason: spawnResult.reason,
+      unrecoverableReason: reason,
       driverGeneration: previous.driverGeneration,
       startedAt: previous.startedAt,
       transport,
     });
+    // A Codex sign-in, timeout or service fault can be corrected. Registering or saving it
+    // as terminal would refuse every later attempt, so only the caller sees this failure.
+    if (harnessKind === HARNESS_KIND_CODEX) return record;
     registry.replace(previous.localId, record);
     notifyStateChange(record, opts.onStateChange);
-    return { record };
-  }
+    return record;
+  };
+  if (!spawnResult.ok) return { record: failedResume(spawnResult.reason) };
 
-  const record: DrivenSessionRecord = {
+  const waitForResume = harnessKind === HARNESS_KIND_CODEX;
+  let record: DrivenSessionRecord = {
     localId: previous.localId,
     cwd: previous.cwd,
     permissionMode: previous.permissionMode,
@@ -1115,7 +1123,7 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     // that will never fire for a resume (mt#4935).
     harnessConversationId: previous.harnessSessionId,
     authMode,
-    status: "spawned",
+    status: waitForResume ? "reconnecting" : "spawned",
     unrecoverableReason: null,
     harnessSessionId: previous.harnessSessionId,
     pid: spawnResult.proc.pid,
@@ -1123,7 +1131,7 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     exitSignal: null,
     crashError: null,
     stopRequested: false,
-    driverGeneration: previous.driverGeneration + 1,
+    driverGeneration: waitForResume ? previous.driverGeneration : previous.driverGeneration + 1,
     proc: spawnResult.proc,
     transport,
     eventLog: [],
@@ -1134,18 +1142,39 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     subscribers: new Set(),
   };
 
-  registry.replace(previous.localId, record);
-  notifyStateChange(record, opts.onStateChange);
-  transport.attach(spawnResult.proc, previous.cwd, (event) =>
-    handleTransportEvent(record, registry, event, opts)
-  );
+  const announce = () => {
+    registry.replace(previous.localId, record);
+    notifyStateChange(record, opts.onStateChange);
+  };
+  const notifyInterrupted = () => {
+    if (!opts.skipInterruptionNotice) {
+      sendDrivenSessionInput(record, INTERRUPTION_NOTICE_TEXT, { echo: false });
+    }
+  };
+  // No socket, persistence observer or interruption notice sees a provisional generation.
+  let published = !waitForResume;
+  let failure: string | undefined;
+  if (published) announce();
+  transport.attach(spawnResult.proc, previous.cwd, (event) => {
+    if (published) handleTransportEvent(record, registry, event, opts);
+    else if (event.kind === "processError") failure ??= event.crashError;
+  });
 
-  if (!opts.skipInterruptionNotice) {
-    // Host-authored, not operator-authored — no operator-input echo (mt#3372).
-    sendDrivenSessionInput(record, INTERRUPTION_NOTICE_TEXT, { echo: false });
+  if (!waitForResume) {
+    notifyInterrupted();
+    return { record };
   }
-
-  return { record };
+  const ready = async () => {
+    if (!(await transport.readyForReplay?.(record.proc)) || failure) {
+      return failedResume(failure ?? "Codex stopped before resume. Check the service and retry.");
+    }
+    record = { ...record, status: "spawned", driverGeneration: previous.driverGeneration + 1 };
+    published = true;
+    announce();
+    notifyInterrupted();
+    return record;
+  };
+  return { record, ready: ready() };
 }
 
 // ---------------------------------------------------------------------------

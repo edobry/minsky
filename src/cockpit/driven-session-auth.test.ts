@@ -1,3 +1,9 @@
+/* eslint-disable custom/no-real-fs-in-tests -- Verify the actual private file identity reader against synthetic homes. */
+import { symlinkSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
+import { codexAuth, loginClaims } from "@minsky/domain/capacity/sign-in-fixtures";
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
@@ -5,6 +11,7 @@ import type { DrivenSessionRow } from "@minsky/domain/storage/schemas/driven-ses
 import {
   createDrivenSessionPersistObserver,
   orchestrateDrivenSessionResume,
+  type OrchestrateDrivenSessionResumeDeps,
 } from "./driven-session-launch";
 import {
   DEFAULT_TRANSPORT_ID,
@@ -20,12 +27,17 @@ class FakeDriver extends EventEmitter implements ProcessLike {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
   readonly stdin = new PassThrough();
+  killed = false;
   kill(): boolean {
+    this.killed = true;
+    this.emit("exit", null, "SIGTERM");
     return true;
   }
 }
 
 const ANTHROPIC_KEY_NAME = "ANTHROPIC_API_KEY";
+const AUTH_STATUS = "authentication/status";
+const PRIVATE_DIAGNOSTIC = "private diagnostic";
 const FAKE_DB = {
   __marker: "fake-db",
 } as unknown as import("drizzle-orm/postgres-js").PostgresJsDatabase;
@@ -76,40 +88,184 @@ test("resume refuses a persisted Codex drive paired with Claude transport", () =
   expect(record.proc.pid).toBeUndefined();
 });
 
-test("a persisted Codex subscription resumes under the same provider and saves that selection", async () => {
-  const registry = new DrivenSessionRegistry();
-  const outcome = await orchestrateDrivenSessionResume("local-1", {
-    getDb: async () => FAKE_DB,
-    getPersisted: async () => ({ ...BASE_ROW, harnessKind: "codex", transportId: "acp" }),
-    withResumeLock: async (_db, _conversationId, fn) => ({ acquired: true, result: await fn() }),
-    registry,
-    spawnFn: (_cmd, args, { env }) => {
-      expect(args.join(" ")).toContain("codex-acp");
-      expect(env?.OPENAI_API_KEY).toBeUndefined();
-      expect(env?.CODEX_API_KEY).toBeUndefined();
-      expect(env?.CODEX_CONFIG).toContain("chatgpt");
-      return new FakeDriver();
+const savedId = "019ad561-e8e7-7000-8ca8-7bd5262872cc";
+
+function privateHome() {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "saved-drive-")));
+  const root = join(scratch, "native", "account");
+  mkdirSync(root, { recursive: true });
+  symlinkSync(join(scratch, "native"), join(scratch, "alias"));
+  const auth = codexAuth();
+  writeFileSync(join(root, "auth.json"), JSON.stringify(auth), { mode: 0o600 });
+  const folder = join(root, "sessions/2026/12/28");
+  mkdirSync(folder, { recursive: true });
+  const meta = {
+    type: "session_meta",
+    payload: {
+      id: savedId,
+      source: "cli",
+      account_scoped: true,
+      creator_account_id: auth.tokens.account_id,
     },
-  });
-  expect(outcome.outcome).toBe("resumed");
-  if (outcome.outcome !== "resumed") throw new Error("expected a resumed drive");
-  const persisted = Promise.withResolvers<unknown>();
-  const observer = createDrivenSessionPersistObserver({
-    getDb: async () => FAKE_DB,
-    upsert: async (_db, input) => {
-      persisted.resolve(input);
-      return "written";
-    },
-  });
-  observer(outcome.record);
-  expect(await persisted.promise).toMatchObject({
-    harnessKind: "codex",
-    transportId: "acp",
-    authMode: "subscription",
-    harnessSessionId: BASE_ROW.harnessSessionId,
-    driverGeneration: 1,
-  });
-});
+  };
+  writeFileSync(
+    join(folder, `rollout-2026-12-28T10-00-00-${savedId}.jsonl`),
+    `${JSON.stringify(meta)}\n`
+  );
+  return { scratch, home: root, alias: join(scratch, "alias", "account") };
+}
+
+test.each(["accept", "wrong-login", "reject", "timeout", "closed"])(
+  "persisted Codex resume holds publication until authenticated readiness: %s",
+  async (scenario) => {
+    const { scratch, home, alias } = privateHome();
+    const registry = new DrivenSessionRegistry();
+    const proc = new FakeDriver();
+    const gate = Promise.withResolvers<() => void>();
+    const methods: string[] = [];
+    const writes: number[] = [];
+    let locked = false;
+    let launches = 0;
+    const row = {
+      ...BASE_ROW,
+      harnessSessionId: savedId,
+      harnessKind: "codex",
+      transportId: "acp",
+    };
+    proc.stdin.on("data", (chunk: Buffer) => {
+      const { id, method } = JSON.parse(chunk.toString());
+      const reply = (result: unknown) =>
+        proc.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
+      methods.push(method);
+      if (method === "initialize") {
+        if (scenario === "timeout") gate.resolve(() => reply({ protocolVersion: 1 }));
+        else
+          reply({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } });
+      } else if (method === AUTH_STATUS) {
+        if (scenario === "wrong-login")
+          gate.resolve(() => reply({ type: "chat-gpt", email: "other@example.invalid" }));
+        else reply({ type: "chat-gpt", email: loginClaims().email });
+      } else if (method === "session/resume") {
+        gate.resolve(() => {
+          if (scenario === "closed") proc.stdout.end();
+          else if (scenario === "reject")
+            proc.stdout.write(
+              `${JSON.stringify({
+                jsonrpc: "2.0",
+                id,
+                error: { code: -32603, message: PRIVATE_DIAGNOSTIC },
+              })}\n`
+            );
+          else reply({});
+        });
+      } else if (method === "session/prompt") reply({ stopReason: "end_turn" });
+    });
+    try {
+      const deps: OrchestrateDrivenSessionResumeDeps = {
+        getDb: async () => FAKE_DB,
+        getPersisted: async () => row,
+        withResumeLock: async (_db, _conversationId, fn) => {
+          if (locked) return { acquired: false };
+          locked = true;
+          try {
+            return { acquired: true, result: await fn() };
+          } finally {
+            locked = false;
+          }
+        },
+        registry,
+        env: { HOME: scratch, CODEX_HOME: alias },
+        onStateChange: (record) => writes.push(record.driverGeneration),
+        spawnFn: (_cmd, args, { env }) => {
+          if (++launches > 1) throw Object.assign(new Error("second launch"), { code: "ENOENT" });
+          expect(args.join(" ")).toContain("codex-acp");
+          expect(env?.CODEX_HOME).toBe(home);
+          expect(env?.OPENAI_API_KEY).toBeUndefined();
+          expect(env?.CODEX_API_KEY).toBeUndefined();
+          expect(env?.CODEX_CONFIG).toContain("chatgpt");
+          if (scenario === "timeout") clock.useFakeTimers();
+          return proc;
+        },
+      };
+      const result = orchestrateDrivenSessionResume(row.localId, deps);
+      const release = await Promise.race([gate.promise, result.then(() => null)]);
+      expect(locked).toBe(true);
+      expect(registry.get(row.localId)).toBeUndefined();
+      expect(writes).toEqual([]);
+      expect(release).not.toBeNull();
+      expect(await orchestrateDrivenSessionResume(row.localId, deps)).toEqual({
+        outcome: "locked",
+      });
+      if (scenario === "timeout") await pass(30_001);
+      else release?.();
+      const outcome = await result;
+      expect(locked).toBe(false);
+      if (scenario !== "accept") {
+        expect(outcome.outcome).toBe("unrecoverable");
+        if (outcome.outcome !== "unrecoverable") throw Error("expected refusal");
+        expect(outcome.reason).toMatch(
+          scenario === "timeout"
+            ? /timed out/
+            : scenario === "wrong-login"
+              ? /ChatGPT/
+              : scenario === "closed"
+                ? /connection closed/
+                : /resume.*saved conversation/
+        );
+        expect(outcome.reason).not.toContain(PRIVATE_DIAGNOSTIC);
+        if (scenario === "timeout") {
+          release?.();
+          await pass(1);
+          expect(methods).toEqual(["initialize"]);
+        }
+        expect(methods).not.toContain("session/prompt");
+        expect(proc.killed).toBe(true);
+        // Was a saved terminal verdict at generation 0. The reason asks for a retry, so a
+        // failed attempt must leave the conversation resumable in memory and in the database.
+        expect(outcome.retryable).toBe(true);
+        expect(registry.get(row.localId)).toBeUndefined();
+        expect(writes).toEqual([]);
+        if (scenario === "timeout") clock.useRealTimers();
+        expect(await orchestrateDrivenSessionResume(row.localId, deps)).toMatchObject({
+          outcome: "unrecoverable",
+          reason: expect.stringMatching(/Bun/),
+        });
+        expect(launches).toBe(2);
+        return;
+      }
+      expect(methods.slice(0, 3)).toEqual(["initialize", AUTH_STATUS, "session/resume"]);
+      expect(writes).toEqual([1]);
+      expect(outcome.outcome).toBe("resumed");
+      if (outcome.outcome !== "resumed") throw new Error("expected a resumed drive");
+      // A caller that already read the old row can reach the lock just after release.
+      expect(await orchestrateDrivenSessionResume(row.localId, deps)).toEqual({
+        outcome: "locked",
+      });
+      expect(launches).toBe(1);
+      expect(registry.get(row.localId)).toBe(outcome.record);
+      const persisted = Promise.withResolvers<unknown>();
+      const observer = createDrivenSessionPersistObserver({
+        getDb: async () => FAKE_DB,
+        upsert: async (_db, input) => {
+          persisted.resolve(input);
+          return "written";
+        },
+      });
+      observer(outcome.record);
+      expect(await persisted.promise).toMatchObject({
+        harnessKind: "codex",
+        transportId: "acp",
+        authMode: "subscription",
+        harnessSessionId: savedId,
+        driverGeneration: 1,
+      });
+    } finally {
+      if (scenario === "timeout") clock.useRealTimers();
+      proc.stdout.end();
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+);
 
 test.each([
   ["claude-code", "claude-stream-json", ANTHROPIC_KEY_NAME],
@@ -117,7 +273,7 @@ test.each([
   ["codex", "acp", "OPENAI_API_KEY"],
 ])(
   "explicit %s key reaches the same provider on start and resume",
-  (harnessKind, transportId, keyName) => {
+  async (harnessKind, transportId, keyName) => {
     const captured: SpawnOptions[] = [];
     const registry = new DrivenSessionRegistry();
     const options = {
@@ -125,6 +281,7 @@ test.each([
       getAnthropicApiKey: () => (keyName === ANTHROPIC_KEY_NAME ? "fixture" : null),
       getOpenAiApiKey: () => (keyName === "OPENAI_API_KEY" ? "fixture" : null),
       env: {
+        CODEX_HOME: import.meta.dir,
         OPENAI_API_KEY: "ambient",
         ANTHROPIC_API_KEY: "ambient",
         CLAUDE_CODE_OAUTH_TOKEN: "ambient",
@@ -132,7 +289,25 @@ test.each([
       mcpConfig: null,
       spawnFn: (_command: string, _args: string[], opts: SpawnOptions) => {
         captured.push(opts);
-        return new FakeDriver();
+        const child = new FakeDriver();
+        if (harnessKind === "codex") {
+          child.stdin.on("data", (line: Buffer) => {
+            const { id, method } = JSON.parse(line.toString());
+            const replies: Record<string, unknown> = {
+              initialize: {
+                protocolVersion: 1,
+                agentCapabilities: { sessionCapabilities: { resume: {} } },
+              },
+              [AUTH_STATUS]: { type: "gateway", name: "minsky-openai" },
+              "session/new": { sessionId: "prior" },
+              "session/resume": {},
+            };
+            child.stdout.write(
+              `${JSON.stringify({ jsonrpc: "2.0", id, result: replies[method] })}\n`
+            );
+          });
+        }
+        return child;
       },
     };
     const { record } = startDrivenSession({
@@ -141,6 +316,10 @@ test.each([
       harnessKind,
       authMode: "api-key",
     });
+    if (harnessKind === "codex") {
+      expect(await record.transport.readyForReplay?.(record.proc)).toBe(true);
+      record.proc.kill("SIGTERM");
+    }
     const resumed = resumeDrivenSession({
       ...options,
       previous: { ...record, harnessSessionId: "prior" },
@@ -148,6 +327,12 @@ test.each([
     });
     expect(resumed.record.authMode).toBe("api-key");
     expect(resumed.record.transportId).toBe(transportId);
+    if (harnessKind === "codex") {
+      const published = await resumed.ready;
+      expect(published?.driverGeneration).toBe(1);
+      expect(published?.authMode).toBe("api-key");
+      resumed.record.proc.kill("SIGTERM");
+    }
     expect(captured).toHaveLength(2);
     for (const { env } of captured) {
       expect(env?.[keyName]).toBe("fixture");
@@ -157,20 +342,51 @@ test.each([
   }
 );
 
-test("a missing Bun executable on persisted Codex resume returns an actionable failure", async () => {
-  const registry = new DrivenSessionRegistry();
-  const result = await orchestrateDrivenSessionResume(BASE_ROW.localId, {
-    getDb: async () => FAKE_DB,
-    getPersisted: async () => ({ ...BASE_ROW, harnessKind: "codex", transportId: "acp" }),
-    registry,
-    withResumeLock: async (_db, _id, fn) => ({ acquired: true, result: await fn() }),
+test.each([
+  ["ENOENT", /Bun.*Cockpit.*PATH/],
+  ["EACCES", /Cannot start Codex.*retry/],
+])(
+  "a %s launch error on persisted Codex resume returns an actionable failure",
+  async (code, reason) => {
+    const registry = new DrivenSessionRegistry();
+    const writes: string[] = [];
+    const result = await orchestrateDrivenSessionResume(BASE_ROW.localId, {
+      onStateChange: (record) => writes.push(record.status),
+      getDb: async () => FAKE_DB,
+      getPersisted: async () => ({ ...BASE_ROW, harnessKind: "codex", transportId: "acp" }),
+      registry,
+      withResumeLock: async (_db, _id, fn) => ({ acquired: true, result: await fn() }),
+      spawnFn: () => {
+        throw Object.assign(new Error(PRIVATE_DIAGNOSTIC), { code });
+      },
+    });
+    expect(result.outcome).toBe("unrecoverable");
+    if (result.outcome !== "unrecoverable") throw Error("expected launch refusal");
+    expect(result.reason).toMatch(reason);
+    expect(result.reason).not.toContain(PRIVATE_DIAGNOSTIC);
+    expect(result.harnessSessionId).toBe(BASE_ROW.harnessSessionId);
+    // Was a registered "unrecoverable" record. Fixing the service must be enough to reopen it.
+    expect(registry.get(BASE_ROW.localId)).toBeUndefined();
+    expect(writes).toEqual([]);
+  }
+);
+
+test("a Codex API resume without its key returns a reason instead of throwing", () => {
+  const { record } = resumeDrivenSession({
+    previous: {
+      ...BASE_ROW,
+      permissionMode: "default",
+      authMode: "api-key",
+      harnessKind: "codex",
+      transportId: "acp",
+      startedAt: BASE_ROW.startedAt.toISOString(),
+    },
+    registry: new DrivenSessionRegistry(),
+    getOpenAiApiKey: () => null,
     spawnFn: () => {
-      throw Object.assign(new Error("missing executable"), { code: "ENOENT" });
+      throw new Error("unexpected spawn");
     },
   });
-  expect(result.outcome).toBe("unrecoverable");
-  if (result.outcome !== "unrecoverable") throw Error("expected launch refusal");
-  expect(result.reason).toMatch(/Bun.*Cockpit.*PATH/);
-  expect(result.harnessSessionId).toBe(BASE_ROW.harnessSessionId);
-  expect(registry.get(BASE_ROW.localId)?.status).toBe("unrecoverable");
+  expect(record.status).toBe("unrecoverable");
+  expect(record.unrecoverableReason).toContain("ai.providers.openai.apiKey");
 });

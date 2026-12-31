@@ -67,6 +67,7 @@ import {
   type SessionNotification,
 } from "@agentclientprotocol/sdk";
 import { log } from "@minsky/shared/logger";
+import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { missingCwdReason, probeSpawnCwd } from "./claude-cwd-preflight";
 import { readConfiguredAnthropicApiKey } from "@minsky/domain/credentials/anthropic-api-key";
@@ -86,6 +87,7 @@ import {
 import {
   API_PROVIDER,
   codexAdapterArgs,
+  CodexLauncherError,
   codexRuntime,
   MISSING_CODEX_RUNTIME,
   createCodexLauncher,
@@ -93,7 +95,7 @@ import {
   type PreparedCodexAdapter,
 } from "./codex-drive-launch";
 import { driveEnvironment } from "./drive-auth";
-import { codexAuthCheck, type ReadCodexAccount } from "./codex-drive-auth";
+import { bindCodexHome, codexAuthCheck, type ReadCodexAccount } from "./codex-drive-auth";
 import { DriverTransportFailure } from "./driver-transport";
 import type {
   DriverTransport,
@@ -110,6 +112,10 @@ import type {
 // ---------------------------------------------------------------------------
 // Agent command resolution — which ACP agent binary a harnessKind spawns.
 // ---------------------------------------------------------------------------
+
+// Bound the time a persisted resume can hold the cross-process lock.
+const CODEX_RESUME_TIMEOUT_MS = 30_000;
+const CODEX_START_FAILED = "Cannot start Codex. Check the Cockpit service and retry.";
 
 interface AcpAgentCommand {
   readonly cli?: string;
@@ -248,6 +254,8 @@ interface AcpProcState {
    * stray timer can never fire after the process is already accounted for.
    */
   closedGraceTimer: ReturnType<typeof setTimeout> | null;
+  exited?: boolean;
+  terminationTimer?: ReturnType<typeof setTimeout>;
 }
 
 // ---------------------------------------------------------------------------
@@ -462,10 +470,28 @@ export class AcpTransport implements DriverTransport {
     const context = resume.isResume ? `resume ${resume.sessionId}` : "start";
     const base = driveEnvironment(opts.env);
     delete base.CLAUDE_CODE_OAUTH_TOKEN;
-    const env =
-      mode === "api-key"
-        ? this.resolveEnvForCredential(agentCommand.credential, base, context)
-        : base;
+    if (harnessKind === HARNESS_KIND_CODEX && !bindCodexHome(base))
+      return {
+        ok: false,
+        reason:
+          "Check the Cockpit service CODEX_HOME. Use an absolute directory without parent traversal or a symlink at the root, then retry.",
+      };
+    let env: NodeJS.ProcessEnv;
+    try {
+      env =
+        mode === "api-key"
+          ? this.resolveEnvForCredential(agentCommand.credential, base, context)
+          : base;
+    } catch (err) {
+      // A start checks the key before it allocates a workspace. A resume has no earlier check.
+      if (
+        harnessKind === HARNESS_KIND_CODEX &&
+        resume.isResume &&
+        err instanceof MissingAcpCredentialError
+      )
+        return { ok: false, reason: err.message };
+      throw err;
+    }
     if (harnessKind === HARNESS_KIND_CODEX) {
       delete env.BUN_OPTIONS;
       delete env.NODE_OPTIONS;
@@ -494,14 +520,11 @@ export class AcpTransport implements DriverTransport {
         agentCommand.cli
       );
     } catch (err) {
-      if (
-        harnessKind === HARNESS_KIND_CODEX &&
-        err instanceof Error &&
-        "code" in err &&
-        err.code === "ENOENT"
-      )
-        return { ok: false, reason: MISSING_CODEX_RUNTIME };
-      throw err;
+      if (harnessKind !== HARNESS_KIND_CODEX) throw err;
+      if (err instanceof CodexLauncherError) return { ok: false, reason: err.message };
+      const missing = err instanceof Error && "code" in err && err.code === "ENOENT";
+      // Other spawn errors can carry private paths. Return only the fixed text.
+      return { ok: false, reason: missing ? MISSING_CODEX_RUNTIME : CODEX_START_FAILED };
     }
 
     // Keep the verified package tree alive for app-server restarts. A failed
@@ -575,7 +598,20 @@ export class AcpTransport implements DriverTransport {
     const state = this.procState.get(proc);
     if (!state) return false;
     try {
-      await state.sessionIdDeferred.promise;
+      if (state.isResume && state.harnessKind === HARNESS_KIND_CODEX) {
+        const result = await raceAgainstTimeout(
+          state.sessionIdDeferred.promise,
+          CODEX_RESUME_TIMEOUT_MS
+        );
+        if (result.timedOut) {
+          this.abortSetup(
+            state,
+            proc,
+            "Codex resume timed out. Check the service and sign-in, then retry."
+          );
+          return false;
+        }
+      } else await state.sessionIdDeferred.promise;
       return !state.closed && !state.setupFailure;
     } catch {
       // intentional-swallow: the setup failure already reaches the socket through processError.
@@ -607,8 +643,10 @@ export class AcpTransport implements DriverTransport {
       this.clearClosedGraceTimer(state);
       const isEnoent = (err as NodeJS.ErrnoException).code === "ENOENT";
       const crashError =
-        isEnoent && state.harnessKind === HARNESS_KIND_CODEX
-          ? MISSING_CODEX_RUNTIME
+        state.harnessKind === HARNESS_KIND_CODEX
+          ? isEnoent
+            ? MISSING_CODEX_RUNTIME
+            : CODEX_START_FAILED
           : isEnoent
             ? `Failed to start ACP agent (${state.harnessKind}): not found — is it on PATH? (${err.message})`
             : `Failed to start ACP agent (${state.harnessKind}): ${err.message}`;
@@ -617,6 +655,8 @@ export class AcpTransport implements DriverTransport {
     });
 
     proc.on("exit", (code, signal) => {
+      state.exited = true;
+      if (state.terminationTimer !== undefined) clearTimeout(state.terminationTimer);
       this.clearClosedGraceTimer(state);
       const crashErrorBase = `ACP agent (${state.harnessKind}) exited with code=${
         code ?? "null"
@@ -832,6 +872,7 @@ export class AcpTransport implements DriverTransport {
 
   private abortSetup(state: AcpProcState, proc: ProcessLike, crashError: string): void {
     if (state.closed || state.setupFailure) return;
+    this.clearClosedGraceTimer(state);
     this.failSetup(state, proc, crashError);
     this.emitFromProc(proc, { kind: "processError", crashError });
     // Never send protocol messages for an id which may belong to another account.
@@ -858,6 +899,7 @@ export class AcpTransport implements DriverTransport {
     proc: ProcessLike,
     onEvent: (event: DriverTransportEvent) => void
   ): Promise<void> {
+    let resuming = false;
     try {
       await state.connection.initialize({
         protocolVersion: PROTOCOL_VERSION,
@@ -866,6 +908,7 @@ export class AcpTransport implements DriverTransport {
 
       if (!(await this.checkAuth(state, proc))) return;
       if (state.isResume && state.sessionId) {
+        resuming = true;
         await state.connection.resumeSession({
           sessionId: state.sessionId,
           cwd: state.cwd,
@@ -888,7 +931,11 @@ export class AcpTransport implements DriverTransport {
         this.abortSetup(
           state,
           proc,
-          "Codex setup failed. Check that codex-acp is available, verify the selected account and retry."
+          state.connection.signal.aborted
+            ? "Codex connection closed during setup. Check the Cockpit service and retry."
+            : resuming
+              ? "Codex could not resume the saved conversation. Check the original account and local history, then retry."
+              : "Codex setup failed. Check that codex-acp is available, verify the selected account and retry."
         );
         return;
       }
@@ -1020,6 +1067,8 @@ export class AcpTransport implements DriverTransport {
       } catch {
         // Best-effort.
       }
+      // A child may exit while cancel/close settles or synchronously on stdin.end().
+      if (state.exited) return;
       const graceMs = opts.graceMs ?? 3000;
       const timer = setTimeout(() => {
         try {
@@ -1028,6 +1077,7 @@ export class AcpTransport implements DriverTransport {
           // Best-effort.
         }
       }, graceMs);
+      state.terminationTimer = timer;
       // eslint-disable-next-line custom/no-excessive-as-unknown -- Timeout#unref side-channel, no alternative typing (mirrors claude-transport.ts's identical cast)
       (timer as unknown as { unref?: () => void }).unref?.();
     };

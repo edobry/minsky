@@ -43,6 +43,21 @@ describe("Agents page launch", () => {
     await waitFor(() => expect(screen.getByText("Drive destination")).toBeDefined());
     expect(capture.posts).toEqual([{}]);
   });
+  test("Codex can be retried from the initiating button after a pre-spawn refusal", async () => {
+    const message = "Check the Cockpit service PATH for Bun and retry.";
+    using capture = interceptDrivePosts(message);
+    const start = () => {
+      fireEvent.click(screen.getByRole("button", { name: "Choose subscription" }));
+      fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+    };
+    start();
+    await waitFor(() => expect(screen.queryByText(message)).not.toBeNull());
+    expect(screen.queryByText("Drive destination")).toBeNull();
+    start();
+    await waitFor(() => expect(screen.getByText("Drive destination")).toBeDefined());
+    const route = { harnessKind: "codex", authMode: "subscription" };
+    expect(capture.posts).toEqual([route, route]);
+  });
   test("Codex uses the same destination with an explicit subscription", async () => {
     using capture = interceptDrivePosts();
     fireEvent.click(screen.getByRole("button", { name: "Choose subscription" }));
@@ -56,6 +71,7 @@ test("the scoped drive interceptor passes unrelated requests through and restore
   const original = globalThis.fetch;
   {
     using capture = interceptDrivePosts();
+    expect(globalThis.fetch).toBe(original);
     const response = await fetch("data:text/plain,unrelated");
     expect(await response.text()).toBe("unrelated");
     expect(capture.posts).toEqual([]);

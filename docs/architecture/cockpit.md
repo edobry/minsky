@@ -1816,6 +1816,10 @@ turns before sending a separate history frame to an open socket. Older
 segments are not combined with the active file. Claude Code replay and
 external attach still use the Claude transcript source.
 
+If a Codex resume fails or exceeds 30 seconds, the socket receives the reason and
+the saved drive stays unchanged. Reopening the drive tries again. An unsupported
+saved provider selection or a deleted workspace remains a terminal result.
+
 Every upgrade is validated against the SAME bearer
 token/cookie and Host allowlist the mutation-auth middleware enforces
 (`isValidCockpitAuth`/`isHostAllowed`, shared, not reinvented) — an
