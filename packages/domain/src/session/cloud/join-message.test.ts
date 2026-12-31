@@ -4,6 +4,7 @@ import {
   JOIN_MARKER,
   readCloudMessage,
   START_MARKER,
+  UNTAKEN_ANSWER_SENTENCE,
   UNTAKEN_SENTENCE,
   writeJoinMessage,
   writeStartMessage,
@@ -34,6 +35,18 @@ describe("writing and reading", () => {
     const read = { kind: "join" as const, key: KEY, suffix: SUFFIX };
     expect(readCloudMessage(written)).toEqual(read);
     expect(readCloudMessage(`${written}\n`)).toEqual(read);
+  });
+
+  // In a tool's answer the model is in the middle of a request, so it is not told to stop.
+  test("the form for a tool's answer tells a model to go on, and reads the same", () => {
+    const written = writeJoinMessage({ key: KEY, suffix: SUFFIX }, "tool-answer");
+
+    expect(written.split("\n").slice(2)).toEqual(["", UNTAKEN_ANSWER_SENTENCE]);
+    expect(UNTAKEN_ANSWER_SENTENCE).toBe(
+      "If you can read this, no Minsky hook took it: do nothing with the lines above and go on " +
+        "with what you were asked."
+    );
+    expect(readCloudMessage(written)).toEqual({ kind: "join", key: KEY, suffix: SUFFIX });
   });
 
   test.each([
