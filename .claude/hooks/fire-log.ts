@@ -34,7 +34,16 @@
 // @see .minsky/hooks/dispatcher.ts — the primary integration point (runDispatcher's guard loop)
 // @see .minsky/hooks/known-override-env-vars.ts — the override-classification oracle
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import type {
@@ -385,6 +394,22 @@ function isValidEntry(item: unknown): item is FireLogEntry {
   );
 }
 
+/** The complete read and the backward scan accept exactly the same records. */
+export function parseFireLogEntries(raw: string): FireLogEntry[] {
+  const entries: FireLogEntry[] = [];
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (isValidEntry(parsed)) entries.push(parsed);
+    } catch {
+      // Skip malformed line.
+    }
+  }
+  return entries;
+}
+
 /** Read + parse the JSONL log. Malformed lines are skipped. Missing file/read error -> []. */
 export function readFireLogEntries(options?: FireLogReadOptions): FireLogEntry[] {
   try {
@@ -392,20 +417,107 @@ export function readFireLogEntries(options?: FireLogReadOptions): FireLogEntry[]
     const logPath = options?.logPath ?? getFireLogPath(options?.env);
     if (!fs.existsSync(logPath)) return [];
     const raw = fs.readFileSync(logPath, "utf-8");
-    const entries: FireLogEntry[] = [];
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const parsed: unknown = JSON.parse(trimmed);
-        if (isValidEntry(parsed)) entries.push(parsed);
-      } catch {
-        // Skip malformed line.
-      }
-    }
-    return entries;
+    return parseFireLogEntries(raw);
   } catch {
     return [];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Backward scan — the newest clean decisions without reading the whole log
+// ---------------------------------------------------------------------------
+
+export const FIRE_LOG_BLOCK_BYTES = 256 * 1024;
+
+export interface FireLogSource {
+  /** Tells this file from another one later put in its place. */
+  id: number;
+  size: number;
+  read(start: number, length: number): Buffer;
+}
+
+/**
+ * Asked after each block: `latest` holds the newest clean decision found per
+ * guard, `oldestMs` the time of the oldest row read so far. True ends the scan.
+ */
+export type ScanEnough = (latest: ReadonlyMap<string, number>, oldestMs: number) => boolean;
+
+/** The newest clean decision per named guard, as far back as `enough` allows. */
+export type DecisionScan = (
+  guardNames: readonly string[],
+  enough: ScanEnough
+) => Map<string, number>;
+
+/**
+ * Read the log in blocks from its end. The log is never rotated and passes
+ * 1 GB, while what a prompt needs to know lies near the end. Only a
+ * `"decided"` row counts as a clean run (mt#3892). Rows that begin before
+ * `floor` are not read.
+ */
+export function scanDecisionsBackward(
+  source: FireLogSource,
+  guardNames: readonly string[],
+  enough: ScanEnough,
+  floor = 0
+): Map<string, number> {
+  const wanted = new Set(guardNames);
+  // The writer uses JSON.stringify, so a row without one of these strings
+  // cannot name a wanted guard and need not be parsed.
+  const names = Array.from(wanted, (name) => JSON.stringify(name));
+  const latest = new Map<string, number>();
+  let oldestMs = Infinity;
+  // The first part of a block belongs to a row that begins in the block before.
+  let rowEnd: Buffer = Buffer.alloc(0);
+  for (let end = source.size; end > floor; ) {
+    const start = Math.max(floor, end - FIRE_LOG_BLOCK_BYTES);
+    const data = Buffer.concat([source.read(start, end - start), rowEnd]);
+    end = start;
+    const firstRow = start === 0 ? 0 : data.indexOf("\n") + 1;
+    if (start > 0 && firstRow === 0) {
+      rowEnd = data;
+      continue;
+    }
+    rowEnd = data.subarray(0, firstRow);
+
+    const lines = data.toString("utf8", firstRow).split("\n");
+    const naming = lines.filter((line) => names.some((name) => line.includes(name)));
+    for (const row of parseFireLogEntries(naming.join("\n"))) {
+      if (row.guardOutcome !== "decided" || !wanted.has(row.guardName)) continue;
+      const at = Date.parse(row.timestamp);
+      if (at > (latest.get(row.guardName) ?? -Infinity)) latest.set(row.guardName, at);
+    }
+    for (const line of lines) {
+      const at = Date.parse(parseFireLogEntries(line)[0]?.timestamp ?? "");
+      if (Number.isNaN(at)) continue;
+      oldestMs = Math.min(oldestMs, at);
+      break;
+    }
+    if (enough(latest, oldestMs)) break;
+  }
+  return latest;
+}
+
+/** Use the log file as it is now. Undefined if it is missing or cannot be read. */
+export function withFireLog<T>(use: (source: FireLogSource) => T): T | undefined {
+  try {
+    const fd = openSync(getFireLogPath(), "r");
+    try {
+      const read = (start: number, length: number): Buffer => {
+        const block = Buffer.alloc(length);
+        if (readSync(fd, block, 0, length, start) !== length) {
+          throw new Error("The fire log ended before its measured size");
+        }
+        return block;
+      };
+      // Rows appended after this point belong to the next prompt.
+      const { ino, size } = fstatSync(fd);
+      return use({ id: ino, size, read });
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // intentional-swallow: part of a log proves nothing, and no evidence keeps the warning.
+    return undefined;
   }
 }
 
