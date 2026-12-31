@@ -473,7 +473,8 @@ to that entity's page. If the tray app is closed, macOS Launch Services
   deep link is delivered only after the window is on a live cockpit document;
   a live SPA is never gratuitously reloaded. The tray menu's Open Cockpit
   applies the same probe: reload for a live document (daemon-restart
-  refresh), recovery loop for a dead one. Verify with
+  refresh), recovery loop for a dead one, and a replaced page for a window that
+  [stopped drawing](#window-that-stops-drawing). Verify with
   `cockpit-tray/scripts/verify-deeplink-coldstart.sh`.
 - **macOS-only:** registration uses `CFBundleURLTypes` / Launch Services
   (auto-generated from `tauri.conf.json` → `plugins.deep-link.desktop.schemes`).
@@ -508,8 +509,8 @@ typed and not sent is lost.
 - Nothing is counted while the window is hidden or covered, the display sleeps,
   or the cockpit daemon does not accept connections.
 - At most 3 automatic replacements in an hour. After that one error goes to the
-  [tray log](#tray-log), and the window is left alone until a check succeeds and
-  the limit has room again.
+  [tray log](#tray-log), and the window is left alone until the limit has room
+  again.
 - Reload (`Cmd+R`) and Open Cockpit replace the page's process right away when
   the last check failed.
 - Each replacement is a `warn` line in the tray log that begins with
@@ -522,7 +523,9 @@ cd cockpit-tray/src-tauri && cargo run --example draw_watch_live
 ```
 
 It freezes the graphics helper of its own small window and expects that window
-to draw again. Leave the window uncovered while it runs (about two minutes).
+to draw again. With `-- --app-timing` it uses the app's own pauses. With
+`-- --reload` it asks for the replacement itself, as Reload does, and expects the
+new page to stay. Leave the window uncovered while it runs.
 
 ## Tray log
 

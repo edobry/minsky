@@ -179,6 +179,7 @@ fn main() {
                 menu::COCKPIT_WINDOW_LABEL,
                 draw_watch::TIMING,
                 || deeplink::daemon_accepting(port::cockpit_port()),
+                |app| deeplink::spawn_window_recovery(app, None),
             );
 
             // Command channel: menu handler (main thread) → supervisor thread.

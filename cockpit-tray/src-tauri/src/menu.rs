@@ -511,7 +511,7 @@ fn handle_menu_event(app: &AppHandle, id: &str, ownership: registry::Ownership) 
                 // A reload keeps the page's process, so it cannot repair a
                 // window that no longer draws (mt#7145).
                 if crate::draw_watch::is_stuck() {
-                    crate::draw_watch::replace_page(&window, "Reload was chosen");
+                    crate::deeplink::replace_stuck_page(app, &window, "Reload was chosen");
                 } else if let Err(e) = window.eval("window.location.reload()") {
                     tray_error!("failed to reload cockpit window: {e}");
                 }

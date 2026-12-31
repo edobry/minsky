@@ -322,6 +322,15 @@ pub(crate) fn spawn_window_recovery(app: &AppHandle, deep_link_url: Option<Strin
     std::thread::spawn(move || run_recovery(&app_clone));
 }
 
+/// Replace the page of a window that no longer draws because the user asked for
+/// it (mt#7145). The recovery loop comes with it: the daemon can be down by now,
+/// the new page then fails to load, and only the loop navigates again once the
+/// daemon accepts connections. It ends by itself on a page that loaded.
+pub(crate) fn replace_stuck_page(app: &AppHandle, window: &WebviewWindow<Wry>, why: &str) {
+    crate::draw_watch::replace_page(window, why);
+    spawn_window_recovery(app, None);
+}
+
 /// Menu reopen path (mt#2688): refresh a LIVE document (the daemon-restart
 /// recovery reload this branch has always done) or heal a dead one via the
 /// recovery loop. Off-main because the origin probe blocks on the webview's
@@ -331,7 +340,7 @@ pub(crate) fn refresh_or_heal_window(app: &AppHandle) {
     // a reload would keep its process (mt#7145).
     if crate::draw_watch::is_stuck() {
         if let Some(window) = app.get_webview_window(COCKPIT_WINDOW_LABEL) {
-            crate::draw_watch::replace_page(&window, "Open Cockpit was chosen");
+            replace_stuck_page(app, &window, "Open Cockpit was chosen");
             return;
         }
     }

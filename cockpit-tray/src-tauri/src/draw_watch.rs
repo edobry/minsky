@@ -29,7 +29,7 @@
 // so a macOS version without one skips that check instead of crashing.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -59,10 +59,14 @@ const FRAME_JS: &str = "(function () { \
 /// Did the last check that counted fail? Read by Reload and Open Cockpit.
 static STUCK: AtomicBool = AtomicBool::new(false);
 
+/// Counts replaced pages. A check that ran across a replacement asked a page
+/// that is gone, so its result is dropped.
+static PAGES_REPLACED: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Clone, Copy)]
 pub(crate) struct Timing {
-    /// From the start of one check to the start of the next. Longer than a
-    /// check can take with a page that does not answer (`ANSWER_TIMEOUT`).
+    /// From the start of one check to the start of the next. A check that takes
+    /// longer, because answers are slow, is followed by the next one at once.
     pub(crate) every: Duration,
     /// Time the page gets to draw the requested frame.
     pub(crate) frame_wait: Duration,
@@ -129,6 +133,13 @@ struct DrawWatch {
 }
 
 impl DrawWatch {
+    /// The page was replaced, by this watch or by the user: the new one gets
+    /// the full number of checks. The hourly limit stays.
+    fn page_replaced(&mut self) {
+        self.failed = 0;
+        self.gave_up = false;
+    }
+
     fn record(&mut self, check: Check, now: Instant) -> Action {
         let reason = match check {
             Check::Skipped => return Action::Nothing,
@@ -157,8 +168,7 @@ impl DrawWatch {
             self.gave_up = true;
             return Action::GiveUp(reason);
         }
-        self.failed = 0;
-        self.gave_up = false;
+        self.page_replaced();
         self.replaced_at.push_back(now);
         Action::Replace(reason)
     }
@@ -170,9 +180,11 @@ pub(crate) fn is_stuck() -> bool {
 }
 
 /// End the page's process. Tauri reloads the page when it is gone
-/// (`tauri-runtime-wry`, web content process termination handler). Does not
-/// wait, so it may be called on the main thread.
+/// (`tauri-runtime-wry`, web content process termination handler). That reload
+/// fails while the server is down, so the caller also starts the recovery loop.
+/// Does not wait, so it may be called on the main thread.
 pub(crate) fn replace_page(window: &WebviewWindow, why: &str) {
+    PAGES_REPLACED.fetch_add(1, Ordering::AcqRel);
     STUCK.store(false, Ordering::Release);
     let why = why.to_owned();
     let asked = window.with_webview(move |webview| {
@@ -192,15 +204,18 @@ pub(crate) fn replace_page(window: &WebviewWindow, why: &str) {
 
 /// Start the checks, once, for the window `label`. They do nothing while there
 /// is no such window. `server_up` says whether the page could load at all.
+/// `after_replace` runs after an automatic replacement.
 pub(crate) fn start(
     app: AppHandle,
     label: &'static str,
     timing: Timing,
     server_up: impl Fn() -> bool + Send + 'static,
+    after_replace: impl Fn(&AppHandle) + Send + 'static,
 ) {
     std::thread::spawn(move || {
         let mut watch = DrawWatch::default();
         let mut helper_seen = false;
+        let mut replaced = PAGES_REPLACED.load(Ordering::Acquire);
         let mut next = Instant::now();
         loop {
             // From start to start, so that a page that keeps a check waiting
@@ -213,12 +228,23 @@ pub(crate) fn start(
                 continue;
             };
             let check = check_window(&window, timing, &server_up, &mut helper_seen);
+            let replaced_now = PAGES_REPLACED.load(Ordering::Acquire);
+            if replaced_now != replaced {
+                replaced = replaced_now;
+                watch.page_replaced();
+                continue;
+            }
             if check != Check::Skipped {
                 STUCK.store(check != Check::Drawing, Ordering::Release);
             }
             match watch.record(check, Instant::now()) {
                 Action::Nothing => {}
-                Action::Replace(reason) => replace_page(&window, reason),
+                Action::Replace(reason) => {
+                    replace_page(&window, reason);
+                    // Counted already by `record`.
+                    replaced = PAGES_REPLACED.load(Ordering::Acquire);
+                    after_replace(&app);
+                }
                 Action::GiveUp(reason) => tray_error!(
                     "the cockpit window no longer draws ({reason}); its page was replaced \
                      {MAX_REPLACEMENTS} times within the hour, so it is left alone for now"
@@ -392,6 +418,16 @@ mod tests {
         assert_eq!(watch.record(BAD, now), Action::Replace("test"));
         // The new page gets the full minute again.
         assert_eq!(repeat(&mut watch, BAD, 5, now), vec![Action::Nothing; 5]);
+    }
+
+    #[test]
+    fn a_page_the_user_replaced_gets_the_full_number_of_checks() {
+        let mut watch = DrawWatch::default();
+        let now = Instant::now();
+        repeat(&mut watch, BAD, 5, now);
+        watch.page_replaced();
+        assert_eq!(repeat(&mut watch, BAD, 5, now), vec![Action::Nothing; 5]);
+        assert_eq!(watch.record(BAD, now), Action::Replace("test"));
     }
 
     #[test]
