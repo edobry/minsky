@@ -74,6 +74,7 @@ const advertised: Record<string, string> = {
   "session.start":
     "branch description noStatusUpdate packageManager quiet recover repo sessionId skipInstall task",
   "session.status": "probe sessionId!",
+  "session.tailnet_key": "cloudSession!",
   "session.update":
     "autoResolveDeleteConflicts branch dryRun force noPush noStash repo sessionId skipConflictCheck skipIfAlreadyMerged task",
   "session.write_file": "content! createDirs path! sessionId!",
@@ -216,7 +217,7 @@ describe("Workspace tool inventory before enabling aliases", () => {
     expect(shared.filter((name) => !canonical.includes(name))).toEqual([hidden]);
     expect(canonical.filter((name) => !shared.includes(name))).toEqual(native);
     expect(canonical).toEqual(Object.keys(advertised).sort());
-    expect(new Set([...shared, ...canonical]).size).toBe(53);
+    expect(new Set([...shared, ...canonical]).size).toBe(54);
   });
 
   test("local and connector clients advertise the expected keys and requirements once", () => {
