@@ -194,6 +194,40 @@ for is up to the installed client and can be an older version than expected.
 
 The [matched development pilot](pilot/dev/report.md) uses the same search problem as the original source-only run. The Mac CLIs can call separate network-disabled Docker development environments, with independent grading. Read [the development setup](pilot/dev/methods.md) for prerequisites, validation and limitations. Results under `pilot/dev/` are separate from the earlier numbers.
 
+### Gemini
+
+`pilot/matrix.py --provider gemini` runs the same tasks with Google's `agy` command (Antigravity CLI), signed in with the
+plan of the account on this Mac. The plan refuses to start with an API key in the environment, and a trial's environment
+carries none.
+
+```sh
+cd evals
+uv run --locked python pilot/matrix.py --provider gemini --models gemini-4-neon --efforts medium --repeats 1 --task suite/v2/tasks/TASK
+```
+
+The families are `gemini-4-carbon`, `gemini-4-neon`, `gemini-helium` and `gemini-4-hydrogen`; `agy` names a family and an
+effort together. The harness preflight does not cover this provider yet, so the plan lists that as a blocker and
+`--execute` starts nothing.
+
+How a trial differs from the other two clients:
+
+- `agy` gets a home folder of its own, because it would otherwise load the user's MCP servers and plugins in both arms.
+  The folder holds a link to the login keychain and an empty marker, no copy of a secret.
+- The model searches with shell commands, so both arms have a shell in `agy`'s sandbox: it can write in the checkout and in
+  temporary folders, and has no network. Codex's `workspace-write` sandbox allows the same.
+- A call that `agy` has to ask about ends a headless session with status `SUCCESS` and no answer. So a hook in the trial's
+  home refuses such calls first, with a reason the model can read. A session that ends this way all the same is recorded as
+  `harness_invalid`.
+- The Minsky arm gets the text of `AGENTS.md` as rules files under `agy`'s limit of 24,000 bytes each, the compiled skills,
+  the Minsky server, and the hook list of `.codex/hooks.json`. `agent/gemini_hooks.py` translates calls and answers.
+- `models_observed` comes from `agy`'s log of each answered request. The start event of the stream only repeats the request.
+- After the session the trial compares its settings, hooks and server entry with what it wrote, and refuses the run if one
+  changed. This includes the setting that keeps paid credits off.
+- `agy` lets a call through when a hook is killed or too slow. `unjudged_calls` counts the calls the refusing hook did not see,
+  and a trial in which a call it would have refused went through is `harness_invalid`.
+- `usd` is computed from list prices. The plan's own meter moves in steps of about one percent. Each trial records it in
+  `plan_before` and `plan_after`, except that a cancelled one has no time for the second. Other use of the plan moves it too.
+
 ### Development container memory
 
 Each task's development container gets a fixed memory limit per repository (`DEV_MEMORY_MB` in `agent/profile.py`). Both arms of a task use the same limit. Element Web gets 5 GiB. Two simultaneous cold `tsc --noEmit` checks of task 1077729a each peaked at about 4.9 to 5.0 GiB of container memory, page cache included. At 3 GiB, parallel checks were killed by the out-of-memory killer. NodeBB's ESLint check keeps 3 GiB.
