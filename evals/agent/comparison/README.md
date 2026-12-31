@@ -391,7 +391,7 @@ still holds the listed text.
 | `v5` | `short-v5.md`: `v4` with two lines added to the Claude Code part and five shortened | yes, with `--text v5` | 32,698 bytes |
 | `v6` | `.minsky/rules/always-loaded/short.md` as on 2026-12-30: `v5` with four lines of the common part reworded | yes, with `--text v6` | 32,690 bytes |
 | `v7` | `.minsky/rules/always-loaded/short.md` as merged with the retry rule: `v6` with the lines on refusals reworded | yes, with `--text v7` | 32,694 bytes |
-| `v8` | `.minsky/rules/always-loaded/short.md` as merged with the test for a denial: `v7` with one sentence more on refusals and other passages shortened | yes, with `--text v8` | 32,696 bytes |
+| `v8` | `.minsky/rules/always-loaded/short.md` as merged with the test for a denial: `v7` with one sentence more on refusals and other passages shortened | yes, with `--text v8` | 32,694 bytes |
 
 `--text NAME` chooses one, for `arms.py`, `pins.py` and the dry mode. A session takes the name from
 its manifest, and a `--text` that differs is refused. The manifest and every record name the text

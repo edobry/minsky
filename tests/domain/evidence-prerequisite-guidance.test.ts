@@ -184,7 +184,9 @@ function checkBoundary(guide: string, short: boolean) {
   );
   expect(text).toMatch(/Overrides (?:need|require) (?:separate )?permission/);
   if (short) {
-    expect(text).toContain("any refusal outside §5’s retry rule");
+    // Was "outside §5’s retry rule". §5 now settles a second case, a denial whose reason does not
+    // cover the next step, so the old line told an agent to ask where §5 lets it go on.
+    expect(text).toContain("any refusal outside what §5 settles");
     expect(text).toContain("Never bypass his limits, permission denials or reserved decisions.");
     expect(text).toContain("Stop on refusal.");
     expect(text).toContain("Retry only with a hypothesis.");
