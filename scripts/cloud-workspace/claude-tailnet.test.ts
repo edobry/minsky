@@ -9,6 +9,8 @@ import { TEXT_LIMIT } from "../../packages/domain/src/compact-note/after-compact
 import { JOIN_WAIT_MS } from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
 import {
   type CommandResult,
+  isJoinLockFresh,
+  isTailnetRunning,
   JOIN_LOCK_STALE_MS,
   joinTailnet,
   type TailnetDeps,
@@ -333,6 +335,45 @@ describe("joinTailnet", () => {
     const silent = machine({ faults: { minsky: [failed(28)] } });
     await joinTailnet(silent.deps);
     expect(silent.deps.now()).toBeLessThanOrEqual(60_000);
+  });
+});
+
+describe("a short look at the machine", () => {
+  test.each([
+    ["running", true],
+    ["stopped", false],
+    ["none", false],
+  ] as const)("a daemon that is %s counts as connected: %p", (daemon, connected) => {
+    // "stopped" answers `NeedsLogin`: it runs, but it is no longer signed in.
+    expect(isTailnetRunning(machine({ daemon }).deps)).toBe(connected);
+  });
+
+  test("asks with the time limit that it is given", () => {
+    const m = machine({ slow: true });
+    isTailnetRunning(m.deps, 2000);
+    expect(m.deps.now()).toBe(2000);
+    isTailnetRunning(m.deps);
+    expect(m.deps.now()).toBe(12_000);
+  });
+
+  test.each([
+    ["no lock", undefined, false],
+    ["a lock just taken", "0", true],
+    ["a lock without a time", "", false],
+  ])("with %s, a join is under way: %p", (_name, text, under) => {
+    const m = machine({});
+    if (text !== undefined) m.files.set(LOCK, text);
+    const before = [...m.files];
+    expect(isJoinLockFresh(m.deps)).toBe(under);
+    expect([...m.files]).toEqual(before);
+    expect(m.deps.now()).toBe(0);
+  });
+
+  test("an abandoned lock is no join", async () => {
+    const m = machine({});
+    m.files.set(LOCK, "0");
+    await m.deps.sleep(JOIN_LOCK_STALE_MS);
+    expect(isJoinLockFresh(m.deps)).toBe(false);
   });
 });
 

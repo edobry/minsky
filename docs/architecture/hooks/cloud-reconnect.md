@@ -1,0 +1,41 @@
+# `cloud-reconnect`: asking Claude to reconnect a cloud machine
+
+**Event:** `UserPromptSubmit` (a part of the dispatcher) · **Posture:** advisory, cannot refuse ·
+**Override:** `MINSKY_HOOK_OVERRIDE=cloud-reconnect`
+
+## What it does
+
+In a Claude cloud session, at the person's message on a machine that is not connected to the
+private Tailnet, it adds the request to call the Minsky connector's tool
+`session_tailnet_key` (`cloud-key-tool.md` says what happens to the call). The message itself
+passes unchanged. Outside a cloud session it does nothing and loads no network code.
+
+## Why it is here and not in the start hook
+
+A sleeping cloud machine loses its connection, and at the next message it is started anew.
+The start hook often does not run then, or its run does not reach Claude. The message hook is
+seen to run at every wake. So the start hook asks for nothing, and this part is the one place
+that does.
+
+## When it says nothing
+
+- The machine is connected. A daemon that runs but is not signed in does not count.
+- Another join holds the lock, or a key is kept for a card and its time is not over.
+- Claude was told since this machine started. The note `told-to-connect` in the state folder
+  holds the time; the start is now minus the seconds in `/proc/uptime`. Where that cannot be
+  read, a note that is there counts. A connection that is seen removes the note, so a later
+  loss is told once more.
+- The network program does not answer within 2 seconds, the check fails, or the note cannot
+  be written (the text would come at every message).
+- Minsky's own messages: the dispatcher takes them out before any part runs.
+
+## Bounds
+
+- A connection lost while Claude works is noticed at the person's next message.
+- A session without the connector, or a conversation older than the tool, finds no tool and
+  goes on. `connect-claude.ts resume` connects it.
+
+## Canary
+
+The part is silent outside a cloud session, so under `MINSKY_CANARY_MODE=1` it reads a
+machine in memory that is not connected. It reads and writes no file of the computer.

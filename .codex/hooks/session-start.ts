@@ -5,8 +5,8 @@
 // SessionStart hook: record this conversation's identity, after a compaction
 // hand the chat its goal and limits again, then bootstrap the remote session
 // environment and join it to the private Tailnet (the last two only in
-// remote/web sessions). On a machine with no Tailnet key, the text tells the
-// worker to ask for one through the Minsky connector.
+// remote/web sessions). On a machine with no Tailnet key it says nothing of the
+// connection: the hook for messages asks for one (`cloud-reconnect.ts`).
 
 import { existsSync } from "fs";
 import { type TailnetResult } from "../../scripts/cloud-workspace/claude-tailnet";
@@ -146,23 +146,6 @@ function gitleaksFailure(deps: CloudBootstrapDeps): string | null {
 }
 
 /**
- * For a machine that started without a key: the worker asks for one itself, through the
- * Minsky connector, and `cloud-key-tool.ts` takes the answer. Nothing is asked from here.
- */
-function callTheKeyTool(cloudSession: string): string {
-  return (
-    "When this machine started, it was not connected to live Minsky. Before you work on the " +
-    "request (in plan mode: once the plan is approved), call the Minsky connector's tool " +
-    "`session_tailnet_key` once, with `cloudSession` " +
-    `set to \`${cloudSession}\` (if it is not loaded, look for it among your tools by that ` +
-    "name). Its answer says whether the machine is connected; on a fresh machine it can take a " +
-    "few minutes. If there is no such tool, or it fails, go on without it and try no other way. " +
-    "Minsky may also have connected this machine meanwhile: then " +
-    '`curl -s --proxy http://127.0.0.1:1055 "$MINSKY_CLOUD_COCKPIT_URL/api/health"` answers.'
-  );
-}
-
-/**
  * Prepare a cloud machine and say what the worker has to know: every step that
  * failed, and whether live Minsky can be reached. Command output is not
  * repeated, because it may quote the environment. Never throws.
@@ -187,7 +170,8 @@ export async function bootstrapCloudMachine(
   try {
     const tailnet = await deps.joinTailnet();
     const id = deps.env["CLAUDE_CODE_REMOTE_SESSION_ID"];
-    lines.push(tailnet.status === "no-key" && id ? callTheKeyTool(id) : tailnet.message);
+    // Without a key the hook for messages asks Claude to fetch one (`cloud-reconnect.ts`).
+    if (tailnet.status !== "no-key" || !id) lines.push(tailnet.message);
   } catch {
     // The error is not passed on: this step works with a key.
     lines.push("The Tailnet step broke off with an error, so live Minsky is not available.");

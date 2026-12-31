@@ -93,6 +93,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   // injects, after a compaction.
   "After-compaction text": ["session-start"],
   "Memory-capture notice": ["inject-memory-capture"],
+  "Cloud reconnect notice": ["cloud-reconnect"],
   "Answered-ask notice": ["inject-ask-responses"],
   "Ask-conversation stamp": ["stamp-ask-conversation"],
   // These two were swapped. `record-agent-dispatch` is the PreToolUse half that writes the

@@ -10,7 +10,7 @@
  * `joinTailnet` in cloud sessions only, on every start and resume. When Minsky
  * sends this machine a one-time key in a message, `cloud-join-message.ts` calls
  * it, and when the worker asks for one through the key tool, `cloud-key-tool.ts`
- * does. The settings it needs are described in `docs/claude-cloud-environment.md`.
+ * does. `cloud-reconnect.ts` only looks, at the person's messages. The settings it needs are described in `docs/claude-cloud-environment.md`.
  *
  * One lock in the state folder covers every join, because they share the key file.
  * The start hook does not wait for it; the other two do.
@@ -166,8 +166,9 @@ function tailscaleCommand(deps: TailnetDeps): string[] {
 const machineName = (suffix: string) => `claude-cloud-${suffix}`;
 
 /** True when this machine's daemon is on the Tailnet. */
-export function isTailnetRunning(deps: TailnetDeps): boolean {
-  return daemonState(deps, tailscaleCommand(deps), childEnvironment(deps)) === "running";
+export function isTailnetRunning(deps: TailnetDeps, timeoutMs?: number): boolean {
+  const env = childEnvironment(deps);
+  return daemonState(deps, tailscaleCommand(deps), env, timeoutMs) === "running";
 }
 
 /**
@@ -190,8 +191,13 @@ export function nameTailnetMachine(deps: TailnetDeps, suffix: string): boolean {
 }
 
 /** "running", "waiting" (a daemon that has not joined) or "none". */
-function daemonState(deps: TailnetDeps, tailscale: string[], env: Environment) {
-  const result = deps.run([...tailscale, "status", "--json"], { env, timeoutMs: COMMAND_LIMIT_MS });
+function daemonState(
+  deps: TailnetDeps,
+  tailscale: string[],
+  env: Environment,
+  timeoutMs: number = COMMAND_LIMIT_MS
+) {
+  const result = deps.run([...tailscale, "status", "--json"], { env, timeoutMs });
   try {
     const state = (JSON.parse(result.stdout) as { BackendState?: unknown }).BackendState;
     if (typeof state !== "string") return "none";
@@ -438,6 +444,13 @@ const lockPath = (deps: TailnetDeps) => join(deps.stateDir, "join.lock");
 
 /** When the lock was taken. NaN for one that is not there or has no time yet. */
 const lockedAt = (deps: TailnetDeps) => Number.parseInt(deps.files.read(lockPath(deps)) ?? "", 10);
+
+/**
+ * Whether a join holds the lock, as far as one look shows: the lock is not taken,
+ * changed or waited for. One without a time does not count.
+ */
+export const isJoinLockFresh = (deps: TailnetDeps): boolean =>
+  deps.now() - lockedAt(deps) < JOIN_LOCK_STALE_MS;
 
 /** A lock without a time is being written; one that stays so was abandoned. */
 async function lockedAtSettled(deps: TailnetDeps): Promise<number> {
