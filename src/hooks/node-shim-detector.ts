@@ -8,8 +8,8 @@
  * Files exempt from the `npm run` / `npx` patterns (documentation and config):
  * `*.md`, a top-level `README*`, `docs/**`, `package.json`, `*.lock`, `*.yaml`,
  * `*.yml`, `*.toml`, the reviewer's mined benchmark corpus, and the recorded
- * answers under `evals/parity/golden/`. Lines whose trimmed start is `//`, `*` or
- * `#` are comments and are skipped.
+ * answers, the `*.jsonl` files under `evals/parity/golden/`. Lines whose trimmed
+ * start is `//`, `*` or `#` are comments and are skipped.
  *
  * Only ADDED lines are read (`git diff --cached -U0`), so a pre-existing line in
  * a file that is edited for another reason does not block. In a MERGE commit,
@@ -61,8 +61,9 @@ export function isNodeShimExemptPath(filePath: string): boolean {
     // idioms; it is data, not source.
     lower.startsWith("services/reviewer/eval/corpus/") ||
     // Python's recorded answers for the benchmark port. They quote the commands of the benchmark's
-    // repositories byte for byte, as JSON lines, which have no place for a comment.
-    lower.startsWith("evals/parity/golden/")
+    // repositories byte for byte, as JSON lines, which have no place for a comment. Code in the
+    // same folder has one, so it is checked.
+    (lower.startsWith("evals/parity/golden/") && lower.endsWith(".jsonl"))
   );
 }
 
