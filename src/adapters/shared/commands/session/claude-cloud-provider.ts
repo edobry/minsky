@@ -1,0 +1,126 @@
+/**
+ * The Claude side of `CloudWorkspaceProvider`, and the one place that builds its
+ * real parts: the `claude` program, this Mac's Tailscale client and the keys.
+ */
+
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { CustomConfigFactory } from "@minsky/domain/configuration";
+import type { ClaudeWorkspaceProvider } from "@minsky/domain/session/cloud/workspace-provider";
+import { regionRelayHosts, TAILSCALE_PROGRAMS } from "@minsky/domain/tailscale/relays";
+import {
+  createWorkerKey,
+  deleteWorkerKey,
+  type FetchLike,
+} from "@minsky/domain/tailscale/worker-keys";
+import { runClaudeCloudRequest } from "./claude-cloud";
+import { spawnClaude } from "./claude-process";
+import { connectClaudeWorkspace, type ConnectDeps } from "./claude-tailnet-connect";
+
+const CLAUDE_LIMIT_MS = 120_000;
+const NO_TAG = "No worker tag is set (claudeCloud.workerTag). Nothing was sent";
+
+export interface ClaudeProviderDeps {
+  connection: ConnectDeps;
+  /** `claudeCloud.workerTag`. */
+  workerTag?: string;
+  /** The display name of a session that `start` makes. */
+  sessionName?: string;
+}
+
+export function createClaudeCloudProvider(deps: ClaudeProviderDeps): ClaudeWorkspaceProvider {
+  const { connection, workerTag, sessionName } = deps;
+  return {
+    provider: "claude-cloud",
+    start: ({ launchId, directory, environmentId, brief }, onSession) =>
+      runClaudeCloudRequest(
+        {
+          kind: "start",
+          launchId,
+          directory,
+          environmentId: environmentId ?? undefined,
+          name: sessionName,
+          brief,
+        },
+        connection.claude,
+        {
+          onSession: ({ sessionId }) => onSession({ launchId, conversationId: sessionId }),
+        }
+      ),
+    send: ({ launchId, conversationId, directory, brief }) =>
+      runClaudeCloudRequest(
+        { kind: "follow-up", launchId, directory, sessionId: conversationId, brief },
+        connection.claude
+      ),
+    connect: async ({ conversationId, directory }) => {
+      if (!workerTag) {
+        return { status: "failed", failedStep: "network", message: NO_TAG, notes: [] };
+      }
+      const request = { sessionId: conversationId, directory, workerTag };
+      return connectClaudeWorkspace(request, connection);
+    },
+  };
+}
+
+/** Keys whose credential is read only when one is about to be made or deleted. */
+export function workerKeys(
+  clientSecret: () => Promise<string>,
+  fetchLike: FetchLike = (url, init) => fetch(url, init)
+): ConnectDeps["keys"] {
+  return {
+    create: async (tag) => createWorkerKey({ clientSecret: await clientSecret(), tag }, fetchLike),
+    remove: async (key) => deleteWorkerKey({ clientSecret: await clientSecret(), key }, fetchLike),
+  };
+}
+
+/** The configuration as its files say now, so that a new setting needs no restart. */
+export async function loadCloudConfig(directory: string) {
+  const provider = await new CustomConfigFactory().createProvider({ workingDirectory: directory });
+  return provider.getConfig();
+}
+
+type Which = (program: string) => string | null;
+
+/** The server on the Mac has a shorter PATH than a terminal, without `~/.local/bin`. */
+export function findClaude(which: Which = Bun.which, home: string = homedir()): string | undefined {
+  return which("claude") ?? which(join(home, ".local/bin/claude")) ?? undefined;
+}
+
+const findTailscale = () =>
+  TAILSCALE_PROGRAMS.map((program) => Bun.which(program)).find((path) => path !== null) ??
+  TAILSCALE_PROGRAMS[0];
+
+/** Never throws: a program that is not there is a failed result, as in a shell. */
+export async function runOwnTailscale(
+  args: string[],
+  timeoutMs: number
+): Promise<{ exitCode: number; stdout: string }> {
+  try {
+    const child = Bun.spawn([findTailscale(), ...args], {
+      timeout: timeoutMs,
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    const stdout = await new Response(child.stdout).text();
+    return { exitCode: await child.exited, stdout };
+  } catch {
+    // intentional-swallow: see above.
+    return { exitCode: 127, stdout: "" };
+  }
+}
+
+export function realConnectDeps(
+  options: Pick<ConnectDeps, "keys" | "cockpitUrl" | "onProgress">
+): ConnectDeps {
+  return {
+    ...options,
+    claude: {
+      now: Date.now,
+      spawn: (command) => spawnClaude(command, CLAUDE_LIMIT_MS, findClaude() ?? command.program),
+    },
+    tailscale: runOwnTailscale,
+    now: Date.now,
+    sleep: (ms) => Bun.sleep(ms),
+    relayHosts: () => regionRelayHosts(),
+  };
+}

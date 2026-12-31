@@ -16,7 +16,7 @@ import {
   type ClaudeCloudResult,
   type ClaudeCommand,
 } from "../src/adapters/shared/commands/session/claude-cloud";
-import { spawnClaude } from "./cloud-workspace/claude-process";
+import { spawnClaude } from "../src/adapters/shared/commands/session/claude-process";
 
 const LIMIT_MS = 45_000;
 const UNKNOWN_SESSION = "session_01AAAAAAAAAAAAAAAAAAAAAA";
