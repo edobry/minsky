@@ -50,19 +50,25 @@ function fingerprint(rows: readonly FixtureRecord[]): string {
   return createHash("sha256").update(JSON.stringify(ordered)).digest("hex");
 }
 
-function compare(rows: readonly FixtureRecord[], pin: Readonly<StudyPermit>) {
+function compare(
+  rows: readonly FixtureRecord[],
+  pin: Readonly<StudyPermit>,
+  creationTimes: ReadonlyMap<string, number>
+) {
+  if (new Set(rows.map((row) => row.id)).size !== rows.length) return undefined;
+  // Check the whole snapshot before trusting today's project or creation time.
+  // Only independent proof of a later birth can exclude a changed row.
+  for (const row of rows) {
+    const original = creationTimes.get(row.id);
+    if (original !== undefined && original !== row.createdUs) return undefined;
+    if (row.createdUs >= pin.cutoffUs && original === row.createdUs) continue;
+    if (row.updatedUs >= pin.cutoffUs) return undefined;
+  }
   const inventory = rows.filter(
     (row) =>
       row.createdUs < pin.cutoffUs && (row.projectId === pin.project || row.projectId === null)
   );
-  if (
-    new Set(inventory.map((row) => row.id)).size !== inventory.length ||
-    inventory.some(
-      (row) => row.updatedUs >= pin.cutoffUs || Math.floor(row.updatedUs / 1000) > pin.latestMs
-    )
-  ) {
-    return undefined;
-  }
+  if (inventory.some((row) => Math.floor(row.updatedUs / 1000) > pin.latestMs)) return undefined;
   inventory.sort((a, b) => a.createdUs - b.createdUs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const eligible = inventory.filter(
     (row) => row.supersededBy === null && (row.projectId === pin.project || row.scope !== "project")
@@ -80,7 +86,12 @@ function compare(rows: readonly FixtureRecord[], pin: Readonly<StudyPermit>) {
  * ordinary memory service. Parsing makes one private deep copy at open. The
  * only operations on the view are a fixed comparison, rollback and release.
  */
-export function fixtureReader(set: FixtureSet): Pick<StudyServices, "source" | "begin"> {
+export function fixtureReader(
+  set: FixtureSet,
+  originalCreationUs: ReadonlyMap<string, number> = new Map()
+): Pick<StudyServices, "source" | "begin"> {
+  // Supplied by the trusted controller, independently of the candidate rows.
+  const creationTimes = new Map(originalCreationUs);
   const source = () => ({
     source: set.source,
     indexRevision: set.indexRevision,
@@ -100,7 +111,7 @@ export function fixtureReader(set: FixtureSet): Pick<StudyServices, "source" | "
         isolation: "repeatable-read",
         async compare() {
           if (!snapshot || budget.signal.aborted) return undefined;
-          return compare(snapshot, pin);
+          return compare(snapshot, pin, creationTimes);
         },
         async rollback() {
           if (released || rolledBack) return false;

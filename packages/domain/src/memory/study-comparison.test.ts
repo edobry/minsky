@@ -82,7 +82,8 @@ function services(set: FixtureSet): StudyServices {
     authority: () => ({ caller: permit.owner, registered: permit }),
     arm: () => () => undefined,
     claim: async () => "claimed",
-    ...fixtureReader(set),
+    // The controller independently knows when f first existed.
+    ...fixtureReader(set, new Map([["f", cutoff]])),
   };
 }
 
@@ -130,6 +131,31 @@ describe("the fixture compares the surviving inventory and eligible rows", () =>
       replace(set, id, change);
       expect(await inspect(set)).toEqual(expected);
     }
+  });
+
+  test("membership edited after the cutoff stays unknown even outside today's inventory", async () => {
+    // Moving a prior member or rewriting its creation time cannot prove its earlier scope.
+    for (const patch of [
+      { projectId: "elsewhere", updatedUs: cutoff },
+      { createdUs: cutoff, updatedUs: cutoff },
+      { createdUs: cutoff + 1, updatedUs: cutoff + 1 },
+    ]) {
+      const set = inputs();
+      replace(set, "a", patch);
+      expect(await inspect(set)).toEqual(unknown);
+    }
+  });
+
+  test("a later creation needs independent evidence with the exact original timestamp", async () => {
+    for (const createdUs of [created, cutoff + 1]) {
+      const set = inputs();
+      replace(set, "f", { createdUs, updatedUs: createdUs });
+      expect(await inspect(set)).toEqual(unknown);
+    }
+    const set = inputs();
+    // With no independent record of f's creation, the present timestamp is insufficient.
+    const verify = createStudyVerifier(permit, { ...services(set), ...fixtureReader(set) });
+    expect((await verify()).verdict).toEqual(unknown);
   });
 
   test("a known deletion is different from incomplete visibility or duplicate membership", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { runContenders } from "./memory-study-receipt";
+import { runContenders, silent } from "./memory-study-receipt";
 
 function participant(log: string[], ready: boolean, clean = true) {
   return {
@@ -18,6 +18,23 @@ function participant(log: string[], ready: boolean, clean = true) {
 }
 
 describe("Private memory comparison witnesses", () => {
+  test("a private process must close both output pipes without writing any bytes", async () => {
+    for (const mode of ["quiet", "diagnostic", "broken"] as const) {
+      const pipe = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (mode === "broken") {
+            controller.error(new Error("PRIVATE-ERROR"));
+            return;
+          }
+          if (mode === "diagnostic")
+            controller.enqueue(new TextEncoder().encode("PRIVATE-BODY PRIVATE-ROW PRIVATE-COUNT"));
+          controller.close();
+        },
+      });
+      expect(await silent(pipe)).toBe(mode === "quiet");
+    }
+  });
+
   test("a failed second launch cancels the first witness and waits for exit", async () => {
     const log: string[] = [];
     const exit = Promise.withResolvers<boolean>();

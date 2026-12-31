@@ -55,14 +55,47 @@ function service() {
   return { services, counts };
 }
 
-async function connected(services: StudyServices, check: (client: Client) => Promise<void>) {
+async function connected(
+  services: StudyServices,
+  check: (client: Client) => Promise<void>,
+  trace?: unknown[]
+) {
   const [local, remote] = InMemoryTransport.createLinkedPair();
   const server = createStudyController(registration, services);
   // A client can supply this name. It cannot establish a controller identity.
   const client = new Client({ name: registration.owner, version: "1" });
+  if (trace) {
+    const recordError = () => {
+      trace.push("protocol error");
+    };
+    const recordNotification = async () => {
+      trace.push("notification");
+    };
+    client.onerror = recordError;
+    server.onerror = recordError;
+    client.fallbackNotificationHandler = recordNotification;
+    server.fallbackNotificationHandler = recordNotification;
+  }
   try {
     await server.connect(remote);
     await client.connect(local);
+    if (trace) {
+      // Observe actual inbound frames after initialization, before SDK parsing
+      // can discard an extra field or consume a logging notification.
+      const receive = local.onmessage?.bind(local);
+      if (!receive) throw new Error("Client transport disconnected");
+      local.onmessage = (message, extra) => {
+        trace.push(structuredClone(message));
+        // The linked transport always supplies { authInfo: undefined }.
+        // Only this empty slot is permitted, never an identity or extra field.
+        if (
+          extra &&
+          (extra.authInfo !== undefined || Object.keys(extra).some((k) => k !== "authInfo"))
+        )
+          trace.push("transport metadata");
+        receive(message, extra);
+      };
+    }
     await check(client);
   } finally {
     await client.close();
@@ -195,6 +228,54 @@ describe("private controller MCP boundary", () => {
       });
     });
   }
+
+  test("success, refusal, timeout and reader errors expose only the public response on every channel", async () => {
+    const canary = "PRIVATE-BODY PRIVATE-ROW PRIVATE-VECTOR PRIVATE-CREDENTIAL PRIVATE-COUNT";
+    for (const mode of ["success", "refusal", "timeout", "exception"] as const) {
+      const { services, counts } = service();
+      let expire: (() => void) | undefined;
+      let cancelled = false;
+      services.arm = (_, cancel) => {
+        expire = cancel;
+        return () => undefined;
+      };
+      const begin = services.begin;
+      services.begin = async (binding, budget) => {
+        const view = await begin(binding, budget);
+        return {
+          ...view,
+          async compare() {
+            if (mode === "exception") throw new Error(canary);
+            if (mode === "timeout") {
+              expire?.();
+              cancelled = budget.signal.aborted;
+              throw new Error(canary);
+            }
+            return [matched];
+          },
+        };
+      };
+      const trace: unknown[] = [];
+      const expected = wire(mode === "success" ? matched : denied);
+      await connected(
+        services,
+        async (client) => {
+          const result = await client.callTool({
+            name,
+            arguments: mode === "refusal" ? { [privateName]: canary } : {},
+            _meta: { trace: canary },
+          });
+          expect(result).toEqual(expected);
+        },
+        trace
+      );
+      expect(counts.reads).toBe(mode === "refusal" ? 0 : 1);
+      expect(cancelled).toBe(mode === "timeout");
+      // Compare the complete envelope, including any SDK-added fields. Any
+      // protocol notification or callback, even an empty one, adds an event.
+      expect(trace).toEqual([{ jsonrpc: "2.0", id: expect.any(Number), result: expected }]);
+    }
+  });
 
   test("a thrown reader error has the same public form as a refusal", async () => {
     const { services } = service();

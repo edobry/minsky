@@ -23,7 +23,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import type { StudyPermit, StudyServices } from "@minsky/domain/memory/study-verifier";
 import { createStudyController } from "../src/adapters/shared/commands/memory/study-verification";
-import { consumeFixturePermit, runContenders } from "./lib/memory-study-receipt";
+import { consumeFixturePermit, runContenders, silent } from "./lib/memory-study-receipt";
 
 const prefix = "memory-study-proof-";
 const journal = "observations";
@@ -48,6 +48,33 @@ const permit: StudyPermit = {
   expiresMs: 90,
   limitMs: 50,
 };
+
+const name = "memory.verify_study";
+const wire = (verdict: object) => ({
+  content: [{ type: "text", text: JSON.stringify(verdict) }],
+});
+const denied = wire({ outcome: "inconclusive" });
+
+async function linked(services: StudyServices, check: (client: Client) => Promise<void>) {
+  const server = createStudyController(permit, services);
+  let diagnostic = false;
+  const record = () => {
+    diagnostic = true;
+  };
+  const client = new Client({ name: "fixture", version: "1" });
+  const [local, remote] = InMemoryTransport.createLinkedPair();
+  client.onerror = record;
+  server.onerror = record;
+  try {
+    await server.connect(remote);
+    await client.connect(local);
+    await check(client);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+  if (diagnostic) throw new Error("Unexpected SDK diagnostic");
+}
 
 async function observe() {
   const root = realpathSync(process.cwd());
@@ -86,7 +113,7 @@ async function observe() {
     else ready.reject(new Error("Unknown command"));
   });
   const evidence: { claim?: Awaited<ReturnType<StudyServices["claim"]>> } = {};
-  const server = createStudyController(permit, {
+  const services: StudyServices = {
     ...reader,
     now: () => 25,
     arm: () => () => undefined,
@@ -109,17 +136,8 @@ async function observe() {
         },
       };
     },
-  });
-  const client = new Client({ name: "fixture", version: "1" });
-  const [local, remote] = InMemoryTransport.createLinkedPair();
-  try {
-    await server.connect(remote);
-    await client.connect(local);
-    const name = "memory.verify_study";
-    const wire = (verdict: object) => ({
-      content: [{ type: "text", text: JSON.stringify(verdict) }],
-    });
-    const denied = wire({ outcome: "inconclusive" });
+  };
+  await linked(services, async (client) => {
     const rejected = await client.callTool({ name, arguments: { "PRIVATE-KEY": "PRIVATE-VALUE" } });
     if (!isDeepStrictEqual(rejected, denied)) throw new Error("Unexpected refusal");
     const result = await client.callTool({ name });
@@ -132,32 +150,37 @@ async function observe() {
     } else if (evidence.claim !== "used" || !isDeepStrictEqual(result, denied)) {
       throw new Error("Uncertain completion");
     }
-  } finally {
-    await client.close();
-    await server.close();
+  });
+
+  // Run outside the test preload, which silences normal console and logger
+  // output. These failures occur before a claim can spend another permit.
+  for (const mode of ["exception", "timeout"] as const) {
+    let cancel: (() => void) | undefined;
+    let attempted = false;
+    const failed: StudyServices = {
+      ...services,
+      arm(_, stop) {
+        cancel = stop;
+        return () => undefined;
+      },
+      async claim() {
+        attempted = true;
+        if (mode === "timeout") cancel?.();
+        throw new Error("PRIVATE-BODY PRIVATE-ID PRIVATE-VECTOR PRIVATE-CREDENTIAL PRIVATE-COUNT");
+      },
+    };
+    await linked(failed, async (client) => {
+      const result = await client.callTool({ name, _meta: { trace: "PRIVATE-TRACE" } });
+      if (!attempted || !cancel || !isDeepStrictEqual(result, denied))
+        throw new Error("Unexpected diagnostic result");
+    });
   }
   process.disconnect?.();
 }
 
-async function silent(stream: ReadableStream<Uint8Array>) {
-  let quiet = true;
-  try {
-    await stream.pipeTo(
-      new WritableStream({
-        write() {
-          quiet = false;
-        },
-      })
-    );
-  } catch {
-    // intentional-swallow: a failed pipe cannot establish clean child output.
-    return false;
-  }
-  return quiet;
-}
-
 function contender(root: string) {
   const ready = Promise.withResolvers<boolean>();
+  let announcements = 0;
   const child = Bun.spawn([process.execPath, import.meta.path, "--child"], {
     cwd: root,
     stdin: "ignore",
@@ -166,6 +189,7 @@ function contender(root: string) {
     env: { HOME: root, TMPDIR: realpathSync(tmpdir()) },
     timeout: timeoutMs,
     ipc(message) {
+      announcements++;
       ready.resolve(message === "ready");
     },
     onExit() {
@@ -173,7 +197,7 @@ function contender(root: string) {
     },
   });
   const done = Promise.all([child.exited, silent(child.stdout), silent(child.stderr)]).then(
-    ([code, out, err]) => code === 0 && !child.signalCode && out && err
+    ([code, out, err]) => code === 0 && !child.signalCode && out && err && announcements === 1
   );
   return {
     ready: ready.promise,

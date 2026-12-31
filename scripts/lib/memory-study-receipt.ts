@@ -46,6 +46,24 @@ export async function consumeFixturePermit(
   }
 }
 
+// Drain the entire stream, without buffering or reproducing private diagnostics.
+export async function silent(stream: ReadableStream<Uint8Array>) {
+  let quiet = true;
+  try {
+    await stream.pipeTo(
+      new WritableStream({
+        write() {
+          quiet = false;
+        },
+      })
+    );
+  } catch {
+    // intentional-swallow: a failed pipe cannot establish clean child output.
+    return false;
+  }
+  return quiet;
+}
+
 interface Contender {
   ready: Promise<boolean>;
   done: Promise<boolean>;
