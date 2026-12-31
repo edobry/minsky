@@ -112,6 +112,8 @@ describe("a reset announced for a day", () => {
     ["a plain no", { text: "No reset tomorrow." }],
     ["a doubt beside the day", { text: "Another reset is scheduled. I doubt it lands tomorrow." }],
     ["a cancellation", { text: "The reset is cancelled. See you tomorrow." }],
+    ["a reset called off", { text: "Tomorrow's reset is called off." }],
+    ["a reset on hold", { text: "The reset is on hold. More tomorrow." }],
     ["a promotion", { text: "Double limits tomorrow." }],
     ["saved credits", { text: "Two banked resets tomorrow." }],
     ["a banked reset", { reset_type: "banked" }],

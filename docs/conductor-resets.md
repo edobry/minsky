@@ -38,9 +38,9 @@ every four minutes instead of every five.
 - [Codex Resets](https://codex-resets.com/llms.txt) documents the
   [v1 public API](https://codex-resets.com/api/openapi.json). The status response
   includes the source post, generation time and separate fields for the latest reset
-  and the next schedule. Conductor ignores the watch prediction. It accepts only a
-  regular reset with an attributed post, a narrow Pacific time expression and a
-  matching scheduled instant. It resolves tomorrow relative to publication in Los Angeles.
+  and the next schedule. Conductor ignores the watch prediction. For a
+  timed announcement it accepts only a regular reset with an attributed post, a narrow
+  Pacific time expression and a matching scheduled instant. It resolves tomorrow relative to publication in Los Angeles.
   Missing, contradictory and ambiguous local times remain unresolved.
 - [Reset Beacon](https://resetbeacon.com/api/docs/) publishes a free read-only forecast.
   The check compares the post, author, source link, publication time, deadline, feed

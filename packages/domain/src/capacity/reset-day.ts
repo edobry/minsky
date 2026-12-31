@@ -52,7 +52,8 @@ export const hedgeWords = /\b(?:maybe|might|could|teaser|hopefully|if|not|never|
 
 // Any stated time belongs to the timed reader, including forms it does not accept.
 const anyClock = /\b(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m\b|\d{1,2}:\d{2}\b|noon\b|midnight\b)/i;
-const doubt = /\b(?:probably|perhaps|possibly|potentially|likely|cancell?ed|postponed|delayed)\b/i;
+const doubt =
+  /\b(?:probably|perhaps|possibly|potentially|likely|cancell?ed|call(?:ed|ing) off|on hold|paused|postponed|delayed)\b/i;
 /**
  * These words are ordinary in the rest of a long post ("this should have been clearer"),
  * so they count only in a sentence about the reset or the day.
