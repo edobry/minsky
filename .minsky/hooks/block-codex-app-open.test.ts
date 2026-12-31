@@ -173,6 +173,18 @@ describe("refuses a command that raises the app", () => {
       `osascript 2> /dev/null - <<EOF\ntell application "ChatGPT" to activate\nEOF`,
     ],
     [
+      "all output of the script in a file",
+      `osascript <<EOF &> out.txt\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a file for input and output beside it",
+      `osascript <<EOF 4<> notes.txt\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a list of files as an argument in front of a pipe",
+      `cat - <(ls) <<EOF | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
       "the last of two here-documents",
       `osascript <<A <<B\nreturn 1\nA\ntell application "ChatGPT" to activate\nB`,
     ],
@@ -282,6 +294,34 @@ describe("lets everything else through", () => {
     [
       "output that goes to the errors in front of a pipe",
       `cat <<EOF >&2 | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "input that is closed with the other sign",
+      `osascript <<EOF 0>&-\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "input that a text replaces",
+      `osascript <<EOF <<<'return 1'\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a here-document for another number",
+      `osascript 3<<EOF -e 'return 1'\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "output moved with the other sign",
+      `cat <<EOF 1<&2 | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "output forced into a file",
+      `cat <<EOF >| notes.md | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "all output in a file",
+      `cat <<EOF &>> notes.md | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "output that is closed",
+      `cat <<EOF >&- | osascript\ntell application "ChatGPT" to activate\nEOF`,
     ],
     [
       "input for a script file that is named after it",

@@ -166,18 +166,29 @@ function readsScriptFromInput(line: string): boolean {
   return true;
 }
 
-/** `> file`, `>> file`, `1> file` or `&> file`, but not `2> file` or `>&2`. */
-const OUTPUT_TO_FILE = /(?:^|[^\d<>&]|(?:^|\s)1|&)>{1,2}(?![>&(])/;
+/** Stand-ins for a redirect that replaces the input, and for one that takes the output away. */
+const INPUT_REPLACED = "\uE011";
+const OUTPUT_AWAY = "\uE012";
 
-/** `< file`, `<<END`, `<<<text`, `0<&3` or `<&-`, but not `3< file` or `<(command)`. */
-const OTHER_INPUT = /(?<!\d)0?<(?!\()/;
+/** One redirect: its number if it stands as a word of its own, its sign and its target. */
+const REDIRECT = /(?:(?<!\S)(\d+))?(&>>|&>|<<<|<<-?|<>|<&|<|>\||>>|>&|>)(?!\()\s*([^\s<>|;&()]*)/g;
 
 /**
- * Redirects that leave input and output alone: copies such as `2>&1`, `3<&0` and
- * `>&1`, and files for another number, such as `2>/dev/null` and `3< notes.txt`.
+ * Text with every redirect replaced by what it does to input and output. As in
+ * the shell, the number decides and not the direction of the sign: `0>&-` closes
+ * the input and `1<&2` moves the output. Another number does neither.
  */
-const SIDE_REDIRECTS =
-  /(?<!\d)(?:(?:[02-9]|\d{2,})>&[\d-]|[1-9]\d*<&[\d-]|1?>&1(?!\d)|(?:[2-9]|\d{2,})>{1,2}\s*[^\s&|;<>()]+|[1-9]\d*<\s*[^\s&|;<>()]+)/g;
+function markRedirects(text: string): string {
+  return text.replace(
+    REDIRECT,
+    (_all, digits: string | undefined, sign: string, target: string) => {
+      const number = digits === undefined ? (sign.startsWith("<") ? 0 : 1) : Number(digits);
+      if (sign.endsWith("&") && target === String(number)) return " "; // a copy of itself
+      if (number === 0) return ` ${INPUT_REPLACED} `;
+      return number === 1 || sign.startsWith("&") ? ` ${OUTPUT_AWAY} ` : " ";
+    }
+  );
+}
 
 /** Text with every quoted part emptied, so that a sign inside quotes is not read as one. */
 function withoutQuotedText(text: string): string {
@@ -185,30 +196,30 @@ function withoutQuotedText(text: string): string {
 }
 
 /**
- * The rest of the line behind a here-document's end word, up to the end of its
- * pipe: joined over `\` line ends, without comments, quoted text and `2>&1`. A
- * copy such as `>&2` or `<&3` ends it at its `&`: nothing goes on from there.
+ * The commands of the pipe behind a here-document's end word, the first being the
+ * rest of its own: joined over `\` line ends, without comments and quoted text.
  */
 function restOfPipe(command: string, from: number): string[] {
   const line = /^(?:\\\n|[^\n])*/.exec(command.slice(from))?.[0] ?? "";
-  const plain = withoutComments(withoutQuotedText(line.replace(/\\\n/g, " ").replace(/\|&/g, "|")));
-  const pipe = plain.replace(SIDE_REDIRECTS, " ").split(/[;)`]|\|\||&&|&(?!>)/)[0] ?? "";
-  return pipe.split("|");
+  const plain = withoutComments(withoutQuotedText(line.replace(/\\\n/g, " ")));
+  const marked = markRedirects(plain).replace(/\|&/g, "|");
+  return (marked.split(/[;&)`]|\|\|/)[0] ?? "").split("|");
 }
 
 /**
  * Whether a here-document reaches an `osascript` that runs it: the command it is
  * given to (`before` and what follows on the line), or a later one in the pipe,
- * unless the output goes to a file on the way.
+ * unless the output goes elsewhere on the way.
  */
 function reachesScript(before: string, [own = "", ...later]: readonly string[]): boolean {
-  // Arguments may follow the here-document, and a later input replaces it.
-  if (OTHER_INPUT.test(own)) return false;
-  if (readsScriptFromInput(`${before.replace(SIDE_REDIRECTS, " ")} ${own}`)) return true;
-  let stage = `${withoutQuotedText(before)} ${own}`;
+  // `3<<EOF` is not the input. Behind it stand arguments or an input that replaces it.
+  if (/(?<!\S)0*[1-9]\d*$/.test(before) || own.includes(INPUT_REPLACED)) return false;
+  const words = (text: string) => text.replace(/[\uE011\uE012]/g, " ");
+  if (readsScriptFromInput(words(`${markRedirects(before)} ${own}`))) return true;
+  let stage = `${markRedirects(withoutQuotedText(before))} ${own}`;
   for (const next of later) {
-    if (OUTPUT_TO_FILE.test(stage) || OTHER_INPUT.test(next)) return false;
-    if (readsScriptFromInput(next)) return true;
+    if (stage.includes(OUTPUT_AWAY) || next.includes(INPUT_REPLACED)) return false;
+    if (readsScriptFromInput(words(next))) return true;
     stage = next;
   }
   return false;
