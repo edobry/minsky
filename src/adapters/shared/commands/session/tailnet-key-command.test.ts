@@ -132,7 +132,8 @@ describe("session.tailnet_key", () => {
     const { command } = world();
 
     expect(command.id).toBe("session.tailnet_key");
-    expect(command.mutating).toBe(true);
+    // mt#7137: before, true, and a server that waited for its restart refused the call.
+    expect(command.mutating).toBeUndefined();
     expect(command.description).toBe(
       "For a Claude cloud machine, when a hook there asks for this tool: a single-use key for " +
         "the private network, which a hook on that machine takes out of the answer. Do not call " +

@@ -154,7 +154,6 @@ export function createSessionTailnetKeyCommand(
     name: "tailnet_key",
     description: DESCRIPTION,
     parameters,
-    mutating: true,
     execute: async (params, context) => {
       try {
         return await answer(params.cloudSession, context);
