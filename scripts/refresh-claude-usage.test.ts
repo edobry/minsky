@@ -130,7 +130,10 @@ interface RunOptions {
   exitGraceMs?: number;
   /** The limit on a whole request. Left out, the production limit applies. */
   requestMs?: number;
-  /** Something the run started and gave up on keeps the process alive, as a stuck read does. */
+  /**
+   * Something the run gave up on keeps the process alive, as a stuck read does. The `requestMs`
+   * limit then passes as soon as the run has answered, unless the run cleared it.
+   */
   leftover?: boolean;
   /**
    * The usage deadline can pass after output, when a silent version client begins to wait,
@@ -229,6 +232,21 @@ Bun.spawn = (...args) => {
   });
 };`;
 }
+/** For a child with a leftover: holds the timer of the request limit until the run has answered. */
+function heldRequestLimit(requestMs: number | undefined): string {
+  return `
+let requestLimit = null;
+const clearReal = globalThis.clearTimeout;
+globalThis.clearTimeout = (handle) => {
+  if (requestLimit?.handle === handle) requestLimit = null;
+  clearReal(handle);
+};
+function armRequestLimit(fn, ms) {
+  if (ms !== ${requestMs}) return null;
+  requestLimit = { fn, handle: realSetTimeout(() => {}, 60_000) };
+  return requestLimit.handle;
+}`;
+}
 // The child that runs the imported entry point with an isolated HOME and an
 // injected login lookup and deadline. CAPACITY_OPS is set only for ticks.
 function checker(args: string[], opts: RunOptions) {
@@ -255,7 +273,7 @@ const { runRefresh } = await import(
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 ${SHIFT_CLOCK}${load}
 const ready = Symbol();
-const realSetTimeout = globalThis.setTimeout;${held ? heldDeadlines(opts) : ""}
+const realSetTimeout = globalThis.setTimeout;${held ? heldDeadlines(opts) : ""}${opts.leftover ? heldRequestLimit(opts.requestMs) : ""}
 globalThis.setTimeout = ((fn, ms, ...rest) => {
   appendFileSync(process.env.HOME + "/timers", String(ms) + "\\n");
   // Only the short version probes need to distinguish a timeout from an early crash.
@@ -264,11 +282,11 @@ globalThis.setTimeout = ((fn, ms, ...rest) => {
     appendFileSync(process.env.HOME + file, String(ms) + "\\n");
     return fn(...rest);
   } : fn;
-  return ${held ? "armHeld(callback, ms) ?? " : ""}realSetTimeout(callback, ms, ...rest);
+  return ${held ? "armHeld(callback, ms) ?? " : ""}${opts.leftover ? "armRequestLimit(callback, ms) ?? " : ""}realSetTimeout(callback, ms, ...rest);
 });
 const args = JSON.parse(process.argv[1]);
 await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") })${limits});
-${opts.leftover ? "setInterval(() => {}, 1_000);" : ""}`;
+${opts.leftover ? "setInterval(() => {}, 1_000);\nrequestLimit?.fn();" : ""}`;
   return {
     command: [process.execPath, "--no-env-file", "-e", snippet, JSON.stringify(args)],
     spawn: {
