@@ -6,7 +6,6 @@
  */
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { startsToolServer } from "./protocol-stdout";
 import { isolatedMinsky } from "../utils/test-utils/isolated-environment";
 
 const HERE = import.meta.dir;
@@ -15,7 +14,7 @@ const LIMIT_MS = 30_000;
 describe("a process whose stdout is reserved", () => {
   /** Every method of `console` that Bun 1.5 prints to stdout, and the other ways to get there. */
   const PROGRAM = `
-    import { releaseStdout, reserveStdoutForProtocol } from ${JSON.stringify(join(HERE, "protocol-stdout.ts"))};
+    import { reserveStdoutForProtocol } from ${JSON.stringify(join(HERE, "protocol-stdout.ts"))};
     import { log } from ${JSON.stringify(join(HERE, "../../packages/shared/src/logger.ts"))};
     const wire = reserveStdoutForProtocol();
     for (const name of ["log", "info", "debug", "dir", "dirxml", "count", "group", "trace"]) {
@@ -28,9 +27,6 @@ describe("a process whose stdout is reserved", () => {
     Bun.spawnSync(["echo", "text-child"]);
     await new Promise((done) => wire.write('{"message":1}\\n', done));
     await new Promise((done) => reserveStdoutForProtocol().write('{"message":2}\\n', done));
-    releaseStdout();
-    console.log("back-console");
-    process.stdout.write("back-stdout\\n");
   `;
 
   test("prints everything to stderr and only the transport's writes to stdout", async () => {
@@ -40,22 +36,12 @@ describe("a process whose stdout is reserved", () => {
       new Response(child.stderr).text(),
     ]);
     expect(await child.exited).toBe(0);
-    expect(stdout).toBe('{"message":1}\n{"message":2}\nback-console\nback-stdout\n');
+    expect(stdout).toBe('{"message":1}\n{"message":2}\n');
     const expected = ["log", "info", "debug", "dir", "dirxml", "count", "group", "trace"];
     for (const name of [...expected, "table", "write", "stdout", "logger"]) {
       expect(stderr).toContain(`text-${name}`);
     }
   });
-});
-
-test.each([
-  [["mcp", "start"], true],
-  [["--non-interactive", "mcp", "start", "--http"], true],
-  [["mcp", "start", "--help"], false],
-  [["mcp", "status"], false],
-  [["cockpit", "start"], false],
-])("%j starts a tool server: %p", (args, expected) => {
-  expect(startsToolServer(["bun", "cli.ts", ...args])).toBe(expected);
 });
 
 describe("minsky mcp start over stdio", () => {
@@ -65,7 +51,7 @@ describe("minsky mcp start over stdio", () => {
     "writes nothing but messages to stdout, from the start to the end",
     async () => {
       // Every log line that can go to stdout does, from the first one.
-      const env = { MINSKY_LOG_MODE: "STRUCTURED", MINSKY_LOG_LEVEL: "debug" };
+      const env = { MINSKY_LOG_MODE: "STRUCTURED", LOGLEVEL: "debug" };
       const child = minsky.start(["mcp", "start"], { env });
       let stdout = "";
       let stderr = "";
@@ -109,6 +95,8 @@ describe("minsky mcp start over stdio", () => {
       expect(stdout).not.toContain("\n\n");
       const ids = lines.map((line) => JSON.parse(line).id).filter((id) => id !== undefined);
       expect(ids.sort()).toEqual([1, 2, 3]);
+      // Written before the command itself runs, and only with debug logs on.
+      expect(stderr).toContain("Container init deferred");
       // The greeting is still there for a person who starts the server by hand.
       expect(stderr).toContain("Press Ctrl+C to stop");
       expect(stderr).toContain("Stopping Minsky MCP Server");

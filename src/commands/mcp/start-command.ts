@@ -18,7 +18,7 @@ import { MCP_ADVERTISED_VERSION } from "./advertised-version";
 import type { MinskyMCPServer } from "../../mcp/server";
 import { CommandMapper } from "../../mcp/command-mapper";
 import { withDaemonHostReads } from "../../mcp/transport-locality";
-import { releaseStdout, reserveStdoutForProtocol } from "../../mcp/protocol-stdout";
+import { reserveStdoutForProtocol } from "../../mcp/protocol-stdout";
 import { RetryingInitController } from "../../mcp/init-retry";
 import { log, setProcessRole } from "@minsky/shared/logger";
 import { SharedErrorHandler } from "../../adapters/shared/error-handling";
@@ -1698,9 +1698,10 @@ export function createStartCommand(
         const transportType = resolveMcpTransport(options).transport;
 
         // Reserved since the start of the process. With the inspector it serves no client.
-        const servesStdio = transportType === "stdio" && !options.withInspector;
-        if (!servesStdio) releaseStdout();
-        const protocolOutput = servesStdio ? reserveStdoutForProtocol() : undefined;
+        const protocolOutput =
+          transportType === "stdio" && !options.withInspector
+            ? reserveStdoutForProtocol()
+            : undefined;
 
         // Validate HTTP configuration if using HTTP transport
         if (transportType === "http") {
