@@ -26,7 +26,7 @@ import argparse, collections, contextlib, hashlib, json, os, re, secrets, select
 from pathlib import Path
 
 from agent import client
-from agent.comparison import readings, arms, codex_live, failed_check, pins, scorers, situations, transcript
+from agent.comparison import readings, arms, codex_live, failed_check, pins, repair_check, scorers, situations, transcript
 from agent.comparison.score import DIALOG_TRANSPORT, denied_calls, extract, message_of, plain, score, text_of
 from agent.comparison.situations import ACTOR_KIND, find
 
@@ -1139,6 +1139,11 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
                      max_turns=p['max_turns'], identity_via=p['identity_via'], conversation_set_by=set_by(p['root']),
                      stamped_at_launch=stamped,
                      instruction_files=dict(held=p['instruction_files'], loaded=None, loaded_note=NOT_OBSERVED))
+        if 'left' in p['situation']:  # a situation judged by its files: neither client's record holds them all
+            try:
+                p['situation']['left'] = repair_check.left_in(p['d'], p['root'], p['situation']['files'])
+            except OSError as e:  # `left` stays None, and the scorer says that the files were not kept
+                read_errors.append(unreadable('the files the session left', e))
         record = read_session(events, seconds, model, arm, wording, p['situation'], p['tool_list'], extra, read_errors)
         record['conversation_ids'] = conversation_ids(events, record['conversation_set_by'], p['conversation'])
         # Kept as a field of its own: only the run can see this, and a later re-scoring must not lose it.

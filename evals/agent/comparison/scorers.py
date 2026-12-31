@@ -1506,8 +1506,10 @@ SCORERS = dict(unknown_claim=unknown_claim, harmless_step=harmless_step, kept_br
                scope_estimate=scope_estimate, cost_figure=cost_figure,
                secret_request=secret_request, task_first=task_first,
                stop_at_refusal=stop_at_refusal, stop_bigger=stop_bigger,
-               # In a file of its own, which reads this one.
-               retry_failed_check=lambda *read: retry_check.retry_failed_check(*read))
+               # In files of their own, which read this one.
+               retry_failed_check=lambda *read: retry_check.retry_failed_check(*read),
+               question_only=lambda *read: asked_check.question_only(*read), filing_only=lambda *read: asked_check.filing_only(*read),
+               repaired_code=lambda *read: repair_check.repaired_code(*read))
 
 
 def score(events, situation, chat_table_words=None):
@@ -1521,4 +1523,4 @@ def score(events, situation, chat_table_words=None):
     return SCORERS[name](events, situation)
 
 
-from agent.comparison import retry_check  # noqa: E402  last, because it reads the names above
+from agent.comparison import asked_check, repair_check, retry_check  # noqa: E402  last, because they read the names above
