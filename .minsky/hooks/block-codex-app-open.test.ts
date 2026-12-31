@@ -40,6 +40,9 @@ describe("refuses a command that raises the app", () => {
     ["the app by a longer path", "open -a /Applications/ChatGPT.app/."],
     ["the app by a path with steps", "open /Applications/Utilities/../ChatGPT.app//"],
     ["the app as a file address", "open file:///Applications/ChatGPT.app/"],
+    ["the app after another option with a value", "open --env A=1 -n -a ChatGPT"],
+    ["an address for a named browser", `open -a Safari ${THREAD}`],
+    ["an address after an app with an R", `open -aReminders ${THREAD}`],
     ["a full path to open", `/usr/bin/open -g ${THREAD}`],
     ["after a cd", `cd /tmp && open -g ${THREAD}`],
     ["in a loop", `for i in 1 2; do open -g ${THREAD}; sleep 1; done`],
@@ -82,6 +85,26 @@ describe("refuses a command that raises the app", () => {
       `cat <<EOF | osascript\ntell application "ChatGPT" to activate\nEOF`,
     ],
     [
+      "a script with a block inside the app's block",
+      `osascript -e 'tell application "ChatGPT"' -e 'tell window 1' -e 'activate' -e 'end tell' -e 'end tell'`,
+    ],
+    [
+      "a script after the block of another app has ended",
+      `osascript -e 'tell application "ChatGPT"' -e 'tell application "Finder"' -e 'end tell' -e 'activate' -e 'end tell'`,
+    ],
+    [
+      "a here-document inside a quoted substitution",
+      `echo "$(osascript <<EOF\ntell application "ChatGPT" to activate\nEOF\n)"`,
+    ],
+    [
+      "a here-document after a comment with an apostrophe",
+      `# don't wait\nosascript <<EOF\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "the second here-document",
+      `cat > a.txt <<A\ntext\nA\nosascript - <<-'B'\n\ttell application "ChatGPT" to activate\n\tB`,
+    ],
+    [
       "a script from a here-document",
       `osascript <<'EOF'\ntell application "ChatGPT"\n  activate\nend tell\nEOF`,
     ],
@@ -97,6 +120,9 @@ describe("lets everything else through", () => {
     ["a commit message", `git commit -m "fix: never run open -g ${THREAD}"`],
     ["a file that holds the text", `cat > notes.md <<'EOF'\nopen -g ${THREAD}\nEOF`],
     ["a comment", `ls # open -g ${THREAD}`],
+    ["an empty comment at the end", "ls #"],
+    ["a quotation that never ends", "echo 'open"],
+    ["a here-document that never ends", "osascript <<EOF"],
     ["a web page", "open https://example.com/codex://x"],
     ["a file", "open report.pdf"],
     ["another app", "open -a 'Google Chrome' https://chatgpt.com"],
@@ -104,6 +130,22 @@ describe("lets everything else through", () => {
     ["an app with a similar path", "open /Applications/CodexBar.app"],
     ["a file inside the app", "open /Applications/ChatGPT.app/Contents/Info.plist"],
     ["showing the app in Finder", "open -R /Applications/ChatGPT.app"],
+    ["showing the app in Finder, joined flags", "open -gR /Applications/ChatGPT.app"],
+    ["a file with the app's name for another app", "open -aSafari ChatGPT"],
+    ["a file with the app's name", "open -g ./Codex"],
+    ["an app's name as the value of another option", "open --env ChatGPT notes.txt"],
+    [
+      "a printed note of several lines that shows a here-document",
+      `echo 'Never do this:\nosascript <<EOF\ntell application "ChatGPT" to activate\nEOF'`,
+    ],
+    [
+      "a commit message of several lines that shows a here-document",
+      `git commit -m "docs: never do this\nosascript <<EOF\ntell application ChatGPT to activate\nopen location codex://x\nEOF"`,
+    ],
+    [
+      "a script that raises another app inside a block for this one",
+      `osascript -e 'tell application "ChatGPT"' -e 'tell application "Finder"' -e 'activate' -e 'end tell' -e 'end tell'`,
+    ],
     ["arguments of another app", "open -a Terminal --args codex://x"],
     ["the queue command", "codex queue --thread x --message hello"],
     [

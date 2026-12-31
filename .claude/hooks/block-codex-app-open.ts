@@ -61,20 +61,45 @@ function namesApp(value: string): boolean {
   return APP_NAME.test(value) || APP_ID.test(value) || isAppPath(value);
 }
 
+/** Options of `open` that take a value, from its manual page. */
+const OPEN_VALUE_LETTERS = "absuio";
+const OPEN_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  "--env",
+  "--stdin",
+  "--stdout",
+  "--stderr",
+  "--arch",
+]);
+
 /** Whether `open`, given these arguments, raises the app. */
 function openRaisesApp(args: readonly string[]): boolean {
-  // What follows `--args` belongs to the program that is started.
-  const end = args.indexOf("--args");
-  const own = end === -1 ? args : args.slice(0, end);
-  // `-R` shows a file in Finder and starts nothing.
-  if (own.some((arg) => /^-[a-z]*R/.test(arg) || arg === "--reveal")) return false;
-  return own.some((arg, i) => {
-    if (APP_ADDRESS.test(arg) || isAppPath(arg)) return true;
-    // `-a name`, `-ga name`, `-aname`, and the same for `-b id`.
-    const flag = /^-[a-zA-Z]*?[ab](.*)$/.exec(arg);
-    if (!flag) return false;
-    return namesApp(flag[1] || (own[i + 1] ?? "")) || namesApp(own[i + 1] ?? "");
-  });
+  let raises = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    // What follows belongs to the program that is started.
+    if (arg === "--args") break;
+    if (arg === "--reveal") return false;
+    if (arg.startsWith("--")) {
+      if (OPEN_VALUE_OPTIONS.has(arg)) i++;
+      continue;
+    }
+    if (!/^-./.test(arg)) {
+      raises ||= APP_ADDRESS.test(arg) || isAppPath(arg);
+      continue;
+    }
+    // Joined letters: `-ga name` and `-aname` both give `-a` its value.
+    for (let at = 1; at < arg.length; at++) {
+      const letter = arg.charAt(at);
+      // `-R` shows a file in Finder and starts nothing.
+      if (letter === "R") return false;
+      if (!OPEN_VALUE_LETTERS.includes(letter)) continue;
+      const value = arg.slice(at + 1) || (args[++i] ?? "");
+      if (letter === "a" || letter === "b") raises ||= namesApp(value);
+      if (letter === "u") raises ||= APP_ADDRESS.test(value);
+      break;
+    }
+  }
+  return raises;
 }
 
 /** Stand-ins for what a script names, so that the words inside its strings are not read. */
@@ -111,15 +136,17 @@ function statementsOf(script: string): string[] {
 
 /** Whether an AppleScript or JavaScript for `osascript` raises the app. */
 function scriptRaisesApp(script: string): boolean {
-  const blocks: boolean[] = []; // one entry per open `tell`: whether it addresses the app
+  // One entry per open `tell`: whether it addresses the app. A verb belongs to the innermost.
+  const blocks: boolean[] = [];
   for (const statement of statementsOf(script)) {
     if (OPENED_ADDRESS.test(statement)) return true;
     const forApp = statement.includes(THE_APP.trim());
     const forAnother = !forApp && statement.includes(OTHER_APP.trim());
-    if (RAISING_VERB.test(statement) && (forApp || (blocks.includes(true) && !forAnother))) {
+    if (RAISING_VERB.test(statement) && (forApp || (blocks.at(-1) && !forAnother))) {
       return true;
     }
-    if (/^\s*tell\b/i.test(statement) && !/\sto\s/i.test(statement)) blocks.push(forApp);
+    if (/^\s*tell\b/i.test(statement) && !/\sto\s/i.test(statement))
+      blocks.push(forApp || (!forAnother && blocks.at(-1) === true));
     else if (/^\s*end\s+tell\b/i.test(statement)) blocks.pop();
   }
   return false;
@@ -127,33 +154,88 @@ function scriptRaisesApp(script: string): boolean {
 
 /** The program of the last command in a piece of a line. */
 function lastProgram(line: string): string {
-  return invocations(line.split(/[;&|(`]/).at(-1) ?? "").at(-1)?.program ?? "";
+  return invocations(line).at(-1)?.program ?? "";
+}
+
+/** Whether what a here-document feeds is piped on to `osascript` on its first line. */
+function pipedToScript(rest: string): boolean {
+  const parts = (rest.split(/[;&]/)[0] ?? "").split("|").slice(1);
+  return parts.some((part) => lastProgram(part) === "osascript");
+}
+
+/** A quotation, a substitution or a group that is open, and where its command began. */
+interface OpenPart {
+  closer: string;
+  outerStart: number;
 }
 
 /**
  * The here-documents given to `osascript`, directly (`osascript <<EOF`) or by a
- * pipe (`cat <<EOF | osascript`). Those of other commands are only text.
+ * pipe (`cat <<EOF | osascript`). Those of other commands are only text, and so
+ * is one that stands inside quotes, unless a `$(…)` there runs it.
  */
 function hereDocumentScripts(command: string): string[] {
   const scripts: string[] = [];
-  const lines = command.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? "";
-    const opened = /(?<!<)<<(?!<)-?\s*(['"]?)([A-Za-z_]\w*)\1/.exec(line);
-    if (!opened) continue;
-    const close = lines.findIndex((l, at) => at > i && l.trim() === opened[2]);
-    if (close === -1) continue;
-    const rest = line.slice(opened.index + opened[0].length);
-    const piped = rest
-      .split("|")
-      .slice(1)
-      .some((part) => lastProgram(part) === "osascript");
-    if (piped || lastProgram(line.slice(0, opened.index)) === "osascript") {
-      scripts.push(lines.slice(i + 1, close).join("\n"));
+  const open: OpenPart[] = [];
+  let waiting: { delimiter: string; isScript: boolean }[] = [];
+  let start = 0; // where the command at this place began
+  let i = 0;
+  const enter = (closer: string, length: number) => {
+    open.push({ closer, outerStart: start });
+    i += length;
+    start = i;
+  };
+  while (i < command.length) {
+    const ch = command.charAt(i);
+    const quoted = open.at(-1)?.closer === '"';
+    const opened = quoted
+      ? null
+      : /^<<(?!<)-?[ \t]*(['"]?)([A-Za-z_]\w*)\1/.exec(command.slice(i, i + 200));
+    if (ch === "\\") i += 2;
+    else if (ch === open.at(-1)?.closer) {
+      start = open.pop()?.outerStart ?? 0;
+      i++;
+    } else if (ch === '"') enter('"', 1);
+    else if (ch === "`") enter("`", 1);
+    else if (command.startsWith("$(", i)) enter(")", 2);
+    else if (quoted) i++;
+    else if (ch === "(") enter(")", 1);
+    else if (ch === "'") i = endOf(command, "'", i + 1);
+    else if (ch === "#" && /^$|[\s;&|(]/.test(command.charAt(i - 1)))
+      i = command.indexOf("\n", i) === -1 ? command.length : command.indexOf("\n", i);
+    else if (command.startsWith("<<<", i)) i += 3;
+    else if (opened) {
+      const after = i + opened[0].length;
+      const rest = command.slice(after, endOf(command, "\n", after));
+      const isScript = lastProgram(command.slice(start, i)) === "osascript" || pipedToScript(rest);
+      waiting.push({ delimiter: opened[2] ?? "", isScript });
+      i = after;
+    } else if (ch === "\n" && waiting.length > 0) {
+      i++;
+      for (const { delimiter, isScript } of waiting) {
+        const body: string[] = [];
+        while (i < command.length) {
+          const line = command.slice(i, endOf(command, "\n", i)).replace(/\n$/, "");
+          i = endOf(command, "\n", i);
+          if (line.trim() === delimiter) break;
+          body.push(line);
+        }
+        if (isScript) scripts.push(body.join("\n"));
+      }
+      waiting = [];
+      start = i;
+    } else {
+      i++;
+      if (/[;&|\n]/.test(ch)) start = i;
     }
-    i = close;
   }
   return scripts;
+}
+
+/** The place after the next `mark`, or the end of the text. */
+function endOf(text: string, mark: string, from: number): number {
+  const at = text.indexOf(mark, from);
+  return at === -1 ? text.length : at + 1;
 }
 
 function raisesApp(call: Invocation, command: string): boolean {
