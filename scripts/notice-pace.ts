@@ -16,6 +16,7 @@ import { NOTICE_OUTBOX_FILE_NAME } from "@minsky/domain/capacity/notice-outbox";
 import { HOUR_MS } from "@minsky/domain/capacity/pace-measure";
 import { createFilePacePlanStore } from "@minsky/domain/capacity/pace-plan-store";
 import { privateSqliteFile } from "@minsky/domain/capacity/private-sqlite-file";
+import { readPromotionEvents } from "@minsky/domain/capacity/promotion-store";
 import { accountBindingFor } from "@minsky/domain/capacity/promotions";
 import {
   RESET_NOTICE_FRESH_MS,
@@ -51,6 +52,7 @@ export function savedAccounts(stateDir: string, claudeAccount: () => Promise<str
     claudeOwner: async () => accountBindingFor("anthropic", await claudeAccount()),
     codexOwner,
     plans: (owner) => createFilePacePlanStore(stateDir).history(owner),
+    promotions: (owner) => readPromotionEvents(stateDir, owner),
     observations: () => readPrivateReset("observations", parseCodexPage),
   };
 }

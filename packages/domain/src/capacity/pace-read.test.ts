@@ -344,6 +344,29 @@ describe("measured Claude subscription use across a promotion", () => {
     }
   );
 
+  test.each(["present", "unknown"])(
+    "a single fresh shared reading under %s peak exceptions cannot make Fable first",
+    (peakExceptions) => {
+      const now = beforeExpiry;
+      const endOfWeek = now + DAY_HOURS * HOUR_MS;
+      const weekly = [
+        reading(SHARED, 99, now, endOfWeek),
+        ...[85, 85.5, 86].map((level, i) =>
+          reading(FABLE, level, now - HOUR_MS + (i * HOUR_MS) / 2, endOfWeek)
+        ),
+      ];
+      const result = read({
+        now,
+        weekly,
+        recent: weekly,
+        promotionEvents: offer({ models: ["opus"], pools: ["all"], peakExceptions }),
+      });
+      expect(levelOf(result, SHARED_WEEK)).toMatchObject({ usedPercent: 99 });
+      expect(levelOf(result, FABLE_WEEK)).toMatchObject({ emptyAt: { state: "at" } });
+      expect(result.endsFirst).toEqual(unknown(PEAK_UNAVAILABLE));
+    }
+  );
+
   test("a reset kept by a constant rate is due when proven expiry makes the week fill first", () => {
     const now = end - HOUR_MS;
     const grant = resetConfirmed(now - HOUR_MS * 4, now + 8 * HOUR_MS);

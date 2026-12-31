@@ -3,7 +3,10 @@
 import type { CodexPage } from "./codex-observation";
 import type { StoredPacePlan } from "./pace-plan";
 
+import type { PromotionEvent } from "./promotions";
+
 interface AccountReaders {
+  readonly promotions?: (owner: string) => Promise<readonly PromotionEvent[]>;
   readonly claudeOwner: () => Promise<string | null>;
   readonly codexOwner: () => Promise<string | null>;
   readonly plans: (owner: string) => Promise<readonly StoredPacePlan[]>;
@@ -33,14 +36,19 @@ async function owners(read: AccountReaders) {
 export async function readStoredAccounts(read: AccountReaders) {
   const { claude, codex } = await owners(read);
   if (!claude && !codex) return { claude: null, codex: null };
-  const [plans, page] = await Promise.all([
+  const { promotions } = read;
+  const [plans, page, promotionEvents] = await Promise.all([
     claude ? optional(() => read.plans(claude)) : null,
     codex ? optional(() => read.observations()) : null,
+    claude && promotions ? optional(() => promotions(claude)) : undefined,
   ]);
   const after = await owners(read);
   return {
     // Null history keeps the plan hold in force. Only an actual empty list means no plan.
-    claude: claude && claude === after.claude ? { owner: claude, plans } : null,
+    claude:
+      claude && claude === after.claude
+        ? { owner: claude, plans, ...(promotionEvents === undefined ? {} : { promotionEvents }) }
+        : null,
     codex: codex && codex === after.codex && page ? { owner: codex, page } : null,
   };
 }

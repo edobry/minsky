@@ -321,6 +321,12 @@ renewal it just read, without the notice.
 
 ## How promotions are evaluated
 
+The scheduled pace comparison reads existing records for the same verified account
+and checks its identity again after the read. The comparison keeps current price terms
+separate from a discount already present in earlier measurements. If the terms change
+between queries, [Conductor rechecks the forecast](conductor-pace.md#when-an-offer-ends)
+without asking the provider for another reading or changing the plan.
+
 Status is derived from the instant, so expiry needs no operator action:
 `pending`, `start-unverified` (inside the start bounds), `active`, `expired`, `withdrawn`.
 

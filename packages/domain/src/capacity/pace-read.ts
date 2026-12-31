@@ -209,7 +209,7 @@ function readLevel(
   };
 }
 
-function forecastOffers(level: LevelId, offers: readonly MeterOffer[]): ForecastOffer[] {
+export function forecastOffers(level: LevelId, offers: readonly MeterOffer[]): ForecastOffer[] {
   const changes = offers.some((o) => o.changesForecast);
   const basisOf = (offer: MeterOffer): ForecastOffer["basis"] => {
     if (!changes) return "measured-pace";

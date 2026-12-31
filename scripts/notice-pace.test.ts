@@ -2,7 +2,14 @@ import { expect, test } from "bun:test";
 import { createIsolatedServices } from "../src/utils/test-utils/isolated-services";
 import { nodeLocalFs } from "@minsky/domain/capacity/live";
 import { parseCodexPage } from "@minsky/domain/capacity/codex-observation";
-import { openNoticeOutbox } from "@minsky/domain/capacity/notice-outbox";
+import { accountBindingFor, promotionChangeSchema } from "@minsky/domain/capacity/promotions";
+import { createFilePromotionStore } from "@minsky/domain/capacity/promotion-store";
+import { privateSqliteFile } from "@minsky/domain/capacity/private-sqlite-file";
+import {
+  PACE_CHECKPOINT_SCHEMA,
+  readPaceCheckpoint,
+} from "@minsky/domain/capacity/service-pace-journal";
+import { NOTICE_OUTBOX_FILE_NAME, openNoticeOutbox } from "@minsky/domain/capacity/notice-outbox";
 import { WEEK_MINUTES } from "@minsky/domain/capacity/reset-use";
 import type { ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
 import type { WorkEvidence } from "@minsky/domain/capacity/work-pace-instruction";
@@ -825,5 +832,112 @@ test("an exhausted short allowance survives consecutive omissions and restarts u
     const renewed = await sample(shortEnd + 2, { usedPercent: 2, resetAt: shortEnd + 2 * hour });
     expect(renewed?.mode).toBe("paced");
     expect(renewed?.pointsPerHour).toBeGreaterThan(0);
+  });
+});
+
+test("the scheduled comparison rechecks once when an enrolled Claude discount ends between weekly reads", async () => {
+  await fixture(async (dir) => {
+    const id = "private-fixture";
+    const owner = accountBindingFor("anthropic", id);
+    const since = at - 60 * 60_000;
+    const endsAt = at + 1_000;
+    const store = createFilePromotionStore(dir);
+    for (const input of [
+      {
+        action: "record",
+        record: {
+          id: "winter",
+          provider: "anthropic",
+          plan: "ultra",
+          source: "public-announcement",
+          observedAt: since,
+          timezone: "UTC",
+          start: { exact: since, notBefore: null, notAfter: null },
+          endsAt,
+          terms: {
+            kind: "usage-boost",
+            maxFactor: 2,
+            provenFactor: 2,
+            pools: ["all"],
+            models: ["all"],
+            surfaces: ["cli", "desktop-app", "web-app", "mobile-app", "ide"],
+            peakExceptions: "none",
+            meterBasis: "includes-boost",
+          },
+        },
+      },
+      { action: "confirm", id: "winter", confirmedAt: since, availability: "shown" },
+    ]) {
+      await store.apply(owner, since, () => ({
+        value: true,
+        change: promotionChangeSchema.parse(input),
+      }));
+    }
+    let queries = 0;
+    async function run(now: number) {
+      const outbox = await openNoticeOutbox(dir);
+      try {
+        await compareOnNoticeTick({
+          stateDir: dir,
+          now,
+          recent: [],
+          outbox,
+          accounts: {
+            ...noticePace.savedAccounts(dir, async () => id),
+            codexOwner: async () => null,
+            observations: async () => null,
+          },
+          readWeekly: async () => {
+            queries++;
+            return {
+              owner,
+              input: {
+                now,
+                timeZone: "UTC",
+                ticks: [],
+                fableShare: null,
+                falls: [],
+                grants: [],
+                readings: [
+                  {
+                    observedAt: at,
+                    receivedAt: at,
+                    limitId: "claude",
+                    scope: "all",
+                    durationMinutes: WEEK_MINUTES,
+                    usedPercent: 85,
+                    resetAt,
+                  },
+                ],
+              },
+            };
+          },
+        });
+      } finally {
+        outbox.close();
+      }
+      using db = privateSqliteFile(
+        dir,
+        NOTICE_OUTBOX_FILE_NAME,
+        PACE_CHECKPOINT_SCHEMA
+      ).openReadOnly();
+      expect(readPaceCheckpoint(db)?.effective).toEqual([]);
+      return db
+        .query<{ value: string }, []>(
+          "SELECT value FROM kept WHERE name GLOB 'service-pace:observed:*'"
+        )
+        .all()
+        .map(({ value }) => JSON.parse(value))
+        .filter((e) => e.reason === "plan-review");
+    }
+    expect(await run(at)).toEqual([]);
+    expect(await run(endsAt - 1)).toEqual([]);
+    const due = await run(endsAt);
+    expect(due).toEqual([
+      expect.objectContaining({ at: endsAt, trigger: "claude-rate", levels: ["shared-week"] }),
+    ]);
+    expect(JSON.stringify(due)).not.toContain(id);
+    expect(await run(endsAt + 1)).toEqual(due);
+    expect(queries).toBe(1);
   });
 });

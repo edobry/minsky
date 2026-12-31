@@ -346,6 +346,17 @@ level, the time it was read, the paces and the lines.
 
 ### When an offer ends
 
+The scheduled comparison checks the same account's recorded terms even between weekly
+queries. It compares the current price of each observed Claude allowance with the last price
+for that account and period. A material change, including expiry, produces one private
+planning review for all affected levels. The review uses the measured forecast and the
+operator's existing stop line. If a deferred query leaves too few readings to project a
+time, the review records that uncertainty. The next query keeps its original due time.
+
+The first reading sets a baseline. Restarting the job or repeating the same input cannot
+issue a second review. A change of owner or renewal starts a new comparison. A missing
+reading preserves the comparison key only. A review grants no work and sends no message.
+
 `forecastOfferBasis` reports whether Conductor could read the signed-in account’s promotion
 history. An empty history permits the ordinary forecast. An unreadable history leaves the measured
 projection unknown with reason `promotions-unreadable`. The reported level, measured rates and

@@ -1,3 +1,4 @@
+import { promotionChangeSchema, type PromotionEvent } from "./promotions";
 import { grokPlan } from "./grok";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
@@ -393,4 +394,176 @@ test("a reserve established for an earlier week never moves across a change in t
   const row = changed.view.guides.find((g) => g.window.allowance.limitId === "other")?.window;
   expect(row?.plan).toBeUndefined();
   expect(row?.holds).toContain("plan-period-unverified");
+});
+
+const hour = 60 * minute;
+const chosenAt = start - hour;
+function confirmedBoost(terms = {}): PromotionEvent[] {
+  return [
+    {
+      action: "record",
+      record: {
+        id: "winter",
+        provider: "anthropic",
+        plan: "ultra",
+        source: "public-announcement",
+        observedAt: chosenAt,
+        timezone: "UTC",
+        start: { exact: chosenAt, notBefore: null, notAfter: null },
+        endsAt: start + 4 * hour,
+        terms: {
+          kind: "usage-boost",
+          maxFactor: 2,
+          provenFactor: 2,
+          pools: ["all"],
+          models: ["all"],
+          surfaces: ["cli", "desktop-app", "mobile-app", "web-app", "ide"],
+          peakExceptions: "none",
+          meterBasis: "includes-boost",
+          ...terms,
+        },
+      },
+    },
+    { action: "confirm", id: "winter", confirmedAt: chosenAt, availability: "shown" },
+  ].map((change, i) => ({
+    seq: i + 1,
+    appliedAt: chosenAt,
+    change: promotionChangeSchema.parse(change),
+  }));
+}
+const boundPlan = pacePlanSchema.parse({
+  name: "protected",
+  why: "preserve five",
+  setBy: "operator",
+  strategy: "other",
+  chosenAt,
+  reservePoints: 5,
+  stopLinePercent: 95,
+  validUntil: end,
+});
+function pricedTick(promotionEvents: readonly PromotionEvent[] | null): PaceTick {
+  const readings = [84, 84.5, 85].map((usedPercent, i) => {
+    const observedAt = chosenAt + (i * hour) / 2;
+    return { ...weekly, observedAt, receivedAt: observedAt, usedPercent };
+  });
+  return {
+    ...tick(start),
+    claude: {
+      owner: claude,
+      plans: [{ plan: boundPlan, seq: 4, recordedAt: chosenAt }],
+      readings,
+      promotionEvents,
+    },
+  };
+}
+
+test("a changed meter rate reassesses the same stop line without changing a direction or admitting work", () => {
+  using db = new Database(":memory:");
+  checkStoredPace(db, pricedTick([]));
+  const check = (events: readonly PromotionEvent[] | null) =>
+    checkStoredPace(db, pricedTick(events)).view;
+  const events = confirmedBoost();
+  const exact = check(events);
+  expect(exact?.rateReview).toMatchObject({
+    levels: ["shared-week"],
+    newWorkStops: { state: "at", earliest: start + 7 * hour, latest: start + 7 * hour },
+  });
+  expect(exact?.guides.find((g) => g.window.program === "claude")?.window).toMatchObject({
+    usedPercent: 85,
+    plan: { limitPercent: 95 },
+  });
+  expect(check([...events].reverse())?.rateReview).toBeNull();
+  const maximum = check(confirmedBoost({ provenFactor: null }));
+  expect(maximum?.rateReview?.newWorkStops).toMatchObject({
+    state: "at",
+    earliest: start + 7 * hour,
+    latest: start + 10 * hour,
+  });
+  expect(check(null)?.rateReview?.newWorkStops).toEqual({
+    state: "unknown",
+    reason: "promotions-unreadable",
+  });
+  expect(check(null)?.rateReview).toBeNull();
+  expect(check([])?.rateReview?.newWorkStops).toMatchObject({
+    state: "at",
+    earliest: start + 10 * hour,
+  });
+  expect(check(confirmedBoost({ surfaces: ["api"] }))?.rateReview).toBeNull();
+  expect(readPaceCheckpoint(db)?.effective).toEqual([]);
+});
+
+test("a lost read across an expiry retains only the previous private comparison for that same week", () => {
+  using db = new Database(":memory:");
+  const rates = confirmedBoost();
+  const input = pricedTick(rates);
+  checkStoredPace(db, input);
+  const expires = start + 4 * hour;
+  const unavailable = checkStoredPace(db, { ...input, now: expires, claude: null });
+  expect(unavailable.uncovered).toContain("claude");
+  expect(unavailable.view?.rateReview).toBeNull();
+  const now = expires + minute;
+  if (!input.claude) throw new Error("missing fixture");
+  const restored = {
+    ...input,
+    now,
+    claude: {
+      ...input.claude,
+      readings: [{ ...weekly, observedAt: now, receivedAt: now, usedPercent: 90 }],
+    },
+  };
+  const resumed = checkStoredPace(db, restored);
+  expect(resumed.view?.rateReview?.levels).toEqual(["shared-week"]);
+  expect(checkStoredPace(db, restored).view?.rateReview).toBeNull();
+  expect(readPaceCheckpoint(db)?.effective).toEqual([]);
+});
+
+test("one withdrawal covers both applicable levels, keeps the pause and does not invent a short window", () => {
+  using db = new Database(":memory:");
+  const events = confirmedBoost();
+  const base = pricedTick(events);
+  if (!base.claude || !base.claude.readings || base.claude.readings === "not-due")
+    throw new Error("missing meter fixture");
+  const readings = base.claude.readings.flatMap((row) => [row, { ...row, scope: FABLE_SCOPE }]);
+  const source = { ...base.claude, readings, holds: ["operator"] };
+  checkStoredPace(db, { ...base, claude: source });
+  const withdrawn = events.concat({
+    seq: 3,
+    appliedAt: start,
+    change: promotionChangeSchema.parse({ action: "withdraw", id: "winter" }),
+  });
+  const check = (promotionEvents: PromotionEvent[]) =>
+    checkStoredPace(db, { ...base, claude: { ...source, promotionEvents } });
+  const next = check(withdrawn);
+  expect(next.view?.rateReview?.levels).toEqual(["shared-week", "fable-week"]);
+  expect(
+    next.view?.guides.filter((g) => g.window.program === "claude").map((g) => g.window.holds)
+  ).toEqual([["operator"], ["operator"]]);
+  expect(check([...withdrawn].reverse()).view?.rateReview).toBeNull();
+  const journal = paceJournal(db, {
+    now: () => start,
+    currentIssuer: () => null,
+    requestId() {
+      throw new Error("no issue");
+    },
+  });
+  expect(journal.notices().filter((n) => n.reason === "plan-review")).toHaveLength(1);
+  expect(readPaceCheckpoint(db)?.effective).toEqual([]);
+});
+
+test("a different owner or a renewal cannot inherit a pending price comparison", () => {
+  for (const replacement of ["owner", "period"]) {
+    using db = new Database(":memory:");
+    checkStoredPace(db, pricedTick(confirmedBoost()));
+    const after = pricedTick([]);
+    if (!after.claude) throw new Error("missing meter");
+    const input = {
+      ...after,
+      claude: {
+        ...after.claude,
+        owner: replacement === "owner" ? "a".repeat(16) : claude,
+        readings: [{ ...weekly, resetAt: replacement === "period" ? end + 24 * hour : end }],
+      },
+    };
+    expect(checkStoredPace(db, input).view?.rateReview).toBeNull();
+  }
 });
