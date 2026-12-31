@@ -238,6 +238,11 @@ export const CHAT_TABLES: Record<string, ChatTable> = {
       agent_kind: NAME,
     },
   },
+  // The sender writes this record directly. Rewriting its body would break
+  // the comparison against the original note when a send is repeated.
+  mailbox_messages: {
+    leave: { sender: NAME, recipient: NAME, body: RECORD },
+  },
   peer_messages: {
     leave: {
       id: ID,
