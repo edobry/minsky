@@ -117,11 +117,21 @@ describe("ESLint arguments", () => {
     ]);
   });
 
+  test.each([
+    ["/elsewhere/reviewer", `${ROOT}/services/reviewer`, ROOT],
+    [`${ROOT}/external`, "/outside/package", "/outside"],
+  ])("discovers the project at the physical target of %s", (link, target, expected) => {
+    const canonical = (path: string) => (path === link ? target : path);
+    const inFixture = (path: string) => [`${ROOT}/minsky.json`, "/outside/.git"].includes(path);
+    expect(lintProjectRoot(link, inFixture, canonical)).toBe(expected);
+  });
+
   test("uses the enclosing lint project without changing a nested lint target", () => {
+    const noLinks = (path: string) => path;
     const nested = `${ROOT}/services/reviewer`;
     const inFixture = (path: string) =>
       [`${ROOT}/minsky.json`, `${nested}/package.json`].includes(path);
-    expect(lintProjectRoot(nested, inFixture)).toBe(ROOT);
+    expect(lintProjectRoot(nested, inFixture, noLinks)).toBe(ROOT);
     expect(eslintCommand(nested, project.workflows.lint, {}, inFixture)).toEqual([
       "bunx",
       "--bun",
@@ -129,13 +139,17 @@ describe("ESLint arguments", () => {
       ".",
       ...FORMAT,
     ]);
-    expect(lintProjectRoot(nested, (path) => inFixture(path) || path === `${nested}/.git`)).toBe(
-      nested
-    );
     expect(
-      lintProjectRoot(nested, (path) => inFixture(path) || path === `${nested}/minsky.json`)
+      lintProjectRoot(nested, (path) => inFixture(path) || path === `${nested}/.git`, noLinks)
     ).toBe(nested);
-    expect(lintProjectRoot("/unrelated/src", () => false)).toBe("/unrelated/src");
+    expect(
+      lintProjectRoot(
+        nested,
+        (path) => inFixture(path) || path === `${nested}/minsky.json`,
+        noLinks
+      )
+    ).toBe(nested);
+    expect(lintProjectRoot("/unrelated/src", () => false, noLinks)).toBe("/unrelated/src");
   });
 
   test("uses the checkout being checked, including older and nested workspaces", () => {

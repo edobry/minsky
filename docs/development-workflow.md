@@ -567,11 +567,11 @@ The merge check also keeps its existing launcher.
 
 For `minsky tools validate lint` and MCP `validate_lint`, a project opts in to
 Bun by starting `workflows.lint.jsonCommand` with `bunx --bun eslint`, as in
-this checkout's `minsky.json`. Validation looks for the nearest project config
-up to the Git root. A nested package can inherit the choice and still lint
-only its own directory. Validation builds its own argument list and ignores
-the rest of the configured command. Without that prefix, or in CI, it keeps
-the default launcher.
+this checkout's `minsky.json`. Validation follows directory symlinks and looks
+for the nearest project config up to the Git root. A nested package can inherit
+the choice and still lint only its own directory. Validation builds its own
+argument list and ignores the rest of the configured command. Without that
+prefix, or in CI, it keeps the default launcher.
 
 `minsky tools validate lint` (MCP `validate_lint`), `bun run lint`, `lint:strict` and
 `lint:fix` share one ESLint place across local workspaces. Type checks keep their

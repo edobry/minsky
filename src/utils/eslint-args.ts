@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 const CACHED_CONFIG = "eslint-rules/cached-config.js";
@@ -6,9 +6,11 @@ const CACHED_CONFIG = "eslint-rules/cached-config.js";
 /** A nested package still uses the checkout's lint runtime. Never cross a Git boundary. */
 export function lintProjectRoot(
   cwd: string,
-  exists: (path: string) => boolean = existsSync
+  exists: (path: string) => boolean = existsSync,
+  realpath: (path: string) => string = realpathSync
 ): string {
-  let dir = resolve(cwd);
+  // Follow directory links just as the child process does when it enters cwd.
+  let dir = realpath(cwd);
   for (;;) {
     if (
       ["minsky.json", ".minsky/config.json", "config/minsky.json", ".git"].some((name) =>
