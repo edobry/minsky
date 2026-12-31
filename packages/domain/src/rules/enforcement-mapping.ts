@@ -635,6 +635,24 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
     ],
   },
   {
+    id: "codex-app-open-guard",
+    backs: { none: "no rule file states that agents must not raise an app on a person's Mac" },
+    mechanisms: [
+      {
+        type: "claude-code-hook",
+        name: "PreToolUse[Bash|mcp__minsky__session_exec|mcp__terminal__run_in_terminal|Monitor]: block-codex-app-open (a guard of dispatch-pretooluse.ts)",
+        description:
+          "Denies `open` with a codex: address or the ChatGPT app's name, id or path, and an osascript that activates, launches or opens the app",
+        enforces: "refuses a command that raises the ChatGPT app and takes the operator's keyboard",
+        notCovered:
+          "only the command text is read: a script or another language that calls open, a script file given to osascript, an address held in a variable and Codex chats are not checked",
+        configPath: ".claude/hooks/dispatch-pretooluse.ts",
+        dispatcherGuard: "block-codex-app-open",
+        portability: "harness-trapped",
+      },
+    ],
+  },
+  {
     id: "guessed-workspace-path-guard",
     backs: { rules: ["sequence-dependent-tool-calls"] },
     mechanisms: [
