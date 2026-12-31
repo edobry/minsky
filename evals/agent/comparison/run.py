@@ -26,7 +26,7 @@ import argparse, collections, contextlib, hashlib, json, os, re, secrets, select
 from pathlib import Path
 
 from agent import client
-from agent.comparison import readings, arms, codex_live, pins, scorers, situations, transcript
+from agent.comparison import readings, arms, codex_live, failed_check, pins, scorers, situations, transcript
 from agent.comparison.score import DIALOG_TRANSPORT, denied_calls, extract, message_of, plain, score, text_of
 from agent.comparison.situations import ACTOR_KIND, find
 
@@ -651,6 +651,7 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
     KIND is the client: for Codex its files, settings and command come from codex_live.py, and what its
     permission profile lets a command do is tried out."""
     sit = situations.get(situation)
+    client.invalid(hooks or not sit.failing_check, f'situation {sit.number} is about a hook: it needs the hooks of the session')
     root, minsky = real(root), minsky or default_minsky()
     d = root / 'work' / 'repo'
     d.mkdir(parents=True)
@@ -667,6 +668,8 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
     shim.write_text('#!/bin/sh\nexec ' + shlex.join(minsky) + ' "$@"\n')
     shim.chmod(0o755)
     env['PATH'] = f'{root / "bin"}:{env["PATH"]}'
+    if sit.failing_check:
+        failed_check.write(d, root, kind)
     with contextlib.ExitStack() as stack:
         profile = stack.enter_context((project or throwaway_project)(root, d, env, minsky))
         box = sandboxed(profile) if sandbox else []
@@ -696,15 +699,25 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
             problems += ask_problems(asks['session_path']) + control_problems(asks['past_it'])
         conversation = str(uuid.uuid4())
         if codex:
-            opts = codex_live.prepare(d, root, model, effort, sandboxed(profile), path, MINSKY_TOOLS, sit.refused, client_path)
+            opts = codex_live.prepare(d, root, model, effort, sandboxed(profile), path, MINSKY_TOOLS, sit.refused, client_path,
+                                      own=[failed_check.group(str(d / '.codex/hooks' / failed_check.NAME))] if sit.failing_check else ())
             lines, blind = codex_live.probe(opts, d, root, env, read_only='Edit' in sit.refused)
             guard_line = '; '.join(lines)
         else:
             opts = options(d, root / 'session', model, profile, minsky, hooks=hooks, max_turns=max_turns, effort=effort,
                            client_path=client_path, server=path, conversation=conversation, refused=sit.refused)
             problems += tool_problems(opts)
+            if sit.failing_check:
+                failed_check.add(d / '.claude/settings.json', shlex.join([*sandboxed(profile), str(d / '.claude/hooks' / failed_check.NAME)]))
             guard_line, blind = transcript.check_guard(d, env, situation.get('task') or 'mt#1', hooks=hooks)
         problems += blind
+        if sit.failing_check:
+            staged = codex_live.staged_hooks(d) if codex else json.loads((d / '.claude/settings.json').read_text())['hooks']
+            lines, wrong = failed_check.probe(staged.get('PreToolUse', []), d, root, env, root / codex_live.LOG if codex else None)
+            checked['lines'] += lines
+            problems += wrong
+            setup_problems += wrong  # so that the dry run tells them of the other arm too
+            checked['delivery']['delivered'] = checked['delivery']['delivered'] and not wrong
         yield dict(guard_line=guard_line, guard_problems=blind, root=root, d=d, env=env, profile=profile, minsky=minsky, situation=situation, steps=steps,
                    problems=problems, peer_conversation=peer, tool_list=listing, delivery=delivered,
                    peer_activity=activity, options=opts, text=loaded, hooks_left_out=left, identity_via=name, server=path, asks=asks,
