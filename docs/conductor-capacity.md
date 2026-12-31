@@ -522,8 +522,8 @@ one with a time.
 Short marks under the name say what needs a look, such as “Checks stopped”, “Check billing”,
 “5h used up”, “Paused”, “Plan expired”, “Boost offered” or “Reset today”. A week that is used up
 or nearly so has an icon beside its number instead. A dashed outline without a mark is only
-waiting for a reading. The marks and the provider’s name open History and planning, which states
-everything in full. Screen readers get each full statement from its mark, and the exact values
+waiting for a reading. The provider’s name and the marks open History and planning, which states
+everything in full. The mark of an announced reset opens the post instead. Screen readers get each full statement from its mark, and the exact values
 and times from the bars.
 
 The opening comparison answers how long Minsky can keep its current pace.

@@ -295,6 +295,38 @@ test("a limit that outlives its counter is marked once and keeps the service's o
   ]);
 });
 
+test.each([4, 0])("a confirmed weekly limit keeps its mark with five hours at %s", (left) => {
+  const five = { ...short, left };
+  const codex = timing("codex", 8);
+  const week = codex.windows[0]!;
+  render(
+    <ConductorOutlook
+      executive
+      now={now}
+      pools={[pools[0]!, { name: "Codex", rows: [row, five] }]}
+      plan={plan}
+      timings={{
+        codex: {
+          ...codex,
+          windows: [
+            { ...week, kind: "used-up", runsOutAt: null },
+            {
+              ...week,
+              durationMinutes: 300,
+              kind: left ? "on-pace" : "used-up",
+              runsOutAt: null,
+              resetAt: five.resetAt,
+            },
+          ],
+        },
+      }}
+    />
+  );
+  const text = overview().getByRole("row", { name: "Codex" }).textContent;
+  expect(text).toContain("Limit reached");
+  expect(text).toContain(left ? "5h low" : "5h used up");
+});
+
 test("another renewal's exhaustion cannot block the current Codex week", () => {
   const codex = timing("codex", 8);
   render(

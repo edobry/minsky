@@ -91,9 +91,10 @@ function limitsOf(item: ComparisonLane, now: number) {
             detail: say("5-hour limit", fiveReached, five),
           }
         : undefined,
-    // A confirmed limit can outlive a counter that has room again.
+    // A confirmed weekly limit can outlive a counter that has room again. The five-hour mark
+    // does not cover it.
     other:
-      status && !fiveBinds && !weekLow && !fiveLow
+      status && !fiveBinds && !weekLow && (!fiveLow || /^(Weekly|Both)/.test(status))
         ? {
             label: empty ? "Limit reached" : "Limit low",
             detail: `${status}.${entry.limitNote ? ` ${entry.limitNote}` : ""}`,

@@ -46,7 +46,7 @@ export type ClaudeFetch = ReadingResult;
 /** The same reasons in one or two words, for the first screen. */
 export const readingAlert: Record<ReadingReason, string> = {
   "not-signed-in": "Signed out",
-  "no-reading": "No reading",
+  "no-reading": "No usage yet",
   unavailable: "Unavailable",
   denied: "No access",
   network: "Offline",
