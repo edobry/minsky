@@ -26,6 +26,8 @@ import { join } from "path";
 import { MCP_COMMAND_EFFECTS, KNOWN_UNCLASSIFIED, classifyTool } from "@minsky/shared/tool-effect";
 import { scanCommandIds, scanMutatingFlaggedIds } from "../../utils/test-utils/command-source-scan";
 
+const TARGET_MIGRATION_COMMAND = "persistence.migrate";
+
 /**
  * The registered tool surface, captured 2026-08-10.
  *
@@ -150,7 +152,8 @@ const REGISTERED_TOOL_IDS: readonly string[] = [
   "observability.reviewer-events",
   "observability.smoke-test",
   "persistence.check",
-  "persistence.migrate",
+  TARGET_MIGRATION_COMMAND,
+  "persistence.preview-migrations",
   "pr.watch.cancel",
   "pr.watch.create",
   "pr.watch.list",
@@ -345,6 +348,12 @@ describe("tool-effect coverage over the registered tool surface", () => {
     expect(classified).toBeGreaterThanOrEqual(MINIMUM_CLASSIFIED);
   });
 
+  // The source comparison reads committed objects. Only the target command can apply SQL.
+  test("migration source preview reads while the migration command can write", () => {
+    expect(classifyTool("persistence.preview-migrations")).toBe("reads");
+    expect(classifyTool(TARGET_MIGRATION_COMMAND)).toBe("mutates");
+  });
+
   test("every unclassified id is a RECORDED gap, not an oversight", () => {
     const unrecorded = REGISTERED_TOOL_IDS.filter(
       (id) => classifyTool(id) === "unclassified" && !KNOWN_UNCLASSIFIED.includes(id)
@@ -415,7 +424,7 @@ describe("drift-gate refusal set matches the mt#3924 decision", () => {
     // mt#3924 — bulk mutation.
     "tasks.bulk-edit",
     // mt#3924 — schema / store migration.
-    "persistence.migrate",
+    TARGET_MIGRATION_COMMAND,
     "rules.migrate",
     "session.migrate",
     "session.migrate-backend",

@@ -1,0 +1,98 @@
+/** Isolated Git objects for the migration reader. The remote is a local fixture. */
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { commitFile, git, identify, makeRoot } from "@minsky/domain/git/test-utils/odd-names-repo";
+
+const migrations = "packages/domain/src/storage/migrations/pg";
+const journal = `${migrations}/meta/_journal.json`;
+const first = { tag: "0000_initial", idx: 0, when: 100, version: "7", breakpoints: true };
+const next = { ...first, tag: "0001_new_table", idx: 1, when: 200 };
+const format = (entries: (typeof first)[]) =>
+  JSON.stringify({ version: "7", dialect: "postgresql", entries });
+const nextFile = `${migrations}/${next.tag}.sql`;
+
+export async function withMigrationRepo(
+  run: (fixture: {
+    root: string;
+    repo: string;
+    origin: string;
+    reference?: string;
+    base: string;
+    head: string;
+    branch: string;
+    amendTree: (
+      kind: "symlink" | "reviewer" | "stray" | "snapshot" | "orphan" | "missing" | "code"
+    ) => string;
+    readHead: () => string;
+    detachReference: () => void;
+  }) => Promise<void>,
+  borrow = false
+): Promise<void> {
+  const root = makeRoot();
+  try {
+    const origin = join(root, "seed");
+    const repo = join(root, "workspace");
+    const branch = "task/mt-1";
+    git(root, "init", "-b", "main", origin);
+    identify(origin);
+    mkdirSync(join(origin, migrations, "meta"), { recursive: true });
+    writeFileSync(join(origin, migrations, `${first.tag}.sql`), "CREATE TABLE original (id int);");
+    writeFileSync(join(origin, migrations, "meta/0000_snapshot.json"), "{}");
+    commitFile(origin, journal, format([first]), "base schema");
+    const reference = borrow ? join(root, "mirror") : undefined;
+    if (reference) git(root, "clone", "--no-hardlinks", origin, reference);
+    const args = reference ? ["--reference", reference] : [];
+    git(root, "clone", "--no-hardlinks", ...args, origin, repo);
+    identify(repo);
+    const readHead = () => git(repo, "rev-parse", "HEAD");
+    const base = readHead();
+    git(repo, "checkout", "-b", branch);
+    writeFileSync(join(repo, migrations, "meta/0001_snapshot.json"), "{}");
+    writeFileSync(join(repo, nextFile), "CREATE TABLE additions (name text);\n");
+    writeFileSync(join(repo, "package.json"), '{"scripts":{"preinstall":"exit 1"}}');
+    commitFile(repo, journal, format([first, next]), "additional table");
+    const head = readHead();
+    writeFileSync(join(repo, nextFile), "uncommitted contents");
+    const amendTree = (
+      kind: "symlink" | "reviewer" | "stray" | "snapshot" | "orphan" | "missing" | "code"
+    ) => {
+      if (kind === "symlink") {
+        symlinkSync(join(root, "unreadable"), join(repo, migrations, "0002_link.sql"));
+      } else if (kind === "reviewer") {
+        const dir = join(repo, "services/reviewer/migrations/pg");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "0001_other.sql"), "SELECT 1;");
+      } else if (kind === "missing") {
+        rmSync(join(repo, migrations, "meta/0001_snapshot.json"));
+      } else if (kind === "orphan") {
+        writeFileSync(join(repo, migrations, "meta/0002_snapshot.json"), "{}");
+      } else if (kind === "code") {
+        writeFileSync(join(repo, migrations, "unexpected.ts"), "throw new Error('unreachable');");
+      } else if (kind === "snapshot") {
+        writeFileSync(join(repo, migrations, "meta/0000_snapshot.json"), "changed");
+      } else {
+        writeFileSync(join(repo, migrations, "extra.sql"), "SELECT 1;");
+      }
+      commitFile(repo, journal, format([first, next]), "unsupported change");
+      return readHead();
+    };
+    const detachReference = () => {
+      if (!reference) throw new Error("Expected a borrowed checkout");
+      git(reference, "remote", "set-url", "origin", repo);
+    };
+    await run({
+      root,
+      repo,
+      origin,
+      reference,
+      branch,
+      base,
+      head,
+      amendTree,
+      readHead,
+      detachReference,
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
