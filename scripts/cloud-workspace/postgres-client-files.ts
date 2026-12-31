@@ -8,6 +8,12 @@
  * validates them through the real `local-cli-selection` + `postgres-tls` checks, and atomically
  * replaces `<home>/.local/state/minsky/local-cli.json` in one rename.
  *
+ * Launch only through withPostgresClientFiles or an equivalent check at the worker.
+ * Stop on any failed handoff, absent selection, competing inherited database address,
+ * or unexpected TLS directory. Never run an ordinary CLI or hook as a fallback.
+ * The local reader leaves inherited routing intact without a selection and gives a
+ * different database in the environment priority. A preview cannot authorize launch.
+ *
  * CLI usage (preview by default; pass `--execute` to write files):
  *   bun scripts/cloud-workspace/postgres-client-files.ts inspect \
  *     --provider <codex-cloud|claude-cloud> --workspace <id> --conversation <id> \
@@ -21,12 +27,15 @@
  * and are never echoed to stdout, stderr, metadata files or error messages.
  */
 
+import { dlopen } from "bun:ffi";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   chmodSync,
   lstatSync,
   mkdirSync,
-  rmdirSync,
+  closeSync,
+  constants,
+  openSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -97,7 +106,7 @@ export interface PostgresClientFs {
   realpath(path: string): string;
   lstat(path: string): LocalFileStat | null;
   readFile(path: string): string;
-  removeEmptyDir(path: string): void;
+  lockDirectory(path: string): () => void;
   mkdirPrivate(path: string): void;
   writePrivate(path: string, content: string): void;
   rename(from: string, to: string): void;
@@ -219,6 +228,27 @@ class InstallFailure extends Error {
   }
 }
 
+/** Like install-aot, lock the directory itself. Kernel ownership ends on close or process exit. */
+function lockInstallDirectory(path: string): () => void {
+  const libc = process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6";
+  const library = dlopen(libc, { flock: { args: ["int", "int"], returns: "int" } });
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const exclusiveNonblocking = 2 | 4; // LOCK_EX | LOCK_NB on Linux and macOS.
+    if (library.symbols.flock(fd, exclusiveNonblocking) !== 0) {
+      throw new Error("installation directory in use");
+    }
+    const held = fd;
+    return () => closeSync(held);
+  } catch (error) {
+    if (fd !== undefined) closeSync(fd);
+    throw error;
+  } finally {
+    library.close();
+  }
+}
+
 /** Real POSIX filesystem adapter enforcing owner-only modes (`0700` dirs, `0600` files). */
 export function realPostgresClientFs(): PostgresClientFs {
   return {
@@ -240,7 +270,7 @@ export function realPostgresClientFs(): PostgresClientFs {
       }
     },
     readFile: (path) => readFileSync(path, "utf8"),
-    removeEmptyDir: (path) => rmdirSync(path),
+    lockDirectory: lockInstallDirectory,
     mkdirPrivate(path) {
       mkdirSync(path, { mode: 0o700 });
       chmodSync(path, 0o700);
@@ -448,7 +478,8 @@ function readExistingManagedSelection(
   fs: PostgresClientFs,
   uid: number | null,
   selectionPath: string,
-  clientRoot: string
+  clientRoot: string,
+  assignment: Pick<PostgresClientBinding, "provider" | "workspaceId" | "conversationId">
 ):
   | { state: "absent" }
   | { state: "managed"; managed: ManagedSelection }
@@ -538,6 +569,16 @@ function readExistingManagedSelection(
     ) {
       return { state: "incompatible", reason: "existing managed metadata is invalid" };
     }
+    if (
+      metaParsed.data.provider !== assignment.provider ||
+      metaParsed.data.workspaceId !== assignment.workspaceId ||
+      metaParsed.data.conversationId !== assignment.conversationId
+    ) {
+      return {
+        state: "incompatible",
+        reason: "existing selection belongs to a different assignment",
+      };
+    }
     return {
       state: "managed",
       managed: {
@@ -609,7 +650,8 @@ export function inspectInstalledPostgresClient(
     resolved.fs,
     resolved.uid,
     paths.selectionPath,
-    paths.clientRoot
+    paths.clientRoot,
+    assignment
   );
   if (existing.state === "absent") {
     return {
@@ -625,9 +667,6 @@ export function inspectInstalledPostgresClient(
   const { managed } = existing;
   const { metadata, selection } = managed;
   const bindingMatches =
-    metadata.provider === assignment.provider &&
-    metadata.workspaceId === assignment.workspaceId &&
-    metadata.conversationId === assignment.conversationId &&
     sameHex(metadata.recipientFingerprint, assignment.recipientFingerprint) &&
     selection.database === assignment.database &&
     selection.port === assignment.port;
@@ -635,7 +674,7 @@ export function inspectInstalledPostgresClient(
     return {
       status: "needs-fresh-delivery",
       selectionPath: paths.selectionPath,
-      reason: "existing installation belongs to a different machine, assignment or endpoint",
+      reason: "existing installation belongs to a different machine or endpoint",
     };
   }
 
@@ -715,7 +754,7 @@ export async function installPostgresClientFiles(
   let finalInstallDir: string | null = null;
   let tempSelectionPath: string | null = null;
   let published = false;
-  let ownedLock: string | undefined;
+  let release: (() => void) | undefined;
 
   try {
     const paths = verifyDestination(
@@ -726,17 +765,15 @@ export async function installPostgresClientFiles(
     );
 
     step = "existing-selection";
-    // mkdir is exclusive across processes. A pre-existing lock remains its owner's to release.
+    // Keep the directory open through the final comparison, publication and cleanup.
     ensureDirectoryChain(resolved.fs, [
       paths.localDir,
       paths.localStateDir,
       paths.stateDir,
       paths.clientRoot,
     ]);
-    const lock = `${paths.clientRoot}/.install-lock`;
     try {
-      resolved.fs.mkdirPrivate(lock);
-      ownedLock = lock;
+      release = resolved.fs.lockDirectory(paths.clientRoot);
     } catch {
       // intentional-swallow: filesystem errors can contain private paths.
       throw new InstallFailure(
@@ -748,7 +785,8 @@ export async function installPostgresClientFiles(
       resolved.fs,
       resolved.uid,
       paths.selectionPath,
-      paths.clientRoot
+      paths.clientRoot,
+      request.expectedBinding
     );
     if (existing.state === "incompatible") {
       preservedPrevious = true;
@@ -854,7 +892,8 @@ export async function installPostgresClientFiles(
       resolved.fs,
       resolved.uid,
       paths.selectionPath,
-      paths.clientRoot
+      paths.clientRoot,
+      request.expectedBinding
     );
     if (!isDeepStrictEqual(current, existing)) {
       preservedPrevious = current.state !== "absent";
@@ -903,13 +942,7 @@ export async function installPostgresClientFiles(
       preservedPrevious,
     };
   } finally {
-    if (ownedLock) {
-      try {
-        resolved.fs.removeEmptyDir(ownedLock);
-      } catch {
-        // intentional-swallow: keep the lock closed on cleanup failure, never remove another writer's files.
-      }
-    }
+    release?.();
   }
 }
 
@@ -984,6 +1017,46 @@ export async function ensurePostgresClientFiles(
     },
     deps
   );
+}
+
+/**
+ * The worker launcher must use only the validated child environment. A refused handoff
+ * never calls start, even when the inherited environment happens to contain a usable login.
+ * The local selection reader retains its usual precedence outside this boundary.
+ */
+export async function withPostgresClientFiles(
+  options: EnsurePostgresClientFilesOptions,
+  inherited: Readonly<Record<string, string | undefined>>,
+  start: (env: Record<string, string | undefined>) => Promise<void>,
+  deps: PostgresClientFilesDeps = {}
+): Promise<PostgresClientEnsureResult> {
+  const ready = await ensurePostgresClientFiles(options, deps);
+  if (ready.status === "failed") return ready;
+  const env: Record<string, string | undefined> = { ...inherited, HOME: options.homeDir };
+  const resolved = resolveDeps(deps);
+  try {
+    const selected = applyLocalCliSelection({
+      env,
+      argv: ["tasks", "list"],
+      uid: resolved.uid,
+      configurationInitialized: false,
+      stat: (path) => resolved.fs.lstat(path),
+      readFile: (path) => resolved.fs.readFile(path),
+    });
+    if (selected.status !== "applied" || env[POSTGRES_TLS_DIR_ENV] !== ready.tlsDir) {
+      throw new Error("worker login was not selected");
+    }
+  } catch {
+    // intentional-swallow: reader errors may identify an inherited controller address.
+    return {
+      status: "failed",
+      failedStep: "validate",
+      message: "the worker environment does not select the assigned login",
+      preservedPrevious: ready.status === "reused",
+    };
+  }
+  await start(env);
+  return ready;
 }
 
 /**
@@ -1108,7 +1181,8 @@ export async function runPostgresClientFilesCli(
         resolved.fs,
         resolved.uid,
         paths.selectionPath,
-        paths.clientRoot
+        paths.clientRoot,
+        expectedBinding
       );
       if (existing.state === "incompatible") {
         throw new InstallFailure("existing-selection", existing.reason);

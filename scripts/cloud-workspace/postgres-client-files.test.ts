@@ -56,6 +56,7 @@ import {
   POSTGRES_CLIENT_STATE_DIR_RELATIVE,
   realPostgresClientFs,
   runPostgresClientFilesCli,
+  withPostgresClientFiles,
 } from "./postgres-client-files";
 
 const INVENTED_PASSWORD = "InventedWorkerCliPasswordMarker424242";
@@ -210,6 +211,135 @@ describe("assignment and delivery", () => {
       expect(existsSync(join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(false);
     }
   );
+});
+
+test("an inherited controller route cannot start a worker after failed or successful delivery", async () => {
+  const paths = createDisposableHome();
+  const { binding, sealed } = await sealForMachine("claude-cloud", machineA, basePayload);
+  const deps = { nowMs: FIXED_NOW_MS };
+  const assignment = { ...binding, database: basePayload.database, port: basePayload.port };
+  const controller = {
+    HOME: paths.homeDir,
+    MINSKY_POSTGRES_URL: "postgresql://controller.example.invalid:5432/other",
+  };
+  const launched: string[] = [];
+  const start = async (env: Record<string, string | undefined>) => {
+    launched.push(env[POSTGRES_TLS_DIR_ENV] ?? "missing");
+  };
+  const unavailable = async (): Promise<never> => {
+    throw new Error("no delivery");
+  };
+  const options = { ...paths, assignment, requestFreshDelivery: unavailable };
+  const failed = await withPostgresClientFiles(options, controller, start, deps);
+  expect(failed.status).toBe("failed");
+  expect(launched).toEqual([]);
+  // This is why an ordinary launcher must stop. The local reader deliberately leaves
+  // the existing route intact when delivery fails before creating a selection.
+  const env = { ...controller };
+  expect(applyLocalCliSelectionForHook(false, { env })).toEqual({ status: "absent" });
+  expect(env.MINSKY_POSTGRES_URL).toBe(controller.MINSKY_POSTGRES_URL);
+
+  const conflict = await withPostgresClientFiles(
+    {
+      ...options,
+      requestFreshDelivery: async () => ({
+        expectedBinding: binding,
+        sealedPackage: sealed,
+        privateKey: machineA.privateKey,
+      }),
+    },
+    controller,
+    start,
+    deps
+  );
+  expect(conflict.status).toBe("failed");
+  expect(launched).toEqual([]);
+  const against = await withPostgresClientFiles(options, controller, start, deps);
+  expect(against.status).toBe("failed");
+  expect(launched).toEqual([]);
+  const clean = await withPostgresClientFiles(options, { HOME: paths.homeDir }, start, deps);
+  expect(clean.status).toBe("reused");
+  if (clean.status === "reused") expect(launched).toEqual([clean.tlsDir]);
+});
+
+test("terminating an installer inside the critical section permits a fresh delivery", async () => {
+  const { homeDir, checkoutDir } = createDisposableHome();
+  // The child exits during the first locked selection read, without running finally.
+  // It receives only the disposable paths. No package or key crosses this boundary.
+  const child = Bun.spawnSync(
+    [
+      process.execPath,
+      "-e",
+      `
+        import { installPostgresClientFiles, realPostgresClientFs } from "./postgres-client-files";
+        const fs = realPostgresClientFs();
+        const [homeDir, checkoutDir] = process.argv.slice(-2);
+        await installPostgresClientFiles({ homeDir, checkoutDir }, {
+          fs: {
+            ...fs,
+            lstat(path) {
+              if (path.endsWith("/local-cli.json")) process.exit(37);
+              return fs.lstat(path);
+            },
+          },
+        });
+      `,
+      homeDir,
+      checkoutDir,
+    ],
+    { cwd: import.meta.dir, env: { HOME: homeDir }, timeout: 8000 }
+  );
+  expect(child.exitCode).toBe(37);
+  const { binding, sealed } = await sealForMachine("codex-cloud", machineA, basePayload);
+  const retry = await installPostgresClientFiles(
+    {
+      homeDir,
+      checkoutDir,
+      expectedEndpoint: basePayload,
+      expectedBinding: binding,
+      sealedPackage: sealed,
+      privateKey: machineA.privateKey,
+    },
+    { nowMs: FIXED_NOW_MS }
+  );
+  expect(retry.status).toBe("installed");
+});
+
+test.each([
+  { workspaceId: "ws-other" },
+  { conversationId: "conv-other" },
+  { provider: "claude-cloud" as const },
+])("a second assignment cannot take over a shared home (%o)", async (change) => {
+  const paths = createDisposableHome();
+  const original = await sealForMachine("codex-cloud", machineA, basePayload);
+  const deps = { nowMs: FIXED_NOW_MS };
+  const install = (packageForWorker: typeof original) =>
+    installPostgresClientFiles(
+      {
+        ...paths,
+        expectedEndpoint: basePayload,
+        expectedBinding: packageForWorker.binding,
+        sealedPackage: packageForWorker.sealed,
+        privateKey: machineA.privateKey,
+      },
+      deps
+    );
+  expect((await install(original)).status).toBe("installed");
+  const path = join(paths.homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH);
+  const bytes = readFileSync(path);
+  const other = await sealForMachine("codex-cloud", machineA, basePayload, change);
+  const inspect = (binding: PostgresClientBinding) =>
+    inspectInstalledPostgresClient(
+      { ...binding, database: basePayload.database, port: basePayload.port },
+      paths,
+      deps
+    );
+  const inspection = inspect(other.binding);
+  const result = await install(other);
+  expect(result.status).toBe("failed");
+  expect(inspection.status).toBe("incompatible");
+  expect(readFileSync(path).equals(bytes)).toBe(true);
+  expect(inspect(original.binding).status).toBe("reusable");
 });
 
 test("a wrong replacement endpoint leaves the earlier selection and client files intact", async () => {

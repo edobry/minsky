@@ -7,6 +7,7 @@ import {
 import { beforeAll, describe, expect, test } from "bun:test";
 
 import { LOCAL_CLI_ROLE } from "../../configuration/local-cli-selection";
+import { readCloudMessage, writeJoinMessage } from "./join-message";
 import {
   createExchangeId,
   createHandoverKeyPair,
@@ -14,11 +15,7 @@ import {
   HandoverRefusedError,
   MAX_SECRET_BYTES,
   openSecret,
-  readEnrollAnswer,
-  readEnrollRequest,
   sealSecret,
-  writeEnrollAnswer,
-  writeEnrollRequest,
 } from "./key-handover";
 import {
   CLOUD_PROVIDERS,
@@ -207,27 +204,18 @@ describe("existing key-handover size limit reproduction (AT1)", () => {
     expect((caught as HandoverRefusedError).reason).toBe("secret-size");
   });
 
-  test("the existing short Tailnet key handover still works unchanged alongside Postgres delivery", () => {
+  test("the short Tailnet key still round-trips independently of Postgres delivery", () => {
+    // The join message replaced the GitHub enrollment files. Exercise its current
+    // reader and writer as well as the small sealed block used by the installer.
     const exchangeId = createExchangeId();
-    const requestText = writeEnrollRequest({
-      exchangeId,
-      suffix: "ab12cd34",
-      sessionId: "session_01SyntheticOnly000000000",
-      publicKey: receiverPair.publicKey,
-      createdAt: FIXED_CREATED_AT,
-    });
-    const parsedRequest = readEnrollRequest(requestText, exchangeId);
-    const sealed = sealSecret(INVENTED_TAILNET_KEY, parsedRequest.publicKey, exchangeId);
-    const answerText = writeEnrollAnswer({
-      exchangeId,
-      ...sealed,
-      createdAt: FIXED_CREATED_AT,
-    });
-    const parsedAnswer = readEnrollAnswer(answerText, exchangeId);
+    const sealed = sealSecret(INVENTED_TAILNET_KEY, receiverPair.publicKey, exchangeId);
+    expect(sealed.sha256).toBe(fingerprint(sealed.block));
+    const key = openSecret(sealed, receiverPair.privateKey, exchangeId);
+    expect(key).toBe(INVENTED_TAILNET_KEY);
 
-    expect(openSecret(parsedAnswer, receiverPair.privateKey, exchangeId)).toBe(
-      INVENTED_TAILNET_KEY
-    );
+    const suffix = "ab12cd34";
+    const message = writeJoinMessage({ key, suffix });
+    expect(readCloudMessage(message)).toEqual({ kind: "join", key: INVENTED_TAILNET_KEY, suffix });
   });
 });
 
