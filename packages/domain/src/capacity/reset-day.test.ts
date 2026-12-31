@@ -15,8 +15,8 @@ const endOfDay = "2027-01-01T08:00:00.000Z";
 const url = (post: string) => `https://x.com/thsottiaux/status/${post}`;
 // The announcement that the page missed: "your" made the reader file it as personal.
 const announcement =
-  "You shouldn’t have to turn on notifications on X. Humans here decide when to reset your " +
-  "rate limits. I don’t think that’s right. At the time of announcing the last reset of the " +
+  "We should have been more open. You shouldn’t have to turn on notifications on X. Humans " +
+  "here decide when to reset your rate limits. An apology won’t fix that alone. At the time of announcing the last reset of the " +
   "year, I had already scheduled another one. See you tomorrow.";
 
 const scheduled = {
@@ -99,8 +99,18 @@ describe("a reset announced for a day", () => {
     ["the post states a time", { text: "Another reset tomorrow by 4pm PST." }],
     ["the post states noon", { text: "Another reset tomorrow at noon." }],
     ["a hedge", { text: "Maybe another reset tomorrow." }],
+    ["a likelihood", { text: "Probably another reset tomorrow." }],
+    ["a hedge in its own sentence", { text: "Another reset tomorrow. Perhaps." }],
+    ["an intention", { text: "We hope to reset tomorrow." }],
+    ["a plan", { text: "Planning another reset. See you tomorrow." }],
+    ["a possibility", { text: "There may be another reset tomorrow." }],
+    ["an expectation", { text: "Another reset should land tomorrow." }],
+    ["a condition", { text: "Another reset tomorrow unless the rollout slips." }],
     ["a question", { text: "Another reset tomorrow?" }],
     ["a negation", { text: "We won’t reset tomorrow." }],
+    ["an absence", { text: "There isn't another reset tomorrow." }],
+    ["a plain no", { text: "No reset tomorrow." }],
+    ["a doubt beside the day", { text: "Another reset is scheduled. I doubt it lands tomorrow." }],
     ["a cancellation", { text: "The reset is cancelled. See you tomorrow." }],
     ["a promotion", { text: "Double limits tomorrow." }],
     ["saved credits", { text: "Two banked resets tomorrow." }],
@@ -120,15 +130,20 @@ describe("a reset announced for a day", () => {
     expect(currentResetDay(state, last + minute)).toBeUndefined();
   });
 
-  test("a withdrawn, failed or old reading shows no day", () => {
+  test("a withdrawn or old reading shows no day", () => {
     const first = read();
     const next = seen + 5 * minute;
     expect(currentResetDay(read(null, next, first), next)).toBeUndefined();
-    const failed = updateResetNotice(first, { kind: "error", reason: "network" }, next);
-    expect(currentResetDay(failed, next)).toBeUndefined();
     expect(currentResetDay(first, next)).toBeUndefined();
     // A clock that ran backwards cannot vouch for the reading either.
     expect(currentResetDay(first, seen - minute)).toBeUndefined();
+  });
+
+  test("a failed check keeps the last good reading only until it is five minutes old", () => {
+    const at = seen + 2 * minute;
+    const failed = updateResetNotice(read(), { kind: "error", reason: "network" }, at);
+    expect(currentResetDay(failed, at)?.date).toBe("2026-12-31");
+    expect(currentResetDay(failed, seen + 5 * minute)).toBeUndefined();
   });
 
   test("two different answers for one tracker generation leave no day", () => {

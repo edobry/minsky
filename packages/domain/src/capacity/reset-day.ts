@@ -44,12 +44,28 @@ interface ScheduledPost {
   text: string;
 }
 
-const dayWords = /\b(?:today|tomorrow)\b/gi;
-const clockWords = /\b(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m\b|\d{1,2}:\d{2}\b|noon\b|midnight\b)/i;
-// A post about something else, or one that does not commit to the reset.
-const otherSubject = /\b(?:banked|saved|credits?|double|promo\w*|boost\w*|rollover)\b/i;
-const uncommitted =
-  /\b(?:maybe|might|could|teaser|hopefully|if|not|never|unlikely|cannot|cancell?ed|postponed|delayed)\b|\?|\b(?:won|can|isn|aren)['’]t (?:reset|be)\b/i;
+// Shared with the timed reader, which keeps its own narrower clock grammar.
+export const dayWords = /\b(?:today|tomorrow)\b/gi;
+export const creditWords = /\b(?:banked|saved|credits?)\b/i;
+export const promotionWords = /\b(?:double|promo\w*|boost\w*)\b/i;
+export const hedgeWords = /\b(?:maybe|might|could|teaser|hopefully|if|not|never|unlikely)\b|\?/i;
+
+// Any stated time belongs to the timed reader, including forms it does not accept.
+const anyClock = /\b(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m\b|\d{1,2}:\d{2}\b|noon\b|midnight\b)/i;
+const doubt = /\b(?:probably|perhaps|possibly|potentially|likely|cancell?ed|postponed|delayed)\b/i;
+/**
+ * These words are ordinary in the rest of a long post ("this should have been clearer"),
+ * so they count only in a sentence about the reset or the day.
+ */
+const openEnded =
+  /\b(?:may|should|would|can|hop(?:e|es|ing)|plan(?:s|ned|ning)?|aim(?:s|ing)?|want(?:s|ing)?|try(?:ing)?|tries|think|guess|expect(?:s|ed|ing)?|doubt|unless|until|depend(?:s|ing)?|no|nothing|without|cannot)\b|n['’]t\b/i;
+const aboutReset = /\b(?:reset\w*|schedul\w*|today|tomorrow)\b/i;
+
+function commits(text: string) {
+  if (hedgeWords.test(text) || doubt.test(text)) return false;
+  const sentences = text.split(/(?<=[.!?])\s+|\n+/);
+  return !sentences.some((part) => aboutReset.test(part) && openEnded.test(part));
+}
 
 /**
  * Two readings must agree: the day named in the author's own post, and the date the
@@ -60,7 +76,8 @@ export function readResetDay(post: ScheduledPost | null): ResetDay | undefined {
   if (post?.source.type !== "x_post" || post.reset_type !== "regular") return;
   if (post.scheduled_for === null) return;
   const { text } = post;
-  if (clockWords.test(text) || otherSubject.test(text) || uncommitted.test(text)) return;
+  if (anyClock.test(text) || creditWords.test(text) || promotionWords.test(text)) return;
+  if (/\brollover\b/i.test(text) || !commits(text)) return;
   const words = new Set((text.match(dayWords) ?? []).map((word) => word.toLowerCase()));
   if (words.size !== 1) return;
   const day = civil(post.announced_at).day + (words.has("tomorrow") ? DAY_MS : 0);

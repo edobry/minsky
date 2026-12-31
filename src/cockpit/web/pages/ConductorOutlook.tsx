@@ -378,10 +378,9 @@ export function ConductorOutlook({
     // Only a confirmed halt, access failure or other actionable issue warrants a warning.
     // The visit guard can decline a single attempt even when scheduled checks are healthy.
     const message =
-      impact || announcedDay || service.notice || exhaustion || budgetUnknown ? (
+      impact || service.notice || exhaustion || budgetUnknown ? (
         <>
           {impact}
-          {announcedDay && <CodexResetDay day={announcedDay} />}
           {service.notice}
           {exhaustion && (
             <span className="block text-warn-red">
@@ -405,6 +404,7 @@ export function ConductorOutlook({
       pending: service.pending,
       stamped: service.stamped,
       message,
+      news: announcedDay && <CodexResetDay day={announcedDay} />,
       reset:
         route === "codex" && hasCodexBalance && resetOutlook
           ? { view: resetOutlook, compared: !!comparison }

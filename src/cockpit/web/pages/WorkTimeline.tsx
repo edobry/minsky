@@ -46,6 +46,8 @@ export type Comparison = {
   rows: PlanRow[];
   pending?: boolean;
   message?: ReactNode;
+  /** Shown beside the estimate. Unlike a message, it does not stand in for one. */
+  news?: ReactNode;
   checking?: boolean;
   details?: ReactNode;
   stamped?: boolean;
@@ -323,6 +325,7 @@ function BalanceRow({
     !!entry.reset ||
     entry.history?.some((series) => !!series.applied) ||
     !!message ||
+    !!entry.news ||
     lane.until !== null ||
     incompleteRenewals ||
     seen?.aged ||
@@ -376,6 +379,7 @@ function BalanceRow({
           )}
         >
           {message ?? (pending ? "Checking…" : "No reading available")}
+          {entry.news}
         </td>
       ) : (
         windows.map((row, i) => (
@@ -423,6 +427,7 @@ function BalanceRow({
             )}
           </div>
           {message}
+          {entry.news}
           {entry.reset && (
             <CodexResetOutlook
               view={entry.reset.view}

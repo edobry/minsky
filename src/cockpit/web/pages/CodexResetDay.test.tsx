@@ -78,12 +78,13 @@ describe("a Codex reset announced for a day", () => {
   test("leaves a timed announcement as it was", async () => {
     const timed = { ...balance(40), resetOutlook: resetExample(now) };
     show(respond(timed));
-    await waitFor(() => expect(codex().textContent).toContain("40%"));
-    const before = codex().textContent;
+    await waitFor(() => expect(codex().textContent).toMatch(/Due by|Scheduled for|Announced/));
+    const before = codex().textContent ?? "";
     cleanup();
     show(respond({ ...timed, resetDay }));
     await waitFor(() => expect(codex().textContent).toContain(words));
-    for (const part of (before ?? "").match(/Due by[^@]*|Scheduled for[^@]*/g) ?? [])
-      expect(codex().textContent).toContain(part);
+    // The day is one added sentence. Everything the row said before is still there.
+    const added = `${words} Unconfirmed on this account. @thsottiaux`;
+    expect(codex().textContent?.replace(added, "")).toBe(before);
   });
 });

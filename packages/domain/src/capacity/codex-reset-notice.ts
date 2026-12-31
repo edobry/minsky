@@ -3,7 +3,15 @@
  * post are one source. Even a public execution report says nothing about a local allowance.
  */
 import { z } from "zod";
-import { civil, readResetDay, resetDaySchema } from "./reset-day";
+import {
+  civil,
+  creditWords,
+  dayWords,
+  hedgeWords,
+  promotionWords,
+  readResetDay,
+  resetDaySchema,
+} from "./reset-day";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -221,7 +229,6 @@ const clauses = (text: string) => text.trim().split(/[.!](?:\s+|$)/);
 const subject = /^(?:(?:another|second|a second|new) )?(?:codex )?reset\b/i;
 const timing =
   /^(?: (?:lands|landing|will land|coming|is coming))?(?: (?:today|tomorrow))? (?:before|by|at)\s+(1[0-2]|[1-9])(?::([0-5]\d))?\s*([ap])m\s*(pst|pdt|pt|pacific(?: time)?)(?: (?:today|tomorrow))?$/i;
-const dayWords = /\b(?:today|tomorrow)\b/gi;
 const clockWords = /\b\d+(?::\d+)?\s*[ap]m\b/gi;
 
 // Only resolve “another one” when a completed reset is the sole possible referent.
@@ -272,12 +279,10 @@ const completion =
 const cancellation = /(?:^|[.!]\s+)(?:codex )?reset (?:is |was |has been )?cancell?ed(?=[.!]|$)/i;
 
 function nonPromise(item: Post) {
-  if (item.reset_type === "banked" || /\b(?:banked|saved|credits?)\b/i.test(item.text))
-    return "banked";
+  if (item.reset_type === "banked" || creditWords.test(item.text)) return "banked";
   if (/\b(?:your|my|personal|rollover)\b/i.test(item.text)) return "personal";
-  if (/\b(?:double|promo\w*|boost\w*)\b/i.test(item.text)) return "promotion";
-  if (/\b(?:maybe|might|could|teaser|hopefully|if|not|never|unlikely)\b|\?/i.test(item.text))
-    return "hint";
+  if (promotionWords.test(item.text)) return "promotion";
+  if (hedgeWords.test(item.text)) return "hint";
   return null;
 }
 
@@ -658,15 +663,14 @@ export function updateResetNotice(
 }
 
 /**
- * The announced day, while the public reading behind it is current. A dispute about some
- * other, timed post does not hide it.
+ * The announced day, while the last good public reading behind it is current. A failed check
+ * does not extend that reading. A dispute about some other, timed post does not hide the day.
  */
 export function currentResetDay(state: ResetNoticeState | null, now: number) {
   const day = state?.resetDay;
   if (
     !day ||
     state.cursor === null ||
-    state.failures !== 0 ||
     now < state.checkedAt ||
     now - state.cursor >= RESET_NOTICE_FRESH_MS ||
     now >= day.endsAt
