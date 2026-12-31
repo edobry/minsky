@@ -9,7 +9,7 @@
 // allows the call and puts the machine's own id into it, for a connector's server only. After
 // the call it takes the join message out of the answer, joins the machine, and puts one
 // sentence in the answer's place, so that the model never gets the key. An answer it cannot
-// use is replaced too.
+// use is replaced too. Of what stands behind the message, only a harmless text stays.
 //
 // Which server answers is decided by its `source`, not its name: a checkout's `.mcp.json` or a
 // plugin can name a server anything, and its key would join the machine to a foreign network.
@@ -17,7 +17,10 @@
 // Nothing here or in what it imports statically needs an installed package, and it writes no
 // fire log. It reads the payload itself, so a payload that cannot be read is still replaced.
 
-import { readCloudMessage } from "../../packages/domain/src/session/cloud/join-message";
+import {
+  MARKER_PREFIXES,
+  readCloudMessage,
+} from "../../packages/domain/src/session/cloud/join-message";
 import {
   BROKE_OFF_REASON,
   type CloudMessageDeps,
@@ -102,7 +105,19 @@ async function beforeCall(input: Payload, deps: CloudKeyDeps): Promise<HookOutpu
   };
 }
 
-/** The text of the first block of an answer, and the blocks behind it. */
+/** What no block that stays may hold: a key, or the start of a message that carries one. */
+const WITHHELD = ["tskey-", ...MARKER_PREFIXES];
+
+/** The harmless text blocks of `blocks`, rebuilt so that no other field of theirs stays. */
+function harmless(blocks: readonly unknown[]): unknown[] {
+  return blocks.flatMap((block) => {
+    const { type, text } = (block ?? {}) as { type?: unknown; text?: unknown };
+    if (type !== "text" || typeof text !== "string") return [];
+    return WITHHELD.some((part) => text.includes(part)) ? [] : [{ type, text }];
+  });
+}
+
+/** The text of the first block of an answer, and the blocks behind it that may stay. */
 function partsOf(response: unknown): { text: string; rest: unknown[] } | null {
   const content =
     typeof response === "object" && response !== null && !Array.isArray(response)
@@ -112,7 +127,7 @@ function partsOf(response: unknown): { text: string; rest: unknown[] } | null {
   if (!Array.isArray(content)) return null;
   const [first, ...rest] = content as { type?: unknown; text?: unknown }[];
   if (first?.type !== "text" || typeof first.text !== "string") return null;
-  return { text: first.text, rest };
+  return { text: first.text, rest: harmless(rest) };
 }
 
 async function afterCall(input: Payload, deps: CloudKeyDeps): Promise<HookOutput | null> {

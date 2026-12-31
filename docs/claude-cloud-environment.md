@@ -120,7 +120,9 @@ is part of it.
    `session_tailnet_key` once, with that id as `cloudSession`. It starts nothing itself.
 2. The worker calls the tool. Before the call, the hook `.minsky/hooks/cloud-key-tool.ts`
    refuses it on a machine that is already connected. Else, for a connector's server, it
-   allows the call and puts the machine's own id into it.
+   allows the call and puts the machine's own id into it. There is no question to the person in
+   Auto and Accept edits; in Plan mode the call is refused, so the machine connects once the
+   plan is approved.
 3. The server makes one Tailnet key, of the same kind as the key in a message, and answers
    with the join message.
 4. After the call, the same hook takes the message out of the answer, joins as

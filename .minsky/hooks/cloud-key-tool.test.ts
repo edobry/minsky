@@ -257,6 +257,19 @@ describe("after the call", () => {
     expect(notice).toEqual({ type: "text", text: "A notice." });
   });
 
+  test("of the blocks after the first, only a harmless text block stays", async () => {
+    const answer = [
+      ...blocks(MESSAGE, `The key again: ${KEY}`),
+      { type: "resource", resource: { text: KEY } },
+      ...blocks(MESSAGE, `Read ${writeStartMessage()}`),
+      { type: "text", text: "A notice.", _meta: { copy: KEY } },
+    ];
+    const replaced = await replacement(answered(answer), machine().deps);
+
+    expect(replaced.slice(1)).toEqual(blocks("A notice."));
+    expect(JSON.stringify(replaced)).not.toContain(SECRET_PART);
+  });
+
   test("outside a cloud session it prints nothing", async () => {
     expect(await cloudKeyTool(answered(blocks(MESSAGE)), machine({ env: {} }).deps)).toBeNull();
   });

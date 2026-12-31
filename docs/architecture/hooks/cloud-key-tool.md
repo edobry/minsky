@@ -13,9 +13,13 @@ Before the call:
 | cloud session, server from a trusted place | allows, and sets `cloudSession` to the machine's own |
 | cloud session, any other server            | nothing; Claude Code decides as usual                |
 
+The allow means no question to the person in Auto and Accept edits. In Plan mode it has no
+effect, because the call is not read-only; the machine connects once the plan is approved.
+
 After the call, in cloud sessions only, it reads the join message in the answer's first block,
 joins the machine as `cloud-join-message.ts` does for a message, and puts one sentence in the
-answer's place. An answer it cannot read is replaced too, so no key reaches the model.
+answer's place. An answer it cannot read is replaced too, so no key reaches the model. Of the
+blocks behind the first, only a text block with no key and no message marker stays.
 
 Trusted is a server whose `mcp_server.source` is `dynamic` (a connector in a cloud session) or
 `claudeai` (one that Claude Code fetches itself). The name does not count: a checkout's

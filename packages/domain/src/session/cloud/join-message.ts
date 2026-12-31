@@ -21,7 +21,7 @@ export const START_MARKER = "minsky-cloud-start v1";
 export const JOIN_MARKER = "minsky-cloud-join v1";
 
 /** A first line that begins with one of these is for the hook, whatever follows it. */
-const MARKER_PREFIXES = ["minsky-cloud-start", "minsky-cloud-join"];
+export const MARKER_PREFIXES = ["minsky-cloud-start", "minsky-cloud-join"];
 
 export const isCloudMessageText = (text: string): boolean =>
   MARKER_PREFIXES.some((prefix) => text.startsWith(prefix));

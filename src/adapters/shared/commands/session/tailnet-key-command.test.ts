@@ -19,6 +19,8 @@ interface Options {
   config?: () => unknown;
   /** The status of the request that creates the key, or "lost" for no reply. */
   create?: number | "lost";
+  /** How long the request that creates the key takes. */
+  createMs?: number;
 }
 
 function world(options: Options = {}) {
@@ -37,6 +39,7 @@ function world(options: Options = {}) {
     fetch: async (url, init) => {
       if (url.endsWith("/oauth/token")) return Response.json({ access_token: "invented-token" });
       made.push(JSON.parse(String(init.body)) as unknown);
+      time += options.createMs ?? 0;
       if (options.create === "lost") throw new Error(`lost ${KEY}`);
       if (options.create !== undefined) return new Response("{}", { status: options.create });
       return Response.json({
@@ -178,6 +181,37 @@ describe("session.tailnet_key", () => {
       "30 keys were made within the last hour, which is the most. No key was made."
     );
     expect(made).toHaveLength(30);
+  });
+
+  test.each([
+    ["made", {}],
+    ["may exist", { create: "lost" as const }],
+  ])("counts the hour from the end of a call in which a key was %s", async (_name, options) => {
+    const { call, made, later } = world({ ...options, createMs: 5_000 });
+    for (let n = 0; n < 6; n += 1) await call().catch(() => {});
+
+    // An hour after the first call started, and not yet an hour after it ended.
+    later(HOUR - 30_000);
+    expect(await refusal(call())).toContain("This session got 6 keys");
+    expect(made).toHaveLength(6);
+
+    later(5_000);
+    await call().catch(() => {});
+    expect(made).toHaveLength(7);
+  });
+
+  test("counts the hour of the 30 from the end of each call", async () => {
+    const { call, made, later } = world({ createMs: 5_000 });
+    const ids = [1, 2, 3, 4, 5, 6].map((n) => `session_0000000000000${n}`);
+    for (const id of ids.slice(0, 5)) for (let n = 0; n < 6; n += 1) await call(id);
+
+    later(HOUR - 150_000);
+    expect(await refusal(call(ids[5]))).toContain("30 keys were made");
+    expect(made).toHaveLength(30);
+
+    later(5_000);
+    await call(ids[5]);
+    expect(made).toHaveLength(31);
   });
 
   test("takes the place before the key is made, so calls at once stay under it", async () => {

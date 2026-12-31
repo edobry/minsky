@@ -152,7 +152,8 @@ function gitleaksFailure(deps: CloudBootstrapDeps): string | null {
 function callTheKeyTool(cloudSession: string): string {
   return (
     "When this machine started, it was not connected to live Minsky. Before you work on the " +
-    "request, call the Minsky connector's tool `session_tailnet_key` once, with `cloudSession` " +
+    "request (in plan mode: once the plan is approved), call the Minsky connector's tool " +
+    "`session_tailnet_key` once, with `cloudSession` " +
     `set to \`${cloudSession}\` (if it is not loaded, look for it among your tools by that ` +
     "name). Its answer says whether the machine is connected; on a fresh machine it can take a " +
     "few minutes. If there is no such tool, or it fails, go on without it and try no other way. " +

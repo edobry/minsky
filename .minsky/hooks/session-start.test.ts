@@ -228,7 +228,7 @@ const MACHINE_ID = "cse_invented01";
 // The spec's words. A change here is a change of what every cloud worker is told.
 const CALL_THE_TOOL =
   "When this machine started, it was not connected to live Minsky. Before you work on the " +
-  "request, call the Minsky connector's tool `session_tailnet_key` once, with `cloudSession` " +
+  "request (in plan mode: once the plan is approved), call the Minsky connector's tool `session_tailnet_key` once, with `cloudSession` " +
   `set to \`${MACHINE_ID}\` (if it is not loaded, look for it among your tools by that name). ` +
   "Its answer says whether the machine is connected; on a fresh machine it can take a few " +
   "minutes. If there is no such tool, or it fails, go on without it and try no other way. " +

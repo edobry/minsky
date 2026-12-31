@@ -126,9 +126,13 @@ export function createSessionTailnetKeyCommand(
       // The place is given back only if surely no key was made.
       if (error instanceof WorkerKeyError && !error.keyMayExist) {
         issued = issued.filter((other) => other !== place);
+      } else {
+        place.at = environment.now();
       }
       throw error;
     }
+    // The hour counts from here, where the key exists, not from when the call began.
+    place.at = environment.now();
     return writeJoinMessage({ key: authKey, suffix: deviceSuffix(session) }, "tool-answer");
   }
 
