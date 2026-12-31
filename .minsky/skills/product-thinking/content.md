@@ -124,7 +124,8 @@ Examples are from the 2026-07-16 cockpit audit (mt#2880).
 7. **Glance over query.** If the operator must open, filter, or ask to learn whether anything
    needs them, the default has failed (radiator, not interrogation). _Violates:_ 37 workstreams
    needing expansion to find the stuck one. _Satisfies:_ rail attention badge.
-8. **Density over whitespace.** Value ÷ (time + space). Expert daily-loop surfaces reward
+8. **Density over whitespace.** Value ÷ (time + space). Dense means many facts per glance, not
+   many words: draw first, per `docs/design-system.md` §8. Expert daily-loop surfaces reward
    compression — monospace anchors, tabular-nums, compact rows — bounded by Gestalt grouping,
    not by marketing aesthetics. _Violates:_ one-fact cards with card-title chrome.
    _Satisfies:_ `/cockpit-design` density patterns; Bloomberg's no-whitespace stance.
@@ -132,7 +133,8 @@ Examples are from the 2026-07-16 cockpit audit (mt#2880).
    degraded, never as a clean zero; no event → no motion (plant canon's honest-motion law,
    generalized). _Violates:_ a widget whose queries all threw rendering healthy-looking zeros
    (the mt#2076 five-week blind spot). _Satisfies:_ `queryFailureCount` → AnomalyBanner
-   convention (mt#2758).
+   convention (mt#2758). Honest does not mean a caveat sentence: old, missing, estimated and
+   changed each have a drawn look in `docs/design-system.md` §8.1.
 10. **Derived identity over raw internals.** Every label is a derived human-legible name plus
     the canonical anchor (`mt#X`, `PR #N`, short id). Raw prompt text, `unknown:hash:` actor
     ids, and bare UUID hashes are internals — never primary identity. _Violates:_ tab strip of hash prefixes; agent rows
@@ -185,7 +187,8 @@ layout, or an audit of a whole surface, gets both.
 4. **Confirm it afterwards.** Ask each what they knew beforehand. If one was not a stranger after all,
    its findings do not count: run that one again.
 5. **Check every finding on the design, then answer it:** wrong, changed, or left as it is with a
-   reason. A confirmed "misleading" is always changed. One round is enough, unless the findings
+   reason. A confirmed "misleading" is always changed, first by a clearer shape, position or
+   mark, and by a sentence only if that still misleads. One round is enough, unless the findings
    change the design as a whole.
 
 Show the principal at most five lines: what was found and what you did about it. Call it a simulated
