@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { resolveDelegation, type DelegationPolicy } from "./provider-policy";
 
+const stoppedReason = "provider-stopped";
 const now = Date.UTC(2026, 11, 31, 1);
 const subject = {
   resourceId: "res",
@@ -87,10 +88,33 @@ describe("delegation evidence", () => {
     ])
       expect(check(now, { ...exception, ...change })).toMatchObject({
         kind: "hold",
-        reason: "provider-stopped",
+        reason: stoppedReason,
       });
     expect(check(now - 1)).toMatchObject({ kind: "hold", direction: { validUntil: now } });
-    expect(check(now + 5)).toMatchObject({ kind: "hold", reason: "provider-stopped" });
+    expect(check(now + 5)).toMatchObject({ kind: "hold", reason: stoppedReason });
+
+    const second = { ...exception, sourceRef: "other-exception", validUntil: now + 10 };
+    const overlap = (at: number, startsAt = now) =>
+      resolveDelegation(
+        {
+          assessedAt: at,
+          delegationPolicy: {
+            ...policy,
+            providers: [{ ...stop, exceptions: [exception, { ...second, startsAt }] }],
+          },
+        },
+        job
+      )(subject, route.modelId);
+    expect(overlap(now)).toMatchObject({
+      kind: "hold",
+      reason: stoppedReason,
+      direction: { validUntil: now + 5 },
+    });
+    expect(overlap(now + 5)).toMatchObject({
+      kind: "allowed",
+      direction: { exceptionRef: second.sourceRef, validUntil: now + 10 },
+    });
+    expect(overlap(now + 10)).toMatchObject({ kind: "hold", reason: stoppedReason });
   });
 
   test("an unreadable direction, duplicate identity or stale proof holds only delegated work", () => {

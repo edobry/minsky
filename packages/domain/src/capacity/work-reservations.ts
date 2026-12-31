@@ -123,11 +123,27 @@ type Outcome =
 
 const named = (s: string) => typeof s === "string" && s.trim() === s && s.length > 0;
 const clock = (ms: number) => Number.isSafeInteger(ms) && ms >= 0;
-const occupies = (use: Reservation) =>
-  use.status === "offered" ||
-  use.status === "accepted" ||
-  use.status === "started" ||
-  use.status === "interrupted";
+// Withdrawing permission does not tell us whether the worker already started.
+// Reserve its points and slots until the worker declines or its exit is confirmed.
+function pendingStop(use: Reservation): Resolution | null {
+  const last = use.history.at(-1);
+  return use.status === "withdrawn" &&
+    last?.kind === "withdrawn" &&
+    last.reason === "provider-stopped"
+    ? last
+    : null;
+}
+
+const hasHolder = (use: Reservation) =>
+  use.status === "accepted" || use.status === "started" || use.status === "interrupted";
+/** Use the same unresolved obligations for the machine and its funding ledger. */
+export function occupiesReservation(use: Reservation): boolean {
+  return use.status === "offered" || hasHolder(use) || pendingStop(use) !== null;
+}
+
+// Recording order can differ from event time when an earlier start arrives late.
+const aheadOf = (use: Reservation, now: number) =>
+  use.offeredAt > now || use.history.some((event) => event.at > now);
 
 function valid(queue: WorkQueue): boolean {
   return validIdentity(queue.identity) && named(queue.evidenceId) && clock(queue.input.assessedAt);
@@ -241,11 +257,16 @@ function withCharges(
 function compare(queue: WorkQueue, uses: readonly Reservation[], self?: Reservation): Decision {
   if (queue.pace !== "positive")
     return { kind: "hold", reason: queue.pace === "paused" ? "paused" : "unknown" };
-  const active = uses.filter(occupies);
+  const active = uses.filter(occupiesReservation);
   const unavailable = new Set(active.flatMap((r) => (r === self ? [] : r.requirement.slots)));
   const assigned = new Set(
     uses
-      .filter((r) => r !== self && r.status !== "withdrawn" && r.status !== "expired")
+      .filter(
+        (r) =>
+          r !== self &&
+          r.status !== "expired" &&
+          (r.status !== "withdrawn" || pendingStop(r) !== null)
+      )
       .map((r) => r.requirement.jobId)
   );
   const jobs = queue.input.jobs.map((job) => {
@@ -294,7 +315,7 @@ function stillEligible(use: Reservation, queue: WorkQueue, uses: readonly Reserv
   );
 }
 
-/** Only an affirmative stop on this exact pending assignment can free the slot.
+/** Only an affirmative stop on this exact pending assignment can withdraw the offer.
  * Lost or replaced route evidence blocks acceptance but proves no cancellation. */
 function stoppedDirection(queue: WorkQueue, use: Reservation): ProviderDirection | null {
   const offered = use.proposal;
@@ -380,7 +401,7 @@ export function scheduleWork(
     !named(requestId) ||
     !clock(queue.offerExpiresAt) ||
     queue.offerExpiresAt <= now ||
-    prior.state.uses.some((r) => r.offeredAt > now || (r.history.at(-1)?.at ?? 0) > now)
+    prior.state.uses.some((r) => aheadOf(r, now))
   )
     return { kind: "refused" };
   const useId = JSON.stringify(["offer", requestId]);
@@ -444,19 +465,25 @@ function transition(
   queue: WorkQueue,
   uses: readonly Reservation[]
 ): Status | null {
+  const stop = pendingStop(use);
+  if (stop && event.kind === "started") {
+    // This records a physical fact. A withdrawal never permits a new start.
+    return event.at >= use.offeredAt && event.at < stop.at && event.at < use.expiresAt
+      ? "started"
+      : null;
+  }
+  if (event.at < (use.history.at(-1)?.at ?? use.offeredAt)) return null;
   switch (event.kind) {
     case "accept":
       return use.status === "offered" && stillEligible(use, queue, uses) ? "accepted" : null;
     case "declined":
-      return use.status === "offered" ? "declined" : null;
+      return use.status === "offered" || stop ? "declined" : null;
     case "started":
       return use.status === "accepted" ? "started" : null;
     case "interrupted":
       return use.status === "started" ? "interrupted" : null;
     case "returned":
-      return event.confirmedExit === true && occupies(use) && use.status !== "offered"
-        ? "returned"
-        : null;
+      return event.confirmedExit === true && hasHolder(use) ? "returned" : null;
     default:
       return null;
   }
@@ -475,11 +502,11 @@ export function updateWork(
     !use ||
     !matches(use, event) ||
     !clock(event.at) ||
-    event.at > queue.input.assessedAt
+    event.at > queue.input.assessedAt ||
+    aheadOf(use, queue.input.assessedAt)
   )
     return { kind: "refused" };
   if (use.history.some((e) => isDeepStrictEqual(e, event))) return { kind: "unchanged" };
-  if (event.at < (use.history.at(-1)?.at ?? use.offeredAt)) return { kind: "refused" };
   const status = transition(event, use, queue, prior.state.uses);
   if (!status) return { kind: "refused" };
   const uses = prior.state.uses.map((u) =>

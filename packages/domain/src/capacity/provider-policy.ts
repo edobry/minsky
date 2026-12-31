@@ -177,7 +177,7 @@ export function resolveDelegation(
       );
       const permission = matches[0];
       if (!permission || matches.length > 1 || permission.startsAt > now) {
-        const next = matches.flatMap((e) => (e.startsAt > now ? [e.startsAt] : []));
+        const next = matches.map((e) => (e.startsAt > now ? e.startsAt : e.validUntil));
         return {
           kind: "hold",
           reason: "provider-stopped",

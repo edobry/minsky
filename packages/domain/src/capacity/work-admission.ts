@@ -738,7 +738,7 @@ function assessResource(
   if (windows.length === 0) return held("no-applicable-window");
 
   const floors = choice.kind === "allowed" ? choice.floors : [];
-  const missing = floors.find((f) => !resource.windows.some((w) => w.windowId === f.windowId));
+  const missing = floors.find((f) => !windows.some((w) => w.windowId === f.windowId));
   if (missing) return held("provider-allowance-unverified", { windowId: missing.windowId });
   const uses: ProposedWindowUse[] = [];
   let validUntil = Math.min(

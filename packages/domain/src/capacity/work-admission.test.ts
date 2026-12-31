@@ -1479,6 +1479,10 @@ describe("provider direction for delegated work", () => {
     expect(check(short(6, 0))).toEqual(exact);
     expectResourceHold(check(), "provider-allowance-unverified");
     expectResourceHold(
+      check({ ...short(8), models: ["other-model"] }),
+      "provider-allowance-unverified"
+    );
+    expectResourceHold(
       check(short(9), [
         { holdId: "external", scope: { kind: "all" }, startsAt: NOW, endsAt: null },
       ]),

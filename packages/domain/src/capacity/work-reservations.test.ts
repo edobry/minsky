@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { AdmissionInput, AdmissionJob, AdmissionResource } from "./work-admission";
 import type { AdmissionJournal, JournalIdentity, JournalRecord } from "./work-admission-journal";
 import {
+  occupiesReservation,
   scheduleWork,
   updateWork,
   type Schedule,
@@ -833,5 +834,90 @@ describe("provider directions on a recovered journal", () => {
       });
       expect(scheduleWork(host().open(), mislabeled, "mislabel").kind).toBe("held");
     }
+  });
+
+  test("a start before withdrawal can arrive afterwards without reviving the offer", () => {
+    const store = host();
+    const a = issued(store, request("allow"));
+    const stopped = request("stop", "r2");
+    const stop = queue({ ...stopped.input, assessedAt: now + 10 });
+    expect(scheduleWork(store.open(), stop, "stop").kind).toBe("held");
+    const later = queue({ ...stop.input, assessedAt: now + 20 });
+    const start = { kind: "started" as const, ...evidence(a, now + 4) };
+    for (const change of [
+      { at: now - 1 },
+      { at: now + 10 },
+      { at: now + 11 },
+      { scope: "unrelated" },
+      { tenure: "replaced" },
+      { owner: "another" },
+      { slots: ["other-machine"] },
+    ]) {
+      expect(updateWork(store.open(), later, { ...start, ...change }).kind).toBe("refused");
+    }
+    const early = queue({ ...stop.input, assessedAt: now + 9 });
+    expect(updateWork(store.open(), early, start).kind).toBe("refused");
+    const noStart = { ...start, kind: "returned" as const, at: now + 16, confirmedExit: true };
+    expect(updateWork(store.open(), later, noStart).kind).toBe("refused");
+    expect(updateWork(store.open(), later, start).kind).toBe("recorded");
+    expect(updateWork(store.open(), later, start).kind).toBe("unchanged");
+    expect(updateWork(store.open(), later, { ...start, kind: "accept" }).kind).toBe("refused");
+    const exit = { ...start, kind: "returned" as const, confirmedExit: true, at: now + 8 };
+    expect(updateWork(store.open(), later, { ...exit, confirmedExit: false }).kind).toBe("refused");
+    expect(updateWork(store.open(), early, exit).kind).toBe("refused");
+    expect(updateWork(store.open(), later, exit).kind).toBe("recorded");
+    expect(scheduleWork(store.open(), early, "rewind").kind).toBe("refused");
+    expect(updateWork(store.open(), later, exit).kind).toBe("unchanged");
+    const uses = store.records.at(-1)?.command.state.uses;
+    expect(uses).toHaveLength(1);
+    expect(uses?.[0]?.history.map((h) => h.kind)).toEqual(["withdrawn", "started", "returned"]);
+    expect(uses?.[0]?.proposal.windows[0]?.costPoints).toBe(6);
+  });
+
+  test("ledger and machine reservations use the same pending and released states", () => {
+    const store = host();
+    const a = issued(store, request("allow"));
+    const stopped = request("stop", "r2");
+    const stop = queue({ ...stopped.input, assessedAt: now + 10 });
+    const occupied = () => store.records.at(-1)?.command.state.uses.filter(occupiesReservation);
+    expect(occupied()).toHaveLength(1);
+    expect(scheduleWork(store.open(), stop, "stop").kind).toBe("held");
+    expect(occupied()).toHaveLength(1);
+    const start = { kind: "started" as const, ...evidence(a, now + 4) };
+    expect(updateWork(store.open(), stop, start).kind).toBe("recorded");
+    expect(occupied()).toHaveLength(1);
+    const exit = { ...start, kind: "returned" as const, at: now + 9, confirmedExit: true };
+    expect(updateWork(store.open(), stop, exit).kind).toBe("recorded");
+    expect(occupied()).toHaveLength(0);
+    const pause = host();
+    issued(pause);
+    expect(scheduleWork(pause.open(), queue({}, { pace: "paused" }), "pause").kind).toBe("held");
+    expect(pause.records.at(-1)?.command.state.uses.filter(occupiesReservation)).toHaveLength(0);
+  });
+
+  test("withdrawal alone cannot give another worker the machine or the reserved points", () => {
+    const store = host();
+    const a = issued(store, request("allow"));
+    const stopped = request("stop", "r2");
+    const stop = queue({ ...stopped.input, assessedAt: now + 10 });
+    expect(scheduleWork(store.open(), stop, "stop").kind).toBe("held");
+    const next = queue({ jobs: [job("b")], assessedAt: now + 20 });
+    expect(scheduleWork(store.open(), next, "same-slot").kind).toBe("held");
+    const otherSlot = queue(
+      { ...next.input, resources: [resource(14)] },
+      { requirements: next.requirements.map((r) => ({ ...r, slots: ["spare"] })) }
+    );
+    expect(scheduleWork(store.open(), otherSlot, "same-points").kind).toBe("held");
+    const sameJob = queue(
+      { ...otherSlot.input, jobs: [job("a")], resources: [resource()] },
+      {
+        requirements: otherSlot.requirements,
+      }
+    );
+    expect(scheduleWork(store.open(), sameJob, "same-job").kind).toBe("held");
+    const declined = { kind: "declined" as const, ...evidence(a, now + 16) };
+    expect(updateWork(store.open(), next, declined).kind).toBe("recorded");
+    expect(updateWork(store.open(), next, declined).kind).toBe("unchanged");
+    expect(scheduleWork(store.open(), next, "after-confirmation").kind).toBe("offered");
   });
 });
