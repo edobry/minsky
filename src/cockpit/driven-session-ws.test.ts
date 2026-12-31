@@ -522,6 +522,15 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
       const messages = collectMessages(ws);
       // Was minsky_unrecoverable, which the view labels "not resumable".
       await waitUntil(() => messages.length > 0);
+      // A page sends what was typed while it reconnected as soon as the socket opens.
+      ws.send(JSON.stringify({ text: "typed meanwhile" }));
+      ws.send("plain text");
+      ws.send(JSON.stringify({ text: "  " }));
+      await waitUntil(() => messages.length > 2);
+      expect(messages.splice(1)).toEqual([
+        { type: "minsky_input_refused", text: "typed meanwhile" },
+        { type: "minsky_input_refused", text: "plain text" },
+      ]);
       expect(messages).toEqual([{ type: "minsky_error", message: reason, sessionId: "prior" }]);
       const state = messages.reduce(foldDrivenSessionEvent, createInitialDrivenAccumulatorState());
       expect([state.runStatus, state.harnessSessionId]).toEqual(["crashed", "prior"]);
@@ -671,7 +680,7 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
     for (const child of children) child.proc.exit(0);
   });
 
-  test("a crashed Codex drive that another process is resuming still shows what happened", async () => {
+  test("a crashed Codex drive that cannot be resumed now still shows what happened", async () => {
     const registry = new DrivenSessionRegistry();
     const { spawnFn } = makeFakeSpawnFn();
     const record = {
@@ -695,15 +704,23 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
     const payload = { type: "minsky_error", message: "Sign-in changed" };
     record.eventLog.push({ seq: 0, receivedAt: "2026-01-01T00:00:01Z", payload });
     registry.register(record);
-    const s = await startTestServer(registry, spawnFn, async () => ({ outcome: "locked" }));
-    closeList.push(s.close);
-    const ws = new WebSocket(s.wsUrl("/api/driven-session/elsewhere/ws"), {
-      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
-    });
-    socketList.push(ws);
-    const messages = collectMessages(ws);
-    await waitUntil(() => messages.length > 0);
-    expect(messages).toEqual([payload]);
+    const failures: (typeof orchestrateDrivenSessionResume)[] = [
+      async () => ({ outcome: "locked" }),
+      async () => {
+        throw new Error("database gone");
+      },
+    ];
+    for (const resume of failures) {
+      const s = await startTestServer(registry, spawnFn, resume);
+      closeList.push(s.close);
+      const ws = new WebSocket(s.wsUrl("/api/driven-session/elsewhere/ws"), {
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      socketList.push(ws);
+      const messages = collectMessages(ws);
+      await waitUntil(() => messages.length > 0);
+      expect(messages).toEqual([payload]);
+    }
   });
 
   test("views that open during a resume wait for the same one", async () => {

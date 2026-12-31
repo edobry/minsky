@@ -43,7 +43,11 @@ export function driveSelectionError(
   return null;
 }
 
-/** Strip billing, gateway and automatic login overrides from a copy only. */
+/**
+ * Strip billing, gateway and automatic login overrides from a copy only. A subscription drive gets
+ * no key at all. For API access the transport adds the configured key afterwards, and configuration
+ * reads `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` of the service before any config file.
+ */
 export function driveEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env = { ...base };
   for (const name of [

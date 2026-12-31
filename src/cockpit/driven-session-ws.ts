@@ -104,7 +104,9 @@ export function attachDrivenSessionWebSocket(
     const attempt = resolveDrivenSessionForUpgrade(sessionId, registry, orchestrateResume)
       .catch((err): UpgradeResolution => {
         log.error(`[driven-session] resume failed: ${getLoggableErrorSummary(err)}`);
-        return { kind: "locked" };
+        // A drive that crashed in this process can still be read.
+        const crashed = isResumableCrash(registry.get(sessionId));
+        return crashed ? { kind: "attach", record: crashed } : { kind: "locked" };
       })
       .finally(() => attempts.delete(sessionId));
     attempts.set(sessionId, attempt);
@@ -466,6 +468,13 @@ function wireDrivenSessionSocket(
   };
   record.subscribers.add(subscriber);
 
+  // A page sends what was typed during a reconnect as soon as the socket opens, which can be to a
+  // drive that failed to resume. Give the text back instead of dropping it.
+  const deliver = (text: string) => {
+    if (sendDrivenSessionInput(record, text) || !text.trim() || ws.readyState !== ws.OPEN) return;
+    ws.send(JSON.stringify({ type: "minsky_input_refused", text }));
+  };
+
   ws.on("message", (data: Buffer | ArrayBuffer | Buffer[]) => {
     const text = rawDataToString(data);
 
@@ -473,7 +482,7 @@ function wireDrivenSessionSocket(
     try {
       parsed = JSON.parse(text);
     } catch {
-      sendDrivenSessionInput(record, text);
+      deliver(text);
       return;
     }
 
@@ -484,12 +493,12 @@ function wireDrivenSessionSocket(
         return;
       }
       if (typeof obj["text"] === "string") {
-        sendDrivenSessionInput(record, obj["text"]);
+        deliver(obj["text"]);
         return;
       }
     }
     // Unrecognized JSON shape — forward the raw text as best-effort input.
-    sendDrivenSessionInput(record, text);
+    deliver(text);
   });
 
   ws.on("close", () => {

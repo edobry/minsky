@@ -8,6 +8,7 @@ import {
   realpathSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -56,9 +57,12 @@ function candidate(base: string, cliTarget?: string, versions: Versions = {}) {
     })
   );
   writeFileSync(entry, "throw Error('unexpected entry')", { mode: 0o700 });
+  const native = join(cli, "vendor/test-target/bin/codex");
+  mkdirSync(dirname(native), { recursive: true });
+  writeFileSync(native, "native program", { mode: 0o700 });
   if (cliTarget) symlinkSync(cliTarget, program);
   else writeFileSync(program, "throw Error('unexpected CLI')", { mode: 0o700 });
-  return { entry, program };
+  return { entry, program, native };
 }
 
 const FOREIGN = /does not belong to Minsky.*PATH/;
@@ -89,6 +93,12 @@ const DEFECTS: {
     message: WRITABLE,
     spoil: ({ entry }) => chmodSync(dirname(entry), 0o775),
   },
+  {
+    name: "writable native program",
+    message: WRITABLE,
+    spoil: ({ native }) => chmodSync(native, 0o722),
+  },
+  { name: "missing native program", message: INCOMPLETE, spoil: ({ native }) => rmSync(native) },
   { name: "missing CLI", message: INCOMPLETE, spoil: ({ program }) => rmSync(program) },
   {
     name: "broken manifest",
@@ -275,4 +285,50 @@ test("a temporary folder inside the drive is refused as such, before an installa
   );
   expect(adapter).toEqual({ reason: expect.stringMatching(/temporary directory.*TMPDIR/) });
   expect(installs).toBe(0);
+});
+
+test("the native program can come from the platform's own package", () => {
+  const service = realpathSync(mkdtempSync(join(tmpdir(), "drive-platform-")));
+  try {
+    const { entry, program, native } = candidate(service);
+    chmodSync(service, 0o755);
+    const platform = join(
+      service,
+      `node_modules/@openai/codex-${process.platform}-${process.arch}`
+    );
+    const program2 = join(platform, "vendor/test-target/bin/codex");
+    mkdirSync(dirname(program2), { recursive: true });
+    writeFileSync(join(platform, "package.json"), "{}");
+    writeFileSync(program2, "native program", { mode: 0o700 });
+    rmSync(native);
+    const find = () => entry;
+    expect(resolveInstalledAdapter(false, find, find, [service])?.cli).toBe(program);
+    chmodSync(program2, 0o722);
+    expect(() => resolveInstalledAdapter(false, find, find, [service])).toThrow(WRITABLE);
+  } finally {
+    rmSync(service, { recursive: true, force: true });
+  }
+});
+
+test("a drive folder that does not exist leaves no private folder behind", () => {
+  const temporary = realpathSync(mkdtempSync(join(tmpdir(), "drive-leak-")));
+  try {
+    const script = `
+      const { prepareCodexDrive } = await import(${JSON.stringify(join(import.meta.dir, "codex-drive-launch.ts"))});
+      const { adapter } = await prepareCodexDrive(
+        { cwd: "/no/such/drive", harnessKind: "codex" },
+        { resolve: () => null, install: async () => 0 }
+      );
+      if (!adapter || !("reason" in adapter)) process.exit(1);
+    `;
+    const child = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", "-e", script], {
+      cwd: join(import.meta.dir, "../.."),
+      env: { HOME: temporary, TMPDIR: temporary, PATH: dirname(process.execPath) },
+      timeout: 10_000,
+    });
+    expect(child.exitCode).toBe(0);
+    expect(readdirSync(temporary).filter((name) => name.startsWith("minsky-"))).toEqual([]);
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
 });

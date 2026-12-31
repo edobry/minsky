@@ -1731,9 +1731,11 @@ for that harness and rejects an incompatible explicit choice.
 | `codex`           | `acp`                | Local ChatGPT login     | Configured OpenAI key    |
 | `claude-code-acp` | `acp`                | Refused under ADR-047   | Configured Anthropic key |
 
-The child process does not get the service's own billing settings (`driveEnvironment` in
+The child process does not inherit the service's own billing settings (`driveEnvironment` in
 `src/cockpit/drive-auth.ts`): keys, gateway addresses and tokens, and the switches for
-Bedrock, Vertex and Foundry. A service that reaches Claude through one of those starts
+Bedrock, Vertex and Foundry. Under `api-key` it then gets one key, the configured
+`ai.providers.<provider>.apiKey`. `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` in the service's
+environment supplies that key and wins over a config file. A subscription drive gets no key. A service that reaches Claude through one of those starts
 drives with the local Claude Code login instead, or not at all.
 
 The Cockpit service needs Bun on its PATH for Codex drives, including when
@@ -1743,9 +1745,10 @@ then on PATH. A PATH hit must resolve inside the running Minsky installation
 or the service account’s Bun global package tree (`~/.bun/install/global`).
 The native binary has no local dependency tree and uses only the latter.
 Cockpit verifies the canonical adapter and matching CLI against both package
-manifests before constructing the drive environment. It checks the package
-files and directories through the installation root for service or root
-ownership and rejects group or public write access. Both billing modes use
+manifests before constructing the drive environment. For the adapter entry, the CLI
+script, both manifests and the native Codex program, it checks the file and every folder up
+to the installation root: the service account or root must own them, and neither the group
+nor the public may write to them. Both billing modes use
 the verified CLI through a private launcher. Only explicit API mode receives
 the provider arguments. A candidate must be version 1.8.0 with a Codex CLI `^0.152.0`. One
 that fails a check stops the launch, with a message for that check.
@@ -1833,7 +1836,8 @@ Reopening the drive tries again, also for a Codex drive that crashed while the
 daemon kept running. Views that open during a resume wait for the same attempt. When
 it succeeds, every other open view of the drive reconnects to the new process. A
 resumed drive sends its saved history up to the resume, and later turns from its log.
-A reply that fails ends its turn with a fixed reason. An unsupported saved provider
+A reply that fails ends its turn with a fixed reason. A message that arrives when the drive
+has no process comes back to its page, which shows it as not sent. An unsupported saved provider
 selection or a deleted workspace remains a terminal result.
 
 Every upgrade is validated against the SAME bearer

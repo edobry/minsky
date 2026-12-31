@@ -49,7 +49,24 @@
  *   separately via `resultSummary` for the status UI.
  * - `minsky_exit` / `minsky_error` — synthetic terminal frames from the host
  *   (see `driven-session-host.ts`'s `appendEvent` callers) — update
- *   `runStatus`/`errorMessage`, not rendered as blocks.
+ *   `runStatus`/`errorMessage`, not rendered as blocks. For an ACP drive they
+ *   also carry its conversation as `sessionId`.
+ * - `minsky_unrecoverable` — the terminal frame of a drive that cannot be resumed.
+ * - `minsky_history` — the saved turns from before this driver's event log.
+ * - `minsky_input_refused` — a message that reached the server when the drive had
+ *   no process. Shown as not sent, so that its text is not lost.
+ *
+ * Over ACP (Codex), which has none of the Claude Code frames above:
+ *
+ * - `sessionUpdate: "agent_message_chunk"` — text, joined by `messageId`.
+ * - `sessionUpdate: "tool_call"` / `"tool_call_update"` — a tool call, and its
+ *   result once the status is `completed` or `failed`. Other updates are ignored.
+ * - `minsky_acp_session_new` / `minsky_acp_session_resumed` — the conversation's id.
+ * - `minsky_acp_prompt_result` — the end of a reply: `stopReason`, `error` with the
+ *   reason when it failed, and `openTurns`, the messages that still wait for one.
+ *
+ * After a terminal frame no ACP frame changes the status or the composer. A new
+ * process starts from a fresh state (see `useDrivenSession`).
  * - Anything else — tolerated defensively (state passes through unchanged),
  *   mirroring the host's own "never throw on an unrecognized event" posture.
  *
@@ -60,6 +77,7 @@
  * @see packages/domain/src/transcripts/conversation-elements.ts — the shared per-turn content-block parser
  */
 import type { ContextElement, SessionContextSnapshotBlock } from "@minsky/domain/context/types";
+import { isTerminalSessionDriverStatus } from "./conversation-outcome";
 import { SYNTHETIC_MODEL_SENTINEL } from "@minsky/domain/ai/dispatch-models";
 
 // ---------------------------------------------------------------------------
@@ -448,6 +466,16 @@ function hasContent(state: DrivenAccumulatorState, field: string, id: string): b
   });
 }
 
+/** Codex describes a file edit only by its diffs, without any other input. */
+function editedFiles(payload: JsonObject): unknown[] {
+  const content = Array.isArray(payload["content"]) ? payload["content"] : [];
+  return content.flatMap((item) =>
+    isObject(item) && item["type"] === "diff" && typeof item["path"] === "string"
+      ? [item["path"]]
+      : []
+  );
+}
+
 function toolOutput(payload: JsonObject): string {
   const raw = payload["rawOutput"];
   if (isObject(raw) && typeof raw["formatted_output"] === "string") return raw["formatted_output"];
@@ -489,11 +517,15 @@ function foldAcpUpdate(state: DrivenAccumulatorState, payload: JsonObject): Driv
       type: "content_block_start",
       content_block: { type: "tool_use", id, name },
     });
-    if (isObject(payload["rawInput"]))
+    const files = editedFiles(payload);
+    const input = isObject(payload["rawInput"])
+      ? payload["rawInput"]
+      : files.length > 0 && { files };
+    if (input)
       next = foldStreamEvent(next, {
         type: "content_block_delta",
         index: next.activeTurn?.order.at(-1),
-        delta: { partial_json: JSON.stringify(payload["rawInput"]) },
+        delta: { partial_json: JSON.stringify(input) },
       });
     next = { ...next, interactionState: whileReplying(state) };
   }
@@ -552,7 +584,15 @@ export function foldDrivenSessionEvent(
 ): DrivenAccumulatorState {
   const type = payload["type"];
 
-  if (typeof payload["sessionUpdate"] === "string") return foldAcpUpdate(state, payload);
+  const update = typeof payload["sessionUpdate"] === "string";
+  const acp = update || (typeof type === "string" && type.startsWith("minsky_acp_"));
+  if (acp && isTerminalSessionDriverStatus(state.runStatus)) {
+    // An adapter can still send what it had buffered. Show it, but the drive has ended.
+    const { runStatus, interactionState, errorMessage } = state;
+    const late = foldDrivenSessionEvent({ ...state, runStatus: "running" }, payload);
+    return { ...late, runStatus, interactionState, errorMessage };
+  }
+  if (update) return foldAcpUpdate(state, payload);
 
   switch (type) {
     // mt#3453 — the conversation's on-disk history, sent once by the WS channel
@@ -685,6 +725,21 @@ export function foldDrivenSessionEvent(
         // other in-flight turn.
         interactionState: "streaming",
       };
+    }
+
+    case "minsky_input_refused": {
+      const turnSeq = state.turnSeq + 1;
+      const text = `[Not sent] ${String(payload["text"] ?? "")}`;
+      const block: SessionContextSnapshotBlock = {
+        id: `driven:turn:${turnSeq}`,
+        type: "user-prompt",
+        source: "observed",
+        content: { role: "user", content: [{ type: "text", text }] },
+        timestamp: new Date().toISOString(),
+        turnIndex: turnSeq,
+        rawJsonlType: "user",
+      };
+      return { ...state, blocks: upsertBlock(state.blocks, block), turnSeq };
     }
 
     // Codex has no `system`/`init` frame. The transport names the conversation instead.

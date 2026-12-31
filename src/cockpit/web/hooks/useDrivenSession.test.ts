@@ -849,7 +849,8 @@ describe("useDrivenSession — a drive that is resumed under an open view (mt#69
     id: "saved-tool",
     type: "assistant-text",
     source: "observed",
-    content: { content: [{ type: "tool_use", id: "call-1", name: "shell", input: {} }] },
+    // Codex uses its call id for the live tool call and for the saved one.
+    content: { content: [{ type: "tool_use", id: "t1", name: "shell", input: {} }] },
     timestamp: "2026-12-31T10:00:00Z",
   };
   const history = (...blocks: unknown[]) => ({ type: "minsky_history", blocks });
@@ -871,6 +872,12 @@ describe("useDrivenSession — a drive that is resumed under an open view (mt#69
     view.current.blocks.flatMap((block) =>
       (block.content as { content: { type: string; text?: string }[] }).content.flatMap((item) =>
         item.type === "text" ? [item.text] : []
+      )
+    );
+  const toolCalls = (view: View) =>
+    view.current.blocks.flatMap((block) =>
+      (block.content as { content: { type: string; id?: string }[] }).content.flatMap((item) =>
+        item.type === "tool_use" ? [item.id] : []
       )
     );
   const feed = (index: number, ...frames: unknown[]) =>
@@ -908,6 +915,7 @@ describe("useDrivenSession — a drive that is resumed under an open view (mt#69
       )
     );
     expect(texts(result)).toEqual(["Q1", "checking", "A1", "Q2", "A2"]);
+    expect(toolCalls(result)).toEqual(["t1"]);
     expect(new Set(result.current.blocks.map((block) => block.id)).size).toBe(
       result.current.blocks.length
     );

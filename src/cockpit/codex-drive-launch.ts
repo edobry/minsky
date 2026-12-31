@@ -3,6 +3,7 @@ import {
   lstatSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   statSync,
@@ -88,6 +89,19 @@ const packageIdentity = z.object({
   dependencies: z.record(z.string(), z.string()).optional(),
 });
 
+/** The native programs that bin/codex.js can start: from the platform's own package, or beside it. */
+function nativePrograms(cli: string): string[] {
+  let vendor: string;
+  try {
+    const platform = `${CLI}-${process.platform}-${process.arch}/package.json`;
+    vendor = join(dirname(realpathSync(Bun.resolveSync(platform, dirname(cli)))), "vendor");
+  } catch {
+    // intentional-swallow: codex.js falls back the same way when that package is absent.
+    vendor = join(dirname(dirname(cli)), "vendor");
+  }
+  return readdirSync(vendor).map((target) => join(vendor, target, "bin", "codex"));
+}
+
 function verifyInstallation(
   candidate: string,
   roots: readonly string[],
@@ -120,6 +134,13 @@ function verifyInstallation(
     throw new AdapterRefusal(REFUSED.incomplete);
   if (!Bun.semver.satisfies(client.version, CLI_RANGE))
     throw new AdapterRefusal(REFUSED.cliVersion);
+  // The CLI script only starts this program, which then gets the key or the sign-in.
+  const programs = nativePrograms(cli);
+  if (programs.length === 0) throw new AdapterRefusal(REFUSED.incomplete);
+  for (const program of programs) {
+    if (!program.startsWith(root + sep)) throw new AdapterRefusal(REFUSED.cliOutside);
+    trustedFile(root, program, uid);
+  }
   return { entry, cli };
 }
 
@@ -195,6 +216,8 @@ function resolveCli(entry: string): string {
 // Like the Clove seed, install with a private HOME/cache and no lifecycle scripts.
 // Never resolve a package relative to the drive or give the installer a drive environment.
 async function acquireAdapter(runtime: string, cwd: string, install: Install) {
+  // Before the folder exists: this throws when the drive's own folder does not.
+  const drive = realpathSync(cwd) + sep;
   let root: string;
   try {
     root = mkdtempSync(join(realpathSync(tmpdir()), "minsky-codex-"));
@@ -202,11 +225,10 @@ async function acquireAdapter(runtime: string, cwd: string, install: Install) {
     throw new AdapterRefusal(REFUSED.temporary);
   }
   const close = () => rmSync(root, { recursive: true, force: true });
-  if (root.startsWith(realpathSync(cwd) + sep) || (statSync(root).mode & 0o777) !== 0o700) {
-    close();
-    throw new AdapterRefusal(REFUSED.temporary);
-  }
+  let usable = false;
   try {
+    usable = !root.startsWith(drive) && (statSync(root).mode & 0o777) === 0o700;
+    if (!usable) throw new Error(REFUSED.temporary);
     const manifest = { private: true, dependencies: { [ADAPTER]: VERSION } };
     writeFileSync(join(root, "package.json"), JSON.stringify(manifest), {
       mode: 0o600,
@@ -248,7 +270,7 @@ async function acquireAdapter(runtime: string, cwd: string, install: Install) {
   } catch {
     close();
     // A private installation failure calls for checking Bun and the registry.
-    throw new Error(PREPARATION_FAILED);
+    throw new AdapterRefusal(usable ? PREPARATION_FAILED : REFUSED.temporary);
   }
 }
 

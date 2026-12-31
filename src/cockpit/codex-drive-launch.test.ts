@@ -179,6 +179,9 @@ function installFixture(root: string, program: string, version = "1.8.0", target
     JSON.stringify({ name: "@openai/codex", version: "0.152.1", bin: { codex: "bin/codex.js" } })
   );
   writeFileSync(join(cli, "codex.js"), fixtureCli, { mode: 0o700 });
+  const native = join(cli, "../vendor/test-target/bin");
+  mkdirSync(native, { recursive: true });
+  writeFileSync(join(native, "codex"), "native program", { mode: 0o700 });
   symlinkSync(entry, join(bin, fixtureName));
   return realpathSync(entry);
 }

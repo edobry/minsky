@@ -482,8 +482,10 @@ unavailable on the public deployment.
 - Drives ignore gateway and cloud settings in the Cockpit service's environment:
   `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`,
   `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`. They would change who bills the
-  drive. Keys in the environment are ignored too: only the configured key counts, and only
-  for explicit API access.
+  drive.
+- A subscription drive never uses an API key, also when the service's environment has one.
+  A drive with explicit API access uses the configured key of its provider. `OPENAI_API_KEY` or
+  `ANTHROPIC_API_KEY` in the service's environment supplies that key and wins over a config file.
 - **Permissions** are separate from billing. Claude Code starts with
   `bypassPermissions` by default, so it can act without interactive approval.
   A scratch drive works directly in the daemon's repository. Codex keeps its
