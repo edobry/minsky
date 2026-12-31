@@ -243,11 +243,14 @@ class ListedTexts(unittest.TestCase):
                             codex=(32684, '2cd16987913bb3ed295cc93164e8885a84a89100f2543ab682f71b24fa243436')),
             'v7': arms.Text(True, 'a866b76ab9bff25e16c876f2acb435ec9cffeb86f98e7b9cebd8f4d3ec8dd50b', 32694,
                             'fc6fb0fabd803b9ca1b68e60bc30a1d1cd66289d5984857a68beeab9d65ffb65',
-                            codex=(32688, '46a581e6cbcd95e4a42ac5a2b177c4c9a11dfe55483d0d7eda9fb4dfd114549a'))})
+                            codex=(32688, '46a581e6cbcd95e4a42ac5a2b177c4c9a11dfe55483d0d7eda9fb4dfd114549a')),
+            'v8': arms.Text(True, 'f6130846cbeb0c07b6a19b216244f99fb05ea1831c01953174049ed9988ccf50', 32696,
+                            'd5eb53ec5410fcd01f738258b853002bfa508224faf3c04b73c779d7d9be1555',
+                            codex=(32690, 'e7c6b31a0dd8c1ebf6e8849d21c7269128dbdfb3c81331550da770771074c1d5'))})
         self.assertEqual(arms.DEFAULT_TEXT, 'v3')
 
-    def test_the_counted_batch_takes_versions_3_to_7_and_no_earlier_version_or_variant(self):
-        for name in ('v3', 'v4', 'v5', 'v6', 'v7'):
+    def test_the_counted_batch_takes_versions_3_to_8_and_no_earlier_version_or_variant(self):
+        for name in ('v3', 'v4', 'v5', 'v6', 'v7', 'v8'):
             with self.subTest(name=name):
                 arms.require_counted(name)
         for name, why in (('v1', 'does not accept'), ('v2', 'does not accept'), ('v2-ask-line', 'does not accept'),

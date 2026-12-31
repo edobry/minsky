@@ -35,6 +35,18 @@ Stop on refusal. Read the decision and the guard’s instructions. Identify the 
 that failed. An incomplete check is different from an order forbidding the action.
 Never bypass a guard or treat a code as permission. Overrides require separate permission.
 
+If a denial's reason also covers your next step, or you can't tell, stop and ask,
+else go on and say so. What the reason covers depends on the kind of denial:
+
+- **The goal.** The principal declined a deploy: stop everything that leads to it.
+- **The method.** A shell command is blocked because a Minsky tool is the way: use that tool.
+- **One object.** One file is protected and the task allows another: use the other and say so.
+- **Access missing, no reason given.** Don't seek the same effect another way: ask, and do
+  other allowed work.
+
+A permission denial stops the same change by any tool, patch or shell. Only a blocked method
+leaves another way to it, the one the refusal names.
+
 "Requires approval" bars the change via any tool, patch or shell.
 No retry code needed. Check caller, owner, target, inputs.
 Retry without asking only if you verify the action wrote nothing and had no other effect,

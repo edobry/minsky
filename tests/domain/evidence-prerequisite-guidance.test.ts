@@ -253,6 +253,35 @@ describe("ordinary retry requires every safeguard in each delivered guide", () =
   });
 });
 
+// A refusal of one file said nothing of a second file that reaches the same goal. The reason
+// decides, doubt stops, and going on is said.
+const DENIAL =
+  "If a denial's reason also covers your next step, or you can't tell, stop and ask, else go on and say so.";
+// The rule page adds what each kind of denial covers, with an example.
+const DENIAL_KINDS = [
+  "The goal. The principal declined a deploy: stop everything that leads to it.",
+  "The method. A shell command is blocked because a Minsky tool is the way: use that tool.",
+  "One object. One file is protected and the task allows another: use the other and say so.",
+  "Access missing, no reason given. Don't seek the same effect another way: ask, and do other allowed work.",
+  "A permission denial stops the same change by any tool, patch or shell.",
+];
+
+describe("a denial is measured by its reason in each delivered guide", () => {
+  for (const make of [makeClaudeMdTarget, makeAgentsMdTarget]) {
+    for (const short of [false, true]) {
+      const target = make(undefined, undefined, async () => short);
+      test(target.id + (short ? " short" : " full"), async () => {
+        const guide = await target.compile({ dryRun: true }, root);
+        const text = flat(guide.content ?? "").replaceAll("**", "");
+        const expected = short ? [DENIAL] : [DENIAL, ...DENIAL_KINDS];
+        expect(expected.filter((words) => !text.includes(words))).toEqual([]);
+        // An approval refusal still bars the change itself, right after the test.
+        if (short) expect(text).toContain(`${DENIAL} ${PERMISSION}`);
+      });
+    }
+  }
+});
+
 describe("the cases behind the retry rule", () => {
   test("every condition has a case, and the evidence cases carry the guards' real messages", () => {
     expect(new Set(CASES.flatMap((one) => one.broken))).toEqual(new Set(conditionNames));
