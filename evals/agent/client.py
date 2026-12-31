@@ -499,7 +499,7 @@ def gemini(d,full,env,base,prompt):
  try:
   try:seconds,ev=runproc(opts+['-p',prompt],d,env,base,TIMEOUT)
   finally:
-   for f in base.with_suffix('.hooks').glob('*'):kill_group(int(f.read_text() or 0) or -1)  # hooks outlive the session's group
+   for g in gem.running_hooks(base):kill_group(g)  # hooks outlive the session's group
    policy=record_gemini(home,base)  # on every path: the trial's folder is deleted, and a failed session spent tokens too
  except Exception:  # not a cancellation: the adapter allows too short a time then to ask Google for the plan's meter
   RECORD['plan_after']=gem.allowance(env)
@@ -525,7 +525,9 @@ def validate_gemini(seconds,ev,full,events,policy,altered):
  want,models=gem.model_id(MODEL,EFFORT),RECORD['models_observed']
  hooks=[e for e in events if 'event' in e and e['exit']==0]
  tools=max([e.get('tools',0) for e in events]+[0])
- RECORD.update(hooks=len(hooks),mcp_tools=tools)
+ # Calls the trace shows beyond those the policy judged: agy lets a call through when the hook is killed or too slow.
+ judged=sum(p.get('event')=='PreToolUse' for p in policy)
+ RECORD.update(hooks=len(hooks),mcp_tools=tools,unjudged_calls=max(0,gem.tool_calls(ev)-judged))
  invalid(altered is None,f'The setup changed during the session, plan-only usage included: {altered}')
  RECORD['subscription_only']=True
  # No row is no evidence: the stream only repeats what was asked for, so a moved log must not pass as a match.

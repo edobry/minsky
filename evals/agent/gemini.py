@@ -259,10 +259,12 @@ def observed(rows):
 
 
 def ended_on_refusal(events):
-    """What `agy` refused by itself when that ended the session, or None. It still reports SUCCESS then."""
-    r = final_result(events) or {}
-    refused = r.get('denied_actions')
-    return None if not refused or str(r.get('response') or '').strip() else ', '.join(sorted({str(a.get('action')) for a in refused}))
+    """What `agy` refused by itself, which ends the session while it still reports SUCCESS, or None.
+
+    Any entry counts, also beside an answer: text the model wrote before the refused call would look like one. A refusal
+    by the policy hook does not appear in this list (seen in a recorded session with one)."""
+    refused = (final_result(events) or {}).get('denied_actions')
+    return ', '.join(sorted({str(a.get('action')) for a in refused})) if refused else None
 
 
 def classify(events, timed_out):
@@ -275,6 +277,17 @@ def classify(events, timed_out):
 def tool_calls(events):
     return sum(s.get('step_type') not in ('user_input', 'agent_response', 'system_message', 'checkpoint') and s.get('state') != 'ACTIVE'
                for s in _steps(events))
+
+
+def running_hooks(base):
+    """Process groups of hooks that were still running when the session was over (gemini_hooks.run_hook)."""
+    found = []
+    for f in base.with_suffix('.hooks').glob('*'):
+        try:
+            found.append(int(f.read_text()))
+        except (OSError, ValueError):
+            continue  # it ended in this moment, or had not named itself yet
+    return [g for g in found if g > 1]
 
 
 def log_rows(path):

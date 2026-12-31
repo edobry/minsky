@@ -41,6 +41,13 @@ class Names(unittest.TestCase):
             with self.subTest(model), self.assertRaisesRegex(ValueError, 'agy offers no'):
                 gemini.model_id(model, effort)
 
+    def test_the_limits_are_the_ones_listed_for_the_arms(self):
+        table = json.loads((client.F.parent/'pilot/arms.json').read_text())['gemini']
+        for arm, own in table['differences'].items():
+            shared = dict(table['shared'])
+            tools = shared.pop('base_tools')+own['extra_tools']
+            self.assertEqual(gemini.limits(arm == 'minsky', 1100), dict(shared, tools=tools))
+
     def test_every_model_has_a_price(self):
         self.assertEqual(set(gemini.RATES), set(gemini.EFFORTS))
 
@@ -127,6 +134,8 @@ class Translation(unittest.TestCase):
             with self.subTest(name):
                 got = gh.translate(event, '/d')
                 self.assertEqual((got['tool_name'], got['tool_input'], got['cwd'], got['session_id']), (name, fields, '/d', CHAT))
+        for tool in ('read_file', 'write_file', 'edit_file'):  # the policy lets this form through, so the hooks must find the file
+            self.assertEqual(gh.translate(call(tool, Path='file:///d/a.ts'), '/d')['tool_input']['file_path'], '/d/a.ts')
         several = gh.translate(call('edit_file', Path='/d/a.ts', Edits=[dict(Target='1', Replacement='2')]), '/d')
         self.assertIn('"Replacement": "2"', several['tool_input']['new_string'])
         self.assertTrue(gh.translate(dict(hookEventName='Stop', continuationActive=True), '/d')['stop_hook_active'])
@@ -258,6 +267,8 @@ class Trace(unittest.TestCase):
     def test_success_with_a_refused_action_and_no_answer_is_no_success(self):
         refused = ending(response='', denied_actions=[dict(action='read_file', display_name='ReadFile')])
         self.assertEqual(gemini.ended_on_refusal([refused]), 'read_file')
+        self.assertEqual(gemini.ended_on_refusal([ending(response='Let me look.', denied_actions=[dict(action='command')])]), 'command')
+        self.assertIsNone(gemini.ended_on_refusal([ending(denied_actions=None)]))
         for events, timed_out, outcome in (([ending()], False, 'completed'), ([refused], False, 'infra_error'), ([ending('ERROR')], False, 'infra_error'),
                                            ([], False, 'infra_error'), ([], True, 'timeout')):
             with self.subTest(outcome):
@@ -357,7 +368,7 @@ class Session(unittest.TestCase):
         self.assertEqual((got['models_observed'], got['effort_observed'], got['model_fallback']), ([MODEL], 'medium', False))
         self.assertEqual((got['input'], got['cache_read'], got['output'], got['turns']), (2200, 2000, 40, 2))
         self.assertEqual((got['usd'], got['usd_source'], got['actual_spend_usd']), (0.0015, 'list-price-cited', 0))
-        self.assertEqual((got['hooks'], got['mcp_tools'], got['client_version']), (0, 0, '9.9.9'))
+        self.assertEqual((got['hooks'], got['mcp_tools'], got['client_version'], got['unjudged_calls']), (0, 0, '9.9.9', 0))
         self.assertEqual(got['plan_after']['gemini-weekly']['left'], .5)
         self.assertEqual(argv[:2]+argv[-2:], ['--model', MODEL, '-p', 'Fix it'])
         self.assertIn('--sandbox', argv)
@@ -426,6 +437,10 @@ class Session(unittest.TestCase):
         self.assertEqual((got['tokens'], got['usd'], got['models_observed'], got['effort_observed']), (2240, 0.0015, [MODEL], 'medium'))
         self.assertEqual(got['plan_after']['gemini-weekly']['left'], .5)
 
+    def test_calls_the_policy_did_not_judge_are_counted(self):
+        got, _ = self.run_trial(stream=[step('tool'), step('tool'), step('tool', 'ERROR'), ending()])
+        self.assertEqual((got['outcome'], got['unjudged_calls']), ('completed', 2))
+
     def test_a_cancelled_session_keeps_them_too_and_asks_google_nothing(self):
         real = client.runproc
         def cancelled(*a, **k):
@@ -443,7 +458,9 @@ class Session(unittest.TestCase):
         self.addCleanup(orphan.kill)
         (self.tmp/'out1.hooks').mkdir()
         (self.tmp/'out1.hooks/1').write_text(str(orphan.pid))
-        (self.tmp/'out1.hooks/2').write_text('')
+        for name, text in (('2', ''), ('3', '1'), ('4', 'x')):
+            (self.tmp/f'out1.hooks/{name}').write_text(text)
+        self.assertEqual(gemini.running_hooks(self.tmp/'out1'), [orphan.pid])
         with mock.patch.object(client, 'TIMEOUT', 3):
             got, _ = self.run_trial(hang=True, stream=[dict(event='init', conversation_id=CHAT, init=dict(model=MODEL)), step('tool')])
         self.assertEqual((got['outcome'], got['session'], got['tokens'], got.get('error')), ('timeout', CHAT, 2240, None))

@@ -24,10 +24,15 @@ HARMLESS = ('command_status', 'manage_task', 'wait', 'wait_5_seconds', 'update_s
 DEFAULT_TIMEOUT_S = 60
 
 
+def plain(path):
+    """`agy` takes a file:// address for the path in it. The policy and Minsky's hooks must judge the same path."""
+    return str(path).removeprefix('file://')
+
+
 def inside(path, root, closed=()):
     """PATH, resolved through links and taken from ROOT when relative, is ROOT or lies below it, in no folder named in
-    CLOSED. `agy` takes file:// for a plain path; anything else with a scheme or a tilde is not a path here."""
-    root, path = Path(root).resolve(), str(path).removeprefix('file://')
+    CLOSED. Anything with a tilde or another scheme than file:// is not a path here."""
+    root, path = Path(root).resolve(), plain(path)
     if '://' in path or path.startswith('~'):
         return False
     target = (root/path).resolve()
@@ -72,13 +77,13 @@ def translate(event, checkout):
     if name == 'run_command':
         name, args = 'Bash', dict(command=args.get('CommandLine', ''))
     elif name == 'read_file':
-        name, args = 'Read', dict(file_path=args.get('Path', ''))
+        name, args = 'Read', dict(file_path=plain(args.get('Path', '')))
     elif name == 'write_file':
-        name, args = 'Write', dict(file_path=args.get('Path', ''), content=args.get('Content', ''))
+        name, args = 'Write', dict(file_path=plain(args.get('Path', '')), content=args.get('Content', ''))
     elif name == 'edit_file':
         # Several changes in one call come as Edits; the hooks need the file, and some look at the new text.
         new = args.get('Replacement')
-        name, args = 'Edit', dict(file_path=args.get('Path', ''), old_string=args.get('Target') or '',
+        name, args = 'Edit', dict(file_path=plain(args.get('Path', '')), old_string=args.get('Target') or '',
                                   new_string=new if new is not None else json.dumps(args.get('Edits') or ''))
     elif name == 'call_mcp_tool':
         inner = args.get('Arguments') or {}
