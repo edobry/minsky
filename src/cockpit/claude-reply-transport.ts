@@ -66,14 +66,16 @@ export class ClaudeReplyTransport implements DriverTransport {
   }
 
   spawnResume(opts: DriverTransportResumeOptions): DriverTransportSpawnResult {
-    return this.open(opts, opts.localId ?? opts.harnessSessionId, opts.harnessSessionId);
+    const { harnessSessionId, localId = harnessSessionId, nextCostRow = 0 } = opts;
+    return this.open(opts, localId, harnessSessionId, nextCostRow);
   }
 
   /** Opens the chat. A process is started for the first message, or was left running. */
   private open(
     opts: DriverTransportStartOptions,
     localId: string,
-    conversationId: string
+    conversationId: string,
+    nextCostRow?: number
   ): DriverTransportSpawnResult {
     if (probeSpawnCwd(opts.cwd) === "missing") {
       const reason = missingCwdReason(opts.cwd);
@@ -100,7 +102,7 @@ export class ClaudeReplyTransport implements DriverTransport {
     const fullModel = model ? first[first.indexOf("--model") + 1] : undefined;
 
     const folder = new ChatFolder(localId, this.opts.root);
-    folder.open(conversationId);
+    folder.open(conversationId, nextCostRow);
     const last = folder.current();
     const running = last && !last.ended() ? last : null;
     const pending = [...(running?.messages() ?? []), ...folder.waiting()];

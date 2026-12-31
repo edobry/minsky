@@ -11,7 +11,14 @@
 import { log } from "@minsky/shared/logger";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import { getLoggableErrorSummary } from "@minsky/domain/schemas/error";
-import { ChatFolder, drivesRoot, KEEP_REPLY_MS, listChatFolders } from "./claude-reply-folder";
+import {
+  ChatFolder,
+  DRAFT_MS,
+  drivesRoot,
+  KEEP_REPLY_MS,
+  listChatFolders,
+  removeLeftovers,
+} from "./claude-reply-folder";
 import { ReplyDriver, type ReplyDriverOptions } from "./claude-reply-driver";
 import { isSameProcess } from "./claude-reply-process";
 import { TRANSPORT_ID_CLAUDE_PER_REPLY } from "./driver-transport";
@@ -42,15 +49,18 @@ export function withKnownConversation<T extends ChatRow>(row: T, root?: string):
   }
 }
 
+/** After this many tries a chat is not tried again, until its files are due for removal. */
+export const MAX_TRIES = 5;
+
 export interface PickUpRepliesDeps {
-  /** Ids of the chats that can be opened again. */
-  chats: readonly string[];
-  /** Whether `chats` is complete. Only then may an unknown chat's unsettled files be removed. */
-  mayForget: boolean;
   /** Have a chat that is open here look at its folder. False when it is not open. */
   look?: (localId: string) => boolean;
   /** Open a chat, which follows its running reply. */
-  resume: (localId: string) => Promise<{ outcome: string }>;
+  resume: (localId: string) => Promise<{ outcome: string; reason?: string }>;
+  /** Whether the database has this chat. Rejects when it cannot say. */
+  isSaved: (localId: string) => Promise<boolean>;
+  /** Tell the chat's page that it is not tried again. */
+  giveUp?: (localId: string, reason: string) => void;
   resumeTimeoutMs?: number;
   root?: string;
   now?: number;
@@ -60,10 +70,10 @@ export interface PickUpRepliesDeps {
 export interface PickedUpChat {
   localId: string;
   /**
-   * `opened` and `locked` (another Cockpit has it) are as they should be. `ending`: the chat is not
-   * known, its process is ended when it is done. `removed`: so were its files.
+   * `opened` and `locked` (another Cockpit has it) are as they should be. `failed`: it was not
+   * opened, and its process is ended when the reply is done. `removed`: so were its files.
    */
-  result: "opened" | "locked" | "ending" | "removed" | "failed";
+  result: "opened" | "locked" | "removed" | "failed";
   reason?: string;
 }
 
@@ -76,6 +86,7 @@ export async function pickUpReplies(deps: PickUpRepliesDeps): Promise<PickedUpCh
   const results: PickedUpChat[] = [];
   let folders: ChatFolder[] = [];
   try {
+    removeLeftovers(deps.root, DRAFT_MS);
     folders = listChatFolders(deps.root ?? drivesRoot());
   } catch (err) {
     log.error(`[driven-session] cannot list the chats' folders: ${getLoggableErrorSummary(err)}`);
@@ -103,23 +114,22 @@ export async function pickUpReplies(deps: PickUpRepliesDeps): Promise<PickedUpCh
   return results;
 }
 
-/**
- * Null until the start of the server has loaded the chats: before that every chat would look
- * unknown. Then whether that list was complete, so that an unknown chat's files may be removed.
- */
-let loaded: { mayForget: boolean } | null = null;
+let loaded = false;
 
-export function chatsAreLoaded(mayForget: boolean): void {
-  loaded = { mayForget };
+/** Before the start of the server has loaded the chats, opening one here would be undone by it. */
+export function chatsAreLoaded(): void {
+  loaded = true;
 }
 
-export function loadedChats(): typeof loaded {
+export function areChatsLoaded(): boolean {
   return loaded;
 }
 
 let lastReport = "";
 /** Folders whose process is being ended, so that the next look starts no second follower. */
 const ending = new Set<string>();
+/** How often opening a chat failed, by its folder. */
+const tries = new Map<string, number>();
 
 async function pickUp(
   folder: ChatFolder,
@@ -127,41 +137,68 @@ async function pickUp(
 ): Promise<Omit<PickedUpChat, "localId"> | null> {
   const now = deps.now ?? Date.now();
   folder.removeDrafts(now);
-  if (deps.look?.(folder.localId)) {
-    folder.removeReplies(KEEP_REPLY_MS, now);
-    return null;
-  }
-  const last = folder.current();
-  const running = last !== null && last.ended() === null;
-  if (!running && folder.waiting().length === 0) {
-    folder.removeReplies(KEEP_REPLY_MS, now);
+  if (deps.look?.(folder.localId) || folder.isSettled()) {
+    tries.delete(folder.dir);
+    folder.removeSettled(KEEP_REPLY_MS, now);
     return null;
   }
 
-  if (deps.chats.includes(folder.localId)) {
-    const opened = await raceAgainstTimeout(
-      deps.resume(folder.localId),
-      deps.resumeTimeoutMs ?? RESUME_TIMEOUT_MS
-    ).catch((err: unknown) => ({
-      timedOut: false as const,
-      value: { outcome: String(getLoggableErrorSummary(err)) },
-    }));
-    const outcome = opened.timedOut ? "timed out" : opened.value.outcome;
-    if (outcome === "resumed") return { result: "opened" };
-    if (outcome === "locked") return { result: "locked" };
-    if (running) endWhenDone(folder, deps.timing);
-    return { result: "failed", reason: outcome };
+  const tried = tries.get(folder.dir) ?? 0;
+  const due = now - folder.lastChange() >= KEEP_REPLY_MS;
+  if (tried >= MAX_TRIES && !due) return null;
+  // Before anything unsettled is removed, the database has to answer, and the chat gets a last try.
+  const saved = due ? await answerOf(deps.isSaved(folder.localId), deps) : undefined;
+  if (due && typeof saved !== "boolean") return { result: "failed", reason: "no database" };
+
+  const opened = await answerOf(deps.resume(folder.localId), deps);
+  const { outcome, reason = outcome } = typeof opened === "string" ? { outcome: opened } : opened;
+  if (outcome === "resumed" || outcome === "locked") {
+    tries.delete(folder.dir);
+    return { result: outcome === "resumed" ? "opened" : "locked" };
   }
 
-  const process = running ? last.process() : null;
-  if (process && (await isSameProcess(process))) {
-    endWhenDone(folder, deps.timing);
-    return { result: "ending" };
+  const reply = folder.current();
+  const process = reply?.ended() === null ? reply.process() : null;
+  const runs = process !== null && (await isSameProcess(process));
+  if (runs) endWhenDone(folder, deps.timing);
+  const forGood = outcome === "unrecoverable" || (outcome === "not-found" && saved === false);
+  const times = forGood ? MAX_TRIES : tried + 1;
+  if (due && !runs && times >= MAX_TRIES) {
+    folder.removeAll();
+    tries.delete(folder.dir);
+    return { result: "removed", reason };
   }
-  // Another Cockpit's database may know the chat, so its files stay as long as any other's.
-  if (!deps.mayForget || now - folder.lastChange() < KEEP_REPLY_MS) return null;
-  folder.removeAll();
-  return { result: "removed" };
+  tries.set(folder.dir, times);
+  if (tried < MAX_TRIES && times >= MAX_TRIES) deps.giveUp?.(folder.localId, reason);
+  return { result: "failed", reason };
+}
+
+/** What `question` resolves to, or in words why it did not. */
+async function answerOf<T>(question: Promise<T>, deps: PickUpRepliesDeps): Promise<T | string> {
+  try {
+    const answer = await raceAgainstTimeout(question, deps.resumeTimeoutMs ?? RESUME_TIMEOUT_MS);
+    return answer.timedOut ? "timed out" : answer.value;
+  } catch (err) {
+    return String(getLoggableErrorSummary(err));
+  }
+}
+
+/**
+ * Stop the running reply of a chat that is not open here. "failed" when none runs: the caller took
+ * it for running, so it may be somewhere else.
+ */
+export function stopUnopenedChat(localId: string, root?: string): "done" | "failed" {
+  try {
+    const folder = new ChatFolder(localId, root);
+    const reply = folder.current();
+    if (!reply || reply.ended()) return "failed";
+    reply.requestStop();
+    endWhenDone(folder, undefined);
+    return "done";
+  } catch (err) {
+    log.error(`[driven-session] could not stop ${localId}: ${getLoggableErrorSummary(err)}`);
+    return "failed";
+  }
 }
 
 /** Follow the running reply only to end its process. The reply stays unsettled. */
@@ -199,10 +236,10 @@ export function chatOfConversation(conversationId: string, root?: string): strin
   return null;
 }
 
-/** Whether a reply of this chat is not over, as far as its folder can say. */
-export function hasOpenReply(localId: string, root?: string): boolean {
+/** Whether this chat has a running reply or a waiting message, as far as its folder can say. */
+export function hasUnfinishedWork(localId: string, root?: string): boolean {
   try {
-    return new ChatFolder(localId, root).current()?.ended() === null;
+    return !new ChatFolder(localId, root).isSettled();
   } catch (err) {
     log.error(
       `[driven-session] cannot read the folder of ${localId}: ${getLoggableErrorSummary(err)}`

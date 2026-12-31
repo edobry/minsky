@@ -37,7 +37,10 @@ import { emitSessionStartedEvent } from "../adapters/shared/commands/session/wor
 import { randomUUID } from "crypto";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { log } from "@minsky/shared/logger";
-import type { AttachRefusalReason } from "@minsky/domain/conversation-run-state/attach-admissibility";
+import {
+  attachRefusalMessage,
+  type AttachRefusalReason,
+} from "@minsky/domain/conversation-run-state/attach-admissibility";
 import type {
   RosterClassification,
   RosterHolder,
@@ -59,6 +62,7 @@ import {
   resumeDrivenSession,
   buildReconnectingDrivenSessionRecord,
   hasLiveSessionDriver,
+  tellDrivenSession,
   missingCwdReason,
   probeSpawnCwdAsync,
   type DriverAuthMode,
@@ -74,11 +78,17 @@ import { drivenSessionMcpServerNames } from "./driven-session-mcp-servers";
 import {
   chatOfConversation,
   chatsAreLoaded,
-  hasOpenReply,
+  hasUnfinishedWork,
   pickUpReplies,
+  type PickUpRepliesDeps,
   withKnownConversation,
 } from "./claude-reply-boot";
+import { ReplyDriver } from "./claude-reply-driver";
 import { TRANSPORT_ID_CLAUDE_PER_REPLY } from "./driver-transport";
+import {
+  isDrivenSessionSaved,
+  nextCostRowOf,
+} from "@minsky/domain/transcripts/driven-session-registry-store";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import { getLoggableErrorSummary } from "@minsky/domain/schemas/error";
 import {
@@ -1012,23 +1022,38 @@ export async function loadPersistedDrivenSessions(
   log[level](message);
   const registry = deps.registry ?? drivenSessionRegistry;
   const pickUp = deps.pickUpReplies ?? pickUpReplies;
-  const mayForget =
-    outcome.kind === "empty" || (outcome.kind === "loaded" && outcome.degraded.length === 0);
-  await pickUp({
-    mayForget,
-    chats: registry
-      .list()
-      .filter(
-        (record) =>
-          record.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY && record.status === "reconnecting"
-      )
-      .map((record) => record.localId),
-    resume: (localId) => orchestrateDrivenSessionResume(localId, { registry }),
-  }).catch((err: unknown) => {
+  await pickUp(replyChatDeps(registry)).catch((err: unknown) => {
     log.error(`[driven-session] could not pick up replies: ${getLoggableErrorSummary(err)}`);
   });
-  chatsAreLoaded(mayForget);
+  chatsAreLoaded();
   return outcome.kind === "loaded" ? outcome.count : 0;
+}
+
+/** How chats with a process per reply are looked at, opened and given up (mt#7117). */
+export function replyChatDeps(registry: DrivenSessionRegistry): PickUpRepliesDeps {
+  return {
+    look: (localId) => {
+      const record = registry.get(localId);
+      if (!record || !hasLiveSessionDriver(record)) return false;
+      if (!(record.proc instanceof ReplyDriver)) return false;
+      record.proc.look();
+      return true;
+    },
+    resume: (localId) => orchestrateDrivenSessionResume(localId, { registry }),
+    isSaved: async (localId) => {
+      const db = await getBootReconciliationDb();
+      if (!db) throw new Error(await describeServerPersistenceUnavailability());
+      return isDrivenSessionSaved(db, localId);
+    },
+    giveUp: (localId, reason) => {
+      const record = registry.get(localId);
+      if (!record) return;
+      const error =
+        `This chat could not be opened: ${reason}. Reload the page to try again. ` +
+        "What it had not finished is removed after 24 hours.";
+      tellDrivenSession(record, { type: "minsky_reply_ended", how: "cut-off", error });
+    },
+  };
 }
 
 /**
@@ -1315,6 +1340,8 @@ export interface OrchestrateDrivenSessionResumeDeps {
     import("@minsky/domain/storage/schemas/driven-sessions-schema").DrivenSessionRow | null
   >;
   withResumeLock?: typeof import("@minsky/domain/transcripts/driven-session-registry-store").withDrivenSessionResumeLock;
+  /** Test seam for the numbering of cost rows (mt#7117). */
+  nextCostRow?: typeof nextCostRowOf;
   registry?: DrivenSessionRegistry;
   spawnFn?: SpawnFn;
   env?: NodeJS.ProcessEnv;
@@ -1413,6 +1440,11 @@ export async function orchestrateDrivenSessionResume(
       minskySessionId: row.minskySessionId,
       startedAt: row.startedAt.toISOString(),
       driverGeneration: row.driverGeneration,
+      // Only this transport counts on. A failed read fails the attempt, which is made again.
+      nextCostRow:
+        row.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY
+          ? await (deps.nextCostRow ?? nextCostRowOf)(db, row.localId)
+          : undefined,
       model: row.model,
       // mt#4935: carried forward from the persisted row (never re-derived
       // to a default) — a resume must drive under the SAME harness/
@@ -1624,8 +1656,13 @@ export async function orchestrateDrivenSessionAttach(
       registry,
     });
     if (opened.outcome === "resumed") return { outcome: "attached", record: opened.record };
-    // Never a second process beside a reply that still runs.
-    if (opened.outcome === "locked" || hasOpenReply(own)) return { outcome: "locked" };
+    if (opened.outcome === "locked") return opened;
+    // Its reply still runs, or its message goes out when it can be opened: a second writer.
+    if (hasUnfinishedWork(own)) {
+      const reason = "own-chat-unfinished";
+      const message = attachRefusalMessage(reason);
+      return { outcome: "refused", reason, message, presence: "UNKNOWN" };
+    }
   }
   if (!located.cwd) {
     // A transcript with no recoverable cwd cannot be resumed — `claude --resume`

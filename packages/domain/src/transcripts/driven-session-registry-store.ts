@@ -435,3 +435,24 @@ export async function withDrivenSessionResumeLock<T>(
     return { acquired: true, result };
   });
 }
+
+/** Whether a drive has a row. Rejects when the database cannot say (mt#7117). */
+export async function isDrivenSessionSaved(
+  db: PostgresJsDatabase,
+  localId: string
+): Promise<boolean> {
+  const rows = await db.execute(
+    sql`SELECT 1 FROM driven_sessions WHERE local_id = ${localId} LIMIT 1`
+  );
+  return Array.from(rows as Iterable<unknown>).length > 0;
+}
+
+/** The number of a drive's next cost row, after the highest it has. Rejects like the above. */
+export async function nextCostRowOf(db: PostgresJsDatabase, localId: string): Promise<number> {
+  const rows = await db.execute(
+    sql`SELECT COALESCE(MAX(turn_index) + 1, 0) AS next FROM driven_session_cost
+        WHERE local_id = ${localId}`
+  );
+  const [row] = Array.from(rows as Iterable<{ next: number | string }>);
+  return Number(row?.next ?? 0);
+}

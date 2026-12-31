@@ -50,6 +50,7 @@ import {
 } from "./driver-transport";
 import { ClaudeStreamJsonTransport } from "./claude-transport";
 import { ClaudeReplyTransport } from "./claude-reply-transport";
+import { stopUnopenedChat } from "./claude-reply-boot";
 import { driveTransport, driveSelectionError } from "./drive-auth";
 import type { PreparedCodexAdapter } from "./codex-drive-launch";
 import { HARNESS_KIND_CODEX } from "@minsky/domain/storage/schemas/driven-session-defaults";
@@ -376,6 +377,14 @@ function appendEvent(record: DrivenSessionRecord, payload: Record<string, unknow
       log.error(`[driven-session] subscriber threw for ${record.localId}: ${message}`);
     }
   }
+}
+
+/** Show something on the page of a drive that did not come from its driver. */
+export function tellDrivenSession(
+  record: DrivenSessionRecord,
+  payload: Record<string, unknown>
+): void {
+  appendEvent(record, payload);
 }
 
 function classifyExit(
@@ -986,6 +995,8 @@ export interface DrivenSessionResumeSource {
   startedAt: string;
   /** The PRE-swap generation counter; the new record's is `previous.driverGeneration + 1`. */
   driverGeneration: number;
+  /** See `DriverTransportResumeOptions.nextCostRow`. */
+  nextCostRow?: number;
   /** The principal-selected model alias (mt#3040) from the original launch — preserved
    * across the resume so it doesn't silently fall back to the CLI's default. */
   model?: string | null;
@@ -1108,6 +1119,7 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     env: opts.env,
     localId: previous.localId,
     driverGeneration: previous.driverGeneration,
+    nextCostRow: previous.nextCostRow,
   });
 
   const failedResume = (reason: string) => {
@@ -1452,6 +1464,10 @@ export function stopDrivenSession(
   opts: { graceMs?: number } = {}
 ): boolean {
   if (isTerminalStatus(record.status)) return true;
+  // Loaded, but not opened: the record has no driver, and its reply can run all the same.
+  if (record.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY && !hasLiveSessionDriver(record)) {
+    return stopUnopenedChat(record.localId) === "done";
+  }
   if (record.transport.stopReply) return record.transport.stopReply(record.proc) === "done";
   record.stopRequested = true;
   record.transport.stop(record.proc, opts);

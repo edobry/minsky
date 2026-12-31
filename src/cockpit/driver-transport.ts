@@ -281,6 +281,8 @@ export interface DriverTransportResumeOptions extends DriverTransportStartOption
   /** REQUIRED — resuming is impossible without an id to resume. */
   harnessSessionId: string;
   driverGeneration?: number;
+  /** The number of the drive's next cost row, for a transport that goes on counting (mt#7117). */
+  nextCostRow?: number;
 }
 
 export type DriverTransportSpawnResult =

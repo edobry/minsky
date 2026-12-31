@@ -313,7 +313,6 @@ function renderTurnBlock(
   };
 }
 
-/** Append-or-replace-in-place a block by id, preserving array position on replace (chronological order comes from first-insertion position). */
 /** Without the note about one message, or without all of them. */
 export function withoutKeptNote(
   blocks: SessionContextSnapshotBlock[],
@@ -323,6 +322,7 @@ export function withoutKeptNote(
   return blocks.filter(({ id }) => !id.startsWith(note));
 }
 
+/** Append-or-replace-in-place a block by id, preserving array position on replace (chronological order comes from first-insertion position). */
 function upsertBlock(
   blocks: SessionContextSnapshotBlock[],
   block: SessionContextSnapshotBlock

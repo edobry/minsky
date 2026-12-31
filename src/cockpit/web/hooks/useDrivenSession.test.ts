@@ -985,6 +985,19 @@ describe("useDrivenSession — a drive that is resumed under an open view (mt#69
     expect(texts(result)).toEqual(["go", "went", "go", "and more", "whole"]);
   });
 
+  test("nor when the page met a placeholder before the new driver (mt#7117)", () => {
+    const { result } = renderHook(() => useDrivenSession("runs-on-placeholder"));
+    feed(0, resumed, operator("earlier"), reply("done"), done, operator("go"), reply("half"));
+    act(() => nthWs(0).simulateCodedClose(1006));
+    act(() => clock.advanceTimersByTime(500));
+    feed(1, { type: "minsky_driver", generation: 1 });
+    swap(1);
+    feed(2, { type: "minsky_driver", generation: 2, startsWith: ["go"] });
+    feed(2, history(saved("user", "earlier"), saved("assistant", "done")));
+    feed(2, resumed, operator("go"), reply("whole"), done);
+    expect(texts(result)).toEqual(["earlier", "done", "go", "whole"]);
+  });
+
   test("a running reply that loaded a skill is shown once too (mt#7117)", () => {
     const { result } = renderHook(() => useDrivenSession("runs-on-skill"));
     const skill = saidByHarness("Base directory for this skill: /x");

@@ -560,13 +560,16 @@ A chat keeps the way it was started with, also when the switch changes. Codex ch
 the threads on tasks and asks are not part of the trial.
 
 The input, the output and the messages of the last reply are in `~/.local/state/minsky/drives/`,
-readable only by you. They are replaced by the next reply, and removed 24 hours after the reply,
-at the latest when a Cockpit next runs. That includes chats the Cockpit no longer knows, with
-messages that were never sent. Claude Code's own conversation files are separate and stay.
+readable only by you. They are replaced by the next reply. 24 hours after the last one the chat's
+folder is removed, at the latest when a Cockpit next runs. The chat itself stays and goes on with the
+next message. Claude Code's own conversation files are separate and stay.
 
-Every 30 seconds the Cockpit looks for replies of another Cockpit and for unfinished work, and logs
-what became of each such chat in the line `replies picked up`. A chat between replies costs nothing
-else. A chat whose folder cannot be read costs no other chat anything.
+Every 30 seconds the Cockpit looks into these folders for replies of another Cockpit and for
+unfinished work, and logs what became of each such chat in the line `replies picked up`. A chat with
+unfinished work that cannot be opened is tried five times. Then its page says why. After 24 hours it
+is tried once more, and if that fails too, its files are removed, with messages that were never sent.
+Nothing unfinished is removed while the database does not answer. A chat whose folder cannot be read
+costs no other chat anything. Two Cockpits may share the state folder only if they share the database.
 
 Check it with `bun scripts/verify-claude-per-reply.ts`, or with the real Claude with `--live`.
 

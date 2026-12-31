@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, rmSync, statSync } from "fs";
 import { join } from "path";
-import { ChatFolder, listChatFolders } from "./claude-reply-folder";
+import { ChatFolder, listChatFolders, removeLeftovers } from "./claude-reply-folder";
 import { isPresent } from "./claude-reply-process";
 import type { ReplyDriver } from "./claude-reply-driver";
 import { ClaudeReplyTransport } from "./claude-reply-transport";
@@ -246,10 +246,51 @@ describe("the folder", () => {
     const files = chat.claimNext();
     files?.end({ at: "2026-12-31T10:00:00.000Z", how: "complete", nextTurn: 3 });
     const at = Date.parse("2026-12-31T10:00:00.000Z");
-    expect(chat.removeReplies(1000, at + 999)).toBe(false);
-    expect(chat.removeReplies(1000, at + 1000)).toBe(true);
+    expect(chat.removeSettled(1000, at + 999)).toBe(false);
+    expect(chat.removeSettled(1000, at + 1000)).toBe(true);
+    // Expected the folder to stay with its counts. It goes whole now, and the counts come from
+    // whoever opens the chat again.
+    expect(readdirSync(root)).toEqual([]);
+    chat.open(crypto.randomUUID(), 3);
+    const next = chat.claimNext();
+    expect(next?.meta().firstTurn).toBe(3);
+    // Another Cockpit that saw reply 1 must not take the new one for an old one.
+    expect(next?.n).toBeGreaterThan(1);
+  });
+
+  test("a removal that breaks off leaves nothing that looks like an open reply", () => {
+    const chat = folder();
+    chat.open(crypto.randomUUID());
+    chat.claimNext()?.end({ at: new Date(0).toISOString(), how: "complete", nextTurn: 3 });
+    const gone = chat.moveAway();
+    expect(gone).not.toBeNull();
     expect(chat.current()).toBeNull();
-    expect(chat.claimNext()?.meta().firstTurn).toBe(3);
-    expect(listChatFolders(root).map(({ localId }) => localId)).toEqual([LOCAL]);
+    expect(listChatFolders(root)).toEqual([]);
+    removeLeftovers(root);
+    expect(readdirSync(root)).toEqual([]);
+  });
+
+  test("a Cockpit that slept for a day removes nothing that came meanwhile", () => {
+    const chat = folder();
+    chat.open(crypto.randomUUID());
+    const files = chat.claimNext();
+    files?.end({ at: new Date(0).toISOString(), how: "complete", nextTurn: 3 });
+    // It decided to remove the chat, slept, and the other Cockpit went on in between.
+    const moveAway = chat.moveAway.bind(chat);
+    chat.moveAway = () => {
+      chat.moveAway = moveAway;
+      folder().claimNext();
+      return moveAway();
+    };
+    expect(chat.removeIfSettled()).toBe(false);
+    expect(chat.current()?.n).toBe(2);
+    expect(chat.current()?.meta().firstTurn).toBe(3);
+    chat.current()?.end({ at: new Date(0).toISOString(), how: "complete", nextTurn: 4 });
+    chat.moveAway = () => {
+      folder().enqueue({ id: crypto.randomUUID(), text: "late", line: "{}" });
+      return moveAway();
+    };
+    expect(chat.removeIfSettled()).toBe(false);
+    expect(chat.waiting()).toHaveLength(1);
   });
 });

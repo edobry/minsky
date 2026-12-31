@@ -354,10 +354,14 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
       const old = accStateRef.current;
       const { replaced, live } = earlierRef.current;
       setEarlier({
-        replaced: [
-          ...joinSavedHistory(replaced, old.historyBlocks),
-          ...beforeRunningReply(joinEarlierBlocks(live, old.blocks), startsWith),
-        ],
+        // Its first part can already be among the older ones, from a page that met no driver between.
+        replaced: beforeRunningReply(
+          [
+            ...joinSavedHistory(replaced, old.historyBlocks),
+            ...joinEarlierBlocks(live, old.blocks),
+          ],
+          startsWith
+        ),
         live: NO_BLOCKS,
       });
       accStateRef.current = {

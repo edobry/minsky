@@ -21,6 +21,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
@@ -28,6 +29,7 @@ import { join } from "node:path";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { WebSocket } from "ws";
+import { ChatFolder } from "../src/cockpit/claude-reply-folder";
 import {
   allDrivenBlocks,
   createInitialDrivenAccumulatorState,
@@ -334,6 +336,20 @@ async function underWay(page: Page): Promise<void> {
   await until("the reply is under way", () => page.count(LIVE ? "assistant" : "stream_event") > 0);
 }
 
+/** A chat of two days ago with a message that was never sent. Returns its folder. */
+function leaveOldMessage(): string {
+  const root = join(services.stateDir(), "drives");
+  const folder = new ChatFolder("nobody-knows", root);
+  folder.open(crypto.randomUUID());
+  folder.enqueue({ id: crypto.randomUUID(), text: "old", line: "{}" });
+  const then = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+  const paths = readdirSync(folder.dir, { recursive: true }).map((name) =>
+    join(folder.dir, String(name))
+  );
+  for (const path of [...paths, folder.dir]) utimesSync(path, then, then);
+  return folder.dir;
+}
+
 async function checkRestart(database: Record<string, string>, first: Server): Promise<Server> {
   const chat = await newChat(first);
   const page = await openPage(first, chat);
@@ -352,7 +368,10 @@ async function checkRestart(database: Record<string, string>, first: Server): Pr
   check("the reply runs on when the server is killed", isRunning(pid), { pid });
   await Bun.sleep(1000);
 
+  const unknown = leaveOldMessage();
   const second = await startServer(database);
+  await until("the database is asked about an old chat nobody knows", () => !existsSync(unknown));
+  check("a message of a chat the database does not know is removed after its time", true);
   const again = await openPage(second, chat);
   await until("the whole reply", () => again.texts().some((text) => LONG_ANSWER.test(text)));
   await settled(chat, 2);

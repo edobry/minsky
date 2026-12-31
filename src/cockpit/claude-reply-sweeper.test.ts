@@ -1,5 +1,7 @@
 /** The regular look at the folders of chats with a process per reply (mt#7117). */
+/* eslint-disable custom/no-real-fs-in-tests -- what is left on the disk is the subject */
 import { expect, test } from "bun:test";
+import { existsSync, readdirSync } from "fs";
 import { chatsAreLoaded } from "./claude-reply-boot";
 import { ChatFolder, KEEP_REPLY_MS } from "./claude-reply-folder";
 import type { ReplyDriver } from "./claude-reply-driver";
@@ -16,7 +18,6 @@ import {
   Cockpit,
   command,
   env,
-  folder,
   replyOver,
   root,
   until,
@@ -29,7 +30,7 @@ const NOW = Date.now();
 const LATER = NOW + KEEP_REPLY_MS + 60_000;
 
 test("removes the output of a chat in time, without a restart, and the chat goes on", async () => {
-  chatsAreLoaded(true);
+  chatsAreLoaded();
   const registry = new DrivenSessionRegistry();
   const { record } = startDrivenSession({
     cwd: base,
@@ -45,11 +46,10 @@ test("removes the output of a chat in time, without a restart, and the chat goes
   await sweepReplies({ registry, now: NOW + KEEP_REPLY_MS / 2 });
   expect(chat.current()).not.toBeNull();
   await sweepReplies({ registry, now: LATER });
-  expect(chat.current()).toBeNull();
+  expect(existsSync(chat.dir)).toBe(false);
 
   sendDrivenSessionInput(record, "two");
   await until("the next reply is over", () => Boolean(chat.current()?.ended()));
-  expect(chat.current()?.n).toBe(2);
   expect(record.costHistory.map(({ turnIndex }) => turnIndex)).toEqual([0, 1]);
   (record.proc as ReplyDriver).close();
 });
@@ -74,11 +74,11 @@ test("a stop that fails is not reported as done", async () => {
 });
 
 test("removes the output of a chat that nobody has open", async () => {
-  chatsAreLoaded(true);
+  chatsAreLoaded();
   const cockpit = new Cockpit();
   cockpit.send("one");
   await replyOver(1);
   await cockpit.die();
   await sweepReplies({ registry: new DrivenSessionRegistry(), root, now: LATER });
-  expect(folder().current()).toBeNull();
+  expect(readdirSync(root)).toEqual([]);
 });

@@ -9,7 +9,9 @@ import { join } from "path";
 import type { DrivenSessionRow } from "@minsky/domain/storage/schemas/driven-sessions-schema";
 import {
   chatOfConversation,
+  MAX_TRIES,
   pickUpReplies,
+  stopUnopenedChat,
   type PickUpRepliesDeps,
   withKnownConversation,
 } from "./claude-reply-boot";
@@ -44,17 +46,12 @@ const NEVER = new Promise<never>(() => undefined);
 
 function pickUp(changes: Partial<PickUpRepliesDeps> = {}) {
   return pickUpReplies({
-    chats: [],
-    mayForget: true,
-    resume: async () => ({ outcome: "resumed" }),
+    resume: async () => ({ outcome: "not-found" }),
+    isSaved: async () => false,
     root,
     timing: { quietMs: 300, startMs: 300, pollMs: 10, retryMs: 20 },
     ...changes,
   });
-}
-
-function filesOf(chat: ChatFolder): string[] {
-  return (readdirSync(chat.dir, { recursive: true }) as string[]).sort();
 }
 
 /** A chat whose folder cannot be read as one: its record is a folder. */
@@ -80,10 +77,10 @@ describe("a reply whose chat is not known", () => {
     expect(folder().current()).not.toBeNull();
 
     const later = Date.now() + DAY + 60_000;
-    expect(await pickUp({ now: later })).toEqual([{ localId: LOCAL, result: "removed" }]);
-    expect(filesOf(folder())).toEqual([CHAT_FILE, "waiting"]);
-    // The numbers go on, should the chat turn up after all.
-    expect(folder().chat()).toMatchObject({ replies: 1, nextTurn: 1 });
+    expect(await pickUp({ now: later })).toEqual([
+      { localId: LOCAL, result: "removed", reason: "not-found" },
+    ]);
+    expect(readdirSync(root)).toEqual([]);
   });
 
   test("a message that waits in it is removed after that time too", async () => {
@@ -98,7 +95,22 @@ describe("a reply whose chat is not known", () => {
   test("nothing unsettled is removed while the database cannot say which chats exist", async () => {
     folder().open(crypto.randomUUID());
     folder().enqueue({ id: crypto.randomUUID(), text: "wanted", line: "{}" });
-    await pickUp({ now: Date.now() + 2 * DAY, mayForget: false });
+    const isSaved = () => Promise.reject(new Error("no database"));
+    for (let i = 0; i < 10; i++) await pickUp({ now: Date.now() + 2 * DAY, isSaved });
+    expect(folder().waiting()).toHaveLength(1);
+  });
+
+  test("a message of a chat that another Cockpit created is sent, not removed", async () => {
+    folder().open(crypto.randomUUID());
+    folder().enqueue({ id: crypto.randomUUID(), text: "wanted", line: "{}" });
+    const asked: string[] = [];
+    const resume = async (localId: string) => {
+      asked.push(localId);
+      return { outcome: "resumed" };
+    };
+    const later = Date.now() + 2 * DAY;
+    expect(await pickUp({ now: later, resume })).toEqual([{ localId: LOCAL, result: "opened" }]);
+    expect(asked).toEqual([LOCAL]);
     expect(folder().waiting()).toHaveLength(1);
   });
 
@@ -138,7 +150,7 @@ test("drafts that a crash left are removed, a fresh one is not", async () => {
 describe("picking up says what became of each chat", () => {
   async function withOutcome(outcome: string) {
     await finishedWithoutCockpit();
-    return pickUp({ chats: [LOCAL], resume: async () => ({ outcome }) });
+    return pickUp({ resume: async () => ({ outcome }) });
   }
 
   test("opened", async () => {
@@ -157,6 +169,72 @@ describe("picking up says what became of each chat", () => {
   });
 });
 
+describe("a chat that cannot be opened", () => {
+  const saved = async () => true;
+  const waitingChat = () => {
+    folder().open(crypto.randomUUID());
+    folder().enqueue({ id: crypto.randomUUID(), text: "one", line: "{}" });
+  };
+
+  test("for good: it is said once, not tried again, and its files go in time", async () => {
+    waitingChat();
+    const reason = "The folder of this chat no longer exists";
+    let tries = 0;
+    const told: string[] = [];
+    const deps = {
+      isSaved: saved,
+      resume: async () => ({ outcome: "unrecoverable", reason: (tries++, reason) }),
+      giveUp: (_localId: string, why: string) => void told.push(why),
+    };
+    for (let i = 0; i < 4; i++) await pickUp(deps);
+    expect(tries).toBe(1);
+    expect(told).toEqual([reason]);
+    expect(folder().waiting()).toHaveLength(1);
+    await pickUp({ ...deps, now: Date.now() + DAY + 60_000 });
+    expect(readdirSync(root)).toEqual([]);
+  });
+
+  test("for now: it is tried a stated number of times", async () => {
+    waitingChat();
+    let tries = 0;
+    const told: string[] = [];
+    const deps = {
+      isSaved: saved,
+      resume: async () => {
+        tries++;
+        throw new Error("no connection");
+      },
+      giveUp: (_localId: string, why: string) => void told.push(why),
+    };
+    for (let i = 0; i < 9; i++) await pickUp(deps);
+    expect(tries).toBe(MAX_TRIES);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain("no connection");
+  });
+
+  test("is tried once more before its files go", async () => {
+    waitingChat();
+    const isSaved = saved;
+    let works = false;
+    const resume = async () => ({ outcome: works ? "resumed" : "not-found" });
+    for (let i = 0; i < MAX_TRIES; i++) await pickUp({ isSaved, resume });
+    works = true;
+    const now = Date.now() + DAY + 60_000;
+    expect(await pickUp({ isSaved, resume, now })).toEqual([{ localId: LOCAL, result: "opened" }]);
+    expect(folder().waiting()).toHaveLength(1);
+  });
+});
+
+test("a stop reaches a reply whose chat is not open here", async () => {
+  const cockpit = new Cockpit();
+  cockpit.send("child");
+  await until("the command", () => cockpit.frames("system").length > 1);
+  await cockpit.die();
+  expect(stopUnopenedChat(LOCAL, root)).toBe("done");
+  await until(GONE, () => starts().every(({ pid }) => !isPresent(pid)));
+  expect(stopUnopenedChat("no-such-chat", root)).toBe("failed");
+});
+
 describe("one bad chat", () => {
   test("a stalled one and an unreadable one do not keep a third from being picked up", async () => {
     for (const localId of ["a-stalled", "z-good"]) {
@@ -167,7 +245,6 @@ describe("one bad chat", () => {
     unreadableChat("b-broken");
     mkdirSync(join(root, "b-broken", "1", "end.json"), { recursive: true });
     const results = await pickUp({
-      chats: ["a-stalled", "b-broken", "z-good"],
       resumeTimeoutMs: 50,
       resume: (localId) =>
         localId === "a-stalled" ? NEVER : Promise.resolve({ outcome: "resumed" }),

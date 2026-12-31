@@ -4,7 +4,8 @@
  * when it may be ended.
  */
 import { closeSync, openSync, readSync } from "node:fs";
-import type { ReplyFiles, StoredMessage } from "./claude-reply-folder";
+import type { ChatFolder, ReplyFiles, StoredMessage } from "./claude-reply-folder";
+import type { ReplyCommand } from "./claude-reply-process";
 import { NewlineSplitter, parseStreamJsonLine } from "./claude-transport-parsing";
 
 type Payload = Record<string, unknown>;
@@ -194,4 +195,19 @@ export function hasNothingLeft(reply: FollowedReply, quietMs: number): boolean {
   // Claude has done nothing yet, and nothing more will come: the Cockpit that started it ended
   // before or while it wrote the first message. That one can start over in a new process.
   return files.writing() || files.messages().length === 0;
+}
+
+export interface ReplyDriverOptions {
+  folder: ChatFolder;
+  conversationId: string;
+  /** How to start Claude for the next reply. Throws when that is refused. */
+  command: () => ReplyCommand;
+  /** Whether Claude's own file of this conversation has a message with this id. */
+  conversationHas: (messageId: string) => boolean;
+  /**
+   * Only end the process once its reply is over, and change nothing else. For a reply whose chat
+   * this Cockpit does not know.
+   */
+  endOnly?: boolean;
+  timing?: Partial<typeof REPLY_TIMING>;
 }

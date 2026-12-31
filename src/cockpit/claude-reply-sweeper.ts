@@ -6,52 +6,28 @@
  * - shows a reply that another Cockpit ran,
  * - picks up a reply or a message whose Cockpit ended while this one ran on.
  *
- * Without such chats a tick is one attempt to list a folder that does not exist.
+ * It reads the folders of chats that had a reply in the last 24 hours, and of those with unfinished
+ * work. Without such chats a tick is one attempt to list a folder that does not exist.
  */
-import { loadedChats, pickUpReplies, type PickedUpChat } from "./claude-reply-boot";
-import { ReplyDriver } from "./claude-reply-driver";
 import {
-  drivenSessionRegistry,
-  hasLiveSessionDriver,
-  type DrivenSessionRegistry,
-} from "./driven-session-host";
-import { orchestrateDrivenSessionResume } from "./driven-session-launch";
-import { TRANSPORT_ID_CLAUDE_PER_REPLY } from "./driver-transport";
+  areChatsLoaded,
+  pickUpReplies,
+  type PickedUpChat,
+  type PickUpRepliesDeps,
+} from "./claude-reply-boot";
+import { drivenSessionRegistry, type DrivenSessionRegistry } from "./driven-session-host";
+import { replyChatDeps } from "./driven-session-launch";
 import { createIntervalSweeper, type SweepTickResult } from "./sweepers";
 
 /** A reply of another Cockpit shows up this late at most. One timer serves all chats. */
 export const REPLY_SWEEP_INTERVAL_MS = 30_000;
 
-export interface ReplySweepDeps {
-  registry?: DrivenSessionRegistry;
-  root?: string;
-  now?: number;
-  resume?: (localId: string) => Promise<{ outcome: string }>;
-}
-
-export async function sweepReplies(deps: ReplySweepDeps = {}): Promise<PickedUpChat[]> {
-  const loaded = loadedChats();
-  if (!loaded) return [];
-  const registry = deps.registry ?? drivenSessionRegistry;
-  const chats = registry
-    .list()
-    .filter((record) => record.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY);
-  const open = new Map(
-    chats.filter(hasLiveSessionDriver).map((record) => [record.localId, record.proc])
-  );
-  return pickUpReplies({
-    chats: chats.map((record) => record.localId),
-    mayForget: loaded.mayForget,
-    look: (localId) => {
-      const driver = open.get(localId);
-      if (!(driver instanceof ReplyDriver)) return false;
-      driver.look();
-      return true;
-    },
-    resume: deps.resume ?? ((localId) => orchestrateDrivenSessionResume(localId, { registry })),
-    root: deps.root,
-    now: deps.now,
-  });
+export async function sweepReplies(
+  deps: Partial<PickUpRepliesDeps> & { registry?: DrivenSessionRegistry } = {}
+): Promise<PickedUpChat[]> {
+  if (!areChatsLoaded()) return [];
+  const { registry = drivenSessionRegistry, ...own } = deps;
+  return pickUpReplies({ ...replyChatDeps(registry), ...own });
 }
 
 export function startClaudeReplySweeper(): () => void {

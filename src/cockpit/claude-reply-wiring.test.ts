@@ -12,6 +12,7 @@ import { ChatFolder } from "./claude-reply-folder";
 import { isPresent } from "./claude-reply-process";
 import { driveSelectionError } from "./drive-auth";
 import {
+  buildReconnectingDrivenSessionRecord,
   DrivenSessionRegistry,
   isDrivenSessionMidTurn,
   sendDrivenSessionInput,
@@ -33,6 +34,7 @@ import { base, command, env, starts, until, useStandIn } from "./testing/claude-
 useStandIn();
 
 const CLAUDE = "claude-code";
+const OVER = "the reply is over";
 const DB = {} as NonNullable<
   Awaited<ReturnType<NonNullable<OrchestrateDrivenSessionResumeDeps["getDb"]>>>
 >;
@@ -105,6 +107,7 @@ function resumeDeps(
     command,
     env,
     onStateChange: () => undefined,
+    nextCostRow: async () => 0,
     killOrphan: async () => {
       throw new Error("nothing may be killed");
     },
@@ -189,9 +192,7 @@ describe("a Cockpit that starts", () => {
   test("opens an idle chat without starting a process or sending a notice", async () => {
     const before = open();
     sendDrivenSessionInput(before, "one");
-    await until("the reply is over", () =>
-      Boolean(new ChatFolder(before.localId).current()?.ended())
-    );
+    await until(OVER, () => Boolean(new ChatFolder(before.localId).current()?.ended()));
     await die(before);
     const registry = new DrivenSessionRegistry();
     const row = rowOf(before, { harnessSessionId: before.harnessSessionId, status: "running" });
@@ -212,8 +213,7 @@ describe("a Cockpit that starts", () => {
     await until("text", () => has(before, "stream_event"));
     await die(before);
     await pickUpReplies({
-      chats: [],
-      mayForget: true,
+      isSaved: async () => false,
       resume: async () => {
         throw new Error("there is no such chat");
       },
@@ -223,6 +223,62 @@ describe("a Cockpit that starts", () => {
     await until("the process is gone", () => !isPresent(pid));
     expect(new ChatFolder(before.localId).current()?.stopRequested()).toBe(false);
   });
+});
+
+test("cost rows are numbered on from the database when the chat's folder is gone", async () => {
+  const before = open();
+  sendDrivenSessionInput(before, "one");
+  await until(OVER, () => Boolean(new ChatFolder(before.localId).current()?.ended()));
+  await die(before);
+  expect(new ChatFolder(before.localId).removeIfSettled()).toBe(true);
+  const registry = new DrivenSessionRegistry();
+  const row = rowOf(before, { harnessSessionId: before.harnessSessionId });
+  const deps = { ...resumeDeps(row, registry), nextCostRow: async () => 7 };
+  const outcome = await orchestrateDrivenSessionResume(before.localId, deps);
+  if (outcome.outcome !== "resumed") throw new Error(outcome.outcome);
+  sendDrivenSessionInput(outcome.record, "two");
+  await until("the result", () => outcome.record.costHistory.length > 0);
+  expect(outcome.record.costHistory[0]?.turnIndex).toBe(7);
+  await die(outcome.record);
+});
+
+test("a stop of a chat that is loaded but not opened ends its reply", async () => {
+  const before = open();
+  sendDrivenSessionInput(before, "child");
+  await until("the command", () => before.eventLog.some(({ payload }) => payload["pid"]));
+  await die(before);
+  const placeholder = buildReconnectingDrivenSessionRecord({
+    localId: before.localId,
+    harnessSessionId: before.harnessSessionId,
+    transportId: TRANSPORT_ID_CLAUDE_PER_REPLY,
+    cwd: base,
+    permissionMode: "default",
+    taskId: null,
+    minskySessionId: null,
+    status: "reconnecting",
+    unrecoverableReason: null,
+    driverGeneration: 0,
+    startedAt: before.startedAt,
+  });
+  expect(stopDrivenSession(placeholder)).toBe(true);
+  await until("the process is gone", () => starts().every(({ pid }) => !isPresent(pid)));
+  // Nothing runs that a second stop could reach, and it does not claim otherwise.
+  expect(stopDrivenSession({ ...placeholder, localId: "unknown" })).toBe(false);
+});
+
+test("a conversation is not attached beside a chat that still has a message to send", async () => {
+  const chat = open();
+  sendDrivenSessionInput(chat, "one");
+  await until(OVER, () => Boolean(new ChatFolder(chat.localId).current()?.ended()));
+  await die(chat);
+  new ChatFolder(chat.localId).enqueue({ id: crypto.randomUUID(), text: "two", line: "{}" });
+  const outcome = await orchestrateDrivenSessionAttach(chat.harnessSessionId ?? "", {
+    getDb: async () => DB,
+    registry: new DrivenSessionRegistry(),
+    locateConversation: async () => ({ jsonlPath: "/x.jsonl", cwd: base }),
+    resumeChat: async () => ({ outcome: "not-found" }),
+  });
+  expect(outcome).toMatchObject({ outcome: "refused", reason: "own-chat-unfinished" });
 });
 
 test("attaching a conversation that is already such a chat opens that chat", async () => {

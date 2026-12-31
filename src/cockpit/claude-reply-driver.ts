@@ -28,6 +28,7 @@ import {
   untaken,
   withoutFinishedPieces,
   type FollowedReply,
+  type ReplyDriverOptions,
 } from "./claude-reply-output";
 import {
   endReplyProcess,
@@ -41,20 +42,7 @@ import {
   type ReplyCommand,
 } from "./claude-reply-process";
 
-export interface ReplyDriverOptions {
-  folder: ChatFolder;
-  conversationId: string;
-  /** How to start Claude for the next reply. Throws when that is refused. */
-  command: () => ReplyCommand;
-  /** Whether Claude's own file of this conversation has a message with this id. */
-  conversationHas: (messageId: string) => boolean;
-  /**
-   * Only end the process once its reply is over, and change nothing else. For a reply whose chat
-   * this Cockpit does not know.
-   */
-  endOnly?: boolean;
-  timing?: Partial<typeof REPLY_TIMING>;
-}
+export type { ReplyDriverOptions };
 
 export class ReplyDriver extends StepLoop implements ProcessLike {
   readonly pid = undefined;
@@ -69,6 +57,7 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
   private write: PipeWrite | null = null;
   /** The last reply whose output was read to its end. */
   private seen: number;
+  private nextTurn: number;
   /** Messages the page already shows. */
   private readonly shown = new Set<string>();
   private readonly announced = new Set<string>();
@@ -83,7 +72,9 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
     this.folder = opts.folder;
     this.timing = timing;
     const last = this.folder.current();
-    this.seen = last ? (last.ended() ? last.n : last.n - 1) : 0;
+    const end = last?.ended();
+    this.seen = last ? (end ? last.n : last.n - 1) : 0;
+    this.nextTurn = end?.nextTurn ?? this.folder.chat()?.nextTurn ?? 0;
   }
 
   attach(onEvent: (event: DriverTransportEvent) => void): void {
@@ -103,6 +94,8 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
   /** Accept a message. It is on disk when this returns. */
   send(id: string, text: string, line: string): void {
     this.shown.add(id);
+    // The folder of a chat that rested for long is gone.
+    if (!this.folder.chat()) this.folder.open(this.opts.conversationId, this.nextTurn);
     this.folder.enqueue({ id, text, line });
     this.wake();
   }
@@ -199,6 +192,7 @@ export class ReplyDriver extends StepLoop implements ProcessLike {
     this.reply = null;
     this.write = null;
     this.seen = reply.files.n;
+    this.nextTurn = reply.firstTurn + reply.progress.results;
     reply.output.close();
   }
 
