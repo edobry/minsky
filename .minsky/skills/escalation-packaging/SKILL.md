@@ -26,8 +26,10 @@ From the repo root, pipe the proposed public fields as JSON on stdin to this loc
 cat <<'JSON' | bun --preload reflect-metadata -e '
   import { validateAsksCreateParams, validateAuthorizationApproveOptions, validateFormLintNotViolated } from "./src/adapters/shared/commands/asks";
   import { validatePermissionQuestionNamesDownside } from "./src/adapters/shared/commands/asks-downside-check";
+  import { operatorNeedFor } from "./src/adapters/shared/commands/asks-operator-need";
+  import { validateWhyNotCovered } from "./src/adapters/shared/commands/asks-own-request";
   const input = await Bun.stdin.json();
-  for (const check of [validateAsksCreateParams, validateAuthorizationApproveOptions, validatePermissionQuestionNamesDownside, validateFormLintNotViolated]) {
+  for (const check of [validateAsksCreateParams, validateAuthorizationApproveOptions, validatePermissionQuestionNamesDownside, validateFormLintNotViolated, operatorNeedFor, validateWhyNotCovered]) {
     try { check(input); }
     catch { console.error(check.name, "rejected the proposed request"); process.exitCode = 1; }
   }
@@ -36,6 +38,9 @@ cat <<'JSON' | bun --preload reflect-metadata -e '
   "kind": "authorization.approve",
   "title": "Allow one overlapping edit?",
   "question": "Allow one exception to the overlap guard? A merge conflict could discard the rollback fix.",
+  "whyNotCovered": "The request was \"get the rollback fix merged today\" and does not mention the other change.",
+  "whyOperator": "The exception lifts a protection that the operator set.",
+  "whyNow": "The rollback fix is finished and waits only for this file.",
   "downsideIfWrong": "A merge conflict could discard the rollback fix.",
   "options": [
     {
@@ -64,6 +69,8 @@ If a correction would change the decision or the same validation error persists 
 ## Content checklist
 
 Run this before posting an escalation:
+
+**Before anything else: did they already ask for this?** Find the principal's own words that started the work and read them against the step. If the request includes the step, do it and report it in one line; a real downside does not change that. A line such as "only after Eugene's yes" in a task, a brief or a memory is an agent's sentence until you find the principal's words behind it. If the step is not included, quote the request in `whyNotCovered` and say why, or say where you searched. `asks_create` refuses to file without it and shows the recorded words of the task. (2026-12-31, on ask#16516: _"Why do you need my permission for this? I explicitly asked you to get this working."_)
 
 **Check the decision in this question first.** Before `asks_create` or `AskUserQuestion`, search for what the person would decide. A passing /plan-task gate (p) in the same pass does not discharge this check. It covered the spec's decision. The question may raise another.
 
