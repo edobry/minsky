@@ -154,7 +154,8 @@ broken line.
 asks, and the supervision of tasks keep their transports. A reply cut off by a crash of `claude` or a
 restart of the Mac is reported and not resumed. A command that a reply detached from itself outlives
 the reply, as it does with the present transport. Between replies no process holds the conversation,
-so Claude Code's roster cannot warn a second program that opens it in a terminal.
+so Claude Code's roster cannot warn a second program that opens it in a terminal. Stop ends a reply
+and never the chat, so a chat of the trial stays in the list of drives across restarts.
 
 **Turned down:** a small helper process per chat that holds the pipes, for its memory (ask#16423).
 

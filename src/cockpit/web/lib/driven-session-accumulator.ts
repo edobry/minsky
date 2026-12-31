@@ -96,6 +96,9 @@ import { SYNTHETIC_MODEL_SENTINEL } from "@minsky/domain/ai/dispatch-models";
  * spawn-died-before-init, policy-blocked respawn) — distinct from
  * `"crashed"`, which may still be resumable.
  */
+/** Begins the id of each block that shows a message the person sent. */
+export const OPERATOR_BLOCK = "driven:message:";
+
 export type DrivenSessionRunStatus =
   | "connecting"
   | "running"
@@ -704,7 +707,7 @@ export function foldDrivenSessionEvent(
       const text = typeof payload["text"] === "string" ? payload["text"] : "";
       const turnSeq = state.turnSeq + 1;
       const block: SessionContextSnapshotBlock = {
-        id: `driven:turn:${turnSeq}`,
+        id: `${OPERATOR_BLOCK}${turnSeq}`,
         type: "user-prompt",
         source: "observed",
         content: { role: "user", content: [{ type: "text", text }] },

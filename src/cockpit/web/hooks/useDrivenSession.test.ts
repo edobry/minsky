@@ -855,6 +855,10 @@ describe("useDrivenSession — a drive that is resumed under an open view (mt#69
   };
   const history = (...blocks: unknown[]) => ({ type: "minsky_history", blocks });
   const operator = (text: string) => ({ type: "minsky_operator_input", text });
+  const saidByHarness = (text: string) => ({
+    type: "user",
+    message: { role: "user", content: [{ type: "text", text }] },
+  });
   const reply = (text: string) => ({
     sessionUpdate: "agent_message_chunk",
     content: { type: "text", text },
@@ -979,6 +983,22 @@ describe("useDrivenSession — a drive that is resumed under an open view (mt#69
     feed(1, resumed, operator("go"), operator("and more"));
     feed(1, history(saved("user", "go"), saved("assistant", "went")), reply("whole"), done);
     expect(texts(result)).toEqual(["go", "went", "go", "and more", "whole"]);
+  });
+
+  test("a running reply that loaded a skill is shown once too (mt#7117)", () => {
+    const { result } = renderHook(() => useDrivenSession("runs-on-skill"));
+    const skill = saidByHarness("Base directory for this skill: /x");
+    feed(0, resumed, operator("earlier"), reply("done"), done);
+    // The person's own words may look like one of the page's notes.
+    feed(0, operator("[Kept it] go"), skill, reply("half"));
+    act(() => nthWs(0).simulateCodedClose(1006));
+    act(() => clock.advanceTimersByTime(500));
+    feed(1, { type: "minsky_driver", generation: 1, startsWith: ["[Kept it] go"] });
+    feed(1, history(saved("user", "earlier"), saved("assistant", "done")));
+    feed(1, resumed, operator("[Kept it] go"), skill, reply("whole"), done);
+    expect(texts(result).filter((text) => text === "[Kept it] go")).toHaveLength(1);
+    expect(texts(result)).not.toContain("half");
+    expect(texts(result).at(-1)).toBe("whole");
   });
 
   test("text that the saved history lacks stays where it was", () => {

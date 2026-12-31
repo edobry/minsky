@@ -168,16 +168,20 @@ describe("stopping a reply", () => {
     expect(starts()).toHaveLength(1);
   });
 
-  test("between replies there is nothing to stop, so the chat ends", async () => {
+  // Expected the chat to end before. Which of the two a click meant depended on timing that nobody
+  // sees, so a stop with no reply running now does nothing.
+  test("between replies there is nothing to stop, and the chat goes on", async () => {
     const cockpit = new Cockpit();
     cockpit.send("one");
+    await until("the result", () => cockpit.frames("result").length > 0);
+    expect(cockpit.transport.stopReply(cockpit.driver)).toBe(true);
     await replyOver(1);
-    await until("the reply is let go", () => !cockpit.transport.stopReply(cockpit.driver));
-    cockpit.transport.stop(cockpit.driver);
-    expect(cockpit.events.at(-1)?.kind).toBe("processExited");
-    expect(folder().current()).toBeNull();
-    // The numbers go on, so a cost row is never written under an old one.
-    expect(folder().chat()).toMatchObject({ replies: 1, nextTurn: 1 });
+    expect(cockpit.transport.stopReply(cockpit.driver)).toBe(true);
+    expect(folder().current()?.ended()?.how).toBe("complete");
+    expect(cockpit.frames(ENDED)).toEqual([]);
+    cockpit.send("two");
+    await replyOver(2);
+    expect(cockpit.answers()).toEqual(["answer to one", "answer to two"]);
   });
 });
 

@@ -129,11 +129,13 @@ describe("a chat in the host", () => {
     stopDrivenSession(record);
     await until("the stop", () => has(record, "minsky_reply_ended"));
     expect(record.status).toBe("running");
-    await until("the chat is idle", () => {
-      stopDrivenSession(record);
-      return record.status === "exited";
-    });
-    expect(sendDrivenSessionInput(record, "too late")).toBe(false);
+    // Expected "exited" before: a stop with no reply running ended the chat.
+    await until("no process", () => starts().every(({ pid }) => !isPresent(pid)));
+    stopDrivenSession(record);
+    expect(record.status).toBe("running");
+    expect(sendDrivenSessionInput(record, "onward")).toBe(true);
+    await until("the answer", () => answers(record).includes("answer to onward"));
+    await die(record);
   });
 
   test("only Claude's own binary may use it", () => {
@@ -211,6 +213,7 @@ describe("a Cockpit that starts", () => {
     await die(before);
     await pickUpReplies({
       chats: [],
+      mayForget: true,
       resume: async () => {
         throw new Error("there is no such chat");
       },
@@ -218,9 +221,7 @@ describe("a Cockpit that starts", () => {
     const pid = starts()[0]?.pid ?? 0;
     expect(isPresent(pid)).toBe(true);
     await until("the process is gone", () => !isPresent(pid));
-    const files = new ChatFolder(before.localId).current();
-    expect(files?.stopRequested()).toBe(false);
-    files?.end({ at: new Date(0).toISOString(), how: "complete", nextTurn: 1 });
+    expect(new ChatFolder(before.localId).current()?.stopRequested()).toBe(false);
   });
 });
 

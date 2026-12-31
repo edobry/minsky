@@ -87,7 +87,11 @@ export class Cockpit {
   readonly driver: ReplyDriver;
   readonly logStartsAt: string | undefined;
 
-  constructor(conversationId?: string, timing: Partial<typeof TIMING> = {}) {
+  constructor(
+    conversationId?: string,
+    timing: Partial<typeof TIMING> = {},
+    beforeStart = () => {}
+  ) {
     this.transport = new ClaudeReplyTransport({
       command,
       root,
@@ -106,6 +110,7 @@ export class Cockpit {
     if (!spawned.ok) throw new Error(spawned.reason);
     this.driver = spawned.proc as ReplyDriver;
     this.logStartsAt = spawned.logStartsAt;
+    beforeStart();
     this.transport.attach(this.driver, base, (event) => this.events.push(event));
     open.push(this);
   }

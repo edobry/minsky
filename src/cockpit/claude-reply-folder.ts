@@ -17,7 +17,7 @@
  *
  * Any Cockpit can die at any line of this file, and two can run at once. So no file is ever
  * changed in place: a step is one rename or one hard link, which happens fully or not at all and
- * for one caller only.
+ * for one caller only. A file that is damaged all the same is put aside and counts as missing.
  */
 import {
   closeSync,
@@ -35,9 +35,22 @@ import {
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
+import {
+  codeOf,
+  createOnce,
+  exists,
+  namesIn,
+  readJson,
+  won,
+  writeWhole,
+} from "./claude-reply-files";
 
 /** How long the output of the last reply is kept after it ended. */
 export const KEEP_REPLY_MS = 24 * 60 * 60 * 1000;
+
+const CHAT_FILE = "chat.json";
+/** Nothing takes this long to be put in place. */
+const DRAFT_MS = 60_000;
 
 export interface ReplyMessage {
   /** Also the message's id in Claude's own conversation file. */
@@ -65,58 +78,8 @@ interface ChatFile {
   nextTurn: number;
 }
 
-function codeOf(err: unknown): string | undefined {
-  return (err as NodeJS.ErrnoException | null)?.code;
-}
-
-/** True when `step` worked, false when another caller was first (or the file is gone). */
-function won(step: () => void): boolean {
-  try {
-    step();
-    return true;
-  } catch (err) {
-    const code = codeOf(err);
-    if (code === "EEXIST" || code === "ENOENT" || code === "ENOTEMPTY") return false;
-    throw err;
-  }
-}
-
-function readJson<T>(path: string): T | null {
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8") as string;
-  } catch (err) {
-    if (codeOf(err) === "ENOENT") return null;
-    throw err;
-  }
-  return JSON.parse(text) as T;
-}
-
-/** Replace `path` in one step, so a reader sees the old or the new content. */
-function writeWhole(path: string, content: string): void {
-  const draft = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(draft, content, { mode: 0o600 });
-  renameSync(draft, path);
-}
-
-/** Create `path` with this content unless it exists. */
-function createOnce(path: string, content: string): boolean {
-  const draft = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(draft, content, { mode: 0o600 });
-  try {
-    return won(() => linkSync(draft, path));
-  } finally {
-    rmSync(draft, { force: true });
-  }
-}
-
-function exists(path: string): boolean {
-  return statSync(path, { throwIfNoEntry: false }) !== undefined;
-}
-
 function messagesIn(dir: string): StoredMessage[] {
-  if (!exists(dir)) return [];
-  return (readdirSync(dir) as string[])
+  return namesIn(dir)
     .filter((name) => name.endsWith(".json"))
     .sort()
     .flatMap((name) => {
@@ -140,7 +103,7 @@ export class ReplyFiles {
   meta(): { startedAt: string; firstTurn: number } {
     return (
       readJson<{ startedAt: string; firstTurn: number }>(this.path("reply.json")) ?? {
-        startedAt: new Date(0).toISOString(),
+        startedAt: statSync(this.dir).birthtime.toISOString(),
         firstTurn: 0,
       }
     );
@@ -211,6 +174,12 @@ export class ReplyFiles {
     return won(() => closeSync(openSync(this.path(`cost-${k}`), "wx", 0o600)));
   }
 
+  /** The number of the next cost row, for a reply that nobody settled. */
+  nextTurn(): number {
+    const written = (readdirSync(this.dir) as string[]).filter((name) => name.startsWith("cost-"));
+    return this.meta().firstTurn + written.length;
+  }
+
   ended(): ReplyEnd | null {
     return readJson<ReplyEnd>(this.path("end.json"));
   }
@@ -241,18 +210,14 @@ export class ChatFolder {
     this.waitingDir = join(this.dir, "waiting");
   }
 
-  exists(): boolean {
-    return exists(join(this.dir, "chat.json"));
-  }
-
   chat(): ChatFile | null {
-    return readJson<ChatFile>(join(this.dir, "chat.json"));
+    return readJson<ChatFile>(join(this.dir, CHAT_FILE));
   }
 
   open(conversationId: string): void {
     mkdirSync(this.waitingDir, { recursive: true, mode: 0o700 });
     createOnce(
-      join(this.dir, "chat.json"),
+      join(this.dir, CHAT_FILE),
       JSON.stringify({ conversationId, replies: 0, nextTurn: 0 } satisfies ChatFile)
     );
   }
@@ -275,14 +240,22 @@ export class ChatFolder {
   }
 
   private numbers(): number[] {
-    if (!exists(this.dir)) return [];
-    return (readdirSync(this.dir) as string[]).filter((name) => /^\d+$/.test(name)).map(Number);
+    return namesIn(this.dir)
+      .filter((name) => /^\d+$/.test(name))
+      .map(Number);
   }
 
   /** The newest reply, running or over. */
   current(): ReplyFiles | null {
     const n = Math.max(0, ...this.numbers());
     return n > 0 ? new ReplyFiles(join(this.dir, String(n)), n, this.waitingDir) : null;
+  }
+
+  /** Settle the last reply again if its `end.json` was damaged. Up to `known`, all are over. */
+  endAgain(known: number): void {
+    const last = this.current();
+    if (!last || last.n > known || last.ended()) return;
+    last.end({ at: new Date().toISOString(), how: "complete", nextTurn: last.nextTurn() });
   }
 
   /**
@@ -330,16 +303,56 @@ export class ChatFolder {
   removeReplies(olderThanMs = 0, now = Date.now()): boolean {
     const last = this.current();
     const end = last?.ended();
-    const chat = this.chat();
-    if (!last || !end || !chat || now - Date.parse(end.at) < olderThanMs) return false;
-    writeWhole(
-      join(this.dir, "chat.json"),
-      JSON.stringify({ ...chat, replies: last.n, nextTurn: end.nextTurn } satisfies ChatFile)
-    );
-    for (const n of this.numbers()) {
-      if (n <= last.n) rmSync(join(this.dir, String(n)), { recursive: true, force: true });
-    }
+    if (!last || !end || now - Date.parse(end.at) < olderThanMs) return false;
+    this.forgetReplies(last.n, end.nextTurn);
     return true;
+  }
+
+  private forgetReplies(upTo: number, nextTurn: number): void {
+    const chat = this.chat();
+    if (chat) {
+      const counted = { ...chat, replies: upTo, nextTurn } satisfies ChatFile;
+      writeWhole(join(this.dir, CHAT_FILE), JSON.stringify(counted));
+    }
+    for (const n of this.numbers()) {
+      if (n <= upTo) rmSync(join(this.dir, String(n)), { recursive: true, force: true });
+    }
+  }
+
+  /** Remove everything a person or Claude wrote, also what nobody settled. */
+  removeAll(): void {
+    const last = this.current();
+    if (last) this.forgetReplies(last.n, last.ended()?.nextTurn ?? last.nextTurn());
+    for (const name of namesIn(this.waitingDir)) {
+      rmSync(join(this.waitingDir, name), { recursive: true, force: true });
+    }
+  }
+
+  /** When anything was last written here. */
+  lastChange(): number {
+    const paths = [this.dir, ...(readdirSync(this.dir, { recursive: true }) as string[])];
+    return Math.max(
+      ...paths.map((path, at) => {
+        const info = statSync(at === 0 ? path : join(this.dir, path), { throwIfNoEntry: false });
+        return info?.mtimeMs ?? 0;
+      })
+    );
+  }
+
+  /** Remove what a crash left half made, and damaged files. Another Cockpit may be making one now. */
+  removeDrafts(now = Date.now()): void {
+    const last = this.current();
+    for (const dir of [this.dir, this.waitingDir, ...(last ? [last.dir] : [])]) {
+      for (const name of namesIn(dir)) {
+        const damaged = name.endsWith(".damaged");
+        if (!damaged && !name.startsWith("draft-") && !name.endsWith(".tmp")) continue;
+        const path = join(dir, name);
+        const info = statSync(path, { throwIfNoEntry: false });
+        const age = info ? now - info.mtimeMs : 0;
+        if (age > (damaged ? KEEP_REPLY_MS : DRAFT_MS))
+          rmSync(path, { recursive: true, force: true });
+      }
+    }
   }
 }
 
@@ -352,6 +365,6 @@ export function listChatFolders(root: string = drivesRoot()): ChatFolder[] {
   if (!exists(root)) return [];
   return (readdirSync(root) as string[])
     .filter((name) => /^[A-Za-z0-9_-]{1,128}$/.test(name))
-    .map((name) => new ChatFolder(name, root))
-    .filter((folder) => folder.exists());
+    .sort()
+    .map((name) => new ChatFolder(name, root));
 }

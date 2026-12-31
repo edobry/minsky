@@ -11,6 +11,7 @@
  * history. Anything else the view showed stays where it was, even if that shows something twice.
  */
 import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
+import { OPERATOR_BLOCK } from "./driven-session-accumulator";
 
 type Item = Record<string, unknown>;
 interface Located {
@@ -34,9 +35,6 @@ function keyOf(item: Item, block: SessionContextSnapshotBlock): string {
   return call ? `result:${String(call)}` : JSON.stringify(item);
 }
 
-/** How the page marks a message that did not go out. Such a block is a note about the message. */
-const NOTE = /^\[(Not sent|Kept)/;
-
 /**
  * What a view showed before the reply that a new server found still running (mt#7117). That server
  * sends the whole reply again, beginning with the messages `startsWith`, so the view's own part of
@@ -47,8 +45,9 @@ export function beforeRunningReply(
   startsWith: readonly string[]
 ): SessionContextSnapshotBlock[] {
   const messages = shown.flatMap((block, index) => {
-    const text = block.type === "user-prompt" ? itemsOf(block)[0]?.["text"] : undefined;
-    return typeof text === "string" && !NOTE.test(text) ? [{ text, index }] : [];
+    // Text that the harness puts in, such as a skill, is a prompt as well, but not a message.
+    const text = block.id.startsWith(OPERATOR_BLOCK) ? itemsOf(block)[0]?.["text"] : undefined;
+    return typeof text === "string" ? [{ text, index }] : [];
   });
   const first = messages.findIndex(
     (_, at) =>

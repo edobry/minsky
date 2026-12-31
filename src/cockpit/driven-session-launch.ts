@@ -71,9 +71,15 @@ import {
 } from "./driven-session-host";
 import { prepareCodexDrive } from "./codex-drive-launch";
 import { drivenSessionMcpServerNames } from "./driven-session-mcp-servers";
-import { chatOfConversation, pickUpReplies, withKnownConversation } from "./claude-reply-boot";
+import {
+  chatOfConversation,
+  hasOpenReply,
+  pickUpReplies,
+  withKnownConversation,
+} from "./claude-reply-boot";
 import { TRANSPORT_ID_CLAUDE_PER_REPLY } from "./driver-transport";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
+import { getLoggableErrorSummary } from "@minsky/domain/schemas/error";
 import {
   getServerSessionProvider,
   getServerTaskService,
@@ -816,6 +822,7 @@ async function persistBootTerminalVerdict(
 export type ReconcileStage =
   | "resolve-db"
   | "list-rows"
+  | "chat-folder"
   | "cwd-probe"
   | "sessionDriver-probe"
   | "persist-verdict";
@@ -969,7 +976,10 @@ export const getBootReconciliationDb = createCachedSqlDbGetter({ cacheNegative: 
  * never got a harness session id linked — spawn-died-before-init, R1 delta
  * #2) — WITHOUT spawning anything (R1 delta #6, lazy-resume-only: a respawn
  * only happens later, via {@link orchestrateDrivenSessionResume} on an
- * operator action or client reconnect). Call once at daemon startup, after
+ * operator action or client reconnect). The one exception is a chat with a
+ * process per reply (mt#7117): once every row is registered, those with
+ * unfinished work are opened, which starts Claude if a message still waits.
+ * That step cannot fail or hold up the loading. Call once at daemon startup, after
  * persistence is confirmed ready. Never throws; a failure here means the
  * daemon boots with an empty registry (the pre-mt#3038 behavior), not a
  * crashed boot.
@@ -1000,7 +1010,9 @@ export async function loadPersistedDrivenSessions(
   // level, and this call site owns nothing it could forget.
   log[level](message);
   const registry = deps.registry ?? drivenSessionRegistry;
-  await (deps.pickUpReplies ?? pickUpReplies)({
+  const pickUp = deps.pickUpReplies ?? pickUpReplies;
+  await pickUp({
+    mayForget: outcome.kind === "empty" || (outcome.kind === "loaded" && !outcome.degraded.length),
     chats: registry
       .list()
       .filter(
@@ -1009,6 +1021,8 @@ export async function loadPersistedDrivenSessions(
       )
       .map((record) => record.localId),
     resume: (localId) => orchestrateDrivenSessionResume(localId, { registry }),
+  }).catch((err: unknown) => {
+    log.error(`[driven-session] could not pick up replies: ${getLoggableErrorSummary(err)}`);
   });
   return outcome.kind === "loaded" ? outcome.count : 0;
 }
@@ -1055,12 +1069,17 @@ export async function reconcilePersistedDrivenSessions(
     if (rowsResult.timedOut) {
       return { kind: "timed-out", stage: "list-rows", timeoutMs: stageTimeoutMs };
     }
-    const rows = rowsResult.value.map((row) => withKnownConversation(row));
     const registry = deps.registry ?? drivenSessionRegistry;
     // Which per-row stages degraded, if any. Collected rather than logged
     // per-row: twenty wedged rows should produce one honest summary line, not
     // twenty lines an operator scrolls past.
     const degraded: ReconcileStage[] = [];
+    const rows = rowsResult.value.flatMap((saved) => {
+      const row = withKnownConversation(saved);
+      // Neither registered nor given up: opening its page looks again.
+      if (!row) degraded.push("chat-folder");
+      return row ? [row] : [];
+    });
     /** Rows persisted `exited` and skipped rather than registered (mt#4255). */
     let retired = 0;
 
@@ -1236,7 +1255,7 @@ export async function reconcilePersistedDrivenSessions(
     // `empty` is a DISTINCT outcome, not a zero-count `loaded` (mt#4103). It
     // used to log nothing at all, which made "nothing to load" and "never
     // finished" the same observation.
-    if (rows.length === 0) return { kind: "empty" };
+    if (rowsResult.value.length === 0) return { kind: "empty" };
     // `count` is rows REGISTERED, so a retired row is not counted as loaded
     // (mt#4255) — see the field's own docblock for why an all-retired run is
     // still `loaded` with `count: 0` rather than `empty`.
@@ -1338,6 +1357,8 @@ export async function orchestrateDrivenSessionResume(
   const saved = await getPersisted(db, localId);
   if (!saved) return { outcome: "not-found" };
   const row = withKnownConversation(saved);
+  // It may be readable a moment later, so the page is told to try again.
+  if (!row) return { outcome: "locked" };
 
   if (!row.harnessSessionId) {
     return {
@@ -1599,7 +1620,8 @@ export async function orchestrateDrivenSessionAttach(
       registry,
     });
     if (opened.outcome === "resumed") return { outcome: "attached", record: opened.record };
-    if (opened.outcome === "locked") return opened;
+    // Never a second process beside a reply that still runs.
+    if (opened.outcome === "locked" || hasOpenReply(own)) return { outcome: "locked" };
   }
   if (!located.cwd) {
     // A transcript with no recoverable cwd cannot be resumed — `claude --resume`

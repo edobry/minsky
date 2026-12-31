@@ -259,6 +259,22 @@ describe("two Cockpits with the same chat", () => {
     );
   }, 20_000);
 
+  test("the slower one shows every reply, also when the other went on to the next", async () => {
+    const first = new Cockpit();
+    const second = new Cockpit(conversation(), { pollMs: 600, idlePollMs: 600, startMs: 100 });
+    first.send("slow 15");
+    await until("the second one follows", () => second.frames("stream_event").length > 0);
+    first.send("and this");
+    await replyOver(1);
+    first.send("two");
+    await until("the last answer", () => second.answers().includes("answer to two"));
+    expect(second.answers()).toEqual(first.answers());
+    second.send("three");
+    await until("the next answer", () => first.answers().includes("answer to three"));
+    await until("no process", noProcessLeft);
+    expect(shown(second).refused).toEqual([]);
+  });
+
   test("a second start of the same reply ends without running Claude", async () => {
     folder().open(crypto.randomUUID());
     const files = folder().claimNext();

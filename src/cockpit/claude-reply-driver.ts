@@ -9,6 +9,7 @@
  */
 import { PassThrough } from "node:stream";
 import { log } from "@minsky/shared/logger";
+import { StepLoop } from "./claude-reply-loop";
 import { getLoggableErrorSummary } from "@minsky/domain/schemas/error";
 import {
   DRIVEN_OPERATOR_INPUT_EVENT_TYPE,
@@ -18,6 +19,7 @@ import {
 import { classifyStreamEvent } from "./claude-transport-parsing";
 import type { ChatFolder, ReplyEnd, StoredMessage } from "./claude-reply-folder";
 import {
+  echoedMessage,
   followReply,
   isEcho,
   messagesOf,
@@ -58,7 +60,7 @@ interface PipeWrite {
   offset: number;
 }
 
-export class ReplyDriver implements ProcessLike {
+export class ReplyDriver extends StepLoop implements ProcessLike {
   readonly pid = undefined;
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
@@ -75,22 +77,20 @@ export class ReplyDriver implements ProcessLike {
   private readonly shown = new Set<string>();
   private readonly announced = new Set<string>();
   private named = false;
-  private closed = false;
-  private woken = false;
-  private endPause: () => void = () => {};
-  /** Resolves when the loop has ended. */
-  finished: Promise<void> = Promise.resolve();
+  private looked = false;
 
   constructor(private readonly opts: ReplyDriverOptions) {
+    const timing = { ...REPLY_TIMING, ...opts.timing };
+    super(`reply of ${opts.folder.localId}`, timing.idlePollMs);
     this.folder = opts.folder;
-    this.timing = { ...REPLY_TIMING, ...opts.timing };
+    this.timing = timing;
     const last = this.folder.current();
     this.seen = last ? (last.ended() ? last.n : last.n - 1) : 0;
   }
 
   attach(onEvent: (event: DriverTransportEvent) => void): void {
     this.onEvent = onEvent;
-    this.finished = this.loop();
+    this.start();
   }
 
   on(): this {
@@ -98,11 +98,8 @@ export class ReplyDriver implements ProcessLike {
   }
 
   kill(): boolean {
-    return this.stopReply();
-  }
-
-  get open(): boolean {
-    return !this.closed;
+    this.stopReply();
+    return true;
   }
 
   /** Accept a message. It is on disk when this returns. */
@@ -112,73 +109,50 @@ export class ReplyDriver implements ProcessLike {
     this.wake();
   }
 
-  /** Stop the reply that runs. False when none does. */
-  stopReply(): boolean {
-    const files = this.reply?.files ?? this.folder.current();
-    if (!files || files.ended()) {
-      const waiting = this.folder.waiting();
-      this.refuse(waiting, (message) => this.folder.dropWaiting(message));
-      return waiting.length > 0;
-    }
-    files.requestStop();
+  /**
+   * Stop the reply that runs, and give back messages that wait. Between replies there is nothing to
+   * stop: a click can come just after the reply it was meant for.
+   */
+  stopReply(): void {
+    const files = this.folder.current();
+    const { reply } = this;
+    const over = reply?.files.n === files?.n && reply?.progress.idle && untaken(reply).length === 0;
+    if (files && !files.ended() && !over) files.requestStop();
+    else this.refuse(this.folder.waiting(), (message) => this.folder.dropWaiting(message));
     this.wake();
-    return true;
   }
 
   endChat(): void {
-    if (this.closed) return;
+    if (!this.open) return;
     this.close();
-    this.folder.removeReplies();
     this.onEvent({ kind: "processExited", code: 0, signal: null, crashErrorBase: null });
   }
 
-  close(): void {
-    this.closed = true;
-    this.wake();
+  protected pauseMs(): number {
+    return this.reply ? this.timing.pollMs : this.timing.idlePollMs;
   }
 
-  private async loop(): Promise<void> {
-    if (!this.opts.endOnly) this.showUntaken();
-    while (!this.closed) {
-      try {
-        await this.step();
-      } catch (err) {
-        log.error(
-          `[driven-session] reply of ${this.folder.localId}: ${getLoggableErrorSummary(err)}`
-        );
-        await this.pause(this.timing.idlePollMs);
-      }
-      if (!this.closed) {
-        await this.pause(this.reply ? this.timing.pollMs : this.timing.idlePollMs);
-      }
-    }
+  protected onStuck(error: string): void {
+    if (this.opts.endOnly) return;
+    const reason = `The files of this chat cannot be used, so it may not go on. ${error}`;
+    this.frame({ type: "minsky_reply_ended", how: "cut-off", error: reason });
   }
 
-  /** Look again at once, also when the loop is in the middle of a step. */
-  private wake(): void {
-    this.woken = true;
-    this.endPause();
+  protected onClosed(): void {
+    this.reply?.output.close();
   }
 
-  private async pause(ms: number): Promise<void> {
-    if (!this.woken) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, ms);
-        timer.unref();
-        this.endPause = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-      });
-    }
-    this.woken = false;
-  }
-
-  private async step(): Promise<void> {
+  protected async step(): Promise<void> {
+    if (!this.looked && !this.opts.endOnly) this.showUntaken();
+    this.looked = true;
+    this.leaveReplacedReply();
     const reply = (this.reply ??= this.findReply());
     if (!reply) {
       if (this.opts.endOnly) this.close();
-      else if (this.folder.waiting().length > 0) this.startNext();
+      else if (this.folder.waiting().length > 0) {
+        this.folder.endAgain(this.seen);
+        this.startNext();
+      }
       return;
     }
     this.readOutput(reply);
@@ -197,6 +171,22 @@ export class ReplyDriver implements ProcessLike {
     if (stopped) return this.stop(reply, process);
     if (this.mayEnd(reply)) return endReplyProcess(process);
     this.writeWaiting(reply);
+  }
+
+  /** Another Cockpit settled the reply and began the next one, so the folder is gone. */
+  private leaveReplacedReply(): void {
+    const { reply } = this;
+    if (!reply || (this.folder.current()?.n ?? 0) === reply.files.n) return;
+    this.readOutput(reply);
+    this.leave(reply);
+    if (!reply.progress.complete) this.frame({ type: "minsky_reply_ended", how: "elsewhere" });
+  }
+
+  private leave(reply: FollowedReply): void {
+    this.reply = null;
+    this.write = null;
+    this.seen = reply.files.n;
+    reply.output.close();
   }
 
   /** The pid of a reply from before a restart can have gone to another program. */
@@ -245,7 +235,7 @@ export class ReplyDriver implements ProcessLike {
     this.onEvent({ kind: "raw", raw });
   }
 
-  private show(message: StoredMessage): void {
+  private show(message: Pick<StoredMessage, "id" | "text" | "at">): void {
     if (this.shown.has(message.id)) return;
     this.shown.add(message.id);
     const { text, at } = message;
@@ -273,8 +263,7 @@ export class ReplyDriver implements ProcessLike {
       if (isEcho(payload)) {
         const id = String(payload["uuid"]);
         const message = messagesOf(reply).find((candidate) => candidate.id === id);
-        if (message) this.show(message);
-        else if (!this.shown.has(id)) this.frame(payload);
+        this.show(message ?? { id, ...echoedMessage(payload) });
         continue;
       }
       const event = classifyStreamEvent(payload, reply.firstTurn + result);
@@ -294,13 +283,10 @@ export class ReplyDriver implements ProcessLike {
     if (progress.idle) {
       return untaken(reply).length === 0 || this.quietFor(reply, this.timing.quietMs);
     }
-    // The first message was cut off by the end of the Cockpit that wrote it. Claude waits for the
-    // rest of the line and has done nothing yet, so the message can start over in a new process.
-    return (
-      progress.echoed.size === 0 &&
-      files.writing() !== null &&
-      this.quietFor(reply, this.timing.quietMs)
-    );
+    if (progress.echoed.size > 0 || !this.quietFor(reply, this.timing.quietMs)) return false;
+    // Claude has done nothing yet, and nothing more will come: the Cockpit that started it ended
+    // before or while it wrote the first message. That one can start over in a new process.
+    return files.writing() !== null || files.sent().length === 0;
   }
 
   /**
@@ -354,11 +340,11 @@ export class ReplyDriver implements ProcessLike {
 
   /** The process is gone. Settle its messages, then mark the reply as over. */
   private finish(reply: FollowedReply): void {
-    this.reply = null;
     this.write = null;
     if (this.opts.endOnly) return this.close();
     const { files, progress } = reply;
-    this.seen = files.n;
+    // Another Cockpit has settled it, and its messages may be on their way again.
+    if (files.ended()) return this.leave(reply);
     const stopped = files.stopRequested();
     const complete = progress.complete;
     const how: ReplyEnd["how"] = stopped ? "stopped" : complete ? "complete" : "cut-off";
@@ -377,6 +363,8 @@ export class ReplyDriver implements ProcessLike {
       how,
       nextTurn: reply.firstTurn + progress.results,
     });
+    // Not earlier: if any of this failed, the next step settles the rest.
+    this.leave(reply);
     // An adopted reply that took in nothing did not begin. Its message goes out again now.
     if (complete && !stopped) return;
     if (!stopped && !failed && progress.echoed.size === 0) return;

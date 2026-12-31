@@ -23,8 +23,12 @@ export const REPLY_TIMING = {
   keptMs: 1000,
 };
 
-/** Follows a growing file by position. */
+/**
+ * Follows a growing file by position. The file stays open: another Cockpit removes it when it starts
+ * the next reply, and its end can still be read then.
+ */
 export class FileFollower {
+  private fd: number | null = null;
   private position = 0;
   private readonly lines = new NewlineSplitter();
   private readonly decoder = new TextDecoder();
@@ -33,26 +37,26 @@ export class FileFollower {
   constructor(private readonly path: string) {}
 
   read(): Payload[] {
-    let fd: number;
     try {
-      fd = openSync(this.path, "r");
+      this.fd ??= openSync(this.path, "r");
     } catch (err) {
-      // The process is not started yet, or another Cockpit went on to the next reply.
+      // The process is not started yet, or the file was removed before it was ever opened here.
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw err;
     }
     const payloads: Payload[] = [];
-    try {
-      for (;;) {
-        const size = readSync(fd, this.chunk, 0, this.chunk.length, this.position);
-        if (size === 0) return payloads;
-        this.position += size;
-        const text = this.decoder.decode(this.chunk.subarray(0, size), { stream: true });
-        payloads.push(...this.lines.push(text).map(parseStreamJsonLine));
-      }
-    } finally {
-      closeSync(fd);
+    for (;;) {
+      const size = readSync(this.fd, this.chunk, 0, this.chunk.length, this.position);
+      if (size === 0) return payloads;
+      this.position += size;
+      const text = this.decoder.decode(this.chunk.subarray(0, size), { stream: true });
+      payloads.push(...this.lines.push(text).map(parseStreamJsonLine));
     }
+  }
+
+  close(): void {
+    if (this.fd !== null) closeSync(this.fd);
+    this.fd = null;
   }
 }
 
@@ -118,6 +122,14 @@ export class ReplyProgress {
 /** Claude's receipt for one of our messages (`--replay-user-messages`). */
 export function isEcho(payload: Payload): boolean {
   return payload["type"] === "user" && payload["isReplay"] === true;
+}
+
+/** The message in Claude's receipt, for one that this Cockpit has no file of. */
+export function echoedMessage(payload: Payload): { text: string; at: string } {
+  const { content } = (payload["message"] ?? {}) as { content?: unknown };
+  const parts = Array.isArray(content) ? (content as Array<{ text?: unknown }>) : [];
+  const text = parts.map((part) => (typeof part.text === "string" ? part.text : "")).join("");
+  return { text, at: String(payload["timestamp"] ?? new Date().toISOString()) };
 }
 
 /**

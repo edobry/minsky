@@ -348,8 +348,8 @@ export interface DriverTransport {
   /** Send one user turn. Returns `false` for content-less input or a failed write. */
   sendUserTurn(proc: ProcessLike, text: string, images?: readonly DrivenInputImage[]): boolean;
   /**
-   * Stop only the running reply and keep the drive open (mt#7117). False when none runs, or when
-   * the transport has no such thing: then {@link stop} ends the drive.
+   * Stop only the running reply, if one runs, and keep the drive open (mt#7117). False when `proc`
+   * is not of this transport: then {@link stop} ends the drive.
    */
   stopReply?(proc: ProcessLike): boolean;
   /**

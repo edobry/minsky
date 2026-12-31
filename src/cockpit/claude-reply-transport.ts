@@ -163,10 +163,16 @@ export class ClaudeReplyTransport implements DriverTransport {
   }
 
   stopReply(proc: ProcessLike): boolean {
-    return proc instanceof ReplyDriver && proc.stopReply();
+    if (!(proc instanceof ReplyDriver)) return false;
+    try {
+      proc.stopReply();
+    } catch (err) {
+      log.error(`[driven-session] could not stop a reply: ${getLoggableErrorSummary(err)}`);
+    }
+    return true;
   }
 
-  /** Between replies there is no process to stop. This ends the chat. */
+  /** Ends the chat. The host only gets here for a transport that cannot stop a reply alone. */
   stop(proc: ProcessLike): void {
     if (proc instanceof ReplyDriver) proc.endChat();
   }
