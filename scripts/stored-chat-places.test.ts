@@ -51,6 +51,15 @@ describe("the list of places that store chat text", () => {
     expect(added("asks", "text")).toEqual([]);
   });
 
+  test("leaves sealed deliveries alone and still reports any new text column", () => {
+    const table = "peer_message_originals";
+    const archive = CHAT_TABLES[table];
+    expect(archive?.clean).toBeUndefined();
+    expect(Object.keys(archive?.leave ?? {}).sort()).toEqual(["evidence", "original"]);
+    const added = { table, column: "added", type: "text" };
+    expect(auditPlaces([...columns, added]).unknown).toEqual([`${table}.added`]);
+  });
+
   test("reports a new table that can hold words", () => {
     const added = (type: string) =>
       auditPlaces([...columns, { table: "new_chats", column: "added", type }]).unknown;
