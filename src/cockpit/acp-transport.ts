@@ -258,7 +258,7 @@ type SpawnAgent = (...args: [...Parameters<SpawnFn>, cli?: string]) => ProcessLi
 export const spawnAcpAgent: SpawnAgent = (command, args, opts, cli) => {
   const api = Boolean(opts.env?.OPENAI_API_KEY);
   if (api && !cli) throw new Error("Missing verified Codex CLI");
-  const launcher = cli ? createCodexLauncher(args, cli, api) : null;
+  const launcher = cli ? createCodexLauncher(command, args, cli, api) : null;
   try {
     const child = nodeSpawn(command, args, {
       cwd: opts.cwd,

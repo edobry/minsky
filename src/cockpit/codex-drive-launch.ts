@@ -6,6 +6,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -135,7 +136,7 @@ export const MISSING_CODEX_RUNTIME =
   "Codex drives require Bun on the Cockpit service PATH. Check the service environment and retry.";
 export function codexRuntime(find: () => string | null = () => Bun.which("bun")): string {
   const runtime = find();
-  if (!runtime) throw new Error(MISSING_CODEX_RUNTIME);
+  if (!runtime || !isAbsolute(runtime)) throw new Error(MISSING_CODEX_RUNTIME);
   return runtime;
 }
 
@@ -288,17 +289,23 @@ export async function launchPreparedDrive<
 /** codex-acp accepts only an executable in CODEX_PATH. Give its own app server a
  * process-scoped provider before it reads the account. No login or saved config changes.
  * The provider and its URL are fixed. Never embed request data or credentials. */
-export function createCodexLauncher(args: readonly string[], cli: string, api: boolean) {
+export function createCodexLauncher(
+  runtime: string,
+  args: readonly string[],
+  cli: string,
+  api: boolean
+) {
   const entry = args[2];
   if (
     args[0] !== "--no-install" ||
     args[1] !== "--no-env-file" ||
     !entry ||
     !isAbsolute(entry) ||
-    !isAbsolute(cli)
+    !isAbsolute(cli) ||
+    !isAbsolute(runtime)
   )
     throw new Error(PREPARATION_FAILED);
-  const directory = mkdtempSync(join(tmpdir(), "minsky-drive-"));
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "minsky-drive-"));
   const path = join(directory, "codex");
   let closed = false;
   function close() {
@@ -316,12 +323,18 @@ export function createCodexLauncher(args: readonly string[], cli: string, api: b
           `model_providers.${API_PROVIDER}={name="OpenAI",base_url="https://api.openai.com/v1",env_key="OPENAI_API_KEY",wire_api="responses"}`,
         ]
       : [];
-    const program = `#!/usr/bin/env bun
+    // The kernel takes one interpreter path, without quoting. Bind even long or spaced
+    // service paths through an owner-only link, never through the drive's PATH.
+    const interpreter = join(directory, "bun");
+    if (/\s/.test(interpreter)) throw new Error(PREPARATION_FAILED);
+    symlinkSync(runtime, interpreter);
+    const program = `#!${interpreter}
+const runtime = ${JSON.stringify(runtime)};
 const cli = ${JSON.stringify(cli)};
 // The adapter and launcher use Bun options. The CLI receives those flags directly.
 delete process.env.BUN_OPTIONS;
-process.execve(process.execPath, [
-  process.execPath, "--no-install", "--no-env-file", cli, "app-server",
+process.execve(runtime, [
+  runtime, "--no-install", "--no-env-file", cli, "app-server",
   ...${JSON.stringify(providerArgs)},
 ], process.env);
 `;

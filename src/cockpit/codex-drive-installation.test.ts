@@ -154,12 +154,16 @@ test.each(["local", "PATH"] as const)(
       if (!selected) throw new Error("missing adapter");
       for (const api of [true, false]) {
         const launch = createCodexLauncher(
+          process.execPath,
           codexAdapterArgs(() => selected.entry),
           selected.cli,
           api
         );
         try {
           const program = readFileSync(launch.path, "utf8");
+          const interpreter = program.slice(2, program.indexOf("\n"));
+          expect(interpreter.startsWith("/")).toBe(true);
+          expect(realpathSync(interpreter)).toBe(realpathSync(process.execPath));
           expect(program).toContain(JSON.stringify(expected.program));
           expect(program.includes("OPENAI_API_KEY")).toBe(api);
           expect(program.includes("model_provider=")).toBe(api);

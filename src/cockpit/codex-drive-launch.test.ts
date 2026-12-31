@@ -32,7 +32,12 @@ test("the synchronous launch only accepts an already prepared absolute adapter",
   // Automatic fallback now runs before spawn. A workspace package runner must never receive a key.
   expect(() => codexAdapterArgs(() => null)).toThrow(/pinned Codex adapter/);
   expect(() =>
-    createCodexLauncher(["x", "--bun", "@agentclientprotocol/codex-acp@1.8.0"], "/cli", true)
+    createCodexLauncher(
+      process.execPath,
+      ["x", "--bun", "@agentclientprotocol/codex-acp@1.8.0"],
+      "/cli",
+      true
+    )
   ).toThrow(/pinned Codex adapter/);
   expect(codexAdapterArgs(() => "/installed/adapter.js")).toEqual([
     "--no-install",
@@ -45,6 +50,7 @@ test("API launcher is owner-only, reusable until close, and contains no key valu
   const installed = resolveInstalledAdapter();
   if (!installed) throw new Error("Missing service installation");
   const launcher = createCodexLauncher(
+    process.execPath,
     codexAdapterArgs(() => installed.entry),
     installed.cli,
     true
@@ -99,6 +105,7 @@ test("a packaged binary can use a locally installed adapter without resolving pr
 
 test("a native Cockpit without Bun on PATH explains the prerequisite before starting a drive", () => {
   expect(() => codexRuntime(() => null)).toThrow(/Bun.*Cockpit.*PATH/);
+  expect(() => codexRuntime(() => "./bun")).toThrow(/Bun.*Cockpit.*PATH/);
   expect(codexRuntime(() => "/opt/bin/bun")).toBe("/opt/bin/bun");
 });
 
@@ -108,6 +115,7 @@ import {writeFileSync,appendFileSync,realpathSync} from "node:fs";
 const entry=realpathSync(Bun.main);
 if(process.env.MINSKY_DRIVE_FIXTURE_CANARY)process.exit(1);
 writeFileSync("actualEntry",entry);
+writeFileSync("adapterRuntime",realpathSync(process.execPath));
 import {spawnSync} from "node:child_process";
 const child=spawnSync(process.env.CODEX_PATH,["app-server"],{env:process.env,stdio:["ignore","pipe","pipe"],timeout:3000});
 if(child.status!==0 || child.stdout.toString().trim()!=="verified"){
@@ -128,6 +136,8 @@ for await (const line of createInterface({input:process.stdin})) {
  console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
 }`;
 const fixtureCli = `#!/usr/bin/env bun
+import {realpathSync,writeFileSync} from "node:fs";
+writeFileSync("cliRuntime",realpathSync(process.execPath));
 const args=process.argv.slice(2);
 if (args[0]==="app-server" && args.includes('model_provider="minsky-openai"')
   && args.some(s=>s.includes('env_key="OPENAI_API_KEY"')) && process.env.OPENAI_API_KEY==="fixture"
@@ -176,7 +186,8 @@ async function runDrive(cwd: string, operation: string, install: Acquisition["in
   const env = {
     HOME: cwd,
     CODEX_HOME: cwd,
-    PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+    // The adapter must use the service runtime even when the drive cannot find Bun.
+    PATH: cwd,
   };
   const base = {
     registry: new DrivenSessionRegistry(),
@@ -269,6 +280,9 @@ test.each(["new", "resume"])(
           `verified initialize authentication/status session/${operation}`
         );
         expect(readFileSync(join(cwd, "actualEntry"), "utf8")).toBe(selectedEntry);
+        for (const file of ["adapterRuntime", "cliRuntime"]) {
+          expect(readFileSync(join(cwd, file), "utf8")).toBe(realpathSync(codexRuntime()));
+        }
         expect(ready).toBe(true);
         expect(record.harnessSessionId).toBe("saved");
         expect(record.authMode).toBe("api-key");
