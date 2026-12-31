@@ -4,8 +4,9 @@
  * server of the Cockpit, its real WebSocket and a real database.
  *
  *   bun scripts/verify-claude-per-reply.ts           a stand-in agent, no cost
- *   bun scripts/verify-claude-per-reply.ts --live    the real `claude` on haiku: about 25 short
- *                                                    replies on your own sign-in
+ *   bun scripts/verify-claude-per-reply.ts --live    the real `claude` on haiku: 5 short replies
+ *                                                    on your own sign-in
+ *   ... --live --measure                             also times 10 replies with each transport
  *
  * Both use a private home and state folder and a throwaway Postgres in Docker, never the Cockpit
  * that runs on this machine. Needs Docker with the image pgvector/pgvector:pg17. Without it, or
@@ -47,6 +48,7 @@ import {
 } from "./lib/throwaway-postgres";
 
 const LIVE = process.argv.includes("--live");
+const MEASURE = LIVE && process.argv.includes("--measure");
 const PGVECTOR = "pgvector/pgvector:pg17";
 const PER_REPLY = "claude-per-reply";
 const PRESENT = "claude-stream-json";
@@ -197,7 +199,8 @@ async function summaryOf(server: Server, chat: string): Promise<ChatSummary | un
 /** What the newest replies left, for a check that failed. */
 function printReplies(): void {
   const root = join(services.stateDir(), "drives");
-  for (const chat of existsSync(root) ? readdirSync(root) : []) {
+  const chats = existsSync(root) ? readdirSync(root).filter((name) => !name.startsWith(".")) : [];
+  for (const chat of chats) {
     for (const n of readdirSync(join(root, chat)).filter((name) => /^\d+$/.test(name))) {
       const dir = join(root, chat, n);
       console.log(`--- reply ${n} of ${chat}: ${readdirSync(dir).join(" ")}`);
@@ -284,6 +287,7 @@ function familyOf(pid: number): Row[] {
   return family;
 }
 
+const chatDir = (chat: string) => join(services.stateDir(), "drives", chat);
 const isRunning = (pid: number) => processes().some((row) => row.pid === pid);
 
 /** The process of the chat's newest reply, which may have ended. */
@@ -389,7 +393,7 @@ async function checkRestart(database: Record<string, string>, first: Server): Pr
       .some((text) => (LIVE ? /assistant: .*WALNUT\W*$/i : /answer to after/).test(text));
   });
   await settled(chat, 3);
-  // Three replies, the second of them seen by two servers.
+  // Three replies, the second of them reported by two servers.
   const rows = await until("the cost rows", () => {
     const found = costRows(chat);
     return found.length >= 3 ? found : null;
@@ -421,43 +425,44 @@ async function checkStop(server: Server): Promise<void> {
   page.close();
 }
 
-async function checkTwoServers(database: Record<string, string>, first: Server): Promise<void> {
+/** One server owns the chats. The other says so, and takes them over when the first is killed. */
+async function checkTwoOwners(database: Record<string, string>, first: Server): Promise<void> {
   const second = await startServer(database);
   const chat = await newChat(first);
   const left = await openPage(first, chat);
-  left.send("slow 20");
+  left.send("slow 60");
+  const pid = await until("a process", () => watchPid(chat));
   await underWay(left);
+
   const right = await openPage(second, chat);
-  let most = 0;
-  const pids = new Set<number>();
-  const sampling = setInterval(() => {
-    const pid = watchPid(chat);
-    if (pid > 0) pids.add(pid);
-    most = Math.max(most, [...pids].filter((candidate) => isRunning(candidate)).length);
-  }, 50);
-  for (let i = 0; i < 4; i++) {
-    left.send(`left ${i}`);
-    right.send(`right ${i}`);
-    await Bun.sleep(i * 700);
-  }
-  const wanted = [0, 1, 2, 3].flatMap((i) => [`left ${i}`, `right ${i}`]);
-  const answered = () => {
-    const file = join(claudeHome, "projects", "stand-in");
-    const all = readdirSync(file).map((name) => readFileSync(join(file, name), "utf8"));
-    const chatText = all.find((text) => text.includes("left 0")) ?? "";
-    const lines = chatText.trim().split("\n").filter(Boolean);
-    return lines
-      .map((line) => JSON.parse(line) as { type: string; message: { content: [{ text: string }] } })
-      .filter(({ type }) => type === "user")
-      .map(({ message }) => message.content[0].text);
-  };
-  await until("every message is taken in", () => wanted.every((text) => answered().includes(text)));
-  await settled(chat);
-  clearInterval(sampling);
-  check("two servers, one process at a time", most === 1, { most });
-  check("each message was taken in once", answered().length === wanted.length + 1, answered());
-  left.close();
+  const says = () =>
+    right.frames.some(({ payload }) => /Another Cockpit/.test(String(payload["message"])));
+  await until("the reason", says);
+  check("the page of the other server says who runs the chat", says());
+  const stop = await fetch(`${second.url}/api/driven-session/${chat}/stop`, {
+    method: "POST",
+    headers: second.headers,
+    signal: AbortSignal.timeout(10_000),
+  });
+  check("it does not stop the reply", stop.status === 409 && isRunning(pid), stop.status);
+  const other = await newChat(second);
+  check("a new chat there gets the present transport", !existsSync(chatDir(other)));
   right.close();
+
+  await first.kill();
+  const again = await until("the other server takes over", async () => {
+    const page = await openPage(second, chat);
+    if (page.frames.every(({ payload }) => payload["type"] !== "minsky_error")) return page;
+    page.close();
+    await Bun.sleep(1000);
+    return null;
+  });
+  await until("the whole reply", () => again.texts().some((text) => LONG_ANSWER.test(text)));
+  again.send("after");
+  await until("the next answer", () => again.texts().some((text) => /answer to after/.test(text)));
+  await settled(chat, 2);
+  check("the other server took the chat over with its reply", !isRunning(pid));
+  again.close();
   await second.kill();
 }
 
@@ -528,11 +533,10 @@ try {
 
   const server = await checkRestart(database, await startServer(database));
   await checkStop(server);
-  if (LIVE) {
+  if (MEASURE) {
     summary["measurements"] = [await measure(server, PRESENT), await measure(server, PER_REPLY)];
-  } else {
-    await checkTwoServers(database, server);
   }
+  if (!LIVE) await checkTwoOwners(database, server);
   check("no process of a reply is left", ![...seenPids].some(isRunning), [...seenPids].length);
 } catch (err) {
   failures += 1;

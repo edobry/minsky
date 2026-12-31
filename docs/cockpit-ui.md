@@ -564,12 +564,18 @@ readable only by you. They are replaced by the next reply. 24 hours after the la
 folder is removed, at the latest when a Cockpit next runs. The chat itself stays and goes on with the
 next message. Claude Code's own conversation files are separate and stay.
 
-Every 30 seconds the Cockpit looks into these folders for replies of another Cockpit and for
-unfinished work, and logs what became of each such chat in the line `replies picked up`. A chat with
-unfinished work that cannot be opened is tried five times. Then its page says why. After 24 hours it
-is tried once more. What it had not finished is removed only if the database answers that the chat
-does not exist, or if it can never be opened, for example because its folder is gone. A chat whose folder cannot be read
-costs no other chat anything. Two Cockpits may share the state folder only if they share the database.
+One Cockpit runs all these chats: the first one that uses the state folder. Any other says "Another
+Cockpit runs this chat" on their pages, refuses to stop them, and starts new chats the usual way. When
+the first one has ended, another takes the chats over within 30 seconds, with their replies and
+messages. Which one it is stands in `drives/.owner-<number>`, as pid and start time. Cockpits that
+share the state folder must also share the database.
+
+Every 30 seconds the Cockpit looks into the folders for unfinished work, and logs what became of each
+such chat in the line `replies picked up`. A chat that cannot be opened is tried five times. Then its
+page says why, and the sweep `claude replies` counts as failed in `/api/sweeps`. After 24 hours it is
+tried once more. What it had not finished is removed only if the database answers that the chat does
+not exist, or if it can never be opened, for example because its workspace is gone. A chat whose
+folder cannot be read costs no other chat anything.
 
 Check it with `bun scripts/verify-claude-per-reply.ts`, or with the real Claude with `--live`.
 
@@ -875,7 +881,8 @@ minskySessionId, permissionMode, status, pid, startedAt, exitCode, argv }` —
 per-session WebSocket. A Codex drive that cannot start returns `503` with `{ error }`, which
 names the cause. Correct it and send the request again. A Claude Code drive that cannot start
 still returns `201`, with `status: "unrecoverable"`. Companions: `POST /api/driven-session/:id/stop`
-(graceful stop), `GET /api/driven-session` (registry snapshot, same row
+(graceful stop; for a chat of the trial above it ends the reply and not the chat, and answers `500`
+if that failed and `409` if another Cockpit runs the chat), `GET /api/driven-session` (registry snapshot, same row
 shape), and `GET /api/driven-session/turn-active` (cheap "is any
 session mid-turn" signal consumed by the cockpit-tray watcher's pre-restart
 gate; see `docs/architecture/cockpit.md`'s Operator endpoints table for
@@ -918,8 +925,9 @@ demonstrably idle. Liveness comes from the hook-fed presence signal
 
 A `409` body carries `{ refused: true, presence, reason, message }`, where
 `message` is operator-facing prose explaining the risk — render it rather than
-the reason code. `reason` is one of `live-writer`, `awaiting-human`,
-`possibly-wedged`, `no-telemetry`. A presence store that is unreachable refuses
+the reason code. `reason` is one of `live-writer`, `awaiting-human`, `possibly-wedged`,
+`live-elsewhere`, `roster-unknown`, `own-chat` (a chat of the Cockpit has it and cannot be opened) or
+`no-telemetry`. A presence store that is unreachable refuses
 as `no-telemetry` rather than admitting.
 
 **History replay:** the drive channel replays an attached conversation's on-disk history,

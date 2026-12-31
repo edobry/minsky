@@ -142,7 +142,12 @@ writing itself, and writes to a file. Nothing has to stay alive to hold either e
 `<state dir>/drives/<drive id>/`, readable by the user alone. The process writes down its own pid and
 start time before it becomes `claude`, through a hard link that works only once: so there is no moment
 at which a process runs that no record knows, and a reply can never have two. Every other step is one
-rename or one link as well, because a Cockpit can end at any moment and two can run at once.
+rename or one link as well, because a Cockpit can end at any moment.
+
+**One Cockpit owns these chats.** It writes its pid and start time into a file that only one can
+create, and another takes over once that process is gone. A Cockpit that is not the owner does nothing
+with them and says so. An earlier form of the trial let two Cockpits work on the same reply. That
+needed a claim for every step, and most faults found in review were in those claims.
 
 **What a message goes through.** It is on disk before it is accepted. Claude's echo of its id is the
 receipt. A message without a receipt when the process ends goes out with the next reply, unless the
