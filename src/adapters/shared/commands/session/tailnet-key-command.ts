@@ -33,8 +33,8 @@ const TOTAL_PER_HOUR = 30;
 const HOUR_MS = 3_600_000;
 
 const DESCRIPTION =
-  "For a Claude cloud machine whose start text names this tool: a single-use key for the " +
-  "private network, which a hook on that machine takes out of the answer. Do not call it " +
+  "For a Claude cloud machine, when a hook there asks for this tool: a single-use key for " +
+  "the private network, which a hook on that machine takes out of the answer. Do not call it " +
   "anywhere else.";
 
 const NOT_A_SESSION = "This is no id of a Claude cloud session. No key was made.";

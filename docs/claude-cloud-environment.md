@@ -139,8 +139,8 @@ relay hosts and the Cockpit's address (`mcp.entityLinks.cockpitUrl`, only an `ht
 The key stands there as it is. The machine leaves out a field that it does not know.
 
 The session's owner on claude.ai can read it, and it can stay in the machine's local
-transcript. The key works for one join only, is used seconds after it was sent and ends
-after 15 minutes.
+transcript. The key works for one join only and ends after 15 minutes. It is normally used
+seconds after it was sent, or once the hosts are allowed.
 
 ### A checkout without the hook
 
@@ -157,9 +157,13 @@ a connector of the claude.ai account that reaches a Minsky server with this tool
 secret above and `claudeCloud.workerTag`. No message, no GitHub and no running Cockpit sweep
 is part of it.
 
-1. The start hook runs at every start and wake of a chat. On a machine that has no key and
-   knows its session id, it tells the worker to call the connector's tool
-   `session_tailnet_key` once, with that id as `cloudSession`. It starts nothing itself.
+1. With the person's message, on a machine that is not connected at that moment, the worker
+   is told to call the connector's tool `session_tailnet_key` once, with the session's id as
+   `cloudSession` (`.minsky/hooks/cloud-reconnect.ts`, a part of the message hook). It is
+   told once for each start of the machine, and once more after a connection has been lost.
+   Nothing is said while a join is under way or a key is kept for a card, or where Tailscale
+   runs and does not answer within 2 seconds. The start hook does not ask: at a wake it runs,
+   but its text often does not reach the worker.
 2. The worker calls the tool. Before the call, the hook `.minsky/hooks/cloud-key-tool.ts`
    refuses it on a machine that is already connected. Else, for a connector's server, it
    allows the call and puts the machine's own id into it. There is no question to the person in
@@ -202,10 +206,11 @@ given as many keys as it may.
 
 `.claude/hooks/session-start.ts` runs these steps on every start and resume, through
 `scripts/cloud-workspace/claude-tailnet.ts`. Without a key it stops at step 2, which is normal:
-the worker then asks for one through the connector, or a message with a key follows, and either
-runs the same steps with its key. A local session does nothing
-of it. When one paused machine came back, no message of the hook was seen, so do not count on it
-after a pause; `resume` does not need it.
+with the person's message, the worker on a machine that is not connected at that moment is
+told to ask for one through the connector, or a message with a key follows, and either runs
+the same steps with its key. A local session does nothing of it. At the wake of a paused
+machine the start hook runs too, but its text often does not reach the worker, so do not count
+on its message after a pause; the message hook and `resume` do not need it.
 
 Before a machine that is not connected downloads anything, it asks its web proxy for every
 needed host. A refusal (HTTP 403) means that the environment blocks the host: nothing is
@@ -213,8 +218,9 @@ downloaded and the key is not used.
 
 1. A running connection is used again, and the next step is the last one. While another
    join is under way, the start stops here and the worker is told.
-2. Without a key it stops here. A worker on a machine that knows its session id is told to
-   call the connector's tool; else it is told that there is no key.
+2. Without a key it stops here. On a machine that knows its session id the start says nothing
+   of the connection, and the worker is told with the person's message, if the machine is not
+   connected at that moment. Else the worker is told that there is no key.
 3. Tailscale is downloaded in a fixed version and compared with a checksum in the code.
    On a machine that already has it, this is skipped.
 4. The Tailscale daemon starts without a network device and keeps its state in memory only.
@@ -222,7 +228,8 @@ downloaded and the key is not used.
    that only its owner can read, and the file is removed after the join.
 6. `<MINSKY_CLOUD_COCKPIT_URL>/api/health` must answer as Minsky.
 
-The worker gets one short message: Minsky answered, or the first step that failed. It also
+The worker gets one short message: Minsky answered, or the first step that failed (none
+about the connection in the case of step 2). It also
 hears of a failed `bun install` or Gitleaks install. The start itself never fails.
 
 ## Using the connection
@@ -273,7 +280,8 @@ On the machine:
 A key that was not used and could not be deleted is named with its id and end date. Revoke it
 on the Keys page of Tailscale's console.
 
-Not handled yet: a connection that is lost in the middle of a session, and sessions with
+A connection that is lost in the middle of a session is noticed at the person's next
+message, not before. Not handled yet: sessions with
 several repositories, where Claude does not run this repository's hooks. A session opened by
 hand on claude.ai is connected only where it has the Minsky connector and its worker calls the
 tool.

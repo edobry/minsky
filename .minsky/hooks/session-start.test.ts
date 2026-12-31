@@ -225,16 +225,6 @@ describe("the start hook ends", () => {
 });
 
 const MACHINE_ID = "cse_invented01";
-// The spec's words. A change here is a change of what every cloud worker is told.
-const CALL_THE_TOOL =
-  "When this machine started, it was not connected to live Minsky. Before you work on the " +
-  "request (in plan mode: once the plan is approved), call the Minsky connector's tool `session_tailnet_key` once, with `cloudSession` " +
-  `set to \`${MACHINE_ID}\` (if it is not loaded, look for it among your tools by that name). ` +
-  "Its answer says whether the machine is connected; on a fresh machine it can take a few " +
-  "minutes. If there is no such tool, or it fails, go on without it and try no other way. " +
-  "Minsky may also have connected this machine meanwhile: then " +
-  '`curl -s --proxy http://127.0.0.1:1055 "$MINSKY_CLOUD_COCKPIT_URL/api/health"` answers.';
-
 /** A prepared cloud machine whose Tailnet step ends with `status`. */
 function preparedMachine(status: TailnetResult["status"], env: Record<string, string>) {
   const deps: CloudBootstrapDeps = {
@@ -246,15 +236,18 @@ function preparedMachine(status: TailnetResult["status"], env: Record<string, st
   return deps;
 }
 
+// mt#7045: the start hook no longer asks for a key (before: it gave the request to call
+// `session_tailnet_key`). Its text may not reach Claude at a wake, so only the hook for
+// messages asks (`cloud-reconnect.ts`).
 describe("a cloud machine without a Tailnet key", () => {
-  test("is told to call the key tool, with its own id, with or without the Cockpit's address", async () => {
+  test("hears nothing about the connection at the start, with or without the Cockpit's address", async () => {
     const addresses: Record<string, string>[] = [
       {},
       { MINSKY_CLOUD_COCKPIT_URL: "https://cockpit.example.invalid" },
     ];
     for (const address of addresses) {
       const env = { CLAUDE_CODE_REMOTE_SESSION_ID: MACHINE_ID, ...address };
-      expect(await bootstrapCloudMachine(preparedMachine("no-key", env))).toBe(CALL_THE_TOOL);
+      expect(await bootstrapCloudMachine(preparedMachine("no-key", env))).toBe("");
     }
   });
 
@@ -262,7 +255,7 @@ describe("a cloud machine without a Tailnet key", () => {
     expect(await bootstrapCloudMachine(preparedMachine("no-key", {}))).toBe("TAILNET");
   });
 
-  test("is not told when the join had a key, or another join is under way", async () => {
+  test("gets the join's words when it had a key, or another join is under way", async () => {
     const env = { CLAUDE_CODE_REMOTE_SESSION_ID: MACHINE_ID };
     for (const status of ["ready", "failed", "joining"] as const) {
       expect(await bootstrapCloudMachine(preparedMachine(status, env))).toBe("TAILNET");
@@ -270,7 +263,7 @@ describe("a cloud machine without a Tailnet key", () => {
   });
 
   test(
-    "is told by the real hook, which starts nothing in the background",
+    "gets no request from the real hook, which starts nothing in the background",
     async () => {
       const machine = madeUpMachine();
       const started = join(machine.home, "started");
@@ -285,7 +278,8 @@ describe("a cloud machine without a Tailnet key", () => {
 
       expect(run.ended).toBe(true);
       expect(run.code).toBe(0);
-      expect(contextOf(run.out)).toContain(CALL_THE_TOOL);
+      expect(contextOf(run.out)).not.toContain("session_tailnet_key");
+      expect(contextOf(run.out)).not.toContain("Tailnet");
       await Bun.sleep(500);
       expect(existsSync(started)).toBe(false);
     },
