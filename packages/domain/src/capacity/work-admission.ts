@@ -905,6 +905,9 @@ export function placementEligibility(input: AdmissionInput) {
         validUntil = Math.min(validUntil, hold.startsAt);
       if (hold.endsAt !== null && hold.endsAt > now) validUntil = Math.min(validUntil, hold.endsAt);
     }
+    if (job.ready && isTimestamp(job.waitingSince) && job.waitingSince > now) {
+      validUntil = Math.min(validUntil, job.waitingSince);
+    }
     if (findJobHold(job, repeatedJobs, now) || blocked.has(job)) {
       return { eligible: false, validUntil };
     }

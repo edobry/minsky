@@ -755,12 +755,13 @@ test("a queue pause requires independent proof of zero applied work", () => {
 function heldForecast(
   holds: Parameters<typeof selectWorkAdmission>[0]["holds"],
   id = "new",
-  ready = true
+  ready = true,
+  waitingSince = now
 ) {
   const data = matched();
   const { work } = data;
   const { queue, forecast } = work;
-  const jobs = queue.input.jobs.map((job) => ({ ...job, ready }));
+  const jobs = queue.input.jobs.map((job) => ({ ...job, ready, waitingSince }));
   const input = { ...queue.input, jobs, holds };
   const demand = { ...forecast.demand, offers: [{ ...forecast.demand.offers[0], id }] };
   const result = fleetSnapshot({
@@ -774,6 +775,28 @@ function heldForecast(
     chart: projectFleet(priceFleet(result.fleet).input)?.fleetPace.outlook[0],
   };
 }
+
+test("a ready job limits a held forecast until its waiting time arrives", () => {
+  const due = now + 3000;
+  const before = heldForecast([], "new", true, due);
+  expect(before.decision.kind).toBe("hold");
+  expect(before.chart?.availableRate?.value).toBe(1);
+  expect(before.chart?.feasibleCeiling?.value).toBe(0);
+  expect(before.interval?.endAt).toBe(due);
+
+  const current = heldForecast([], "new", true, now);
+  expect(current.decision.kind).toBe("propose");
+  expect(current.chart?.feasibleCeiling?.value).toBeCloseTo(45 / 48);
+  expect(current.interval?.endAt).toBe(validUntil);
+  const earlier = {
+    holdId: "first",
+    scope: { kind: "all" },
+    startsAt: null,
+    endsAt: now + 1,
+  } as const;
+  expect(heldForecast([earlier], "new", true, due).interval?.endAt).toBe(now + 1);
+  expect(heldForecast([], "new", true, validUntil + 1).interval?.endAt).toBe(validUntil);
+});
 
 test("independent holds remove new placements, keep capacity and expire at the boundary", () => {
   for (const scope of [
