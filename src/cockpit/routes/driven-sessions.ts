@@ -76,6 +76,8 @@ import {
 } from "../driven-session-launch";
 import { isDispatchModelId, resolveDispatchModelArg } from "@minsky/domain/ai/dispatch-models";
 import { driveTransport, driveSelectionError } from "../drive-auth";
+import { processPerReplyEnabled } from "../claude-reply-switch";
+import { TRANSPORT_ID_CLAUDE_PER_REPLY } from "../driver-transport";
 import { HARNESS_KIND_CODEX } from "@minsky/domain/storage/schemas/driven-session-defaults";
 import { readConfiguredOpenAiApiKey } from "@minsky/domain/credentials/openai-api-key";
 import { readConfiguredAnthropicApiKey } from "@minsky/domain/credentials/anthropic-api-key";
@@ -146,6 +148,8 @@ export interface DrivenSessionRoutesOptions {
    */
   getConfiguredAnthropicApiKey?: () => string | null;
   getConfiguredOpenAiApiKey?: () => string | null;
+  /** Override the switch `cockpit.drivenSession.processPerReply` (mt#7117, test seam). */
+  processPerReply?: () => boolean;
 }
 
 function isDriverAuthMode(value: unknown): value is DriverAuthMode {
@@ -275,7 +279,19 @@ export function mountDrivenSessionRoutes(
       res.status(400).json({ error: "transportId must be a non-empty string when provided" });
       return;
     }
-    const transportId = (transportIdRaw as string | undefined) ?? driveTransport(harnessKind);
+    // Only here: Telegram, threads and the supervision of tasks start their chats elsewhere.
+    const perReply = (opts.processPerReply ?? processPerReplyEnabled)();
+    if (transportIdRaw === TRANSPORT_ID_CLAUDE_PER_REPLY && !perReply) {
+      res.status(400).json({
+        error: `${TRANSPORT_ID_CLAUDE_PER_REPLY} is a trial. Turn on cockpit.drivenSession.processPerReply first.`,
+      });
+      return;
+    }
+    const transportId =
+      (transportIdRaw as string | undefined) ??
+      (perReply && harnessKind === DEFAULT_HARNESS_KIND
+        ? TRANSPORT_ID_CLAUDE_PER_REPLY
+        : driveTransport(harnessKind));
 
     const harnessConversationIdRaw = body["harnessConversationId"];
     if (

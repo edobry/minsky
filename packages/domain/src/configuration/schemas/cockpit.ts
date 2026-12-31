@@ -137,6 +137,12 @@ export const cockpitConfigSchema = z
          * Adding it is an explicit operator decision, not an inherited one.
          */
         mcpServers: z.array(z.string().min(1)).default(["minsky", "github"]),
+        /**
+         * Trial (mt#7117, ADR-047): Claude chats started on the Cockpit's page get a process only
+         * while they reply. The reply then runs on through a restart of the Cockpit, and a chat
+         * between replies holds no memory. Read when a chat is started; a chat keeps what it got.
+         */
+        processPerReply: z.boolean().default(false),
       })
       .optional(),
 

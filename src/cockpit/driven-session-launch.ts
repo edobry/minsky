@@ -58,6 +58,7 @@ import {
   drivenSessionRegistry,
   resumeDrivenSession,
   buildReconnectingDrivenSessionRecord,
+  hasLiveSessionDriver,
   missingCwdReason,
   probeSpawnCwdAsync,
   type DriverAuthMode,
@@ -70,6 +71,8 @@ import {
 } from "./driven-session-host";
 import { prepareCodexDrive } from "./codex-drive-launch";
 import { drivenSessionMcpServerNames } from "./driven-session-mcp-servers";
+import { chatOfConversation, pickUpReplies, withKnownConversation } from "./claude-reply-boot";
+import { TRANSPORT_ID_CLAUDE_PER_REPLY } from "./driver-transport";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import {
   getServerSessionProvider,
@@ -620,6 +623,8 @@ export interface LoadPersistedDrivenSessionsDeps {
    * it, asserting a 15s bound would cost 15s.
    */
   timeoutSignal?: (ms: number) => Promise<{ timedOut: true }>;
+  /** Pick up replies that ran on while no Cockpit did (mt#7117). Test seam. */
+  pickUpReplies?: typeof pickUpReplies;
 }
 
 /**
@@ -994,6 +999,17 @@ export async function loadPersistedDrivenSessions(
   // outcome kind cannot be added with no line at all — the describer owns the
   // level, and this call site owns nothing it could forget.
   log[level](message);
+  const registry = deps.registry ?? drivenSessionRegistry;
+  await (deps.pickUpReplies ?? pickUpReplies)({
+    chats: registry
+      .list()
+      .filter(
+        (record) =>
+          record.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY && record.status === "reconnecting"
+      )
+      .map((record) => record.localId),
+    resume: (localId) => orchestrateDrivenSessionResume(localId, { registry }),
+  });
   return outcome.kind === "loaded" ? outcome.count : 0;
 }
 
@@ -1039,7 +1055,7 @@ export async function reconcilePersistedDrivenSessions(
     if (rowsResult.timedOut) {
       return { kind: "timed-out", stage: "list-rows", timeoutMs: stageTimeoutMs };
     }
-    const rows = rowsResult.value;
+    const rows = rowsResult.value.map((row) => withKnownConversation(row));
     const registry = deps.registry ?? drivenSessionRegistry;
     // Which per-row stages degraded, if any. Collected rather than logged
     // per-row: twenty wedged rows should produce one honest summary line, not
@@ -1319,8 +1335,9 @@ export async function orchestrateDrivenSessionResume(
     deps.getPersisted ??
     (await import("@minsky/domain/transcripts/driven-session-registry-store"))
       .getDrivenSessionRecord;
-  const row = await getPersisted(db, localId);
-  if (!row) return { outcome: "not-found" };
+  const saved = await getPersisted(db, localId);
+  if (!saved) return { outcome: "not-found" };
+  const row = withKnownConversation(saved);
 
   if (!row.harnessSessionId) {
     return {
@@ -1395,6 +1412,13 @@ export async function orchestrateDrivenSessionResume(
     // A concurrent Codex upgrade may have finished while this caller read the old row.
     // Redial onto the published record before touching the stale pid or spawning again.
     const current = registry.get(localId);
+    // Opened meanwhile, by its page or at the start of this Cockpit.
+    if (
+      row.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY &&
+      current &&
+      hasLiveSessionDriver(current)
+    )
+      return current;
     const crashed = isResumableCrash(current);
     if (
       row.harnessKind === HARNESS_KIND_CODEX &&
@@ -1443,7 +1467,9 @@ export async function orchestrateDrivenSessionResume(
         driverGeneration: crashed ? crashed.driverGeneration : row.driverGeneration,
       },
       // A crash between turns interrupted nothing, and the notice would cost a turn.
-      skipInterruptionNotice: crashed?.openTurns === 0,
+      // A chat with a process per reply is opened, not restarted, and a message would start one.
+      skipInterruptionNotice:
+        crashed?.openTurns === 0 || row.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY,
     });
     return ready ?? record;
   };
@@ -1497,6 +1523,10 @@ export interface OrchestrateDrivenSessionAttachDeps {
    * (mt#4869). Overridden in tests to avoid touching the real `~/.claude`.
    */
   classifyHolder?: (conversationId: string) => Promise<RosterClassification>;
+  /** The chat with a process per reply that has this conversation (mt#7117). Test seam. */
+  chatOfConversation?: typeof chatOfConversation;
+  /** Open that chat instead of attaching a second one. Test seam. */
+  resumeChat?: typeof orchestrateDrivenSessionResume;
   /** Mint the session driver's local id. Overridden in tests for a deterministic id. */
   newLocalId?: () => string;
 }
@@ -1560,6 +1590,17 @@ export async function orchestrateDrivenSessionAttach(
   const locate = deps.locateConversation ?? locateConversationTranscript;
   const located = await locate(conversationId);
   if (!located) return { outcome: "no-transcript" };
+  const own = (deps.chatOfConversation ?? chatOfConversation)(conversationId);
+  if (own) {
+    const { getDb, withResumeLock, registry } = deps;
+    const opened = await (deps.resumeChat ?? orchestrateDrivenSessionResume)(own, {
+      getDb,
+      withResumeLock,
+      registry,
+    });
+    if (opened.outcome === "resumed") return { outcome: "attached", record: opened.record };
+    if (opened.outcome === "locked") return opened;
+  }
   if (!located.cwd) {
     // A transcript with no recoverable cwd cannot be resumed — `claude --resume`
     // has nowhere to run. Reported as no-transcript rather than refused: this is

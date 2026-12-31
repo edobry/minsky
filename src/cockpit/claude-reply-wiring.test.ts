@@ -1,0 +1,285 @@
+/**
+ * How the Cockpit starts, resumes and picks up chats with a process per reply (mt#7117): the
+ * switch, the host, the saved row and the start of the server. The agent is the stand-in, the
+ * database is faked.
+ */
+import { describe, expect, test } from "bun:test";
+import type { Server } from "http";
+import express from "express";
+import type { DrivenSessionRow } from "@minsky/domain/storage/schemas/driven-sessions-schema";
+import { pickUpReplies } from "./claude-reply-boot";
+import { ChatFolder } from "./claude-reply-folder";
+import { isPresent } from "./claude-reply-process";
+import { driveSelectionError } from "./drive-auth";
+import {
+  DrivenSessionRegistry,
+  isDrivenSessionMidTurn,
+  sendDrivenSessionInput,
+  startDrivenSession,
+  stopDrivenSession,
+  TRANSPORT_ID_CLAUDE_PER_REPLY,
+  type DrivenSessionRecord,
+} from "./driven-session-host";
+import {
+  loadPersistedDrivenSessions,
+  orchestrateDrivenSessionAttach,
+  orchestrateDrivenSessionResume,
+  type OrchestrateDrivenSessionResumeDeps,
+} from "./driven-session-launch";
+import type { ReplyDriver } from "./claude-reply-driver";
+import { mountDrivenSessionRoutes } from "./routes/driven-sessions";
+import { base, command, env, starts, until, useStandIn } from "./testing/claude-reply-chat";
+
+useStandIn();
+
+const CLAUDE = "claude-code";
+const DB = {} as NonNullable<
+  Awaited<ReturnType<NonNullable<OrchestrateDrivenSessionResumeDeps["getDb"]>>>
+>;
+
+function open(registry = new DrivenSessionRegistry()): DrivenSessionRecord {
+  const transportId = TRANSPORT_ID_CLAUDE_PER_REPLY;
+  const { record } = startDrivenSession({
+    cwd: base,
+    transportId,
+    command,
+    env,
+    registry,
+    mcpConfig: null,
+  });
+  return record;
+}
+
+async function die(record: DrivenSessionRecord): Promise<void> {
+  const driver = record.proc as ReplyDriver;
+  driver.close();
+  await driver.finished;
+}
+
+function has(record: DrivenSessionRecord, type: string): boolean {
+  return record.eventLog.some(({ payload }) => payload["type"] === type);
+}
+
+function answers(record: DrivenSessionRecord): string[] {
+  return record.eventLog
+    .filter(({ payload }) => payload["type"] === "assistant")
+    .map(({ payload }) => {
+      const message = payload["message"] as { content: Array<{ text: string }> };
+      return message.content[0]?.text ?? "";
+    });
+}
+
+/** The row as it was saved when the chat was opened, before its conversation was known. */
+function rowOf(record: DrivenSessionRecord, changes: Partial<DrivenSessionRow> = {}) {
+  return {
+    localId: record.localId,
+    harnessSessionId: null,
+    harnessKind: record.harnessKind,
+    transportId: record.transportId,
+    harnessConversationId: null,
+    authMode: record.authMode,
+    cwd: record.cwd,
+    permissionMode: record.permissionMode,
+    taskId: null,
+    minskySessionId: null,
+    status: "spawned",
+    unrecoverableReason: null,
+    pid: null,
+    pidCmdline: null,
+    model: null,
+    driverGeneration: 0,
+    startedAt: new Date(record.startedAt),
+    ...changes,
+  } as DrivenSessionRow;
+}
+
+function resumeDeps(
+  row: DrivenSessionRow,
+  registry: DrivenSessionRegistry
+): OrchestrateDrivenSessionResumeDeps {
+  return {
+    getDb: async () => DB,
+    getPersisted: async () => row,
+    withResumeLock: async (_db, _id, run) => ({ acquired: true, result: await run() }),
+    registry,
+    command,
+    env,
+    onStateChange: () => undefined,
+    killOrphan: async () => {
+      throw new Error("nothing may be killed");
+    },
+  };
+}
+
+describe("a chat in the host", () => {
+  test("stays open through its replies and a stop, with no pid to save", async () => {
+    const record = open();
+    expect(sendDrivenSessionInput(record, "one")).toBe(true);
+    await until("the answer", () => has(record, "result"));
+    expect(record.harnessSessionId).not.toBeNull();
+    expect(record.pid).toBeUndefined();
+    expect(record.costHistory).toHaveLength(1);
+    await until("no process", () => starts().every(({ pid }) => !isPresent(pid)));
+    expect(record.status).toBe("running");
+
+    sendDrivenSessionInput(record, "slow 50");
+    await until("text", () => record.eventLog.at(-1)?.payload["type"] === "stream_event");
+    // A restart does not hurt this reply, so it must not hold one up.
+    expect(isDrivenSessionMidTurn(record)).toBe(false);
+    stopDrivenSession(record);
+    await until("the stop", () => has(record, "minsky_reply_ended"));
+    expect(record.status).toBe("running");
+    await until("the chat is idle", () => {
+      stopDrivenSession(record);
+      return record.status === "exited";
+    });
+    expect(sendDrivenSessionInput(record, "too late")).toBe(false);
+  });
+
+  test("only Claude's own binary may use it", () => {
+    const allowed = (harness: string) =>
+      driveSelectionError(harness, TRANSPORT_ID_CLAUDE_PER_REPLY, "api-key");
+    expect(allowed(CLAUDE)).toBeNull();
+    expect(allowed("codex")).toContain("Use acp");
+    expect(allowed("claude-code-acp")).toContain("Use acp");
+  });
+});
+
+describe("a Cockpit that starts", () => {
+  test("follows a running reply, though the saved row does not know the conversation", async () => {
+    const before = open();
+    sendDrivenSessionInput(before, "slow 10");
+    await until("text", () => has(before, "stream_event"));
+    await die(before);
+
+    const registry = new DrivenSessionRegistry();
+    const row = rowOf(before);
+    await loadPersistedDrivenSessions({
+      getDb: async () => DB,
+      listNonTerminal: async () => [row],
+      registry,
+      persistTerminalVerdict: async () => {
+        throw new Error("the chat must not be retired");
+      },
+      pickUpReplies: (deps) =>
+        pickUpReplies({
+          ...deps,
+          resume: (localId) => orchestrateDrivenSessionResume(localId, resumeDeps(row, registry)),
+        }),
+    });
+    const after = registry.get(before.localId);
+    if (!after) throw new Error("the chat is not registered");
+    expect(after.harnessSessionId).toBe(before.harnessSessionId);
+    expect(after.driverGeneration).toBe(1);
+    const reply = new ChatFolder(before.localId).current();
+    expect(after.resumedAt).toBe(reply?.meta().startedAt ?? "no reply");
+    await until("the answer", () => has(after, "result"));
+    expect(answers(after)).toEqual(["answer to slow 10"]);
+    expect(starts()).toHaveLength(1);
+
+    // Its page connects now. It gets this record, not another driver.
+    const again = await orchestrateDrivenSessionResume(before.localId, resumeDeps(row, registry));
+    expect(again).toEqual({ outcome: "resumed", record: after });
+    await die(after);
+  });
+
+  test("opens an idle chat without starting a process or sending a notice", async () => {
+    const before = open();
+    sendDrivenSessionInput(before, "one");
+    await until("the reply is over", () =>
+      Boolean(new ChatFolder(before.localId).current()?.ended())
+    );
+    await die(before);
+    const registry = new DrivenSessionRegistry();
+    const row = rowOf(before, { harnessSessionId: before.harnessSessionId, status: "running" });
+    const outcome = await orchestrateDrivenSessionResume(before.localId, resumeDeps(row, registry));
+    if (outcome.outcome !== "resumed") throw new Error(outcome.outcome);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(starts()).toHaveLength(1);
+    expect(outcome.record.eventLog).toEqual([]);
+    sendDrivenSessionInput(outcome.record, "two");
+    await until("the answer", () => answers(outcome.record).length > 0);
+    expect(answers(outcome.record)).toEqual(["answer to two"]);
+    await die(outcome.record);
+  });
+
+  test("ends the process of a reply whose chat was never saved, once it is done", async () => {
+    const before = open();
+    sendDrivenSessionInput(before, "slow 5");
+    await until("text", () => has(before, "stream_event"));
+    await die(before);
+    await pickUpReplies({
+      chats: [],
+      resume: async () => {
+        throw new Error("there is no such chat");
+      },
+    });
+    const pid = starts()[0]?.pid ?? 0;
+    expect(isPresent(pid)).toBe(true);
+    await until("the process is gone", () => !isPresent(pid));
+    const files = new ChatFolder(before.localId).current();
+    expect(files?.stopRequested()).toBe(false);
+    files?.end({ at: new Date(0).toISOString(), how: "complete", nextTurn: 1 });
+  });
+});
+
+test("attaching a conversation that is already such a chat opens that chat", async () => {
+  const chat = open();
+  sendDrivenSessionInput(chat, "one");
+  await until("the answer", () => has(chat, "result"));
+  const registry = new DrivenSessionRegistry();
+  registry.register(chat);
+  const row = rowOf(chat, { harnessSessionId: chat.harnessSessionId });
+  const outcome = await orchestrateDrivenSessionAttach(chat.harnessSessionId ?? "", {
+    ...resumeDeps(row, registry),
+    locateConversation: async () => ({ jsonlPath: "/x.jsonl", cwd: base }),
+    resumeChat: (localId) => orchestrateDrivenSessionResume(localId, resumeDeps(row, registry)),
+  });
+  expect(outcome).toEqual({ outcome: "attached", record: chat });
+  await die(chat);
+});
+
+describe("the switch, on the route of the page", () => {
+  async function start(on: boolean, body: Record<string, unknown>) {
+    const app = express();
+    app.use(express.json());
+    const registry = new DrivenSessionRegistry();
+    mountDrivenSessionRoutes(app, {
+      registry,
+      command,
+      scratchCwd: base,
+      processPerReply: () => on,
+      onHarnessSessionLinked: () => undefined,
+      onStateChange: () => undefined,
+    });
+    const server = await new Promise<Server>((resolve) => {
+      const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
+    });
+    try {
+      const { port } = server.address() as { port: number };
+      const response = await fetch(`http://127.0.0.1:${port}/api/driven-session`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(5000),
+      });
+      const [record] = registry.list();
+      if (record?.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY) await die(record);
+      return { status: response.status, transportId: record?.transportId };
+    } finally {
+      server.close();
+    }
+  }
+
+  test("on: a Claude chat gets a process per reply", async () => {
+    expect(await start(true, {})).toEqual({
+      status: 201,
+      transportId: TRANSPORT_ID_CLAUDE_PER_REPLY,
+    });
+  });
+
+  test("off: it cannot be asked for either", async () => {
+    const asked = { transportId: TRANSPORT_ID_CLAUDE_PER_REPLY };
+    expect(await start(false, asked)).toEqual({ status: 400, transportId: undefined });
+  });
+});

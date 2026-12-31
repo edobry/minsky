@@ -54,7 +54,11 @@
  * - `minsky_unrecoverable` — the terminal frame of a drive that cannot be resumed.
  * - `minsky_history` — the saved turns from before this driver's event log.
  * - `minsky_input_refused` — a message that reached the server when the drive had
- *   no process. Shown as not sent, so that its text is not lost.
+ *   no process, or that a stopped reply never took in. Shown as not sent, so that its
+ *   text is not lost.
+ * - `minsky_input_kept` — a message the running reply could not take. It goes out next.
+ * - `minsky_reply_ended` — a reply that was stopped (`how: "stopped"`) or broke off
+ *   (`"cut-off"`, with `error`) in a chat that goes on (mt#7117).
  *
  * Over ACP (Codex), which has none of the Claude Code frames above:
  *
@@ -727,9 +731,21 @@ export function foldDrivenSessionEvent(
       };
     }
 
+    case "minsky_reply_ended": {
+      return {
+        ...state,
+        activeTurn: null,
+        errorMessage: typeof payload["error"] === "string" ? payload["error"] : state.errorMessage,
+        interactionState: "awaiting-input",
+      };
+    }
+
+    case "minsky_input_kept":
     case "minsky_input_refused": {
       const turnSeq = state.turnSeq + 1;
-      const text = `[Not sent] ${String(payload["text"] ?? "")}`;
+      const label =
+        type === "minsky_input_kept" ? "[Kept, goes out after this reply]" : "[Not sent]";
+      const text = `${label} ${String(payload["text"] ?? "")}`;
       const block: SessionContextSnapshotBlock = {
         id: `driven:turn:${turnSeq}`,
         type: "user-prompt",

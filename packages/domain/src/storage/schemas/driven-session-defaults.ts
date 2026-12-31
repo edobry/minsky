@@ -46,6 +46,13 @@ export const DEFAULT_AUTH_MODE = "subscription";
 export const TRANSPORT_ID_ACP = "acp";
 
 /**
+ * The `DriverTransport.id` of the trial in which Claude runs only while it replies (mt#7117,
+ * ADR-047): `ClaudeReplyTransport` (`src/cockpit/claude-reply-transport.ts`). Only for
+ * {@link DEFAULT_HARNESS_KIND}, and only for chats started while the switch was on.
+ */
+export const TRANSPORT_ID_CLAUDE_PER_REPLY = "claude-per-reply";
+
+/**
  * Harness kinds driven over the `acp` transport (mt#4936) — the non-Claude
  * ACP agents proven by the spike (`codex`, `@agentclientprotocol/codex-acp`)
  * and Claude Code driven over its own official ACP adapter under

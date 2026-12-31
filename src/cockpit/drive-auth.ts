@@ -4,6 +4,7 @@ import {
   HARNESS_KIND_CLAUDE_CODE_ACP,
   HARNESS_KIND_CODEX,
   TRANSPORT_ID_ACP,
+  TRANSPORT_ID_CLAUDE_PER_REPLY,
 } from "@minsky/domain/storage/schemas/driven-session-defaults";
 import type { DriverAuthMode } from "./driver-transport";
 
@@ -21,7 +22,8 @@ export function driveSelectionError(
   model?: string | null
 ): string | null {
   if (mode !== "subscription" && mode !== "api-key") return "Unknown drive authentication mode";
-  if (transport !== DEFAULT_TRANSPORT_ID && transport !== TRANSPORT_ID_ACP) {
+  const perReply = transport === TRANSPORT_ID_CLAUDE_PER_REPLY;
+  if (transport !== DEFAULT_TRANSPORT_ID && transport !== TRANSPORT_ID_ACP && !perReply) {
     return `Unknown transport_id "${transport}"`;
   }
   if (
@@ -31,7 +33,7 @@ export function driveSelectionError(
   ) {
     return `Unsupported drive harness "${harness}"`;
   }
-  if (transport !== driveTransport(harness)) {
+  if (transport !== driveTransport(harness) && !(perReply && harness === DEFAULT_HARNESS_KIND)) {
     return `Use ${driveTransport(harness)} for ${harness} instead of ${transport}.`;
   }
   if (harness === HARNESS_KIND_CLAUDE_CODE_ACP && mode === "subscription") {

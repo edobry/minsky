@@ -22,6 +22,7 @@ import type {
   DrivenSessionModelUsage,
   DrivenSessionUsageTotals,
   DrivenInputImage,
+  DriverTransportEvent,
 } from "./driver-transport";
 
 // ---------------------------------------------------------------------------
@@ -179,6 +180,21 @@ export function extractResultSummary(
     modelUsage: extractModelUsage(payload["modelUsage"]),
     observedAt: new Date().toISOString(),
   };
+}
+
+/** Turn one parsed output line into the event a transport reports. `turnIndex` numbers a `result`. */
+export function classifyStreamEvent(
+  payload: Record<string, unknown>,
+  turnIndex: number
+): Extract<DriverTransportEvent, { raw: Record<string, unknown> }> {
+  if (isInitEvent(payload)) {
+    const harnessSessionId = extractHarnessSessionId(payload);
+    if (harnessSessionId)
+      return { kind: "harnessSessionDiscovered", harnessSessionId, raw: payload };
+  }
+  const summary = extractResultSummary(payload, turnIndex);
+  if (summary) return { kind: "turnResult", summary, raw: payload };
+  return { kind: "raw", raw: payload };
 }
 
 // ---------------------------------------------------------------------------
