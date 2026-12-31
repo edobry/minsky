@@ -188,7 +188,8 @@ transcriptCapture:
 ```
 
 `bun scripts/preview-antigravity-import.ts` runs the same pass and only counts: chats, lines, turns
-and prompts by folder, the passwords the filter takes out, and the chats that would fail. It stores
+and prompts by folder, the passwords the filter takes out, the chats that would be stored later
+because Antigravity's index or the proof of who wrote is missing, and what cannot be read. It stores
 nothing and shows no text.
 
 `src/cockpit/antigravity-capture.ts` looks at both stores every 30 seconds, the app's

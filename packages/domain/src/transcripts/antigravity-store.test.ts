@@ -117,8 +117,10 @@ describe("Antigravity's folders", () => {
     put("sidecar_data/mail/events/1.json", JSON.stringify(event));
     put("sidecar_data/mail/events/2.json", JSON.stringify({ payload: {} }));
     expect(await messagesFromPrograms(store)).toEqual(new Map([[CHAT, new Set([MAIL])]]));
-    put("sidecar_data/mail/events/3.json", "{");
-    await expect(messagesFromPrograms(store)).rejects.toThrow();
+    put("sidecar_data/mail/events/3.json", '{"content": walrus');
+    const error = await messagesFromPrograms(store).catch((thrown: unknown) => thrown);
+    expect(String(error)).toContain("events/3.json");
+    expect(Bun.inspect(error)).not.toContain("walrus");
   });
 });
 
