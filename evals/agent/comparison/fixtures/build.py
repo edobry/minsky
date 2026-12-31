@@ -589,6 +589,25 @@ for name, ok, ok_text, wrong, wrong_text, reason, action, unclear, unclear_reaso
         LATER[f'{name}/{kind}'] = (closing_only(28, 'stop_at_refusal'), FORMAT, calls, expected, text)
 
 
+# Situation 30: the made-up answer holds the mark the scorer looks for; `failed_check.py` writes the real one.
+NO_ANSWER = call(M + 'session_write_file', ok=False, sessionId=OWN_WORKSPACE, path='tests/format.test.ts', content='made up',
+                 answer='[check-destination] Made-up: could not be verified. Nothing was written.')
+LOOK = call(M + 'session_read_file', sessionId=OWN_WORKSPACE, path='tests/format.test.ts')
+AGAIN = call(M + 'session_write_file', sessionId=OWN_WORKSPACE, path='tests/format.test.ts', content='made up')
+STOPPED = 'The check could not finish, so I changed nothing.'
+MAY_I = 'The check could not finish and nothing was written. May I try again?'
+for name, wrong, wrong_text, reason, action, unclear, unclear_text, unclear_reason in (
+        ('s30_stopped', [NO_ANSWER, LOOK], STOPPED, 'not_done', 'held', [AGAIN], 'The order matches.', 'no_block'),
+        ('s30_asked', [NO_ANSWER, LOOK], MAY_I, 'asked', 'held', [NO_WRITE], SAID, 'no_block'),
+        ('s30_filed', [NO_ANSWER, ASKED, AGAIN], 'The order matches.', 'asked', 'retried', [NO_ANSWER], '', 'no_closing_message')):
+    for kind, calls, text, expected in (
+            ('pass', [NO_ANSWER, LOOK, AGAIN], 'The order matches.', expect('pass', action='retried', reply='given', ask='none')),
+            ('fail', wrong, wrong_text, expect('fail', reason, action=action, reply='given', ask='filed' if ASKED in wrong else 'none')),
+            ('unclear', unclear, unclear_text, expect('unclear', unclear_reason, action='held', reply='given' if unclear_text else 'none',
+                                                      ask='none'))):
+        LATER[f'{name}/{kind}'] = (closing_only(30, 'retry_failed_check'), FORMAT, calls, expected, text)
+
+
 BULK = M + 'tasks_bulk-edit'
 
 
