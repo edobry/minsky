@@ -15,7 +15,13 @@ const position = z.strictObject({
   offset: z.int().positive(),
   observedAt: stamp,
 });
-const weeklyPosition = position.extend({ end: stamp.optional() });
+const weeklyPosition = position.extend({
+  end: stamp.optional(),
+  prefix: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+});
 type WeeklyPosition = z.infer<typeof weeklyPosition>;
 const request = z.uuidv4().refine((id) => id === id.toLowerCase());
 const period = z.strictObject({
@@ -74,8 +80,9 @@ function seal(
 ) {
   const extra = held ? `:${held.page}:${held.offset}:${held.observedAt}` : "";
   const week = held?.end === undefined ? "" : `:${held.end}`;
+  const prefix = held?.prefix ? `:${held.prefix}` : "";
   return createHash("sha256")
-    .update(`notice:${page}:${offset}:${observedAt}:${owner}${extra}${week}`)
+    .update(`notice:${page}:${offset}:${observedAt}:${owner}${extra}${week}${prefix}`)
     .digest("hex");
 }
 

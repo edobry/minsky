@@ -517,6 +517,47 @@ describe("private Codex notice progress", () => {
     }
   });
 
+  test("a changed candidate at the saved offset cannot confirm a different week", async () => {
+    using db = new Database(":memory:");
+    const h = history();
+    const source = { ...h.source, scheduled: {} };
+    const box = noticeOutbox(db);
+    await h.sample(start);
+    await box.codex.record(source);
+    await h.seal();
+    await h.sample(at, replacement);
+    expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+
+    // Same owner, settled week, clock, positions and page boundaries.
+    // Only the candidate in the already-consumed part was replaced.
+    const changed = history();
+    await changed.sample(start);
+    await changed.seal();
+    await changed.sample(at, replacement + minute);
+    await changed.seal();
+    await changed.sample(later, replacement + minute);
+    using reopened = Database.deserialize(db.serialize());
+    const next = noticeOutbox(reopened);
+    expect(await next.codex.record({ ...changed.source, scheduled: {} })).toEqual({
+      state: "unavailable",
+      reason: "gap",
+    });
+    expect(next.codex.since(0)).toEqual([]);
+
+    await h.seal();
+    await h.sample(later, replacement);
+    expect(await next.codex.record(source)).toEqual({ state: "current", recorded: 1 });
+    expect(next.codex.since(0)).toMatchObject([
+      {
+        change: {
+          from: start,
+          to: later,
+          periods: [{ previousResetAt: week, resetAt: replacement }],
+        },
+      },
+    ]);
+  });
+
   test("a moving week cannot consume the page budget for newly arriving notices", async () => {
     using db = new Database(":memory:");
     const h = history();

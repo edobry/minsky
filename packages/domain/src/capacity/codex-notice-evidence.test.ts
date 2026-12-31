@@ -372,6 +372,45 @@ describe("Codex notice evidence", () => {
   });
 });
 
+test("a saved weekly end must still exist in the same owner's history after reopening", async () => {
+  for (const rotate of [false, true]) {
+    const h = history();
+    const rebuilt = history();
+    const baseline = await h.baseline();
+    await rebuilt.append(sample(start, later));
+    const input = { owner: async () => owner, maxPages: 2 };
+    let position = baseline;
+    let weeklyAfter: CodexNoticePosition | null = null;
+    for (let i = 1; i <= 4; i++) {
+      const at = start + i * minute;
+      const end = i < 3 ? later + i * minute : later;
+      for (const source of [h, rebuilt]) {
+        if (rotate) await source.seal();
+        await source.append(sample(at, source === h ? end : later));
+      }
+      const resume = { ...input, now: () => at, after: position, weeklyAfter };
+      const reads: (number | undefined)[] = [];
+      const scan = await readCodexNoticeEvidence({
+        ...resume,
+        read: (index) => {
+          reads.push(index);
+          return h.store.read(index);
+        },
+      });
+      if (scan.state !== "current") throw new Error("Lost the original history");
+      if (i === 4) {
+        expect(scan.changes).toMatchObject([{ from: start, to: at }]);
+        expect(reads.length).toBeLessThanOrEqual(rotate ? 3 : 1);
+        expect(await readCodexNoticeEvidence({ ...resume, read: rebuilt.store.read })).toEqual(
+          denied("gap")
+        );
+      }
+      position = scan.position;
+      weeklyAfter = scan.weeklyAfter ?? null;
+    }
+  }
+});
+
 test("a saved weekly basis needs only the consumed row and genuinely unread pages", async () => {
   const h = history();
   const baseline = await h.baseline();

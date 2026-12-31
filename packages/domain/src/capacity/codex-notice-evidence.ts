@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   codexObservationView,
   continuesCodexPage,
@@ -18,7 +19,7 @@ export interface CodexNoticePosition {
 }
 
 // Older checkpoints hold only the position, so resume those by reading the old page.
-type WeeklyAnchor = CodexNoticePosition & { end?: number };
+type WeeklyAnchor = CodexNoticePosition & { end?: number; prefix?: string };
 
 interface Inputs {
   owner(): Promise<string | null>;
@@ -98,7 +99,14 @@ async function readPage(read: Inputs["read"], index?: number) {
   return value === null ? null : parseCodexPage(value);
 }
 
-async function range(input: Inputs, head: CodexPage, after: CodexNoticePosition) {
+// Bind the consumed portion, including the prior observation carried into this
+// page. Later appends and sealing an unchanged page leave this value intact.
+function consumedPrefix(page: CodexPage, offset: number) {
+  const prefix = { ...page, records: page.records.slice(0, offset) };
+  return createHash("sha256").update(JSON.stringify(prefix)).digest("hex");
+}
+
+async function range(input: Inputs, head: CodexPage, after: CodexNoticePosition, owner: string) {
   if (
     !Number.isSafeInteger(after.page) ||
     after.page < 0 ||
@@ -109,7 +117,7 @@ async function range(input: Inputs, head: CodexPage, after: CodexNoticePosition)
     return "gap";
   const weekly = input.weeklyAfter;
   if (weekly && (weekly.page > after.page || weekly.observedAt > after.observedAt)) return "gap";
-  const start = weekly && weekly.end === undefined ? weekly : after;
+  const start = weekly && (!weekly.prefix || weekly.end === undefined) ? weekly : after;
   if (head.index - start.page >= input.maxPages) return "budget";
   const pages = [head];
   let next = head;
@@ -122,6 +130,24 @@ async function range(input: Inputs, head: CodexPage, after: CodexNoticePosition)
   for (const point of [start, after]) {
     const anchor = pages.find((p) => p.index === point.page)?.records[point.offset - 1];
     if (anchor?.kind !== "observed" || anchor.observedAt !== point.observedAt) return "gap";
+  }
+  if (weekly?.prefix && weekly.end !== undefined) {
+    if (consumedPrefix(next, after.offset) !== weekly.prefix) return "gap";
+    // Only the settled reading and the consumed row can affect the next
+    // comparison. Check the source of the settled end even when it is older
+    // than the unread range. This costs at most one direct archive lookup.
+    if (!Number.isSafeInteger(weekly.page) || weekly.page < 0) return "gap";
+    const origin = weekly.page === after.page ? next : await readPage(input.read, weekly.page);
+    const row = origin?.records[weekly.offset - 1];
+    if (
+      origin?.index !== weekly.page ||
+      row?.kind !== "observed" ||
+      row.binding !== owner ||
+      row.observedAt !== weekly.observedAt ||
+      row.windows.find((w) => w.durationMinutes === WEEK_MINUTES)?.resetAt !== weekly.end ||
+      (origin.index + 1 === next.index && !continuesCodexPage(origin, next))
+    )
+      return "gap";
   }
   // Reconstruct one verified range. This keeps sparse fields whose last value preceded the cursor.
   pages.reverse();
@@ -154,7 +180,7 @@ function weeklyPoint(row: Observed, page: number, offset: number): WeeklyPoint |
  * The displayed end can move with every reading while the service is depleted.
  * Keep the previous settled sample until two distinct consecutive fresh readings
  * agree on the exact new end. This is evidence of a date, never of a refill.
- * Store only the settled end and its original position. The last consumed row
+ * Bind the settled end and its position to the consumed prefix. The last row
  * is always either the lone candidate or a break in the sequence. Rereading
  * that row also restores its original freshness deadline after a restart.
  */
@@ -170,7 +196,7 @@ function scheduledChanges(
     periods: c.periods.filter((p) => p.durationMinutes !== WEEK_MINUTES),
   }));
   let basis: Pick<WeeklyPoint, "position" | "end"> | null =
-    weekly?.end === undefined ? null : { position: weekly, end: weekly.end };
+    weekly?.end === undefined || !weekly.prefix ? null : { position: weekly, end: weekly.end };
   let candidate: WeeklyPoint | null = null;
   for (const page of pages) {
     for (const [i, row] of page.records.entries()) {
@@ -237,7 +263,7 @@ export async function readCodexNoticeEvidence(input: Inputs): Promise<Evidence> 
     const head = await readPage(input.read);
     if (!head) return unavailable("missing");
     const scan = after
-      ? await range(input, head, after)
+      ? await range(input, head, after, owner)
       : { history: head, pages: [head], start: null };
     if (typeof scan === "string") return unavailable(scan);
     const { history, pages } = scan;
@@ -276,7 +302,9 @@ export async function readCodexNoticeEvidence(input: Inputs): Promise<Evidence> 
       position,
       validUntil,
       changes,
-      ...(basis && basis.observedAt < position.observedAt ? { weeklyAfter: basis } : {}),
+      ...(basis && basis.observedAt < position.observedAt
+        ? { weeklyAfter: { ...basis, prefix: consumedPrefix(head, position.offset) } }
+        : {}),
     };
   } catch {
     // intentional-swallow: a reader or validation error can contain private account details.
