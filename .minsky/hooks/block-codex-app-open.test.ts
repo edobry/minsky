@@ -117,6 +117,38 @@ describe("refuses a command that raises the app", () => {
       `osascript <<EOF -l JavaScript > out.txt\nApplication("ChatGPT").activate()\nEOF`,
     ],
     [
+      "a comment behind the end word",
+      `osascript <<EOF # not < this, nor > that\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a comment with a script's option",
+      `osascript <<EOF # -e 'return 1'\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "errors joined to the output in front of a pipe",
+      `cat <<EOF 2>&1 | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a sign inside quotes in front of a pipe",
+      `sed 's/>/</' <<EOF | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a sign inside quotes behind the end word",
+      `sed <<EOF 's/>/</;s/|/;/' | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a pipe on the next line",
+      `cat <<EOF \\\n | osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a here-document in a group",
+      `(osascript <<EOF)\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a pipe that takes the errors too",
+      `cat <<EOF |& osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
       "the last of two here-documents",
       `osascript <<A <<B\nreturn 1\nA\ntell application "ChatGPT" to activate\nB`,
     ],
@@ -209,6 +241,14 @@ describe("lets everything else through", () => {
     [
       "input for a script that is given after it",
       `osascript <<EOF -e 'return 1'\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "another command after an or",
+      `cat <<EOF || osascript\ntell application "ChatGPT" to activate\nEOF`,
+    ],
+    [
+      "a comment that names the program",
+      `cat <<EOF # | osascript\ntell application "ChatGPT" to activate\nEOF`,
     ],
     [
       "input for a script file that is named after it",

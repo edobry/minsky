@@ -28,6 +28,7 @@ import {
   substitutions,
   type Invocation,
 } from "./block-live-cluster-deletion";
+import { withoutComments } from "./block-secret-file-read";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import type { ToolHookInput } from "./types";
 
@@ -175,17 +176,32 @@ const OUTPUT_TO_FILE = /(?:^|[^\d<>&]|(?:^|\s)1|&)>{1,2}(?![>&(])/;
 /** `< file`, `<<END`, `<<<text` or `<&3`, but not `<(command)`. */
 const OTHER_INPUT = /<(?!\()/;
 
+/** Text with every quoted part emptied, so that a sign inside quotes is not read as one. */
+function withoutQuotedText(text: string): string {
+  return text.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "'_'");
+}
+
+/**
+ * The rest of the line behind a here-document's end word, up to the end of its
+ * pipe: joined over `\` line ends, without comments, quoted text and `2>&1`.
+ */
+function restOfPipe(command: string, from: number): string[] {
+  const line = /^(?:\\\n|[^\n])*/.exec(command.slice(from))?.[0] ?? "";
+  const plain = withoutComments(withoutQuotedText(line.replace(/\\\n/g, " ").replace(/\|&/g, "|")));
+  const pipe = plain.replace(/\d*[<>]&[\d-]/g, " ").split(/[;)`]|\|\||&&|&(?!>)/)[0] ?? "";
+  return pipe.split("|");
+}
+
 /**
  * Whether a here-document reaches an `osascript` that runs it: the command it is
- * given to (`before` and `rest`, the text around it on its line), or a later one
- * in the pipe, unless the output goes to a file on the way.
+ * given to (`before` and what follows on the line), or a later one in the pipe,
+ * unless the output goes to a file on the way.
  */
-function reachesScript(before: string, rest: string): boolean {
-  const [own = "", ...later] = (rest.split(/[;\n]|&&|&(?!>)/)[0] ?? "").split("|");
+function reachesScript(before: string, [own = "", ...later]: readonly string[]): boolean {
   // Arguments may follow the here-document, and a later input replaces it.
-  let stage = `${before} ${own}`;
   if (OTHER_INPUT.test(own)) return false;
-  if (readsScriptFromInput(stage)) return true;
+  if (readsScriptFromInput(`${before} ${own}`)) return true;
+  let stage = `${withoutQuotedText(before)} ${own}`;
   for (const next of later) {
     if (OUTPUT_TO_FILE.test(stage) || OTHER_INPUT.test(next)) return false;
     if (readsScriptFromInput(next)) return true;
@@ -237,11 +253,10 @@ function hereDocumentScripts(command: string): string[] {
     else if (command.startsWith("<<<", i)) i += 3;
     else if (opened) {
       const after = i + opened[0].length;
-      const rest = command.slice(after, endOf(command, "\n", after));
       waiting.push({
         delimiter: opened[2] ?? "",
         tabs: opened[0].startsWith("<<-"),
-        isScript: reachesScript(command.slice(start, i), rest),
+        isScript: reachesScript(command.slice(start, i), restOfPipe(command, after)),
       });
       i = after;
     } else if (ch === "\n" && waiting.length > 0) {
