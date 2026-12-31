@@ -30,6 +30,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
   REFRESH_DEADLINES,
+  REFRESH_TICK_WATCHDOG_MS,
   REFRESH_USAGE_ENV,
   demandInterval,
 } from "../packages/domain/src/capacity/claude-refresh";
@@ -127,6 +128,13 @@ interface RunOptions {
   ops?: boolean;
   usageMs?: number;
   exitGraceMs?: number;
+  /** The limit on a whole request. Left out, the production limit applies. */
+  requestMs?: number;
+  /**
+   * Something the run gave up on keeps the process alive, as a stuck read does. The `requestMs`
+   * limit then passes as soon as the run has answered, unless the run cleared it.
+   */
+  leftover?: boolean;
   /**
    * The usage deadline can pass after output, when a silent version client begins to wait,
    * or never. Left out, the real clock decides.
@@ -224,6 +232,21 @@ Bun.spawn = (...args) => {
   });
 };`;
 }
+/** For a child with a leftover: holds the timer of the request limit until the run has answered. */
+function heldRequestLimit(requestMs: number | undefined): string {
+  return `
+let requestLimit = null;
+const clearReal = globalThis.clearTimeout;
+globalThis.clearTimeout = (handle) => {
+  if (requestLimit?.handle === handle) requestLimit = null;
+  clearReal(handle);
+};
+function armRequestLimit(fn, ms) {
+  if (ms !== ${requestMs}) return null;
+  requestLimit = { fn, handle: realSetTimeout(() => {}, 60_000) };
+  return requestLimit.handle;
+}`;
+}
 // The child that runs the imported entry point with an isolated HOME and an
 // injected login lookup and deadline. CAPACITY_OPS is set only for ticks.
 function checker(args: string[], opts: RunOptions) {
@@ -240,16 +263,17 @@ const { runRefresh } = await import(
     : `, {
   usageMs: ${opts.usageMs ?? 10_000},
   exitGraceMs: ${opts.exitGraceMs ?? 0},
+  requestMs: ${opts.requestMs},
 }`;
   // Every timer the helper arms is appended to HOME/timers before it runs as usual:
-  // the client deadlines are the only timers it sets, so this observes the deadline
-  // the command boundary actually used.
+  // a tick sets no timers but the client deadlines, so this observes the deadline the
+  // command boundary actually used. A request also sets its overall limit, first.
   const held = opts.usageEnds !== undefined || opts.graceEnds !== undefined;
   const snippet = `
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 ${SHIFT_CLOCK}${load}
 const ready = Symbol();
-const realSetTimeout = globalThis.setTimeout;${held ? heldDeadlines(opts) : ""}
+const realSetTimeout = globalThis.setTimeout;${held ? heldDeadlines(opts) : ""}${opts.leftover ? heldRequestLimit(opts.requestMs) : ""}
 globalThis.setTimeout = ((fn, ms, ...rest) => {
   appendFileSync(process.env.HOME + "/timers", String(ms) + "\\n");
   // Only the short version probes need to distinguish a timeout from an early crash.
@@ -258,10 +282,11 @@ globalThis.setTimeout = ((fn, ms, ...rest) => {
     appendFileSync(process.env.HOME + file, String(ms) + "\\n");
     return fn(...rest);
   } : fn;
-  return ${held ? "armHeld(callback, ms) ?? " : ""}realSetTimeout(callback, ms, ...rest);
+  return ${held ? "armHeld(callback, ms) ?? " : ""}${opts.leftover ? "armRequestLimit(callback, ms) ?? " : ""}realSetTimeout(callback, ms, ...rest);
 });
 const args = JSON.parse(process.argv[1]);
-await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") })${limits});`;
+await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") })${limits});
+${opts.leftover ? "setInterval(() => {}, 1_000);\nrequestLimit?.fn();" : ""}`;
   return {
     command: [process.execPath, "--no-env-file", "-e", snippet, JSON.stringify(args)],
     spawn: {
@@ -809,6 +834,38 @@ describe("the usage deadline at the command boundary", () => {
     expect(tick.code).toBe(0);
     expect(timers()).toContain(WIDE_USAGE_MS);
     expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
+  });
+});
+
+// Cockpit starts a request apart from itself. Once Cockpit is gone, only the checker can end it.
+describe("a request ends by itself", () => {
+  const REQUEST_MS = 3_000;
+  const stuck = ahead(() => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode("hang");
+    return start(["--request"], { usageMs: 60_000, requestMs: REQUEST_MS });
+  });
+  test("at its overall limit, though the wait it is in lasts longer", async () => {
+    const request = await stuck();
+    const pid = ledger().clientPid;
+    if (typeof pid === "number" && answers(pid)) process.kill(pid, "SIGKILL");
+    expect(request.code).toBe(1);
+  }, 40_000);
+
+  const answered = ahead(() => {
+    editLedger({ attempts: [], observedAt: 0 });
+    return start(["--request"], { requestMs: REQUEST_MS, leftover: true });
+  });
+  test("at the same limit, when it has answered but something keeps its process alive", async () => {
+    const request = await answered();
+    expect(request.json).toMatchObject({ result: "refreshed" });
+    expect(request.code).toBe(1);
+  }, 40_000);
+
+  test("with nothing injected, the limit is the one Cockpit's own watchdog uses", () => {
+    editLedger({ attempts: [], observedAt: 0 });
+    expect(run(["--request"], { productionLimits: true }).code).toBe(0);
+    expect(timers()).toContain(REFRESH_TICK_WATCHDOG_MS);
   });
 });
 
@@ -1394,9 +1451,10 @@ function shortPass(
  * that is slow to start is ended first.
  *
  * This counts every timer the checker's process arms. It is the number of starts while the
- * deadline in `launch` is the checker's only timer (see `checker`), and only for runs without an
- * exit grace, which can arm a second deadline for one client. A client started without that
- * deadline is not counted here: the `launches` file shows it.
+ * deadline in `launch` is the checker's only timer (see `checker`). So it holds only for runs
+ * without an exit grace, which can arm a second deadline for one client, and not for `--request`,
+ * which also arms its overall limit. A client started without that deadline is not counted here:
+ * the `launches` file shows it.
  */
 function clientStarts(): number {
   return timers().length;
