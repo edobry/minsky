@@ -109,6 +109,16 @@ test("resume refuses a persisted Codex drive paired with Claude transport", () =
 
 const savedId = "019ad561-e8e7-7000-8ca8-7bd5262872cc";
 
+/** Root reads and enters everything, whatever the rights say; Claude's cloud machines run as root. */
+const RIGHTS_BIND = process.getuid?.() !== 0;
+
+/** A path that no account can enter, not even root. */
+function linkToItself(folder: string): string {
+  const link = join(folder, "loop");
+  symlinkSync("loop", link);
+  return link;
+}
+
 function privateHome() {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "saved-drive-")));
   const root = join(scratch, "native", "account");
@@ -565,11 +575,12 @@ test("only a sign-in in the middle of a write is worth another look", () => {
       () => chmodSync(file, 0o644),
       () => chmodSync(file, 0o600)
     );
-    refused(
-      "unsafe",
-      () => chmodSync(file, 0o000),
-      () => chmodSync(file, 0o600)
-    );
+    if (RIGHTS_BIND)
+      refused(
+        "unsafe",
+        () => chmodSync(file, 0o000),
+        () => chmodSync(file, 0o600)
+      );
     refused(
       "unsafe",
       () => chmodSync(home, 0o777),
@@ -600,9 +611,12 @@ test("only a sign-in in the middle of a write is worth another look", () => {
     symlinkSync(join(home, "elsewhere"), file);
     expect(readLocalSignIn(home)).toEqual({ refused: "unsafe" });
     expect(readLocalSignIn(join(home, "missing"))).toEqual({ refused: "missing" });
-    chmodSync(join(home, ".."), 0o000);
-    expect(readLocalSignIn(home)).toEqual({ refused: "unsafe" });
-    chmodSync(join(home, ".."), 0o755);
+    expect(readLocalSignIn(join(linkToItself(scratch), "account"))).toEqual({ refused: "unsafe" });
+    if (RIGHTS_BIND) {
+      chmodSync(join(home, ".."), 0o000);
+      expect(readLocalSignIn(home)).toEqual({ refused: "unsafe" });
+      chmodSync(join(home, ".."), 0o755);
+    }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -669,9 +683,13 @@ test("a Codex home that cannot be used names its own cause", () => {
     expect(bindCodexHome(env("relative"))).toMatch(/absolute path/);
     expect(bindCodexHome(env(join(scratch, "link")))).toMatch(/symlink or not a folder/);
     expect(bindCodexHome(env(join(home, "auth.json")))).toMatch(/symlink or not a folder/);
-    chmodSync(join(home, ".."), 0o000);
-    expect(bindCodexHome(env(home))).toMatch(/cannot read the Codex folder/);
-    chmodSync(join(home, ".."), 0o755);
+    const unreadable = /cannot read the Codex folder/;
+    expect(bindCodexHome(env(join(linkToItself(scratch), "account")))).toMatch(unreadable);
+    if (RIGHTS_BIND) {
+      chmodSync(join(home, ".."), 0o000);
+      expect(bindCodexHome(env(home))).toMatch(unreadable);
+      chmodSync(join(home, ".."), 0o755);
+    }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

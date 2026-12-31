@@ -251,13 +251,19 @@ class Matrix(unittest.TestCase):
         self.assertEqual(rc, 0, out['preflight_blockers'])
         self.assertEqual({c for j in out['jobs'] for c in j['per_cell']}, {'OfflineGeminiStock/offline/high', 'OfflineGeminiMinsky/offline/high'})
 
-    def test_no_setup_check_covers_gemini_and_only_its_runs_are_blocked_by_that(self):
-        with mock.patch.object(hp, 'gate', lambda *a, **k: []):
-            evidence = matrix.Evidence()
-        with mock.patch.object(hp, 'gate', lambda *a, **k: []):
-            self.assertEqual(evidence.harness_reasons('gemini'), ['harness: gemini.setup: no setup check covers this provider yet'])
-            for covered in matrix.HARNESS_PROVIDERS:
-                self.assertEqual(evidence.harness_reasons(covered), [])
+    def test_each_provider_is_judged_by_its_own_setup_report(self):
+        evidence = matrix.Evidence()
+        with mock.patch.object(hp, 'gate', lambda path, provider=None: [f'{path.name} for {provider}']):
+            self.assertEqual(evidence.harness_reasons('gemini'), ['harness: report-gemini.json for gemini'])
+            for covered in hp.PROVIDERS:
+                self.assertEqual(evidence.harness_reasons(covered), [f'harness: report.json for {covered}'])
+
+    def test_the_container_report_asked_for_is_the_providers_own(self):
+        evidence = matrix.Evidence(hashes=lambda task: None, load=lambda task: None, controls=lambda: 'All controls passed')
+        evidence.record = lambda task: dict(status='supported', suite_commit=evidence.suite_commit, hook_typecheck=True)
+        with mock.patch.object(hp, 'dev_gate', lambda task, provider=None: [f'{task} for {provider}']):
+            for provider in ('gemini', *hp.PROVIDERS):
+                self.assertEqual(evidence.task('t', provider)[0], [f'development harness: t for {provider}'])
 
     def test_gemini_needs_the_plans_sign_in_and_no_key(self):
         from agent import gemini
