@@ -152,9 +152,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
-          restore-keys: |
-            bun-install-${{ runner.os }}-
+          key: bun-install-exact-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
 
       # mt#4300 (PR #3164 R1): the mt#3623 loop retries but never bounded an
       # attempt, so a hung registry connection held this step open on the job's
@@ -340,9 +338,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
-          restore-keys: |
-            bun-install-${{ runner.os }}-
+          key: bun-install-exact-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
 
       # mt#4300 (PR #3164 R1): the mt#3623 loop retries but never bounded an
       # attempt, so a hung registry connection held this step open on the job's
@@ -587,9 +583,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
-          restore-keys: |
-            bun-install-${{ runner.os }}-
+          key: bun-install-exact-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
 
       - name: Install dependencies
         timeout-minutes: 15
@@ -887,9 +881,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
-          restore-keys: |
-            bun-install-${{ runner.os }}-
+          key: bun-install-exact-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
 
       - name: Install dependencies
         timeout-minutes: 15
@@ -1165,9 +1157,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
-          restore-keys: |
-            bun-install-${{ runner.os }}-
+          key: bun-install-exact-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
 
       # mt#4300 (PR #3164 R1): the mt#3623 loop retries but never bounded an
       # attempt, so a hung registry connection held this step open on the job's
@@ -1476,9 +1466,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
-          restore-keys: |
-            bun-install-${{ runner.os }}-
+          key: bun-install-exact-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
 
       # mt#4300 (PR #3164 R1): the mt#3623 loop retries but never bounded an
       # attempt, so a hung registry connection held this step open on the job's

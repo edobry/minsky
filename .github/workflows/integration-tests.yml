@@ -146,9 +146,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: $HOME/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
-          restore-keys: |
-            bun-install-${{ runner.os }}-
+          key: bun-install-exact-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
 
       - name: Install dependencies
         run: bun install --frozen-lockfile --no-progress
@@ -301,9 +299,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: $HOME/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
-          restore-keys: |
-            bun-install-${{ runner.os }}-
+          key: bun-install-exact-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
 
       - name: Install dependencies
         run: bun install --frozen-lockfile --no-progress
@@ -349,9 +345,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: $HOME/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
-          restore-keys: |
-            bun-install-${{ runner.os }}-
+          key: bun-install-exact-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
 
       - name: Install dependencies
         run: bun install --frozen-lockfile --no-progress
