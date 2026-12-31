@@ -105,7 +105,13 @@ export async function readCodexReading({
   try {
     const key = await account();
     if (!key) return unavailable("not-signed-in");
-    const rows = await latest(key);
+    let rows: readonly unknown[] | null = null;
+    try {
+      rows = await latest(key);
+    } catch {
+      // intentional-swallow: the error can include private connection information. The
+      // result below says that the balance is unavailable.
+    }
     // A broken or rotating decision file must never hide the original quota.
     let journal: ResetJournal | null = null;
     try {
@@ -115,7 +121,7 @@ export async function readCodexReading({
     }
     let readings: readonly RecentReading[] | null = null;
     try {
-      if (history && rows.length) {
+      if (history && rows?.length) {
         const at = now();
         const measured =
           journal && journal.binding === resetBinding(key) && comparesReset(journal, at);
@@ -145,6 +151,7 @@ export async function readCodexReading({
     // Public news about a day. It says nothing about this account, so it does not
     // depend on a pace decision and a missing balance does not hide it.
     const resetDay = currentResetDay(notice, assessedAt);
+    if (!rows) return unavailable("unavailable", resetDay);
     if (!rows.length) return unavailable("no-reading", resetDay);
     const parsed = sample.safeParse(rows);
     if (!parsed.success) return unavailable("unavailable", resetDay);

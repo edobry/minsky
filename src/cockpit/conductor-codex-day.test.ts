@@ -60,6 +60,17 @@ describe("a reset announced for a day", () => {
     });
   });
 
+  test("survives a failed balance read without exposing the error", async () => {
+    const latest = async () => {
+      throw new Error("private connection detail");
+    };
+    expect(await readCodexReading({ ...source, latest })).toEqual({
+      status: "unavailable",
+      reason: "unavailable",
+      resetDay: expected,
+    });
+  });
+
   test("is withheld without a sign-in, a current public reading or a readable record", async () => {
     expect(await readCodexReading({ ...source, account: async () => null })).toEqual({
       status: "unavailable",
