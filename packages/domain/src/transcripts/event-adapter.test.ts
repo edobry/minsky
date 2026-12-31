@@ -171,6 +171,8 @@ describe("Minsky edit tool mapping", () => {
     "session.repair",
     "session.start",
     "session.update",
+    // mt#7061: makes a network key for a cloud machine; it names no file.
+    "session.tailnet_key",
     // Filesystem structure operations.
     "session.create_directory",
     "session.delete_file",
