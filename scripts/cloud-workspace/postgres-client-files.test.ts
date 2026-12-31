@@ -1,0 +1,905 @@
+/* eslint-disable custom/no-real-fs-in-tests -- disposable private test homes are required by mt#7020 AT1-AT4 to verify real POSIX modes, ownership, symlinks, atomic rename and real local-cli-selection disk reads */
+import { BasicConstraintsExtension, PemConverter, X509CertificateGenerator } from "@peculiar/x509";
+import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  applyLocalCliSelection,
+  applyLocalCliSelectionForHook,
+  LOCAL_CLI_ROLE,
+  LOCAL_CLI_SELECTION_RELATIVE_PATH,
+  LocalCliSelectionError,
+  resetLocalCliSelectionStateForTests,
+  resolveLocalMigrationLogin,
+} from "../../packages/domain/src/configuration/local-cli-selection";
+import { loadEnvironmentConfiguration } from "../../packages/domain/src/configuration/sources/environment";
+import {
+  createPostgresClientWithOptionalTls,
+  POSTGRES_TLS_DIR_ENV,
+  type PostgresTlsConnection,
+} from "../../packages/domain/src/persistence/postgres-tls";
+import {
+  createExchangeId,
+  createHandoverKeyPair,
+  fingerprint,
+  openSecret,
+  sealSecret,
+} from "../../packages/domain/src/session/cloud/key-handover";
+import {
+  CLOUD_PROVIDERS,
+  type CloudProvider,
+  type PostgresClientBinding,
+  type PostgresClientPayload,
+  sealPostgresClientPackage,
+  serializePostgresClientPackage,
+} from "../../packages/domain/src/session/cloud/postgres-client-handover";
+import {
+  ensurePostgresClientFiles,
+  inspectInstalledPostgresClient,
+  installPostgresClientFiles,
+  POSTGRES_CLIENT_DIR_NAME,
+  POSTGRES_CLIENT_METADATA_FILE,
+  POSTGRES_CLIENT_STATE_DIR_RELATIVE,
+  realPostgresClientFs,
+  runPostgresClientFilesCli,
+} from "./postgres-client-files";
+
+const INVENTED_PASSWORD = "InventedWorkerCliPasswordMarker424242";
+const INVENTED_PASSWORD_2 = "InventedReplacementCliPasswordMarker999999";
+const INVENTED_TAILNET_KEY = "tskey-auth-kMadeUpCNTRL-IndependentEnrollment0000";
+const FIXED_NOW_MS = Date.parse("2026-12-30T14:00:00.000Z");
+const FIXED_CREATED_AT = new Date(FIXED_NOW_MS).toISOString();
+const EC_ALGO = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" } as const;
+const VALIDITY = {
+  notBefore: new Date("2026-01-01T00:00:00Z"),
+  notAfter: new Date("2028-01-01T00:00:00Z"),
+};
+
+const tempHomes: string[] = [];
+const machineA = createHandoverKeyPair();
+const machineB = createHandoverKeyPair();
+
+let basePayload: PostgresClientPayload;
+let replacementPayload: PostgresClientPayload;
+let secretMarkers: string[];
+
+async function buildSyntheticMaterial(
+  password: string,
+  port: number
+): Promise<PostgresClientPayload> {
+  const caKeys = await crypto.subtle.generateKey(EC_ALGO, true, ["sign", "verify"]);
+  const caName = "CN=minsky-synthetic-worker-ca";
+  const caCert = await X509CertificateGenerator.createSelfSigned({
+    keys: caKeys,
+    name: caName,
+    ...VALIDITY,
+    signingAlgorithm: EC_ALGO,
+    extensions: [new BasicConstraintsExtension(true, undefined, true)],
+  });
+  const cliKeys = await crypto.subtle.generateKey(EC_ALGO, true, ["sign", "verify"]);
+  const cliCert = await X509CertificateGenerator.create({
+    publicKey: cliKeys.publicKey,
+    signingKey: caKeys.privateKey,
+    subject: `CN=${LOCAL_CLI_ROLE}`,
+    issuer: caName,
+    ...VALIDITY,
+    signingAlgorithm: EC_ALGO,
+    extensions: [new BasicConstraintsExtension(false, undefined, true)],
+  });
+  const cliKeyPem = PemConverter.encode(
+    await crypto.subtle.exportKey("pkcs8", cliKeys.privateKey),
+    "PRIVATE KEY"
+  );
+  return {
+    role: LOCAL_CLI_ROLE,
+    port,
+    database: "minsky",
+    files: {
+      caCert: `${caCert.toString("pem")}\n`,
+      clientCert: `${cliCert.toString("pem")}\n`,
+      clientKey: `${cliKeyPem}\n`,
+      password,
+    },
+  };
+}
+
+beforeAll(async () => {
+  basePayload = await buildSyntheticMaterial(INVENTED_PASSWORD, 51282);
+  replacementPayload = await buildSyntheticMaterial(INVENTED_PASSWORD_2, 51283);
+  secretMarkers = [
+    INVENTED_PASSWORD,
+    INVENTED_PASSWORD_2,
+    basePayload.files.clientKey.split("\n")[1] ?? "",
+    replacementPayload.files.clientKey.split("\n")[1] ?? "",
+    machineA.privateKey.split("\n")[1] ?? "",
+    machineB.privateKey.split("\n")[1] ?? "",
+  ];
+});
+
+afterEach(() => {
+  resetLocalCliSelectionStateForTests();
+  while (tempHomes.length > 0) {
+    const dir = tempHomes.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function createDisposableHome(): { homeDir: string; checkoutDir: string } {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "minsky-pg-client-test-"));
+  tempHomes.push(root);
+  chmodSync(root, 0o700);
+  const homeDir = join(root, "home");
+  const checkoutDir = join(root, "checkout");
+  mkdirSync(homeDir, { mode: 0o700 });
+  chmodSync(homeDir, 0o700);
+  mkdirSync(checkoutDir, { mode: 0o700 });
+  return { homeDir, checkoutDir };
+}
+
+function assertNoSecretLeaked(text: string): void {
+  for (const marker of secretMarkers) {
+    expect(text).not.toContain(marker);
+  }
+}
+
+async function sealForMachine(
+  provider: CloudProvider,
+  pair: { publicKey: string; privateKey: string },
+  payload: PostgresClientPayload,
+  overrides: Partial<PostgresClientBinding> = {}
+) {
+  const binding: PostgresClientBinding = {
+    provider,
+    workspaceId: "ws-synthetic-worker-1",
+    conversationId: "conv-synthetic-worker-1",
+    exchangeId: createExchangeId(),
+    recipientFingerprint: fingerprint(pair.publicKey),
+    ...overrides,
+  };
+  const pkg = await sealPostgresClientPackage(
+    {
+      binding,
+      recipientPublicKey: pair.publicKey,
+      payload,
+      createdAt: FIXED_CREATED_AT,
+    },
+    { nowMs: FIXED_NOW_MS }
+  );
+  return { binding, sealed: serializePostgresClientPackage(pkg) };
+}
+
+describe("AT1: real disposable test home installation and CLI/hook client resolution", () => {
+  test("installs owner-only client files outside checkout and resolves exact CLI & hook connections", async () => {
+    const { homeDir, checkoutDir } = createDisposableHome();
+    const { binding, sealed } = await sealForMachine("codex", machineA, basePayload);
+
+    const installed = await installPostgresClientFiles(
+      {
+        expectedBinding: binding,
+        sealedPackage: sealed,
+        privateKey: machineA.privateKey,
+        homeDir,
+        checkoutDir,
+      },
+      { nowMs: FIXED_NOW_MS }
+    );
+
+    expect(installed.status).toBe("installed");
+    if (installed.status !== "installed") return;
+    assertNoSecretLeaked(JSON.stringify(installed));
+
+    const expectedSelectionPath = join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH);
+    expect(installed.selectionPath).toBe(expectedSelectionPath);
+    expect(installed.database).toBe("minsky");
+    expect(installed.port).toBe(51282);
+    expect(installed.role).toBe(LOCAL_CLI_ROLE);
+    expect(installed.replacedPrevious).toBe(false);
+
+    // Checkout remains untouched.
+    expect(readdirSync(checkoutDir)).toEqual([]);
+
+    // Verify ownership and owner-only permissions on directories and files.
+    const myUid = typeof process.getuid === "function" ? process.getuid() : null;
+    const stateDir = join(homeDir, POSTGRES_CLIENT_STATE_DIR_RELATIVE);
+    const clientRoot = join(stateDir, POSTGRES_CLIENT_DIR_NAME);
+    const installDir = join(clientRoot, `install-${binding.exchangeId}`);
+    for (const dirPath of [stateDir, clientRoot, installDir, installed.tlsDir]) {
+      const stat = lstatSync(dirPath);
+      expect(stat.isDirectory()).toBe(true);
+      expect(stat.mode & 0o777).toBe(0o700);
+      if (myUid !== null) expect(stat.uid).toBe(myUid);
+    }
+    for (const filePath of [
+      expectedSelectionPath,
+      join(installed.tlsDir, "ca.crt"),
+      join(installed.tlsDir, "tls.crt"),
+      join(installed.tlsDir, "tls.key"),
+      installed.passwordFile,
+      join(installDir, POSTGRES_CLIENT_METADATA_FILE),
+    ]) {
+      const stat = lstatSync(filePath);
+      expect(stat.isFile()).toBe(true);
+      expect(stat.mode & 0o777).toBe(0o600);
+      if (myUid !== null) expect(stat.uid).toBe(myUid);
+    }
+
+    // Selection file carries references only (no password, no migrate block).
+    const selectionJson = readFileSync(expectedSelectionPath, "utf8");
+    assertNoSecretLeaked(selectionJson);
+    const parsedSelection = JSON.parse(selectionJson) as Record<string, unknown>;
+    expect(parsedSelection).toEqual({
+      version: 1,
+      mode: "cli",
+      port: 51282,
+      database: "minsky",
+      tlsDir: installed.tlsDir,
+      passwordFile: installed.passwordFile,
+    });
+    expect("migrate" in parsedSelection).toBe(false);
+
+    // Metadata file carries no secrets.
+    assertNoSecretLeaked(readFileSync(join(installDir, POSTGRES_CLIENT_METADATA_FILE), "utf8"));
+
+    // Ordinary CLI selection reads the real files from disk, clears competing inherited routes,
+    // and newly constructed CLI postgres client resolves exact database, port, TLS paths & SNI.
+    const cliEnv: Record<string, string | undefined> = {
+      HOME: homeDir,
+      MINSKY_POSTGRES_URL: "postgresql://minsky_mcp:x@127.0.0.1:51282/minsky?sslmode=verify-full",
+      DATABASE_URL: "postgresql://unrelated:x@db.example.com/other",
+      MINSKY_AUTO_MIGRATE: "true",
+    };
+    const cliResult = applyLocalCliSelection({
+      env: cliEnv,
+      argv: ["tasks", "list"],
+      uid: myUid,
+      stat: (path) => {
+        try {
+          const s = lstatSync(path);
+          return {
+            uid: s.uid,
+            mode: s.mode & 0o777,
+            isFile: s.isFile(),
+            isDirectory: s.isDirectory(),
+            isSymlink: s.isSymbolicLink(),
+            sticky: (s.mode & 0o1000) !== 0,
+          };
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+          throw err;
+        }
+      },
+      readFile: (path) => readFileSync(path, "utf8"),
+      configurationInitialized: false,
+    });
+    expect(cliResult).toEqual({ status: "applied" });
+    expect(cliEnv[POSTGRES_TLS_DIR_ENV]).toBe(installed.tlsDir);
+    expect(cliEnv.MINSKY_AUTO_MIGRATE).toBe("false");
+    expect(cliEnv.MINSKY_POSTGRES_URL).toBeUndefined();
+    expect(cliEnv.DATABASE_URL).toBeUndefined();
+
+    const loadedConfig = loadEnvironmentConfiguration(cliEnv);
+    const expectedDsn = "postgresql://minsky_cli@127.0.0.1:51282/minsky?sslmode=verify-full";
+    expect(loadedConfig.persistence?.postgres?.connectionString).toBe(expectedDsn);
+    expect(loadedConfig.persistence?.postgres?.sessionConnectionString).toBe(expectedDsn);
+    assertNoSecretLeaked(JSON.stringify(loadedConfig));
+
+    // Construct a synthetic postgres-js client through the real TLS boundary.
+    let capturedOptions: PostgresTlsConnection | undefined;
+    const fakePostgresFactory = ((opts: unknown) => {
+      capturedOptions = opts as PostgresTlsConnection;
+      return {};
+    }) as unknown as Parameters<typeof createPostgresClientWithOptionalTls>[0];
+    createPostgresClientWithOptionalTls(fakePostgresFactory, expectedDsn, {}, { env: cliEnv });
+    expect(capturedOptions).toEqual({
+      host: "127.0.0.1",
+      port: 51282,
+      database: "minsky",
+      username: LOCAL_CLI_ROLE,
+      password: INVENTED_PASSWORD,
+      ssl: {
+        ca: basePayload.files.caCert,
+        cert: basePayload.files.clientCert,
+        key: basePayload.files.clientKey,
+        rejectUnauthorized: true,
+        servername: "localhost",
+      },
+    });
+
+    // CLI-only login isolation: schema migration login is refused.
+    expect(() =>
+      resolveLocalMigrationLogin(expectedDsn, {
+        env: { HOME: homeDir },
+        argv: ["persistence", "migrate"],
+        uid: myUid,
+        stat: (path) => {
+          try {
+            const s = lstatSync(path);
+            return {
+              uid: s.uid,
+              mode: s.mode & 0o777,
+              isFile: s.isFile(),
+              isDirectory: s.isDirectory(),
+              isSymlink: s.isSymbolicLink(),
+              sticky: (s.mode & 0o1000) !== 0,
+            };
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+            throw err;
+          }
+        },
+        readFile: (path) => readFileSync(path, "utf8"),
+        configurationInitialized: false,
+      })
+    ).toThrow(LocalCliSelectionError);
+
+    // Real hook selection resolves the same installed files.
+    const hookEnv: Record<string, string | undefined> = { HOME: homeDir };
+    expect(applyLocalCliSelectionForHook(false, { env: hookEnv })).toEqual({ status: "applied" });
+    expect(hookEnv[POSTGRES_TLS_DIR_ENV]).toBe(installed.tlsDir);
+    expect(loadEnvironmentConfiguration(hookEnv).persistence?.postgres?.connectionString).toBe(
+      expectedDsn
+    );
+  });
+});
+
+describe("AT2: interrupted installs, incompatible paths, preservation and no fallback", () => {
+  test("interrupted fresh install cleans up staging and leaves no partial selection or controller fallback", async () => {
+    const { homeDir, checkoutDir } = createDisposableHome();
+    const { binding, sealed } = await sealForMachine("claude", machineA, basePayload);
+    const realFs = realPostgresClientFs();
+    let writes = 0;
+
+    const result = await installPostgresClientFiles(
+      {
+        expectedBinding: binding,
+        sealedPackage: sealed,
+        privateKey: machineA.privateKey,
+        homeDir,
+        checkoutDir,
+      },
+      {
+        nowMs: FIXED_NOW_MS,
+        fs: {
+          ...realFs,
+          writePrivate(path, content) {
+            writes += 1;
+            if (writes === 3) throw new Error(`simulated write interruption ${INVENTED_PASSWORD}`);
+            realFs.writePrivate(path, content);
+          },
+        },
+      }
+    );
+
+    expect(result.status).toBe("failed");
+    if (result.status !== "failed") return;
+    expect(result.failedStep).toBe("stage");
+    expect(result.preservedPrevious).toBe(false);
+    assertNoSecretLeaked(JSON.stringify(result));
+
+    const selectionPath = join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH);
+    expect(existsSync(selectionPath)).toBe(false);
+    const clientRoot = join(homeDir, POSTGRES_CLIENT_STATE_DIR_RELATIVE, POSTGRES_CLIENT_DIR_NAME);
+    if (existsSync(clientRoot)) {
+      expect(readdirSync(clientRoot)).toEqual([]);
+    }
+
+    // No fallback to controller settings: CLI selection reports absent without adopting controller DSN.
+    const env: Record<string, string | undefined> = { HOME: homeDir };
+    expect(applyLocalCliSelectionForHook(false, { env })).toEqual({ status: "absent" });
+    expect(env[POSTGRES_TLS_DIR_ENV]).toBeUndefined();
+  });
+
+  test("interrupted replacement preserves the prior working installation and cleans up new staging", async () => {
+    const { homeDir, checkoutDir } = createDisposableHome();
+    const first = await sealForMachine("codex", machineA, basePayload);
+    const initial = await installPostgresClientFiles(
+      {
+        expectedBinding: first.binding,
+        sealedPackage: first.sealed,
+        privateKey: machineA.privateKey,
+        homeDir,
+        checkoutDir,
+      },
+      { nowMs: FIXED_NOW_MS }
+    );
+    expect(initial.status).toBe("installed");
+    if (initial.status !== "installed") return;
+    const priorSelectionRaw = readFileSync(initial.selectionPath, "utf8");
+
+    // Attempt replacement with simulated interruption on atomic rename of local-cli.json.
+    const second = await sealForMachine("codex", machineB, replacementPayload);
+    const realFs = realPostgresClientFs();
+    const interrupted = await installPostgresClientFiles(
+      {
+        expectedBinding: second.binding,
+        sealedPackage: second.sealed,
+        privateKey: machineB.privateKey,
+        homeDir,
+        checkoutDir,
+      },
+      {
+        nowMs: FIXED_NOW_MS,
+        fs: {
+          ...realFs,
+          rename(from, to) {
+            if (to === initial.selectionPath) {
+              throw new Error(`simulated rename crash ${INVENTED_PASSWORD_2}`);
+            }
+            realFs.rename(from, to);
+          },
+        },
+      }
+    );
+
+    expect(interrupted.status).toBe("failed");
+    if (interrupted.status !== "failed") return;
+    expect(interrupted.failedStep).toBe("publish");
+    expect(interrupted.preservedPrevious).toBe(true);
+    assertNoSecretLeaked(JSON.stringify(interrupted));
+
+    // Prior selection and files remain intact and usable.
+    expect(readFileSync(initial.selectionPath, "utf8")).toBe(priorSelectionRaw);
+    const clientRoot = join(homeDir, POSTGRES_CLIENT_STATE_DIR_RELATIVE, POSTGRES_CLIENT_DIR_NAME);
+    expect(readdirSync(clientRoot)).toEqual([`install-${first.binding.exchangeId}`]);
+
+    const env: Record<string, string | undefined> = { HOME: homeDir };
+    expect(applyLocalCliSelectionForHook(false, { env })).toEqual({ status: "applied" });
+    expect(env[POSTGRES_TLS_DIR_ENV]).toBe(initial.tlsDir);
+    expect(loadEnvironmentConfiguration(env).persistence?.postgres?.connectionString).toContain(
+      ":51282/minsky"
+    );
+  });
+
+  test("refuses checkout destination, symlinks, unsafe permissions, operator Mac config, hold and migrate selection", async () => {
+    const { binding, sealed } = await sealForMachine("codex", machineA, basePayload);
+
+    // 1. Destination overlapping checkout is refused.
+    {
+      const { checkoutDir } = createDisposableHome();
+      const nestedHome = join(checkoutDir, "nested-home");
+      mkdirSync(nestedHome, { mode: 0o700 });
+      const res = await installPostgresClientFiles(
+        {
+          expectedBinding: binding,
+          sealedPackage: sealed,
+          privateKey: machineA.privateKey,
+          homeDir: nestedHome,
+          checkoutDir,
+        },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(res.status).toBe("failed");
+      expect(existsSync(join(nestedHome, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(false);
+    }
+
+    // 2. Symlink at local-cli.json is refused without overwriting target.
+    {
+      const { homeDir, checkoutDir } = createDisposableHome();
+      const stateDir = join(homeDir, POSTGRES_CLIENT_STATE_DIR_RELATIVE);
+      mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+      const decoy = join(homeDir, "decoy.json");
+      writeFileSync(decoy, '{"keep":true}', { mode: 0o600 });
+      symlinkSync(decoy, join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH));
+      const res = await installPostgresClientFiles(
+        {
+          expectedBinding: binding,
+          sealedPackage: sealed,
+          privateKey: machineA.privateKey,
+          homeDir,
+          checkoutDir,
+        },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(res.status).toBe("failed");
+      expect(readFileSync(decoy, "utf8")).toBe('{"keep":true}');
+    }
+
+    // 3. Operator's existing Mac configuration outside managed postgres-client/ is preserved untouched.
+    {
+      const { homeDir, checkoutDir } = createDisposableHome();
+      const stateDir = join(homeDir, POSTGRES_CLIENT_STATE_DIR_RELATIVE);
+      mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+      const selectionPath = join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH);
+      const operatorConfig = JSON.stringify({
+        version: 1,
+        mode: "cli",
+        port: 5433,
+        database: "minsky",
+        tlsDir: join(homeDir, "operator-mac-tls"),
+        passwordFile: join(homeDir, "operator-mac-pw"),
+      });
+      writeFileSync(selectionPath, operatorConfig, { mode: 0o600 });
+
+      const inspected = inspectInstalledPostgresClient(
+        {
+          provider: binding.provider,
+          workspaceId: binding.workspaceId,
+          conversationId: binding.conversationId,
+          recipientFingerprint: binding.recipientFingerprint,
+        },
+        { homeDir, checkoutDir },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(inspected.status).toBe("incompatible");
+
+      const res = await installPostgresClientFiles(
+        {
+          expectedBinding: binding,
+          sealedPackage: sealed,
+          privateKey: machineA.privateKey,
+          homeDir,
+          checkoutDir,
+        },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(res.status).toBe("failed");
+      expect(readFileSync(selectionPath, "utf8")).toBe(operatorConfig);
+    }
+
+    // 4. Existing maintenance hold is preserved untouched.
+    {
+      const { homeDir, checkoutDir } = createDisposableHome();
+      const stateDir = join(homeDir, POSTGRES_CLIENT_STATE_DIR_RELATIVE);
+      mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+      const selectionPath = join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH);
+      const holdConfig = JSON.stringify({ version: 1, mode: "hold" });
+      writeFileSync(selectionPath, holdConfig, { mode: 0o600 });
+
+      const res = await installPostgresClientFiles(
+        {
+          expectedBinding: binding,
+          sealedPackage: sealed,
+          privateKey: machineA.privateKey,
+          homeDir,
+          checkoutDir,
+        },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(res.status).toBe("failed");
+      expect(readFileSync(selectionPath, "utf8")).toBe(holdConfig);
+    }
+
+    // 5. Group/other-accessible state dir (0o755) is refused.
+    {
+      const { homeDir, checkoutDir } = createDisposableHome();
+      const stateDir = join(homeDir, POSTGRES_CLIENT_STATE_DIR_RELATIVE);
+      mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+      chmodSync(stateDir, 0o755);
+
+      const res = await installPostgresClientFiles(
+        {
+          expectedBinding: binding,
+          sealedPackage: sealed,
+          privateKey: machineA.privateKey,
+          homeDir,
+          checkoutDir,
+        },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(res.status).toBe("failed");
+    }
+
+    // 6. Existing selection with a migration login block is refused and preserved untouched.
+    {
+      const { homeDir, checkoutDir } = createDisposableHome();
+      const stateDir = join(homeDir, POSTGRES_CLIENT_STATE_DIR_RELATIVE);
+      mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+      const selectionPath = join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH);
+      const migrateConfig = JSON.stringify({
+        version: 1,
+        mode: "cli",
+        port: 5433,
+        database: "minsky",
+        tlsDir: join(stateDir, POSTGRES_CLIENT_DIR_NAME, `install-${binding.exchangeId}`, "tls"),
+        passwordFile: join(
+          stateDir,
+          POSTGRES_CLIENT_DIR_NAME,
+          `install-${binding.exchangeId}`,
+          "password"
+        ),
+        migrate: {
+          tlsDir: join(homeDir, "migrate-tls"),
+          passwordFile: join(homeDir, "migrate-pw"),
+        },
+      });
+      writeFileSync(selectionPath, migrateConfig, { mode: 0o600 });
+
+      const res = await installPostgresClientFiles(
+        {
+          expectedBinding: binding,
+          sealedPackage: sealed,
+          privateKey: machineA.privateKey,
+          homeDir,
+          checkoutDir,
+        },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(res.status).toBe("failed");
+      expect(readFileSync(selectionPath, "utf8")).toBe(migrateConfig);
+    }
+
+    // 7. Corrupted package over a working installation fails cleanly and preserves prior selection.
+    {
+      const { homeDir, checkoutDir } = createDisposableHome();
+      const first = await sealForMachine("claude", machineA, basePayload);
+      const initial = await installPostgresClientFiles(
+        {
+          expectedBinding: first.binding,
+          sealedPackage: first.sealed,
+          privateKey: machineA.privateKey,
+          homeDir,
+          checkoutDir,
+        },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(initial.status).toBe("installed");
+      if (initial.status !== "installed") return;
+      const before = readFileSync(initial.selectionPath, "utf8");
+
+      const corrupted = await installPostgresClientFiles(
+        {
+          expectedBinding: first.binding,
+          sealedPackage: '{"version":1,"kind":"postgres-client-package"}',
+          privateKey: machineA.privateKey,
+          homeDir,
+          checkoutDir,
+        },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(corrupted.status).toBe("failed");
+      if (corrupted.status === "failed") {
+        expect(corrupted.failedStep).toBe("open");
+        expect(corrupted.preservedPrevious).toBe(true);
+      }
+      expect(readFileSync(initial.selectionPath, "utf8")).toBe(before);
+    }
+  });
+});
+
+describe("AT3: both providers, safe reuse, replacement machine and independent enrollment", () => {
+  const SHARED_WORKSPACE_ID = "ws-shared-boundary";
+  const SHARED_CONVERSATION_ID = "conv-shared-boundary";
+
+  test.each([...CLOUD_PROVIDERS])(
+    "reuses a valid setup for provider %s without reissuing, and requires fresh delivery on a replacement machine",
+    async (provider) => {
+      const { homeDir, checkoutDir } = createDisposableHome();
+      let deliveries = 0;
+
+      // 1. Fresh machine A installs via ensurePostgresClientFiles.
+      const firstResult = await ensurePostgresClientFiles(
+        {
+          assignment: {
+            provider,
+            workspaceId: SHARED_WORKSPACE_ID,
+            conversationId: SHARED_CONVERSATION_ID,
+            recipientFingerprint: fingerprint(machineA.publicKey),
+            database: "minsky",
+            port: 51282,
+          },
+          homeDir,
+          checkoutDir,
+          requestFreshDelivery: async () => {
+            deliveries += 1;
+            const { binding, sealed } = await sealForMachine(provider, machineA, basePayload, {
+              workspaceId: SHARED_WORKSPACE_ID,
+              conversationId: SHARED_CONVERSATION_ID,
+            });
+            return {
+              expectedBinding: binding,
+              sealedPackage: sealed,
+              privateKey: machineA.privateKey,
+            };
+          },
+        },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(firstResult.status).toBe("installed");
+      expect(deliveries).toBe(1);
+
+      // 2. Same machine + assignment reuses the valid setup without reissuing credentials.
+      const reuseResult = await ensurePostgresClientFiles(
+        {
+          assignment: {
+            provider,
+            workspaceId: SHARED_WORKSPACE_ID,
+            conversationId: SHARED_CONVERSATION_ID,
+            recipientFingerprint: fingerprint(machineA.publicKey),
+            database: "minsky",
+            port: 51282,
+          },
+          homeDir,
+          checkoutDir,
+          requestFreshDelivery: async () => {
+            deliveries += 1;
+            throw new Error("should not reissue credentials for valid existing installation");
+          },
+        },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(reuseResult.status).toBe("reused");
+      expect(deliveries).toBe(1);
+
+      // 3. Replacement machine B cannot reuse machine A's installation (needs fresh delivery).
+      const replacementInspection = inspectInstalledPostgresClient(
+        {
+          provider,
+          workspaceId: SHARED_WORKSPACE_ID,
+          conversationId: SHARED_CONVERSATION_ID,
+          recipientFingerprint: fingerprint(machineB.publicKey),
+        },
+        { homeDir, checkoutDir },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(replacementInspection.status).toBe("needs-fresh-delivery");
+
+      // Stale package sealed for machine A is refused by machine B.
+      const stale = await sealForMachine(provider, machineA, basePayload, {
+        workspaceId: SHARED_WORKSPACE_ID,
+        conversationId: SHARED_CONVERSATION_ID,
+      });
+      const staleAttempt = await installPostgresClientFiles(
+        {
+          expectedBinding: {
+            ...stale.binding,
+            recipientFingerprint: fingerprint(machineB.publicKey),
+          },
+          sealedPackage: stale.sealed,
+          privateKey: machineB.privateKey,
+          homeDir,
+          checkoutDir,
+        },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(staleAttempt.status).toBe("failed");
+
+      // Fresh exchange for replacement machine B succeeds and replaces machine A's install cleanly.
+      const replaced = await ensurePostgresClientFiles(
+        {
+          assignment: {
+            provider,
+            workspaceId: SHARED_WORKSPACE_ID,
+            conversationId: SHARED_CONVERSATION_ID,
+            recipientFingerprint: fingerprint(machineB.publicKey),
+            database: "minsky",
+            port: 51283,
+          },
+          homeDir,
+          checkoutDir,
+          requestFreshDelivery: async () => {
+            deliveries += 1;
+            const { binding, sealed } = await sealForMachine(
+              provider,
+              machineB,
+              replacementPayload,
+              {
+                workspaceId: SHARED_WORKSPACE_ID,
+                conversationId: SHARED_CONVERSATION_ID,
+              }
+            );
+            return {
+              expectedBinding: binding,
+              sealedPackage: sealed,
+              privateKey: machineB.privateKey,
+            };
+          },
+        },
+        { nowMs: FIXED_NOW_MS }
+      );
+      expect(replaced.status).toBe("installed");
+      if (replaced.status !== "installed") return;
+      expect(replaced.replacedPrevious).toBe(true);
+      expect(replaced.port).toBe(51283);
+      expect(deliveries).toBe(2);
+
+      // Superseded install directory from machine A was pruned after atomic publish.
+      const clientRoot = join(
+        homeDir,
+        POSTGRES_CLIENT_STATE_DIR_RELATIVE,
+        POSTGRES_CLIENT_DIR_NAME
+      );
+      expect(readdirSync(clientRoot)).toEqual([`install-${replaced.binding.exchangeId}`]);
+    }
+  );
+
+  test("Tailnet enrollment handover remains completely independent of Postgres file delivery", () => {
+    const { homeDir } = createDisposableHome();
+    // No Postgres files installed in this home, yet short Tailnet key handover completes cleanly.
+    const exchangeId = createExchangeId();
+    const sealed = sealSecret(INVENTED_TAILNET_KEY, machineA.publicKey, exchangeId);
+    expect(openSecret(sealed, machineA.privateKey, exchangeId)).toBe(INVENTED_TAILNET_KEY);
+    expect(existsSync(join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(false);
+  });
+});
+
+describe("AT4: CLI dry-run default, --execute and non-disclosure", () => {
+  test("dry-run previews without writing, --execute installs, and secrets never appear in stdout/stderr/errors", async () => {
+    const { homeDir, checkoutDir } = createDisposableHome();
+    const { binding, sealed } = await sealForMachine("claude", machineA, basePayload);
+    const keyFile = join(homeDir, "receiver.pem");
+    writeFileSync(keyFile, machineA.privateKey, { mode: 0o600 });
+
+    const out: string[] = [];
+    const err: string[] = [];
+    const run = (args: string[], stdin = "") =>
+      runPostgresClientFilesCli(args, {
+        readStdin: async () => stdin,
+        print: (line) => out.push(line),
+        printError: (line) => err.push(line),
+        nowMs: FIXED_NOW_MS,
+      });
+
+    const commonArgs = [
+      "install",
+      "--provider",
+      binding.provider,
+      "--workspace",
+      binding.workspaceId,
+      "--conversation",
+      binding.conversationId,
+      "--exchange",
+      binding.exchangeId,
+      "--recipient-fingerprint",
+      binding.recipientFingerprint,
+      "--private-key-file",
+      keyFile,
+      "--home",
+      homeDir,
+      "--checkout",
+      checkoutDir,
+    ];
+
+    // Dry-run by default: validates and previews without writing local-cli.json.
+    expect(await run(commonArgs, sealed)).toBe(0);
+    expect(existsSync(join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(false);
+    const dryRunOutput = JSON.parse(out.at(-1) ?? "{}") as Record<string, unknown>;
+    expect(dryRunOutput.status).toBe("dry-run");
+    expect(String(dryRunOutput.nextCommand ?? "")).toContain("--execute");
+
+    // --execute performs the real installation.
+    expect(await run([...commonArgs, "--execute"], sealed)).toBe(0);
+    expect(existsSync(join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(true);
+    const installOutput = JSON.parse(out.at(-1) ?? "{}") as Record<string, unknown>;
+    expect(installOutput.status).toBe("installed");
+
+    // inspect confirms reusable.
+    expect(
+      await run([
+        "inspect",
+        "--provider",
+        binding.provider,
+        "--workspace",
+        binding.workspaceId,
+        "--conversation",
+        binding.conversationId,
+        "--recipient-fingerprint",
+        binding.recipientFingerprint,
+        "--home",
+        homeDir,
+        "--checkout",
+        checkoutDir,
+      ])
+    ).toBe(0);
+    const inspectOutput = JSON.parse(out.at(-1) ?? "{}") as Record<string, unknown>;
+    expect(inspectOutput.status).toBe("reusable");
+
+    // Secret passed by mistake as a CLI argument is refused and never echoed.
+    expect(await run(["install", `--password=${INVENTED_PASSWORD}`], "")).toBe(1);
+
+    assertNoSecretLeaked([...out, ...err].join("\n"));
+  });
+});
