@@ -17,9 +17,8 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { claudeTool, exitCode } from "../../packages/domain/src/transcripts/antigravity-tools";
 import type { ChatCopy } from "./antigravity-transcript";
 
 /** What Antigravity sends. Only the fields used here. */
@@ -60,11 +59,6 @@ export interface CheckList {
   /** Folder of the scripts, relative to the list. */
   scripts: string;
   checks: Check[];
-}
-
-export interface ClaudeTool {
-  name: string;
-  input: Record<string, unknown>;
 }
 
 /** How one script ended. */
@@ -129,79 +123,6 @@ const record = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
-
-/**
- * The absolute path a file tool will use. Antigravity takes a `file://` address as well and
- * decodes it, so `%2Eenv` in one names `.env`; in a plain path it stands for itself.
- * @throws for an address that names no local file
- */
-function filePath(value: unknown, cwd: string): string {
-  const path = text(value);
-  if (path === "") return "";
-  if (/^file:/i.test(path)) return fileURLToPath(path);
-  return resolve(cwd, path.replace(/^~(?=\/|$)/, homedir()));
-}
-
-function mcpArguments(value: unknown): Record<string, unknown> {
-  return record(typeof value === "string" ? JSON.parse(value || "{}") : value);
-}
-
-/** The call in Claude Code's names, or `undefined` for a tool no check looks at. */
-export function claudeTool(
-  name: string,
-  args: Record<string, unknown>,
-  cwd: string
-): ClaudeTool | undefined {
-  switch (name) {
-    case "run_command":
-      return { name: "Bash", input: { command: text(args.CommandLine) } };
-    case "read_file":
-      return { name: "Read", input: { file_path: filePath(args.Path, cwd) } };
-    case "write_file":
-      return {
-        name: "Write",
-        input: { file_path: filePath(args.Path, cwd), content: text(args.Content) },
-      };
-    case "edit_file":
-      return {
-        name: "Edit",
-        input: {
-          file_path: filePath(args.Path, cwd),
-          old_string: text(args.Target),
-          // Several changes in one call come as `Edits`. No check applies them; some read the text.
-          new_string:
-            typeof args.Replacement === "string"
-              ? args.Replacement
-              : JSON.stringify(args.Edits ?? ""),
-        },
-      };
-    case "ask_question":
-      return { name: "AskUserQuestion", input: args };
-    case "invoke_subagent":
-      return {
-        name: "Agent",
-        input: {
-          prompt: text(args.Prompt),
-          description: text(args.Role),
-          subagent_type: text(args.TypeName),
-        },
-      };
-    case "call_mcp_tool":
-      return {
-        name: `mcp__${text(args.ServerName)}__${text(args.ToolName).replace(/\./g, "_")}`,
-        input: mcpArguments(args.Arguments),
-      };
-  }
-  // A tool of a server whose tools are loaded at the start: `mcp_<server>_<tool>`.
-  const eager = /^mcp_([^_]+)_(.+)$/.exec(name);
-  return eager ? { name: `mcp__${eager[1]}__${eager[2]}`, input: args } : undefined;
-}
-
-/** The exit code of a shell command, which Antigravity states in the first line of its result. */
-export function exitCode(result: string): number | undefined {
-  const code = /^Command exited with code (-?\d+)/.exec(result)?.[1];
-  return code === undefined ? undefined : Number(code);
-}
 
 /**
  * A result as the checks read it. Antigravity sends text: a server's answer as JSON, which they
@@ -462,7 +383,6 @@ function chatOpener(cwd: string, report: (line: string) => void): BridgeDeps["op
       // Loaded here and not at the top: if it or what it imports is missing or broken, the other
       // checks still have to run, and a translator that does not load refuses every call.
       const { copyChat } = await import("./antigravity-transcript");
-      const call = (name: string, args: Record<string, unknown>) => claudeTool(name, args, cwd);
       // Before the copy is made: a signal that comes meanwhile is handled when it is there.
       for (const signal of ["SIGALRM", "SIGTERM", "SIGINT"] as const) {
         process.once(signal, () => {
@@ -470,7 +390,7 @@ function chatOpener(cwd: string, report: (line: string) => void): BridgeDeps["op
           process.exit(1);
         });
       }
-      const chat = copyChat(event, { call, exitCode }, report);
+      const chat = copyChat(event, cwd, report);
       return chat;
     } catch (error) {
       report(`the chat's record: ${error instanceof Error ? error.message : String(error)}`);
