@@ -522,7 +522,6 @@ test("Minsky on the Mac waits longer for a join than the longest join takes", as
 });
 
 describe("the start hook in the cloud", () => {
-  const INSTALLED = ["node_modules", "node_modules/winston"];
   const ready: TailnetResult = { status: "ready", steps: ["running", "minsky"], message: "JOINED" };
 
   function cloud(options: {
@@ -536,7 +535,6 @@ describe("the start hook in the cloud", () => {
     const commands: string[] = [];
     const limits: number[] = [];
     const deps: CloudBootstrapDeps = {
-      exists: (path) => present.has(path),
       exec: (command, timeoutMs) => {
         limits.push(timeoutMs);
         const line = command.join(" ");
@@ -547,9 +545,6 @@ describe("the start hook in the cloud", () => {
         if (line.startsWith("sha256sum ")) return ok(`${CLOUD_BUN.sha256}  bun.zip`);
         if (line === "which gitleaks") return present.has("gitleaks") ? ok() : failed(1);
         if (options.fail && line.startsWith(options.fail)) return failed(9, "secret detail");
-        if (line === "bun install") {
-          for (const path of INSTALLED) present.add(path);
-        }
         return ok();
       },
       joinTailnet: options.tailnet ?? (async () => ready),
@@ -558,16 +553,12 @@ describe("the start hook in the cloud", () => {
     return { deps, commands, limits };
   }
 
-  test("a prepared machine installs nothing and passes the Tailnet result on", async () => {
-    const c = cloud({ present: [...INSTALLED, "gitleaks"] });
+  test("a prepared machine downloads nothing and passes the Tailnet result on", async () => {
+    const c = cloud({ present: ["gitleaks"] });
     expect(await bootstrapCloudMachine(c.deps)).toBe("JOINED");
-    // mt#7127: before, only `which gitleaks`. Now the start also looks at Bun's version and makes
-    // the generated files again that are not in Git.
-    expect(c.commands).toEqual([
-      "bun --version",
-      "which gitleaks",
-      "bun run src/cli.ts compile --target codex-skills",
-    ]);
+    // mt#7127: before, only `which gitleaks`. Now the start also looks at Bun's version and brings
+    // the packages up to the checkout, which takes about a second when they are.
+    expect(c.commands).toEqual(["bun --version", "bun install", "which gitleaks"]);
   });
 
   test("a fresh machine installs both before it joins", async () => {
@@ -590,7 +581,7 @@ describe("the start hook in the cloud", () => {
       ["tar", "unpack"],
       ["mv", "install"],
     ] as const) {
-      const c = cloud({ present: INSTALLED, fail });
+      const c = cloud({ fail });
       const text = await bootstrapCloudMachine(c.deps);
       expect(text).toContain(`Gitleaks could not be installed (${step}, exit code 9)`);
       expect(text).toContain("JOINED");
@@ -600,7 +591,7 @@ describe("the start hook in the cloud", () => {
 
   test("a helper that breaks is reported, never thrown", async () => {
     const c = cloud({
-      present: [...INSTALLED, "gitleaks"],
+      present: ["gitleaks"],
       tailnet: async () => {
         throw new Error("secret detail");
       },
@@ -628,8 +619,8 @@ describe("the start hook in the cloud", () => {
     const installs = cloud({ bun: "1.4.5" });
     await bootstrapCloudMachine(installs.deps);
     // mt#7127: before, 6. Bun: version, which, curl, sha256sum, unzip, first run, mv, rm. Then the
-    // packages, Gitleaks (which, curl, tar, mv, rm) and the generated files.
-    expect(installs.limits).toHaveLength(8 + 1 + 5 + 1);
+    // packages and Gitleaks: which, curl, tar, mv, rm.
+    expect(installs.limits).toHaveLength(8 + 1 + 5);
 
     const silent = machine({ slow: true, faults: { minsky: [failed(28)] } });
     expect((await joinTailnet(silent.deps)).failedStep).toBe("minsky");
@@ -674,17 +665,12 @@ describe("the start hook in the cloud", () => {
     const remote = { CLAUDE_CODE_REMOTE: "true" };
     const longest = "n".repeat(TEXT_LIMIT);
     const all: Faults[] = [{}, ...failures.map(([, faults]) => faults), { minsky: [expired] }];
-    // Without packages the generated files are not tried, so either way there are three steps.
-    for (const [faults, present] of all.flatMap((f) => [
-      [f, []] as const,
-      [f, INSTALLED] as const,
-    ])) {
+    for (const faults of all) {
       const { deps } = cloud({
         bun: "1.4.5",
-        present: [...present],
         tailnet: () => joinTailnet(machine({ faults }).deps),
       });
-      // All three steps before the Tailnet reach their time limit.
+      // All three installs reach their time limit.
       const exec: CloudBootstrapDeps["exec"] = (command, limit) => {
         const looks = ["bun --version", "which bun"].includes(command.join(" "));
         return looks || command[0] === "rm" ? deps.exec(command, limit) : expired;

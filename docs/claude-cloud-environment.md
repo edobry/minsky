@@ -213,10 +213,11 @@ this repository's commit and push hooks expect. What is right already is skipped
   in the place of the old one, so Claude's commands and the Git hooks both use it. Version and
   checksum are in `CLOUD_BUN` in the hook. When `ci.yml` gets another version, a test fails until
   they follow.
-- **The packages**, with `bun install`, where `node_modules` is missing.
+- **The packages and the generated files**, with `bun install`. A machine can start from a saved
+  state that is older than its checkout. Then the packages are behind, and so is `.agents/`, which
+  is generated and not in Git, and the commit hook refuses it. The install's `prepare` script makes
+  such files again. So this runs at every start; with nothing to do it takes about a second.
 - **Gitleaks**, which the commit hook needs.
-- **`.agents/`**, which is generated and not in Git. A machine can start from an older saved
-  state, and then the commit hook refuses the outdated files. So this runs at every start.
 
 A step that fails is named to the worker, and the start goes on. Everything on the machine runs
 as root, the tests too.

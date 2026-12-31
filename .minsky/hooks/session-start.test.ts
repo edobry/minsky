@@ -230,7 +230,6 @@ const MACHINE_ID = "cse_invented01";
 /** A prepared cloud machine whose Tailnet step ends with `status`. */
 function preparedMachine(status: TailnetResult["status"], env: Record<string, string>) {
   const deps: CloudBootstrapDeps = {
-    exists: () => true,
     exec: (command) => ({
       exitCode: 0,
       stdout: command.join(" ") === "bun --version" ? CLOUD_BUN.version : "",
@@ -293,8 +292,6 @@ describe("a cloud machine without a Tailnet key", () => {
   );
 });
 
-const REFRESH = "bun run src/cli.ts compile --target codex-skills";
-
 /** A prepared cloud machine with this Bun. `answers` holds what single commands give instead. */
 function machineWithBun(version: string, answers: Record<string, Partial<ExecResult>> = {}) {
   const commands: string[] = [];
@@ -334,7 +331,7 @@ describe("Bun on a cloud machine", () => {
 
   test("is replaced when it is another one, before packages are installed with it", async () => {
     const machine = machineWithBun("1.4.5");
-    expect(await bootstrapCloudMachine({ ...machine.deps, exists: () => false })).toBe("TAILNET");
+    expect(await bootstrapCloudMachine(machine.deps)).toBe("TAILNET");
 
     const at = (command: string) => machine.commands.indexOf(command);
     const placed = at(`mv -f ${NEW}/bun ${PLACE}`);
@@ -366,6 +363,14 @@ describe("Bun on a cloud machine", () => {
     }
   });
 
+  test("is named as missing when the last step fails, which alone touches the old one", async () => {
+    const machine = machineWithBun("1.4.5", { "mv -f": { exitCode: 1, stderr: "secret detail" } });
+    const text = await bootstrapCloudMachine(machine.deps);
+    expect(text).toContain(`Bun ${CLOUD_BUN.version} is missing (install, exit code 1)`);
+    expect(text).not.toContain("secret detail");
+    expect(machine.commands).toContain(`rm -rf ${NEW}`);
+  });
+
   test("is left alone where its place is unknown", async () => {
     const machine = machineWithBun("1.4.5", { "which bun": { exitCode: 1, stdout: "" } });
     const text = await bootstrapCloudMachine(machine.deps);
@@ -374,26 +379,16 @@ describe("Bun on a cloud machine", () => {
   });
 });
 
-describe("the generated files that are not in Git", () => {
-  test("are made again at every start, because a machine may start from an older saved state", async () => {
+describe("the packages on a cloud machine", () => {
+  test("are installed at every start, because a machine may start from an older saved state", async () => {
     const machine = machineWithBun(CLOUD_BUN.version);
-    await bootstrapCloudMachine(machine.deps);
-    expect(machine.commands).toContain(REFRESH);
+    expect(await bootstrapCloudMachine(machine.deps)).toBe("TAILNET");
+    expect(machine.commands).toContain("bun install");
   });
 
-  test("are named when that fails, and the rest still runs", async () => {
-    const broken = { [REFRESH]: { exitCode: 1, stderr: "secret detail" } };
-    const text = await bootstrapCloudMachine(machineWithBun(CLOUD_BUN.version, broken).deps);
-    expect(text).toContain(".agents/");
-    expect(text).toContain("exit code 1");
-    expect(text).toContain("TAILNET");
-    expect(text).not.toContain("secret detail");
-  });
-
-  test("are not tried where the packages could not be installed", async () => {
-    const machine = machineWithBun(CLOUD_BUN.version, { "bun install": { exitCode: 1 } });
-    const text = await bootstrapCloudMachine({ ...machine.deps, exists: () => false });
-    expect(text).toContain("`bun install` failed");
-    expect(machine.commands).not.toContain(REFRESH);
+  test("bring the generated files with them that are not in Git", () => {
+    const packageFile = readFileSync(join(import.meta.dir, "..", "..", "package.json"), "utf8");
+    const { scripts } = JSON.parse(packageFile) as { scripts: Record<string, string> };
+    expect(scripts["prepare"]).toContain("bun run src/hooks/compile-after-move.ts prepare");
   });
 });

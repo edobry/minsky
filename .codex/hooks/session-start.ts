@@ -8,7 +8,6 @@
 // remote/web sessions). On a machine with no Tailnet key it says nothing of the
 // connection: the hook for messages asks for one (`cloud-reconnect.ts`).
 
-import { existsSync } from "fs";
 import { dirname, isAbsolute, join } from "path";
 import { type TailnetResult } from "../../scripts/cloud-workspace/claude-tailnet";
 import { type ExecResult, execSync, readInput, writeOutput } from "./types";
@@ -98,14 +97,12 @@ async function compactionContext(input: StartInput | null): Promise<string | nul
 }
 
 export interface CloudBootstrapDeps {
-  exists(path: string): boolean;
   exec(command: string[], timeoutMs: number): ExecResult;
   joinTailnet(): Promise<TailnetResult>;
   env: Record<string, string | undefined>;
 }
 
 const realCloudDeps: CloudBootstrapDeps = {
-  exists: existsSync,
   exec: (command, timeout) => execSync(command, { timeout }),
   // Loaded only here: a local start has no use for the Tailnet code.
   joinTailnet: async () =>
@@ -127,8 +124,7 @@ export const CLOUD_BUN = {
 // Claude Code gives this hook, with room for the lookup after a compaction.
 // `claude-tailnet.test.ts` adds them up.
 const BUN_INSTALL_LIMIT_MS = 180_000;
-const DOWNLOAD_LIMIT_MS = 20_000;
-const GENERATE_LIMIT_MS = 20_000;
+const DOWNLOAD_LIMIT_MS = 30_000;
 const LOCAL_COMMAND_LIMIT_MS = 5_000;
 
 function outcome(result: ExecResult): string {
@@ -216,18 +212,6 @@ function gitleaksFailure(deps: CloudBootstrapDeps): string | null {
 }
 
 /**
- * Make `.agents/` again, which is generated and not in Git. A machine may start from
- * an older saved state: the checkout then has the new sources beside the old files,
- * and the commit hook refuses every commit.
- */
-function generatedFilesFailure(deps: CloudBootstrapDeps): string | null {
-  const command = ["bun", "run", "src/cli.ts", "compile", "--target", "codex-skills"];
-  const result = deps.exec(command, GENERATE_LIMIT_MS);
-  if (result.exitCode === 0) return null;
-  return `.agents/ may be old (compile, ${outcome(result)}). Commits may fail.`;
-}
-
-/**
  * Prepare a cloud machine and say what the worker has to know: every step that
  * failed, and whether live Minsky can be reached. Command output is not
  * repeated, because it may quote the environment. Never throws.
@@ -241,22 +225,16 @@ export async function bootstrapCloudMachine(
   const bun = bunFailure(deps);
   if (bun !== null) lines.push(bun);
 
-  // Install Node dependencies if node_modules is missing or incomplete
-  // Uses bun install (not bun install --frozen-lockfile) to leverage cached container state
-  let hasPackages = true;
-  if (!deps.exists("node_modules") || !deps.exists("node_modules/winston")) {
-    const result = deps.exec(["bun", "install"], BUN_INSTALL_LIMIT_MS);
-    hasPackages = result.exitCode === 0;
-    if (!hasPackages) {
-      lines.push(`\`bun install\` failed (${outcome(result)}). Tests and commit hooks need it.`);
-    }
+  // At every start, because a machine may start from an older saved state than its checkout. The
+  // packages are then behind, and so are the generated files that are not in Git (`.agents/`),
+  // which the commit hook refuses. The install's `prepare` script makes those again.
+  const install = deps.exec(["bun", "install"], BUN_INSTALL_LIMIT_MS);
+  if (install.exitCode !== 0) {
+    lines.push(`\`bun install\` failed (${outcome(install)}). Tests and commit hooks need it.`);
   }
 
   const gitleaks = gitleaksFailure(deps);
   if (gitleaks !== null) lines.push(gitleaks);
-
-  const generated = hasPackages ? generatedFilesFailure(deps) : null;
-  if (generated !== null) lines.push(generated);
 
   try {
     const tailnet = await deps.joinTailnet();
