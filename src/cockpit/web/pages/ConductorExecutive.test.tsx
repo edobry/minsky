@@ -121,7 +121,7 @@ async function show(overrides: Props = {}) {
             source: "grok-cli",
             plan: "Premium",
             observedAt: at,
-            includedOnly: true,
+            paidUsage: "off",
             weekly: { remainingFraction: 0.575, resetsAt: new Date(end).toISOString() },
           })}
           {...overrides}
