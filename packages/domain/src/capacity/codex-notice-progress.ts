@@ -207,6 +207,7 @@ function immediate<T>(db: Database, work: () => T): T {
 export function codexProgress(db: Database, readOutcome: ReadOutcome) {
   let verified: {
     checkpoint: Checkpoint;
+    binding: string;
     checkedAt: number;
     validUntil: number;
     personal: (now: number) => boolean;
@@ -303,6 +304,7 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
         const scheduled = input.scheduled;
         verified = {
           personal: (at) => !scheduled || scheduled.allowsPersonal?.(binding, at) === true,
+          binding,
           checkpoint: { ...progress, weeklyAfter, revision: saved?.revision ?? 0 },
           checkedAt: now,
           validUntil: evidence.validUntil,
@@ -364,7 +366,15 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
     }
   }
 
-  return { record, since, reserve, current };
+  // Pin the verification that allowed this claim. A later scan on this connection
+  // cannot lend its permission to a send still waiting on channel credentials.
+  function deliveryCheck() {
+    const claimed = verified;
+    return (owner: string | null, at: number) =>
+      claimed !== null && claimed === verified && owner === claimed.binding && current(at);
+  }
+
+  return { record, since, reserve, current, deliveryCheck };
 }
 
 export type CodexNoticeProgress = Omit<ReturnType<typeof codexProgress>, "current">;

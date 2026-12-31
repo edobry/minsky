@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { getLoggableErrorSummary } from "../../../packages/domain/src/schemas/error";
 import { coordinationJournal } from "../../../packages/domain/src/capacity/coordination-journal";
 import {
   emptyCoordination,
@@ -315,6 +316,10 @@ describe("the notices tick", () => {
         message: childFailed,
         secondaryFailure: { stage, reason: "failed" },
       });
+      const summary = getLoggableErrorSummary(failure);
+      expect(summary).toContain(childFailed);
+      expect(summary).toContain(`Conductor notice ${stage} failed`);
+      expect(summary).not.toContain(sensitive);
       expect(JSON.stringify(failure)).not.toContain(sensitive);
       expect(events).toEqual([stage]);
     }

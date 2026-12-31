@@ -55,7 +55,7 @@ async function prepare(home: string) {
   await ensurePrivateFile(file);
   const signIn = async (id: string) => {
     await Bun.write(file, JSON.stringify({ auth_mode: "chatgpt", tokens: { account_id: id } }));
-    expect(await identity.localAccountAt(state)).toBe(id);
+    expect(await identity.localAccount(state)).toBe(id);
   };
   await signIn(account);
   let clock = start;
@@ -66,7 +66,7 @@ async function prepare(home: string) {
     const sender = senders.createLocalNoticeSender({
       stateDir: () => state,
       cache: () => cache,
-      account: () => identity.localAccountAt(state),
+      codexHome: () => state,
       now,
       requestId: () => (++issued === 1 ? requestId : crypto.randomUUID()),
       channel: () => ({
@@ -156,7 +156,9 @@ test("the scheduled local reader checks the signed-in owner before advancing a p
 
 const settledEnd = Date.parse("2027-01-06T01:56:05Z");
 const at = (index: number) => start + index * minute;
-function decemberRow(index: number): Observed {
+// The intermediate signed end times and independent observations are missing.
+// These invented ends exercise a moving week and cannot date the real notice.
+function reconstructedRow(index: number): Observed {
   const row = sample(index);
   if (index < 14 && ![6, 8, 10, 11].includes(index)) return row;
   return {
@@ -238,14 +240,16 @@ const change = {
 };
 for (const paired of [false, true]) {
   test.each(["continuous", "restart", "late"])(
-    `${paired ? "fictional paired evidence" : "signed date only"} preserves the first durable notice on a %s scan`,
+    `reconstructed dates with ${paired ? "separate fictional corroboration" : "no corroboration"} on a %s scan`,
     async (mode) => {
       await fixture(async ({ add, schedule, saved }) => {
         let tick = schedule();
         let prior: Assessment | null = null;
         for (let i = 0; i < 33; i++) {
-          const row = decemberRow(i);
+          const row = reconstructedRow(i);
           await add(row);
+          // Both senders read identical reconstructed rows. Only the independent
+          // assessment below receives fictional passive evidence in the paired case.
           const result = assess(row, paired, prior);
           const period = "currentPeriod" in result ? result.currentPeriod : null;
           if (paired && i >= 22)

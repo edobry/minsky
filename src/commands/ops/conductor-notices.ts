@@ -3,7 +3,7 @@
  * and sends each to the account owner's own channel. It runs in the Ops process, so the child that
  * reads the database and decides never has the channel's settings.
  */
-import { localAccount } from "./codex-identity";
+import { localAccount, localCodexHome } from "./codex-identity";
 import { localCache, readPrivateReset, resetBinding } from "./reset-store";
 import { parseCodexPage } from "../../../packages/domain/src/capacity/codex-observation";
 import { defaultCapacityStateDir } from "../../../packages/domain/src/capacity/live";
@@ -59,7 +59,12 @@ const NEVER_CONNECTED = new Set([
  */
 async function send(
   notice: StoredNotice,
-  deps: PrincipalChannelDeps
+  deps: PrincipalChannelDeps,
+  permission?: {
+    owner: CodexSource["owner"];
+    current: ReturnType<NoticeOutbox["codex"]["deliveryCheck"]>;
+    now: () => number;
+  }
 ): Promise<{ result: "sent" | "unconfirmed" | "retry"; reason: string }> {
   let mayHaveArrived = false;
   const result = await notifyPrincipal({
@@ -68,6 +73,12 @@ async function send(
     deps: {
       ...deps,
       async fetchFn(url, init) {
+        if (notice.kind === "codex-change") {
+          // Credential lookup may have crossed a sign-out, deadline or revocation.
+          // Nothing has reached the transport, so leave this same notice pending.
+          if (!permission || !permission.current(await permission.owner(), permission.now()))
+            throw new Error("Codex notice permission unavailable");
+        }
         mayHaveArrived = true;
         try {
           const response = await deps.fetchFn(url, {
@@ -103,7 +114,11 @@ export async function sendNotices(
     }
     const next = outbox.claim(now());
     if (next === null) break;
-    const { result, reason } = await send(next, deps);
+    const permission =
+      next.kind === "codex-change" && codex
+        ? { current: outbox.codex.deliveryCheck(), owner: () => codex.owner(), now }
+        : undefined;
+    const { result, reason } = await send(next, deps, permission);
     outbox.settle(next.key, result);
     // The channel does not work now, so the others wait for the next tick.
     if (result !== "sent") throw new Error(`Conductor notice ${result}: ${reason}`);
@@ -139,7 +154,7 @@ export function localNoticeSender() {
   return createLocalNoticeSender({
     stateDir: defaultCapacityStateDir,
     cache: localCache,
-    account: localAccount,
+    codexHome: localCodexHome,
     channel: createRealPrincipalChannelDeps,
     now: Date.now,
     requestId: () => crypto.randomUUID(),
@@ -150,7 +165,7 @@ export function localNoticeSender() {
 export function createLocalNoticeSender(host: {
   stateDir(): string;
   cache: typeof localCache;
-  account: typeof localAccount;
+  codexHome(): string;
   channel(): PrincipalChannelDeps;
   now(): number;
   requestId(): string;
@@ -161,7 +176,7 @@ export function createLocalNoticeSender(host: {
     now: host.now,
     source: {
       async owner() {
-        const id = await host.account();
+        const id = await localAccount(host.codexHome());
         return id ? resetBinding(id) : null;
       },
       read: (page) =>

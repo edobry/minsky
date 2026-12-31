@@ -330,6 +330,46 @@ test("unreadable Codex history reports a bounded failure after ordinary Claude d
   outbox.close();
 });
 
+test.each(["expiry", "sign-out", "withdrawal"] as const)(
+  "recheck the original Codex permission after credential resolution on %s",
+  async (risk) => {
+    const { outbox } = waiting();
+    const { records, source, now } = privateHistory();
+    const { deps, requests } = channel(delivered, false);
+    let clock = now();
+    let signedIn = true;
+    let granted = true;
+    source.owner = async () => (signedIn ? owner : null);
+    source.allowsPersonal = () => granted;
+    const shortEnd = NOW + MINUTE + 50;
+    const short = { durationMinutes: 300, usedPercent: 30, resetAt: shortEnd };
+    const row = sample(NOW + MINUTE, 1);
+    expect(await outbox.codex.record({ ...source, now, maxPages: 1, scheduled: {} })).toMatchObject(
+      {
+        state: "baseline",
+      }
+    );
+    records.push({ ...row, windows: [short, ...row.windows] });
+    clock = now();
+    const delayed = {
+      ...deps,
+      readPulumiPlain: async () => "fake",
+      async readPulumiToken() {
+        await Promise.resolve();
+        if (risk === "expiry") clock = shortEnd;
+        if (risk === "sign-out") signedIn = false;
+        if (risk === "withdrawal") granted = false;
+        return "fake";
+      },
+    };
+    const attempt = sendNotices(outbox, delayed, () => clock, source);
+    await expect(attempt).rejects.toThrow(/retry/);
+    expect(requests).toHaveLength(0);
+    expect(outbox.codex.since(0)).toMatchObject([{ requestId, personal: null, lookupOnly: false }]);
+    outbox.close();
+  }
+);
+
 test.each(["different owner", "lost owner", "stale evidence"] as const)(
   "a Claude send cannot carry Codex verification across %s",
   async (risk) => {

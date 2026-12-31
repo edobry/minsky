@@ -168,7 +168,12 @@ export function createNoticesTick(
         // The private outbox exception can include the owner's path.
         const primary =
           childFailure instanceof Error ? childFailure : new Error("Conductor child failed");
-        throw Object.assign(primary, { secondaryFailure: { stage, reason: "failed" } });
+        // Ops renders the message and its causes. The caught private exception
+        // must never enter that chain, even when both stages fail together.
+        throw Object.assign(primary, {
+          cause: new Error(`Conductor notice ${stage} failed`),
+          secondaryFailure: { stage, reason: "failed" },
+        });
       }
       throw childFailure;
     }
