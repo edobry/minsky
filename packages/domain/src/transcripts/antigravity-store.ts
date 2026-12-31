@@ -193,6 +193,15 @@ const sentMessage = z.object({
   }),
 });
 
+function messageOf(event: string, file: string | undefined) {
+  try {
+    return sentMessage.parse(JSON.parse(event)).payload.sendMessage;
+  } catch {
+    // The parser's own error quotes a word of the message, and this one is logged.
+    throw new Error(`Antigravity's record of a sent message cannot be read: ${file}`);
+  }
+}
+
 /**
  * What helper programs in the app sent, by the chat it went to. The app allows only them to write
  * as the user, and keeps a file of each message.
@@ -213,8 +222,9 @@ export async function messagesFromPrograms(
     )
   ).flat();
   const sent = new Map<string, Set<string>>();
-  for (const event of await Promise.all(files.map((file) => readFile(file, "utf-8")))) {
-    const message = sentMessage.parse(JSON.parse(String(event))).payload.sendMessage;
+  const events = await Promise.all(files.map((file) => readFile(file, "utf-8")));
+  for (const [place, event] of events.entries()) {
+    const message = messageOf(String(event), files[place]);
     if (!message) continue;
     const texts = sent.get(message.recipientId) ?? new Set<string>();
     sent.set(message.recipientId, texts.add(message.content.trim()));
