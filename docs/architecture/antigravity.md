@@ -198,7 +198,7 @@ transcriptCapture:
   for up to ten minutes and is then saved without it.
 - A chat that cannot be saved is named once in the Cockpit's log and tried again after five minutes,
   then less and less often. `GET /api/sweeps` shows the pass as failing.
-- After a start, stored chats are only counted. A stored line is known by its raw step and never
+- After a start, each chat is compared once with what is stored. A stored line is known by its raw step and never
   written again; a record that Antigravity rewrote is refused.
 
 What is stored:

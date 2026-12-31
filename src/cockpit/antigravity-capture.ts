@@ -19,9 +19,10 @@
  * @see docs/architecture/antigravity.md
  * @see docs/architecture/adr-017-transcript-capture-continuous-watch.md
  */
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { count, eq } from "drizzle-orm";
+import { inArray, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { log } from "@minsky/shared/logger";
 import { getConfiguration } from "@minsky/domain/configuration/index";
@@ -29,7 +30,6 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { ConversationId } from "@minsky/domain/ids";
 import { classifyConnectionFailure } from "@minsky/domain/persistence/connection-failure";
 import { isSqlCapable } from "@minsky/domain/persistence/types";
-import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
 import { transcriptLinesTable } from "@minsky/domain/storage/schemas/transcript-lines-schema";
 import { resolveIngestProjectId } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
 import {
@@ -54,7 +54,6 @@ import {
   type AntigravityStore,
   type ListedChats,
 } from "@minsky/domain/transcripts/antigravity-store";
-import { ANTIGRAVITY_HARNESS } from "@minsky/domain/transcripts/transcript-source";
 import { isSchemaBehind, refreshSchemaReadinessFromDb } from "./schema-readiness";
 import { getSharedPersistenceService } from "./shared-persistence";
 import { createIntervalSweeper, type SweepTickResult } from "./sweepers";
@@ -94,10 +93,14 @@ export const antigravityFiles = (home: string = homedir()): AntigravityFiles => 
   fromPrograms: messagesFromPrograms,
 });
 
+/** One value for the raw steps of a chat, in their order. */
+export const digestOf = (keys: readonly string[]): string =>
+  createHash("md5").update(keys.join(",")).digest("hex");
+
 /** Where the chats go. */
 export interface ChatStorage {
-  /** How many lines of each Antigravity chat are stored. */
-  storedLines: () => Promise<Map<string, number>>;
+  /** For each of these chats that is stored: {@link digestOf} the keys of its lines. */
+  storedDigests: (ids: ConversationId[]) => Promise<Map<string, string>>;
   /** @returns how many lines were new */
   save: (
     id: ConversationId,
@@ -109,17 +112,17 @@ export interface ChatStorage {
 
 export function databaseStorage(db: PostgresJsDatabase): ChatStorage {
   return {
-    async storedLines() {
+    async storedDigests(ids) {
+      const { agentSessionId, line, lineOrdinal } = transcriptLinesTable;
       const rows = await db
-        .select({ id: transcriptLinesTable.agentSessionId, lines: count() })
+        .select({
+          id: agentSessionId,
+          digest: sql<string>`md5(string_agg(${line}->>'uuid', ',' ORDER BY ${lineOrdinal}))`,
+        })
         .from(transcriptLinesTable)
-        .innerJoin(
-          agentTranscriptsTable,
-          eq(agentTranscriptsTable.agentSessionId, transcriptLinesTable.agentSessionId)
-        )
-        .where(eq(agentTranscriptsTable.harness, ANTIGRAVITY_HARNESS))
-        .groupBy(transcriptLinesTable.agentSessionId);
-      return new Map(rows.map(({ id, lines }) => [id as string, lines]));
+        .where(inArray(agentSessionId, ids))
+        .groupBy(agentSessionId);
+      return new Map(rows.map(({ id, digest }) => [id as string, digest]));
     },
     async save(id, records, typedByThePerson, { cwd, title }) {
       const projectId = await resolveIngestProjectId(cwd, db);
@@ -153,10 +156,29 @@ interface ChatState {
   notBefore: number;
   /** Since when something that Antigravity knows about the chat has been missing. */
   doubtSince?: number;
-  /** Its lines were compared with the stored ones once since the start. */
+  /** It was compared with what is stored, once since the start. */
   isCompared?: boolean;
   /** Why the last try failed, and how many failed in a row. */
   fault?: { reason: string; times: number };
+}
+
+/** What a pass knows about the chats of a store. */
+interface About {
+  /** When the pass began. */
+  begun: number;
+  index?: Map<string, AntigravityChatFacts>;
+  stored: Map<string, string>;
+  /**
+   * What programs sent, read once and after `begun`. A prompt counts as settled a minute before
+   * `begun`, so what a program sent for it is written down by the time this is read.
+   */
+  sent: () => Promise<Map<string, Set<string>>>;
+}
+
+/** The first call's answer for every call, a failure as well. */
+function once<T>(read: () => Promise<T>): () => Promise<T> {
+  let answer: Promise<T> | undefined;
+  return () => (answer ??= read());
 }
 
 /** The prompts that count as the person's, and what is missing to say so for sure. */
@@ -179,7 +201,7 @@ export class AntigravityCapture {
    */
   async pass(storage: ChatStorage, signal?: AbortSignal): Promise<CapturePass> {
     const result: CapturePass = { seen: 0, saved: 0, appended: 0, waiting: 0, failed: [] };
-    let stored: Map<string, number> | undefined;
+    const begun = this.nowMs();
     for (const store of this.files.stores) {
       const { chats, faults } = await this.files.chats(store);
       for (const { id, error } of faults) result.failed.push({ id, reason: summary(error) });
@@ -194,13 +216,19 @@ export class AntigravityCapture {
       }
       // Without a chat to look at, the index is not opened either.
       if (due.length === 0) continue;
-      const facts = this.factsOf(store, result);
-      stored ??= due.some((chat) => !this.stateOf(chat).isCompared)
-        ? await storage.storedLines()
-        : undefined;
+      // Once for each chat after a start, so that stored chats cost no transaction of their own.
+      const unknown = due.filter((chat) => !this.stateOf(chat).isCompared);
+      const about: About = {
+        begun,
+        index: this.factsOf(store, result),
+        stored: unknown.length
+          ? await storage.storedDigests(unknown.map(({ id }) => id as ConversationId))
+          : new Map(),
+        sent: once(() => this.files.fromPrograms(store)),
+      };
       for (const chat of due) {
         if (signal?.aborted) return result;
-        await this.look(chat, facts, stored, storage, result);
+        await this.look(chat, about, storage, result);
       }
     }
     return result;
@@ -230,8 +258,7 @@ export class AntigravityCapture {
   /** Reads a chat that changed, and saves it unless it has to wait. */
   private async look(
     chat: AntigravityChatFile,
-    index: Map<string, AntigravityChatFacts> | undefined,
-    stored: Map<string, number> | undefined,
+    about: About,
     storage: ChatStorage,
     result: CapturePass
   ): Promise<void> {
@@ -239,11 +266,10 @@ export class AntigravityCapture {
     const now = this.nowMs();
     try {
       const lines = completeLines(await this.files.text(chat));
-      const records = chat.store.kind === "app" ? settledLines(lines, now) : lines;
+      const records = chat.store.kind === "app" ? settledLines(lines, about.begun) : lines;
       const { steps, diagnostics } = readAntigravitySteps(chat.id, records);
-      const facts = index?.get(chat.id);
-      // After the record: what a program sent for one of these prompts is written down by now.
-      const proof = await this.proofOf(chat, steps, facts);
+      const facts = about.index?.get(chat.id);
+      const proof = await this.proofOf(chat, steps, facts, about.sent);
       if (facts && proof.missing === undefined) state.doubtSince = undefined;
       else {
         state.doubtSince ??= now;
@@ -254,9 +280,10 @@ export class AntigravityCapture {
           return;
         }
       }
-      // After a start most chats are stored already. Counting them costs no transaction for each.
       const isStored =
-        !state.isCompared && diagnostics.malformed === 0 && stored?.get(chat.id) === steps.length;
+        !state.isCompared &&
+        diagnostics.malformed === 0 &&
+        about.stored.get(chat.id) === digestOf(steps.map((step) => step.key));
       if (records.length > 0 && !isStored) {
         const id = chat.id as ConversationId;
         result.appended += await storage.save(id, records, proof.typed, facts ?? {});
@@ -279,13 +306,14 @@ export class AntigravityCapture {
   private async proofOf(
     chat: AntigravityChatFile,
     steps: readonly AntigravityStep[],
-    facts: AntigravityChatFacts | undefined
+    facts: AntigravityChatFacts | undefined,
+    messagesSent: About["sent"]
   ): Promise<Proof> {
     const { store } = chat;
     if (store.kind !== "app" || !facts || !steps.some((step) => step.role === "user"))
       return { typed: new Set() };
     try {
-      const sent = await this.files.fromPrograms(store);
+      const sent = await messagesSent();
       const typed = promptsTypedByThePerson(steps, {
         kind: store.kind,
         isHelper: facts.parent !== undefined,

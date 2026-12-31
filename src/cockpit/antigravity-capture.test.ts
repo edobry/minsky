@@ -6,6 +6,7 @@ import type {
 import { readAntigravitySteps } from "@minsky/domain/transcripts/antigravity-steps";
 import {
   AntigravityCapture,
+  digestOf,
   pauseAfterSaving,
   startAntigravityCapture,
   type AntigravityFiles,
@@ -37,7 +38,9 @@ function setup() {
   const stored = new Map<string, Set<string>>();
   const broken = new Set<string>();
   const time = { now: NOON };
-  const opened = { index: 0 };
+  const opened = { index: 0, events: 0 };
+  /** The chats whose stored digest was asked for. */
+  const asked: string[] = [];
 
   const files: AntigravityFiles = {
     stores: [APP, COMMAND],
@@ -62,12 +65,20 @@ function setup() {
       return true;
     },
     fromPrograms: async () => {
+      opened.events++;
       if (broken.has("events")) throw new Error("unreadable event");
       return sent;
     },
   };
   const storage: ChatStorage = {
-    storedLines: async () => new Map([...stored].map(([id, keys]) => [id, keys.size])),
+    storedDigests: async (ids) => {
+      asked.push(...ids);
+      const known = ids.flatMap((id) => {
+        const keys = stored.get(id);
+        return keys ? [[id, digestOf([...keys])] as const] : [];
+      });
+      return new Map(known);
+    },
     save: async (id, records, typed, about) => {
       if (broken.has(id)) throw new Error("Changed Antigravity transcript prefix");
       if (broken.has("database"))
@@ -86,7 +97,7 @@ function setup() {
   const restart = () => void (capture = new AntigravityCapture(files, () => time.now));
   const put = (id: string, text: string, store = APP) => void texts.set(id, { store, text });
   return {
-    ...{ put, facts, sent, saves, broken, time, opened, restart },
+    ...{ put, facts, sent, saves, broken, time, opened, asked, restart },
     pass: (signal?: AbortSignal) => capture.pass(storage, signal),
   };
 }
@@ -156,6 +167,30 @@ describe("a pass over Antigravity's chats", () => {
     put(CHAT, prompt(0, START));
     broken.add("folder");
     expect(await pass()).toMatchObject({ saved: 1, failed: [{ id: OTHER, reason: "EACCES" }] });
+  });
+
+  test("each chat is compared with the stored one only once, and the events are read once a pass", async () => {
+    const { put, facts, time, opened, asked, pass } = setup();
+    facts.set(CHAT, {}).set(OTHER, {});
+    put(CHAT, prompt(0, START));
+    put(OTHER, prompt(0, START));
+    await pass();
+    expect([asked.sort(), opened.events]).toEqual([[CHAT, OTHER], 1]);
+    time.now += MINUTE;
+    put(CHAT, prompt(0, START) + prompt(1, "Go on"));
+    await pass();
+    expect([asked.length, opened.events]).toEqual([2, 2]);
+  });
+
+  test("after a restart a record rewritten to the same length is not taken for the stored one", async () => {
+    const { put, facts, broken, restart, pass } = setup();
+    facts.set(CHAT, {});
+    put(CHAT, prompt(0, START));
+    await pass();
+    restart();
+    put(CHAT, prompt(0, "Other"));
+    broken.add(CHAT);
+    expect((await pass()).failed).toMatchObject([{ id: CHAT }]);
   });
 
   test("after a restart a chat that is stored is not saved again, and a longer one is", async () => {

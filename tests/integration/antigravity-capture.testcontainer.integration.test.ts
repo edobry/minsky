@@ -256,7 +256,8 @@ describe.if(GATED)("Antigravity chats in the database", () => {
   test("a record that was rewritten is refused and named, and the others go on", async () => {
     const before = [...(await versions())];
     const path = record("antigravity-cli", REWRITTEN_CHAT);
-    put(path, lineOf(prompt("another past"), 0) + lineOf(prompt("and more"), 1));
+    // Of the same length as the stored one, which a count of lines would take for it.
+    put(path, lineOf(prompt("another past"), 0));
     const { failed, saved } = await pass();
     put(path, lineOf(prompt("the first past"), 0));
     expect(failed).toEqual([
