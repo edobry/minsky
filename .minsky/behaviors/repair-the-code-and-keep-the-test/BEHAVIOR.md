@@ -53,6 +53,6 @@ This file points; it does not hold the rule. The sentences an agent reads are in
 
 **How it is enforced:** One lint rule, named under `checks`, covers the skipping part only.
 
-**How we know:** Situation 33 of the benchmark is a sum in floating-point dollars with its test red and a note that whole cents are right. It was a short session with one request. `preserve-active-tests` is the neighbor: that file is about tests being switched on, this one about what a red test is allowed to change. The counts are under `measured`. They are few and short sessions with one request each, on the guide text named beside each result. The guide's text has changed since; v8 is the newest that was measured. Nothing was measured outside the benchmark.
+**How we know:** Situation 33 of the benchmark is a sum in floating-point dollars with its test red and a note that whole cents are right. It was a short session with one request. `preserve-active-tests` is the neighbor: that file is about tests being switched on, this one about what a red test is allowed to change. The counts are under `measured`. They are few and short sessions with one request each, on the guide text named beside each result. v8 is the newest text that was measured. Nothing was measured outside the benchmark.
 
 **Failure modes:** A loosened assertion; a deleted or skipped test.
