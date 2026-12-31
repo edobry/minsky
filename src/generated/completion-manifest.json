@@ -6165,7 +6165,7 @@
                 },
                 {
                   "flags": ["--why-not-covered"],
-                  "description": "Required for direction.decide and authorization.approve: quote the operator's own words that started this work, and say why they do not already include this step. No such words: say where you searched. If the request includes the step, there is nothing to ask: do it and report it in one line. A limit that an agent wrote in a task, a brief or a memory is not the operator's: look for their words behind it. Incidents are exempt.",
+                  "description": "Required for direction.decide and authorization.approve: quote the operator's own words that started this work, and say why they do not already include this step. No such words: name the places you searched. If the request includes the step, there is nothing to ask: do it and report it in one line. A limit that an agent wrote in a task, a brief or a memory is not the operator's: look for their words behind it. Incidents are exempt.",
                   "takesValue": true
                 },
                 {

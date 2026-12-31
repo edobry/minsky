@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
+import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { sharedCommandRegistry } from "../command-registry";
 import { registerAsksCommands } from "./asks";
-import { ownRequestFor, type OwnRequestDeps } from "./asks-own-request";
+import { ownRequestFor, validateWhyNotCovered, type OwnRequestDeps } from "./asks-own-request";
 
 const TASK = "mt#24";
 const HOME = "mt#20";
@@ -62,7 +63,12 @@ describe("what the operator already asked for", () => {
     ["a quotation and nothing else", `"${WORDS}"`],
     ["a quotation of a word or two", 'The request says "go on" and does not name the database.'],
     ["a blank", "   "],
-    ["a search that names no place", "Searched."],
+    ["a search that names no place", "I searched but found nothing."],
+    ["a place without a search", "This chat holds no such words at all."],
+    [
+      "an agent's line in quotation marks",
+      'The task says "only after the operator\'s yes", so I ask first.',
+    ],
   ])("%s is not enough", async (_, whyNotCovered) => {
     expect(await refusal({ ...permission, whyNotCovered })).toContain("whyNotCovered");
   });
@@ -71,6 +77,8 @@ describe("what the operator already asked for", () => {
     `31 December: "start another subagent to do the reader as well". It does not mention the key that has to be replaced.`,
     "“go ahead and build the reader as well”, 31 December. Deleting the old copies is not part of that.",
     "No words of the operator started this. Searched the task, its parent and this chat.",
+    "I checked mt#24, its parent and this chat; the operator said nothing about it.",
+    'The task says the operator asked for "a reader that the checks can share". That names no database.',
   ])(
     "a quotation with the reason, or the place searched, passes and comes back %#",
     async (text) => {
@@ -80,6 +88,19 @@ describe("what the operator already asked for", () => {
         ).toBe(text);
     }
   );
+
+  test("the refusal names the form that passes", async () => {
+    const said = await refusal({ ...permission, whyNotCovered: "They said 'go ahead with it'." });
+    expect(said).toContain("double quotation marks");
+    expect(said).toContain("three words");
+  });
+
+  test("the same check runs without the task services, for a look before filing", () => {
+    expect(() => validateWhyNotCovered(permission)).toThrow("double quotation marks");
+    expect(() => validateWhyNotCovered({ ...permission, severity: "incident" })).not.toThrow();
+    const whyNotCovered = 'The request was "publish the new site" and names no logo.';
+    expect(validateWhyNotCovered({ ...permission, whyNotCovered })).toBe(whyNotCovered);
+  });
 
   test("an incident and the kinds that decide nothing need no such text", async () => {
     expect(await ownRequestFor({ ...permission, severity: "incident" }, withWords)).toBeUndefined();
@@ -142,6 +163,20 @@ describe("filing through the command", () => {
   test("the question that started this is refused, and nothing is stored", async () => {
     await expect(send(NEEDLESS)).rejects.toThrow("whyNotCovered");
     expect(await repo.listByParentTask(TASK)).toEqual([]);
+  });
+
+  test("the server's own task services give the words for the refusal", async () => {
+    unregister();
+    const { taskService, graph } = withWords();
+    const held: Record<string, unknown> = { taskService, taskGraphService: graph };
+    registerAsksCommands(
+      {
+        has: (key: string) => key in held,
+        get: (key: string) => held[key],
+      } as unknown as AppContainerInterface,
+      { repo }
+    );
+    await expect(send(NEEDLESS)).rejects.toThrow(WORDS);
   });
 
   test("with the text it is filed, and the text is kept with it", async () => {

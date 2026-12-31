@@ -27,8 +27,10 @@ From the repo root, pipe the proposed public fields as JSON on stdin to this loc
 cat <<'JSON' | bun --preload reflect-metadata -e '
   import { validateAsksCreateParams, validateAuthorizationApproveOptions, validateFormLintNotViolated } from "./src/adapters/shared/commands/asks";
   import { validatePermissionQuestionNamesDownside } from "./src/adapters/shared/commands/asks-downside-check";
+  import { operatorNeedFor } from "./src/adapters/shared/commands/asks-operator-need";
+  import { validateWhyNotCovered } from "./src/adapters/shared/commands/asks-own-request";
   const input = await Bun.stdin.json();
-  for (const check of [validateAsksCreateParams, validateAuthorizationApproveOptions, validatePermissionQuestionNamesDownside, validateFormLintNotViolated]) {
+  for (const check of [validateAsksCreateParams, validateAuthorizationApproveOptions, validatePermissionQuestionNamesDownside, validateFormLintNotViolated, operatorNeedFor, validateWhyNotCovered]) {
     try { check(input); }
     catch { console.error(check.name, "rejected the proposed request"); process.exitCode = 1; }
   }
@@ -37,6 +39,9 @@ cat <<'JSON' | bun --preload reflect-metadata -e '
   "kind": "authorization.approve",
   "title": "Allow one overlapping edit?",
   "question": "Allow one exception to the overlap guard? A merge conflict could discard the rollback fix.",
+  "whyNotCovered": "The request was \"get the rollback fix merged today\" and does not mention the other change.",
+  "whyOperator": "The exception lifts a protection that the operator set.",
+  "whyNow": "The rollback fix is finished and waits only for this file.",
   "downsideIfWrong": "A merge conflict could discard the rollback fix.",
   "options": [
     {

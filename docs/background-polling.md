@@ -349,8 +349,9 @@ question before bringing it back to the operator. Age alone grants no permission
 
 First look at what the operator already asked for. If their request includes the step, there
 is nothing to ask: do it and report it. Otherwise quote the request in `whyNotCovered`
-(`--why-not-covered`) and say why it does not include the step, or where you searched when
-there are no such words. A limit that an agent wrote in a task, a brief or a memory is no
+(`--why-not-covered`) and say why it does not include the step. The quotation stands in double
+quotation marks and has at least three words. When there are no such words, name the places you
+searched. A limit that an agent wrote in a task, a brief or a memory is no
 reason. Without this text nothing is filed, and the refusal shows the operator's recorded
 words for the task.
 
