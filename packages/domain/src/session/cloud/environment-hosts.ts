@@ -28,19 +28,27 @@ export const FIXED_HOSTS: readonly NeededHost[] = [
 
 /** The relays of the user's region, which the list above cannot name. */
 export const RELAY_REASON = "a Tailscale server near you that carries the encrypted traffic";
+/** For a relay that the user runs, which the card must not call Tailscale's. */
+export const OWN_RELAY_REASON =
+  "a relay server of your own network that carries the encrypted traffic";
 
 /** Claude's tool refuses more than 20 hosts in one call, and two are fixed. */
 export const MAX_RELAY_HOSTS = 18;
 
 /**
- * A relay name ends in one of Tailscale's own domains. The name reaches the card
- * from a message, and the card calls it a server of Tailscale, so no other name
- * gets there. Exact names only: Claude's tool refuses a wildcard.
+ * An exact host name: lower case with at least one dot, a last part that begins with a
+ * letter (so no IP address), no port and no wildcard, which Claude's tool refuses. The
+ * relays are those that the user's own Tailscale client names, also a self-run one.
  */
-const RELAY_HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,4}tailscale\.com$/;
+const HOST_NAME = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const MAX_HOST_LENGTH = 253;
 
 export const isRelayHost = (value: unknown): value is string =>
-  typeof value === "string" && !value.includes("tskey") && RELAY_HOST.test(value);
+  typeof value === "string" &&
+  value.length <= MAX_HOST_LENGTH &&
+  !value.includes("tskey") &&
+  HOST_NAME.test(value) &&
+  !FIXED_HOSTS.some((fixed) => fixed.host === value);
 
 /** The relay names in `values` that may go further, each once, at most `MAX_RELAY_HOSTS`. */
 export function relayHosts(values: unknown): string[] {
@@ -66,13 +74,14 @@ export function cockpitAddress(value: unknown): string | undefined {
     : undefined;
 }
 
+const reasonFor = (host: string): string =>
+  FIXED_HOSTS.find((fixed) => fixed.host === host)?.reason ??
+  (host.endsWith(".tailscale.com") ? RELAY_REASON : OWN_RELAY_REASON);
+
 /** Every host that a machine needs, with the relays of the user's region behind the fixed ones. */
 export function neededHosts(relays: readonly string[] = []): NeededHost[] {
-  return [...FIXED_HOSTS, ...relayHosts(relays).map((host) => ({ host, reason: RELAY_REASON }))];
+  return [...FIXED_HOSTS, ...relayHosts(relays).map((host) => ({ host, reason: reasonFor(host) }))];
 }
-
-const reasonFor = (host: string): string =>
-  FIXED_HOSTS.find((fixed) => fixed.host === host)?.reason ?? RELAY_REASON;
 
 /** The command that says how the program which keeps the key stands. */
 export const STATUS_COMMAND =

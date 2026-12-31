@@ -60,6 +60,8 @@ export interface JoinRequest {
   relays?: string[];
   /** The private Cockpit's address, for a machine whose environment does not name it. */
   cockpitUrl?: string;
+  /** When the key ends, as Tailscale words it. */
+  expires?: string;
 }
 
 export type CloudMessage =
@@ -83,21 +85,43 @@ export function writeSettingsMessage(): string {
   return `${SETTINGS_MARKER}\n\n${SETTINGS_SENTENCE}`;
 }
 
+const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+/** A key lives 15 minutes; this much more allows for clocks that differ. */
+const MAX_AHEAD_MS = 20 * 60_000;
+
+const timeText = (value: unknown): string | undefined =>
+  typeof value === "string" && TIME.test(value) && Number.isFinite(Date.parse(value))
+    ? value
+    : undefined;
+
+/** The key's end, if it is a time that is not past and at most 20 minutes ahead. */
+export function usableExpiry(value: unknown, nowMs: number = Date.now()): string | undefined {
+  const text = timeText(value);
+  if (text === undefined) return undefined;
+  const ahead = Date.parse(text) - nowMs;
+  return ahead >= 0 && ahead <= MAX_AHEAD_MS ? text : undefined;
+}
+
 /**
- * The two optional names, each only with a value that may go further. A bad value
+ * The optional names, each only with a value that may go further. A bad value
  * costs itself and not the message: the key comes only once.
  */
-function extras(relays: unknown, cockpitUrl: unknown): Pick<JoinRequest, "relays" | "cockpitUrl"> {
+function extras(
+  relays: unknown,
+  cockpitUrl: unknown,
+  expires: string | undefined
+): Pick<JoinRequest, "relays" | "cockpitUrl" | "expires"> {
   const hosts = relayHosts(relays);
   const address = cockpitAddress(cockpitUrl);
   return {
     ...(hosts.length > 0 ? { relays: hosts } : {}),
     ...(address === undefined ? {} : { cockpitUrl: address }),
+    ...(expires === undefined ? {} : { expires }),
   };
 }
 
 export function writeJoinMessage(
-  { key, suffix, relays, cockpitUrl }: JoinRequest,
+  { key, suffix, relays, cockpitUrl, expires }: JoinRequest,
   use: "message" | "tool-answer" = "message"
 ): string {
   if (!isKey(key)) throw new Error("The join message needs a Tailscale auth key.");
@@ -106,7 +130,7 @@ export function writeJoinMessage(
     version: FORMAT_VERSION,
     key,
     suffix,
-    ...extras(relays, cockpitUrl),
+    ...extras(relays, cockpitUrl, timeText(expires)),
   });
   const sentence = use === "message" ? UNTAKEN_SENTENCE : UNTAKEN_ANSWER_SENTENCE;
   return `${JOIN_MARKER}\n${request}\n\n${sentence}`;
@@ -116,7 +140,7 @@ const unreadable = (reason: string): CloudMessage => ({ kind: "unreadable", reas
 
 const WRONG_SHAPE = "The message for this machine is not in the expected form.";
 
-function readJoinLine(line: string): CloudMessage {
+function readJoinLine(line: string, nowMs: number): CloudMessage {
   let value: unknown;
   try {
     value = JSON.parse(line);
@@ -129,20 +153,21 @@ function readJoinLine(line: string): CloudMessage {
   }
   // Other fields are left unread: a later Minsky may send more, and the key of its
   // message has to work on a checkout that has this reader.
-  const { version, key, suffix, relays, cockpitUrl } = value as Record<string, unknown>;
+  const { version, key, suffix, relays, cockpitUrl, expires } = value as Record<string, unknown>;
   if (version !== FORMAT_VERSION) {
     return unreadable("The join request has a version that this checkout does not know.");
   }
   if (!isKey(key)) return unreadable("The key in the join request has the wrong form.");
   if (!isSuffix(suffix)) return unreadable("The suffix in the join request has the wrong form.");
-  return { kind: "join", key, suffix, ...extras(relays, cockpitUrl) };
+  const end = usableExpiry(expires, nowMs);
+  return { kind: "join", key, suffix, ...extras(relays, cockpitUrl, end) };
 }
 
 /**
  * What a submitted prompt is. A message for the hook, by `isCloudMessageText`, is
  * read exactly or refused, never taken for an ordinary message.
  */
-export function readCloudMessage(text: string): CloudMessage {
+export function readCloudMessage(text: string, nowMs: number = Date.now()): CloudMessage {
   if (!isCloudMessageText(text)) return { kind: "none" };
   // The command line may add one newline.
   const body = text.replace(/\n$/, "");
@@ -155,5 +180,5 @@ export function readCloudMessage(text: string): CloudMessage {
   if (head !== JOIN_MARKER || !known) {
     return unreadable(WRONG_SHAPE);
   }
-  return readJoinLine(request);
+  return readJoinLine(request, nowMs);
 }

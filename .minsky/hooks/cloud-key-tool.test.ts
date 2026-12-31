@@ -14,6 +14,7 @@ import {
 } from "../../scripts/cloud-workspace/claude-tailnet";
 import {
   clearWaiting,
+  HOLD_START_LIMIT_MS,
   startWaiting,
   takeProposal,
 } from "../../scripts/cloud-workspace/claude-tailnet-wait";
@@ -36,6 +37,7 @@ const MESSAGE = writeJoinMessage({ key: KEY, suffix: SUFFIX }, "tool-answer");
 const MACHINE_ID = "cse_01ABCdefGHIjklMNOpqr";
 const CLOUD = { CLAUDE_CODE_REMOTE: "true", CLAUDE_CODE_REMOTE_SESSION_ID: MACHINE_ID };
 const LOCK = "/state/join.lock";
+const PROPOSE = "Propose the change now";
 const FIXED = ["controlplane.tailscale.com", "pkgs.tailscale.com"];
 const HOOK = new URL("cloud-key-tool.ts", import.meta.url).pathname;
 
@@ -53,6 +55,8 @@ interface MachineOptions {
   heldMs?: number;
   /** The proxy refuses every host that it is asked about. */
   blockedHosts?: boolean;
+  /** The program that keeps the key never comes up. */
+  holdSilent?: boolean;
 }
 
 /** A cloud machine in memory, joined by the real `joinTailnet`. */
@@ -151,7 +155,11 @@ function machine(options: MachineOptions = {}) {
         name: nameTailnetMachine,
         waiting: {
           start: (tailnet, request, blocked) =>
-            startWaiting(tailnet, request, blocked, (line) => void holds.push(line)),
+            startWaiting(tailnet, request, blocked, (line) => {
+              holds.push(line);
+              // What `hold` does first.
+              if (!options.holdSilent) files.set("/state/wait-holder", JSON.parse(line).mark);
+            }),
           clear: clearWaiting,
           propose: takeProposal,
         },
@@ -409,7 +417,7 @@ describe("an environment that blocks a host", () => {
     const m = machine({ blockedHosts: true });
     const [first] = await replacement(answered(blocks(MESSAGE)), m.deps);
 
-    expect(first?.text).toContain("Propose the change now");
+    expect(first?.text).toContain(PROPOSE);
     expect(first?.text).toContain("controlplane.tailscale.com");
     expect(first?.text).not.toContain("tskey");
     expect(m.holds).toHaveLength(1);
@@ -424,6 +432,15 @@ describe("an environment that blocks a host", () => {
 
     expect(second?.text).toContain("still blocks controlplane.tailscale.com");
     expect(second?.text).toContain("do not propose it again");
-    expect(second?.text).not.toContain("Propose the change now");
+    expect(second?.text).not.toContain(PROPOSE);
+  });
+
+  test("a program that never comes up costs 5 seconds, inside the hook's time limit", async () => {
+    const m = machine({ blockedHosts: true, holdSilent: true, slow: true, heldMs: 109_500 });
+    const [first] = await replacement(answered(blocks(MESSAGE)), m.deps);
+
+    expect(first?.text).toContain(PROPOSE);
+    expect(m.elapsed()).toBeGreaterThanOrEqual(109_500 + HOLD_START_LIMIT_MS);
+    expect(m.elapsed() / 1000).toBeLessThan(235);
   });
 });

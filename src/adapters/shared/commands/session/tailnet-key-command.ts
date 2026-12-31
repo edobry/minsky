@@ -127,8 +127,12 @@ export function createSessionTailnetKeyCommand(
 
     const place = take(session);
     let authKey: string;
+    let expires: string;
     try {
-      ({ authKey } = await createWorkerKey({ clientSecret, tag }, environment.fetch));
+      ({ authKey, expiresAt: expires } = await createWorkerKey(
+        { clientSecret, tag },
+        environment.fetch
+      ));
     } catch (error) {
       // The place is given back only if surely no key was made.
       if (error instanceof WorkerKeyError && !error.keyMayExist) {
@@ -140,7 +144,7 @@ export function createSessionTailnetKeyCommand(
     }
     // The hour counts from here, where the key exists, not from when the call began.
     place.at = environment.now();
-    const request = { key: authKey, suffix: deviceSuffix(session), relays, cockpitUrl };
+    const request = { key: authKey, suffix: deviceSuffix(session), relays, cockpitUrl, expires };
     return writeJoinMessage(request, "tool-answer");
   }
 

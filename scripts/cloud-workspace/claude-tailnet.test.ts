@@ -18,6 +18,7 @@ import {
 
 const KEY = "tskey-auth-invented-for-this-test";
 const LOCK = "/state/join.lock";
+const USED_KEY = "invalid key: already used";
 const URL_VALUE = "https://cockpit.example.invalid";
 const HEALTHY = JSON.stringify({ status: "ok", service: "minsky-cockpit" });
 
@@ -284,7 +285,7 @@ describe("joinTailnet", () => {
   }
 
   test("a refused key is not blamed on TS_AUTHKEY alone, since Minsky hands out keys too", async () => {
-    const m = machine({ faults: { join: failed(1, "invalid key: already used") } });
+    const m = machine({ faults: { join: failed(1, USED_KEY) } });
     const { message } = await joinTailnet(m.deps);
     expect(message).toContain("TS_AUTHKEY");
     expect(message).toContain("Minsky (");
@@ -671,7 +672,7 @@ describe("the hosts that the environment has to allow", () => {
   });
 
   test("a refused key is not reported as a blocked host", async () => {
-    const m = machine({ faults: { join: failed(1, "invalid key: already used") } });
+    const m = machine({ faults: { join: failed(1, USED_KEY) } });
     const result = await joinTailnet(m.deps);
     expect(result).toMatchObject({ status: "failed", failedStep: "join" });
     expect(result.blockedHosts).toBeUndefined();
@@ -681,5 +682,33 @@ describe("the hosts that the environment has to allow", () => {
     const m = machine({ daemon: "running" });
     await joinTailnet(m.deps, { hosts: HOSTS });
     expect(m.commands.some((command) => command.includes("--parallel"))).toBe(false);
+  });
+});
+
+describe("what a join's result says about the hosts and the key", () => {
+  test.each<[string, Parameters<typeof machine>[0]]>([
+    ["every host answered", {}],
+    ["the machine was connected", { daemon: "running" }],
+    ["the machine joined although no host answered", { faults: { hosts: ok() } }],
+  ])("the hosts count as allowed when %s", async (_name, options) => {
+    expect((await joinTailnet(machine(options).deps)).hostsAllowed).toBe(true);
+  });
+
+  test.each<[string, Faults]>([
+    ["a host is blocked", { hosts: ok(`403 https://${SIGN_IN}/`) }],
+    ["no host answered and the join failed", { hosts: ok(), join: failed(3, "odd") }],
+  ])("they do not when %s", async (_name, faults) => {
+    expect((await joinTailnet(machine({ faults }).deps)).hostsAllowed).toBeUndefined();
+  });
+
+  test("they do when the check passed and the join failed", async () => {
+    const result = await joinTailnet(machine({ faults: { join: failed(3, "odd") } }).deps);
+    expect(result).toMatchObject({ status: "failed", hostsAllowed: true });
+    expect(result.keyRefused).toBeUndefined();
+  });
+
+  test.each([USED_KEY, "key expired", "key revoked"])("%p is a refused key", async (stderr) => {
+    const m = machine({ faults: { join: failed(1, stderr) } });
+    expect((await joinTailnet(m.deps)).keyRefused).toBe(true);
   });
 });

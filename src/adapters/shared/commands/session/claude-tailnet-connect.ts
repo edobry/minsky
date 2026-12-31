@@ -226,6 +226,7 @@ class Connection {
       suffix: this.suffix,
       relays: this.relays,
       cockpitUrl: this.deps.cockpitUrl,
+      expires: key.expiresAt,
     });
     const result = await runClaudeCloudRequest(
       { kind: "follow-up", launchId: crypto.randomUUID(), directory, sessionId, brief },

@@ -49,7 +49,11 @@ function client(replies: { status?: TailscaleAnswer; map?: TailscaleAnswer }, pr
 describe("regionRelayHosts", () => {
   test("the relays of the Mac's region, without STUN nodes and other names", async () => {
     const c = client({}, "tailscale");
-    expect(await regionRelayHosts(c.run)).toEqual(["derp1f.tailscale.com", "derp1g.tailscale.com"]);
+    expect(await regionRelayHosts(c.run)).toEqual([
+      "derp1f.tailscale.com",
+      "derp1g.tailscale.com",
+      "relay.example.com",
+    ]);
     expect(c.calls.map((call) => call.command)).toEqual([
       ["tailscale", "status", "--json"],
       ["tailscale", "debug", "derp-map"],
@@ -63,7 +67,7 @@ describe("regionRelayHosts", () => {
   test("where the name is not on the PATH, the known places are tried", async () => {
     const last = TAILSCALE_PROGRAMS[TAILSCALE_PROGRAMS.length - 1] ?? "";
     const c = client({}, last);
-    expect(await regionRelayHosts(c.run)).toHaveLength(2);
+    expect(await regionRelayHosts(c.run)).toHaveLength(3);
     expect(c.calls).toHaveLength(TAILSCALE_PROGRAMS.length + 1);
   });
 

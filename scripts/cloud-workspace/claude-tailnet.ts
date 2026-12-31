@@ -117,6 +117,13 @@ export interface TailnetResult {
   status: "ready" | "no-key" | "joining" | "blocked" | "failed";
   /** With "blocked": the hosts that the environment does not let through. */
   blockedHosts?: string[];
+  /**
+   * True when the environment is shown to let the hosts through: every one answered the
+   * check, or the machine is or was found connected.
+   */
+  hostsAllowed?: true;
+  /** True when Tailscale refused the key as invalid, used or expired. */
+  keyRefused?: true;
   /** The steps that were done, in order. */
   steps: TailnetStep[];
   failedStep?: TailnetStep;
@@ -128,7 +135,8 @@ export interface TailnetResult {
 class StepFailure extends Error {
   constructor(
     readonly step: TailnetStep,
-    message: string
+    message: string,
+    readonly keyRefused = false
   ) {
     super(message);
   }
@@ -195,12 +203,12 @@ function daemonState(deps: TailnetDeps, tailscale: string[], env: Environment) {
 }
 
 /**
- * The hosts among `hosts` that the environment blocks. All are asked in one call,
- * and only its lines are read: the exit code says nothing, seen as 0 with two
- * hosts refused. A 403 on `CONNECT` is the proxy's refusal. Anything else, no
- * answer included, is not, and shows at its own step.
+ * What the proxy says of `hosts`. All are asked in one call, and only its lines are
+ * read: the exit code says nothing, seen as 0 with two hosts refused. A 403 on
+ * `CONNECT` is the proxy's refusal. Anything else, no answer included, is not, and
+ * shows at its own step; only a 200 for every host shows that they are allowed.
  */
-export function blockedHostsOf(deps: TailnetDeps, hosts: readonly string[]): string[] {
+function askHosts(deps: TailnetDeps, hosts: readonly string[]) {
   const { stdout } = deps.run(
     [
       "curl",
@@ -214,9 +222,16 @@ export function blockedHostsOf(deps: TailnetDeps, hosts: readonly string[]): str
     ],
     { env: childEnvironment(deps), timeoutMs: HOSTS_LIMIT_MS }
   );
-  const refused = new Set(stdout.split("\n").map((line) => line.trim()));
-  return hosts.filter((host) => refused.has(`403 https://${host}/`));
+  const lines = new Set(stdout.split("\n").map((line) => line.trim()));
+  return {
+    blocked: hosts.filter((host) => lines.has(`403 https://${host}/`)),
+    allAnswered: hosts.every((host) => lines.has(`200 https://${host}/`)),
+  };
 }
+
+/** The hosts among `hosts` that the environment blocks. */
+export const blockedHostsOf = (deps: TailnetDeps, hosts: readonly string[]): string[] =>
+  askHosts(deps, hosts).blocked;
 
 const blockedResult = (steps: TailnetStep[], blockedHosts: string[]): TailnetResult => ({
   status: "blocked",
@@ -353,7 +368,8 @@ function joinWithKey(
   if (/invalid key|not valid|expired|revoked/i.test(result.stderr)) {
     throw new StepFailure(
       "join",
-      "Tailscale refused the key, from TS_AUTHKEY or from Minsky (invalid, expired, revoked or already used)"
+      "Tailscale refused the key, from TS_AUTHKEY or from Minsky (invalid, expired, revoked or already used)",
+      true
     );
   }
   const timedOut = result.timedOut || /timeout|timed out|deadline/i.test(result.stderr);
@@ -510,8 +526,11 @@ export async function joinTailnet(
   const env = childEnvironment(deps);
 
   let current: TailnetStep = "running";
+  let hostsAllowed = false;
+  const allowed = () => (hostsAllowed ? { hostsAllowed: true as const } : {});
   try {
     if (daemonState(deps, tailscale, env) === "running") {
+      hostsAllowed = true;
       steps.push("running");
     } else {
       current = "key";
@@ -536,11 +555,13 @@ export async function joinTailnet(
         // Another join may have finished while this one waited.
         const state = daemonState(deps, tailscale, env);
         if (state === "running") {
+          hostsAllowed = true;
           steps.push("running");
         } else {
           current = "hosts";
-          const blocked = blockedHostsOf(deps, hosts);
+          const { blocked, allAnswered } = askHosts(deps, hosts);
           if (blocked.length > 0) return blockedResult(steps, blocked);
+          hostsAllowed = allAnswered;
           steps.push("key");
           if (state === "none") {
             current = "download";
@@ -559,6 +580,7 @@ export async function joinTailnet(
           }
           current = "join";
           joinWithKey(deps, tailscale, env, key, keyFile);
+          hostsAllowed = true;
           steps.push("join");
         }
       } finally {
@@ -578,6 +600,8 @@ export async function joinTailnet(
       status: "failed",
       steps,
       failedStep: known ? error.step : current,
+      ...allowed(),
+      ...(known && error.keyRefused ? { keyRefused: true as const } : {}),
       message: `${reason}, ${UNAVAILABLE}`,
     };
   }
@@ -586,6 +610,7 @@ export async function joinTailnet(
     : cockpitAddress(options.cockpitUrl);
   return {
     status: "ready",
+    ...allowed(),
     steps,
     message:
       `This machine is on the private Tailnet${checkMinsky ? " and Minsky answered" : ""}. Programs reach the Tailnet ` +

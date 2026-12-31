@@ -7,7 +7,7 @@ import {
   ENDED_SENTENCE,
   hold,
   HOLD_LIMIT_MS,
-  JOIN_ATTEMPTS,
+  HOLD_START_LIMIT_MS,
   NOT_STARTED_SENTENCE,
   NOTHING_WAITING,
   readHoldRequest,
@@ -34,7 +34,11 @@ interface MachineOptions {
   /** The proxy refuses the hosts for this many looks. */
   blockedLooks?: number;
   join?: CommandResult;
+  /** The join ends with `join` this many times, then works. */
+  joinFailures?: number;
   silentMinsky?: boolean;
+  /** Minsky says nothing until this time. */
+  minskyFrom?: number;
   env?: Record<string, string | undefined>;
 }
 
@@ -45,6 +49,7 @@ function machine(options: MachineOptions = {}) {
   const commands: string[][] = [];
   const childEnvironments: unknown[] = [];
   let looks = 0;
+  let tries = 0;
   let running = false;
   let clock = 0;
   files.set("/state/bin/tailscale", "verified");
@@ -77,12 +82,15 @@ function machine(options: MachineOptions = {}) {
         return ok(JSON.stringify({ BackendState: running ? "Running" : "NeedsLogin" }));
       }
       if (line.includes(" up ")) {
-        const result = options.join ?? ok();
+        tries += 1;
+        const failing = tries <= (options.joinFailures ?? Infinity);
+        const result = (failing && options.join) || ok();
         running = result.exitCode === 0;
         return result;
       }
       if (line.includes("/api/health")) {
-        return options.silentMinsky ? ok() : ok(JSON.stringify({ service: "minsky-cockpit" }));
+        const silent = options.silentMinsky || clock < (options.minskyFrom ?? 0);
+        return silent ? ok() : ok(JSON.stringify({ service: "minsky-cockpit" }));
       }
       return ok();
     },
@@ -170,21 +178,62 @@ describe("hold", () => {
     expect(m.files.get(STATUS_FILE)).toBe("the newer one's");
   });
 
-  test("a refused key is tried a few times and then reported", async () => {
+  test("a refused key ends the wait at once", async () => {
     const m = machine({ join: { ...ok(), exitCode: 1, stderr: "invalid key" } });
     await hold(m.deps, REQUEST);
 
-    expect(m.joins()).toHaveLength(JOIN_ATTEMPTS);
+    expect(m.joins()).toHaveLength(1);
     expect(readStatus(m.deps)?.state).toBe("failed");
     expect(readStatus(m.deps)?.sentence).toContain("refused the key");
   });
 
-  test("a machine that joined while Minsky is silent is not joined again", async () => {
+  test("a fault that passes, then the hosts allowed, then the join", async () => {
+    const fault = { ...ok(), exitCode: 3, stderr: "an odd fault" };
+    const m = machine({ blockedLooks: 2, join: fault, joinFailures: 4 });
+    await hold(m.deps, REQUEST);
+
+    expect(m.joins()).toHaveLength(5);
+    expect(readStatus(m.deps)?.state).toBe("connected");
+  });
+
+  test("a Minsky that is silent after the join is asked again until it answers", async () => {
+    const m = machine({ minskyFrom: 3 * 60_000 });
+    await hold(m.deps, REQUEST);
+
+    expect(m.joins()).toHaveLength(1);
+    expect(readStatus(m.deps)?.state).toBe("connected");
+  });
+
+  test("a Minsky that stays silent is reported as that when the time is over", async () => {
     const m = machine({ silentMinsky: true });
     await hold(m.deps, REQUEST);
 
     expect(m.joins()).toHaveLength(1);
+    expect(m.elapsed()).toBeGreaterThanOrEqual(HOLD_LIMIT_MS);
+    expect(readStatus(m.deps)?.state).toBe("failed");
     expect(readStatus(m.deps)?.sentence).toContain("did not answer");
+  });
+
+  test.each([
+    ["the key's own end", 6 * 60_000, 6 * 60_000],
+    ["an end that is past", -1_000, HOLD_LIMIT_MS],
+    ["an end that is 21 minutes ahead", 21 * 60_000, HOLD_LIMIT_MS],
+  ])("with %s the wait ends in time", async (_name, ahead, lasts) => {
+    const m = machine({ blockedLooks: Infinity });
+    await hold(m.deps, { ...REQUEST, expires: new Date(ahead).toISOString() });
+
+    expect(m.elapsed()).toBe(lasts);
+    expect(m.joins()).toEqual([]);
+  });
+
+  test("after the key's end neither a check nor a join is begun", async () => {
+    const m = machine({ blockedLooks: 1 });
+    const { sleep } = m.deps;
+    m.deps.sleep = async (ms) => sleep(ms + 60_000);
+    await hold(m.deps, { ...REQUEST, expires: new Date(30_000).toISOString() });
+
+    expect(m.looks()).toBe(1);
+    expect(m.joins()).toEqual([]);
   });
 
   test("a lock that another join holds does not cost the key", async () => {
@@ -205,17 +254,27 @@ describe("hold", () => {
 describe("the record and the proposal", () => {
   const blocked = [HOSTS[0] ?? ""];
 
+  /** What `hold` does first: it writes the request's mark where the hook looks for it. */
+  const runs = (m: ReturnType<typeof machine>) => (line: string) =>
+    void m.files.set("/state/wait-holder", readHoldRequest(line)?.mark ?? "");
+
   async function recorded(options: MachineOptions = {}, hosts = blocked) {
     const m = machine(options);
     const lines: string[] = [];
-    await startWaiting(m.deps, REQUEST, hosts, (line) => void lines.push(line));
+    await startWaiting(m.deps, REQUEST, hosts, (line) => {
+      lines.push(line);
+      runs(m)(line);
+    });
     return { ...m, lines };
   }
 
   test("the program gets the request as one line, and the record has no key", async () => {
     const m = await recorded();
     expect(m.lines).toHaveLength(1);
-    expect(readHoldRequest(m.lines[0] ?? "")).toEqual(REQUEST);
+    expect(readHoldRequest(m.lines[0] ?? "")).toEqual({
+      ...REQUEST,
+      mark: expect.stringMatching(/^[0-9a-f]{16}$/),
+    });
     expect(readStatus(m.deps)).toMatchObject({ state: "waiting", blockedHosts: blocked });
     expect(JSON.stringify([...m.files])).not.toContain(SECRET_PART);
   });
@@ -227,7 +286,7 @@ describe("the record and the proposal", () => {
     expect(text).toContain(`MINSKY_CLOUD_COCKPIT_URL=${ADDRESS}`);
     expect(takeProposal(m.deps)).toBeNull();
 
-    await startWaiting(m.deps, REQUEST, [RELAY], () => {});
+    await startWaiting(m.deps, REQUEST, [RELAY], runs(m));
     expect(takeProposal(m.deps)).toContain(RELAY);
   });
 
@@ -252,10 +311,38 @@ describe("the record and the proposal", () => {
     expect(await statusSentence(m.deps, 100)).toBe(NOT_STARTED_SENTENCE);
   });
 
+  test("a program that does not come up is said after 5 seconds", async () => {
+    const m = machine();
+    await startWaiting(m.deps, REQUEST, blocked, () => {});
+
+    expect(m.elapsed()).toBe(HOLD_START_LIMIT_MS);
+    expect(HOLD_START_LIMIT_MS).toBe(5_000);
+    expect(await statusSentence(m.deps, 0)).toBe(NOT_STARTED_SENTENCE);
+    // It is still proposed: a later resume needs the hosts too.
+    expect(takeProposal(m.deps)).toContain(blocked[0] ?? "");
+  });
+
+  test("a program that runs writes the mark first, and the hook sees it", async () => {
+    const m = await recorded();
+    const request = readHoldRequest(m.lines[0] ?? "");
+    const run = machine({ blockedLooks: Infinity });
+    let first = "";
+    const { writePrivate } = run.deps.files;
+    run.deps.files.writePrivate = (path, text) => {
+      if (first === "") first = text;
+      writePrivate(path, text);
+    };
+    await hold(run.deps, request ?? REQUEST);
+
+    expect(first).toBe(request?.mark ?? "no mark");
+    expect(readStatus(m.deps)?.state).toBe("waiting");
+  });
+
   test("status waits as long as it is told, and no longer", async () => {
     const m = await recorded();
+    const before = m.elapsed();
     expect(await statusSentence(m.deps, 100)).toContain("waits for its environment");
-    expect(m.elapsed()).toBe(100_000);
+    expect(m.elapsed() - before).toBe(100_000);
   });
 
   test("status ends as soon as the program reports", async () => {
@@ -282,7 +369,7 @@ describe("the process", () => {
   test.each([
     ["not JSON", "hello"],
     ["a wrong key", JSON.stringify({ ...REQUEST, key: `tskey-api-${SECRET_PART}` })],
-    ["no known host", JSON.stringify({ ...REQUEST, hosts: ["evil.example"] })],
+    ["no known host", JSON.stringify({ ...REQUEST, hosts: ["192.0.2.7"] })],
   ])("a request that is %s is no request", (_name, line) => {
     expect(readHoldRequest(line)).toBeNull();
   });

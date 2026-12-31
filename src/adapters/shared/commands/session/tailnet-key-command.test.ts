@@ -91,6 +91,7 @@ describe("session.tailnet_key", () => {
       suffix: deviceSuffix(ID),
     });
     expect(answer).toContain("go on with what you were asked");
+    expect(answer).toContain('"expires":"2026-01-01T00:15:00.000Z"');
     expect(answer).not.toContain("end your turn");
     expect(made).toHaveLength(1);
     expect(JSON.stringify(made[0])).toContain(TAG);

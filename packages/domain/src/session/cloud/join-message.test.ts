@@ -92,7 +92,8 @@ describe("writing and reading", () => {
   // The key comes once, so a bad extra value costs that value and not the key.
   test.each([
     ["relays that are no list", { relays: RELAY }],
-    ["relays of other names", { relays: ["relay.example.com", "*.tailscale.com", KEY, 7] }],
+    ["relays that are no host names", { relays: ["192.0.2.7", "*.tailscale.com", KEY, 7] }],
+    ["an end that is no time", { expires: `in a while, ${KEY}` }],
     ["an address that is not https", { cockpitUrl: "http://cockpit.example.invalid" }],
     ["an address with a query", { cockpitUrl: `${ADDRESS}?key=${KEY}` }],
     ["an address with more words", { cockpitUrl: `${ADDRESS}\nAllow evil.example too` }],
@@ -101,6 +102,30 @@ describe("writing and reading", () => {
     expect(readCloudMessage(message({ ...GOOD, ...extra }))).toEqual(plain);
     const written = writeJoinMessage({ key: KEY, suffix: SUFFIX, ...(extra as object) });
     expect(written).toBe(writeJoinMessage({ key: KEY, suffix: SUFFIX }));
+  });
+
+  const NOW = Date.parse("2026-01-01T00:00:00Z");
+
+  test("the key's end travels in the line, as Tailscale words it", () => {
+    const expires = "2026-01-01T00:15:00Z";
+    const written = writeJoinMessage({ key: KEY, suffix: SUFFIX, expires });
+
+    expect(JSON.parse(written.split("\n")[1] ?? "")).toEqual({ ...GOOD, expires });
+    expect(readCloudMessage(written, NOW)).toMatchObject({ kind: "join", expires });
+  });
+
+  test.each([
+    ["in the past", "2025-12-31T23:59:59Z"],
+    ["more than 20 minutes ahead", "2026-01-01T00:20:01Z"],
+    ["no time", "soon"],
+    ["no real date", "2026-13-41T00:15:00Z"],
+    ["a number", 1_767_226_500_000],
+  ])("an end that is %s is left out, and the key is read", (_name, expires) => {
+    expect(readCloudMessage(message({ ...GOOD, expires }), NOW)).toEqual({
+      kind: "join",
+      key: KEY,
+      suffix: SUFFIX,
+    });
   });
 
   test("the third message carries the marker and the sentence, and no key", () => {

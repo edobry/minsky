@@ -5,6 +5,7 @@ import {
   FIXED_HOSTS,
   MAX_RELAY_HOSTS,
   neededHosts,
+  OWN_RELAY_REASON,
   proposalText,
   RELAY_REASON,
   relayHosts,
@@ -31,14 +32,31 @@ describe("the list", () => {
 
   test.each([
     ["a wildcard", "*.tailscale.com"],
-    ["a name of another domain", "relay.example.com"],
-    ["a name that only ends like one", "evil-tailscale.com"],
+    ["a name without a dot", "relay"],
+    ["a name in upper case", "Relay.example.com"],
+    ["an IPv4 address", "192.0.2.7"],
+    ["an IPv6 address", "2001:db8::1"],
+    ["a name with a port", "relay.example.com:443"],
+    ["a wildcard of another domain", "*.example.com"],
     ["a name with a path", "derp1.tailscale.com/x"],
     ["a name with a line break", "derp1.tailscale.com\nAlso"],
     ["a key in the name", "tskey-auth-abc.tailscale.com"],
     ["no text", 7],
   ])("%s is no relay", (_name, value) => {
     expect(relayHosts([value, RELAY])).toEqual([RELAY]);
+  });
+
+  test("a relay of the user's own network is let through, with its own reason", () => {
+    const own = "relay.example.com";
+    expect(neededHosts([own, RELAY]).slice(2)).toEqual([
+      { host: own, reason: OWN_RELAY_REASON },
+      { host: RELAY, reason: RELAY_REASON },
+    ]);
+    expect(proposalText([own, "evil-tailscale.com"])).toContain(`${own}: ${OWN_RELAY_REASON}`);
+    expect(proposalText(["evil-tailscale.com"])).toContain(OWN_RELAY_REASON);
+    expect(OWN_RELAY_REASON).toBe(
+      "a relay server of your own network that carries the encrypted traffic"
+    );
   });
 
   test("a relay is listed once, and what is no list gives none", () => {
@@ -58,6 +76,7 @@ describe("the documentation", () => {
       expect(text).toContain(reason);
     }
     expect(text).toContain(RELAY_REASON);
+    expect(text).toContain(OWN_RELAY_REASON);
     // The relays are an example of one region; each has to be one that the list takes.
     expect(relayHosts(relays)).toEqual(relays);
     const named = text.match(/\b[a-z0-9-]+\.tailscale\.com\b/g) ?? [];

@@ -15,6 +15,7 @@ import {
 } from "../../scripts/cloud-workspace/claude-tailnet";
 import {
   clearWaiting,
+  HOLD_START_LIMIT_MS,
   startWaiting,
   takeProposal,
 } from "../../scripts/cloud-workspace/claude-tailnet-wait";
@@ -56,6 +57,8 @@ interface MachineOptions {
   throws?: "load" | "join";
   /** The proxy refuses every host that it is asked about. */
   blockedHosts?: boolean;
+  /** The program that keeps the key never comes up. */
+  holdSilent?: boolean;
   env?: Record<string, string | undefined>;
 }
 
@@ -166,7 +169,11 @@ function machine(options: MachineOptions = {}) {
         name: nameTailnetMachine,
         waiting: {
           start: (tailnet, request, blocked) =>
-            startWaiting(tailnet, request, blocked, (line) => void holds.push(line)),
+            startWaiting(tailnet, request, blocked, (line) => {
+              holds.push(line);
+              // What `hold` does first.
+              if (!options.holdSilent) files.set("/state/wait-holder", JSON.parse(line).mark);
+            }),
           clear: clearWaiting,
           propose: takeProposal,
         },
@@ -425,6 +432,34 @@ describe("an environment that blocks a host", () => {
       const reply = await handleCloudMessage(SETTINGS, m.deps);
       expect(isBlock(reply)).toBe(NOTHING_TO_PROPOSE_REASON);
     }
+  });
+
+  test("a join that ends before the check leaves the record as it is", async () => {
+    const m = machine({ blockedHosts: true });
+    await handleCloudMessage({ prompt: WITH_LIST }, m.deps);
+    // Another join holds the lock for longer than this one waits.
+    m.files.set(LOCK, "0");
+    await handleCloudMessage({ prompt: WITH_LIST }, m.deps);
+
+    const reply = await handleCloudMessage(SETTINGS, m.deps);
+    expect(JSON.stringify(reply)).toContain(RELAY);
+  });
+
+  // The longest course that starts the program: the longest wait for the lock, every
+  // command at its limit, and the whole wait for a program that does not come up.
+  test("with a program that never comes up the hook stays inside its time limit", async () => {
+    const m = machine({ blockedHosts: true, holdSilent: true, slow: true });
+    m.files.set(LOCK, "0");
+    const { sleep } = m.base;
+    m.base.sleep = async (ms) => {
+      await sleep(ms);
+      if (m.elapsed() >= LOCK_WAIT_MS - 500) m.files.delete(LOCK);
+    };
+    const reason = isBlock(await handleCloudMessage({ prompt: WITH_LIST }, m.deps));
+
+    expect(reason).toContain("This cloud environment blocks");
+    expect(m.elapsed()).toBeGreaterThanOrEqual(LOCK_WAIT_MS + HOLD_START_LIMIT_MS);
+    expect(m.elapsed() / 1000).toBeLessThan(235);
   });
 
   test("a later join that gets through takes the hosts off the record", async () => {

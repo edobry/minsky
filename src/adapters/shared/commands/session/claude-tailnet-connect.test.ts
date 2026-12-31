@@ -195,6 +195,7 @@ describe("connectClaudeWorkspace", () => {
       notes: [],
     });
     expect(w.received).toEqual([{ key: SECRET, suffix: SUFFIX }]);
+    expect(w.claudeCommands[0]?.stdin).toContain(`"expires":"${KEY.expiresAt}"`);
     expect(w.created()).toBe(1);
     expect(w.claudeCommands).toHaveLength(1);
     // Another join of the machine may have brought it online, so the key may be unused.

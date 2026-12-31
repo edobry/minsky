@@ -27,6 +27,7 @@ import {
 } from "../../packages/domain/src/session/cloud/environment-hosts";
 import {
   readCloudMessage,
+  usableExpiry,
   writeJoinMessage,
 } from "../../packages/domain/src/session/cloud/join-message";
 import {
@@ -39,10 +40,11 @@ import {
 } from "./claude-tailnet";
 
 export const CHECK_EVERY_MS = 10_000;
-/** From the start of `hold`. The key lives 15 minutes from when it was made. */
+/** From the start of `hold`, where the request does not say when the key ends. */
 export const HOLD_LIMIT_MS = 14 * 60_000;
-/** After this many joins that failed for another reason than a blocked host, it stops. */
-export const JOIN_ATTEMPTS = 3;
+/** How long a hook waits to see that the program it started runs. */
+export const HOLD_START_LIMIT_MS = 5_000;
+const HOLD_START_POLL_MS = 200;
 const LOCK_WAIT_MS = 10_000;
 const STATUS_POLL_MS = 2_000;
 /** A `hold` that is this long past its end without a word was ended from outside. */
@@ -65,7 +67,13 @@ export interface HoldRequest {
   /** Every host that the join needs. */
   hosts: string[];
   cockpitUrl?: string;
+  /** When the key ends, as Tailscale words it. */
+  expires?: string;
+  /** What `hold` writes to `wait-holder` to show that it runs. */
+  mark?: string;
 }
+
+const MARK = /^[0-9a-f]{16}$/;
 
 const WAIT_STATES = ["waiting", "connected", "failed", "ended"] as const;
 
@@ -123,6 +131,12 @@ export function readStatus(deps: TailnetDeps): WaitStatus | null {
 const writeStatus = (deps: TailnetDeps, status: WaitStatus): void =>
   replaceFile(deps, statusPath(deps), JSON.stringify(status));
 
+/** When a wait that begins now gives up: at the key's end, if the request names it. */
+function endOfWait(deps: TailnetDeps, request: HoldRequest): number {
+  const expires = usableExpiry(request.expires, deps.now());
+  return expires === undefined ? deps.now() + HOLD_LIMIT_MS : Date.parse(expires);
+}
+
 const waitingSentence = (blockedHosts: readonly string[]) =>
   blockedHosts.length > 0
     ? `This machine waits for its environment to allow ${blockedHosts.join(", ")}.`
@@ -158,9 +172,21 @@ export async function spawnHold(
   return child;
 }
 
+/** True once `hold` has written `mark`, waiting at most `HOLD_START_LIMIT_MS`. */
+async function holdRuns(deps: TailnetDeps, mark: string): Promise<boolean> {
+  const deadline = deps.now() + HOLD_START_LIMIT_MS;
+  for (;;) {
+    if (deps.files.read(holderPath(deps)) === mark) return true;
+    const left = deadline - deps.now();
+    if (left <= 0) return false;
+    await deps.sleep(Math.min(HOLD_START_POLL_MS, left));
+  }
+}
+
 /**
  * For the hook that found hosts blocked: put them on record, so that the message
- * which gives Claude a turn finds them, and start the program that keeps the key.
+ * which gives Claude a turn finds them, start the program that keeps the key, and
+ * see that it runs.
  */
 export async function startWaiting(
   deps: TailnetDeps,
@@ -172,17 +198,20 @@ export async function startWaiting(
     state: "waiting",
     blockedHosts,
     sentence: waitingSentence(blockedHosts),
-    until: deps.now() + HOLD_LIMIT_MS,
+    until: endOfWait(deps, request),
     cockpitUrl: cockpitAddress(request.cockpitUrl),
   };
   writeStatus(deps, status);
-  const { key, suffix, hosts, cockpitUrl } = request;
+  const mark = randomBytes(8).toString("hex");
+  const { key, suffix, hosts, cockpitUrl, expires } = request;
+  let runs = false;
   try {
-    await startHold(JSON.stringify({ key, suffix, hosts, cockpitUrl }), deps.env);
+    await startHold(JSON.stringify({ key, suffix, hosts, cockpitUrl, expires, mark }), deps.env);
+    runs = await holdRuns(deps, mark);
   } catch {
-    // intentional-swallow: fixed words, because the request holds the key.
-    writeStatus(deps, { ...status, state: "failed", sentence: NOT_STARTED_SENTENCE });
+    // intentional-swallow: fixed words below, because the request holds the key.
   }
+  if (!runs) writeStatus(deps, { ...status, state: "failed", sentence: NOT_STARTED_SENTENCE });
 }
 
 /**
@@ -202,9 +231,10 @@ export function takeProposal(deps: TailnetDeps): string | null {
 }
 
 /**
- * Look every 10 seconds whether the hosts are allowed, and join once they are.
- * Ends when the machine is connected, when a newer `hold` has taken over, when
- * joining failed for another reason, or when the key's time is over.
+ * Look every 10 seconds whether the hosts are allowed, and join once they are. It
+ * ends early only when nothing can come of waiting: the machine is connected and
+ * Minsky answers, a newer `hold` has taken over, or Tailscale refused the key. Else
+ * it goes on until the key's time is over, and begins nothing after that.
  */
 export async function hold(
   deps: TailnetDeps,
@@ -212,21 +242,23 @@ export async function hold(
   joinMachine: typeof joinTailnet = joinTailnet
 ): Promise<void> {
   const { key, suffix, hosts, cockpitUrl } = request;
-  const id = randomBytes(8).toString("hex");
+  const id = request.mark ?? randomBytes(8).toString("hex");
+  // The first act: the hook that started this waits to see the mark.
   replaceFile(deps, holderPath(deps), id);
-  const until = deps.now() + HOLD_LIMIT_MS;
+  const until = endOfWait(deps, request);
+  const over = () => deps.now() >= until;
   const machine = { ...deps, env: { ...deps.env, TS_AUTHKEY: key }, hostSuffix: suffix };
   const current = () => deps.files.read(holderPath(deps)) === id;
   const report = (state: WaitStatus["state"], sentence: string, blockedHosts: string[] = []) => {
     if (current()) writeStatus(deps, { state, sentence, blockedHosts, until, cockpitUrl });
   };
 
-  let failures = 0;
   let lastFailure = "";
-  while (current()) {
-    let blocked = isTailnetRunning(deps) ? [] : blockedHostsOf(deps, hosts);
-    if (blocked.length === 0) {
-      report("waiting", JOINING_SENTENCE);
+  let blocked: string[] = [];
+  while (current() && !over()) {
+    blocked = isTailnetRunning(deps) ? [] : blockedHostsOf(deps, hosts);
+    if (blocked.length === 0 && !over()) {
+      report("waiting", lastFailure || JOINING_SENTENCE);
       const result = await joinMachine(machine, {
         hosts,
         cockpitUrl,
@@ -240,26 +272,24 @@ export async function hold(
       }
       if (result.status === "blocked") {
         blocked = result.blockedHosts ?? [];
-      } else if (result.status !== "joining") {
-        failures += 1;
+      } else if (result.status === "failed") {
         lastFailure = result.message;
-        // With "minsky" the machine has joined, and there is nothing left to join.
-        if (result.failedStep === "minsky" || failures >= JOIN_ATTEMPTS) {
+        if (result.keyRefused) {
           report("failed", result.message);
           return;
         }
       }
     }
-    if (deps.now() >= until) {
-      report(
-        "ended",
-        `${ENDED_SENTENCE}${lastFailure && ` The last try: ${lastFailure}`}`,
-        blocked
-      );
-      return;
-    }
-    report("waiting", waitingSentence(blocked), blocked);
-    await deps.sleep(CHECK_EVERY_MS);
+    if (over()) break;
+    report("waiting", blocked.length > 0 ? waitingSentence(blocked) : lastFailure, blocked);
+    await deps.sleep(Math.min(CHECK_EVERY_MS, until - deps.now()));
+  }
+  if (!current()) return;
+  // A machine that is on the Tailnet did join; what failed is what came after.
+  if (lastFailure && isTailnetRunning(deps)) report("failed", lastFailure);
+  else {
+    const lastTry = lastFailure && ` The last try: ${lastFailure}`;
+    report("ended", `${ENDED_SENTENCE}${lastTry}`, blocked);
   }
 }
 
@@ -278,19 +308,22 @@ export async function statusSentence(deps: TailnetDeps, waitSeconds: number): Pr
 }
 
 /** The request of `hold`, or null for a line that is not one. */
-export function readHoldRequest(line: string): HoldRequest | null {
-  const { key, suffix, hosts, cockpitUrl } = jsonOf(line) ?? {};
+export function readHoldRequest(line: string, nowMs: number = Date.now()): HoldRequest | null {
+  const { key, suffix, hosts, cockpitUrl, expires, mark } = jsonOf(line) ?? {};
   const known = knownHosts(hosts);
   if (known.length === 0) return null;
   try {
     // The join message's writer and reader hold the rules for a key and a suffix.
-    const message = readCloudMessage(writeJoinMessage({ key, suffix, cockpitUrl }));
+    const written = writeJoinMessage({ key, suffix, cockpitUrl, expires });
+    const message = readCloudMessage(written, nowMs);
     if (message.kind !== "join") return null;
     return {
       key: message.key,
       suffix: message.suffix,
       hosts: known,
       cockpitUrl: message.cockpitUrl,
+      expires: message.expires,
+      mark: typeof mark === "string" && MARK.test(mark) ? mark : undefined,
     };
   } catch {
     // intentional-swallow: the writer refuses a wrong key or suffix, and null says so.

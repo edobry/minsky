@@ -26,6 +26,7 @@ rebuilt.
 | `controlplane.tailscale.com`   | Tailscale's sign-in, so that this machine can join your private network |
 | `pkgs.tailscale.com`           | the download of the Tailscale program                                   |
 | the relays of the Mac's region | a Tailscale server near you that carries the encrypted traffic          |
+| a relay that you run yourself  | a relay server of your own network that carries the encrypted traffic   |
 
 The relays belong to the region of the Mac, because the traffic to the Mac goes through the
 Mac's relay. Minsky reads their names from the Mac's Tailscale client; for New York they are
@@ -44,9 +45,10 @@ level or the setup script. Claude writes the card, so read it, and decline one t
 anything else. After you accept, the machine joins by itself.
 
 - A small program on the machine keeps the one-time key in memory, looks every 10 seconds
-  whether the hosts are allowed, and joins. It gives up after 14 minutes, or after three
-  joins that failed for another reason. Accepted later than
-  that, `connect-claude.ts resume` or the tool call at the session's next wake brings a new key.
+  whether the hosts are allowed, and joins. It waits until the key ends and tries again after
+  a fault, also while Minsky does not answer; only a refused key ends it sooner. Accepted after
+  the key's end, `connect-claude.ts resume` or the tool call at the session's next wake brings
+  a new key.
 - Claude is asked to propose the same hosts once. After a decline, the session says what is missing, and
   the hosts can be added by hand in the environment's settings.
 - A card is made for blocked hosts only, never for the variable alone.
@@ -125,7 +127,7 @@ No step uses GitHub.
 
 A marker line, one line of JSON with a version, the key and the device's suffix (8 hex
 characters), and a sentence for a model that sees the message. The line can also name the
-relay hosts and the Cockpit's address (`mcp.entityLinks.cockpitUrl`, only an `https://` one).
+relay hosts and the Cockpit's address (`mcp.entityLinks.cockpitUrl`, only an `https://` one) and the time at which the key ends.
 The key stands there as it is. The machine leaves out a field that it does not know.
 
 The session's owner on claude.ai can read it, and it can stay in the machine's local

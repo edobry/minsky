@@ -135,7 +135,7 @@ export async function joinCloudMachine(
   const env = { ...deps.env, TS_AUTHKEY: message.key };
   const machine = { ...tailnet.deps, env, hostSuffix: message.suffix };
   const hosts = neededHosts(message.relays).map((needed) => needed.host);
-  const { key, suffix, cockpitUrl } = message;
+  const { key, suffix, cockpitUrl, expires } = message;
   const result = await tailnet.join(machine, {
     waitForLock: true,
     lockWaitMs: LOCK_WAIT_MS,
@@ -147,14 +147,14 @@ export async function joinCloudMachine(
   });
   if (result.status === "blocked") {
     const blocked = result.blockedHosts ?? [];
-    await tailnet.waiting.start(machine, { key, suffix, hosts, cockpitUrl }, blocked);
+    await tailnet.waiting.start(machine, { key, suffix, hosts, cockpitUrl, expires }, blocked);
     return {
       sentence: result.message,
       proposal: () => tailnet.waiting.propose(machine) ?? stillBlockedSentence(blocked),
     };
   }
-  // The join got past the check of the hosts, so an earlier record of blocked ones is old.
-  if (result.status !== "joining") tailnet.waiting.clear(machine);
+  // Only then is an earlier record of blocked hosts known to be old.
+  if (result.hostsAllowed) tailnet.waiting.clear(machine);
   if (!result.steps.includes("running")) return { sentence: result.message };
 
   // It may have joined by itself, under another name, before this message came.
