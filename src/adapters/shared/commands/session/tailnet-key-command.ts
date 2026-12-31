@@ -154,7 +154,8 @@ export function createSessionTailnetKeyCommand(
     name: "tailnet_key",
     description: DESCRIPTION,
     parameters,
-    mutating: true,
+    // Not `mutating`, though it makes a key: a stale server refuses such calls, and the machine
+    // that asks would stay without live Minsky until its next start (mt#7137).
     execute: async (params, context) => {
       try {
         return await answer(params.cloudSession, context);

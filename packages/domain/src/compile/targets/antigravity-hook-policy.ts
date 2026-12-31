@@ -19,6 +19,7 @@ import { CODEX_TURNED_ON } from "./codex-hook-policy";
 
 const PRE = "PreToolUse";
 const POST = "PostToolUse";
+const PROMPT = "UserPromptSubmit";
 const STOP = "Stop";
 
 export interface HookChoice {
@@ -73,7 +74,7 @@ const READS_THE_CHAT: ReadonlySet<string> = new Set([
 ]);
 
 const NEEDS_THE_PROMPT =
-  "it counts from the moment the person sent a message, and Antigravity has no event for that";
+  "it counts from the moment the person sent a message, and only the memory lookup gets that yet";
 const CLAUDE_WORKERS =
   "it closes the record of a Claude worker's start, and a helper's start is not recorded here";
 const COCKPIT_STATE = "it reports a Claude chat's state to the Cockpit, which lists no others";
@@ -150,6 +151,15 @@ export const ANTIGRAVITY_LEFT_OUT: readonly LeftOutChoice[] = [
     script: "ensure-compiled",
     reason: "it repairs missing generated files, and the list that would start it is one of them",
   },
+  {
+    event: PROMPT,
+    script: "dispatch-userpromptsubmit",
+    reason:
+      "its memory lookup runs by itself (antigravity-own-checks.ts), and nobody has decided about " +
+      "its other notes",
+  },
+  { event: PROMPT, script: "compose-step", reason: NEEDS_THE_PROMPT },
+  { event: PROMPT, script: "record-conversation-run-state", reason: COCKPIT_STATE },
   { event: STOP, script: "compose-step", reason: NEEDS_THE_PROMPT },
   { event: STOP, script: "record-conversation-run-state", reason: COCKPIT_STATE },
   { event: "SubagentStop", script: "record-subagent-invocation", reason: CLAUDE_WORKERS },
@@ -161,6 +171,8 @@ export interface AntigravityCheck {
   script: string;
   /** Seconds. */
   timeout: number;
+  /** The translator passes its text on in full. For a script that limits it by itself. */
+  uncut?: boolean;
   /** It reads the chat's own record. */
   chat?: true;
 }

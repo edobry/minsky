@@ -202,6 +202,9 @@ other way. `connect-claude.ts resume` still connects such a session from the Mac
 holds where the call fails: the server is out of reach, has no credential or no tag, or has
 given as many keys as it may.
 
+A server that still runs older code than the checkout, as for a while after a merge, gives keys
+all the same. It refuses only calls that cannot be undone, change many records or migrate a schema.
+
 ## What the start prepares for commits and pushes
 
 Before it connects the machine, `.claude/hooks/session-start.ts` brings it into the state that

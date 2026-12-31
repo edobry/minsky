@@ -4,11 +4,11 @@ What Minsky gives Antigravity (the desktop app and the `agy` command) in a check
 there, and what is missing. Every file named here is written by `minsky compile` and ignored by
 git: change the source and compile, never the output.
 
-| What         | File Antigravity reads      | Made by the target  | Source                                                                        |
-| ------------ | --------------------------- | ------------------- | ----------------------------------------------------------------------------- |
-| Instructions | `.agents/rules/minsky-*.md` | `antigravity-rules` | the common part of `.minsky/rules/always-loaded/short.md`                     |
-| Checks       | `.agents/hooks.json`        | `antigravity-hooks` | `.claude/settings.json`, `codex-hook-policy.ts`, `antigravity-hook-policy.ts` |
-| Skills       | `.agents/skills/`           | `codex-skills`      | `.minsky/skills/`                                                             |
+| What         | File Antigravity reads      | Made by the target  | Source                                                                                                     |
+| ------------ | --------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Instructions | `.agents/rules/minsky-*.md` | `antigravity-rules` | `.minsky/rules/always-loaded/short.md`: the common part and Antigravity's own                              |
+| Checks       | `.agents/hooks.json`        | `antigravity-hooks` | `.claude/settings.json`, `codex-hook-policy.ts`, `antigravity-hook-policy.ts`, `antigravity-own-checks.ts` |
+| Skills       | `.agents/skills/`           | `codex-skills`      | `.minsky/skills/`                                                                                          |
 
 Minsky's tool server is set up per person, in `~/.gemini/config/mcp_config.json`, through
 `minsky mcp shim`.
@@ -27,6 +27,50 @@ the largest files by pointers once all of them pass 20,000 tokens. It drops a fi
 Antigravity also loads `AGENTS.md`, cut at the same size. No setting prevents that, so part of the
 text is there twice. The budget of the target leaves room for it.
 
+The source may have a part between `<!-- ANTIGRAVITY START -->` and `<!-- ANTIGRAVITY END -->`, at its
+end. Only this target writes it. It is for what no check enforces here and what works differently.
+
+## Memories and rules tied to files
+
+Claude Code does both by itself or in a place Antigravity does not have. Here the translator starts
+two scripts of Minsky's own for it, listed in `antigravity-own-checks.ts`. Neither refuses anything.
+When one fails the chat goes on as if it had said nothing, and the reason is in Antigravity's log.
+
+**Memories** (`antigravity-memory.ts`). Antigravity has no event for a message of the person.
+`PreInvocation` runs before every model call and carries the person's last text, so the translator
+keeps its hash in the chat's scratch folder and looks up memories when it changes. The model gets them
+as a system message, once. It is the lookup Claude Code chats get (`memory-search.ts`): messages under
+50 characters are left out. The chat waits for it, at most five seconds. Helper agents get none, and
+neither does the same text sent twice in a row. The other notes Claude Code adds to a message are not
+given here.
+
+**Rules** (`antigravity-file-rules.ts`). After `read_file`, `write_file` and `edit_file` the rules whose
+`paths` match the file stand below the result. The choice, the limit of 8,000 characters for a rule and
+the switch that turns it off are those of Minsky's own file tools
+([scoped-rules-in-file-tool-answers.md](scoped-rules-in-file-tool-answers.md)). What differs:
+
+- A rule comes once per chat, however long it lasts, and again after the chat was condensed. That is
+  read from the chat's record (a line of type `CHECKPOINT`). While the record is missing or cannot be read, a rule
+  comes again after an hour. A helper agent has a chat of its own.
+- A rule of the same name with another text, as in a workspace that changes it, comes as well.
+- What came through Minsky's tools is not known here, so such a rule can come a second time.
+- Rules are taken from the project the hooks belong to and from Minsky's workspaces only. A rule is an
+  instruction, and another checkout must not give any.
+- Where a workspace has no `.claude/rules/` yet, a note says so once and names the command that
+  writes them. The hook does not start it.
+
+Antigravity documents rules of its own for files (`trigger: glob`). In `agy` 1.6.4 they did not load
+after its file tools, tried twice, so Minsky does not write any.
+
+Measured on 31 December 2026 on one Mac, median of 6 to 12 runs, as time added:
+
+| When                                             | Added time                 |
+| ------------------------------------------------ | -------------------------- |
+| a new message, looked up                         | 0.8 seconds, at most 1.1   |
+| a new message too short to look up               | 0.07 seconds               |
+| every further model call                         | 0.03 seconds               |
+| a call of `read_file`, `write_file`, `edit_file` | 0.08 seconds, rules or not |
+
 ## Checks
 
 `.agents/hooks.json` starts one program for each event, from the `.agents/` folder:
@@ -43,18 +87,19 @@ text is there twice. The budget of the target leaves room for it.
 | `read_file`, `write_file`, `edit_file`      | `Read`, `Write`, `Edit`                               |
 | `call_mcp_tool`                             | `mcp__<server>__<tool>`                               |
 | `ask_question`, `invoke_subagent`           | `AskUserQuestion`, `Agent`                            |
+| `PreInvocation` with a new message          | `UserPromptSubmit`                                    |
 | a helper agent's call or end                | the same with `agent_id`; its end is a `SubagentStop` |
 | `Stop` after a cancelled or broken-off turn | nothing: a cancelled chat is never told to go on      |
 
-| A check's answer            | What Antigravity gets                                        |
-| --------------------------- | ------------------------------------------------------------ |
-| refuses the call            | `decision: deny` with the check's text                       |
-| wants the person to decide  | `decision: ask`                                              |
-| a note before a call        | added to that call's result, because there is no other place |
-| a note after a call         | added to the result                                          |
-| blocks the end of the turn  | `decision: continue`                                         |
-| a note at the end of a turn | `decision: continue`, once                                   |
-| text at chat start          | a system message                                             |
+| A check's answer                   | What Antigravity gets                                        |
+| ---------------------------------- | ------------------------------------------------------------ |
+| refuses the call                   | `decision: deny` with the check's text                       |
+| wants the person to decide         | `decision: ask`                                              |
+| a note before a call               | added to that call's result, because there is no other place |
+| a note after a call                | added to the result                                          |
+| blocks the end of the turn         | `decision: continue`                                         |
+| a note at the end of a turn        | `decision: continue`, once                                   |
+| text at chat start or on a message | a system message                                             |
 
 ### When a check fails
 
@@ -121,7 +166,7 @@ Code would, in a private temporary folder that is deleted when the checks have e
   both cases stderr names the reason.
 
 After an update of `agy`, `bun scripts/smoke-antigravity-checks.ts --execute` shows in one short
-chat with made-up tasks whether this still works.
+chat with made-up tasks whether this still works, and the memories and file rules with it.
 
 ### A `hooks.json` of your own
 
@@ -133,8 +178,9 @@ also at every later compile, and git keeps tracking the file.
 ## Limits
 
 - The desktop app runs a project's hooks only after every folder of the project is trusted.
-- Antigravity has no event for a message by the person that a check could answer once, for a
-  condensed chat or for the end of a chat. `compose-step` counts from such a message and stays out.
+- Antigravity has no event for a condensed chat or for the end of a chat. A new message is noticed
+  before the next model call, and only the memory lookup gets it: `compose-step`, which counts from
+  it, stays out.
 - These tools reach no check: web search, the browser, `schedule`, `run_workflow`, `swarm`,
   `define_subagent` and `send_message`. What a helper agent then does with files, commands and
   Minsky is checked like the main chat's calls.
